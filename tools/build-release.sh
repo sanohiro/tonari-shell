@@ -144,7 +144,7 @@ if [ "$use_pgo" = yes ] && [ "$training" = no ]; then
 fi
 case "$host" in
     aarch64-apple-darwin)
-        tuning='-C link-arg=-Wl,-dead_strip_dylibs -C target-cpu=apple-m1 -C llvm-args=--enable-machine-outliner=always -C llvm-args=--outliner-benefit-threshold=384'
+        tuning='-C link-arg=-Wl,-dead_strip_dylibs -C target-cpu=apple-m1'
         ;;
     aarch64-*-linux-gnu|aarch64-*-linux-musl)
         tuning='-C target-cpu=generic'
@@ -157,6 +157,10 @@ case "$host" in
         exit 1
         ;;
 esac
+
+if [ "$use_pgo" = yes ]; then
+    tuning="$tuning -C llvm-args=--enable-machine-outliner=optimistic-pgo"
+fi
 
 if [ "$distribution" = yes ]; then
     # Keep Display and explicit panic messages in releases. Source locations,
