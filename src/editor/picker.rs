@@ -139,7 +139,9 @@ fn read_key(first: u8, keys: &mut Keys, session: &Session, query: &mut String) -
                             (b'A' | b'Z', 0) => Key::Up,
                             (b'B', 0) => Key::Down,
                             (b'~', 3) if introducer == b'[' && &params == b"200" => {
-                                query.push_str(&keys.paste(|_| Ok(()))?);
+                                query.push_str(
+                                    &keys.resume_paste(&mut Vec::new(), &mut |_| Ok(()))?,
+                                );
                                 Key::Changed
                             }
                             _ => Key::Ignore,
@@ -325,7 +327,7 @@ pub(super) fn history(
             io::stderr().write_all(screen.output.as_bytes())?;
         }
         let filter = snapshot.get_or_insert_with(|| crate::history::Filter::new(session, history));
-        let waiting = || keys.input_pending();
+        let waiting = &|| keys.input_pending();
         if refresh {
             filter.rewind(session);
             filter.fill(session, query, 1, waiting);
@@ -377,7 +379,7 @@ pub(super) fn history(
         match key {
             Key::Cancel => return Ok(None),
             Key::Accept => {
-                filter.fill(session, query, *selected + 1, || {
+                filter.fill(session, query, *selected + 1, &|| {
                     crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
                 });
                 *selected = (*selected).min(filter.hits.len().saturating_sub(1));
