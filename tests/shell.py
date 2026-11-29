@@ -427,6 +427,24 @@ printf '%s\n' "${!a[@]}" """
         self.assertEqual((ref.returncode, ref.stderr), (0, b""))
         self.assertEqual((actual.returncode, actual.stdout, actual.stderr), (0, ref.stdout, b""))
 
+    def test_associative_values_after_repeated_reads_and_slot_reuse(self):
+        # These three keys share a Bash bucket. Re-adding a removed key makes it
+        # newest in that bucket, while overwriting a value keeps its position.
+        source = r'''declare -A a=([key-0]=one [key-2130]=two [key-6655]=three)
+emit() { local IFS='|'; printf '%s/%s/%s\n' "${a[*]}" "${!a[*]}" "${a[*]:1:2}"; }
+emit; emit
+a[key-2130]+='雪'; emit
+unset 'a[key-2130]'; a[key-2130]=new; emit
+for ((i=0; i<180; i++)); do a[x$i]=$i; done
+for ((i=0; i<180; i++)); do unset "a[x$i]"; done
+( unset 'a[key-0]'; a[key-0]=sub; emit )
+emit'''
+        original = "three|two|one/key-6655|key-2130|key-0/three|two\n"
+        updated = "new|three|one/key-2130|key-6655|key-0/new|three\n"
+        expected = (original * 2 + "three|two雪|one/key-6655|key-2130|key-0/three|two雪\n"
+                    + updated + "sub|new|three/key-0|key-2130|key-6655/sub|new\n" + updated)
+        self.compare(source, 0, expected.encode(), minimum=4)
+
     def test_second_review_posix_function_prefix(self):
         for shell in (BASH, TONARI):
             for builtin, expected in [('eval :', 'g'), ('. /dev/null', 'g'), (':', 'p')]:
