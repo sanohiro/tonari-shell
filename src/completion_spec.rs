@@ -842,7 +842,10 @@ fn callback(
     let flow = crate::call_function(session, args, last, false);
     let values = if matches!(
         flow,
-        crate::Flow::Unwind(_) | crate::Flow::Discard(_) | crate::Flow::Exit(_)
+        crate::Flow::Unwind(_)
+            | crate::Flow::NextInput(_)
+            | crate::Flow::Discard(_)
+            | crate::Flow::Exit(_)
     ) {
         Vec::new()
     } else {

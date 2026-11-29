@@ -8,6 +8,7 @@ enum Recovery {
     Control(crate::Flow),
     Command,
     Input,
+    ArithmeticWord,
     Line,
     Exit,
 }
@@ -62,6 +63,18 @@ impl Error {
         }
     }
 
+    pub(crate) fn arithmetic_word(message: &'static str, session: &Session) -> Self {
+        Self {
+            recovery: Recovery::ArithmeticWord,
+            status: if session.posix && !session.interactive && session.command_string {
+                127
+            } else {
+                1
+            },
+            ..Self::discard(message)
+        }
+    }
+
     pub fn readonly(name: &str) -> Self {
         Self::discard(format!("{name}: readonly variable"))
     }
@@ -71,6 +84,7 @@ impl Error {
             message: "".into(),
             status: match flow {
                 crate::Flow::Unwind(n)
+                | crate::Flow::NextInput(n)
                 | crate::Flow::Discard(n)
                 | crate::Flow::Exit(n)
                 | crate::Flow::Break(_, n) => n,
@@ -112,6 +126,15 @@ impl Error {
             {
                 crate::Flow::Exit(self.status)
             }
+            Recovery::ArithmeticWord if session.posix && !session.interactive => {
+                if session.traps.in_exit_action() {
+                    // Abort the rest of EXIT cleanup without replacing the saved status.
+                    crate::Flow::Unwind(self.status)
+                } else {
+                    crate::Flow::Exit(self.status)
+                }
+            }
+            Recovery::ArithmeticWord => crate::input::discard_input(session, self.status),
             Recovery::Line | Recovery::Input => crate::Flow::Discard(self.status),
             Recovery::Exit if !session.interactive => crate::Flow::Exit(self.status),
             Recovery::Exit => crate::Flow::Discard(self.status),
@@ -695,6 +718,9 @@ impl<'a> Expansion<'a> {
                     }
                 }
             }
+        }
+        if glob {
+            self.session.refresh_referenced_globignore();
         }
         word.append_fields(
             &|name| self.lookup(name),

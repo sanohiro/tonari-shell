@@ -8,9 +8,33 @@ use crate::execute::fd::PrivateFile;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::FileExt;
 
 use crate::{Flow, Session, execute_program, parser};
+
+thread_local! {
+    // GNU's string reader maps DISCARD to failure. A compound child installs
+    // its own recovery point, while a simple function stage inherits its caller's.
+    static STRING_READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn enter_string_reader() -> crate::ScopedCell<bool> {
+    crate::ScopedCell::enter(&STRING_READER, true)
+}
+
+pub(crate) fn enter_compound_child() {
+    STRING_READER.set(false);
+}
+
+pub(crate) fn discard_input(session: &Session, status: u8) -> Flow {
+    if STRING_READER.get() {
+        if session.subshell_depth != 0 {
+            return Flow::Unwind(1);
+        }
+        Flow::NextInput(1)
+    } else {
+        Flow::NextInput(status)
+    }
+}
 
 // Append at most one read to an already reserved buffer.
 pub(crate) fn read_spare(file: &File, output: &mut Vec<u8>, limit: usize) -> io::Result<usize> {
@@ -91,38 +115,38 @@ pub fn file_script(
         );
     }
     // A sourced /dev/fd on Darwin can share a seek position with its caller.
-    // Pread shortcuts start at zero; let the stream reader use any other offset.
+    // The whole-file readers start at zero; stream from any other offset.
     let metadata =
         metadata.filter(|_| !session.verbose && file.stream_position().is_ok_and(|pos| pos == 0));
     if let Some(meta) = &metadata
         && meta.is_file()
-        && (session.source_depth > 0 && meta.len() < 128 * 1024
+        && (session.source_depth > 0 && (1..128 * 1024).contains(&meta.len())
             || check && (8192..=1024 * 1024).contains(&meta.len()))
     {
         // This regular script starts at offset zero. Read one byte beyond
         // the advertised length so a changed file still takes the stream path.
         let len = meta.len() as usize;
-        let mut small = [0; 4096];
-        let mut large;
-        let bytes = if len < small.len() {
-            &mut small[..=len]
-        } else {
-            large = vec![0; len + 1];
-            &mut large[..]
-        };
-        if let Ok(n) = file.read_at(bytes, 0)
+        // The text stays borrowed while the sourced file runs. A buffer sized
+        // for the file avoids retaining a fixed stack array in every caller.
+        let mut bytes = Vec::with_capacity(len + 1);
+        if let Ok(n) = read_spare(&file, &mut bytes, len + 1)
             && n == len
-            && len != 0
+            && n != 0
         {
-            if executable_header(&bytes[..n]) {
+            if executable_header(&bytes) {
+                let _ = file.rewind();
                 return error("cannot execute binary file", 126);
             }
-            if let Ok(source) = std::str::from_utf8(&bytes[..n])
-                && file.seek(io::SeekFrom::Start(n as u64)).is_ok()
-            {
+            if let Ok(source) = std::str::from_utf8(&bytes) {
+                // read_spare has already advanced the shared open file offset.
                 drop(file);
                 return text(session, source, status, false, check, None);
             }
+        }
+        // The file changed, a read failed or text needs the stream decoder.
+        // Replay the bytes from the same position as the original reader.
+        if let Err(e) = file.rewind() {
+            return error(e, 1);
         }
     }
     if let Some(meta) = &metadata
@@ -141,9 +165,8 @@ pub fn file_script(
         } else {
             let result = execute_program(session, program, status, false);
             session.command_number += usize::from(session.source_depth == 0);
-            match result {
+            match result.finish_input_unit() {
                 Flow::Unwind(code) if session.source_depth == 0 => Flow::Continue(code),
-                Flow::Discard(code) => Flow::Continue(code),
                 flow => flow,
             }
         };
@@ -808,9 +831,9 @@ fn run(
                 if session.onecmd && session.source_depth == 0 && session.function_depth == 0 {
                     return flow;
                 }
-                match flow {
+                match flow.finish_input_unit() {
                     Flow::Unwind(code) if session.source_depth == 0 => state.record(code),
-                    Flow::Discard(code) | Flow::Continue(code) => state.record(code),
+                    Flow::Continue(code) => state.record(code),
                     other => return other,
                 }
             }
@@ -834,6 +857,7 @@ pub fn text(
     check: bool,
     eval_line: Option<usize>,
 ) -> Flow {
+    let _reader = enter_string_reader();
     let first_line = eval_line.unwrap_or(1);
     if !session.verbose
         && !session.history_enabled
@@ -848,10 +872,7 @@ pub fn text(
         } else {
             let result = execute_program(session, program, status, tail);
             session.command_number += usize::from(tail && !session.interactive);
-            match result {
-                Flow::Discard(code) => Flow::Continue(code),
-                flow => flow,
-            }
+            result.finish_input_unit()
         };
     }
     let mut start = 0;
@@ -925,7 +946,15 @@ pub fn text(
         }
         let probe = new_command && !last && !session.verbose && !expand_history;
         let parse = |session: &mut Session, unit: &str, eof| {
-            if eval_line.is_some() {
+            // A one-line sourced file has the same complete parser input on each
+            // visit. The eval cache keys the bytes, line and active read options.
+            if eval_line.is_some()
+                || (session.source_depth != 0
+                    && start == 0
+                    && last
+                    && line_number == first_line
+                    && !session.reads_aliases())
+            {
                 eval::parse(session, unit, eof, base_line)
             } else {
                 parser::session_source_at(unit, eof, session, base_line).map(eval::Program::Fresh)
@@ -999,8 +1028,8 @@ pub fn text(
                 if remember {
                     session.finish_history_line();
                 }
-                match flow {
-                    Flow::Discard(code) | Flow::Continue(code) => state.record(code),
+                match flow.finish_input_unit() {
+                    Flow::Continue(code) => state.record(code),
                     other => return other,
                 }
             }

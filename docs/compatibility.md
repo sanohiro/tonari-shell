@@ -1,5 +1,17 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## Nested evaluation and active shell settings / 入れ子実行と特殊変数
+
+The operating system's stack limit governs the native stack. Tonari can allocate additional evaluator stacks on the same thread, in guarded 2 MiB segments up to 128 MiB of extra writable address space per active call chain. Physical memory is committed as pages are touched. The shell reports an evaluation error if it reaches this budget or cannot allocate a segment. Actual supported depth depends on the work in each frame. An explicit positive `FUNCNEST` still limits function nesting. Grammar, arithmetic and native regex work retain their own guards.
+
+OS のスタック上限は元のスタックに適用される。深いシェル実行には、同じスレッド上で必要な分だけ保護ページ付きの領域を追加する。追加領域は最大 128 MiB で、確保できない場合は評価エラーを返す。`FUNCNEST` に指定した上限は引き続き有効。関数、eval、source の混在と、各呼び出しから戻った後の結果は回帰試験で検証する。[Nesting checks](../tests/review_nesting.py)
+
+When `GLOBIGNORE` is a nameref, the next glob uses its current target text. An unchanged value preserves an explicit `dotglob` selection. With `pat=src; declare -n GLOBIGNORE=pat; pat=lib`, GNU Bash 5.3.20 continues filtering `src`. Tonari filters `lib`. Adding only the readonly or export attribute preserves the user's option selection. 名前参照の参照先を直接書き換えてもファイル展開に反映する。属性だけを変更したときは手動で選んだ `dotglob` を維持する。
+
+When the last `GLOBIGNORE` element is removed through a nameref, Tonari stops filtering the matching filenames and restores the normal dotfile rule. GNU Bash 5.3.20 can report that the element is absent while still hiding the previously ignored file. 同じ変数を名前参照から更新しても、実際のファイル名展開には現在の有効値を反映する。[State tests](../tests/review_r3_state.py)
+
+If redefining a readonly function triggers an ERR trap, Tonari reports the failing definition in `BASH_COMMAND` and its physical source line in `LINENO`. GNU Bash 5.3.20 can report the command from the preceding pipeline. ERR トラップで障害を起こした定義とその行を確認できるようにする。[Definition regression](../tests/shell.py)
+
 ## Source lines, temporary bindings and character matching / 行番号・一時代入・文字照合
 
 Tonari reports the physical line of a command inside a dollar substitution. For a command string whose first line is `echo "$(`, second line is `echo $LINENO`, and third line is `)"`, Tonari prints 2. GNU Bash 5.3.20 prints 1. A temporary scalar assignment stays local to the command, including arithmetic writes through that temporary binding. After `x=0; x=5 k=$((x++)) env >/dev/null`, Tonari reads 0 from the outer `x` and GNU Bash 5.3.20 reads 6.

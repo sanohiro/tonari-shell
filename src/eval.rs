@@ -28,6 +28,11 @@ fn run_statements<'a>(
     replace_last: bool,
     literals: &mut [Option<Box<execute::PreparedCommand>>],
 ) -> Flow {
+    if crate::stack::needs_segment() {
+        return crate::stack::on_segment(|| {
+            run_statements(session, iter, status, replace_last, literals)
+        });
+    }
     let mut literals = literals.iter_mut();
     let mut statements = iter.peekable();
     while let Some(statement) = statements.next() {
@@ -43,6 +48,7 @@ fn run_statements<'a>(
             session.jobs.poll();
             session.jobs.report_changes(session.posix);
         }
+        session.refresh_referenced_globignore();
         if !session.shopt.globasciiranges {
             crate::pattern::sync_ranges(session);
         }
@@ -157,6 +163,7 @@ fn reports_failure(command: &Command) -> bool {
         Command::LiteralAssignment(..)
         | Command::Scalar(_)
         | Command::Subshell(_)
+        | Command::Function { .. }
         | Command::Test(_)
         | Command::Arithmetic(_) => true,
         _ => false,
@@ -351,6 +358,7 @@ fn execution_error(error: std::io::Error) -> Flow {
 
 fn single_status(session: &mut Session, flow: &Flow) {
     if let Flow::Discard(code)
+    | Flow::NextInput(code)
     | Flow::Unwind(code)
     | Flow::Continue(code)
     | Flow::Exit(code)
@@ -798,7 +806,7 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
                 if let Some(reason) = posix_function_error(&name) {
                     diagnostic!("{name}: {reason}");
                     return if session.interactive {
-                        Flow::Continue(2)
+                        crate::input::discard_input(session, 2)
                     } else {
                         Flow::Exit(2)
                     };

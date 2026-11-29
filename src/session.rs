@@ -74,6 +74,79 @@ enum BindingOrigin {
     LocalFromPrefix,
 }
 
+// These shell options follow the visible binding on assignment, shadowing,
+// restoration and unset. Other special parameters perform one-time actions.
+#[derive(Clone, Copy)]
+enum BindingSetting {
+    GlobIgnore,
+    IgnoreEof,
+    Posix,
+    Compatibility,
+}
+
+#[derive(Clone)]
+struct ReferencedGlobIgnore {
+    value: Option<String>,
+}
+
+impl BindingSetting {
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "GLOBIGNORE" => Some(Self::GlobIgnore),
+            "IGNOREEOF" | "ignoreeof" => Some(Self::IgnoreEof),
+            "POSIXLY_CORRECT" => Some(Self::Posix),
+            "BASH_COMPAT" => Some(Self::Compatibility),
+            _ => None,
+        }
+    }
+
+    fn refresh(self, session: &mut Session, name: &str) {
+        if let Self::GlobIgnore = self
+            && let Some(var) = session.variables.get(name)
+            && !var.nameref
+        {
+            let value = var
+                .elements
+                .as_deref()
+                .map_or(var.value.as_deref(), |a| a.get(&0));
+            session.shopt.glob.set_ignore(value);
+            session.referenced_globignore = None;
+            return;
+        }
+        let target = session.reference_name(name).ok();
+        let array = target
+            .as_deref()
+            .and_then(|s| session.variables.get(s))
+            .is_some_and(|v| v.elements.is_some());
+        let value = session.get(name);
+        self.apply(session, value.as_deref(), array);
+        if let Self::GlobIgnore = self
+            && session.is_nameref(name)
+        {
+            session.referenced_globignore = Some(Box::new(ReferencedGlobIgnore { value }));
+        }
+    }
+
+    fn apply(self, session: &mut Session, value: Option<&str>, array: bool) {
+        let value = match (self, array) {
+            // An array binding is present even when index zero is absent.
+            // Only a scalar selects a numeric compatibility level or EOF limit.
+            (Self::Posix | Self::IgnoreEof, true) => Some(""),
+            (Self::Compatibility, true) => None,
+            _ => value,
+        };
+        match self {
+            Self::GlobIgnore => {
+                session.shopt.glob.set_ignore(value);
+                session.referenced_globignore = None;
+            }
+            Self::IgnoreEof => session.set_eof_variable(value),
+            Self::Posix => session.apply_posix_mode(value.is_some()),
+            Self::Compatibility => session.apply_compat(value.unwrap_or("")),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct Variable {
     // A binding keeps its name in saved scopes. The process environment is
@@ -327,6 +400,7 @@ pub struct Session {
     argv0_unset: bool,
     word_breaks_unset: bool,
     has_namerefs: bool,
+    referenced_globignore: Option<Box<ReferencedGlobIgnore>>,
     reference_depth: std::cell::Cell<u8>,
     opt_offset: usize,
     logical_cwd: std::cell::OnceCell<PathBuf>,
@@ -964,6 +1038,12 @@ impl Session {
         value
     }
 
+    pub(crate) fn bad_read_subscript(&self, target: impl std::fmt::Display) {
+        if self.dynamic.explicit_read() {
+            diagnostic!("{target}: bad array subscript");
+        }
+    }
+
     pub fn get(&self, name: &str) -> Option<String> {
         if name == "_" {
             return self
@@ -1006,7 +1086,7 @@ impl Session {
                 .resolve_index(base, index)
                 .map_err(|error| {
                     if error == crate::session::SUBSCRIPT_RANGE {
-                        diagnostic!("{base}: bad array subscript");
+                        self.bad_read_subscript(base);
                     }
                 })
                 .ok()?;
@@ -1040,6 +1120,9 @@ impl Session {
     }
 
     fn inherited_value(&self, name: &str) -> Option<String> {
+        if Self::listed_dynamic_text(name) && self.dynamic.withhold_implicit_read() {
+            return None;
+        }
         match name {
             "BASH_EXECUTION_STRING" if self.execution_string.is_some() => {
                 self.execution_string.as_deref().cloned()
@@ -1198,17 +1281,12 @@ impl Session {
                 | "BASH_ARGC"
                 | "BASH_ARGV"
                 | "BASH_XTRACEFD"
-                | "GLOBIGNORE"
-                | "IGNOREEOF"
-                | "ignoreeof"
-                | "POSIXLY_CORRECT"
-                | "BASH_COMPAT"
                 | "HISTSIZE"
                 | "HISTFILESIZE"
                 | "OPTIND"
                 | "PATH"
                 | "PIPESTATUS"
-        )
+        ) && BindingSetting::named(name).is_none()
     }
 
     pub(crate) fn capture_local(&self, name: &str) -> bool {
@@ -1277,18 +1355,39 @@ impl Session {
     fn apply_variable_effects(&mut self, name: &str, value: &str) {
         match name {
             "HISTSIZE" | "HISTFILESIZE" => self.apply_history_limit(name, value),
-            "BASH_COMPAT" => self.apply_compat(value),
-            "POSIXLY_CORRECT" => self.apply_posix_mode(true),
             "OPTIND" => self.opt_offset = 0,
-            "IGNOREEOF" | "ignoreeof" => self.set_eof_variable(Some(value)),
             "BASH_XTRACEFD"
                 if !value.is_empty() && crate::execute::trace_descriptor(value).is_none() =>
             {
                 diagnostic!("BASH_XTRACEFD: {value}: invalid value for trace file descriptor");
             }
-            "GLOBIGNORE" => self.shopt.glob.set_ignore(Some(value)),
             "PATH" => self.hashes.clear(),
             _ => {}
+        }
+    }
+
+    fn refresh_binding_setting(&mut self, name: &str) {
+        if let Some(setting) = BindingSetting::named(name) {
+            setting.refresh(self, name);
+        }
+    }
+
+    pub(crate) fn refresh_referenced_globignore(&mut self) {
+        if let Some(mut previous) = self.referenced_globignore.take() {
+            self.observe_globignore_reference(&mut previous);
+            self.referenced_globignore = Some(previous);
+        }
+    }
+
+    #[cold]
+    fn observe_globignore_reference(&mut self, previous: &mut ReferencedGlobIgnore) {
+        // Subscripts can reach a dynamic value through other arithmetic
+        // variables or a nameref. Preserve the last explicit sample in that case.
+        if let Some(value) = self.dynamic.passive_lookup(|| self.get("GLOBIGNORE"))
+            && value != previous.value
+        {
+            self.shopt.glob.set_ignore(value.as_deref());
+            previous.value = value;
         }
     }
 
@@ -1359,6 +1458,7 @@ impl Session {
             }
             var.declared = true;
             var.exported |= self.allexport;
+            self.refresh_binding_setting(name);
             return;
         }
         let exported = self.allexport || self.is_exported(name);
@@ -1373,6 +1473,7 @@ impl Session {
                 ..Variable::default()
             },
         );
+        self.refresh_binding_setting(name);
     }
 
     // An existing plain arithmetic variable can keep the decimal string's
@@ -1685,6 +1786,13 @@ impl Session {
             let case = self.variables.get(&name).and_then(|v| v.letter_case);
             let value = self.convert_case(value, case);
             self.apply_variable_effects(&name, &value);
+            if let Some(setting) = BindingSetting::named(&name) {
+                let array = self
+                    .variables
+                    .get(&name)
+                    .is_some_and(|v| v.elements.is_some());
+                setting.apply(self, Some(&value), array);
+            }
             if name == "BASH_ARGV0" && !self.argv0_unset {
                 self.arg0.clone_from(&value);
             }
@@ -1722,6 +1830,9 @@ impl Session {
                 saved.opt_offset.get_or_insert(self.opt_offset);
             }
             self.apply_variable_effects(name, value);
+            if let Some(setting) = BindingSetting::named(name) {
+                setting.apply(self, Some(value), false);
+            }
             let original = self.variables.insert(
                 name.clone(),
                 Variable {
@@ -1741,82 +1852,41 @@ impl Session {
         if let Some(offset) = bindings.opt_offset {
             self.opt_offset = offset;
         }
-        if bindings
-            .variables
-            .keys()
-            .all(|name| Self::ordinary_assignment(name))
-        {
-            for (name, original) in bindings.variables {
-                self.restore_binding(name, original);
+        // Restore the entire scope before resolving a setting. Its nameref
+        // target can be another local in this same frame.
+        let mut changed = Vec::new();
+        for (name, original) in bindings.variables {
+            if !Self::ordinary_assignment(&name) {
+                changed.push(name.clone());
             }
-            return;
+            self.restore_binding(name, original);
         }
-        // Special bindings can change shell options. Keep their original order,
-        // including when both IGNOREEOF and its lowercase alias leave scope.
-        let mut sorted: Vec<_> = bindings.variables.into_iter().collect();
-        sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        for (name, original) in sorted {
-            if name == "BASH_COMPAT" {
-                let inherited;
-                let value = if let Some(v) = &original {
-                    v.value.as_deref()
-                } else {
-                    inherited = std::env::var("BASH_COMPAT").ok();
-                    inherited.as_deref()
-                };
-                self.apply_compat(value.unwrap_or(""));
-            }
-            if name == "POSIXLY_CORRECT" {
-                let enabled = original.as_ref().map_or_else(
-                    || std::env::var_os("POSIXLY_CORRECT").is_some(),
-                    |v| v.value.is_some(),
-                );
-                self.apply_posix_mode(enabled);
-                if let Some(old) = bindings.posix_settings {
+        // Both spellings of IGNOREEOF can leave scope together.
+        changed.sort_unstable();
+        for name in changed {
+            if let Some(setting) = BindingSetting::named(&name) {
+                setting.refresh(self, &name);
+                if let BindingSetting::Posix = setting
+                    && let Some(old) = bindings.posix_settings
+                {
                     self.shopt.expand_aliases = old.expand_aliases;
                     self.shopt.inherit_errexit = old.inherit_errexit;
                     self.shopt.interactive_comments = old.interactive_comments;
                     self.shopt.shift_verbose = old.shift_verbose;
                     self.shopt.sourcepath = old.sourcepath;
                 }
-            }
-            if matches!(name.as_str(), "IGNOREEOF" | "ignoreeof") {
-                let inherited;
-                let previous = if let Some(var) = &original {
-                    var.value.as_deref()
-                } else {
-                    inherited = std::env::var(&name).ok();
-                    inherited.as_deref()
-                };
-                self.set_eof_variable(previous);
-            }
-            if name == "GLOBIGNORE" {
-                let inherited;
-                let value = if let Some(var) = &original {
-                    var.value.as_deref()
-                } else {
-                    inherited = std::env::var("GLOBIGNORE").ok();
-                    inherited.as_deref()
-                };
-                self.shopt.glob.set_ignore(value);
+                continue;
             }
             if matches!(name.as_str(), "HISTSIZE" | "HISTFILESIZE") {
-                let value = original
-                    .as_ref()
-                    .and_then(|v| v.value.as_deref())
-                    .map(Cow::Borrowed)
-                    .or_else(|| {
-                        original
-                            .is_none()
-                            .then(|| std::env::var(&name).ok().map(Cow::Owned))
-                            .flatten()
-                    });
+                let value = self
+                    .variables
+                    .get(&name)
+                    .map_or_else(|| std::env::var(&name).ok(), |v| v.value.clone());
                 self.apply_history_limit(&name, value.as_deref().unwrap_or(""));
             }
             if name == "PATH" {
                 self.hashes.clear();
             }
-            self.restore_binding(name, original);
         }
     }
 

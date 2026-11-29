@@ -68,6 +68,52 @@ CASES = {
     "subshell-counter": 'BASH_SUBSHELL=5; (echo "$BASH_SUBSHELL"); echo "$BASH_SUBSHELL"; unset BASH_SUBSHELL; BASH_SUBSHELL=9; (echo "$BASH_SUBSHELL")',
     "clock-assignment": 'BASHPID=4242; [[ $BASHPID == $$ ]]; echo "$?"; unset BASHPID; BASHPID=word; echo "$BASHPID"',
     "option-restore": 'BASH_COMPAT=4.2; g(){ unset BASH_COMPAT; }; f(){ local BASH_COMPAT=4.3; g; shopt -p compat42 compat43; }; f',
+    "glob-binding": """
+        cd patterns
+        declare -a GLOBIGNORE=('*.o')
+        show(){ echo *; }
+        show
+        f(){ local GLOBIGNORE='*.c'; declare -ga GLOBIGNORE=('*.h'); show; }
+        f; show
+        declare -n filter=GLOBIGNORE
+        filter=('*.c'); show
+        unset 'GLOBIGNORE[0]'; show
+        GLOBIGNORE=('*.o'); GLOBIGNORE=(''); show
+        GLOBIGNORE=(); show
+        unset GLOBIGNORE
+        declare -A GLOBIGNORE=([0]='*.o'); show
+        GLOBIGNORE[0]='*.h'; show
+        unset 'GLOBIGNORE[0]'; show
+        unset GLOBIGNORE
+        pattern='*.o'; declare -n GLOBIGNORE=pattern
+        scoped(){ local pattern='*.c'; local GLOBIGNORE='*.h'; show; }
+        scoped; show""",
+    "option-binding": """
+        declare -a IGNOREEOF=([2]=3)
+        f(){ local IGNOREEOF; shopt -po ignoreeof; }
+        shopt -po ignoreeof; f; shopt -po ignoreeof
+        declare -a POSIXLY_CORRECT=()
+        shopt -po posix; unset POSIXLY_CORRECT; shopt -po posix
+        BASH_COMPAT=42; declare -a BASH_COMPAT; shopt -p compat42""",
+    "setting-attributes": """
+        for mode in '' posix; do (
+            if [[ $mode = posix ]]; then set -o posix; fi
+            for command in 'readonly' 'export' 'readonly -a' 'export -a' 'declare' 'declare -r'; do (
+                GLOBIGNORE=foo; shopt -u dotglob; $command GLOBIGNORE; shopt -p dotglob
+            ); (
+                unset GLOBIGNORE; shopt -s dotglob; $command GLOBIGNORE; shopt -p dotglob
+            ); done
+        ); done
+        (set -o posix; shopt -u expand_aliases; readonly POSIXLY_CORRECT; shopt -p expand_aliases)
+        (ignoreeof=4; unset IGNOREEOF; readonly ignoreeof; shopt -po ignoreeof)
+        (hash ls; readonly PATH; hash -t ls)
+        (declare -a POSIXLY_CORRECT=([2]=x); set -o posix; declare -p POSIXLY_CORRECT
+         set +o posix; echo "${POSIXLY_CORRECT[2]-absent}")""",
+    "unset-glob-nameref": """
+        cd patterns
+        a=('*.o'); declare -n middle='a[0]'; declare -n GLOBIGNORE=middle
+        unset GLOBIGNORE; echo "${a[0]-absent}"; echo *
+        unset -n GLOBIGNORE; shopt -s dotglob; echo *""",
     "array-path-element": 'hash ls; PATH[0]=/usr/bin; hash -t ls 2>/dev/null; echo $?; command -v ls; echo $?',
     "help-wrappers": 'builtin --help >/dev/null; echo $?; command --help >/dev/null; echo $?; builtin let --help >/dev/null; echo "$?:${help-u}"',
     "initial-pipeline": 'declare -p PIPESTATUS 2>/dev/null; echo $?; declare -p PIPESTATUS',
@@ -134,6 +180,10 @@ def main():
         root = Path(folder)
         (root / "local.sh").write_text("local v=inside\n")
         (root / "rows").write_text("one two\nnext\n")
+        patterns = root / "patterns"
+        patterns.mkdir()
+        for name in (".config", "main.c", "main.h", "main.o"):
+            (patterns / name).touch()
         env = dict(HOME=folder, TMPDIR=folder, HISTFILE="/dev/null", PATH="/usr/bin:/bin",
                    TERM="dumb", LC_CTYPE="C", LC_COLLATE="C", LC_MESSAGES="C", LANG="C", IMPORTED="base")
         def execute(shell, source):
@@ -152,6 +202,48 @@ def main():
                 continue
             assert (result.returncode, result.stdout) == (reference.returncode, reference.stdout), (
                 name, reference.stdout, result.stdout, result.stderr)
+        # Removing the filter through a reference must also expose the file.
+        # GNU Bash 5.3.20 leaves the old pattern active after clearing index zero.
+        indirect = execute(current, """cd patterns; GLOBIGNORE=('*.o')
+            declare -n filter=GLOBIGNORE; unset 'filter[0]'
+            echo "${GLOBIGNORE[0]-absent}"; echo *""")
+        assert (indirect.returncode, indirect.stdout) == (0, b"absent\nmain.c main.h main.o\n"), indirect
+        live_filter = execute(current, """cd patterns
+            patterns=('*.o' '*.h'); i=0
+            declare -n selected='patterns[i]'; declare -n GLOBIGNORE=selected
+            echo *; shopt -u dotglob; echo *
+            i=1; echo *; patterns[1]='*.c'; echo *
+            declare -n selected='patterns[0]'; echo *
+            unset patterns; echo *; shopt -p dotglob
+            unset -n GLOBIGNORE; shopt -s dotglob; echo *""")
+        assert (live_filter.returncode, live_filter.stdout.splitlines()) == (0, [
+            b".config main.c main.h", b"main.c main.h", b".config main.c main.o",
+            b".config main.h main.o", b".config main.c main.h", b"main.c main.h main.o",
+            b"shopt -u dotglob", b".config main.c main.h main.o",
+        ]), live_filter
+        for index in ("b[]", "b[-1]", "b[@]"):
+            setup = f"a=(foo bar); i='{index}'; declare -n GLOBIGNORE='a[i]'; "
+            direct = execute(current, setup + "echo done")
+            extra = execute(current, setup + ":; :; printf %s * >/dev/null; echo done")
+            assert direct.stderr.count(b"bad array subscript") == 1, (index, direct)
+            assert (extra.returncode, extra.stdout, extra.stderr) == (0, b"done\n", direct.stderr), (index, extra)
+        # Invalid arithmetic names still yield the ordinary index-zero fallback.
+        # Polling suppresses the warning but must install the computed filter.
+        fallback = execute(current, """cd patterns
+            a=(main.c main.o); i=1; declare -n GLOBIGNORE='a[i]'
+            i='b[]'; echo "$GLOBIGNORE"; echo *; :; echo *""")
+        assert fallback.returncode == 0 and fallback.stdout == (
+            b"main.c\n.config main.h main.o\n.config main.h main.o\n"
+        ), fallback
+        assert fallback.stderr.count(b"bad array subscript") == 1, fallback
+        for target in ("RANDOM", "a[RANDOM%2]", "a[i%2]", "a[r%2]", "nested"):
+            sample = ("RANDOM=42; a=(foo bar); i=RANDOM; declare -n r=i; "
+                      f"declare -n nested='a[r%2]'; declare -n GLOBIGNORE='{target}'; ")
+            for shell in (current, bash):
+                direct = execute(shell, sample + 'echo "$RANDOM $RANDOM"')
+                extra = execute(shell, sample + 'x=plain; :; :; printf %s * >/dev/null; echo "$RANDOM $RANDOM"')
+                assert direct.returncode == extra.returncode == 0, (target, direct, extra)
+                assert extra.stdout == direct.stdout and direct.stdout.split()[0].isdigit(), (target, direct, extra)
         for shell in (current, bash):
             for fd in (0, 7):
                 probe = execute(shell, f"read -u{fd} bad-name {fd}<&-")
@@ -207,6 +299,11 @@ def main():
                         f'for ((i=0;i<{n};i++)); do printf -v "v$i" %s "$i"; done; '
                         'a=outer; for ((j=0;j<100;j++)); do x=$(printf -v "a[0]" %s inner); done; '
                         'echo "$a:$x"', b"outer:\n")
+            for name in ("filter", "GLOBIGNORE"):
+                measure(f"local-{name}", 2000,
+                        f"{name}='*.o'; f(){{ local {name}='*.h'; }}; "
+                        f'for ((i=0;i<2000;i++)); do f; done; echo "${name}"',
+                        b"*.o\n")
 
 
 if __name__ == "__main__":

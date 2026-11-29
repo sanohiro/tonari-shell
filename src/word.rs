@@ -709,8 +709,12 @@ impl Word {
                 Part::Arithmetic { expression, quoted } => {
                     let value = match expression.compiled(env, true) {
                         Some(Ok(n)) => n,
-                        Some(Err(e)) => return Err(e.error(expression, env.session, true)),
-                        None => env.arithmetic(expression)?,
+                        Some(Err(e)) => return Err(e.word_error(expression, env.session)),
+                        None => {
+                            let text = env.arithmetic_text(expression)?;
+                            crate::arithmetic::with_variables(&text, env)
+                                .map_err(|e| e.word_error(&text, env.session))?
+                        }
                     };
                     *part = literal(value.to_string(), *quoted);
                 }

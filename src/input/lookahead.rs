@@ -32,6 +32,8 @@ pub(super) fn whole_group(
     }
 }
 
+// Keep the 4 KiB probe off the stack of a running sourced file.
+#[inline(never)]
 pub(super) fn file_group(
     session: &Session,
     file: &File,

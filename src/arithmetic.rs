@@ -37,6 +37,16 @@ impl Failure {
         }
     }
 
+    pub(crate) fn word_error(self, expression: &str, session: &Session) -> crate::expansion::Error {
+        let (text, message) = match self {
+            Self::Message(message) => (None, message),
+            Self::Value(value, message) => (Some(value), message),
+            other => return other.error(expression, session, true),
+        };
+        crate::expansion::Error::arithmetic_word(message, session)
+            .in_expression(text.as_deref().unwrap_or(expression).trim())
+    }
+
     pub(crate) fn error(
         self,
         expression: &str,
@@ -812,7 +822,9 @@ fn element_name<'a>(
     expanded: bool,
 ) -> Evaluation<Target<'a>> {
     if index.is_empty() {
-        diagnostic!("{base}[]: bad array subscript");
+        variables
+            .session()
+            .bad_read_subscript(format_args!("{base}[]"));
         return Ok(Target::Unavailable);
     }
     if variables.is_associative(base) {
@@ -820,7 +832,9 @@ fn element_name<'a>(
         return Ok(Target::Key(base, key));
     }
     if matches!(index, "@" | "*") {
-        diagnostic!("{base}[{index}]: bad array subscript");
+        variables
+            .session()
+            .bad_read_subscript(format_args!("{base}[{index}]"));
         return Ok(Target::Unavailable);
     }
     let result = if expanded {

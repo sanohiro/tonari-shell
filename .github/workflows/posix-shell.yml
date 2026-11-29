@@ -70,6 +70,7 @@ jobs:
               python3 "$suite" "$PWD/bin/tonari" "$reference"
             done
             python3 tests/review_r3_runtime.py "$PWD/bin/tonari" -q
+            python3 tests/review_nesting.py "$PWD/bin/tonari" "$reference"
           fi
           python3 tests/compat/source_review.py "$reference" bin/tonari --runs 0
 
@@ -97,6 +98,7 @@ jobs:
             python3 "$suite" "$shell" "$reference"
           done
           python3 tests/review_r3_runtime.py "$shell" -q
+          python3 tests/review_nesting.py "$shell" "$reference"
 
 
   compare:

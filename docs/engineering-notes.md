@@ -1,5 +1,15 @@
 # Engineering notes / 開発知見
 
+## Recurring findings across audit rounds / 複数回の監査で残った原因
+
+R1 JOB-01/JOB-02, R2 BOOT-01 and R3 EXEC-16/JOB-05 describe successive stages of the same limitation. Earlier guards stopped evaluation before the OS stack ran out. Reducing a Rust frame bought more calls, but every nested program still pinned all of its callers on the original thread stack. Follow the complete path from the input reader through the cached or parsed evaluator to the next reader. The shared program executor can now switch to a guarded mapping on the same thread. A small sourced file holds a buffer sized for its bytes during execution. Shell variables, process identity, signal state and Rust destructors follow ordinary function returns. The tests also verify the work performed after each nested call returns. [Nesting contract and measurements](../tests/review_nesting.py)
+
+これまでのガードは異常終了を防いだが、関数のフレームを小さくしても、すべての呼び出しを元の OS スタックに積む構造は残っていた。今回、解析済みの関数・文字列の eval・ファイル入力が合流する実行器で、必要時だけ同じスレッドの別のスタック領域を使う。戻る途中の加算、ローカル変数、位置引数、子シェルの PID、外部コマンドの終了までを検査する。
+
+R1 VAR-39/XREF-05, R2 BLT-35 and R3 VAR-10/11/38 reached one rule through different commands. A setting derived from a variable must reflect the active binding after declaration, element mutation, unset or scope restoration. The state tests exercise real filename expansion, POSIX mode and EOF handling through these entries. History had a comparable split between the shared journal and in-memory entries from a custom or imported history file. Exercise another key on the same prefix, a redraw, a direction change and an edit to the underlying history. [State witnesses](../tests/review_r3_state.py) · [History measurements](../tools/bench_history.py)
+
+特殊変数は直接代入だけでなく、配列宣言、参照経由の削除、関数からの復帰でも有効値が変わる。変数の表示と実際のファイル展開を両方調べる。履歴は共有ジャーナルで速くても、取り込んだ履歴では一打ごとに同じ範囲を調べ直していた。新しい入力・再描画・履歴更新を個別に確認する。
+
 ## Third external review of input ownership and shell state / 第3回外部レビュー
 
 The four ledgers account for the 383 Claude headings and 202 Gemini headings reviewed against ee9287c. Gemini's source files contain 141 bug and 61 performance IDs. Several IDs describe the same defect. On an Apple M1 the GNU Bash 5.3.20 feature inventory exercised 1,438 entries against both releases. It found two additional regressions. POSIX mode had retained quotes in a here-document backquote, and a first-command set listing assumed PIPESTATUS already existed. A pipeline's final stage masked the latter failure. The corrected release preserved every previous inventory verdict or improved it. Eleven newly discoverable Readline interfaces have separate PTY witnesses for the supported operations.

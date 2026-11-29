@@ -187,6 +187,7 @@ fn sourced(
         diagnostic!("source nesting limit exceeded");
         return Flow::Unwind(1);
     }
+    let _reader = crate::input::enter_string_reader();
     let old = (!args.is_empty())
         .then(|| std::mem::replace(&mut session.positional, Vec::from(args).into_iter()));
     let outer_set_args = std::mem::take(&mut session.source_set_args);

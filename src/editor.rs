@@ -833,9 +833,12 @@ pub fn line(
             && !text.is_empty();
         let hint = if show_hint {
             history
-                .suggestion(session.history_lines(), &text, view != View::Unread, || {
-                    false
-                })
+                .suggestion(
+                    session.history.as_deref(),
+                    &text,
+                    view != View::Unread,
+                    || false,
+                )
                 .unwrap_or_default()
         } else {
             ""
@@ -921,7 +924,7 @@ pub fn line(
                 && history.ensure(session, &mut view, false, &input_ready)
             {
                 if let Some(hint) =
-                    history.suggestion(session.history_lines(), &text, true, || !input_ready())
+                    history.suggestion(session.history.as_deref(), &text, true, || !input_ready())
                 {
                     screen.draw(visible_prompt, &text, cursor, hint)?;
                 } else if let Some(hint) =
@@ -1046,7 +1049,7 @@ pub fn line(
             edit.undo.boundary();
         }
         let history_position = recall.position();
-        if !matches!(
+        let history_navigation = matches!(
             action,
             Action::Up
                 | Action::Down
@@ -1055,7 +1058,9 @@ pub fn line(
                 | Action::LastHistory
                 | Action::PrefixUp
                 | Action::PrefixDown
-        ) {
+        ) || session.bindings.map == Keymap::Command
+            && vi.is_count_key(action, first);
+        if !history_navigation {
             recall.edited(session.history_lines().len());
         }
         let action = match action {

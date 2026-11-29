@@ -1,5 +1,26 @@
 # Startup and execution / 起動と実行性能
 
+## Recurring evaluator, history and binding paths / 入れ子実行・履歴・特殊変数
+
+The base is `5b6daf2`. The table gives median milliseconds from process start through verified output, exit status and stderr for that base, the integrated candidate `cfa3ed1` and GNU Bash 5.3.20. The physical Apple M1 ran 15 samples per executable. The native Ubuntu x86-64 runner used an Intel Xeon 6975P-C and nine samples, rotating the executable order after a warmup. [Nesting driver](../tests/review_nesting.py) · [Hosted artifacts](https://github.com/sanohiro/tonari-shell/actions/runs/46232875667)
+
+| Workload | Apple M1 base / candidate / Bash (ms) | Linux x86-64 base / candidate / Bash (ms) |
+|---|---:|---:|
+| Startup through `-c :` | 4.838 / 4.621 / 10.549 | 0.249 / 0.232 / 0.631 |
+| 128 nested evals | 4.570 / 4.690 / 10.460 | 0.750 / 0.731 / 1.646 |
+| 128 function calls with local state | 4.782 / 4.718 / 11.690 | 0.864 / 0.831 / 3.186 |
+| 128 sourced files on the active chain | 7.180 / 6.682 / 12.623 | 1.567 / 1.009 / 2.294 |
+| Mixed calls, 64 levels | 11.496 / 11.057 / 19.667 | 2.633 / 2.252 / 4.760 |
+| 1,000 sequential small sources | 24.357 / 23.608 / 32.831 | 3.126 / 2.548 / 5.145 |
+
+On the M1, repeating a 64-level chain 32 times within one process took 6.515 / 6.640 / 26.184 ms for eval, 8.268 / 8.404 / 31.805 ms for functions and 44.175 / 38.577 / 59.408 ms for source. Shallow eval and function timings are close to their previous values. Multiple source levels benefit from a reusable parse for repeated one-line files, and from reading once into a sized buffer while advancing the shared description's offset. A native address probe at the bottom of eight sourced files measured 15,040 bytes per level in the first working segmented version. Moving only the file contents to the heap left that figure at 15,040. Keeping the independent, 4 KiB large-file probe in its own frame reduced it to 11,072. The same zero-signal probe is described below under interpreter stack use.
+
+M1 の `source` 1,000 回は Bash 所要時間の約 72% で、目標の 2/3 には届いていない。1回の起動内で64段の入れ子を32回繰り返す場合は約65%。スタックの計測では短いファイル本文をヒープへ移しただけでは効果がなく、大きいファイル専用の先読みフレームを分離して初めて実際の使用量が減った。ファイルの内容・読み込み位置・エイリアスが変わる対照も検査する。
+
+The macOS 15.8.2 arm64 hosted runner showed higher variance. On the same candidate, 128 nested sources took 8.245 / 7.138 / 9.382 ms and 1,000 sequential sources took 18.120 / 20.195 / 27.027 ms. The physical M1 and hosted machine disagree on the direction of that small-file throughput change. The successful regular-file read now advances the open description without a subsequent seek. The physical M1 and Linux x86-64 results support the source change, and the hosted Mac sample is recorded as a slower result. CI 上の Mac では短いファイルの連続読み込みが前版より遅い回があった。すべての環境で高速化したという判定には含めていない。
+
+For a 32,000-row plain history file on the native Xeon runner, refining an old prefix took 0.117 / 0.125 ms (median / p95) on the base and 0.037 / 0.044 ms with the prefix match reused. The first old match was 0.133 / 0.163 and 0.145 / 0.192 ms respectively. GNU Bash has no matching inline suggestion facility. In the separate physical M1 trial with 32,000 rows, a refinement was 0.457 / 0.583 ms before and 0.015 / 0.025 ms after. Each sample waited for the full visible suggestion marker. 履歴の初回探索と、同じ候補を追加の打鍵で絞る操作は分けて測った。古い一致を繰り返し探す時間は消え、初回探索は残る。[PTY driver](../tools/bench_history.py)
+
 <a id="third-review"></a>
 
 ## Third external review / 第3回外部レビュー

@@ -26,6 +26,14 @@ if [[ $SUITE == whole-* ]]; then
   exec bash tools/ci/whole-audit.sh "$current" "$bin/baseline" "$out"
 fi
 source tools/ci/bash-source.sh
+if [[ $SUITE == recurring-review ]]; then
+  build_reference_bash "$RUNNER_TEMP/gnu" "$PWD/tools/ci/bash53-patches.sha256" > "$out/reference-build.txt"
+  ref="$RUNNER_TEMP/gnu/bash-5.3/bash"
+  python3 tests/review_nesting.py "$current" "$ref" --before "$bin/baseline" > "$out/nesting.txt"
+  python3 tools/bench_history.py --local-hints --entries 8000 16000 32000 --runs 21 "$bin/baseline" "$current" > "$out/history.txt"
+  python3 tests/review_r3_state.py "$current" "$ref" --before "$bin/baseline" > "$out/state.txt"
+  exit
+fi
 if [[ $SUITE == third-review ]]; then
   build_reference_bash "$RUNNER_TEMP/gnu" "$PWD/tools/ci/bash53-patches.sha256" > "$out/reference-build.txt"
   ref="$RUNNER_TEMP/gnu/bash-5.3/bash"

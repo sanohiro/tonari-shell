@@ -2895,6 +2895,37 @@ printf '%s ' "$i" "${a[@]}"; printf '%s' "${a[12]}"
                     self.assertEqual((p.returncode, p.stdout), (status, output))
                     self.assertTrue(p.stderr)
 
+    def test_arithmetic_expansion_with_errexit(self):
+        setup = "set -e\ntrap 'echo err:$?' ERR\nden=0\n"
+        for shell in self.shells_for(5):
+            for flags, status, output in [
+                ([], 0, b"next:1\n"), (["-i"], 0, b"next:1\n"),
+                (["--posix"], 127, b""), (["--posix", "-i"], 0, b"next:1\n"),
+            ]:
+                for word in ("$((1/0))", "$((1/$den))"):
+                    with self.subTest(shell=shell, flags=flags, word=word):
+                        script = setup + f'echo "{word}"; echo same\necho next:$?'
+                        proc = subprocess.run([shell, "--noprofile", "--norc", *flags, "-c", script],
+                                              cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
+                                              capture_output=True, timeout=5)
+                        self.assertEqual((proc.returncode, proc.stdout), (status, output))
+                        self.assertIn(b"division by 0", proc.stderr)
+            for command in ('readonly x=1; echo "$((x++))"', 'declare -i x; x=1/0'):
+                with self.subTest(shell=shell, command=command):
+                    proc = self.command(shell, setup + command + "\necho continued")
+                    self.assertEqual((proc.returncode, proc.stdout), (1, b""))
+
+    def test_fatal_arithmetic_in_exit_trap_preserves_pending_status(self):
+        for shell in self.shells_for(5):
+            for last, wanted in (("true", 0), ("false", 1), ("exit 4", 4)):
+                script = "trap 'echo $((1/0)); echo wrong; exit 8' EXIT\n" + last
+                proc = subprocess.run([shell, "--posix", "-c", script], cwd=self.cwd,
+                                      env=self.env, capture_output=True, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout), (wanted, b""))
+                self.assertIn(b"division by 0", proc.stderr)
+            proc = self.command(shell, "set -o posix; trap 'exit 8' EXIT; exit 4")
+            self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (8, b"", b""))
+
     def test_compound_append_after_shift_and_sparse_index(self):
         self.compare('set -- a b "c d"; shift; f() { shift; a+=( "$@" ); }; '
                      'a=(start); f skip "$@"; unset "a[1]"; a+=(end); '
@@ -3372,6 +3403,62 @@ trap - ERR; false; echo last:$?
         self.compare("set -e; { false && :; }; echo survived", 0, b"survived\n")
         self.compare("set -e; trap 'echo err:$?' ERR; false; echo wrong", 1, b"err:1\n")
         self.compare("set -e; shopt -s inherit_errexit; v=$(false; echo wrong); echo wrong", 1, minimum=5)
+
+    def test_readonly_function_definition_failure(self):
+        setup = """locked() { echo original; }
+readonly -f locked
+trap 'echo "err:$?:${PIPESTATUS[*]}"' ERR
+false | true
+"""
+        failure = "locked() { echo changed; }"
+        cases = [
+            (failure + "\necho status:$?; locked", 0, b"err:1:1 0\nstatus:1\noriginal\n"),
+            ("set -e\n" + failure + "\necho continued", 1, b"err:1:0\n"),
+            ("trap - ERR; set -e\n" + failure + "\necho continued", 1, b""),
+            ("set -e\n" + failure + " || echo tested:$?; locked", 0, b"tested:1\noriginal\n"),
+        ]
+        for shell in self.shells_for(5):
+            for body, status, output in cases:
+                with self.subTest(shell=shell, body=body):
+                    result = self.command(shell, setup + body)
+                    self.assertEqual((result.returncode, result.stdout), (status, output))
+                    self.assertEqual(result.stderr.count(b"locked: readonly function"), 1)
+        # The failed definition is the command executing when ERR fires. GNU
+        # 5.3.20 retains the preceding pipeline's last command in BASH_COMMAND.
+        location = self.command(TONARI, "locked(){ :; }; readonly -f locked\n"
+                                "trap 'echo \"$BASH_COMMAND:$LINENO\"' ERR\nfalse | true\n" + failure)
+        self.assertEqual((location.returncode, location.stdout), (1, (failure + ":4\n").encode()))
+
+    def test_interactive_posix_function_definition_discards_current_input(self):
+        for shell in self.shells_for(5):
+            for options in ("", "set -e\n"):
+                for command in ('register() { eval() { :; }; echo inner; }; register',
+                                'if eval() { :; }; then echo wrong; fi'):
+                    with self.subTest(shell=shell, options=options, command=command):
+                        script = "trap 'echo wrong' ERR\n" + options + command + "; echo same\necho next:$?"
+                        proc = subprocess.run([shell, "--noprofile", "--norc", "--posix", "-ic", script],
+                                              cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
+                                              capture_output=True, timeout=5)
+                        self.assertEqual((proc.returncode, proc.stdout), (0, b"next:1\n"))
+                        self.assertIn(b"special builtin", proc.stderr)
+
+    def test_interactive_posix_definition_child_status(self):
+        source = """f(){ eval(){ :; }; echo wrong; }
+true | eval(){ :; }; echo "direct:${PIPESTATUS[*]}"
+true | { f; echo wrong; }; echo "group:${PIPESTATUS[*]}"
+true | f; echo "function:${PIPESTATUS[*]}"
+eval(){ :; } & wait "$!"; echo "background:$?"
+f; echo wrong
+echo "reader:$?"
+"""
+        for shell in self.shells_for(5):
+            for flags, stdin, normalized in [(["-ic", source], None, 1), (["-i"], source.encode(), 2)]:
+                with self.subTest(shell=shell, flags=flags[:1]):
+                    proc = subprocess.run([shell, "--noprofile", "--norc", "--posix", *flags],
+                                          cwd=self.cwd, env=self.env, input=stdin, capture_output=True, timeout=5)
+                    self.assertEqual((proc.returncode, proc.stdout), (0, (
+                        f"direct:0 2\ngroup:0 2\nfunction:0 {normalized}\nbackground:2\nreader:{normalized}\n"
+                    ).encode()))
 
     def test_return_trap_function_and_source_boundary(self):
         (self.cwd / "ret.sh").write_text("false; return 6\n")
@@ -6577,6 +6664,20 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
                 os.write(fd, b"v=pick\x1b[A\x1b[A\x1b[A\r")
                 os.write(fd, b'printf "<%s>\\n" "$v"\r')
                 self.read_until(fd, b"<pickFIRST>\r\n")
+
+    def test_vi_counted_prefix_navigation(self):
+        for shell in self.shells_for():
+            for motion, expected in [(b"K", b"C"), (b"2K", b"B"), (b"10K", b"A"), (b"3K2J", b"C")]:
+                with self.subTest(shell=shell, motion=motion):
+                    fd = self.terminal_session(editing=True, shell=shell)
+                    os.write(fd, b"""set -o vi; bind -m vi-command '"K":history-search-backward'; """
+                                 b"""bind -m vi-command '"J":history-search-forward'; """
+                                 b"history -s v=prefixA; history -s v=prefixB; history -s v=prefixC; "
+                                 b"history -s v=other; history -s v=prefixC; echo rea''dy\r")
+                    self.read_until(fd, b"ready\r\n")
+                    os.write(fd, b"v=prefixX\x1b" + motion + b"\r")
+                    os.write(fd, b"""echo '<value>'"$v"'</value>'\r""")
+                    self.read_until(fd, b"<value>prefix" + expected + b"</value>\r\n")
 
     def test_navigation_prefix_restores_draft_and_cursor(self):
         fd = self.terminal_session(editing=True)
