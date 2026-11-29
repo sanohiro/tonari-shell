@@ -155,12 +155,13 @@ pub fn capture_substitution(
 ) -> Result<(String, u8), &'static str> {
     #[cfg(target_os = "linux")]
     let mut child_input = None;
+    let input = input_only(body);
     // A literal read of an ordinary file has no substitutions to isolate.
     // Keep streams, virtual files, error reporting and trap execution in the child.
     if !session.traps.observes_commands()
         && !session.xtrace
-        && let Some(path) = input_only(body)
-            .and_then(|word| stored_path(word, session, session.posix && !session.interactive))
+        && let Some(path) =
+            input.and_then(|word| stored_path(word, session, session.posix && !session.interactive))
         && let Ok(before) = std::fs::metadata(path)
         && before.is_file()
     {
@@ -226,7 +227,7 @@ pub fn capture_substitution(
         session.interactive = false;
         session.command_string = false;
         session.errexit &= session.shopt.inherit_errexit;
-        if let Some(path) = input_only(body) {
+        if let Some(path) = input {
             let code = (|| {
                 let captured = std::cell::Cell::new(None);
                 let filename = crate::expansion::Expansion::new(session, last, &captured)
@@ -570,14 +571,27 @@ fn capture_query(
 ) -> Option<Result<(String, u8), &'static str>> {
     let (name, operands) = cmd.words.split_first()?;
     let name = name.as_literal()?;
-    if !matches!(name, "pwd" | "type" | "command" | "compgen")
-        || session.functions.contains_key(name)
-        || session.disabled_builtins.contains(name)
-        || session.keyword && !cmd.keyword_args.is_empty()
-        || session.noexec
-        || session.traps.observes_commands()
-        || !can_elide_child(session)
-    {
+    if name == "trap" {
+        if let [flag, names @ ..] = operands
+            && (flag.as_literal() == Some("-p")
+                || flag.as_literal() == Some("-P") && !names.is_empty())
+            && names
+                .iter()
+                .all(|word| word.as_literal().is_some_and(|s| !s.starts_with('-')))
+        {
+            let mut out = Vec::new();
+            let status = session.traps.list(
+                names.iter().map(|word| word.as_literal().unwrap()),
+                &mut out,
+                session.posix && flag.as_literal() == Some("-p"),
+                flag.as_literal() == Some("-P"),
+                session.posix,
+            );
+            return Some(captured_output(out, status));
+        }
+        return None;
+    }
+    if session.noexec || session.traps.observes_commands() || !can_elide_child(session) {
         return None;
     }
     let mut output = Vec::new();
@@ -657,6 +671,7 @@ impl Output {
 enum Capture<'a> {
     Builtin(Output, &'a [parser::Word], bool),
     External(&'a parser::SimpleCommand<parser::Word>),
+    Query(&'a parser::SimpleCommand<parser::Word>),
     Empty,
 }
 
@@ -673,6 +688,27 @@ fn classify_capture<'a>(
     }
     let (first, args) = cmd.words.split_first()?;
     let first = capture_program(first, session)?;
+    if cmd.compound.is_some()
+        || !cmd.assignments.is_empty()
+        || session.functions.contains_key(first)
+        || session.disabled_builtins.contains(first)
+    {
+        return None;
+    }
+    // Queries use the same single-command and override checks as writers.
+    if !helper
+        && body.len() == 1
+        && cmd.redirects.is_empty()
+        && (matches!(first, "trap" | "pwd" | "type" | "compgen")
+            || first == "command"
+                && args
+                    .first()
+                    .and_then(Word::as_literal)
+                    .is_some_and(|s| s.starts_with('-')))
+        && body[0].single_stage().is_some()
+    {
+        return Some(Capture::Query(cmd));
+    }
     let (program, args) = if matches!(first, "command" | "builtin") {
         let (target, args) = args.split_first()?;
         let target = target.as_literal()?;
@@ -686,13 +722,6 @@ fn classify_capture<'a>(
     } else {
         (first, args)
     };
-    if cmd.compound.is_some()
-        || !cmd.assignments.is_empty()
-        || session.functions.contains_key(first)
-        || session.disabled_builtins.contains(first)
-    {
-        return None;
-    }
     let builtin = |output| Capture::Builtin(output, args, !cmd.redirects.is_empty());
     let kind = match program {
         "jobs"
@@ -794,33 +823,6 @@ fn capture_simple(
     {
         return None;
     }
-    let plain = sole_plain_command(body);
-    if let Some(cmd) = plain
-        && (!session.keyword || cmd.keyword_args.is_empty())
-        && let [name, flag, names @ ..] = cmd.words.as_slice()
-        && name.as_literal() == Some("trap")
-        && (flag.as_literal() == Some("-p") || flag.as_literal() == Some("-P") && !names.is_empty())
-        && names
-            .iter()
-            .all(|word| word.as_literal().is_some_and(|s| !s.starts_with('-')))
-        && !session.functions.contains_key("trap")
-        && !session.disabled_builtins.contains("trap")
-    {
-        let mut out = Vec::new();
-        let status = session.traps.list(
-            names.iter().map(|word| word.as_literal().unwrap()),
-            &mut out,
-            session.posix && flag.as_literal() == Some("-p"),
-            flag.as_literal() == Some("-P"),
-            session.posix,
-        );
-        return Some(captured_output(out, status));
-    }
-    if let Some(cmd) = plain
-        && let Some(result) = capture_query(session, cmd, last)
-    {
-        return Some(result);
-    }
     let capture_line = std::cell::Cell::new(None);
     if let [statement] = body
         && !statement.negated
@@ -855,7 +857,7 @@ fn capture_simple(
     let Some(first) =
         stage(first).and_then(|cmd| classify_capture(cmd, session, body, &capture_line, false))
     else {
-        return wrapped_capture(session, plain?, last);
+        return wrapped_capture(session, sole_plain_command(body)?, last);
     };
     // Validate the full list before the first expansion or diagnostic. A
     // single accepted command can execute directly from the stack.
@@ -892,6 +894,7 @@ fn run_captures(
     let mut fields = Vec::new();
     for command in commands {
         let (builtin, operands, redirect) = match *command {
+            Capture::Query(cmd) => return capture_query(session, cmd, last),
             Capture::Empty => return Some(Ok((String::new(), 0))),
             Capture::External(cmd) => {
                 return Some(crate::execute::capture_external(
