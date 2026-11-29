@@ -1449,10 +1449,7 @@ pub(crate) fn service_names(prefix: &str) -> Vec<String> {
 pub(crate) fn signal_names(prefix: &str) -> Vec<String> {
     static ALL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     let names = ALL.get_or_init(|| {
-        let mut signals: Vec<_> = crate::traps::signals().collect();
-        signals.sort_unstable_by_key(|&(_, n)| n);
-        let mut names: Vec<_> = signals
-            .into_iter()
+        let mut names: Vec<_> = crate::traps::signals()
             .map(|(name, n)| {
                 if n == 0 {
                     name.into()
