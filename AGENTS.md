@@ -8,6 +8,17 @@ Keep benchmark tables and run conditions in [the benchmark record](docs/benchmar
 
 Use the Rust standard library or a pure Rust crate for individual algorithms, including editing, Unicode processing, history, completion and expansion. Use native APIs for OS facilities such as process control and terminal I/O. Additional native dependencies need a concrete functional or measured performance reason. Check behavior, latency, binary size and transitive native dependencies when adding a crate. Ship one executable per target. The Linux releases use static musl and must pass the build script’s static PIE and shared dependency checks. Inspect macOS linkage with `otool -L`. Sort Linux pathname expansions by UTF-8 byte order in all locales. Preserve macOS locale collation and explicit completion order such as `complete -o nosort`.
 
+# Distribution size / 配布サイズ
+
+| Native release | Maintenance guideline (bytes) | Next reduction target (bytes) |
+|---|---:|---:|
+| macOS arm64 | 2,000,000 | 1,900,000 |
+| Linux x86-64 static PIE | 2,700,000 | 2,500,000 |
+
+For PRs affecting the distribution, review the native CI comparison of the target branch and proposed merge, including whole-file and machine-code bytes. The guideline applies to the complete file, including growth accumulated across PRs. When merging above it, record what grew and what improved in the PR. Give native timings for a speed gain or the case fixed for a compatibility change. Keep the faster implementation when shrinking it slows input, history, completion or startup. An overage does not raise the guideline.
+
+配布物に影響する PR は、同じ実機でビルドしたマージ先と変更後のファイル全体・機械語のバイト数と差分を確認する。維持目安は過去の PR の増加を含むファイル全体に適用する。超過したまま採用するときは、増えた箇所と改善内容を PR に残す。高速化なら対象操作の実測、互換性修正なら直ったケースを示す。入力・履歴・補完・起動が遅くなるときは速い実装を残す。超過に合わせて目安を自動で引き上げない。
+
 # Checking Bash compatibility and speed
 
 Prefer responsive typing, history and completion, fast startup and lower execution times when selecting a release profile. Use the same implementation across CPU families where possible. Base performance exceptions on an interleaved native comparison with the common implementation on the relevant targets. Use emulation and binary translation for functional checks. Record the executable size alongside those measurements. A modest size increase is acceptable for a meaningful speed improvement. At comparable performance, choose the smaller binary.
