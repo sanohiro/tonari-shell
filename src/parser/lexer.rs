@@ -1030,7 +1030,7 @@ pub(crate) fn subscript_word(source: &str, associative: bool) -> Result<crate::w
 // expanded characters are data, even when they include a bracket or backslash.
 pub(crate) fn arithmetic_segments(
     source: &str,
-    is_associative: impl Fn(&str) -> bool,
+    session: &crate::Session,
 ) -> Result<(Vec<(Word, Word)>, Word), Error> {
     let mut keys = Vec::new();
     let tail = scan_subscript(
@@ -1045,7 +1045,7 @@ pub(crate) fn arithmetic_segments(
                 .unwrap_or("");
             if !is_identifier(name)
                 || before[..start - name.len()].ends_with('$')
-                || !is_associative(name)
+                || !session.is_associative(name)
             {
                 return Ok(false);
             }
