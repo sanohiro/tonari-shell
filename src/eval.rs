@@ -14,47 +14,27 @@ pub fn execute_program(
 ) -> Flow {
     run_statements(
         session,
-        Statements::Owned(program.into_iter()),
+        program.into_iter().map(Cow::Owned),
         status,
         replace_last,
         &mut [],
     )
 }
 
-enum Statements<'a> {
-    Owned(std::vec::IntoIter<Statement>),
-    Borrowed(std::slice::Iter<'a, Statement>),
-}
-
-impl<'a> Statements<'a> {
-    fn first(&self) -> Option<&Statement> {
-        match self {
-            Self::Owned(statements) => statements.as_slice().first(),
-            Self::Borrowed(statements) => statements.as_slice().first(),
-        }
-    }
-
-    fn next(&mut self) -> Option<Cow<'a, Statement>> {
-        match self {
-            Self::Owned(statements) => statements.next().map(Cow::Owned),
-            Self::Borrowed(statements) => statements.next().map(Cow::Borrowed),
-        }
-    }
-}
-
-fn run_statements(
+fn run_statements<'a>(
     session: &mut Session,
-    mut statements: Statements<'_>,
+    iter: impl Iterator<Item = Cow<'a, Statement>>,
     mut status: u8,
     replace_last: bool,
     literals: &mut [Option<Box<execute::PreparedCommand>>],
 ) -> Flow {
     if crate::stack::needs_segment() {
         return crate::stack::on_segment(|| {
-            run_statements(session, statements, status, replace_last, literals)
+            run_statements(session, iter, status, replace_last, literals)
         });
     }
     let mut literals = literals.iter_mut();
+    let mut statements = iter.peekable();
     while let Some(statement) = statements.next() {
         if session.noexec {
             return Flow::Continue(0);
@@ -100,7 +80,7 @@ fn run_statements(
         let negated = statement.negated;
         let tested = negated
             || statements
-                .first()
+                .peek()
                 .is_some_and(|s| s.condition != crate::parser::Condition::Always);
         session.tested_depth += u32::from(tested);
         // Compound lists test each command in their body. A failed condition
@@ -121,7 +101,7 @@ fn run_statements(
                 },
                 status,
                 replace_last
-                    && statements.first().is_none()
+                    && statements.peek().is_none()
                     && !negated
                     && session.traps.can_replace_shell(),
             )
@@ -220,7 +200,7 @@ pub(crate) fn borrowed_program(
 ) -> Flow {
     run_statements(
         session,
-        Statements::Borrowed(body.iter()),
+        body.iter().map(Cow::Borrowed),
         status,
         tail,
         &mut [],
@@ -892,7 +872,7 @@ impl LoopProgram {
         self.visits = self.visits.saturating_add(1);
         run_statements(
             session,
-            Statements::Borrowed(statements.iter()),
+            statements.iter().map(Cow::Borrowed),
             status,
             false,
             &mut self.commands,
@@ -1010,7 +990,12 @@ pub(crate) fn call_with_bindings(
     let flow = entry.unwrap_or_else(|| {
         run_statements(
             session,
-            Statements::Borrowed(function.definition.body.statements().iter()),
+            function
+                .definition
+                .body
+                .statements()
+                .iter()
+                .map(Cow::Borrowed),
             status,
             replace_last,
             &mut [],
