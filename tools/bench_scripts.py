@@ -87,6 +87,13 @@ CASES = {
         f'for ((i=0; i<12; ++i)); do . ./library-{name}.sh || exit 1; done\necho "$loads"',
         "12",
     ) for name in ("group", "footer")},
+    "size-prompt-escapes": eval_loop(
+        'v=${p@P}', 'echo "$v"', 'A' * 64 + 'Z',
+        setup="p='${unused:-" + r"\101" * 64 + "Z}'", count=500,
+    ),
+    "size-changing-env": eval_loop(
+        'V=$i /usr/bin/true || exit 1', 'echo "$i"', "18", count=18,
+    ),
     "size-xtrace": trace_dispatch(),
     "size-eval-alias": eval_loop(
         "eval 'pick'", 'echo "$x"', "ok",
@@ -1064,6 +1071,9 @@ def main():
                 case_setup += 'cd "$HOME/brackets" || exit 1; '
             elif case == "scalar-bracket-list":
                 case_setup += "v=file_0533.txt; "
+            if case == "size-changing-env":
+                case_setup += ('for ((j=0; j<4096; ++j)); do export "VAR$j=value$j"; done; '
+                               "V=probe /bin/sh -c 'test \"$V/$VAR0/$VAR4095\" = probe/value0/value4095' || exit 1; ")
             if case == "external-many-locals":
                 case_setup += ('for ((i=0; i<8192; i++)); do printf -v "bench_local_$i" %d "$i"; done; '
                                'export BENCH_EXPORT=visible; ')
