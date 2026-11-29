@@ -306,11 +306,11 @@ fn reserved_spelling(word: &str) -> Option<&'static str> {
 }
 
 pub fn parse(source: &str) -> Result<Vec<Statement>, Error> {
-    parse_source(source, false)
+    parse_source(source, false, false)
 }
 
 pub fn parse_final(source: &str) -> Result<Vec<Statement>, Error> {
-    parse_source(source, true)
+    parse_source(source, true, false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,6 +372,16 @@ pub fn session_source_at(
             parse(source)
         }
     })
+}
+
+// A speculative read must finish on the last physical line of its input.
+// Check the token offsets before discarding the reader's alias edit map.
+pub(crate) fn compound_source(
+    source: &str,
+    session: &crate::Session,
+    line: usize,
+) -> Result<Vec<Statement>, Error> {
+    with_read_options(session, line, || parse_source(source, false, true))
 }
 
 pub(crate) fn validate_tail(source: &str, session: &crate::Session, line: usize) -> bool {
@@ -555,7 +565,11 @@ pub(crate) fn literal_assignment(source: &str, line: usize) -> Option<Statement>
     })
 }
 
-fn parse_source(source: &str, final_input: bool) -> Result<Vec<Statement>, Error> {
+fn parse_source(
+    source: &str,
+    final_input: bool,
+    single_read: bool,
+) -> Result<Vec<Statement>, Error> {
     if source.contains('\0') {
         return Err(Error::NulByte);
     }
@@ -564,10 +578,13 @@ fn parse_source(source: &str, final_input: bool) -> Result<Vec<Statement>, Error
     }
     let (tokens, spans, _) = match lex(source, false, final_input) {
         Ok(tokens) => tokens,
-        Err(error @ Error::Incomplete(_)) => return retry_alias_quote(source, final_input, error),
+        Err(error @ Error::Incomplete(_)) if !single_read => {
+            return retry_alias_quote(source, final_input, error);
+        }
         Err(error) => return Err(error),
     };
     let mut reader = Reader::new(tokens, spans, source);
+    reader.single_read = single_read;
     reader.final_input = final_input;
     reader.source_list()
 }
@@ -689,6 +706,7 @@ struct Reader {
     alias_frames: Vec<aliases::Frame>,
     active_aliases: Option<std::collections::HashSet<String>>,
     final_input: bool,
+    single_read: bool,
     tokens: std::collections::VecDeque<Token>,
 }
 
@@ -758,6 +776,7 @@ impl Reader {
             alias_frames: Vec::new(),
             active_aliases: None,
             final_input: false,
+            single_read: false,
         }
     }
 
@@ -1037,6 +1056,19 @@ impl Reader {
                 statements.reserve_exact(if more { 3 } else { 1 });
             }
             let mut location = self.location(start);
+            if self.single_read && self.depth == 1 && statements.is_empty() {
+                let end = self.alias_source.as_ref().map_or(location.end, |expanded| {
+                    expanded.physical_end(self.position() - 1, self)
+                });
+                // The next physical line must see changes made by this command,
+                // even when its old aliases expand to no statements.
+                let suffix = &self.source.as_bytes()[end..];
+                if memchr::memchr(b'\n', suffix).is_some_and(|i| i + 1 < suffix.len()) {
+                    return Err(Error::Invalid(
+                        "speculative input spans multiple read units",
+                    ));
+                }
+            }
             if location.subscript_aliases.0.is_some()
                 && !aliases::may_read_nested_command(location.text())
             {

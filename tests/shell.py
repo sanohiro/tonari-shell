@@ -2766,6 +2766,28 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
                 self.assertEqual((run.returncode, run.stdout), (status, b""))
                 self.assertEqual(bool(run.stderr), bool(status))
 
+    def test_alias_closer_keeps_following_physical_lines(self):
+        path = self.cwd / "commands"
+        for header, close in (("if true; then", "fi"), ("for i in once; do", "done")):
+            source = (f"shopt -s expand_aliases\nalias close={close} skip=''\n{header}\n"
+                      f"alias skip='echo CHANGED'\nclose\nskip # {close}\necho end\n")
+            path.write_text(source)
+            for shell in self.shells_for():
+                for args, data in ((["-c", source], None), (["-c", '. "$1"', "sh", path], None),
+                                   ([], source.encode())):
+                    with self.subTest(header=header, shell=shell, args=args[:1]):
+                        run = subprocess.run([shell, *args], env=self.env, cwd=self.cwd,
+                                             input=data, capture_output=True, timeout=5)
+                        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                         (0, b"CHANGED\nend\n", b""))
+
+    def test_large_sourced_group_keeps_next_alias_read(self):
+        path = self.cwd / "commands"
+        path.write_text("{\n#" + "p" * (32 * 1024) + "\nalias skip='echo CHANGED'\n}\nskip\n")
+        for shell in self.shells_for():
+            run = self.command(shell, "shopt -s expand_aliases\nalias skip=''\n" + '. "$1"', "sh", path)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"CHANGED\n", b""))
+
     def test_case_lookahead_preserves_alias_and_line_number(self):
         script = self.cwd / "case.sh"
         source = ("shopt -s expand_aliases\ncase x in\nx) : <<'BODY'\n"

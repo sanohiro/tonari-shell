@@ -21,10 +21,10 @@ pub(super) fn whole_group(
     text: &str,
     first_line: usize,
 ) -> Option<Vec<parser::Statement>> {
-    if text.len() < GROUP_MIN_BYTES || !starts_group(text.as_bytes()) {
+    if session.verbose || text.len() < GROUP_MIN_BYTES || !starts_group(text.as_bytes()) {
         return None;
     }
-    let program = parser::session_source_at(text, false, session, first_line).ok()?;
+    let program = parser::compound_source(text, session, first_line).ok()?;
     if matches!(program.as_slice(), [s] if matches!(s.command, parser::Command::Group(_))) {
         Some(program)
     } else {
@@ -67,7 +67,11 @@ pub(super) fn parse_buffered(
     let mut unit = String::with_capacity(first.len() + rest.len());
     unit.push_str(first);
     unit.push_str(rest);
-    parser::session_source_at(&unit, false, session, line)
+    if session.reads_aliases() {
+        parser::compound_source(&unit, session, line)
+    } else {
+        parser::session_source_at(&unit, false, session, line)
+    }
 }
 
 // A script on regular stdin shares its offset with read and external commands.
@@ -246,27 +250,13 @@ fn compound_boundary(
     let mut needs_open_brace = close == b"}" && !header.contains('{');
     let mut deferred = None;
     let mut next_probe = 0;
-    let mut probe = |size, lines, function_close: Option<usize>| {
+    let mut probe = |size, lines| {
         // Only the final ordinary read may emit an unterminated here-doc warning.
         match parser.probe(size) {
-            // Private input allows a single alias-expanded compound. The
-            // flush-left function hint additionally needs a physical boundary:
-            // rewritten source can have different offsets from the input.
-            Ok(program) if aliases => {
-                let [stmt] = program else {
-                    return Err(size);
-                };
-                if let Some(close) = function_close {
-                    let source = stmt.location.full_source().as_bytes();
-                    if !matches!(stmt.command, parser::Command::Function { .. })
-                        || source.strip_prefix(first.as_bytes()) != Some(&buffered[..size])
-                        || stmt.location.end <= first.len() + close
-                    {
-                        return Ok(None);
-                    }
-                }
-                Ok(Some((size, lines)))
-            }
+            // compound_source checked the physical end while the parser still
+            // owned the edit map for any alias replacements.
+            Ok([_]) if aliases => Ok(Some((size, lines))),
+            Ok(_) if aliases => Err(size),
             Ok(program) => {
                 // A quoted header and a later comment resembling its terminator
                 // can overshoot even when the parser returned just one statement.
@@ -310,7 +300,7 @@ fn compound_boundary(
     {
         let size = at + 3 + len;
         let lines = memchr::memchr_iter(b'\n', &buffered[..size]).count();
-        if let Some(unit) = probe(size, lines, Some(at + 1))? {
+        if let Some(unit) = probe(size, lines)? {
             return Ok(unit);
         }
     }
@@ -335,7 +325,7 @@ fn compound_boundary(
             deferred = None;
             let lines = memchr::memchr_iter(b'\n', &buffered[..end]).count()
                 + usize::from(!buffered[..end].ends_with(b"\n"));
-            if let Some(unit) = probe(end, lines, None)? {
+            if let Some(unit) = probe(end, lines)? {
                 return Ok(unit);
             }
             probe_after = end.saturating_mul(2);
@@ -343,7 +333,7 @@ fn compound_boundary(
         if let Some(end) = deferred {
             let lines = memchr::memchr_iter(b'\n', &buffered[..end]).count()
                 + usize::from(!buffered[..end].ends_with(b"\n"));
-            if let Some(unit) = probe(end, lines, None)? {
+            if let Some(unit) = probe(end, lines)? {
                 return Ok(unit);
             }
         }
@@ -366,10 +356,7 @@ fn compound_boundary(
             let bytes = &buffered[..size];
             let lines =
                 memchr::memchr_iter(b'\n', bytes).count() + usize::from(!bytes.ends_with(b"\n"));
-            return probe(size, lines, None)
-                .ok()
-                .flatten()
-                .ok_or(buffered.len());
+            return probe(size, lines).ok().flatten().ok_or(buffered.len());
         }
     }
     let final_line = at_eof && !buffered.is_empty() && !buffered.ends_with(b"\n");
@@ -421,7 +408,7 @@ fn compound_boundary(
             continue;
         }
         deferred = None;
-        if let Some(unit) = probe(size, i + 1, None)? {
+        if let Some(unit) = probe(size, i + 1)? {
             return Ok(unit);
         }
         // Quoted and here-document data can contain complete fake terminator
@@ -430,7 +417,7 @@ fn compound_boundary(
     }
     // A literal header inside a quote or here-document can hide the outer close.
     if let Some((size, lines)) = deferred
-        && let Some(unit) = probe(size, lines, None)?
+        && let Some(unit) = probe(size, lines)?
     {
         return Ok(unit);
     }
@@ -524,10 +511,10 @@ fn function_hint_accepts_an_unused_alias_and_checks_rewritten_source() {
         let mut calls = 0;
         let (_, consumed, _) = buffered_compound(first, text.as_bytes(), true, true, |size| {
             calls += 1;
-            parser::session_source(&format!("{first}{}", &text[..size]), false, &session)
+            parser::compound_source(&format!("{first}{}", &text[..size]), &session, 1)
         })
         .unwrap();
         assert_eq!(consumed, text.len());
-        assert_eq!(calls, if rewritten { 2 } else { 1 });
+        assert_eq!(calls, 1);
     }
 }
