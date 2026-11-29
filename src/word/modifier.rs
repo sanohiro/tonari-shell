@@ -405,7 +405,7 @@ impl Modification {
                     && let Some(text) = env.borrowed_scalar(name)
                 {
                     return Ok(scalar(super::replace::literal(
-                        text,
+                        text.into(),
                         &crate::pattern::unescape(&pattern),
                         &replacement,
                         *mode,

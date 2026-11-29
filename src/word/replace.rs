@@ -32,7 +32,7 @@ fn literal_replacement<'a>(
 }
 
 pub(super) fn literal(
-    text: &str,
+    text: std::borrow::Cow<'_, str>,
     needle: &str,
     template: &str,
     mode: ReplaceMode,
@@ -42,7 +42,7 @@ pub(super) fn literal(
     let replacement = literal_replacement(template, needle, amp);
     let replacement = replacement.as_ref();
     if needle == replacement || needle.is_empty() && matches!(mode, First | All) {
-        return text.to_owned();
+        return text.into_owned();
     }
     let finder =
         matches!(mode, First | All).then(|| memchr::memmem::Finder::new(needle.as_bytes()));
@@ -52,8 +52,14 @@ pub(super) fn literal(
         First | All => finder.as_ref().and_then(|f| f.find(text.as_bytes())),
     };
     let Some(index) = first else {
-        return text.to_owned();
+        return text.into_owned();
     };
+    if mode != All
+        && let std::borrow::Cow::Owned(mut text) = text
+    {
+        text.replace_range(index..index + needle.len(), replacement);
+        return text;
+    }
     let mut out = String::with_capacity(text.len() - needle.len() + replacement.len());
     out.push_str(&text[..index]);
     out.push_str(replacement);
@@ -219,33 +225,7 @@ pub(crate) fn substitute(
     let group = compiled.group.as_ref();
     if group.is_none() && !crate::pattern::has_magic(pattern, false) {
         let literal = crate::pattern::unescape(pattern);
-        let needle = literal.as_ref();
-        if mode == All && !needle.is_empty() {
-            return self::literal(&text, needle, template, mode, expand_amp);
-        }
-        let replacement = literal_replacement(template, needle, expand_amp);
-        let replacement = replacement.as_ref();
-        if needle.is_empty() && !matches!(mode, Prefix | Suffix) {
-            return text;
-        }
-        return match mode {
-            First => {
-                if let Some(index) = text.find(needle) {
-                    text.replace_range(index..index + needle.len(), replacement);
-                }
-                text
-            }
-            All => text,
-            Prefix if text.starts_with(needle) => {
-                text.replace_range(..needle.len(), replacement);
-                text
-            }
-            Suffix if text.ends_with(needle) => {
-                text.replace_range(text.len() - needle.len().., replacement);
-                text
-            }
-            _ => text,
-        };
+        return self::literal(text.into(), &literal, template, mode, expand_amp);
     }
     if pattern == "*" {
         let mut out = String::new();
