@@ -769,6 +769,38 @@ fn read_trap(
     Ok(None)
 }
 
+// A key sequence or a paste can be interrupted after consuming some bytes.
+// Return None to retry that same operation, retaining its decoder state.
+#[cold]
+fn read_interrupted(
+    term: &mut Option<Terminal>,
+    session: &mut Session,
+    status: u8,
+    recall: &mut recall::Recall,
+    keys: &mut Keys,
+    screen: &mut Screen,
+    prompts: (&str, LineView<'_>),
+) -> io::Result<Option<Input>> {
+    let (prompt, line) = prompts;
+    if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        screen.resize();
+    } else if session.traps.read_pending() {
+        if let Some(outcome) = read_trap(term, session, status, screen, recall)? {
+            session.editor_queue = std::mem::take(&mut keys.queued);
+            return Ok(Some(outcome));
+        }
+    } else {
+        if keys.paste_open {
+            session.editor_discard_paste = true;
+            session.editor_queue = std::mem::take(&mut keys.queued);
+        }
+        screen.cancel(prompt, line.text)?;
+        return Ok(Some(Input::Cancel));
+    }
+    screen.draw(line.prompt, line.text, line.cursor, "")?;
+    Ok(None)
+}
+
 pub fn line(
     prompt: &str,
     history: &mut History,
@@ -857,24 +889,21 @@ pub fn line(
                     match $operation {
                         Ok(value) => break value,
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                            if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                                screen.resize();
-                                screen.draw(visible_prompt, &text, cursor, "")?;
-                            } else if session.traps.read_pending() {
-                                if let Some(outcome) =
-                                    read_trap(&mut term, session, status, &mut screen, &mut recall)?
-                                {
-                                    session.editor_queue = std::mem::take(&mut keys.queued);
-                                    return Ok(outcome);
-                                }
-                                screen.draw(visible_prompt, &text, cursor, "")?;
-                            } else {
-                                if keys.paste_open {
-                                    session.editor_discard_paste = true;
-                                    session.editor_queue = std::mem::take(&mut keys.queued);
-                                }
-                                screen.cancel(prompt, &text)?;
-                                return Ok(Input::Cancel);
+                            let line = LineView {
+                                prompt: visible_prompt,
+                                text: &text,
+                                cursor,
+                            };
+                            if let Some(input) = read_interrupted(
+                                &mut term,
+                                session,
+                                status,
+                                &mut recall,
+                                &mut keys,
+                                &mut screen,
+                                (prompt, line),
+                            )? {
+                                return Ok(input);
                             }
                         }
                         Err(e) => return Err(e),
@@ -1141,7 +1170,7 @@ pub fn line(
                         &mut keys,
                         session,
                         &mut partial,
-                        |bytes| screen.paste_frame(visible_prompt, "", 0, bytes)
+                        &mut |bytes| screen.paste_frame(visible_prompt, "", 0, bytes)
                     ));
                     continue;
                 }
@@ -1195,7 +1224,7 @@ pub fn line(
                         &mut keys,
                         session,
                         &mut partial,
-                        |bytes| screen.paste_frame(visible_prompt, "", 0, bytes)
+                        &mut |bytes| screen.paste_frame(visible_prompt, "", 0, bytes)
                     ));
                     if state.wants_picker(action) {
                         let mut selected_row = 0;
@@ -1572,7 +1601,7 @@ pub fn line(
                     edit.appended = Some(cursor);
                 }
                 let mut partial = Vec::new();
-                let pasted = read_key!(keys.resume_paste(&mut partial, |bytes| {
+                let pasted = read_key!(keys.resume_paste(&mut partial, &mut |bytes| {
                     screen.paste_frame(prompt, &text, cursor, bytes)
                 }));
                 edit.undo

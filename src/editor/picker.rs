@@ -139,7 +139,9 @@ fn read_key(first: u8, keys: &mut Keys, session: &Session, query: &mut String) -
                             (b'A' | b'Z', 0) => Key::Up,
                             (b'B', 0) => Key::Down,
                             (b'~', 3) if introducer == b'[' && &params == b"200" => {
-                                query.push_str(&keys.paste(|_| Ok(()))?);
+                                query.push_str(
+                                    &keys.resume_paste(&mut Vec::new(), &mut |_| Ok(()))?,
+                                );
                                 Key::Changed
                             }
                             _ => Key::Ignore,
