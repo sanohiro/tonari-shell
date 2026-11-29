@@ -245,13 +245,18 @@ pub(super) fn preserve(body: &str) {
 
 pub(super) fn skip(chars: &mut Chars<'_>) {
     RANGES.with_borrow(|ranges| {
-        while let Ok(i) =
-            ranges.binary_search_by_key(&chars.as_str().as_ptr().addr(), |&(at, _)| at)
-        {
-            let Some(rest) = chars.as_str().get(ranges[i].1..) else {
+        let first = ranges.partition_point(|&(start, _)| start < chars.as_str().as_ptr().addr());
+        for &(start, len) in &ranges[first..] {
+            let at = chars.as_str().as_ptr().addr();
+            if start > at {
                 break;
-            };
-            *chars = rest.chars();
+            }
+            if start == at {
+                let Some(rest) = chars.as_str().get(len..) else {
+                    break;
+                };
+                *chars = rest.chars();
+            }
         }
     });
 }
