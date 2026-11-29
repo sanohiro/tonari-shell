@@ -215,17 +215,21 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
         wide.extend(path.chars().map(|c| c as libc::wchar_t));
         wide.push(0);
     }
-    // Use one comparator type for the serial sort and each worker.
-    let compare = &|&i: &usize, &j: &usize| {
-        let order = unsafe {
-            wcscoll_l(
-                wide[offsets[i]..].as_ptr(),
-                wide[offsets[j]..].as_ptr(),
-                locale as libc::locale_t,
-            )
-        };
-        order.cmp(&0).then_with(|| paths[i].cmp(&paths[j]))
+    // Use one comparator type for whole names and suffixes in all sort workers.
+    let comparator = |skip: usize| {
+        let (wide, offsets) = (&wide, &offsets);
+        move |&i: &usize, &j: &usize| {
+            let order = unsafe {
+                wcscoll_l(
+                    wide[offsets[i] + skip..].as_ptr(),
+                    wide[offsets[j] + skip..].as_ptr(),
+                    locale as libc::locale_t,
+                )
+            };
+            order.cmp(&0).then_with(|| paths[i].cmp(&paths[j]))
+        }
     };
+    let compare = &comparator(0);
     // Locale order often has long sorted runs in byte order (e.g. numbered
     // paths). The adaptive sort compares with the real locale and merges runs.
     if indices.len() < 256 {
@@ -246,7 +250,20 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
         {
             let limit = if indices.len() >= 32768 { 4 } else { 2 };
             let workers = std::thread::available_parallelism().map_or(1, |p| p.get().min(limit));
-            sort_large(indices, compare, workers);
+            // Comparing a shared directory thousands of times is expensive in Darwin locales.
+            // The final adaptive sort verifies full pathname order, even if collation rules
+            // give a different result across the directory boundary.
+            let first = &paths[0];
+            let prefix = first.rfind('/').map_or("", |last| &first[..=last]);
+            let skip = if !prefix.is_empty() && paths.iter().all(|p| p.starts_with(prefix)) {
+                prefix.chars().count()
+            } else {
+                0
+            };
+            sort_large(indices, &comparator(skip), workers);
+            if skip != 0 {
+                indices.sort_by(compare);
+            }
             return true;
         }
     }
