@@ -35,12 +35,18 @@ export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
   --samples "$out/history.jsonl" > "$out/history.txt"
 "$python" tools/bench_completion.py "$before" "$after" --bash "$reference" --runs "$runs" \
   --command-cache > "$out/completion.txt"
+"$python" tools/bench_completion.py "$before" "$after" --bash "$reference" --runs "$runs" \
+  --reuse-words > "$out/words-ordered.txt"
+"$python" tools/bench_completion.py "$before" "$after" --bash "$reference" --runs "$runs" \
+  --reuse-words --shuffled > "$out/words-shuffled.txt"
+"$python" tools/bench_history_fields.py "$before" "$after" --runs "$runs" --entries 100000 \
+  > "$out/history-picker.txt"
 "$python" tools/ci/whole-startup.py "$before" "$after" "$reference" --runs "$runs" \
   --only clean-interactive --only configured-interactive > "$out/prompt.jsonl"
 
 # Source only after a ready marker. Each fixture checks stdout, stderr and status.
 "$python" tools/bench_scripts.py "$after" --previous "$before" --bash "$reference" \
-  --timing started --runs "$runs" --case glob-utf8-large-repeat --case bindings-1000-copy \
+  --timing started --runs "$runs" --case glob-utf8-large-repeat --case glob-utf8-mixed-40k --case bindings-1000-copy \
   --case functions --case substitutions --case printf-list-count --case printf-formats \
   --case core-printf --case external --case pipeline --case redirect-stderr \
   > "$out/started.txt"

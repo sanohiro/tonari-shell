@@ -201,10 +201,13 @@ def main():
     mode.add_argument("--reuse-words", action="store_true", help="repeated queries to one registered literal list")
     mode.add_argument("--listing", action="store_true", help="measure the complete candidate listing")
     parser.add_argument("--nosort", action="store_true", help="preserve declaration order in the literal list fixture")
+    parser.add_argument("--shuffled", action="store_true", help="build the reused-word index from shuffled words with duplicates")
     parser.add_argument("--require-target", action="store_true", help="check the 2/3 median target for cases shared with Bash")
     args = parser.parse_args()
     if args.nosort and not (args.word_list or args.reuse_words):
         parser.error("--nosort requires --word-list or --reuse-words")
+    if args.shuffled and (not args.reuse_words or args.nosort):
+        parser.error("--shuffled requires --reuse-words with normal sorted completion")
     if args.require_target and not args.bash:
         parser.error("--require-target requires --bash")
     if args.runs < 1:
@@ -293,7 +296,7 @@ def main():
         elif args.word_list or args.reuse_words:
             order = " -o nosort" if args.nosort else ""
             order_indices = range(10_000)
-            if args.nosort:
+            if args.nosort or args.shuffled:
                 mixed = [(i * 73) % 10_000 for i in order_indices]
                 order_indices = mixed + mixed[::128]
             words = " ".join(f"option-{i:05d}-flag" for i in order_indices)
