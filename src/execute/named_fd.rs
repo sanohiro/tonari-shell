@@ -248,6 +248,21 @@ fn command(mut cmd: PreparedCommand, session: &mut Session, status: u8) -> io::R
     )
 }
 
+// These redirects belong to the subshell itself and remain active through EXIT.
+pub(super) fn install_subshell(
+    redirects: Vec<Redirect<Word>>,
+    session: &mut Session,
+    status: u8,
+) -> Option<Flow> {
+    let mut scope = Scope {
+        permanent: true,
+        ..Scope::default()
+    };
+    scope
+        .install(redirects, session, status, true, &Cell::new(None))
+        .map(|(flow, _)| flow)
+}
+
 pub(super) fn run(
     mut cmd: PreparedCommand,
     session: &mut Session,
@@ -265,14 +280,7 @@ pub(super) fn run(
             false,
             true,
             |session| {
-                let captured = Cell::new(None);
-                let mut scope = Scope {
-                    permanent: true,
-                    ..Scope::default()
-                };
-                if let Some((flow, _)) =
-                    scope.install(cmd.deferred_redirects, session, status, true, &captured)
-                {
+                if let Some(flow) = install_subshell(cmd.deferred_redirects, session, status) {
                     return flow;
                 }
                 crate::eval::compound(session, body, status, true)

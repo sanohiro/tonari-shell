@@ -23,7 +23,7 @@ Native measurements for the whole-shell review of `1754509` cover startup, editi
 
 ### Whole-shell measurements on the review branch / 全体の再計測
 
-The five whole-shell suites (startup, keys, editor, language and process control) completed on both native targets at `0b3f79b`. The table compares that revision with `ee9287c` and GNU Bash 5.3.20 on the same runner. PTY latency ends when the edited text and caret are visible. Startup and process times are medians. [Whole-shell artifacts](https://github.com/sanohiro/tonari-shell/actions/runs/46227046129) · [Final review and completion runs](https://github.com/sanohiro/tonari-shell/actions/runs/46228298045)
+The five whole-shell suites (startup, keys, editor, language and process control) completed on both native targets at `0b3f79b`. The table compares that revision with `ee9287c` and GNU Bash 5.3.20 on the same runner. PTY latency ends when the edited text and caret are visible. Startup and process times are medians. [Whole-shell artifacts](https://github.com/sanohiro/tonari-shell/actions/runs/46227046129) · [Review and completion at 6823d92](https://github.com/sanohiro/tonari-shell/actions/runs/46228298045)
 
 | Operation 操作 (ms) | Runner | Previous | Changed | GNU Bash |
 |---|---|---:|---:|---:|

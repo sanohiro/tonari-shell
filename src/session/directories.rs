@@ -553,6 +553,13 @@ impl Session {
                 diagnostic!("cd: too many arguments");
                 return 2;
             }
+            // POSIX reserves status 1 for a successful physical chdir whose
+            // new pathname could not be obtained. GNU mode uses its usual 1.
+            let change_failed = if self.posix && physical && require_pwd {
+                2
+            } else {
+                1
+            };
             let arg = args.first().map(String::as_str);
             let (target, previous) = match arg {
                 None => (self.get("HOME"), false),
@@ -561,11 +568,11 @@ impl Session {
             };
             let Some(target) = target else {
                 diagnostic!("cd: {} not set", if previous { "OLDPWD" } else { "HOME" });
-                return 1;
+                return change_failed;
             };
             if target.is_empty() && arg == Some("") {
                 diagnostic!("cd: null directory");
-                return 1;
+                return change_failed;
             }
             match self.try_change_directory(Path::new(&target), physical, previous, arg.is_some()) {
                 Ok(()) => return 0,
@@ -580,7 +587,7 @@ impl Session {
                 }
                 Err(DirectoryError::Other(e)) => {
                     diagnostic!("cd: {}", crate::builtins::os_message(&e));
-                    return 1;
+                    return change_failed;
                 }
             }
         };

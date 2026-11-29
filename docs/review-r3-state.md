@@ -38,7 +38,7 @@ The base is `ee9287c`. The reference for the checks below is GNU Bash 5.3.20. Th
 | R3-BLT-07, R3-BLT-08 | Preserve control flow on extra exit/return/suspend arguments and fatal integer initializers for printf -v or export. Verify whether an ensuing command runs. |
 | R3-BLT-09, R3-BLT-10, R3-XREF-20 | Subshell option display and process-group ownership differ. The runtime tests cover option inheritance, foreground failure and EXIT trap descriptor scope. |
 | R3-BLT-11, D-PERF-05 | A timeout and a live signal handler may need to run before the next blocking read. Other readers can consume a shared pipe and a handler can replace the descriptor. A cached byte count is insufficient to implement the deadline. Retain synchronisation on that path; bulk reads have separate seekable and memory-input paths. |
-| R3-BLT-12, R3-BLT-13, R3-BLT-14, R3-BLT-15, R3-XREF-16 | Retain signed stack offsets in diagnostics. Too many cd arguments return 2; a failed chdir returns 1 even with -Pe. Directory and mapfile OS failures use the shell's OS message formatter. |
+| R3-BLT-12, R3-BLT-13, R3-BLT-14, R3-BLT-15, R3-XREF-16 | Retain signed stack offsets in diagnostics. Too many cd arguments return 2. GNU mode returns 1 for a failed chdir with -Pe. In POSIX mode a failed change returns 2, reserving 1 for a successful change when the physical directory name is unavailable. Directory and mapfile OS failures use the shell's OS message formatter. |
 | R3-BLT-17, R3-BLT-18, R3-XREF-17 | A failed printf assignment reports its target. Exact duplication of GNU's invocation prefix, help paragraphs and source formatting is outside the diagnostics contract. Test a nonzero status and a reason that identifies the failed operation. |
 | R3-BLT-19, R3-BLT-20 | The special builtin list includes source. Check caller without a frame before parsing a frame number. An unknown shopt option still returns failure; Bash 5.3 can diagnose an unknown set option and return success. |
 | R3-BLT-21, R3-BLT-23, R3-BLT-26 | Local option restoration uses an optional bitset. Named option queries, inheritance and modification share a binary lookup and a unit test checks both tables' ordering. Bash short flags are prevalidated while an invalid named option can preserve preceding changes. |
@@ -67,3 +67,9 @@ The base is `ee9287c`. The reference for the checks below is GNU Bash 5.3.20. Th
 A malformed first destination leaves the first record for the next read. Later malformed names can fail after the earlier assignments. GNU Bash 5.3 validates each explicit -u descriptor during option processing. An implicit closed stdin with -t 0 instead returns a failed readiness probe without a diagnostic. The state tests distinguish each result.
 
 M1で1,200行を12回交互計測した中央値は、明示FDの入力で直前版6.028 ms、FD検証を加えた版6.337 ms、GNU Bash 5.3.20で14.929 msだった。標準入力を使った同じ操作は5.939、5.993、14.243 ms。-u指定時の確認をオプション解析で一度だけ行い、後続の端末・タイムアウト処理で重ねて確認する処理を省いた。 [Read tests](../tests/review_r3_state.py)
+
+POSIXモードの `cd -Pe` は移動できなかった場合に2を返し、移動後に物理パスを取得できなかった場合に1を返す。通常モードの移動失敗はGNU Bashの1に合わせた。yashのCIは参照Bashの合否にかかわらず、旧Tonariが通ったケースを新しい版でも確認する。 [POSIX.1-2024 cd](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/cd.html)
+
+On the physical M1, nine interleaved POSIX-mode medians for 1,000 failed physical changes were 8.121 / 8.030 / 20.382 ms for the previous revision, corrected revision and GNU Bash 5.3.20. Successful changes took 7.982 / 8.500 / 21.762 ms. For 32 background EXIT traps the medians were 33.620 / 32.623 / 46.454 ms. These controls check the hot paths after the mode-specific corrections; the observable differences have separate assertions.
+
+M1実機で実行順を交替し、移動成功・失敗と非同期終了を別々に再計測した。成功時のディレクトリと、終了トラップが実際に書いた先は回帰テストで確認している。

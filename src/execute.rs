@@ -421,6 +421,17 @@ fn start_raw(
         }
         session.stdin_redirected |= input.is_some();
         let code = if apply(&setup, libc::PIPE_BUF, session) {
+            if raw.compound.is_some()
+                && !raw.redirects.is_empty()
+                && (session.parenthesized_subshell || !session.posix)
+                && let Some(flow) = named_fd::install_subshell(
+                    std::mem::take(&mut raw.redirects),
+                    session,
+                    last_status,
+                )
+            {
+                crate::subshell::exit_child(session, flow.child_status());
+            }
             // A foreground pipeline increments BASH_SUBSHELL after word
             // expansion. Asynchronous stages enter that level before expansion.
             let result = if raw.compound.is_none() && !needs_ordered_redirects(&raw, session) {
@@ -686,11 +697,9 @@ fn fork_stage(
     // Opening a FIFO can block until a later pipeline stage starts. Do those
     // opens in a child so the parent can launch the remaining stages first.
     let mut setup = connect_pipe(input, output, next_reader);
-    // A trap installed by this command runs after its local redirects end.
-    // An explicit subshell retains its enclosing redirects through shell exit.
-    let scoped = !launch.background
-        && input.is_none()
-        && output.is_none()
+    // POSIX EXIT observes the state after command-local redirects are restored.
+    // GNU pipeline and asynchronous stages keep them for the terminating action.
+    let scoped = (session.posix || !launch.background && input.is_none() && output.is_none())
         && !cmd.redirects.is_empty()
         && builtin.is_some_and(|b| can_install_trap(b, cmd));
     if let Some((dest, fd)) = opened {

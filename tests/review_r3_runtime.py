@@ -101,11 +101,27 @@ class Runtime(unittest.TestCase):
         self.assertTrue(result[1].splitlines()[1].endswith(b"/uname"))
 
     def test_exit_action_redirections(self):
-        for source in ["trap 'echo closed' EXIT >out | cat", "trap 'echo closed' EXIT >out & wait",
-                       "f(){ trap 'echo closed' EXIT; }; f >out & wait"]:
-            with self.subTest(source=source):
-                self.assertEqual(self.run_shell(source), (0, b"", b""))
-                self.assertEqual((self.cwd / "out").read_bytes(), b"closed\n")
+        sh = self.cwd / "sh"
+        sh.symlink_to(SHELL)
+        reference = subprocess.check_output([SHELL, "--version"], cwd=self.cwd, env=self.env).startswith(b"GNU bash")
+        for mode, argv in [("normal", [SHELL]), ("--posix", [SHELL, "--posix"]), ("sh", [sh])]:
+            stage_file = mode == "normal" or reference
+            for source, in_file in [
+                ("trap 'echo closed' EXIT >out & wait $!", stage_file),
+                ("target=out; trap 'echo closed' EXIT >\"$target\" | cat", stage_file),
+                ("f(){ trap 'echo closed' EXIT; }; f >out & wait $!", stage_file),
+                ("f(){ trap 'echo closed' EXIT; }; f >out | cat", stage_file),
+                ("{ trap 'echo closed' EXIT; } >out & wait $!", stage_file),
+                ("(trap 'echo closed' EXIT) >out & wait $!", True),
+                ("(trap 'echo closed' EXIT) >out | cat", True),
+                ("(trap 'echo closed' EXIT >out) | cat", False),
+            ]:
+                with self.subTest(mode=mode, source=source):
+                    result = subprocess.run([*argv, "-c", source], cwd=self.cwd, env=self.env,
+                                            capture_output=True, timeout=4)
+                    self.assertEqual((result.returncode, result.stderr), (0, b""))
+                    self.assertEqual(result.stdout, b"" if in_file else b"closed\n")
+                    self.assertEqual((self.cwd / "out").read_bytes(), b"closed\n" if in_file else b"")
 
     def test_subshell_diagnostic_routing(self):
         one = self.run_shell('(: "${absent?one  two}")', posix=True)

@@ -158,6 +158,11 @@ def main():
                 assert probe.returncode == 1 and b"invalid file descriptor" in probe.stderr, probe
             probe = execute(shell, "read -t 0 bad-name 0<&-")
             assert (probe.returncode, probe.stderr) == (1, b""), probe
+        for mode, failed in (("set +o posix", 1), ("set -o posix", 2)):
+            cd = execute(current, f"""{mode}; old=$PWD; cd -Pe missing; echo "$?"
+                unset OLDPWD; cd -Pe -; echo "$?"; cd -Pe ''; echo "$?"
+                cd -Pe .; echo "$?"; [[ $PWD == "$old" ]]""")
+            assert (cd.returncode, cd.stdout) == (0, f"{failed}\n{failed}\n{failed}\n0\n".encode()), cd
         # A later pipeline stage can succeed even if the listing aborted.
         for shell in (current, bash):
             listing = execute(shell, """set > before; echo "first:$?"

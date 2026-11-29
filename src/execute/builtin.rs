@@ -1085,6 +1085,7 @@ fn run_redirected_builtin(
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();
     let stage_exit = final_command
+        && !session.posix
         && !session.parenthesized_subshell
         && (session.pipeline_subshell
             || cmd.environment == external::ChildEnvironment::AsyncCommand);
