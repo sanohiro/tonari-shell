@@ -48,6 +48,7 @@ impl HereDocHint {
 
 #[derive(Clone)]
 pub(super) struct Pending {
+    origin: usize,
     index: usize,
     delimiter: String,
     quoted: bool,
@@ -83,9 +84,11 @@ pub(super) fn redirect(
             "continued here-document operator",
         ));
     }
+    let origin = chars.as_str().as_ptr().addr();
     let (delimiter, quoted) = delimiter(chars)?;
     tokens.push(Token::Redirect(fd, Target::HereDoc { expand: !quoted }));
     pending.push(Pending {
+        origin,
         index: tokens.len(),
         delimiter,
         quoted,
@@ -192,31 +195,32 @@ thread_local! {
     static ANCESTORS: std::cell::RefCell<Vec<Pending>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn warn(message: std::fmt::Arguments<'_>) {
-    if HOLD_WARNINGS.get() {
-        WARNINGS.with_borrow_mut(|warnings| warnings.push(message.to_string()));
+fn warn(origin: usize, message: std::fmt::Arguments<'_>) {
+    if WARNING_START.get().is_some() {
+        WARNINGS.with_borrow_mut(|warnings| warnings.push((origin, message.to_string())));
     } else {
         diagnostic!("warning: {message}");
     }
 }
 
 thread_local! {
-    static WARNINGS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-    static HOLD_WARNINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static WARNINGS: std::cell::RefCell<Vec<(usize, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static WARNING_START: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 // An incomplete read or a discarded lookahead can encounter the same physical
 // here-document again. Only the selected read publishes its warnings.
 pub(crate) struct ReadWarnings {
-    outer: bool,
+    outer: Option<usize>,
     start: usize,
 }
 
 impl ReadWarnings {
     pub(crate) fn begin() -> Self {
+        let start = WARNINGS.with_borrow(Vec::len);
         Self {
-            outer: HOLD_WARNINGS.replace(true),
-            start: WARNINGS.with_borrow(Vec::len),
+            start,
+            outer: WARNING_START.replace(Some(start)),
         }
     }
 
@@ -226,8 +230,8 @@ impl ReadWarnings {
 
     pub(crate) fn accept(mut self) {
         WARNINGS.with_borrow_mut(|warnings| {
-            if !self.outer {
-                for warning in warnings.drain(self.start..) {
+            if self.outer.is_none() {
+                for (_, warning) in warnings.drain(self.start..) {
                     diagnostic!("warning: {warning}");
                 }
             }
@@ -239,7 +243,32 @@ impl ReadWarnings {
 impl Drop for ReadWarnings {
     fn drop(&mut self) {
         self.reset();
-        HOLD_WARNINGS.set(self.outer);
+        WARNING_START.set(self.outer);
+    }
+}
+
+// Keep warnings from before a joined alias with the new source. The lexer
+// will rediscover any surviving redirections in its replacement suffix.
+pub(super) fn rewrite_warnings(
+    old: std::ops::Range<usize>,
+    new_origin: &dyn Fn(usize) -> Option<usize>,
+) {
+    if let Some(start) = WARNING_START.get() {
+        WARNINGS.with_borrow_mut(|warnings| {
+            warnings
+                .extract_if(start.., |(origin, _)| {
+                    if !old.contains(origin) {
+                        return false;
+                    }
+                    if let Some(new) = new_origin(*origin - old.start) {
+                        *origin = new;
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .for_each(drop);
+        });
     }
 }
 
@@ -340,9 +369,10 @@ pub(super) fn after_closer(
     skip(&mut cursor);
     let start = cursor.as_str();
     let count = pending.len();
-    warn(format_args!(
-        "command substitution: {count} unterminated here-document(s)"
-    ));
+    warn(
+        pending[0].origin,
+        format_args!("command substitution: {count} unterminated here-document(s)"),
+    );
     collect(
         source.len(),
         &mut cursor,
@@ -403,10 +433,13 @@ fn body(
                 }));
             }
             if capture {
-                warn(format_args!(
-                    "here-document reached end of input (wanted '{}')",
-                    doc.delimiter
-                ));
+                warn(
+                    doc.origin,
+                    format_args!(
+                        "here-document reached end of input (wanted '{}')",
+                        doc.delimiter
+                    ),
+                );
             }
             if !continued.is_empty() {
                 body.push_str(&continued);
@@ -438,10 +471,13 @@ fn body(
         // containing the delimiter prefix plus ordinary text remains data.
         if substitution && continued.is_empty() && line.strip_prefix(&doc.delimiter) == Some(")") {
             *chars = remaining[physical.len() - 1..].chars();
-            warn(format_args!(
-                "here-document ended at command substitution (wanted '{}')",
-                doc.delimiter
-            ));
+            warn(
+                doc.origin,
+                format_args!(
+                    "here-document ended at command substitution (wanted '{}')",
+                    doc.delimiter
+                ),
+            );
             break;
         }
         if line == doc.delimiter {

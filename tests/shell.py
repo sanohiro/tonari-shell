@@ -4947,6 +4947,16 @@ printf '%s:%s' "$s" "$x" """
             result = self.command(shell, f"code={shlex.quote(pair)}\neval \"$code\"\neval \"$code\"\n")
             self.assertEqual((result.returncode, result.stdout, result.stderr.count(early)), (0, b"", 4))
 
+    def test_joined_alias_replaces_warnings_from_its_source_suffix(self):
+        pair = ' "$(: <<A)" "$(: <<B)"\nfirst\nA\nsecond\nB\n'
+        source = ("shopt -s expand_aliases\nalias plain=':'; alias sink=': >'; alias hide=': #'\n"
+                  + "{ plain" + pair + "sink /dev/null" + pair + "sink /dev/null" + pair
+                  + 'hide "$(: <<:)"\n:\n:\nsink /dev/null "$(sink /dev/null' + pair + ')"\n}\necho read\n')
+        for shell in ((TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)):
+            result = self.command(shell, source)
+            self.assertEqual((result.returncode, result.stdout), (0, b"read\n"), result.stderr)
+            self.assertEqual(result.stderr.count(b"warning:"), 8, result.stderr)
+
     def test_heredoc_and_file_substitution(self):
         self.compare("v='two words'; cat <<EOF\n$v $(printf three)\nEOF\n"
                      "cat <<-'END'\n\t$v and `false`\n\tEND\n"

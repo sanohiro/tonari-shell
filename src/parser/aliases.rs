@@ -457,20 +457,40 @@ impl Reader {
             .iter()
             .map(|&(a, b)| (map(a), map(b)))
             .collect();
+        let source: std::rc::Rc<str> = source.into();
+        let old_start = if self.relexed {
+            self.source.as_ptr().addr()
+        } else {
+            self.original_lex
+        };
+        super::here_doc::rewrite_warnings(old_start..old_start + self.source.len(), &|old| {
+            let pos = self
+                .alias_source
+                .as_ref()
+                .map_or(old, |s| s.rewritten_offset(old));
+            (pos < start).then(|| source.as_ptr().addr() + pos)
+        });
         let _here_scan = super::here_doc::Scan::enter(&source[start..], self.final_input);
         for &(a, b) in &extents {
             if a >= start && a < b {
                 super::here_doc::preserve(&source[a..b]);
             }
         }
-        let (mut tokens, offsets, _) = replacement(nested, || {
+        let parsed = replacement(nested, || {
             super::lexer::lex_joined(
                 &source[start..],
                 self.final_input,
                 boundary - start,
                 self.aliases.clone(),
             )
-        })?;
+        });
+        if parsed.is_err() {
+            let origin = source.as_ptr().addr();
+            super::here_doc::rewrite_warnings(origin..origin + source.len(), &|_| {
+                Some(self.original_lex)
+            });
+        }
+        let (mut tokens, offsets, _) = parsed?;
         let mut spans: Vec<_> = (0..index).map(span).collect();
         let boundaries: Vec<_> = self
             .alias_frames
@@ -498,7 +518,8 @@ impl Reader {
         self.tokens = tokens.into();
         self.alias_source = None;
         self.newlines = newlines;
-        self.source = source.into();
+        self.relexed = true;
+        self.source = source;
         Ok(())
     }
 

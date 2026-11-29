@@ -739,6 +739,8 @@ fn with_source_lines<T>(source: &str, lex: impl FnOnce() -> T) -> T {
 }
 
 struct Reader {
+    original_lex: usize,
+    relexed: bool,
     here_extents: Vec<(usize, usize)>,
     invalid_array_end: Option<usize>,
     depth: usize,
@@ -766,6 +768,13 @@ fn cache_token_buffers(mut tokens: Vec<Token>, mut spans: Vec<(usize, usize)>) {
 
 impl Drop for Reader {
     fn drop(&mut self) {
+        if self.relexed {
+            // The enclosing shell word still belongs to its original input.
+            let start = self.source.as_ptr().addr();
+            here_doc::rewrite_warnings(start..start + self.source.len(), &|_| {
+                Some(self.original_lex)
+            });
+        }
         if self.newlines.capacity() <= MAX_CACHED_TOKENS && self.newlines.capacity() != 0 {
             self.newlines.clear();
             READER_NEWLINES.set(std::mem::take(&mut self.newlines));
@@ -808,6 +817,8 @@ impl Reader {
             }
         });
         Self {
+            original_lex: source.as_ptr().addr(),
+            relexed: false,
             first_line: source_line(source),
             line_index: std::cell::Cell::new(0),
             here_extents: Vec::new(),
