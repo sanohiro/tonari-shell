@@ -2025,6 +2025,10 @@ fn branch_matches(branches: &[Directory<'_>], dirs: bool) -> Vec<String> {
     })
 }
 
+// Common-prefix comparisons only help when every match is ignored. Bound
+// speculative work on long names until the directory has answered that question.
+const SPECULATIVE_PREFIX_BYTES: usize = 32;
+
 fn common_file(
     directory: &Directory<'_>,
     filter: &FileFilter,
@@ -2088,6 +2092,12 @@ fn common_file(
                 return narrowed;
             }
             fallback_complete = narrowed.is_break();
+            if !fallback_complete
+                && known.text.len().saturating_sub(directory.base.len()) > SPECULATIVE_PREFIX_BYTES
+            {
+                fallback_complete = true;
+                deferred_fallback = true;
+            }
         } else {
             *slot = Some((Common::new(name.to_owned()), kind));
         }
