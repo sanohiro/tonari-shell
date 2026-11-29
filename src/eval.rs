@@ -571,7 +571,7 @@ fn run_arithmetic_loop(
         && let Err(flow) = arithmetic(
             session,
             init,
-            &crate::arithmetic::Repeated::Other(init, Default::default()),
+            &crate::arithmetic::Repeated::new(init),
             &Default::default(),
             status,
         )

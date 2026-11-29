@@ -57,12 +57,6 @@ impl ListingFilter {
     }
 }
 
-#[cold]
-#[inline(never)]
-fn operand_error(command: &str, name: &str, reason: &str) {
-    diagnostic!("{command}: {name}: {reason}");
-}
-
 fn declare_functions(
     session: &mut Session,
     command: &str,
@@ -98,7 +92,7 @@ fn declare_functions(
     for name in operands {
         if !session.functions.contains_key(name) {
             if readonly {
-                operand_error(command, name, "not a function");
+                diagnostic!("{command}: {name}: not a function");
             }
             status = 1;
             continue;
@@ -119,7 +113,7 @@ fn declare_functions(
             if on {
                 session.readonly_functions.insert(name.clone());
             } else if session.readonly_functions.contains(name) {
-                operand_error(command, name, "readonly function");
+                diagnostic!("{command}: {name}: readonly function");
                 status = 1;
             }
         }
@@ -252,7 +246,7 @@ impl Options {
             }
             for c in option[1..].chars() {
                 if attribute && !(matches!(c, 'a' | 'A' | 'f' | 'p') || exporting && c == 'n') {
-                    operand_error(command, option, "unsupported option");
+                    diagnostic!("{command}: {option}: unsupported option");
                     return Err(());
                 }
                 let scalar = match c {
@@ -289,7 +283,7 @@ impl Options {
                     'I' => flags.inherit = on,
                     'p' => flags.print = true,
                     _ => {
-                        operand_error(command, option, "unsupported option");
+                        diagnostic!("{command}: {option}: unsupported option");
                         return Err(());
                     }
                 }
@@ -437,7 +431,7 @@ fn print_variables(
             if out.flush().is_err() {
                 return crate::Flow::Continue(1);
             }
-            operand_error(command, name, "not found");
+            diagnostic!("{command}: {name}: not found");
             status = 1;
         }
     }
@@ -627,7 +621,7 @@ impl Session {
                     Ok(target) => {
                         if target != name && flags.nameref == Some(false) {
                             if self.variables.get(base).is_some_and(|v| v.readonly) {
-                                operand_error(command, base, "readonly variable");
+                                diagnostic!("{command}: {base}: readonly variable");
                                 status = 1;
                                 continue;
                             }
@@ -647,18 +641,18 @@ impl Session {
             };
             let target = super::array::subscript(name);
             if flags.nameref == Some(true) && target.is_some() {
-                operand_error(command, name, "reference variable cannot be an array");
+                diagnostic!("{command}: {name}: reference variable cannot be an array");
                 status = 1;
                 continue;
             }
             if attribute && target.is_some() {
-                operand_error(command, name, "not a valid identifier");
+                diagnostic!("{command}: {name}: not a valid identifier");
                 status = 1;
                 continue;
             }
             let name = target.map_or(name, |(base, _)| base);
             if !is_identifier(name) {
-                operand_error(command, arg, "invalid identifier");
+                diagnostic!("{command}: {arg}: invalid identifier");
                 status = 1;
                 continue;
             }
@@ -666,7 +660,7 @@ impl Session {
                 self.hashes.clear();
             }
             if self.protected_array(name) && (local || value.is_some() || array.is_some()) {
-                operand_error(command, name, "variable may not be assigned a value");
+                diagnostic!("{command}: {name}: variable may not be assigned a value");
                 status = 1;
                 continue;
             }
@@ -750,7 +744,7 @@ impl Session {
                     || flags.readonly == Some(false)
                     || flags.nameref.is_some())
             {
-                operand_error(command, name, "readonly variable");
+                diagnostic!("{command}: {name}: readonly variable");
                 if array.is_some() && !fresh_local {
                     return crate::execute::Flow::Discard(1);
                 }
@@ -829,7 +823,7 @@ impl Session {
                 && making_array
                 && (array.is_some() || var.elements.is_some())
             {
-                operand_error(command, name, "reference variable cannot be an array");
+                diagnostic!("{command}: {name}: reference variable cannot be an array");
                 status = 1;
             }
             if scope_index.is_some()

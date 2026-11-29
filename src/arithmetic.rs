@@ -291,145 +291,26 @@ fn expanded_operand(source: &str, session: &mut Session, status: u8) -> ShellRes
 
 // Loop headers are immutable, but their operands can be reassigned on every
 // iteration. Decode frequent forms once and consult the live shell values.
-pub(crate) enum Repeated<'a> {
-    Other(&'a str, std::cell::OnceCell<Option<plan::Program>>),
-    Compare(&'a str, &'a str, i64, &'a str),
-    CompareArrayLength(&'a str, &'a str, &'a str, &'a str),
-    CompareNames(&'a str, &'a str, &'a str, &'a str),
-    Step(&'a str, i64, bool, &'a str),
+pub(crate) struct Repeated<'a> {
+    source: &'a str,
+    plan: std::cell::OnceCell<Option<plan::Program>>,
 }
 
 impl<'a> Repeated<'a> {
     pub(crate) fn new(source: &'a str) -> Self {
-        let generic = Self::Other(source, Default::default());
-        if source.contains(['$', '`', '"', '\\']) {
-            let text = source.trim_matches([' ', '\t', '\n', '\r']);
-            let (name, rest) = text.split_at(crate::word::name_chars_len(text));
-            if crate::word::is_identifier(name) {
-                let rest = rest.trim_start_matches([' ', '\t', '\n', '\r']);
-                if let Some(op) = ["<=", ">=", "==", "!=", "<", ">"]
-                    .into_iter()
-                    .find(|op| rest.starts_with(op))
-                {
-                    let rhs = rest[op.len()..].trim_start_matches([' ', '\t', '\n', '\r']);
-                    if let Some(param) = rhs.strip_prefix('$') {
-                        let param = param
-                            .strip_prefix('{')
-                            .and_then(|s| s.strip_suffix('}'))
-                            .unwrap_or(param);
-                        if crate::word::is_identifier(param) {
-                            return Self::CompareNames(name, op, param, source);
-                        }
-                    }
-                    if let Some(operand) = rhs.strip_prefix("${#").and_then(|s| s.strip_suffix('}'))
-                        && let Some((base, _, false)) = crate::word::array_elements_name(operand)
-                        && crate::word::is_identifier(base)
-                    {
-                        return Self::CompareArrayLength(name, op, base, source);
-                    }
-                }
-            }
-            return generic;
-        }
-        let mut parser = Parser::new(source);
-        if parser.advance().is_err() {
-            return generic;
-        }
-        let Ok(first) = parser.advance() else {
-            return generic;
-        };
-        let Ok(second) = parser.advance() else {
-            return generic;
-        };
-        if !parser
-            .source
-            .trim_matches([' ', '\t', '\n', '\r'])
-            .is_empty()
-        {
-            return generic;
-        }
-        match (first, second, parser.token) {
-            (Token::Name(name), Token::Op(op @ ("++" | "--")), Token::End)
-            | (Token::Op(op @ ("++" | "--")), Token::Name(name), Token::End)
-                if crate::parser::is_identifier(name) =>
-            {
-                Self::Step(
-                    name,
-                    if op == "++" { 1 } else { -1 },
-                    matches!(first, Token::Name(_)),
-                    source,
-                )
-            }
-            (
-                Token::Name(name),
-                Token::Op(op @ ("<" | "<=" | ">" | ">=" | "==" | "!=")),
-                Token::Number(value),
-            ) if crate::parser::is_identifier(name) => {
-                number(value).map_or(generic, |n| Self::Compare(name, op, n, source))
-            }
-            (
-                Token::Name(name),
-                Token::Op(op @ ("<" | "<=" | ">" | ">=" | "==" | "!=")),
-                Token::Name(rhs),
-            ) if crate::parser::is_identifier(name) && crate::parser::is_identifier(rhs) => {
-                Self::CompareNames(name, op, rhs, source)
-            }
-            (Token::Name(name), Token::Op(op @ ("+=" | "-=")), Token::Number(value))
-                if crate::parser::is_identifier(name) =>
-            {
-                number(value).map_or(generic, |n| {
-                    Self::Step(
-                        name,
-                        if op == "+=" { n } else { n.wrapping_neg() },
-                        false,
-                        source,
-                    )
-                })
-            }
-            _ => generic,
+        Self {
+            source,
+            plan: Default::default(),
         }
     }
 
     pub(crate) fn run(&self, session: &mut Session, status: u8) -> ShellResult<i64> {
-        match *self {
-            Self::Other(source, ref plan) => plan
-                .get_or_init(|| plan::Program::compile(source))
-                .as_ref()
-                .and_then(|p| p.run(session, true))
-                .map(|r| r.map_err(|e| shell_error(e, source, session)))
-                .unwrap_or_else(|| expanded_operand(source, session, status)),
-            Self::Compare(name, op, rhs, source) => match session.scalar_decimal(name) {
-                Some(n) => binary(op, n, rhs).map_err(Into::into),
-                None => expanded_operand(source, session, status),
-            },
-            Self::CompareArrayLength(name, op, array, source) => {
-                match (
-                    session.scalar_decimal(name),
-                    session.referenced_array_len(array),
-                ) {
-                    (Some(n), Some(len)) if !session.nounset || len != 0 => {
-                        binary(op, n, len as i64).map_err(Into::into)
-                    }
-                    _ => expanded_operand(source, session, status),
-                }
-            }
-            Self::CompareNames(name, op, other, source) => {
-                match (session.scalar_decimal(name), session.scalar_decimal(other)) {
-                    (Some(left), Some(right)) => binary(op, left, right).map_err(Into::into),
-                    _ => expanded_operand(source, session, status),
-                }
-            }
-            Self::Step(name, delta, postfix, source) => {
-                let Some(old) = session.scalar_decimal(name) else {
-                    return expanded_operand(source, session, status);
-                };
-                let next = old.wrapping_add(delta);
-                session
-                    .write_scalar(name, next)
-                    .map_err(|e| shell_error(e, source, session))?;
-                Ok(if postfix { old } else { next })
-            }
-        }
+        self.plan
+            .get_or_init(|| plan::Program::compile(self.source))
+            .as_ref()
+            .and_then(|p| p.run(session, true))
+            .map(|r| r.map_err(|e| shell_error(e, self.source, session)))
+            .unwrap_or_else(|| expanded_operand(self.source, session, status))
     }
 }
 
