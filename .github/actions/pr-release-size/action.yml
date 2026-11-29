@@ -24,7 +24,11 @@ runs:
           mkdir -p "$RUNNER_TEMP/shell-$2"
           cp "$binary" "$RUNNER_TEMP/shell-$2/tonari"
         )
-        build .pr-base previous
+        # Cargo reads ancestor .cargo/config.toml files. Build the target outside
+        # the merge checkout so a PR's flags cannot affect the reference build.
+        base="$RUNNER_TEMP/pr-size-base"
+        mv .pr-base "$base"
+        build "$base" previous
         build . current
         python3 tools/ci/release-size.py report "$RUNNER_TEMP/shell-previous/tonari" "$RUNNER_TEMP/shell-current/tonari" \
-          --base-sha "$(git -C .pr-base rev-parse HEAD)" --merge-sha "$(git rev-parse HEAD)" --summary "$GITHUB_STEP_SUMMARY"
+          --base-sha "$(git -C "$base" rev-parse HEAD)" --merge-sha "$(git rev-parse HEAD)" --summary "$GITHUB_STEP_SUMMARY"
