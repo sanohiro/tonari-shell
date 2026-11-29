@@ -372,6 +372,10 @@ impl Traps {
             .is_some_and(|action| scope_depth > action.scope_depth)
     }
 
+    pub(crate) fn in_exit_action(&self) -> bool {
+        self.handling_exit
+    }
+
     pub fn in_action(&self) -> bool {
         self.current_action.is_some()
     }

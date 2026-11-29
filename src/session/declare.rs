@@ -589,6 +589,7 @@ impl Session {
             }
             let array = arrays.next_if(|a| a.operand == index + first_operand);
             let (name, value, append) = declaration_operand(arg);
+            let assigns = !attribute || value.is_some() || array.is_some();
             let base = super::array::subscript(name).map_or(name, |(base, _)| base);
             if flags.global
                 && let Some(previous) = bindings.variables.remove(base)
@@ -655,7 +656,7 @@ impl Session {
                 status = 1;
                 continue;
             }
-            if name == "PATH" {
+            if name == "PATH" && assigns {
                 self.hashes.clear();
             }
             if self.protected_array(name) && (local || value.is_some() || array.is_some()) {
@@ -838,11 +839,7 @@ impl Session {
                 var.array_assigned = true;
             }
             let new_subscript = target.is_some() && var.elements.is_none();
-            if let Err(e) = flags.apply_value_attributes(
-                &mut var,
-                target.is_some(),
-                !attribute || value.is_some() || array.is_some(),
-            ) {
+            if let Err(e) = flags.apply_value_attributes(&mut var, target.is_some(), assigns) {
                 diagnostic!("{command}: {name}: {e}");
                 if array.is_some() {
                     return crate::Flow::Discard(1);
@@ -983,7 +980,13 @@ impl Session {
             {
                 bindings.variables.remove(name);
             }
-            self.store_declaration(name, var, flags.global);
+            if assigns {
+                self.store_declaration(name, var, flags.global);
+            } else {
+                // Bare readonly/export only change attributes. A bare declare
+                // also applies the special parameter's assignment behavior.
+                self.store_variable(name, var, flags.global);
+            }
             if let Some(source) = remove_reference
                 && let Some(reference) = self.variables.get_mut(source)
             {

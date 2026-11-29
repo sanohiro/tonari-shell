@@ -331,9 +331,14 @@ impl Session {
     }
 
     pub fn set_posix(&mut self, enabled: bool) {
-        if enabled && self.get("POSIXLY_CORRECT").is_none() {
+        let name = "POSIXLY_CORRECT";
+        let bound = self
+            .reference_name(name)
+            .is_ok_and(|target| self.array_parameter(&target))
+            || self.get(name).is_some();
+        if enabled && !bound {
             self.assign("POSIXLY_CORRECT", "y");
-        } else if !enabled && self.get("POSIXLY_CORRECT").is_some() {
+        } else if !enabled && bound {
             self.unset_variable("POSIXLY_CORRECT");
         }
         self.apply_posix_mode(enabled);

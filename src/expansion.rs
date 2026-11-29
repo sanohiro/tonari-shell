@@ -8,7 +8,7 @@ enum Recovery {
     Control(crate::Flow),
     Command,
     Input,
-    NextInput,
+    ArithmeticWord,
     Line,
     Exit,
 }
@@ -64,11 +64,13 @@ impl Error {
     }
 
     pub(crate) fn arithmetic_word(message: &'static str, session: &Session) -> Self {
-        if session.posix && !session.interactive {
-            return Self::fatal(message, if session.command_string { 127 } else { 1 });
-        }
         Self {
-            recovery: Recovery::NextInput,
+            recovery: Recovery::ArithmeticWord,
+            status: if session.posix && !session.interactive && session.command_string {
+                127
+            } else {
+                1
+            },
             ..Self::discard(message)
         }
     }
@@ -124,7 +126,15 @@ impl Error {
             {
                 crate::Flow::Exit(self.status)
             }
-            Recovery::NextInput => crate::Flow::NextInput(self.status),
+            Recovery::ArithmeticWord if session.posix && !session.interactive => {
+                if session.traps.in_exit_action() {
+                    // Abort the rest of EXIT cleanup without replacing the saved status.
+                    crate::Flow::Unwind(self.status)
+                } else {
+                    crate::Flow::Exit(self.status)
+                }
+            }
+            Recovery::ArithmeticWord => crate::input::discard_input(session, self.status),
             Recovery::Line | Recovery::Input => crate::Flow::Discard(self.status),
             Recovery::Exit if !session.interactive => crate::Flow::Exit(self.status),
             Recovery::Exit => crate::Flow::Discard(self.status),
@@ -708,6 +718,9 @@ impl<'a> Expansion<'a> {
                     }
                 }
             }
+        }
+        if glob {
+            self.session.refresh_referenced_globignore();
         }
         word.append_fields(
             &|name| self.lookup(name),

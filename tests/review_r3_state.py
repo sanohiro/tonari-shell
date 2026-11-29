@@ -95,6 +95,25 @@ CASES = {
         declare -a POSIXLY_CORRECT=()
         shopt -po posix; unset POSIXLY_CORRECT; shopt -po posix
         BASH_COMPAT=42; declare -a BASH_COMPAT; shopt -p compat42""",
+    "setting-attributes": """
+        for mode in '' posix; do (
+            if [[ $mode = posix ]]; then set -o posix; fi
+            for command in 'readonly' 'export' 'readonly -a' 'export -a' 'declare' 'declare -r'; do (
+                GLOBIGNORE=foo; shopt -u dotglob; $command GLOBIGNORE; shopt -p dotglob
+            ); (
+                unset GLOBIGNORE; shopt -s dotglob; $command GLOBIGNORE; shopt -p dotglob
+            ); done
+        ); done
+        (set -o posix; shopt -u expand_aliases; readonly POSIXLY_CORRECT; shopt -p expand_aliases)
+        (ignoreeof=4; unset IGNOREEOF; readonly ignoreeof; shopt -po ignoreeof)
+        (hash ls; readonly PATH; hash -t ls)
+        (declare -a POSIXLY_CORRECT=([2]=x); set -o posix; declare -p POSIXLY_CORRECT
+         set +o posix; echo "${POSIXLY_CORRECT[2]-absent}")""",
+    "unset-glob-nameref": """
+        cd patterns
+        a=('*.o'); declare -n middle='a[0]'; declare -n GLOBIGNORE=middle
+        unset GLOBIGNORE; echo "${a[0]-absent}"; echo *
+        unset -n GLOBIGNORE; shopt -s dotglob; echo *""",
     "array-path-element": 'hash ls; PATH[0]=/usr/bin; hash -t ls 2>/dev/null; echo $?; command -v ls; echo $?',
     "help-wrappers": 'builtin --help >/dev/null; echo $?; command --help >/dev/null; echo $?; builtin let --help >/dev/null; echo "$?:${help-u}"',
     "initial-pipeline": 'declare -p PIPESTATUS 2>/dev/null; echo $?; declare -p PIPESTATUS',
@@ -189,6 +208,24 @@ def main():
             declare -n filter=GLOBIGNORE; unset 'filter[0]'
             echo "${GLOBIGNORE[0]-absent}"; echo *""")
         assert (indirect.returncode, indirect.stdout) == (0, b"absent\nmain.c main.h main.o\n"), indirect
+        live_filter = execute(current, """cd patterns
+            patterns=('*.o' '*.h'); i=0
+            declare -n selected='patterns[i]'; declare -n GLOBIGNORE=selected
+            echo *; shopt -u dotglob; echo *
+            i=1; echo *; patterns[1]='*.c'; echo *
+            declare -n selected='patterns[0]'; echo *
+            unset patterns; echo *; shopt -p dotglob
+            unset -n GLOBIGNORE; shopt -s dotglob; echo *""")
+        assert (live_filter.returncode, live_filter.stdout.splitlines()) == (0, [
+            b".config main.c main.h", b"main.c main.h", b".config main.c main.o",
+            b".config main.h main.o", b".config main.c main.h", b"main.c main.h main.o",
+            b"shopt -u dotglob", b".config main.c main.h main.o",
+        ]), live_filter
+        for shell in (current, bash):
+            sample = "RANDOM=42; declare -n GLOBIGNORE=RANDOM; "
+            direct = execute(shell, sample + 'echo "$RANDOM"')
+            extra = execute(shell, sample + 'x=plain; printf %s "$x" >/dev/null; echo "$RANDOM"')
+            assert (extra.returncode, extra.stdout) == (0, direct.stdout) and direct.stdout.strip().isdigit()
         for shell in (current, bash):
             for fd in (0, 7):
                 probe = execute(shell, f"read -u{fd} bad-name {fd}<&-")

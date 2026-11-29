@@ -337,6 +337,9 @@ fn enter_stage(
     launch: crate::jobs::Launch,
     piped: bool,
 ) {
+    if compound.is_some() {
+        crate::input::enter_compound_child();
+    }
     let explicit = matches!(compound, Some(crate::parser::Command::Subshell(_)));
     session.enter_subshell();
     session.parenthesized_subshell = explicit;

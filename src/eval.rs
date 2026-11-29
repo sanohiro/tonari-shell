@@ -48,6 +48,7 @@ fn run_statements<'a>(
             session.jobs.poll();
             session.jobs.report_changes(session.posix);
         }
+        session.refresh_referenced_globignore();
         if !session.shopt.globasciiranges {
             crate::pattern::sync_ranges(session);
         }
@@ -805,7 +806,7 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
                 if let Some(reason) = posix_function_error(&name) {
                     diagnostic!("{name}: {reason}");
                     return if session.interactive {
-                        Flow::NextInput(1)
+                        crate::input::discard_input(session, 2)
                     } else {
                         Flow::Exit(2)
                     };

@@ -1,5 +1,7 @@
 # Runtime review, round three / 第3回実行系監査
 
+**Follow-up to R3-EXEC-16, R3-JOB-05, R3-BOOT-01 and C-PERF-01.** The partial dispositions below describe the #60 snapshot. The shared executor now grows its own bounded stack and the release suite checks 3,000 evals, 5,000 function calls, 512 sourced files and mixed calls with observable results on return. #60 時点で残したネイティブスタック依存と、今回も維持する構文・算術の制限は区別する。[Current behavior](compatibility.md#nested-evaluation-and-active-shell-settings--入れ子実行と特殊変数)
+
 Bash comparisons use GNU Bash 5.3.20 and the ee9287c baseline on macOS arm64. Each row identifies its source boundary and current disposition. “Open” indicates a remaining difference. The regression driver uses temporary directories and test-owned children. [Runtime checks](../tests/review_r3_runtime.py)
 
 比較対象は macOS arm64 の GNU Bash 5.3.20 と基準コミット ee9287c。各行の「対応」「一部」「保留」「仕様」「参照」は修正済み、一部修正、残存差、維持した設計、別項の検証を表す。再現試験は一時ディレクトリに限定した。

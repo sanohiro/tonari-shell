@@ -42,7 +42,7 @@ pub(crate) fn enter_main() {
 thread_local! {
     // Worker threads have independent fixed-size stacks. A fork inherits the
     // current interpreter stack and its cached guard address.
-    static MAIN_STACK_ORIGIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MAIN_STACK_ORIGIN: Cell<usize> = const { Cell::new(0) };
     static BUDGET: Cell<Budget> = const { Cell::new(Budget::UNKNOWN) };
     static SEGMENTS: Cell<usize> = const { Cell::new(0) };
     static NATIVE_LIMIT_CHANGED: Cell<bool> = const { Cell::new(false) };
@@ -179,6 +179,25 @@ pub(crate) fn needs_segment() -> bool {
     here <= budget.switch_at && here > budget.floor
 }
 
+struct SuspendedStack {
+    budget: Budget,
+    depth: usize,
+}
+
+impl Drop for SuspendedStack {
+    fn drop(&mut self) {
+        // A successful ulimit on another segment invalidates the suspended
+        // native budget. Rediscover it after control returns to that stack.
+        let invalid = self.depth == 0 && NATIVE_LIMIT_CHANGED.replace(false);
+        BUDGET.set(if invalid {
+            Budget::UNKNOWN
+        } else {
+            self.budget
+        });
+        SEGMENTS.set(self.depth);
+    }
+}
+
 #[cold]
 #[inline(never)]
 pub(crate) fn on_segment(run: impl FnOnce() -> Flow) -> Flow {
@@ -198,17 +217,10 @@ pub(crate) fn on_segment(run: impl FnOnce() -> Flow) -> Flow {
     let high = stack.base().get();
     let budget = Budget::for_stack(high - SEGMENT_SIZE, high, SEGMENT_SIZE);
     corosensei::on_stack(stack, || {
-        // Only a successful stack ulimit on another segment invalidates the
-        // suspended native budget. Refresh it on the native stack in that case.
-        struct Restore(Budget, usize);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                let invalid = self.1 == 0 && NATIVE_LIMIT_CHANGED.replace(false);
-                BUDGET.set(if invalid { Budget::UNKNOWN } else { self.0 });
-                SEGMENTS.set(self.1);
-            }
-        }
-        let _restore = Restore(BUDGET.get(), depth);
+        let _restore = SuspendedStack {
+            budget: BUDGET.get(),
+            depth,
+        };
         BUDGET.set(budget);
         SEGMENTS.set(depth + 1);
         run()

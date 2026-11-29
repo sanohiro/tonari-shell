@@ -1081,6 +1081,7 @@ pub(crate) fn launch_list(
             }
         }
         session.enter_subshell();
+        crate::input::enter_compound_child();
         session.parenthesized_subshell = parenthesized;
         session.pipeline_subshell = false;
         crate::execute::coprocess::after_fork(session);

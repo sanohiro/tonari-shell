@@ -1,6 +1,7 @@
 """Check evaluator nesting through public shell entries and time verified workloads."""
 import argparse
 import statistics
+import sys
 import subprocess
 import tempfile
 import time
@@ -65,7 +66,25 @@ def main():
             'if (( --n > 0 )); then . ./source.inc || return; fi; ((++back))\n')
         (directory / "mixed.inc").write_text('f "$((k-1))" || return\n')
         (directory / "short.inc").write_text('((++total))\n')
+        changing = """printf 'echo first\\n' > ./change.inc
+. ./change.inc; . ./change.inc
+printf 'echo other\\n' > ./change.inc
+. ./change.inc; . ./change.inc
+shopt -s expand_aliases
+alias announce='echo alpha'
+printf 'announce\\n' > ./change.inc
+. ./change.inc; . ./change.inc
+alias announce='echo omega'
+. ./change.inc
+"""
+        (directory / "fd.inc").write_text("echo one\necho two\n")
+        fd_source = """exec 7<fd.inc; IFS= read -ru7 first; . /dev/fd/7
+rc=$?; IFS= read -ru7 next; printf '%s %s %s\\n' "$rc" "$?" "$next" """
+        # Darwin duplicates the open description. Linux opens the procfs target.
+        fd_expected = "two\n0 1 \n" if sys.platform == "darwin" else "one\ntwo\n0 0 echo two\n"
         for shell in shells:
+            run(shell, directory, fd_source, 0, fd_expected)
+            run(shell, directory, changing, 0, "first\nfirst\nother\nother\nalpha\nalpha\nomega\n")
             for script in (EVAL, FUNCTION, SOURCE, MIXED):
                 run(shell, directory, script, 32, expectation(script, 32))
         for script, n in [(EVAL, 3000), (FUNCTION, 5000), (SOURCE, 512), (MIXED, 256)]:

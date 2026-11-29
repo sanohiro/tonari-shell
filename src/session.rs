@@ -84,6 +84,12 @@ enum BindingSetting {
     Compatibility,
 }
 
+#[derive(Clone)]
+struct ReferencedGlobIgnore {
+    value: Option<String>,
+    sampled: Option<String>,
+}
+
 impl BindingSetting {
     fn named(name: &str) -> Option<Self> {
         match name {
@@ -105,6 +111,7 @@ impl BindingSetting {
                 .as_deref()
                 .map_or(var.value.as_deref(), |a| a.get(&0));
             session.shopt.glob.set_ignore(value);
+            session.referenced_globignore = None;
             return;
         }
         let target = session.reference_name(name).ok();
@@ -114,6 +121,12 @@ impl BindingSetting {
             .is_some_and(|v| v.elements.is_some());
         let value = session.get(name);
         self.apply(session, value.as_deref(), array);
+        if let Self::GlobIgnore = self
+            && session.is_nameref(name)
+        {
+            let sampled = session.sampled_globignore_target();
+            session.referenced_globignore = Some(Box::new(ReferencedGlobIgnore { value, sampled }));
+        }
     }
 
     fn apply(self, session: &mut Session, value: Option<&str>, array: bool) {
@@ -125,7 +138,10 @@ impl BindingSetting {
             _ => value,
         };
         match self {
-            Self::GlobIgnore => session.shopt.glob.set_ignore(value),
+            Self::GlobIgnore => {
+                session.shopt.glob.set_ignore(value);
+                session.referenced_globignore = None;
+            }
             Self::IgnoreEof => session.set_eof_variable(value),
             Self::Posix => session.apply_posix_mode(value.is_some()),
             Self::Compatibility => session.apply_compat(value.unwrap_or("")),
@@ -386,6 +402,7 @@ pub struct Session {
     argv0_unset: bool,
     word_breaks_unset: bool,
     has_namerefs: bool,
+    referenced_globignore: Option<Box<ReferencedGlobIgnore>>,
     reference_depth: std::cell::Cell<u8>,
     opt_offset: usize,
     logical_cwd: std::cell::OnceCell<PathBuf>,
@@ -1346,6 +1363,39 @@ impl Session {
         if let Some(setting) = BindingSetting::named(name) {
             setting.refresh(self, name);
         }
+    }
+
+    pub(crate) fn refresh_referenced_globignore(&mut self) {
+        if let Some(mut previous) = self.referenced_globignore.take() {
+            self.observe_globignore_reference(&mut previous);
+            self.referenced_globignore = Some(previous);
+        }
+    }
+
+    #[cold]
+    fn observe_globignore_reference(&mut self, previous: &mut ReferencedGlobIgnore) {
+        let sampled = self.sampled_globignore_target();
+        // Reading RANDOM advances its generator. Keep the sample taken on
+        // binding rather than consuming a value for each shell word.
+        if sampled.is_some() && previous.sampled == sampled {
+            return;
+        }
+        let value = self.get("GLOBIGNORE");
+        if value != previous.value {
+            self.shopt.glob.set_ignore(value.as_deref());
+            previous.value = value;
+        }
+        previous.sampled = sampled;
+    }
+
+    fn sampled_globignore_target(&self) -> Option<String> {
+        let target = self.reference_name("GLOBIGNORE").ok()?;
+        (dynamic::is_dynamic(&target)
+            && self
+                .variables
+                .get(target.as_ref())
+                .is_none_or(|v| v.dynamic))
+        .then(|| target.into_owned())
     }
 
     pub(crate) fn assign_value(&mut self, name: &str, mut value: Cow<'_, str>) {

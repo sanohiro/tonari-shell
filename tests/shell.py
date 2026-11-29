@@ -2915,6 +2915,17 @@ printf '%s ' "$i" "${a[@]}"; printf '%s' "${a[12]}"
                     proc = self.command(shell, setup + command + "\necho continued")
                     self.assertEqual((proc.returncode, proc.stdout), (1, b""))
 
+    def test_fatal_arithmetic_in_exit_trap_preserves_pending_status(self):
+        for shell in self.shells_for(5):
+            for last, wanted in (("true", 0), ("false", 1), ("exit 4", 4)):
+                script = "trap 'echo $((1/0)); echo wrong; exit 8' EXIT\n" + last
+                proc = subprocess.run([shell, "--posix", "-c", script], cwd=self.cwd,
+                                      env=self.env, capture_output=True, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout), (wanted, b""))
+                self.assertIn(b"division by 0", proc.stderr)
+            proc = self.command(shell, "set -o posix; trap 'exit 8' EXIT; exit 4")
+            self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (8, b"", b""))
+
     def test_compound_append_after_shift_and_sparse_index(self):
         self.compare('set -- a b "c d"; shift; f() { shift; a+=( "$@" ); }; '
                      'a=(start); f skip "$@"; unset "a[1]"; a+=(end); '
@@ -3403,6 +3414,7 @@ false | true
         cases = [
             (failure + "\necho status:$?; locked", 0, b"err:1:1 0\nstatus:1\noriginal\n"),
             ("set -e\n" + failure + "\necho continued", 1, b"err:1:0\n"),
+            ("trap - ERR; set -e\n" + failure + "\necho continued", 1, b""),
             ("set -e\n" + failure + " || echo tested:$?; locked", 0, b"tested:1\noriginal\n"),
         ]
         for shell in self.shells_for(5):
@@ -3411,6 +3423,11 @@ false | true
                     result = self.command(shell, setup + body)
                     self.assertEqual((result.returncode, result.stdout), (status, output))
                     self.assertEqual(result.stderr.count(b"locked: readonly function"), 1)
+        # The failed definition is the command executing when ERR fires. GNU
+        # 5.3.20 retains the preceding pipeline's last command in BASH_COMMAND.
+        location = self.command(TONARI, "locked(){ :; }; readonly -f locked\n"
+                                "trap 'echo \"$BASH_COMMAND:$LINENO\"' ERR\nfalse | true\n" + failure)
+        self.assertEqual((location.returncode, location.stdout), (1, (failure + ":4\n").encode()))
 
     def test_interactive_posix_function_definition_discards_current_input(self):
         for shell in self.shells_for(5):
@@ -3424,6 +3441,24 @@ false | true
                                               capture_output=True, timeout=5)
                         self.assertEqual((proc.returncode, proc.stdout), (0, b"next:1\n"))
                         self.assertIn(b"special builtin", proc.stderr)
+
+    def test_interactive_posix_definition_child_status(self):
+        source = """f(){ eval(){ :; }; echo wrong; }
+true | eval(){ :; }; echo "direct:${PIPESTATUS[*]}"
+true | { f; echo wrong; }; echo "group:${PIPESTATUS[*]}"
+true | f; echo "function:${PIPESTATUS[*]}"
+eval(){ :; } & wait "$!"; echo "background:$?"
+f; echo wrong
+echo "reader:$?"
+"""
+        for shell in self.shells_for(5):
+            for flags, stdin, normalized in [(["-ic", source], None, 1), (["-i"], source.encode(), 2)]:
+                with self.subTest(shell=shell, flags=flags[:1]):
+                    proc = subprocess.run([shell, "--noprofile", "--norc", "--posix", *flags],
+                                          cwd=self.cwd, env=self.env, input=stdin, capture_output=True, timeout=5)
+                    self.assertEqual((proc.returncode, proc.stdout), (0, (
+                        f"direct:0 2\ngroup:0 2\nfunction:0 {normalized}\nbackground:2\nreader:{normalized}\n"
+                    ).encode()))
 
     def test_return_trap_function_and_source_boundary(self):
         (self.cwd / "ret.sh").write_text("false; return 6\n")
