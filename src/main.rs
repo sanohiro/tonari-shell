@@ -177,11 +177,11 @@ fn main() -> ExitCode {
     execute::fd::restore_standard_at_exec();
     traps::enter_process();
     stack::enter_main();
-    invoke(&mut std::env::args_os(), None).into()
+    invoke(std::env::args_os(), None).into()
 }
 
 fn invoke(
-    args: &mut dyn Iterator<Item = std::ffi::OsString>,
+    args: impl Iterator<Item = std::ffi::OsString>,
     script_parent: Option<(&Session, u32)>,
 ) -> u8 {
     use cli::Action;
