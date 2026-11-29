@@ -85,8 +85,8 @@ pub(crate) fn current_substitution(
         && !session.xtrace
         && let Some(cmd) = sole_plain_command(body)
         && (!session.keyword || cmd.keyword_args.is_empty())
-        && let Some(name @ ("echo" | "printf")) =
-            cmd.words.first().and_then(parser::Word::as_literal)
+        && let Some(name) = cmd.words.first().and_then(parser::Word::as_literal)
+        && let Some(writer) = Output::writer(name)
         && !session.functions.contains_key(name)
         && !session.disabled_builtins.contains(name)
         && !session.noexec
@@ -99,12 +99,7 @@ pub(crate) fn current_substitution(
         && let Some(words) = capture_arguments(&cmd.words, session, last)
     {
         let mut output = Vec::new();
-        let code = if name == "echo" {
-            crate::builtins::echo_into(&words[1..], &mut output, session);
-            0
-        } else {
-            crate::session::printf::run(session, &words[1..], Some(&mut output))
-        };
+        let code = writer.write(&words[1..], &mut output, session);
         session.remember_literal_argument(&words);
         if code != 0
             && session.shopt.inherit_errexit
@@ -326,10 +321,9 @@ fn sole_command(body: &[parser::Statement]) -> Option<&parser::SimpleCommand<par
 // operands nor its output can observe the omitted function and subshell frames.
 fn wrapped_capture(
     session: &mut Session,
-    body: &[parser::Statement],
+    call: &parser::SimpleCommand<parser::Word>,
     last: u8,
 ) -> Option<Result<(String, u8), &'static str>> {
-    let call = sole_plain_command(body)?;
     let (name, arguments) = call.words.split_first()?;
     let name = name.as_literal()?;
     let function = session.functions.get(name)?;
@@ -652,6 +646,151 @@ fn capture_query(
     Some(captured_output(output, status))
 }
 
+#[derive(Clone, Copy)]
+enum Output {
+    Echo,
+    Printf,
+    Status(u8),
+}
+
+impl Output {
+    fn writer(name: &str) -> Option<Self> {
+        match name {
+            "echo" => Some(Self::Echo),
+            "printf" => Some(Self::Printf),
+            _ => None,
+        }
+    }
+
+    fn write(self, fields: &[String], bytes: &mut Vec<u8>, session: &mut Session) -> u8 {
+        match self {
+            Self::Echo => {
+                crate::builtins::echo_into(fields, bytes, session);
+                0
+            }
+            Self::Printf => crate::session::printf::run(session, fields, Some(bytes)),
+            Self::Status(code) => code,
+        }
+    }
+}
+
+enum Capture<'a> {
+    Builtin(Output, &'a [parser::Word], bool),
+    External(&'a parser::SimpleCommand<parser::Word>),
+    Empty,
+}
+
+fn classify_capture<'a>(
+    cmd: &'a parser::SimpleCommand<parser::Word>,
+    session: &Session,
+    body: &[parser::Statement],
+    capture_line: &std::cell::Cell<Option<usize>>,
+) -> Option<Capture<'a>> {
+    use crate::word::Word;
+    if session.keyword && !cmd.keyword_args.is_empty() {
+        return None;
+    }
+    let (first, args) = cmd.words.split_first()?;
+    let first = capture_program(first, session)?;
+    let (program, args) = if matches!(first, "command" | "builtin") {
+        let (target, args) = args.split_first()?;
+        let target = target.as_literal()?;
+        if target.starts_with('-')
+            || session.disabled_builtins.contains(target)
+            || first == "builtin" && crate::execute::can_capture_external(target)
+        {
+            return None;
+        }
+        (target, args)
+    } else {
+        (first, args)
+    };
+    if cmd.compound.is_some()
+        || !cmd.assignments.is_empty()
+        || session.functions.contains_key(first)
+        || session.disabled_builtins.contains(first)
+    {
+        return None;
+    }
+    let builtin = |output| Capture::Builtin(output, args, !cmd.redirects.is_empty());
+    let kind = match program {
+        "jobs"
+            if body.len() == 1
+                && session.jobs.is_empty()
+                && !session.traps.observes_commands()
+                && (args.is_empty()
+                    || matches!(args, [flag] if flag.as_literal() == Some("-p"))) =>
+        {
+            Capture::Empty
+        }
+        "jobs" => return None,
+        "printf" => {
+            // A dynamic format, -v or %n can change a later command in the list.
+            if body.len() > 1
+                && !crate::session::printf::read_only_format(args.first()?.as_literal()?)
+            {
+                return None;
+            }
+            builtin(Output::Printf)
+        }
+        "echo" => builtin(Output::Echo),
+        ":" | "true" => builtin(Output::Status(0)),
+        "false" => builtin(Output::Status(1)),
+        // A child drops monitor mode and normally clears errexit. An exported
+        // SHELLOPTS lets even a literal external command observe those changes.
+        _ if body.len() == 1
+            && crate::execute::can_capture_external(program)
+            && !((session.errexit || session.jobs.controlling())
+                && session.is_exported("SHELLOPTS")) =>
+        {
+            Capture::External(cmd)
+        }
+        _ => return None,
+    };
+    let external = matches!(kind, Capture::External(_));
+    if !args.iter().all(|arg| {
+        safe_capture_word(arg, session, external, body, capture_line)
+            || can_elide_child(session) && nested_output(arg, session, 0)
+    }) {
+        return None;
+    }
+    let safe = match cmd.redirects.as_slice() {
+        [] => true,
+        [r] if !external => {
+            // The string-only formatter never writes a diagnostic. Open the
+            // device after expansion, exactly where the redirect takes effect.
+            body.len() == 1
+                && !session.noclobber
+                && program == "printf"
+                && matches!(
+                    args.first().and_then(Word::as_literal),
+                    Some("%s" | "%s\n" | "%s\\n")
+                )
+                && r.variable.is_none()
+                && r.fd == 2
+                && r.target == parser::Target::Write
+                && r.word.as_literal() == Some("/dev/null")
+        }
+        [r] if external && r.variable.is_none() => match (r.fd, r.target) {
+            (2, parser::Target::Write) => r.word.as_literal() == Some("/dev/null"),
+            (0, parser::Target::HereString) => {
+                can_elide_child(session)
+                    && safe_capture_word(&r.word, session, external, body, capture_line)
+            }
+            (0, parser::Target::HereDoc { expand }) if can_elide_child(session) => {
+                let text = r.word.as_literal()?;
+                !expand
+                    || parser::expansion_string(text).is_ok_and(|word| {
+                        safe_capture_word(&word, session, external, body, capture_line)
+                    })
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    safe.then_some(kind)
+}
+
 fn capture_simple(
     session: &mut Session,
     body: &[parser::Statement],
@@ -668,7 +807,8 @@ fn capture_simple(
     {
         return None;
     }
-    if let Some(cmd) = sole_plain_command(body)
+    let plain = sole_plain_command(body);
+    if let Some(cmd) = plain
         && (!session.keyword || cmd.keyword_args.is_empty())
         && let [name, flag, names @ ..] = cmd.words.as_slice()
         && name.as_literal() == Some("trap")
@@ -689,112 +829,12 @@ fn capture_simple(
         );
         return Some(captured_output(out, status));
     }
-    if let Some(cmd) = sole_plain_command(body)
+    if let Some(cmd) = plain
         && let Some(result) = capture_query(session, cmd, last)
     {
         return Some(result);
     }
     let capture_line = std::cell::Cell::new(None);
-    let command = |cmd: &parser::SimpleCommand<Word>| {
-        if session.keyword && !cmd.keyword_args.is_empty() {
-            return None;
-        }
-        let (first, args) = cmd.words.split_first()?;
-        let first = capture_program(first, session)?;
-        let (program, args) = if matches!(first, "command" | "builtin") {
-            let (target, args) = args.split_first()?;
-            let target = target.as_literal()?;
-            if target.starts_with('-')
-                || session.disabled_builtins.contains(target)
-                || first == "builtin" && crate::execute::can_capture_external(target)
-            {
-                return None;
-            }
-            (target, args)
-        } else {
-            (first, args)
-        };
-        if cmd.compound.is_some()
-            || !cmd.assignments.is_empty()
-            || session.functions.contains_key(first)
-            || session.disabled_builtins.contains(first)
-        {
-            return None;
-        }
-        let external = match program {
-            "jobs"
-                if body.len() == 1
-                    && session.jobs.is_empty()
-                    && !session.traps.observes_commands()
-                    && (args.is_empty()
-                        || matches!(args, [flag] if flag.as_literal() == Some("-p"))) =>
-            {
-                false
-            }
-            "jobs" => return None,
-            "printf" if body.len() > 1 => {
-                // A dynamic format, -v or a %n conversion can assign a variable
-                // used by the next command. Keep such lists in a real subshell.
-                let fmt = args.first()?.as_literal()?;
-                if !crate::session::printf::read_only_format(fmt) {
-                    return None;
-                }
-                false
-            }
-            "printf" | "echo" | ":" | "true" | "false" => false,
-            // A child drops monitor mode and normally clears errexit. An exported
-            // SHELLOPTS lets even a literal external command observe those changes.
-            _ if body.len() == 1
-                && crate::execute::can_capture_external(program)
-                && !((session.errexit || session.jobs.controlling())
-                    && session.is_exported("SHELLOPTS")) =>
-            {
-                true
-            }
-            _ => return None,
-        };
-        if !args.iter().all(|arg| {
-            safe_capture_word(arg, session, external, body, &capture_line)
-                || can_elide_child(session) && nested_output(arg, session, 0)
-        }) {
-            return None;
-        }
-        let safe = match cmd.redirects.as_slice() {
-            [] => true,
-            [r] if !external => {
-                // The string-only formatter never writes a diagnostic. Open the
-                // device after expansion, exactly where the redirect takes effect.
-                body.len() == 1
-                    && !session.noclobber
-                    && program == "printf"
-                    && matches!(
-                        args.first().and_then(Word::as_literal),
-                        Some("%s" | "%s\n" | "%s\\n")
-                    )
-                    && r.variable.is_none()
-                    && r.fd == 2
-                    && r.target == parser::Target::Write
-                    && r.word.as_literal() == Some("/dev/null")
-            }
-            [r] if external && r.variable.is_none() => match (r.fd, r.target) {
-                (2, parser::Target::Write) => r.word.as_literal() == Some("/dev/null"),
-                (0, parser::Target::HereString) => {
-                    can_elide_child(session)
-                        && safe_capture_word(&r.word, session, external, body, &capture_line)
-                }
-                (0, parser::Target::HereDoc { expand }) if can_elide_child(session) => {
-                    let text = r.word.as_literal()?;
-                    !expand
-                        || parser::expansion_string(text).is_ok_and(|word| {
-                            safe_capture_word(&word, session, external, body, &capture_line)
-                        })
-                }
-                _ => false,
-            },
-            _ => false,
-        };
-        safe.then_some(())
-    };
     if let [statement] = body
         && !statement.negated
         && statement.condition == parser::Condition::Always
@@ -813,42 +853,39 @@ fn capture_simple(
             .is_some_and(crate::execute::can_capture_external)
         && !session.jobs.controlling()
         && can_elide_child(session)
-        && command(writer).is_some()
-        && command(reader).is_some()
+        && classify_capture(writer, session, body, &capture_line).is_some()
+        && classify_capture(reader, session, body, &capture_line).is_some()
     {
         return crate::execute::capture_with_writer(writer, reader, session, last);
     }
-    if !body.iter().all(|s| {
-        !s.negated && s.condition == parser::Condition::Always
-            && matches!(&s.command, parser::Command::Pipeline(stages) if matches!(stages.as_slice(), [cmd] if command(cmd).is_some()))
-    }) {
-        return wrapped_capture(session, body, last);
-    }
+    let mut commands = body.iter().map(|s| {
+        if s.negated || s.condition != parser::Condition::Always {
+            return None;
+        }
+        classify_capture(s.single_stage()?, session, body, &capture_line)
+    });
+    // Validate the full list before the first expansion or diagnostic. Keep
+    // the usual single command on the stack and save only the remaining plans.
+    let Some(first) = commands.next()? else {
+        return wrapped_capture(session, plain?, last);
+    };
+    let rest: Option<Vec<_>> = commands.collect();
     let mut output = Vec::new();
     let mut code = last;
     let mut fields = Vec::new();
-    for statement in body {
-        let parser::Command::Pipeline(stages) = &statement.command else {
-            unreachable!()
+    for command in std::iter::once(first).chain(rest?) {
+        let (builtin, operands, redirect) = match command {
+            Capture::Empty => return Some(Ok((String::new(), 0))),
+            Capture::External(cmd) => {
+                return Some(crate::execute::capture_external(
+                    cmd.clone(),
+                    session,
+                    last,
+                    None,
+                ));
+            }
+            Capture::Builtin(builtin, operands, redirect) => (builtin, operands, redirect),
         };
-        let cmd = &stages[0];
-        let words = if matches!(cmd.words[0].as_literal(), Some("command" | "builtin")) {
-            &cmd.words[1..]
-        } else {
-            &cmd.words[..]
-        };
-        let name = words[0].as_literal();
-        if name == Some("jobs") {
-            return Some(Ok((String::new(), 0)));
-        }
-        if !matches!(name, Some("echo" | "printf" | ":" | "true" | "false")) {
-            return Some(crate::execute::capture_external(
-                cmd.clone(),
-                session,
-                last,
-                None,
-            ));
-        }
         let captured = std::cell::Cell::new(None);
         let original = session.signal_line;
         if let Some(line) = capture_line.get() {
@@ -856,7 +893,7 @@ fn capture_simple(
         }
         let mut env = crate::expansion::Expansion::new(session, code, &captured);
         fields.clear();
-        let expanded = words[1..]
+        let expanded = operands
             .iter()
             .try_for_each(|arg| env.append_fields(arg.clone(), &mut fields));
         session.signal_line = original;
@@ -872,22 +909,13 @@ fn capture_simple(
                 flow => return Some(captured_output(output, flow.child_status())),
             }
         }
-        if !cmd.redirects.is_empty() {
+        if redirect {
             let device = crate::execute::open_null_device(libc::O_WRONLY)?;
             // A real substitution needs two free descriptors for its capture pipe.
             // Defer to it on descriptor exhaustion or an unusual device.
             device.try_clone().ok()?;
         }
-        code = match name.unwrap() {
-            "echo" => {
-                crate::builtins::echo_into(&fields, &mut output, session);
-                0
-            }
-            "printf" => crate::session::printf::run(session, &fields, Some(&mut output)),
-            "true" | ":" => 0,
-            "false" => 1,
-            _ => unreachable!(),
-        };
+        code = builtin.write(&fields, &mut output, session);
     }
     Some(captured_output(output, code))
 }

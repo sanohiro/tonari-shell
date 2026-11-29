@@ -242,10 +242,10 @@ pub(super) fn capture(
             return Some(Ok((String::new(), 0)));
         }
         let (name, operands) = builtin(body, env.session)?;
-        if !matches!(name, "echo" | "printf")
-            || !operands
-                .iter()
-                .all(|w| scalar(w, &|key| env.shadows(key), true))
+        let writer = super::Output::writer(name)?;
+        if !operands
+            .iter()
+            .all(|w| scalar(w, &|key| env.shadows(key), true))
             || name == "printf"
                 && !matches!(
                     operands.first()?.as_literal(),
@@ -259,12 +259,7 @@ pub(super) fn capture(
             env.append_fields(operand.clone(), &mut fields).ok()?;
         }
         let mut out = Vec::new();
-        let status = if name == "echo" {
-            crate::builtins::echo_into(&fields, &mut out, env.session);
-            0
-        } else {
-            crate::session::printf::run(env.session, &fields, Some(&mut out))
-        };
+        let status = writer.write(&fields, &mut out, env.session);
         Some(super::captured_output(out, status))
     })();
     session.positional = outer;
