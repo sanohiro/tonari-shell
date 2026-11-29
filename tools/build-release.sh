@@ -62,6 +62,16 @@ if [ "$distribution" = yes ] && [ -z "${TONARI_TRAINING_PASS:-}" ]; then
     generate="-Cprofile-generate=$profile_work"
     case "$host" in *-linux-*) generate="$generate -Clink-arg=$(cc -print-libgcc-file-name)";; esac
     trainer=$(TONARI_TRAINING_PASS=1 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$generate" CARGO_TARGET_DIR="$distribution_target/trainer" sh "$0")
+    (
+        echo '{'
+        idx=0
+        while [ "$idx" -lt 180 ]; do
+            printf 'helper_%s() { local value=$1; case "$value" in */*) value=${value##*/};; esac; printf -v last "%%s" "$value"; }\n' "$idx"
+            printf 'setting_%s="value %s"\n' "$idx" "$idx"
+            idx=$((idx+1))
+        done
+        echo '}'
+    ) > "$profile_work/settings.sh"
     (cd "$profile_work" && env -i HOME="$profile_work" LC_ALL=C PATH=/usr/bin:/bin "$trainer" --noprofile --norc -s) <<'TRAINING'
 exercise() {
     local key="a$1" value="piece-$1"
@@ -79,6 +89,18 @@ done
 for v in "${rows[@]}"; do [[ $v == item* ]]; done
 eval 'f() { local v=$1; printf -v out "%s" "${v##*/}"; }'
 for ((i=0;i<64;i++)); do f dir/base; done
+for ((pass=0;pass<4;pass++)); do
+    . ./settings.sh
+    helper_72 path/name
+    [[ $last == name ]] || exit 1
+done
+declare -A options=([color]=always [mode]=UTF-8)
+for word in '日本語' 'hello' '🚀'; do
+    printf -v quoted '%q' "$word"
+    [[ ${#word} -gt 0 && $quoted != '' ]] || exit 1
+done
+compgen -W 'help history hostname hash head' h >/dev/null
+export -p >/dev/null
 TRAINING
     "$profiler" merge -o "$profile_work/workload.profdata" "$profile_work"/*.profraw
     RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Cprofile-use=$profile_work/workload.profdata"
