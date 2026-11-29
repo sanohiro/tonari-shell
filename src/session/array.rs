@@ -852,7 +852,7 @@ impl Session {
         }
         let matched = !words.is_empty();
         if let Some(variable) = self.variables.get_mut(target.as_ref()) {
-            variable.declared = true;
+            variable.mark_declared();
             variable.array_assigned = true;
             *variable.scalar_mut() = None;
             variable.elements = Some(Rc::new(Elements::Dense(words)));
@@ -1067,7 +1067,7 @@ impl Session {
                     array.insert(last + (offset as i64 + 1), word);
                 }
             }
-            var.declared = true;
+            var.mark_declared();
             var.array_assigned = true;
             self.array_assignment_effects(name);
             return Ok(());
@@ -1187,7 +1187,7 @@ impl Session {
         let items = match items {
             ArrayItems::Associative(items, _) => {
                 var.array_assigned = true;
-                var.declared = true;
+                var.mark_declared();
                 let integer = var.integer;
                 let letter_case = var.letter_case;
                 let map = var.make_associative()?;
@@ -1305,7 +1305,7 @@ impl Session {
         })();
         var.elements = Some(Rc::new(map));
         *var.scalar_mut() = None;
-        var.declared = true;
+        var.mark_declared();
         var.array_assigned = true;
         result
     }
@@ -1315,7 +1315,7 @@ impl Session {
         if variable.readonly {
             return;
         }
-        variable.declared = true;
+        variable.mark_declared();
         *variable.scalar_mut() = None;
         variable.array_assigned = true;
         variable.elements = Some(Rc::new(values));
@@ -1447,7 +1447,7 @@ impl Session {
         let Some(slot) = slot else { return false };
         itoa::Buffer::new().format(value).clone_into(slot);
         var.array_assigned = true;
-        var.declared = true;
+        var.mark_declared();
         true
     }
 
@@ -1500,7 +1500,7 @@ impl Session {
                 .insert(name.into(), Variable::scalar(inherited, exported));
         }
         let var = self.variables.value_mut(name, false).unwrap();
-        var.declared = true;
+        var.mark_declared();
         var.array_assigned = true;
         var.make_array().insert(index, value);
         if index == 0 {

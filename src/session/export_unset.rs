@@ -80,6 +80,7 @@ impl Session {
             // export attribute itself belongs to the array variable.
             let element = array::subscript(target);
             let name = element.map_or(target, |(base, _)| base);
+            let append = append && !bindings.variables.contains_key(name);
             let readonly = self.readonly(name);
             if readonly && value.is_some() {
                 if !remove && let Some(var) = self.variables.get_mut(name) {
@@ -157,7 +158,9 @@ impl Session {
                     *var.scalar_mut() = Some(number.to_string());
                 }
                 var.exported = !remove;
-                var.declared |= !remove;
+                if !remove {
+                    var.mark_declared();
+                }
             } else {
                 let mut var = match self.declared_variable(name, false) {
                     Some(var) => var,
@@ -165,13 +168,18 @@ impl Session {
                     None => Default::default(),
                 };
                 var.exported = !remove;
-                var.declared = true;
+                var.mark_declared();
                 self.variables.insert(name.into(), var);
             }
             if !remove {
-                // An explicit export inside this invocation promotes its prefix
-                // binding into the surrounding shell.
-                bindings.variables.remove(name);
+                match self.promote_prefix_attribute(name, bindings, false) {
+                    Ok(false) if value.is_some() => status = 1,
+                    Ok(_) => {}
+                    Err(error) => {
+                        error.report("export: ");
+                        return error.flow(self);
+                    }
+                }
             }
         }
         crate::Flow::Continue(status)

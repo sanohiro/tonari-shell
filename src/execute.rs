@@ -288,6 +288,17 @@ fn plain_here_parts(mut text: &str, mut part: impl FnMut(&str, Option<&str>) -> 
     part(text, None)
 }
 
+// Expanding a pathname or here input establishes the command's bound IFS
+// for read. A quoted here-document and a literal fd operation expand no word.
+fn expands_read_redirect(redirects: &[Redirect<Word>]) -> bool {
+    redirects.iter().any(|r| match r.target {
+        Target::HereDoc { expand } => expand && r.word.as_literal() != Some(""),
+        Target::Duplicate | Target::MoveWord => r.spelling.is_some(),
+        Target::CloseMoved => false,
+        _ => true,
+    })
+}
+
 fn redirection_observable(r: &Redirect<Word>, session: &Session) -> bool {
     if r.variable.is_some() {
         return true;
@@ -1136,6 +1147,7 @@ fn run_ordered(
         session.jobs.forked(false);
         coprocess::after_fork(session);
     }
+    let read_redirect_word = session.prefix_ifs.is_some() && expands_read_redirect(&redirects);
     let result = named_fd::Scope::command(child_redirects).with_redirects(
         redirects,
         session,
@@ -1143,7 +1155,7 @@ fn run_ordered(
         &captured,
         |_, flow, _| flow,
         |session| {
-            let cmd = match prepare_expanded(
+            let mut cmd = match prepare_expanded(
                 raw,
                 (words, marked),
                 session,
@@ -1157,6 +1169,7 @@ fn run_ordered(
                     return Ok((e.flow(session), false));
                 }
             };
+            cmd.read_redirect_word |= read_redirect_word;
             let exec = matches!(builtin(&cmd, status, session), Some(Builtin::Exec));
             let flow = run_prepared(cmd, name, status, replace || child_redirects, session)?;
             let commit = exec && matches!(flow, Flow::Continue(0));

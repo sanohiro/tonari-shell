@@ -52,6 +52,7 @@ pub(crate) struct Options<'a> {
     delimiter: Delimiter<'a>,
     max_chars: Option<usize>,
     exact: bool,
+    redirect_word: bool,
     fd: i32,
     explicit_fd: bool,
     timeout: Option<Duration>,
@@ -60,7 +61,11 @@ pub(crate) struct Options<'a> {
     array: Option<&'a str>,
 }
 
-fn options<'a>(session: &Session, args: &'a [String]) -> Result<Options<'a>, (u8, String)> {
+fn options<'a>(
+    session: &Session,
+    args: &'a [String],
+    redirect_word: bool,
+) -> Result<Options<'a>, (u8, String)> {
     let mut opts = Options {
         raw: false,
         silent: false,
@@ -69,6 +74,7 @@ fn options<'a>(session: &Session, args: &'a [String]) -> Result<Options<'a>, (u8
         delimiter: Delimiter::NEWLINE,
         max_chars: None,
         exact: false,
+        redirect_word,
         fd: 0,
         explicit_fd: false,
         timeout: None,
@@ -336,8 +342,9 @@ pub(super) fn prepare_memory<'a>(
     session: &Session,
     args: &'a [String],
     bytes: &'a [u8],
+    redirect_word: bool,
 ) -> Option<super::MemoryInput<'a>> {
-    let opts = options(session, args).ok()?;
+    let opts = options(session, args, redirect_word).ok()?;
     if opts.fd != 0 || opts.max_chars == Some(0) {
         return None;
     }
@@ -395,8 +402,9 @@ pub(super) fn run(
     args: &[String],
     here: Option<(i32, &[u8])>,
     last: u8,
+    redirect_word: bool,
 ) -> Flow {
-    let mut opts = match options(session, args) {
+    let mut opts = match options(session, args, redirect_word) {
         Ok(opts) => opts,
         Err((code, e)) => {
             diagnostic!("read: {e}");
@@ -721,6 +729,8 @@ pub(super) fn assign_fields(
     }
     let ifs = if opts.exact {
         std::borrow::Cow::Borrowed("")
+    } else if opts.redirect_word {
+        session.bound_ifs()
     } else {
         session.ifs()
     };

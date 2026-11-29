@@ -16,6 +16,7 @@ pub(crate) struct PreparedCommand {
     pub(super) prefix_arrays: crate::session::array::PrefixArrays,
     pub(super) empty_status: u8,
     pub(super) environment: external::ChildEnvironment,
+    pub(super) read_redirect_word: bool,
     pub(super) literal_has_keywords: bool,
     pub(super) literal_has_braces: bool,
 }
@@ -85,6 +86,7 @@ impl PreparedCommand {
             .ok()?
         };
         Some(Box::new(Self {
+            read_redirect_word: expands_read_redirect(&cmd.redirects),
             literal_has_keywords: !cmd.keyword_args.is_empty(),
             literal_has_braces,
             words,
@@ -193,7 +195,7 @@ impl PreparedCommand {
             return None;
         }
         self.resolved.as_deref().or_else(|| {
-            if !self.cacheable() {
+            if session.substitution_path || !self.cacheable() {
                 return None;
             }
             session.hashes.get(name).filter(|path| {
@@ -339,13 +341,20 @@ pub(super) fn expand_command_words(
             _ => None,
         })
         .peekable();
+    // Bash classifies assignment builtins before expanding any command word.
+    // A current-shell substitution may change the enabled set during expansion.
+    let declaration_enabled = operands.peek().is_some()
+        && raw
+            .words
+            .first()
+            .and_then(Word::as_literal)
+            .is_some_and(|name| !original.session.disabled_builtins.contains(name));
     for (index, word) in std::mem::take(&mut raw.words).into_iter().enumerate() {
         if let Some((name, position, parts, source)) =
             operands.next_if(|(_, pos, ..)| **pos == index)
         {
             *position = words.len();
-            let command = words[0].as_str();
-            if original.session.disabled_builtins.contains(command) {
+            if !declaration_enabled {
                 let word =
                     crate::parser::subscript_word(source.text(), true).map_err(|e| e.message())?;
                 original.append_fields(word, &mut words)?;
@@ -353,7 +362,11 @@ pub(super) fn expand_command_words(
             }
             let append = name.ends_with('+');
             let key = name.strip_suffix('+').unwrap_or(name);
-            let associative = original.session.declaration_inherits_type(key, &words);
+            let options = parts.declaration_options.take();
+            let options = options.as_deref().map(Vec::as_slice).unwrap_or_default();
+            let associative = original
+                .session
+                .declaration_inherits_type(key, &words[0], options);
             let items = original.array_items(std::mem::take(parts), associative, true)?;
             // Bash installs each compound declaration at its word position.
             // Later arguments and prefix assignments see the result. Scalar
@@ -365,7 +378,7 @@ pub(super) fn expand_command_words(
             let flow = original.session.declare(
                 &words[0],
                 &words[1..],
-                Some((append, &items)),
+                Some((append, &items, options)),
                 last_status,
                 &mut Default::default(),
             );
@@ -489,7 +502,7 @@ pub(super) fn prepare_expanded(
                         Ok(())
                     })?;
                     text.push(')');
-                    prefix_ifs.assigned(&key, &words, exp.session);
+                    crate::expansion::prefix_setting(&mut prefix_ifs, &key, &words, exp.session);
                     prefix_arrays.set_scalar(&key, &text);
                     assignments.push((key, text));
                     continue;
@@ -693,7 +706,7 @@ pub(super) fn prepare_expanded(
                     } else {
                         value
                     };
-                    prefix_ifs.assigned(&key, &words, session);
+                    crate::expansion::prefix_setting(&mut prefix_ifs, &key, &words, session);
                     prefix_arrays.set_scalar(&key, &value);
                     assignments.push((key, value));
                 }
@@ -707,6 +720,7 @@ pub(super) fn prepare_expanded(
     let mut cmd = PreparedCommand {
         expanded_subscripts: marked,
         missing_hook: false,
+        read_redirect_word: session.prefix_ifs.is_some() && expands_read_redirect(&raw.redirects),
         literal_has_keywords: false,
         literal_has_braces: false,
         deferred_redirects: Vec::new(),

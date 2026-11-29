@@ -321,7 +321,7 @@ pub(super) fn run_parsed(
                 .remove(name)
                 .or_else(|| session.declared_variable(name, false))
                 .unwrap_or_default();
-            var.declared = true;
+            var.mark_declared();
             var.array_assigned = true;
             let promoted = var.elements.is_none();
             let elements = var.make_array();
@@ -372,7 +372,7 @@ pub(super) fn run_parsed(
                 session.variables.insert(name.into(), inherited);
             }
             let var = session.variables.entry(name.into()).or_default();
-            var.declared = true;
+            var.mark_declared();
             var.array_assigned = true;
             if var.elements.is_none() {
                 var.make_array();

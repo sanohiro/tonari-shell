@@ -83,7 +83,7 @@ impl Session {
                 text.clear();
                 write!(text, "{}", pos + 1).unwrap();
             }
-            var.declared = true;
+            var.mark_declared();
             var.exported |= self.allexport;
             self.opt_offset = 0;
         } else if self.readonly("OPTIND") {

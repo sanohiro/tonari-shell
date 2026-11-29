@@ -24,6 +24,11 @@ A subsequent nine-trial comparison included repeated reads through a simple name
 
 昇格した配列の要素0を名前参照経由で繰り返し読んだ場合も、必要な値だけを一時的に保持すると40.59 msから3.66 msに短縮できた。2段の名前参照・文字列・算術を混ぜた場合は9.72 msで、同じ条件の Bash は5.42 msだった。
 
+A nine-trial shipping-build comparison at 256 prefixes per call, repeated ten times, isolated ordinary arithmetic on the parent. Reading an absent variable took 39.15 ms at `8ba6d1a`, 2.84 ms with the optimized operand check and 3.12 ms in GNU Bash 5.3.20. Incrementing a parent counter took 39.72, 2.37 and 3.40 ms. Every sample checked both the function operand and the parent's next value. The shared arithmetic lexer proves which names the expression touches. Recursive values, subscripts and writes involving earlier prefixes retain the full temporary scope.
+
+同じ M1 で256個の一時代入を伴う関数を10回呼んだ。未設定変数の算術読み取りは39.15 msから2.84 ms、親のカウンターの増分は39.72 msから2.37 msになった。各試行で関数に渡る値と実行後の親変数を確認した。[Native workload](../tools/ci/post64.py)
+
+
 The earlier compatibility timings for last-argument editing, line undo and prefix-history arrows ran a shared alias dialogue. Use a fresh run of the corrected named operations for those rows. A reference-version difference is identified separately in matrix reports. Native PR measurements retain raw key-to-visible samples, including p95, p99 and maximum. [PR #65 measurements](https://github.com/sanohiro/tonari-shell/pull/65)
 
 従来の対話計測のうち、最後の引数の挿入、行の取り消し、履歴の前方一致の3項目は別の操作を測っていた。修正後は各項目の実際の操作を呼び、参照 Bash の版による差も明示する。両 OS の入力遅延は PR の実測結果に掲載する。
@@ -3942,8 +3947,8 @@ On 2026-11-22, on an Apple M1 with macOS 27.2.1 and a Debian 13 arm64 VM, we com
 |---|---:|---:|---:|---:|---:|---:|
 | 16 sequential `/usr/bin/true` | 16.540 / 16.975 | 16.449 / 17.043 | 25.659 / 26.740 | 3.172 / 3.977 | 3.179 / 3.502 | 4.380 / 4.732 |
 | 16 × `$(/usr/bin/printf …)` | 18.206 / 19.130 | 18.258 / 19.060 | 28.772 / 32.272 | 4.256 / 4.630 | 3.557 / 3.918 | 5.314 / 5.796 |
-| 16 × `/usr/bin/printf … |& /bin/cat` | 29.434 / 32.600 | 21.667 / 23.309 | 33.463 / 37.443 | 5.096 / 5.351 | 5.154 / 5.570 | 6.289 / 6.829 |
-| 16 × `/usr/bin/printf … | /bin/cat` | 23.364 / 34.105 | 22.066 / 34.865 | 34.326 / 42.694 | 5.006 / 5.611 | 4.992 / 5.435 | 6.117 / 6.798 |
+| 16 × `/usr/bin/printf … \|& /bin/cat` | 29.434 / 32.600 | 21.667 / 23.309 | 33.463 / 37.443 | 5.096 / 5.351 | 5.154 / 5.570 | 6.289 / 6.829 |
+| 16 × `/usr/bin/printf … \| /bin/cat` | 23.364 / 34.105 | 22.066 / 34.865 | 34.326 / 42.694 | 5.006 / 5.611 | 4.992 / 5.435 | 6.117 / 6.798 |
 | 400 splits, 32 fields, `IFS=:` | 4.816 / 5.100 | 3.224 / 3.266 | 16.505 / 16.803 | 5.907 / 6.375 | 4.428 / 4.790 | 18.204 / 19.136 |
 | 400 splits, 32 fields, `IFS=😀` | 7.524 / 7.880 | 3.192 / 3.381 | 18.707 / 18.946 | 8.457 / 8.802 | 4.283 / 4.508 | 21.912 / 22.381 |
 | 2,000 short path trims (basename and extension) | 5.136 / 5.291 | 4.954 / 5.271 | 10.750 / 10.865 | 4.567 / 4.829 | 4.472 / 4.784 | 13.756 / 14.542 |
@@ -3959,7 +3964,7 @@ The driver fills a private, unexported shell variable before the ready marker. I
 | Workload / 処理 | Mac previous | Mac Tonari | Mac Bash | Debian previous | Debian Tonari | Debian Bash |
 |---|---:|---:|---:|---:|---:|---:|
 | 16 × `$(/usr/bin/printf …)` | 29.121 / 31.489 | 19.100 / 20.138 | 29.923 / 35.012 | 32.208 / 33.367 | 3.903 / 4.349 | 5.899 / 6.490 |
-| 16 × `/usr/bin/printf … |& /bin/cat` | 30.251 / 31.605 | 22.500 / 24.389 | 34.495 / 37.449 | 5.647 / 5.903 | 5.404 / 6.223 | 6.855 / 7.652 |
+| 16 × `/usr/bin/printf … \|& /bin/cat` | 30.251 / 31.605 | 22.500 / 24.389 | 34.495 / 37.449 | 5.647 / 5.903 | 5.404 / 6.223 | 6.855 / 7.652 |
 | 64 × `$(printf …)` | 31.379 / 38.031 | 0.954 / 0.991 | 45.333 / 47.300 | 73.942 / 80.318 | 0.422 / 0.547 | 14.949 / 15.185 |
 | 16 × `$(printf v; printf …)` | 60.884 / 64.197 | 9.622 / 11.125 | 12.303 / 12.623 | 28.288 / 29.697 | 2.693 / 2.765 | 4.162 / 4.370 |
 

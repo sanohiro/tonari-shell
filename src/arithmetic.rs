@@ -250,10 +250,18 @@ pub(crate) fn numeric_subscript(source: &str) -> &str {
 // Arithmetic names can contain expressions themselves. Only stored decimal
 // scalars are leaves; a string such as "x++" must be evaluated in the child.
 pub(crate) fn inert(source: &str, session: &Session) -> bool {
-    inert_with(source, |name| session.scalar_decimal(name).is_some())
+    scalar_expression(
+        source,
+        |name| session.scalar_decimal(name).is_some(),
+        || false,
+    )
 }
 
-pub(crate) fn inert_with(source: &str, mut decimal: impl FnMut(&str) -> bool) -> bool {
+pub(crate) fn scalar_expression(
+    source: &str,
+    mut operand: impl FnMut(&str) -> bool,
+    mut allow_store: impl FnMut() -> bool,
+) -> bool {
     if source.contains(['$', '`', '"', '\\', '[']) {
         return false;
     }
@@ -265,11 +273,15 @@ pub(crate) fn inert_with(source: &str, mut decimal: impl FnMut(&str) -> bool) ->
         match parser.token {
             Token::End => return true,
             Token::Number(_) => {}
-            Token::Name(name) if decimal(name) => {}
+            Token::Name(name) if operand(name) => {}
             Token::Op(
                 "+" | "-" | "*" | "/" | "%" | "**" | "~" | "!" | "(" | ")" | "<<" | ">>" | "<"
                 | ">" | "<=" | ">=" | "==" | "!=" | "&" | "|" | "^" | "&&" | "||" | "?" | ":",
             ) => {}
+            Token::Op(op)
+                if (matches!(op, "++" | "--" | ",")
+                    || precedence(op).is_some_and(|(level, _)| level == 2))
+                    && allow_store() => {}
             _ => return false,
         }
     }

@@ -38,6 +38,18 @@ With positional arguments `a b` and outer `IFS=:`, the RHS in `IFS=, x="$*" /usr
 
 外側の `IFS=:` に対する `IFS=, x="$*"` は、外部コマンドの右辺ではコロン、関数ではカンマで引数を連結する。直接読む `$IFS` には一時値が見える。何も変更しない現在シェル置換を挟むと GNU 5.3.20 は関数呼び出しでも途中から外側の区切りに戻るが、Tonari は同じ区切りを保つ。置換が外側の IFS を明示的に書き換えた場合も、一時変数の値と、連結用の外側の区切りは別々に観察できる。[Prefix tests](../tests/shell.py)
 
+Inside the command substitution in `IFS=:; IFS=, x=$(read -r a b <<< a,b:c; echo "$a|$b") /usr/bin/printenv x`, the here-string makes `read` split on the bound comma. Both Tonari and GNU Bash 5.3.20 print `a|b:c`. With identical input on inherited stdin or in a quoted here-document, both split on the enclosing colon and print `a,b|c`. If `:` precedes the here-string read inside the substitution, GNU uses the colon for that read and Tonari still uses the bound comma.
+
+コマンド置換内の最初の `read` では、ヒアストリングを使うと一時変数のカンマ、継承した標準入力や引用したヒアドキュメントでは外側のコロンで分割する。ヒアストリングの `read` の直前で `:` を実行すると、GNU Bash 5.3.20 はコロンに戻る。Tonari はこの場合もカンマを使う。
+
+In a command substitution, an initial read of a prefixed `_` or `PIPESTATUS` sees its staged value. A parameter-name expansion such as `${!TNR_T@}` includes a newly staged name inside a called function. A direct expansion in the substitution can read the value by name and lists it after an explicit assignment. With `TNR_TEMP=41 x=$(echo "$TNR_TEMP"; echo "$TNR_TEMP") /usr/bin/printenv x` in a clean environment, Tonari prints 41 on both lines. GNU Bash 5.3.20 prints 41 followed by an empty line. Tonari retains the command-local value throughout the substitution. Ordinary commands still update the last argument and pipeline status.
+
+コマンド置換の先頭で `_` と `PIPESTATUS` を読むと一時値が見える。新しい一時変数の名前は、呼び出した関数や明示的な代入後の名前一覧に現れる。GNU Bash 5.3.20 は置換内の最初の単純コマンドを実行した後に一時変数を失うことがある。Tonari は同じ置換の後続コマンドでも一時値を保持する。[Regression tests](../tests/shell.py)
+
+When an operand makes the caller's variable readonly, a later `export` can add the export attribute to that binding. Its value and array elements survive. For `a=temp w=${| readonly a=locked; } declare -x a`, GNU Bash 5.3.20 diagnoses the readonly assignment and prints `temp` on a subsequent read. Tonari retains `locked` with the readonly and export attributes. This preserves the protection installed by the caller.
+
+右辺の実行中に読み取り専用になった変数へ `declare -x` すると、Tonari は元の値と配列要素を保ったままエクスポート属性を付ける。GNU Bash 5.3.20 は診断を出した後で一時値を残すことがある。
+
 A quoted declaration operand can defer its subscript arithmetic until the builtin runs. After `a=1; a=5 declare 'b[a++]=x'`, Tonari and GNU Bash 5.3.20 set `b[5]=x`. Tonari restores the caller's `a=1`; GNU leaves `a=6`. The same command-local arithmetic rule applies to temporary assignments introduced by `set -k`.
 
 引用した宣言引数の添字は組み込みの実行時に評価される。上の例では両シェルとも添字5に書き、Tonari は一時変数を復元する。GNU は算術更新を呼び出し元に残す。

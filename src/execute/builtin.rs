@@ -403,7 +403,7 @@ pub(super) fn eval_builtin(
                 _ => None,
             };
             if matches!(builtin, Builtin::Read) {
-                session.read(args, here, last_status)
+                session.read(args, here, last_status, cmd.read_redirect_word)
             } else {
                 crate::session::mapfile::run(session, &cmd.words[0], args, last_status, here)
             }
@@ -968,8 +968,12 @@ fn run_redirected_builtin(
         && !session.traps.observes_commands()
         && (cmd.assignments.is_empty()
             || matches!(cmd.assignments.as_slice(), [(key, _)] if key == "IFS" && !session.is_nameref(key) && !session.integer(key)))
-        && let Some(input) =
-            session.memory_input(matches!(builtin, Builtin::Read), &cmd.words[1..], bytes)
+        && let Some(input) = session.memory_input(
+            matches!(builtin, Builtin::Read),
+            &cmd.words[1..],
+            bytes,
+            cmd.read_redirect_word,
+        )
         && let Ok((reader, writer)) = io::pipe()
         && reader.as_raw_fd() > 2
         && writer.as_raw_fd() > 2

@@ -233,26 +233,37 @@ pub(crate) enum PrefixIfs {
     Command,
 }
 
-impl PrefixIfs {
-    pub(crate) fn assigned(&mut self, key: &str, words: &[String], session: &Session) {
+// A builtin or function activates special-variable handlers as each prefix
+// is accepted. An external command still expands the RHS with the caller's
+// separator and can inspect its existing hash before PATH takes effect.
+pub(crate) fn prefix_setting(
+    ifs: &mut PrefixIfs,
+    key: &str,
+    words: &[String],
+    session: &mut Session,
+) {
+    if matches!(key, "IFS" | "PATH") {
+        let shell_command = words.first().is_none_or(|name| {
+            session.functions.contains_key(name)
+                || crate::execute::builtin_names().contains(&name.as_str())
+                    && !session.disabled_builtins.contains(name)
+        });
         if key == "IFS" {
-            *self = if words.first().is_none_or(|name| {
-                session.functions.contains_key(name)
-                    || crate::execute::builtin_names().contains(&name.as_str())
-                        && !session.disabled_builtins.contains(name)
-            }) {
-                Self::Command
+            *ifs = if shell_command {
+                PrefixIfs::Command
             } else {
-                Self::Caller
+                PrefixIfs::Caller
             };
-        } else if session.is_nameref("IFS")
-            && session.reference_name("IFS").is_ok_and(|target| {
-                crate::session::array::subscript(&target).map_or(target.as_ref(), |(base, _)| base)
-                    == key
-            })
-        {
-            *self = Self::Caller;
+        } else if shell_command {
+            session.hashes.clear();
         }
+    } else if session.is_nameref("IFS")
+        && session.reference_name("IFS").is_ok_and(|target| {
+            crate::session::array::subscript(&target).map_or(target.as_ref(), |(base, _)| base)
+                == key
+        })
+    {
+        *ifs = PrefixIfs::Caller;
     }
 }
 
@@ -319,38 +330,55 @@ impl<'a> Expansion<'a> {
         result
     }
 
-    fn prefix_word_operand<'b>(
-        &'b self,
+    fn prefix_word_operand(
+        &self,
         name: &str,
-        arrays: &'b crate::session::array::PrefixArrays,
+        numeric: bool,
+        arrays: &crate::session::array::PrefixArrays,
         references: &mut Vec<(String, String)>,
-    ) -> Option<&'b str> {
-        if !Session::plain_prefix_operand(name) {
-            return None;
+        reads_prefix: &mut bool,
+    ) -> bool {
+        if !crate::word::is_identifier(name) || !Session::plain_prefix_operand(name) {
+            return false;
         }
-        if !self.session.is_nameref(name) {
-            return arrays
-                .scalar(name)
-                .unwrap_or_else(|| self.borrowed_scalar(name));
-        }
-        if self.shadows(name) {
-            return None;
-        }
-        let target = self
-            .session
-            .scalar_reference_target_if(name, |n| !self.shadows(n))?;
-        if !Session::plain_prefix_operand(target) {
-            return None;
-        }
-        let value = arrays
-            .scalar(target)
-            .unwrap_or_else(|| self.temporary_scalar(target))?;
-        references.push((name.to_owned(), value.to_owned()));
-        Some(value)
+        let value = if self.session.is_nameref(name) {
+            if self.shadows(name) {
+                return false;
+            }
+            let Some(target) = self
+                .session
+                .scalar_reference_target_if(name, |n| !self.shadows(n))
+            else {
+                return false;
+            };
+            if !Session::plain_prefix_operand(target) {
+                return false;
+            }
+            let Some(value) = arrays
+                .scalar(target)
+                .unwrap_or_else(|| self.temporary_scalar(target))
+            else {
+                return false;
+            };
+            references.push((name.to_owned(), value.to_owned()));
+            value
+        } else if let Some(element) = arrays.scalar(name) {
+            let Some(value) = element else {
+                return false;
+            };
+            value
+        } else if let Some(value) = self.temporary_scalar(name) {
+            value
+        } else {
+            return self.session.plain_parent_operand(name, numeric);
+        };
+        *reads_prefix = true;
+        !numeric || Session::plain_arithmetic_leaf(Some(value))
     }
 
-    // Read-only words can see pending scalars directly. Overlay just the plain
-    // namerefs they actually read, where normal lookup would reach the parent.
+    // When an expression touches only ordinary parent scalars, pending prefixes
+    // cannot affect its reads or stores. A write involving staged bindings still
+    // needs their complete typed frame; a read may project simple namerefs.
     pub(crate) fn prefix_scalar_word(
         &mut self,
         word: Word,
@@ -361,26 +389,36 @@ impl<'a> Expansion<'a> {
             return self.scalar(word);
         }
         let mut references = Vec::new();
-        let mut scalar = |name: &str| self.prefix_word_operand(name, arrays, &mut references);
-        let pure = if let Word::Expanded(parts) = &word {
+        let mut reads_prefix = false;
+        let mut writes = false;
+        let mut operand = |name: &str, numeric| {
+            self.prefix_word_operand(name, numeric, arrays, &mut references, &mut reads_prefix)
+        };
+        let simple = if let Word::Expanded(parts) = &word {
             parts.iter().all(|part| match part {
                 crate::word::Part::Text(_)
                 | crate::word::Part::Pattern(_)
                 | crate::word::Part::Unquoted(_) => true,
                 crate::word::Part::Parameter { name, .. }
-                | crate::word::Part::BraceParameter(name) => scalar(name).is_some(),
-                crate::word::Part::Arithmetic { expression, .. } => {
-                    arithmetic::inert_with(expression, |name| {
-                        scalar(name).and_then(Session::plain_decimal).is_some()
-                    })
-                }
+                | crate::word::Part::BraceParameter(name) => operand(name, false),
+                crate::word::Part::Arithmetic { expression, .. } => arithmetic::scalar_expression(
+                    expression,
+                    |name| operand(name, true),
+                    || {
+                        writes = true;
+                        true
+                    },
+                ),
                 _ => false,
             })
         } else {
             false
         };
-        if !pure {
+        if !simple || writes && reads_prefix {
             return self.with_staged_bindings(arrays, ifs, |view| view.scalar(word));
+        }
+        if !reads_prefix {
+            return Expansion::new(self.session, self.initial, self.captured).scalar(word);
         }
         if references.is_empty() {
             return self.scalar(word);
@@ -396,11 +434,11 @@ impl<'a> Expansion<'a> {
         // name. Current-shell substitutions may have changed these bindings.
         if let Some((saved, _)) = &mut self.outer_prefix {
             self.session.exchange_prefix(saved);
-            let names = self.session.variable_names(prefix);
+            let names = self.session.parameter_names(prefix);
             self.session.exchange_prefix(saved);
             names
         } else {
-            self.session.variable_names(prefix)
+            self.session.parameter_names(prefix)
         }
     }
 

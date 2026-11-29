@@ -2,13 +2,13 @@
 import argparse
 import math
 import os
-from pathlib import Path
 import select
-from statistics import median
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
+from statistics import median
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench_io import sample_process
@@ -31,6 +31,16 @@ def workloads():
                       f'for ((i=0;i<10;i++)); do {assignments} f; done\n'
                       f'printf "%s|%s\\n" "$total" "${{x{n-1}-absent}}"\n')
             yield case, n, source, b'20|absent\n', b'20|absent\n'
+
+        for case, rhs, total, after in (
+                ('unset arithmetic operand', '$((counter+1))', 10, 'absent'),
+                ('parent arithmetic increment', '$((counter++))', 55 * n - 10, str(10 * n))):
+            assignments = ' '.join(f'x{i}={rhs}' for i in range(n))
+            source = (f'unset counter; total=0; f() {{ ((total+=x{n-1})); }}\n'
+                      f'for ((i=0;i<10;i++)); do {assignments} f; done\n'
+                      f'echo "$total|${{counter-absent}}|${{x{n-1}-absent}}"\n')
+            expected = f'{total}|{after}|absent\n'.encode()
+            yield case, n, source, expected, expected
 
     n = 2000
     for name, command, seen in (
@@ -78,7 +88,7 @@ def main():
     print('case\tN\tshell\tresult\tmedian_ms\tp95_ms\tsamples_ms', flush=True)
     with tempfile.TemporaryDirectory() as directory:
         script = Path(directory) / 'input.sh'
-        env = dict(HOME=directory, HISTFILE=os.devnull, PATH='/usr/bin:/bin', LC_ALL='C')
+        env = {'HOME': directory, 'HISTFILE': os.devnull, 'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}
         for case, n, source, tonari, bash in workloads():
             script.write_text('printf .; IFS= read -r gate || exit 1\n' + source)
             times = {name: [] for name in names}

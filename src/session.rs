@@ -163,6 +163,8 @@ struct Variable {
     array_assigned: bool,
     elements: Option<Rc<array::Elements>>,
     declared: bool,
+    // A new prefix name enters parameter-name expansion inside a called function.
+    name_depth: u32,
     value: Option<String>,
     char_count: std::cell::Cell<u32>,
     exported: bool,
@@ -172,15 +174,22 @@ struct Variable {
 enum NameList {
     Declared,
     Assigned,
+    Parameter(u32),
 }
 
 impl Variable {
     fn visible_in(&self, list: NameList) -> bool {
         self.declared
+            && !matches!(list, NameList::Parameter(depth) if self.name_depth > depth)
             && (list == NameList::Declared
                 || self.value.is_some()
                 || self.array_assigned
                 || self.dynamic)
+    }
+
+    fn mark_declared(&mut self) {
+        self.declared = true;
+        self.name_depth = 0;
     }
 
     fn scalar_mut(&mut self) -> &mut Option<String> {
@@ -200,7 +209,7 @@ impl Variable {
                 .and_then(|length| cached.checked_add(length));
             self.char_count.set(length.unwrap_or(0));
         }
-        self.declared = true;
+        self.mark_declared();
         self.exported |= allexport;
         true
     }
@@ -337,16 +346,19 @@ impl Default for ShellPid {
 // storage for stages beyond the first.
 #[derive(Clone, Default)]
 pub struct PipelineStatus {
+    substitution_prefix: bool,
     first: Option<u8>,
     rest: Vec<u8>,
 }
 
 impl PipelineStatus {
     pub fn single(&mut self, code: u8) {
+        self.substitution_prefix = false;
         self.first = Some(code);
         self.rest.clear();
     }
     pub fn push(&mut self, code: u8) {
+        self.substitution_prefix = false;
         if self.first.is_none() {
             self.first = Some(code);
         } else {
@@ -354,6 +366,7 @@ impl PipelineStatus {
         }
     }
     pub fn clear(&mut self) {
+        self.substitution_prefix = false;
         self.first = None;
         self.rest.clear();
     }
@@ -472,6 +485,7 @@ pub struct Session {
     pub jobs: crate::jobs::Jobs,
     pub traps: crate::traps::Traps,
     pub hashes: crate::execute::hash::Table,
+    pub(crate) substitution_path: bool,
     pub last_background: Option<libc::pid_t>,
     pub arg0: String,
     pub(crate) last_argument: Option<String>,
@@ -647,6 +661,13 @@ impl Session {
             .collect()
     }
 
+    pub(crate) fn parameter_names(&self, prefix: &str) -> Vec<String> {
+        self.visible_names(prefix, NameList::Parameter(self.function_depth))
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
     // Bulk variable output repeatedly looks up inherited values. The process
     // environment is immutable for this session and shell bindings overlay it.
     fn listed_environment(&self) -> &HashMap<OsString, OsString> {
@@ -718,6 +739,20 @@ impl Session {
         })
     }
 
+    fn inherited_assigned_name(&self, name: &str) -> bool {
+        match name {
+            "COMP_WORDBREAKS" => !self.word_breaks_unset,
+            "BASH_EXECUTION_STRING" => self.execution_string.is_some(),
+            "FUNCNAME" => !self.funcname_unset && self.in_function(),
+            "OLDPWD" => std::env::var_os(name).is_some(),
+            "PIPESTATUS" => self.pipe_status.first.is_some(),
+            _ => self
+                .inherited_variable_names()
+                .binary_search_by(|key| key.as_str().cmp(name))
+                .is_ok(),
+        }
+    }
+
     fn visible_names(&self, prefix: &str, listing: NameList) -> Vec<&str> {
         let base = self.inherited_variable_names();
         let start = base.partition_point(|key| key.as_str() < prefix);
@@ -729,12 +764,12 @@ impl Session {
                 !(self.variables.contains_key(*key)
                     || *key == "FUNCNAME"
                         && (self.funcname_unset
-                            || listing == NameList::Assigned && !self.in_function())
+                            || listing != NameList::Declared && !self.in_function())
                     || *key == "OLDPWD"
-                        && listing == NameList::Assigned
+                        && listing != NameList::Declared
                         && std::env::var_os("OLDPWD").is_none()
                     || *key == "PIPESTATUS"
-                        && listing == NameList::Assigned
+                        && listing != NameList::Declared
                         && self.pipe_status.first.is_none())
             })
             .collect();
@@ -789,16 +824,23 @@ impl Session {
         read: bool,
         args: &'a [String],
         bytes: &'a [u8],
+        read_redirect_word: bool,
     ) -> Option<MemoryInput<'a>> {
         if read {
-            read::prepare_memory(self, args, bytes)
+            read::prepare_memory(self, args, bytes, read_redirect_word)
         } else {
             mapfile::prepare_memory(self, args, bytes)
         }
     }
 
-    pub fn read(&mut self, args: &[String], here: Option<(i32, &[u8])>, status: u8) -> crate::Flow {
-        read::run(self, args, here, status)
+    pub fn read(
+        &mut self,
+        args: &[String],
+        here: Option<(i32, &[u8])>,
+        status: u8,
+        redirect_word: bool,
+    ) -> crate::Flow {
+        read::run(self, args, here, status, redirect_word)
     }
 
     pub fn shift(&mut self, args: &[String]) -> u8 {
@@ -884,7 +926,7 @@ impl Session {
                 return Err(crate::session::READONLY);
             }
             *var.scalar_mut() = Some(value);
-            var.declared = true;
+            var.mark_declared();
             return Ok(());
         }
         Err(self.reference_limit_error(current, false))
@@ -968,6 +1010,10 @@ impl Session {
         if let Some(ifs) = &self.prefix_ifs {
             return Cow::Borrowed(ifs);
         }
+        self.bound_ifs()
+    }
+
+    fn bound_ifs(&self) -> Cow<'_, str> {
         self.scalar_setting("IFS")
             .unwrap_or(Cow::Borrowed(crate::word::DEFAULT_IFS))
     }
@@ -1057,7 +1103,9 @@ impl Session {
     }
 
     fn live_pipeline_status(&self, name: &str) -> bool {
-        name == "PIPESTATUS" && !self.expanding_prefix(name)
+        name == "PIPESTATUS"
+            && !self.pipe_status.substitution_prefix
+            && !self.expanding_prefix(name)
     }
 
     pub fn get(&self, name: &str) -> Option<String> {
@@ -1312,6 +1360,24 @@ impl Session {
             && Self::ordinary_assignment(name)
     }
 
+    // Absence and an empty value both terminate recursive arithmetic lookup.
+    // Actual expansion still distinguishes them for nounset and lazy branches.
+    pub(crate) fn plain_arithmetic_leaf(value: Option<&str>) -> bool {
+        value.is_none_or(|text| text.is_empty() || Self::plain_decimal(text).is_some())
+    }
+
+    pub(crate) fn plain_parent_operand(&self, name: &str, numeric: bool) -> bool {
+        if let Some(var) = self.variables.get(name) {
+            return !var.dynamic
+                && !var.nameref
+                && var.elements.is_none()
+                && (!numeric || Self::plain_arithmetic_leaf(var.value.as_deref()));
+        }
+        !dynamic::is_dynamic(name)
+            && !Self::listed_dynamic_text(name)
+            && (!numeric || Self::plain_arithmetic_leaf(self.inherited_value(name).as_deref()))
+    }
+
     pub(crate) fn capture_local(&self, name: &str) -> bool {
         is_identifier(name)
             && name.as_bytes()[0].is_ascii_lowercase()
@@ -1486,7 +1552,7 @@ impl Session {
             } else {
                 *var.scalar_mut() = Some(value.into_owned());
             }
-            var.declared = true;
+            var.mark_declared();
             var.exported |= self.allexport;
             self.refresh_binding_setting(name);
             return;
@@ -1525,7 +1591,7 @@ impl Session {
         }
         let text = var.scalar_mut().as_mut()?;
         itoa::Buffer::new().format(value).clone_into(text);
-        var.declared = true;
+        var.mark_declared();
         var.exported |= self.allexport;
         Some(Ok(()))
     }
@@ -1593,7 +1659,7 @@ impl Session {
             }
         }
         var.exported |= self.allexport;
-        var.declared = true;
+        var.mark_declared();
         true
     }
 
@@ -1839,7 +1905,7 @@ impl Session {
             }
             let var = self.variables.entry(name).or_default();
             var.exported = true;
-            var.declared = true;
+            var.mark_declared();
             if !evaluated_input || !function_prefix {
                 var.origin = BindingOrigin::Ordinary;
             }
@@ -1945,26 +2011,39 @@ impl Session {
                 && self
                     .scalar_reference_target("PATH")
                     .is_some_and(|name| saved.variables.contains_key(name));
-        // A cached command belongs to the caller's PATH. The child gets an
-        // empty table with the same hashall option, including on capture paths
-        // that can run an inert operation without forking.
-        let hashes = changes_path.then(|| {
-            let previous = std::mem::take(&mut self.hashes);
-            self.hashes.enabled = previous.enabled;
-            previous
+        // A temporary PATH bypasses the caller's hash for execution. Explicit
+        // inspection (hash -t, command -v, BASH_CMDS) still sees the table.
+        let parent_path = self.substitution_path;
+        self.substitution_path |= changes_path;
+        let parent_argument = saved.variables.contains_key("_").then(|| {
+            let staged = self.get("_");
+            std::mem::replace(&mut self.last_argument, staged)
         });
-        let set_origin = |session: &mut Self, origin| {
-            for name in saved.variables.keys() {
-                if let Some(var) = session.variables.get_mut(name) {
-                    var.origin = origin;
-                }
+        let parent_status = self.pipe_status.substitution_prefix;
+        self.pipe_status.substitution_prefix |= saved.variables.contains_key("PIPESTATUS");
+        for (name, previous) in &saved.variables {
+            let depth = match previous {
+                Some(v) if v.visible_in(NameList::Assigned) => v.name_depth,
+                Some(_) => self.function_depth + 1,
+                None if self.inherited_assigned_name(name) => 0,
+                None => self.function_depth + 1,
+            };
+            if let Some(var) = self.variables.get_mut(name) {
+                var.origin = BindingOrigin::CommandPrefix;
+                var.name_depth = depth;
             }
-        };
-        set_origin(self, BindingOrigin::CommandPrefix);
+        }
         let result = run(self);
-        set_origin(self, BindingOrigin::ExpandingPrefix);
-        if let Some(previous) = hashes {
-            self.hashes = previous;
+        for name in saved.variables.keys() {
+            if let Some(var) = self.variables.get_mut(name) {
+                var.origin = BindingOrigin::ExpandingPrefix;
+                var.name_depth = 0;
+            }
+        }
+        self.substitution_path = parent_path;
+        self.pipe_status.substitution_prefix = parent_status;
+        if let Some(arg) = parent_argument {
+            self.last_argument = arg;
         }
         result
     }
@@ -2126,12 +2205,13 @@ impl Session {
             .unwrap_or_else(|| self.current_command.as_ref().map_or(1, |c| c.line))
     }
 
-    pub(crate) fn declaration_inherits_type(&self, name: &str, args: &[String]) -> bool {
-        let flags = || {
-            args.iter()
-                .skip(1)
-                .take_while(|arg| crate::builtins::flags::cluster(arg))
-        };
+    pub(crate) fn declaration_inherits_type(
+        &self,
+        name: &str,
+        command: &str,
+        options: &[String],
+    ) -> bool {
+        let flags = || options.iter();
         if flags().any(|arg| arg.starts_with('-') && arg.contains('A')) {
             return true;
         }
@@ -2139,10 +2219,7 @@ impl Session {
             return false;
         }
         if self.function_depth != 0
-            && matches!(
-                args.first().map(String::as_str),
-                Some("local" | "declare" | "typeset")
-            )
+            && matches!(command, "local" | "declare" | "typeset")
             && !self.shopt.localvar_inherit
             && !flags().any(|arg| arg.starts_with('-') && arg.contains(['I', 'g']))
             && self

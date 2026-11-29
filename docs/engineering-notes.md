@@ -15,6 +15,10 @@ The release script asks Cargo for the effective target directory before locating
 
 配布ビルドは Cargo が解決した出力先の実行ファイルを検査する。同時に初回インストールした場合は、相手が作ったリンク先が一致すれば完了できる。計測では準備マーカーの一部だけが届いても期限を越えて待たず、途中終了の結果を保持し、試験用の子プロセスを回収する。既定のダウンロードキャッシュも再試行時にチェックサムを検証する。
 
+On an Apple M1, a stored command hash remained observable under a temporary PATH during external-command prefix expansion. External execution in that substitution had to search the temporary PATH. A function prefix activated the PATH handler earlier in GNU Bash 5.3.20. The shell tests seed the hash with an explicit path, use a different runnable file, and check the following lookup. Declaration tests independently check the original option word, redirection failure, function dispatch, array tails and readonly promotion. [Public regressions](../tests/shell.py)
+
+一時 PATH に関しては、既存のハッシュ記録の照会と外部コマンドの実行先を個別に検証した。関数へ渡す PATH は、外部コマンドに渡す場合より早く GNU のハッシュをクリアする。宣言の試験では元のオプションの綴り、リダイレクト失敗後の関数実行、配列の後続要素と読み取り専用属性を確認した。
+
 ## Live mapfile destinations / mapfile の代入先
 
 An inert final `mapfile` can read through its existing input descriptor. Keep command-local descriptors available for restoration when the operation can reenter the evaluator, including a callback installing an EXIT trap. Check one spare descriptor, a failing second redirect and a successful final pipeline stage separately. [Runtime regressions](../tests/review_r3_runtime.py)
@@ -442,9 +446,9 @@ External commands used to allocate a C string for every argument. Keep the progr
 
 ## November 27 · Readline sequence starts and editing / 入力とキーバインド
 
-The editor only asks whether a byte starts a custom binding while it collects a burst of committed text. Keep that answer with the copy-on-write binding table, using 32 bytes per configured keymap. Removed bindings still mask defaults. The full sequence lookup handles exact bindings and longer matches. Normal editing and completion previews share the rules for ordinary bytes and for overwriting UTF-8 text. The shell keeps the first unconsumed control key for the foreground reader.
+The editor only asks whether a byte starts a custom binding while it collects a burst of committed text. Keep that answer with the copy-on-write binding table, using 32 bytes per configured keymap. Removed bindings still mask defaults. The full sequence lookup handles exact bindings and longer matches. Normal editing and completion previews share the rules for ordinary bytes and for overwriting UTF-8 text. The shell keeps the first unconsumed control key for the foreground reader. Run `python3 tools/bench_editing.py --binding-bursts target/release/tonari` from the repository root with a release build.
 
-256個の独自キーを登録し、通常入力と日本語入力の末尾が表示された時刻を PTY で測る。測定後は `READLINE_LINE` で全バッファも照合する。長い入力の書き込みと画面出力の読み出しは並行させる。macOS の PTY では両側が同時に書き込み待ちになる場合がある。実行は `tools/bench_editing.py --binding-bursts`。 [Measurements / 計測](benchmarks.md#editor-binding-starts)
+256個の独自キーを登録し、通常入力と日本語入力の末尾が表示された時刻を PTY で測る。測定後は `READLINE_LINE` で全バッファも照合する。長い入力の書き込みと画面出力の読み出しは並行させる。macOS の PTY では両側が同時に書き込み待ちになる場合がある。リリース版のビルド後、リポジトリのルートで `python3 tools/bench_editing.py --binding-bursts target/release/tonari` を実行する。 [Measurements / 計測](benchmarks.md#editor-binding-starts)
 
 ## November 27 · Forking a shell child / シェル子プロセスの初期状態
 
@@ -612,9 +616,9 @@ bensch sets `HISTSIZE=0` in its Bash profile. Its matcher may find text in the e
 
 bensch の Bash プロファイルでは履歴サイズがゼロで、編集中の表示が期待文字列に一致することもあります。履歴は有効にした端末でも測り、行編集は確定後の変数値まで確認します。連続する左右移動はまとめて描画できます。独自割り当て・途中まで届いたエスケープシーケンス・行末での右矢印は通常のキー処理に戻し、子プロセスが読む入力も残します。[試験条件と測定結果](benchmarks.md#external-shell-specs)
 
-Bash expands the right-hand side of an indexed assignment before evaluating the index. Evaluate the index in the live session once so that `a[i++]+=x` updates the selected element and increments `i` once. Retain numerical indices as integers through read and write. For Tab on a variable, the shell's ordered variable map already supports a lower-bound lookup. Visit only matching names and apply local shadowing and unset entries to inherited names. [Bash witnesses](../tests/shell.py)
+Bash expands the right-hand side of an indexed assignment before evaluating the index. Evaluate the index in the live session once so that `a[i++]+=x` updates the selected element and increments `i` once. Retain numerical indices as integers through read and write. At the time, variable-name completion used a lower-bound lookup in the ordered variable map. It visited matching names and applied local shadowing and unset entries to inherited names. [Bash witnesses](../tests/shell.py)
 
-配列代入は右辺を展開してから、現在のシェル状態で添字を一度だけ計算します。`a[i++]+=x` の値の取得と書き込みには同じ数値を使えます。変数名の Tab 補完では、整列済み変数表を接頭辞の位置から走査すると、無関係な変数のコピーとソートを省けます。引用符と波括弧、unset 済みの名前、コマンド固有の補完を実際の端末で検証しました。[Bash との比較試験](../tests/shell.py)
+配列代入は右辺を展開してから、現在のシェル状態で添字を一度だけ計算します。`a[i++]+=x` の値の取得と書き込みには同じ数値を使えます。当時の変数名の Tab 補完では、整列済み変数表を接頭辞の位置から走査し、無関係な変数のコピーとソートを省いていました。引用符と波括弧、unset 済みの名前、コマンド固有の補完を実際の端末で検証しました。[Bash との比較試験](../tests/shell.py)
 
 
 When an Oils script prints an argument list or environment variable through its Python 2 helper, interpreter startup contributes to both shells' elapsed times. Keep the original helper for the compatibility result. A second run substituting one small native helper, with unchanged bytes and status checked for each shell, measures how much the fixture changes the timing. A PTY can likewise return visible bytes before the shell has executed the command. Repeat slow first-byte observations through a verified result and exit status. [Helper comparison](compatibility/external-shell/helpers.tsv.gz) · [Confirmed PTY response](../tools/ci/bensch-response.py)
@@ -1179,9 +1183,9 @@ Apple M1 上で同じ入力を実行しても、変数を調べるハッシュ�
 
 ## 2026-11-22 · Choosing Rust’s release optimization level / Rust リリースビルドの最適化
 
-On the M1 macOS integration build, changing `opt-level` from `3` to `s` saved 82,416 executable bytes. Going to `z` saved another 81,136 bytes but increased elapsed time for 1,000 iterations of `for ((i=0;i<1000;i++)); do :; done` by 24%. Empty-shell timings alone missed this cost. The default release profile now uses `s`. Rebuild with `CARGO_PROFILE_RELEASE_OPT_LEVEL` set to `3`, `s` or `z` and rotate the results with `tools/bench.py --case loop --compare-shell`. [Build conditions and measurements](benchmarks.md#selecting-release-optimization-on-macos--macos-の最適化レベル)
+On the M1 macOS integration build, changing `opt-level` from `3` to `s` saved 82,416 executable bytes. Going to `z` saved another 81,136 bytes but increased elapsed time for 1,000 iterations of `for ((i=0;i<1000;i++)); do :; done` by 24%. Empty-shell timings alone missed this cost. The release profile used `s` after this trial. To repeat it at the same revision, run `cargo build --release --locked` for each level (`3`, `s`, `z`) with `CARGO_PROFILE_RELEASE_OPT_LEVEL` set to the level and `CARGO_TARGET_DIR` set to its corresponding `target/opt-3`, `target/opt-s` or `target/opt-z` directory. Compare the builds with `python3 tools/bench.py target/opt-s/release/tonari --case loop --compare-shell opt-3 target/opt-3/release/tonari --compare-shell opt-z target/opt-z/release/tonari`. [Build conditions and measurements](benchmarks.md#selecting-release-optimization-on-macos--macos-の最適化レベル)
 
-M1 macOS の統合ビルドで最適化レベルを3から `s` にすると 82,416 バイト小さくなりました。`z` はさらに 81,136 バイト小さくなりますが、算術ループ1,000回が `s` より24%遅くなりました。空のシェル起動時間だけではこの差が出ないため、継続実行の計測もリリース設定の判断に含めています。
+M1 macOS の統合ビルドで最適化レベルを3から `s` にすると 82,416 バイト小さくなりました。`z` はさらに 81,136 バイト小さくなりますが、算術ループ1,000回が `s` より24%遅くなりました。この計測を受け、当時のリリース設定には `s` を採用しました。同じリビジョンで再現するには、`CARGO_PROFILE_RELEASE_OPT_LEVEL` に各レベルを、`CARGO_TARGET_DIR` に対応する出力先を指定して `cargo build --release --locked` でビルドし、上記のコマンドでループを比較します。
 
 ## 2026-11-22 · Sharing stdin with child processes / 子に標準入力を引き継ぐ
 
@@ -1233,9 +1237,9 @@ The editor draws new text before scanning shared history for an older suggestion
 
 共有履歴をさかのぼるときは、まず入力文字を表示し、4,096 件ごとに次の打鍵が来ているか確認する。入力が前回の続きなら、一致した位置や候補がなかった結果を再利用する。履歴が追記されたときは改めて調べる。応答時間の計測では、文字が見える時点と候補が見える時点をそれぞれ記録する。Tab には直後にもう一文字を送り、疑似端末にその文字が返るまでを測り、補完後の位置に入ったことも確認する。
 
-The second Tab currently prints a static candidate list beneath the command line. The user can extend the prefix and press Tab again. Live filtering and selecting a row from the list remain open parts of the completion UI. Full-list benchmarks need to drain terminal output and verify each candidate, since a first-Tab benchmark exercises only prefix insertion. Readline's confirmation and pager settings affect what Bash emits. [Second-Tab benchmark](benchmarks.md#completion-listing)
+On November 22 the second Tab printed a static candidate list beneath the command line. The user could extend the prefix and press Tab again. The November 24 picker added live filtering and row selection. Full-list benchmarks need to drain terminal output and verify each candidate, since a first-Tab benchmark exercises only prefix insertion. Readline's confirmation and pager settings affect what Bash emits. [Second-Tab benchmark](benchmarks.md#completion-listing)
 
-現在の2回目の Tab は、入力行の下に候補を一覧表示する。文字を足してもう一度 Tab を押せば、新しい接頭辞で補完できる。一覧を開いたまま絞り込み、候補を選択する UI は未実装。全件表示の計測では端末出力を読み切り、全候補が届いたかを確認する。Bash では、件数確認とページ送りの設定によって出力範囲が変わる。
+11月22日時点では、2回目の Tab で入力行の下に候補を一覧表示した。文字を足してもう一度 Tab を押すと、新しい接頭辞で補完できた。11月24日には、一覧を開いたまま絞り込み、候補を選ぶ操作が加わった。全件表示の計測では端末出力を読み切り、全候補が届いたかを確認する。Bash では、件数確認とページ送りの設定によって出力範囲が変わる。
 
 ## 2026-11-22 · Parameter trimming inside scripts / スクリプト内の接頭辞・接尾辞の除去
 
@@ -1323,9 +1327,9 @@ An external program with a trailing `2>&1` used to fork the shell and set up its
 
 非対話スクリプトで外部コマンドの出力をまとめるとき、実行パスが確定していても、従来は Tonari 自身を fork してから `2>&1` を設定していた。標準記述子同士の複製は OS に起動と一緒に渡せる。パイプを接続してから指定順に複製し、起動に失敗したら通常の子プロセスで同じ接続を作って診断を出す。ファイルを切り詰めるリダイレクトや FIFO のオープン、端末制御を伴うジョブは従来の経路で処理する。この変更で Mac の単体コマンド・パイプ受信側の両方が短縮した。外部2本をつなぐ通常の `|&` は以前から spawn 経路を使い、その先には実行ファイルごとの dyld とライブラリ初期化の時間がある。 [計測条件と結果](benchmarks.md#external-descriptor-copies) · [Instruments の記録](benchmarks.md#macos-child-loader)
 
-One smaller prototype used Rust's `Command::spawn` for standalone `2>&1`. On this Mac, an executable text file containing `printf plain; exit 17` with no shebang then ran successfully, while the previous Tonari route returned 126. The native spawn route preserves that error path. GNU Bash ran the text and returned 17. Interpreting executable text without a shebang in Tonari remains a compatibility gap on this route.
+One smaller prototype used Rust's `Command::spawn` for standalone `2>&1`. On this Mac, an executable text file containing `printf plain; exit 17` with no shebang then ran successfully, while the previous Tonari route returned 126. The native spawn route preserved that error path at the time. GNU Bash ran the text and returned 17. At the November 29 revision (`3bc070c`), Tonari also printed `plain` and returned 17 with `./script 2>&1; exit $?`.
 
-Rust の `Command::spawn` をそのまま使う小さい試作では、先頭にシバンがない実行可能なテキストまで起動方法が変わった。この Mac では内容が `printf plain; exit 17` のファイルを `./script 2>&1; exit $?` で試すと、試作と GNU Bash は17、旧版と採用した実装は126を返した。この経路でシバンのない実行可能テキストを Tonari 自身で解釈する部分には、Bash との互換性の差が残る。
+Rust の `Command::spawn` をそのまま使う小さい試作では、先頭にシバンがない実行可能なテキストまで起動方法が変わった。この Mac では内容が `printf plain; exit 17` のファイルを `./script 2>&1; exit $?` で試すと、試作と GNU Bash は17、旧版と採用した実装は126を返した。11月29日の版（`3bc070c`）では同じ入力で Tonari も `plain` を出力し、17を返した。
 
 ## 2026-11-22 · Faster pathname expansion / ファイル名展開の高速化
 

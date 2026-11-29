@@ -61,7 +61,7 @@ pub(super) fn run(
             } else {
                 stderr_text!("{prompt}");
             }
-            match s.read(&[], None, last) {
+            match s.read(&[], None, last, false) {
                 Flow::Continue(0) => {}
                 Flow::Continue(_) => {
                     crate::builtins::write_stdout_for("select", b"\n");
