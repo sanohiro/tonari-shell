@@ -199,18 +199,19 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
     // Darwin strcoll converts both operands to wide strings before wcscoll.
     // In a UTF-8 locale each Rust scalar is exactly one Darwin wchar_t.
     let mut wide = Vec::new();
-    let mut offsets = Vec::new();
-    if wide.try_reserve_exact(bytes).is_err() || offsets.try_reserve_exact(paths.len()).is_err() {
+    let mut keys = Vec::new();
+    if wide.try_reserve_exact(bytes).is_err() || keys.try_reserve_exact(paths.len()).is_err() {
         return false;
     }
     for path in paths.iter() {
-        offsets.push(wide.len());
         wide.extend(path.chars().map(|c| c as libc::wchar_t));
         wide.push(0);
     }
+    // Borrow each terminated key once for all comparisons and parallel merges.
+    keys.extend(wide.split_inclusive(|&c| c == 0).map(|key| &key[0]));
     // Use one comparator type for the serial sort and each worker.
     let compare = &|&i: &usize, &j: &usize| {
-        let order = unsafe { wcscoll(wide[offsets[i]..].as_ptr(), wide[offsets[j]..].as_ptr()) };
+        let order = unsafe { wcscoll(keys[i], keys[j]) };
         order.cmp(&0).then_with(|| paths[i].cmp(&paths[j]))
     };
     // Locale order often has long sorted runs in byte order (e.g. numbered
