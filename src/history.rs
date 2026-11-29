@@ -1435,7 +1435,7 @@ impl History {
                 buffer: &mut self.search_buffer,
                 waiting,
             };
-            return Self::best_match(queries, |needle, mut skip| {
+            return Self::best_match(queries, &mut |needle, mut skip| {
                 let mut end = end;
                 for (lines, states) in entries.lines.rchunks(1024).zip(entries.state.rchunks(1024))
                 {
@@ -1469,7 +1469,7 @@ impl History {
             });
         }
         if let Some((bytes, pages)) = self.window.complete(session) {
-            let result = Self::best_match(queries, |needle, mut skip| {
+            let result = Self::best_match(queries, &mut |needle, mut skip| {
                 let encoded = encoded_fragment(needle);
                 let matches = journal_matcher(needle, false, &encoded);
                 let unicode = !encoded.is_ascii();
@@ -1503,7 +1503,7 @@ impl History {
             if !self.shared.ends.is_empty() {
                 // Refinements can all miss. Keep the raw reverse search available
                 // for their shorter prefixes instead of decoding the entire journal.
-                let result = Self::best_match(queries, |query, mut skip| {
+                let result = Self::best_match(queries, &mut |query, mut skip| {
                     if let Some(hit) = self.search_query(&[], query, &mut skip, waiting)? {
                         return Ok(Some(hit.to_owned()));
                     }
@@ -1517,7 +1517,7 @@ impl History {
                 return Err(());
             }
         }
-        Self::best_match(queries, |query, mut skip| {
+        Self::best_match(queries, &mut |query, mut skip| {
             Ok(self
                 .search_query(session.history_lines(), query, &mut skip, waiting)?
                 .map(str::to_owned))
@@ -1528,24 +1528,28 @@ impl History {
     // prefix. Prefixes with the same skip count form a monotonic predicate.
     pub(crate) fn best_match<T>(
         queries: &[SearchQuery],
-        mut find: impl FnMut(&str, usize) -> Result<Option<T>, ()>,
+        find: &mut dyn FnMut(&str, usize) -> Result<Option<T>, ()>,
     ) -> Result<Option<T>, ()> {
         for query in queries.iter().rev() {
             if let Some(found) = find(&query.text, query.skip)? {
                 return Ok(Some(found));
             }
             if query.shortest < query.text.len() {
-                let lengths: Vec<_> = query.text[query.shortest..]
-                    .char_indices()
-                    .map(|(offset, _)| query.shortest + offset)
-                    .collect();
-                let (mut lo, mut hi) = (0, lengths.len());
+                // Search only valid UTF-8 boundaries, without collecting every
+                // offset of a pasted query before the first lookup.
+                let (mut lo, mut hi) = (query.shortest, query.text.len());
                 let mut best = None;
                 while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    if let Some(found) = find(&query.text[..lengths[mid]], query.skip)? {
+                    let mut mid = lo + (hi - lo) / 2;
+                    while !query.text.is_char_boundary(mid) {
+                        mid -= 1;
+                    }
+                    if let Some(found) = find(&query.text[..mid], query.skip)? {
                         best = Some(found);
                         lo = mid + 1;
+                        while !query.text.is_char_boundary(lo) {
+                            lo += 1;
+                        }
                     } else {
                         hi = mid;
                     }
