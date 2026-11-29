@@ -40,7 +40,7 @@ impl Environment {
             live = session.environment_changes(assignments).peekable();
         }
         let mut cached_changes = Vec::new();
-        let entries = live
+        let mut changes: Vec<_> = live
             .map(|(k, v)| {
                 if cacheable {
                     cached_changes.push((k.to_owned(), v.as_deref().map(str::to_owned)));
@@ -48,7 +48,6 @@ impl Environment {
                 (k, v)
             })
             .collect();
-        let mut changes = Session::ordered_environment(entries);
         let target;
         if replace {
             // Bash adjusts its own binding even when the command prefixes SHLVL.
@@ -80,8 +79,13 @@ impl Environment {
                 Some(level.to_string())
             };
             let value = value.filter(|_| element.is_none() && !session.array_parameter(name));
-            changes.insert(name, value.map(std::borrow::Cow::Owned));
+            changes.push((name, value.map(std::borrow::Cow::Owned)));
         }
+        // A prefix or inner scope overrides an earlier entry. Keep the latest
+        // value for each name, in the order used to compare cached environments.
+        changes.reverse();
+        changes.sort_by_key(|&(name, _)| name);
+        changes.dedup_by_key(|(name, _)| *name);
         if !cacheable {
             // SHLVL may depend on a nameref, a prefix and the current command
             // depth. Compare the final delta, after those values are resolved.
@@ -97,7 +101,7 @@ impl Environment {
             }
             cached_changes = changes
                 .iter()
-                .map(|(&key, value)| (key.to_owned(), value.as_deref().map(str::to_owned)))
+                .map(|(key, value)| ((*key).to_owned(), value.as_deref().map(str::to_owned)))
                 .collect();
         }
         // SAFETY: ordinary assignments live in Session. Script reentry replaces
@@ -110,7 +114,9 @@ impl Environment {
                 let entry = *inherited;
                 let bytes = CStr::from_ptr(entry).to_bytes();
                 let key = bytes.split(|&b| b == b'=').next().unwrap_or_default();
-                if !std::str::from_utf8(key).is_ok_and(|name| changes.contains_key(name)) {
+                if !std::str::from_utf8(key)
+                    .is_ok_and(|name| changes.binary_search_by_key(&name, |&(key, _)| key).is_ok())
+                {
                     pointers.push(entry.cast_const());
                 }
                 inherited = inherited.add(1);
