@@ -24,6 +24,20 @@ def eval_loop(body, check, expected, setup="", count=2000):
 
 
 # The last command prints a result that the driver checks on every run.
+def trace_dispatch():
+    return (
+        """exec 9>trace.log
+BASH_XTRACEFD=9
+PS4='+ '
+set -x
+for ((i=0; i<160; ++i)); do x=$i; [[ $x == "$i" ]]; ((total+=i)); done
+set +x
+[[ -s trace.log ]] && echo "$total"
+""",
+        "12720",
+    )
+
+
 def assoc_names(count):
     # Bash visits its hash buckets in order and prepends each new key.
     def order(pair):
@@ -50,6 +64,23 @@ def listing_loop(command, count):
 
 
 CASES = {
+    "size-xtrace": trace_dispatch(),
+    "size-enoexec": (
+        """printf 'test "$1" = ok || exit 1\\n' > plain-script
+chmod +x plain-script
+for ((i=0; i<24; ++i)); do ./plain-script ok || exit 1; done
+echo "$i"
+""",
+        "24",
+    ),
+    "size-printf-count-capture": eval_loop(
+        'v=$(printf "%s%n%s" a count b)', 'echo "$v:$count"', 'ab:outer',
+        setup="count=outer", count=100,
+    ),
+    "size-printf-target-capture": eval_loop(
+        'v=$(printf -v saved %s text)', 'echo "$v:$saved"', ':outer',
+        setup="saved=outer", count=100,
+    ),
     **{f"witness-declare-readonly-{n}": listing_loop("declare -pr", 256)
        for n in (0, 256, 512, 1024)},
     **{f"witness-inherited-{cmd}-{n}": listing_loop("declare -p" if cmd == "declare" else "set", 40)

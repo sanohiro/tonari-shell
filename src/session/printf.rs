@@ -13,11 +13,12 @@ struct Variables<'a> {
     shell: &'a mut Session,
     capture: bool,
     has_target: bool,
+    private: Option<Box<Session>>,
 }
 
 impl Variables<'_> {
     fn read(&self) -> &Session {
-        self.shell
+        self.private.as_deref().unwrap_or(self.shell)
     }
 
     fn assign_output(
@@ -46,7 +47,12 @@ impl Variables<'_> {
     }
 
     fn write(&mut self) -> &mut Session {
-        self.shell
+        if self.capture {
+            self.private
+                .get_or_insert_with(|| Box::new(self.shell.clone()))
+        } else {
+            self.shell
+        }
     }
 }
 
@@ -132,6 +138,7 @@ pub(crate) fn execute(
         shell: session,
         capture: capture.is_some(),
         has_target: target.is_some(),
+        private: None,
     };
     if let Some(name) = target
         && format == "%s"
@@ -391,7 +398,11 @@ const LENGTH_MODIFIERS: &[u8] = b"hljztL";
 
 // Inspect every percent, including escaped ones. A false positive keeps the
 // real child; a false negative would hide the assignment from the next command.
-pub(crate) fn may_assign_count(format: &str) -> bool {
+pub(crate) fn read_only_format(format: &str) -> bool {
+    !format.starts_with('-') && !may_assign_count(format)
+}
+
+fn may_assign_count(format: &str) -> bool {
     format.as_bytes().contains(&b'n')
         && format.split('%').skip(1).any(|after| {
             after.bytes().find(|b| {
