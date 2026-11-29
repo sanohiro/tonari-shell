@@ -22,7 +22,7 @@ corosensei = "0.3.4"
 dlmalloc = { version = "0.2.14", features = ["global"] }
 
 [profile.release]
-opt-level = 2
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = true
