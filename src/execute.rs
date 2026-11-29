@@ -1410,22 +1410,24 @@ pub(crate) fn literal_assignment(
     status: u8,
     tail: bool,
 ) -> io::Result<Flow> {
-    if let Some(flow) = crate::traps::debug(session, status) {
-        return Ok(flow);
-    }
-    let key = &text[..end];
-    let value = &text[end + 1..];
-    if !session.xtrace && session.assign_existing_literal(key, value) {
-        session.last_argument = Some(String::new());
-        return Ok(Flow::Continue(0));
-    }
-    scalar_command(
-        key.to_owned(),
-        Word::Literal(value.into()),
-        status,
-        tail,
-        session,
-    )
+    session.with_substitution_path(true, |session| {
+        if let Some(flow) = crate::traps::debug(session, status) {
+            return Ok(flow);
+        }
+        let key = &text[..end];
+        let value = &text[end + 1..];
+        if !session.xtrace && session.assign_existing_literal(key, value) {
+            session.last_argument = Some(String::new());
+            return Ok(Flow::Continue(0));
+        }
+        scalar_command(
+            key.to_owned(),
+            Word::Literal(value.into()),
+            status,
+            tail,
+            session,
+        )
+    })
 }
 
 pub(crate) fn run_scalar(
@@ -1434,15 +1436,17 @@ pub(crate) fn run_scalar(
     replace: bool,
     session: &mut Session,
 ) -> io::Result<Flow> {
-    if let Some(flow) = crate::traps::debug(session, last_status) {
-        return Ok(flow);
-    }
-    if !session.xtrace && assign_existing_word(session, &pair.0, &pair.1) {
-        session.last_argument = Some(String::new());
-        return Ok(Flow::Continue(0));
-    }
-    let (key, word) = pair.into_owned();
-    scalar_command(key, word, last_status, replace, session)
+    session.with_substitution_path(true, |session| {
+        if let Some(flow) = crate::traps::debug(session, last_status) {
+            return Ok(flow);
+        }
+        if !session.xtrace && assign_existing_word(session, &pair.0, &pair.1) {
+            session.last_argument = Some(String::new());
+            return Ok(Flow::Continue(0));
+        }
+        let (key, word) = pair.into_owned();
+        scalar_command(key, word, last_status, replace, session)
+    })
 }
 
 fn scalar_command(
@@ -1507,12 +1511,13 @@ pub(crate) fn run_single(
     replace: bool,
     session: &mut Session,
 ) -> io::Result<Flow> {
-    if raw.compound.is_none()
-        && let Some(flow) = crate::traps::debug(session, last_status)
-    {
-        return Ok(flow);
-    }
-    foreground(raw, last_status, replace, session)
+    let simple = raw.compound.is_none();
+    session.with_substitution_path(simple, |session| {
+        if simple && let Some(flow) = crate::traps::debug(session, last_status) {
+            return Ok(flow);
+        }
+        foreground(raw, last_status, replace, session)
+    })
 }
 
 pub fn run_pipeline(
@@ -1540,17 +1545,19 @@ pub fn run_pipeline(
             .as_ref()
             .is_some_and(|loc| loc.text().starts_with('%'))
     {
-        if let Some(flow) = crate::traps::debug(session, last_status) {
-            return Ok(flow);
-        }
-        let raw = pipeline.pop().unwrap();
-        return match prepare(raw, session, last_status, CommandContext::BackgroundJobSpec) {
-            Ok(cmd) => run_prepared(cmd, None, last_status, false, session),
-            Err(error) => {
-                error.report("");
-                Ok(error.flow(session))
+        return session.with_substitution_path(true, |session| {
+            if let Some(flow) = crate::traps::debug(session, last_status) {
+                return Ok(flow);
             }
-        };
+            let raw = pipeline.pop().unwrap();
+            match prepare(raw, session, last_status, CommandContext::BackgroundJobSpec) {
+                Ok(cmd) => run_prepared(cmd, None, last_status, false, session),
+                Err(error) => {
+                    error.report("");
+                    Ok(error.flow(session))
+                }
+            }
+        });
     }
     let mut launch = session.jobs.launch(background, pipeline.len() == 1);
     let managed = background || launch.group.is_some();
@@ -1585,9 +1592,14 @@ pub fn run_pipeline(
         {
             session.current_command = Some(*loc);
         }
-        if raw.compound.is_none()
-            && let Some(flow) = crate::traps::debug(session, last_status)
-        {
+        let simple = raw.compound.is_none();
+        let path = if simple {
+            session.pending_path.take()
+        } else {
+            None
+        };
+        if simple && let Some(flow) = crate::traps::debug(session, last_status) {
+            session.finish_substitution_path(path);
             drop(input);
             session.jobs.restore();
             session
@@ -1634,6 +1646,7 @@ pub fn run_pipeline(
                 launch,
             )
         })();
+        session.finish_substitution_path(path);
         match stage {
             Ok(stage) => {
                 stage.join_group(&mut launch);

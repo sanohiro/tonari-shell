@@ -1121,6 +1121,9 @@ impl Session {
             }
             converted.as_str()
         } else {
+            // Only arithmetic can mutate sibling elements before the store.
+            // Give the plain store ownership of the caller's array.
+            outer.elements = None;
             raw
         };
         // The integer operand has already run; the final store still applies
@@ -1128,6 +1131,9 @@ impl Session {
         promoted.integer = false;
         promoted.letter_case = outer.letter_case.max(prefix.letter_case);
         if let Err(error) = assign_value(self, &mut promoted, name, None, value, false, false) {
+            if !integer {
+                outer.elements = promoted.elements;
+            }
             self.store_variable(name, outer, false);
             return Err(error);
         }
@@ -1140,7 +1146,8 @@ impl Session {
     }
 
     // A failed initializer can still commit a partially populated declaration.
-    fn store_declaration(&mut self, name: &str, var: Variable, global: bool) {
+    fn store_declaration(&mut self, name: &str, mut var: Variable, global: bool) {
+        var.unwritten_redirect_ifs = false;
         if self.store_variable(name, var, global) {
             self.refresh_binding_setting(name);
         }

@@ -96,7 +96,8 @@ impl PreparedCommand {
     }
 
     pub(crate) fn run_literal(&mut self, session: &mut Session, status: u8) -> Option<Flow> {
-        if self.literal_has_braces && !session.shopt.braceexpand
+        if session.pending_path.is_some()
+            || self.literal_has_braces && !session.shopt.braceexpand
             || session.keyword && self.literal_has_keywords
             || session.xtrace
             || session.traps.observes_commands()

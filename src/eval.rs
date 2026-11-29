@@ -89,18 +89,6 @@ fn run_statements<'a>(
         // Bash decides whether ERR applies before executing the simple command.
         // A function can install the first handler while that command runs.
         let error_trapped = reports_failure && !tested && session.traps.error_handler();
-        // Leave a function's prefix in effect until that invocation returns.
-        // Compound syntax enters its first simple command in the nested list.
-        let path = if session.pending_path.is_some()
-            && match &statement.command {
-                Command::Pipeline(stages) => stages.len() != 1 || stages[0].compound.is_none(),
-                Command::LiteralAssignment(..) | Command::Scalar(_) => true,
-                _ => false,
-            } {
-            session.pending_path.take()
-        } else {
-            None
-        };
         let flow = if let Some(flow) = literal.and_then(|cmd| cmd.run_literal(session, status)) {
             single_status(session, &flow);
             flow
@@ -118,9 +106,6 @@ fn run_statements<'a>(
                     && session.traps.can_replace_shell(),
             )
         };
-        if let Some(path) = path {
-            session.finish_substitution_path(*path);
-        }
         session.tested_depth -= u32::from(tested);
         if session.traps.active()
             && crate::traps::terminating_signal().is_some()
@@ -801,7 +786,25 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
                     };
                     body = group;
                 }
-                crate::subshell::launch_group(session, body, status, true, parenthesized)
+                let ends_path = session.pending_path.is_some()
+                    && !parenthesized
+                    && body.len() == 1
+                    && match &body[0].command {
+                        Command::Pipeline(stages) => {
+                            stages.iter().any(|stage| stage.compound.is_none())
+                        }
+                        Command::Scalar(_) | Command::LiteralAssignment(..) => true,
+                        _ => false,
+                    };
+                // The child needs its own scope between stages. The parent
+                // releases the first simple command's environment after fork.
+                let flow =
+                    crate::subshell::launch_group(session, body, status, true, parenthesized);
+                if ends_path {
+                    let path = session.pending_path.take();
+                    session.finish_substitution_path(path);
+                }
+                flow
             }
         }
         Command::Group(body) => execute_program(session, body, status, tail),
@@ -977,7 +980,7 @@ pub(crate) fn call_with_bindings(
     };
     // A function executes with its bound IFS when a redirection on the call
     // or definition expands a word. Restore the enclosing separator when
-    // the body leaves the bound value intact.
+    // the body leaves the original binding unwritten.
     let enclosing_ifs = session
         .prefix_ifs
         .take_if(|_| {
@@ -991,7 +994,7 @@ pub(crate) fn call_with_bindings(
                 stage.compound.is_some() && crate::execute::expands_read_redirect(&stage.redirects)
             })
         })
-        .map(|ifs| (ifs, session.ifs().into_owned()));
+        .map(|ifs| (ifs, session.watch_redirect_ifs()));
     let traced = session.traced_functions.contains(&name);
     let callsite = session.current_command.clone();
     let caller_signal_line = session.signal_line;
@@ -1054,8 +1057,8 @@ pub(crate) fn call_with_bindings(
         session.debug_args.pop();
     }
     session.leave_function();
-    if let Some((caller, before)) = enclosing_ifs
-        && session.ifs() == before
+    if let Some((caller, watch)) = enclosing_ifs
+        && session.redirect_ifs_unwritten(watch)
     {
         session.prefix_ifs = Some(caller);
     }

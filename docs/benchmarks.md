@@ -34,6 +34,10 @@ The earlier compatibility timings for last-argument editing, line undo and prefi
 従来の対話計測のうち、最後の引数の挿入、行の取り消し、履歴の前方一致の3項目は別の操作を測っていた。修正後は各項目の実際の操作を呼び、参照 Bash の版による差も明示する。両 OS の入力遅延は PR の実測結果に掲載する。
 
 
+A subsequent M1 test isolated the cost of replacing element zero with a prefixed scalar. At 1,024, 2,048, 4,096 and 8,192 keys, 300 `a=next export a` operations took 5.913, 11.502, 22.614 and 44.755 ms at `857b12e`. Moving ownership of the existing elements into the destination gave 0.254, 0.254, 0.250 and 0.252 ms. GNU Bash 5.3.20 took 1.020, 1.019, 1.003 and 0.991 ms. These are medians of seven interleaved runs after one warmup, timed in the ready shell with setup and checks outside the interval. Each run checked the first, middle and last values, array attributes and count. The candidate reused the baseline PGO profile for this comparison. Sparse, associative and uppercase conversions at 4,096 keys also preserved their contents.
+
+要素ゼロを一時スカラーで更新する処理では、通常の代入時に共有配列全体をコピーしていた。8,192要素・300回の更新は44.755 msから0.252 msになった。M1 実機上で初期化後に時間を測り、終了後に値・個数・属性を確認した。整数変換が失敗する際の復元は回帰試験で確認している。
+
 <a id="mapfile-destinations"></a>
 
 ## Mapfile callbacks and directory stack writes / mapfile の書き込み先

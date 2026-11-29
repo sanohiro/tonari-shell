@@ -168,6 +168,7 @@ struct Variable {
     // A new prefix name enters parameter-name expansion inside a called function.
     name_depth: u32,
     substitution_path_binding: bool,
+    unwritten_redirect_ifs: bool,
     value: Option<String>,
     char_count: std::cell::Cell<u32>,
     exported: bool,
@@ -196,6 +197,11 @@ impl Variable {
         self.substitution_path_binding = false;
     }
 
+    fn mark_assigned(&mut self) {
+        self.mark_declared();
+        self.unwritten_redirect_ifs = false;
+    }
+
     fn scalar_mut(&mut self) -> &mut Option<String> {
         self.char_count.set(0);
         &mut self.value
@@ -213,7 +219,7 @@ impl Variable {
                 .and_then(|length| cached.checked_add(length));
             self.char_count.set(length.unwrap_or(0));
         }
-        self.mark_declared();
+        self.mark_assigned();
         self.exported |= allexport;
         true
     }
@@ -519,6 +525,12 @@ pub struct Session {
     pub readonly_functions: std::collections::BTreeSet<String>,
     pub(crate) functions: functions::FunctionTable,
     locals: Vec<Bindings>,
+}
+
+pub(crate) struct RedirectIfs {
+    target: Cow<'static, str>,
+    previous_marker: Option<bool>,
+    value: String,
 }
 
 #[derive(Clone)]
@@ -937,7 +949,7 @@ impl Session {
                 return Err(crate::session::READONLY);
             }
             *var.scalar_mut() = Some(value);
-            var.mark_declared();
+            var.mark_assigned();
             return Ok(());
         }
         Err(self.reference_limit_error(current, false))
@@ -1015,6 +1027,42 @@ impl Session {
             }
         }
         "name reference depth limit exceeded"
+    }
+
+    pub(crate) fn watch_redirect_ifs(&mut self) -> RedirectIfs {
+        let value = self.bound_ifs().into_owned();
+        let target = self.reference_name("IFS").unwrap_or(Cow::Borrowed("IFS"));
+        let previous_marker = self
+            .variables
+            .get_mut(target.as_ref())
+            .filter(|var| !var.dynamic && var.elements.is_none())
+            .map(|var| std::mem::replace(&mut var.unwritten_redirect_ifs, true));
+        RedirectIfs {
+            target,
+            previous_marker,
+            value,
+        }
+    }
+
+    pub(crate) fn redirect_ifs_unwritten(&mut self, watch: RedirectIfs) -> bool {
+        if let Some(previous) = watch.previous_marker {
+            let Some(var) = self.variables.get_mut(watch.target.as_ref()) else {
+                return false;
+            };
+            // Locals and command prefixes restore the caller's marker. A
+            // global assignment can reach that binding while it is shadowed.
+            let untouched = var.unwritten_redirect_ifs;
+            var.unwritten_redirect_ifs &= previous;
+            if !var.dynamic && var.elements.is_none() {
+                return untouched
+                    && self
+                        .reference_name("IFS")
+                        .is_ok_and(|name| name == watch.target);
+            }
+        }
+        // An array supplies only the selected element (zero for its scalar
+        // value). Promoting a scalar or writing a sibling can leave it intact.
+        self.ifs() == watch.value
     }
 
     pub(crate) fn ifs(&self) -> Cow<'_, str> {
@@ -1563,7 +1611,7 @@ impl Session {
             } else {
                 *var.scalar_mut() = Some(value.into_owned());
             }
-            var.mark_declared();
+            var.mark_assigned();
             var.exported |= self.allexport;
             self.refresh_binding_setting(name);
             return;
@@ -1602,7 +1650,7 @@ impl Session {
         }
         let text = var.scalar_mut().as_mut()?;
         itoa::Buffer::new().format(value).clone_into(text);
-        var.mark_declared();
+        var.mark_assigned();
         var.exported |= self.allexport;
         Some(Ok(()))
     }
@@ -1670,7 +1718,7 @@ impl Session {
             }
         }
         var.exported |= self.allexport;
-        var.mark_declared();
+        var.mark_assigned();
         true
     }
 
@@ -1916,7 +1964,7 @@ impl Session {
             }
             let var = self.variables.entry(name).or_default();
             var.exported = true;
-            var.mark_declared();
+            var.mark_assigned();
             if !evaluated_input || !function_prefix {
                 var.origin = BindingOrigin::Ordinary;
             }
@@ -2078,7 +2126,25 @@ impl Session {
         result
     }
 
-    pub(crate) fn finish_substitution_path(&mut self, path: SubstitutionPath) {
+    // GNU disposes the temporary environment after execute_simple_command
+    // returns, including a simple pipeline stage launched by the parent.
+    pub(crate) fn with_substitution_path<T>(
+        &mut self,
+        simple: bool,
+        command: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let path = if simple {
+            self.pending_path.take()
+        } else {
+            None
+        };
+        let result = command(self);
+        self.finish_substitution_path(path);
+        result
+    }
+
+    pub(crate) fn finish_substitution_path(&mut self, path: Option<Box<SubstitutionPath>>) {
+        let Some(path) = path else { return };
         self.substitution_path = false;
         if path.name == "PATH" {
             self.hashes.clear();

@@ -819,7 +819,7 @@ impl Session {
                 self.assign("OLDPWD", &old);
             } else {
                 let old = self.variables.entry("OLDPWD".into()).or_default();
-                old.mark_declared();
+                old.mark_assigned();
                 *old.scalar_mut() = None;
             }
         }

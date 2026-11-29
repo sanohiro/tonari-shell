@@ -129,6 +129,46 @@ echo "${!TNR_F*}" """
                     expected = f'a/b/.|{entry}\na/b//bin\n'.encode()
                     self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b''))
 
+    def test_post64_redirected_function_ifs_write(self):
+        setup = 'IFS=:; set -- L R; '
+        # GNU discards ordinary prefix bindings after the first child command.
+        # Explicit global declarations survive on both shells.
+        for body in ('declare -g IFS=,', 'local IFS=@; declare -g IFS=,',
+                     'declare -g IFS=@; declare -g IFS=,', 'declare -g IFS=,; return 7'):
+            source = (setup + 'f(){ ' + body + '; }; '
+                      'IFS=, v=$(f <<< row; echo "$?:$IFS:$*") /usr/bin/printenv v; echo "$IFS/$*"')
+            for shell in self.shells_for(5):
+                with self.subTest(shell=shell, body=body):
+                    run = self.command(shell, source)
+                    status = 7 if 'return 7' in body else 0
+                    self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                     (0, f'{status}:,:L,R\n:/L:R\n'.encode(), b''))
+        for prefix, body, status, join in [
+                ('IFS=,', 'IFS=,', 0, ','),
+                ('IFS=,', 'declare -n r=IFS; r=,', 0, ','),
+                ('IFS=,', 'IFS=@; IFS=,; return 4', 4, ','),
+                ('IFS=,', 'local IFS=,; return 3', 3, ':'),
+                ('IFS=,', 'IFS=, :; export IFS', 0, ':'),
+                ('IFS=,', 'readonly IFS', 0, ':'),
+                ('IFS=,', 'IFS[2]=sibling', 0, ':'),
+                ('IFS=,', 'g(){ local IFS=,; return 6; }; g', 6, ':'),
+                ('IFS=,', 'local -r IFS=@; declare IFS=, 2>/dev/null', 1, ':'),
+                ('sep=,', 'sep=,', 0, ','),
+                ('sep=,', 'local sep=@; sep=,', 0, ':')]:
+            alias = 'unset IFS; sep=:; declare -n IFS=sep; ' if prefix == 'sep=,' else ''
+            source = (setup + alias + 'f(){ ' + body + '; }; ' + prefix
+                      + ' v=$(f <<< row; echo "$?:$IFS:$*") /usr/bin/printenv v; echo "$IFS/$*"')
+            with self.subTest(prefix=prefix, body=body):
+                run = self.command(TONARI, source)
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (0, f'{status}:,:L{join}R\n:/L:R\n'.encode(), b''))
+
+        for write, result in [('a[2]=sibling', ',:L:R'), ('a[0]=@', '@:L@R')]:
+            source = ("a=(: x); unset IFS; declare -n IFS='a[0]'; set -- L R; "
+                      + 'f(){ ' + write + '; }; a=, v=$(f <<< row; echo "$IFS:$*") /usr/bin/printenv v')
+            run = self.command(TONARI, source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, (result + '\n').encode(), b''))
+
     def test_post64_function_read_redirect_scope(self):
         (self.cwd / 'record').write_text('a,b:c\n')
         setup = 'IFS=:; set -- L R; g(){ local IFS=@; echo "$*"; return 7; }; '
@@ -424,6 +464,30 @@ echo "$PATH" """
             run = self.command(shell, script)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0,
                 b'0//bin\n/missing\n/bin\n/usr/bin\n/bin\n/bin\n', b''))
+
+    def test_post64_temporary_path_at_real_simple_command(self):
+        cases = [
+            ('time :', '/bin'), (': &', '/bin'), ('! : &', '/bin'),
+            ('((1)) | ((1))', '/usr/bin'), (': | ((1))', '/bin'),
+            ('((1)) | :', '/bin'), ('time ((1))', '/usr/bin'),
+            ('time ((1)) | :', '/bin'), ('( : ) &', '/usr/bin'),
+        ]
+        for shell in self.shells_for(5):
+            for first, expected in cases:
+                source = ('TIMEFORMAT=; PATH=/bin; PATH=/usr/bin x=$(' + first +
+                          '\necho "$PATH"; hash -p /usr/bin/true demo; demo; echo $?) /usr/bin/printenv x')
+                with self.subTest(shell=shell, first=first):
+                    run = self.command(shell, source)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                     (0, (expected + '\n0\n').encode(), b''))
+            for first in ('time :', ': &'):
+                source = ('TIMEFORMAT=; PATH=/bin x=$(' + first +
+                          '\nhash -p /usr/bin/true demo; hash -t demo; echo $?) /usr/bin/printenv x')
+                run = self.command(shell, source)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b'/usr/bin/true\n0\n', b''))
+            source = 'PATH=/bin; PATH=/usr/bin x=$(: | echo "$PATH") /usr/bin/printenv x'
+            run = self.command(shell, source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b'/bin\n', b''))
 
     def test_post64_declaration_attribute_promotion(self):
         for shell in ([TONARI, BASH] if bash_version() >= (5, 3) else [TONARI]):
