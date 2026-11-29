@@ -54,6 +54,7 @@ export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
   --timing started --runs "$runs" --case glob-utf8-large-repeat --case glob-utf8-mixed-40k --case bindings-1000-copy \
   --case functions --case substitutions --case printf-list-count --case printf-formats \
   --case core-printf --case external --case pipeline --case redirect-stderr \
+  --case size-source-group --case size-source-footer --case size-changing-env --case export-list \
   > "$out/started.txt"
 
 # Check complete transfers and statuses, including a reader that exits early.
