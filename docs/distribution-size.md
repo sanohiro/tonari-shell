@@ -259,7 +259,7 @@ The independent review also covered parent state after captured `printf`, shell-
 
 ### Shipping build measured against PR 62
 
-The shipping build uses size optimization with native profile feedback from ordinary interpreter, configuration and pattern workloads. The build checks the results of that workload before accepting its profile. It retains the speed-sensitive pathname and array changes described below. The trainer and counters are build-time tools.
+The shipping build uses size optimization with native profile feedback from ordinary interpreter, configuration and pattern workloads. The build checks the results of that workload before accepting its profile. It retains the speed-sensitive pathname and array changes described below. The trainer and counters are build-time tools. PR CI displays the base and proposed merge on the same native runner, including headroom to the whole-file guideline. Training the same sources on another machine can produce a different profile and file size. The paired rows below are from the executables used for these latency measurements. [Maintenance guidelines](../AGENTS.md#distribution-size--配布サイズ)
 
 The size-oriented `-Os` trial reached 1,965,536 bytes on the physical M1. On the same machine the 40,000-name UTF-8 glob slowed from 84.390 to 87.626 ms and 500 joins of a 500-element associative array from 7.412 to 7.904 ms. These increases repeated. We kept its executable as a control while changing the implementation. In the seven-way comparison on one M1, median function-loop times for the previous release, focused `-O2`, and expanded `-O2` were 4.498, 3.560 and 3.603 ms. The broader profile sped up case-insensitive matches from 3.580 to 2.735 ms. It also increased the binary to 2,245,888 bytes on M1 and 3,041,368 bytes on native Linux. Each hosted experiment compared to the previous release on its own runner. [Size-oriented trial](https://github.com/sanohiro/tonari-shell/actions/runs/46254018849) · [Focused training](https://github.com/sanohiro/tonari-shell/actions/runs/46256076020) · [Expanded training](https://github.com/sanohiro/tonari-shell/actions/runs/46256073238)
 
@@ -267,47 +267,47 @@ Using feedback to outline cold code with the focused training reduced the signed
 
 | Bytes | M1 previous | M1 shipping | Change | Linux previous | Linux shipping | Change |
 |---|---:|---:|---:|---:|---:|---:|
-| Whole file | 2,162,816 | 1,982,048 | -180,768 | 2,856,888 | 2,648,056 | -208,832 |
-| Machine code | 1,976,312 | 1,781,248 | -195,064 | 2,593,714 | 2,404,050 | -189,664 |
+| Whole file | 2,162,816 | 1,982,048 | -180,768 | 2,856,888 | 2,648,952 | -207,936 |
+| Machine code | 1,976,312 | 1,786,588 | -189,724 | 2,593,714 | 2,404,940 | -188,774 |
 | Read-only data | 85,463 | 83,712 | -1,751 | 230,134 | 211,030 | -19,104 |
 | Relocated read-only data | 22,152 | 22,072 | -80 | 22,568 | 22,504 | -64 |
 | Other sections | 20,976 | 23,840 | +2,864 | 8,239 | 8,247 | +8 |
 | Headers | 1,976 | 1,976 | +0 | 2,160 | 2,160 | +0 |
 | Link-edit data | 32,896 | 32,352 | -544 | 0 | 0 | +0 |
-| Padding and gaps | 23,041 | 36,848 | +13,807 | 73 | 65 | -8 |
+| Padding and gaps | 23,041 | 31,508 | +8,467 | 73 | 71 | -2 |
 
-Median/p95 in milliseconds on the signed physical M1 executable (41 trials per shell; 151 for the editor control) and a native Linux x86-64 runner (35 and 121). Input ends when the required text and caret are visible. Interactive startup ends at the first prompt. [Native measurements](https://github.com/sanohiro/tonari-shell/actions/runs/46261979807)
+Median/p95 in milliseconds on the signed physical M1 executable (41 trials per shell; 151 for the editor control) and a native Linux x86-64 runner (35 and 121). Input ends when the required text and caret are visible. Interactive startup ends at the first prompt. [Native measurements](https://github.com/sanohiro/tonari-shell/actions/runs/46263448244)
 
 | Workload | M1 previous | M1 shipping | Linux previous | Linux shipping |
 |---|---:|---:|---:|---:|
-| single-key | 0.070/0.163 | 0.076/0.144 | 0.067/0.086 | 0.067/0.078 |
-| mid-insert | 0.068/0.132 | 0.065/0.237 | 0.081/0.097 | 0.082/0.106 |
-| ascii (4 KiB) | 2.461/2.795 | 2.487/3.088 | 4.263/4.507 | 4.266/4.512 |
-| IME | 2.101/2.766 | 2.221/4.071 | 3.285/3.377 | 3.326/3.359 |
-| multiline | 0.217/0.305 | 0.222/0.305 | 0.264/0.285 | 0.273/0.306 |
-| Ctrl-R (100k entries) | 1.417/2.071 | 1.399/2.405 | 1.089/1.135 | 1.099/1.139 |
-| picker-match | 0.295/0.486 | 0.303/0.568 | 0.133/0.154 | 0.162/0.181 |
-| Tab (10k files) | 3.965/4.457 | 3.937/4.259 | 3.635/3.671 | 3.637/3.676 |
-| Tab 2 | 0.084/0.106 | 0.085/0.105 | 0.091/0.121 | 0.093/0.116 |
-| agent-c | 4.645/5.498 | 4.538/5.247 | 0.429/0.588 | 0.421/0.514 |
-| clean-interactive | 3.449/3.830 | 3.502/3.929 | 0.753/0.790 | 0.745/0.776 |
-| configured-interactive | 3.670/4.529 | 3.613/4.137 | 1.832/1.902 | 1.793/1.842 |
-| login-interactive | 5.917/7.172 | 5.836/6.426 | 9.476/10.212 | 9.144/10.011 |
-| glob-utf8-mixed-40k | 99.467/106.642 | 85.946/92.731 | 33.820/34.162 | 34.357/34.916 |
-| bindings-1000-copy | 3.387/4.048 | 2.962/3.399 | 3.815/3.919 | 3.739/3.805 |
-| functions | 5.239/8.165 | 4.719/6.557 | 6.313/6.540 | 4.683/4.807 |
-| substitutions | 0.610/0.873 | 0.528/0.730 | 0.305/0.371 | 0.264/0.306 |
-| external | 22.122/29.709 | 22.435/36.468 | 7.606/7.822 | 7.605/8.025 |
-| pipeline | 25.735/36.930 | 26.258/36.192 | 11.263/11.967 | 11.214/11.386 |
-| redirect-stderr | 22.194/27.709 | 21.782/28.243 | 8.579/8.772 | 8.592/8.760 |
-| 268435456 bytes dd | 61.219/72.900 | 61.352/78.421 | 68.211/70.215 | 68.394/70.560 |
-| size-source-group | 13.750/19.881 | 12.050/15.285 | 28.581/29.851 | 25.579/26.225 |
+| single-key | 0.094/0.169 | 0.117/0.180 | 0.066/0.085 | 0.067/0.086 |
+| mid-insert | 0.058/0.101 | 0.068/0.142 | 0.084/0.109 | 0.083/0.102 |
+| ascii (4 KiB) | 2.437/2.964 | 2.518/2.758 | 4.297/4.921 | 4.309/4.610 |
+| IME | 2.180/2.386 | 2.233/2.564 | 3.239/3.316 | 3.319/3.371 |
+| multiline | 0.215/0.274 | 0.221/0.271 | 0.269/0.299 | 0.277/0.311 |
+| Ctrl-R (100k entries) | 1.383/1.559 | 1.419/1.648 | 1.101/1.132 | 1.140/1.168 |
+| picker-match | 0.320/0.491 | 0.314/0.448 | 0.137/0.164 | 0.130/0.161 |
+| Tab (10k files) | 4.018/4.606 | 3.924/4.263 | 3.649/3.769 | 3.662/3.706 |
+| Tab 2 | 0.082/0.100 | 0.080/0.107 | 0.092/0.099 | 0.093/0.114 |
+| agent-c | 4.219/4.640 | 4.262/4.685 | 0.424/0.477 | 0.409/0.465 |
+| clean-interactive | 3.347/3.731 | 3.378/3.834 | 0.755/0.824 | 0.752/0.842 |
+| configured-interactive | 3.594/4.235 | 3.479/4.111 | 1.849/1.927 | 1.824/1.874 |
+| login-interactive | 5.623/5.981 | 5.389/6.113 | 9.603/9.941 | 9.267/9.396 |
+| glob-utf8-mixed-40k | 96.728/100.585 | 83.239/87.129 | 34.374/34.846 | 34.721/35.213 |
+| bindings-1000-copy | 3.239/3.512 | 2.900/3.107 | 3.847/3.894 | 3.689/3.763 |
+| functions | 4.746/5.077 | 4.237/4.505 | 6.362/6.453 | 4.686/4.864 |
+| substitutions | 0.601/0.698 | 0.544/0.665 | 0.326/0.372 | 0.275/0.304 |
+| external | 20.097/21.993 | 20.530/22.369 | 7.804/8.581 | 7.787/8.100 |
+| pipeline | 26.066/30.292 | 26.181/29.597 | 11.442/12.973 | 11.435/12.964 |
+| redirect-stderr | 22.590/23.971 | 22.440/24.223 | 8.776/9.079 | 8.740/9.340 |
+| 268435456 bytes dd | 56.290/58.823 | 56.191/59.293 | 68.444/70.202 | 68.407/71.215 |
+| size-source-group | 13.515/14.119 | 12.279/13.068 | 29.164/30.292 | 25.748/26.512 |
 
 ### Retuning the smaller build
 
 On M1, selecting the locale once for Darwin's wide-string comparator brought a 40,000-file glob from 98.913 to 95.133 ms against 94.867 ms for PR 62. The signed file still occupied 1,965,536 bytes. For a large disordered directory, Tonari can sort the filename suffixes first and then check the order of adjacent full paths using the original comparator. Only inversions require another sort. The test compares every argument, including mixed-directory matches and Unicode filenames. Consuming `set` arguments in place also avoids sliding 960,000 bytes of string descriptors for 40,000 arguments.
 
-The following physical M1 medians are from 39 interleaved trials per executable, with the shell already running. All four executables saw the same directory. The stable-slot and IndexMap builds produced the same signed file size on M1. Stable slots used 1,068 fewer bytes of machine code and took 3.729 ms for 5,000 appends against 3.887 ms. On the same native AMD EPYC runner, the IndexMap build used 12,000 more bytes. Both keep Bash's bucket order across insertion, removal, reinsertion and value changes. The shipping implementation shrinks the key table and slot storage after bulk deletion. [Native associative comparisons](https://github.com/sanohiro/tonari-shell/actions/runs/46260214642)
+Before the final completion change, the following physical M1 medians are from 39 interleaved trials per executable, with the shell already running. All four executables saw the same directory. The stable-slot and IndexMap builds produced the same signed file size on M1. Stable slots used 1,068 fewer bytes of machine code and took 3.729 ms for 5,000 appends against 3.887 ms. On the same native AMD EPYC runner, the IndexMap build used 12,000 more bytes. Both keep Bash's bucket order across insertion, removal, reinsertion and value changes. The shipping implementation shrinks the key table and slot storage after bulk deletion. [Native associative comparisons](https://github.com/sanohiro/tonari-shell/actions/runs/46260214642)
 
 | Workload | PR 62 | First compact build | Stable slots | IndexMap |
 |---|---:|---:|---:|---:|
@@ -319,21 +319,21 @@ The following physical M1 medians are from 39 interleaved trials per executable,
 
 Outlining thresholds of 8 and 32 and a broader cold-code training set were also tried. Even after retuning, the 8 setting took 27% longer for M1 array extglob than PR 62. The 32 setting took 9% longer. The broader training set left a 15% increase. These are comparisons of complete builds against the previous release on the same machines. [Threshold 8](https://github.com/sanohiro/tonari-shell/actions/runs/46258628780) · [Threshold 32](https://github.com/sanohiro/tonari-shell/actions/runs/46258626684) · [Broader training](https://github.com/sanohiro/tonari-shell/actions/runs/46258623996)
 
-The M1 executable links only libSystem. Linux ships a stripped static PIE. The largest M1 text symbols including inlined callees were `tonari::execute::prepared_foreground` (48,196 B), `<tonari::parser::Reader>::compound` (46,024 B), `tonari::editor::line` (32,420 B). On Linux they were `tonari::execute::prepared_foreground` (89,492 B), `<tonari::parser::Reader>::compound` (57,849 B), `tonari::editor::line` (44,737 B). A wholesale replacement of these components remains untested. The source, compiler and linker savings overlap.
+The M1 executable links only libSystem. Linux ships a stripped static PIE. The largest M1 text symbols including inlined callees were `tonari::execute::prepared_foreground` (48,212 B), `<tonari::parser::Reader>::compound` (46,068 B), `tonari::editor::line` (32,420 B). On Linux they were `tonari::execute::prepared_foreground` (89,486 B), `<tonari::parser::Reader>::compound` (57,846 B), `tonari::editor::line` (44,737 B). A wholesale replacement of these components remains untested. The source, compiler and linker savings overlap.
 
 ### Short paths, brace expansion and remaining differences
 
 An 18,000-name control exposed a slowdown for bare and short paths. Giving each sort worker at least 4,096 names lets four workers participate at 16,384 names when the available CPU count permits. No extra worker is used with a single available CPU. These physical M1 median/p95 times come from 29 runs per binary. Reproduce with the `glob-utf8-prefix-bare`, `glob-utf8-prefix-short` and `glob-utf8-prefix-long` cases in `tools/bench_scripts.py`.
 
-| 18,000 filenames, ms | PR 62 | First suffix implementation | Shipping |
+| 18,000 filenames, ms | PR 62 | First suffix implementation | Four workers |
 |---|---:|---:|---:|
 | `*.txt` | 29.867/30.456 | 30.868/31.675 | 25.541/28.551 |
 | `x/*.txt` | 33.099/33.958 | 34.825/35.837 | 29.242/32.334 |
 | `旅行-écran-long-subdirectory/*.txt` | 80.185/91.630 | 42.696/44.860 | 36.802/38.930 |
 
-For a product of two brace ranges, format the first row in reusable storage and copy each literal suffix directly to its final argument. The 2,600-word fixture avoids 101 temporary strings per expansion. In 57 interleaved M1 samples, 20 expansions took 1.780 ms on PR 62, 1.917 ms on the initial compact build and 1.839 ms in the shipping build. The remaining difference is 3 microseconds per expansion. In the same comparison, 500 expansions of 500 dense array keys took 4.760, 5.171 and 5.080 ms. The final cost is 0.64 microseconds above PR 62 per 500-key expansion. This path formats each key directly into its final owned string and transfers the argument vector to `set`. A previous packed-key prototype with 8,192 keys took 4.739 ms against 2.020 ms for direct output. [Numeric key measurements](benchmarks.md)
+For a product of two brace ranges, format the first row in reusable storage and copy each literal suffix directly to its final argument. The 2,600-word fixture avoids 101 temporary strings per expansion. In 57 interleaved M1 samples, 20 expansions took 1.780 ms on PR 62, 1.917 ms on the initial compact build and 1.839 ms after retuning brace expansion. The remaining difference is 3 microseconds per expansion. In the same comparison, 500 expansions of 500 dense array keys took 4.760, 5.171 and 5.080 ms. The final cost is 0.64 microseconds above PR 62 per 500-key expansion. This path formats each key directly into its final owned string and transfers the argument vector to `set`. A previous packed-key prototype with 8,192 keys took 4.739 ms against 2.020 ms for direct output. [Numeric key measurements](benchmarks.md)
 
-Replaying the recorded M1 profile into the standard Cargo target directory reproduced the signed executable byte for byte (SHA-256 `460ac7128a468a43d13e5deb182ff0ac59c039759c74d5cc6d1d71a9e226f5c9`). Each native Linux job records the build profile and the checksums of both timed executables. [Native job](https://github.com/sanohiro/tonari-shell/actions/runs/46261979807)
+Replaying the recorded M1 profile into the standard Cargo target directory reproduced the signed executable byte for byte (SHA-256 `30e5fc673fcbb33d81ad7b1c3c5a7508417145f020571a195caa6d452c83ab92`). Each native Linux job records the build profile and the checksums of both timed executables. [Native job](https://github.com/sanohiro/tonari-shell/actions/runs/46263448244)
 
 ### Visible input controls
 
@@ -341,7 +341,13 @@ Two labels ran the exact same previous binary in rotation with the release. Time
 
 | Input | M1 base A | M1 base B | M1 release | Linux base A | Linux base B | Linux release |
 |---|---:|---:|---:|---:|---:|---:|
-| single-key | 0.107/0.167 | 0.101/0.179 | 0.101/0.171 | 0.067/0.089 | 0.067/0.084 | 0.067/0.083 |
-| ascii | 2.804/4.531 | 2.788/4.940 | 2.839/4.632 | 4.247/4.391 | 4.246/4.330 | 4.256/4.392 |
-| ime | 2.274/4.103 | 2.250/4.122 | 2.319/4.069 | 3.271/3.318 | 3.273/3.319 | 3.308/3.371 |
-| picker-match | 0.295/0.486 | 0.287/0.452 | 0.303/0.568 | 0.133/0.154 | 0.133/0.150 | 0.162/0.181 |
+| single-key | 0.111/0.159 | 0.107/0.178 | 0.119/0.174 | 0.068/0.090 | 0.067/0.085 | 0.067/0.080 |
+| ascii | 2.706/4.871 | 2.700/4.634 | 2.727/5.044 | 4.285/4.437 | 4.278/4.401 | 4.283/4.431 |
+| ime | 2.304/3.763 | 2.309/4.144 | 2.370/4.733 | 3.258/3.312 | 3.261/3.305 | 3.319/3.364 |
+| picker-match | 0.320/0.491 | 0.317/0.523 | 0.314/0.448 | 0.137/0.164 | 0.137/0.152 | 0.130/0.161 |
+
+### Completion picker
+
+The 2,048-choice picker was still slower when a case-insensitive filter matched one numbered label. Prepare one matcher per query scan, share it with existing hits, and anchor on a digit for numbered labels. When the first digit match is unhelpful, switch to the leading query byte after at most two digit probes per choice. This avoids repeatedly comparing zero-padded numeric IDs. Unicode and Turkic folding still use the locale-aware scalar matcher.
+
+On the M1, matching `unit0001` took 0.537/0.701 ms before and 0.470/0.719 ms after (median/p95, 141 trials) with the same saved profile. For a failed `z0` search across numeric IDs, the previous compact implementation took 0.491/0.733 ms. An unrestricted digit search regressed to 0.581/1.225 ms; the bounded search took 0.489/0.666 ms. The signed M1 file size stayed the same. On an Intel Xeon 6975P-C, the bounded implementation used 1,728 more file bytes. Matching 2,048 numbered choices improved from 0.102/0.125 to 0.080/0.098 ms; miss p95 improved from 0.106 to 0.096 ms and cancel p95 from 0.117 to 0.110 ms. The tables above cover the complete, freshly trained distribution builds. [Native picker comparison](https://github.com/sanohiro/tonari-shell/actions/runs/46263210678)
