@@ -105,12 +105,23 @@ bind -x '"\C-t":snapshot'
         for line, expected in [('tight "al', 'tight "alpha"'), ('echo "sub d', 'echo "sub dir"/'),
                                ('abc "al', 'abc "alpha" '), ('echo ~/leaf/pa', 'echo ~/leaf/paper '),
                                ('cat <$scalar/pa', 'cat <$scalar/paper '),
+                               ('echo $scala', 'echo $scalar/'), ('echo "$scala', 'echo "$scalar"/'),
+                               ("echo '$scala", "echo '$scalar'/"),
+                               ('echo "a b"$scala', 'echo "a b"$scala'),
+                               ('echo aa$scala', 'echo aa$scala'), ('echo ${#scala', 'echo ${#scala'),
                                ('echo linkl', 'echo linkleaf'), ('echo linkleaf', 'echo linkleaf/'),
                                ('qwerex', 'QwErExec '), ('words zeb', 'words zeb'),
                                ('onlyfiles $TEST_UNI', 'onlyfiles $TEST_UNI'),
                                ('echo "$scalar/pa', 'echo "$scalar/paper" ')]:
             result = draft(line.encode() + b"\t")
             assert result.rsplit("|", 1)[0] == expected, (line, result)
+        for line, steps, expected in [
+            ('echo "sub d rest', 5, 'echo "sub dir"/ rest|15'),
+            ('echo "sub d"', 1, 'echo "sub dir"/|15'),
+            ('echo "sub d"/leaf', 6, 'echo "sub dir"/leaf|14'),
+        ]:
+            result = draft(line.encode() + b"\x02"*steps + b"\t")
+            assert result == expected, (line, result)
         assert (home / "callback").read_text() == '0|al|"al'
         os.write(fd, b"false\r")
         read_until(fd, PROMPT)
@@ -212,17 +223,34 @@ history -s 'echo old apple'"""))
         assert b"<found>: aa-middle|11</found>" in out, out
 
 
+def callback_keys(shell, home):
+    rc = home / "key-rc"
+    rc.write_text(r"""PS1='tonari$ '
+f(){ printf '<mode=%s/%s>' "$COMP_TYPE" "$COMP_KEY" >&2; COMPREPLY=(aa ab); }
+complete -F f mode
+""")
+    for keys, expected in [(b"\t", b"9/9"), (b"\t\t", b"63/9"), (b"\x1b?", b"63/63")]:
+        with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+            os.write(fd, b"mode a" + keys)
+            read_until(fd, b"<mode=" + expected + b">")
+
+
 def journal_search_check(shell, home, shared=False):
     (home / "order-rows").write_text("echo local-needle\n: order-import-one\n: order-import-two\n")
     rc = home / "search-rc"
     rc.write_text(r"""PS1='tonari$ '
+PROMPT_COMMAND="printf '<ready>\\n'"
 snapshot() { printf '\n<recall>%s</recall>\n' "$READLINE_LINE"; READLINE_LINE=; READLINE_POINT=0; }
 bind -x '"\C-t":snapshot'
 """)
     with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+        def ready(tty, initial=b""):
+            output = read_until(tty, b"<ready>\r\n", initial=initial)
+            read_until(tty, PROMPT, initial=output.split(b"<ready>\r\n", 1)[1])
+
         def enter(tty, command):
             os.write(tty, command + b"\r")
-            read_until(tty, PROMPT)
+            ready(tty)
 
         enter(fd, b": order-first")
         enter(fd, b"history -r order-rows")
@@ -241,16 +269,13 @@ bind -x '"\C-t":snapshot'
             assert capture == value, (skip, capture, value)
             read_until(fd, PROMPT, initial=tail)
             os.write(fd, b"\x03")
-            read_until(fd, PROMPT)
+            ready(fd)
         os.write(fd, b"\x12local-needle\x05\r")
         out = read_until(fd, b"local-needle\r\n")
-        read_until(fd, PROMPT, initial=out.split(b"local-needle\r\n", 1)[1])
-        os.write(fd, b"history -s 'echo removed-sample'\n")
-        read_until(fd, PROMPT)
-        os.write(fd, b"history -d -2\n")
-        read_until(fd, PROMPT)
-        os.write(fd, b"history -w edited-list\n")
-        read_until(fd, PROMPT)
+        ready(fd, initial=out.split(b"local-needle\r\n", 1)[1])
+        enter(fd, b"history -s 'echo removed-sample'")
+        enter(fd, b"history -d -2")
+        enter(fd, b"history -w edited-list")
         assert "echo removed-sample" not in (home / "edited-list").read_text().splitlines()
         os.write(fd, b"\x12removed-sample\x07")
         os.write(fd, b"echo kept\n")
@@ -330,7 +355,20 @@ def timed_operation(shell, home, case):
     if case == "journal-search-order":
         with tempfile.TemporaryDirectory(dir=home) as scratch:
             return journal_order_timing(shell, Path(scratch))
-    if case == "history-insert":
+    if case == "directory-variable":
+        rc = home / "variable-rc"
+        rc.write_text("PS1='tonari$ '\nR3_TIMED_DIRECTORY=$HOME\n")
+        with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+            os.write(fd, b": $R3_TIMED_DI")
+            read_until(fd, b"R3_TIMED_DI")
+            start = time.perf_counter_ns()
+            os.write(fd, b"\t")
+            read_until(fd, b"RECTORY/")
+            return (time.perf_counter_ns() - start) / 1e6
+    if case == "fc-replay":
+        setup = "history -s 'echo result'"
+        operation = "for ((i=0;i<1000;i++)); do fc -s 1; done 2>/dev/null | wc -l"
+    elif case == "history-insert":
         setup = "HISTSIZE=1000"
         operation = "for ((i=0;i<1000;i++)); do history -s entry-$i; done; history | wc -l"
     elif case == "history-time":
@@ -358,11 +396,13 @@ def timed_operation(shell, home, case):
 
 def timings(shells, home, samples):
     (home / "stamp").write_text("".join(f"#1700000000\nentry-{i}\n" for i in range(1000)))
-    for case in ("history-insert", "history-time", "completion-export", "journal-search-order"):
-        durations = {shell: [] for shell in shells}
+    for case in ("history-insert", "history-time", "completion-export", "fc-replay", "directory-variable", "journal-search-order"):
+        # The pre-fix snapshot inserted a space for a directory-valued variable.
+        participants = shells[:2] if case == "directory-variable" else shells
+        durations = {shell: [] for shell in participants}
         for i in range(samples + 3):
-            start = i % len(shells)
-            for shell in shells[start:] + shells[:start]:
+            start = i % len(participants)
+            for shell in participants[start:] + participants[:start]:
                 elapsed = timed_operation(shell, home, case)
                 if i >= 3:
                     durations[shell].append(elapsed)
@@ -409,6 +449,19 @@ def startup_checks(shell, home):
     (home / "env").write_text("echo from-startup\n")
     result = shell_run(shell, home, "echo body\n", BASH_ENV="~/env")
     assert result.stdout == "from-startup\nbody\n"
+    (home / ".bashrc").write_text("echo ssh-startup\n")
+    for flags, extra in [([], {}), (["--posix"], {}), ([], {"POSIXLY_CORRECT": "1"})]:
+        env = environment(home, SSH_CLIENT="127.0.0.1 23 45", SHLVL="0", **extra)
+        result = subprocess.run([shell, *flags, "-c", "echo body"], cwd=home, env=env,
+                                text=True, capture_output=True, timeout=8, check=True)
+        assert result.stdout == "ssh-startup\nbody\n", (flags, result)
+    for flags, extra, test in [
+        (["+o", "posix"], {"POSIXLY_CORRECT": "1"}, "shopt -qo posix"),
+        (["+O", "nullglob"], {"BASHOPTS": "nullglob"}, "shopt -q nullglob"),
+    ]:
+        result = subprocess.run([shell, *flags, "-c", test], cwd=home,
+                                env=environment(home, **extra), capture_output=True, timeout=8)
+        assert result.returncode == 0, (flags, result)
     script = """history -s 'echo  a'
 history -p '^a^b^:p !!' '!!:x'
 history -s two
@@ -419,6 +472,10 @@ compgen -W 'a{1,2} b{3..4} "c{5,6}"'
     result = shell_run(shell, home, script)
     assert result.stdout.splitlines() == ["echo  b echo  a", "'echo' '' 'a'", "two",
                                           "a1", "a2", "b3", "b4", "c{5,6}"], result
+    script = ("history -s 'echo x'; history -s 'echo middle'; history -s 'echo last'; "
+              "fc -ln 999999; fc -s x=y y=z 1 3; fc -s 1 ignored=word")
+    result = shell_run(shell, home, script)
+    assert result.stdout.splitlines() == ["\t echo x", "\t echo middle", "\t echo last", "z", "x"], result
     result = shell_run(shell, home, "TZ=UTC; export TZ; printf '%(%s)T\n' 999999999999999999")
     assert result.stdout.strip() == "0", result
     quoted = '"`echo ' + "'!!'" + '`"'
@@ -428,6 +485,13 @@ compgen -W 'a{1,2} b{3..4} "c{5,6}"'
         probe = shell_run(shell, home, "shopt -p extdebug; echo flags=$-",
                           BASHOPTS="extdebug")
         assert "shopt -u extdebug" in probe.stdout and "cannot start debugger" in probe.stderr, probe
+    if sys.platform.startswith("linux"):
+        utc = ("export TZ=JST-9 LC_ALL=C; "
+               "printf '%(%03%s|%10%13|%05s|%08z|%_8z|%:z)T\n' -3; "
+               "printf '%(%05Y|%_8Y)T' -62198755200")
+        assert shell_run(shell, home, utc).stdout == (
+            "00%s|         %13|000-3|0000000+00000900|       +     900|%:z\n"
+            "-0001|      -1")
     result = shell_run(shell, home, "TIMEFORMAT='%6R'; time :")
     assert len(result.stderr.strip().rsplit(".", 1)[-1]) == 6, result
 
@@ -445,6 +509,7 @@ def main():
             startup_checks(shell.resolve(), home)
             history_checks(shell.resolve(), home)
             editor_checks(shell.resolve(), home, shell == args.tonari)
+            callback_keys(shell.resolve(), home)
             vi_checks(shell.resolve(), home)
             vi_motion_checks(shell.resolve(), home)
             forward_search_checks(shell.resolve(), home)

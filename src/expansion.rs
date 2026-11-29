@@ -16,6 +16,7 @@ enum Recovery {
 pub struct Error {
     message: std::borrow::Cow<'static, str>,
     recovery: Recovery,
+    variable_diagnostic: bool,
     pub status: u8,
 }
 
@@ -37,6 +38,7 @@ impl Error {
     pub fn fatal(message: impl Into<std::borrow::Cow<'static, str>>, status: u8) -> Self {
         Self {
             message: message.into(),
+            variable_diagnostic: false,
             recovery: Recovery::Exit,
             status,
         }
@@ -45,6 +47,7 @@ impl Error {
     pub fn discard(message: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         Self {
             message: message.into(),
+            variable_diagnostic: false,
             recovery: Recovery::Input,
             status: 1,
         }
@@ -53,6 +56,7 @@ impl Error {
     pub fn discard_line(message: &'static str) -> Self {
         Self {
             message: message.into(),
+            variable_diagnostic: false,
             recovery: Recovery::Line,
             status: 1,
         }
@@ -72,8 +76,22 @@ impl Error {
                 | crate::Flow::Break(_, n) => n,
                 _ => 0,
             },
+            variable_diagnostic: false,
             recovery: Recovery::Control(flow),
         }
+    }
+
+    pub(crate) fn variable_diagnostic(mut self) -> Self {
+        self.variable_diagnostic = true;
+        self
+    }
+
+    pub(crate) fn report_arithmetic(&self, context: &str) {
+        self.report(if self.variable_diagnostic {
+            ""
+        } else {
+            context
+        });
     }
 
     pub(crate) fn report(&self, context: &str) {
@@ -106,6 +124,7 @@ impl From<&'static str> for Error {
     fn from(message: &'static str) -> Self {
         Self {
             message: message.into(),
+            variable_diagnostic: false,
             recovery: Recovery::Command,
             status: 1,
         }

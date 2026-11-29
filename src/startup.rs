@@ -429,7 +429,6 @@ pub fn initialize(session: &mut Session, invocation: &Invocation, env: &Environm
         && !session.privileged
         && !invocation.interactive
         && session.command_string
-        && !session.posix
         && (env.shell_level <= 0 || env.shell_level >= 999)
         && (env.ssh || remote_stdin())
     {

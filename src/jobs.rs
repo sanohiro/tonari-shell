@@ -265,6 +265,7 @@ struct Job {
     foreground_notice: bool,
     stopped_at: u64,
     was_stopped: bool,
+    completed_at: Option<u64>,
     group: Option<pid_t>,
     children: Vec<Process>,
     name: String,
@@ -302,6 +303,13 @@ impl Process {
             }
         }
     }
+}
+
+fn next_job_event() -> u64 {
+    thread_local! { static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+    let generation = GENERATION.get() + 1;
+    GENERATION.set(generation);
+    generation
 }
 
 impl Job {
@@ -384,7 +392,7 @@ impl Job {
         }
         0
     }
-    fn update(&mut self, pid: pid_t, event: ChildEvent) {
+    fn update(&mut self, pid: pid_t, event: ChildEvent, generation: u64) {
         crate::traps::job_changed();
         if let Some(p) = self.children.iter_mut().find(|p| p.pid == pid) {
             self.listed = false;
@@ -406,9 +414,15 @@ impl Job {
                 && !self.active()
                 && self.stopped()
             {
-                thread_local! { static NEXT_STOP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
-                self.stopped_at = NEXT_STOP.get() + 1;
-                NEXT_STOP.set(self.stopped_at);
+                self.stopped_at = next_job_event();
+            }
+            if matches!(event, ChildEvent::Exited(_) | ChildEvent::Signaled(_))
+                && self
+                    .children
+                    .iter()
+                    .all(|p| matches!(p.state, State::Done(_)))
+            {
+                self.completed_at = Some(generation);
             }
         }
     }
@@ -454,13 +468,13 @@ impl Job {
                 }
                 if e.raw_os_error() == Some(libc::ECHILD) {
                     if group.take().is_none() {
-                        self.update(pid, ChildEvent::Exited(127));
+                        self.update(pid, ChildEvent::Exited(127), next_job_event());
                     }
                     continue;
                 }
                 return Err(e);
             }
-            self.update(got, ChildEvent::decode(status));
+            self.update(got, ChildEvent::decode(status), next_job_event());
         }
         Ok(None)
     }
@@ -716,6 +730,7 @@ impl Jobs {
             foreground_notice: false,
             stopped_at: 0,
             was_stopped: false,
+            completed_at: None,
             group: launch.group.filter(|g| *g != 0),
             children,
             name,
@@ -748,7 +763,7 @@ impl Jobs {
                         libc::kill(-pid, libc::SIGCONT);
                     }
                 } else {
-                    job.update(pid, event);
+                    job.update(pid, event, next_job_event());
                 }
             }
             let code = if job.active() || job.stopped() || !launch.defer_tty {
@@ -1032,6 +1047,7 @@ impl Jobs {
         true
     }
     pub fn poll(&mut self) {
+        let mut generation = None;
         self.detached.retain(|pid| {
             let result = crate::traps::waitpid(*pid, &mut 0, libc::WNOHANG);
             result == 0
@@ -1050,11 +1066,19 @@ impl Jobs {
                     libc::WNOHANG | libc::WUNTRACED | libc::WCONTINUED,
                 );
                 if got > 0 {
-                    job.update(got, ChildEvent::decode(status));
+                    job.update(
+                        got,
+                        ChildEvent::decode(status),
+                        *generation.get_or_insert_with(next_job_event),
+                    );
                 } else if got < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
                 {
                     // No further status can arrive for an already reaped child.
-                    job.update(p.pid, ChildEvent::Exited(127));
+                    job.update(
+                        p.pid,
+                        ChildEvent::Exited(127),
+                        *generation.get_or_insert_with(next_job_event),
+                    );
                 }
             }
         }

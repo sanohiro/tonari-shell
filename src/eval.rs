@@ -555,7 +555,7 @@ fn run_arithmetic_loop(
             compiled.run(s, last)
         };
         result.map_err(|e| {
-            e.report("((: ");
+            e.report_arithmetic("((: ");
             e.flow(s)
         })
     };

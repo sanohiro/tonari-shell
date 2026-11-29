@@ -2,6 +2,10 @@
 
 ## Third external review of input ownership and shell state / 第3回外部レビュー
 
+The four ledgers account for the 383 Claude headings and 202 Gemini headings reviewed against ee9287c. Gemini's source files contain 141 bug and 61 performance IDs. Several IDs describe the same defect. On an Apple M1 the GNU Bash 5.3.20 feature inventory exercised 1,438 entries against both releases. It found two additional regressions. POSIX mode had retained quotes in a here-document backquote, and a first-command set listing assumed PIPESTATUS already existed. A pipeline's final stage masked the latter failure. The corrected release preserved every previous inventory verdict or improved it. Eleven newly discoverable Readline interfaces have separate PTY witnesses for the supported operations.
+
+Claude の383項目と Gemini の202項目は、4分冊で元のIDから照合できる。件数には重複する原因や、GNU の挙動と一致した指摘も含む。M1 の GNU Bash 5.3.20 による1,438項目の追加比較で見つかった2件は、修正後に元の合格へ戻った。機能名が登録されたことと対話操作で正しく動くことは別々に検証した。
+
 Buffer ownership matters beyond parsing. After alias rewriting, the lexer must retain the source interval occupied by each consumed here-document. The command that runs next may own unread stdin. The same ownership question occurs in a different place when a sourced file declares a local with the same name as a command prefix. Test the outside binding and child environment again after the function returns. For history on disk, exercise two live shells with distinct new entries, then reopen the history. A single shell exiting successfully cannot establish that the other shell's entry survived.
 
 エイリアスで入力を書き換えた後も、読み取り済みヒアドキュメントの物理範囲を保つ。変数の試験では関数から戻った後の親と次に起動する子の両方を確認する。履歴では別セッションが追記した行も終了後に再読して確かめる。案件別の判定と、計測条件を再現できるテストを各分冊に記録した。[Variables, builtins and CI / 変数・組み込み・CI](review-r3-state.md) · [Parser and expansion / 構文と展開](review-r3-language.md) · [Process and job control / プロセスとジョブ](review-r3-runtime.md) · [Editor and history / 入力と履歴](review-r3-editor.md)

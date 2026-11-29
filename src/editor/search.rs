@@ -21,9 +21,18 @@ struct LocalSearch {
     selected: Option<usize>,
     last_query: String,
     last_skip: usize,
+    // A trap can clear or replace history while this search is awaiting input.
+    history: std::rc::Weak<crate::history::Entries>,
 }
 
 impl LocalSearch {
+    fn same_history(&self, session: &Session) -> bool {
+        session
+            .history
+            .as_ref()
+            .is_some_and(|entries| self.history.as_ptr() == std::rc::Rc::as_ptr(entries))
+    }
+
     fn find(
         &mut self,
         lines: &[String],
@@ -100,6 +109,7 @@ impl ReverseSearch {
             selected: None,
             last_query: String::new(),
             last_skip: 0,
+            history: std::rc::Weak::new(),
         });
     }
 
@@ -156,6 +166,14 @@ impl ReverseSearch {
         let Some(search) = &mut self.local else {
             return history.find_command(session, view, &self.pending, waiting);
         };
+        if !search.same_history(session) {
+            search.selected = None;
+            search.history = session
+                .history
+                .as_ref()
+                .map(std::rc::Rc::downgrade)
+                .unwrap_or_default();
+        }
         let lines = session.history_lines();
         let found = History::best_match(&self.pending, |text, skip| {
             search.find(lines, text, skip, waiting)
@@ -270,6 +288,10 @@ impl ReverseSearch {
         let last = self.pending.last()?;
         // If the newest hit still matches a longer query, it is still the newest.
         if last.skip == 0
+            && self
+                .local
+                .as_ref()
+                .is_none_or(|search| search.same_history(session))
             && self
                 .matched
                 .as_ref()

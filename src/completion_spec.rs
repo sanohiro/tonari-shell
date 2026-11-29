@@ -1116,7 +1116,9 @@ pub fn for_tab(
             }
             line.replace_range(at..at + name.len(), alias);
             cursor = cursor - name.len() + alias.len();
-            let expanded = complete::Context::scan(&line, cursor)?;
+            let mut expanded = complete::Context::scan(&line, cursor)?;
+            expanded.key = ctx.key;
+            expanded.list = ctx.list;
             name = expanded.words.first()?.clone();
             at = expanded.command_start;
             if session.completions.lookup(Some(&name), prefix).is_some() {

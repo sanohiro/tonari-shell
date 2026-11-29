@@ -237,7 +237,7 @@ fn format_in_zone(clock: &Clock, format: &str, seconds: i64, padding: usize) -> 
                 }
                 name
             }
-            #[cfg(target_env = "musl")]
+            #[cfg(not(target_env = "gnu"))]
             Some('z') if !token.flags.is_empty() || !token.width.is_empty() => {
                 use std::fmt::Write;
                 let width: usize = if token.width.is_empty() {

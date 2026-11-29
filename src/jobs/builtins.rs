@@ -451,16 +451,21 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
 pub(super) fn marked_jobs<'a>(
     jobs: impl Iterator<Item = &'a Job> + Clone,
 ) -> (Option<u32>, Option<u32>) {
-    // Completing a previously stopped job resets the current and previous
-    // selections to the remaining live jobs, including when none remain.
+    // When a stopped job terminates, reset the markers to jobs that survived
+    // its reap cycle. A surviving job keeps its marker until the next reset.
     let reset = jobs
         .clone()
-        .any(|job| job.was_stopped && !job.active() && !job.stopped());
+        .filter(|job| job.was_stopped)
+        .filter_map(|job| job.completed_at)
+        .max();
     let mut current = None;
     let mut previous = None;
-    for job in
-        jobs.filter(|job| !job.foreground_notice && (!reset || job.active() || job.stopped()))
-    {
+    for job in jobs.filter(|job| {
+        !job.foreground_notice
+            && job
+                .completed_at
+                .is_none_or(|completed| Some(completed) > reset)
+    }) {
         let rank = Some((job.stopped_at, job.id));
         if rank > current {
             previous = current;

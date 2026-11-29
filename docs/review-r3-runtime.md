@@ -9,15 +9,26 @@ Run `python3 tests/review_r3_runtime.py /path/to/tonari` and repeat with the ref
 
 ## Verification / 検証
 
-The macOS arm64 distribution build and GNU Bash 5.3.20 pass all 29 contract tests. The native Rust suite passes 90 tests. The stopped-job comparison uses a child owned by the test and resumes it before exit. The flat status expansion at a low stack budget is verified by a synthetic guard address.
+The macOS arm64 distribution build and GNU Bash 5.3.20 pass all 30 contract tests. The 32-case runtime differential driver passes against GNU Bash 5.3.20 and Ubuntu GNU Bash 5.2.21. The native Rust suite passes 96 tests. The stopped-job comparison checks each completion order with two test-owned children. The foreground PTY check reads a command-produced marker after bg and jobs, so an earlier prompt redraw cannot satisfy either wait. The flat status expansion at a low stack budget is verified by a synthetic guard address.
 
-自分で生成した子プロセスで SIGINT、SIGQUIT、停止ジョブを検証した。リダイレクト内での作業ディレクトリ変更は、親で外部の /bin/pwd -P を使って検証した。通常の Bash モードと POSIX モードは文書化されたシグナル処理の差を保持する。各表で日本語の見出しは原報の指摘を示し、太字の判定と英語の説明が今回の結論を示す。
+自分で生成した子プロセスで SIGINT、SIGQUIT、停止ジョブを検証した。停止ジョブと兄弟の終了順を固定し、両順序で印を照合した。プロセス置換の wait -n を一度消費した後も、通常の wait は終了状態を取得できる。リダイレクト内での作業ディレクトリ変更は、親で外部の /bin/pwd -P を使って検証した。通常の Bash モードと POSIX モードは文書化されたシグナル処理の差を保持する。各表で日本語の見出しは原報の指摘を示し、太字の判定と英語の説明が今回の結論を示す。
 
 An explicit relative hash survives a directory change. An external run by command -p in POSIX mode records the default-path hash in the parent even when a dynamic redirect executes in its child. / 明示した相対 hash は cd 後も保持し、command -p の標準パス探索結果は動的リダイレクト時にも親へ記録する。
 
 POSIX mode retains redirection-before-assignment for an ordinary utility. With a dynamic redirection on an external utility, the prefix expression also runs in that child. GNU Bash 5.3.20 with --posix expands the prefix first and retains its arithmetic side effects in the parent. Tests cover POSIX redirection ordering and parent-directory isolation.
 
 POSIX モードで外部コマンドに動的リダイレクトがあると、前置代入の右辺も子で評価する。GNU Bash 5.3.20 の --posix では前置代入が先に評価され、算術の副作用が親に残る。
+
+### Wait lifecycle / 終了状態の寿命
+
+Both witnesses start a child that exits 7. The first value combines the exit status with a check that `wait -p` identified the expected PID. A value of 1 is a match.
+
+| Witness / 操作 | ee9287c | GNU 5.2.21 | GNU 5.3.20 | Candidate / 今回 |
+| --- | --- | --- | --- | --- |
+| Background job: selected `wait -n -p`, selected `wait -n`, ordinary `wait` | 7:1, 7, 7 | 7:1, 127, 7 | 7:1, 7, 7 | 7:1, 127, 7 |
+| Process substitution: selected `wait -n -p`, ordinary `wait` | 7:1, 7 | 127:0, 7 | 7:1, 7 | 7:1, 7 |
+
+The intermediate revision 8ccefc5 produced 7:1, 127 for the second case on Linux. The regression check now covers the ordinary wait after the one-shot notification. / 中間版ではプロセス置換に対する通常の wait まで 127 になっていた。通知を消費した後も、子の終了状態を取得できることを検証した。
 
 ## R3-EXEC
 
@@ -34,7 +45,7 @@ POSIX モードで外部コマンドに動的リダイレクトがあると、�
 | R3-EXEC-09 | `src/execute/redirect.rs` | **対応** · リダイレクトの退避コピーを fd 3 から確保するので、本体の中の `[ -e /dev/fd/3 ]` や `/dev/fd/*` のグロブから退避 fd が見える<br>Fixed. SavedFd first reserves numbers at or above ten with a low-limit fallback. Collisions use the existing private descriptor registry. |
 | R3-EXEC-10 | `src/execute/external.rs` | **対応** · `#!` のインタープリタが存在しないスクリプトを、127「No such file or directory」と報告する（bash 5.3 は 126「bad interpreter」）<br>Fixed. A missing interpreter on an executable script produces its own diagnostic and status 126. |
 | R3-EXEC-11 | `src/execute/redirect.rs` | **対応** · FIFO を開くリダイレクトで待っている間は trap が実行されず、TERM トラップで抜けられずにハングする<br>Fixed. A trapped signal interrupts the blocked FIFO open. A returning action retries the open, while exit or return propagates through descriptor restoration. The FIFO test writes only after the handler confirms delivery. |
-| R3-EXEC-12 | `src/execute/external.rs` | **対応** · シェルの実行ファイルが消えた後は、shebang のないスクリプトが 127「No such file or directory」になる（対話シェルと trap の設定中）<br>Fixed for ordinary script execution. Linux reexec uses /proc/self/exe. When the macOS image pathname disappears, a dedicated child reenters after closing close-on-exec descriptors and resetting caught dispositions. The disposable executable test checks the caller’s hash and depth. Recursive interpreter reentry or a requested dynamic-loader environment change still needs an image. |
+| R3-EXEC-12 | `src/execute/external.rs` | **対応** · シェルの実行ファイルが消えた後は、shebang のないスクリプトが 127「No such file or directory」になる（対話シェルと trap の設定中）<br>Fixed for ordinary script execution. Linux reexec uses /proc/self/exe. When the macOS image pathname disappears, a dedicated child reenters after closing close-on-exec descriptors and resetting caught dispositions. The disposable executable test checks the caller’s hash and depth. Recursive interpreter reentry, active editor previews and dynamic-loader environment changes still require an executable image. |
 | R3-EXEC-13 | `src/execute/process_substitution.rs` | **対応** · 非対話シェルのプロセス置換の子が SIGINT・SIGQUIT を無視しない<br>Fixed. Noninteractive process substitution with job control off uses the async INT and QUIT dispositions. |
 | R3-EXEC-14 | `src/execute/here_input.rs` | **対応** · 64 KiB を超えるヒアドキュメント（一時ファイル経路）の stdin に O_NONBLOCK が付いたまま子へ渡る<br>Fixed. After checking the opened inode, temporary here-document readers clear O_NONBLOCK. |
 | R3-EXEC-15 | `src/traps.rs` | **対応** · 非対話シェルが SIGQUIT で死ぬ（bash は posix モードでも常に SIGQUIT を無視する）<br>Fixed by mode. Ordinary noninteractive execution catches QUIT internally so image replacement restores the default; POSIX mode retains its default disposition. |
@@ -105,7 +116,7 @@ POSIX モードで外部コマンドに動的リダイレクトがあると、�
 | R3-JOB-26 | `src/jobs/builtins.rs` | **対応** · `%` のない数字だけのジョブ指定に対する「leading `%'」の警告を出さない<br>Fixed. The jobs, fg and bg selectors diagnose operands with a missing percent sign. |
 | R3-JOB-27 | `src/eval.rs` | **対応** · `time` の報告と ERR trap の順序が bash と逆。関数内の `time return` でも報告を出す<br>Fixed. A timed leaf calls ERR before reporting its duration. A nonlocal function return suppresses that timing report. |
 | R3-JOB-28 | `src/traps.rs` | **対応** · シグナル、ERR、DEBUG の trap のアクションの xtrace が `+` のまま（bash は eval と同じく 1 段深い `++`）<br>Fixed. An action for a signal, DEBUG, ERR or RETURN increments and restores trace depth. |
-| R3-JOB-29 | `src/jobs/builtins.rs` | **対応** · 停止中のカレントジョブを kill した後の終了一覧で、`+` と `-` の印が bash と違う<br>Fixed. Completion of a formerly stopped job resets the current and previous selections to still-live jobs. A self-stopping helper and a bounded sibling finish normally, leaving both final job rows unmarked. |
+| R3-JOB-29 | `src/jobs/builtins.rs` | **対応** · 停止中のカレントジョブを kill した後の終了一覧で、`+` と `-` の印が bash と違う<br>Fixed. When a formerly stopped job finishes, both marks reset to jobs alive after that reap cycle. If its sibling completed first, both final rows are unmarked. If the sibling completed later, it keeps +. The previous baseline showed − and + for both orders. |
 | R3-JOB-30 | `src/traps.rs` | **対応** · `trap -P` の使用法メッセージが bash と違う<br>Fixed. Missing -P operands and simultaneous -p/-P have separate diagnostics. |
 | R3-JOB-31 | `src/jobs/builtins.rs` | **対応** · `kill -l -1` がエラーになる（bash はシグナル表を出して 0）<br>Fixed. kill -l -1 prints the active signal table. |
 | R3-JOB-32 | `src/jobs/builtins.rs` | **対応** · `kill -l` が擬似シグナル名（ERR、DEBUG、RETURN）を受け付けない。擬似シグナルの列挙が trap 側と補完側で別々にある<br>Fixed. Signal listing uses shell pseudo-signal numbers; completion shares the names. |
@@ -134,7 +145,7 @@ POSIX モードで外部コマンドに動的リダイレクトがあると、�
 | ID | Source / 対象 | Disposition and evidence / 検証結果 |
 | --- | --- | --- |
 | C-BUG-02 | `src/execute/builtin.rs` | **参照との差を確認** · 非数値引数の `exit abc` がシェルを終了せず後続コマンドを継続実行してしまう<br>Reference mismatch. GNU 5.3.20 also continues after a nonnumeric exit operand in the tested -c script. |
-| C-BUG-03 | `src/jobs/builtins.rs` | **対応** · `wait -n [pid...]` が完了済み PID を消費せず何度でも同じ PID を返し続ける（ワーカープールで無限ループ）<br>Fixed as a one-shot completion event. wait -n cannot return a consumed event twice. Ordinary wait PID retains its cached final status. |
+| C-BUG-03 | `src/jobs/builtins.rs` | **対応** · `wait -n [pid...]` が完了済み PID を消費せず何度でも同じ PID を返し続ける（ワーカープールで無限ループ）<br>Fixed as a one-shot completion event. Both background jobs and process substitutions deliver a selected wait -n event once. Ordinary wait PID still retrieves the cached final status. GNU Bash 5.3.20 repeats an ordinary background completion, and GNU 5.2 handles selected process substitutions differently. |
 | C-BUG-04 | `src/execute/coprocess.rs` | **参照との差を確認** · 短命な `coproc` が終了すると読み取り前に毎文の `coprocess::refresh` が `COPROC[0]` を閉じ `COPROC` 配列を即座に unset してしまう<br>Reference mismatch. A short named coprocess followed by foreground sleep leaves both array and PID variable unset on GNU 5.3.20. The descriptor can be duplicated while the process is live. |
 | C-BUG-05 | `src/execute/process_substitution.rs` | **対応** · 複数のプロセス置換 `tee >(cmd1) >(cmd2)` で後続の子プロセスが先行プロセス置換のパイプ FD を閉じずに継承し EOF 遅延・デッドロックを起こす<br>Fixed. New substitution children close sibling endpoints from the current command scope and retain endpoints supplied to an outer function. |
 | C-BUG-06 | `src/execute/builtin.rs` | **対応** · `trap '' CHLD` または親から `SIGCHLD=SIG_IGN` を継承した状態で `exec cmd` すると `SIGCHLD=SIG_IGN` が引き継がれない<br>Fixed. exec exposes an ignored CHLD to the executable and restores the shell's prior disposition if image replacement fails. |
@@ -200,14 +211,15 @@ POSIX モードで外部コマンドに動的リダイレクトがあると、�
 
 ## Runtime timings / 実行時間
 
-Apple silicon macOS distribution builds, one warmup and nine process samples with rotated shell order. Medians include startup. The five workloads are defined in the runtime regression driver. Repeat with its --bench --compare options. / 同一の macOS 向け配布ビルドで、実行順を入れ替えながら測定した中央値（起動時間込み、単位 ms）。
+Apple silicon macOS distribution builds, one warmup and nine process samples with rotated shell order. Medians include startup. The six workloads are defined in the runtime regression driver. Repeat with its --bench --compare options. / 同一の macOS 向け配布ビルドで、実行順を入れ替えながら測定した中央値（起動時間込み、単位 ms）。
 
 | Workload / 対象 | ee9287c | Candidate / 今回 | GNU Bash 5.3.20 |
 | --- | ---: | ---: | ---: |
-| word | 6.664 | 7.361 | 24.368 |
-| jobs | 5.462 | 4.815 | 18.797 |
-| redirect | 38.388 | 39.493 | 45.737 |
-| environment | 25.404 | 25.093 | 42.164 |
-| EXIT | 3.473 | 3.947 | 20.970 |
+| word | 6.975 | 7.639 | 24.572 |
+| jobs | 5.582 | 4.888 | 19.035 |
+| redirect | 39.450 | 40.454 | 47.193 |
+| environment | 27.372 | 27.321 | 46.793 |
+| multiline trap | 6.234 | 5.918 | 19.748 |
+| EXIT | 3.722 | 4.000 | 22.501 |
 
 Child polling improved against ee9287c. The nested-word workload slowed and the dynamic redirect workload remained above two thirds of Bash time. These timings describe the listed workloads on this machine. / ジョブ監視では基準版より短縮した。入れ子の語の処理は基準版より遅く、動的リダイレクトは Bash の 2/3 という目標に達していない。

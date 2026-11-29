@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub(crate) fn run(session: &mut Session, words: &[String], status: u8) -> Flow {
     let args = &words[1..];
     if let Some(snapshot) = session.initial_history.take() {
-        if words[0] == "history" && args.first().is_some_and(|s| s == "-c") {
+        if words[0] == "history" && args.len() == 1 && args[0] == "-c" {
             session.history_mut().imported = Some(std::rc::Rc::unwrap_or_clone(snapshot));
         } else {
             let _ = snapshot.load(session);
@@ -45,42 +45,66 @@ fn error(message: &str) -> io::Error {
 }
 
 fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
-    let mut operation = None;
+    let mut file_operation = None;
+    let (mut clear, mut store, mut print) = (false, false, false);
     let mut position_arg = None;
     while let Some(flag) = crate::builtins::flags::next(&mut args) {
         let mut flags = flag[1..].chars();
         while let Some(c) = flags.next() {
-            if c == 'c' {
-                let h = session.history_mut();
-                *h = Entries {
-                    edited_in_memory: true,
-                    imported: h.imported.take(),
-                    local_writes: std::mem::take(&mut h.local_writes),
-                    incomplete_files: std::mem::take(&mut h.incomplete_files),
-                    ..Entries::default()
-                };
-            } else if "dspawrn".contains(c) && operation.is_none() {
-                operation = Some(c);
-                if c == 'd' {
-                    position_arg = crate::builtins::flags::value(flags.as_str(), &mut args);
+            match c {
+                'a' | 'n' | 'r' | 'w' => {
+                    if file_operation.is_some_and(|prior| prior != c) {
+                        return Err(error("cannot use more than one of -anrw"));
+                    }
+                    file_operation = Some(c);
+                }
+                'c' => clear = true,
+                's' => store = true,
+                'p' => print = true,
+                'd' => {
+                    position_arg = Some(
+                        crate::builtins::flags::value(flags.as_str(), &mut args).ok_or_else(
+                            || {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidInput,
+                                    "-d: option requires an argument",
+                                )
+                            },
+                        )?,
+                    );
                     break;
                 }
-            } else if !"dspawrn".contains(c) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("-{c}: invalid option"),
-                ));
-            } else {
-                return Err(error("invalid option combination"));
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("-{c}: invalid option"),
+                    ));
+                }
             }
         }
-        if position_arg.is_some() {
-            break;
-        }
-        if operation.is_none() && args.is_empty() {
+    }
+    if clear {
+        let h = session.history_mut();
+        *h = Entries {
+            edited_in_memory: true,
+            imported: h.imported.take(),
+            local_writes: std::mem::take(&mut h.local_writes),
+            incomplete_files: std::mem::take(&mut h.incomplete_files),
+            ..Entries::default()
+        };
+        if args.is_empty() {
             return Ok(0);
         }
     }
+    let operation = if store {
+        Some('s')
+    } else if print {
+        Some('p')
+    } else if position_arg.is_some() {
+        Some('d')
+    } else {
+        file_operation
+    };
     match operation {
         Some('s') => {
             if !args.is_empty() {
@@ -119,12 +143,8 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
             for arg in args {
                 match super::expand::expand(session, arg) {
                     Ok(result) => writeln!(out, "{}", result.text)?,
-                    Err(e) => {
-                        if e.to_string().ends_with(": event not found") {
-                            diagnostic!("history: {e}");
-                        } else {
-                            diagnostic!("history: {arg}: {e}");
-                        }
+                    Err(_) => {
+                        diagnostic!("history: {arg}: history expansion failed");
                         status = 1;
                     }
                 }
@@ -133,7 +153,18 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
         }
         Some(op) => {
             if let Err(e) = history_file(session, op, args) {
-                if matches!(op, 'r' | 'n') && e.raw_os_error().is_some() {
+                if e.raw_os_error().is_some() {
+                    if op == 'a' {
+                        let path = args
+                            .first()
+                            .cloned()
+                            .or_else(|| session.get("HISTFILE"))
+                            .unwrap_or_default();
+                        diagnostic!(
+                            "history: {path}: cannot create: {}",
+                            crate::builtins::os_message(&e)
+                        );
+                    }
                     return Ok(1);
                 }
                 return Err(e);
@@ -468,13 +499,10 @@ pub(super) fn history_file(session: &mut Session, op: char, args: &[String]) -> 
     let timestamped = session.get("HISTTIMEFORMAT").is_some();
     let histfile = session.get("HISTFILE");
     let chosen = args.first().map(String::as_str).or(histfile.as_deref());
-    let default = session
-        .personal_home()
-        .map(|s| Path::new(s.as_ref()).join(".bash_history"));
     let chosen = chosen
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| error("history file is not set"))?;
-    let private = args.is_empty() && default.as_deref() == Some(Path::new(chosen));
+        .ok_or_else(|| error("HISTFILE: parameter null or not set"))?;
+    let private = args.is_empty() && super::default_history(session, Path::new(chosen));
     if private && matches!(op, 'a' | 'w') {
         return Ok(());
     } // The private journal is written when a command finishes.

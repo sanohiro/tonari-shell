@@ -413,6 +413,19 @@ with tempfile.TemporaryDirectory() as workdir:
                             result.stderr[:240],
                         )
                     )
+    for source, diagnostic, omitted in (
+        ("readonly r=1; (( r=2 ))", "r: readonly variable", "((: r:"),
+        ("set -u; (( r ))", "r: unbound variable", "((: r:"),
+        ('r=1/0; echo "$((r))"', "1/0: division", ""),
+    ):
+        for shell in shells[:2]:
+            result = run(shell, source)
+            if (
+                result.returncode == 0
+                or diagnostic not in result.stderr
+                or (omitted and omitted in result.stderr)
+            ):
+                failures.append(("arithmetic diagnostic", shell, source, result))
     # POSIX backquote processing removes the escape on a double quote
     # in an expanding here-document. Default mode passes it to the inner shell.
     document = "cat <<TEXT\n" + r"""`printf '%s' \"ok\"`""" + "\nTEXT\n"
@@ -502,6 +515,6 @@ with tempfile.TemporaryDirectory() as workdir:
         print(item)
     if failures:
         raise SystemExit(f"{len(failures)} failures")
-    print(f"{len(cases) + 13} language checks passed")
+    print(f"{len(cases) + 16} language checks passed")
     if args.bench:
         benchmark()

@@ -1420,9 +1420,7 @@ history -d 1602; history -w saved; history 1; head -n 2 saved; tail -n 1 saved""
     def test_clock_flags_use_shell_timezone_and_prompt_octets_form_utf8(self):
         source = r"""export TZ=Asia/Tokyo; printf '%(%-s|%z|%-z|%-Z)T\n' 0
 p='\360\237\230\200'; echo "${p@P}" """
-        result = self.command(TONARI, source)
-        self.assertEqual(result.stdout.decode(), "0|+0900|+0900|JST\n😀\n")
-        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.compare(source, 0, "0|+0900|+900|JST\n😀\n".encode(), minimum=5)
 
     def test_flat_conditional_chains_keep_short_circuit_order(self):
         prefix = " && ".join(["1"] * 24)

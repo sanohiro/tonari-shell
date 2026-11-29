@@ -138,21 +138,21 @@ pub(super) fn parse(
     Ok(Program::Fresh(program))
 }
 
-fn cached(session: &Session, source: &str, eof: bool, line: usize) -> Option<Program> {
-    let options = parser::ReadOptions::from(session);
-    session
-        .eval_cache
-        .parsed
-        .iter()
-        .rev()
-        .find(|entry| {
-            entry.line == line
-                && entry.eof == eof
-                && entry.options == options
-                && &*entry.source == source
-        })
-        .cloned()
-        .map(Program::Cached)
+fn cached(session: &mut Session, source: &str, eof: bool, line: usize) -> Option<Program> {
+    let options = parser::ReadOptions::from(&*session);
+    let entries = &mut session.eval_cache.parsed;
+    let index = entries.iter().rposition(|entry| {
+        entry.line == line
+            && entry.eof == eof
+            && entry.options == options
+            && &*entry.source == source
+    })?;
+    // Move the accessed entry to the newest end of this bounded store.
+    // The usual repeated-eval hit is already the last entry.
+    if index + 1 != entries.len() {
+        entries[index..].rotate_left(1);
+    }
+    Some(Program::Cached(entries.last().unwrap().clone()))
 }
 
 struct TrapLines {
@@ -272,4 +272,25 @@ pub(crate) fn trap_text(session: &mut Session, source: &str, status: u8) -> Flow
         };
     }
     super::text(session, source, status, false, false, Some(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_used_eval_entry_survives_changing_neighbors() {
+        let mut session = Session::default();
+        for _ in 0..2 {
+            parse(&mut session, ": repeated", true, 1).unwrap();
+        }
+        for i in 0..24 {
+            let source = format!(": candidate{i}");
+            for _ in 0..2 {
+                parse(&mut session, &source, true, 1).unwrap();
+            }
+            assert!(cached(&mut session, ": repeated", true, 1).is_some());
+        }
+        assert!(cached(&mut session, ": repeated", true, 2).is_none());
+    }
 }

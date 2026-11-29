@@ -40,20 +40,14 @@ struct Finished {
 }
 
 impl FinishedStatuses {
-    fn insert(&mut self, pid: libc::pid_t, code: u8) {
+    fn insert(&mut self, pid: libc::pid_t, code: u8, delivered: bool) {
         if self.codes.len() == crate::jobs::MAX_FINISHED_STATUSES
             && let Some(oldest) = self.order.pop_front()
         {
             self.codes.remove(&oldest);
         }
         self.order.push_back(pid);
-        self.codes.insert(
-            pid,
-            Finished {
-                code,
-                delivered: false,
-            },
-        );
+        self.codes.insert(pid, Finished { code, delivered });
     }
 
     fn next_event(&mut self, pid: libc::pid_t) -> Option<u8> {
@@ -98,7 +92,7 @@ impl Substitutions {
         self.last_poll = generation;
         self.pending.retain(|&pid| {
             if let Some(code) = status(pid, libc::WNOHANG) {
-                self.finished.insert(pid, code);
+                self.finished.insert(pid, code, false);
                 false
             } else {
                 true
@@ -128,8 +122,7 @@ impl Substitutions {
             }
             if let Some(code) = status(pid, libc::WNOHANG) {
                 self.pending.swap_remove(i);
-                self.finished.insert(pid, code);
-                self.finished.next_event(pid);
+                self.finished.insert(pid, code, true);
                 return (Some((code, pid)), false);
             }
             running = true;
@@ -262,12 +255,16 @@ mod tests {
     fn completion_history_evicts_by_age_across_pid_wrap() {
         let mut history = FinishedStatuses::default();
         for i in 0..crate::jobs::MAX_FINISHED_STATUSES as i32 {
-            history.insert(10000 + i, 2);
+            history.insert(10000 + i, 2, false);
         }
-        history.insert(5, 7);
-        history.insert(6, 8);
+        history.insert(5, 7, false);
+        history.insert(6, 8, true);
         assert_eq!(history.take(10000), None);
         assert_eq!(history.take(10001), None);
+        assert_eq!(history.next_event(6), None);
+        assert_eq!(history.take(6), Some(8));
+        assert_eq!(history.next_event(5), Some(7));
+        assert_eq!(history.next_event(5), None);
         assert_eq!(history.take(5), Some(7));
         assert_eq!(history.take(5), None);
     }

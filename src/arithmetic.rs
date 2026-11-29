@@ -7,6 +7,7 @@ type ShellResult<T> = std::result::Result<T, crate::expansion::Error>;
 pub(crate) enum Failure {
     Message(&'static str),
     Index(String, &'static str),
+    Value(String, &'static str),
     Unbound(String),
     Readonly(String),
 }
@@ -32,7 +33,7 @@ impl Failure {
         match self {
             Self::Unbound(_) => "unbound arithmetic variable",
             Self::Readonly(_) => crate::session::READONLY,
-            Self::Index(_, text) | Self::Message(text) => text,
+            Self::Index(_, text) | Self::Value(_, text) | Self::Message(text) => text,
         }
     }
 
@@ -51,6 +52,7 @@ impl Failure {
                     Error::discard(text).in_expression(&index)
                 }
             }
+            Self::Value(value, message) => Self::Message(message).error(&value, session, expansion),
             Self::Unbound(name) => Error::fatal(
                 format!("{name}: unbound variable"),
                 if session.command_string && !session.interactive {
@@ -58,9 +60,12 @@ impl Failure {
                 } else {
                     1
                 },
-            ),
-            Self::Readonly(name) if expansion => Error::readonly(&name),
-            Self::Readonly(name) => Error::from(crate::session::READONLY).in_expression(&name),
+            )
+            .variable_diagnostic(),
+            Self::Readonly(name) if expansion => Error::readonly(&name).variable_diagnostic(),
+            Self::Readonly(name) => Error::from(crate::session::READONLY)
+                .in_expression(&name)
+                .variable_diagnostic(),
             Self::Message(text) if expansion => {
                 Error::discard(text).in_expression(expression.trim())
             }
@@ -419,13 +424,8 @@ pub fn let_builtin(args: &[String], session: &mut Session) -> Flow {
         match calculate(expr, session, 0) {
             Ok(value) => last = value,
             Err(message) => {
-                let context = if matches!(message, Failure::Unbound(_) | Failure::Readonly(_)) {
-                    ""
-                } else {
-                    "let: "
-                };
                 let error = shell_error(message, expr, session);
-                error.report(context);
+                error.report_arithmetic("let: ");
                 return error.flow(session);
             }
         }
@@ -555,7 +555,7 @@ pub(crate) fn command(
     match result {
         Ok(n) => Flow::Continue(u8::from(n == 0)),
         Err(e) => {
-            e.report("((: ");
+            e.report_arithmetic("((: ");
             e.flow(session)
         }
     }
@@ -806,7 +806,7 @@ fn element_name<'a>(
         return Ok(Target::Key(base, key));
     }
     if matches!(index, "@" | "*") {
-        diagnostic!("{base}: bad array subscript");
+        diagnostic!("{base}[{index}]: bad array subscript");
         return Ok(Target::Unavailable);
     }
     let result = if expanded {
@@ -891,7 +891,10 @@ impl Value<'_> {
                 };
                 match text {
                     Some(s) if s.is_empty() => Ok(0),
-                    Some(s) => calculate(&s, variables, depth + 1),
+                    Some(s) => calculate(&s, variables, depth + 1).map_err(|error| match error {
+                        Failure::Message(text) => Failure::Value(s, text),
+                        other => other,
+                    }),
                     None if matches!(target, Target::Indexed(name, _) | Target::Key(name, _)
                         if variables.session().initialized_array(name)) =>
                     {

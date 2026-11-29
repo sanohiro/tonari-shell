@@ -180,14 +180,19 @@ R3Y=s /usr/bin/env | grep '^R3X='; R3X=c; echo "$(R3Y=s /usr/bin/env | grep '^R3
             "    if os.path.exists('release'): break\n"
             "    time.sleep(.015)\n"
         )
-        source = ('set -m; "$1" pause.py & p=$!; "$1" sibling.py & q=$!; wait %1 2>/dev/null; jobs >initial; '
-                  'kill -CONT "$p"; : >release; '
-                  'for ((i=0;i<100;i++)); do if ! kill -0 "$p" 2>/dev/null && ! kill -0 "$q" 2>/dev/null; '
-                  'then break; fi; sleep .015; done; jobs; wait')
-        code, out, err = self.run_shell(source, sys.executable)
-        self.assertEqual((code, err), (0, b""))
-        rows = [line for line in out.splitlines() if line.startswith(b"[")]
-        self.assertEqual([r[:4] for r in rows], [b"[1] ", b"[2] "])
+        poll = 'for ((i=0;i<100;i++)); do kill -0 "$child" 2>/dev/null || break; sleep .015; done; '
+        for sibling_first, marker in [(True, b"[2] "), (False, b"[2]+")]:
+            with self.subTest(sibling_first=sibling_first):
+                (self.cwd / "release").unlink(missing_ok=True)
+                sibling = ': >release; child=$q; ' + poll
+                stopper = 'kill -CONT "$p"; child=$p; ' + poll
+                source = ('set -m; "$1" pause.py & p=$!; "$1" sibling.py & q=$!; '
+                          'wait %1 2>/dev/null; jobs >initial; ')
+                source += sibling + stopper if sibling_first else stopper + sibling
+                code, out, err = self.run_shell(source + 'jobs; wait', sys.executable)
+                self.assertEqual((code, err), (0, b""))
+                rows = [line[:4] for line in out.splitlines() if line.startswith(b"[")]
+                self.assertEqual(rows, [b"[1] ", marker])
 
     def test_multiline_trap_state(self):
         source = "trap 'echo started\necho $LINENO\necho finished' USR1; kill -USR1 $$; kill -USR1 $$"
