@@ -5091,16 +5091,19 @@ B
         # Preserve multibyte text after a long ASCII prefix and trim trailing newlines.
         value = b'x' * (8 * 1024 * 1024 - 1) + "🍵\nlast".encode()
         (self.cwd / "input").write_bytes(value + b"\n\n")
-        for shell in (BASH, TONARI):
-            with self.subTest(shell=shell):
-                result = subprocess.run([shell, "-c", 'v=$(<input) && printf %s "$v" >out'],
-                                        cwd=self.cwd, env=self.env, capture_output=True, timeout=30)
-                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
-                self.assertEqual((self.cwd / "out").read_bytes(), value)
-                (self.cwd / "out").unlink()
         os.mkfifo(self.cwd / "feed")
-        self.compare('printf "from fifo\\n" >feed & v=$(<feed); rc=$?; wait; printf "%s:%s" "$v" "$rc"',
-                     0, b"from fifo:0")
+        # The large write cannot finish until the reader has opened the FIFO and drained data.
+        for capture in ('v=$(<input)', '/bin/cat input >feed & writer=$!; v=$(<feed) && wait "$writer"'):
+            for shell in (BASH, TONARI):
+                with self.subTest(shell=shell, capture=capture):
+                    result = subprocess.run([shell, "-c", capture + ' && printf %s "$v" >out'],
+                                            cwd=self.cwd, env=self.env, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+                    self.assertEqual((self.cwd / "out").read_bytes(), value)
+                    (self.cwd / "out").unlink()
+        # Tonari also handles the writer exiting immediately while the reader opens the FIFO.
+        result = self.command(TONARI, 'printf "from fifo\\n" >feed & v=$(<feed); rc=$?; wait; printf "%s:%s" "$v" "$rc"')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"from fifo:0", b""))
         if sys.platform.startswith("linux"):
             self.compare('v=$(</proc/sys/kernel/ostype); printf "%s:%s" "$v" "$?"', 0, b"Linux:0")
             (self.cwd / "self-stat").symlink_to("/proc/self/stat")
