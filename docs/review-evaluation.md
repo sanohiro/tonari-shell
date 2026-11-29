@@ -68,3 +68,38 @@ The first three ran concurrently. About 12 minutes elapsed from dispatch of the 
 To replay a case, export `Cargo.toml Cargo.lock src crates tools/build-release.sh` with `git archive REV` into an empty directory and run `tools/build-release.sh` there. Give a fresh reviewer that source, the corresponding release, the instructions and a versioned reference Bash. Keep this document and existing regression tests with the coordinator. Use new hidden cases for the next assessment of discovery. The [benchmark record](benchmarks.md#independent-review-trial) contains the native controls and commands.
 
 **日本語の結果**　初回は3件中2件を自力で特定し、通常の PATH に対する Tab 間の再走査を見逃しました。確認手順を改めた後、別の修正前コードで一覧表示の行ごとの書き込みを特定しました。副次的に現行版でも、連想配列の値の欠落、子に渡る PWD の不整合、参照専用の一覧表示で乱数列が進む問題、`set` の古いオプション表示を確認しました。上の表に観測結果と判別用の入力を残しています。4件は既知の題材を選んだ評価で、全コードでの検出率は未推定です。[日本語の運用手順](review.ja.md)
+
+## Refresh after the second and third audits · 2026-11-29
+
+**Coordinator record.** Keep this page out of blind review packets. We checked the Claude and Gemini reports against the merged dispositions through `38b7192`. Several independently reported symptoms came from one owner. Some proposed changes failed their distinguishing control.
+
+| Evidence | Change to how we review |
+| --- | --- |
+| R1 JOB-01/02 → R2 BOOT-01 → R3 EXEC-16/JOB-05. Changing the depth guard left mixed evaluator entries on the same native stack. R3-PARSE-04/06 isolated a second effect when input delivery or refill boundaries changed. | Recheck the old witness, a different entry and the result on return. For input, check the bytes the next reader owns. [Nesting follow-up](engineering-notes.md#recurring-findings-across-audit-rounds--複数回の監査で残った原因) · [Language audit](review-r3-language.md) |
+| R2-HIST-01 involved another writer. R3-HIST-27/28/29 showed why file growth alone could not certify an unchanged prefix. R3-EDIT-25 and E-BUG-02 covered queued input after cancellation. | Reopen a shared fixture through a second owner. For the PTY, distinguish a partial update, the completed screen and the first key accepted after cancellation. [Editor dispositions](review-r3-editor.md) |
+| R3-VAR-10/11/38 and D-BUG-08/14/16 involved several entries changing the same visible binding. F-BUG-21 attributed GNU date formatting conventions to Bash's platform formatter. | Check the next operation that consumes the binding. Separate claims within a report, including platform-specific claims disproved by the reference executable. [State dispositions](review-r3-state.md) · [Formatter control](review-r3-editor.md) |
+
+### Historical comparison
+
+Two fresh reviewers received the same source export of `ee9287c`, its native arm64 distribution build, GNU Bash 5.3.20 and the same scope (mapfile/readarray and numbered history listings). One received the skill at `38b7192`, the other the revised skill. They submitted hypotheses before measurement. Neither received report IDs, fixes, this page or the other reviewer's results. The coordinator fixed the following three targets before dispatch. A full hit requires the site, specified trigger, distinguishing input and cause.
+
+| Historical target | Previous skill | Revised skill |
+| --- | --- | --- |
+| R3-BLT-04 / D-BUG-09. With an inherited exported scalar, an explicit-origin read loses element zero and its export attribute. A shell assignment to the same name is the control. | Full, including the limited route | Full, including empty input and `readarray` |
+| D-BUG-09. A callback unsets the **named destination** and installs a nameref under that name before the write. | Partial | Partial |
+| E-PERF-07. Listing adjacent equal known timestamps formats them for every row. Equally many distinct timestamps and a disabled format distinguish saved work from output volume. | Full | Full |
+
+Both independently found the same cause class for the partial hit, using an **existing nameref** retargeted by the callback. That is a different transition. The coordinator replayed both. The sealed example already matched Bash on `38b7192`, while the reviewers' example still wrote to the wrong array. The old executable also lost the inherited scalar with one row or with a one-record limit. Current main at the start of the trial preserved its value and attribute in both cases.
+
+Both counted calendar conversions in the historical process. At 16/32/64 rows the revised reviewer measured 16/32/64 calls to `gmtime_r` for one listing, even with identical seconds, and twice that for two listings. Both verified the separate growing-prefix array copy on attributed appends in the old code. The current bulk origin path takes ownership of the existing array. The history fix reuses a formatted timestamp within a run of consecutive equal seconds. The existing checked 16 × 1,000-row listing took 8.99 ms on the historical build, 6.45 ms on the trial base and 61.50 ms on Bash (native M1, rotating order, 3 warmups and 15 measured samples, median). The builds span other changes, so those times describe the workload as a whole. [History workload](../tests/review_r3_editor.py)
+
+**Findings outside the key.** The previous-skill reviewer also found `mapfile -O` updating a detached directory stack. The revised-skill reviewer found a final redirected callback sending its new EXIT trap's output to the builtin's file. The coordinator confirmed both and the pre-existing nameref case against `38b7192` and Bash. A callback changing the target to an associative array is a separate compatibility decision. The current shell protects that array from an indexed write. Reopening a shared descriptor after callbacks can reread bytes in both shells. Those counts alone do not establish a safe optimization. The closed-stdin/here-string and negative history count controls agreed with Bash.
+
+| Reviewer | Elapsed | Input tokens (cached included) | Cached input | Output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Previous skill | 253 s | 1,119,488 | 1,071,872 | 7,033 |
+| Revised skill | 198 s | 880,246 | 832,896 | 6,251 |
+
+Both scored **2 full, 1 partial**. No promoted historical correctness finding was refuted on its witness. Each reviewer found an additional current defect the other missed. A single pair cannot establish a higher discovery rate or lower cost. The totals cover the two reviewers. Billing amounts were unavailable.
+
+**日本語の結果**　同じ修正前コードを使った比較で、旧版・更新版ともに完全一致2件、部分一致1件でした。両者が見逃したのは、コールバックが書き込み先の名前をいったん削除し、その名前に新しい参照を作る場合です。一方、すでにある名前参照の向き先を変える別の入力から、現行版の書き込み先の誤りを見つけました。採点外では、旧版がディレクトリスタックの不整合、更新版が終了トラップの出力先の誤りを発見しました。この1組では検出率向上は判定できません。[日本語の運用手順](review.ja.md)
