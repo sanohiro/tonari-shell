@@ -398,11 +398,7 @@ const LENGTH_MODIFIERS: &[u8] = b"hljztL";
 
 // Inspect every percent, including escaped ones. A false positive keeps the
 // real child; a false negative would hide the assignment from the next command.
-pub(crate) fn read_only_format(format: &str) -> bool {
-    !format.starts_with('-') && !may_assign_count(format)
-}
-
-fn may_assign_count(format: &str) -> bool {
+pub(crate) fn may_assign_count(format: &str) -> bool {
     format.as_bytes().contains(&b'n')
         && format.split('%').skip(1).any(|after| {
             after.bytes().find(|b| {
