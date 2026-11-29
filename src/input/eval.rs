@@ -238,8 +238,8 @@ impl TrapLines {
             }
             if !ast.is_empty() {
                 ran = true;
-                match crate::eval::borrowed_program(session, ast, status, false) {
-                    Flow::Discard(code) | Flow::Continue(code) => status = code,
+                match crate::eval::borrowed_program(session, ast, status, false).finish_input_unit() {
+                    Flow::Continue(code) => status = code,
                     other => return other,
                 }
             }
@@ -266,10 +266,7 @@ pub(crate) fn trap_text(session: &mut Session, source: &str, status: u8) -> Flow
         && !session.reads_aliases()
         && let Some(program) = cached(session, source, true, 1)
     {
-        return match program.run(session, status, false) {
-            Flow::Discard(code) => Flow::Continue(code),
-            other => other,
-        };
+        return program.run(session, status, false).finish_input_unit();
     }
     super::text(session, source, status, false, false, Some(1))
 }

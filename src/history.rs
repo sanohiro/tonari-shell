@@ -41,13 +41,61 @@ enum Hint {
     Older,
 }
 
+#[derive(Clone, Default)]
+struct PrefixHint {
+    query: String,
+    matched: Option<usize>,
+}
+
+impl PrefixHint {
+    // Extending a prefix can only remove matches. Resume before the previous
+    // winner if it no longer matches, and remember only completed searches.
+    fn find<'a>(
+        &mut self,
+        prefix: &str,
+        mut end: usize,
+        block: usize,
+        get: impl Fn(usize) -> &'a str,
+        mut may_scan: impl FnMut() -> bool,
+    ) -> Result<Option<usize>, ()> {
+        let matches = |i| {
+            let line = get(i);
+            line.len() > prefix.len() && line.starts_with(prefix)
+        };
+        if !self.query.is_empty() && prefix.starts_with(&self.query) {
+            let Some(index) = self.matched else {
+                return Ok(None);
+            };
+            if matches(index) {
+                return Ok(Some(index));
+            }
+            end = index;
+        }
+        let mut found = None;
+        while end != 0 {
+            if !may_scan() {
+                return Err(());
+            }
+            let start = end.saturating_sub(block);
+            found = (start..end).rfind(|&i| matches(i));
+            if found.is_some() {
+                break;
+            }
+            end = start;
+        }
+        self.query.clear();
+        self.query.push_str(prefix);
+        self.matched = found;
+        Ok(found)
+    }
+}
+
 #[derive(Default)]
 pub struct History {
     pub(crate) last_search: String,
     displayed: Option<Hint>,
     shared: JournalEntries,
-    shared_query: String,
-    shared_match: Option<usize>,
+    shared_hint: PrefixHint,
     journal: Option<(u64, u64)>,
     snapshot: (u64, i64, i64),
     offset: u64,
@@ -438,9 +486,32 @@ struct RecordState {
     after: Option<std::rc::Rc<JournalPosition>>,
 }
 
+// Keep a local suggestion with the rows it searched. Every mutable access
+// invalidates the match, including deletion, prepending and bounded eviction.
+#[derive(Clone, Default)]
+struct LocalLines {
+    rows: HistoryWindow<String>,
+    hint: std::cell::RefCell<PrefixHint>,
+}
+
+impl std::ops::Deref for LocalLines {
+    type Target = HistoryWindow<String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.rows
+    }
+}
+
+impl std::ops::DerefMut for LocalLines {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.hint.get_mut().query.clear();
+        &mut self.rows
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Entries {
-    lines: HistoryWindow<String>,
+    lines: LocalLines,
     erase_counts: Option<foldhash::HashMap<u64, usize>>,
     timestamps: HistoryWindow<libc::time_t>,
     base: usize,
@@ -1163,8 +1234,7 @@ impl History {
 
     fn reset_journal(&mut self, identity: Option<(u64, u64)>) {
         self.shared.clear();
-        self.shared_query.clear();
-        self.shared_match = None;
+        self.shared_hint.query.clear();
         self.displayed = None;
         self.journal = identity;
         self.tail_start = 0;
@@ -1232,7 +1302,7 @@ impl History {
         mut reader: impl BufRead,
         mut input_ready: impl FnMut() -> bool,
     ) -> bool {
-        self.shared_query.clear();
+        self.shared_hint.query.clear();
         let mut partial = Vec::new();
         loop {
             if input_ready() {
@@ -1321,7 +1391,7 @@ impl History {
                 if !self.ensure(session, view, false, waiting) {
                     return None;
                 }
-                let _ = self.suggestion(&[], prefix, true, || !waiting());
+                let _ = self.suggestion(None, prefix, true, || !waiting());
                 if self.displayed.is_some() {
                     return self.displayed(&[]).and_then(|s| s.strip_prefix(prefix));
                 }
@@ -1339,7 +1409,7 @@ impl History {
                 if !self.ensure(session, view, true, waiting) {
                     return None;
                 }
-                return self.suggestion(&[], prefix, true, || !waiting());
+                return self.suggestion(None, prefix, true, || !waiting());
             }
         }
         self.displayed = Some(Hint::Older);
@@ -1533,9 +1603,9 @@ impl History {
         }
     }
 
-    pub fn suggestion<'a>(
+    pub(crate) fn suggestion<'a>(
         &'a mut self,
-        local: &'a [String],
+        entries: Option<&'a Entries>,
         prefix: &str,
         shared: bool,
         mut may_scan: impl FnMut() -> bool,
@@ -1545,7 +1615,9 @@ impl History {
             return None;
         }
         let suffix = |s: &str| s.len() > prefix.len() && s.starts_with(prefix);
-        if let Some((last, earlier)) = local.split_last() {
+        if let Some(entries) = entries
+            && let Some((last, earlier)) = entries.lines.split_last()
+        {
             if suffix(last) {
                 self.displayed = Some(Hint::Local(earlier.len()));
                 return Some(&last[prefix.len()..]);
@@ -1562,15 +1634,16 @@ impl History {
                 self.displayed = Some(Hint::Local(split + i));
                 return Some(&earlier[split + i][prefix.len()..]);
             }
-            let mut end = split;
-            for chunk in earlier[..split].rchunks(1024) {
-                if !may_scan() {
-                    return None;
-                }
-                end -= chunk.len();
-                if let Some(i) = chunk.iter().rposition(|s| suffix(s)) {
-                    self.displayed = Some(Hint::Local(end + i));
-                    return Some(&chunk[i][prefix.len()..]);
+            if split != 0 {
+                let index = entries
+                    .lines
+                    .hint
+                    .borrow_mut()
+                    .find(prefix, split, 1024, |i| earlier[i].as_str(), &mut may_scan)
+                    .ok()?;
+                if let Some(i) = index {
+                    self.displayed = Some(Hint::Local(i));
+                    return Some(&earlier[i][prefix.len()..]);
                 }
             }
         }
@@ -1582,31 +1655,16 @@ impl History {
             self.displayed = Some(Hint::Shared(self.shared.ends.len() - 1));
             return Some(&command[prefix.len()..]);
         }
-        let mut end = self.shared.ends.len();
-        if !self.shared_query.is_empty() && prefix.starts_with(&self.shared_query) {
-            // A longer query can only match at or before the previous match.
-            let index = self.shared_match?;
-            if suffix(self.shared.get(index)) {
-                self.displayed = Some(Hint::Shared(index));
-                return Some(&self.shared.get(index)[prefix.len()..]);
-            }
-            end = index;
-        }
-        let mut found = None;
-        while end > 0 {
-            if !may_scan() {
-                return None;
-            }
-            let start = end.saturating_sub(4096);
-            if let Some(i) = (start..end).rev().find(|&i| suffix(self.shared.get(i))) {
-                found = Some(i);
-                break;
-            }
-            end = start;
-        }
-        self.shared_query.clear();
-        self.shared_query.push_str(prefix);
-        self.shared_match = found;
+        let found = self
+            .shared_hint
+            .find(
+                prefix,
+                self.shared.ends.len(),
+                4096,
+                |i| self.shared.get(i),
+                may_scan,
+            )
+            .ok()?;
         self.displayed = found.map(Hint::Shared);
         found.map(|i| &self.shared.get(i)[prefix.len()..])
     }
@@ -1659,6 +1717,66 @@ mod tests {
     }
 
     #[test]
+    fn local_hint_refinements_reuse_only_complete_current_searches() {
+        let mut history = History::default();
+        let mut entries = Entries::default();
+        let append = |entries: &mut Entries, line| {
+            entries.append_line(line, false, false, true);
+            entries.timestamps.push(UNKNOWN_TIME);
+        };
+        for line in ["test older", "test newer"] {
+            append(&mut entries, line.to_owned());
+        }
+        for i in 0..2048 {
+            append(&mut entries, format!(": row-{i}"));
+        }
+        let mut polls = 0;
+        assert_eq!(
+            history.suggestion(Some(&entries), "test", false, || {
+                polls += 1;
+                polls == 1
+            }),
+            None
+        );
+        assert_eq!(polls, 2);
+        assert_eq!(
+            history.suggestion(Some(&entries), "test", false, || true),
+            Some(" newer")
+        );
+        for (prefix, suffix) in [("test", " newer"), ("test n", "ewer")] {
+            assert_eq!(
+                history.suggestion(Some(&entries), prefix, false, || panic!("cached hit")),
+                Some(suffix)
+            );
+        }
+        assert_eq!(
+            history.suggestion(Some(&entries), "test o", false, || true),
+            Some("lder")
+        );
+        assert_eq!(
+            history.suggestion(Some(&entries), "empty", false, || true),
+            None
+        );
+        assert_eq!(
+            history.suggestion(Some(&entries), "empty x", false, || panic!("cached miss")),
+            None
+        );
+
+        // Same population, new contents. Move the oldest row out and append
+        // enough others that the new winner lies beyond the immediate suffix.
+        entries.remove_range(0, 19);
+        append(&mut entries, "empty x fresh".into());
+        for i in 0..18 {
+            append(&mut entries, format!(": new-{i}"));
+        }
+        assert_eq!(entries.lines.len(), 2050);
+        assert_eq!(
+            history.suggestion(Some(&entries), "empty x", false, || true),
+            Some(" fresh")
+        );
+    }
+
+    #[test]
     fn interrupted_hints_and_journal_appends_preserve_the_newest_match() {
         let mut history = History::default();
         history.read_records(
@@ -1670,29 +1788,38 @@ mod tests {
         }
         let mut polls = 0;
         assert_eq!(
-            history.suggestion(&[], "word", true, || {
+            history.suggestion(None, "word", true, || {
                 polls += 1;
                 polls == 1
             }),
             None
         );
         assert_eq!(polls, 2);
-        assert_eq!(history.suggestion(&[], "word", true, || true), Some(" two"));
         assert_eq!(
-            history.suggestion(&[], "word t", true, || false),
+            history.suggestion(None, "word", true, || true),
+            Some(" two")
+        );
+        assert_eq!(
+            history.suggestion(None, "word t", true, || false),
             Some("wo")
         );
-        assert_eq!(history.suggestion(&[], "word o", true, || true), Some("ne"));
-        assert_eq!(history.suggestion(&[], "word z", true, || true), None);
         assert_eq!(
-            history.suggestion(&[], "word zz", true, || panic!("known miss")),
+            history.suggestion(None, "word o", true, || true),
+            Some("ne")
+        );
+        assert_eq!(history.suggestion(None, "word z", true, || true), None);
+        assert_eq!(
+            history.suggestion(None, "word zz", true, || panic!("known miss")),
             None
         );
         history.read_records(
             b"1\t2\t0\t/tmp\tword zzz\n1\t2\t0\t/tmp\tother\n".as_slice(),
             || false,
         );
-        assert_eq!(history.suggestion(&[], "word zz", true, || true), Some("z"));
+        assert_eq!(
+            history.suggestion(None, "word zz", true, || true),
+            Some("z")
+        );
     }
 
     #[test]

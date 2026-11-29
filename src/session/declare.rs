@@ -892,7 +892,7 @@ impl Session {
                 }) {
                     Ok(()) => {}
                     Err(e) => {
-                        self.store_variable(name, var, flags.global);
+                        self.store_declaration(name, var, flags.global);
                         e.report(&format!("{command}: {name}: "));
                         return e.flow(self);
                     }
@@ -920,13 +920,13 @@ impl Session {
                 {
                     if fresh_local {
                         var.nameref = false;
-                        self.store_variable(name, var, false);
+                        self.store_declaration(name, var, false);
                     }
                 } else {
                     diagnostic!("{command}: {e}");
                     if target.is_some() && var.elements.is_some() {
                         var.array_assigned |= new_subscript;
-                        self.store_variable(name, var, flags.global);
+                        self.store_declaration(name, var, flags.global);
                     }
                 }
                 status = 1;
@@ -943,7 +943,7 @@ impl Session {
             if let Some(d) = array
                 && let Err(e) = self.array_items(name, flags.global, &mut var, d.append, &d.items)
             {
-                self.store_variable(name, var, flags.global);
+                self.store_declaration(name, var, flags.global);
                 diagnostic!("{command}: {name}: {e}");
                 return crate::Flow::Discard(1);
             }
@@ -955,9 +955,6 @@ impl Session {
                     .locals
                     .iter()
                     .any(|scope| scope.variables.contains_key(name));
-            if matches!(name, "IGNOREEOF" | "ignoreeof") && visible {
-                self.set_eof_variable(var.value.as_deref());
-            }
             if name == "BASH_ARGV0"
                 && !self.argv0_unset
                 && value.is_some()
@@ -973,9 +970,6 @@ impl Session {
             if visible && name == "BASH_XTRACEFD" && value.is_some() {
                 self.apply_variable_effects(name, var.value.as_deref().unwrap_or(""));
             }
-            if visible && name == "GLOBIGNORE" && (value.is_some() || fresh_local) {
-                self.shopt.glob.set_ignore(var.value.as_deref());
-            }
             if visible
                 && value.is_some()
                 && matches!(name, "HISTSIZE" | "HISTFILESIZE")
@@ -983,19 +977,13 @@ impl Session {
             {
                 self.apply_history_limit(name, value);
             }
-            if name == "BASH_COMPAT" && visible {
-                self.apply_compat(var.value.as_deref().unwrap_or(""));
-            }
-            if name == "POSIXLY_CORRECT" && visible {
-                self.apply_posix_mode(var.value.is_some());
-            }
             if flags.readonly == Some(true)
                 || flags.exported == Some(true)
                 || (!attribute && !flags.global && scope_index.is_some())
             {
                 bindings.variables.remove(name);
             }
-            self.store_variable(name, var, flags.global);
+            self.store_declaration(name, var, flags.global);
             if let Some(source) = remove_reference
                 && let Some(reference) = self.variables.get_mut(source)
             {
@@ -1010,7 +998,15 @@ impl Session {
         crate::execute::Flow::Continue(status)
     }
 
-    pub(super) fn store_variable(&mut self, name: &str, mut var: Variable, global: bool) {
+    // A failed initializer can still commit a partially populated declaration.
+    fn store_declaration(&mut self, name: &str, var: Variable, global: bool) {
+        if self.store_variable(name, var, global) {
+            self.refresh_binding_setting(name);
+        }
+    }
+
+    // Return whether this write replaced the visible binding.
+    pub(super) fn store_variable(&mut self, name: &str, mut var: Variable, global: bool) -> bool {
         // The directory stack is a live indexed array. Index zero is the
         // current directory; assignments only replace existing stack slots.
         if name == "DIRSTACK"
@@ -1030,8 +1026,10 @@ impl Session {
                 .find_map(|scope| scope.variables.get_mut(name))
         {
             *saved = Some(var);
+            false
         } else {
             self.variables.insert(name.into(), var);
+            true
         }
     }
 

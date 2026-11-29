@@ -114,7 +114,7 @@ impl EditorState {
             return;
         }
         history.ensure(session, view, false, &|| false);
-        if let Some(suffix) = history.suggestion(session.history_lines(), text, true, || true) {
+        if let Some(suffix) = history.suggestion(session.history.as_deref(), text, true, || true) {
             self.undo.insert(text, cursor, suffix);
         } else if let Some(suffix) = history.older_suggestion(session, view, text, &|| false) {
             self.undo.insert(text, cursor, suffix);

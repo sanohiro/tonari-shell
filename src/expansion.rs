@@ -8,6 +8,7 @@ enum Recovery {
     Control(crate::Flow),
     Command,
     Input,
+    NextInput,
     Line,
     Exit,
 }
@@ -62,6 +63,16 @@ impl Error {
         }
     }
 
+    pub(crate) fn arithmetic_word(message: &'static str, session: &Session) -> Self {
+        if session.posix && !session.interactive {
+            return Self::fatal(message, if session.command_string { 127 } else { 1 });
+        }
+        Self {
+            recovery: Recovery::NextInput,
+            ..Self::discard(message)
+        }
+    }
+
     pub fn readonly(name: &str) -> Self {
         Self::discard(format!("{name}: readonly variable"))
     }
@@ -71,6 +82,7 @@ impl Error {
             message: "".into(),
             status: match flow {
                 crate::Flow::Unwind(n)
+                | crate::Flow::NextInput(n)
                 | crate::Flow::Discard(n)
                 | crate::Flow::Exit(n)
                 | crate::Flow::Break(_, n) => n,
@@ -112,6 +124,7 @@ impl Error {
             {
                 crate::Flow::Exit(self.status)
             }
+            Recovery::NextInput => crate::Flow::NextInput(self.status),
             Recovery::Line | Recovery::Input => crate::Flow::Discard(self.status),
             Recovery::Exit if !session.interactive => crate::Flow::Exit(self.status),
             Recovery::Exit => crate::Flow::Discard(self.status),

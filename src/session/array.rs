@@ -914,19 +914,6 @@ impl Session {
         append: bool,
         items: ArrayItems,
     ) -> Result<(), &'static str> {
-        self.store_expanded_array(name, append, items)?;
-        if !Self::ordinary_assignment(name) {
-            self.apply_variable_effects(name, self.get(name).as_deref().unwrap_or(""));
-        }
-        Ok(())
-    }
-
-    fn store_expanded_array(
-        &mut self,
-        name: &str,
-        append: bool,
-        items: ArrayItems,
-    ) -> Result<(), &'static str> {
         if let ArrayItems::Indexed(words) = &items
             && !append
             && super::is_identifier(name)
@@ -946,9 +933,18 @@ impl Session {
             };
             let values = words.into_iter().map(|(_, value)| value).collect();
             self.store_elements(name, Elements::Dense(values), false);
+            self.array_assignment_effects(name);
             return Ok(());
         }
         self.assign_array(name, append, items, false)
+    }
+
+    fn array_assignment_effects(&mut self, name: &str) {
+        if let Some(setting) = super::BindingSetting::named(name) {
+            setting.refresh(self, name);
+        } else if !Self::ordinary_assignment(name) {
+            self.apply_variable_effects(name, self.get(name).as_deref().unwrap_or(""));
+        }
     }
 
     pub fn assign_array(
@@ -1001,6 +997,7 @@ impl Session {
             }
             var.declared = true;
             var.array_assigned = true;
+            self.array_assignment_effects(name);
             return Ok(());
         }
         let mut var = self.declared_variable(name, global).unwrap_or_default();
@@ -1009,7 +1006,9 @@ impl Session {
         }
         var.nameref = false;
         let result = self.array_items(name, global, &mut var, append, &items);
-        self.store_variable(name, var, global);
+        if self.store_variable(name, var, global) {
+            self.array_assignment_effects(name);
+        }
         result
     }
 
@@ -1403,8 +1402,10 @@ impl Session {
         var.declared = true;
         var.array_assigned = true;
         var.make_array().insert(index, value);
-        if index == 0 && !Self::ordinary_assignment(name) {
-            self.apply_variable_effects(name, self.get(name).as_deref().unwrap_or(""));
+        if index == 0 {
+            self.array_assignment_effects(name);
+        } else {
+            self.refresh_binding_setting(name);
         }
     }
 
@@ -1419,6 +1420,7 @@ impl Session {
         } else if index == 0 && self.inherited_value(name).is_some() {
             self.variables.insert(name.into(), Variable::default());
         }
+        self.refresh_binding_setting(name);
     }
 }
 

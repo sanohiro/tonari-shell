@@ -51,7 +51,9 @@ mod pattern;
 mod prompt;
 mod session;
 mod shell_time;
+mod stack;
 mod startup;
+use stack::{stack_budget_exceeded, stack_budget_exceeded_at};
 mod subshell;
 mod test_expression;
 mod traps;
@@ -171,194 +173,10 @@ fn input_timeout() -> Option<libc::timespec> {
     })
 }
 
-thread_local! {
-    // Worker threads have independent fixed-size stacks. A fork inherits the
-    // current interpreter stack and its cached guard address.
-    static MAIN_STACK_ORIGIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static STACK_FLOOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-fn guarded_floor(low: usize, high: usize, limit: usize) -> usize {
-    let usable = high.saturating_sub(low).min(limit);
-    high - usable + (usable / 2).min(256 * 1024)
-}
-
-#[cold]
-fn thread_stack_bounds() -> Option<(usize, usize)> {
-    #[cfg(target_os = "macos")]
-    let (low, size) = unsafe {
-        let thread = libc::pthread_self();
-        let size = libc::pthread_get_stacksize_np(thread);
-        (
-            libc::pthread_get_stackaddr_np(thread)
-                .addr()
-                .checked_sub(size)?,
-            size,
-        )
-    };
-    #[cfg(target_os = "linux")]
-    let (low, size) = unsafe {
-        let mut attr = std::mem::MaybeUninit::uninit();
-        if libc::pthread_getattr_np(libc::pthread_self(), attr.as_mut_ptr()) != 0 {
-            return None;
-        }
-        let mut attr = attr.assume_init();
-        let mut low = std::ptr::null_mut();
-        let mut size = 0;
-        let result = libc::pthread_attr_getstack(&attr, &mut low, &mut size);
-        libc::pthread_attr_destroy(&mut attr);
-        if result != 0 {
-            return None;
-        }
-        (low.addr(), size)
-    };
-    (size != 0).then_some((low, low.checked_add(size)?))
-}
-
-#[cfg(all(target_os = "linux", target_env = "musl"))]
-fn main_stack_bounds() -> Option<(usize, usize)> {
-    // musl's pthread_getattr_np reports only the currently mapped main
-    // stack. Linux grows this mapping toward the preceding VMA.
-    let origin = MAIN_STACK_ORIGIN.get();
-    let maps = std::fs::read("/proc/self/maps").ok()?;
-    let mut previous_end = 0usize;
-    for line in maps.split(|&byte| byte == b'\n') {
-        let range = std::str::from_utf8(line.split(|&byte| byte == b' ').next()?).ok()?;
-        let (low, high) = range.split_once('-')?;
-        let low = usize::from_str_radix(low, 16).ok()?;
-        let high = usize::from_str_radix(high, 16).ok()?;
-        if (low..high).contains(&origin) {
-            let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-            let gap = usize::try_from(page).ok()?.saturating_mul(256);
-            return Some((previous_end.saturating_add(gap).min(low), high));
-        }
-        previous_end = high;
-    }
-    None
-}
-
-#[cold]
-fn update_stack_budget(soft: libc::rlim_t) {
-    if MAIN_STACK_ORIGIN.get() == 0 {
-        return;
-    }
-    #[cfg(all(target_os = "linux", target_env = "musl"))]
-    let bounds = main_stack_bounds().or_else(thread_stack_bounds);
-    #[cfg(not(all(target_os = "linux", target_env = "musl")))]
-    let bounds = thread_stack_bounds();
-    let limit = if soft == libc::RLIM_INFINITY {
-        usize::MAX
-    } else {
-        soft as usize
-    };
-    let floor = bounds.map_or(usize::MAX, |(low, high)| guarded_floor(low, high, limit));
-    STACK_FLOOR.set(floor);
-}
-
-#[cold]
-fn initial_stack_floor() -> usize {
-    if MAIN_STACK_ORIGIN.get() == 0 {
-        let floor = thread_stack_bounds().map_or(usize::MAX, |(low, high)| {
-            guarded_floor(low, high, usize::MAX)
-        });
-        STACK_FLOOR.set(floor);
-    } else {
-        let mut limit = std::mem::MaybeUninit::uninit();
-        let soft = if unsafe { libc::getrlimit(libc::RLIMIT_STACK, limit.as_mut_ptr()) } == 0 {
-            unsafe { limit.assume_init() }.rlim_cur
-        } else {
-            libc::RLIM_INFINITY
-        };
-        update_stack_budget(soft);
-    }
-    STACK_FLOOR.get()
-}
-
-fn stack_budget_exceeded() -> bool {
-    let marker = 0u8;
-    stack_budget_exceeded_at(std::ptr::from_ref(&marker).addr())
-}
-
-#[inline]
-fn stack_budget_exceeded_at(here: usize) -> bool {
-    let floor = STACK_FLOOR.get();
-    here <= if floor == 0 {
-        initial_stack_floor()
-    } else {
-        floor
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn stack_limit_respects_the_allocation_and_soft_limit() {
-    const MIB: usize = 1024 * 1024;
-    let reserve = MIB / 4;
-    assert_eq!(
-        guarded_floor(15 * MIB, 16 * MIB, 8 * MIB),
-        15 * MIB + reserve
-    );
-    assert_eq!(guarded_floor(8 * MIB, 16 * MIB, MIB), 15 * MIB + reserve);
-    assert_eq!(
-        guarded_floor(2 * MIB, 32 * MIB, 16 * MIB),
-        16 * MIB + reserve
-    );
-}
-
-#[cfg(test)]
-#[test]
-fn command_and_expansion_check_the_active_stack() {
-    let mut session = Session::default();
-    let statements = parser::session_source("{ value=ran; } 2>&1", true, &session).unwrap();
-    let status_word = word::Word::Expanded(
-        vec![
-            word::Part::Text("status=".to_owned()),
-            word::Part::Parameter {
-                name: "?".into(),
-                quoted: true,
-            },
-        ]
-        .into(),
-    );
-    let _guard = ScopedCell::enter(&STACK_FLOOR, usize::MAX);
-    assert_eq!(
-        execute_program(&mut session, statements, 0, false),
-        Flow::Unwind(1)
-    );
-    assert!(parser::check_expansion_stack().is_err());
-    assert!(session.get("value").is_none());
-    let captured = std::cell::Cell::new(None);
-    let mut expansion = expansion::Expansion::new(&mut session, 3, &captured);
-    assert_eq!(expansion.scalar(status_word).unwrap(), "status=3");
-}
-
-#[cfg(test)]
-#[test]
-fn recursion_guard_uses_the_worker_stack_bounds() {
-    std::thread::Builder::new()
-        .stack_size(512 * 1024)
-        .spawn(|| {
-            let marker = 0u8;
-            let here = std::ptr::from_ref(&marker).addr();
-            let (low, high) = thread_stack_bounds().unwrap();
-            let floor = guarded_floor(low, high, usize::MAX);
-            // An OS can reuse a larger cached thread stack. Test the actual
-            // boundary, including both sides, rather than the requested size.
-            assert!(floor > 0 && floor < here);
-            assert!(!stack_budget_exceeded());
-            assert!(stack_budget_exceeded_at(floor));
-            assert!(!stack_budget_exceeded_at(floor + 1));
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-}
-
 fn main() -> ExitCode {
     execute::fd::restore_standard_at_exec();
     traps::enter_process();
-    let marker = 0u8;
-    MAIN_STACK_ORIGIN.set(std::ptr::from_ref(&marker).addr());
+    stack::enter_main();
     invoke(std::env::args_os(), None).into()
 }
 
@@ -561,6 +379,7 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
     }
     let initial = match startup::initialize(session, &invocation, &env) {
         Flow::Unwind(status)
+        | Flow::NextInput(status)
         | Flow::Discard(status)
         | Flow::CompoundRedirect(status)
         | Flow::Continue(status) => status,
@@ -630,6 +449,7 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
     let code = match flow {
         Flow::Unwind(s)
         | Flow::CompoundRedirect(s)
+        | Flow::NextInput(s)
         | Flow::Discard(s)
         | Flow::Continue(s)
         | Flow::Exit(s)

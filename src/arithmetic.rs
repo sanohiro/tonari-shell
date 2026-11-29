@@ -37,6 +37,16 @@ impl Failure {
         }
     }
 
+    pub(crate) fn word_error(self, expression: &str, session: &Session) -> crate::expansion::Error {
+        let (text, message) = match self {
+            Self::Message(message) => (None, message),
+            Self::Value(value, message) => (Some(value), message),
+            other => return other.error(expression, session, true),
+        };
+        crate::expansion::Error::arithmetic_word(message, session)
+            .in_expression(text.as_deref().unwrap_or(expression).trim())
+    }
+
     pub(crate) fn error(
         self,
         expression: &str,

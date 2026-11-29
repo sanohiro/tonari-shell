@@ -28,6 +28,11 @@ fn run_statements<'a>(
     replace_last: bool,
     literals: &mut [Option<Box<execute::PreparedCommand>>],
 ) -> Flow {
+    if crate::stack::needs_segment() {
+        return crate::stack::on_segment(|| {
+            run_statements(session, iter, status, replace_last, literals)
+        });
+    }
     let mut literals = literals.iter_mut();
     let mut statements = iter.peekable();
     while let Some(statement) = statements.next() {
@@ -157,6 +162,7 @@ fn reports_failure(command: &Command) -> bool {
         Command::LiteralAssignment(..)
         | Command::Scalar(_)
         | Command::Subshell(_)
+        | Command::Function { .. }
         | Command::Test(_)
         | Command::Arithmetic(_) => true,
         _ => false,
@@ -351,6 +357,7 @@ fn execution_error(error: std::io::Error) -> Flow {
 
 fn single_status(session: &mut Session, flow: &Flow) {
     if let Flow::Discard(code)
+    | Flow::NextInput(code)
     | Flow::Unwind(code)
     | Flow::Continue(code)
     | Flow::Exit(code)
@@ -798,7 +805,7 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
                 if let Some(reason) = posix_function_error(&name) {
                     diagnostic!("{name}: {reason}");
                     return if session.interactive {
-                        Flow::Continue(2)
+                        Flow::NextInput(1)
                     } else {
                         Flow::Exit(2)
                     };

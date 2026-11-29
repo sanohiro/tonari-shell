@@ -40,6 +40,8 @@ pub enum Flow {
     Continue(u8),
     CompoundRedirect(u8),
     Discard(u8),
+    // Skip the rest of this reader unit independently of errexit.
+    NextInput(u8),
     // Abort nested shell input through to the outer reader.
     Unwind(u8),
     Exit(u8),
@@ -49,12 +51,20 @@ pub enum Flow {
 }
 
 impl Flow {
+    pub(crate) fn finish_input_unit(self) -> Self {
+        match self {
+            Self::Discard(code) | Self::NextInput(code) => Self::Continue(code),
+            other => other,
+        }
+    }
+
     pub(crate) fn child_status(self) -> u8 {
         match self {
             Self::Continue(code)
             | Self::CompoundRedirect(code)
             | Self::Exit(code)
             | Self::Return(code)
+            | Self::NextInput(code)
             | Self::Discard(code)
             | Self::Unwind(code) => code,
             Self::Break(_, code) => code,
@@ -1555,6 +1565,7 @@ pub fn run_pipeline(
                         return Ok(Stage::Status(code));
                     }
                     Flow::Exit(code)
+                    | Flow::NextInput(code)
                     | Flow::Discard(code)
                     | Flow::Unwind(code)
                     | Flow::Return(code) => code,

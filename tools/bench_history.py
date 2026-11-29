@@ -52,7 +52,24 @@ def terminal(shell, home, bindir, rc=None, prompt=NEW_PROMPT):
         os.waitpid(pid, 0)
 
 
+def local_hint(shell, home, bindir, action):
+    line = b"query-longer-visible" if action == "Local oldest" else b"newest-recent-visible"
+    with terminal(shell, home, bindir, home / "rc", prompt=PROMPT) as fd:
+        def measure(keys, end):
+            start = time.perf_counter_ns()
+            os.write(fd, keys)
+            read_until(fd, b"\x1b[2m" + line[end:] + b"\x1b[0m")
+            return (time.perf_counter_ns() - start) / 1e6
+
+        first = measure(line[:3], 3)
+        refinements = [measure(line[i:i + 1], i + 1) for i in range(3, 9)]
+        repeat = measure(b"\x0c", 9)
+        return [first, statistics.median(refinements), repeat]
+
+
 def sample(shell, home, bindir, action, count):
+    if action in ("Local oldest", "Local newest"):
+        return local_hint(shell, home, bindir, action)
     with terminal(shell, home, bindir) as fd:
         if action == "Hint":
             start = time.perf_counter_ns()
@@ -124,9 +141,14 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--bursts", action="store_true", help="include typeahead, paste and search cancellation")
     mode.add_argument("--escaped", action="store_true", help="measure escaped queries and plain Ctrl-R controls")
+    mode.add_argument("--local-hints", action="store_true", help="measure refinements over imported plain history")
     parser.add_argument("--runs", type=int, default=30)
-    parser.add_argument("--entries", type=int, nargs="+", default=[0, 1000, 100000])
+    parser.add_argument("--entries", type=int, nargs="+")
     args = parser.parse_args()
+    if args.entries is None:
+        args.entries = [8192, 16384, 32768] if args.local_hints else [0, 1000, 100000]
+    if args.local_hints and min(args.entries) < 2:
+        parser.error("local hint controls require at least two entries")
     if args.runs < 1 or min(args.entries) < 0:
         parser.error("expected positive runs and nonnegative entry counts")
     shells = [str(p.resolve()) for p in args.shell]
@@ -139,6 +161,19 @@ def main():
         jobs = []
         for count in args.entries:
             home = root / str(count)
+            if args.local_hints:
+                home.mkdir()
+                plain = home / "history"
+                with plain.open("w") as output:
+                    output.write("query-longer-visible\n")
+                    for i in range(count - 2):
+                        output.write(f": cmd-{i:07d}\n")
+                    output.write("newest-recent-visible\n")
+                (home / "rc").write_text(f'PS1="tonari$ "\nHISTFILE="$HOME/history"\nHISTSIZE={count}\n')
+                for action in ("Local oldest", "Local newest"):
+                    for shell in shells:
+                        jobs.append((shell, count, action, home, plain, 0))
+                continue
             journal = home / ".local/state/tonari/history"
             journal.parent.mkdir(parents=True)
             with journal.open("wb") as output:
@@ -168,6 +203,8 @@ def main():
                     samples[job].append(elapsed)
         print("entries action shell | first key | next key | both (median/p95 ms)")
         print("Hint rows show the complete first key to visible suggestion interval.")
+        if args.local_hints:
+            print("Local rows show the first hint, the median of six single-key refinements, and Ctrl-L redraw.")
         if args.escaped:
             print("Escaped hint reports prefix echo and visible suggestion, both from input.")
         for (shell, count, action, *_), values in samples.items():

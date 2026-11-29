@@ -172,7 +172,7 @@ impl Limit {
             Err(io::Error::last_os_error())
         } else {
             if resource == libc::RLIMIT_STACK {
-                crate::update_stack_budget(values.rlim_cur);
+                crate::stack::update_stack_budget(values.rlim_cur);
             }
             Ok(())
         }

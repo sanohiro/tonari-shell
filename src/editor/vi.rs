@@ -108,6 +108,10 @@ fn replace_chars(
 }
 
 impl State {
+    pub(super) fn is_count_key(&self, action: Action, key: u8) -> bool {
+        action == Action::ViDigit || (action == Action::Home && key == b'0' && self.count != 0)
+    }
+
     pub(super) fn take_count(&mut self) -> usize {
         std::mem::take(&mut self.count)
     }
@@ -153,7 +157,7 @@ impl State {
         undo: &mut Undo,
     ) -> Option<bool> {
         use Action::*;
-        if action == ViDigit || (action == Home && first == b'0' && self.count != 0) {
+        if self.is_count_key(action, first) {
             if first.is_ascii_digit() {
                 self.count = self
                     .count
@@ -162,7 +166,8 @@ impl State {
             }
             return Some(false);
         }
-        if self.operator.is_none() && matches!(action, Up | Down | ViFetch) {
+        if self.operator.is_none() && matches!(action, Up | Down | PrefixUp | PrefixDown | ViFetch)
+        {
             return None;
         }
         let count = self.take_count().max(1);

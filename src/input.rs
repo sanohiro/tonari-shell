@@ -102,15 +102,10 @@ pub fn file_script(
         // This regular script starts at offset zero. Read one byte beyond
         // the advertised length so a changed file still takes the stream path.
         let len = meta.len() as usize;
-        let mut small = [0; 4096];
-        let mut large;
-        let bytes = if len < small.len() {
-            &mut small[..=len]
-        } else {
-            large = vec![0; len + 1];
-            &mut large[..]
-        };
-        if let Ok(n) = file.read_at(bytes, 0)
+        // The text stays borrowed while the sourced file runs. A buffer sized
+        // for the file avoids retaining a fixed stack array in every caller.
+        let mut bytes = vec![0; len + 1];
+        if let Ok(n) = file.read_at(&mut bytes, 0)
             && n == len
             && len != 0
         {
@@ -141,9 +136,8 @@ pub fn file_script(
         } else {
             let result = execute_program(session, program, status, false);
             session.command_number += usize::from(session.source_depth == 0);
-            match result {
+            match result.finish_input_unit() {
                 Flow::Unwind(code) if session.source_depth == 0 => Flow::Continue(code),
-                Flow::Discard(code) => Flow::Continue(code),
                 flow => flow,
             }
         };
@@ -808,9 +802,9 @@ fn run(
                 if session.onecmd && session.source_depth == 0 && session.function_depth == 0 {
                     return flow;
                 }
-                match flow {
+                match flow.finish_input_unit() {
                     Flow::Unwind(code) if session.source_depth == 0 => state.record(code),
-                    Flow::Discard(code) | Flow::Continue(code) => state.record(code),
+                    Flow::Continue(code) => state.record(code),
                     other => return other,
                 }
             }
@@ -848,10 +842,7 @@ pub fn text(
         } else {
             let result = execute_program(session, program, status, tail);
             session.command_number += usize::from(tail && !session.interactive);
-            match result {
-                Flow::Discard(code) => Flow::Continue(code),
-                flow => flow,
-            }
+            result.finish_input_unit()
         };
     }
     let mut start = 0;
@@ -999,8 +990,8 @@ pub fn text(
                 if remember {
                     session.finish_history_line();
                 }
-                match flow {
-                    Flow::Discard(code) | Flow::Continue(code) => state.record(code),
+                match flow.finish_input_unit() {
+                    Flow::Continue(code) => state.record(code),
                     other => return other,
                 }
             }

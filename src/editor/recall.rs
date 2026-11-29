@@ -106,28 +106,30 @@ impl Recall {
         let next = match self.filter.as_mut() {
             Some(matches) if self.cursor != 0 => {
                 if older {
-                    if matches.position == matches.rows.len() && !matches.exhausted {
+                    let target = matches.position.saturating_add(steps);
+                    if target > matches.rows.len() && !matches.exhausted {
                         let prefix = &self.draft[..self.cursor];
-                        match lines[..self.index]
-                            .iter()
-                            .rposition(|line| line.starts_with(prefix))
-                        {
-                            Some(i) => matches.rows.push(i),
-                            None => matches.exhausted = true,
+                        let start = matches.rows.last().copied().unwrap_or(end);
+                        for (i, line) in lines[..start].iter().enumerate().rev() {
+                            if line.starts_with(prefix)
+                                && matches.rows.last().is_none_or(|&last| lines[last] != *line)
+                            {
+                                matches.rows.push(i);
+                                if matches.rows.len() == target {
+                                    break;
+                                }
+                            }
                         }
+                        matches.exhausted = matches.rows.len() < target;
                     }
-                    let Some(&i) = matches.rows.get(matches.position) else {
-                        return;
-                    };
-                    matches.position += 1;
-                    i
+                    matches.position = target.min(matches.rows.len());
                 } else {
-                    matches.position = matches.position.saturating_sub(1);
-                    matches
-                        .position
-                        .checked_sub(1)
-                        .map_or(end, |pos| matches.rows[pos])
+                    matches.position = matches.position.saturating_sub(steps);
                 }
+                matches
+                    .position
+                    .checked_sub(1)
+                    .map_or(end, |i| matches.rows[i])
             }
             _ if action == FirstHistory => 0,
             _ if action == LastHistory => end,

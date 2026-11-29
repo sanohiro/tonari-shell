@@ -436,6 +436,7 @@ pub(super) fn interactive_loop(
                     };
                     status = match flow {
                         Flow::Unwind(s)
+                        | Flow::NextInput(s)
                         | Flow::Discard(s)
                         | Flow::Continue(s)
                         | Flow::Return(s)

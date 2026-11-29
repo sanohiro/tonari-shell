@@ -226,12 +226,6 @@ impl Session {
         if name == "HISTSIZE" {
             self.history_capacity = Some(usize::MAX);
         }
-        if name == "BASH_COMPAT" {
-            self.apply_compat("");
-        }
-        if name == "POSIXLY_CORRECT" {
-            self.apply_posix_mode(false);
-        }
         if name == "COMP_WORDBREAKS" {
             self.word_breaks_unset = true;
         }
@@ -243,12 +237,6 @@ impl Session {
         }
         if name == "FUNCNAME" {
             self.funcname_unset = true;
-        }
-        if matches!(name, "IGNOREEOF" | "ignoreeof") {
-            self.set_eof_variable(None);
-        }
-        if name == "GLOBIGNORE" {
-            self.shopt.glob.set_ignore(None);
         }
         if name == "OPTIND" {
             self.opt_offset = 0;
@@ -277,18 +265,7 @@ impl Session {
             {
                 self.opt_offset = offset;
             }
-            if name == "BASH_COMPAT" {
-                self.apply_compat(self.get(name).as_deref().unwrap_or(""));
-            }
-            if name == "POSIXLY_CORRECT" {
-                self.apply_posix_mode(self.get(name).is_some());
-            }
-            if matches!(name, "IGNOREEOF" | "ignoreeof") {
-                self.set_eof_variable(self.get(name).as_deref());
-            }
-            if name == "GLOBIGNORE" {
-                self.shopt.glob.set_ignore(self.get(name).as_deref());
-            }
+            self.refresh_binding_setting(name);
             return;
         }
         let declared =
@@ -307,6 +284,7 @@ impl Session {
                 ..Variable::default()
             },
         );
+        self.refresh_binding_setting(name);
     }
 
     pub fn unset(&mut self, args: &[String], marked: &[usize]) -> crate::Flow {
@@ -418,6 +396,7 @@ impl Session {
                     }
                     if !self.is_associative(base) {
                         self.replace_array(base, Vec::new());
+                        self.refresh_binding_setting(base);
                         continue;
                     }
                 }

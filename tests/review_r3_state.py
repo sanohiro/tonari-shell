@@ -68,6 +68,33 @@ CASES = {
     "subshell-counter": 'BASH_SUBSHELL=5; (echo "$BASH_SUBSHELL"); echo "$BASH_SUBSHELL"; unset BASH_SUBSHELL; BASH_SUBSHELL=9; (echo "$BASH_SUBSHELL")',
     "clock-assignment": 'BASHPID=4242; [[ $BASHPID == $$ ]]; echo "$?"; unset BASHPID; BASHPID=word; echo "$BASHPID"',
     "option-restore": 'BASH_COMPAT=4.2; g(){ unset BASH_COMPAT; }; f(){ local BASH_COMPAT=4.3; g; shopt -p compat42 compat43; }; f',
+    "glob-binding": """
+        cd patterns
+        declare -a GLOBIGNORE=('*.o')
+        show(){ echo *; }
+        show
+        f(){ local GLOBIGNORE='*.c'; declare -ga GLOBIGNORE=('*.h'); show; }
+        f; show
+        declare -n filter=GLOBIGNORE
+        filter=('*.c'); show
+        unset 'GLOBIGNORE[0]'; show
+        GLOBIGNORE=('*.o'); GLOBIGNORE=(''); show
+        GLOBIGNORE=(); show
+        unset GLOBIGNORE
+        declare -A GLOBIGNORE=([0]='*.o'); show
+        GLOBIGNORE[0]='*.h'; show
+        unset 'GLOBIGNORE[0]'; show
+        unset GLOBIGNORE
+        pattern='*.o'; declare -n GLOBIGNORE=pattern
+        scoped(){ local pattern='*.c'; local GLOBIGNORE='*.h'; show; }
+        scoped; show""",
+    "option-binding": """
+        declare -a IGNOREEOF=([2]=3)
+        f(){ local IGNOREEOF; shopt -po ignoreeof; }
+        shopt -po ignoreeof; f; shopt -po ignoreeof
+        declare -a POSIXLY_CORRECT=()
+        shopt -po posix; unset POSIXLY_CORRECT; shopt -po posix
+        BASH_COMPAT=42; declare -a BASH_COMPAT; shopt -p compat42""",
     "array-path-element": 'hash ls; PATH[0]=/usr/bin; hash -t ls 2>/dev/null; echo $?; command -v ls; echo $?',
     "help-wrappers": 'builtin --help >/dev/null; echo $?; command --help >/dev/null; echo $?; builtin let --help >/dev/null; echo "$?:${help-u}"',
     "initial-pipeline": 'declare -p PIPESTATUS 2>/dev/null; echo $?; declare -p PIPESTATUS',
@@ -134,6 +161,10 @@ def main():
         root = Path(folder)
         (root / "local.sh").write_text("local v=inside\n")
         (root / "rows").write_text("one two\nnext\n")
+        patterns = root / "patterns"
+        patterns.mkdir()
+        for name in (".config", "main.c", "main.h", "main.o"):
+            (patterns / name).touch()
         env = dict(HOME=folder, TMPDIR=folder, HISTFILE="/dev/null", PATH="/usr/bin:/bin",
                    TERM="dumb", LC_CTYPE="C", LC_COLLATE="C", LC_MESSAGES="C", LANG="C", IMPORTED="base")
         def execute(shell, source):
@@ -152,6 +183,12 @@ def main():
                 continue
             assert (result.returncode, result.stdout) == (reference.returncode, reference.stdout), (
                 name, reference.stdout, result.stdout, result.stderr)
+        # Removing the filter through a reference must also expose the file.
+        # GNU Bash 5.3.20 leaves the old pattern active after clearing index zero.
+        indirect = execute(current, """cd patterns; GLOBIGNORE=('*.o')
+            declare -n filter=GLOBIGNORE; unset 'filter[0]'
+            echo "${GLOBIGNORE[0]-absent}"; echo *""")
+        assert (indirect.returncode, indirect.stdout) == (0, b"absent\nmain.c main.h main.o\n"), indirect
         for shell in (current, bash):
             for fd in (0, 7):
                 probe = execute(shell, f"read -u{fd} bad-name {fd}<&-")
@@ -207,6 +244,11 @@ def main():
                         f'for ((i=0;i<{n};i++)); do printf -v "v$i" %s "$i"; done; '
                         'a=outer; for ((j=0;j<100;j++)); do x=$(printf -v "a[0]" %s inner); done; '
                         'echo "$a:$x"', b"outer:\n")
+            for name in ("filter", "GLOBIGNORE"):
+                measure(f"local-{name}", 2000,
+                        f"{name}='*.o'; f(){{ local {name}='*.h'; }}; "
+                        f'for ((i=0;i<2000;i++)); do f; done; echo "${name}"',
+                        b"*.o\n")
 
 
 if __name__ == "__main__":
