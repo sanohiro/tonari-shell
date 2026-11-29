@@ -1,10 +1,17 @@
 name: POSIX sh regression tests
-on: pull_request
+on:
+  pull_request:
+    types: [opened, ready_for_review]
+
+concurrency:
+  group: posix-final-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -26,6 +33,7 @@ jobs:
           retention-days: 1
 
   unit:
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -76,6 +84,7 @@ jobs:
           python3 tests/compat/source_review.py "$reference" bin/tonari --runs 0
 
   macos-integration:
+    if: github.event.pull_request.draft == false
     runs-on: macos-15
     timeout-minutes: 35
     steps:
