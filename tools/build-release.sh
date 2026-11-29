@@ -81,7 +81,7 @@ eval 'f() { local v=$1; printf -v out "%s" "${v##*/}"; }'
 for ((i=0;i<64;i++)); do f dir/base; done
 TRAINING
     "$profiler" merge -o "$profile_work/workload.profdata" "$profile_work"/*.profraw
-    RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Cprofile-use=$profile_work/workload.profdata"
+    RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Cllvm-args=--pgso-lwss-only=false -Cllvm-args=--pgso-cold-code-only-for-instr-pgo=false -Cprofile-use=$profile_work/workload.profdata"
 fi
 case "$host" in
     aarch64-apple-darwin)
