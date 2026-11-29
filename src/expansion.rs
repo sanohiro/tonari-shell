@@ -602,9 +602,7 @@ impl<'a> Expansion<'a> {
             let text = if expression.contains('[') {
                 let (keys, tail) =
                     crate::parser::with_subscript_aliases(self.session, expression, || {
-                        crate::parser::arithmetic_segments(expression, |name| {
-                            self.session.is_associative(name)
-                        })
+                        crate::parser::arithmetic_segments(expression, self.session)
                     })
                     .map_err(|e| e.message())?;
                 if keys.is_empty() {
