@@ -21,7 +21,7 @@
 
 対話中に `gti log -- "a b"` のような単純なコマンドを入力して名前が見つからず、隣り合う2文字の入れ替えで `git` だけが見つかると、次のプロンプトに訂正後の行が薄く表示されます。→ で編集行に取り込み、Enter で実行します。候補が見えているだけなら Enter は空行です。文字入力や履歴操作で候補を消せます。`TONARI_COMMAND_CORRECTION=0` で無効にできます。
 
-`command_not_found_handle` を定義しているときは、その関数が処理します。Pay Respects の標準設定でも同様です。Tonari の候補と Pay Respects の手動コマンド `f` を併用する場合は、`~/.bashrc` で `eval "$(pay-respects bash --alias --nocnf)"` を使えます。[Pay Respects の設定](https://github.com/iffse/pay-respects#how-to-pay-respects)
+`command_not_found_handle` を定義しているときは、その関数が処理します。Pay Respects の標準設定でも同様です。Tonari の候補と Pay Respects の手動コマンド `f` を併用する場合は、`~/.bashrc` で `eval "$(pay-respects bash --alias --nocnf)"` を使えます。標準設定から切り替えるときは既存の初期化行を置き換えて、新しいシェルを開きます。[Pay Respects の設定](https://github.com/iffse/pay-respects#how-to-pay-respects)
 
 既定では、`$XDG_STATE_HOME/tonari` または `~/.local/state/tonari` に保存した履歴をセッション間で共有します。`HISTFILE` に別のファイル名を指定すると、独立したプレーンテキストの履歴を使います。
 

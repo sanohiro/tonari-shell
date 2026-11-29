@@ -21,7 +21,7 @@ Completion lists mark directories with `/` and executables, shell builtins, func
 
 When a simple command such as `gti log -- "a b"` fails lookup and swapping adjacent letters identifies only `git`, the next blank prompt shows the corrected line in dim text. Press Right to edit it, then Enter to run it. Enter alone submits an empty line. Typing or recalling history dismisses the offer. Set `TONARI_COMMAND_CORRECTION=0` to disable it.
 
-An installed `command_not_found_handle` takes precedence, including the default Pay Respects handler. To use Tonari’s hint alongside the manual Pay Respects `f` command, put `eval "$(pay-respects bash --alias --nocnf)"` in `~/.bashrc`. [Pay Respects configuration](https://github.com/iffse/pay-respects#how-to-pay-respects)
+An installed `command_not_found_handle` takes precedence, including the default Pay Respects handler. To use Tonari’s hint alongside the manual Pay Respects `f` command, put `eval "$(pay-respects bash --alias --nocnf)"` in `~/.bashrc`. When switching from the default integration, replace its initialization line and open a fresh shell. [Pay Respects configuration](https://github.com/iffse/pay-respects#how-to-pay-respects)
 
 With the default history setting, Tonari shares its journal across sessions under `$XDG_STATE_HOME/tonari` or `~/.local/state/tonari`. An explicit alternative `HISTFILE` selects a separate plain history file.
 

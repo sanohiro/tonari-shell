@@ -1,5 +1,40 @@
 # Startup and execution / 起動と実行性能
 
+<a id="completion-display-correction"></a>
+
+## 2026-11-30 · Completion lists and command correction / 補完一覧とコマンド名訂正
+
+Native Apple M1, macOS 27.2.1, local filesystem, warm caches, fresh PTYs with identical RC, PATH and history settings. Each cell shows median / p95 milliseconds to verified PTY output. Three warm-ups preceded 31 interleaved samples per executable. The base was `a7181b05`. The first working Rust 1.96.1 release classified all picker rows up front and synchronously probed swapped names after drawing the prompt. The optimized implementation at `02a3b05` classified visible rows on demand and ran filesystem probes against an owned snapshot with a 16 ms display budget. The later change to the default palette does not affect these `NO_COLOR=1` fixtures. GNU Bash 5.3.20 used `visible-stats on`. [PTY driver](../tools/bench_completion_display.py)
+
+| Operation | Base | First working | Optimized | Bash |
+|---|---:|---:|---:|---:|
+| Missing command Enter to next prompt | 0.743 / 0.814 | 0.719 / 0.841 | 0.724 / 0.779 | 0.934 / 0.961 |
+| Enter to verified corrected line | — | 0.843 / 0.984 | 0.891 / 0.942 | — |
+| Enter plus queued character to visible character | 0.671 / 0.765 | 0.667 / 0.813 | 0.671 / 0.718 | 0.786 / 0.871 |
+| Character typed during injected 100 ms candidate stat | — | 102.807 / 110.515 | 1.515 / 1.546 | — |
+| Second Tab to first eight rows of 4,096 files | 1.705 / 1.801 | 12.508 / 12.877 | 1.729 / 1.802 | — |
+| Alt-? through last filename, 4,096 files | 2.379 / 2.458 | 11.229 / 11.881 | 13.238 / 13.358 | 98.526 / 99.003 |
+
+The listing includes one executable per four regular filenames. Filtering checks raw names and caches classification for rows visited in the picker. Alt-? prints every row and pays for each executable check. With both color and extra marks off, the independent review measured 2.116 ms median for a 4,096-file listing against 2.079 ms on the original binary. The delayed-stat trial sends the key only after the slow call starts and also checks for a stale hint after the call returns. A separate series keeps those deliberate pauses out of ordinary latency measurements. Release executable sizes were 2,528,064 / 2,544,608 / 2,561,152 bytes for base / first / optimized with the host Rust toolchain.
+
+最初の実装は4,096件すべての実行属性を調べてから一覧を表示した。最初の8件だけ確認し、次に表示した行を追加で調べると、一覧待ちの中央値は 12.508 ms から 1.729 ms に短縮した。全件を出す Alt-? は表示する全件の属性を確認するため、印のない旧版より時間がかかる。コマンド訂正では、一つの照会に 100 ms かかる条件で次の入力の p95 を 110.515 ms から 1.546 ms に短縮した。通常の失敗は短く、GNU Bash との差はサブミリ秒である。
+
+```sh
+python3 tools/bench_completion_display.py "$first" "$candidate" --base "$base" --bash "$bash53" --runs 31 --delay-stat
+python3 tools/bench_completion_display.py "$shipping_candidate" --base "$shipping_base" --bash "$bash53" --runs 21
+python3 tools/bench_startup.py "$shipping_base" "$shipping_candidate" --bash "$bash53" --runs 21
+```
+
+In a second series using independently trained macOS distribution binaries at `a7181b05` and `02a3b05`, median / p95 startup to the clean prompt was 3.085 / 3.192 ms at base, 2.835 / 2.920 ms with the feature, and 7.785 / 7.904 ms in Bash. First-key echo was 0.041 / 0.050, 0.041 / 0.043 and 0.040 / 0.053 ms respectively. Missing-command Enter through the next queued key was 0.689 / 0.764, 0.679 / 0.742 and 0.776 / 0.935 ms. The candidate displayed a verified correction in 0.896 / 0.972 ms. Prompt and key endpoints are the controlling PTY, excluding terminal-emulator painting. [Startup fixture](../tools/bench_startup.py)
+
+Pay Respects v0.9.0 used its unmodified generated Bash integration in all three distribution/reference PTYs, with the same private PATH, real Git repository, and Bash 5.3.20 available to its helper. In a temporary PATH containing an executable `tncheck`, enter `tnchekc cnf` after `eval "$(pay-respects bash --alias)"`. Its handler opens the Pay Respects picker. Confirm and verify the helper received `cnf` exactly once. Repeat in a fresh shell with `eval "$(pay-respects bash --alias --nocnf)"` and `tnchekc nocnf`; in Tonari, wait for the native hint and type `f`. The picker offers the command from the actual failed history entry. Both modes also corrected `git statsu` via `f`. With five trials per mode, initialization medians for base / candidate / Bash were 5.16 / 5.25 / 5.86 ms. First handler picker medians were 8.64 / 8.50 / 8.70 ms, and confirmation through verified output and prompt took 84.24 / 79.86 / 86.20 ms. Manual `f` through the picker after a typo in `--nocnf` mode took 15.91 / 16.18 / 16.30 ms. Package, AI and multiplexer lookups were disabled in this fixture. [Upstream release](https://github.com/iffse/pay-respects/releases/tag/v0.9.0)
+
+Pay Respects の標準ハンドラーを登録した場合は同ツールの一覧から確定し、一度だけ実行された。`--nocnf` では Tonari の薄い訂正を表示した後で `f` と入力しても、Pay Respects は失敗した元の行を参照できた。`git statsu` のようにコマンドが起動した後のエラーでも `f` による訂正が通った。
+
+With the native macOS distribution profile, the executable grew from 1,998,672 bytes at `a7181b05` to 2,015,232 at `710db65` (+16,560), crossing the maintenance guideline by 15,232 bytes. Machine code (`__TEXT,__text`) grew from 1,797,492 to 1,818,724 bytes (+21,232). The change distinguishes command, directory and file candidates in the picker and offers corrections for swapped letters after a failed lookup while keeping typing responsive on slow filesystems. `otool -L` showed only libSystem. Linux arm64 and x86-64 musl builds passed the static PIE and shared dependency checks and 11 focused terminal tests each. Linux x86-64 ran under translation on Apple silicon. Native Linux x86-64 distribution size and timing are unmeasured.
+
+macOS arm64 配布版は 16,560 バイト増えて 2,015,232 バイトになり、維持目安を 15,232 バイト超えた。機械語部分は 21,232 バイト増えた。補完一覧で候補の種類を見分けられるようになり、コマンド名の隣接文字を打ち違えた場合も、遅いファイル照会の完了を待たずに次の入力を受け付ける。macOS のリンク先は libSystem のみ。Linux の両アーキテクチャで静的 PIE・共有依存なしの確認と各11件の端末試験が通った。Linux x86-64 の実機での配布サイズと速度は未計測。
+
 <a id="shared-expansion-and-input"></a>
 
 ## Shared expansion and interactive input / 展開処理の共有と対話入力
