@@ -551,6 +551,13 @@ impl Reader {
         if self.aliases.0.is_none() {
             return Ok(());
         }
+        self.expand_at(command_word, protected)
+    }
+
+    // Keep the empty-table check at grammar call sites. Tokenizing replacements
+    // and maintaining alias frames is shared by every grammar position.
+    #[inline(never)]
+    fn expand_at(&mut self, command_word: bool, protected: Option<&[&str]>) -> Result<(), Error> {
         let mut enabled = command_word;
         loop {
             let remaining = self.tokens.len();
