@@ -43,13 +43,17 @@ for word in '日本語' 'hello' '🚀'; do
 done
 # Match mixed-case package names and normalize paths from a configuration list.
 shopt -s nocasematch extglob
+total_bytes=0
 for entry in "${rows[@]}"; do
     package="Build-${entry}:Release"
     case $package in build-*[0-9]*:release) : ;; *) exit 1 ;; esac
+    bytes=${#entry}
+    ((total_bytes += bytes))
     path="cache//${entry}//objects"
     path=${path//\//_}
     package=${package//+([0-9])/n}
 done
+((total_bytes > 0)) || exit 1
 compgen -W 'help history hostname hash head' h >/dev/null
 export -p >/dev/null
 TRAINING
