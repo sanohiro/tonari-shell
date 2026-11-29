@@ -102,9 +102,9 @@ case "$host:$distribution" in
         fi
         ;;
 esac
-# Size-aware optimization is measured with native profile feedback on these targets.
+# Use the speed-optimized release profile for both the native trainer and the final link.
 if [ "$use_pgo" = yes ]; then
-    export CARGO_PROFILE_RELEASE_OPT_LEVEL=${CARGO_PROFILE_RELEASE_OPT_LEVEL:-s}
+    export CARGO_PROFILE_RELEASE_OPT_LEVEL=${CARGO_PROFILE_RELEASE_OPT_LEVEL:-2}
 fi
 # Use the same native flags and Cargo options for the trainer and release.
 # Each trainer and its counters are private to this invocation.

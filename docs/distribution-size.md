@@ -253,15 +253,15 @@ The array collector also reuses the field expansion implementation, and integer 
 
 ### Release profile and compatibility
 
-The source-only integration at `390bf32` saved 33,056 file bytes on hosted macOS and 48,448 on Linux with the old distribution compiler settings. Further builds separated source changes from the effects of LLVM optimization level, inline limits, outlining, and profile feedback. Using a short interpreter-only profile reduced Linux size to 2,148,792 bytes with `-Oz`, but loading a large script took 14.4% longer. The same trial took 34.3% longer on macOS. Including settings and function definitions in training improved the source workload. An extra set of independently timed string and pattern operations exposed a slowdown in dense substitution and case-insensitive matches. The release exercises case-insensitive package matching and path normalization, and batches adjacent literal replacements. The latter uses four direct writes before doubling a verified sequence, preserving short and sparse replacements. [Source-only integration](https://github.com/sanohiro/tonari-shell/actions/runs/46250077384) · [Compiler trials](https://github.com/sanohiro/tonari-shell/actions/runs/46250506019) · [Independent workloads](https://github.com/sanohiro/tonari-shell/actions/runs/46252859222)
+The source-only integration at `390bf32` saved 33,056 file bytes on hosted macOS and 48,448 on Linux with the old distribution compiler settings. Further builds separated source changes from the effects of LLVM optimization level, inline limits, outlining, and profile feedback. Using a short interpreter-only profile reduced Linux size to 2,148,792 bytes with `-Oz`, but loading a large script took 14.4% longer. The same trial took 34.3% longer on macOS. Including settings and function definitions in training improved the source workload. An extra set of independently timed string and pattern operations exposed a slowdown in dense substitution and case-insensitive matches. A training trial exercised case-insensitive package matching and path normalization. The shell batches adjacent literal replacements. The latter uses four direct writes before doubling a verified sequence, preserving short and sparse replacements. [Source-only integration](https://github.com/sanohiro/tonari-shell/actions/runs/46250077384) · [Compiler trials](https://github.com/sanohiro/tonari-shell/actions/runs/46250506019) · [Independent workloads](https://github.com/sanohiro/tonari-shell/actions/runs/46252859222)
 
 The independent review also covered parent state after captured `printf`, shell-owned array destinations in `compgen` and `wait`, exported nameref elements, the child's `_`, and here-document input and diagnostics. Regression tests check the actual parent working directory, PID slot, child environment, body bytes and diagnostic count. An alias can discard a diagnostic from a replaced input suffix, including a decoded backquote. Repeated speculative reads of 128 early-closed documents formerly produced 8,256 warnings. The selected read emits 128. The PGO trainer runs only at build time. The release build verifies its link dependencies and checks for leftover instrumentation. The training profile and linker map can be downloaded separately for reproduction. [Building and replaying the profile](guide.md#build-and-test)
 
-### Final native measurements
+### Size-oriented build with expanded training
 
-The final runtime is `5b0aa44`. [Native comparison](https://github.com/sanohiro/tonari-shell/actions/runs/46254018849) · [Held-out workloads](https://github.com/sanohiro/tonari-shell/actions/runs/46254021161)
+The measured runtime at optimization level `s` is `5b0aa44`. [Native comparison](https://github.com/sanohiro/tonari-shell/actions/runs/46254018849) · [Held-out workloads](https://github.com/sanohiro/tonari-shell/actions/runs/46254021161)
 
-| Bytes | M1 PR 62 | M1 PR 63 | Δ | Linux PR 62 | Linux PR 63 | Δ |
+| Bytes | M1 PR 62 | M1 -Os | Δ | Linux PR 62 | Linux -Os | Δ |
 |---|---:|---:|---:|---:|---:|---:|
 | File | 2,162,816 | 1,965,536 | -197,280 | 2,856,888 | 2,640,152 | -216,736 |
 | __text / .text | 1,976,312 | 1,773,332 | -202,980 | 2,593,714 | 2,396,155 | -197,559 |
@@ -274,7 +274,7 @@ The final runtime is `5b0aa44`. [Native comparison](https://github.com/sanohiro/
 
 Median/p95 in ms. The physical M1 run uses 41 interleaved samples per executable and 151 observations per label in the editor controls. The Linux suite uses 35 and 121. The single-key, IME, mid-insert and multiline rows end when the expected screen and caret are visible. Read times cover a running interpreter. The startup rows end at the first prompt.
 
-| Workload | M1 PR 62 | M1 PR 63 | Linux PR 62 | Linux PR 63 |
+| Workload | M1 PR 62 | M1 -Os | Linux PR 62 | Linux -Os |
 |---|---:|---:|---:|---:|
 | single-key | 0.044/0.131 | 0.058/0.141 | 0.052/0.082 | 0.051/0.068 |
 | mid-insert | 0.052/0.141 | 0.047/0.188 | 0.061/0.193 | 0.060/0.076 |
