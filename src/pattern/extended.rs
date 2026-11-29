@@ -19,11 +19,7 @@ enum Atom {
     Group(u8, Vec<Vec<Atom>>),
 }
 
-fn sequence<const PATHNAME: bool>(
-    source: &mut &str,
-    depth: usize,
-    extended: bool,
-) -> Option<Vec<Atom>> {
+fn sequence(source: &mut &str, depth: usize, extended: bool, pathname: bool) -> Option<Vec<Atom>> {
     let mut atoms = Vec::new();
     let mut literal_parens = 0usize;
     let last_close = std::cell::OnceCell::new();
@@ -57,7 +53,7 @@ fn sequence<const PATHNAME: bool>(
             }
             let mut alternatives = Vec::new();
             let closed = loop {
-                let Some(sequence) = sequence::<PATHNAME>(source, depth + 1, extended) else {
+                let Some(sequence) = sequence(source, depth + 1, extended, pathname) else {
                     break false;
                 };
                 alternatives.push(sequence);
@@ -74,7 +70,7 @@ fn sequence<const PATHNAME: bool>(
                 *source = "";
                 break;
             }
-            if !PATHNAME
+            if !pathname
                 && matches!(bytes[0], b'*' | b'+' | b'@')
                 && let [only] = alternatives.as_mut_slice()
                 && let [Atom::Group(inner, _)] = only.as_slice()
@@ -120,7 +116,7 @@ fn sequence<const PATHNAME: bool>(
                 .get_or_init(|| memchr::memrchr(b']', bytes).map(|i| bytes.len() - i))
                 .is_some_and(|distance| distance <= class.len())
             && let Some(end) = bracket::class_end(class)
-            && !(PATHNAME && class[..=end].contains(&b'/'))
+            && !(pathname && class[..=end].contains(&b'/'))
         {
             let len = end + 2;
             atoms.push(Atom::Class(
@@ -648,7 +644,7 @@ impl Pattern {
             }
         }
         let original = text;
-        let atoms = sequence::<PATHNAME>(&mut text, 0, extended)
+        let atoms = sequence(&mut text, 0, extended, PATHNAME)
             .unwrap_or_else(|| vec![Atom::Text(original.into())]);
         let mut variable = atoms
             .iter()
