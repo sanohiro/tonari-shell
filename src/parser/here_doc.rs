@@ -188,13 +188,13 @@ fn delimiter(chars: &mut Chars<'_>) -> Result<(String, bool), Error> {
 // surrounding word. Keep physical ranges only until the outer lexer returns.
 thread_local! {
     static INPUT: std::cell::Cell<Option<(usize, usize, bool)>> = const { std::cell::Cell::new(None) };
-    static RANGES: std::cell::RefCell<std::collections::BTreeMap<usize,usize>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    static RANGES: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
     static ANCESTORS: std::cell::RefCell<Vec<Pending>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(super) struct Scan {
     previous: Option<(usize, usize, bool)>,
-    ranges: Option<std::collections::BTreeMap<usize, usize>>,
+    ranges: Option<Vec<(usize, usize)>>,
 }
 impl Scan {
     pub(super) fn enter(source: &str, final_input: bool) -> Self {
@@ -234,15 +234,24 @@ impl Drop for Ancestors {
 }
 
 pub(super) fn preserve(body: &str) {
-    RANGES.with_borrow_mut(|ranges| ranges.insert(body.as_ptr().addr(), body.len()));
+    let start = body.as_ptr().addr();
+    RANGES.with_borrow_mut(
+        |ranges| match ranges.binary_search_by_key(&start, |&(at, _)| at) {
+            Ok(i) => ranges[i].1 = body.len(),
+            Err(i) => ranges.insert(i, (start, body.len())),
+        },
+    );
 }
 
 pub(super) fn skip(chars: &mut Chars<'_>) {
     RANGES.with_borrow(|ranges| {
-        while let Some(&len) = ranges.get(&chars.as_str().as_ptr().addr())
-            && len <= chars.as_str().len()
+        while let Ok(i) =
+            ranges.binary_search_by_key(&chars.as_str().as_ptr().addr(), |&(at, _)| at)
         {
-            *chars = chars.as_str()[len..].chars();
+            let Some(rest) = chars.as_str().get(ranges[i].1..) else {
+                break;
+            };
+            *chars = rest.chars();
         }
     });
 }
@@ -282,7 +291,7 @@ pub(super) fn after_closer(
     diagnostic!("warning: command substitution: {count} unterminated here-document(s)");
     let consumed = start.len() - cursor.as_str().len();
     if consumed > 0 {
-        RANGES.with_borrow_mut(|ranges| ranges.insert(start.as_ptr().addr(), consumed));
+        preserve(&start[..consumed]);
     }
     Ok(())
 }
