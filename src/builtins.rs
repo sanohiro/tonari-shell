@@ -129,7 +129,7 @@ pub(crate) fn echo_into(args: &[String], out: &mut Vec<u8>, session: &Session) {
             out.push(b' ');
         }
         if escapes && memchr::memchr(b'\\', arg.as_bytes()).is_some() {
-            if !escapes::decode(arg.as_bytes(), out, escapes::Mode::Echo, |_| {}) {
+            if !escapes::decode(arg.as_bytes(), out, escapes::Mode::Echo, &mut |_| {}) {
                 newline = false;
                 break;
             }

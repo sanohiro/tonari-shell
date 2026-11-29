@@ -10,12 +10,12 @@ pub(crate) fn decode(
     mut input: &[u8],
     out: &mut Vec<u8>,
     mode: Mode,
-    mut before_warning: impl FnMut(&[u8]),
+    before_warning: &mut dyn FnMut(&[u8]),
 ) -> bool {
     while let Some((&byte, rest)) = input.split_first() {
         input = rest;
         if byte == b'\\' {
-            if !one(&mut input, out, mode, &mut before_warning) {
+            if !one(&mut input, out, mode, before_warning) {
                 return false;
             }
         } else {
@@ -29,7 +29,7 @@ pub(crate) fn one(
     input: &mut &[u8],
     out: &mut Vec<u8>,
     mode: Mode,
-    before_warning: impl FnOnce(&[u8]),
+    before_warning: &mut dyn FnMut(&[u8]),
 ) -> bool {
     let Some((&escape, rest)) = input.split_first() else {
         out.push(b'\\');

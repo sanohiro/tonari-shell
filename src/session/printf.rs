@@ -818,7 +818,7 @@ fn render(
         match byte {
             b'\\' if input.first() == Some(&b'%') => out.push(b'\\'),
             b'\\' => {
-                escapes::one(&mut input, out, Mode::Format, |output| {
+                escapes::one(&mut input, out, Mode::Format, &mut |output| {
                     args.flush_lines(output)
                 });
             }
@@ -892,7 +892,7 @@ fn render(
                             args.next().as_bytes(),
                             &mut bytes,
                             Mode::Argument,
-                            |_| args.flush_lines(out),
+                            &mut |_| args.flush_lines(out),
                         );
                         spec.bytes(&bytes, out)?;
                         if !complete {
