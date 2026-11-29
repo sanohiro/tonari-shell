@@ -371,6 +371,12 @@ Comparing cached child environments used to visit every shell binding. Only expo
 
 整数の更新は pure Rust の `itoa` で既存の文字列へ書き戻す。追加の推移依存はなく、配布バイナリの動的リンク先も増えなかった。8,192 個のシェル内変数を先に作成し、子プロセスが実際に受け取った値を検証してから時間を比較する。属性変更、ローカル変数の復元、継承値のマスク、`set -a` は `test_child_environment_with_many_private_variables` で確認する。 [Measurements / 計測](benchmarks.md#sparse-environment)
 
+### November 29 · The executable path in the child environment / 子プロセスに渡す実行パス
+
+An external program reads its selected invocation path from the environment variable `_`. For example, `PATH=:/usr/bin:/bin probe _` with a local `probe` symlink to `/usr/bin/printenv` prints `./probe`. The parent still reads the last argument through `$_`. Preserve the export cache across launches by reserving one pointer for the path. A script entered after ENOEXEC also needs that path in its fresh interpreter. Explicit `exec` uses its prepared environment, including any command prefix or `-c` request. [Shell regression](../tests/shell.py) · [M1 measurements](benchmarks.md#external-command-underscore)
+
+外部コマンドの環境変数 `_` には、シェルが実際に選んだパスを渡す。PATH 検索で見つけたシンボリックリンク、パイプ、非同期起動、シバンのないスクリプトでも同じ規則を使う。親シェルの `$_` からは直前の最後の引数が読める。環境のポインタ配列を再利用し、起動パスの項目だけを差し替える。
+
 ## November 27 · Passing arguments to external programs / 外部コマンドの引数
 
 External commands used to allocate a C string for every argument. Keep the program and an optional `exec -a` name separately and pack subsequent strings, including empty arguments, into one buffer. Construct pointers after the buffer is complete. Executable text files without shebangs re-enter Tonari with the same boundaries.

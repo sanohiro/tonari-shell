@@ -3884,6 +3884,33 @@ v=$(printf 'z\n' | ( read -r x; printf '%s:%s' "$BASH_SUBSHELL" "$x" )); echo "$
                 self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (1, b"", b""))
                 self.assertEqual((self.cwd / "data").read_bytes(), b"")
 
+    def test_external_command_sets_child_underscore_to_its_selected_path(self):
+        probe = self.cwd / "probe"
+        probe.symlink_to("/usr/bin/printenv")
+        script = self.cwd / "plain"
+        script.write_text('printf "%s\\n" "$_"\n')
+        script.chmod(0o755)
+        source = r"""PATH=:/usr/bin:/bin
+/usr/bin/printenv _
+_=prefix probe _
+printf 'parent=%s\n' "$_"
+probe _ | /bin/cat
+PATH=/absent-tonari-directory:.:/usr/bin probe _
+printf 'sub=%s\n' "$(./probe _)"
+./plain
+probe _ > captured & wait "$!"
+/bin/cat captured"""
+        expected = b"/usr/bin/printenv\n./probe\nparent=_\n./probe\n./probe\nsub=./probe\n./plain\n./probe\n"
+        for inherited in ({}, {"_": "parent-shell"}):
+            with self.subTest(inherited=inherited):
+                self.env.update(inherited)
+                self.compare(source, 0, expected)
+                self.compare("exec /usr/bin/printenv _", 0 if inherited else 1,
+                             b"parent-shell\n" if inherited else b"")
+                self.compare("_=prefix exec /usr/bin/printenv _", 0, b"prefix\n")
+                self.compare("exec -c /usr/bin/env", 0)
+                self.compare("/usr/bin/env -i /usr/bin/printenv _", 1)
+
     def test_external_null_redirect_with_pipeline_and_script_fallback(self):
         script = self.cwd / "show"
         script.write_text("echo stdout; echo stderr >&2\n")

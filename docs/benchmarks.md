@@ -1319,6 +1319,22 @@ Final native Linux medians (previous → final, Bash) were 28.644 → 25.559 ms 
 
 M1 remains above the two-thirds target on this workload. Release sizes were 1,748,896 bytes for both M1 builds and 2,430,104 → 2,428,440 bytes for static Linux PIE. Mac の通常起動、パイプ、コマンド置換は旧版と同水準。 [Linux controls and host](https://github.com/sanohiro/tonari-shell/actions/runs/45947076665)
 
+<a id="external-command-underscore"></a>
+
+### November 29 · Child executable path / 子プロセスに渡す起動パス
+
+Apple M1, macOS 27.2.1, native Cargo release, GNU Bash 5.3.20. Seven interleaved samples in an isolated HOME with `LC_ALL=C`. Times are medians in ms. Startup samples average 18 fresh processes. For throughput the shell exported the variables, wrote a readiness line and waited on stdin before the timer started. Each loop launched 80 `/usr/bin/true` processes. The last row alternated it with a symlink to the same executable and supplied the same prefix assignment each time.
+
+| Operation | 390bf32 | Updated | Bash |
+|---|---:|---:|---:|
+| `-c :` | 4.087 | 4.063 | 9.057 |
+| `-c /usr/bin/true` | 5.402 | 5.366 | 10.469 |
+| 80 launches | 91.272 | 89.830 | 159.512 |
+| 80 launches after 256 distinct exports | 97.184 | 96.845 | 169.630 |
+| 80 alternating paths after 256 exports | 100.005 | 99.389 | 184.225 |
+
+The 80-launch ranges were 89.230–109.389 ms before and 88.631–94.249 ms after. The first correct version rewrote the path bytes on every launch and took 91.284 ms (89.314–96.797) on that row. Reusing the existing entry when the path matches removes 79 rewrites. The timing ranges overlap. The ordinary M1 release measured 2,478,448 bytes before and 2,478,416 after. Run `python3 tests/shell.py target/release/tonari ShellTests.test_external_command_sets_child_underscore_to_its_selected_path` with `REFERENCE_BASH` set to the reference executable to reproduce the behavior check.
+
 <a id="editor-binding-starts"></a>
 
 ## 2026-11-27 · Configured key sequences, editing and undo / キーバインドと編集
