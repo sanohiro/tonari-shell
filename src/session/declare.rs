@@ -438,8 +438,16 @@ fn print_variables(
     crate::Flow::Continue(out.flush().map_or(1, |()| status))
 }
 
-fn declaration_operand(arg: &str) -> (&str, Option<&str>, bool) {
-    let separator = arg.find(['[', '=']).and_then(|i| {
+struct DeclarationOperand<'a> {
+    name: &'a str,
+    value: Option<&'a str>,
+    append: bool,
+    subscript: Option<(&'a str, &'a str)>,
+}
+
+fn declaration_operand(arg: &str) -> DeclarationOperand<'_> {
+    let first = arg.find(['[', '=']);
+    let separator = first.and_then(|i| {
         if arg.as_bytes()[i] == b'=' {
             return Some(i);
         }
@@ -453,7 +461,16 @@ fn declaration_operand(arg: &str) -> (&str, Option<&str>, bool) {
     } else {
         name
     };
-    (name, value, append)
+    let subscript = first.and_then(|i| {
+        let tail = name.get(i..)?.strip_prefix('[')?.strip_suffix(']')?;
+        Some((&name[..i], tail))
+    });
+    DeclarationOperand {
+        name,
+        value,
+        append,
+        subscript,
+    }
 }
 
 #[inline(never)]
@@ -588,9 +605,14 @@ impl Session {
                 continue;
             }
             let array = arrays.next_if(|a| a.operand == index + first_operand);
-            let (name, value, append) = declaration_operand(arg);
+            let DeclarationOperand {
+                name,
+                value,
+                append,
+                mut subscript,
+            } = declaration_operand(arg);
             let assigns = !attribute || value.is_some() || array.is_some();
-            let base = super::array::subscript(name).map_or(name, |(base, _)| base);
+            let base = subscript.map_or(name, |(base, _)| base);
             if flags.global
                 && let Some(previous) = bindings.variables.remove(base)
             {
@@ -628,6 +650,7 @@ impl Session {
                             remove_reference = Some(base);
                         }
                         resolved = target;
+                        subscript = super::array::subscript(resolved.as_ref());
                         resolved.as_ref()
                     }
                     Err(e) => {
@@ -639,7 +662,7 @@ impl Session {
             } else {
                 name
             };
-            let target = super::array::subscript(name);
+            let target = subscript;
             if flags.nameref == Some(true) && target.is_some() {
                 diagnostic!("{command}: {name}: reference variable cannot be an array");
                 status = 1;

@@ -1032,6 +1032,51 @@ fn run_redirected_builtin(
             status,
         )));
     }
+    if !final_command
+        && let [Action::Open(1, path, flags)] = actions
+        && let Some(output) = PlainOutput::for_redirect(builtin, cmd)
+    {
+        // Reserve the same descriptor as the ordinary redirect, including
+        // failure at RLIMIT_NOFILE. A byte-only builtin can write to the file
+        // directly, avoiding two changes to the process-wide stdout.
+        let reservation = SavedFd::capture(&actions[0], actions)?;
+        let fd = match open_redirect(path, *flags, session, last_status) {
+            Ok(Some(fd)) => fd,
+            Ok(None) => return Ok(redirect_failure(cmd, session)),
+            Err(flow) => return Ok(flow),
+        };
+        drop(reservation);
+        use std::io::Write;
+        let mut file = std::fs::File::from(fd);
+        if let PlainOutput::Pwd(physical) = output
+            && !physical.unwrap_or(session.physical)
+            && !session.posix
+        {
+            let path = match session.logical_directory_ref() {
+                Ok(path) => path.as_os_str().as_bytes(),
+                Err(e) => {
+                    diagnostic!(
+                        "pwd: error retrieving current directory: {}",
+                        crate::builtins::os_message(&e)
+                    );
+                    return Ok(Flow::Continue(1));
+                }
+            };
+            let mut line = [0u8; 512];
+            if path.len() < line.len() {
+                line[..path.len()].copy_from_slice(path);
+                line[path.len()] = b'\n';
+                return Ok(Flow::Continue(output_status(
+                    "pwd",
+                    file.write_all(&line[..=path.len()]),
+                    0,
+                )));
+            }
+        }
+        let (data, status) = output.render(session);
+        let result = file.write_all(&data);
+        return Ok(Flow::Continue(output_status(&cmd.words[0], result, status)));
+    }
     if cmd.assignments.is_empty()
         && let (Builtin::Status(code), [Action::Open(dest, path, flags)]) = (builtin, actions)
     {
