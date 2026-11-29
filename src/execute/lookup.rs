@@ -15,7 +15,7 @@ pub(super) enum Search {
     JobSpec,
 }
 
-fn default_system_path() -> &'static std::ffi::OsStr {
+pub(super) fn default_system_path() -> &'static std::ffi::OsStr {
     static PATH: std::sync::LazyLock<OsString> = std::sync::LazyLock::new(|| {
         let size = unsafe { libc::confstr(libc::_CS_PATH, std::ptr::null_mut(), 0) };
         if size > 0 {

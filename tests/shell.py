@@ -3927,8 +3927,14 @@ eval -- 'printf' '%s' '":雪"'
                      0, b"script /pattern/{\n}\n23\n")
         (self.cwd / "config").write_text("echo before\nif )\n")
         self.compare(". ./config", 2, b"before\n")
-        self.assertIn(b"./config: command starting at line 2:",
-                      self.command(TONARI, ". ./config").stderr)
+        for shell in self.shells_for(5):
+            self.assertIn(b"./config: line 2:", self.command(shell, ". ./config").stderr)
+        (self.cwd / "config").write_text("echo before\nif true; then\n\nfi\n")
+        for shell in self.shells_for(5):
+            invalid = self.command(shell, ". ./config")
+            self.assertEqual((invalid.returncode, invalid.stdout), (2, b"before\n"))
+            self.assertIn(b"./config: line 4:", invalid.stderr)
+            self.assertIn(b"fi", invalid.stderr)
 
     def test_eval_rechecks_parser_options_aliases_and_lines(self):
         self.compare(r"""run() { eval "$code"; }

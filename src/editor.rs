@@ -1089,10 +1089,18 @@ pub fn line(
             );
             continue;
         }
-        if matches!(action, Action::Search | Action::ViSearch) && search.is_none() {
+        if matches!(
+            action,
+            Action::Search | Action::ForwardSearch | Action::ViSearch
+        ) && search.is_none()
+        {
             let mut state = ReverseSearch::new(&text, cursor);
             if action == Action::ViSearch {
                 state.vi_direction = Some(first == b'/');
+            } else if action == Action::ForwardSearch {
+                state.set_origin(recall.position().saturating_add(1), true);
+            } else if recall.position() < session.history_lines().len() {
+                state.set_origin(recall.position().saturating_add(1), false);
             }
             search = Some(state);
             // Readline keeps the current draft until a nonempty query matches.
@@ -1140,6 +1148,7 @@ pub fn line(
                     continue;
                 }
                 Action::Search
+                | Action::ForwardSearch
                 | Action::Rubout
                 | Action::Insert
                 | Action::Paste
@@ -1148,7 +1157,24 @@ pub fn line(
                 | Action::Down
                 | Action::PrefixUp
                 | Action::PrefixDown => {
-                    if action == Action::Search
+                    if matches!(action, Action::Search | Action::ForwardSearch)
+                        && state.forward() != (action == Action::ForwardSearch)
+                    {
+                        if let Some(found) =
+                            state.update(&text, history, session, &mut view, &|| false)
+                        {
+                            text = found;
+                            cursor = text.len();
+                        }
+                        state.change_direction(
+                            action == Action::ForwardSearch,
+                            session.history_lines(),
+                            &text,
+                        );
+                        state.queue(None);
+                        continue;
+                    }
+                    if matches!(action, Action::Search | Action::ForwardSearch)
                         && state.query.is_empty()
                         && !history.last_search.is_empty()
                     {

@@ -614,6 +614,7 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
     };
     let exits = session.subshell_depth != 0 || !(session.interactive || session.shopt.execfail);
     if !program.contains('/')
+        && cmd.cached_path(session, program).is_none()
         && let Err(hash::Absent) = hash::search_in(program, session, lookup::path(cmd, session))
     {
         diagnostic!("exec: {program}: not found");
@@ -640,7 +641,7 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
     {
         normalized = args.to_vec();
         normalized[0] = cwd
-            .join(program.trim_start_matches("./"))
+            .join(program.trim_start_matches("./").trim_start_matches('/'))
             .to_string_lossy()
             .into_owned();
         if arg0.is_none() {
@@ -854,12 +855,15 @@ fn silent_redirect(
     flags: i32,
     cmd: &PreparedCommand,
     session: &mut Session,
+    status: u8,
 ) -> io::Result<Flow> {
     // A silent builtin needs the open's effects (including a blocking FIFO),
     // but never reads or writes the destination. Open before reserving any
     // backup, so /dev/fd paths see the caller's descriptor table.
-    let Some(fd) = open_redirect(path, flags) else {
-        return Ok(redirect_failure(cmd, session));
+    let fd = match open_redirect(path, flags, session, status) {
+        Ok(Some(fd)) => fd,
+        Ok(None) => return Ok(redirect_failure(cmd, session)),
+        Err(flow) => return Ok(flow),
     };
     // Bash can still fail to save a live destination at its descriptor limit.
     // This reservation drops before the single-threaded shell can exec.
@@ -1016,11 +1020,12 @@ fn run_redirected_builtin(
         // Reserve the same descriptor as the ordinary redirect, including
         // failure at RLIMIT_NOFILE. A byte-only builtin can write to the file
         // directly, avoiding two changes to the process-wide stdout.
-        let reservation = SavedFd::reserve(&actions[0], actions)?;
-        let Some(fd) = open_redirect(path, *flags) else {
-            return Ok(redirect_failure(cmd, session));
+        let reservation = SavedFd::capture(&actions[0], actions)?;
+        let fd = match open_redirect(path, *flags, session, last_status) {
+            Ok(Some(fd)) => fd,
+            Ok(None) => return Ok(redirect_failure(cmd, session)),
+            Err(flow) => return Ok(flow),
         };
-        // No shell code ran while the untracked reservation was live.
         drop(reservation);
         use std::io::Write;
         let mut file = std::fs::File::from(fd);
@@ -1056,7 +1061,7 @@ fn run_redirected_builtin(
     if cmd.assignments.is_empty()
         && let (Builtin::Status(code), [Action::Open(dest, path, flags)]) = (builtin, actions)
     {
-        return silent_redirect(code, *dest, path, *flags, cmd, session);
+        return silent_redirect(code, *dest, path, *flags, cmd, session, last_status);
     }
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();
@@ -1080,7 +1085,7 @@ fn run_redirected_builtin(
             }
         }
     }
-    let redirection = apply_protected(actions, here_pipe_limit(Some(builtin), cmd), session);
+    let redirection = apply_protected(actions, here_pipe_limit(Some(builtin), cmd), session, last_status);
     let applied = redirection.is_ok();
     let old_input = session.stdin_redirected;
     if applied && actions.iter().any(|a| a.destination() == 0) {
@@ -1088,6 +1093,8 @@ fn run_redirected_builtin(
     }
     let flow = if applied {
         eval_builtin(builtin, cmd, session, last_status, false)
+    } else if let Err(ApplyFailure::Trap(flow)) = redirection {
+        flow
     } else {
         redirect_failure(cmd, session)
     };
@@ -1117,7 +1124,7 @@ fn run_redirected_builtin(
     }
     // Failures in a compound command's body are tested by its own statement
     // list. A redirect failure happens before that list can run.
-    if let Err(index) = redirection
+    if let Err(ApplyFailure::At(index)) = redirection
         && matches!(builtin, Builtin::Compound)
     {
         return Ok(compound_redirect_failure(

@@ -131,16 +131,45 @@ def vi_checks(shell, home):
 set -o vi
 unset HISTFILE
 history -s 'echo apple'
+history -s ': echo middle'
 history -s 'echo banana'
 snap() { printf '\n<vi>%s|%s</vi>\n' "$READLINE_LINE" "$READLINE_POINT"; }
 bind -m vi-command -x '"\C-t":snap'
 """)
     for keys, expected in [(b"/apple\r", b"echo apple|0"), (b"k", b"echo banana|0"),
-                           (b"kk?banana\r", b"echo banana|0")]:
+                           (b"kk?banana\r", b"echo banana|0"),
+                           (b"/^echo\rn", b"echo apple|0"),
+                           (b"kkk?echo\rn", b"echo apple|0")]:
         with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
             os.write(fd, b"\x1b" + keys + b"\x14")
             out = read_until(fd, b"</vi>")
             assert out.split(b"<vi>")[-1].split(b"</vi>")[0] == expected, (keys, out)
+
+
+def forward_search_checks(shell, home):
+    rc = home / "forward-rc"
+    rc.write_text(r"""PS1='tonari$ '
+unset HISTFILE
+history -s 'echo old apple'
+history -s 'echo middle pear'
+history -s 'echo new apple'
+bind '"\C-xf":forward-search-history'
+snap() { printf '\n<found>%s|%s</found>\n' "$READLINE_LINE" "$READLINE_POINT"; }
+bind -x '"\C-t":snap'
+""")
+    previous = b"\x10" * 3
+    forward = b"\x18f"
+    for keys, expected in [
+        (previous + forward + b"pear", b"echo middle pear|16"),
+        (previous + forward + b"apple", b"echo new apple|14"),
+        (previous + forward + b"apple" + forward, b"echo new apple|14"),
+        (b"\x12apple\x12" + forward, b"echo old apple|14"),
+        (forward + b"pear", b"|0"),
+    ]:
+        with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+            os.write(fd, keys + b"\x05\x14")
+            out = read_until(fd, b"</found>")
+            assert out.split(b"<found>")[-1].split(b"</found>")[0] == expected, (keys, out)
 
 
 def journal_search_check(shell, home):
@@ -283,6 +312,7 @@ def main():
             history_checks(shell.resolve(), home)
             editor_checks(shell.resolve(), home, shell == args.tonari)
             vi_checks(shell.resolve(), home)
+            forward_search_checks(shell.resolve(), home)
             journal_search_check(shell.resolve(), home)
             print(f"startup/history/editor {shell}: passed")
     if args.timing:

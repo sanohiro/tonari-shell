@@ -8,13 +8,112 @@ pub(super) struct ReverseSearch {
     pub(super) query: String,
     pub(super) vi_direction: Option<bool>,
     index: usize,
+    local: Option<LocalSearch>,
     pub(super) original: String,
     pub(super) original_cursor: usize,
     pub(super) pending: Vec<SearchQuery>,
     matched: Option<String>,
 }
 
+struct LocalSearch {
+    forward: bool,
+    start: usize,
+    selected: Option<usize>,
+}
+
+impl LocalSearch {
+    fn find(
+        &self,
+        lines: &[String],
+        needle: &str,
+        mut skip: usize,
+        waiting: &dyn Fn() -> bool,
+    ) -> Result<Option<usize>, ()> {
+        let start = self.start.min(lines.len());
+        let end = if self.forward {
+            lines.len() - start
+        } else {
+            start
+        };
+        for offset in 0..end {
+            if offset.is_multiple_of(256) && waiting() {
+                return Err(());
+            }
+            let i = if self.forward {
+                start + offset
+            } else {
+                start - offset - 1
+            };
+            if lines[i].contains(needle) {
+                if skip == 0 {
+                    return Ok(Some(i));
+                }
+                skip -= 1;
+            }
+        }
+        Ok(None)
+    }
+}
+
 impl ReverseSearch {
+    pub(super) fn set_origin(&mut self, start: usize, forward: bool) {
+        self.local = Some(LocalSearch {
+            forward,
+            start,
+            selected: None,
+        });
+    }
+
+    pub(super) fn forward(&self) -> bool {
+        self.local.as_ref().is_some_and(|search| search.forward)
+    }
+
+    // A change of direction first visits the current match. Subsequent
+    // searches in that direction visit later or earlier history entries.
+    pub(super) fn change_direction(&mut self, forward: bool, lines: &[String], displayed: &str) {
+        let position = self
+            .local
+            .as_ref()
+            .and_then(|search| search.selected)
+            .or_else(|| {
+                (!displayed.is_empty())
+                    .then(|| lines.iter().rposition(|line| line == displayed))
+                    .flatten()
+            })
+            .unwrap_or(lines.len());
+        self.set_origin(
+            if forward {
+                position
+            } else {
+                position.saturating_add(1)
+            },
+            forward,
+        );
+        self.index = 0;
+        self.matched = None;
+        self.pending.clear();
+    }
+
+    fn find(
+        &mut self,
+        history: &mut History,
+        session: &Session,
+        view: &mut View,
+        waiting: &dyn Fn() -> bool,
+    ) -> Result<Option<String>, ()> {
+        let Some(search) = &mut self.local else {
+            return history.find_command(session, view, &self.pending, waiting);
+        };
+        let lines = session.history_lines();
+        let found = History::best_match(&self.pending, |text, skip| {
+            search.find(lines, text, skip, waiting)
+        })?;
+        if found.is_some() {
+            search.selected = found;
+        }
+        Ok(found.map(|i| lines[i].clone()))
+    }
+
     pub(super) fn new(original: &str, original_cursor: usize) -> Self {
         Self {
             original: original.to_owned(),
@@ -24,7 +123,7 @@ impl ReverseSearch {
     }
 
     pub(super) fn accept(
-        self,
+        mut self,
         text: &mut String,
         cursor: &mut usize,
         undo: &mut super::Undo,
@@ -33,7 +132,7 @@ impl ReverseSearch {
         view: &mut View,
     ) {
         if !self.pending.is_empty()
-            && let Ok(Some(found)) = history.find_command(session, view, &self.pending, &|| false)
+            && let Ok(Some(found)) = self.find(history, session, view, &|| false)
         {
             if !self.query.is_empty() {
                 history.last_search.clone_from(&self.query);
@@ -71,7 +170,7 @@ impl ReverseSearch {
         use super::Action;
         let mut shortest = None;
         match action {
-            Action::Search => self.index += 1,
+            Action::Search | Action::ForwardSearch => self.index += 1,
             Action::Rubout => {
                 self.query
                     .truncate(super::previous(&self.query, self.query.len()));
@@ -133,9 +232,7 @@ impl ReverseSearch {
         }
 
         // A failed or interrupted lookup leaves its requests available to retry.
-        let result = history
-            .find_command(session, view, &self.pending, input_ready)
-            .ok()?;
+        let result = self.find(history, session, view, input_ready).ok()?;
         let last = self.pending.pop()?;
         self.matched = result
             .as_ref()
@@ -150,6 +247,8 @@ impl ReverseSearch {
         display.clear();
         if let Some(reverse) = self.vi_direction {
             display.push(if reverse { '/' } else { '?' });
+        } else if self.local.as_ref().is_some_and(|search| search.forward) {
+            display.push_str("(i-search) `");
         } else {
             display.push_str("(reverse-i-search) `");
         }

@@ -293,6 +293,34 @@ fn assign_buffered_scalar(session: &mut Session, command: &str, scratch: &mut St
     session.assign_existing_literal(target, scratch)
 }
 
+// A single assignment cannot close the surrounding body. Recognize the
+// common fully double-quoted value with simple parameter names without
+// allocating a second syntax tree for that line.
+fn independent_assignment(line: &str) -> bool {
+    let Some((name, value)) = line.trim_matches([' ', '\t', '\n']).split_once('=') else {
+        return false;
+    };
+    if !crate::word::is_identifier(name) {
+        return false;
+    }
+    let Some(mut rest) = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return false;
+    };
+    loop {
+        let Some(i) = rest.find(['$', '"', '\\', '`', '\0', '\n']) else {
+            return true;
+        };
+        let next = &rest[i..];
+        let Some((name, tail)) = next.strip_prefix("${").and_then(|s| s.split_once('}')) else {
+            return false;
+        };
+        if !crate::word::is_identifier(name) {
+            return false;
+        }
+        rest = tail;
+    }
+}
+
 // After the parser identifies an open delimiter, ordinary physical lines
 // cannot finish it. Retry on syntax, NUL, heredocs and history expansion.
 pub(crate) fn still_open(
@@ -303,7 +331,7 @@ pub(crate) fn still_open(
     use parser::Incomplete::*;
     if !matches!(reason, Some(SingleQuote | DoubleQuote))
         && session.reads_aliases()
-        && session.aliases.names().any(|name| text.contains(name))
+        && session.aliases.may_occur(text)
     {
         return false;
     }
@@ -320,7 +348,7 @@ pub(crate) fn still_open(
                     && (text.trim_end().ends_with(";;") || text.trim_end().ends_with(";&"))
                     && parser::validate_tail(&format!("case x in\n{text}\nesac"), session, 1)
             } else {
-                parser::validate_tail(text, session, 1)
+                independent_assignment(text) || parser::validate_tail(text, session, 1)
             }
         }
         Some(SingleQuote) => memchr::memchr2(b'\'', 0, line).is_none(),
@@ -396,9 +424,7 @@ impl BodyFragment {
         if self.text.is_empty() && still_open(reason, line, session) {
             return true;
         }
-        if line.contains('\0')
-            || session.reads_aliases() && session.aliases.names().any(|name| line.contains(name))
-        {
+        if line.contains('\0') || session.reads_aliases() && session.aliases.may_occur(line) {
             self.text.clear();
             self.here = None;
             return false;

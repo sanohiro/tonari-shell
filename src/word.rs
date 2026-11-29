@@ -587,6 +587,17 @@ impl Word {
                 *part = value;
                 continue;
             }
+            let mut element_subject = None;
+            let uses_subject = match &*part {
+                Part::Trim { .. } => true,
+                Part::Modify { operation, .. } => matches!(
+                    operation.as_ref(),
+                    Modification::Case { .. }
+                        | Modification::Replace { .. }
+                        | Modification::Slice { .. }
+                ),
+                _ => false,
+            };
             if let Part::Trim { name, quoted, .. }
             | Part::Modify {
                 name,
@@ -600,7 +611,10 @@ impl Word {
                 // pattern or arithmetic bounds. Keep empty array field cardinality.
                 if let Some((base, at, false)) = array_elements_name(name)
                     && !env.shadows(base)
-                    && env.session.referenced_array_len(base) == Some(0)
+                    && (env.session.referenced_array_len(base) == Some(0)
+                        || env.session.referenced_array_len(base).is_none()
+                            && env.lookup(base).is_none()
+                            && env.lookup(&array_indexes_key(base)).is_none())
                 {
                     *part = Part::Elements {
                         values: Vec::new(),
@@ -609,17 +623,18 @@ impl Word {
                     };
                     continue;
                 }
-                if is_identifier(name)
-                    && env.borrowed_scalar(name).is_none()
-                    && env.lookup(name).is_none()
-                    && !matches!(part, Part::Modify { operation, .. } if matches!(operation.as_ref(), Modification::InvalidTransform(_) | Modification::Attributes | Modification::Assignment))
+                if uses_subject
+                    && array_elements_name(name).is_none()
+                    && (crate::session::array::subscript(name).is_some()
+                        || is_identifier(name) && env.borrowed_scalar(name).is_none())
                 {
-                    let quoted = matches!(
-                        part,
-                        Part::Trim { quoted: true, .. } | Part::Modify { quoted: true, .. }
-                    );
-                    *part = literal(String::new(), quoted);
-                    continue;
+                    // A dynamic parameter such as RANDOM changes on each read.
+                    // Its presence and the operand value must come from the same lookup.
+                    let Some(text) = modifier::value(name, env)? else {
+                        *part = literal(String::new(), *quoted);
+                        continue;
+                    };
+                    element_subject = Some(text);
                 }
             }
             match part {
@@ -631,7 +646,7 @@ impl Word {
                 } => {
                     let join_at = *quoted || matches!(operation.as_ref(), Modification::Quote);
                     *part = operation
-                        .evaluate(name, *quoted, env)?
+                        .evaluate(name, *quoted, env, element_subject)?
                         .with_scalar_join(env, join_at);
                 }
                 Part::Trim {
@@ -658,7 +673,10 @@ impl Word {
                         *part = literal(result.to_owned(), *quoted);
                         continue;
                     }
-                    let values = modifier::Values::read(name, env)?;
+                    let values = match element_subject {
+                        Some(text) => modifier::Values::Scalar(text),
+                        None => modifier::Values::read(name, env)?,
+                    };
                     let pattern = env.pattern(std::mem::take(pattern.as_mut()))?;
                     let _locale = crate::pattern::parameter_locale(env.session, &pattern);
                     let compiled = crate::pattern::ParameterPattern::new(

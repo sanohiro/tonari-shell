@@ -85,6 +85,20 @@ class Runtime(unittest.TestCase):
         )
         self.assertEqual(proc, (0, f"distant\n./pick\n{self.cwd.resolve()}\n{tools.resolve()}/pick\n".encode(), b""))
 
+    def test_explicit_relative_hash(self):
+        (self.cwd / "bin").mkdir()
+        (self.cwd / "elsewhere").mkdir()
+        (self.cwd / "bin" / "echo").symlink_to("/bin/echo")
+        result = self.run_shell('hash -p bin/echo testing; cd elsewhere; hash -t testing; cd ..; testing retained')
+        self.assertEqual(result, (0, b"bin/echo\nretained\n", b""))
+
+    def test_posix_default_hash_dynamic_redirect(self):
+        result = self.run_shell('PATH=/missing; file=/dev/null; X=ok command -p uname >"$file"; echo run=$?; hash -t uname', posix=True)
+        self.assertEqual(result[0], 0, result)
+        self.assertEqual(result[2], b"")
+        self.assertEqual(result[1].splitlines()[0], b"run=0")
+        self.assertTrue(result[1].splitlines()[1].endswith(b"/uname"))
+
     def test_exit_action_redirections(self):
         for source in ["trap 'echo closed' EXIT >out | cat", "trap 'echo closed' EXIT >out & wait",
                        "f(){ trap 'echo closed' EXIT; }; f >out & wait"]:
@@ -121,6 +135,15 @@ class Runtime(unittest.TestCase):
         proc = self.run_shell('wait -n word; wait -p; readonly result=1; wait -p result')
         for match in [b"job specification requires leading", b"not a pid", b"option requires an argument", b"cannot unset: readonly variable"]:
             self.assertIn(match, proc[2])
+
+    def test_exec_shell_paths(self):
+        self.assertEqual(self.run_shell("hash -p /bin/echo greeting; exec greeting hello"), (0, b"hello\n", b""))
+        code, out, err = self.run_shell("exec .//bin/echo from-root")
+        self.assertEqual((code, out), (127, b""))
+        self.assertIn(b"bin/echo", err)
+        (self.cwd / "bin").mkdir()
+        (self.cwd / "bin" / "echo").symlink_to("/bin/echo")
+        self.assertEqual(self.run_shell("exec .//bin/echo local"), (0, b"local\n", b""))
 
     def test_environment_cache_inputs(self):
         source = """export R3X=a; f(){ local -x R3X=b; R3Y=s /usr/bin/env | grep '^R3X='; }; f;

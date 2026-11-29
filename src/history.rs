@@ -1367,10 +1367,10 @@ impl History {
 
     // A failed refinement keeps the newest match for the longest successful
     // prefix. Prefixes with the same skip count form a monotonic predicate.
-    fn best_match(
+    pub(crate) fn best_match<T>(
         queries: &[SearchQuery],
-        mut find: impl FnMut(&str, usize) -> Result<Option<String>, ()>,
-    ) -> Result<Option<String>, ()> {
+        mut find: impl FnMut(&str, usize) -> Result<Option<T>, ()>,
+    ) -> Result<Option<T>, ()> {
         for query in queries.iter().rev() {
             if let Some(found) = find(&query.text, query.skip)? {
                 return Ok(Some(found));

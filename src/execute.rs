@@ -1062,7 +1062,7 @@ fn run_ordered(
             return Ok(e.flow(session));
         }
     };
-    let (skip, search, _) = lookup::scan_prefix(&words, lookup::Search::Normal, session);
+    let (skip, search, default_path) = lookup::scan_prefix(&words, lookup::Search::Normal, session);
     if search != lookup::Search::BuiltinsOnly && words.get(skip).is_some_and(|w| w.starts_with('%'))
     {
         raw.redirects.clear();
@@ -1085,12 +1085,12 @@ fn run_ordered(
         };
     if child_redirects {
         let mut launch = session.jobs.launch(false, true);
-        let hash_name = &words[skip];
-        if raw.assignments.iter().any(|(key, _)| key == "PATH") {
-            session.hashes.clear();
-        } else if !hash_name.contains('/') {
-            let _ = hash::resolve(session, hash_name);
-        }
+        let _ = hash::resolve_name(
+            session,
+            &words[skip],
+            default_path,
+            raw.assignments.iter().any(|(key, _)| key == "PATH"),
+        );
         let _interrupt = crate::traps::ForegroundInterrupt::new(session, !replace);
         let pid = session.fork_shell()?;
         if pid != 0 {

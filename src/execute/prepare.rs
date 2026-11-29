@@ -429,7 +429,8 @@ pub(super) fn prepare_expanded(
                         String::new()
                     };
                     text.push('(');
-                    for (i, (index, mut word)) in parts.indexed_words().enumerate() {
+                    for (i, item) in parts.indexed_words().enumerate() {
+                        let (index, mut word) = item?;
                         if i != 0 {
                             text.push(' ');
                         }

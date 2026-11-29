@@ -246,7 +246,21 @@ pub(crate) fn open_null_device(flags: i32) -> Option<std::fs::File> {
     Some(file)
 }
 
-pub(super) fn open_redirect(path: &str, flags: i32) -> Option<OwnedFd> {
+pub(super) fn open_redirect(path: &str, flags: i32, session: &mut Session, status: u8) -> Result<Option<OwnedFd>, Flow> {
+    loop {
+        let mut interrupted = false;
+        let opened = open_redirect_once(path, flags, &mut interrupted);
+        if !interrupted || session.traps.in_action() {
+            return Ok(opened);
+        }
+        match crate::traps::dispatch(session, status) {
+            Flow::Continue(_) => {}
+            flow => return Err(flow),
+        }
+    }
+}
+
+fn open_redirect_once(path: &str, flags: i32, interrupted: &mut bool) -> Option<OwnedFd> {
     let bytes = path.as_bytes();
     let mut short = [0u8; 256];
     let owned;
@@ -298,6 +312,7 @@ pub(super) fn open_redirect(path: &str, flags: i32) -> Option<OwnedFd> {
     }
     if fd < 0 {
         if errno() == libc::EINTR && crate::traps::input_interrupted() {
+            *interrupted = true;
             return None;
         }
         let error = errno();
@@ -368,19 +383,26 @@ pub(super) fn protect_fds(actions: &[Action<'_>]) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn apply(actions: &[Action<'_>], pipe_limit: usize, session: &Session) -> bool {
+pub(super) fn apply(actions: &[Action<'_>], pipe_limit: usize, session: &mut Session) -> bool {
     if let Err(e) = protect_fds(actions) {
         diagnostic!("redirection: {e}");
         return false;
     }
-    apply_protected(actions, pipe_limit, session).is_ok()
+    apply_protected(actions, pipe_limit, session, 0).is_ok()
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ApplyFailure {
+    At(usize),
+    Trap(Flow),
 }
 
 pub(super) fn apply_protected(
     actions: &[Action<'_>],
     pipe_limit: usize,
-    session: &Session,
-) -> Result<(), usize> {
+    session: &mut Session,
+    status: u8,
+) -> Result<(), ApplyFailure> {
     for (index, a) in actions.iter().enumerate() {
         match a {
             Action::HereInput(dest, body) => {
@@ -396,18 +418,18 @@ pub(super) fn apply_protected(
                 });
                 if let Err(error) = redirected {
                     diagnostic!("here-document: {}", crate::builtins::os_message(&error));
-                    return Err(index);
+                    return Err(ApplyFailure::At(index));
                 }
             }
             Action::Open(dest, path, flags) => {
-                let Some(fd) = open_redirect(path, *flags) else {
-                    return Err(index);
+                let Some(fd) = open_redirect(path, *flags, session, status).map_err(ApplyFailure::Trap)? else {
+                    return Err(ApplyFailure::At(index));
                 };
                 if fd.as_raw_fd() == *dest {
                     let _ = fd.into_raw_fd();
                 } else if let Err(error) = duplicate(fd.as_raw_fd(), *dest) {
                     diagnostic!("{dest}: {}", crate::builtins::os_message(&error));
-                    return Err(index);
+                    return Err(ApplyFailure::At(index));
                 }
             }
             Action::Dup(src, dst, label) => {
@@ -424,7 +446,7 @@ pub(super) fn apply_protected(
                     } else {
                         write_error(b"redirection", b": cannot duplicate file descriptor");
                     }
-                    return Err(index);
+                    return Err(ApplyFailure::At(index));
                 }
             }
             Action::Close(fd) | Action::CloseMoved(fd) => {

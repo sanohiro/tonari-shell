@@ -59,6 +59,7 @@ use std::rc::Rc;
 // Nested prompt readers receive decoded escapes as literal word segments.
 // Record their byte positions so an alias or another source read cannot inherit them.
 thread_local! {
+    static PROMPT_READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PROMPT_ESCAPES: std::cell::RefCell<std::collections::BTreeMap<usize, (usize, String)>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
@@ -78,6 +79,20 @@ fn prompt_literal(chars: &mut std::str::Chars, word: &mut crate::word::WordBuild
     })
 }
 
+type PromptEscapes = std::collections::BTreeMap<usize, (usize, String)>;
+struct PromptScope(PromptEscapes);
+impl PromptScope {
+    fn enter(source: &str, entries: PromptEscapes) -> Self {
+        let base = source.as_ptr().addr();
+        Self(PROMPT_ESCAPES.replace(entries.into_iter().map(|(i, e)| (base + i, e)).collect()))
+    }
+}
+impl Drop for PromptScope {
+    fn drop(&mut self) {
+        PROMPT_ESCAPES.replace(std::mem::take(&mut self.0));
+    }
+}
+
 // Keep text supplied by prompt escapes (including the working directory) in
 // literal word segments. It must never be parsed as shell code.
 pub(crate) fn prompt_word(
@@ -86,36 +101,45 @@ pub(crate) fn prompt_word(
     posix: bool,
     mut escape: impl FnMut(char, &mut std::str::Chars, &mut String),
 ) -> Result<Word, Error> {
-    let mut entries = std::collections::BTreeMap::new();
-    if expand
+    let _prompt = crate::ScopedCell::enter(&PROMPT_READING, true);
+    let mut entries = PromptEscapes::new();
+    let mut raw_backslashes = Vec::new();
+    let mut prepared = String::new();
+    let preprocess = expand
         && source.contains('\\')
-        && (source.contains("$(") || source.contains("${") || source.contains('`'))
-    {
-        let mut pending = source.chars();
-        while let Some(c) = pending.next() {
-            if c != '\\' {
-                continue;
-            }
-            let rest = pending.as_str();
-            let Some(code) = pending.next() else { break };
+        && (source.contains("$(") || source.contains("${") || source.contains('`'));
+    let source = if preprocess {
+        // Prompt escapes precede shell expansion. A doubled slash becomes
+        // syntax for the nested shell reader; directory/time strings remain
+        // literal segments tied to their positions in this prepared input.
+        let mut rest = source;
+        while let Some((ordinary, escape_source)) = rest.split_once('\\') {
+            prepared.push_str(ordinary);
+            prepared.push('\\');
+            let mut tail = escape_source.chars();
+            let Some(code) = tail.next() else {
+                rest = "";
+                break;
+            };
             if code == '\\' {
-                continue;
+                raw_backslashes.push(prepared.len() - 1);
+            } else {
+                let mut value = String::new();
+                escape(code, &mut tail, &mut value);
+                let size = escape_source.len() - tail.as_str().len();
+                if value.strip_prefix('\\') != Some(&escape_source[..size]) {
+                    entries.insert(prepared.len(), (size, value));
+                }
+                prepared.push_str(&escape_source[..size]);
             }
-            let mut value = String::new();
-            escape(code, &mut pending, &mut value);
-            let size = rest.len() - pending.as_str().len();
-            if value.strip_prefix('\\') != Some(&rest[..size]) {
-                entries.insert(rest.as_ptr().addr(), (size, value));
-            }
+            rest = tail.as_str();
         }
-    }
-    struct Restore(std::collections::BTreeMap<usize, (usize, String)>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            PROMPT_ESCAPES.replace(std::mem::take(&mut self.0));
-        }
-    }
-    let _restore = (!entries.is_empty()).then(|| Restore(PROMPT_ESCAPES.replace(entries)));
+        prepared.push_str(rest);
+        prepared.as_str()
+    } else {
+        source
+    };
+    let _escapes = preprocess.then(|| PromptScope::enter(source, entries));
     let mut builder = crate::word::WordBuilder::default();
     let mut chars = source.chars();
     let mut escaped = String::new();
@@ -142,7 +166,26 @@ pub(crate) fn prompt_word(
             }
             '$' if expand => lexer::dollar(&mut chars, &mut builder, true)?,
             '\x60' if expand => lexer::backquote(&mut chars, &mut builder, true)?,
+            '\\' if preprocess
+                && raw_backslashes
+                    .binary_search(&(source.len() - chars.as_str().len() - 1))
+                    .is_ok() =>
+            {
+                if backslash {
+                    builder.push('\\');
+                }
+                backslash = !backslash;
+            }
             '\\' => {
+                if preprocess {
+                    if backslash {
+                        builder.push('\\');
+                        backslash = false;
+                    }
+                    if prompt_literal(&mut chars, &mut builder) {
+                        continue;
+                    }
+                }
                 let Some(code) = chars.next() else {
                     builder.push('\\');
                     break;
@@ -1469,11 +1512,12 @@ impl Reader {
         }
         let body = if self.has_redirect() {
             // Function redirections are applied when the function is invoked.
+            let stage = self.compound_stage(compound)?;
             vec![Statement {
                 location: self.location(start),
                 condition: Condition::Always,
                 negated: false,
-                command: Command::Pipeline(vec![self.compound_stage(compound)?]),
+                command: Command::Pipeline(vec![stage]),
             }]
         } else if let Command::Group(body) = compound {
             body
@@ -1867,10 +1911,8 @@ mod tests {
 
     #[test]
     fn interactive_here_document_checks_the_header_before_asking_for_data() {
-        let session = crate::Session {
-            interactive: true,
-            ..Default::default()
-        };
+        let mut session = crate::Session::default();
+        session.interactive = true;
         assert!(
             !session_source(": <<END; if then\n", false, &session)
                 .unwrap_err()

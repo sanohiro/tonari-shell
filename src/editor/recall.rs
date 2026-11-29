@@ -53,14 +53,13 @@ impl Recall {
             return;
         }
         let pos = self.index.min(lines.len());
+        let prefix = query.strip_prefix('^');
+        let matches = |s: &String| prefix.map_or_else(|| s.contains(query), |p| s.starts_with(p));
         let found = if reverse {
-            lines[..pos].iter().rposition(|s| s.contains(query))
+            lines[..pos].iter().rposition(matches)
         } else {
             let start = pos.saturating_add(1).min(lines.len());
-            lines[start..]
-                .iter()
-                .position(|s| s.contains(query))
-                .map(|i| start + i)
+            lines[start..].iter().position(matches).map(|i| start + i)
         };
         if let Some(i) = found {
             if pos == lines.len() {

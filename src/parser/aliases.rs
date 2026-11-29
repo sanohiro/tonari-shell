@@ -54,6 +54,7 @@ impl SubstitutionBody {
     pub(super) fn new(parsed: Vec<super::Statement>, source: &str, line: usize) -> Self {
         let live = (!super::READ_OPTIONS.get().posix
             && !super::SUBSCRIPT_READ.get()
+            && !super::PROMPT_READING.get()
             && !REPLACEMENT.get()
             && !source.contains("<<"))
         .then(|| {
@@ -309,20 +310,25 @@ impl Reader {
             active: Vec<String>,
             aliases: Aliases,
         }
-        thread_local! { static LAST: RefCell<Option<Mask>> = const { RefCell::new(None) }; }
-        LAST.with_borrow_mut(|cache| {
-            if let Some(previous) = cache
-                && previous.table.as_ptr() == std::rc::Rc::as_ptr(original)
-                && previous.name == name
-                && previous
-                    .active
-                    .iter()
-                    .eq(self.alias_frames.iter().map(|f| &f.name))
-            {
+        // Alternating aliases frequently parse their own command
+        // substitutions. Bound both the number of masks and underlying
+        // tables retained, and discard old table generations immediately.
+        thread_local! { static MASKS: RefCell<Vec<Mask>> = const { RefCell::new(Vec::new()) }; }
+        MASKS.with_borrow_mut(|cache| {
+            cache.retain(|m| m.table.as_ptr() == std::rc::Rc::as_ptr(original));
+            if let Some(previous) = cache.iter().find(|m| {
+                m.name == name
+                    && m.active
+                        .iter()
+                        .eq(self.alias_frames.iter().map(|f| &f.name))
+            }) {
                 return previous.aliases.clone();
             }
             let replacement = masked();
-            *cache = Some(Mask {
+            if cache.len() == 4 {
+                cache.remove(0);
+            }
+            cache.push(Mask {
                 table: std::rc::Rc::downgrade(original),
                 name: name.into(),
                 active: self.alias_frames.iter().map(|f| f.name.clone()).collect(),

@@ -37,6 +37,10 @@ def run(shell, source, mode="string", options=()):
 
 
 cases = {
+    "nested prompt 1": ('cd /; p=\'$(echo \\\\\\\\)\'; printf "<%s>\\n" "${p@P}"\n', '<\\>\n'),
+    "nested prompt 2": ('cd /; p=\'$(echo C\\\\\\\\ \\w)\'; printf "<%s>\\n" "${p@P}"\n', '<C\\ />\n'),
+    "nested prompt 3": ('cd /; p=\'`echo \\\\\\\\ \\w`\'; printf "<%s>\\n" "${p@P}"\n', '< />\n'),
+    "nested prompt 4": ('cd /; p=\'$(echo \\\\$HOME)\'; printf "<%s>\\n" "${p@P}"\n', '<$HOME>\n'),
     "modified array scalar join": ("""IFS=,; a=(a b); x="${a[@]/a/z}"; y=${a[@]/a/z}; z=${a[@]#a}; w=${a[@]:-d}; printf '<%s>\\n' "$x" "$y" "$z" "$w"
 """, "<z,b>\n<z b>\n<,b>\n<a b>\n"),
     "modified array join timing": ('IFS=:; a=(x y); echo "${a[*]/x/X}$((IFS=1))"\n', "X:y1\n"),
@@ -44,6 +48,7 @@ cases = {
     "indirect range default": ('r="a[-9]"; a=(one); printf "<%s>\\n" "${!r:-f}"\n', '<f>\n'),
     "source subscript with escaped key": ("""declare -A a=([x]=one ['q v']=two); unset -v a[q\\ v]; echo "${!a[@]}"
 """, "x\n"),
+    "inactive indexed operands": ('unset a z; echo "[${a[@]:z=5}] ${z-none}"; a=(ok); echo "[${a[3]//x/${z:=unused}}] ${z-none}"; i=0; echo "${a[i++]^^} $i"\n', '[] none\n[] none\nOK 1\n'),
     "relative builtin targets": ("a=(x); printf -v 'a[-5]' z; echo $?; read 'a[-5]' <<< q; echo $?\n", "1\n1\n"),
     "builtin target evaluated once": ("i=0; printf -v 'a[i++]' p; read 'a[i++]' <<< q; echo \"$i ${a[*]}\"\n", "2 p q\n"),
     "literal quoted trim": ('s="a*b"; p="a*"; echo "${s#"$p"}"; s="b+a*"; echo "${s%"$p"}"\n', 'b\nb+\n'),
@@ -107,6 +112,9 @@ def benchmark():
         "nested extglob": ('p="a*(a*(a*(a*(a))))"; s=' + 'a'*30 + '; for ((i=0;i<12;i++)); do [[ $s == $p ]] || exit 1; done; echo ok\n', "string"),
         "variable slices": ('s=' + 'a'*48000 + '; for ((i=0;i<48000;i+=4)); do v=${s:i:1}; done; [[ $v == a ]] && echo ok\n', "string"),
     }
+    workloads["conditional pipe"] = ("[[ -n x " + "\\\n".join([""] + [f"&& -n y{i} " for i in range(360)]) + "\\\n ]] && echo ok\n", "pipe")
+    defs = "".join(f"alias item{i}=: \n" for i in range(180))
+    workloads["alternating nested aliases"] = ("shopt -s expand_aliases\n" + defs + "alias left=': $(false)' right=': $(true)'\nf(){\n" + "left; right\n" * 180 + "}\necho ok\n", "source")
     for name, (source, mode) in workloads.items():
         elapsed = {s: [] for s in shells}
         for repetition in range(3):

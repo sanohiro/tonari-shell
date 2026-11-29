@@ -51,7 +51,7 @@ impl Scope {
                     protect_fds(std::slice::from_ref(&action))?;
                     let fd = match action {
                         Action::Open(_, path, flags) => {
-                            let Some(opened) = open_redirect(path, flags) else {
+                            let Some(opened) = open_redirect(path, flags, session, status).map_err(|flow| io::Error::other(crate::expansion::Error::control(flow)))? else {
                                 return Ok(false);
                             };
                             source = opened;
@@ -111,8 +111,10 @@ impl Scope {
                 self.restore
                     .push((r.fd, SavedFd::capture(&action, actions)?));
             }
-            if apply_protected(actions, libc::PIPE_BUF, session).is_err() {
-                return Ok(false);
+            match apply_protected(actions, libc::PIPE_BUF, session, status) {
+                Ok(()) => {}
+                Err(ApplyFailure::At(_)) => return Ok(false),
+                Err(ApplyFailure::Trap(flow)) => return Err(io::Error::other(crate::expansion::Error::control(flow))),
             }
             self.changed.push(r.fd);
             session.stdin_redirected |= r.fd == 0;

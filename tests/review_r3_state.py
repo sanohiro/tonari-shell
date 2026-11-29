@@ -13,6 +13,20 @@ import time
 
 
 CASES = {
+    "dynamic-subject": """
+        RANDOM=37; a=$RANDOM
+        for op in trim case slice replace quote; do
+            RANDOM=37
+            case $op in
+                trim) x=${RANDOM#q};;
+                case) x=${RANDOM^^};;
+                slice) x=${RANDOM:0};;
+                replace) x=${RANDOM/q/r};;
+                quote) x=${RANDOM@Q};;
+            esac
+            [[ $op == quote ]] && a="'$a'"
+            [[ $x == "$a" ]]; echo "$op:$?"
+        done""",
     "prefix-source": 'v=outer; f(){ v=prefix . ./local.sh; echo "$v"; }; f; declare -p v',
     "prefix-unset": 'v=outer; f(){ local v=inner; v=prefix unset v; echo "$v"; }; f; declare -p v',
     "local-exported-array": 'export X=outer; f(){ local X=(a b); printenv X; echo "$?"; }; f; echo "$X"',
@@ -134,6 +148,11 @@ def main():
                 continue
             assert (result.returncode, result.stdout) == (reference.returncode, reference.stdout), (
                 name, reference.stdout, result.stdout, result.stderr)
+        # Each Tonari expansion consumes one value. GNU 5.3.20 returns the
+        # same subject but advances its generator once more after expansion.
+        sequence = execute(current, 'RANDOM=37; a=$RANDOM; b=$RANDOM; RANDOM=37; '
+                           'x=${RANDOM#q}; y=$RANDOM; [[ $a == "$x" && $b == "$y" ]]')
+        assert sequence.returncode == 0, sequence
         for shell in (current, bash):
             for flag in ("-n", "-N", "-d"):
                 bounded_input(shell, env, root, flag)

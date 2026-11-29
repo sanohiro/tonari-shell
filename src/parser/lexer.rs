@@ -610,6 +610,7 @@ pub(super) fn backquote(
         return Ok(());
     }
     let mut source = String::new();
+    let mut prompt_entries = super::PromptEscapes::new();
     let mut rest = chars.as_str();
     while let Some(at) = memchr::memchr2(b'`', b'\\', rest.as_bytes()) {
         let (literal, after) = rest.split_at(at);
@@ -622,6 +623,9 @@ pub(super) fn backquote(
                     &super::FIRST_LINE,
                     super::source_line(chars.as_str()),
                 );
+                let _prompt = (!prompt_entries.is_empty()).then(|| {
+                    super::PromptScope::enter(&source, std::mem::take(&mut prompt_entries))
+                });
                 parse_final(&source)?
             };
             let raw = if source.is_empty() { literal } else { &source };
@@ -631,6 +635,16 @@ pub(super) fn backquote(
             return Ok(());
         }
         source.push_str(literal);
+        if super::PROMPT_READING.get()
+            && let Some((length, value)) = super::PROMPT_ESCAPES
+                .with_borrow(|entries| entries.get(&after[1..].as_ptr().addr()).cloned())
+        {
+            source.push('\\');
+            prompt_entries.insert(source.len(), (length, value));
+            source.push_str(&after[1..=length]);
+            rest = &after[1 + length..];
+            continue;
+        }
         let mut escaped = after[1..].chars();
         let next = escaped
             .next()

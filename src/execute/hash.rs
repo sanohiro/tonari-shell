@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Entry {
     pub(super) path: PathBuf,
     hits: u64,
+    explicit: bool,
     current_candidate: Option<PathBuf>,
 }
 impl Entry {
@@ -52,6 +53,7 @@ impl Table {
                 Entry {
                     path: value.into(),
                     hits: 0,
+                    explicit: true,
                     current_candidate: None,
                 },
             );
@@ -70,8 +72,9 @@ impl Table {
     }
 
     pub(crate) fn directory_changed(&mut self) {
-        self.entries
-            .retain(|_, e| e.path.is_absolute() || super::lookup::executable(&e.path));
+        self.entries.retain(|_, e| {
+            e.explicit || e.path.is_absolute() || super::lookup::executable(&e.path)
+        });
     }
 
     pub(super) fn get(&self, name: &str) -> Option<&Path> {
@@ -123,6 +126,7 @@ pub(super) fn search_in(
                 return Ok(Some(Entry {
                     path: path.to_owned(),
                     hits: 0,
+                    explicit: false,
                     current_candidate: if saw_dot && dir != Path::new(".") {
                         Some(Path::new(".").join(name))
                     } else if !dir.is_absolute() && !path.as_os_str().as_bytes().starts_with(b".") {
@@ -162,20 +166,35 @@ pub(super) fn resolve_command(
     session: &mut Session,
     cmd: &super::PreparedCommand,
 ) -> Result<Option<PathBuf>, Absent> {
-    if cmd.assignments.iter().any(|(key, _)| key == "PATH") {
+    resolve_name(
+        session,
+        &cmd.words[0],
+        cmd.default_path,
+        cmd.assignments.iter().any(|(key, _)| key == "PATH"),
+    )
+}
+
+pub(super) fn resolve_name(
+    session: &mut Session,
+    name: &str,
+    default_path: bool,
+    temporary_path: bool,
+) -> Result<Option<PathBuf>, Absent> {
+    if temporary_path {
         session.hashes.clear();
         return Ok(None);
     }
-    let name = &cmd.words[0];
-    if !cmd.default_path {
+    if !default_path {
         return resolve(session, name);
     }
     if !session.hashes.enabled || name.is_empty() || name.contains('/') {
         return Ok(None);
     }
     // command -p bypasses an old hash and records the standard-path result.
-    Ok(search_in(name, session, super::lookup::path(cmd, session))?
-        .map(|entry| session.hashes.record(name, entry)))
+    Ok(
+        search_in(name, session, super::lookup::default_system_path())?
+            .map(|entry| session.hashes.record(name, entry)),
+    )
 }
 
 pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
@@ -298,11 +317,13 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
                 entry.path.push(path);
                 entry.hits = 0;
                 entry.current_candidate = None;
+                entry.explicit = true;
                 continue;
             }
             Some(Entry {
                 path: path.into(),
                 hits: 0,
+                explicit: true,
                 current_candidate: None,
             })
         } else {

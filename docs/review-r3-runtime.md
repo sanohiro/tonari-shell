@@ -7,6 +7,16 @@ Bash comparisons use GNU Bash 5.3.20 and the ee9287c baseline on macOS arm64. Ea
 Run `python3 tests/review_r3_runtime.py /path/to/tonari` and repeat with the reference Bash. The optional --bench mode prints medians for word evaluation, child polling and redirection. The source report skips C-BUG-01 and C-BUG-15.
 
 
+## Verification / 検証
+
+The macOS arm64 distribution build and GNU Bash 5.3.20 pass all 22 contract tests. The native Rust suite passes 90 tests. The stopped-job comparison uses a child owned by the test and resumes it before exit. The flat status expansion at a low stack budget is verified by a synthetic guard address.
+
+自分で生成した子プロセスで SIGINT、SIGQUIT、停止ジョブを検証した。リダイレクト内での作業ディレクトリ変更は、親で外部の /bin/pwd -P を使って検証した。通常の Bash モードと POSIX モードは文書化されたシグナル処理の差を保持する。各表で日本語の見出しは原報の指摘を示し、太字の判定と英語の説明が今回の結論を示す。
+
+POSIX mode retains redirection-before-assignment for an ordinary utility. With a dynamic redirection on an external utility, the prefix expression also runs in that child. GNU Bash 5.3.20 with --posix expands the prefix first and retains its arithmetic side effects in the parent. Tests cover POSIX redirection ordering and parent-directory isolation.
+
+POSIX モードで外部コマンドに動的リダイレクトがあると、前置代入の右辺も子で評価する。GNU Bash 5.3.20 の --posix では前置代入が先に評価され、算術の副作用が親に残る。
+
 ## R3-EXEC
 
 | ID | Source / 対象 | Disposition and evidence / 検証結果 |
@@ -153,7 +163,7 @@ Run `python3 tests/review_r3_runtime.py /path/to/tonari` and repeat with the ref
 | C-PERF-01 | `src/traps.rs` | **一部** · 疑似トラップに 152B `libc::sigaction` × 3 を埋め込み、さらに巨大 match 群と `PreparedCommand` が LLVM インライン合体して 1 段あたり ~9.8KB 消費している<br>Partial. Synthetic trap entries no longer carry physical sigaction values. Depth above the platform-specific stack boundary remains unsupported. |
 | C-PERF-02 | `src/execute.rs` | **仕様** · Linux で全 `pipe()` 呼び出しごとに `F_GETPIPE_SZ` + `F_SETPIPE_SZ(128KB)` の 2 余分 syscall と余分カーネルページ確保が発生<br>Retained pending Linux-native measurement. Increasing pipe capacity changes data-throughput workloads as well as small pipelines. |
 | C-PERF-03 | `src/execute.rs` | **一部** · 通常のファイルリダイレクト（`< file`, `> file`, `>> file`, `2>&-`）付き外部コマンドが `posix_spawn` を使えず毎回 `fork()` している<br>Partial. A verified device and trailing duplicates can use spawn. Arbitrary FIFO and file opens stay in a child because spawn can block startup of the next stage or repeat a side effect on fallback. |
-| C-PERF-04 | `src/execute/external.rs` | **保留** · コマンド置換 `$(ext)`（`ReplaceShell`）やプレフィックス代入 `FOO=1 ext` ごとに `environ` 全走査＋`BTreeMap`＋`CString` 再構築が発生、キャッシュヒット時も O(E) 文字列比較<br>Open. Environment::prepare builds distinct frames for replacement and prefix bindings. A cache generation would need correct invalidation of exported names, values and inherited state. |
+| C-PERF-04 | `src/execute/external.rs` | **一部** · コマンド置換 `$(ext)`（`ReplaceShell`）やプレフィックス代入 `FOO=1 ext` ごとに `environ` 全走査＋`BTreeMap`＋`CString` 再構築が発生、キャッシュヒット時も O(E) 文字列比較<br>Partial. Prefix and replacement launches share a second environment cache keyed by the final exported delta, including SHLVL. A hit skips inherited environ scanning and remarshal. Comparing the delta is still linear in exported bindings. |
 | C-PERF-05 | `src/jobs.rs` | **一部** · `Jobs::poll()` が全ジョブ・全 detached PID に個別の `waitpid(pid, WNOHANG)` を発行しており、N ジョブ回収が O(N²) syscall になる<br>Partial. The child-event generation skips unchanged tables without stealing status from substitution owners. One event can still require a full scan. |
 | C-PERF-06 | `src/execute/prepare.rs` | **対応** · 外部コマンドの動的リダイレクト展開ごとに `Session` 全体（全変数・関数・エイリアス・ハッシュ・補完・ジョブ）を丸ごと `session.clone()` している<br>Fixed. External redirect isolation no longer relies on a cloned Session. |
 | C-PERF-07 | `src/execute/builtin.rs` | **仕様** · `read <<<`（毎回 `pipe2` + `close`×2 = 3 syscall）、`echo >&2` / `echo > file` / `: > file`（毎回 `fcntl(F_DUPFD)` + `close` = 2 syscall）が `EMFILE` 検査だけのために無駄な syscall を連発している<br>Retained. A high RLIMIT_NOFILE does not establish free descriptor capacity. The reservation checks protect established failure and restoration behavior. |
@@ -167,7 +177,7 @@ Run `python3 tests/review_r3_runtime.py /path/to/tonari` and repeat with the ref
 
 | ID | Source / 対象 | Disposition and evidence / 検証結果 |
 | --- | --- | --- |
-| R3-BOOT-01 | `src/main.rs` | **一部** · 再帰の深さ上限（スタック予算）が bash 5.3 より大幅に浅い。シェル内で `ulimit -s` を下げると、再帰していないトップレベルのコマンドまで失敗する<br>Partial. Functions carry smaller trap snapshots but lowering the soft limit still restricts available stack. Kernel stack allocation and a soft budget are distinct. |
+| R3-BOOT-01 | `src/main.rs` | **一部** · 再帰の深さ上限（スタック予算）が bash 5.3 より大幅に浅い。シェル内で `ulimit -s` を下げると、再帰していないトップレベルのコマンドまで失敗する<br>Partial. Lowering the soft limit permits flat scalar and status expansions even inside the guard reserve. A synthetic stack-floor unit verifies this without lowering the process limit. Recursive syntax still uses the physical guard; see EXEC-16. |
 | R3-BOOT-07 | `src/main.rs` | **仕様** · スタック境界を取得できないと `STACK_FLOOR = usize::MAX` になり、すべてのコマンドが「nesting limit exceeded」で失敗する（fail-closed）<br>Retained pending a portable bound. If both kernel and pthread bounds are unavailable, an assumed floor can lie outside mapped memory. Native targets in this check reported their physical bounds. |
 | R3-BOOT-16 | `src/main.rs` | **対応** · `ulimit -s unlimited` で起動すると、深さの予算は 8 MiB に固定され、有限の大きな値（64 MiB など）より浅くなる<br>Fixed. Unlimited soft stack uses the measured mapping bound, avoiding an artificial advantage for larger finite limits. |
 
@@ -185,3 +195,17 @@ Run `python3 tests/review_r3_runtime.py /path/to/tonari` and repeat with the ref
 | Y-PERF-03 | src/traps.rs | **一部** · 明示的な EXIT 監視の子側解除は保持する。watch_exit(false) restores each saved disposition directly. Inspection rules out a query-and-reset pair for every watched signal on this path. An immediate ordinary spawn relies on exec to reset caught handlers. Native shell children still require real resets. |
 | Y-PERF-04 | src/main.rs | **仕様** · musl の初回起動時にはカーネルのマッピングを参照する。STACK_FLOOR caches the computed address across control structures. Linux musl reads its maps once per interpreter thread, then after an explicit stack-budget update. The fallback pthread API reports only the current mapped main stack. |
 | Y-PERF-07 | src/execute/hash.rs, src/execute/prepare.rs | **一部** · 外部リダイレクトの Session 全体の複製を削除した。Dynamic external redirects avoid the Session clone. The command hash retains its ordered BTreeMap for stable listing and predictable name lookup. The runtime microbenchmark measures redirect execution with 1,500 shell variables. |
+
+## Runtime timings / 実行時間
+
+Apple silicon macOS distribution builds, one warmup and nine process samples with rotated shell order. Medians include startup. The five workloads are defined in the runtime regression driver. Repeat with its --bench --compare options. / 同一の macOS 向け配布ビルドで、実行順を入れ替えながら測定した中央値（起動時間込み、単位 ms）。
+
+| Workload / 対象 | ee9287c | Candidate / 今回 | GNU Bash 5.3.20 |
+| --- | ---: | ---: | ---: |
+| word | 6.664 | 7.361 | 24.368 |
+| jobs | 5.462 | 4.815 | 18.797 |
+| redirect | 38.388 | 39.493 | 45.737 |
+| environment | 25.404 | 25.093 | 42.164 |
+| EXIT | 3.473 | 3.947 | 20.970 |
+
+Child polling improved against ee9287c. The nested-word workload slowed and the dynamic redirect workload remained above two thirds of Bash time. These timings describe the listed workloads on this machine. / ジョブ監視では基準版より短縮した。入れ子の語の処理は基準版より遅く、動的リダイレクトは Bash の 2/3 という目標に達していない。

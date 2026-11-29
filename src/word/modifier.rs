@@ -331,6 +331,7 @@ impl Modification {
         name: &str,
         quoted: bool,
         env: &mut Expansion<'_>,
+        element_subject: Option<String>,
     ) -> Result<Part, Error> {
         let scalar = |s| scalar_part(s, quoted);
         match self {
@@ -355,9 +356,12 @@ impl Modification {
                 mode,
             } => {
                 // Dynamic operands may change the subject while expanding.
-                let snapshot = (!(pattern.fixed_parts() && replacement.fixed_parts()))
-                    .then(|| Values::read(name, env))
-                    .transpose()?;
+                let snapshot = match element_subject {
+                    Some(s) => Some(Values::Scalar(s)),
+                    None => (!(pattern.fixed_parts() && replacement.fixed_parts()))
+                        .then(|| Values::read(name, env))
+                        .transpose()?,
+                };
                 let pattern = env.pattern(std::mem::take(pattern))?;
                 replacement.resolve(env)?;
                 let replacement = std::mem::take(replacement);
@@ -411,9 +415,12 @@ impl Modification {
                 all,
                 pattern,
             } => {
-                let snapshot = (!pattern.fixed_parts())
-                    .then(|| Values::read(name, env))
-                    .transpose()?;
+                let snapshot = match element_subject {
+                    Some(s) => Some(Values::Scalar(s)),
+                    None => (!pattern.fixed_parts())
+                        .then(|| Values::read(name, env))
+                        .transpose()?,
+                };
                 let pattern = match std::mem::take(pattern) {
                     Word::Literal(text) if text.is_empty() => text,
                     word => env.pattern(word)?,
@@ -537,6 +544,11 @@ impl Modification {
                 }))
             }
             Self::Slice { offset, length } => {
+                if let Some(subject) = element_subject {
+                    let start = as_number(offset, env)?;
+                    let len = length.as_mut().map(|w| as_number(w, env)).transpose()?;
+                    return Ok(scalar(substring(&subject, start, len)?.to_owned()));
+                }
                 // A constant or stored decimal variable cannot modify the subject.
                 // Its cached character count also establishes a byte offset for ASCII.
                 let bound = |w: &Word| {

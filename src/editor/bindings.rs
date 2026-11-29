@@ -78,6 +78,7 @@ actions! {
     Quote => "quoted-insert" [b"\x11", b"\x16"],
     ViSearch => "vi-search" [],
     ViRepeatSearch => "vi-search-again" [],
+    ForwardSearch => "forward-search-history" [b"\x13"],
     Search => "reverse-search-history" [b"\x12"],
     Insert => "self-insert" [],
     Overwrite => "overwrite-mode" [b"\x1b[2~"],
@@ -180,7 +181,7 @@ impl Keymap {
             Self::Insert => match action {
                 ViCommand => &[b"\x1b"],
                 Accept | Rubout | Delete | Complete | Clear | Paste | Quote | RubWord | Discard
-                | Yank | Overwrite | Undo | Search | Transpose => emacs,
+                | Yank | Overwrite | Undo | Search | ForwardSearch | Transpose => emacs,
                 Home => &[b"\x1bOH", b"\x1b[H"],
                 End => &[b"\x1bOF", b"\x1b[F"],
                 Back => &[b"\x1bOD", b"\x1b[D"],

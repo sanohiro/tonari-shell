@@ -419,7 +419,8 @@ impl<'a> Expansion<'a> {
             return Ok(ArrayItems::Associative(items, error));
         }
         let mut items = Vec::with_capacity(parts.words.len());
-        for (index, word) in parts.indexed_words() {
+        for item in parts.indexed_words() {
+            let (index, word) = item?;
             if let Some(crate::parser::Subscript { index, append }) = index {
                 // Shell expansions in a subscript precede its RHS, but arithmetic
                 // in the resulting text runs when the initialized array is written.
