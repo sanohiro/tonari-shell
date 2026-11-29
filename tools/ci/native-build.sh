@@ -21,7 +21,11 @@ esac
   fi
 } > results/host.txt
 toolchain=$(sed -n 's/^ *toolchain=//p' tools/build-release.sh)
-rustup toolchain install "$toolchain" --profile minimal --component rust-src --target "$target"
+components=(--component rust-src)
+if [[ $target == aarch64-apple-darwin || $target == x86_64-unknown-linux-musl ]]; then
+  components+=(--component llvm-tools-preview)
+fi
+rustup toolchain install "$toolchain" --profile minimal "${components[@]}" --target "$target"
 rustc +"$toolchain" -vV >> results/host.txt
 export CARGO_TARGET_DIR="$RUNNER_TEMP/build"
 if [[ $SUITE == release-size || $SUITE == release-size-perf ]]; then
@@ -121,7 +125,7 @@ if [[ $SUITE == profiles ]]; then
 fi
 if [[ $SUITE == completion && $RUNNER_ARCH == X64 ]]; then
   git worktree add -q --detach "$RUNNER_TEMP/serial" 0f9ce86
-  cp tools/build-release.sh "$RUNNER_TEMP/serial/tools/build-release.sh"
+  cp tools/{build-release,pgo-workload}.sh "$RUNNER_TEMP/serial/tools/"
   (cd "$RUNNER_TEMP/serial"; cp "$(CARGO_PROFILE_RELEASE_OPT_LEVEL=2 tools/build-release.sh)" "$RUNNER_TEMP/bin/serial")
 fi
 for binary in "$RUNNER_TEMP"/bin/*; do

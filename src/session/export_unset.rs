@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::BTreeMap;
 
 impl Session {
     pub fn export(&mut self, args: &[String], bindings: &mut Bindings) -> crate::Flow {
@@ -93,56 +92,58 @@ impl Session {
             if name == "PATH" && value.is_some() {
                 self.hashes.clear();
             }
-            let value = if element.is_some() {
-                if let Some(value) = value {
-                    let value = if append && self.integer(name) {
-                        match self.integer_value(self.get(target).as_deref(), value, true) {
+            if let Some(text) = value {
+                // Resolve a nameref's stored subscript before reading the old
+                // value or evaluating an integer RHS. Either can change it.
+                let slot = if let Some((base, expr)) = element {
+                    match crate::expansion::AssignmentElement::stored(base, expr, self)
+                        .and_then(|slot| slot.ok_or("bad array subscript"))
+                    {
+                        Ok(slot) => Some(slot),
+                        Err(error) => {
+                            diagnostic!("export: {target}: {error}");
+                            status = 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                if !append
+                    || !slot
+                        .as_ref()
+                        .is_some_and(|slot| slot.append_text(self, text))
+                {
+                    let old = if append {
+                        slot.as_ref()
+                            .map_or_else(|| self.get(name), |slot| slot.value(self))
+                    } else {
+                        None
+                    };
+                    let value = if self.integer(name) {
+                        match self.integer_value(old.as_deref(), text, append) {
                             Ok(number) => Cow::Owned(number),
                             Err(error) => {
-                                diagnostic!("export: {target}: {error}");
-                                status = 1;
-                                continue;
+                                let operand = if slot.is_some() { text } else { name };
+                                diagnostic!("export: {operand}: {error}");
+                                return crate::Flow::Discard(1);
                             }
                         }
                     } else if append {
-                        Cow::Owned(self.get(target).unwrap_or_default() + value)
+                        Cow::Owned(old.unwrap_or_default() + text)
                     } else {
-                        Cow::Borrowed(value)
+                        Cow::Borrowed(text)
                     };
-                    if let Err(e) = self.assign_builtin_target(target, &value) {
-                        diagnostic!("export: {target}: {e}");
-                        status = 1;
-                        continue;
+                    if let Some(slot) = slot {
+                        if let Err(error) = slot.store(self, value.into_owned()) {
+                            diagnostic!("export: {target}: {error}");
+                            status = 1;
+                            continue;
+                        }
+                    } else {
+                        self.assign_value(name, value);
                     }
                 }
-                None
-            } else {
-                value
-            };
-            let integer = self.integer(name);
-            let normalized;
-            let (value, append) = if integer && let Some(value) = value {
-                let original = append.then(|| self.get(name)).flatten();
-                match self.integer_value(original.as_deref(), value, append) {
-                    Ok(v) => {
-                        normalized = v;
-                        (Some(normalized.as_str()), false)
-                    }
-                    Err(e) => {
-                        diagnostic!("export: {name}: {e}");
-                        return crate::Flow::Discard(1);
-                    }
-                }
-            } else {
-                (value, append)
-            };
-            if let Some(text) = value {
-                let text = if append {
-                    Cow::Owned(self.get(name).unwrap_or_default() + text)
-                } else {
-                    Cow::Borrowed(text)
-                };
-                self.assign_value(name, text);
             }
             // Export takes a snapshot. Launching successive child processes
             // must not advance the random sequence on behalf of the parent.
@@ -176,38 +177,29 @@ impl Session {
         crate::Flow::Continue(status)
     }
 
-    // Listings and child environments use the same bulk sort and tree build.
-    pub(crate) fn ordered_environment<'a>(
-        entries: Vec<(&'a str, Option<Cow<'a, str>>)>,
-    ) -> BTreeMap<&'a str, Option<Cow<'a, str>>> {
-        entries.into_iter().collect()
-    }
-
     fn list_exported(&self) -> io::Result<()> {
-        let entries = self
-            .listed_environment()
-            .iter()
-            .filter_map(|(k, v)| {
-                let name = k.to_str()?;
-                is_identifier(name).then(|| (name, v.to_str().map(Cow::Borrowed)))
-            })
+        let inherited = self.listed_environment();
+        let mut names: Vec<_> = inherited
+            .keys()
+            .filter_map(|key| key.to_str())
+            .filter(|&name| name != "_" && is_identifier(name))
             .collect();
-        let mut vars = Self::ordered_environment(entries);
-        vars.insert("PWD", self.get("PWD").map(Cow::Owned));
-        vars.entry("OLDPWD").or_insert(None);
-        vars.remove("_");
-        for (name, var) in self.variables.iter() {
-            if var.exported {
-                vars.insert(name, None);
-            } else {
-                vars.remove(name.as_str());
-            }
-        }
+        names.extend(["PWD", "OLDPWD"]);
+        names.extend(
+            self.variables
+                .iter()
+                .filter_map(|(key, var)| var.exported.then_some(key.as_str())),
+        );
+        names.sort_unstable();
+        names.dedup();
         let mut out = crate::builtins::listing_stdout("export");
         let command = self.posix.then_some("export");
         let locale = self.character_locale();
-        for (name, value) in vars {
+        for name in names {
             if let Some(var) = self.variables.get(name) {
+                if !var.exported {
+                    continue;
+                }
                 if matches!(name, "BASHOPTS" | "SHELLOPTS") {
                     let current = self.declared_variable(name, false).unwrap();
                     print_attribute(&mut out, name, &current, command, locale)?;
@@ -217,9 +209,18 @@ impl Session {
                 continue;
             }
             write!(out, "{} {name}", command.unwrap_or("declare -x"))?;
+            let pwd;
+            let value = if name == "PWD" {
+                pwd = self.get("PWD");
+                pwd.as_deref()
+            } else {
+                inherited
+                    .get(std::ffi::OsStr::new(name))
+                    .and_then(|v| v.to_str())
+            };
             if let Some(value) = value {
                 out.write_all(b"=")?;
-                super::format::print_value(&mut out, &value, locale)?;
+                super::format::print_value(&mut out, value, locale)?;
             }
             writeln!(out)?;
         }
@@ -326,9 +327,36 @@ impl Session {
         )
     }
 
-    pub(crate) fn unset_builtin_target(&mut self, name: &str) -> u8 {
-        self.unset_operands(std::iter::once((name, false)), false, false, true)
-            .child_status()
+    pub(crate) fn prepare_wait_target(&mut self, name: &str) -> Result<(), &'static str> {
+        if !self.valid_output_target(name) {
+            return Err("not a valid identifier");
+        }
+        // Bash unbinds a variable by name. An explicit subscript belongs only
+        // to the later PID assignment, even when the element already exists.
+        if array::subscript(name).is_some() {
+            return Ok(());
+        }
+        let resolved = self.reference_name(name)?;
+        let target = if resolved != name
+            && (array::subscript(&resolved).is_some()
+                || !self.variables.get(resolved.as_ref()).map_or_else(
+                    || self.declared_variable(&resolved, false).is_some(),
+                    |v| v.declared,
+                )) {
+            // A nameref without a variable-table binding is itself unset.
+            name
+        } else {
+            resolved.as_ref()
+        };
+        if Self::builtin_readonly(target) || self.variables.get(target).is_some_and(|v| v.readonly)
+        {
+            return Err("cannot unset: readonly variable");
+        }
+        if Self::call_stack_array(target) {
+            return Err("cannot unset");
+        }
+        self.unset_variable(target);
+        Ok(())
     }
 
     fn unset_operands<'a>(

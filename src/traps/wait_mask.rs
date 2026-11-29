@@ -135,8 +135,9 @@ impl WaitMask {
             && traps.implicit.is_empty()
             && !traps
                 .entries
+                .ordered
                 .iter()
-                .any(|(&s, e)| is_os_signal(s) && s != libc::SIGCHLD && !e.command.is_empty())
+                .any(|(s, e)| is_os_signal(*s) && *s != libc::SIGCHLD && !e.command.is_empty())
         {
             return Ok(None);
         }

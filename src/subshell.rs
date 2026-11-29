@@ -160,7 +160,8 @@ pub fn capture_substitution(
 ) -> Result<(String, u8), &'static str> {
     #[cfg(target_os = "linux")]
     let mut child_input = None;
-    let input = input_only(body);
+    let single = sole_command(body);
+    let input = single.and_then(input_only);
     // A literal read of an ordinary file has no substitutions to isolate.
     // Keep streams, virtual files, error reporting and trap execution in the child.
     if !session.traps.observes_commands()
@@ -202,7 +203,7 @@ pub fn capture_substitution(
             return captured_output(output, 0);
         }
     }
-    if let Some(result) = capture_simple(session, body, last) {
+    if let Some(result) = capture_simple(session, body, single, last) {
         return result;
     }
     session.jobs.refresh_snapshot();
@@ -340,8 +341,8 @@ fn wrapped_capture(
     {
         return None;
     }
-    let Some(cmd) = sole_command(function.definition.body.statements()) else {
-        let definition = function.definition.clone();
+    let definition = function.definition.clone();
+    let Some(cmd) = sole_command(definition.body.statements()) else {
         return helper::capture(session, definition.body.statements(), arguments, last);
     };
     let (program, operands) = cmd.words.split_first()?;
@@ -395,7 +396,6 @@ fn wrapped_capture(
     {
         return None;
     }
-    let definition = function.definition.clone();
     let captured = std::cell::Cell::new(None);
     let mut env = crate::expansion::Expansion::new(session, last, &captured);
     let mut fields = Vec::with_capacity(arguments.len());
@@ -403,7 +403,7 @@ fn wrapped_capture(
         env.append_fields(argument.clone(), &mut fields).ok()?;
     }
     let outer = std::mem::replace(&mut session.positional, fields.into_iter());
-    let result = capture_simple(session, definition.body.statements(), last);
+    let result = capture_simple(session, definition.body.statements(), Some(cmd), last);
     session.positional = outer;
     result
 }
@@ -652,9 +652,52 @@ fn capture_query(
     Some(captured_output(output, status))
 }
 
+// A literal associative target can expand its key as shell syntax. A private
+// Session cannot isolate changes to the process cwd, descriptors or signal state.
+fn printf_target_needs_child(mut words: &[String], session: &Session) -> bool {
+    if session.shopt.array_expand_once || !words.first().is_some_and(|s| s.starts_with("-v")) {
+        return false;
+    }
+    let mut target = None;
+    loop {
+        match crate::session::printf::next_target(&mut words) {
+            Ok(Some(name)) => target = Some(name),
+            Ok(None) => break,
+            Err(_) => return false,
+        }
+    }
+    let Some((base, expr)) = target.and_then(crate::session::array::subscript) else {
+        // An element spelled only through a nameref uses the data subscript reader.
+        return false;
+    };
+    if !expr.contains(['$', '`']) || !session.is_associative(base) {
+        return false;
+    }
+    if crate::arithmetic::single_data_parameter(expr)
+        .is_some_and(|name| session.referenced_scalar(name).is_some())
+    {
+        return false;
+    }
+    // A single arithmetic expansion can write private variables. With no
+    // nested shell syntax, even a stored operand is evaluated only as data.
+    if let Some(arithmetic) = expr.strip_prefix("$((").and_then(|s| s.strip_suffix("))"))
+        && arithmetic
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" _+-*/%&|!^~<>=?:(),[]".contains(&b))
+    {
+        return false;
+    }
+    // Parsing a command can consume a here-document and emit diagnostics.
+    // Leave its only parse to the ordinary child.
+    expr.contains("<<")
+        || !crate::parser::subscript_word(expr, true)
+            .is_ok_and(|word| inert_operand(&word, session, true))
+}
+
 fn capture_simple(
     session: &mut Session,
     body: &[parser::Statement],
+    single: Option<&parser::SimpleCommand<parser::Word>>,
     last: u8,
 ) -> Option<Result<(String, u8), &'static str>> {
     use crate::word::Word;
@@ -668,7 +711,7 @@ fn capture_simple(
     {
         return None;
     }
-    let plain = sole_plain_command(body);
+    let plain = single.filter(|cmd| cmd.redirects.is_empty());
     if let Some(cmd) = plain
         && (!session.keyword || cmd.keyword_args.is_empty())
         && let [name, flag, names @ ..] = cmd.words.as_slice()
@@ -874,6 +917,11 @@ fn capture_simple(
                 flow => return Some(captured_output(output, flow.child_status())),
             }
         }
+        if name == Some("printf") && printf_target_needs_child(&fields, session) {
+            // Only a single mutating printf can get here; its arguments were
+            // checked above for side effects before their expansion.
+            return None;
+        }
         if !cmd.redirects.is_empty() {
             let device = crate::execute::open_null_device(libc::O_WRONLY)?;
             // A real substitution needs two free descriptors for its capture pipe.
@@ -894,20 +942,11 @@ fn capture_simple(
     Some(captured_output(output, code))
 }
 
-fn input_only(body: &[parser::Statement]) -> Option<&parser::Word> {
-    let [statement] = body else {
-        return None;
-    };
-    let cmd = statement.single_stage()?;
+fn input_only(cmd: &parser::SimpleCommand<parser::Word>) -> Option<&parser::Word> {
     let [redirect] = cmd.redirects.as_slice() else {
         return None;
     };
-    (redirect.fd == 0
-        && redirect.target == parser::Target::Read
-        && cmd.compound.is_none()
-        && cmd.words.is_empty()
-        && cmd.assignments.is_empty()
-        && !statement.negated)
+    (redirect.fd == 0 && redirect.target == parser::Target::Read && cmd.words.is_empty())
         .then_some(&redirect.word)
 }
 
@@ -937,20 +976,22 @@ fn foreground_builtin(
             status = 0;
             continue;
         }
-        if let Some(cmd) = statement.single_stage()
-            && cmd.compound.is_none()
-            && cmd.words.is_empty()
-            && cmd.redirects.is_empty()
-            && !cmd.assignments.is_empty()
-            && cmd.assignments.iter().all(|(k, v)| {
-                session.capture_local(k)
-                    && matches!(v, parser::Assignment::Scalar(w) if w.as_literal().is_some())
-            })
-        {
-            status = 0;
-            continue;
+        let cmd = statement.single_stage()?;
+        if cmd.compound.is_some() || !cmd.redirects.is_empty() {
+            return None;
         }
-        let cmd = sole_plain_command(std::slice::from_ref(statement))?;
+        if !cmd.assignments.is_empty() {
+            if cmd.words.is_empty()
+                && cmd.assignments.iter().all(|(k, v)| {
+                    session.capture_local(k)
+                        && matches!(v, parser::Assignment::Scalar(w) if w.as_literal().is_some())
+                })
+            {
+                status = 0;
+                continue;
+            }
+            return None;
+        }
         let (program, operands) = cmd.words.split_first()?;
         let name = program.as_literal()?;
         if session.functions.contains_key(name)

@@ -168,6 +168,53 @@ pub(crate) enum AssignmentElement {
 }
 
 impl AssignmentElement {
+    // An expression can fail before it selects an element. Keep that error
+    // distinct from an empty key, whole array, or out-of-range relative index.
+    pub(crate) fn stored(
+        base: &str,
+        expr: &str,
+        vars: &mut dyn arithmetic::Variables,
+    ) -> Result<Option<Self>, &'static str> {
+        if matches!(expr, "@" | "*") {
+            return Ok(None);
+        }
+        if vars.is_associative(base) {
+            let key = match arithmetic::data_key(expr, vars) {
+                Ok(key) => key,
+                Err("bad array subscript") => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            Ok(Some(Self::Key(base.to_owned(), key)))
+        } else {
+            let n = arithmetic::data_index(expr, vars)?;
+            Ok(vars
+                .session()
+                .relative_index(base, n)
+                .ok()
+                .map(|index| Self::Index(base.to_owned(), index)))
+        }
+    }
+
+    pub(crate) fn append_text(&self, session: &mut Session, suffix: &str) -> bool {
+        use crate::session::array::Element;
+        match self {
+            Self::Index(base, index) => {
+                session.append_element_text(base, Element::Indexed(*index), suffix)
+            }
+            Self::Key(base, key) => session.append_element_text(base, Element::Key(key), suffix),
+        }
+    }
+
+    pub(crate) fn store(&self, session: &mut Session, value: String) -> Result<(), &'static str> {
+        match self {
+            Self::Key(base, key) => session.assign_key(base, key.clone(), value),
+            Self::Index(base, index) => {
+                session.assign_element(base, *index, value);
+                Ok(())
+            }
+        }
+    }
+
     pub(crate) fn value(&self, session: &Session) -> Option<String> {
         match self {
             Self::Index(base, index) => session.element(base, *index),
@@ -313,39 +360,27 @@ impl<'a> Expansion<'a> {
         if matches!(expr, "@" | "*") {
             return Ok(None);
         }
-        let stored = name != resolved && !name.contains('[');
-        let base = base.to_owned();
         let bad_index = || {
             diagnostic!("{base}: bad array subscript");
             Error::discard(format!("{resolved}: bad array subscript"))
         };
-        Ok(Some(if self.session.is_associative(&base) {
-            let key = if stored {
-                arithmetic::data_key(expr, self).map_err(|e| {
-                    if e == "bad array subscript" {
-                        bad_index()
-                    } else {
-                        e.into()
-                    }
-                })?
-            } else {
-                self.expanded_key(expr)?
-            };
+        if name != resolved && !name.contains('[') {
+            let element = AssignmentElement::stored(base, expr, self)?.ok_or_else(bad_index)?;
+            return Ok(Some(element));
+        }
+        Ok(Some(if self.session.is_associative(base) {
+            let key = self.expanded_key(expr)?;
             if key.is_empty() {
                 return Err(bad_index());
             }
-            AssignmentElement::Key(base, key)
+            AssignmentElement::Key(base.to_owned(), key)
         } else {
-            let n = if stored {
-                arithmetic::data_index(expr, self)?
-            } else {
-                self.arithmetic(expr)?
-            };
+            let n = self.arithmetic(expr)?;
             let index = self
                 .session
-                .relative_index(&base, n)
+                .relative_index(base, n)
                 .map_err(|_| bad_index())?;
-            AssignmentElement::Index(base, index)
+            AssignmentElement::Index(base.to_owned(), index)
         }))
     }
 
@@ -377,14 +412,10 @@ impl<'a> Expansion<'a> {
         if integer {
             value = self.arithmetic_value(&value)?.to_string();
         }
-        match &element {
-            Some(AssignmentElement::Index(base, index)) => {
-                self.session.assign_element(base, *index, value.clone())
-            }
-            Some(AssignmentElement::Key(base, key)) => {
-                self.session.assign_key(base, key.clone(), value.clone())?
-            }
-            None => self.assign(base, &value),
+        if let Some(element) = &element {
+            element.store(self.session, value.clone())?;
+        } else {
+            self.assign(base, &value);
         }
         if changes_case {
             value = element

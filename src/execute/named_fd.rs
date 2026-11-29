@@ -20,8 +20,8 @@ impl Scope {
         captured: &Cell<Option<u8>>,
     ) -> io::Result<bool> {
         let mut exp = Expansion::new(session, status, captured);
-        let expanded = prepare_redirects([raw], &mut exp).map_err(io::Error::other)?;
-        for mut r in expanded {
+        let (first, second) = prepare_redirect(raw, &mut exp).map_err(io::Error::other)?;
+        for mut r in std::iter::once(first).chain(second) {
             let variable = r.variable.take();
             let name = variable.as_deref();
             let close = r.target == Target::Duplicate && r.word == "-";

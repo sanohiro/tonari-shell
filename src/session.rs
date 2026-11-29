@@ -973,8 +973,8 @@ impl Session {
                 return var.value.as_deref().map(Cow::Borrowed);
             }
             None => {
-                // In-process script reentry changes only PATH and directory/level
-                // variables. These inherited settings stay constant.
+                // These inherited settings stay constant across ordinary
+                // in-process script reentry.
                 static INHERITED: [std::sync::OnceLock<Option<String>>; 12] =
                     [const { std::sync::OnceLock::new() }; 12];
                 let slot = match name {

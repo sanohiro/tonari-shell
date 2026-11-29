@@ -22,6 +22,13 @@ pub(crate) enum Element<'a> {
     Key(&'a str),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetUse {
+    Shell,
+    Builtin,
+    Wait,
+}
+
 pub(crate) enum Index {
     Literal(i64),
     Expression(String),
@@ -300,28 +307,32 @@ impl Session {
     }
 
     pub fn assign_target(&mut self, target: &str, value: &str) -> Result<(), &'static str> {
-        self.assign_target_value(target, value, false, false)
+        self.assign_target_value(target, value, TargetUse::Shell)
     }
 
     pub fn assign_builtin_target(&mut self, target: &str, value: &str) -> Result<(), &'static str> {
         if !target.ends_with('+') && self.assign_existing_literal(target, value) {
             return Ok(());
         }
-        self.assign_target_value(
-            target,
-            value,
-            self.shopt.array_expand_once && target.as_bytes().last() == Some(&b']'),
-            true,
-        )
+        self.assign_target_value(target, value, TargetUse::Builtin)
+    }
+
+    pub(crate) fn assign_wait_pid(
+        &mut self,
+        target: &str,
+        pid: libc::pid_t,
+    ) -> Result<(), &'static str> {
+        self.assign_target_value(target, &pid.to_string(), TargetUse::Wait)
     }
 
     fn assign_target_value(
         &mut self,
         target: &str,
         value: &str,
-        literal_key: bool,
-        builtin: bool,
+        kind: TargetUse,
     ) -> Result<(), &'static str> {
+        let literal_key =
+            kind != TargetUse::Shell && self.shopt.array_expand_once && target.ends_with(']');
         let resolved = self.reference_name(target)?;
         let stored = resolved != target && !target.contains('[');
         let target = resolved.as_ref();
@@ -329,6 +340,9 @@ impl Session {
         let base = element.map_or(target, |(base, _)| base);
         if self.readonly(base) {
             return Err(crate::session::READONLY);
+        }
+        if kind == TargetUse::Wait && element.is_some() && self.protected_array(base) {
+            return Err("variable may not be assigned a value");
         }
         if self.is_nameref(base) && (element.is_some() || !Self::valid_reference_target(value)) {
             return Err("invalid name reference");
@@ -352,12 +366,14 @@ impl Session {
                     expr.to_owned()
                 } else if stored {
                     crate::arithmetic::data_key(expr, self)?
+                } else if kind == TargetUse::Wait {
+                    self.wait_key(expr)?
                 } else {
                     self.subscript_key(expr)?
                 };
                 return self.assign_key(base, key, value.into());
             }
-            let index = if stored || builtin {
+            let index = if stored || kind != TargetUse::Shell {
                 let index = crate::arithmetic::data_index(expr, self)?;
                 self.relative_index(base, index)?
             } else {
@@ -589,20 +605,20 @@ impl Session {
             return None;
         }
         let map = self.variables.get(name.as_ref())?.associative()?;
-        let order = map.ordered_keys();
+        let len = map.len();
         let start = if offset < 0 {
-            usize::try_from((order.len() as i64).saturating_add(offset)).unwrap_or(order.len())
+            usize::try_from((len as i64).saturating_add(offset)).unwrap_or(len)
         } else {
             offset.saturating_sub(1).max(0) as usize
         }
-        .min(order.len());
-        let selected = &order[start..start.saturating_add(count).min(order.len())];
+        .min(len);
         Some(if keys {
-            selected.to_vec()
+            map.ordered_keys()[start..start.saturating_add(count).min(len)].to_vec()
         } else {
-            selected
-                .iter()
-                .filter_map(|key| map.get(key).cloned())
+            map.ordered_values()
+                .skip(start)
+                .take(count)
+                .map(str::to_owned)
                 .collect()
         })
     }
@@ -668,7 +684,7 @@ impl Session {
                     records.text.len() + records.ends.len().saturating_sub(1) * separator.len(),
                 ),
                 Elements::Sparse(values) => join(&mut values.values().map(String::as_str), 0),
-                Elements::Associative(map) => join(&mut map.ordered().map(|(_, value)| value), 0),
+                Elements::Associative(map) => join(&mut map.ordered_values(), 0),
             },
         )
     }
@@ -677,13 +693,13 @@ impl Session {
         let Ok(resolved) = self.reference_name(name) else {
             return false;
         };
-        let name = resolved.as_ref();
+        resolved != "PIPESTATUS" && self.append_resolved_fields(&resolved, keys, fields)
+    }
+
+    fn append_resolved_fields(&self, name: &str, keys: bool, fields: &mut Vec<String>) -> bool {
         if !keys && self.active_groups(name) && !self.variables.contains_key(name) {
             fields.extend_from_slice(self.group_ids());
             return true;
-        }
-        if name == "PIPESTATUS" {
-            return false;
         }
         let snapshot;
         let elements = if self.live_table(name) {
@@ -699,7 +715,7 @@ impl Session {
         match (elements, keys) {
             (Elements::Associative(map), true) => fields.extend_from_slice(map.ordered_keys()),
             (Elements::Associative(map), false) => {
-                fields.extend(map.ordered().map(|(_, v)| v.to_owned()))
+                fields.extend(map.ordered_values().map(str::to_owned))
             }
             (Elements::Sparse(values), true) => {
                 fields.extend(values.keys().map(|&i| decimal.format(i).to_owned()))
@@ -722,21 +738,9 @@ impl Session {
             return Vec::new();
         };
         let name = resolved.as_ref();
-        if self.active_groups(name) && !self.variables.contains_key(name) {
-            return self.group_ids().to_vec();
-        }
-        if self.live_table(name) {
-            return self
-                .table_snapshot(name)
-                .ordered()
-                .map(|(_, v)| v.to_owned())
-                .collect();
-        }
-        if let Some(map) = self.variables.get(name).and_then(Variable::associative) {
-            return map.ordered().map(|(_, v)| v.to_owned()).collect();
-        }
-        if let Some(elements) = self.variables.get(name).and_then(|v| v.elements.as_deref()) {
-            return elements.iter().map(|(_, value)| value.to_owned()).collect();
+        let mut values = Vec::new();
+        if self.append_resolved_fields(name, false, &mut values) {
+            return values;
         }
         if !self.variables.contains_key(name) {
             match name {
@@ -779,14 +783,18 @@ impl Session {
         &mut self,
         name: &str,
         words: Vec<String>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
         let target = self.reference_name(name)?;
         if self.readonly(&target) {
             return Err(crate::session::READONLY);
         }
+        if self.protected_array(&target) {
+            return Ok(false);
+        }
         if self.is_associative(&target) || !super::is_identifier(&target) {
             return Err("not an indexed array");
         }
+        let matched = !words.is_empty();
         if let Some(variable) = self.variables.get_mut(target.as_ref()) {
             variable.declared = true;
             variable.array_assigned = true;
@@ -795,7 +803,7 @@ impl Session {
         } else {
             self.store_elements(&target, Elements::Dense(words), false);
         }
-        Ok(())
+        Ok(matched)
     }
 
     pub(crate) fn append_literal_element(&mut self, target: &str, suffix: &str) -> bool {
@@ -1024,7 +1032,7 @@ impl Session {
         map: &mut Elements,
         visible: bool,
         expression: &str,
-        evaluate: impl FnOnce(&str, &mut Session) -> Result<i64, &'static str>,
+        evaluate: fn(&str, &mut Session) -> Result<i64, &'static str>,
     ) -> Result<i64, &'static str> {
         if let Some(number) = Self::plain_decimal(expression) {
             return Ok(number);

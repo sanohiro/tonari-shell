@@ -130,10 +130,8 @@ impl External {
             None => &self.program,
         };
         let spawn_with = |attributes| unsafe {
-            let env = self
-                .env
-                .as_ref()
-                .map_or_else(inherited_env, |e| e.pointers.as_ptr().cast());
+            let pointers = self.environment_for(path);
+            let env = pointers.as_ptr().cast();
             let spawn =
                 |path: &std::ffi::CStr, argv: &[*const libc::c_char]| -> io::Result<libc::pid_t> {
                     let mut pid = 0;
@@ -226,10 +224,7 @@ impl External {
         }
         // Both callers supply the session only for commands without prefix
         // assignments. Their prepared export delta is the child's environment.
-        let changes = self
-            .env
-            .as_ref()
-            .map_or(&[][..], |env| env.changes.as_slice());
+        let changes = &self.env.changes;
         if changes.iter().any(|(name, _)| {
             if orphaned {
                 name.starts_with("DYLD_") || name.starts_with("LD_")
@@ -279,6 +274,9 @@ impl External {
                 Some(value) => unsafe { std::env::set_var(name, value) },
                 None => unsafe { std::env::remove_var(name) },
             }
+        }
+        if self.export_command_path {
+            unsafe { std::env::set_var("_", OsStr::from_bytes(path.to_bytes())) };
         }
         let mut argv = [
             OsString::from("tonari"),

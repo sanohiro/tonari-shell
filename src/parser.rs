@@ -51,7 +51,8 @@ pub(crate) fn is_function_name(name: &str) -> bool {
             )
         })
 }
-pub(crate) use here_doc::{HereDocHint, expansion_string};
+pub(crate) use here_doc::{HereDocHint, ReadWarnings, expansion_string};
+pub(crate) use lexer::tilde_prefix;
 use lexer::{LexWord, Token, lex};
 pub(crate) use modifier::index_end;
 use std::rc::Rc;
@@ -406,8 +407,14 @@ pub(crate) fn compound_source(
     with_read_options(session, line, || parse_source(source, false, true))
 }
 
-pub(crate) fn validate_tail(source: &str, session: &crate::Session, line: usize) -> bool {
-    with_read_options(session, line, || {
+pub(crate) fn validate_tail(
+    source: &str,
+    session: &crate::Session,
+    line: usize,
+    report: bool,
+) -> bool {
+    let warnings = ReadWarnings::begin();
+    let valid = with_read_options(session, line, || {
         if source.contains('\0') {
             return false;
         }
@@ -416,11 +423,16 @@ pub(crate) fn validate_tail(source: &str, session: &crate::Session, line: usize)
         };
         let mut reader = Reader::new(tokens, spans, source);
         reader.read_list(&[], true).is_ok() && reader.invalid_array_end.is_none()
-    })
+    });
+    if valid && report {
+        warnings.accept();
+    }
+    valid
 }
 
 // A line made only of complete shell words cannot close an open subshell.
 pub(crate) fn word_line(source: &str, session: &crate::Session) -> bool {
+    let _warnings = ReadWarnings::begin();
     with_read_options(session, 1, || {
         lex(source, false, false).is_ok_and(|(tokens, _, _)| {
             tokens
@@ -598,17 +610,25 @@ fn parse_source(
     if let Some(function) = wrapper::parse(source) {
         return Ok(vec![function]);
     }
-    let (tokens, spans, _) = match lex(source, false, final_input) {
-        Ok(tokens) => tokens,
-        Err(error @ Error::Incomplete(_)) if !single_read => {
-            return retry_alias_quote(source, final_input, error);
+    let warnings = ReadWarnings::begin();
+    let result = match lex(source, false, final_input) {
+        Ok((tokens, spans, _)) => {
+            let mut reader = Reader::new(tokens, spans, source);
+            reader.single_read = single_read;
+            reader.final_input = final_input;
+            reader.source_list()
         }
-        Err(error) => return Err(error),
+        Err(error @ Error::Incomplete(_)) if !single_read => {
+            retry_alias_quote(source, final_input, error, &warnings)
+        }
+        Err(error) => Err(error),
     };
-    let mut reader = Reader::new(tokens, spans, source);
-    reader.single_read = single_read;
-    reader.final_input = final_input;
-    reader.source_list()
+    if result.is_ok()
+        || !single_read && (final_input || result.as_ref().is_err_and(|e| !e.incomplete()))
+    {
+        warnings.accept();
+    }
+    result
 }
 
 // Most shell reads are a few lines. Reuse their token and span allocations;
@@ -627,6 +647,7 @@ fn retry_alias_quote(
     source: &str,
     final_input: bool,
     error: Error,
+    warnings: &ReadWarnings,
 ) -> Result<Vec<Statement>, Error> {
     // An alias opening a quote can supply the missing left delimiter
     // for the following source. Only retry a literal command name.
@@ -641,10 +662,14 @@ fn retry_alias_quote(
     };
     let mut nested = aliases.clone();
     Rc::make_mut(nested.0.as_mut().unwrap()).remove(name);
-    let replacement = aliases::with(nested.clone(), || lex(value, false, final_input));
-    if !matches!(replacement, Err(Error::Incomplete(_))) {
-        return Err(error);
+    {
+        let _probe = ReadWarnings::begin();
+        let replacement = aliases::with(nested.clone(), || lex(value, false, final_input));
+        if !matches!(replacement, Err(Error::Incomplete(_))) {
+            return Err(error);
+        }
     }
+    warnings.reset();
     let end = source.len() - trimmed.len() + name.len();
     let (tokens, spans, _) = lex(&source[..end], false, true)?;
     let mut reader = Reader::new(tokens, spans, source);
@@ -715,6 +740,8 @@ fn with_source_lines<T>(source: &str, lex: impl FnOnce() -> T) -> T {
 }
 
 struct Reader {
+    original_lex: usize,
+    relexed: bool,
     here_extents: Vec<(usize, usize)>,
     invalid_array_end: Option<usize>,
     depth: usize,
@@ -742,6 +769,13 @@ fn cache_token_buffers(mut tokens: Vec<Token>, mut spans: Vec<(usize, usize)>) {
 
 impl Drop for Reader {
     fn drop(&mut self) {
+        if self.relexed {
+            // The enclosing shell word still belongs to its original input.
+            let start = self.source.as_ptr().addr();
+            here_doc::rewrite_warnings(start..start + self.source.len(), &|_| {
+                Some(self.original_lex)
+            });
+        }
         if self.newlines.capacity() <= MAX_CACHED_TOKENS && self.newlines.capacity() != 0 {
             self.newlines.clear();
             READER_NEWLINES.set(std::mem::take(&mut self.newlines));
@@ -784,6 +818,8 @@ impl Reader {
             }
         });
         Self {
+            original_lex: source.as_ptr().addr(),
+            relexed: false,
             first_line: source_line(source),
             line_index: std::cell::Cell::new(0),
             here_extents: Vec::new(),

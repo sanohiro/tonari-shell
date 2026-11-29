@@ -1,7 +1,6 @@
 pub mod brace;
 mod tilde;
-use tilde::tilde;
-pub(crate) use tilde::{account_home, account_shell, effective_user, named_home};
+pub(crate) use tilde::{account_home, account_shell, effective_user, named_home, tilde};
 mod modifier;
 pub(crate) mod quote;
 mod replace;

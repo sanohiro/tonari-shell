@@ -1,10 +1,15 @@
 use super::*;
 
 pub(crate) struct Environment {
-    // Commands without environment changes use execv and inherit environ.
     _strings: Vec<CString>,
-    pub(super) pointers: Vec<*const libc::c_char>,
+    launch: std::cell::RefCell<LaunchPointers>,
+    original_underscore: *const libc::c_char,
     pub(super) changes: Vec<(String, Option<String>)>,
+}
+
+struct LaunchPointers {
+    pointers: Vec<*const libc::c_char>,
+    underscore_entry: Vec<u8>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +19,9 @@ pub(super) enum ChildEnvironment {
     Empty,
     ReplaceShell,
     AsyncCommand,
+    Exec {
+        replace: bool,
+    },
 }
 
 impl Environment {
@@ -21,12 +29,9 @@ impl Environment {
         session: &Session,
         assignments: &[(String, String)],
         replace: bool,
-    ) -> io::Result<Option<Rc<Self>>> {
+    ) -> io::Result<Rc<Self>> {
         let cacheable = !replace && assignments.is_empty();
-        let mut live = session.environment_changes(assignments).peekable();
-        if !replace && live.peek().is_none() {
-            return Ok(None);
-        }
+        let mut live = session.environment_changes(assignments);
         if cacheable && let Some(cached) = &*session.external_env.borrow() {
             let mut entries = cached.changes.iter();
             if live.by_ref().all(|(key, value)| {
@@ -35,12 +40,12 @@ impl Environment {
                     .is_some_and(|(k, v)| key == k && value.as_deref() == v.as_deref())
             }) && entries.next().is_none()
             {
-                return Ok(Some(cached.clone()));
+                return Ok(cached.clone());
             }
-            live = session.environment_changes(assignments).peekable();
+            live = session.environment_changes(assignments);
         }
         let mut cached_changes = Vec::new();
-        let entries = live
+        let mut changes: Vec<_> = live
             .map(|(k, v)| {
                 if cacheable {
                     cached_changes.push((k.to_owned(), v.as_deref().map(str::to_owned)));
@@ -48,7 +53,6 @@ impl Environment {
                 (k, v)
             })
             .collect();
-        let mut changes = Session::ordered_environment(entries);
         let target;
         if replace {
             // Bash adjusts its own binding even when the command prefixes SHLVL.
@@ -80,8 +84,13 @@ impl Environment {
                 Some(level.to_string())
             };
             let value = value.filter(|_| element.is_none() && !session.array_parameter(name));
-            changes.insert(name, value.map(std::borrow::Cow::Owned));
+            changes.push((name, value.map(std::borrow::Cow::Owned)));
         }
+        // A prefix or inner scope overrides an earlier entry. Keep the latest
+        // value for each name, in the order used to compare cached environments.
+        changes.reverse();
+        changes.sort_by_key(|&(name, _)| name);
+        changes.dedup_by_key(|(name, _)| *name);
         if !cacheable {
             // SHLVL may depend on a nameref, a prefix and the current command
             // depth. Compare the final delta, after those values are resolved.
@@ -93,25 +102,32 @@ impl Environment {
                     .zip(&changes)
                     .all(|((key, value), (k, v))| key == *k && value.as_deref() == v.as_deref())
             {
-                return Ok(Some(cached.clone()));
+                return Ok(cached.clone());
             }
             cached_changes = changes
                 .iter()
-                .map(|(&key, value)| (key.to_owned(), value.as_deref().map(str::to_owned)))
+                .map(|(key, value)| ((*key).to_owned(), value.as_deref().map(str::to_owned)))
                 .collect();
         }
         // SAFETY: ordinary assignments live in Session. Script reentry replaces
         // process variables only after it has abandoned this environment and
         // never returns. Each inherited entry is a NUL-terminated C string.
         let mut pointers = Vec::new();
+        let mut underscore = std::ptr::null();
         let mut inherited = inherited_env();
         unsafe {
             while !(*inherited).is_null() {
                 let entry = *inherited;
                 let bytes = CStr::from_ptr(entry).to_bytes();
                 let key = bytes.split(|&b| b == b'=').next().unwrap_or_default();
-                if !std::str::from_utf8(key).is_ok_and(|name| changes.contains_key(name)) {
-                    pointers.push(entry.cast_const());
+                if !std::str::from_utf8(key)
+                    .is_ok_and(|name| changes.binary_search_by_key(&name, |&(key, _)| key).is_ok())
+                {
+                    if key == b"_" {
+                        underscore = entry.cast_const();
+                    } else {
+                        pointers.push(entry.cast_const());
+                    }
                 }
                 inherited = inherited.add(1);
             }
@@ -124,14 +140,22 @@ impl Environment {
                 entry.push(b'=');
                 entry.extend_from_slice(value.as_bytes());
                 let entry = CString::new(entry)?;
-                pointers.push(entry.as_ptr());
+                if *name == "_" {
+                    underscore = entry.as_ptr();
+                } else {
+                    pointers.push(entry.as_ptr());
+                }
                 strings.push(entry);
             }
         }
-        pointers.push(std::ptr::null());
+        pointers.extend([underscore, std::ptr::null()]);
         let env = Rc::new(Self {
             _strings: strings,
-            pointers,
+            original_underscore: underscore,
+            launch: std::cell::RefCell::new(LaunchPointers {
+                pointers,
+                underscore_entry: Vec::new(),
+            }),
             changes: cached_changes,
         });
         let cache = if cacheable {
@@ -140,7 +164,7 @@ impl Environment {
             &session.external_command_env
         };
         *cache.borrow_mut() = Some(env.clone());
-        Ok(Some(env))
+        Ok(env)
     }
 }
 
@@ -152,7 +176,8 @@ pub(super) struct External {
     pub(super) argv: Vec<*const libc::c_char>,
     pub(super) search_paths: Option<Vec<CString>>,
     searching_path: bool,
-    pub(super) env: Option<Rc<Environment>>,
+    pub(super) env: Rc<Environment>,
+    pub(super) export_command_path: bool,
 }
 
 impl External {
@@ -218,23 +243,56 @@ impl External {
             _arg0: arg0,
             search_paths,
             searching_path,
+            export_command_path: !matches!(
+                environment,
+                ChildEnvironment::Empty | ChildEnvironment::Exec { .. }
+            ),
             env: if environment == ChildEnvironment::Empty {
-                Some(Rc::new(Environment {
+                Rc::new(Environment {
                     changes: Vec::new(),
                     _strings: Vec::new(),
-                    pointers: vec![std::ptr::null()],
-                }))
+                    original_underscore: std::ptr::null(),
+                    launch: std::cell::RefCell::new(LaunchPointers {
+                        pointers: vec![std::ptr::null(); 2],
+                        underscore_entry: Vec::new(),
+                    }),
+                })
             } else {
                 Environment::prepare(
                     session,
                     &cmd.assignments,
                     matches!(
                         environment,
-                        ChildEnvironment::ReplaceShell | ChildEnvironment::AsyncCommand
+                        ChildEnvironment::ReplaceShell
+                            | ChildEnvironment::AsyncCommand
+                            | ChildEnvironment::Exec { replace: true }
                     ),
                 )?
             },
         })
+    }
+
+    // Reserve the last environment slot for _. Only the selected path changes
+    // between PATH candidates or two ordinary launches sharing an export cache.
+    pub(super) fn environment_for(
+        &self,
+        path: &CStr,
+    ) -> std::cell::RefMut<'_, [*const libc::c_char]> {
+        let mut launch = self.env.launch.borrow_mut();
+        let slot = launch.pointers.len() - 2;
+        launch.pointers[slot] = if self.export_command_path {
+            if launch.underscore_entry.get(2..) != Some(path.to_bytes_with_nul()) {
+                launch.underscore_entry.clear();
+                launch.underscore_entry.extend_from_slice(b"_=");
+                launch
+                    .underscore_entry
+                    .extend_from_slice(path.to_bytes_with_nul());
+            }
+            launch.underscore_entry.as_ptr().cast()
+        } else {
+            self.env.original_underscore
+        };
+        std::cell::RefMut::map(launch, |launch| launch.pointers.as_mut_slice())
     }
 
     pub(super) fn with_script<T>(
@@ -288,12 +346,9 @@ impl External {
         session: &Session,
         ordinary_reentry: bool,
         forked: bool,
+        env: *const *const libc::c_char,
     ) -> i32 {
         self.with_script(path, |shell, args| {
-            let env = self.env.as_ref().map_or_else(
-                || inherited_env().cast::<*const libc::c_char>(),
-                |e| e.pointers.as_ptr(),
-            );
             let orphaned = forked && spawn::missing_image(shell);
             if ordinary_reentry || orphaned {
                 self.start_script(
@@ -338,13 +393,8 @@ impl External {
             .as_deref()
             .unwrap_or(std::slice::from_ref(program));
         for path in paths {
-            unsafe {
-                if let Some(env) = &self.env {
-                    libc::execve(path.as_ptr(), self.argv.as_ptr(), env.pointers.as_ptr());
-                } else {
-                    libc::execv(path.as_ptr(), self.argv.as_ptr());
-                }
-            }
+            let env = self.environment_for(path);
+            unsafe { libc::execve(path.as_ptr(), self.argv.as_ptr(), env.as_ptr()) };
             let failure = errno();
             if !self.searching_path {
                 failed_path = path;
@@ -363,7 +413,13 @@ impl External {
                 }
                 libc::ENOEXEC => {
                     failed_path = path;
-                    error = self.script_fallback(path, session, fallback_in_session, forked);
+                    error = self.script_fallback(
+                        path,
+                        session,
+                        fallback_in_session,
+                        forked,
+                        env.as_ptr(),
+                    );
                     break;
                 }
                 libc::EACCES | libc::EISDIR => {

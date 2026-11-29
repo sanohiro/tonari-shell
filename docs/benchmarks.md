@@ -1,5 +1,24 @@
 # Startup and execution / 起動と実行性能
 
+## Distribution builds after PR 62 / PR 62 以降の配布ビルド
+
+The paired native measurements include the complete file and text sizes, time through visible edits, first prompt, history and completion, and already-started workloads. Each row compares against the previous shipping Tonari. [English](distribution-size.md#second-size-pass-against-9ffe929) · [日本語](distribution-size.ja.md)
+
+## Export through an array-element nameref
+
+Native Apple M1, distribution build, November 29, 2026. The table gives median shell CPU milliseconds from `times` around 12,000 builtin calls. Twelve measured runs per executable followed four warmups, with rotating order. GNU Bash 5.3.20 prints a diagnostic for each successful element export. All four shells redirected the loop's stderr to `/dev/null`.
+
+| Operand | 390bf32 | First correct version | In-place append | GNU Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| Ordinary `export v=$i` | 7 | 7 | 7 | 21 |
+| `r='a[0]'`, `export r+=x` | 11 | 9 | 4 | 63 |
+| `r='a[(j++)%2]'`, `export r+=x` | 10 | 9.5 | 6 | 63 |
+| Same index, integer array, `export r+=1` | 10 | 8 | 8 | 56 |
+
+For the indexed string case, run `a=(A B); j=0; declare -n r='a[(j++)%2]'; times; { for ((i=0;i<12000;++i)); do export r+=x; done; } 2>/dev/null; echo "$j/${#a[0]}/${#a[1]}"; times`. The result is `12000/6001/6001`. The parent produced `12000/1/1`. For the integer case, start with `declare -ia a=(10 20)` and verify `6010 6020`. The parent produced `1 1`. The first correct version copied the previous contents. The in-place path reuses the selected element's existing string storage when its attributes permit it. [Behavior and diagnostics](compatibility.md#export-through-an-array-element-nameref--配列要素を指す名前参照の-export)
+
+配布版と GNU Bash 5.3.20 を同じ Apple M1 で交互に実行した。添字を評価して選んだ文字列へ直接追記すると、12,000 回の添字付き追記に使うシェル CPU 時間の中央値は最初の修正版の 9.5 ms から 6 ms に下がった。通常のスカラーの `export` は各 Tonari 版とも 7 ms だった。
+
 ## Shipping binary size and latency / 配布サイズと応答時間
 
 The shipping binaries built from the same Rust toolchain are 132,176 bytes smaller on Apple M1 and 142,400 bytes smaller on Linux x86-64 than at `b55dcac`. The comparison includes the first prompt, full editor updates, history and completion, script execution and verified pipe transfers through 256 MiB. [Measurements and isolated trials](distribution-size.md)
@@ -1303,6 +1322,22 @@ Final native Linux medians (previous → final, Bash) were 28.644 → 25.559 ms 
 | Linux x86-64 | 14.902/15.175 | 14.446/14.736 | 28.864/29.590 |
 
 M1 remains above the two-thirds target on this workload. Release sizes were 1,748,896 bytes for both M1 builds and 2,430,104 → 2,428,440 bytes for static Linux PIE. Mac の通常起動、パイプ、コマンド置換は旧版と同水準。 [Linux controls and host](https://github.com/sanohiro/tonari-shell/actions/runs/45947076665)
+
+<a id="external-command-underscore"></a>
+
+### November 29 · Child executable path / 子プロセスに渡す起動パス
+
+Apple M1, macOS 27.2.1, native Cargo release, GNU Bash 5.3.20. Seven interleaved samples in an isolated HOME with `LC_ALL=C`. Times are medians in ms. Startup samples average 18 fresh processes. For throughput the shell exported the variables, wrote a readiness line and waited on stdin before the timer started. Each loop launched 80 `/usr/bin/true` processes. The last row alternated it with a symlink to the same executable and supplied the same prefix assignment each time.
+
+| Operation | 390bf32 | Updated | Bash |
+|---|---:|---:|---:|
+| `-c :` | 4.087 | 4.063 | 9.057 |
+| `-c /usr/bin/true` | 5.402 | 5.366 | 10.469 |
+| 80 launches | 91.272 | 89.830 | 159.512 |
+| 80 launches after 256 distinct exports | 97.184 | 96.845 | 169.630 |
+| 80 alternating paths after 256 exports | 100.005 | 99.389 | 184.225 |
+
+The 80-launch ranges were 89.230–109.389 ms before and 88.631–94.249 ms after. The first correct version rewrote the path bytes on every launch and took 91.284 ms (89.314–96.797) on that row. Reusing the existing entry when the path matches removes 79 rewrites. The timing ranges overlap. The ordinary M1 release measured 2,478,448 bytes before and 2,478,416 after. Run `python3 tests/shell.py target/release/tonari ShellTests.test_external_command_sets_child_underscore_to_its_selected_path` with `REFERENCE_BASH` set to the reference executable to reproduce the behavior check.
 
 <a id="editor-binding-starts"></a>
 

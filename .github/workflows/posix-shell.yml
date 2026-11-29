@@ -16,7 +16,7 @@ jobs:
           persist-credentials: false
       - name: Build the Linux distribution executable
         run: |
-          rustup toolchain install "$(sed -n 's/^ *toolchain=//p' tools/build-release.sh)" --profile minimal --component rust-src --target x86_64-unknown-linux-musl
+          rustup toolchain install "$(sed -n 's/^ *toolchain=//p' tools/build-release.sh)" --profile minimal --component rust-src --component llvm-tools-preview --target x86_64-unknown-linux-musl
           cp "$(tools/build-release.sh)" "$RUNNER_TEMP/tonari"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -83,7 +83,7 @@ jobs:
           persist-credentials: false
       - name: Check the arm64 release against GNU Bash
         run: |
-          rustup toolchain install "$(sed -n 's/^ *toolchain=//p' tools/build-release.sh)" --profile minimal --component rust-src --target aarch64-apple-darwin
+          rustup toolchain install "$(sed -n 's/^ *toolchain=//p' tools/build-release.sh)" --profile minimal --component rust-src --component llvm-tools-preview --target aarch64-apple-darwin
           shell=$(tools/build-release.sh)
           shell=$(python3 -c 'import os,sys;print(os.path.abspath(sys.argv[1]))' "$shell")
           source tools/ci/bash-source.sh
