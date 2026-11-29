@@ -56,6 +56,24 @@ def redirected_compound(header, footer):
     return header + "\n" + "v=1\n" * 1000 + footer + '\necho "$v"', "1"
 
 
+def check_glob_order(shells, directory, env):
+    current = None
+    for label, binary in shells:
+        result = subprocess.run(
+            [binary, "--noprofile", "--norc", "-c", r"printf '%s\0' unstructured/*.txt"],
+            env=env, cwd=directory, capture_output=True, check=True,
+        )
+        names = result.stdout.split(b"\0")
+        if result.stderr or names.pop() != b"" or len(set(names)) != 40000 or len(names) != 40000:
+            raise RuntimeError(f"{label} returned invalid filename arguments")
+        if label == "Tonari":
+            current = names
+        elif label == "Previous" and names != current:
+            raise RuntimeError("Tonari changed the order of the 40,000 filenames")
+        elif label == "Bash" and set(names) != set(current):
+            raise RuntimeError("Bash and Tonari expanded different filenames")
+
+
 def function_source():
     return "".join(f"func{k}() {{\n  if :; then\n    v={k}\n  fi\n}}\n" for k in range(200)) + "func199"
 
@@ -973,6 +991,8 @@ def main():
             ):
                 case_env = dict(env, LC_ALL=args.utf8_locale)
             source, expected = CASES[case]
+            if case == "glob-utf8-mixed-40k":
+                check_glob_order(shells, home, case_env)
             script = home / f"{case}.sh"
             script.write_text(source)
             participants = shells
