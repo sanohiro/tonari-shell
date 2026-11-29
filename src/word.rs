@@ -1058,6 +1058,7 @@ impl Word {
         text
     }
 
+    #[inline(never)]
     fn expand_into(
         self,
         output: &mut Output,
