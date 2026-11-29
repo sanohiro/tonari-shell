@@ -92,56 +92,56 @@ impl Session {
             if name == "PATH" && value.is_some() {
                 self.hashes.clear();
             }
-            let value = if element.is_some() {
-                if let Some(value) = value {
-                    let value = if append && self.integer(name) {
-                        match self.integer_value(self.get(target).as_deref(), value, true) {
+            if let Some(text) = value {
+                // Resolve a nameref's stored subscript before reading the old
+                // value or evaluating an integer RHS. Either can change it.
+                let slot = if let Some((base, expr)) = element {
+                    match crate::expansion::AssignmentElement::stored(base, expr, self) {
+                        Ok(slot) => Some(slot),
+                        Err(error) => {
+                            diagnostic!("export: {target}: {error}");
+                            status = 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                if !append
+                    || !slot
+                        .as_ref()
+                        .is_some_and(|slot| slot.append_text(self, text))
+                {
+                    let old = if append {
+                        slot.as_ref()
+                            .map_or_else(|| self.get(name), |slot| slot.value(self))
+                    } else {
+                        None
+                    };
+                    let value = if self.integer(name) {
+                        match self.integer_value(old.as_deref(), text, append) {
                             Ok(number) => Cow::Owned(number),
                             Err(error) => {
-                                diagnostic!("export: {target}: {error}");
-                                status = 1;
-                                continue;
+                                let operand = if slot.is_some() { text } else { name };
+                                diagnostic!("export: {operand}: {error}");
+                                return crate::Flow::Discard(1);
                             }
                         }
                     } else if append {
-                        Cow::Owned(self.get(target).unwrap_or_default() + value)
+                        Cow::Owned(old.unwrap_or_default() + text)
                     } else {
-                        Cow::Borrowed(value)
+                        Cow::Borrowed(text)
                     };
-                    if let Err(e) = self.assign_builtin_target(target, &value) {
-                        diagnostic!("export: {target}: {e}");
-                        status = 1;
-                        continue;
+                    if let Some(slot) = slot {
+                        if let Err(error) = slot.store(self, value.into_owned()) {
+                            diagnostic!("export: {target}: {error}");
+                            status = 1;
+                            continue;
+                        }
+                    } else {
+                        self.assign_value(name, value);
                     }
                 }
-                None
-            } else {
-                value
-            };
-            let integer = self.integer(name);
-            let normalized;
-            let (value, append) = if integer && let Some(value) = value {
-                let original = append.then(|| self.get(name)).flatten();
-                match self.integer_value(original.as_deref(), value, append) {
-                    Ok(v) => {
-                        normalized = v;
-                        (Some(normalized.as_str()), false)
-                    }
-                    Err(e) => {
-                        diagnostic!("export: {name}: {e}");
-                        return crate::Flow::Discard(1);
-                    }
-                }
-            } else {
-                (value, append)
-            };
-            if let Some(text) = value {
-                let text = if append {
-                    Cow::Owned(self.get(name).unwrap_or_default() + text)
-                } else {
-                    Cow::Borrowed(text)
-                };
-                self.assign_value(name, text);
             }
             // Export takes a snapshot. Launching successive child processes
             // must not advance the random sequence on behalf of the parent.

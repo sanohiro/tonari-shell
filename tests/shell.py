@@ -2935,6 +2935,82 @@ a=([2]="" [75]=tail); declare -n r=a; declare -A m=([one]=x [two]="")
 printf '<%s>' "${#a[@]}" "${#r[@]}" "${#m[*]}"; unset 'a[75]'; printf '<%s>' "${#r[@]}" """,
                      0, b"<localx><abcdef><2><2><2><1>", minimum=5)
 
+    def test_export_updates_the_selected_nameref_element_once(self):
+        cases = (
+            ("a=(A B); i=0; declare -n r='a[i++]'; export r+=x",
+             'echo "$?/$i/${a[*]}"', b"0/1/Ax B\n"),
+            ("i=4; declare -n q='a[i++]'; declare -n r=q; export r+=x",
+             'echo "$?/$i/${!a[*]}/${a[*]}"', b"0/5/4/x\n"),
+            ("declare -ai a=(4 7); i=0; declare -n r='a[i++]'; export r+='i++'",
+             'echo "$?/$i/${a[*]}"', b"0/2/5 7\n"),
+            ("a=(a b); declare -n r='a[-1]'; export r+=z", 'echo "$?/${a[*]}"', b"0/a bz\n"),
+            ("declare -A a=([label]=old); declare -n r='a[label]'; export r+=x",
+             'echo "$?/${a[label]}"', b"0/oldx\n"),
+            ("declare -A a=(); k='space key'; declare -n r='a[$k]'; export r=x; export r+=y",
+             'echo "$?/${a[$k]}/${#a[@]}"', b"0/xy/1\n"),
+            ("declare -A a=([0]=A [1]=B); i=0; declare -n r='a[$((i++))]'; export r+=x",
+             'echo "$?/$i/${a[0]}/${a[1]}"', b"0/1/Ax/B\n"),
+        )
+        for shell in self.shells_for(5):
+            for setup, check, expected in cases:
+                with self.subTest(shell=shell, setup=setup):
+                    p = self.command(shell, setup + "; " + check)
+                    self.assertEqual((p.returncode, p.stdout), (0, expected))
+                    if shell == TONARI:
+                        self.assertEqual(p.stderr, b"")
+                    elif bash_version() >= (5, 3):
+                        self.assertIn(b"not a valid identifier", p.stderr)
+
+        # The stored key still needs its first expansion with array_expand_once.
+        for mode in ("-s", "-u"):
+            p = self.command(TONARI, "shopt " + mode + " array_expand_once; "
+                             "declare -A a=([label]=old); k=label; declare -n r='a[$k]'; "
+                             'export r+=x; printf "%s/%s/%s" "$?" "${a[label]}" "${#a[@]}"')
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"0/oldx/1", b""))
+
+    def test_export_nameref_element_errors_and_attributes(self):
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                p = self.command(shell, "a=(a); declare -n r='a[0]'; export r+=x; "
+                                 's=$?; declare -p a; exit "$s"')
+                self.assertEqual(p.returncode, 0)
+                self.assertIn(b'"ax"', p.stdout)
+                if shell == TONARI:
+                    self.assertIn(b"declare -ax a=", p.stdout)
+                    self.assertEqual(p.stderr, b"")
+                elif bash_version() >= (5, 3):
+                    self.assertIn(b"declare -a a=", p.stdout)
+                    self.assertIn(b"not a valid identifier", p.stderr)
+                p = self.command(shell, "a=(A B); readonly -a a; i=0; declare -n r='a[i++]'; "
+                                 'export r+=x tail=ok; s=$?; echo "$i/${a[*]}/$tail"; exit "$s"')
+                self.assertEqual(p.returncode, 1)
+                self.assertIn(b"readonly variable", p.stderr)
+                if shell == TONARI:
+                    self.assertEqual(p.stdout, b"0/A B/ok\n")
+                elif bash_version() >= (5, 3):
+                    self.assertEqual(p.stdout, b"1/A B/ok\n")
+                p = self.command(shell, "declare -ai a=(7); declare -n r='a[0]'; "
+                                 "export r+='1/0'; echo after")
+                self.assertEqual((p.returncode, p.stdout), (1, b""))
+                self.assertIn(b"division by 0", p.stderr)
+
+        for expr in ("@", "*"):
+            for shell in self.shells_for(5):
+                with self.subTest(shell=shell, expr=expr):
+                    p = self.command(shell, "declare -A a=([k]=old); declare -n r='a[" + expr + "]'; "
+                                     'export r+=x; s=$?; echo "${a[k]}/${#a[@]}"; exit "$s"')
+                    self.assertEqual((p.returncode, p.stdout), (1, b"old/1\n"))
+                    self.assertIn(b"bad array subscript", p.stderr)
+
+        for decl in ("-a", "-A"):
+            with self.subTest(decl=decl):
+                script = ("declare " + decl + " a; declare -n r='a[$(printf marker > marker)]'; "
+                          'export r+=x tail=ok; s=$?; echo "${#a[@]}/$tail"; exit "$s"')
+                p = self.command(TONARI, script)
+                self.assertEqual((p.returncode, p.stdout), (1, b"0/ok\n"))
+                self.assertIn(b"invalid indirect array subscript", p.stderr)
+                self.assertFalse((self.cwd / "marker").exists())
+
     def test_export_visibility_after_repeated_child_launches(self):
         self.env["FROM_PARENT"] = "parent"
         self.compare("""probe() { /bin/sh -c 'echo "${FROM_PARENT-missing}/${NEW_NAME-missing}"'; }

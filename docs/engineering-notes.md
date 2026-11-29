@@ -10,6 +10,10 @@ Check an explicitly selected history occurrence by accepting its command and by 
 
 履歴で手動選択した位置は、確定したコマンドと、続けて Ctrl-R を押したときの移動先で確かめる。同じコマンドが別の位置にあると表示だけでは判別できない。履歴ファイルへの書き出し、一致行の追記、別の行の削除、最古行の追い出しを区別し、メモリ上の履歴と保存済みの履歴の両方で調べる。[配布版での検証](distribution-size.ja.md)
 
+An export through a nameref to an array element resolves the stored subscript before looking up the old value or evaluating an integer right-hand side. Reuse that selected element for the write. A readonly arithmetic lookup can lose the old value of `a[i++]`, even when the writer increments `i` exactly once. The regression checks both the value and the counter. [Timing and reproduction](benchmarks.md#export-through-an-array-element-nameref)
+
+配列要素を指す名前参照に `export` で追記するときは、添字を一度評価して得た要素を読み書きで共有する。書き込みで `i++` が一度だけ実行されても、読み取り側が副作用を許さないと追記前の値を失う。回帰試験では要素の内容と添字の両方を確認する。[計測条件](benchmarks.md#export-through-an-array-element-nameref)
+
 ## Recurring findings across audit rounds / 複数回の監査で残った原因
 
 R1 JOB-01/JOB-02, R2 BOOT-01 and R3 EXEC-16/JOB-05 describe successive stages of the same limitation. Earlier guards stopped evaluation before the OS stack ran out. Reducing a Rust frame bought more calls, but every nested program still pinned all of its callers on the original thread stack. Follow the complete path from the input reader through the cached or parsed evaluator to the next reader. The shared program executor can now switch to a guarded mapping on the same thread. A small sourced file holds a buffer sized for its bytes during execution. Shell variables, process identity, signal state and Rust destructors follow ordinary function returns. The tests also verify the work performed after each nested call returns. [Nesting contract and measurements](../tests/review_nesting.py)

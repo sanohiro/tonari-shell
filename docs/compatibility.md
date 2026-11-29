@@ -30,6 +30,12 @@ With RANDOM seeded at 37, a scalar trim, replacement, case conversion or slice o
 
 乱数を使う展開は対象を一度読み取る。添字への名前参照を通じて getopts が OPTARG を解除した場合は、その要素と添字をともに取り除く。いずれも次の操作で観察できる差を回帰試験で確認する。[State checks](../tests/review_r3_state.py)
 
+## Export through an array-element nameref / 配列要素を指す名前参照の export
+
+With `a=(A B); i=0; declare -n r='a[i++]'; export r+=x`, Tonari and GNU Bash 5.3.20 store `Ax` in element zero, leave `B` in element one, increment `i` once and return 0. Tonari applies the export attribute to the containing array and writes no diagnostic. Bash prints “not a valid identifier” for the resolved element and leaves the array’s attributes unchanged. For a readonly array, both return 1 and preserve its values. Tonari rejects the write before incrementing the index. Bash increments it before reporting the readonly error. Stored subscripts use Tonari’s data-expression rules, including for associative keys. A command substitution in a stored subscript returns an error without running the command. [Regression tests](../tests/shell.py)
+
+添字に `i++` を含む名前参照への `export r+=x` は、先に要素を一度だけ選び、その値に追記する。正常時、Tonari は配列本体にエクスポート属性を付けて終了値 0 を返す。GNU Bash 5.3.20 は要素名に対する診断を出し、配列の属性を変えずに 0 を返す。読み取り専用の配列への書き込みでは、Tonari は添字の副作用を起こす前に終了値 1 を返す。
+
 ## Local namerefs that name themselves / 自分を指すローカル名前参照
 
 In GNU Bash 5.3.20, a function declaring `local -n r=r` succeeds with a warning. If its caller has a local `r` and a global `r` also exists, assigning through the reference changes the global while the caller still sees its local value. Tonari rejects the self-reference with status 1. A caller can detect the failed declaration before an assignment writes outside the enclosing scope. The regression uses global and local sentinels to check both outcomes in each shell. [Regression test](../tests/shell.py)

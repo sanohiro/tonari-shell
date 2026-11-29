@@ -1,5 +1,20 @@
 # Startup and execution / 起動と実行性能
 
+## Export through an array-element nameref
+
+Native Apple M1, distribution build, November 29, 2026. The table gives median shell CPU milliseconds from `times` around 12,000 builtin calls. Twelve measured runs per executable followed four warmups, with rotating order. GNU Bash 5.3.20 prints a diagnostic for each successful element export. All four shells redirected the loop's stderr to `/dev/null`.
+
+| Operand | 390bf32 | First correct version | In-place append | GNU Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| Ordinary `export v=$i` | 7 | 7 | 7 | 21 |
+| `r='a[0]'`, `export r+=x` | 11 | 9 | 4 | 63 |
+| `r='a[(j++)%2]'`, `export r+=x` | 10 | 9.5 | 6 | 63 |
+| Same index, integer array, `export r+=1` | 10 | 8 | 8 | 56 |
+
+For the indexed string case, run `a=(A B); j=0; declare -n r='a[(j++)%2]'; times; { for ((i=0;i<12000;++i)); do export r+=x; done; } 2>/dev/null; echo "$j/${#a[0]}/${#a[1]}"; times`. The result is `12000/6001/6001`. The parent produced `12000/1/1`. For the integer case, start with `declare -ia a=(10 20)` and verify `6010 6020`. The parent produced `1 1`. The first correct version copied the previous contents. The in-place path reuses the selected element's existing string storage when its attributes permit it. [Behavior and diagnostics](compatibility.md#export-through-an-array-element-nameref--配列要素を指す名前参照の-export)
+
+配布版と GNU Bash 5.3.20 を同じ Apple M1 で交互に実行した。添字を評価して選んだ文字列へ直接追記すると、12,000 回の添字付き追記に使うシェル CPU 時間の中央値は最初の修正版の 9.5 ms から 6 ms に下がった。通常のスカラーの `export` は各 Tonari 版とも 7 ms だった。
+
 ## Shipping binary size and latency / 配布サイズと応答時間
 
 The shipping binaries built from the same Rust toolchain are 132,176 bytes smaller on Apple M1 and 142,400 bytes smaller on Linux x86-64 than at `b55dcac`. The comparison includes the first prompt, full editor updates, history and completion, script execution and verified pipe transfers through 256 MiB. [Measurements and isolated trials](distribution-size.md)
