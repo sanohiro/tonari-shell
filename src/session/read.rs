@@ -426,6 +426,14 @@ pub(super) fn run(
             }
         };
     }
+    // An invalid first name leaves the record available to the next reader.
+    // Later names are checked as each field is assigned.
+    if let Some(name) = opts.names.first()
+        && !session.valid_output_target(name)
+    {
+        diagnostic!("read: {name}: invalid identifier");
+        return Flow::Continue(1);
+    }
     // The normal redirect installed a fresh descriptor. A plain assignment
     // has no callback or subscript that could observe its file position.
     if let Some((source, bytes)) = here

@@ -177,7 +177,7 @@ fn command_span(line: &str, cursor: usize) -> (std::ops::Range<usize>, bool) {
                 start: i + 1,
                 close: if c == '`' { '`' } else { ')' },
                 command,
-                quoted: c == '`' || !unquoted,
+                quoted: !unquoted,
                 outer: std::mem::take(&mut quoting),
             });
         } else {
@@ -697,6 +697,11 @@ pub fn at(
             return Some(completion);
         }
     }
+    // Readline leaves a word with inner quotes alone inside a double-quoted
+    // command substitution. An unquoted filename in the same command completes.
+    if context.quoted_command && line[start..cursor].contains(['\'', '"']) {
+        return None;
+    }
     if !files_only {
         let raw = &line[start..cursor];
         let mut quoting = Quoting::default();
@@ -799,13 +804,12 @@ fn ordinary(
         Source::Files
     } else if session.shopt.hostcomplete
         && {
+            let raw = &context.line[context.start..context.cursor];
             let mut quoting = Quoting::default();
-            context.line[context.start..context.cursor]
-                .chars()
-                .any(|c| {
-                    let kind = quoting.consume(c);
-                    c == '@' && kind == WordChar::Unquoted
-                })
+            raw.char_indices().any(|(i, c)| {
+                let kind = quoting.consume(c);
+                c == '@' && (kind == WordChar::Unquoted || i == 1 && raw.starts_with(['\'', '"']))
+            })
         }
         && let Some((user, host)) = prefix.rsplit_once('@')
     {
@@ -1034,7 +1038,8 @@ impl Context<'_> {
         append_space: bool,
         source_prefix: usize,
     ) -> Completion {
-        let append_space = append_space && !self.quoted_command;
+        let backtick_name = self.current == 0 && self.line[..start].ends_with('`');
+        let append_space = append_space && !self.quoted_command && !backtick_name;
         let mut continued = None;
         let typed = &self.line[start..self.cursor];
         if typed.contains(['\'', '"']) {
@@ -1463,7 +1468,6 @@ pub(crate) fn signal_names(prefix: &str) -> Vec<String> {
 pub(crate) fn host_names(prefix: &str, session: &Session) -> Vec<String> {
     let path = session
         .get("HOSTFILE")
-        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "/etc/hosts".into());
     std::fs::read_to_string(path)
         .unwrap_or_default()

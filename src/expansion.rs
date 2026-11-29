@@ -710,6 +710,22 @@ impl<'a> Expansion<'a> {
     }
 
     pub fn scalar(&mut self, mut word: Word) -> Result<String, Error> {
+        if let Word::Expanded(parts) = &word {
+            let parts = match parts.as_slice() {
+                [crate::word::Part::Text(prefix), tail @ ..] if prefix.is_empty() => tail,
+                parts => parts,
+            };
+            if let [crate::word::Part::Parameter { name, quoted: true }] = parts
+                && let Some((base, true, false)) = crate::word::array_elements_name(name)
+                && !self.session.nounset
+                && !crate::stack_budget_exceeded()
+                && !self.shadows(base)
+                && (!self.has_pending_assignments() || !self.session.is_nameref(base))
+                && let Some(joined) = self.session.join_array(base, " ")
+            {
+                return Ok(joined);
+            }
+        }
         word.resolve(self)?;
         Ok(word.scalar(
             &|name| self.lookup(name),

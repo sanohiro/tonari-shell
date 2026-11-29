@@ -5955,29 +5955,30 @@ print("pending=" + str(signal.SIGCONT in signal.sigpending()))
                 self.check_foreground_pipeline(self.terminal_session(shell=shell))
 
     def check_foreground_pipeline(self, fd):
+        shell_group = os.tcgetpgrp(fd)
         os.write(fd, b"/bin/sh -c 'printf R%sY EAD; exec sleep 20' | cat\n")
         self.read_until(fd, b"READY")
         os.write(fd, b"\x1a")
-        self.assertIn(b"Stopped", self.read_until(fd, PROMPT))
-        os.write(fd, b"printf 'STOP=%s\\n' $?\n")
-        self.assertIn(f"STOP={128 + signal.SIGTSTP}\r\n".encode(), self.read_until(fd, PROMPT))
-        os.write(fd, b"jobs\n")
-        self.assertIn(b"Stopped", self.read_until(fd, PROMPT))
-        os.write(fd, b"bg; printf 'R3-B%s\\n' G\n")
-        self.read_until(fd, b"R3-BG\r\n")
-        # A SIGCHLD redraw can print the prompt before jobs executes.
-        os.write(fd, b"jobs; printf 'R3-J%s\\n' OBS\n")
-        self.assertIn(b"Running", self.read_until(fd, b"R3-JOBS\r\n"))
-        shell_group = os.tcgetpgrp(fd)
+        self.read_until(fd, b"Stopped")
+        os.write(fd, b"printf 'STOP=%s\\n' $?; jobs; printf 'R3-%s\\n' STOPPED\n")
+        stopped = self.read_until(fd, b"R3-STOPPED\r\n")
+        self.assertIn(f"STOP={128 + signal.SIGTSTP}\r\n".encode(), stopped)
+        self.assertIn(b"Stopped", stopped)
+        os.write(fd, b"bg; jobs; printf 'R3-%s\\n' RUNNING\n")
+        self.assertIn(b"Running", self.read_until(fd, b"R3-RUNNING\r\n"))
         os.write(fd, b"fg\n")
         end = time.monotonic() + 3
         while os.tcgetpgrp(fd) == shell_group and time.monotonic() < end:
             time.sleep(0.005)
         self.assertNotEqual(os.tcgetpgrp(fd), shell_group)
         os.write(fd, b"\x03")
-        self.read_until(fd, PROMPT)
-        os.write(fd, b"printf 'STATUS=%s\\n' $?\n")
-        self.assertIn(b"STATUS=130\r\n", self.read_until(fd, PROMPT))
+        end = time.monotonic() + 3
+        while os.tcgetpgrp(fd) != shell_group and time.monotonic() < end:
+            time.sleep(0.005)
+        self.assertEqual(os.tcgetpgrp(fd), shell_group)
+        # A SIGCHLD prompt redraw can precede the status output on both shells.
+        os.write(fd, b"printf 'STATUS=%s\\n' $?; printf 'R3-%s\\n' INTERRUPTED\n")
+        self.assertIn(b"STATUS=130\r\n", self.read_until(fd, b"R3-INTERRUPTED\r\n"))
 
     def test_completion_command_callbacks(self):
         source = r"""marker=parent

@@ -534,6 +534,19 @@ impl Word {
             | Part::Trim { name, .. }
             | Part::Modify { name, .. } = part
             {
+                // A prefix assignment to a nameref's target shadows the full
+                // stored array. Read the temporary scalar as an array of one.
+                if env.has_pending_assignments()
+                    && let Some((base, _, _)) =
+                        array_elements_name(name.strip_prefix('#').unwrap_or(name))
+                    && env.session.is_nameref(base)
+                    && let Ok(std::borrow::Cow::Owned(target)) = env.session.reference_name(base)
+                    && env.temporary_scalar(&target).is_some()
+                {
+                    let start = name.len() - name.trim_start_matches(['#', '!']).len();
+                    let end = start + base.len();
+                    name.to_mut().replace_range(start..end, &target);
+                }
                 if name.ends_with("[]") {
                     return Err(crate::expansion::Error::discard(format!(
                         "{name}: bad array subscript"
@@ -609,7 +622,8 @@ impl Word {
             {
                 // Parameter operators on an absent subject do not expand their
                 // pattern or arithmetic bounds. Keep empty array field cardinality.
-                if let Some((base, at, false)) = array_elements_name(name)
+                if uses_subject
+                    && let Some((base, at, false)) = array_elements_name(name)
                     && !env.shadows(base)
                     && (env.session.referenced_array_len(base) == Some(0)
                         || env.session.referenced_array_len(base).is_none()

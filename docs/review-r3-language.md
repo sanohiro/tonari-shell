@@ -78,14 +78,14 @@ The comparison starts at ee9287c. The native reference is GNU Bash 5.3.20(1)-rel
 | R3-WORD-21 | Cross-domain examples. Parent and builtin inventories cover the reported diagnostics and declaration behavior. There is no additional expansion primitive in this item. |
 | R3-WORD-22 | Retain measured arithmetic paths. Repeated handles common variable and length comparisons. The ordinary evaluator still expands complex dollar expressions on each iteration. |
 | R3-WORD-23 | Improved. Simple decimal-bound slices borrow the subject. Cached character counts establish direct offsets for stored ASCII strings. Mixed-width subjects still resolve character boundaries by traversal. |
-| R3-WORD-24 | Open performance. Arithmetic fallback still matches operators from source spelling and may format an indexed variable name. Precompiled expressions and indexed decimal reads avoid some of this work. |
-| R3-WORD-25 | Open performance. Sibling expansion is lazy, but a generated product still copies the prefix/suffix parts and allocates result strings. |
+| R3-WORD-24 | Retain indexed-decimal shortcut. The 2,000/4,000/8,000 conditional arithmetic control remained below one third of GNU time at the largest size. The general Variables::get path also sees temporary and indirect bindings. A direct Session::element read there would bypass those semantics. Caching Binary alone cannot eliminate those lookups. |
+| R3-WORD-25 | Defer restructuring nested braces. The 8/16/32-depth, 200-expansion control showed real growth and missed the two-thirds target at depth 32. Siblings::next copies surviving parts and choice scans the next alternative. Removing those traversals requires an indexed part-span representation or a specialized literal-only emitter. Reusing complete generated strings would increase live storage and does not by itself eliminate rescanning. |
 | R3-WORD-26 | Partial. The underscore lookup and arithmetic whitespace recognition are corrected in specialized paths. General evaluation, repeated plans and scalar fast paths still coexist. |
 | R3-WORD-27 | Retain the data-only operation set. Sharing a normal expansion evaluator would need an explicit capability contract for stored names. Some modifier implementations still duplicate work. |
 | R3-WORD-28 | Partial. The temporary IFS join rule is corrected. Name recognition and immutable word joining still have separate callers. |
 | R3-WORD-29 | Partial. Numeric arithmetic now distinguishes already-expanded input from stored subscript spelling. Associative quoting paths still encode different context rules. |
 | R3-WORD-30 | Partial. Nounset length handling was corrected on initialized indexed targets and uninitialized arrays. Stored arithmetic parameter lengths and ordinary word lengths retain different entry points. |
-| R3-WORD-31 | Open maintainability. Failure::write maps a static session diagnostic into the typed arithmetic readonly failure. |
+| R3-WORD-31 | Typed scalar-write handling now attributes a readonly nameref failure to its ultimate variable. The 3-case status/value check covers a scalar, indexed element and nameref. The shared session constant remains at the boundary for string-returning session mutations. Migrating the entire session error API is separate from the observed diagnostic, and an error-only change has no meaningful throughput control. |
 
 ## Pattern matching and conditional expressions
 
@@ -176,10 +176,10 @@ These IDs name the Gemini report entries. Ordinary parser and expansion witnesse
 | A-PERF-01 | Improved under PARSE-04–07. The large prefix now receives UTF-8 validation and a full parse at synchronization boundaries. Individual new lines are checked as they arrive. |
 | A-PERF-02 | Partial. Shared Word parts reduce deep AST cloning. Statement/Location and buffered token sizes still affect memory traffic. The reports did not measure a representation change for those structs. |
 | A-PERF-03 | Retain the non-seekable reader's ownership rule. Bulk reads may take data that the following builtin or external command must receive on fd 0. The shared-stdin regression checks the actual record. |
-| A-PERF-04 | Open. validate_tail constructs a short-lived reader, while parse_buffered assembles its own source. Buffer caches cover successful paths. |
+| A-PERF-04 | Retain verified speculative reads. Syntax-only scripts at 128/256/512 body blocks stayed below 5 ms in this M1 sample. Reader already reuses known newline offsets. A borrowed token slice cannot directly replace the mutable token queue during alias expansion, and parse_buffered combines two physical slices to retain one source for locations. Eliminating those copies requires a separate reader representation. The end-to-end control does not isolate allocations. |
 | A-PERF-05 | Implemented. Plain UTF-8 runs copy across complete codepoint boundaries, including immediately next to expansions. Parser unit and end-to-end tests cover multibyte text. |
 | A-PERF-06 | Improved with PARSE-15/16. Deep chain membership is indexed. Embedded word hashes no longer force suffix relexing. Nested alias masking retains a bounded cache. |
-| A-PERF-07 | Open. The immutable expression plan excludes some unary and array operations. Numeric data/index provenance must survive any broader compilation. |
+| A-PERF-07 | Retain indexed increment fallback. The control took 4.97/5.48/6.37 ms for 2,000/4,000/8,000 increments. Decimal element updates already use replace_indexed_decimal. An expanded immutable plan needs a typed lvalue and evaluation order to preserve index side effects, updates and inactive branches. Adding a unary opcode alone does not implement that workflow. |
 | A-PERF-08 | Implemented for quoted, unstripped documents. The collector scans the original slice through its delimiter and copies the complete body once. Continuation, tab stripping and incomplete input retain their dedicated logic. |
 | A-PERF-09 | Improved. The ANSI-C decoder copies literal UTF-8 runs up to a backslash in one operation. Quoted byte sequences still decode together. The specialized subscript scanner continues to identify quoting and expansions separately. |
 | A-PERF-10 | Improved. A cache hit promotes the entry in the bounded 16-entry parsed-program store. A unit checks repeated access interleaved with 24 changing entries and verifies that a different source line still misses. The trap reader separately caches simple multiline actions. |
@@ -187,8 +187,8 @@ These IDs name the Gemini report entries. Ordinary parser and expansion witnesse
 | B-PERF-01 | Fixed fallback key through PAT-21. |
 | B-PERF-02 | Partial. Simple missing required literals short-circuit. General extglob substitution still has expensive ambiguous boundary searches that are independent of repetition memoization. |
 | B-PERF-03 | Improved. A long single-class replacement or repeated case-filter operation caches results for ASCII characters in two bitsets scoped to that operation. Non-ASCII and Turkic folding continue to use the active locale. The cache applies only while the pattern and locale stay fixed. |
-| B-PERF-04 | Open. Static POSIX regex still consults a shared small cache per evaluation; flags and locale are part of the key. |
-| B-PERF-05 | Open. Owned array expansion can copy all values before scalar joining. Pending shadowing and element cardinality must remain observable. |
+| B-PERF-04 | Retain shared locale- and flag-keyed compiled regexes. A repeated single expression hits the most recent cache entry in one comparison without rotation. Captures and BASH_REMATCH updates remain observable. A 4,000-match fixed-capture control took 6.38 ms versus GNU 27.36 ms. Rotating through 96 distinct expressions crossed the 64-entry capacity and increased elapsed time. Retain the bounded cache since each function can otherwise keep its own compiled expressions alive, including copies with the same source. Both locale and nocasematch affect the compiled result. |
+| B-PERF-05 | Implemented the direct join for a single quoted array-value @ expansion in scalar context, before the ordinary word resolver materializes individual fields. Pending bindings, nounset, dynamic tables and words with additional content use the existing expansion path. A temporary scalar reached through a nameref now supplies one element to subsequent all-element reads and modifiers. |
 | B-PERF-06 | Implemented. A fully escaped literal trim with no active pattern matcher decodes the literal once and performs a direct prefix/suffix comparison. The ordinary pattern grammar still handles active wildcards. |
 | B-PERF-07 | Improved for repeated ASCII class checks in a single string operation with B-PERF-03. A scoped active locale and range handle also cover pathname iteration. An individual general bracket match can still enter its active locale. |
 | B-PERF-08 | Improved. A case-insensitive suffix replacement walks backwards from the end of the subject. An ASCII first/all search uses two byte candidates for the initial character and verifies the whole folded needle at each candidate. Turkic and non-ASCII input use the locale-aware scalar search. |
@@ -203,7 +203,7 @@ VAR-22 checks the relative index diagnostic and builtin status. VAR-26 checks th
 
 ## Native verification on Apple M1
 
-Run `python3 tests/review_r3_language.py /path/to/release/tonari /path/to/bash-5.3 --bench --baseline /path/to/ee9287c/tonari`. The driver uses private HOME/cwd, fixed locale, process timeouts and interleaves three repetitions. It verifies output before accepting timings. Runtime and session changes were developing in the same checkout. Timings are representative observations rather than a cross-platform baseline.
+Run `python3 tests/review_r3_language.py /path/to/release/tonari /path/to/bash-5.3 --bench --baseline /path/to/ee9287c/tonari`. The driver uses a private HOME and cwd, fixed locale and process timeouts. For these seven workloads it interleaves three repetitions. It verifies output before accepting timings. Runtime and session changes were developing in the same checkout. Timings are representative observations rather than a cross-platform baseline.
 
 | Script workload, milliseconds, median of three | ee9287c release | New release | Bash 5.3.20 |
 |---|---:|---:|---:|
@@ -215,7 +215,7 @@ Run `python3 tests/review_r3_language.py /path/to/release/tonari /path/to/bash-5
 | 360 continued conditional operands, pipe | 12.77 | 5.34 | 10.15 |
 | Two alternating aliases with nested substitutions, 180 definitions | 10.16 | 5.10 | 9.55 |
 
-The pipe uses a one-byte reader to preserve the next command’s access to fd 0. The case and nested-if pipes took 59% and 63% of Bash time. The large sourced definition took 49%. All seven workloads met the two-thirds target in this native run. Earlier measurements of the compound pipes varied with machine load.
+The pipe uses a one-byte reader to preserve the next command’s access to fd 0. The case and nested-if pipes took 59% and 63% of Bash time. The large sourced definition took 49%. All seven workloads met the two-thirds target in this native run. A later integrated M1 release run met the target in six of these seven cases. The nested-if pipe took 11.59 ms against GNU 17.15 ms (67.6%). The case pipe took 8.35 ms against 13.71 ms. The compound-pipe measurements varied with machine load.
 
 ### Native Linux comparison
 
@@ -232,6 +232,27 @@ A separate interleaved native run used one warmup and four timed fresh processes
 | Decode 30 ANSI-C quoted 128-character runs with escapes | 3.85 | 3.79 | 8.47 |
 | Apply a case filter six times to 16,800 ASCII characters | 4.62 | 4.43 | 14.85 |
 | Replace a folded suffix 50 times on 15,003 ASCII characters | 8.10 | 3.92 | 13.55 |
+
+### Bounded controls for the remaining proposals
+
+Run `python3 tests/review_r3_language.py <tonari> <bash> --bench` to repeat the controls, including the 400-assignment array join and the 24/48/96-expression working set. Each cell is a median in milliseconds for a complete script invocation. The first number is Tonari, the second is GNU Bash 5.3.20. On Apple M1, the two executables ran with a private HOME and C locale, with one warmup followed by five interleaved timed repetitions. The Tonari executable's SHA-256 begins `ec9415137b41`. All ordinary fixtures verify the result or a final array count. The syntax-only fixture expects status zero and empty stdout. A separate invalid tail produced status 2 at physical line 131 in both shells. These whole-script timings include startup and do not identify a particular allocation as the cause.
+
+| Finding and input size unit | N | 2N | 4N |
+|---|---:|---:|---:|
+| WORD-24, 2,000 conditional arithmetic iterations with indexed decimal reads | 4.95 / 13.12 | 5.79 / 16.89 | 7.12 / 24.40 |
+| WORD-25, 8 nested brace alternatives, expanded 200 times | 4.81 / 10.82 | 4.82 / 12.28 | 13.43 / 17.25 |
+| A-PERF-04, 128 if blocks in one function, named file with -n | 4.43 / 9.25 | 4.34 / 9.41 | 4.77 / 9.56 |
+| A-PERF-07, 2,000 increments cycling through four array elements | 4.97 / 13.63 | 5.48 / 17.79 | 6.37 / 25.34 |
+| B-PERF-04, 1,000 matches of a static two-capture ERE | 4.99 / 14.04 | 5.44 / 18.53 | 6.38 / 27.36 |
+| B-PERF-05, 256 array elements joined by quoted @ in 40 assignments | 5.18 / 11.32 | 6.64 / 14.76 | 7.46 / 17.88 |
+
+The indexed arithmetic sum used `(i&1) ? a[i%10] : 1` over elements 1 to 10. The brace fixture used a single nested right-hand alternative and checked that the resulting positional count equaled depth plus one. The regex repeatedly matched ab1 with `^(ab)([0-9])$` and checked both captured groups. The join fixture used numeric values and comma IFS, then checked both ends of the space-joined assignment.
+
+A second B-PERF-04 control performed 1,920 matches and rotated through 24, 48 and 96 distinct static expressions, each with a capture. Tonari took 5.75, 5.91 and 13.79 ms. GNU took 20.31, 19.83 and 21.13 ms. The first two working sets fit the 64-entry bank. The 96-expression cycle forces recompilation on each return to an earlier expression.
+
+For B-PERF-05, two builds of the same native snapshot differed only in the direct scalar join. At 256, 512 and 1,024 elements joined 400 times, the original took 6.90, 9.32 and 13.95 ms. The prototype took 4.99, 5.55 and 6.16 ms. GNU took 19.08, 28.62 and 49.73 ms. At 40 joins, the same pair took 5.09/4.97, 5.30/4.88 and 5.81/4.70 ms. The optimization applies to the scalar result of plain quoted array values with a space separator. Words with a prefix or modifier and field-producing contexts retain their own expansion rules. Twelve semantic controls checked dense, sparse, associative, scalar, indirect, dynamic, empty and temporarily shadowed inputs. They exposed one pre-existing difference when a named reference denoted a temporarily shadowed array. The corrected implementation agrees with GNU on that case.
+
+The WORD-31 failure control checked status and preserved value. Both shells reported 1/1 for a readonly scalar and a readonly indexed array element, and 1/5 for a readonly scalar reached through a nameref. The initial Tonari diagnostic identified the reference. GNU and the corrected Tonari identify its target. The normal test driver includes this check.
 
 ### Alias table prototype
 

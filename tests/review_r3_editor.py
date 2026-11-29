@@ -61,12 +61,49 @@ def history_checks(shell, home):
     assert plain.read_text().splitlines() == ["z", "exit"]
 
 
+def history_operands(shell, home):
+    for source, status, message in [
+        ("history -s x; history -p 'text !-0'", 1, "text !-0: history expansion failed"),
+        ("history -a -w", 1, "cannot use more than one of -anrw"),
+        ("history -s x; history -a missing/history", 1, "missing/history: cannot create:"),
+        ("history -s x; history -w missing/history", 1, None),
+        ("history -s -p one; history -d1 -w", 0, None),
+    ]:
+        result = subprocess.run([shell, "--norc", "--noprofile", "-c", source], cwd=home,
+                                env=environment(home), capture_output=True, text=True, timeout=8)
+        assert result.returncode == status, (source, result)
+        assert (message in result.stderr if message else not result.stderr), (source, result)
+    source = "history -s 'cmd one two three'; history -p '!cmd-2'"
+    assert shell_run(shell, home, source).stdout == "cmd one two\n"
+    entries = home / "timed-multiline"
+    rows = ["#1000000000\nfirst\ncontinued\n", "#1000000001\nsecond\ncontinued\n",
+            "#1000000002\nthird\ncontinued\n"]
+    for limit, first in [(1, 2), (2, 2), (3, 1), (4, 1), (5, 0)]:
+        entries.write_text("".join(rows))
+        shell_run(shell, home, f"HISTFILE=timed-multiline; HISTTIMEFORMAT='%s '; HISTFILESIZE={limit}")
+        assert entries.read_text() == "".join(rows[first:]), (limit, entries.read_text())
+
+def persisted_replay(shell, home):
+    rc = home / "replay-rc"
+    rc.write_text("PS1='tonari$ '\n")
+    with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+        os.write(fd, b": persisted-initial\r")
+        read_until(fd, PROMPT)
+        os.write(fd, b"fc -s initial=replayed ': persisted'\r")
+        read_until(fd, b": persisted-replayed\r\n")
+        os.write(fd, b"printf 'replay-%s\\n' done\r")
+        read_until(fd, b"replay-done\r\n")
+    rows = (home / ".local/state/tonari/history").read_text().splitlines()
+    assert sum(row.endswith("\t: persisted-replayed") for row in rows) == 1, rows
+
+
 def editor_checks(shell, home, tonari):
     rc = home / "rc"
     locale = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
     rc.write_text(f"export LC_ALL={locale}\n" + r"""PS1='tonari$ '
 unset HISTFILE
 TEST_DIRECTORY=雪道x
+HOSTFILE=$HOME/hostnames
 shopt -s dirspell
 scalar=leaf
 bind 'set completion-ignore-case on'
@@ -80,6 +117,7 @@ complete -o nospace -W alpha tight
 snapshot() { printf '\n<draft>%s|%s</draft>\n' "$READLINE_LINE" "$READLINE_POINT"; READLINE_LINE=; READLINE_POINT=0; }
 bind -x '"\C-t":snapshot'
 """)
+    (home / "hostnames").write_text("127.0.0.1 xhostname\n")
     (home / "sub dir").mkdir(exist_ok=True)
     (home / "leaf").mkdir(exist_ok=True)
     (home / "leaf" / "paper").touch()
@@ -111,6 +149,11 @@ bind -x '"\C-t":snapshot'
                                ('echo aa$scala', 'echo aa$scala'), ('echo ${#scala', 'echo ${#scala'),
                                ('echo linkl', 'echo linkleaf'), ('echo linkleaf', 'echo linkleaf/'),
                                ('qwerex', 'QwErExec '), ('words zeb', 'words zeb'),
+                               ('echo @xho', 'echo @xhostname '), (r'echo \@xho', r'echo \@xho'),
+                               ('echo "@xho', 'echo "@xhostname" '),
+                               ('echo "$(cat "hostna', 'echo "$(cat "hostna'),
+                               ('echo "$(cat hostna', 'echo "$(cat hostnames'),
+                               ('echo `cat "hostna', 'echo `cat "hostnames" '),
                                ('onlyfiles $TEST_UNI', 'onlyfiles $TEST_UNI'),
                                ('echo "$scalar/pa', 'echo "$scalar/paper" ')]:
             result = draft(line.encode() + b"\t")
@@ -226,13 +269,22 @@ history -s 'echo old apple'"""))
 def callback_keys(shell, home):
     rc = home / "key-rc"
     rc.write_text(r"""PS1='tonari$ '
-f(){ printf '<mode=%s/%s>' "$COMP_TYPE" "$COMP_KEY" >&2; COMPREPLY=(aa ab); }
+f(){ compopt > "$HOME/active-options"; printf '<mode=%s/%s>'  "$COMP_TYPE" "$COMP_KEY" >&2; COMPREPLY=(aa ab); }
 complete -F f mode
 """)
     for keys, expected in [(b"\t", b"9/9"), (b"\t\t", b"63/9"), (b"\x1b?", b"63/63")]:
         with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
             os.write(fd, b"mode a" + keys)
             read_until(fd, b"<mode=" + expected + b">")
+            assert (home / "active-options").read_text().endswith(" mode\n")
+    for target, flag, draft in [("Default", "D", b"missing-command a"),
+                                ("Empty", "E", b""), ("Initial", "I", b"qwertyprefix")]:
+        with rc.open("a") as startup:
+            startup.write(f"complete -F f -{flag}\n")
+        with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+            os.write(fd, draft + b"\t")
+            read_until(fd, b"<mode=9/9>")
+            assert (home / "active-options").read_text().endswith(f" -{flag}\n"), target
 
 
 def journal_search_check(shell, home, shared=False):
@@ -445,16 +497,23 @@ def editor_timings(tonari, previous, home, samples):
                   f"median frame bytes {statistics.median(sizes[shell]):g}")
 
 
-def startup_checks(shell, home):
+def startup_checks(shell, home, tonari):
     (home / "env").write_text("echo from-startup\n")
     result = shell_run(shell, home, "echo body\n", BASH_ENV="~/env")
     assert result.stdout == "from-startup\nbody\n"
     (home / ".bashrc").write_text("echo ssh-startup\n")
+    ssh_baseline = None
     for flags, extra in [([], {}), (["--posix"], {}), ([], {"POSIXLY_CORRECT": "1"})]:
         env = environment(home, SSH_CLIENT="127.0.0.1 23 45", SHLVL="0", **extra)
         result = subprocess.run([shell, *flags, "-c", "echo body"], cwd=home, env=env,
-                                text=True, capture_output=True, timeout=8, check=True)
-        assert result.stdout == "ssh-startup\nbody\n", (flags, result)
+                                stdin=subprocess.DEVNULL, text=True, capture_output=True,
+                                timeout=8, check=True)
+        if ssh_baseline is None:
+            ssh_baseline = result.stdout
+            assert ssh_baseline in ("body\n", "ssh-startup\nbody\n"), result
+            if tonari:
+                assert ssh_baseline == "ssh-startup\nbody\n", result
+        assert result.stdout == ssh_baseline, (flags, result)
     for flags, extra, test in [
         (["+o", "posix"], {"POSIXLY_CORRECT": "1"}, "shopt -qo posix"),
         (["+O", "nullglob"], {"BASHOPTS": "nullglob"}, "shopt -q nullglob"),
@@ -462,6 +521,13 @@ def startup_checks(shell, home):
         result = subprocess.run([shell, *flags, "-c", test], cwd=home,
                                 env=environment(home, **extra), capture_output=True, timeout=8)
         assert result.returncode == 0, (flags, result)
+    for flag, name in [("D", "_DefaultCmD_"), ("E", "_EmptycmD_"), ("I", "_InitialWorD_")]:
+        script = f'compopt +{flag}; echo $?; complete -{flag} -W hello; compopt +{flag}'
+        result = shell_run(shell, home, script)
+        assert result.stdout.splitlines()[0] == "1" and result.stdout.endswith(f" -{flag}\n"), result
+        assert f"{name}: no completion specification" in result.stderr, result
+    result = shell_run(shell, home, "HOSTFILE=; compgen -A hostname local; echo status=$?")
+    assert result.stdout == "status=1\n", result
     script = """history -s 'echo  a'
 history -p '^a^b^:p !!' '!!:x'
 history -s two
@@ -506,8 +572,11 @@ def main():
     for shell in [args.bash, args.tonari]:
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
-            startup_checks(shell.resolve(), home)
+            startup_checks(shell.resolve(), home, shell == args.tonari)
             history_checks(shell.resolve(), home)
+            history_operands(shell.resolve(), home)
+            if shell == args.tonari:
+                persisted_replay(shell.resolve(), home)
             editor_checks(shell.resolve(), home, shell == args.tonari)
             callback_keys(shell.resolve(), home)
             vi_checks(shell.resolve(), home)

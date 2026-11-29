@@ -65,9 +65,82 @@ fn word(text: &str, at: usize, action: Action, big: bool) -> usize {
     end
 }
 
+fn replace_chars(
+    text: &mut String,
+    cursor: &mut usize,
+    repeat: usize,
+    action: Action,
+    argument: Option<char>,
+    session: &Session,
+    undo: &mut Undo,
+) {
+    let start = *cursor;
+    let mut end = start;
+    let mut count = 0;
+    for c in text[start..].chars().take(repeat) {
+        end += c.len_utf8();
+        count += 1;
+    }
+    if end == start {
+        return;
+    }
+    let replacement = if action == Action::ViToggleCase {
+        crate::pattern::convert_chars(
+            text[start..end].into(),
+            crate::pattern::CaseDirection::Toggle,
+            true,
+            None,
+            session.character_locale(),
+        )
+    } else {
+        let Some(c) = argument else {
+            return;
+        };
+        c.encode_utf8(&mut [0; 4]).repeat(count)
+    };
+    undo.replace(text, start..end, &replacement, end);
+    let after = start + replacement.len();
+    *cursor = if action == Action::ViReplaceChar || after == text.len() {
+        previous(text, after)
+    } else {
+        after
+    };
+}
+
 impl State {
     pub(super) fn take_count(&mut self) -> usize {
         std::mem::take(&mut self.count)
+    }
+
+    fn find_motion(
+        &mut self,
+        key: u8,
+        argument: Option<char>,
+        text: &str,
+        start: usize,
+        count: usize,
+    ) -> Option<(usize, bool)> {
+        if !matches!(key, b';' | b',') {
+            self.last_find = Some((key, argument?));
+        }
+        let (original, c) = self.last_find?;
+        let forward = original.is_ascii_lowercase() != (key == b',');
+        let found = if forward {
+            let from = start + text[start..].chars().next()?.len_utf8();
+            text[from..].match_indices(c).nth(count - 1)?.0 + from
+        } else {
+            text[..start].rmatch_indices(c).nth(count - 1)?.0
+        };
+        let target = if original.eq_ignore_ascii_case(&b't') {
+            if forward {
+                previous(text, found)
+            } else {
+                next(text, found)
+            }
+        } else {
+            found
+        };
+        Some((target, forward))
     }
 
     pub(super) fn apply(
@@ -111,75 +184,19 @@ impl State {
             return Some(false);
         }
         if matches!(action, ViReplaceChar | ViToggleCase) && pending.is_none() {
-            let span = &text[start..];
-            let mut count = 0;
-            for c in span.chars().take(repeat) {
-                end += c.len_utf8();
-                count += 1;
-            }
-            if end > start {
-                let replacement = if action == ViToggleCase {
-                    crate::pattern::convert_chars(
-                        text[start..end].into(),
-                        crate::pattern::CaseDirection::Toggle,
-                        true,
-                        None,
-                        session.character_locale(),
-                    )
-                } else {
-                    argument?.encode_utf8(&mut [0; 4]).repeat(count)
-                };
-                undo.replace(text, start..end, &replacement, end);
-                let after = start + replacement.len();
-                *cursor = if action == ViReplaceChar || after == text.len() {
-                    previous(text, after)
-                } else {
-                    after
-                };
-            }
+            replace_chars(text, cursor, repeat, action, argument, session, undo);
             return Some(false);
         }
         if action == ViFind {
-            let seek = if matches!(first, b';' | b',') {
-                self.last_find
-            } else {
-                self.last_find = argument.map(|c| (first, c));
-                self.last_find
-            };
-            let Some((key, c)) = seek else {
+            let Some((found, forward)) = self.find_motion(first, argument, text, start, repeat)
+            else {
                 return Some(false);
-            };
-            let forward = key.is_ascii_lowercase() != (first == b',');
-            let till = key.eq_ignore_ascii_case(&b't');
-            let found = if forward {
-                let from = start + text[start..].chars().next().map_or(0, char::len_utf8);
-                text[from..]
-                    .match_indices(c)
-                    .nth(repeat - 1)
-                    .map(|(i, _)| from + i)
-            } else {
-                text[..start]
-                    .rmatch_indices(c)
-                    .nth(repeat - 1)
-                    .map(|(i, _)| i)
-            };
-            let Some(found) = found else {
-                return Some(false);
-            };
-            end = if till && forward {
-                previous(text, found)
-            } else if till {
-                next(text, found)
-            } else {
-                found
             };
             if operator.is_none() {
-                *cursor = end;
+                *cursor = found;
                 return Some(true);
             }
-            if forward {
-                end = next(text, end);
-            }
+            end = if forward { next(text, found) } else { found };
         } else if action == ViSubstitute {
             operator = Some(ViChange);
             if first == b'S' {

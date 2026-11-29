@@ -545,7 +545,19 @@ fn expand_markers<'a>(
                         ':' | ';' | '|' | '&' | '(' | ')' | '<' | '>' | '^' | '$' | '*' | '%'
                     )
             });
-            let prefix = &original[..original.len() - input.len()];
+            let mut prefix = &original[..original.len() - input.len()];
+            // A dash followed by a word index starts a range even without a
+            // colon (!cmd-2). Ordinary hyphens remain part of the event name.
+            if let Some(at) = prefix
+                .as_bytes()
+                .windows(2)
+                .position(|pair| pair[0] == b'-' && pair[1].is_ascii_digit())
+                .or_else(|| prefix.strip_suffix('-').map(str::len))
+                .filter(|&at| at != 0)
+            {
+                prefix = &original[..at];
+                input = &original[at..];
+            }
             if prefix.is_empty() {
                 out.push(event);
                 continue;

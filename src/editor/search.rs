@@ -345,6 +345,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn forward_search_discards_positions_when_a_handler_replaces_history() {
+        let mut session = Session::default();
+        session.history_enabled = true;
+        assert!(session.begin_history_line("needle A"));
+        let mut state = ReverseSearch::new("", 0);
+        state.set_origin(0, true);
+        state.query = "needle".to_owned();
+        state.queue(None);
+        let mut history = History::default();
+        let mut view = View::Unread;
+        let first = state
+            .find(&mut history, &session, &mut view, &|| false)
+            .unwrap();
+        assert_eq!(first.as_deref(), Some("needle A"));
+
+        session.history = None;
+        assert!(session.begin_history_line("other row"));
+        assert!(session.begin_history_line("needle B"));
+        let second = state
+            .find(&mut history, &session, &mut view, &|| false)
+            .unwrap();
+        assert_eq!(second.as_deref(), Some("needle B"));
+    }
+
+    #[test]
     fn committing_a_selection_records_the_previous_draft_and_cursor() {
         let mut state = ReverseSearch::new("draft", 2);
         state.query = "green".to_owned();

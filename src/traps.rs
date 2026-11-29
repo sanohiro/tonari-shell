@@ -1041,11 +1041,8 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
     if TERMINATING.load(Relaxed) != 0 {
         return Flow::Exit(status);
     }
-    if session.traps.running != 0 {
-        return Flow::Continue(status);
-    }
     loop {
-        let pending = PENDING.load(Relaxed);
+        let pending = PENDING.load(Relaxed) & !session.traps.running;
         if pending == 0 {
             break;
         }
@@ -1071,7 +1068,10 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
             } else {
                 1
             };
-            session.traps.running |= bit;
+            // Reserve the rest of this pending batch for the outer dispatcher.
+            // A different signal arriving during the action may still nest.
+            let previous_running = session.traps.running;
+            session.traps.running |= pending;
             let previous = session.pipe_status.clone();
             let previous_line = session.signal_line.replace(1);
             let mut flow = Flow::Continue(status);
@@ -1085,7 +1085,7 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
             }
             session.signal_line = previous_line;
             session.pipe_status = previous;
-            session.traps.running &= !bit;
+            session.traps.running = previous_running;
             if sig == libc::SIGCHLD {
                 WATCH_CHILDREN.store(session.traps.catches(sig), Relaxed);
             }

@@ -78,6 +78,9 @@ pub(crate) fn launch(
     body: Command,
     status: u8,
 ) -> io::Result<Flow> {
+    // The PID variable uses the name written after coproc. Only its descriptor
+    // array follows a nameref. This keeps the PID name stable across launches.
+    let pid_name = format!("{name}_PID");
     let name = match session
         .indexed_receiver(&name, true)
         .map_err(io::Error::other)?
@@ -85,7 +88,6 @@ pub(crate) fn launch(
         std::borrow::Cow::Borrowed(_) => name,
         std::borrow::Cow::Owned(target) => target,
     };
-    let pid_name = format!("{name}_PID");
     if session.readonly(&pid_name) {
         return Err(io::Error::other("readonly coprocess variable"));
     }

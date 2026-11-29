@@ -194,6 +194,23 @@ R3Y=s /usr/bin/env | grep '^R3X='; R3X=c; echo "$(R3Y=s /usr/bin/env | grep '^R3
                 rows = [line[:4] for line in out.splitlines() if line.startswith(b"[")]
                 self.assertEqual(rows, [b"[1] ", marker])
 
+    def test_pending_and_nested_signals(self):
+        (self.cwd / "signals.py").write_text(
+            "import os, signal\n"
+            "for sig in sorted((signal.SIGUSR1, signal.SIGUSR2), reverse=True):\n"
+            "    os.kill(os.getppid(), sig)\n"
+        )
+        source = """trap 'echo u1-start; echo u1-end' USR1
+trap 'echo u2-start; echo u2-end' USR2
+"$1" signals.py; echo done"""
+        names = [name for _, name in sorted([(signal.SIGUSR1, "u1"), (signal.SIGUSR2, "u2")])]
+        expected = "".join(f"{name}-start\n{name}-end\n" for name in names) + "done\n"
+        self.assertEqual(self.run_shell(source, sys.executable), (0, expected.encode(), b""))
+        source = """trap 'echo start; kill -USR2 $$; echo resumed' USR1
+trap 'echo nested' USR2
+kill -USR1 $$; echo done"""
+        self.assertEqual(self.run_shell(source), (0, b"start\nnested\nresumed\ndone\n", b""))
+
     def test_multiline_trap_state(self):
         source = "trap 'echo started\necho $LINENO\necho finished' USR1; kill -USR1 $$; kill -USR1 $$"
         code, out, err = self.run_shell(source)

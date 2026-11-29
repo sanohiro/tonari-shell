@@ -99,7 +99,7 @@ impl CompOptions {
 #[derive(Clone, Default)]
 pub struct Registry {
     specs: BTreeMap<Target<'static>, Spec>,
-    active: Option<CompOptions>,
+    active: Option<(CompOptions, String)>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -260,6 +260,15 @@ enum Target<'a> {
 }
 
 impl Target<'_> {
+    fn diagnostic_name(&self) -> &str {
+        match self {
+            Self::Command(name) => name,
+            Self::Default => "_DefaultCmD_",
+            Self::Empty => "_EmptycmD_",
+            Self::Initial => "_InitialWorD_",
+        }
+    }
+
     fn argument(&self) -> String {
         match self {
             Self::Command(name) if name.starts_with('-') => format!("-- {}", shell_quote(name)),
@@ -338,7 +347,7 @@ impl Request {
                     }
                 };
                 match flag {
-                    'D' | 'E' | 'I' if builtin != CompBuiltin::Compgen && !plus => {
+                    'D' | 'E' | 'I' if builtin != CompBuiltin::Compgen => {
                         // Bash gives -D precedence over -E, and -E over -I.
                         let target = match flag {
                             'D' => Target::Default,
@@ -506,6 +515,7 @@ impl Spec {
         prefix: &str,
         last: u8,
         context: Option<&complete::Context<'_>>,
+        callback_target: Option<String>,
     ) -> Result<(Vec<String>, bool), crate::expansion::Error> {
         let callback_prefix = if context.is_some() {
             complete::callback_word(prefix)
@@ -640,11 +650,14 @@ impl Spec {
             if !session.functions.contains_key(func) {
                 return Err("completion function not found".into());
             }
-            let old_options = session.completions.active.replace(self.options);
+            let active = callback_target.map(|target| (self.options, target));
+            let old_options = std::mem::replace(&mut session.completions.active, active);
             let (reply, retry) = callback(session, func, callback_prefix, last, context);
             reload = retry;
             words.extend(reply);
-            if let Some(options) = std::mem::replace(&mut session.completions.active, old_options) {
+            if let Some((options, _)) =
+                std::mem::replace(&mut session.completions.active, old_options)
+            {
                 self.options = options;
             }
         }
@@ -874,7 +887,7 @@ fn apply(
 ) -> io::Result<u8> {
     if builtin == CompBuiltin::Compgen {
         let prefix = request.operands.first().map_or("", String::as_str);
-        let mut words = match request.spec.candidates(session, prefix, last, None) {
+        let mut words = match request.spec.candidates(session, prefix, last, None, None) {
             Ok((words, _)) => words,
             Err(error) => {
                 diagnostic!("compgen: {error}");
@@ -913,7 +926,10 @@ fn apply(
     }
     let registry = &mut session.completions.specs;
     let targets = request.targets();
-    if builtin == CompBuiltin::Complete && request.remove && targets.is_empty() {
+    if builtin == CompBuiltin::Complete
+        && request.remove
+        && (targets.is_empty() || registry.is_empty())
+    {
         registry.clear();
         return Ok(0);
     }
@@ -929,7 +945,7 @@ fn apply(
         return Ok(0);
     }
     if builtin == CompBuiltin::Compopt && targets.is_empty() {
-        if let Some(options) = session.completions.active.as_mut() {
+        if let Some((options, target)) = session.completions.active.as_mut() {
             if request
                 .options
                 .iter()
@@ -938,10 +954,10 @@ fn apply(
                 diagnostic!("compopt: register typeahead before the callback starts");
                 return Ok(1);
             }
-            set_options(options, &request.options, "", out)?;
+            set_options(options, &request.options, target, out)?;
             return Ok(0);
         }
-        diagnostic!("compopt: no completion specification is active");
+        diagnostic!("compopt: not currently executing completion function");
         return Ok(1);
     }
     let mut status = 0;
@@ -953,7 +969,10 @@ fn apply(
         }
         let Some(spec) = registry.get_mut(&key) else {
             let name = builtin.name();
-            diagnostic!("{name}: {}: no completion specification", key.argument());
+            diagnostic!(
+                "{name}: {}: no completion specification",
+                key.diagnostic_name()
+            );
             status = 1;
             continue;
         };
@@ -1070,20 +1089,24 @@ impl Registry {
         self.active.is_some()
     }
 
-    fn lookup<'a>(&'a self, command: Option<&'a str>, prefix: &str) -> Option<&'a Spec> {
+    fn lookup<'a>(
+        &'a self,
+        command: Option<&'a str>,
+        prefix: &str,
+    ) -> Option<(&'a Target<'a>, &'a Spec)> {
         let registry = &self.specs;
         match command {
             Some(cmd) => registry
-                .get(&Target::Command(cmd.into()))
+                .get_key_value(&Target::Command(cmd.into()))
                 .or_else(|| {
                     cmd.rsplit_once('/')
-                        .and_then(|(_, base)| registry.get(&Target::Command(base.into())))
+                        .and_then(|(_, base)| registry.get_key_value(&Target::Command(base.into())))
                 })
-                .or_else(|| registry.get(&Target::Default)),
+                .or_else(|| registry.get_key_value(&Target::Default)),
             None if prefix.is_empty() => registry
-                .get(&Target::Empty)
-                .or_else(|| registry.get(&Target::Initial)),
-            None => registry.get(&Target::Initial),
+                .get_key_value(&Target::Empty)
+                .or_else(|| registry.get_key_value(&Target::Initial)),
+            None => registry.get_key_value(&Target::Initial),
         }
     }
 }
@@ -1147,10 +1170,11 @@ fn generate_for_tab(
     list: bool,
     status: u8,
 ) -> Option<Generated> {
-    let initial = session.completions.lookup(command, prefix)?;
+    let (target, initial) = session.completions.lookup(command, prefix)?;
     if let Some(generated) = initial.native_generator() {
         return Some(generated);
     }
+    let mut callback_target = initial.function.is_some().then(|| target.argument());
     let mut original = initial.clone();
     let mut seen = Vec::new();
     let (spec, mut words) = loop {
@@ -1160,7 +1184,7 @@ fn generate_for_tab(
             || spec.words.as_ref().is_some_and(|w| !w.literal);
         let (words, reload) = crate::editor::preview::with_input(
             !scripted || spec.options.contains(CompOption::Typeahead),
-            || spec.candidates(session, prefix, status, context),
+            || spec.candidates(session, prefix, status, context, callback_target.take()),
         )
         .unwrap_or_else(|error| {
             diagnostic!("completion: {error}");
@@ -1175,7 +1199,9 @@ fn generate_for_tab(
             diagnostic!("completion: possible retry loop");
             break (spec, words);
         }
-        original = session.completions.lookup(command, prefix)?.clone();
+        let (target, current) = session.completions.lookup(command, prefix)?;
+        callback_target = current.function.is_some().then(|| target.argument());
+        original = current.clone();
         if seen.contains(&original) {
             break (spec, words);
         }

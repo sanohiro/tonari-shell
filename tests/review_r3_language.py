@@ -112,6 +112,15 @@ cases = {
         ),
         "b=1\nc=1\nd=NEW\ne=n\n",
     ),
+    "scalar array join and temporary nameref target": (
+        (
+            'declare -a a=([2]=red [5]="" [9]=green); IFS=,; declare -n r=a; '
+            'v="${r[@]}"; printf "<%s>\\n" "$v"; '
+            'a=temporary x="${r[@]}/${#r[@]}/${!r[@]}/${r[*]}/${r[@]^^}" '
+            'env | sed -n "/^x=/p"\n'
+        ),
+        "<red  green>\nx=temporary/1/0/temporary/TEMPORARY\n",
+    ),
     "temporary array attributes": (
         (
             'a=(old old2); a=new v="${a[@]@a}" w="${a[@]@Q}" '
@@ -308,6 +317,115 @@ def input_workloads():
     }
 
 
+def proposal_workloads():
+    for scale in (1, 2, 4):
+        n = 2000 * scale
+        yield (
+            "indexed conditional",
+            n,
+            (
+                f"a=(1 2 3 4 5 6 7 8 9 10); s=0; for ((i=0;i<{n};i++)); "
+                'do ((s += (i&1) ? a[i%10] : 1)); done; echo "$s"'
+            ),
+            str(n // 2 * 7),
+            (),
+        )
+        yield (
+            "indexed arithmetic update",
+            n,
+            (
+                f"a=(1 2 3 4); for ((i=0;i<{n};i++)); do ((a[i%4]++)); done; "
+                'echo "${a[*]}"'
+            ),
+            " ".join(str(k + n // 4) for k in (1, 2, 3, 4)),
+            (),
+        )
+        n = 8 * scale
+        choices = "{a," * n + "b" + "}" * n
+        yield (
+            "nested brace choices",
+            n,
+            (
+                "f(){ set -- " + choices + "; n=$#; }; "
+                'for ((i=0;i<200;i++)); do f; done; echo "$n"'
+            ),
+            str(n + 1),
+            (),
+        )
+        n = 128 * scale
+        yield (
+            "syntax-only if blocks",
+            n,
+            ("f(){\n" + 'if :; then v="${HOME}/item"; fi\n' * n + "}\nf\n"),
+            None,
+            ("-n",),
+        )
+        n = 1000 * scale
+        yield (
+            "static regex captures",
+            n,
+            (
+                f"v=ab1; for ((i=0;i<{n};i++)); do [[ $v =~ ^(ab)([0-9])$ ]] || exit 1; "
+                'done; echo "${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"'
+            ),
+            "ab/1",
+            (),
+        )
+        n = 24 * scale
+        patterns = "".join(f"[[ $v =~ ^(tag{k}|abc)$ ]] || exit 1\n" for k in range(n))
+        yield (
+            "regex working set",
+            n,
+            (
+                "v=abc; f(){\n" + patterns + f"}}\nfor ((i=0;i<{1920 // n};i++)); "
+                'do f; done; echo "${BASH_REMATCH[1]}"'
+            ),
+            "abc",
+            (),
+        )
+        n = 256 * scale
+        yield (
+            "400 quoted array joins",
+            n,
+            (
+                "a=({1.." + str(n) + "}); IFS=,; "
+                'for ((i=0;i<400;i++)); do v="${a[@]}"; done; echo "${v%% *}/${v##* }"'
+            ),
+            f"1/{n}",
+            (),
+        )
+
+
+def benchmark_proposals():
+    settings = {**context, "env": {**context["env"], "LC_ALL": "C"}}
+    for label, n, source, expected, flags in proposal_workloads():
+        elapsed = {s: [] for s in shells}
+        path = Path(workdir, "proposal.sh")
+        path.write_text(source + "\n")
+        for i in range(6):
+            for shell in shells[i % len(shells) :] + shells[: i % len(shells)]:
+                start = time.perf_counter()
+                result = subprocess.run(
+                    [shell, "--noprofile", "--norc", *flags, str(path)],
+                    capture_output=True,
+                    check=False,
+                    **settings,
+                )
+                if i:
+                    elapsed[shell].append((time.perf_counter() - start) * 1000)
+                output = "" if expected is None else expected + "\n"
+                assert (result.returncode, result.stdout) == (0, output), (
+                    label,
+                    shell,
+                    result,
+                )
+        print(
+            label,
+            n,
+            {Path(s).name: round(statistics.median(t), 2) for s, t in elapsed.items()},
+        )
+
+
 def benchmark():
     workloads = {
         **input_workloads(),
@@ -416,6 +534,11 @@ with tempfile.TemporaryDirectory() as workdir:
     for source, diagnostic, omitted in (
         ("readonly r=1; (( r=2 ))", "r: readonly variable", "((: r:"),
         ("set -u; (( r ))", "r: unbound variable", "((: r:"),
+        (
+            "readonly s=5; declare -n n=s; let n=8",
+            "s: readonly variable",
+            "n: readonly",
+        ),
         ('r=1/0; echo "$((r))"', "1/0: division", ""),
     ):
         for shell in shells[:2]:
@@ -515,6 +638,7 @@ with tempfile.TemporaryDirectory() as workdir:
         print(item)
     if failures:
         raise SystemExit(f"{len(failures)} failures")
-    print(f"{len(cases) + 16} language checks passed")
+    print(f"{len(cases) + 17} language checks passed")
     if args.bench:
         benchmark()
+        benchmark_proposals()

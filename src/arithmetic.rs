@@ -102,6 +102,19 @@ pub(crate) trait Variables {
         self.scalar_text(name).and_then(Session::plain_decimal)
     }
     fn set(&mut self, name: &str, value: i64) -> Result<()>;
+    fn write_scalar(&mut self, name: &str, value: i64) -> Evaluation<()> {
+        self.set(name, value).map_err(|message| {
+            if message == crate::session::READONLY
+                && self.visible_nameref(name)
+                && let Ok(target) = self.session().reference_name(name)
+            {
+                let base = crate::session::array::subscript(&target)
+                    .map_or(target.as_ref(), |(base, _)| base);
+                return Failure::Readonly(base.to_owned());
+            }
+            Failure::write(name, message)
+        })
+    }
     fn indexed_decimal(&self, _name: &str, _index: i64) -> Option<i64> {
         None
     }
@@ -401,8 +414,9 @@ impl<'a> Repeated<'a> {
                     return expanded_operand(source, session, status);
                 };
                 let next = old.wrapping_add(delta);
-                Variables::set(session, name, next)
-                    .map_err(|e| shell_error(Failure::write(name, e), source, session))?;
+                session
+                    .write_scalar(name, next)
+                    .map_err(|e| shell_error(e, source, session))?;
                 Ok(if postfix { old } else { next })
             }
         }
@@ -837,7 +851,7 @@ impl Target<'_> {
     fn set(&self, vars: &mut dyn Variables, value: i64) -> Evaluation<()> {
         match self {
             Self::Unavailable => Ok(()),
-            Self::Name(name) => vars.set(name, value).map_err(|e| Failure::write(name, e)),
+            Self::Name(name) => vars.write_scalar(name, value),
             Self::Key(name, key) => vars
                 .set_key(name, key.clone(), value)
                 .map_err(|e| Failure::write(name, e)),
@@ -952,9 +966,7 @@ fn calculate(source: &str, variables: &mut dyn Variables, depth: u16) -> Evaluat
         && let Some(old) = variables.decimal(name)
     {
         let delta = if source.ends_with("++") { 1 } else { -1 };
-        variables
-            .set(name, old.wrapping_add(delta))
-            .map_err(|e| Failure::write(name, e))?;
+        variables.write_scalar(name, old.wrapping_add(delta))?;
         return Ok(old);
     }
     Parser::new(source).evaluate(variables, depth)
