@@ -1063,7 +1063,14 @@ impl Session {
                 self.variables.get(base).and_then(Variable::associative)
             };
             if let Some(map) = map {
-                return Some(map.ordered_keys().join("\0"));
+                let mut text = String::new();
+                for (i, (key, _)) in map.ordered().enumerate() {
+                    if i != 0 {
+                        text.push('\0');
+                    }
+                    text.push_str(key);
+                }
+                return Some(text);
             }
             let mut text = String::new();
             let mut decimal = itoa::Buffer::new();
