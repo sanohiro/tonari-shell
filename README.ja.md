@@ -43,7 +43,7 @@ sudo ./tools/stage.sh target/release/tonari /usr/local
 /usr/local/libexec/tonari/bash --noprofile --norc -c : && chsh -s /usr/local/libexec/tonari/bash
 ```
 
-ログインし直すと、`$SHELL` の末尾で判定するツールには `bash` と見えます。スクリプトは `BASH_VERSION` も参照できます。いつもの Bash 設定から `nvm.sh` を読み込めば `nvm use` が使えます。GitHub CLI の Bash 用補完を読み込むと、`gh iss` で Tab を押して `gh issue` を補完できます。先頭が `#!/bin/bash` のスクリプトは従来どおりシステムの Bash が実行します。別のシェルで `tonari` と打って起動した場合、`$SHELL` は親の設定を引き継ぎます。ログインシェルを元に戻すには、元のパスを `chsh -s` に指定してログインし直してください。[ツール連携の検証結果](docs/benchmarks.md#tool-hooks)
+ログインし直すと、`$SHELL` の末尾で判定するツールには `bash` と見えます。スクリプトは `BASH_VERSION` も参照できます。いつもの Bash 設定から `nvm.sh` を読み込めば `nvm use` が使えます。GitHub CLI の Bash 用補完を読み込むと、`gh iss` で Tab を押して `gh issue` を補完できます。別のシェルで `tonari` と打って起動した場合、`$SHELL` は親の設定を引き継ぎます。ログインシェルを元に戻すには、元のパスを `chsh -s` に指定してログインし直してください。[ツール連携の検証結果](docs/benchmarks.md#tool-hooks)
 
 ### Bash の設定を引き継ぐ
 
@@ -54,6 +54,18 @@ if [ -n "${BASH_VERSION-}" ] && [ -r "$HOME/.bashrc" ]; then
     . "$HOME/.bashrc"
 fi
 ```
+
+## プロジェクトや CI で Bash スクリプトを実行する
+
+ログインシェルを Tonari にしても、`./build.sh` を直接実行したときのシェルはスクリプトの先頭行（shebang）で決まります。`#!/bin/bash` はシステムの Bash を指定します。そのスクリプトを1本だけ Tonari で試すには、`tonari ./build.sh` と実行します。先頭行に `-e` などのオプションがあれば、`tonari -e ./build.sh` のように同じオプションを渡します。
+
+`#!/usr/bin/env bash` は `PATH` 上で最初に見つかる `bash` を使います。上の手順で `/usr/local` にインストールした場合、次のようにビルドの実行時だけ Tonari を優先できます。
+
+```sh
+PATH="/usr/local/libexec/tonari:$PATH" ./build.sh
+```
+
+この設定はビルドの子プロセスにも引き継がれるので、そこから名前で呼び出す `bash` も Tonari になります。CI に採用するときは、同じ入力で終了ステータスと成果物が一致することを確かめ、ジョブ全体の所要時間を比べてください。
 
 ## 速度と互換性
 

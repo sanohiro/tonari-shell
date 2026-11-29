@@ -43,7 +43,7 @@ This installs one executable at `/usr/local/libexec/tonari/bash` and a `/usr/loc
 /usr/local/libexec/tonari/bash --noprofile --norc -c : && chsh -s /usr/local/libexec/tonari/bash
 ```
 
-Log out and back in. Tools that check the basename of `$SHELL` now see `bash`, and scripts can use `BASH_VERSION` to select their Bash integration. You can load `nvm.sh` in your usual Bash rc and run `nvm use`. With GitHub CLI’s Bash completion loaded, Tab after `gh iss` completes `gh issue`. Scripts with a `#!/bin/bash` shebang still run the system Bash. Starting `tonari` inside another shell inherits that session’s `$SHELL`. To switch your login shell back, pass its original path to `chsh -s` and log in again. [Tested tool integrations](docs/benchmarks.md#tool-hooks)
+Log out and back in. Tools that check the basename of `$SHELL` now see `bash`, and scripts can use `BASH_VERSION` to select their Bash integration. You can load `nvm.sh` in your usual Bash rc and run `nvm use`. With GitHub CLI’s Bash completion loaded, Tab after `gh iss` completes `gh issue`. Starting `tonari` inside another shell inherits that session’s `$SHELL`. To switch your login shell back, pass its original path to `chsh -s` and log in again. [Tested tool integrations](docs/benchmarks.md#tool-hooks)
 
 ### Your Bash configuration
 
@@ -54,6 +54,18 @@ if [ -n "${BASH_VERSION-}" ] && [ -r "$HOME/.bashrc" ]; then
     . "$HOME/.bashrc"
 fi
 ```
+
+## Run Bash scripts in a project or CI
+
+When you run `./build.sh` directly, its first line (the shebang) selects the interpreter even if Tonari is your login shell. `#!/bin/bash` selects the system Bash. To try that script with Tonari for one run, use `tonari ./build.sh`. If the shebang includes an option such as `-e`, pass it explicitly with `tonari -e ./build.sh`.
+
+`#!/usr/bin/env bash` uses the first `bash` on `PATH`. With Tonari installed under `/usr/local` as shown above, the following command selects it for a single build.
+
+```sh
+PATH="/usr/local/libexec/tonari:$PATH" ./build.sh
+```
+
+Child processes inherit this `PATH`, so tools that invoke `bash` by name also pick up Tonari. Before adopting it in CI, compare exit statuses and build artifacts on the same inputs, then measure the elapsed time for the whole job.
 
 ## Performance and compatibility
 
