@@ -227,6 +227,15 @@ def main():
             extra = execute(current, setup + ":; :; printf %s * >/dev/null; echo done")
             assert direct.stderr.count(b"bad array subscript") == 1, (index, direct)
             assert (extra.returncode, extra.stdout, extra.stderr) == (0, b"done\n", direct.stderr), (index, extra)
+        # Invalid arithmetic names still yield the ordinary index-zero fallback.
+        # Polling suppresses the warning but must install the computed filter.
+        fallback = execute(current, """cd patterns
+            a=(main.c main.o); i=1; declare -n GLOBIGNORE='a[i]'
+            i='b[]'; echo "$GLOBIGNORE"; echo *; :; echo *""")
+        assert fallback.returncode == 0 and fallback.stdout == (
+            b"main.c\n.config main.h main.o\n.config main.h main.o\n"
+        ), fallback
+        assert fallback.stderr.count(b"bad array subscript") == 1, fallback
         for target in ("RANDOM", "a[RANDOM%2]", "a[i%2]", "a[r%2]", "nested"):
             sample = ("RANDOM=42; a=(foo bar); i=RANDOM; declare -n r=i; "
                       f"declare -n nested='a[r%2]'; declare -n GLOBIGNORE='{target}'; ")

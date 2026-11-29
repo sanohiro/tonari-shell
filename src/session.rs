@@ -1039,7 +1039,7 @@ impl Session {
     }
 
     pub(crate) fn bad_read_subscript(&self, target: impl std::fmt::Display) {
-        if !self.dynamic.withhold_implicit_read() {
+        if self.dynamic.explicit_read() {
             diagnostic!("{target}: bad array subscript");
         }
     }

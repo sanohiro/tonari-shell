@@ -43,8 +43,12 @@ impl Dynamic {
         (self.observation.replace(prior) == Observation::Passive).then_some(value)
     }
 
+    pub(super) fn explicit_read(&self) -> bool {
+        self.observation.get() == Observation::Normal
+    }
+
     pub(super) fn withhold_implicit_read(&self) -> bool {
-        if self.observation.get() == Observation::Normal {
+        if self.explicit_read() {
             return false;
         }
         self.observation.set(Observation::ExplicitOnly);
