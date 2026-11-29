@@ -179,6 +179,49 @@ fn read_key(
     })
 }
 
+fn query_matcher(
+    needle: &str,
+    ignore_case: bool,
+    locale: crate::session::CharacterLocale,
+) -> impl Fn(&str) -> bool + '_ {
+    let exact = (!ignore_case).then(|| memchr::memmem::Finder::new(needle.as_bytes()));
+    let anchor = (ignore_case
+        && locale != crate::session::CharacterLocale::Turkic
+        && !needle.is_empty()
+        && needle.is_ascii())
+    .then(|| {
+        // Numbered choices often share their first letters. A digit can
+        // locate the same substring without checking every shared prefix.
+        let bytes = needle.as_bytes();
+        let at = bytes.iter().rposition(u8::is_ascii_digit).unwrap_or(0);
+        (
+            at,
+            bytes[at].to_ascii_lowercase(),
+            bytes[at].to_ascii_uppercase(),
+        )
+    });
+    move |value| {
+        if let Some(finder) = &exact {
+            return finder.find(value.as_bytes()).is_some();
+        }
+        if let Some((at, lower, upper)) = anchor
+            && value.is_ascii()
+        {
+            let value = value.as_bytes();
+            let Some(last) = value.len().checked_sub(needle.len()) else {
+                return false;
+            };
+            // Positions in this slice are the possible substring starts.
+            return memchr::memchr2_iter(lower, upper, &value[at..=at + last]).any(|start| {
+                value[start..start + needle.len()].eq_ignore_ascii_case(needle.as_bytes())
+            });
+        }
+        value
+            .char_indices()
+            .any(|(at, _)| crate::pattern::folded_prefix(&value[at..], needle, locale).is_some())
+    }
+}
+
 pub(super) fn choose(
     choices: &[String],
     keys: &mut Keys,
@@ -189,46 +232,24 @@ pub(super) fn choose(
 ) -> io::Result<Option<usize>> {
     let mut hits = Vec::new();
     let mut scanned = 0;
+    let mut refine = false;
     let mut accepting = false;
     let locale = session.character_locale();
-    let contains = |value: &str, needle: &str| {
-        if !session.bindings.ignore_case {
-            return value.contains(needle);
-        }
-        if !matches!(locale, crate::session::CharacterLocale::Turkic)
-            && !needle.is_empty()
-            && needle.is_ascii()
-            && value.is_ascii()
-        {
-            let first = needle.as_bytes()[0];
-            let value = value.as_bytes();
-            return memchr::memchr2_iter(
-                first.to_ascii_lowercase(),
-                first.to_ascii_uppercase(),
-                value,
-            )
-            .any(|i| {
-                value[i..]
-                    .get(..needle.len())
-                    .is_some_and(|part| part.eq_ignore_ascii_case(needle.as_bytes()))
-            });
-        }
-        value
-            .char_indices()
-            .any(|(at, _)| crate::pattern::folded_prefix(&value[at..], needle, locale).is_some())
-    };
     let rows = page_rows(screen);
     loop {
         // Preserve source order, and resume scanning only when the user
         // navigates past the matches already found for this query.
         let wanted = (*selected / rows + 1) * rows;
-        if hits.len() < wanted && scanned < choices.len() {
+        if refine || hits.len() < wanted && scanned < choices.len() {
             if query.is_empty() {
                 let end = wanted.min(choices.len());
                 hits.extend(scanned..end);
                 scanned = end;
             } else {
-                let finder = memchr::memmem::Finder::new(query.as_bytes());
+                let matches = query_matcher(query, session.bindings.ignore_case, locale);
+                if std::mem::take(&mut refine) {
+                    hits.retain(|&i| matches(&choices[i]));
+                }
                 while scanned < choices.len() && hits.len() < wanted {
                     if scanned.is_multiple_of(128) {
                         if crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
@@ -243,10 +264,7 @@ pub(super) fn choose(
                     }
                     let index = scanned;
                     scanned += 1;
-                    if (!session.bindings.ignore_case
-                        && finder.find(choices[index].as_bytes()).is_some())
-                        || (session.bindings.ignore_case && contains(&choices[index], query))
-                    {
+                    if matches(&choices[index]) {
                         hits.push(index);
                     }
                 }
@@ -303,9 +321,8 @@ pub(super) fn choose(
             Key::Ignore => continue,
         }
         *selected = 0;
-        if query.len() > old_len {
-            hits.retain(|&i| contains(&choices[i], query));
-        } else {
+        refine = query.len() > old_len;
+        if !refine {
             scanned = 0;
             hits.clear();
         }
