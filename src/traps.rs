@@ -225,7 +225,10 @@ impl Actions {
     }
 
     fn get(&self, sig: i32) -> Option<&Entry> {
-        Some(&self.ordered[self.position(sig).ok()?].1)
+        self.ordered
+            .iter()
+            .find(|(key, _)| *key == sig)
+            .map(|(_, action)| action)
     }
 
     fn insert(&mut self, sig: i32, entry: Entry) {
