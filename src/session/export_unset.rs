@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::BTreeMap;
 
 impl Session {
     pub fn export(&mut self, args: &[String], bindings: &mut Bindings) -> crate::Flow {
@@ -176,38 +175,29 @@ impl Session {
         crate::Flow::Continue(status)
     }
 
-    // Listings and child environments use the same bulk sort and tree build.
-    pub(crate) fn ordered_environment<'a>(
-        entries: Vec<(&'a str, Option<Cow<'a, str>>)>,
-    ) -> BTreeMap<&'a str, Option<Cow<'a, str>>> {
-        entries.into_iter().collect()
-    }
-
     fn list_exported(&self) -> io::Result<()> {
-        let entries = self
-            .listed_environment()
-            .iter()
-            .filter_map(|(k, v)| {
-                let name = k.to_str()?;
-                is_identifier(name).then(|| (name, v.to_str().map(Cow::Borrowed)))
-            })
+        let inherited = self.listed_environment();
+        let mut names: Vec<_> = inherited
+            .keys()
+            .filter_map(|key| key.to_str())
+            .filter(|&name| name != "_" && is_identifier(name))
             .collect();
-        let mut vars = Self::ordered_environment(entries);
-        vars.insert("PWD", self.get("PWD").map(Cow::Owned));
-        vars.entry("OLDPWD").or_insert(None);
-        vars.remove("_");
-        for (name, var) in self.variables.iter() {
-            if var.exported {
-                vars.insert(name, None);
-            } else {
-                vars.remove(name.as_str());
-            }
-        }
+        names.extend(["PWD", "OLDPWD"]);
+        names.extend(
+            self.variables
+                .iter()
+                .filter_map(|(key, var)| var.exported.then_some(key.as_str())),
+        );
+        names.sort_unstable();
+        names.dedup();
         let mut out = crate::builtins::listing_stdout("export");
         let command = self.posix.then_some("export");
         let locale = self.character_locale();
-        for (name, value) in vars {
+        for name in names {
             if let Some(var) = self.variables.get(name) {
+                if !var.exported {
+                    continue;
+                }
                 if matches!(name, "BASHOPTS" | "SHELLOPTS") {
                     let current = self.declared_variable(name, false).unwrap();
                     print_attribute(&mut out, name, &current, command, locale)?;
@@ -217,9 +207,18 @@ impl Session {
                 continue;
             }
             write!(out, "{} {name}", command.unwrap_or("declare -x"))?;
+            let pwd;
+            let value = if name == "PWD" {
+                pwd = self.get("PWD");
+                pwd.as_deref()
+            } else {
+                inherited
+                    .get(std::ffi::OsStr::new(name))
+                    .and_then(|v| v.to_str())
+            };
             if let Some(value) = value {
                 out.write_all(b"=")?;
-                super::format::print_value(&mut out, &value, locale)?;
+                super::format::print_value(&mut out, value, locale)?;
             }
             writeln!(out)?;
         }
