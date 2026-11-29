@@ -186,8 +186,45 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
     buffered: &[u8],
     at_eof: bool,
     aliases: bool,
-    mut parse: impl FnMut(usize) -> Result<P, parser::Error>,
+    parse: impl FnMut(usize) -> Result<P, parser::Error>,
 ) -> Result<(P, usize, usize), usize> {
+    let mut source = ParsedPrefix {
+        parse,
+        program: None,
+    };
+    let (bytes, lines) = compound_boundary(first, buffered, at_eof, aliases, &mut source)?;
+    Ok((source.program.unwrap(), bytes, lines))
+}
+
+// A probe may parse either an owned file fragment or a cached string fragment.
+// Keep the accepted program in its original representation for execution.
+trait PrefixParser {
+    fn probe(&mut self, size: usize) -> Result<&[parser::Statement], parser::Error>;
+}
+
+struct ParsedPrefix<P, F> {
+    parse: F,
+    program: Option<P>,
+}
+
+impl<P, F> PrefixParser for ParsedPrefix<P, F>
+where
+    P: AsRef<[parser::Statement]>,
+    F: FnMut(usize) -> Result<P, parser::Error>,
+{
+    fn probe(&mut self, size: usize) -> Result<&[parser::Statement], parser::Error> {
+        let program = (self.parse)(size)?;
+        Ok(self.program.insert(program).as_ref())
+    }
+}
+
+fn compound_boundary(
+    first: &str,
+    buffered: &[u8],
+    at_eof: bool,
+    aliases: bool,
+    parser: &mut dyn PrefixParser,
+) -> Result<(usize, usize), usize> {
     let header = first.lines().next().ok_or(0usize)?.trim_ascii_start();
     let key = header
         .split(|c: char| c.is_ascii_whitespace() || c == ';')
@@ -210,12 +247,12 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
     let mut next_probe = 0;
     let mut probe = |size, lines, function_close: Option<usize>| {
         // Only the final ordinary read may emit an unterminated here-doc warning.
-        match parse(size) {
+        match parser.probe(size) {
             // Private input allows a single alias-expanded compound. The
             // flush-left function hint additionally needs a physical boundary:
             // rewritten source can have different offsets from the input.
             Ok(program) if aliases => {
-                let [stmt] = program.as_ref() else {
+                let [stmt] = program else {
                     return Err(size);
                 };
                 if let Some(close) = function_close {
@@ -227,14 +264,13 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
                         return Ok(None);
                     }
                 }
-                Ok(Some((program, size, lines)))
+                Ok(Some((size, lines)))
             }
             Ok(program) => {
                 // A quoted header and a later comment resembling its terminator
                 // can overshoot even when the parser returned just one statement.
                 // A command reading shared stdin must see those trailing bytes.
                 let end = program
-                    .as_ref()
                     .first()
                     .and_then(|s| s.location.end.checked_sub(first.len()))
                     .filter(|&end| end > 0 && end <= size)
@@ -242,21 +278,20 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
                 let boundary = memchr::memchr(b'\n', &buffered[end..size])
                     .map_or(size, |newline| end + newline + 1);
                 if boundary == size {
-                    return Ok(Some((program, size, lines)));
+                    return Ok(Some((size, lines)));
                 }
                 // Reparse the physical closing line, including any other
                 // commands on it. Here-docs or escaped newlines can require
                 // more input, in which case leave the reader untouched.
-                let unit = parse(boundary).map_err(|_| size)?;
+                let unit = parser.probe(boundary).map_err(|_| size)?;
                 if unit
-                    .as_ref()
                     .first()
                     .is_none_or(|s| s.location.end != first.len() + end)
                 {
                     return Err(size);
                 }
                 let lines = memchr::memchr_iter(b'\n', &buffered[..boundary]).count();
-                Ok(Some((unit, boundary, lines)))
+                Ok(Some((boundary, lines)))
             }
             Err(parser::Error::Incomplete(_) | parser::Error::HereDoc(_)) => Ok(None),
             _ => Err(size),
