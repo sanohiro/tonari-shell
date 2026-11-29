@@ -642,7 +642,7 @@ fn capture_query(
             return None;
         }
         let words = capture_arguments(&cmd.words, session, last)?;
-        crate::execute::describe_words(&words, false, session, &mut |chunk| {
+        crate::execute::describe_words(&words, false, session, |chunk| {
             if output.is_empty() {
                 std::mem::swap(&mut output, chunk);
             } else {

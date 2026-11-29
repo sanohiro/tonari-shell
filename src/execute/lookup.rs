@@ -134,7 +134,7 @@ enum Format {
 }
 
 pub(super) fn describe(cmd: &PreparedCommand, session: &Session) -> u8 {
-    describe_words(&cmd.words, cmd.default_path, session, &mut |out| {
+    describe_words(&cmd.words, cmd.default_path, session, |out| {
         crate::builtins::write_stdout_for(&cmd.words[0], out)
     })
 }
@@ -143,7 +143,7 @@ pub(crate) fn describe_words(
     words: &[String],
     use_default_path: bool,
     session: &Session,
-    flush: &mut dyn FnMut(&mut Vec<u8>) -> u8,
+    mut flush: impl FnMut(&mut Vec<u8>) -> u8,
 ) -> u8 {
     let command = words[0] == "command";
     let mut format = if command {
