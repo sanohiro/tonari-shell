@@ -94,6 +94,10 @@ case "$host:$distribution" in
         fi
         ;;
 esac
+# Size-aware optimization is measured with native profile feedback on these targets.
+if [ "$use_pgo" = yes ]; then
+    export CARGO_PROFILE_RELEASE_OPT_LEVEL=${CARGO_PROFILE_RELEASE_OPT_LEVEL:-s}
+fi
 # Use the same native flags and Cargo options for the trainer and release.
 # Each trainer and its counters are private to this invocation.
 if [ "$use_pgo" = yes ] && [ "$training" = no ]; then
@@ -111,25 +115,7 @@ if [ "$use_pgo" = yes ] && [ "$training" = no ]; then
         fi
         trainer=$(CARGO_TARGET_DIR="$profile_work/build" \
             sh tools/build-release.sh --pgo-trainer "$@")
-        (cd "$profile_work" && env -i HOME="$profile_work" PATH=/usr/bin:/bin LC_ALL=C \
-            LLVM_PROFILE_FILE="$profile_work/counts-%p.profraw" "$trainer" --noprofile --norc -s) <<'TRAINING'
-exercise() {
-    local key="a$1" value="piece-$1"
-    case "$key" in a*) value=${value/piece/item};; esac
-    printf -v result '%s:%d' "$value" "$(($1 * 7))"
-    [[ $result == *:* ]]
-}
-declare -a rows=()
-for ((i=0;i<384;i++)); do
-    exercise "$i"
-    rows+=("$result")
-    x=$(printf '%s' "$result")
-    : "${x%:*}" "${x#*:}"
-done
-for v in "${rows[@]}"; do [[ $v == item* ]]; done
-eval 'f() { local v=$1; printf -v out "%s" "${v##*/}"; }'
-for ((i=0;i<64;i++)); do f dir/base; done
-TRAINING
+        sh tools/pgo-workload.sh "$trainer" "$profile_work"
         "$profiler" merge -o "$merged" "$profile_work"/*.profraw
     fi
     # Preserve exactly the profile used for this binary. A new training run
