@@ -10,6 +10,7 @@ pub(crate) use wait_mask::{SignalMask, WaitMask, wait_readable};
 // records pending events. The interpreter executes shell code at a command boundary.
 use crate::{Flow, Session};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
@@ -212,41 +213,10 @@ pub(crate) struct Entry {
     original: Option<std::rc::Rc<libc::sigaction>>,
 }
 
-// Only installed actions occupy storage. Signals and the three pseudo-traps
-// form a small, bounded key space; keep them in signal order for listing.
-#[derive(Default, Clone)]
-struct Actions {
-    ordered: Vec<(i32, Entry)>,
-}
-
-impl Actions {
-    fn position(&self, sig: i32) -> Result<usize, usize> {
-        self.ordered.binary_search_by_key(&sig, |&(key, _)| key)
-    }
-
-    fn get(&self, sig: i32) -> Option<&Entry> {
-        self.ordered
-            .iter()
-            .find(|(key, _)| *key == sig)
-            .map(|(_, action)| action)
-    }
-
-    fn insert(&mut self, sig: i32, entry: Entry) {
-        match self.position(sig) {
-            Ok(index) => self.ordered[index].1 = entry,
-            Err(index) => self.ordered.insert(index, (sig, entry)),
-        }
-    }
-
-    fn remove(&mut self, sig: i32) -> Option<Entry> {
-        Some(self.ordered.remove(self.position(sig).ok()?).1)
-    }
-}
-
 #[derive(Default, Clone)]
 pub struct Traps {
-    entries: Actions,
-    inherited_listing: Option<std::rc::Rc<Actions>>,
+    entries: BTreeMap<i32, Entry>,
+    inherited_listing: Option<std::rc::Rc<BTreeMap<i32, Entry>>>,
     notification_watch: Option<bool>,
     notification_generation: usize,
     command_observer: bool,
@@ -419,9 +389,8 @@ impl Traps {
 
     pub(crate) fn read_handler(&self) -> bool {
         self.entries
-            .ordered
             .iter()
-            .any(|(sig, entry)| wait_mask::is_os_signal(*sig) && !entry.command.is_empty())
+            .any(|(&sig, entry)| wait_mask::is_os_signal(sig) && !entry.command.is_empty())
     }
 
     pub(crate) fn read_pending(&self) -> bool {
@@ -432,7 +401,7 @@ impl Traps {
         !self.implicit.is_empty() || self.interactive_hup
     }
     pub fn has_explicit_traps(&self) -> bool {
-        !self.entries.ordered.is_empty()
+        !self.entries.is_empty()
     }
 
     // An ignored signal and an EXIT action cannot observe the middle of an
@@ -445,17 +414,16 @@ impl Traps {
     fn refresh_command_observer(&mut self) {
         self.command_observer = self
             .entries
-            .ordered
             .iter()
-            .any(|(sig, action)| *sig != 0 && !action.command.is_empty());
+            .any(|(&sig, action)| sig != 0 && !action.command.is_empty());
     }
 
     pub(crate) fn can_replace_shell(&self) -> bool {
         !self.interactive_hup
             && !self.in_action()
-            && self.entries.ordered.iter().all(|(sig, entry)| {
+            && self.entries.iter().all(|(&sig, entry)| {
                 // SIGCHLD is kept waitable in the shell regardless of an empty trap.
-                *sig != libc::SIGCHLD && entry.command.is_empty()
+                sig != libc::SIGCHLD && entry.command.is_empty()
             })
     }
 
@@ -484,7 +452,7 @@ impl Traps {
 
     pub fn ignores(&self, signal: i32) -> bool {
         self.entries
-            .get(signal)
+            .get(&signal)
             .is_some_and(|e| e.command.is_empty())
     }
 
@@ -539,21 +507,21 @@ impl Traps {
 
     pub fn catches(&self, signal: i32) -> bool {
         self.entries
-            .get(signal)
+            .get(&signal)
             .is_some_and(|e| !e.command.is_empty())
     }
 
     // Bash runs EXIT cleanup on asynchronous termination before restoring the
     // default action and delivering the original signal to itself.
     pub(crate) fn discard_exit(&mut self) {
-        if self.entries.remove(0).is_some() {
+        if self.entries.remove(&0).is_some() {
             let _ = self.watch_exit(false);
         }
     }
     fn watch_exit(&mut self, enable: bool) -> io::Result<()> {
         if !enable {
             for (sig, old) in std::mem::take(&mut self.implicit) {
-                if self.entries.get(sig).is_none() {
+                if !self.entries.contains_key(&sig) {
                     let _ = set_disposition(sig, &old);
                 }
             }
@@ -567,7 +535,7 @@ impl Traps {
                 libc::SIGALRM,
                 libc::SIGPIPE,
             ] {
-                let entry = self.entries.get(sig);
+                let entry = self.entries.get(&sig);
                 let old = match entry {
                     Some(entry) => **entry.original.as_ref().unwrap(),
                     None => disposition(sig)?,
@@ -599,7 +567,7 @@ impl Traps {
         }
         let real = is_os_signal(sig) && sig != libc::SIGSTOP && sig != libc::SIGKILL;
         let mut original;
-        if let Some(old) = self.entries.get(sig) {
+        if let Some(old) = self.entries.get(&sig) {
             original = old
                 .original
                 .as_deref()
@@ -653,7 +621,7 @@ impl Traps {
             WATCH_CHILDREN.store(watch && self.running & signal_bit(sig) == 0, Relaxed);
         }
         if command == "-" {
-            self.entries.remove(sig);
+            self.entries.remove(&sig);
         } else {
             self.entries.insert(
                 sig,
@@ -671,7 +639,7 @@ impl Traps {
         if inherit {
             None
         } else {
-            let entry = self.entries.remove(sig);
+            let entry = self.entries.remove(&sig);
             if entry.is_some() {
                 self.refresh_command_observer();
             }
@@ -681,9 +649,7 @@ impl Traps {
 
     fn restore(&mut self, sig: i32, hidden: Option<Entry>) {
         if let Some(saved) = hidden {
-            if self.entries.get(sig).is_none() {
-                self.entries.insert(sig, saved);
-            }
+            self.entries.entry(sig).or_insert(saved);
             self.refresh_command_observer();
         }
     }
@@ -707,7 +673,7 @@ impl Traps {
         errtrace: bool,
         functrace: bool,
     ) -> (Option<Entry>, Option<Entry>, Option<Entry>) {
-        if self.entries.ordered.is_empty() {
+        if self.entries.is_empty() {
             return (None, None, None);
         }
         (
@@ -759,14 +725,14 @@ impl Traps {
                 }
             }
         }
-        if self.entries.ordered.is_empty() {
+        if self.entries.is_empty() {
             return;
         }
         let _ = self.watch_exit(false);
         // Bash exposes the parent list to trap -p until the child changes a trap.
         // Only ignored dispositions and inherited shell handlers remain active.
         let old = std::mem::take(&mut self.entries);
-        for &(sig, ref e) in &old.ordered {
+        for (&sig, e) in &old {
             if Self::keep_after_fork(sig, e, errtrace, functrace) {
                 let mut child = e.clone();
                 if is_os_signal(sig)
@@ -843,7 +809,7 @@ impl Traps {
             } else {
                 "SIG"
             };
-            if let Some(entry) = entries.get(sig) {
+            if let Some(entry) = entries.get(&sig) {
                 if action_only {
                     return writeln!(out, "{}", entry.command);
                 }
@@ -871,18 +837,18 @@ impl Traps {
             _ => signals().find(|&(_, n)| n == sig).unwrap().0,
         };
         if names.len() == 0 {
-            if entries.get(0).is_some() && show(0, "EXIT").is_err() {
+            if entries.contains_key(&0) && show(0, "EXIT").is_err() {
                 return 1;
             }
             for (name, sig) in signals() {
                 if sig > 0
-                    && (entries.get(sig).is_some() || !matches!(sig, libc::SIGSTOP | libc::SIGKILL))
+                    && (entries.contains_key(&sig) || !matches!(sig, libc::SIGSTOP | libc::SIGKILL))
                     && show(sig, name).is_err()
                 {
                     return 1;
                 }
             }
-            for &(sig, _) in entries.ordered.iter().filter(|(sig, _)| *sig >= DEBUG) {
+            for &sig in entries.keys().filter(|s| **s >= DEBUG) {
                 if show(sig, name_of(sig)).is_err() {
                     return 1;
                 }
@@ -1066,7 +1032,7 @@ fn with_trapsig(
 }
 
 fn action_text(session: &mut Session, sig: i32, status: u8) -> Flow {
-    let command = session.traps.entries.get(sig).unwrap().command.clone();
+    let command = session.traps.entries[&sig].command.clone();
     let previous = session.pipe_status.clone();
     let flow = with_trapsig(session, sig, status, |session| {
         crate::input::trap_text(session, &command, status)
@@ -1089,7 +1055,7 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
         if PENDING.fetch_and(!bit, Relaxed) & bit == 0 {
             continue;
         }
-        if let Some(command) = session.traps.entries.get(sig).map(|e| e.command.clone()) {
+        if let Some(command) = session.traps.entries.get(&sig).map(|e| e.command.clone()) {
             let count = if sig == libc::SIGCHLD {
                 session.jobs.poll();
                 session
@@ -1148,7 +1114,7 @@ pub(crate) fn exit_action(session: &mut Session, code: u8) -> u8 {
     if session.traps.handling_exit {
         return code;
     }
-    let Some(exit) = session.traps.entries.get(0).cloned() else {
+    let Some(exit) = session.traps.entries.get(&0).cloned() else {
         return code;
     };
     session.traps.handling_exit = true;
@@ -1163,7 +1129,7 @@ pub(crate) fn exit_action(session: &mut Session, code: u8) -> u8 {
         let _ = TERMINATING.compare_exchange(0, terminating, Relaxed, Relaxed);
     }
     session.traps.handling_exit = false;
-    if session.traps.entries.remove(0).is_some() {
+    if session.traps.entries.remove(&0).is_some() {
         let _ = session.traps.watch_exit(false);
     }
     if let Flow::Exit(n) = outcome { n } else { code }
