@@ -3447,6 +3447,26 @@ unset private_7; /usr/bin/printenv private_7 || echo unset
         self.compare(code, 0, b"first\nsecond\nprivate\nchangedpromoted\nlocal\nsecond\n"
                               b"masked\nhidden\nprefix\nrestored\nunset\n")
 
+    def test_literal_replacement_with_adjacent_and_separated_matches(self):
+        needle = "雪猫"
+        subjects = ["", "absent", needle, needle * 15, (needle * 17 + "x") * 2,
+                    "head" + needle * 8 + "gap" + needle + "tail",
+                    needle + "gap" + needle * 7]
+        source = r'''for s do
+            printf '%s\n' "${s//雪猫/花abc}" "${s//雪猫/}" "${s//雪猫/雪猫}" "${s/雪猫/A}" \
+                "${s/#雪猫/P}" "${s/%雪猫/S}"
+        done'''
+        expected = []
+        for text in subjects:
+            expected.extend((text.replace(needle, "花abc"), text.replace(needle, ""),
+                             text, text.replace(needle, "A", 1),
+                             "P" + text[len(needle):] if text.startswith(needle) else text,
+                             text[:-len(needle)] + "S" if text.endswith(needle) else text))
+        for shell in self.shells_for():
+            result = self.command(shell, source, "probe", *subjects)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, ("\n".join(expected) + "\n").encode(), b""))
+
     def test_fixed_width_parameter_patterns(self):
         code = r"""s=ab-12:cd-34
 p='??-??'; printf '%s\n' "${s/$p/X}" "${s//$p/(&)}" "${s/#$p/H}" "${s/%$p/T}"

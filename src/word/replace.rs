@@ -59,18 +59,32 @@ pub(super) fn literal(
     out.push_str(replacement);
     let mut end = index + needle.len();
     if mode == All {
+        let mut adjacent = 1;
         while end < text.len() {
             let rest = &text[end..];
-            let next = if rest.starts_with(needle) {
-                0
-            } else if let Some(i) = finder.as_ref().and_then(|f| f.find(rest.as_bytes())) {
-                i
+            if rest.starts_with(needle) {
+                adjacent += 1;
+            } else if let Some(next) = finder.as_ref().and_then(|f| f.find(rest.as_bytes())) {
+                out.push_str(&rest[..next]);
+                end += next;
+                adjacent = 1;
             } else {
                 break;
-            };
-            out.push_str(&rest[..next]);
+            }
             out.push_str(replacement);
-            end += next + needle.len();
+            end += needle.len();
+            // Append short runs directly. Once four adjacent matches are confirmed,
+            // double the run by comparing its input and copying its rendered output.
+            if adjacent == 4 {
+                let run_start = end - needle.len() * adjacent;
+                let output_start = out.len() - replacement.len() * adjacent;
+                let bytes = text.as_bytes();
+                while bytes[end..].starts_with(&bytes[run_start..end]) {
+                    out.extend_from_within(output_start..);
+                    end += end - run_start;
+                }
+                adjacent = 0;
+            }
         }
     }
     out.push_str(&text[end..]);
