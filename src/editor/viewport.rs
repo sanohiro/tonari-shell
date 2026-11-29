@@ -1,7 +1,6 @@
 // Keep the visible part of a large edit bounded even when the cursor jumps a
 // megabyte. Cursor indices and history entries always refer to the full text.
-use super::{Position, Screen, draw_text};
-use std::fmt::Write as _;
+use super::{Position, Screen, cursor_step, draw_text, move_from_row};
 use std::io;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -69,21 +68,13 @@ fn cluster_extent<'a>(
 pub(super) fn move_to(out: &mut String, from: Position, to: Position) {
     if from.row == to.row {
         if from.col > to.col {
-            let _ = write!(out, "\x1b[{}D", from.col - to.col);
+            cursor_step(out, from.col - to.col, 'D');
         }
         if from.col < to.col {
-            let _ = write!(out, "\x1b[{}C", to.col - from.col);
+            cursor_step(out, to.col - from.col, 'C');
         }
     } else {
-        let (steps, direction) = if from.row > to.row {
-            (from.row - to.row, 'A')
-        } else {
-            (to.row - from.row, 'B')
-        };
-        let _ = write!(out, "\x1b[{steps}{direction}\r");
-        if to.col != 0 {
-            let _ = write!(out, "\x1b[{}C", to.col);
-        }
+        move_from_row(out, from.row, to);
     }
 }
 

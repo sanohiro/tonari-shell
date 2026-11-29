@@ -1,8 +1,7 @@
 // The picker owns only its query. The draft and its cursor stay in the editor
 // until the user accepts a single, normally quoted completion.
-use super::{Keys, Screen};
+use super::{Keys, Position, Screen};
 use crate::Session;
-use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -72,10 +71,7 @@ fn draw<'a>(
         label(out, empty, screen.width);
         shown = 1;
     }
-    let _ = write!(out, "\x1b[{shown}A\r");
-    if caret != 0 {
-        let _ = write!(out, "\x1b[{caret}C");
-    }
+    super::move_from_row(out, shown, Position { row: 0, col: caret });
     screen.row = 0;
     screen.tail = None;
     screen.view.invalidate();
