@@ -254,12 +254,14 @@ fn condition(expr: &Expr, session: &mut Session, status: u8) -> Result<bool, Flo
                 "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" => {
                     let right = operand(session, right, status)?;
                     trace(session, status, &[&left, op, &right]);
-                    let arith_error = |message| {
-                        diagnostic!("[[: {message}");
-                        Flow::Continue(1)
+                    let mut number = |source: &str| {
+                        arithmetic::conditional_operand(source, session).map_err(|e| {
+                            e.report("[[: ");
+                            e.flow(session)
+                        })
                     };
-                    let a = arithmetic::run(&left, session).map_err(arith_error)?;
-                    let b = arithmetic::run(&right, session).map_err(arith_error)?;
+                    let a = number(&left)?;
+                    let b = number(&right)?;
                     Ok(match op {
                         "-eq" => a == b,
                         "-ne" => a != b,

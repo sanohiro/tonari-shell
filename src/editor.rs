@@ -786,6 +786,8 @@ pub fn line(
     };
     let mut term = Some(Terminal::enter(session.bindings.paste())?);
     let mut keys = Keys::new(std::mem::take(&mut session.editor_queue));
+    let mut discard_paste = std::mem::take(&mut session.editor_discard_paste);
+    let mut paste_end = 0;
     let mut edit = EditorState::default();
     let mut mark = 0usize;
     let mut screen = Screen::new(terminal_size);
@@ -864,6 +866,10 @@ pub fn line(
                                 }
                                 screen.draw(visible_prompt, &text, cursor, "")?;
                             } else {
+                                if keys.paste_open {
+                                    session.editor_discard_paste = true;
+                                    session.editor_queue = std::mem::take(&mut keys.queued);
+                                }
                                 screen.cancel(prompt, &text)?;
                                 return Ok(Input::Cancel);
                             }
@@ -935,6 +941,13 @@ pub fn line(
                 jobs.report_changes(session.posix);
                 screen.draw(visible_prompt, &text, cursor, "")
             })?;
+        }
+        if std::mem::take(&mut discard_paste) {
+            io::stderr().write_all(
+                b"\r\nPaste canceled. Press Ctrl-C again if the paste has stopped.\r\n",
+            )?;
+            read_key!(keys.discard_paste(&mut paste_end));
+            screen.draw(visible_prompt, &text, cursor, "")?;
         }
         let Some(first) = read_key!(keys.get()) else {
             session.editor_queue = std::mem::take(&mut keys.queued);
@@ -1060,12 +1073,65 @@ pub fn line(
             Action::NextDirectory => Action::ForwardWord,
             action => action,
         };
-        if action == Action::Search && search.is_none() {
-            search = Some(ReverseSearch::new(&text, cursor));
+        if matches!(action, Action::ViSearch | Action::ViRepeatSearch)
+            && session.initial_history.is_some()
+        {
+            session.load_initial_history();
+            recall = recall::Recall::new(session.history_lines().len());
+        }
+        if action == Action::ViRepeatSearch {
+            recall.search(
+                session.history_lines(),
+                &history.last_search,
+                first != b'N',
+                &mut text,
+                &mut cursor,
+            );
+            continue;
+        }
+        if matches!(action, Action::Search | Action::ViSearch) && search.is_none() {
+            let mut state = ReverseSearch::new(&text, cursor);
+            if action == Action::ViSearch {
+                state.vi_direction = Some(first == b'/');
+            }
+            search = Some(state);
             // Readline keeps the current draft until a nonempty query matches.
             continue;
         }
         if let Some(state) = search.as_mut() {
+            if let Some(reverse) = state.vi_direction {
+                if action == Action::Accept {
+                    let query = if state.query.is_empty() {
+                        &history.last_search
+                    } else {
+                        &state.query
+                    };
+                    recall.search(
+                        session.history_lines(),
+                        query,
+                        reverse,
+                        &mut text,
+                        &mut cursor,
+                    );
+                    if !state.query.is_empty() {
+                        history.last_search.clone_from(&state.query);
+                    }
+                    search = None;
+                    continue;
+                }
+                if matches!(action, Action::Insert | Action::Rubout | Action::Paste) {
+                    let mut partial = Vec::new();
+                    read_key!(state.edit_query(
+                        action,
+                        first,
+                        &mut keys,
+                        session,
+                        &mut partial,
+                        |bytes| screen.paste_frame(visible_prompt, "", 0, bytes)
+                    ));
+                    continue;
+                }
+            }
             match action {
                 Action::Abort => {
                     text = std::mem::take(&mut state.original);
@@ -1430,6 +1496,9 @@ pub fn line(
                 );
                 if recall.position() != history_position {
                     edit.undo = Undo::default();
+                    if session.bindings.map == Keymap::Command && matches!(first, b'j' | b'k') {
+                        cursor = 0;
+                    }
                 }
             }
             Action::PreviousDirectory | Action::NextDirectory => unreachable!(),

@@ -715,7 +715,7 @@ pub(super) fn assign_fields(
         } else {
             line.trim_matches(|c: char| ifs.contains(c))
         };
-        if !session.valid_builtin_target(name) {
+        if !session.valid_output_target(name) {
             diagnostic!("read: {name}: invalid identifier");
             return Flow::Continue(1);
         }
@@ -779,7 +779,7 @@ pub(super) fn assign_fields(
             };
             &line[start..finish]
         });
-        if !session.valid_builtin_target(name) {
+        if !session.valid_output_target(name) {
             diagnostic!("read: {name}: invalid identifier");
             return Flow::Continue(1);
         }
@@ -796,6 +796,10 @@ fn input_assignment_error(
     error: &'static str,
     readonly_status: u8,
 ) -> Flow {
+    if error == crate::session::SUBSCRIPT_RANGE {
+        diagnostic!("read: {name}: bad array subscript");
+        return Flow::Continue(1);
+    }
     diagnostic!("read: {name}: {error}");
     session.assignment_failure(name, error, readonly_status)
 }

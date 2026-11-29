@@ -17,10 +17,10 @@ pub(super) fn slice(chars: &mut Chars<'_>) -> Result<(Word, Option<Word>), Error
             '$' => dollar(chars, &mut word, true)?,
             '`' => backquote(chars, &mut word, true)?,
             '\\' => {
-                if let Some(next) = chars.next() {
-                    if next != '\n' {
-                        word.push(next);
-                    }
+                if let Some(next) = chars.next()
+                    && next != '\n'
+                {
+                    word.push(next);
                 }
             }
             '}' if brackets == 0 => {

@@ -399,8 +399,13 @@ pub(super) fn prepare_expanded(
                         trace_line(exp.session, last_status, |out| out.push_str(source.text()));
                     }
                 }
-                if operand.is_none() && exp.session.readonly(&key) {
-                    return Err(crate::expansion::Error::readonly(&key));
+                if operand.is_none() {
+                    let target = exp.session.reference_name(&key).map_err(|error| {
+                        crate::expansion::Error::from(error).in_expression(&key)
+                    })?;
+                    if exp.session.readonly(&target) {
+                        return Err(crate::expansion::Error::readonly(&key));
+                    }
                 }
                 if operand.is_none() && !words.is_empty() {
                     let mut text = if append {
@@ -486,6 +491,9 @@ pub(super) fn prepare_expanded(
                         key = resolved;
                     }
                     Ok(_) => {}
+                    Err(error) if crate::session::array::subscript(&key).is_some() => {
+                        return Err(crate::expansion::Error::from(error).in_expression(&key));
+                    }
                     Err(error) if exp.session.function_depth == 0 => {
                         return Err(crate::expansion::Error::fatal(
                             format!("warning: {key}: {error}"),

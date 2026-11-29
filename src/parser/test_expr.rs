@@ -100,6 +100,11 @@ impl Reader {
                 "-ot"
             ) {
                 Some(op) => op,
+                None if matches!(self.peek(), Some(Token::Newline)) => {
+                    return Err(Error::Invalid(
+                        "conditional binary operator expected before newline",
+                    ));
+                }
                 None => return Ok(Expr::Word(left)),
             },
         };

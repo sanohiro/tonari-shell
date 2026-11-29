@@ -109,6 +109,7 @@ pub(super) struct Keys {
     expansions: usize,
     continuing_burst: bool,
     pub(super) anchor_history: bool,
+    pub(super) paste_open: bool,
     sequence: Vec<u8>,
 }
 
@@ -164,6 +165,23 @@ impl Keys {
         self.expansions = 0;
         self.continuing_burst = false;
         byte()
+    }
+
+    // After canceling a split paste, later packets still belong to the
+    // canceled edit. Read through its end marker without growing a buffer.
+    pub(super) fn discard_paste(&mut self, matched: &mut usize) -> io::Result<()> {
+        const END: &[u8] = b"\x1b[201~";
+        while let Some(byte) = self.get()? {
+            *matched = if byte == END[*matched] {
+                *matched + 1
+            } else {
+                usize::from(byte == END[0])
+            };
+            if *matched == END.len() {
+                break;
+            }
+        }
+        Ok(())
     }
 
     // VMIN and VTIME are zero. Only consume bytes belonging to this edit:
@@ -372,7 +390,16 @@ impl Keys {
         self.anchor_history =
             matches!(action, Binding::Edit(Action::PrefixUp | Action::PrefixDown))
                 && session.bindings.explicit(&seq[..len]);
-        // Preserve unmatched bytes when a custom sequence shares a prefix with ordinary typing.
+        // Readline discards an unbound terminal key through the byte that
+        // failed lookup. Explicit short bindings still retain their suffix.
+        let unknown_terminal = len < seq.len()
+            && seq.starts_with(b"\x1b")
+            && matches!(seq.get(1), Some(b'[' | b'O'))
+            && !session.bindings.explicit(&seq[..len]);
+        if unknown_terminal {
+            self.sequence = seq;
+            return Ok((Binding::Removed, false));
+        }
         self.unread(&seq[len..]);
         let right = matches!(&seq[..len], b"\x1b[C" | b"\x1bOC");
         self.sequence = seq;
@@ -393,6 +420,7 @@ impl Keys {
         data: &mut Vec<u8>,
         mut paint: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<String> {
+        self.paste_open = true;
         const END: &[u8; 6] = b"\x1b[201~";
         // Only a caught signal can leave a partially received end marker.
         let mut matched = (1..=data.len().min(END.len() - 1))
@@ -466,6 +494,7 @@ impl Keys {
                 }
             }
         }
+        self.paste_open = false;
         let mut data = std::mem::take(data);
         if memchr::memchr(b'\r', &data).is_some() {
             let mut after_cr = false;

@@ -359,6 +359,7 @@ pub(crate) fn still_open(
 #[derive(Default)]
 struct BodyFragment {
     text: String,
+    inner: Option<parser::Incomplete>,
     here: Option<parser::HereDocHint>,
 }
 impl BodyFragment {
@@ -371,6 +372,9 @@ impl BodyFragment {
         let Some(parser::Incomplete::CompoundEnd(close)) = reason else {
             return still_open(reason, line, session);
         };
+        if self.text.is_empty() {
+            self.inner = None;
+        }
         if self.text.is_empty() && still_open(reason, line, session) {
             return true;
         }
@@ -405,6 +409,10 @@ impl BodyFragment {
             return true;
         }
         self.here = None;
+        if close != "esac" && self.inner.is_some() && still_open(self.inner, line, session) {
+            return true;
+        }
+        self.inner = None;
         if close == "esac" && line.contains("esac") {
             self.text.clear();
             return false;
@@ -424,7 +432,10 @@ impl BodyFragment {
                 self.here = Some(hint);
                 true
             }
-            Err(parser::Error::Incomplete(_)) => true,
+            Err(parser::Error::Incomplete(reason)) => {
+                self.inner = Some(reason);
+                true
+            }
             Err(_) => {
                 self.text.clear();
                 false

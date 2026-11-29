@@ -102,6 +102,16 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
                 continue;
             };
             let terminate = matches!(sig, libc::SIGTERM | libc::SIGHUP);
+            if !job.active() && !job.stopped() {
+                if let Some(group) = job.group {
+                    diagnostic!(
+                        "kill: ({group}) - {}",
+                        crate::builtins::os_message(&io::Error::from_raw_os_error(libc::ESRCH))
+                    );
+                    status = 1;
+                }
+                continue;
+            }
             let mut sent = false;
             if let Some(group) = job.group {
                 sent = send(-group);
@@ -158,11 +168,19 @@ impl<'a> WaitOptions<'a> {
                     'n' => options.next = true,
                     'f' => options.force = true,
                     'p' => {
-                        options.variable =
-                            Some(crate::builtins::flags::value(flags.as_str(), &mut args)?);
+                        let Some(variable) =
+                            crate::builtins::flags::value(flags.as_str(), &mut args)
+                        else {
+                            diagnostic!("wait: -p: option requires an argument");
+                            return None;
+                        };
+                        options.variable = Some(variable);
                         break;
                     }
-                    _ => return None,
+                    _ => {
+                        diagnostic!("wait: -{flag}: invalid option");
+                        return None;
+                    }
                 }
             }
         }
@@ -178,6 +196,10 @@ fn wait_builtin(args: &[String], session: &mut Session) -> u8 {
     if let Some(name) = options.variable {
         if !session.valid_builtin_target(name) {
             diagnostic!("wait: {name}: not a valid identifier");
+            return 1;
+        }
+        if session.readonly(name) {
+            diagnostic!("wait: {name}: cannot unset: readonly variable");
             return 1;
         }
         if session.unset_builtin_target(name) != 0 {
@@ -503,6 +525,12 @@ pub(super) fn list_position(
     matches.next().is_none().then_some(index)
 }
 
+fn warn_job_prefix(command: &str, spec: &str) {
+    if !spec.starts_with('%') {
+        diagnostic!("{command}: warning: {spec}: job specification requires leading `%'");
+    }
+}
+
 fn list(jobs: &mut Jobs, args: &[String], posix: bool) -> u8 {
     list_to(jobs, args, posix, &mut crate::builtins::stdout_for("jobs"))
 }
@@ -534,6 +562,7 @@ pub(super) fn list_to(jobs: &mut Jobs, args: &[String], posix: bool, out: &mut d
     };
     let mut selected = Vec::new();
     for spec in args {
+        warn_job_prefix("jobs", spec);
         if let Some(index) = list_position(jobs, spec, markers) {
             selected.push(index);
         } else {
@@ -684,6 +713,7 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
                 .map(String::as_str)
                 .chain(operands.is_empty().then_some("%+"))
             {
+                warn_job_prefix("bg", spec);
                 let Some(i) = jobs.select_job(spec) else {
                     if operands.is_empty() {
                         diagnostic!("bg: current: no such job");
@@ -731,6 +761,7 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
                 args = &args[1..];
             }
             let spec = args.first().map_or("%+", String::as_str);
+            warn_job_prefix(name, spec);
             let Some(i) = jobs.select_job(spec) else {
                 if args.is_empty() {
                     diagnostic!("{name}: current: no such job");

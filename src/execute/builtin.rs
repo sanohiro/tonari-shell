@@ -410,7 +410,7 @@ pub(super) fn eval_builtin(
                 );
                 Flow::Exit(1)
             } else if session.loop_depth == 0 {
-                if !session.posix && !(in_stage_child && session.pipeline_subshell) {
+                if !(session.posix || in_stage_child && session.pipeline_subshell) {
                     write_error(
                         cmd.words[0].as_bytes(),
                         b": only meaningful in a `for', `while', or `until' loop",
@@ -623,7 +623,9 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
             Flow::Continue(127)
         };
     }
-    if std::path::Path::new(program).is_dir() {
+    if (program.contains('/') || matches!(program.as_str(), "." | ".."))
+        && std::path::Path::new(program).is_dir()
+    {
         diagnostic!("exec: {program}: cannot execute: Is a directory");
         return if exits {
             Flow::Exit(126)
@@ -798,7 +800,10 @@ impl<'a> PlainOutput<'a> {
                 match session.write_pwd(physical.unwrap_or(session.physical), &mut bytes) {
                     Ok(()) => 0,
                     Err(e) => {
-                        diagnostic!("pwd: {e}");
+                        diagnostic!(
+                            "pwd: error retrieving current directory: {}",
+                            crate::builtins::os_message(&e)
+                        );
                         1
                     }
                 }
@@ -1026,7 +1031,10 @@ fn run_redirected_builtin(
             let path = match session.logical_directory_ref() {
                 Ok(path) => path.as_os_str().as_bytes(),
                 Err(e) => {
-                    diagnostic!("pwd: {e}");
+                    diagnostic!(
+                        "pwd: error retrieving current directory: {}",
+                        crate::builtins::os_message(&e)
+                    );
                     return Ok(Flow::Continue(1));
                 }
             };
@@ -1136,5 +1144,5 @@ pub(super) fn compound_redirect_failure(session: &mut Session, status: u8, line:
             return Flow::Exit(status);
         }
     }
-    Flow::Continue(status)
+    Flow::CompoundRedirect(status)
 }

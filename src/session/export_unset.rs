@@ -202,10 +202,10 @@ impl Session {
         for (name, value) in vars {
             if let Some(var) = self.variables.get(name) {
                 if matches!(name, "BASHOPTS" | "SHELLOPTS") {
-                    let current = self.declared_variable(&name, false).unwrap();
-                    print_attribute(&mut out, &name, &current, command, locale)?;
+                    let current = self.declared_variable(name, false).unwrap();
+                    print_attribute(&mut out, name, &current, command, locale)?;
                 } else {
-                    print_attribute(&mut out, &name, var, command, locale)?;
+                    print_attribute(&mut out, name, var, command, locale)?;
                 }
                 continue;
             }

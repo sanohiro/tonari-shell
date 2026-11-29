@@ -150,7 +150,7 @@ macro_rules! set_options {
                 $( set_options!(@read self, flag, $($field).+ $(, $short)?); )+
                 match flag {
                     'i' => self.interactive,
-                    'c' => self.command_string,
+                    'c' => self.command_string_option || self.command_string,
                     's' => self.stdin_script,
                     _ => false,
                 }
@@ -425,6 +425,14 @@ impl Session {
         if set { SET_OPTIONS } else { SHOPT_OPTIONS }
     }
 
+    fn find_option(name: &str, set: bool) -> Option<&'static OptionEntry> {
+        let options = Self::option_entries(set);
+        options
+            .binary_search_by_key(&name, |entry| entry.name)
+            .ok()
+            .map(|index| &options[index])
+    }
+
     pub(super) fn save_local_options(&mut self) {
         if let Some(index) = self.declaration_scope("-")
             && self.locals[index].set_options.is_none()
@@ -454,9 +462,7 @@ impl Session {
     }
 
     pub(crate) fn set_option_enabled(&self, name: &str) -> bool {
-        SET_OPTIONS
-            .binary_search_by_key(&name, |entry| entry.name)
-            .is_ok_and(|i| (SET_OPTIONS[i].read)(self))
+        Self::find_option(name, true).is_some_and(|entry| (entry.read)(self))
     }
 
     pub(super) fn option_list(&self, set: bool) -> String {
@@ -484,10 +490,8 @@ impl Session {
             if let Some(list) = list {
                 for name in list.split(':') {
                     if !set
-                        && let Some(level) = SHOPT_OPTIONS
-                            .iter()
-                            .find(|entry| entry.name == name)
-                            .and_then(|entry| entry.compat)
+                        && let Some(level) =
+                            Self::find_option(name, false).and_then(|entry| entry.compat)
                     {
                         self.toggle_compat(level, true);
                     } else if let Some(value) = self.option_value(name, set) {
@@ -506,10 +510,7 @@ impl Session {
     }
 
     pub(super) fn option_value(&mut self, name: &str, set: bool) -> Option<&mut bool> {
-        Self::option_entries(set)
-            .iter()
-            .find(|entry| entry.name == name)
-            .and_then(|entry| entry.write.map(|write| write(self)))
+        Self::find_option(name, set).and_then(|entry| entry.write.map(|write| write(self)))
     }
 
     pub fn shopt(&mut self, args: &[String]) -> u8 {
@@ -538,13 +539,10 @@ impl Session {
         let mut status = 0;
         let mut out: Option<std::io::BufWriter<_>> = None;
         let all = names.is_empty();
-        let known = if set { SET_OPTIONS } else { SHOPT_OPTIONS };
-        let requested = names.iter().map(|name| {
-            known
-                .binary_search_by_key(&name.as_str(), |entry| entry.name)
-                .map(|i| &known[i])
-                .map_err(|_| name)
-        });
+        let known = Self::option_entries(set);
+        let requested = names
+            .iter()
+            .map(|name| Self::find_option(name, set).ok_or(name));
         let listed = if all { known } else { &[] };
         for entry in listed.iter().map(Ok).chain(requested) {
             let entry = match entry {
@@ -803,6 +801,13 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn option_names_are_strictly_sorted() {
+        for entries in [super::SET_OPTIONS, super::SHOPT_OPTIONS] {
+            assert!(entries.windows(2).all(|pair| pair[0].name < pair[1].name));
+        }
+    }
+
     use super::Session;
 
     fn options(s: &str) -> Vec<String> {

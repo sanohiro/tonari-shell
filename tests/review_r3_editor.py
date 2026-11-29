@@ -1,8 +1,10 @@
 """Round-three startup, completion, word editing and history checks in private homes."""
 import argparse
 import os
+import shlex
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -61,7 +63,8 @@ def history_checks(shell, home):
 
 def editor_checks(shell, home, tonari):
     rc = home / "rc"
-    rc.write_text(r"""PS1='tonari$ '
+    locale = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+    rc.write_text(f"export LC_ALL={locale}\n" + r"""PS1='tonari$ '
 unset HISTFILE
 TEST_DIRECTORY=雪道x
 shopt -s dirspell
@@ -92,6 +95,8 @@ bind -x '"\C-t":snapshot'
             read_until(fd, PROMPT, initial=tail)
             return result.decode()
 
+        for key, expected in [(b"\x1b[99~", "a9~b|4"), (b"\x1bOZ", "ab|2")]:
+            assert draft(b"a" + key + b"b") == expected
         # Delete a word containing a full-width space, bounded by an ASCII blank.
         result = draft("x y　z".encode() + b"\x17")
         assert result == "x |2", result
@@ -114,6 +119,47 @@ bind -x '"\C-t":snapshot'
             assert result.split("|")[0] == "echo '雪道/paper' ", result
 
 
+def vi_checks(shell, home):
+    rc = home / "vi-rc"
+    rc.write_text(r"""PS1='tonari$ '
+set -o vi
+unset HISTFILE
+history -s 'echo apple'
+history -s 'echo banana'
+snap() { printf '\n<vi>%s|%s</vi>\n' "$READLINE_LINE" "$READLINE_POINT"; }
+bind -m vi-command -x '"\C-t":snap'
+""")
+    for keys, expected in [(b"/apple\r", b"echo apple|0"), (b"k", b"echo banana|0"),
+                           (b"kk?banana\r", b"echo banana|0")]:
+        with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+            os.write(fd, b"\x1b" + keys + b"\x14")
+            out = read_until(fd, b"</vi>")
+            assert out.split(b"<vi>")[-1].split(b"</vi>")[0] == expected, (keys, out)
+
+
+def journal_search_check(shell, home):
+    (home / "plain-rows").write_text("echo local-needle\n")
+    rc = home / "search-rc"
+    rc.write_text("PS1='tonari$ '\n")
+    with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+        for line in (b"echo persisted", b"history -r plain-rows"):
+            os.write(fd, line + b"\n")
+            read_until(fd, PROMPT)
+        os.write(fd, b"\x12local-needle\x05\r")
+        out = read_until(fd, b"local-needle\r\n")
+        read_until(fd, PROMPT, initial=out.split(b"local-needle\r\n", 1)[1])
+        os.write(fd, b"history -s 'echo removed-sample'\n")
+        read_until(fd, PROMPT)
+        os.write(fd, b"history -d -2\n")
+        read_until(fd, PROMPT)
+        os.write(fd, b"history -w edited-list\n")
+        read_until(fd, PROMPT)
+        assert "echo removed-sample" not in (home / "edited-list").read_text().splitlines()
+        os.write(fd, b"\x12removed-sample\x07")
+        os.write(fd, b"echo kept\n")
+        read_until(fd, b"kept\r\n")
+
+
 def timed_operation(shell, home, case):
     if case == "history-insert":
         setup = "HISTSIZE=1000"
@@ -128,7 +174,7 @@ def timed_operation(shell, home, case):
         raise ValueError(case)
     with subprocess.Popen([shell, "--noprofile", "--norc", "-c",
                            setup + "; echo ready; read -r x; " + operation], cwd=home,
-                          env=environment(home),
+                          env=environment(home, TZ="UTC0"),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         assert proc.stdout.readline() == b"ready\n"
         start = time.perf_counter_ns()
@@ -157,6 +203,39 @@ def timings(shells, home, samples):
                   f"p95 {values[(95 * samples - 1) // 100]:.3f} ms")
 
 
+def editor_timings(tonari, previous, home, samples):
+    rc = home / "bench-rc"
+    names = " ".join(f"rows/sel-item{i:03}" for i in range(256))
+    rc.write_text("PS1='tonari$ '\nunset HISTFILE\n"
+                  "history -s 'echo hint-one'\nhistory -s 'echo another'\n"
+                  + f"complete -o filenames -W '{names}' many\n")
+    (home / "rows").mkdir()
+    for case in ("local-hint", "completion-slash"):
+        results = {shell: [] for shell in (previous, tonari)}
+        sizes = {shell: [] for shell in results}
+        for i in range(samples + 3):
+            for shell in list(results)[::1 if i % 2 == 0 else -1]:
+                with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+                    if case == "completion-slash":
+                        os.write(fd, b"many rows/sel-")
+                        read_until(fd, b"many rows/sel-")
+                        keys, marker = b"\t", b"rows/sel-item"
+                    else:
+                        keys, marker = b"echo h", b"\x1b[2mint-one\x1b[0m"
+                    start = time.perf_counter_ns()
+                    os.write(fd, keys)
+                    output = read_until(fd, marker)
+                    elapsed = (time.perf_counter_ns() - start) / 1e6
+                    if i >= 3:
+                        results[shell].append(elapsed)
+                        sizes[shell].append(len(output))
+        for shell, values in results.items():
+            values.sort()
+            print(f"{case} {shell} median {statistics.median(values):.3f} ms "
+                  f"p95 {values[(95 * samples - 1) // 100]:.3f} ms "
+                  f"median frame bytes {statistics.median(sizes[shell]):g}")
+
+
 def startup_checks(shell, home):
     (home / "env").write_text("echo from-startup\n")
     result = shell_run(shell, home, "echo body\n", BASH_ENV="~/env")
@@ -173,6 +252,9 @@ compgen -W 'a{1,2} b{3..4} "c{5,6}"'
                                           "a1", "a2", "b3", "b4", "c{5,6}"], result
     result = shell_run(shell, home, "TZ=UTC; export TZ; printf '%(%s)T\n' 999999999999999999")
     assert result.stdout.strip() == "0", result
+    quoted = '"`echo ' + "'!!'" + '`"'
+    script = "history -s previous\nhistory -p " + shlex.quote(quoted)
+    assert shell_run(shell, home, script).stdout.strip() == quoted
     result = shell_run(shell, home, "TIMEFORMAT='%6R'; time :")
     assert len(result.stderr.strip().rsplit(".", 1)[-1]) == 6, result
 
@@ -190,11 +272,15 @@ def main():
             startup_checks(shell.resolve(), home)
             history_checks(shell.resolve(), home)
             editor_checks(shell.resolve(), home, shell == args.tonari)
+            vi_checks(shell.resolve(), home)
+            journal_search_check(shell.resolve(), home)
             print(f"startup/history/editor {shell}: passed")
     if args.timing:
         with tempfile.TemporaryDirectory() as temp:
             timings([s.resolve() for s in [args.bash, args.tonari, args.previous] if s],
                     Path(temp), args.timing)
+            if args.previous:
+                editor_timings(args.tonari.resolve(), args.previous.resolve(), Path(temp), args.timing)
 
 
 if __name__ == "__main__":

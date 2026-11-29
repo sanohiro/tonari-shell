@@ -6,6 +6,7 @@ type ShellResult<T> = std::result::Result<T, crate::expansion::Error>;
 #[derive(Debug, PartialEq)]
 pub(crate) enum Failure {
     Message(&'static str),
+    Index(String, &'static str),
     Unbound(String),
     Readonly(String),
 }
@@ -31,7 +32,7 @@ impl Failure {
         match self {
             Self::Unbound(_) => "unbound arithmetic variable",
             Self::Readonly(_) => crate::session::READONLY,
-            Self::Message(text) => text,
+            Self::Index(_, text) | Self::Message(text) => text,
         }
     }
 
@@ -43,6 +44,13 @@ impl Failure {
     ) -> crate::expansion::Error {
         use crate::expansion::Error;
         match self {
+            Self::Index(index, text) => {
+                if session.command_string && session.source_depth == 0 {
+                    Error::fatal(text, 1).in_expression(&index)
+                } else {
+                    Error::discard(text).in_expression(&index)
+                }
+            }
             Self::Unbound(name) => Error::fatal(
                 format!("{name}: unbound variable"),
                 if session.command_string && !session.interactive {
@@ -117,6 +125,9 @@ impl Variables for Session {
     }
     fn set(&mut self, name: &str, value: i64) -> Result<()> {
         if let Some((base, index)) = crate::session::array::subscript(name) {
+            if self.protected_array(base) {
+                return Err("variable may not be assigned a value");
+            }
             return if self.is_associative(base) {
                 self.assign_key(base, index.into(), value.to_string())
             } else {
@@ -131,6 +142,9 @@ impl Variables for Session {
         }
         if self.readonly(name) {
             return Err(crate::session::READONLY);
+        }
+        if self.protected_array(name) {
+            return Err("variable may not be assigned a value");
         }
         self.assign(name, &value.to_string());
         Ok(())
@@ -231,6 +245,10 @@ pub(crate) fn inert(source: &str, session: &Session) -> bool {
 
 pub fn run(source: &str, session: &mut Session) -> Result<i64> {
     calculate(source, session, 0).map_err(Failure::message)
+}
+
+pub(crate) fn conditional_operand(source: &str, session: &mut Session) -> ShellResult<i64> {
+    calculate(source, session, 0).map_err(|e| shell_error(e, source, session))
 }
 
 fn expanded_operand(source: &str, session: &mut Session, status: u8) -> ShellResult<i64> {
@@ -790,17 +808,21 @@ fn element_name<'a>(
         diagnostic!("{base}: bad array subscript");
         return Ok(Target::Unavailable);
     }
-    Ok(Target::Indexed(
-        base,
-        if expanded {
-            if index.contains('$') {
-                return Err("invalid arithmetic token".into());
-            }
-            calculate(numeric_subscript(index), variables, depth + 1)?
+    let result = if expanded {
+        if index.contains('$') {
+            Err("invalid arithmetic token".into())
         } else {
-            data_index_at(numeric_subscript(index), variables, depth + 1)?
-        },
-    ))
+            calculate(numeric_subscript(index), variables, depth + 1)
+        }
+    } else {
+        data_index_at(numeric_subscript(index), variables, depth + 1)
+    };
+    result
+        .map(|n| Target::Indexed(base, n))
+        .map_err(|e| match e {
+            Failure::Message(text) => Failure::Index(index.into(), text),
+            other => other,
+        })
 }
 
 enum Target<'a> {

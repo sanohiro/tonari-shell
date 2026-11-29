@@ -230,6 +230,7 @@ pub fn capture_substitution(
         crate::execute::coprocess::after_fork(session);
         session.jobs.forked(true);
         session.interactive = false;
+        session.command_string = false;
         session.errexit &= session.shopt.inherit_errexit;
         if let Some(path) = input_only(body) {
             let code = (|| {
@@ -1084,6 +1085,7 @@ pub(crate) fn launch_list(
         session.pipeline_subshell = false;
         crate::execute::coprocess::after_fork(session);
         session.jobs.forked(false);
+        session.command_string = false;
         let code = run(session).child_status();
         crate::subshell::exit_child(session, code)
     }

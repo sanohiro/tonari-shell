@@ -53,6 +53,17 @@ pub(super) fn run<T>(
     let Some(locale) = locale else {
         return work(Collation::Bytes, CharacterLocale::Ascii, None);
     };
+    let _ranges = (!ASCII_RANGES.get()).then(|| {
+        let handle = if matches!(
+            locale.collate.as_str(),
+            "C" | "POSIX" | "C.UTF-8" | "C.utf8"
+        ) {
+            std::ptr::null_mut()
+        } else {
+            locale.handle
+        };
+        crate::ScopedCell::enter(&RANGE_HANDLE, handle)
+    });
     let _guard = super::LocaleGuard::enter(locale.handle);
     let order = if matches!(locale.collate.as_str(), "C" | "POSIX") {
         Collation::Bytes
@@ -108,11 +119,13 @@ pub(super) fn resolve_names(ctype: &str, collate: &str) -> Option<std::rc::Rc<Ca
 // A script may change LC_COLLATE or the shopt between two matches against
 // the same compiled case pattern. Keep the comparison mode out of its AST.
 thread_local! {
+    static ASCII_RANGES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static RANGE_CACHE: RefCell<Option<Cached>> = const { RefCell::new(None) };
     static RANGE_HANDLE: std::cell::Cell<libc::locale_t> = const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
 pub(crate) fn sync_ranges(session: &crate::Session) {
+    ASCII_RANGES.set(session.shopt.globasciiranges);
     if session.shopt.globasciiranges {
         RANGE_HANDLE.set(std::ptr::null_mut());
         return;

@@ -82,7 +82,7 @@ pub(super) fn run(
                 .ok()
                 .and_then(|n| n.checked_sub(1))
                 .and_then(|n| items.get(n));
-            super::assign_loop_item(s, name, item.map_or("", String::as_str))?;
+            super::assign_loop_item(s, name, item.map_or("", String::as_str), true)?;
             return Ok(Some(last));
         }
     })

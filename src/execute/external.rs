@@ -249,6 +249,14 @@ impl External {
             return Err(io::Error::from_raw_os_error(libc::ENOEXEC));
         }
         drop(file);
+        // Linux retains a reference to this image across a package update or unlink.
+        #[cfg(target_os = "linux")]
+        let shell = if std::path::Path::new("/proc/self/exe").exists() {
+            CString::from(c"/proc/self/exe")
+        } else {
+            CString::new(std::env::current_exe()?.as_os_str().as_bytes())?
+        };
+        #[cfg(not(target_os = "linux"))]
         let shell = CString::new(std::env::current_exe()?.as_os_str().as_bytes())?;
         let mut args = Vec::with_capacity(self.argv.len() + 2);
         args.extend([shell.as_ptr(), c"--".as_ptr(), path.as_ptr()]);

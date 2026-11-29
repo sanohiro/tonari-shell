@@ -38,6 +38,7 @@ use crate::session::Session;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Flow {
     Continue(u8),
+    CompoundRedirect(u8),
     Discard(u8),
     // Abort nested shell input through to the outer reader.
     Unwind(u8),
@@ -51,6 +52,7 @@ impl Flow {
     pub(crate) fn child_status(self) -> u8 {
         match self {
             Self::Continue(code)
+            | Self::CompoundRedirect(code)
             | Self::Exit(code)
             | Self::Return(code)
             | Self::Discard(code)
@@ -204,29 +206,48 @@ fn stage_parameter(name: &str, session: &Session) -> bool {
 
 fn stage_expansion(word: &Word, session: &Session) -> bool {
     use crate::word::Part;
-    match word {
-        Word::Literal(_) => false,
-        Word::Expanded(parts) | Word::Declaration(parts) => parts.iter().any(|part| match part {
-            Part::CurrentSubstitution { .. }
-            | Part::Substitution { .. }
-            | Part::Process { .. }
-            | Part::Arithmetic { .. } => true,
-            Part::Modify { .. } => true,
-            Part::Nested(word) => stage_expansion(word, session),
-            Part::Parameter { name, .. } | Part::BraceParameter(name) => {
-                stage_parameter(name, session)
+    let mut pending = Vec::new();
+    let mut next = Some(word);
+    while let Some(word) = next.take() {
+        if let Word::Expanded(parts) | Word::Declaration(parts) = word {
+            for part in parts.iter() {
+                match part {
+                    Part::CurrentSubstitution { .. }
+                    | Part::Substitution { .. }
+                    | Part::Process { .. }
+                    | Part::Arithmetic { .. }
+                    | Part::Modify { .. } => return true,
+                    Part::Parameter { name, .. } | Part::BraceParameter(name)
+                        if stage_parameter(name, session) =>
+                    {
+                        return true;
+                    }
+                    Part::Alternative { name, op, .. }
+                        if *op == crate::word::Alternative::Assign
+                            || stage_parameter(name, session) =>
+                    {
+                        return true;
+                    }
+                    Part::Trim { name, .. } if stage_parameter(name, session) => return true,
+                    Part::Nested(child) => {
+                        if let Some(previous) = next.replace(child) {
+                            pending.push(previous);
+                        }
+                    }
+                    Part::Trim { pattern, .. } | Part::Alternative { word: pattern, .. } => {
+                        if let Some(previous) = next.replace(pattern) {
+                            pending.push(previous);
+                        }
+                    }
+                    _ => {}
+                }
             }
-            Part::Alternative { name, op, word, .. } => {
-                *op == crate::word::Alternative::Assign
-                    || stage_parameter(name, session)
-                    || stage_expansion(word, session)
-            }
-            Part::Trim { name, pattern, .. } => {
-                stage_parameter(name, session) || stage_expansion(pattern, session)
-            }
-            _ => false,
-        }),
+        }
+        if next.is_none() {
+            next = pending.pop();
+        }
     }
+    false
 }
 
 // Plain here-documents need only parameter lookup and concatenation. Anything
@@ -311,6 +332,9 @@ fn enter_stage(
     // becoming a pipeline stage.
     session.pipeline_subshell = !explicit && !launch.single && piped;
     session.jobs.forked(!explicit && !launch.background);
+    if explicit {
+        session.command_string = false;
+    }
 }
 
 // Expansions that can read stdin or observe the stage PID must run after pipe
@@ -342,6 +366,11 @@ fn start_raw(
                 || session.is_nameref(name)
                 || session.readonly(name)
         })
+        || !raw.redirects.is_empty()
+            && matches!(
+                raw.compound.as_deref(),
+                Some(crate::parser::Command::Subshell(_))
+            )
         || needs_ordered_redirects(&raw, session)
         || deferred_redirects(&raw.redirects, session)
         || raw
@@ -1517,7 +1546,9 @@ pub fn run_pipeline(
             {
                 let flow = lastpipe(raw, reader, last_status, session)?;
                 let code = match flow {
-                    Flow::Continue(code) => return Ok(Stage::Status(code)),
+                    Flow::Continue(code) | Flow::CompoundRedirect(code) => {
+                        return Ok(Stage::Status(code));
+                    }
                     Flow::Exit(code)
                     | Flow::Discard(code)
                     | Flow::Unwind(code)

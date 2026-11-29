@@ -194,7 +194,7 @@ pub(crate) fn portable_symbol(name: &[u8]) -> Option<u8> {
 #[derive(Debug)]
 enum Member {
     Literal([u8; 4]),
-    Equivalence([u8; 4]),
+    Equivalence([u8; 4], CString),
     Range([u8; 4], [u8; 4]),
     Native(CString),
     Ascii,
@@ -218,7 +218,9 @@ impl Member {
                     let (first, rest) = unit(&item[2..len - 2], utf8);
                     if rest.is_empty() {
                         let member = if item[1] == b'=' {
-                            Self::Equivalence(packed(first))
+                            pattern.extend_from_slice(item);
+                            pattern.push(b']');
+                            Self::Equivalence(packed(first), CString::new(pattern).unwrap())
                         } else {
                             Self::Literal(packed(first))
                         };
@@ -238,7 +240,8 @@ impl Member {
 
     fn accepts(&self, value: &[u8; 4]) -> bool {
         match self {
-            Self::Literal(v) | Self::Equivalence(v) => v == value,
+            Self::Literal(v) => v == value,
+            Self::Equivalence(v, _) if v == value => true,
             Self::Range(lo, hi) => super::glob_locale::in_range(lo, value, hi),
             Self::Never => false,
             Self::Ascii => value[0].is_ascii(),
@@ -246,7 +249,7 @@ impl Member {
                 .ok()
                 .and_then(|s| s.chars().next())
                 .is_some_and(|c| c == '_' || c.is_alphanumeric()),
-            Self::Native(pattern) => {
+            Self::Native(pattern) | Self::Equivalence(_, pattern) => {
                 let mut name = [0u8; 5];
                 name[..value.len()].copy_from_slice(value);
                 unsafe { libc::fnmatch(pattern.as_ptr(), name.as_ptr().cast(), 0) == 0 }
@@ -380,7 +383,8 @@ impl CharacterClass {
         let lower = |c| super::mapped_char(c, false, locale);
         let folded = lower(c);
         members.iter().any(|m| match m {
-            Member::Literal(bytes) | Member::Equivalence(bytes) => {
+            Member::Equivalence(_, _) if m.accepts(&original) => true,
+            Member::Literal(bytes) | Member::Equivalence(bytes, _) => {
                 scalar(bytes).is_some_and(|v| lower(v) == folded)
             }
             Member::Range(lo, hi) => scalar(lo).zip(scalar(hi)).is_some_and(|(lo, hi)| {
@@ -467,7 +471,7 @@ impl BracketPattern {
         tokens.drain(..head);
         let needs_locale = tokens.iter().any(|t| {
             matches!(t, Token::List { members, .. }
-            if members.iter().any(|m| matches!(m, Member::Native(_))))
+            if members.iter().any(|m| matches!(m, Member::Native(_) | Member::Equivalence(_, _))))
         });
         Some(Self {
             tokens,

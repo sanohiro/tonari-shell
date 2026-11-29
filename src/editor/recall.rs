@@ -41,6 +41,39 @@ impl Recall {
         }
     }
 
+    pub(super) fn search(
+        &mut self,
+        lines: &[String],
+        query: &str,
+        reverse: bool,
+        text: &mut String,
+        cursor: &mut usize,
+    ) {
+        if query.is_empty() {
+            return;
+        }
+        let pos = self.index.min(lines.len());
+        let found = if reverse {
+            lines[..pos].iter().rposition(|s| s.contains(query))
+        } else {
+            let start = pos.saturating_add(1).min(lines.len());
+            lines[start..]
+                .iter()
+                .position(|s| s.contains(query))
+                .map(|i| start + i)
+        };
+        if let Some(i) = found {
+            if pos == lines.len() {
+                self.draft.clone_from(text);
+                self.cursor = *cursor;
+            }
+            self.index = i;
+            self.filter = None;
+            text.clone_from(&lines[i]);
+            *cursor = 0;
+        }
+    }
+
     pub(super) fn navigate(
         &mut self,
         action: Action,

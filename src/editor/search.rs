@@ -6,6 +6,7 @@ use crate::{
 #[derive(Default)]
 pub(super) struct ReverseSearch {
     pub(super) query: String,
+    pub(super) vi_direction: Option<bool>,
     index: usize,
     pub(super) original: String,
     pub(super) original_cursor: usize,
@@ -147,7 +148,11 @@ impl ReverseSearch {
     pub(super) fn prompt(&self, width: usize, display: &mut String) {
         let query = &self.query;
         display.clear();
-        display.push_str("(reverse-i-search) `");
+        if let Some(reverse) = self.vi_direction {
+            display.push(if reverse { '/' } else { '?' });
+        } else {
+            display.push_str("(reverse-i-search) `");
+        }
         let visible = if query.len() > super::VIEWPORT_THRESHOLD {
             display.push('…');
             let mut start = query.len().saturating_sub(width * 2);
@@ -159,7 +164,9 @@ impl ReverseSearch {
             query
         };
         super::push_visible(display, visible);
-        display.push_str("': ");
+        if self.vi_direction.is_none() {
+            display.push_str("': ");
+        }
     }
 }
 

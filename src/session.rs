@@ -369,6 +369,7 @@ pub struct Session {
     pub(crate) trace_depth: u32,
     pub(crate) signal_line: Option<usize>,
     pub command_string: bool,
+    pub(crate) command_string_option: bool,
     pub(crate) command_string_at_end: bool,
     pub(crate) execution_string: Option<Rc<String>>,
     pub(crate) source_set_args: bool,
@@ -414,6 +415,7 @@ pub struct Session {
     pub parent_loop_in_subshell: bool,
     pub editor_kill: crate::editor::KillRing,
     pub editor_queue: std::collections::VecDeque<u8>,
+    pub editor_discard_paste: bool,
     pub bindings: crate::editor::bindings::Bindings,
     pub disabled_builtins: std::collections::BTreeSet<String>,
     pub aliases: crate::alias::Aliases,
@@ -649,7 +651,7 @@ impl Session {
                 !(self.variables.contains_key(*key)
                     || *key == "FUNCNAME"
                         && (self.funcname_unset
-                            || listing == NameList::Assigned && self.function_depth == 0)
+                            || listing == NameList::Assigned && !self.in_function())
                     || *key == "OLDPWD"
                         && listing == NameList::Assigned
                         && std::env::var_os("OLDPWD").is_none()
@@ -749,6 +751,10 @@ impl Session {
         0
     }
 
+    pub(super) fn in_function(&self) -> bool {
+        self.function_depth > self.substitution_scopes
+    }
+
     pub fn is_nameref(&self, name: &str) -> bool {
         self.has_namerefs && self.variables.get(name).is_some_and(|v| v.nameref)
     }
@@ -783,6 +789,9 @@ impl Session {
             {
                 current = next;
                 continue;
+            }
+            if value == current {
+                return Err("nameref variable self references not allowed");
             }
             let key = if current == name {
                 Cow::Borrowed(name)
@@ -1215,6 +1224,15 @@ impl Session {
                     && v.elements.is_none()
                     && v.letter_case.is_none()
             })
+    }
+
+    pub(crate) fn discarded_printf_target(&self, target: &str) -> bool {
+        let Some((name, index)) = array::subscript(target) else {
+            return self.capture_local(target);
+        };
+        // A nonnegative literal index has no expansion or mutation to preserve.
+        // Use the ordinary scalar guard so an attributed array still runs normally.
+        Self::plain_decimal(index).is_some_and(|n| n >= 0) && self.capture_local(name)
     }
 
     fn plain_read_target(&self, name: &str) -> bool {

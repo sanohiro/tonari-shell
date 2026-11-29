@@ -135,6 +135,7 @@ fn run_statements<'a>(
             return Flow::Unwind(crate::traps::signal_status(libc::SIGINT));
         }
         match flow {
+            Flow::CompoundRedirect(code) => status = code,
             Flow::Discard(code) if session.errexit && !tested && session.tested_depth == 0 => {
                 return Flow::Exit(code);
             }
@@ -450,13 +451,15 @@ fn run_for(
             return Ok(None);
         };
         trace_header(s, last)?;
-        assign_loop_item(s, name, value)?;
+        assign_loop_item(s, name, value, false)?;
         Ok(Some(last))
     })
 }
 
-fn assign_loop_item(s: &mut Session, name: &str, value: &str) -> Result<(), Flow> {
-    let error = if s.is_nameref(name) {
+fn assign_loop_item(s: &mut Session, name: &str, value: &str, select: bool) -> Result<(), Flow> {
+    let error = if select {
+        s.assign_target(name, value).err()
+    } else if s.is_nameref(name) {
         s.assign_for_reference(name, value.to_owned()).err()
     } else if s.assign_existing_literal(name, value) {
         return Ok(());
@@ -501,13 +504,17 @@ fn run_arithmetic_loop(
     let arithmetic = |s: &mut Session,
                       expr: &str,
                       compiled: &crate::arithmetic::Repeated,
+                      label: &std::cell::OnceCell<crate::parser::Location>,
                       last: u8|
      -> Result<i64, Flow> {
         if s.traps.debug_handler() {
-            s.current_command = Some(crate::parser::Location::label(
-                format!("(({}))", expr.trim()),
-                line,
-            ));
+            s.current_command = Some(
+                label
+                    .get_or_init(|| {
+                        crate::parser::Location::label(format!("(({}))", expr.trim()), line)
+                    })
+                    .clone(),
+            );
             if let Some(flow) = crate::traps::debug(s, last) {
                 return Err(flow);
             }
@@ -532,6 +539,7 @@ fn run_arithmetic_loop(
             session,
             init,
             &crate::arithmetic::Repeated::Other(init, Default::default()),
+            &Default::default(),
             status,
         )
     {
@@ -539,16 +547,18 @@ fn run_arithmetic_loop(
     }
     let test = crate::arithmetic::Repeated::new(condition);
     let update = crate::arithmetic::Repeated::new(step);
+    let condition_label = Default::default();
+    let step_label = Default::default();
     repeat(session, body, status, |s, last| {
         if !first && !s.traps.debug_handler() {
             s.current_command.clone_from(&header);
         }
         if !first && (s.xtrace || !step.trim().is_empty()) {
-            arithmetic(s, step, &update, last)?;
+            arithmetic(s, step, &update, &step_label, last)?;
         }
         first = false;
         Ok(((!s.xtrace && condition.trim().is_empty())
-            || arithmetic(s, condition, &test, last)? != 0)
+            || arithmetic(s, condition, &test, &condition_label, last)? != 0)
             .then_some(last))
     })
 }

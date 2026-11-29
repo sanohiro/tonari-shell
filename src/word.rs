@@ -122,10 +122,9 @@ fn indirect_target(
             // so its characters survive that stage literally.
             let key = crate::arithmetic::data_key(expr, env)?;
             target = format!("{base}[{}]", quote::single_quote(&key));
-        } else if !expr.bytes().all(|b| b.is_ascii_digit()) {
-            let index = env.session.resolve_index(base, expr).map_err(|_| {
-                crate::expansion::Error::discard(format!("{target}: invalid variable name"))
-            })?;
+        } else if crate::Session::plain_decimal(expr).is_none() {
+            let index = crate::arithmetic::stored_index(expr, env)
+                .map_err(|e| e.error(expr, env.session, true))?;
             target = format!("{base}[{index}]");
         }
     } else if !(is_identifier(&target)
@@ -181,6 +180,11 @@ pub enum Part {
         values: Vec<String>,
         at: bool,
         quoted: bool,
+    },
+    ModifiedElements {
+        values: Vec<String>,
+        quoted: bool,
+        separator: Option<char>,
     },
     Modify {
         name: std::borrow::Cow<'static, str>,
@@ -251,6 +255,26 @@ pub fn is_identifier(name: &str) -> bool {
 pub(crate) fn valid_tilde_user(user: &str) -> bool {
     user.chars()
         .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '+' | '.' | '@'))
+}
+
+impl Part {
+    // Preserve the argument vector for a quoted @ expansion. A scalar
+    // destination joins modified elements with the IFS visible at this point.
+    fn with_scalar_join(self, env: &crate::expansion::Expansion<'_>, join_at: bool) -> Self {
+        match self {
+            Self::Elements {
+                values,
+                at: false,
+                quoted: true,
+            } => Self::Text(values.join(&env.ifs_separator())),
+            Self::Elements { values, at, quoted } if !at || join_at => Self::ModifiedElements {
+                values,
+                quoted,
+                separator: env.ifs_separator().chars().next(),
+            },
+            other => other,
+        }
+    }
 }
 
 impl Word {
@@ -584,7 +608,10 @@ impl Word {
                     operation,
                     quoted,
                 } => {
-                    *part = operation.evaluate(name, *quoted, env)?;
+                    let join_at = *quoted || matches!(operation.as_ref(), Modification::Quote);
+                    *part = operation
+                        .evaluate(name, *quoted, env)?
+                        .with_scalar_join(env, join_at);
                 }
                 Part::Trim {
                     name,
@@ -618,9 +645,11 @@ impl Word {
                         env.session.shopt.glob.extglob,
                         None,
                     );
-                    *part = values.map(*quoted, |v| {
-                        crate::pattern::trim(v, &compiled, *prefix, *longest)
-                    });
+                    *part = values
+                        .map(*quoted, |v| {
+                            crate::pattern::trim(v, &compiled, *prefix, *longest)
+                        })
+                        .with_scalar_join(env, true);
                 }
                 Part::Arithmetic { expression, quoted } => {
                     let value = match expression.compiled(env, true) {
@@ -695,7 +724,7 @@ impl Word {
                             let nonempty = values.iter().any(|s| !s.is_empty())
                                 || values.len() > 1 && (at || !*quoted || !separator.is_empty());
                             let set = !values.is_empty() && (!*check_empty || nonempty);
-                            let part = if !*quoted && !separator.is_empty() {
+                            let part = if !at && !*quoted && !separator.is_empty() {
                                 Part::Unquoted(values.join(&separator))
                             } else {
                                 Part::Elements {
@@ -954,18 +983,25 @@ impl Word {
         positional: &[String],
         ifs: &str,
     ) {
-        let parts = match self {
+        let parts = |word: Word, output: &mut Output| match word {
             Self::Literal(s) => {
                 output.append(&s, true, ifs);
-                return;
+                Vec::new().into_iter()
             }
             Self::Declaration(_) if matches!(output, Output::Fields(_)) => {
-                output.append(&self.scalar(lookup, positional), true, ifs);
-                return;
+                output.append(&word.scalar(lookup, positional), true, ifs);
+                Vec::new().into_iter()
             }
-            Self::Expanded(parts) | Self::Declaration(parts) => parts,
+            Self::Expanded(p) | Self::Declaration(p) => p.into_iter(),
         };
-        for part in parts {
+        let mut cursor = parts(self, output);
+        let mut parents = Vec::new();
+        loop {
+            let Some(part) = cursor.next() else {
+                let Some(parent) = parents.pop() else { break };
+                cursor = parent;
+                continue;
+            };
             let part = match part {
                 Part::BraceParameter(name) => Part::Parameter {
                     name,
@@ -977,6 +1013,24 @@ impl Word {
                 Part::BraceParameter(_) => unreachable!(),
                 Part::Modify { .. } => {
                     unreachable!("parameter modifiers resolve before field splitting")
+                }
+                Part::ModifiedElements {
+                    values,
+                    quoted,
+                    separator,
+                } => {
+                    if matches!(output, Output::Fields(_)) {
+                        output.elements(&values, quoted, ifs);
+                    } else {
+                        let mut buf = [0; 4];
+                        let sep = separator.map_or("", |c| c.encode_utf8(&mut buf));
+                        for (i, value) in values.iter().enumerate() {
+                            if i > 0 {
+                                output.append(sep, quoted, ifs);
+                            }
+                            output.append(value, quoted, ifs);
+                        }
+                    }
                 }
                 Part::Elements { values, at, quoted } => {
                     if at || !quoted && matches!(output, Output::Fields(_)) {
@@ -1005,7 +1059,12 @@ impl Word {
                     Output::Scalar(text) | Output::Pattern(text, _) => text.push_str(&s),
                     Output::Fields(fields) => fields.literal(&s, true),
                 },
-                Part::Nested(word) => word.expand_into(output, lookup, positional, ifs),
+                Part::Nested(word) => {
+                    if cursor.len() != 0 {
+                        parents.push(cursor);
+                    }
+                    cursor = parts(word, output);
+                }
                 Part::Unquoted(s) => output.append(&s, false, ifs),
                 Part::Parameter { name, quoted }
                     if name == "@"
@@ -1046,7 +1105,10 @@ impl Word {
                         .is_some_and(|s| !check_empty || !s.is_empty());
                     let use_word_if_set = op == Alternative::Alternate;
                     if set == use_word_if_set {
-                        word.expand_into(output, lookup, positional, ifs);
+                        if cursor.len() != 0 {
+                            parents.push(cursor);
+                        }
+                        cursor = parts(*word, output);
                     } else {
                         let original = if use_word_if_set { None } else { value };
                         output.append(original.as_deref().unwrap_or(""), quoted, ifs);

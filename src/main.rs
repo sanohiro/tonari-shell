@@ -346,10 +346,10 @@ fn main() -> ExitCode {
     traps::enter_process();
     let marker = 0u8;
     MAIN_STACK_ORIGIN.set(std::ptr::from_ref(&marker).addr());
-    invoke(std::env::args_os()).into()
+    invoke(std::env::args_os(), None).into()
 }
 
-fn invoke(args: impl Iterator<Item = std::ffi::OsString>) -> u8 {
+fn invoke(args: impl Iterator<Item = std::ffi::OsString>, script_parent: Option<&Session>) -> u8 {
     use cli::Action;
     let invocation = match cli::parse(args, shell_terminal) {
         Ok(Action::Run(invocation)) => invocation,
@@ -369,6 +369,10 @@ fn invoke(args: impl Iterator<Item = std::ffi::OsString>) -> u8 {
         }
     };
     let mut session = Session::default();
+    if let Some(parent) = script_parent {
+        session.subshell_depth = parent.subshell_depth;
+        session.hashes.clone_from(&parent.hashes);
+    }
     let code = run_invocation(&mut session, invocation);
     // Both callers exit the process after this invocation. The function table
     // owns parsed shell text, which the kernel reclaims in bulk. Coprocesses,
@@ -448,6 +452,7 @@ fn apply_invocation_options(
         session.jobs.init(false);
     }
     session.command_string = matches!(invocation.input, Input::Command(_));
+    session.command_string_option = session.command_string;
     if !invocation.pretty
         && let Input::Command(text) = &mut invocation.input
     {
@@ -539,7 +544,10 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
         return 1;
     }
     let initial = match startup::initialize(session, &invocation, &env) {
-        Flow::Unwind(status) | Flow::Discard(status) | Flow::Continue(status) => status,
+        Flow::Unwind(status)
+        | Flow::Discard(status)
+        | Flow::CompoundRedirect(status)
+        | Flow::Continue(status) => status,
         Flow::Return(status) | Flow::Exit(status) => {
             return traps::finish_shell(session, status, true);
         }
@@ -605,6 +613,7 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
     };
     let code = match flow {
         Flow::Unwind(s)
+        | Flow::CompoundRedirect(s)
         | Flow::Discard(s)
         | Flow::Continue(s)
         | Flow::Exit(s)

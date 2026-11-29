@@ -48,6 +48,12 @@ CASES = {
     "builtin-help": 'let --help >/dev/null; echo "$?:${help-unset}"; cd --help >/dev/null; echo "$?"; echo --help',
     "subshell-counter": 'BASH_SUBSHELL=5; (echo "$BASH_SUBSHELL"); echo "$BASH_SUBSHELL"; unset BASH_SUBSHELL; BASH_SUBSHELL=9; (echo "$BASH_SUBSHELL")',
     "clock-assignment": 'BASHPID=4242; [[ $BASHPID == $$ ]]; echo "$?"; unset BASHPID; BASHPID=word; echo "$BASHPID"',
+    "initial-pipeline": 'declare -p PIPESTATUS 2>/dev/null; echo $?; declare -p PIPESTATUS',
+    "function-scope": 'v=${ echo "[${FUNCNAME[*]}] ${#FUNCNAME[@]}"; declare -p FUNCNAME; }; echo "$v"',
+    "protected-arithmetic": '(( GROUPS[0]=5, x=1 )); echo "$? x=${x-u}"',
+    "self-reference-loop": 'declare -n r=x; for r in r; do echo body; done; declare -p r',
+    "printf-borrow": 'declare -i n; printf -v n %s "3+4"; x=outside; u=$(printf -v "x[0]" %s inner); echo "$n:$x:$u"',
+    "array-path": 'hash ls; PATH=(/usr/bin); hash -t ls 2>/dev/null; echo $?; command -v env; echo $?',
     "argv0-unset": 'unset BASH_ARGV0; BASH_ARGV0=word; echo "$0:$BASH_ARGV0"',
 }
 

@@ -156,27 +156,24 @@ impl Session {
         if !is_function_name(name) || !value.starts_with("() {") {
             return;
         }
-        if name.contains('/') || posix && !crate::word::is_identifier(name) {
+        if name.contains('/')
+            || crate::parser::reserved(name)
+            || posix && !crate::word::is_identifier(name)
+        {
             diagnostic!("error importing function definition for `{name}'");
             return;
         }
         self.set_function_export(name, None);
         // Parse only the declaration body supplied by the protocol.
         // The environment key stays a name throughout the import.
-        let Ok(mut parsed) = parse_final(&format!("__tonari_import {value}")) else {
-            return;
-        };
-        if parsed.len() != 1 {
-            return;
-        }
-        let statement = parsed.pop().unwrap();
-        if statement.negated {
-            return;
-        }
-        if let Command::Function {
-            name: actual,
-            definition,
-        } = statement.command
+        if let Ok(mut parsed) = parse_final(&format!("__tonari_import {value}"))
+            && parsed.len() == 1
+            && let Some(statement) = parsed.pop()
+            && !statement.negated
+            && let Command::Function {
+                name: actual,
+                definition,
+            } = statement.command
             && actual == "__tonari_import"
         {
             self.functions.insert(
@@ -187,6 +184,9 @@ impl Session {
                 },
             );
             self.set_function_export(name, Some(value.to_owned()));
+        } else {
+            diagnostic!("warning: {name}: ignoring function definition attempt");
+            diagnostic!("error importing function definition for `{name}'");
         }
     }
 

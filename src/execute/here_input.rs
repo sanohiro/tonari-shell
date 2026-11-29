@@ -21,25 +21,15 @@ pub(super) fn open(
     // For a larger document, check whether the complete write fits.
     if data.len() <= libc::PIPE_BUF {
         let (reader, mut writer) = io::pipe()?;
-        // Opening nonblocking avoids blocking on a substituted FIFO before the
-        // identity check. Deliver a normal, blocking regular file to the command.
-        let flags = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETFL) };
-        if flags < 0
-            || unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) }
-                < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
         writer.write_all(data)?;
         return Ok(reader.into());
     }
     if data.len() <= pipe_limit
         && let Ok((reader, mut writer)) = io::pipe()
         && unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == 0
+        && writer.write_all(data).is_ok()
     {
-        if writer.write_all(data).is_ok() {
-            return Ok(reader.into());
-        }
+        return Ok(reader.into());
     }
     if let Some(directory) = session
         .scalar_setting("TMPDIR")

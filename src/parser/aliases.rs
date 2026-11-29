@@ -52,22 +52,24 @@ struct LiveSource {
 }
 impl SubstitutionBody {
     pub(super) fn new(parsed: Vec<super::Statement>, source: &str, line: usize) -> Self {
-        let live =
-            (!super::READ_OPTIONS.get().posix && !REPLACEMENT.get() && !source.contains("<<"))
-                .then(|| {
-                    // The normal statement location already owns precisely this source.
-                    let text = parsed
-                        .first()
-                        .map(|s| &s.location.source)
-                        .filter(|s| s.as_ref() == source)
-                        .cloned()
-                        .unwrap_or_else(|| source.into());
-                    std::rc::Rc::new(LiveSource {
-                        source: text,
-                        line,
-                        aliases: current().0.as_ref().map(std::rc::Rc::downgrade),
-                    })
-                });
+        let live = (!super::READ_OPTIONS.get().posix
+            && !super::SUBSCRIPT_READ.get()
+            && !REPLACEMENT.get()
+            && !source.contains("<<"))
+        .then(|| {
+            // The normal statement location already owns precisely this source.
+            let text = parsed
+                .first()
+                .map(|s| &s.location.source)
+                .filter(|s| s.as_ref() == source)
+                .cloned()
+                .unwrap_or_else(|| source.into());
+            std::rc::Rc::new(LiveSource {
+                source: text,
+                line,
+                aliases: current().0.as_ref().map(std::rc::Rc::downgrade),
+            })
+        });
         Self {
             parsed: parsed.into(),
             live,
@@ -263,6 +265,16 @@ pub(super) fn may_read_nested_command(value: &str) -> bool {
 }
 
 impl Reader {
+    fn push_alias(&mut self, frame: Frame) {
+        if self.active_aliases.is_none() && self.alias_frames.len() == 16 {
+            self.active_aliases = Some(self.alias_frames.iter().map(|f| f.name.clone()).collect());
+        }
+        if let Some(active) = &mut self.active_aliases {
+            active.insert(frame.name.clone());
+        }
+        self.alias_frames.push(frame);
+    }
+
     pub(super) fn alias_newlines(
         &mut self,
         command_word: bool,
@@ -384,6 +396,9 @@ impl Reader {
                 p
             }
         };
+        // The aliases may insert or remove newlines. Keep one marker per
+        // physical source newline so subsequent location queries see LINENO.
+        let newlines = self.newlines.iter().map(|&p| map(p)).collect();
         let extents: Vec<_> = self
             .here_extents
             .iter()
@@ -414,7 +429,7 @@ impl Reader {
         for (f, old) in self.alias_frames.iter_mut().zip(boundaries) {
             f.remaining = remaining(boundary + old.saturating_sub(old_boundary));
         }
-        self.alias_frames.push(Frame {
+        self.push_alias(Frame {
             name,
             remaining: remaining(boundary),
             next_word: value.ends_with([' ', '\t']),
@@ -429,7 +444,7 @@ impl Reader {
         }
         self.tokens = tokens.into();
         self.alias_source = None;
-        self.newlines = memchr::memchr_iter(b'\n', source.as_bytes()).collect();
+        self.newlines = newlines;
         self.source = source.into();
         Ok(())
     }
@@ -472,6 +487,9 @@ impl Reader {
                 .is_some_and(|f| remaining <= f.remaining)
             {
                 let frame = self.alias_frames.pop().unwrap();
+                if let Some(active) = &mut self.active_aliases {
+                    active.remove(&frame.name);
+                }
                 after_blank |= frame.next_word && frame.remaining == remaining;
                 enabled |= after_blank;
             }
@@ -495,7 +513,10 @@ impl Reader {
             if ((!after_blank || super::READ_OPTIONS.get().posix)
                 && !matches!(self.peek(), Some(Token::TimeUtility))
                 && protected.map_or_else(|| reserved(name), |words| words.contains(&name)))
-                || self.alias_frames.iter().any(|f| f.name == name)
+                || self.active_aliases.as_ref().map_or_else(
+                    || self.alias_frames.iter().any(|f| f.name == name),
+                    |active| active.contains(name),
+                )
             {
                 return Ok(());
             }
@@ -503,7 +524,12 @@ impl Reader {
             let next_word = value.ends_with([' ', '\t']);
             if value.ends_with(['<', '>', '\\'])
                 || value.contains("<<")
-                || value.contains('#')
+                || value.match_indices('#').any(|(i, _)| {
+                    value[..i]
+                        .chars()
+                        .next_back()
+                        .is_none_or(super::lexer::separator)
+                })
                 || value.ends_with("\\\n")
             {
                 let nested = self.replacement_aliases(&name, value.contains(['$', '`']));
@@ -527,7 +553,7 @@ impl Reader {
                 .get_or_insert_with(Default::default)
                 .replace(index, value, spans, &self.source, &self.spans);
             self.tokens.pop_front();
-            self.alias_frames.push(Frame {
+            self.push_alias(Frame {
                 name,
                 remaining: self.tokens.len(),
                 next_word,

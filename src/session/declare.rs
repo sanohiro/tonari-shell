@@ -76,7 +76,7 @@ fn declare_functions(
                 continue;
             }
             if !flags.function_names {
-                if session.print_function(&mut out, name, true).is_err() {
+                if session.functions[name].print(&mut out, name, attr).is_err() {
                     return crate::Flow::Continue(1);
                 }
                 continue;
@@ -104,10 +104,10 @@ fn declare_functions(
                 session.traced_functions.remove(name);
             }
         }
-        if let Some(on) = flags.exported {
-            if session.export_function(name, on).is_err() {
-                status = 1;
-            }
+        if let Some(on) = flags.exported
+            && session.export_function(name, on).is_err()
+        {
+            status = 1;
         }
         if let Some(on) = flags.readonly {
             if on {
@@ -639,6 +639,11 @@ impl Session {
                 name
             };
             let target = super::array::subscript(name);
+            if flags.nameref == Some(true) && target.is_some() {
+                diagnostic!("{command}: {name}: reference variable cannot be an array");
+                status = 1;
+                continue;
+            }
             if attribute && target.is_some() {
                 diagnostic!("{command}: {name}: not a valid identifier");
                 status = 1;
@@ -792,7 +797,9 @@ impl Session {
                             && !Session::valid_reference_target(dest)
                         || dest == name)
                 {
-                    if dest == name {
+                    if dest.is_empty() && value.is_some() {
+                        diagnostic!("{command}: `': not a valid identifier");
+                    } else if dest == name {
                         diagnostic!(
                             "{command}: {name}: nameref variable self references not allowed"
                         );
@@ -1048,6 +1055,9 @@ impl Session {
         listing: Option<ListingFilter>,
     ) -> Option<Cow<'_, Variable>> {
         let entry = self.scoped_variable(name, global);
+        if name == "PIPESTATUS" && entry.is_none() && self.pipe_status.first.is_none() {
+            return None;
+        }
         if listing.is_none()
             && let Some(var) = entry
             && !var.dynamic
@@ -1107,7 +1117,7 @@ impl Session {
                 self.array_values(name)
             };
             let var = var.to_mut();
-            var.array_assigned = name != "FUNCNAME" || self.function_depth != 0;
+            var.array_assigned = name != "FUNCNAME" || self.in_function();
             var.elements = Some(Rc::new(super::array::Elements::Dense(values)));
         } else if entry.is_none() || var.dynamic || matches!(name, "SHELLOPTS" | "BASHOPTS") {
             let value = if listing.is_some() {

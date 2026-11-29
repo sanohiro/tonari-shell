@@ -418,7 +418,7 @@ impl Session {
             Ok(())
         })();
         if let Err(e) = result {
-            diagnostic!("{command}: {e}");
+            diagnostic!("{command}: {}", crate::builtins::os_message(&e));
             return 1;
         }
         if op == StackOp::Push && no_cd && (operand.is_none() || slot.is_some()) {
@@ -579,14 +579,14 @@ impl Session {
                     return u8::from(physical && require_pwd);
                 }
                 Err(DirectoryError::Other(e)) => {
-                    diagnostic!("cd: {e}");
+                    diagnostic!("cd: {}", crate::builtins::os_message(&e));
                     return 1;
                 }
             }
         };
         result.map_or_else(
             |e| {
-                diagnostic!("{name}: {e}");
+                diagnostic!("{name}: {}", crate::builtins::os_message(&e));
                 1
             },
             |()| 0,

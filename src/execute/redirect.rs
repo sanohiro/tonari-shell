@@ -150,7 +150,11 @@ fn network_redirect(path: &CStr, address: &[u8], kind: i32) -> Option<OwnedFd> {
         ) {
             Ok(fd) => Some(fd),
             Err(error) => {
-                write_error_detail(path.to_bytes(), b": ", error.to_string().as_bytes());
+                write_error_detail(
+                    path.to_bytes(),
+                    b": ",
+                    crate::builtins::os_message(&error).as_bytes(),
+                );
                 None
             }
         };
@@ -189,7 +193,11 @@ fn network_redirect(path: &CStr, address: &[u8], kind: i32) -> Option<OwnedFd> {
     }
     unsafe { libc::freeaddrinfo(list) };
     if connected.is_none() {
-        write_error_detail(path.to_bytes(), b": ", error.to_string().as_bytes());
+        write_error_detail(
+            path.to_bytes(),
+            b": ",
+            crate::builtins::os_message(&error).as_bytes(),
+        );
     }
     connected
 }

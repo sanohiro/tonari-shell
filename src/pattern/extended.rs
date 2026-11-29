@@ -606,11 +606,15 @@ impl Pattern {
     }
 
     fn parse_mode<const PATHNAME: bool>(mut text: &str, extended: bool) -> Self {
-        if extended && text.starts_with("@(@(") {
+        if extended
+            && matches!(text.as_bytes().first(), Some(b'@' | b'+' | b'*'))
+            && text.as_bytes().get(1) == Some(&b'(')
+        {
+            let op = &text.as_bytes()[..2];
             let wrappers = text
                 .as_bytes()
                 .chunks_exact(2)
-                .take_while(|s| *s == b"@(")
+                .take_while(|s| *s == op)
                 .count();
             let closing = text
                 .as_bytes()
@@ -618,11 +622,12 @@ impl Pattern {
                 .rev()
                 .take_while(|&&b| b == b')')
                 .count();
-            if closing == wrappers
+            if wrappers > 1
+                && closing == wrappers
                 && 3 * wrappers <= text.len()
                 && !text[2 * wrappers..text.len() - wrappers].contains(['(', ')', '[', '\\'])
             {
-                // One outermost @ group suffices even when the inner text has alternatives.
+                // Nested copies of the same union or repetition have the language of one.
                 text = &text[2 * (wrappers - 1)..text.len() - (wrappers - 1)];
             }
         }

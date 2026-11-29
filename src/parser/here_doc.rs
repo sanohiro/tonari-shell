@@ -295,6 +295,28 @@ fn body(
     substitution: bool,
 ) -> Result<String, Error> {
     let mut body = String::new();
+    if doc.quoted && !doc.strip_tabs {
+        // Literal lines have no continuation or tab processing. Retain their
+        // source span and copy once, after finding the candidate delimiter.
+        let source = chars.as_str();
+        let mut bytes = 0;
+        for line in source.split_inclusive('\n') {
+            let text = line.strip_suffix('\n').unwrap_or(line);
+            if text == doc.delimiter
+                || substitution && text.strip_prefix(&doc.delimiter) == Some(")")
+            {
+                break;
+            }
+            bytes += line.len();
+        }
+        if capture && (bytes < source.len() || final_input) {
+            body.push_str(&source[..bytes]);
+            if bytes != 0 && !body.ends_with('\n') {
+                body.push('\n');
+            }
+        }
+        *chars = source[bytes..].chars();
+    }
     let mut continued = String::new();
     let mut was_continued = false;
     loop {

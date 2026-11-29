@@ -82,7 +82,14 @@ impl Scope {
                         unsafe {
                             libc::close(allocated);
                         }
-                        return Err(io::Error::other(error));
+                        if error == "array subscript out of range" {
+                            diagnostic!("{name}: bad array subscript");
+                        } else {
+                            diagnostic!("{error}");
+                        }
+                        return Err(io::Error::other(format!(
+                            "{name}: cannot assign fd to variable"
+                        )));
                     }
                     if self.isolated || session.shopt.varredir_close {
                         self.restore.push((allocated, SavedFd::Closed));

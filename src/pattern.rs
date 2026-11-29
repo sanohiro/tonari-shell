@@ -87,6 +87,9 @@ pub(crate) fn parameter_locale(
     session: &crate::Session,
     pattern: &str,
 ) -> Option<(LocaleGuard, std::rc::Rc<PatternLocale>)> {
+    if pattern.contains('[') && !session.shopt.globasciiranges {
+        sync_ranges(session);
+    }
     if !pattern.contains(['[', '?']) || !session.pattern_locale_overridden() {
         return None;
     }
@@ -171,14 +174,6 @@ impl<T: AsRef<str>> Matcher<T> {
         if unfinished_star_escape(text) {
             return Self::Invalid;
         }
-        if !pathname && trailing_escape(text) {
-            if !text[..text.len() - 1].contains(['*', '?', '[', '\\']) {
-                return Self::Literal(pattern);
-            }
-            let mut quoted = text.to_owned();
-            quoted.push('\\');
-            return CString::new(quoted).map_or(Self::Invalid, Self::Native);
-        }
         if let Some(list) = text.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
             && !list.is_empty()
             && list.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -196,6 +191,14 @@ impl<T: AsRef<str>> Matcher<T> {
                 .map_or(Self::Invalid, |compiled| {
                     Self::Bracket(Box::new(compiled), pattern)
                 });
+        }
+        if !pathname && trailing_escape(text) {
+            if !text[..text.len() - 1].contains(['*', '?', '[', '\\']) {
+                return Self::Literal(pattern);
+            }
+            let mut quoted = text.to_owned();
+            quoted.push('\\');
+            return CString::new(quoted).map_or(Self::Invalid, Self::Native);
         }
         CString::new(text).map_or(Self::Invalid, Self::Native)
     }
@@ -528,6 +531,19 @@ pub(crate) fn trim_boundary(
         return None;
     }
     let group = compiled.group.as_ref();
+    if group.is_none()
+        && pattern.contains('\\')
+        && !has_magic(pattern, false)
+        && !trailing_escape(pattern)
+        && !value.contains('\0')
+    {
+        let literal = unescape(pattern);
+        return if prefix {
+            value.starts_with(literal.as_ref()).then_some(literal.len())
+        } else {
+            value.strip_suffix(literal.as_ref()).map(str::len)
+        };
+    }
     // A question mark consumes one character. An ASCII boundary has the
     // same width in every supported locale.
     if pattern == "?" {

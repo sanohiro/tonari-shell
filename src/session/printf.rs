@@ -21,6 +21,31 @@ impl Variables<'_> {
         self.private.as_deref().unwrap_or(self.shell)
     }
 
+    fn assign_output(
+        &mut self,
+        target: &str,
+        value: &str,
+        prefix: Option<&mut super::Bindings>,
+        status: u8,
+    ) -> crate::Flow {
+        if self.capture && self.read().discarded_printf_target(target) {
+            return crate::Flow::Continue(status);
+        }
+        let session = self.write();
+        if let Some(bindings) = prefix {
+            session.reveal_output_binding(target, bindings);
+        }
+        if let Err(error) = session.assign_builtin_target(target, value) {
+            if error == crate::session::SUBSCRIPT_RANGE {
+                diagnostic!("printf: {target}: bad array subscript");
+                return crate::Flow::Continue(1);
+            }
+            diagnostic!("printf: {target}: {error}");
+            return session.assignment_failure(target, error, 1);
+        }
+        crate::Flow::Continue(status)
+    }
+
     fn write(&mut self) -> &mut Session {
         if self.capture {
             self.private
@@ -39,7 +64,7 @@ pub(crate) fn execute(
     session: &mut Session,
     mut words: &[String],
     mut capture: Option<&mut Vec<u8>>,
-    mut bindings: Option<&mut super::Bindings>,
+    bindings: Option<&mut super::Bindings>,
 ) -> crate::Flow {
     let mut target = None;
     while let Some(option) = crate::builtins::flags::next(&mut words) {
@@ -51,7 +76,7 @@ pub(crate) fn execute(
             diagnostic!("printf: -v requires a variable");
             return crate::Flow::Continue(2);
         };
-        if !session.valid_builtin_target(name) {
+        if !session.valid_output_target(name) {
             diagnostic!("printf: {name}: invalid identifier");
             return crate::Flow::Continue(2);
         }
@@ -115,6 +140,14 @@ pub(crate) fn execute(
         has_target: target.is_some(),
         private: None,
     };
+    if let Some(name) = target
+        && format == "%s"
+        && values.len() <= 1
+    {
+        let text = values.first().map_or("", String::as_str);
+        // Shell variables stop at the first NUL even on the borrowed path.
+        return variables.assign_output(name, text.split('\0').next().unwrap_or(""), bindings, 0);
+    }
     let mut args = Arguments {
         stdout: (capture.is_none() && target.is_none()).then(StdoutProgress::default),
         values,
@@ -149,16 +182,7 @@ pub(crate) fn execute(
             diagnostic!("printf: expected UTF-8 variable value");
             return crate::Flow::Continue(1);
         };
-        if variables.capture && variables.read().capture_local(name) {
-            return crate::Flow::Continue(args.status);
-        }
-        if let Some(prefix) = bindings.take() {
-            variables.write().reveal_output_binding(name, prefix);
-        }
-        if let Err(e) = variables.write().assign_builtin_target(name, value) {
-            diagnostic!("printf: {name}: {e}");
-            return variables.read().assignment_failure(name, e, 1);
-        }
+        return variables.assign_output(name, value, bindings, args.status);
     } else if let Some(capture) = capture {
         if capture.is_empty() {
             *capture = output;

@@ -792,6 +792,15 @@ impl Jobs {
             && job.children.iter().find_map(|child| child.signal) == Some(libc::SIGINT)
         {
             self.foreground_interrupted = true;
+            if !self.quiet
+                && let Some(tty) = self.terminal()
+            {
+                let echo = terminal_modes(tty.fd.as_raw_fd())
+                    .is_some_and(|mode| mode.c_lflag & libc::ECHO != 0);
+                if echo {
+                    let _ = io::stderr().write_all(b"\n");
+                }
+            }
         }
         if let Some(sig) = job.children.last().and_then(|c| c.signal) {
             if self.posix_interactive

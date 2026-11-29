@@ -260,7 +260,7 @@ impl External {
                 .split_inclusive(|&b| b == 0)
                 .map(|word| OsStr::from_bytes(&word[..word.len() - 1]).to_owned()),
         );
-        let status = crate::invoke(argv);
+        let status = crate::invoke(argv, Some(session));
         let _ = std::io::stdout().flush();
         unsafe { libc::_exit(i32::from(status)) }
     }

@@ -325,7 +325,7 @@ pub(super) fn run_parsed(
         return match result {
             Ok(()) => Flow::Continue(0),
             Err(e) => {
-                diagnostic!("{command}: {e}");
+                diagnostic!("{command}: {}", crate::builtins::os_message(&e));
                 Flow::Continue(1)
             }
         };
@@ -393,7 +393,7 @@ pub(super) fn run_parsed(
                     }
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => {
-                        diagnostic!("{command}: {e}");
+                        diagnostic!("{command}: {}", crate::builtins::os_message(&e));
                         return Flow::Continue(1);
                     }
                 }
@@ -420,7 +420,7 @@ pub(super) fn run_parsed(
                 Ok(None) => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => {
-                    diagnostic!("{command}: {e}");
+                    diagnostic!("{command}: {}", crate::builtins::os_message(&e));
                     return Flow::Continue(1);
                 }
             }

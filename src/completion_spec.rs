@@ -1226,15 +1226,28 @@ fn generate_for_tab(
         words.dedup();
     }
     let mut unmarked = Vec::new();
-    let check_files =
-        filenames && (list || words.len() == 1 || words.iter().any(|w| w.contains('/')));
-    if check_files || !unmarked_directories.is_empty() {
+    // On the first Tab, adding a slash can extend the common prefix only
+    // when the shortest candidate is the parent of every other candidate.
+    let directory_prefix = if filenames && !list && words.len() > 1 {
+        let (index, shortest) = words.iter().enumerate().min_by_key(|(_, w)| w.len())?;
+        (!shortest.ends_with('/')
+            && words.iter().all(|w| {
+                w == shortest
+                    || w.strip_prefix(shortest)
+                        .is_some_and(|tail| tail.starts_with('/'))
+            }))
+        .then_some(index)
+    } else {
+        None
+    };
+    let check_files = filenames && (list || words.len() == 1);
+    if check_files || directory_prefix.is_some() || !unmarked_directories.is_empty() {
         for (index, word) in words.iter_mut().enumerate() {
             if unmarked_directories.contains(word) {
                 unmarked.push(index);
                 continue;
             }
-            if !check_files {
+            if !check_files && Some(index) != directory_prefix {
                 continue;
             }
             let directory = word

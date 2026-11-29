@@ -208,7 +208,7 @@ impl Session {
         )
     }
 
-    pub(super) fn protected_array(&self, name: &str) -> bool {
+    pub(crate) fn protected_array(&self, name: &str) -> bool {
         self.active_groups(name)
             || name == "FUNCNAME" && !self.funcname_unset
             || Self::call_stack_array(name)
@@ -269,6 +269,17 @@ impl Session {
         self.check_target(target, !self.shopt.array_expand_once)
     }
 
+    // Validate the name now. read and printf evaluate its numeric subscript
+    // exactly once, when writing, and report a range error as a failed write.
+    pub(super) fn valid_output_target(&self, target: &str) -> bool {
+        if let Some((base, _)) = subscript(target)
+            && !self.is_associative(base)
+        {
+            return Self::valid_reference_target(target);
+        }
+        self.valid_builtin_target(target)
+    }
+
     fn check_target(&self, target: &str, check_syntax: bool) -> bool {
         let Some((base, expr)) = subscript(target) else {
             return super::is_identifier(target);
@@ -286,7 +297,7 @@ impl Session {
     }
 
     pub fn assign_target(&mut self, target: &str, value: &str) -> Result<(), &'static str> {
-        self.assign_target_value(target, value, false)
+        self.assign_target_value(target, value, false, false)
     }
 
     pub fn assign_builtin_target(&mut self, target: &str, value: &str) -> Result<(), &'static str> {
@@ -297,6 +308,7 @@ impl Session {
             target,
             value,
             self.shopt.array_expand_once && target.as_bytes().last() == Some(&b']'),
+            true,
         )
     }
 
@@ -305,6 +317,7 @@ impl Session {
         target: &str,
         value: &str,
         literal_key: bool,
+        builtin: bool,
     ) -> Result<(), &'static str> {
         let resolved = self.reference_name(target)?;
         let stored = resolved != target && !target.contains('[');
@@ -341,7 +354,7 @@ impl Session {
                 };
                 return self.assign_key(base, key, value.into());
             }
-            let index = if stored {
+            let index = if stored || builtin {
                 let index = crate::arithmetic::data_index(expr, self)?;
                 self.relative_index(base, index)?
             } else {
@@ -391,7 +404,7 @@ impl Session {
             "GROUPS" => self.group_ids().len(),
             // The last member is the native machine type.
             "BASH_VERSINFO" => super::BASH_VERSINFO.len() + 1,
-            "FUNCNAME" if self.function_depth == 0 => 0,
+            "FUNCNAME" if !self.in_function() => 0,
             "FUNCNAME" => self.function_names.len(),
             "BASH_LINENO" => self.call_lines.len(),
             "BASH_SOURCE" => self.source_names.len(),
@@ -447,7 +460,7 @@ impl Session {
                     .get(usize::try_from(i).ok()?)
                     .map(|s| (*s).into()),
             },
-            "FUNCNAME" if self.function_depth == 0 => None,
+            "FUNCNAME" if !self.in_function() => None,
             "FUNCNAME" => self
                 .function_names
                 .iter()
@@ -505,7 +518,7 @@ impl Session {
         if self.pipe_status.first.is_some() {
             names.push("PIPESTATUS".into());
         }
-        if self.function_depth > 0 {
+        if self.in_function() {
             names.push("FUNCNAME".into());
         }
         names.sort_unstable();

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -36,6 +37,15 @@ def run(shell, source, mode="string", options=()):
 
 
 cases = {
+    "modified array scalar join": ("""IFS=,; a=(a b); x="${a[@]/a/z}"; y=${a[@]/a/z}; z=${a[@]#a}; w=${a[@]:-d}; printf '<%s>\\n' "$x" "$y" "$z" "$w"
+""", "<z,b>\n<z b>\n<,b>\n<a b>\n"),
+    "modified array join timing": ('IFS=:; a=(x y); echo "${a[*]/x/X}$((IFS=1))"\n', "X:y1\n"),
+    "subshell error through pipeline": ('(: "${u?ordinary  message}") 2>&1 | grep -Fq "ordinary  message"; echo $?\n', '0\n'),
+    "indirect range default": ('r="a[-9]"; a=(one); printf "<%s>\\n" "${!r:-f}"\n', '<f>\n'),
+    "relative builtin targets": ("a=(x); printf -v 'a[-5]' z; echo $?; read 'a[-5]' <<< q; echo $?\n", "1\n1\n"),
+    "builtin target evaluated once": ("i=0; printf -v 'a[i++]' p; read 'a[i++]' <<< q; echo \"$i ${a[*]}\"\n", "2 p q\n"),
+    "literal quoted trim": ('s="a*b"; p="a*"; echo "${s#"$p"}"; s="b+a*"; echo "${s%"$p"}"\n', 'b\nb+\n'),
+    "conditional newline after binary test": ('[[ x == x\n&& -n y\n]] && echo ok\n', 'ok\n'),
     "live aliases in substitutions": ("""shopt -s expand_aliases
 alias q='echo one'; echo "$(q)"
 f(){ printf '<%s>\\n' "$(q)" "`q`" "${ q; }"; }
@@ -77,17 +87,24 @@ f
 }
 
 
+def input_workloads():
+    case = "case match in\n" + "".join(f"x{i}) : ;;\n" for i in range(600))
+    block = 'if :; then\nv="${HOME}/' + "x" * 130 + '"\nfi\n'
+    script = "shopt -s expand_aliases\nalias unused=:\nf(){\n" + block * 900 + "echo ok\n}\nf\n"
+    assert len(script.encode()) > 128 * 1024
+    return {
+        "case pipe": (case + "match) echo ok ;;\nesac\n", "pipe"),
+        "large source": (script, "source"),
+    }
+
+
 def benchmark():
     workloads = {
-        "case pipe": ("case match in\n" + "".join(f"x{i}) : ;;\n" for i in range(600)) + "match) echo ok ;;\nesac\n", "pipe"),
+        **input_workloads(),
         "nested if pipe": ("if :; then\n" + 'if :; then\nv="${HOME}/item"\nfi\n' * 350 + "echo ok\nfi\n", "pipe"),
-        "large source": ("shopt -s expand_aliases\nalias unused=: \nf(){\n" + 'if :; then\nv="${HOME}/' + "x" * 130 + '"\nfi\n' , "source"),
         "nested extglob": ('p="a*(a*(a*(a*(a))))"; s=' + 'a'*30 + '; for ((i=0;i<12;i++)); do [[ $s == $p ]] || exit 1; done; echo ok\n', "string"),
         "variable slices": ('s=' + 'a'*48000 + '; for ((i=0;i<48000;i+=4)); do v=${s:i:1}; done; [[ $v == a ]] && echo ok\n', "string"),
     }
-    value, mode = workloads["large source"]
-    head, block = value.split('f(){\n', 1)
-    workloads["large source"] = (head + 'f(){\n' + block*900 + 'echo ok\n}\nf\n', mode)
     for name, (source, mode) in workloads.items():
         elapsed = {s: [] for s in shells}
         for repetition in range(3):
@@ -100,7 +117,7 @@ def benchmark():
 
 
 with tempfile.TemporaryDirectory() as workdir:
-    context = dict(cwd=workdir, env={"HOME":workdir, "PATH": os.defpath, "LC_ALL":"en_US.UTF-8"}, text=True, timeout=20)
+    context = dict(cwd=workdir, env={"HOME":workdir, "PATH": os.defpath, "LC_ALL":"en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"}, text=True, timeout=20)
     failures = []
     for name,(source,expected) in cases.items():
         modes = ("pipe","redirect") if name == "shared stdin" else (("pipe","file") if name == "octal subscript error" else ("pipe","string","file"))
@@ -120,7 +137,29 @@ with tempfile.TemporaryDirectory() as workdir:
         formatted=run(s,source,mode="file",options=('--pretty-print',))
         if run(s,formatted.stdout).stdout != "ok\n":
             failures.append(("background pretty-print",s,formatted.stdout))
+    for name, (source, mode) in input_workloads().items():
+        for shell in shells[:2]:
+            result = run(shell, source, mode)
+            if (result.stdout, result.returncode) != ("ok\n", 0):
+                failures.append((name, shell, result.stdout, result.stderr[:240]))
+    for expr in ("(( a[1+]++ ))", "[[ a[1+] -eq 1 ]]", "let 'a[1+]++'"):
+        source = f"declare -a a; {expr}; echo same\necho later\n"
+        for mode in ("string", "pipe", "file"):
+            expected = ("", 1) if mode == "string" else ("later\n", 0)
+            for shell in shells[:2]:
+                result = run(shell, source, mode)
+                if (result.stdout, result.returncode) != expected or "1+" not in result.stderr:
+                    failures.append((expr, mode, shell, result.stdout, result.returncode, result.stderr))
+    for shell in shells[:2]:
+        result = run(shell, "[[ a\n]] && echo wrong\n")
+        if result.returncode != 2 or result.stdout:
+            failures.append(("bare conditional word before newline", shell, result))
+    # Native locale-equivalence definitions vary, so use the reference on this host.
+    locale_source = 'unset LC_ALL; LC_COLLATE=C; shopt -u globasciiranges; v=b; echo "${LC_ALL=en_US.UTF-8} ${v/[A-C]/X}"; p="[[=a=]]"; for c in a A à á b; do [[ $c == $p ]]; echo $?; done'
+    first, reference = (run(shell, locale_source) for shell in shells[:2])
+    if (first.stdout, first.returncode) != (reference.stdout, reference.returncode):
+        failures.append(("live ranges and equivalence", first.stdout, reference.stdout))
     for item in failures: print(item)
     if failures: raise SystemExit(f"{len(failures)} failures")
-    print(f"{len(cases)+2} language checks passed")
+    print(f"{len(cases)+9} language checks passed")
     if args.bench: benchmark()

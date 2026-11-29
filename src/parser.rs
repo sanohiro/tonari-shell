@@ -285,6 +285,7 @@ impl From<&crate::Session> for ReadOptions {
 
 thread_local! {
     // Lexers invoked recursively by a substitution inherit the outer read's options.
+    static SUBSCRIPT_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FIRST_LINE: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
     static READ_OPTIONS: std::cell::Cell<ReadOptions> = const { std::cell::Cell::new(ReadOptions{ comments:true, posix:false,time_options_external:false,extquote:true,extglob:false }) };
 
@@ -373,6 +374,9 @@ pub(crate) fn with_subscript_aliases<T>(
     source: &str,
     parse: impl FnOnce() -> T,
 ) -> T {
+    // A deferred source subscript already resolves its frozen and live aliases
+    // here. Its nested captures must use exactly that selected table.
+    let _scope = crate::ScopedCell::enter(&SUBSCRIPT_READ, true);
     let frozen = session
         .current_command
         .as_ref()
@@ -626,6 +630,7 @@ struct Reader {
     line_index: std::cell::Cell<usize>,
     aliases: crate::alias::Aliases,
     alias_frames: Vec<aliases::Frame>,
+    active_aliases: Option<std::collections::HashSet<String>>,
     final_input: bool,
     tokens: std::collections::VecDeque<Token>,
 }
@@ -693,6 +698,7 @@ impl Reader {
             tokens: tokens.into(),
             aliases: aliases::current(),
             alias_frames: Vec::new(),
+            active_aliases: None,
             final_input: false,
         }
     }
@@ -1781,6 +1787,21 @@ mod tests {
             .iter()
             .map(|w| w.as_literal().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn joined_alias_keeps_preceding_document_in_its_redirect() {
+        let mut session = crate::Session::default();
+        session.shopt.expand_aliases = true;
+        session.aliases.insert("comment", ": # line ends").unwrap();
+        let source = "{ : <<'TEXT'; comment\nordinary document data\nTEXT\n}\n";
+        let tree = session_source(source, true, &session).unwrap();
+        let Command::Group(body) = &tree[0].command else {
+            panic!("expected group")
+        };
+        assert_eq!(body.len(), 2);
+        assert_eq!(literals(&body[0].clone().pipeline()[0]), [":"]);
+        assert_eq!(literals(&body[1].clone().pipeline()[0]), [":"]);
     }
 
     #[test]

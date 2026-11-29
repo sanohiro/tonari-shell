@@ -361,9 +361,7 @@ fn expand_markers<'a>(
     if !line.contains(event) {
         return Ok(unchanged());
     }
-    if let Some(initial) = session.initial_history.take() {
-        let _ = initial.load(session);
-    }
+    session.load_initial_history();
     let history = session.history.as_deref();
     let mut out = String::with_capacity(line.len());
     let mut input = line;
@@ -404,11 +402,23 @@ fn expand_markers<'a>(
         if c == '$' && quote != Some('\'') && input.starts_with('(') {
             out.push_str("$(");
             input = &input[1..];
-            substitutions.push((quote.take(), 0usize));
+            substitutions.push((quote.take(), Some(0usize)));
+            continue;
+        }
+        if c == '`' && quote != Some('\'') {
+            if substitutions
+                .last()
+                .is_some_and(|(_, depth)| depth.is_none())
+            {
+                quote = substitutions.pop().unwrap().0;
+            } else {
+                substitutions.push((quote.take(), None));
+            }
+            out.push(c);
             continue;
         }
         if quote.is_none()
-            && let Some((_, depth)) = substitutions.last_mut()
+            && let Some((_, Some(depth))) = substitutions.last_mut()
         {
             if c == '(' {
                 *depth += 1;

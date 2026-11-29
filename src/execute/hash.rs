@@ -8,8 +8,17 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Entry {
     pub(super) path: PathBuf,
     hits: u64,
-    relative_search: bool,
+    current_candidate: Option<PathBuf>,
 }
+impl Entry {
+    fn resolved(&self) -> &Path {
+        self.current_candidate
+            .as_deref()
+            .filter(|p| super::lookup::executable(p))
+            .unwrap_or(&self.path)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Table {
     pub enabled: bool,
@@ -43,7 +52,7 @@ impl Table {
                 Entry {
                     path: value.into(),
                     hits: 0,
-                    relative_search: false,
+                    current_candidate: None,
                 },
             );
         }
@@ -61,14 +70,15 @@ impl Table {
     }
 
     pub(crate) fn directory_changed(&mut self) {
-        self.entries.retain(|_, e| !e.relative_search);
+        self.entries
+            .retain(|_, e| e.path.is_absolute() || super::lookup::executable(&e.path));
     }
 
     pub(super) fn get(&self, name: &str) -> Option<&Path> {
         self.enabled
             .then(|| self.entries.get(name))
             .flatten()
-            .map(|e| e.path.as_path())
+            .map(Entry::resolved)
     }
 
     pub(super) fn hit(&mut self, name: &str) -> Option<&Path> {
@@ -77,7 +87,7 @@ impl Table {
         }
         let e = self.entries.get_mut(name)?;
         e.hits = e.hits.saturating_add(1);
-        Some(&e.path)
+        Some(e.resolved())
     }
 }
 
@@ -95,11 +105,11 @@ pub(super) fn search_in(
     path: &std::ffi::OsStr,
 ) -> Result<Option<Entry>, Absent> {
     let ignored = super::lookup::IgnoredExecutables::new(session);
-    let mut relative = false;
+    let mut saw_dot = false;
     let mut absent = true;
     let mut candidate = super::lookup::Candidate::new();
     for dir in super::lookup::search_directories(path) {
-        relative |= !dir.is_absolute();
+        saw_dot |= dir == Path::new(".");
         let Some(c) = candidate.join(dir, name) else {
             absent = false;
             continue;
@@ -113,7 +123,13 @@ pub(super) fn search_in(
                 return Ok(Some(Entry {
                     path: path.to_owned(),
                     hits: 0,
-                    relative_search: relative,
+                    current_candidate: if saw_dot && dir != Path::new(".") {
+                        Some(Path::new(".").join(name))
+                    } else if !dir.is_absolute() && !path.as_os_str().as_bytes().starts_with(b".") {
+                        Some(Path::new(".").join(path))
+                    } else {
+                        None
+                    },
                 }));
             }
             Err(e)
@@ -281,13 +297,13 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
                 entry.path.clear();
                 entry.path.push(path);
                 entry.hits = 0;
-                entry.relative_search = false;
+                entry.current_candidate = None;
                 continue;
             }
             Some(Entry {
                 path: path.into(),
                 hits: 0,
-                relative_search: false,
+                current_candidate: None,
             })
         } else {
             if name.contains('/')

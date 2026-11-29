@@ -87,7 +87,8 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                 session.history_mut().discard_current();
                 let text = args.join(" ");
                 if session.record_replay(&text) && session.interactive {
-                    History::persist(session, &text, session.get("PWD").as_deref(), 0);
+                    let cwd = session.get("PWD");
+                    History::persist(session, &text, cwd.as_deref(), 0);
                 }
             }
         }
@@ -400,8 +401,8 @@ fn imported_prefix(
     Ok(seen.len)
 }
 
-fn import_entry(h: &mut Entries, value: String, time: i64, limit: usize) {
-    h.append_line(value, false, false);
+fn import_entry(h: &mut Entries, value: String, time: i64, limit: usize, private: bool) {
+    h.append_line(value, false, false, !private);
     h.timestamps.push(time);
     // Trim bounded batches while the intermediate window is unobservable.
     if h.lines.len().saturating_sub(limit) >= 1024 {
@@ -610,7 +611,7 @@ fn read_history_file(
     let h = session.history_mut();
     let mut pending: Option<(String, i64)> = None;
     let mut previous = if skip > 0 {
-        h.pending.iter().rposition(|pending| !pending)
+        h.state.iter().rposition(|s| !s.pending)
     } else {
         None
     };
@@ -621,7 +622,7 @@ fn read_history_file(
             let i = local.partition_point(|span| span.end <= start);
             if local.get(i).is_some_and(|span| span.contains(&start)) {
                 if let Some((value, time)) = pending.take() {
-                    import_entry(h, value, time, limit);
+                    import_entry(h, value, time, limit, private);
                 }
                 previous = None;
                 timestamp = None;
@@ -654,7 +655,7 @@ fn read_history_file(
             }
             if recognize && let Some(ts) = bash_timestamp(line) {
                 if let Some((value, time)) = pending.take() {
-                    import_entry(h, value, time, limit);
+                    import_entry(h, value, time, limit, private);
                 }
                 previous = None;
                 timestamp = Some(ts);
@@ -694,12 +695,12 @@ fn read_history_file(
             if multiline && !private {
                 pending = Some((value, seconds));
             } else {
-                import_entry(h, value, seconds, limit);
+                import_entry(h, value, seconds, limit, private);
             }
         }
     });
     if let Some((value, time)) = pending {
-        import_entry(h, value, time, limit);
+        import_entry(h, value, time, limit, private);
     }
     h.trim_to(limit);
     if result.is_err() {
@@ -752,7 +753,11 @@ fn write_history_file(
     let first = if op == 'a' { h.written } else { 0 };
     let write = |target: &File| -> io::Result<()> {
         let mut output = io::BufWriter::new(target);
-        if op == 'a' && meta.is_file() && meta.len() > 0 && h.pending[first..].contains(&true) {
+        if op == 'a'
+            && meta.is_file()
+            && meta.len() > 0
+            && h.state[first..].iter().any(|s| s.pending)
+        {
             // Retain write-only and FIFO semantics on the primary descriptor.
             // Only a readable regular file needs this optional boundary check.
             let input = OpenOptions::new()
@@ -771,7 +776,7 @@ fn write_history_file(
             }
         }
         for i in first..h.lines.len() {
-            if op == 'a' && !h.pending[i] {
+            if op == 'a' && !h.state[i].pending {
                 continue;
             }
             let time = h.timestamps[i];
@@ -790,7 +795,7 @@ fn write_history_file(
         Some((new, 0))
     } else {
         write(&file)?;
-        if meta.is_file() && h.pending[first..].contains(&true) {
+        if meta.is_file() && h.state[first..].iter().any(|s| s.pending) {
             Some((file.metadata()?, meta.len()))
         } else {
             None
@@ -816,7 +821,9 @@ fn write_history_file(
             h.local_writes.push((identity, start..new.len()));
         }
     }
-    h.pending[first..].fill(false);
+    for state in &mut h.state[first..] {
+        state.pending = false;
+    }
     h.written = h.lines.len();
     h.lost_pending = false;
     Ok(())
