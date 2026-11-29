@@ -6422,7 +6422,7 @@ printf '%s\n' "$marker"
 
     def test_timed_edited_read_discards_remaining_paste(self):
         end = b"\x1b[201~"
-        for split in (0, 3, 5):
+        for split in range(len(end)):
             with self.subTest(split=split):
                 fd = self.terminal_session(editing=True)
                 os.write(fd, b"value=before; read -e -t .35 -p 'timed'PASTE value; printf 'read=%s/%s\\n' \"$?\" \"$value\"\r")

@@ -185,6 +185,13 @@ impl Keys {
 
     // After canceling a split paste, later packets still belong to the
     // canceled edit. Read through its end marker without growing a buffer.
+    pub(super) fn take_discard_state(&mut self, session: &mut Session) {
+        self.discard_end = session
+            .editor_discard_paste
+            .take()
+            .map(|remaining| PASTE_END.len() as u8 - remaining.get());
+    }
+
     pub(super) fn discard_paste(&mut self) -> io::Result<()> {
         while let Some(byte) = self.get()? {
             let matched = self.discard_end.unwrap();
@@ -219,8 +226,9 @@ impl Keys {
             .as_deref()
             .map(paste_end_prefix)
             .or(self.discard_end);
-        if prefix.is_some() {
-            session.editor_discard_paste = prefix;
+        if let Some(matched) = prefix {
+            session.editor_discard_paste =
+                std::num::NonZeroU8::new(PASTE_END.len() as u8 - matched);
         }
         if prefix.is_some() || matches!(result, Ok(super::Input::Control(_))) {
             session.editor_queue = std::mem::take(&mut self.queued);

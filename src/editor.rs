@@ -979,7 +979,7 @@ pub fn line(
             io::stderr().write_all(
                 b"\r\nPaste canceled. Press Ctrl-C again if the paste has stopped.\r\n",
             )?;
-            keys.discard_end = session.editor_discard_paste.take();
+            keys.take_discard_state(session);
             read_key!(keys.discard_paste());
             screen.draw(visible_prompt, &text, cursor, "")?;
         }
