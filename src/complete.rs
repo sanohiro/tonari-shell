@@ -553,7 +553,7 @@ impl Source {
                         let mut common = Common::new(choices.first()?.clone());
                         for name in &choices[1..] {
                             if directory
-                                .narrow_folded(&mut common, name, prefix)
+                                .narrow_folded(&mut common, name, prefix, None)
                                 .is_break()
                             {
                                 break;
@@ -1748,15 +1748,29 @@ impl<'a> Directory<'a> {
 
     // Match the spelling that the sorted list would choose: prefer an exact
     // typed prefix, then byte order. Different folded scalars may have different widths.
-    fn narrow_folded(&self, common: &mut Common, name: &str, prefix: &str) -> ControlFlow<()> {
+    fn narrow_folded(
+        &self,
+        common: &mut Common,
+        name: &str,
+        prefix: &str,
+        defer_fallback: Option<&mut bool>,
+    ) -> ControlFlow<()> {
         let locale = self.fold.unwrap();
         let mut old_len = 0;
         let mut new_len = 0;
         for (a, b) in common.text.chars().zip(name.chars()) {
-            if !(crate::pattern::same_letter(a, b, locale)
-                || self.map_case && matches!((a, b), ('-', '_') | ('_', '-')))
-            {
-                break;
+            if a != b {
+                if !(crate::pattern::same_letter(a, b, locale)
+                    || self.map_case && matches!((a, b), ('-', '_') | ('_', '-')))
+                {
+                    break;
+                }
+                // Choosing a spelling among folded alternatives can require
+                // comparing every ignored name, even when a preferred one wins.
+                if let Some(defer) = defer_fallback {
+                    *defer = true;
+                    return ControlFlow::Break(());
+                }
             }
             old_len += a.len_utf8();
             new_len += b.len_utf8();
@@ -1993,6 +2007,7 @@ fn common_file(
     let mut preferred = None;
     let mut fallback = None;
     let mut fallback_complete = false;
+    let mut deferred_fallback = false;
     let mut candidate = crate::execute::Candidate::new();
     let mut marked = String::new();
     directory.visit(false, |name, kind| {
@@ -2033,7 +2048,12 @@ fn common_file(
         };
         if let Some((known, _)) = slot {
             let narrowed = if directory.fold.is_some() {
-                directory.narrow_folded(known, name, directory.base)
+                directory.narrow_folded(
+                    known,
+                    name,
+                    directory.base,
+                    skip.then_some(&mut deferred_fallback),
+                )
             } else {
                 known.narrow(name, directory.base)
             };
@@ -2046,6 +2066,9 @@ fn common_file(
         }
         ControlFlow::Continue(())
     });
+    if preferred.is_none() && deferred_fallback {
+        return common_file(directory, filter, &[], true);
+    }
     let (mut common, first_kind) = preferred.or(fallback)?;
     if common.unique && directory.fold.is_none() && directory.is_directory(&common.text, first_kind)
     {
