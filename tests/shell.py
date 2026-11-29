@@ -2823,6 +2823,27 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
             run = self.command(shell, 'exec 9<"$1"; . /dev/fd/9', "sh", path)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"<>\n", b""))
 
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin /dev/fd shares the file offset")
+    def test_sourced_group_does_not_replay_after_shared_fd_rewind(self):
+        path = self.cwd / "commands"
+        position = "\"$2\" -c 'import os; print(os.lseek(9, 0, os.SEEK_CUR))'"
+        invoke = 'exec 9<"$1"; . /dev/fd/9; ' + position
+        for footer in ("", "# footer\n", "# unterminated footer"):
+            for append in (False, True):
+                for shell in self.shells_for():
+                    source = ("{\n#" + "x" * (132 * 1024) + "\necho group-$n\n"
+                              + 'if [[ -z $n ]]; then n=1; "$2" -c \'import os; os.lseek(9, 0, 0)\'; '
+                              + ('printf \'\\necho appended\\n\' >>"$1"; ' if append else "")
+                              + "fi\n}\n" + footer)
+                    path.write_text(source)
+                    with self.subTest(shell=shell, footer=footer, append=append):
+                        result = self.command(shell, invoke, "sh", path, sys.executable)
+                        # Tonari follows appends to a named script. Bash sources its snapshot.
+                        follows_append = append and shell == TONARI
+                        expected = (b"group-\n" + (b"appended\n" if follows_append else b"")
+                                    + str(path.stat().st_size if follows_append else 0).encode() + b"\n")
+                        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
     def test_case_lookahead_preserves_alias_and_line_number(self):
         script = self.cwd / "case.sh"
         source = ("shopt -s expand_aliases\ncase x in\nx) : <<'BODY'\n"

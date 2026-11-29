@@ -64,7 +64,7 @@ pub fn stdin_script(session: &mut Session, check: bool, status: u8) -> Flow {
             reader,
             shared_offset,
             true,
-            None,
+            InputExtent::Stream,
             (status, 1),
             check,
         ),
@@ -181,14 +181,26 @@ pub fn file_script(
         };
         if let Flow::Continue(code) = flow
             && !(session.onecmd && session.source_depth == 0 && session.function_depth == 0)
-            && (end < meta.len() || reader.get_ref().metadata().is_ok_and(|m| m.len() > end))
         {
+            // A sourced command can seek through another descriptor for this
+            // open file. Only read beyond the snapshot when new bytes exist.
+            let resume = end + reader.buffer().len() as u64;
+            let extent = if reader.get_ref().metadata().is_ok_and(|m| m.len() > resume) {
+                if let Err(e) = reader.get_mut().seek(io::SeekFrom::Start(resume)) {
+                    return error(e, 1);
+                }
+                InputExtent::Stream
+            } else if !reader.buffer().is_empty() {
+                InputExtent::Buffered
+            } else {
+                return flow;
+            };
             return run(
                 session,
                 reader,
                 false,
                 false,
-                None,
+                extent,
                 (code, next_line),
                 check,
             );
@@ -206,7 +218,15 @@ pub fn file_script(
             if reader.fill_buf().is_ok_and(executable_header) {
                 return error("cannot execute binary file", 126);
             }
-            run(session, reader, false, false, file_len, (status, 1), check)
+            run(
+                session,
+                reader,
+                false,
+                false,
+                file_len.map_or(InputExtent::Stream, InputExtent::File),
+                (status, 1),
+                check,
+            )
         }
         Err(e) => error(e, 1),
     }
@@ -603,12 +623,19 @@ impl ScriptState {
     }
 }
 
+enum InputExtent {
+    Stream,
+    File(u64),
+    // The group already read all remaining bytes. Leave its shared FD alone.
+    Buffered,
+}
+
 fn run(
     session: &mut Session,
     mut reader: BufReader<PrivateFile>,
     mut shared_offset: bool,
     from_stdin: bool,
-    file_len: Option<u64>,
+    extent: InputExtent,
     start: (u8, usize),
     check: bool,
 ) -> Flow {
@@ -622,7 +649,16 @@ fn run(
     }
     loop {
         let line_start = input.len();
-        let n = match reader.read_until(b'\n', &mut input) {
+        let read = if matches!(extent, InputExtent::Buffered) {
+            let remaining = reader.buffer();
+            let n = memchr::memchr(b'\n', remaining).map_or(remaining.len(), |i| i + 1);
+            input.extend_from_slice(&remaining[..n]);
+            reader.consume(n);
+            Ok(n)
+        } else {
+            reader.read_until(b'\n', &mut input)
+        };
+        let n = match read {
             Ok(n) => n,
             Err(e) => return error(e, 1),
         };
@@ -756,7 +792,7 @@ fn run(
             // This avoids reparsing the entire old window one line at a time.
             if retry
                 && reader.buffer().len() < reader.capacity() / 2
-                && let Some(len) = file_len
+                && let InputExtent::File(len) = extent
                 && let Ok(pos) = reader.stream_position()
                 && pos.saturating_add(reader.buffer().len() as u64) < len
                 && reader.seek(io::SeekFrom::Start(pos)).is_ok()
