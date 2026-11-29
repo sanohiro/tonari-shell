@@ -4977,6 +4977,14 @@ B
             self.assertEqual((result.returncode, result.stdout), (0, b"read\n"), result.stderr)
             self.assertEqual(result.stderr.count(b"warning:"), 8, result.stderr)
 
+        for name, expected in (("hide", 0), ("sink /dev/null", 1)):
+            source = ("shopt -s expand_aliases\nalias sink=': >'; alias hide=': #'\n"
+                      + name + r" `echo \x <<END`" + "\necho read\n")
+            for shell in ((TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)):
+                result = self.command(shell, source)
+                self.assertEqual((result.returncode, result.stdout), (0, b"read\n"), result.stderr)
+                self.assertEqual(result.stderr.count(b"warning:"), expected, result.stderr)
+
     def test_heredoc_and_file_substitution(self):
         self.compare("v='two words'; cat <<EOF\n$v $(printf three)\nEOF\n"
                      "cat <<-'END'\n\t$v and `false`\n\tEND\n"

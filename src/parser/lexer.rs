@@ -623,7 +623,14 @@ pub(super) fn backquote(
                 let _prompt = (!prompt_entries.is_empty()).then(|| {
                     super::PromptScope::enter(&source, std::mem::take(&mut prompt_entries))
                 });
-                parse_final(&source)?
+                let parsed = parse_final(&source);
+                // The decoded allocation dies here. An enclosing alias can
+                // replace this whole word during its subsequent lexical pass.
+                let origin = source.as_ptr().addr();
+                here_doc::rewrite_warnings(origin..origin + source.len(), &|_| {
+                    Some(chars.as_str().as_ptr().addr())
+                });
+                parsed?
             };
             let raw = if source.is_empty() { literal } else { &source };
             let body = super::SubstitutionBody::new(body, raw, super::source_line(chars.as_str()));
