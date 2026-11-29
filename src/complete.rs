@@ -2042,8 +2042,8 @@ fn common_file(
     let mut candidate = crate::execute::Candidate::new();
     let mut marked = String::new();
     directory.visit(false, |name, kind| {
-        // Keep the ignored matches only until the first preferred match. A
-        // directory containing only ignored names still needs just one visit.
+        // Accumulate ignored matches while the prefix is cheap to compare.
+        // Once a preferred match appears it alone determines the result.
         let skip = ignored
             .iter()
             .any(|suffix| ignored_suffix(&directory.dir, name, suffix));
