@@ -324,7 +324,7 @@ impl Job {
             }
         };
         if let Some(group) = self.group {
-            if self.active() || self.stopped() {
+            if !self.complete() {
                 send(-group, self.stopped());
             }
         } else {
@@ -335,9 +335,18 @@ impl Job {
             }
         }
     }
+    #[inline(never)]
+    fn complete(&self) -> bool {
+        self.children
+            .iter()
+            .all(|p| matches!(p.state, State::Done(_)))
+    }
+
+    #[inline(never)]
     fn active(&self) -> bool {
         self.children.iter().any(|p| p.state == State::Running)
     }
+    #[inline(never)]
     fn stopped(&self) -> bool {
         self.children
             .iter()
@@ -374,6 +383,7 @@ impl Job {
         }
     }
 
+    #[inline(never)]
     fn last_pid(&self) -> Option<pid_t> {
         self.children
             .iter()
@@ -382,6 +392,7 @@ impl Job {
             .map(|p| p.pid)
     }
 
+    #[inline(never)]
     fn status(&self) -> u8 {
         for p in self.children.iter().rev() {
             match p.state {
@@ -416,12 +427,7 @@ impl Job {
             {
                 self.stopped_at = next_job_event();
             }
-            if matches!(event, ChildEvent::Exited(_) | ChildEvent::Signaled(_))
-                && self
-                    .children
-                    .iter()
-                    .all(|p| matches!(p.state, State::Done(_)))
-            {
+            if matches!(event, ChildEvent::Exited(_) | ChildEvent::Signaled(_)) && self.complete() {
                 self.completed_at = Some(generation);
             }
         }
@@ -433,7 +439,11 @@ impl Job {
         foreground_tty: bool,
     ) -> io::Result<Option<u8>> {
         let mut group = self.group;
-        while self.active() || (force && self.stopped()) {
+        while if force {
+            !self.complete()
+        } else {
+            self.active()
+        } {
             if foreground_tty && crate::traps::hanging_up() {
                 self.hangup();
                 return Ok(Some(crate::traps::signal_status(libc::SIGHUP)));
@@ -766,7 +776,7 @@ impl Jobs {
                     job.update(pid, event, next_job_event());
                 }
             }
-            let code = if job.active() || job.stopped() || !launch.defer_tty {
+            let code = if !launch.defer_tty || !job.complete() {
                 self.foreground(&mut job, false, launch.shell_modes)?
             } else {
                 job.status()
@@ -789,7 +799,7 @@ impl Jobs {
     }
     fn report_stopped(&mut self, index: usize) {
         if !self.quiet {
-            let markers = marked_jobs(self.table.iter());
+            let markers = marked_jobs(&[&self.table]);
             let job = &mut self.table[index];
             let mut out = io::stderr().lock();
             if self.tty.is_some() {
@@ -846,7 +856,7 @@ impl Jobs {
     fn remove_reported(&mut self) {
         for i in (0..self.table.len()).rev() {
             let job = &self.table[i];
-            if job.listed && !job.active() && !job.stopped() {
+            if job.listed && job.complete() {
                 let done = self.table.remove(i);
                 if !done.foreground_notice {
                     self.remember(&done);
@@ -966,7 +976,7 @@ impl Jobs {
                 if specs.is_empty() {
                     diagnostic!("disown: current: no such job");
                 } else {
-                    report_missing("disown", spec, self.table.iter());
+                    report_missing("disown", spec, &[&self.table]);
                 }
                 status = 1;
             }
@@ -1002,11 +1012,7 @@ impl Jobs {
     }
 
     pub(crate) fn awaiting_notification(&self) -> bool {
-        self.monitor
-            && self
-                .table
-                .iter()
-                .any(|job| job.active() || !job.listed || job.stopped())
+        self.monitor && self.table.iter().any(|job| !job.listed || !job.complete())
     }
 
     pub(crate) fn has_notification(&self) -> bool {
@@ -1014,7 +1020,7 @@ impl Jobs {
     }
 
     pub(crate) fn report_changes(&mut self, posix: bool) {
-        let markers = marked_jobs(self.table.iter());
+        let markers = marked_jobs(&[&self.table]);
         for job in &mut self.table {
             if !job.active() && !job.listed {
                 let state = job.display_state(posix);
@@ -1093,7 +1099,7 @@ impl Jobs {
     fn select(&self, spec: &str, pid: Option<pid_t>) -> Option<usize> {
         match spec {
             s if s == "%" || matches!(s.as_bytes(), [b'%', b'+' | b'%' | b'-', ..]) => {
-                let (current, previous) = marked_jobs(self.table.iter());
+                let (current, previous) = marked_jobs(&[&self.table]);
                 let id = if spec.starts_with("%-") {
                     previous
                 } else {

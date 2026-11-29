@@ -94,15 +94,15 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
     for spec in args {
         let send = |pid| unsafe { libc::kill(pid, sig) == 0 };
         if spec.starts_with('%') {
-            let markers = marked_jobs(jobs.all_jobs());
+            let markers = marked_jobs(&[&jobs.inherited, &jobs.table]);
             let Some(job) = list_position(jobs, spec, markers).and_then(|i| jobs.all_jobs().nth(i))
             else {
-                report_missing("kill", spec, jobs.all_jobs());
+                report_missing("kill", spec, &[&jobs.inherited, &jobs.table]);
                 status = 1;
                 continue;
             };
             let terminate = matches!(sig, libc::SIGTERM | libc::SIGHUP);
-            if !job.active() && !job.stopped() {
+            if job.complete() {
                 if let Some(group) = job.group {
                     diagnostic!(
                         "kill: ({group}) - {}",
@@ -237,7 +237,7 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
             if pid.is_some() {
                 diagnostic!("wait: `{spec}': not a pid or valid job spec");
             } else if spec.starts_with('%') {
-                report_missing("wait", spec, jobs.table.iter());
+                report_missing("wait", spec, &[&jobs.table]);
             } else {
                 diagnostic!("wait: warning: {spec}: job specification requires leading `%'");
                 diagnostic!("wait: `{spec}': not a pid or valid job spec");
@@ -265,9 +265,9 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
             if !ids.is_empty() && selected.binary_search(&job.id).is_err() {
                 continue;
             }
-            if !job.active() && !job.stopped() {
+            if job.complete() {
                 let marker = if session.interactive {
-                    job_marker(job.id, marked_jobs(jobs.table.iter()))
+                    job_marker(job.id, marked_jobs(&[&jobs.table]))
                 } else {
                     ' '
                 };
@@ -277,7 +277,7 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
                 jobs.remember(&job);
                 return (job.status(), pid);
             }
-            running |= job.active() || (force && job.stopped());
+            running |= force || job.active();
         }
         if !running {
             return (127, None);
@@ -287,7 +287,7 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
 }
 
 fn report_waited(job: &Job, pid: Option<pid_t>, interactive: bool, posix: bool, marker: char) {
-    if job.foreground_notice || job.listed || job.stopped() || job.active() {
+    if job.foreground_notice || job.listed || !job.complete() {
         return;
     }
     if interactive {
@@ -327,19 +327,18 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 .find(|job| {
                     !session.interactive
                         && !job.listed
-                        && !job.active()
-                        && !job.stopped()
+                        && job.complete()
                         && job.last_pid() == Some(pid)
                 })
                 .map(|job| (pid, job.status()))
         });
         let markers = if session.interactive {
-            marked_jobs(jobs.table.iter())
+            marked_jobs(&[&jobs.table])
         } else {
             (None, None)
         };
         for job in &mut jobs.table {
-            let done_at_entry = !job.active() && !job.stopped();
+            let done_at_entry = job.complete();
             match job.wait(mask.as_ref(), force, false) {
                 Ok(Some(code)) => return (code, None),
                 Ok(None) if job.stopped() => {
@@ -397,7 +396,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             };
             if !job.stopped() {
                 let marker = if session.interactive {
-                    job_marker(job.id, marked_jobs(jobs.table.iter()))
+                    job_marker(job.id, marked_jobs(&[&jobs.table]))
                 } else {
                     ' '
                 };
@@ -427,7 +426,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             }
         } else {
             if spec.starts_with('%') {
-                report_missing("wait", spec, jobs.table.iter());
+                report_missing("wait", spec, &[&jobs.table]);
             } else if !spec.is_empty() && spec.bytes().all(|b| b.is_ascii_digit()) {
                 diagnostic!("wait: pid {spec} is not a child of this shell");
             } else {
@@ -448,9 +447,8 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
     result
 }
 
-pub(super) fn marked_jobs<'a>(
-    jobs: impl Iterator<Item = &'a Job> + Clone,
-) -> (Option<u32>, Option<u32>) {
+pub(super) fn marked_jobs(tables: &[&[Job]]) -> (Option<u32>, Option<u32>) {
+    let jobs = tables.iter().flat_map(|table| table.iter());
     // When a stopped job terminates, reset the markers to jobs that survived
     // its reap cycle. A surviving job keeps its marker until the next reset.
     let reset = jobs
@@ -507,7 +505,9 @@ pub(super) fn job_matches(name: &str, spec: &str) -> bool {
     }
 }
 
-pub(super) fn report_missing<'a>(command: &str, spec: &str, jobs: impl Iterator<Item = &'a Job>) {
+#[cold]
+pub(super) fn report_missing(command: &str, spec: &str, tables: &[&[Job]]) {
+    let jobs = tables.iter().flat_map(|table| table.iter());
     let name = spec.strip_prefix('%').unwrap_or(spec);
     if !name.is_empty() && jobs.filter(|j| job_matches(&j.name, name)).nth(1).is_some() {
         let pattern = name.strip_prefix('?').unwrap_or(name);
@@ -568,7 +568,7 @@ pub(super) fn list_to(jobs: &mut Jobs, args: &[String], posix: bool, out: &mut d
         }
     }
     let mut status = 0;
-    let markers = marked_jobs(jobs.all_jobs());
+    let markers = marked_jobs(&[&jobs.inherited, &jobs.table]);
     let all = if args.is_empty() {
         jobs.inherited.len() + jobs.table.len()
     } else {
@@ -580,7 +580,7 @@ pub(super) fn list_to(jobs: &mut Jobs, args: &[String], posix: bool, out: &mut d
         if let Some(index) = list_position(jobs, spec, markers) {
             selected.push(index);
         } else {
-            report_missing("jobs", spec, jobs.all_jobs());
+            report_missing("jobs", spec, &[&jobs.inherited, &jobs.table]);
             status = 1;
         }
     }
@@ -669,7 +669,7 @@ pub fn dispatch(words: &[String], session: &mut Session, last: u8) -> crate::Flo
         }
         session.jobs.poll_changes(&mut session.traps);
         let all = || session.jobs.all_jobs();
-        let markers = marked_jobs(all());
+        let markers = marked_jobs(&[&session.jobs.inherited, &session.jobs.table]);
         let command = crate::parser::SimpleCommand {
             words: words
                 .map(|arg| {
@@ -732,12 +732,12 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
                     if operands.is_empty() {
                         diagnostic!("bg: current: no such job");
                     } else {
-                        report_missing("bg", spec, jobs.table.iter());
+                        report_missing("bg", spec, &[&jobs.table]);
                     }
                     status = 1;
                     continue;
                 };
-                let (current, previous) = marked_jobs(jobs.table.iter());
+                let (current, previous) = marked_jobs(&[&jobs.table]);
                 let job = &mut jobs.table[i];
                 if job.group.is_none() {
                     diagnostic!("bg: job {} started without job control", job.id);
@@ -780,7 +780,7 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
                 if args.is_empty() {
                     diagnostic!("{name}: current: no such job");
                 } else {
-                    report_missing(name, spec, jobs.table.iter());
+                    report_missing(name, spec, &[&jobs.table]);
                 }
                 return 1;
             };
