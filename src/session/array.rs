@@ -664,7 +664,11 @@ impl Session {
         if name == "PIPESTATUS" || self.live_table(&name) {
             return None;
         }
-        let join = |values: &mut dyn Iterator<Item = &str>, capacity| {
+        fn join<'a>(
+            mut values: impl Iterator<Item = &'a str>,
+            separator: &str,
+            capacity: usize,
+        ) -> String {
             let mut result = String::with_capacity(capacity);
             if let Some(first) = values.next() {
                 result.push_str(first);
@@ -674,17 +678,20 @@ impl Session {
                 }
             }
             result
-        };
+        }
         Some(
             match self.variables.get(name.as_ref())?.elements.as_deref()? {
                 Elements::Dense(values) => values.join(separator),
                 Elements::Records(records) if separator.is_empty() => records.text.clone(),
                 Elements::Records(records) => join(
-                    &mut records.values(),
+                    records.values(),
+                    separator,
                     records.text.len() + records.ends.len().saturating_sub(1) * separator.len(),
                 ),
-                Elements::Sparse(values) => join(&mut values.values().map(String::as_str), 0),
-                Elements::Associative(map) => join(&mut map.ordered().map(|(_, value)| value), 0),
+                Elements::Sparse(values) => join(values.values().map(String::as_str), separator, 0),
+                Elements::Associative(map) => {
+                    join(map.ordered().map(|(_, value)| value), separator, 0)
+                }
             },
         )
     }
