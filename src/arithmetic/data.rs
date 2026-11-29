@@ -55,7 +55,7 @@ pub(super) fn data_index_at(source: &str, vars: &mut dyn Variables, depth: u16) 
         return calculate(&value, vars, depth);
     }
     let (keys, tail) = if source.contains('[') {
-        crate::parser::arithmetic_segments(source, vars.session())
+        crate::parser::arithmetic_segments(source, |name| vars.is_associative(name))
     } else {
         crate::parser::arithmetic_word(source).map(|word| (Vec::new(), word))
     }
