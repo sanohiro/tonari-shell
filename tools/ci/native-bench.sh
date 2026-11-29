@@ -26,6 +26,14 @@ if [[ $SUITE == release-size ]]; then
         pty-history)
           python3 tools/bench_editor_input.py "$current" "$bin/$label" --runs "$runs" \
             --entries 100000 --mixed-history --case Ctrl-R --case Miss > "$out/size/$label-history.txt" ;;
+        pty-page)
+          if [[ ! -x $RUNNER_TEMP/size-env/bin/python ]]; then
+            python3 -m venv "$RUNNER_TEMP/size-env"
+            "$RUNNER_TEMP/size-env/bin/python" -m pip install pyte==0.8.2
+          fi
+          "$RUNNER_TEMP/size-env/bin/python" tools/ci/whole-editor.py --shell "before=$current" --shell "after=$bin/$label" \
+            --require before --require after --runs "$runs" --case picker-query --case picker-miss --case picker-match \
+            --case picker-cancel --output "$out/size/$label-page.jsonl" > "$out/size/$label-page.txt" ;;
         pty-picker)
           python3 tools/bench_history_fields.py "$current" "$bin/$label" --runs "$runs" \
             --entries 100000 > "$out/size/$label-picker.txt" ;;
