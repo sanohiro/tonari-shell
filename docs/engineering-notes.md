@@ -7,6 +7,14 @@ The ledger identifies each tracked path at `3bc070c`, the source or data that wa
 台帳には基準コミットの追跡パスごとに、調べた実装・データと検証範囲を記した。編集の試験ではキー入力後に次のコマンドを実行して値を確認する。ジョブ表示では引用符内のパイプと末尾のアンパサンドを保存する。一時配列は後続の右辺・関数・外部プロセスでの見え方を確かめ、成功時と失敗時の親変数も検証する。
 
 
+A compound array operand of an enabled declaration builtin is expanded and installed at its position among the arguments. A later argument can read the result before command-prefix RHS evaluation begins. For `a=1; declare -n r=a; a=5 declare -a b=($((r++)))`, the operand captures 1 and increments the caller to 2. For an external substitution with a new PATH, start with an empty command hash and then restore the caller's lookup state. A FIFO-controlled child keeps `jobs -l` observations independent of runner speed. [Regression cases](../tests/shell.py)
+
+宣言組み込みの複合配列引数は、引数列のその位置で展開して設定する。後続の引数から配列を読み取れ、接頭代入の右辺はその後に評価する。別の PATH でコマンド置換を実行するときは外側の検索キャッシュを持ち込まず、戻った後の検索も検証する。ジョブ表示の試験では FIFO を使い、子の終了タイミングで結果が変わるのを防ぐ。
+
+The release script asks Cargo for the effective target directory before locating and checking the executable. A first-time concurrent installation accepts a matching link published by the other installer. When a sample process emits half a ready marker or loses its terminal, its observer must bound the whole read, preserve the failed observation and reap its private process group. A cached default download is checked again on retry. [Release build](../tools/build-release.sh) · [Marker and process handling](../tools/bench_io.py) · [Helper regressions](../tests/compat/test_benchmark_helpers.py)
+
+配布ビルドは Cargo が解決した出力先の実行ファイルを検査する。同時に初回インストールした場合は、相手が作ったリンク先が一致すれば完了できる。計測では準備マーカーの一部だけが届いても期限を越えて待たず、途中終了の結果を保持し、試験用の子プロセスを回収する。既定のダウンロードキャッシュも再試行時にチェックサムを検証する。
+
 ## Live mapfile destinations / mapfile の代入先
 
 An inert final `mapfile` can read through its existing input descriptor. Keep command-local descriptors available for restoration when the operation can reenter the evaluator, including a callback installing an EXIT trap. Check one spare descriptor, a failing second redirect and a successful final pipeline stage separately. [Runtime regressions](../tests/review_r3_runtime.py)

@@ -9,8 +9,8 @@ pub(crate) use builtin::discard_arguments;
 use builtin::*;
 pub(crate) use builtin::{builtin_names, special_builtin};
 mod prepare;
+pub(crate) use prepare::PreparedCommand;
 use prepare::*;
-pub(crate) use prepare::{ArrayDeclaration, PreparedCommand};
 pub(crate) mod coprocess;
 pub(crate) mod fd;
 pub(crate) mod hash;
@@ -1546,10 +1546,12 @@ pub fn run_pipeline(
         pipeline
             .iter()
             .map(|cmd| {
-                cmd.location
-                    .as_ref()
-                    .map_or("command", |location| location.text())
-                    .into()
+                let source = cmd.location.as_ref().map_or("command", |loc| loc.text());
+                if cmd.pipe_stderr {
+                    format!("{source} 2>&1").into_boxed_str()
+                } else {
+                    source.into()
+                }
             })
             .collect()
     } else {

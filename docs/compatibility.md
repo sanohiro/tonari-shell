@@ -34,6 +34,14 @@ With an exported scalar `a=outer`, the command `a=4 v=$((a[2]=7)) w=${a[2]} f` g
 
 一時代入の右辺で添字に書くと、そのコマンドだけで使う配列になる。後続の右辺と関数には要素 0 と新しい要素が見え、外部コマンドの環境では同名の親変数も隠れる。GNU Bash 5.3.20 は直接の添字代入で親を配列に変更するが、名前参照経由では一時配列を使う。Tonari はどちらの書き方でも親の値と属性を保つ。現在のシェルで実行する置換による明示的な書き込みは親に残る。[Regression cases](../tests/shell.py)
 
+With positional arguments `a b` and outer `IFS=:`, the RHS in `IFS=, x="$*" /usr/bin/env` joins with a colon. With a shell function as the command, it joins with a comma. A direct `$IFS` read sees the staged comma in both cases. GNU Bash 5.3.20 can change separator state inside a single operand. For a function that prints `x`, `IFS=, x="$*${ :; }$*" f` gives `a,ba:b` in GNU and `a,ba,b` in Tonari. If a current-shell substitution explicitly sets the caller's IFS to `@`, later joins for a bare external command use `@`. Tonari still reads the command-local comma from `$IFS`. In GNU, a direct read immediately following the substitution can see `@` until the next operand, depending on whether the command is in a pipeline.
+
+外側の `IFS=:` に対する `IFS=, x="$*"` は、外部コマンドの右辺ではコロン、関数ではカンマで引数を連結する。直接読む `$IFS` には一時値が見える。何も変更しない現在シェル置換を挟むと GNU 5.3.20 は関数呼び出しでも途中から外側の区切りに戻るが、Tonari は同じ区切りを保つ。置換が外側の IFS を明示的に書き換えた場合も、一時変数の値と、連結用の外側の区切りは別々に観察できる。[Prefix tests](../tests/shell.py)
+
+A quoted declaration operand can defer its subscript arithmetic until the builtin runs. After `a=1; a=5 declare 'b[a++]=x'`, Tonari and GNU Bash 5.3.20 set `b[5]=x`. Tonari restores the caller's `a=1`; GNU leaves `a=6`. The same command-local arithmetic rule applies to temporary assignments introduced by `set -k`.
+
+引用した宣言引数の添字は組み込みの実行時に評価される。上の例では両シェルとも添字5に書き、Tonari は一時変数を復元する。GNU は算術更新を呼び出し元に残す。
+
 Within a C-locale regex, a native matcher can return the byte range of part of a UTF-8 scalar. Tonari represents captures as valid UTF-8 shell strings. Named-locale equivalence classes use the platform's matching tables. On Darwin with en_US.UTF-8, the class of a matches a, A, à and á. Linux release builds use musl, whose locale tables can differ from a glibc-linked Bash on the same system. Both implementations accept just a among those four characters under the C locale.
 
 コマンド置換内の行番号には元の物理行を使います。一時代入の算術更新はそのコマンド内で有効です。正規表現のキャプチャも有効な UTF-8 文字列として扱い、等価クラスの照合は配布先のライブラリに従います。[Language audit and comparisons](review-r3-language.md)
@@ -598,3 +606,8 @@ With the default comment prefix, Meta-# submits each physical line of a brackete
 A backslash followed by a physical newline inside double quotes continues a shell word. When both `foldgood` and a filename containing a newline after `fold` exist, completing `fold` plus that continuation and `go` selects `foldgood`. In the tested GNU Bash 5.3.20 session the filename helper retained the newline and selected the other file. Tonari keeps the original bytes when passing the input to a programmable completion callback. Vi replacement and case changes operate on whole grapheme clusters, including decomposed accents.
 
 二重引用符内でバックスラッシュに続く実改行は行継続になる。通常のファイル名補完と `complete -f` ではシェルで実行したときの単語に合わせ、補完関数には元の入力を渡す。vi 編集では結合文字を含む1書記素を置換・大文字小文字変換の単位とする。[Completion](../src/complete.rs) · [Vi editing](../src/editor/vi.rs)
+
+
+In the C locale, `select` accepts a leading vertical tab in a decimal selection and preserves the input in `REPLY`. A trailing carriage return is accepted by Tonari and GNU Bash 5.3.20. GNU Bash 5.2.21 treats that reply as an invalid selection. A full-width space or nonbreaking space makes the selection invalid on all three.
+
+C ロケールの `select` は先頭の垂直タブを許し、元の入力を `REPLY` に保存する。末尾の CR は Tonari と GNU Bash 5.3.20 で有効、GNU Bash 5.2.21 では無効だった。全角空白とノーブレークスペースはどれも無効になる。[Selection tests](../tests/shell.py)

@@ -48,6 +48,112 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_post64_staged_read_only_scalars(self):
+        source = r'''q=6; n=outer; declare -n link=n
+f() { printf '%s|%s|%s|%s|%s|%s|%s\n' "$v" "$w" "$x" "$y" "$z" "$q" "${n[2]}"; }
+n=4 v=$((n+q*2)) w="pre$n-$((v-1))" a=$((link[2]=7)) x=$((q+v)) y=$((link+1)) z="p${link[2]}" f
+printf '%s|%s|%s\n' "$n" "$q" "${v-unset}"
+n=4 expr='q++' v=$((expr)) w=$((n+1)) x=$((q=8)) y=$((q+n)) z=$n f
+printf '%s|%s|%s\n' "$n" "$q" "${v-unset}"'''
+        expected = (b'16|pre4-15|22|5|p7|6|7\nouter|6|unset\n'
+                    b'6|5|8|12|4|8|\nouter|8|unset\n')
+        for shell in self.shells_for(5):
+            run = self.command(shell, source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b''))
+
+    def test_post64_synthesized_prefix_values(self):
+        cases = [
+            (''': previous; _=temp a=$_ b="${_}x/${_[0]}/${_[*]}/${#_}/${_:1:2}" /bin/sh -c 'echo "$a|$b"' ''',
+             b'temp|tempx/temp/temp/4/em\n'),
+            ('''declare -n r=PIPESTATUS; false | true
+PIPESTATUS=42 x=$PIPESTATUS y="${PIPESTATUS}x/$r/${r[0]}/${r[*]}/${!PIPESTATUS[*]}/${#r[@]}" /bin/sh -c 'echo "$x|$y"' ''',
+             b'42|42x/42/42/42/0/1\n'),
+            ('''declare -n r=PIPESTATUS; false
+PIPESTATUS=4 v=$((r[2]=7)) x="$PIPESTATUS/${r[2]}/${r[*]}/${#r[@]}" /usr/bin/printenv x''',
+             b'4/7/4 7/2\n'),
+        ]
+        for shell in (TONARI, BASH):
+            if shell == BASH and bash_version() < (5, 3):
+                continue
+            for source, expected in cases:
+                with self.subTest(shell=shell, source=source):
+                    run = self.command(shell, source)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b''))
+
+    def test_post64_prefix_name_enumeration(self):
+        source = '''unset TNR_F1; declare TNR_F2; TNR_F3=outer
+TNR_F1=new TNR_F2=also TNR_F3=shadow u=${!TNR_F@} v="${!TNR_F*}" /bin/sh -c 'echo "$u|$v"'
+f(){ echo "$x|${!TNR_F*}"; }
+TNR_F1=temp a=${ TNR_F2=new; unset TNR_F3; } x="${!TNR_F*}" f
+TNR_F1=temp x=$(f(){ printf %s "${!TNR_F*}"; }; f) /usr/bin/printenv x
+echo "${!TNR_F*}"'''
+        for shell in (TONARI, BASH):
+            if shell == BASH and bash_version() < (5, 3):
+                continue
+            run = self.command(shell, source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0,
+                b'TNR_F3|TNR_F3\nTNR_F2|TNR_F1 TNR_F2\nTNR_F1 TNR_F2\nTNR_F2\n', b''))
+
+    def test_post64_prefix_ifs_for_explicit_reads_and_implicit_joins(self):
+        setup = 'IFS=:; set -- ax bx; a=(ax bx); f(){ echo "x=$x"; }; '
+        rhs = 'x="$IFS|$*|"${a[*]}"|${*%x}|${*:-none}"'
+        for command, sep in [('/usr/bin/env', ':'), ('env | cat', ':'),
+                             ('f', ','), ('command env', ','),
+                             ("builtin eval 'echo x=\"$x\"'", ',')]:
+            source = setup + 'IFS=, ' + rhs + ' ' + command + '; echo "next=$IFS/$*"'
+            expected = f'x=,|ax{sep}bx|ax{sep}bx|a{sep}b|ax{sep}bx'.encode()
+            for shell in (TONARI, BASH):
+                # Bash 3.2 also applies a temporary IFS before external commands.
+                if shell == BASH and bash_version() < (5, 3):
+                    continue
+                with self.subTest(shell=shell, command=command):
+                    run = self.command(shell, source)
+                    selected = [line for line in run.stdout.splitlines()
+                                if line.startswith((b'x=', b'next='))]
+                    self.assertEqual((run.returncode, selected, run.stderr),
+                                     (0, [expected, b'next=:/ax:bx'], b''))
+        for shell in (TONARI, BASH):
+            if shell == BASH and bash_version() < (5, 3):
+                continue
+            source = (setup + 'IFS=, x=$(p=1 q=${ IFS=@; } :; printf %s "$IFS|$*") '
+                      '/usr/bin/env; echo "next=$IFS/$*"')
+            run = self.command(shell, source)
+            self.assertEqual((run.returncode, run.stderr), (0, b''))
+            self.assertIn(b'x=@|ax@bx', run.stdout.splitlines())
+            self.assertEqual(run.stdout.splitlines()[-1], b'next=:/ax:bx')
+            for command, before, after in [('/usr/bin/env', ':', '@'), ('f | cat', ',', ':')]:
+                source = (setup + 'f(){ echo "x=$x"; echo "y=$y"; }; declare -n r=IFS; r=, '
+                          'x="$IFS"$*"${a[*]}"${ IFS=@; }${*:-none} '
+                          'y="$IFS|$*" ' + command + '; echo "next=$IFS/$*"')
+                result = self.command(shell, source)
+                selected = [line for line in result.stdout.splitlines()
+                            if line.startswith((b'x=', b'y=', b'next='))]
+                with self.subTest(shell=shell, command=command, current_substitution=True):
+                    joined = f'ax{before}bx'.encode()
+                    self.assertEqual((result.returncode, sorted(selected), result.stderr),
+                                     (0, sorted([b'x=,' + joined * 2 + b'ax@bx', b'y=,|ax@bx',
+                                                 f'next={after}/ax{after}bx'.encode()]), b''))
+
+    def test_post64_staged_scalar_reference_reads(self):
+        source = r'''a=outer; b=outside; declare -n r=a rr=r sub='a[2]'
+real=([0]=11 [2]=40); declare -n actual=real
+f() { printf '%s|%s|%s|%s|%s|%s|%s\n' "$v" "$w" "$x" "$y" "$z" "$a" "${a[2]}"; }
+a=4 b=8 h=$((r[2]=7)) v="p$rr/$r" w=$((rr+a)) x=$((sub+r)) y="o$actual/$((actual+1))" z=$((rr ? 6 : 1)) f
+a=5 b=8 h=$((r[2]=7)) t=${ declare -gn r=b; :; } v=$((r+2)) w="p$rr-$((r+1))" x=$((a+1)) y=$((sub+1)) z=$actual f
+printf '%s|%s|%s|%s\n' "$a" "$b" "$r" "${a[2]}"'''
+        expected = (b'p4/4|8|11|o11/12|6|4|7\n10|p8-9|6|8|11|5|7\n'
+                    b'outer|outside|outside|\n')
+        for shell in (TONARI, BASH) if bash_version() >= (5, 3) else (TONARI,):
+            with self.subTest(shell=shell):
+                run = self.command(shell, source)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b''))
+                sparse = r'''set -u; a=([2]=7); declare -n r=a
+trap 'echo after=${v-unset},${a[2]}' EXIT
+v=4 w="p$r" :'''
+                run = self.command(shell, sparse)
+                self.assertEqual((run.returncode, run.stdout), (127, b'after=unset,7\n'))
+                self.assertIn(b'r: unbound variable', run.stderr)
+
     def test_post64_staged_arithmetic_array(self):
         fn = r'''
 f() {
@@ -57,6 +163,8 @@ f() {
 '''
         for seed, outer in [('export a=old', 'declare -x a="old"'),
                             ('a=(old tail)', 'declare -a a=([0]="old" [1]="tail")'),
+                            ('declare -A a=([foo]=outer)', 'declare -A a=([foo]="outer" )'),
+                            ('declare -i a=5', 'declare -i a="5"'),
                             ('unset a', 'absent')]:
             for expr in ('a[2]=7', 'r[2]=7'):
                 with self.subTest(seed=seed, expr=expr):
@@ -107,6 +215,76 @@ declare -p a"""
         self.assertEqual((run.returncode, run.stdout, run.stderr),
                          (0, b'4|7|8|(7 8)|old\ndeclare -x a="current"\n', b''))
 
+    def test_post64_prefix_survives_caller_becoming_readonly(self):
+        source = """a=old; declare -n r=a
+f() { declare -p a; }
+a=4 v=$((r[2]=7)) final=${ readonly a=locked; } f
+declare -p a"""
+        for shell in ([TONARI, BASH] if bash_version() >= (5, 3) else [TONARI]):
+            run = self.command(shell, source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b'declare -ax a=([0]="4" [2]="7")\ndeclare -r a="locked"\n', b''))
+
+    def test_post64_prefix_integer_append(self):
+        for expr in ('a[2]=7', 'r[2]=7'):
+            source = ("a=outer; declare -n r=a; declare -i n=0; "
+                      'f(){ echo "$n:${a[2]}:$w"; }; '
+                      "a=4 v=$((" + expr + ")) n+='r[2]++' w=${a[2]} f; declare -p a")
+            run = self.command(TONARI, source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b'7:8:8\ndeclare -- a="outer"\n', b''))
+
+    def test_post64_path_cache_for_substitutions(self):
+        # Seed the hash before entering a substitution with a different PATH.
+        source = """PATH=/bin; cat </dev/null
+PATH=/missing-post64-dir v=$(cat </dev/null 2>/dev/null; echo $?) /usr/bin/printenv v
+command -v cat
+PATH=/missing-post64-dir stream=<(cat </dev/null 2>/dev/null; echo $?) read_result
+command -v cat"""
+        source = 'read_result(){ /bin/cat "$stream"; }; ' + source
+        for shell in self.shells_for(5):
+            run = self.command(shell, source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b'127\n/bin/cat\n127\n/bin/cat\n', b''))
+
+    def test_post64_declaration_operand_order(self):
+        cases = [
+            ('a=1; declare -n r=a; a=5 declare -a b=($((r++))); echo "$b:$a"',
+             b"1:2\n"),
+            ("""a=1; a=5 declare -a b=([$((a++))]="$a"); echo "${!b[*]}:${b[*]}:$a" """,
+             b"1:2:2\n"),
+            ("""i=0; p=$((i++)) declare -a b=([i++]=$((i++)) [i++]=$((i++))) c=($((i++)))
+echo "${!b[*]}:${b[*]}:$c:$i" """, b"2 3:0 1:4:6\n"),
+            ("""i=0; p=$((i++)) declare a=$((i++)) b=($((i++))) c=$((i++)) d=("$b")
+echo "$a:$b:$c:$d:$i" """, b"0:1:2:1:4\n"),
+            ("""a=old; a=temporary declare -a a=(new) b=("$a"); echo "$a:$b"
+declare -A m=([saved]=old); m=tmp declare -A n=([v]="${m[saved]}" [w]="$m")
+echo "${n[v]}:${n[w]}" """, b"new:new\nold:\n"),
+            ("""a=global; f(){ local a=(local) b=("$a"); declare -ga a=(updated) c=("$a")
+echo "$b:$c:$a"; }; f; echo "$a:$c" """, b"local:local:local\nupdated:local\n"),
+            ("""declare(){ echo "$2:$a"; }; declare -a a=(enabled)
+enable -n declare; declare -a a=(disabled); echo "$a" """,
+             b"a:enabled\na=(disabled):enabled\nenabled\n"),
+            ("""set -k; i=0; p=$((i++)) declare -a b=($((i++))) >/dev/null
+echo "$?:$i:${b-unset}" """, b"0:2:unset\n"),
+        ]
+        shells = (TONARI, BASH) if bash_version() >= (5, 3) else (TONARI,)
+        for shell in shells:
+            for script, expected in cases:
+                with self.subTest(shell=shell, script=script):
+                    proc = self.command(shell, script)
+                    self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                                     (0, expected, b""))
+            for command, expected in [
+                ('p=$((i++)) declare a=($((1/0)))', b"1:absent\n"),
+                ('p=$((1/0)) declare a=($((i++)))', b"2:1\n"),
+                ('declare a=(saved) b=$((1/0))', b"1:saved\n"),
+            ]:
+                with self.subTest(shell=shell, command=command):
+                    proc = self.command(shell, "i=1; trap 'echo \"$i:${a-absent}\"' EXIT; " + command)
+                    self.assertEqual((proc.returncode, proc.stdout), (1, expected))
+                    self.assertIn(b"division by 0", proc.stderr)
+
     def test_post64_history_limit_during_prefix_expansion(self):
         source = """set -o history; history -s keep-this-entry
 HISTSIZE=2 v=$((HISTSIZE=0)) /usr/bin/env >/dev/null
@@ -117,28 +295,42 @@ history | /usr/bin/grep keep-this-entry"""
 
     def test_post64_select_preserves_reply(self):
         source = r'''select v in first second; do printf '<%s>|%s\n' "$v" "$REPLY"; done; echo "next:$?"'''
-        data = ' +1\n\v2\r\n　1\n1\u00a0\n0\n'
-        expected = '<first>| +1\n<second>|\v2\r\n<>|　1\n<>|1\u00a0\n<>|0\n\nnext:1\n'.encode()
+        data = ' +1\n\v2\n2\r\n　1\n1\u00a0\n0\n'
         for shell in self.shells_for(5):
+            # GNU 5.2 accepts a leading vertical tab but rejects a trailing CR.
+            cr = '' if shell == BASH and bash_version() < (5, 3) else 'second'
+            expected = (f'<first>| +1\n<second>|\v2\n<{cr}>|2\r\n<>|　1\n'
+                        '<>|1\u00a0\n<>|0\n\nnext:1\n').encode()
             out = subprocess.run([shell, '-c', source], input=data.encode(), env=self.env,
                                  cwd=self.cwd, capture_output=True, timeout=5)
             self.assertEqual((out.returncode, out.stdout), (0, expected))
 
     def test_post64_job_process_labels(self):
         import re
+        os.mkfifo(self.cwd / 'gate')
+        command = "/bin/sh -c 'read x <gate'"
+        cases = [
+            (" 'left | literal'|cat", [" 'left | literal'", "cat &"]),
+            (r" one\&", [r" one\& &"]),
+            ("|&cat", [" 2>&1", "cat &"]),
+            (" 2> err|&cat", [" 2> err 2>&1", "cat &"]),
+            (" 2>&1|&cat", [" 2>&1 2>&1", "cat &"]),
+            (" 2>&1|cat", [" 2>&1", "cat &"]),
+            (" &> log|cat", [" &> log", "cat &"]),
+            ("|cat|&cat", ["", "cat 2>&1", "cat &"]),
+        ]
         for shell in self.shells_for(5):
-            script = r"""/bin/sh -c 'sleep 0.12' 'left | literal'|cat & p=$!
-jobs -l; wait "$p"; echo "wait:$?"
-/bin/sh -c 'sleep 0.12' one\& & p=$!
-jobs -l; wait "$p"; echo "wait:$?" """
-            result = self.command(shell, script)
-            output = result.stdout.decode().splitlines()
-            self.assertEqual((result.returncode, result.stderr), (0, b''))
-            self.assertEqual(len(output), 5, output)
-            self.assertRegex(output[0], r"/bin/sh -c 'sleep 0.12' 'left \| literal'$")
-            self.assertRegex(output[1], r'\d+\s+\| cat &$')
-            self.assertRegex(output[3], re.escape(r"one\& &") + '$')
-            self.assertEqual([output[2], output[4]], ['wait:0', 'wait:0'])
+            for suffix, stages in cases:
+                with self.subTest(shell=shell, suffix=suffix):
+                    script = command + suffix + ' & p=$!; jobs -l; echo go >gate; wait "$p"; echo wait:$?'
+                    result = self.command(shell, script)
+                    lines = result.stdout.decode().splitlines()
+                    self.assertEqual((result.returncode, result.stderr), (0, b''))
+                    self.assertEqual(len(lines), len(stages) + 1, lines)
+                    self.assertRegex(lines[0], r'Running\s+' + re.escape(command + stages[0]) + '$')
+                    for line, name in zip(lines[1:-1], stages[1:]):
+                        self.assertRegex(line, r'\d+\s+\| ' + re.escape(name) + '$')
+                    self.assertEqual(lines[-1], 'wait:0')
 
     def test_post64_path_reference_and_return_diagnostics(self):
         for directory in ('one', 'two'):
@@ -180,6 +372,14 @@ compgen -W 'dot dot' do'''
         os.write(fd, 'v=éb́c'.encode() + b'\x1b0ll2rXlrY\r')
         os.write(fd, b'printf "<%s>\\n" "$v"\r')
         self.read_until(fd, b'<XXY>\r\n')
+
+    def test_post64_vi_replace_after_combining_find(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"set -o vi; echo rea''dy\r")
+        self.read_until(fd, b'ready\r\n')
+        os.write(fd, 'v=lȩ́x'.encode() + b'\x1b0f' + '́'.encode() + b'rZ\r')
+        os.write(fd, b'printf "<%s>\\n" "$v"\r')
+        self.read_until(fd, b'<lZx>\r\n')
 
     def test_post64_complete_literal_backslash(self):
         (self.cwd / r'qa\beta').touch()

@@ -57,6 +57,20 @@ class BenchmarkHelpers(unittest.TestCase):
 
 
 class BenchmarkProtocols(unittest.TestCase):
+    def test_post64_bad_marker_stops_descendants(self):
+        import runpy
+        import time
+
+        sample = runpy.run_path(str(ROOT / 'tools/ci/post64.py'))['sample']
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'bad-marker.sh'
+            marker = script.with_name('leaked')
+            script.write_text('(sleep .5; echo leaked > leaked) & printf X; wait\n')
+            with self.assertRaisesRegex(RuntimeError, 'ready marker'):
+                sample('/bin/bash', script, {'PATH': '/bin:/usr/bin', 'HOME': directory})
+            time.sleep(.6)
+            self.assertFalse(marker.exists())
+
     def test_partial_ready_line_times_out_and_releases_descendant(self):
         import fcntl
         import shlex

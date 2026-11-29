@@ -1202,11 +1202,9 @@ impl Reader {
         let mut pipeline = vec![first];
         while self.has_pipe() {
             if matches!(self.tokens.pop_front(), Some(Token::PipeBoth)) {
-                pipeline
-                    .last_mut()
-                    .unwrap()
-                    .redirects
-                    .push(duplicate_stdout(self.previous_line()));
+                let stage = pipeline.last_mut().unwrap();
+                stage.pipe_stderr = true;
+                stage.redirects.push(duplicate_stdout(self.previous_line()));
             }
             loop {
                 self.newlines();

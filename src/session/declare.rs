@@ -216,9 +216,13 @@ impl Options {
         Ok(())
     }
 
-    fn parse<'a>(command: &str, mut operands: &'a [String]) -> Result<(Self, &'a [String]), ()> {
-        let readonly = command == "readonly";
-        let exporting = command == "export";
+    fn parse<'a>(
+        command: &str,
+        mut operands: &'a [String],
+        initializing: bool,
+    ) -> Result<(Self, &'a [String]), ()> {
+        let readonly = !initializing && command == "readonly";
+        let exporting = !initializing && command == "export";
         let attribute = readonly || exporting;
         let mut flags = Options {
             listing_attributes: if readonly {
@@ -245,6 +249,12 @@ impl Options {
                 break;
             }
             for c in option[1..].chars() {
+                if initializing
+                    && !(matches!(c, 'i' | 'l' | 'u' | 'c')
+                        || on && matches!(c, 'a' | 'A' | 'I' | 'g'))
+                {
+                    continue;
+                }
                 if attribute && !(matches!(c, 'a' | 'A' | 'f' | 'p') || exporting && c == 'n') {
                     diagnostic!("{command}: {option}: unsupported option");
                     return Err(());
@@ -289,6 +299,13 @@ impl Options {
                 }
             }
             operands = rest;
+        }
+        if flags.array && flags.associative {
+            if !initializing {
+                diagnostic!("{command}: -a: invalid option");
+                return Err(());
+            }
+            flags.array = false;
         }
         Ok((flags, operands))
     }
@@ -549,7 +566,7 @@ impl Session {
         &mut self,
         command: &str,
         operands: &[String],
-        arrays: &[crate::execute::ArrayDeclaration],
+        array: Option<(bool, &super::array::ArrayItems)>,
         previous_status: u8,
         bindings: &mut super::Bindings,
     ) -> crate::execute::Flow {
@@ -558,12 +575,19 @@ impl Session {
         let exporting = command == "export";
         let attribute = readonly || exporting;
         let local = command == "local";
-        if local && self.function_depth == 0 {
+        // Syntactic compound operands are initialized during word expansion.
+        // The later builtin invocation applies the remaining flags to bare names.
+        if local && self.function_depth == 0 && array.is_none() {
             diagnostic!("local: can only be used in a function");
             return crate::execute::Flow::Continue(1);
         }
-        let Ok((flags, operands)) = Options::parse(command, operands) else {
+        let Ok((flags, operands)) = Options::parse(command, operands, array.is_some()) else {
             return crate::Flow::Continue(2);
+        };
+        let operands = if array.is_some() {
+            &operands[operands.len() - 1..]
+        } else {
+            operands
         };
         if flags.functions {
             return declare_functions(self, command, operands, &flags, readonly);
@@ -580,14 +604,11 @@ impl Session {
                 .variables
                 .reserve(operands.len().saturating_sub(scope.variables.len()));
         }
-        let first_operand = total_args - operands.len() + 1;
-        let mut arrays = arrays.iter().peekable();
-        for (index, arg) in operands.iter().enumerate() {
+        for arg in operands {
             if local && arg == "-" {
                 self.save_local_options();
                 continue;
             }
-            let array = arrays.next_if(|a| a.operand == index + first_operand);
             let (name, value, append) = declaration_operand(arg);
             let assigns = !attribute || value.is_some() || array.is_some();
             let base = super::array::subscript(name).map_or(name, |(base, _)| base);
@@ -659,7 +680,10 @@ impl Session {
             if name == "PATH" && assigns {
                 self.hashes.clear();
             }
-            if self.protected_array(name) && (local || value.is_some() || array.is_some()) {
+            if self.protected_array(name) && array.is_some() {
+                continue;
+            }
+            if self.protected_array(name) && (local || value.is_some()) {
                 diagnostic!("{command}: {name}: variable may not be assigned a value");
                 status = 1;
                 continue;
@@ -864,7 +888,7 @@ impl Session {
                     self.store_variable(name, var.clone(), false);
                 }
             }
-            let mut initializer_error = array.and_then(|d| d.items.initializer_error());
+            let mut initializer_error = array.and_then(|(_, items)| items.initializer_error());
             if let Some(text) = value
                 && (target.is_none() || flags.array || flags.associative)
                 && array.is_none()
@@ -937,8 +961,8 @@ impl Session {
             } else if let Some(on) = flags.exported {
                 var.exported = on;
             }
-            if let Some(d) = array
-                && let Err(e) = self.array_items(name, flags.global, &mut var, d.append, &d.items)
+            if let Some((append, items)) = array
+                && let Err(e) = self.array_items(name, flags.global, &mut var, append, items)
             {
                 self.store_declaration(name, var, flags.global);
                 diagnostic!("{command}: {name}: {e}");
@@ -1156,7 +1180,7 @@ mod tests {
                 s.declare(
                     "local",
                     &[format!("x={inner}")],
-                    &[],
+                    None,
                     0,
                     &mut Default::default()
                 ),
@@ -1167,7 +1191,7 @@ mod tests {
             s.declare(
                 "declare",
                 &["-g".into(), "x+=d".into()],
-                &[],
+                None,
                 0,
                 &mut Default::default()
             ),

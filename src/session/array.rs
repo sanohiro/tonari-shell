@@ -27,6 +27,14 @@ impl PrefixArrays {
         self.0.iter().map(|(name, _)| name.as_str())
     }
 
+    // An array without element zero must remain distinct from a pending scalar.
+    pub(crate) fn scalar(&self, name: &str) -> Option<Option<&str>> {
+        self.0
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, elements)| elements.get(&0))
+    }
+
     pub(crate) fn set_scalar(&mut self, name: &str, value: &str) {
         if let Some((_, elements)) = self.0.iter_mut().find(|(key, _)| key == name) {
             Rc::make_mut(elements).insert(0, value.to_owned());
@@ -445,7 +453,7 @@ impl Session {
     }
 
     pub(crate) fn indices(&self, name: &str) -> Vec<i64> {
-        if name == "PIPESTATUS" {
+        if self.live_pipeline_status(name) {
             let len = usize::from(self.pipe_status.first.is_some()) + self.pipe_status.rest.len();
             return (0..len as i64).collect();
         }
@@ -479,7 +487,7 @@ impl Session {
     }
 
     pub(crate) fn element(&self, name: &str, index: i64) -> Option<String> {
-        if name == "PIPESTATUS" {
+        if self.live_pipeline_status(name) {
             return self
                 .pipe_status
                 .first
@@ -551,7 +559,7 @@ impl Session {
     }
 
     pub(crate) fn stored_array(&self, name: &str) -> bool {
-        name != "PIPESTATUS"
+        !self.live_pipeline_status(name)
             && self
                 .variables
                 .get(name)
@@ -629,7 +637,7 @@ impl Session {
                 self.hashes.items().count()
             });
         }
-        if name == "PIPESTATUS" {
+        if self.live_pipeline_status(name) {
             return None;
         }
         match self.variables.get(name)?.elements.as_deref()? {
@@ -679,7 +687,7 @@ impl Session {
         let resolved = self.reference_name(name).ok()?;
         let name = resolved.as_ref();
         let variable = self.variables.get(name)?;
-        if variable.dynamic || name == "PIPESTATUS" {
+        if variable.dynamic || self.live_pipeline_status(name) {
             return None;
         }
         let elements = variable.elements.as_deref()?;
@@ -708,7 +716,7 @@ impl Session {
 
     pub(crate) fn join_array(&self, name: &str, separator: &str) -> Option<String> {
         let name = self.reference_name(name).ok()?;
-        if name == "PIPESTATUS" || self.live_table(&name) {
+        if self.live_pipeline_status(&name) || self.live_table(&name) {
             return None;
         }
         let join = |values: &mut dyn Iterator<Item = &str>, capacity| {
@@ -740,7 +748,8 @@ impl Session {
         let Ok(resolved) = self.reference_name(name) else {
             return false;
         };
-        resolved != "PIPESTATUS" && self.append_resolved_fields(&resolved, keys, fields)
+        !self.live_pipeline_status(&resolved)
+            && self.append_resolved_fields(&resolved, keys, fields)
     }
 
     fn append_resolved_fields(&self, name: &str, keys: bool, fields: &mut Vec<String>) -> bool {
@@ -1394,7 +1403,7 @@ impl Session {
                 None => v.value.as_ref().map(|_| 0),
             };
         }
-        let count = if name == "PIPESTATUS" {
+        let count = if self.live_pipeline_status(name) {
             usize::from(self.pipe_status.first.is_some()) + self.pipe_status.rest.len()
         } else {
             self.implicit_indices_len(name)
@@ -1529,7 +1538,7 @@ mod tests {
             shell.declare(
                 "local",
                 &["-a".into(), "a".into()],
-                &[],
+                None,
                 0,
                 &mut Default::default()
             ),

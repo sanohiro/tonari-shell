@@ -262,14 +262,14 @@ pub(super) fn eval_builtin(
             &mut cmd.assignments,
             matches!(builtin, Builtin::Eval | Builtin::Source),
         );
+        cmd.prefix_arrays.install(session);
     }
     let has_prefix = !cmd.assignments.is_empty();
     let mut bindings = if has_prefix {
-        session.bind(&cmd.assignments)
+        session.bind_command(&cmd.assignments, &cmd.prefix_arrays)
     } else {
         Default::default()
     };
-    cmd.prefix_arrays.install(session);
     let args = cmd.words.get(1..).unwrap_or_default();
     let scope_prefix =
         has_prefix && matches!(builtin, Builtin::Eval | Builtin::Source | Builtin::Unset);
@@ -414,13 +414,7 @@ pub(super) fn eval_builtin(
         Builtin::Getopts => session.getopts(args, &mut bindings),
         Builtin::Let => crate::arithmetic::let_builtin(args, session),
         Builtin::Shift => Flow::Continue(session.shift(args)),
-        Builtin::Declare => session.declare(
-            &cmd.words[0],
-            args,
-            &cmd.array_declarations,
-            last_status,
-            &mut bindings,
-        ),
+        Builtin::Declare => session.declare(&cmd.words[0], args, None, last_status, &mut bindings),
         Builtin::Echo => Flow::Continue(crate::builtins::echo(args, session)),
         Builtin::Test => Flow::Continue(crate::builtins::test(&cmd.words, session)),
         Builtin::LoopControl => {
@@ -472,20 +466,9 @@ pub(super) fn eval_builtin(
                 .take_while(|s| crate::builtins::flags::cluster(s))
                 .any(|s| s.contains(['a', 'A']))
             {
-                session.declare(
-                    "export",
-                    args,
-                    &cmd.array_declarations,
-                    last_status,
-                    &mut bindings,
-                )
+                session.declare("export", args, None, last_status, &mut bindings)
             } else {
-                match session.export(args, &mut bindings) {
-                    Flow::Continue(status) => {
-                        Flow::Continue(apply_array_declarations(cmd, status, session))
-                    }
-                    flow => flow,
-                }
+                session.export(args, &mut bindings)
             }
         }
         Builtin::Unset => session.unset(args, &cmd.expanded_subscripts),
@@ -708,25 +691,6 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
     } else {
         Flow::Continue(status)
     }
-}
-
-fn apply_array_declarations(cmd: &mut PreparedCommand, status: u8, session: &mut Session) -> u8 {
-    if status != 0 || cmd.array_declarations.is_empty() {
-        return status;
-    }
-    let global = cmd
-        .words
-        .iter()
-        .skip(1)
-        .take_while(|a| crate::builtins::flags::cluster(a))
-        .any(|a| a.contains('g'));
-    for d in cmd.array_declarations.drain(..) {
-        if let Err(e) = session.assign_array(&d.name, d.append, d.items, global) {
-            diagnostic!("{}: {e}", cmd.words[0]);
-            return 1;
-        }
-    }
-    0
 }
 
 // Only these forms produce bytes without changing shell variables, reading a
@@ -1011,8 +975,7 @@ fn run_redirected_builtin(
         && writer.as_raw_fd() > 2
     {
         drop((reader, writer));
-        let bindings = session.bind(&cmd.assignments);
-        cmd.prefix_arrays.install(session);
+        let bindings = session.bind_command(&cmd.assignments, &cmd.prefix_arrays);
         let result = input.run(session, &cmd.words[0], last_status);
         session.restore(bindings);
         return Ok(result);

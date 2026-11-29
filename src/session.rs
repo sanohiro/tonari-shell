@@ -395,6 +395,7 @@ pub struct Session {
     inherited_names: std::cell::OnceCell<Rc<Vec<String>>>,
     listed_environment: std::cell::OnceCell<Rc<HashMap<OsString, OsString>>>,
     inherited_path: std::cell::OnceCell<OsString>,
+    pub(crate) prefix_ifs: Option<Rc<str>>,
     dynamic: dynamic::Dynamic,
     groups_unset: bool,
     funcname_unset: bool,
@@ -504,6 +505,7 @@ pub struct Session {
 #[derive(Clone, Default)]
 pub struct Bindings {
     variables: HashMap<String, Option<Variable>>,
+    prefix_ifs: Option<Rc<str>>,
     opt_offset: Option<usize>,
     temporary: bool,
     set_options: Option<u32>,
@@ -963,6 +965,9 @@ impl Session {
     }
 
     pub(crate) fn ifs(&self) -> Cow<'_, str> {
+        if let Some(ifs) = &self.prefix_ifs {
+            return Cow::Borrowed(ifs);
+        }
         self.scalar_setting("IFS")
             .unwrap_or(Cow::Borrowed(crate::word::DEFAULT_IFS))
     }
@@ -1045,8 +1050,18 @@ impl Session {
         }
     }
 
+    fn expanding_prefix(&self, name: &str) -> bool {
+        self.variables
+            .get(name)
+            .is_some_and(|v| v.origin == BindingOrigin::ExpandingPrefix)
+    }
+
+    fn live_pipeline_status(&self, name: &str) -> bool {
+        name == "PIPESTATUS" && !self.expanding_prefix(name)
+    }
+
     pub fn get(&self, name: &str) -> Option<String> {
-        if name == "_" {
+        if name == "_" && !self.expanding_prefix(name) {
             return self
                 .last_argument
                 .clone()
@@ -1099,7 +1114,7 @@ impl Session {
         if matches!(name, "BASHOPTS" | "SHELLOPTS") {
             return Some(self.option_list(name == "SHELLOPTS"));
         }
-        if name == "PIPESTATUS" || self.live_dirstack(name) {
+        if self.live_pipeline_status(name) || self.live_dirstack(name) {
             return self.element(name, 0);
         }
         if let Some(var) = self.variables.get(name) {
@@ -1282,12 +1297,19 @@ impl Session {
                 | "BASH_ARGC"
                 | "BASH_ARGV"
                 | "BASH_XTRACEFD"
+                | "IFS"
                 | "HISTSIZE"
                 | "HISTFILESIZE"
                 | "OPTIND"
                 | "PATH"
                 | "PIPESTATUS"
         ) && BindingSetting::named(name).is_none()
+    }
+
+    pub(crate) fn plain_prefix_operand(name: &str) -> bool {
+        !matches!(name, "_" | "BASHOPTS" | "SHELLOPTS")
+            && !Self::builtin_array_parameter(name)
+            && Self::ordinary_assignment(name)
     }
 
     pub(crate) fn capture_local(&self, name: &str) -> bool {
@@ -1355,6 +1377,7 @@ impl Session {
 
     fn apply_variable_effects(&mut self, name: &str, value: &str) {
         match name {
+            "IFS" => self.prefix_ifs = None,
             "HISTSIZE" | "HISTFILESIZE" => self.apply_history_limit(name, value),
             "OPTIND" => self.opt_offset = 0,
             "BASH_XTRACEFD"
@@ -1368,6 +1391,9 @@ impl Session {
     }
 
     fn refresh_binding_setting(&mut self, name: &str) {
+        if name == "IFS" {
+            self.prefix_ifs = None;
+        }
         if let Some(setting) = BindingSetting::named(name) {
             setting.refresh(self, name);
         }
@@ -1596,7 +1622,7 @@ impl Session {
     }
 
     pub(crate) fn stored_scalar(&self, name: &str) -> Option<&str> {
-        if name == "_" {
+        if name == "_" && !self.expanding_prefix(name) {
             return self.last_argument.as_deref();
         }
         if matches!(name, "BASHPID" | "BASHOPTS" | "SHELLOPTS" | "PIPESTATUS") {
@@ -1616,6 +1642,14 @@ impl Session {
     // A scalar reference chain can be followed through borrowed table entries.
     // Indexed targets and virtual variables still use the general resolver.
     fn scalar_reference_target(&self, name: &str) -> Option<&str> {
+        self.scalar_reference_target_if(name, |_| true)
+    }
+
+    pub(crate) fn scalar_reference_target_if(
+        &self,
+        name: &str,
+        visible: impl Fn(&str) -> bool,
+    ) -> Option<&str> {
         let mut target = self.variables.get(name)?.value.as_deref()?;
         for _ in 1..NAMEREF_LIMIT {
             if !is_identifier(target) {
@@ -1624,6 +1658,9 @@ impl Session {
             let Some(var) = self.variables.get(target).filter(|v| v.nameref) else {
                 return Some(target);
             };
+            if !visible(target) {
+                return None;
+            }
             target = var.value.as_deref()?;
         }
         None
@@ -1816,9 +1853,26 @@ impl Session {
     }
 
     pub fn bind(&mut self, assignments: &[(String, String)]) -> Bindings {
+        self.bind_variables(assignments, false)
+    }
+
+    pub(crate) fn bind_command(
+        &mut self,
+        assignments: &[(String, String)],
+        arrays: &array::PrefixArrays,
+    ) -> Bindings {
+        // Preparation checked each operand when it was encountered. A later
+        // current-shell substitution can make the caller's binding readonly.
+        // The already accepted prefix still shadows it for this command.
+        let saved = self.bind_variables(assignments, true);
+        arrays.install(self);
+        saved
+    }
+
+    fn bind_variables(&mut self, assignments: &[(String, String)], prepared: bool) -> Bindings {
         let mut saved = Bindings::default();
         for (name, value) in assignments {
-            if self.readonly(name) {
+            if !prepared && self.readonly(name) {
                 continue;
             }
             if name == "POSIXLY_CORRECT" && saved.posix_settings.is_none() {
@@ -1832,6 +1886,9 @@ impl Session {
             }
             if name == "OPTIND" {
                 saved.opt_offset.get_or_insert(self.opt_offset);
+            }
+            if name == "IFS" && saved.prefix_ifs.is_none() {
+                saved.prefix_ifs = self.prefix_ifs.take();
             }
             self.apply_variable_effects(name, value);
             if let Some(setting) = BindingSetting::named(name) {
@@ -1877,16 +1934,39 @@ impl Session {
 
     // A substitution executes shell commands with the staged variables. Its
     // own assignments use the ordinary command-prefix rules.
-    pub(crate) fn prefix_substitution(&mut self, saved: &Bindings, entering: bool) {
-        for name in saved.variables.keys() {
-            if let Some(var) = self.variables.get_mut(name) {
-                var.origin = if entering {
-                    BindingOrigin::CommandPrefix
-                } else {
-                    BindingOrigin::ExpandingPrefix
-                };
+    pub(crate) fn prefix_substitution<T>(
+        &mut self,
+        saved: Option<&Bindings>,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let Some(saved) = saved else { return run(self) };
+        let changes_path = saved.variables.contains_key("PATH")
+            || self.is_nameref("PATH")
+                && self
+                    .scalar_reference_target("PATH")
+                    .is_some_and(|name| saved.variables.contains_key(name));
+        // A cached command belongs to the caller's PATH. The child gets an
+        // empty table with the same hashall option, including on capture paths
+        // that can run an inert operation without forking.
+        let hashes = changes_path.then(|| {
+            let previous = std::mem::take(&mut self.hashes);
+            self.hashes.enabled = previous.enabled;
+            previous
+        });
+        let set_origin = |session: &mut Self, origin| {
+            for name in saved.variables.keys() {
+                if let Some(var) = session.variables.get_mut(name) {
+                    var.origin = origin;
+                }
             }
+        };
+        set_origin(self, BindingOrigin::CommandPrefix);
+        let result = run(self);
+        set_origin(self, BindingOrigin::ExpandingPrefix);
+        if let Some(previous) = hashes {
+            self.hashes = previous;
         }
+        result
     }
 
     pub(crate) fn exchange_prefix(&mut self, saved: &mut Bindings) {
@@ -1899,6 +1979,9 @@ impl Session {
     }
 
     pub fn restore(&mut self, bindings: Bindings) {
+        if bindings.prefix_ifs.is_some() {
+            self.prefix_ifs = bindings.prefix_ifs;
+        }
         if let Some(offset) = bindings.opt_offset {
             self.opt_offset = offset;
         }
@@ -2108,7 +2191,7 @@ impl Session {
             self.declare(
                 "local",
                 &["REPLY".into()],
-                &[],
+                None,
                 last,
                 &mut Bindings::default(),
             );
@@ -2157,7 +2240,7 @@ mod tests {
             session.declare(
                 "local",
                 &[format!("{key}=local")],
-                &[],
+                None,
                 0,
                 &mut Default::default()
             ),

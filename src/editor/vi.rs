@@ -74,7 +74,16 @@ fn replace_chars(
     session: &Session,
     undo: &mut Undo,
 ) {
-    let start = *cursor;
+    // A scalar find motion may stop on a combining character inside a cluster.
+    let mut point = unicode_segmentation::GraphemeCursor::new(*cursor, text.len(), true);
+    let start = if point.is_boundary(text, 0).expect("complete edit buffer") {
+        *cursor
+    } else {
+        point
+            .prev_boundary(text, 0)
+            .expect("complete edit buffer")
+            .unwrap_or(0)
+    };
     let mut end = start;
     let mut count = 0;
     for cluster in text[start..].graphemes(true).take(repeat) {

@@ -1,7 +1,5 @@
 # Startup and execution / 起動と実行性能
 
-<a id="mapfile-destinations"></a>
-
 ## Post-64 history, prefix expansion and editor measurements / 履歴・一時代入・編集の計測
 
 November 30, 2026. Native Apple M1, arm64 Darwin, shipping release builds and GNU Bash 5.3.20. Each shell opened the same script, signalled readiness, then read a start byte. The driver checks stdout, stderr, exit status and the history entry or caller state for each sample. It rotates the shell order, discards one warmup and reports elapsed milliseconds. Reproduce with `python3 tools/ci/post64.py BASE CANDIDATE BASH --runs 11`. [Driver](../tools/ci/post64.py)
@@ -18,10 +16,20 @@ A separate 25-sample interleaved run compared the first working implementation w
 
 Apple M1 の配布設定でシェルの準備完了後から測った。8,192空行で履歴を整形する中央値は17.272 msから1.910 msになった。空行を1行ずつ処理するたびに次の単語まで走査していた実装を改め、各区間を一度だけ先読みする。一時配列対応の初回版では単純なスカラー読み出しも遅くなった。直前の一時値を直接読める経路を使い、同時比較の2,000回で2.959 msから2.386 msに短縮した。配列を変更する経路では関数内の値と呼び出し元の値を両方確認した。
 
+Full-diff review found a different cost when ten calls each had 256 computed prefixes. At `e73cc20` each operand rebuilt the preceding variable bindings. On Apple M1 the median was 37.78 ms for constant arithmetic, against 1.73 ms with proven read-only expressions reading the pending scalars directly and 2.56 ms for Bash. With an array promotion preceding a chain of 256 ordinary decimal reads, medians were 39.47, 2.02 and 3.07 ms. The driver includes sizes 64, 128 and 256 with literal controls. Recursive arithmetic and subscript writes require a mutable view.
+
+一つの呼び出しに多数の一時値を渡す場合は、右辺ごとに先行する変数をすべて退避するコストも生じた。256個の定数式を使う関数を10回呼ぶ試験で、中央値は37.78 msから1.73 msになった。書き込みのない式は先行値を直接参照し、再帰的に解釈する算術変数や添字への代入には変更可能な一時変数を使う。
+
+A subsequent nine-trial comparison included repeated reads through a simple nameref to element zero of a promoted prefix. Across ten calls with 256 prefixes, keeping only the referenced scalar values reduced the median from 40.59 to 3.66 ms, with GNU Bash at 3.14 ms. A mixed two-link reference, text and arithmetic workload took 9.72 ms against Bash at 5.42 ms. Each sample checks the visible value and the next caller operation.
+
+昇格した配列の要素0を名前参照経由で繰り返し読んだ場合も、必要な値だけを一時的に保持すると40.59 msから3.66 msに短縮できた。2段の名前参照・文字列・算術を混ぜた場合は9.72 msで、同じ条件の Bash は5.42 msだった。
+
 The earlier compatibility timings for last-argument editing, line undo and prefix-history arrows ran a shared alias dialogue. Use a fresh run of the corrected named operations for those rows. A reference-version difference is identified separately in matrix reports. Native PR measurements retain raw key-to-visible samples, including p95, p99 and maximum. [PR #65 measurements](https://github.com/sanohiro/tonari-shell/pull/65)
 
 従来の対話計測のうち、最後の引数の挿入、行の取り消し、履歴の前方一致の3項目は別の操作を測っていた。修正後は各項目の実際の操作を呼び、参照 Bash の版による差も明示する。両 OS の入力遅延は PR の実測結果に掲載する。
 
+
+<a id="mapfile-destinations"></a>
 
 ## Mapfile callbacks and directory stack writes / mapfile の書き込み先
 
