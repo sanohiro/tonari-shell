@@ -319,14 +319,18 @@ const INDIRECT_BYTE_SORT_NAMES: usize = 16_384;
 
 pub(super) fn append(mut paths: Vec<String>, fields: &mut Vec<String>, collation: Collation) {
     if collation != Collation::Current && (32..=16384).contains(&paths.len()) {
-        let bytes = paths.iter().map(|p| p.len() + 1).sum::<usize>();
-        if bytes <= MAX_CACHED_NAME_BYTES {
-            PREVIOUS.with_borrow_mut(|previous| {
-                if !previous.matches(&paths, collation) {
-                    previous.update(&mut paths, collation, bytes);
+        let used = PREVIOUS.with_borrow_mut(|previous| {
+            if !previous.matches(&paths, collation) {
+                let bytes = paths.iter().map(|p| p.len() + 1).sum();
+                if bytes > MAX_CACHED_NAME_BYTES {
+                    return false;
                 }
-                append_in_order(&mut paths, fields, &previous.indices);
-            });
+                previous.update(&mut paths, collation, bytes);
+            }
+            append_in_order(&mut paths, fields, &previous.indices);
+            true
+        });
+        if used {
             return;
         }
     }
