@@ -996,7 +996,15 @@ pub fn text(
                     &source.as_bytes()[end..limit],
                     limit == source.len(),
                     session.reads_aliases(),
-                    |size| parse(session, &source[start..end + size], false),
+                    |size| {
+                        let unit = &source[start..end + size];
+                        if session.reads_aliases() {
+                            parser::compound_source(unit, session, base_line)
+                                .map(eval::Program::Fresh)
+                        } else {
+                            parse(session, unit, false)
+                        }
+                    },
                 )
             }) {
                 Ok((program, consumed, extra_lines)) => {

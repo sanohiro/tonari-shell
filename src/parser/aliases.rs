@@ -388,6 +388,11 @@ impl Reader {
         value: &str,
         nested: Aliases,
     ) -> Result<(), Error> {
+        // Joining an unfinished alias lexes a replacement source. Its offsets
+        // are no longer physical positions in a speculative buffered read.
+        if self.single_read {
+            return Err(Error::Invalid("joined alias needs an ordinary read"));
+        }
         let index = self.position();
         let count = index + self.tokens.len();
         let span = |i| {

@@ -396,7 +396,11 @@ pub(super) fn interactive_loop(
                     let mut unit = String::with_capacity(text.len() + size);
                     unit.push_str(text);
                     unit.push_str(extra);
-                    parser::session_source(&unit, false, session)
+                    if session.reads_aliases() {
+                        parser::compound_source(&unit, session, 1)
+                    } else {
+                        parser::session_source(&unit, false, session)
+                    }
                 };
                 match input::buffered_compound(
                     text,
