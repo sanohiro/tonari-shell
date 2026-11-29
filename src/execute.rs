@@ -709,7 +709,7 @@ fn fork_stage(
     // GNU pipeline and asynchronous stages keep them for the terminating action.
     let scoped = (session.posix || !launch.background && input.is_none() && output.is_none())
         && !cmd.redirects.is_empty()
-        && builtin.is_some_and(|b| can_install_trap(b, cmd));
+        && builtin.is_some_and(|b| can_install_trap(b, cmd, session));
     if let Some((dest, fd)) = opened {
         setup.push(Action::Dup(fd.as_raw_fd(), dest, None));
         setup.extend(cmd.redirects.iter().skip(1).map(action));

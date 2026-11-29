@@ -1405,6 +1405,7 @@ impl Session {
                 && let Some(i) = self.dir_stack.len().checked_sub(index as usize)
             {
                 self.dir_stack[i] = value;
+                self.dynamic.observe_dirstack();
             }
             return;
         }

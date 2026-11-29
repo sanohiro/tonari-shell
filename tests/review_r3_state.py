@@ -243,9 +243,11 @@ def main():
         assert (assoc.returncode, assoc.stdout) == (0, b"1\nnext\nkeep:1\n"), assoc
         assert b"not an indexed array" in assoc.stderr, assoc
         # set and dirs should report the same saved directory immediately after mapfile.
-        stack = execute(current, """cd /; pushd -n saved >/dev/null
-            mapfile -O1 -t DIRSTACK <<< row; set | grep '^DIRSTACK='; dirs +1""")
-        assert (stack.returncode, stack.stdout) == (0, b'DIRSTACK=([0]="/" [1]="row")\nrow\n'), stack
+        for call in ("mapfile -O1 -t DIRSTACK", "mapfile -O1 -tc1 -C retarget ref"):
+            stack = execute(current, f"""cd /; pushd -n saved >/dev/null; declare -n ref=ordinary
+                retarget() {{ declare -gn ref=DIRSTACK; }}
+                {call} <<< row; set | grep '^DIRSTACK='; dirs +1""")
+            assert (stack.returncode, stack.stdout) == (0, b'DIRSTACK=([0]="/" [1]="row")\nrow\n'), stack
         (root / "bad-rows").write_bytes(b"updated\nunused\n\xff\n")
         prefix = execute(current, """pushd -n saved >/dev/null
             mapfile -O1 -t DIRSTACK < bad-rows; echo "$?"; dirs +1""")

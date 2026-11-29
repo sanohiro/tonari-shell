@@ -97,6 +97,8 @@ Both counted calendar conversions in the historical process. At 16/32/64 rows th
 
 The independent follow-up checked two sibling routes. With a named descriptor in a terminating GNU-mode pipeline stage, the stage owns stdout until its EXIT trap completes. With a final foreground builtin, the callback writes through the command's redirection and its EXIT trap writes to the restored stdout. The regression checks both output streams and the files. A separate control filled `GLOBIGNORE[0]` via full and bounded reads and inspected the next glob. Tonari now applies its effective-binding rule to both. Bash 5.3.20 can still filter a filename after `mapfile` has emptied the filter array. In the separate blocked-read control both shells kept the original receiver after a signal trap retargeted a nameref. [Redirection tests](../tests/review_r3_runtime.py) · [Array state tests](../tests/review_r3_state.py)
 
+The diff review supplied two controls for the fixes. A callback can select the live directory stack after the reader starts. An immediate `set` and `dirs +1` must agree on the saved value. With one spare descriptor, saving stdout must still leave a bulk reader able to read from the command's existing stdin. The fix removes a duplicate and close from callback-free bulk reads. [Runtime regressions](../tests/review_r3_runtime.py) · [Directory stack witnesses](../tests/review_r3_state.py)
+
 | Reviewer | Elapsed | Input tokens (cached included) | Cached input | Output tokens |
 | --- | ---: | ---: | ---: | ---: |
 | Previous skill | 253 s | 1,119,488 | 1,071,872 | 7,033 |

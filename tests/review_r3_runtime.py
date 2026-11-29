@@ -151,6 +151,21 @@ cb(){ echo row; trap 'echo closed; { echo open >&"$side"; } 2>/dev/null || :' EX
                     self.assertEqual(result.stdout, b"" if in_file else b"closed\n")
                     self.assertEqual((self.cwd / "out").read_bytes(), b"closed\n" if in_file else b"")
 
+    def test_final_mapfile_with_one_spare_fd(self):
+        result = subprocess.run([SHELL, "--noprofile", "--norc", "-c", "ulimit -n 4; mapfile -t a 1>&2"],
+                                input=b"one\n", cwd=self.cwd, env=self.env, capture_output=True, timeout=4)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+        gnu = subprocess.check_output([SHELL, "--version"]).startswith(b"GNU bash")
+        for reader in ("mapfile -t", "readarray -n1 -t"):
+            (self.cwd / "out").write_bytes(b"previous\n")
+            result = subprocess.run([SHELL, "--noprofile", "--norc", "-c", f"ulimit -n 4; {reader} a >out"],
+                                    input=b"one\n", cwd=self.cwd, env=self.env, capture_output=True, timeout=4)
+            self.assertEqual((self.cwd / "out").read_bytes(), b"", reader)
+            # GNU opens the file before attempting to save stdout. Tonari's
+            # inert final command can complete the read with this one spare fd.
+            if not gnu:
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""), reader)
+
     def test_subshell_diagnostic_routing(self):
         one = self.run_shell('(: "${absent?one  two}")', posix=True)
         piped = self.run_shell('(: "${absent?one  two}") 2>&1 | cat', posix=True)
@@ -162,6 +177,37 @@ cb(){ echo row; trap 'echo closed; { echo open >&"$side"; } 2>/dev/null || :' EX
     def test_missing_hook_exit(self):
         src = "command_not_found_handle(){ trap 'echo closed' EXIT; echo missing; return 17; }; r3_absent; echo $?"
         self.assertEqual(self.run_shell(src), (0, b"missing\n17\n", b""))
+
+    def test_stage_partial_redirect_failure(self):
+        reference = subprocess.check_output([SHELL, "--version"], env=self.env).startswith(b"GNU bash")
+        setup = """shopt -s varredir_close
+check(){ echo ran >events; { echo ordinary >&8; } 2>/dev/null || :; { echo named >&"$side"; } 2>/dev/null || :; }
+"""
+        redirects = "8>ordinary {side}>named"
+        failed = '>"${ trap check EXIT; echo missing/file; }"'
+        events = self.cwd / "events"
+        for posix in (False, True):
+            # Tonari preserves an existing stage action and its POSIX command scope.
+            for source, ran, status, stdout in [
+                (f": | : {redirects} {failed}", posix and not reference, 1, b""),
+                (f': | : "${{ trap check EXIT; }}" {redirects} >missing/file', not reference, 1, b""),
+                (f"true {redirects} {failed}; echo next", True, 0, b"next\n"),
+            ]:
+                with self.subTest(posix=posix, source=source):
+                    events.unlink(missing_ok=True)
+                    code, out, err = self.run_shell(setup + source, posix=posix)
+                    self.assertEqual((code, out), (status, stdout))
+                    self.assertIn(b"missing/file", err)
+                    self.assertEqual(events.exists(), ran)
+                    self.assertEqual((self.cwd / "ordinary").read_bytes(), b"")
+                    self.assertEqual((self.cwd / "named").read_bytes(), b"")
+
+            for operand, status in [("exit 33", 33), ('echo "${unset_name?failure}"', 127)]:
+                with self.subTest(posix=posix, operand=operand):
+                    events.unlink(missing_ok=True)
+                    source = f""": | : {redirects} >"${{ trap 'echo ran >events' EXIT; {operand}; }}" """
+                    self.assertEqual(self.run_shell(source, posix=posix)[0], status)
+                    self.assertEqual(events.read_bytes(), b"ran\n")
 
     def test_compound_redirect_failure(self):
         proc = self.run_shell('false | true; ! { echo hidden; } >absent/out; echo "$?/${PIPESTATUS[*]}"')
