@@ -33,6 +33,8 @@ pub(crate) struct SearchQuery {
     pub skip: usize,
     // Earliest prefix produced by this edit, at a UTF-8 boundary.
     pub shortest: usize,
+    // A paste or recalled query is one edit. Its interior prefixes were never requested.
+    pub atomic: Vec<(usize, usize)>,
 }
 
 type HistoryLookup<'a, T> = dyn FnMut(&str, usize) -> Result<Option<T>, ()> + 'a;
@@ -493,6 +495,7 @@ struct RecordState {
 #[derive(Clone, Default)]
 struct LocalLines {
     rows: HistoryWindow<String>,
+    revision: u64,
     hint: std::cell::RefCell<PrefixHint>,
 }
 
@@ -506,6 +509,7 @@ impl std::ops::Deref for LocalLines {
 
 impl std::ops::DerefMut for LocalLines {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        self.revision = self.revision.wrapping_add(1);
         self.hint.get_mut().query.clear();
         &mut self.rows
     }
@@ -634,6 +638,10 @@ impl Session {
     pub(crate) fn history_lines(&self) -> &[String] {
         self.history.as_deref().map_or(&[], |h| &h.lines[..])
     }
+    pub(crate) fn history_revision(&self) -> u64 {
+        self.history.as_deref().map_or(0, |h| h.lines.revision)
+    }
+
     fn history_mut(&mut self) -> &mut Entries {
         std::rc::Rc::make_mut(self.history.get_or_insert_with(Default::default))
     }
@@ -1533,32 +1541,39 @@ impl History {
         find: &mut HistoryLookup<'_, T>,
     ) -> Result<Option<T>, ()> {
         for query in queries.iter().rev() {
-            if let Some(found) = find(&query.text, query.skip)? {
-                return Ok(Some(found));
-            }
-            if query.shortest < query.text.len() {
-                // Search only valid UTF-8 boundaries, without collecting every
-                // offset of a pasted query before the first lookup.
-                let (mut lo, mut hi) = (query.shortest, query.text.len());
-                let mut best = None;
-                while lo < hi {
-                    let mut mid = lo + (hi - lo) / 2;
-                    while !query.text.is_char_boundary(mid) {
-                        mid -= 1;
-                    }
-                    if let Some(found) = find(&query.text[..mid], query.skip)? {
-                        best = Some(found);
-                        lo = mid + 1;
-                        while !query.text.is_char_boundary(lo) {
-                            lo += 1;
+            let mut end = query.text.len();
+            for &(before, shortest) in query.atomic.iter().rev().chain([&(0, query.shortest)]) {
+                if shortest > end {
+                    break;
+                }
+                if let Some(found) = find(&query.text[..end], query.skip)? {
+                    return Ok(Some(found));
+                }
+                if shortest < end {
+                    // Search only valid UTF-8 boundaries, without collecting every
+                    // offset of a pasted query before the first lookup.
+                    let (mut lo, mut hi) = (shortest, end);
+                    let mut best = None;
+                    while lo < hi {
+                        let mut mid = lo + (hi - lo) / 2;
+                        while !query.text.is_char_boundary(mid) {
+                            mid -= 1;
                         }
-                    } else {
-                        hi = mid;
+                        if let Some(found) = find(&query.text[..mid], query.skip)? {
+                            best = Some(found);
+                            lo = mid + 1;
+                            while !query.text.is_char_boundary(lo) {
+                                lo += 1;
+                            }
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    if best.is_some() {
+                        return Ok(best);
                     }
                 }
-                if best.is_some() {
-                    return Ok(best);
-                }
+                end = before;
             }
         }
         Ok(None)
@@ -1693,6 +1708,7 @@ mod tests {
                 text: text.into(),
                 shortest,
                 skip: 2,
+                atomic: Vec::new(),
             };
             for &last_match in &boundaries {
                 let result =
@@ -1924,6 +1940,7 @@ mod tests {
                     text: text.into(),
                     skip,
                     shortest: text.len(),
+                    atomic: Vec::new(),
                 }],
                 &|| false,
             )

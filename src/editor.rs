@@ -1224,7 +1224,7 @@ pub fn line(
                         && state.query.is_empty()
                         && !history.last_search.is_empty()
                     {
-                        state.query.clone_from(&history.last_search);
+                        state.append_atomic(&history.last_search);
                         state.queue(None);
                         continue;
                     }

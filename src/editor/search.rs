@@ -14,7 +14,8 @@ pub(super) struct ReverseSearch {
     pub(super) pending: Vec<SearchQuery>,
     matched: Option<String>,
     // A trap can clear or replace history while this search is awaiting input.
-    history: Option<std::rc::Weak<crate::history::Entries>>,
+    history_revision: u64,
+    atomic: Vec<(usize, usize)>,
 }
 
 struct LocalSearch {
@@ -169,7 +170,7 @@ impl ReverseSearch {
         Self {
             original: original.to_owned(),
             original_cursor,
-            history: session.history.as_ref().map(std::rc::Rc::downgrade),
+            history_revision: session.history_revision(),
             ..Self::default()
         }
     }
@@ -181,12 +182,11 @@ impl ReverseSearch {
         text: &mut String,
         cursor: &mut usize,
     ) {
-        if self.history.as_ref().map(std::rc::Weak::as_ptr)
-            == session.history.as_ref().map(std::rc::Rc::as_ptr)
-        {
+        let revision = session.history_revision();
+        if revision == self.history_revision {
             return;
         }
-        self.history = session.history.as_ref().map(std::rc::Rc::downgrade);
+        self.history_revision = revision;
         if self.vi_direction.is_some() {
             return;
         }
@@ -199,8 +199,21 @@ impl ReverseSearch {
         self.pending.clear();
         text.clone_from(&self.original);
         *cursor = self.original_cursor;
-        if !self.query.is_empty() {
-            self.queue(None);
+        if let Some(first) = self.query.chars().next() {
+            self.pending.push(SearchQuery {
+                text: self.query.clone(),
+                skip: 0,
+                shortest: first.len_utf8(),
+                atomic: self.atomic.clone(),
+            });
+        }
+    }
+
+    pub(super) fn append_atomic(&mut self, value: &str) {
+        let start = self.query.len();
+        self.query.push_str(value);
+        if value.chars().nth(1).is_some() {
+            self.atomic.push((start, self.query.len()));
         }
     }
 
@@ -255,6 +268,12 @@ impl ReverseSearch {
             Action::Rubout => {
                 self.query
                     .truncate(super::previous(&self.query, self.query.len()));
+                let end = self.query.len();
+                self.atomic
+                    .truncate(self.atomic.partition_point(|&(start, _)| start < end));
+                if let Some((_, last)) = self.atomic.last_mut() {
+                    *last = (*last).min(end);
+                }
                 self.index = 0;
             }
             Action::Insert => {
@@ -266,7 +285,7 @@ impl ReverseSearch {
                 }
             }
             Action::Paste => {
-                self.query.push_str(&keys.resume_paste(frame)?);
+                self.append_atomic(&keys.resume_paste(frame)?);
                 self.index = 0;
             }
             _ => {}
@@ -288,6 +307,7 @@ impl ReverseSearch {
             text: self.query.clone(),
             skip: self.index,
             shortest: shortest.unwrap_or(self.query.len()),
+            atomic: Vec::new(),
         });
     }
 

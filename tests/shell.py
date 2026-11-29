@@ -7106,6 +7106,51 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
                 os.write(fd, b"c\x05\x14")
                 self.read_until(fd, b"DRAFT<" + expected + b">\r\n")
 
+    def test_history_trap_rechecks_typed_prefixes_and_atomic_paste(self):
+        cases = [
+            (b"history -s ': unrelated'", b"ab", b"Z", b": ab-original"),
+            (b"history -c; history -s ': ab-replaced'", b"ab", b"Z", b": ab-replaced"),
+            (b"history -s ': abZ-new'", b"ab", b"Z", b": abZ-new"),
+            (b"history -c", b"ab", b"Z", b"QQ"),
+            (b"history -s ': ab-only'", b"", b"\x1b[200~abZ\x1b[201~", b"QQ"),
+            (b"history -s ': abZ-only'; history -s ': ab-newer'", b"ab",
+             b"\x1b[200~ZX\x1b[201~", b": ab-newer"),
+        ]
+        for handler, typed, tail, expected in cases:
+            with self.subTest(handler=handler, typed=typed, tail=tail):
+                pid, fd = self.terminal_session(editing=True, with_pid=True)
+                os.write(fd, b"""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }; """
+                         + b"""bind -x '"\\C-t":snap'; unset HISTFILE; change_history(){ """
+                         + handler + b"; echo chan''ged; }; trap change_history USR1; history -c; "
+                         + b"history -s ': ab-original'; echo rea''dy\r")
+                self.read_until(fd, b"ready\r\n\x1b[?2004h")
+                os.write(fd, b"QQ\x12" + typed)
+                if typed:
+                    self.read_until(fd, b"ab': : ab-original")
+                os.write(fd, tail)
+                query = typed + tail.removeprefix(b"\x1b[200~").removesuffix(b"\x1b[201~")
+                self.read_until(fd, query + b"': " + (b": ab-original" if typed else b"QQ"))
+                os.kill(pid, signal.SIGUSR1)
+                self.read_until(fd, b"changed\r\n\x1b[?2004h")
+                os.write(fd, b"\x05\x14")
+                self.read_until(fd, b"DRAFT<" + expected + b">\r\n")
+
+    def test_writing_history_keeps_the_selected_search_result(self):
+        pid, fd = self.terminal_session(editing=True, with_pid=True)
+        os.write(fd, b"""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }; """
+                 + b"""bind -x '"\\C-t":snap'; unset HISTFILE; """
+                 + b"trap 'history -w written; echo han''dled' USR1; history -c; "
+                 + b"history -s ': abc-first'; history -s ': abc-second'; echo rea''dy\r")
+        self.read_until(fd, b"ready\r\n\x1b[?2004h")
+        os.write(fd, b"\x12abc")
+        self.read_until(fd, b"abc': : abc-second")
+        os.write(fd, b"\x12")
+        self.read_until(fd, b"abc': : abc-first")
+        os.kill(pid, signal.SIGUSR1)
+        self.read_until(fd, b"handled\r\n\x1b[?2004h")
+        os.write(fd, b"\x05\x14")
+        self.read_until(fd, b"DRAFT<: abc-first>\r\n")
+
     def test_unsuccessful_reverse_search_keeps_the_original_draft(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         for shell in self.shells_for(5):
