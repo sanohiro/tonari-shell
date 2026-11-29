@@ -224,7 +224,7 @@ def pr_size_report(before, after, base_sha, merge_sha):
     rows = [
         ("Whole executable", old_file, new_file),
         (f"`{text_section}`", old_text, new_text),
-        (f"Excess over {cap:,}-byte maintenance cap", max(0, old_file - cap), max(0, new_file - cap)),
+        (f"Headroom to {cap:,}-byte guideline (negative = over)", cap - old_file, cap - new_file),
         (f"Remaining reduction to {goal:,}-byte goal", max(0, old_file - goal), max(0, new_file - goal)),
     ]
     lines = [f"## Shipping size on `{target}`", "",

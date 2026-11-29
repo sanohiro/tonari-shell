@@ -24,7 +24,7 @@ class ReleaseSizeTests(unittest.TestCase):
                         (target, cap + old, 120), (target, cap + new, 117), "base", "merge")
                     self.assertIn(f"| {cap + old:,} | {cap + new:,} | {new - old:+,d} |", report)
                     self.assertIn("| 120 | 117 | -3 |", report)
-                    self.assertIn(f"maintenance cap | {max(0, old)} | {max(0, new)} |", report)
+                    self.assertIn(f"(negative = over) | {-old} | {-new} |", report)
                     self.assertIn(f"{limits['goal']:,}-byte goal", report)
                     if reason is None:
                         self.assertIsNone(warning)
