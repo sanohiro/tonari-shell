@@ -32,7 +32,7 @@ def read_until(fd, marker, initial=b""):
 
 
 @contextmanager
-def terminal(shell, home, bindir, rc=None, prompt=NEW_PROMPT):
+def terminal(shell, home, bindir, rc=None, prompt=NEW_PROMPT, *, with_pid=False):
     pid, fd = pty.fork()
     if pid == 0:
         try:
@@ -45,7 +45,7 @@ def terminal(shell, home, bindir, rc=None, prompt=NEW_PROMPT):
             os._exit(125)
     try:
         read_until(fd, prompt)
-        yield fd
+        yield (pid, fd) if with_pid else fd
     finally:
         os.kill(pid, signal.SIGKILL)
         os.close(fd)

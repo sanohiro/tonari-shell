@@ -3,6 +3,7 @@ import argparse
 from collections import defaultdict
 import math
 import os
+import signal
 from pathlib import Path
 import statistics
 import tempfile
@@ -87,12 +88,66 @@ def deep_sample(shell, home):
         return {"Down past repeated history entries": duration}
 
 
+def setup_mutation(home, count):
+    with (home / "seed").open("w") as seed:
+        seed.write(": needle-oldest\n: needle-first\n")
+        for i in range(count - 3):
+            seed.write(f": pad-{i}\n")
+        seed.write(": needle-second\n")
+    (home / "rc").write_text(
+        f"PS1='{PROMPT.decode()}'\nHISTFILE=/dev/null\nHISTSIZE={count + 1}\n"
+        "history -c\nhistory -r seed\nhistory 1 >lastrow\n"
+        """snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }
+bind -x '"\\C-t":snap'
+trap 'history -s ": unrelated"; echo HANDLER-DONE' USR1
+""")
+
+
+def mutation_sample(shell, home, count):
+    with terminal(shell, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT, with_pid=True) as (pid, fd):
+        last = (home / "lastrow").read_text().split()
+        if not last or last[0] != str(count) or last[-1] != "needle-second":
+            raise ValueError(f"expected {count} seeded history rows, got {last}")
+        os.write(fd, b"\x12needle")
+        read_until(fd, b"needle': : needle-second")
+        os.write(fd, b"\x12")
+        read_until(fd, b"needle': : needle-first")
+        start = time.perf_counter_ns()
+        os.kill(pid, signal.SIGUSR1)
+        done = b"HANDLER-DONE\r\n"
+        output = read_until(fd, done)
+        read_until(fd, b"\x1b[?2004h", initial=output.split(done, 1)[1])
+        os.write(fd, b"\x05\x14")
+        read_until(fd, b"DRAFT<: needle-first>\r\n")
+        return {"Append during reverse search through acceptance": elapsed(start, time.perf_counter_ns())}
+
+
+def measure(shells, runs, observe):
+    values = defaultdict(lambda: defaultdict(list))
+    for trial in range(runs + 3):
+        offset = trial % len(shells)
+        for shell in shells[offset:] + shells[:offset]:
+            observed = observe(shell)
+            for key, value in observed.items():
+                if trial >= 3:
+                    values[key][shell].append(value)
+    for key, by_shell in values.items():
+        row = []
+        for sh in shells:
+            times = sorted(by_shell[sh])
+            row.append(f"{statistics.median(times):.3f}/{times[math.ceil(.95*len(times))-1]:.3f}")
+        print(key, *row, sep=" | ", flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("shell", type=Path, nargs="+")
     p.add_argument("--runs", type=int, default=21)
     p.add_argument("--entries", type=int, default=1000000)
-    p.add_argument("--deep-page", action="store_true",
+    mode_group = p.add_mutually_exclusive_group()
+    mode_group.add_argument("--changed-selection", action="store_true",
+                            help="append a history row during an explicit Ctrl-R selection, then accept it")
+    mode_group.add_argument("--deep-page", action="store_true",
                    help="select the first new match beyond a long run of duplicate history")
     p.add_argument("--mixed-records", action="store_true",
                    help="vary journal version, timestamp, process and directory across duplicate commands")
@@ -107,6 +162,10 @@ def main():
         p.error("need at least 20 entries and a positive number of trials")
     with tempfile.TemporaryDirectory() as d:
         home = Path(d)
+        if args.changed_selection:
+            setup_mutation(home, args.entries)
+            measure(shells, args.runs, lambda sh: mutation_sample(sh, home, args.entries))
+            return
         (home / "rc").write_text("PS1='tonari$ '\nHISTCONTROL=ignorespace\n"
                                  'save() { printf %s "$1" >selected; }\n')
         journal = home / ".local/state/tonari/history"
@@ -135,20 +194,7 @@ def main():
                 for mode, extra in [(b"short", 1), (b"long", 4096)]:
                     out.write(head + b" save " + mode + b"-accepted" + b" tail" * extra + b"\n")
         for mode in (("deep",) if args.deep_page else ("short", "long", "recent", "old", "typeahead")):
-            values = defaultdict(lambda: defaultdict(list))
-            for trial in range(args.runs + 3):
-                offset = trial % len(shells)
-                for shell in shells[offset:] + shells[:offset]:
-                    observed = deep_sample(shell, home) if mode == "deep" else sample(shell, home, mode)
-                    for key, value in observed.items():
-                        if trial >= 3:
-                            values[key][shell].append(value)
-            for key, by_shell in values.items():
-                row = []
-                for sh in shells:
-                    times = sorted(by_shell[sh])
-                    row.append(f"{statistics.median(times):.3f}/{times[math.ceil(.95*len(times))-1]:.3f}")
-                print(key, *row, sep=" | ", flush=True)
+            measure(shells, args.runs, lambda sh: deep_sample(sh, home) if mode == "deep" else sample(sh, home, mode))
 
 
 if __name__ == "__main__":
