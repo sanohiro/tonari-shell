@@ -767,14 +767,18 @@ impl Session {
         &mut self,
         name: &str,
         words: Vec<String>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
         let target = self.reference_name(name)?;
         if self.readonly(&target) {
             return Err(crate::session::READONLY);
         }
+        if self.protected_array(&target) {
+            return Ok(false);
+        }
         if self.is_associative(&target) || !super::is_identifier(&target) {
             return Err("not an indexed array");
         }
+        let matched = !words.is_empty();
         if let Some(variable) = self.variables.get_mut(target.as_ref()) {
             variable.declared = true;
             variable.array_assigned = true;
@@ -783,7 +787,7 @@ impl Session {
         } else {
             self.store_elements(&target, Elements::Dense(words), false);
         }
-        Ok(())
+        Ok(matched)
     }
 
     pub(crate) fn append_literal_element(&mut self, target: &str, suffix: &str) -> bool {

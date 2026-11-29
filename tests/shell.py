@@ -2289,6 +2289,29 @@ v=blue; show "${!indirect[@]#b}" "${!indirect[@]:-other}"
 """, 0, b"2<empty><empty>\n0\n4<><><two words><present>\n3<><><two words>\n"
         b"3<><><other>\n2<><y>\n2<lue><blue>\n", minimum=5)
 
+    def test_compgen_protects_shell_arrays_and_their_references(self):
+        script = """check() {
+  local name status
+  for name in FUNCNAME BASH_SOURCE BASH_LINENO BASH_ARGC BASH_ARGV GROUPS; do
+    local -n target=$name
+    before=("${target[@]}")
+    compgen -V "$name" -W direct; status=$?
+    [[ $status == 1 && ${target[*]} == "${before[*]}" ]] || return 2
+    compgen -V target -W indirect; status=$?
+    [[ $status == 1 && ${target[*]} == "${before[*]}" ]] || return 3
+  done
+  unset FUNCNAME GROUPS
+  compgen -V FUNCNAME -W restored && compgen -V GROUPS -W ordinary || return 4
+  printf '%s/%s\\n' "${FUNCNAME[0]}" "${GROUPS[0]}"
+}
+check one two
+"""
+        for shell in (TONARI,) if self.bash_before_53() else (BASH, TONARI):
+            with self.subTest(shell=shell):
+                result = self.command(shell, script)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, b"restored/ordinary\n", b""))
+
     def test_compgen_fallback_keywords_and_filters(self):
         (self.cwd / "sp-dir").mkdir()
         (self.cwd / "spam.py").touch()
