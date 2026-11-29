@@ -6201,6 +6201,36 @@ printf '%s\n' "$marker"
             self.read_until(fd, b"reset\r\n")
             run(b"record 'rea\t/two words'", b"realdir/two words")
 
+    def test_registered_word_ending_in_slash_preserves_argument_boundaries(self):
+        (self.cwd / "realdir").mkdir()
+        (self.cwd / "regular").touch()
+        for shell in self.shells_for(5):
+            fd = self.terminal_session(editing=True, shell=shell)
+            setup = rb"""rec(){ printf 'ARGS[%s|%s|%s]\n' "$#" "$1" "$2"; }
+words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
+"""
+            os.write(fd, setup + b"echo init''ialized\r")
+            self.read_until(fd, b"initialized\r\n\x1b[?2004h")
+            for generator in (b"-W 'missing/ regular/ realdir/'", b"-F words"):
+                for files in (False, True):
+                    opts = b"-o filenames " if files else b""
+                    os.write(fd, b"complete " + opts + generator + b" rec; echo rea''dy\r")
+                    self.read_until(fd, b"ready\r\n\x1b[?2004h")
+                    for word, prefix in [(b"missing", b"mis"), (b"regular", b"reg"), (b"realdir", b"rea")]:
+                        for quote in (b"", b"'"):
+                            with self.subTest(shell=shell, generator=generator, files=files, word=word, quote=quote):
+                                directory = files and word == b"realdir"
+                                suffix = b"tail" + (quote if directory else b"")
+                                os.write(fd, b"rec " + quote + prefix + b"\t" + suffix + b"\r")
+                                expected = b"1|" + word + b"/tail|" if directory else b"2|" + word + b"/|tail"
+                                self.read_until(fd, b"ARGS[" + expected + b"]\r\n\x1b[?2004h")
+
+                    if shell == TONARI:
+                        os.write(fd, b"rec 're\t\t")
+                        self.read_until(fd, b"  regular/")
+                        os.write(fd, b"regular\rtail\r")
+                        self.read_until(fd, b"ARGS[2|regular/|tail]\r\n\x1b[?2004h")
+
     def test_native_completion_insertion_listing_and_typeahead(self):
         self.env["PATH"] = f"{self.cwd}:{self.cwd}"
         (self.cwd / "safe path").mkdir()

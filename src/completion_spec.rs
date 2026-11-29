@@ -457,6 +457,11 @@ impl Spec {
             _ => return None,
         };
         Some(Generated {
+            literal_slashes: if matches!(source, complete::Source::LiteralWords { .. }) {
+                complete::LiteralSlashes::All
+            } else {
+                complete::LiteralSlashes::Indices(Vec::new())
+            },
             unmarked: Vec::new(),
             source,
             noquote: self.options.contains(CompOption::Noquote),
@@ -1077,6 +1082,7 @@ pub fn run(name: &str, args: &[String], last: u8, session: &mut Session) -> u8 {
 
 pub struct Generated {
     pub unmarked: Vec<usize>,
+    pub(crate) literal_slashes: complete::LiteralSlashes,
     pub source: complete::Source,
     pub fallback: bool,
     pub filenames_fallback: bool,
@@ -1220,7 +1226,12 @@ fn generate_for_tab(
     };
     let allows_default = spec.options.contains(CompOption::Default)
         || spec.options.contains(CompOption::Bashdefault);
-    let mut unmarked_directories = foldhash::HashSet::default();
+    let filenames = spec.options.contains(CompOption::Filenames)
+        || spec
+            .actions
+            .iter()
+            .any(|a| matches!(a, CompAction::Directory | CompAction::File));
+    let mut extra_directories = foldhash::HashSet::default();
     if spec.options.contains(CompOption::Plusdirs)
         || (words.is_empty() && spec.options.contains(CompOption::Dirnames))
     {
@@ -1230,8 +1241,8 @@ fn generate_for_tab(
             !session.bindings.unmarked_dirs,
             session,
         );
-        if session.bindings.unmarked_dirs {
-            unmarked_directories.extend(extra.iter().cloned());
+        if session.bindings.unmarked_dirs || !filenames {
+            extra_directories.extend(extra.iter().cloned());
         }
         words.extend(extra);
     }
@@ -1242,17 +1253,13 @@ fn generate_for_tab(
         return Some(Generated {
             source: complete::Source::Files,
             unmarked: Vec::new(),
+            literal_slashes: complete::LiteralSlashes::Indices(Vec::new()),
             fallback: false,
             filenames_fallback: false,
             noquote: false,
             nospace: false,
         });
     }
-    let filenames = spec.options.contains(CompOption::Filenames)
-        || spec
-            .actions
-            .iter()
-            .any(|a| matches!(a, CompAction::Directory | CompAction::File));
     if spec.options.contains(CompOption::Nosort) {
         // Borrow the candidates while recording first occurrences, then compact in place.
         if words.len() > 1 {
@@ -1270,6 +1277,7 @@ fn generate_for_tab(
         words.dedup();
     }
     let mut unmarked = Vec::new();
+    let mut literal_slashes = Vec::new();
     // On the first Tab, adding a slash can extend the common prefix only
     // when the shortest candidate is the parent of every other candidate.
     let directory_prefix = if filenames && !list && words.len() > 1 {
@@ -1285,24 +1293,32 @@ fn generate_for_tab(
         None
     };
     let check_files = filenames && (list || words.len() == 1);
-    if check_files || directory_prefix.is_some() || !unmarked_directories.is_empty() {
+    if check_files || directory_prefix.is_some() || !extra_directories.is_empty() {
         for (index, word) in words.iter_mut().enumerate() {
-            if unmarked_directories.contains(word) {
-                unmarked.push(index);
+            if extra_directories.contains(word) {
+                if session.bindings.unmarked_dirs {
+                    unmarked.push(index);
+                }
                 continue;
             }
             if !check_files && Some(index) != directory_prefix {
+                if word.ends_with('/') {
+                    literal_slashes.push(index);
+                }
                 continue;
             }
             let directory = word
                 .strip_prefix("~/")
                 .and_then(|rest| session.tilde_path(rest));
-            if !word.ends_with('/')
-                && directory
-                    .as_deref()
-                    .unwrap_or_else(|| Path::new(word))
-                    .is_dir()
-            {
+            let is_directory = directory
+                .as_deref()
+                .unwrap_or_else(|| Path::new(word))
+                .is_dir();
+            if word.ends_with('/') {
+                if !is_directory {
+                    literal_slashes.push(index);
+                }
+            } else if is_directory {
                 if session.bindings.unmarked_dirs {
                     unmarked.push(index);
                 } else {
@@ -1315,6 +1331,11 @@ fn generate_for_tab(
         spec.options.contains(CompOption::Nospace) || words.len() == 1 && !unmarked.is_empty();
     Some(Generated {
         unmarked,
+        literal_slashes: if filenames || !extra_directories.is_empty() {
+            complete::LiteralSlashes::Indices(literal_slashes)
+        } else {
+            complete::LiteralSlashes::All
+        },
         source: complete::Source::Words(words),
         fallback: false,
         filenames_fallback: false,

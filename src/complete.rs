@@ -15,6 +15,22 @@ pub struct Completion {
     quoting: ChoiceQuoting,
     append_space: bool,
     unmarked: Vec<usize>,
+    literal_slashes: LiteralSlashes,
+}
+
+// Registered words may contain their own trailing slash as argument data.
+pub(crate) enum LiteralSlashes {
+    All,
+    Indices(Vec<usize>),
+}
+
+impl LiteralSlashes {
+    fn contains(&self, index: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Indices(rows) => rows.binary_search(&index).is_ok(),
+        }
+    }
 }
 
 pub(crate) fn default_word_breaks(hostname: bool) -> &'static str {
@@ -399,6 +415,7 @@ struct Common {
     text: String,
     unique: bool,
     unmark_dirs: bool,
+    literal_slash: bool,
 }
 
 impl Common {
@@ -407,6 +424,7 @@ impl Common {
             text,
             unique: true,
             unmark_dirs: false,
+            literal_slash: false,
         }
     }
 
@@ -655,7 +673,7 @@ pub fn at(
     } else {
         None
     };
-    if let Some(generated) = generated {
+    if let Some(mut generated) = generated {
         let match_prefix = dequote(callback_prefix);
         let paths = matches!(generated.source, Source::Directories | Source::Files);
         let dirs = matches!(generated.source, Source::Directories);
@@ -668,16 +686,19 @@ pub fn at(
                     .flatten()
             });
         let matches = matches.or_else(|| {
-            generated
-                .filenames_fallback
-                .then(|| Source::Files.matches(&match_prefix, session, list))
-                .flatten()
+            if !generated.filenames_fallback {
+                return None;
+            }
+            generated.literal_slashes = LiteralSlashes::Indices(Vec::new());
+            Source::Files.matches(&match_prefix, session, list)
         });
         if matches.is_some() || !generated.fallback || generated.filenames_fallback {
             let (mut common, choices) = matches?;
             if common.unique && generated.unmarked.as_slice() == [0] {
                 common.text.push('/');
                 common.unmark_dirs = true;
+            } else if common.unique && common.text.ends_with('/') {
+                common.literal_slash = generated.literal_slashes.contains(0);
             }
             let mut completion = context.completion(
                 callback.start,
@@ -690,6 +711,7 @@ pub fn at(
             if !generated.unmarked.is_empty() {
                 completion.unmarked = generated.unmarked;
             }
+            completion.literal_slashes = generated.literal_slashes;
             return Some(completion);
         }
     }
@@ -1074,6 +1096,7 @@ impl Context<'_> {
             common.unique,
             append_space && common.unique,
             common.unique && common.unmark_dirs && common.text.ends_with('/'),
+            common.literal_slash,
         );
         if common.unmark_dirs {
             // Keep the directory bit for picker insertion after removing its display mark.
@@ -1092,6 +1115,7 @@ impl Context<'_> {
             quoting,
             append_space,
             unmarked,
+            literal_slashes: LiteralSlashes::Indices(Vec::new()),
         }
     }
 }
@@ -1099,9 +1123,11 @@ impl Context<'_> {
 impl Completion {
     pub fn select(&self, index: usize, cursor: usize) -> (String, usize) {
         let unmarked = self.unmarked.binary_search(&index).is_ok();
+        let word = &self.choices[index];
+        let literal_slash = word.ends_with('/') && self.literal_slashes.contains(index);
         let (word, consumed) =
             self.quoting
-                .spell(&self.choices[index], true, self.append_space, unmarked);
+                .spell(word, true, self.append_space, unmarked, literal_slash);
         (word, cursor + consumed)
     }
 }
@@ -1123,8 +1149,9 @@ impl ChoiceQuoting {
         unique: bool,
         append_space: bool,
         unmarked: bool,
+        literal_slash: bool,
     ) -> (String, usize) {
-        let directory = unmarked || unique && common.ends_with('/');
+        let directory = unmarked || unique && !literal_slash && common.ends_with('/');
         // Keep the suffix in its original quote context when inserting at point.
         if let Some(q) = self.continued {
             let (source, literal) = common.split_at(self.source_prefix);
@@ -1173,7 +1200,7 @@ impl ChoiceQuoting {
                 if !unmarked && (!self.existing_slash || self.existing_quote > consumed) {
                     replacement.push('/');
                 }
-            } else if append_space && !common.ends_with('/') {
+            } else if append_space {
                 replacement.push(' ');
             }
             return (replacement, consumed);
@@ -1199,9 +1226,9 @@ impl ChoiceQuoting {
             }
             replacement.push(c);
         }
-        if (unmarked || unique && self.existing_slash) && common.ends_with('/') {
+        if directory && (unmarked || self.existing_slash) && common.ends_with('/') {
             replacement.pop();
-        } else if append_space && !directory && !common.ends_with('/') {
+        } else if append_space && !directory {
             replacement.push(' ');
         }
         (replacement, 0)
