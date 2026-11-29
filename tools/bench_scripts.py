@@ -65,6 +65,10 @@ def listing_loop(command, count):
 
 
 CASES = {
+    **{f"size-source-{name}": (
+        f'for ((i=0; i<12; ++i)); do . ./library-{name}.sh || exit 1; done\necho "$loads"',
+        "12",
+    ) for name in ("group", "footer")},
     "size-xtrace": trace_dispatch(),
     "size-eval-alias": eval_loop(
         "eval 'pick'", 'echo "$x"', "ok",
@@ -895,6 +899,13 @@ def main():
         (home / "rows").write_text("".join(f"record {i}\n" for i in range(2000)))
         if not args.case or "source-functions-repeat" in args.case:
             (home / "functions.sh").write_text(function_source())
+        if not args.case or {"size-source-group", "size-source-footer"}.intersection(args.case):
+            # Cross the whole-file parser threshold with identical executable bodies.
+            body = "{\n" + "".join(
+                f'library_{i}() {{ :; }} # {"x" * 80}\n' for i in range(1800)
+            ) + "((++loads))\n}\n"
+            (home / "library-group.sh").write_text(body)
+            (home / "library-footer.sh").write_text(body + "# end of library\n")
         if not args.case or {"r7-control-files", "glob-bracket-list", "glob-ignore-simple-class", "glob-ignore-recursive-extglob", "runtime-glob-prefix", "runtime-glob-nocase", "runtime-glob-ext"}.intersection(args.case):
             directory = home / "brackets"
             directory.mkdir()
