@@ -140,6 +140,45 @@ class Runtime(unittest.TestCase):
         self.assertEqual(proc[:2], (0, b"1/1 0\n"))
         self.assertIn(b"absent/out", proc[2])
 
+    def test_pipeline_compound_redirect_err_context(self):
+        reference = subprocess.check_output([SHELL, "--version"], cwd=self.cwd, env=self.env).startswith(b"GNU bash")
+        parent = b"parent\n"
+        explicit = parent * (2 if reference else 1)
+        setup = """set -E
+owner=$BASHPID
+target=missing/out
+trap 'if test "$BASHPID" = "$owner"; then echo parent; else echo child; fi >>events' ERR
+"""
+        for posix in (False, True):
+            for command, status, events in [
+                ('{ :; } >opened >missing/out | cat', 0, b""),
+                (': | { :; } >opened >"$target"', 1, parent),
+                (': | { :; } >opened 2>stage-error >"$target"', 1, parent),
+                (': | (:) >opened >"$target"', 1, explicit),
+                ('(:) >opened >"$target" | cat', 0, b""),
+                ('{ :; } >opened >"$target"', 1, parent),
+                ('if : | { :; } >opened >"$target"; then :; fi', 0, b""),
+                (': | (:) >opened >"$target" || :', 0, b""),
+                ('set -o pipefail; { :; } >opened >"$target" | cat', 1, parent),
+                ('set -o pipefail; false | (:) >opened', 1, explicit),
+                ('{ { :; } >opened >"$target"; :; } | cat', 0, b"child\n"),
+                ('{ :; } >opened >"$target" & wait "$!"', 1, parent),
+            ]:
+                with self.subTest(posix=posix, command=command):
+                    path = self.cwd / "events"
+                    path.unlink(missing_ok=True)
+                    opened = self.cwd / "opened"
+                    opened.unlink(missing_ok=True)
+                    result = self.run_shell(setup + command + '; echo "$?"', posix=posix)
+                    self.assertEqual(result[:2], (0, f"{status}\n".encode()))
+                    if "2>stage-error" in command:
+                        self.assertEqual(result[2], b"")
+                        self.assertIn(b"missing/out", (self.cwd / "stage-error").read_bytes())
+                    elif "missing/out" in command or '"$target"' in command:
+                        self.assertIn(b"missing/out", result[2])
+                    self.assertEqual(opened.read_bytes(), b"")
+                    self.assertEqual(path.read_bytes() if path.exists() else b"", events)
+
     def test_timing_order(self):
         proc = self.run_shell("TIMEFORMAT=T%0R; trap 'echo ERR >&2' ERR; time false; f(){ time return 4; }; f")
         self.assertEqual(proc, (4, b"", b"ERR\nT0\nERR\n"))

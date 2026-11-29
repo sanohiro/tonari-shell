@@ -248,6 +248,33 @@ fn command(mut cmd: PreparedCommand, session: &mut Session, status: u8) -> io::R
     )
 }
 
+// An outer stage setup failure supplies a process status. The parent applies
+// ERR to the completed pipeline. Failures inside the body keep their own scope.
+pub(super) fn compound_stage(
+    mut raw: SimpleCommand<Word>,
+    session: &mut Session,
+    status: u8,
+) -> io::Result<Flow> {
+    let redirects = std::mem::take(&mut raw.redirects);
+    let run_body =
+        |session: &mut Session| foreground(std::borrow::Cow::Owned(raw), status, true, session);
+    if session.parenthesized_subshell || !session.posix {
+        return match install_subshell(redirects, session, status) {
+            Some(flow) => Ok(flow),
+            None => run_body(session),
+        };
+    }
+    with_redirects(
+        redirects,
+        session,
+        status,
+        false,
+        &Cell::new(None),
+        |_, flow, _| flow,
+        |session| run_body(session).map(|flow| (flow, false)),
+    )
+}
+
 // These redirects belong to the subshell itself and remain active through EXIT.
 pub(super) fn install_subshell(
     redirects: Vec<Redirect<Word>>,

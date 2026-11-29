@@ -9,7 +9,7 @@ Run `python3 tests/review_r3_runtime.py /path/to/tonari` and repeat with the ref
 
 ## Verification / 検証
 
-The macOS arm64 distribution build and GNU Bash 5.3.20 pass all 31 contract tests. The 32-case runtime differential driver passes against GNU Bash 5.3.20 and Ubuntu GNU Bash 5.2.21. The native Rust suite passes 97 tests. The stopped-job comparison checks each completion order with two test-owned children. The foreground PTY check reads command-produced markers after the stopped listing, resumed listing and interrupt status, and verifies the foreground process group returns to the shell. The flat status expansion at a low stack budget is verified by a synthetic guard address.
+The macOS arm64 distribution build and GNU Bash 5.3.20 pass all 32 contract tests. The 32-case runtime differential driver passes against GNU Bash 5.3.20 and Ubuntu GNU Bash 5.2.21. The native Rust suite passes 98 tests. The stopped-job comparison checks each completion order with two test-owned children. The foreground PTY check reads command-produced markers after the stopped listing, resumed listing and interrupt status, and verifies the foreground process group returns to the shell. The flat status expansion at a low stack budget is verified by a synthetic guard address.
 
 自分で生成した子プロセスで SIGINT、SIGQUIT、停止ジョブを検証した。停止ジョブと兄弟の終了順を固定し、両順序で印を照合した。プロセス置換の wait -n を一度消費した後も、通常の wait は終了状態を取得できる。リダイレクト内での作業ディレクトリ変更は、親で外部の /bin/pwd -P を使って検証した。通常の Bash モードと POSIX モードは文書化されたシグナル処理の差を保持する。各表で日本語の見出しは原報の指摘を示し、太字の判定と英語の説明が今回の結論を示す。
 
@@ -18,6 +18,8 @@ An explicit relative hash survives a directory change. An external run by comman
 POSIX mode retains redirection-before-assignment for an ordinary utility. With a dynamic redirection on an external utility, the prefix expression also runs in that child. GNU Bash 5.3.20 with --posix expands the prefix first and retains its arithmetic side effects in the parent. Tests cover POSIX redirection ordering and parent-directory isolation.
 
 POSIX モードで外部コマンドに動的リダイレクトがあると、前置代入の右辺も子で評価する。GNU Bash 5.3.20 の --posix では前置代入が先に評価され、算術の副作用が親に残る。
+
+A failed redirection on a compound pipeline stage supplies a process status. The parent runs ERR once if the pipeline fails in an eligible context. A command that fails inside an already executing body can separately run its inherited ERR action. GNU Bash 5.3.20 can invoke the parent action twice when the final stage is parenthesized, even when that stage succeeds and only an earlier stage fails under pipefail. Tonari deliberately reports the pipeline failure once. / パイプライン要素を開始する前のリダイレクト失敗は、その要素の終了状態になる。親は失敗したパイプラインに対して ERR を一度実行する。開始済みの本体内で失敗したコマンドには、継承した ERR が別に適用される。
 
 ### Wait lifecycle / 終了状態の寿命
 

@@ -368,11 +368,7 @@ fn start_raw(
                 || session.is_nameref(name)
                 || session.readonly(name)
         })
-        || !raw.redirects.is_empty()
-            && matches!(
-                raw.compound.as_deref(),
-                Some(crate::parser::Command::Subshell(_))
-            )
+        || !raw.redirects.is_empty() && raw.compound.is_some()
         || needs_ordered_redirects(&raw, session)
         || deferred_redirects(&raw.redirects, session)
         || raw
@@ -421,20 +417,11 @@ fn start_raw(
         }
         session.stdin_redirected |= input.is_some();
         let code = if apply(&setup, libc::PIPE_BUF, session) {
-            if raw.compound.is_some()
-                && !raw.redirects.is_empty()
-                && (session.parenthesized_subshell || !session.posix)
-                && let Some(flow) = named_fd::install_subshell(
-                    std::mem::take(&mut raw.redirects),
-                    session,
-                    last_status,
-                )
-            {
-                crate::subshell::exit_child(session, flow.child_status());
-            }
             // A foreground pipeline increments BASH_SUBSHELL after word
             // expansion. Asynchronous stages enter that level before expansion.
-            let result = if raw.compound.is_none() && !needs_ordered_redirects(&raw, session) {
+            let result = if raw.compound.is_some() && !raw.redirects.is_empty() {
+                named_fd::compound_stage(raw, session, last_status)
+            } else if raw.compound.is_none() && !needs_ordered_redirects(&raw, session) {
                 let later = u32::from(!launch.background);
                 session.subshell_depth -= later;
                 let prepared = prepare(raw, session, last_status, CommandContext::Child);
