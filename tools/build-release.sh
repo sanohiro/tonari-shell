@@ -50,39 +50,6 @@ case "$host:$distribution" in
         fi
         ;;
 esac
-# Experimental native training pass. Keep the published runtime free of counters.
-if [ "$distribution" = yes ] && [ -z "${TONARI_TRAINING_PASS:-}" ]; then
-    distribution_target=${CARGO_TARGET_DIR:-"$PWD/target"}
-    case "$distribution_target" in /*) ;; *) distribution_target="$PWD/$distribution_target";; esac
-    mkdir -p "$distribution_target/profiles"
-    profile_work=$(mktemp -d "$distribution_target/profiles/run.XXXXXXXX")
-    trap 'rm -rf "$profile_work"' EXIT
-    rustup component add llvm-tools-preview --toolchain "$toolchain" >&2
-    profiler="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-profdata"
-    generate="-Cprofile-generate=$profile_work"
-    case "$host" in *-linux-*) generate="$generate -Clink-arg=$(cc -print-libgcc-file-name)";; esac
-    trainer=$(TONARI_TRAINING_PASS=1 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$generate" CARGO_TARGET_DIR="$distribution_target/trainer" sh "$0")
-    (cd "$profile_work" && env -i HOME="$profile_work" LC_ALL=C PATH=/usr/bin:/bin "$trainer" --noprofile --norc -s) <<'TRAINING'
-exercise() {
-    local key="a$1" value="piece-$1"
-    case "$key" in a*) value=${value/piece/item};; esac
-    printf -v result '%s:%d' "$value" "$(($1 * 7))"
-    [[ $result == *:* ]]
-}
-declare -a rows=()
-for ((i=0;i<384;i++)); do
-    exercise "$i"
-    rows+=("$result")
-    x=$(printf '%s' "$result")
-    : "${x%:*}" "${x#*:}"
-done
-for v in "${rows[@]}"; do [[ $v == item* ]]; done
-eval 'f() { local v=$1; printf -v out "%s" "${v##*/}"; }'
-for ((i=0;i<64;i++)); do f dir/base; done
-TRAINING
-    "$profiler" merge -o "$profile_work/workload.profdata" "$profile_work"/*.profraw
-    RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Cprofile-use=$profile_work/workload.profdata"
-fi
 case "$host" in
     aarch64-apple-darwin)
         tuning='-C link-arg=-Wl,-dead_strip_dylibs -C target-cpu=apple-m1 -C llvm-args=--enable-machine-outliner=always -C llvm-args=--outliner-benefit-threshold=384'
@@ -105,7 +72,7 @@ if [ "$distribution" = yes ]; then
     tuning="$tuning -Zon-broken-pipe=inherit --cfg tonari_inherit_sigpipe -Zlocation-detail=none -Zfmt-debug=none"
     set -- -Zbuild-std=std,panic_abort -Zbuild-std-features= "$@"
 fi
-export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$tuning -C llvm-args=-inline-threshold=70"
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$tuning"
 case "$host" in
     *-apple-darwin)
         binary="${CARGO_TARGET_DIR:-target}/release/tonari"
