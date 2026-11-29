@@ -261,7 +261,7 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
                 0
             };
             sort_large(indices, &comparator(skip), workers);
-            if skip != 0 {
+            if skip != 0 && !indices.is_sorted_by(|a, b| compare(a, b).is_le()) {
                 indices.sort_by(compare);
             }
             return true;
