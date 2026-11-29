@@ -788,16 +788,19 @@ fn prepare_redirects(
 ) -> Result<Vec<Redirect>, crate::expansion::Error> {
     let mut redirects = Vec::with_capacity(raw.len());
     for r in raw {
-        append_redirect(r, exp, &mut redirects)?;
+        let (first, second) = prepare_redirect(r, exp)?;
+        redirects.push(first);
+        if let Some(r) = second {
+            redirects.push(r);
+        }
     }
     Ok(redirects)
 }
 
-pub(super) fn append_redirect(
+pub(super) fn prepare_redirect(
     r: Redirect<Word>,
     exp: &mut Expansion<'_>,
-    redirects: &mut Vec<Redirect>,
-) -> Result<(), crate::expansion::Error> {
+) -> Result<(Redirect, Option<Redirect>), crate::expansion::Error> {
     let word = match (r.target, r.word) {
         (Target::HereDoc { expand: true }, Word::Literal(body)) => {
             if body.contains(['$', '`', '\\']) {
@@ -885,33 +888,32 @@ pub(super) fn append_redirect(
     if target == Target::Write && exp.session.noclobber {
         target = Target::NoClobber;
     }
-    redirects.push(Redirect {
+    let first = Redirect {
         line: r.line,
         variable: r.variable,
         spelling: r.spelling,
         fd: r.fd,
         target,
         word,
-    });
-    if both {
-        redirects.push(Redirect {
+    };
+    let second = if both {
+        Some(Redirect {
             line: r.line,
             variable: None,
             spelling: None,
             fd: 2,
             target: Target::Duplicate,
             word: "1".into(),
-        });
-    }
-    if let Some(fd) = moved {
-        redirects.push(Redirect {
+        })
+    } else {
+        moved.map(|fd| Redirect {
             line: r.line,
             variable: None,
             spelling: None,
             fd,
             target: Target::CloseMoved,
             word: String::new(),
-        });
-    }
-    Ok(())
+        })
+    };
+    Ok((first, second))
 }
