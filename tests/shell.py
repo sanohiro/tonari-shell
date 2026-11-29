@@ -7179,6 +7179,27 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
                 os.write(fd, next_key + b"\x05\x14")
                 self.read_until(fd, b"DRAFT<" + expected + b">\r\n")
 
+    def test_repeating_an_explicit_duplicate_after_a_history_change(self):
+        for handler in (b"history -s ': unrelated'", b"history -s ': abc-identical'", b"history -d 1"):
+            with self.subTest(handler=handler):
+                pid, fd = self.terminal_session(editing=True, with_pid=True)
+                os.write(fd, b"""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }; """
+                         + b"""bind -x '"\\C-t":snap'; unset HISTFILE; change_history(){ """
+                         + handler + b"; echo chan''ged; }; trap change_history USR1; history -c; "
+                         + b"history -s ': disposable'; history -s ': abc-oldest'; "
+                         + b"history -s ': abc-identical'; history -s ': abc-middle'; "
+                         + b"history -s ': abc-identical'; history -s ': abc-second'; echo rea''dy\r")
+                self.read_until(fd, b"ready\r\n\x1b[?2004h")
+                os.write(fd, b"\x12abc")
+                self.read_until(fd, b"abc': : abc-second")
+                for expected in (b"identical", b"middle", b"identical"):
+                    os.write(fd, b"\x12")
+                    self.read_until(fd, b"abc': : abc-" + expected)
+                os.kill(pid, signal.SIGUSR1)
+                self.read_until(fd, b"changed\r\n\x1b[?2004h")
+                os.write(fd, b"\x12\x05\x14")
+                self.read_until(fd, b"DRAFT<: abc-oldest>\r\n")
+
     def test_forward_search_keeps_a_selected_row_moved_before_its_origin(self):
         pid, fd = self.terminal_session(editing=True, with_pid=True)
         os.write(fd, b"""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }; bind -x '"\\C-t":snap'; """

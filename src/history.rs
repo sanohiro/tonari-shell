@@ -496,7 +496,20 @@ struct RecordState {
 struct LocalLines {
     rows: HistoryWindow<String>,
     revision: u64,
+    last_nonappend: u64,
     hint: std::cell::RefCell<PrefixHint>,
+}
+
+impl LocalLines {
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.hint.get_mut().query.clear();
+    }
+
+    fn push(&mut self, line: String) {
+        self.changed();
+        self.rows.push(line);
+    }
 }
 
 impl std::ops::Deref for LocalLines {
@@ -509,8 +522,8 @@ impl std::ops::Deref for LocalLines {
 
 impl std::ops::DerefMut for LocalLines {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.revision = self.revision.wrapping_add(1);
-        self.hint.get_mut().query.clear();
+        self.changed();
+        self.last_nonappend = self.revision;
         &mut self.rows
     }
 }
@@ -640,6 +653,11 @@ impl Session {
     }
     pub(crate) fn history_revision(&self) -> u64 {
         self.history.as_deref().map_or(0, |h| h.lines.revision)
+    }
+
+    pub(crate) fn history_appends_since(&self, revision: u64) -> Option<usize> {
+        let rows = &self.history.as_ref()?.lines;
+        (rows.last_nonappend <= revision).then(|| rows.revision.wrapping_sub(revision) as usize)
     }
 
     fn history_mut(&mut self) -> &mut Entries {
@@ -1459,15 +1477,23 @@ impl History {
         session: &Session,
         view: &mut View,
         queries: &[SearchQuery],
-        mut selected: Option<(&str, &mut usize)>,
+        mut selected: Option<(&str, usize, &mut usize)>,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
         let mut choose = |find: &mut CommandLookup<'_>| {
-            if let Some((line, rank)) = &mut selected {
+            if let Some((line, preferred, rank)) = &mut selected {
                 **rank = 0;
                 let Some(query) = queries.first() else {
                     return Ok(None);
                 };
+                // A destructive edit can leave multiple equal commands. Keep the old
+                // occurrence when it still names the selected command.
+                if let Some(hit) = find(&query.text, &mut Occurrence::Nth(*preferred))?
+                    && &hit == line
+                {
+                    **rank = *preferred;
+                    return Ok(Some(hit));
+                }
                 return find(&query.text, &mut Occurrence::Selected(line, rank));
             }
             Self::best_match(queries, &mut |needle, skip| {

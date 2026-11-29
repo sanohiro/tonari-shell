@@ -12,9 +12,11 @@ pub(super) struct ReverseSearch {
     pub(super) original: String,
     pub(super) original_cursor: usize,
     pub(super) pending: Vec<SearchQuery>,
-    matched: Option<(String, bool)>,
+    // The rank is present when the user explicitly selected an occurrence.
+    matched: Option<(String, Option<usize>)>,
+    appended: usize,
     // Only a live history change needs to look up a manually chosen command again.
-    reselect: Option<String>,
+    reselect: Option<(String, usize)>,
     // A trap can clear or replace history while this search is awaiting input.
     history_revision: u64,
     atomic: Vec<(usize, usize)>,
@@ -143,6 +145,8 @@ impl ReverseSearch {
     // A change of direction first visits the current match. Subsequent
     // searches in that direction visit later or earlier history entries.
     pub(super) fn change_direction(&mut self, forward: bool, lines: &[String], displayed: &str) {
+        let lines = &lines[..lines.len() - self.appended];
+        self.appended = 0;
         let position = self
             .local
             .as_ref()
@@ -187,7 +191,24 @@ impl ReverseSearch {
         view: &mut View,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
-        if let Some(selected) = &self.reselect {
+        if self.appended != 0 {
+            // The displayed occurrence survived. Account for newer matching rows
+            // only when navigation asks for its rank in the combined history.
+            let lines = session.history_lines();
+            let mut newer = 0;
+            for rows in lines[lines.len() - self.appended..].chunks(256) {
+                if waiting() {
+                    return Err(());
+                }
+                newer += rows.iter().filter(|row| row.contains(&self.query)).count();
+            }
+            self.index += newer;
+            for query in &mut self.pending {
+                query.skip += newer;
+            }
+            self.appended = 0;
+        }
+        if let Some((selected, preferred)) = &self.reselect {
             let rank = if let Some(search) = &mut self.local {
                 search
                     .reselect(session.history_lines(), selected, waiting)?
@@ -199,7 +220,7 @@ impl ReverseSearch {
                         session,
                         view,
                         &self.pending,
-                        Some((selected, &mut rank)),
+                        Some((selected, *preferred, &mut rank)),
                         waiting,
                     )?
                     .map(|_| rank)
@@ -246,24 +267,29 @@ impl ReverseSearch {
         if revision == self.history_revision {
             return;
         }
-        self.history_revision = revision;
+        let previous = std::mem::replace(&mut self.history_revision, revision);
         if self.vi_direction.is_some() {
             return;
         }
+        *view = View::Unread;
         if self.reselect.is_none()
-            && self
-                .matched
-                .as_ref()
-                .is_some_and(|(needle, explicit)| *explicit && needle == &self.query)
+            && let Some((needle, Some(rank))) = &self.matched
+            && needle == &self.query
         {
-            self.reselect = Some(std::mem::take(text));
+            if let Some(added) = session.history_appends_since(previous) {
+                if self.local.is_none() {
+                    self.appended += added;
+                }
+                return;
+            }
+            self.reselect = Some((std::mem::take(text), *rank));
         }
+        self.appended = 0;
         if self.reselect.is_none()
             && let Some(local) = &mut self.local
         {
             local.selected = None;
         }
-        *view = View::Unread;
         self.index = 0;
         self.matched = None;
         self.pending.clear();
@@ -374,6 +400,7 @@ impl ReverseSearch {
 
     pub(super) fn queue(&mut self, shortest: Option<usize>) {
         if self.index == 0 {
+            self.appended = 0;
             self.reselect = None;
         }
         self.pending.push(SearchQuery {
@@ -396,10 +423,10 @@ impl ReverseSearch {
         // If the newest hit still matches a longer query, it is still the newest.
         if last.skip == 0
             && self.matched.as_ref().is_some_and(|(prior, explicit)| {
-                !explicit && last.text.starts_with(prior) && text.contains(&last.text)
+                explicit.is_none() && last.text.starts_with(prior) && text.contains(&last.text)
             })
         {
-            self.matched = self.pending.pop().map(|q| (q.text, false));
+            self.matched = self.pending.pop().map(|q| (q.text, None));
             self.pending.clear();
             return None;
         }
@@ -409,9 +436,10 @@ impl ReverseSearch {
         let relocated = self.reselect.take().is_some();
         let last = self.pending.pop()?;
         if let Some(hit) = &result {
-            self.matched = hit
-                .contains(&last.text)
-                .then_some((last.text, last.skip != 0 || relocated));
+            self.matched = hit.contains(&last.text).then_some((
+                last.text,
+                (last.skip != 0 || relocated).then_some(last.skip),
+            ));
         }
         self.pending.clear();
         result.filter(|found| found != text)
