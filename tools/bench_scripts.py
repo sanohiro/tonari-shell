@@ -56,6 +56,24 @@ def redirected_compound(header, footer):
     return header + "\n" + "v=1\n" * 1000 + footer + '\necho "$v"', "1"
 
 
+def check_glob_order(shells, directory, env):
+    current = None
+    for label, binary in shells:
+        result = subprocess.run(
+            [binary, "--noprofile", "--norc", "-c", r"printf '%s\0' unstructured/*.txt"],
+            env=env, cwd=directory, capture_output=True, check=True,
+        )
+        names = result.stdout.split(b"\0")
+        if result.stderr or names.pop() != b"" or len(set(names)) != 40000 or len(names) != 40000:
+            raise RuntimeError(f"{label} returned invalid filename arguments")
+        if label == "Tonari":
+            current = names
+        elif label == "Previous" and names != current:
+            raise RuntimeError("Tonari changed the order of the 40,000 filenames")
+        elif label == "Bash" and set(names) != set(current):
+            raise RuntimeError("Bash and Tonari expanded different filenames")
+
+
 def function_source():
     return "".join(f"func{k}() {{\n  if :; then\n    v={k}\n  fi\n}}\n" for k in range(200)) + "func199"
 
@@ -69,6 +87,19 @@ CASES = {
         f'for ((i=0; i<12; ++i)); do . ./library-{name}.sh || exit 1; done\necho "$loads"',
         "12",
     ) for name in ("group", "footer")},
+    "size-prompt-escapes": eval_loop(
+        'v=${p@P}', 'echo "$v"', 'A' * 64 + 'Z',
+        setup="p='${unused:-" + r"\101" * 64 + "Z}'", count=500,
+    ),
+    "size-changing-env": eval_loop(
+        'V=$i /usr/bin/true || exit 1', 'echo "$i"', "18", count=18,
+    ),
+    "size-arithmetic-keys": eval_loop(
+        'key=${keys[i%2]}; ((sum+=a[m[$key]]+ref))', 'echo "$sum"', "60000",
+        setup="declare -A m=([left]=1 [right]=2); a=([1]=13 [2]=17); "
+              "keys=(left right); declare -n ref='a[m[$key]]'",
+        count=2000,
+    ),
     "size-xtrace": trace_dispatch(),
     "size-eval-alias": eval_loop(
         "eval 'pick'", 'echo "$x"', "ok",
@@ -973,6 +1004,8 @@ def main():
             ):
                 case_env = dict(env, LC_ALL=args.utf8_locale)
             source, expected = CASES[case]
+            if case == "glob-utf8-mixed-40k":
+                check_glob_order(shells, home, case_env)
             script = home / f"{case}.sh"
             script.write_text(source)
             participants = shells
@@ -1044,6 +1077,9 @@ def main():
                 case_setup += 'cd "$HOME/brackets" || exit 1; '
             elif case == "scalar-bracket-list":
                 case_setup += "v=file_0533.txt; "
+            if case == "size-changing-env":
+                case_setup += ('for ((j=0; j<4096; ++j)); do export "VAR$j=value$j"; done; '
+                               "V=probe /bin/sh -c 'test \"$V/$VAR0/$VAR4095\" = probe/value0/value4095' || exit 1; ")
             if case == "external-many-locals":
                 case_setup += ('for ((i=0; i<8192; i++)); do printf -v "bench_local_$i" %d "$i"; done; '
                                'export BENCH_EXPORT=visible; ')
