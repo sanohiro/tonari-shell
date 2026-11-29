@@ -4854,6 +4854,7 @@ printf '%s:%s' "$s" "$x" """
         shells = (TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)
         cases = [
             ("function", "f(){\n" + pair + "}\nf\necho read\n", 0, [early, early]),
+            ("one-line function", 'f(){ : "$(: <<A)"; }\nx\nA\nf\necho read\n', 0, [early]),
             ("syntax error", "if :; then\n" + pair + ")\nfi\n", 2, [early, early]),
             ("incomplete compound", "if :; then\n" + pair + ": <<END\n", 2, [early, early, wanted]),
             ("missing body", "x=$(: <<END)\n", 0, [early, wanted]),
