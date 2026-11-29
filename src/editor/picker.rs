@@ -36,7 +36,7 @@ fn label_width(cluster: &str) -> usize {
 fn draw<'a>(
     screen: &mut Screen,
     heading: &str,
-    page: impl Iterator<Item = &'a str>,
+    page: &mut dyn Iterator<Item = &'a str>,
     selected_row: usize,
     query: &str,
     empty: &str,
@@ -55,7 +55,8 @@ fn draw<'a>(
         remaining -= w;
         start = i;
     }
-    let caret = prefix + label(out, &query[start..], available);
+    super::push_visible(out, &query[start..]);
+    let caret = screen.width - remaining;
     let mut shown = 0;
     for (row, choice) in page.enumerate() {
         out.push_str("\r\n");
@@ -260,7 +261,7 @@ pub(super) fn choose(
             return Ok(Some(index));
         }
         let offset = *selected / rows * rows;
-        let page = hits
+        let mut page = hits
             .iter()
             .skip(offset)
             .take(rows)
@@ -268,7 +269,7 @@ pub(super) fn choose(
         draw(
             screen,
             "filter> ",
-            page,
+            &mut page,
             *selected - offset,
             query,
             if scanned == choices.len() {
@@ -329,7 +330,7 @@ pub(super) fn history(
             draw(
                 screen,
                 "history> ",
-                std::iter::empty(),
+                &mut std::iter::empty(),
                 0,
                 query,
                 "(searching)",
@@ -345,7 +346,7 @@ pub(super) fn history(
                 draw(
                     screen,
                     "history> ",
-                    std::iter::once(first.as_ref()),
+                    &mut std::iter::once(first.as_ref()),
                     0,
                     query,
                     "",
@@ -358,7 +359,7 @@ pub(super) fn history(
             *selected = (*selected).min(filter.hits.len().saturating_sub(1));
         }
         let offset = *selected / rows * rows;
-        let page = filter
+        let mut page = filter
             .hits
             .iter()
             .skip(offset)
@@ -367,7 +368,7 @@ pub(super) fn history(
         draw(
             screen,
             "history> ",
-            page,
+            &mut page,
             *selected - offset,
             query,
             if filter.exhausted() {
