@@ -17,6 +17,7 @@ itoa = "1"
 foldhash = "0.2.0"
 unicode-segmentation = { version = "1", default-features = false }
 corosensei = "0.3.4"
+indexmap = { version = "2", default-features = false, features = ["std"] }
 
 [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
 dlmalloc = { version = "0.2.14", features = ["global"] }

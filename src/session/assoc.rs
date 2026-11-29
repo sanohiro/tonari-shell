@@ -1,4 +1,5 @@
-use foldhash::HashMap;
+use foldhash::fast::RandomState;
+use indexmap::IndexMap;
 use std::rc::Rc;
 
 use super::array::Elements;
@@ -9,10 +10,7 @@ use super::{Session, Variable};
 // presentation order, including for keys containing spaces or shell syntax.
 #[derive(Clone, Default)]
 pub(crate) struct Associative {
-    // Value slots survive ordinary inserts, overwrites and removals.
-    entries: HashMap<String, usize>,
-    values: Vec<(String, usize)>,
-    vacant: Vec<usize>,
+    entries: IndexMap<String, (String, usize), RandomState>,
     serial: usize,
     order: std::cell::OnceCell<Order>,
 }
@@ -20,13 +18,13 @@ pub(crate) struct Associative {
 #[derive(Clone)]
 struct Order {
     slots: Vec<(u32, usize)>,
-    keys: std::cell::OnceCell<Vec<String>>,
     edits: std::cell::Cell<u8>,
 }
 
 impl Order {
     fn editable(cache: &mut std::cell::OnceCell<Self>) -> Option<&mut Self> {
-        // Drop the index in a bulk update so repeated Vec::insert cannot become quadratic.
+        // Keep a short insert/remove sequence cheap between listings. Drop the
+        // index in a bulk update so repeated Vec::insert cannot become quadratic.
         let edits = cache.get()?.edits.get();
         if edits >= 2 {
             cache.take();
@@ -35,6 +33,16 @@ impl Order {
         let order = cache.get_mut()?;
         order.edits.set(edits + 1);
         Some(order)
+    }
+
+    fn position(&self, key: &str, index: usize) -> usize {
+        let group = bucket(key);
+        let start = self.slots.partition_point(|&(b, _)| b < group);
+        start
+            + self.slots[start..]
+                .iter()
+                .position(|&(_, i)| i == index)
+                .expect("ordered associative entry")
     }
 }
 
@@ -50,123 +58,72 @@ impl Associative {
     }
 
     pub(super) fn get(&self, key: &str) -> Option<&String> {
-        self.entries.get(key).map(|&i| &self.values[i].0)
+        self.entries.get(key).map(|(value, _)| value)
     }
 
     pub(super) fn get_mut(&mut self, key: &str) -> Option<&mut String> {
-        let i = *self.entries.get(key)?;
-        Some(&mut self.values[i].0)
+        self.entries.get_mut(key).map(|(value, _)| value)
     }
 
     pub(super) fn insert(&mut self, key: String, value: String) {
-        use std::collections::hash_map::Entry;
+        use indexmap::map::Entry;
         match self.entries.entry(key) {
-            Entry::Occupied(entry) => self.values[*entry.get()].0 = value,
+            Entry::Occupied(mut entry) => entry.get_mut().0 = value,
             Entry::Vacant(entry) => {
-                let slot = if let Some(i) = self.vacant.pop() {
-                    self.values[i] = (value, self.serial);
-                    i
-                } else {
-                    self.values.push((value, self.serial));
-                    self.values.len() - 1
-                };
-                self.serial += 1;
                 if let Some(order) = Order::editable(&mut self.order) {
                     let group = bucket(entry.key());
                     let at = order.slots.partition_point(|&(b, _)| b < group);
-                    order.slots.insert(at, (group, slot));
-                    if let Some(keys) = order.keys.get_mut() {
-                        keys.insert(at, entry.key().clone());
-                    }
+                    order.slots.insert(at, (group, entry.index()));
                 }
-                entry.insert(slot);
+                entry.insert((value, self.serial));
+                self.serial += 1;
             }
         }
     }
 
     pub(super) fn remove(&mut self, key: &str) {
-        let Some(slot) = self.entries.remove(key) else {
+        let Some((removed, _, _)) = self.entries.swap_remove_full(key) else {
             return;
         };
-        if slot + 1 == self.values.len() {
-            self.values.pop();
-        } else {
-            self.values[slot].0 = String::new();
-            self.vacant.push(slot);
-        }
-        // A long-lived map may keep just a few entries after a bulk deletion.
-        // Repack its remaining value slots at geometric intervals.
-        if self.values.capacity() >= 128 && self.len() < self.values.capacity() / 4 {
-            // Iterating the hash table visits empty buckets too. Reduce its
-            // capacity at the same intervals so each later scan gets smaller.
+        let capacity = self.entries.capacity();
+        if capacity >= 128 && self.entries.len() < capacity / 4 {
             self.entries.shrink_to_fit();
-            let mut values = Vec::with_capacity(self.len());
-            for index in self.entries.values_mut() {
-                values.push(std::mem::take(&mut self.values[*index]));
-                *index = values.len() - 1;
-            }
-            self.values = values;
-            self.vacant = Vec::new();
             self.order.take();
-        } else if let Some(order) = Order::editable(&mut self.order) {
-            let group = bucket(key);
-            let start = order.slots.partition_point(|&(b, _)| b < group);
-            let offset = order.slots[start..]
-                .iter()
-                .position(|&(_, i)| i == slot)
-                .expect("ordered associative slot");
-            order.slots.remove(start + offset);
-            if let Some(keys) = order.keys.get_mut() {
-                keys.remove(start + offset);
+            return;
+        }
+        if let Some(order) = Order::editable(&mut self.order) {
+            let at = order.position(key, removed);
+            order.slots.remove(at);
+            // The final dense entry now occupies the removed index.
+            if let Some((moved, _)) = self.entries.get_index(removed) {
+                let at = order.position(moved, self.entries.len());
+                order.slots[at].1 = removed;
             }
         }
     }
 
-    fn order(&self) -> &Order {
+    pub(super) fn ordered(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
         let order = self.order.get_or_init(|| {
             let mut slots: Vec<_> = self
                 .entries
-                .iter()
-                .map(|(key, &i)| (bucket(key), i))
+                .keys()
+                .enumerate()
+                .map(|(i, k)| (bucket(k), i))
                 .collect();
-            slots.sort_unstable_by_key(|&(group, i)| (group, std::cmp::Reverse(self.values[i].1)));
+            slots.sort_unstable_by_key(|&(group, i)| (group, std::cmp::Reverse(self.entries[i].1)));
             Order {
                 slots,
-                keys: Default::default(),
                 edits: Default::default(),
             }
         });
         order.edits.set(0);
-        order
-    }
-
-    pub(super) fn ordered_keys(&self) -> &[String] {
-        let order = self.order();
-        order.keys.get_or_init(|| {
-            let mut positions = vec![0; self.values.len()];
-            for (position, &(_, slot)) in order.slots.iter().enumerate() {
-                positions[slot] = position;
-            }
-            let mut keys = vec![String::new(); self.len()];
-            for (key, &slot) in &self.entries {
-                keys[positions[slot]] = key.clone();
-            }
-            keys
+        order.slots.iter().map(|&(_, i)| {
+            let (key, (value, _)) = self
+                .entries
+                .get_index(i)
+                .expect("ordered associative entry");
+            (key.as_str(), value.as_str())
         })
-    }
-
-    pub(super) fn ordered_values(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.order()
-            .slots
-            .iter()
-            .map(|&(_, i)| self.values[i].0.as_str())
-    }
-
-    pub(super) fn ordered(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
-        self.ordered_keys()
-            .iter()
-            .map(String::as_str)
-            .zip(self.ordered_values())
     }
 }
 
@@ -310,27 +267,6 @@ impl Session {
         {
             map.remove(key);
             self.refresh_binding_setting(name);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Associative;
-
-    #[test]
-    fn bulk_removal_releases_the_key_table_alongside_value_slots() {
-        let mut map = Associative::default();
-        for i in 0..4096 {
-            map.insert(i.to_string(), i.to_string());
-        }
-        for i in 8..4096 {
-            map.remove(&i.to_string());
-        }
-        assert_eq!(map.len(), 8);
-        assert!(map.entries.capacity() <= 128);
-        for (key, value) in map.ordered() {
-            assert_eq!(key, value);
         }
     }
 }

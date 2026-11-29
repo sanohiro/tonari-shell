@@ -612,15 +612,13 @@ impl Session {
             offset.saturating_sub(1).max(0) as usize
         }
         .min(len);
-        Some(if keys {
-            map.ordered_keys()[start..start.saturating_add(count).min(len)].to_vec()
-        } else {
-            map.ordered_values()
+        Some(
+            map.ordered()
                 .skip(start)
                 .take(count)
-                .map(str::to_owned)
-                .collect()
-        })
+                .map(|(key, value)| if keys { key } else { value }.to_owned())
+                .collect(),
+        )
     }
 
     pub(crate) fn stored_indexed_slice(
@@ -684,7 +682,7 @@ impl Session {
                     records.text.len() + records.ends.len().saturating_sub(1) * separator.len(),
                 ),
                 Elements::Sparse(values) => join(&mut values.values().map(String::as_str), 0),
-                Elements::Associative(map) => join(&mut map.ordered_values(), 0),
+                Elements::Associative(map) => join(&mut map.ordered().map(|(_, value)| value), 0),
             },
         )
     }
@@ -713,9 +711,11 @@ impl Session {
         };
         let mut decimal = itoa::Buffer::new();
         match (elements, keys) {
-            (Elements::Associative(map), true) => fields.extend_from_slice(map.ordered_keys()),
+            (Elements::Associative(map), true) => {
+                fields.extend(map.ordered().map(|(key, _)| key.to_owned()))
+            }
             (Elements::Associative(map), false) => {
-                fields.extend(map.ordered_values().map(str::to_owned))
+                fields.extend(map.ordered().map(|(_, v)| v.to_owned()))
             }
             (Elements::Sparse(values), true) => {
                 fields.extend(values.keys().map(|&i| decimal.format(i).to_owned()))
