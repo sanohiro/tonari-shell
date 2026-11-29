@@ -567,22 +567,14 @@ impl Source {
                     };
                     (common, choices)
                 } else {
-                    let common = if let Some(patterns) = ignored.as_deref() {
-                        let suffixes: Vec<_> =
-                            patterns.split(':').filter(|s| !s.is_empty()).collect();
-                        common_file(&directory, &filter, |name| {
-                            !suffixes
-                                .iter()
-                                .any(|s| ignored_suffix(&directory.dir, name, s))
-                        })
-                        .or_else(|| {
-                            (!session.shopt.force_fignore)
-                                .then(|| common_file(&directory, &filter, |_| true))
-                                .flatten()
-                        })
-                    } else {
-                        common_file(&directory, &filter, |_| true)
-                    };
+                    let suffixes: Vec<_> = ignored
+                        .as_deref()
+                        .into_iter()
+                        .flat_map(|patterns| patterns.split(':'))
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let common =
+                        common_file(&directory, &filter, &suffixes, session.shopt.force_fignore);
                     (common?, Vec::new())
                 };
                 common.unmark_dirs = session.bindings.unmarked_dirs
@@ -1984,17 +1976,34 @@ fn branch_matches(branches: &[Directory<'_>], dirs: bool) -> Vec<String> {
 fn common_file(
     directory: &Directory<'_>,
     filter: &FileFilter,
-    accept: impl Fn(&str) -> bool,
+    ignored: &[&str],
+    force: bool,
 ) -> Option<Common> {
-    let mut first_kind = libc::DT_UNKNOWN;
-    let mut common: Option<Common> = None;
+    let mut preferred = None;
+    let mut fallback = None;
+    let mut fallback_complete = false;
     let mut candidate = crate::execute::Candidate::new();
     let mut marked = String::new();
     directory.visit(false, |name, kind| {
-        if !accept(name) {
-            return ControlFlow::Continue(());
-        }
-        if directory.fold.is_none() && common.as_ref().is_some_and(|c| !c.could_change(name)) {
+        // Keep the ignored matches only until the first preferred match. A
+        // directory containing only ignored names still needs just one visit.
+        let skip = ignored
+            .iter()
+            .any(|suffix| ignored_suffix(&directory.dir, name, suffix));
+        let slot: &mut Option<(Common, u8)> = if skip {
+            if force || preferred.is_some() || fallback_complete {
+                return ControlFlow::Continue(());
+            }
+            &mut fallback
+        } else {
+            &mut preferred
+        };
+        // A byte-identical prefix of a nonunique match cannot shorten it or
+        // change its preferred spelling, even with case folding or map-case.
+        if let Some((known, _)) = slot.as_ref()
+            && (directory.fold.is_none() || !known.unique)
+            && !known.could_change(name)
+        {
             return ControlFlow::Continue(());
         }
         let is_dir = (directory.fold.is_some() || !matches!(filter, FileFilter::Any))
@@ -2011,17 +2020,22 @@ fn common_file(
         } else {
             name
         };
-        if let Some(known) = &mut common {
-            if directory.fold.is_some() {
-                return directory.narrow_folded(known, name, directory.base);
+        if let Some((known, _)) = slot {
+            let narrowed = if directory.fold.is_some() {
+                directory.narrow_folded(known, name, directory.base)
+            } else {
+                known.narrow(name, directory.base)
+            };
+            if !skip {
+                return narrowed;
             }
-            return known.narrow(name, directory.base);
+            fallback_complete = narrowed.is_break();
+        } else {
+            *slot = Some((Common::new(name.to_owned()), kind));
         }
-        first_kind = kind;
-        common = Some(Common::new(name.to_owned()));
         ControlFlow::Continue(())
     });
-    let mut common = common?;
+    let (mut common, first_kind) = preferred.or(fallback)?;
     if common.unique && directory.fold.is_none() && directory.is_directory(&common.text, first_kind)
     {
         common.text.push('/');

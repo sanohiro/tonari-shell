@@ -245,6 +245,7 @@ impl Screen {
     }
 
     fn move_short(&mut self, prompt: &str, text: &str, cursor: usize) -> io::Result<()> {
+        use std::fmt::Write as _;
         self.output.clear();
         let prefix = &text[..cursor];
         let col = prompt.len() + prefix.len();
@@ -261,7 +262,16 @@ impl Screen {
             self.output.clear();
             pos
         };
-        move_from_row(&mut self.output, self.row, pos);
+        if pos.row < self.row {
+            let _ = write!(self.output, "\x1b[{}A", self.row - pos.row);
+        }
+        if pos.row > self.row {
+            let _ = write!(self.output, "\x1b[{}B", pos.row - self.row);
+        }
+        self.output.push('\r');
+        if pos.col > 0 {
+            let _ = write!(self.output, "\x1b[{}C", pos.col);
+        }
         self.row = pos.row;
         self.column = pos.col;
         self.tail = (cursor == text.len()).then_some(pos);
@@ -320,7 +330,14 @@ impl Screen {
         self.view.invalidate();
         self.windowed = false;
         if pos.row != caret.row || pos.col != caret.col {
-            move_from_row(out, pos.row, caret);
+            if pos.row > caret.row {
+                let _ =
+                    std::fmt::Write::write_fmt(out, format_args!("\x1b[{}A", pos.row - caret.row));
+            }
+            out.push('\r');
+            if caret.col > 0 {
+                let _ = std::fmt::Write::write_fmt(out, format_args!("\x1b[{}C", caret.col));
+            }
         }
         self.tail = (cursor == text.len() && suggestion.is_empty()).then_some(caret);
         self.row = caret.row;
@@ -350,30 +367,12 @@ fn push_visible(out: &mut String, text: &str) {
     }
 }
 
-fn cursor_step(out: &mut String, count: usize, direction: char) {
-    use std::fmt::Write;
-    let _ = write!(out, "\x1b[{count}{direction}");
-}
-
-// After a redraw, restore the horizontal position from column zero.
-#[inline(never)]
-fn move_from_row(out: &mut String, from: usize, to: Position) {
-    if from > to.row {
-        cursor_step(out, from - to.row, 'A');
-    } else if from < to.row {
-        cursor_step(out, to.row - from, 'B');
-    }
-    out.push('\r');
-    if to.col != 0 {
-        cursor_step(out, to.col, 'C');
-    }
-}
-
 fn begin_redraw(out: &mut String, row: usize) {
+    use std::fmt::Write;
     out.clear();
     out.push('\r');
     if row != 0 {
-        cursor_step(out, row, 'A');
+        let _ = write!(out, "\x1b[{row}A");
     }
     out.push_str("\x1b[J");
 }
@@ -732,8 +731,8 @@ impl EditorState {
             screen.column = pos.col;
             screen.view.invalidate();
             screen.output.clear();
-            cursor_step(&mut screen.output, cells, 'D');
-            screen.output.push_str("\x1b[K");
+            let _ =
+                std::fmt::Write::write_fmt(&mut screen.output, format_args!("\x1b[{cells}D\x1b[K"));
             io::stderr().write_all(screen.output.as_bytes())?;
         } else {
             screen.draw(prompt, text, cursor, hint)?;

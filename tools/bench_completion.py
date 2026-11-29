@@ -32,28 +32,29 @@ def completion(shell, home, bindir, rc, line, suffix=b"-0"):
         return elapsed
 
 
-def review_completion(shell, home, bindir, rc, metrics):
-    def settled(fd, label, line, expected):
-        os.write(fd, line)
-        read_until(fd, line)
-        # The bound key prints READLINE_LINE after Tab. This also settles an
-        # ambiguous completion whose first Tab produces no visible extension.
-        marker = b"<draft>" + expected + b"</draft>"
-        start = time.perf_counter_ns()
-        os.write(fd, b"\t\x14")
-        output = read_until(fd, marker)
-        metrics[label].append((time.perf_counter_ns() - start) / 1e6)
-        read_until(fd, PROMPT, initial=output.split(marker, 1)[1])
+def settled(fd, metrics, label, line, expected):
+    os.write(fd, line)
+    read_until(fd, line)
+    # The bound key prints READLINE_LINE after Tab. This also settles an
+    # ambiguous completion whose first Tab produces no visible extension.
+    marker = b"<draft>" + expected + b"</draft>"
+    start = time.perf_counter_ns()
+    os.write(fd, b"\t\x14")
+    output = read_until(fd, marker)
+    metrics[label].append((time.perf_counter_ns() - start) / 1e6)
+    read_until(fd, PROMPT, initial=output.split(marker, 1)[1])
 
+
+def review_completion(shell, home, bindir, rc, metrics):
     for count in (1, 4):
         path = os.pathsep.join([str(bindir)] * count)
         with terminal(shell, home, path, rc, prompt=PROMPT) as fd:
             if count == 1:
                 line = b": files/mprobe"
-                settled(fd, "folded ambiguous", line, line)
-                settled(fd, "folded unique", b": files/zznee", b": files/zzneedleResolved ")
+                settled(fd, metrics, "folded ambiguous", line, line)
+                settled(fd, metrics, "folded unique", b": files/zznee", b": files/zzneedleResolved ")
             for i in (1, 2):
-                settled(fd, f"PATH x{count}, Tab {i}", b"zznee", b"zzneedleResolved ")
+                settled(fd, metrics, f"PATH x{count}, Tab {i}", b"zznee", b"zzneedleResolved ")
 
 
 def delayed_callback(shell, home, bindir, rc, metrics):
@@ -191,6 +192,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--reply-list", action="store_true", help="measure ordered callback replies")
     mode.add_argument("--word-list", action="store_true", help="measure a registered 10,000-word completion")
+    mode.add_argument("--ignored-fallback", action="store_true", help="complete among 10,000 ignored filenames with a fallback")
     mode.add_argument("--review-completion", action="store_true", help="measure folded filenames and repeated PATH directories")
     mode.add_argument("--command-cache", action="store_true", help="time four command-name Tabs in a single session")
     mode.add_argument("--branches", action="store_true", help="complete one filename across 12 independent directories")
@@ -220,19 +222,40 @@ def main():
         home = Path(scratch)
         bindir = home / "files"
         bindir.mkdir()
-        if not (args.review_completion or args.command_cache or args.reply_list or args.word_list or args.reuse_words or args.callback or args.long_line or args.branches):
+        if not (args.ignored_fallback or args.review_completion or args.command_cache or args.reply_list or args.word_list or args.reuse_words or args.callback or args.long_line or args.branches):
             digits = len(str(args.files))
             for i in range(args.files):
                 (bindir / f"item-{i:0{digits}d}.dat").touch(mode=0o755)
-        if args.review_completion:
+        if args.ignored_fallback or args.review_completion:
             for i in range(args.files):
-                (bindir / f"mprobe{chr(65 + i % 26)}{i:05d}").touch()
-            (bindir / "zzneedleResolved").touch(mode=0o755)
+                name = f"part-{i:05d}.tmp" if args.ignored_fallback else f"mprobe{chr(65 + i % 26)}{i:05d}"
+                (bindir / name).touch()
+            if args.ignored_fallback:
+                (bindir / "pass.tmp").touch()
+                (bindir / "pass.valid").touch()
+                folded = home / "folded"
+                folded.mkdir()
+                stem = "report-shared-customer-data-" + "shared-summary-" * 3
+                for i in range(args.files):
+                    (folded / f"{stem}{i:05d}.bak").touch()
+                # Directory enumeration order varies by filesystem. Keep the
+                # latest preferred entry so Tab first sees many ignored names.
+                for i in range(32):
+                    (folded / f"report-zzzz-{i:02d}.keep").touch()
+                eligible = [p for p in folded.iterdir() if p.suffix == ".keep"]
+                late = eligible.pop()
+                for other in eligible:
+                    other.unlink()
+            else:
+                (bindir / "zzneedleResolved").touch(mode=0o755)
             rc = home / "rc"
             rc.write_text(f"PS1='{PROMPT.decode()}'\nHISTFILE=/dev/null\n"
                           "bind 'set completion-ignore-case on'\n"
                           'snapshot() { printf "\\n<draft>%s</draft>\\n" "$READLINE_LINE"; READLINE_LINE=; READLINE_POINT=0; }\n'
                           "bind -x '\"\\C-t\":snapshot'\n")
+            if args.ignored_fallback:
+                with rc.open("a") as settings:
+                    settings.write("FIGNORE=.bak:.tmp\nshopt -u force_fignore\n")
         elif args.command_cache:
             directories = [home / f"bin-{i}" for i in range(6)]
             for i, directory in enumerate(directories):
@@ -340,6 +363,13 @@ def main():
             shift = i % len(shells)
             for shell in shells[shift:] + shells[:shift]:
                 metrics = results[shell] if i >= 3 else defaultdict(list)
+                if args.ignored_fallback:
+                    with terminal(shell, home, bindir, rc, prompt=PROMPT) as fd:
+                        settled(fd, metrics, "all ignored", b": files/par", (b": files/part-0" if args.files == 10000 else b": files/part-"))
+                        settled(fd, metrics, "one preferred", b": files/pas", b": files/pass.valid ")
+                        settled(fd, metrics, "late preferred after folded ignored names", b": folded/report",
+                                f": folded/{late.name} ".encode())
+                    continue
                 if args.review_completion:
                     review_completion(shell, home, bindir, rc, metrics)
                     continue

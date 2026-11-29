@@ -175,7 +175,7 @@ impl ReverseSearch {
                 .unwrap_or_default();
         }
         let lines = session.history_lines();
-        let found = History::best_match(&self.pending, |text, skip| {
+        let found = History::best_match(&self.pending, &mut |text, skip| {
             search.find(lines, text, skip, waiting)
         })?;
         Ok(found.map(|i| lines[i].clone()))

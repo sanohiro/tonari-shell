@@ -1,7 +1,8 @@
 // The picker owns only its query. The draft and its cursor stay in the editor
 // until the user accepts a single, normally quoted completion.
-use super::{Keys, Position, Screen};
+use super::{Keys, Screen};
 use crate::Session;
+use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -32,10 +33,10 @@ fn label_width(cluster: &str) -> usize {
     }
 }
 
-fn draw<'a>(
+fn draw(
     screen: &mut Screen,
     heading: &str,
-    page: impl Iterator<Item = &'a str>,
+    page: &mut dyn Iterator<Item = &str>,
     selected_row: usize,
     query: &str,
     empty: &str,
@@ -54,7 +55,8 @@ fn draw<'a>(
         remaining -= w;
         start = i;
     }
-    let caret = prefix + label(out, &query[start..], available);
+    super::push_visible(out, &query[start..]);
+    let caret = screen.width - remaining;
     let mut shown = 0;
     for (row, choice) in page.enumerate() {
         out.push_str("\r\n");
@@ -71,7 +73,10 @@ fn draw<'a>(
         label(out, empty, screen.width);
         shown = 1;
     }
-    super::move_from_row(out, shown, Position { row: 0, col: caret });
+    let _ = write!(out, "\x1b[{shown}A\r");
+    if caret != 0 {
+        let _ = write!(out, "\x1b[{caret}C");
+    }
     screen.row = 0;
     screen.tail = None;
     screen.view.invalidate();
@@ -256,7 +261,7 @@ pub(super) fn choose(
             return Ok(Some(index));
         }
         let offset = *selected / rows * rows;
-        let page = hits
+        let mut page = hits
             .iter()
             .skip(offset)
             .take(rows)
@@ -264,7 +269,7 @@ pub(super) fn choose(
         draw(
             screen,
             "filter> ",
-            page,
+            &mut page,
             *selected - offset,
             query,
             if scanned == choices.len() {
@@ -325,7 +330,7 @@ pub(super) fn history(
             draw(
                 screen,
                 "history> ",
-                std::iter::empty(),
+                &mut std::iter::empty(),
                 0,
                 query,
                 "(searching)",
@@ -341,7 +346,7 @@ pub(super) fn history(
                 draw(
                     screen,
                     "history> ",
-                    std::iter::once(first.as_ref()),
+                    &mut std::iter::once(first.as_ref()),
                     0,
                     query,
                     "",
@@ -354,7 +359,7 @@ pub(super) fn history(
             *selected = (*selected).min(filter.hits.len().saturating_sub(1));
         }
         let offset = *selected / rows * rows;
-        let page = filter
+        let mut page = filter
             .hits
             .iter()
             .skip(offset)
@@ -363,7 +368,7 @@ pub(super) fn history(
         draw(
             screen,
             "history> ",
-            page,
+            &mut page,
             *selected - offset,
             query,
             if filter.exhausted() {

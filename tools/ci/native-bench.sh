@@ -20,9 +20,36 @@ if [[ $SUITE == release-size ]]; then
     label=${BASH_REMATCH[1]}
     IFS=, read -r -a cases <<< "${BASH_REMATCH[2]}"
     args=()
-    for workload in "${cases[@]}"; do args+=(--case "$workload"); done
-    python3 tools/bench_scripts.py "$bin/$label" --previous "$bin/baseline" --bash "$ref" \
-      --timing both --runs "${EXTERNAL_BENCH_RUNS:-21}" "${args[@]}" > "$out/size/$label-timing.txt"
+    runs=${EXTERNAL_BENCH_RUNS:-21}
+    for workload in "${cases[@]}"; do
+      case "$workload" in
+        pty-history)
+          python3 tools/bench_editor_input.py "$bin/baseline" "$bin/$label" --runs "$runs" \
+            --entries 100000 --mixed-history --case Ctrl-R --case Miss > "$out/size/$label-history.txt" ;;
+        pty-page)
+          if [[ ! -x $RUNNER_TEMP/size-env/bin/python ]]; then
+            python3 -m venv "$RUNNER_TEMP/size-env"
+            "$RUNNER_TEMP/size-env/bin/python" -m pip install pyte==0.8.2
+          fi
+          "$RUNNER_TEMP/size-env/bin/python" tools/ci/whole-editor.py --shell "before=$bin/baseline" --shell "after=$bin/$label" \
+            --require before --require after --runs "$runs" --case picker-query --case picker-miss --case picker-match \
+            --case picker-cancel --output "$out/size/$label-page.jsonl" > "$out/size/$label-page.txt" ;;
+        pty-picker)
+          python3 tools/bench_history_fields.py "$bin/baseline" "$bin/$label" --runs "$runs" \
+            --entries 100000 > "$out/size/$label-picker.txt" ;;
+        pty-ignored)
+          python3 tools/bench_completion.py "$bin/baseline" "$bin/$label" --bash "$ref" --runs "$runs" \
+            --ignored-fallback > "$out/size/$label-ignored.txt" ;;
+        pty-files)
+          python3 tools/bench_completion.py "$bin/baseline" "$bin/$label" --bash "$ref" --runs "$runs" \
+            --review-completion > "$out/size/$label-files.txt" ;;
+        *) args+=(--case "$workload") ;;
+      esac
+    done
+    if (( ${#args[@]} )); then
+      python3 tools/bench_scripts.py "$bin/$label" --previous "$bin/baseline" --bash "$ref" \
+        --timing both --runs "$runs" "${args[@]}" > "$out/size/$label-timing.txt"
+    fi
   done
   exit 0
 fi

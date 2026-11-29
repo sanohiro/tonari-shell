@@ -35,6 +35,8 @@ pub(crate) struct SearchQuery {
     pub shortest: usize,
 }
 
+type HistoryLookup<'a, T> = dyn FnMut(&str, usize) -> Result<Option<T>, ()> + 'a;
+
 enum Hint {
     Local(usize),
     Shared(usize),
@@ -1435,7 +1437,7 @@ impl History {
                 buffer: &mut self.search_buffer,
                 waiting,
             };
-            return Self::best_match(queries, |needle, mut skip| {
+            return Self::best_match(queries, &mut |needle, mut skip| {
                 let mut end = end;
                 for (lines, states) in entries.lines.rchunks(1024).zip(entries.state.rchunks(1024))
                 {
@@ -1469,7 +1471,7 @@ impl History {
             });
         }
         if let Some((bytes, pages)) = self.window.complete(session) {
-            let result = Self::best_match(queries, |needle, mut skip| {
+            let result = Self::best_match(queries, &mut |needle, mut skip| {
                 let encoded = encoded_fragment(needle);
                 let matches = journal_matcher(needle, false, &encoded);
                 let unicode = !encoded.is_ascii();
@@ -1503,7 +1505,7 @@ impl History {
             if !self.shared.ends.is_empty() {
                 // Refinements can all miss. Keep the raw reverse search available
                 // for their shorter prefixes instead of decoding the entire journal.
-                let result = Self::best_match(queries, |query, mut skip| {
+                let result = Self::best_match(queries, &mut |query, mut skip| {
                     if let Some(hit) = self.search_query(&[], query, &mut skip, waiting)? {
                         return Ok(Some(hit.to_owned()));
                     }
@@ -1517,7 +1519,7 @@ impl History {
                 return Err(());
             }
         }
-        Self::best_match(queries, |query, mut skip| {
+        Self::best_match(queries, &mut |query, mut skip| {
             Ok(self
                 .search_query(session.history_lines(), query, &mut skip, waiting)?
                 .map(str::to_owned))
@@ -1528,24 +1530,28 @@ impl History {
     // prefix. Prefixes with the same skip count form a monotonic predicate.
     pub(crate) fn best_match<T>(
         queries: &[SearchQuery],
-        mut find: impl FnMut(&str, usize) -> Result<Option<T>, ()>,
+        find: &mut HistoryLookup<'_, T>,
     ) -> Result<Option<T>, ()> {
         for query in queries.iter().rev() {
             if let Some(found) = find(&query.text, query.skip)? {
                 return Ok(Some(found));
             }
             if query.shortest < query.text.len() {
-                let lengths: Vec<_> = query.text[query.shortest..]
-                    .char_indices()
-                    .map(|(offset, _)| query.shortest + offset)
-                    .collect();
-                let (mut lo, mut hi) = (0, lengths.len());
+                // Search only valid UTF-8 boundaries, without collecting every
+                // offset of a pasted query before the first lookup.
+                let (mut lo, mut hi) = (query.shortest, query.text.len());
                 let mut best = None;
                 while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    if let Some(found) = find(&query.text[..lengths[mid]], query.skip)? {
+                    let mut mid = lo + (hi - lo) / 2;
+                    while !query.text.is_char_boundary(mid) {
+                        mid -= 1;
+                    }
+                    if let Some(found) = find(&query.text[..mid], query.skip)? {
                         best = Some(found);
                         lo = mid + 1;
+                        while !query.text.is_char_boundary(lo) {
+                            lo += 1;
+                        }
                     } else {
                         hi = mid;
                     }
@@ -1673,6 +1679,34 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refine_search_finds_the_longest_valid_prefix_and_propagates_cancellation() {
+        let text = "日a🇯🇵👩‍💻末";
+        let boundaries: Vec<_> = text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect();
+        for &shortest in &boundaries {
+            let query = SearchQuery {
+                text: text.into(),
+                shortest,
+                skip: 2,
+            };
+            for &last_match in &boundaries {
+                let result =
+                    History::best_match(std::slice::from_ref(&query), &mut |prefix, skip| {
+                        assert_eq!(skip, 2);
+                        Ok((prefix.len() <= last_match).then_some(prefix.len()))
+                    });
+                assert_eq!(result, Ok((last_match >= shortest).then_some(last_match)));
+            }
+            let cancelled =
+                History::best_match::<usize>(std::slice::from_ref(&query), &mut |_, _| Err(()));
+            assert_eq!(cancelled, Err(()));
+        }
+    }
 
     #[test]
     fn lazy_builtin_history_keeps_complete_rows_and_resumes_after_rotation() {
