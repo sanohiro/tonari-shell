@@ -53,6 +53,7 @@ pub(crate) struct Options<'a> {
     max_chars: Option<usize>,
     exact: bool,
     fd: i32,
+    explicit_fd: bool,
     timeout: Option<Duration>,
     prompt: Option<&'a str>,
     names: &'a [String],
@@ -69,6 +70,7 @@ fn options<'a>(session: &Session, args: &'a [String]) -> Result<Options<'a>, (u8
         max_chars: None,
         exact: false,
         fd: 0,
+        explicit_fd: false,
         timeout: None,
         prompt: None,
         names: &[],
@@ -96,12 +98,7 @@ fn options<'a>(session: &Session, args: &'a [String]) -> Result<Options<'a>, (u8
             let value = crate::builtins::flags::value(flags.as_str(), &mut args)
                 .ok_or_else(|| (2, format!("-{flag}: option requires an argument")))?;
             match flag {
-                'a' => {
-                    if !is_identifier(value) {
-                        return Err((1, format!("{value}: not a valid identifier")));
-                    }
-                    opts.array = Some(value);
-                }
+                'a' => opts.array = Some(value),
                 'd' => opts.delimiter = Delimiter::first(value),
                 'n' | 'N' => {
                     opts.max_chars = Some(
@@ -119,6 +116,12 @@ fn options<'a>(session: &Session, args: &'a [String]) -> Result<Options<'a>, (u8
                     if opts.fd < 0 {
                         return Err((1, format!("{value}: invalid file descriptor")));
                     }
+                    if crate::execute::fd::is_private(opts.fd)
+                        || unsafe { libc::fcntl(opts.fd, libc::F_GETFD) } < 0
+                    {
+                        return Err((1, bad_descriptor(opts.fd)));
+                    }
+                    opts.explicit_fd = true;
                 }
                 'i' => opts.initial = Some(value),
                 'p' => opts.prompt = Some(value),
@@ -380,6 +383,13 @@ fn memory_record<'a>(
     None
 }
 
+fn bad_descriptor(fd: i32) -> String {
+    format!(
+        "{fd}: invalid file descriptor: {}",
+        crate::builtins::os_message(&io::Error::from_raw_os_error(libc::EBADF))
+    )
+}
+
 pub(super) fn run(
     session: &mut Session,
     args: &[String],
@@ -403,28 +413,22 @@ pub(super) fn run(
             opts.timeout = None;
         }
     }
-    if crate::execute::fd::is_private(opts.fd)
-        || (opts.max_chars == Some(0)
-            || opts.timeout.is_some()
-            || session.interactive
-            || session.traps.active())
-            && unsafe { libc::fcntl(opts.fd, libc::F_GETFD) } < 0
-    {
-        diagnostic!(
-            "read: {}: invalid file descriptor: {}",
-            opts.fd,
-            crate::builtins::os_message(&io::Error::from_raw_os_error(libc::EBADF))
-        );
-        return Flow::Continue(1);
-    }
     if opts.timeout == Some(Duration::ZERO) {
-        return match crate::traps::wait_readable(opts.fd, Some(Duration::ZERO), None) {
-            Ok(readable) => Flow::Continue(u8::from(!readable)),
-            Err(error) => {
-                diagnostic!("read: {error}");
-                Flow::Continue(1)
-            }
-        };
+        // Without -u this is a readiness probe on stdin, including closed stdin.
+        let ready = !crate::execute::fd::is_private(opts.fd)
+            && crate::traps::wait_readable(opts.fd, Some(Duration::ZERO), None).unwrap_or(false);
+        return Flow::Continue(u8::from(!ready));
+    }
+    if !opts.explicit_fd
+        && (crate::execute::fd::is_private(opts.fd)
+            || (opts.max_chars == Some(0)
+                || opts.timeout.is_some()
+                || session.interactive
+                || session.traps.active())
+                && unsafe { libc::fcntl(opts.fd, libc::F_GETFD) } < 0)
+    {
+        diagnostic!("read: {}", bad_descriptor(opts.fd));
+        return Flow::Continue(1);
     }
     // An invalid first name leaves the record available to the next reader.
     // Later names are checked as each field is assigned.
@@ -699,6 +703,12 @@ pub(super) fn assign_fields(
     escaped: &[usize],
     status: u8,
 ) -> Flow {
+    if let Some(name) = opts.array
+        && !is_identifier(name)
+    {
+        diagnostic!("read: {name}: not a valid identifier");
+        return Flow::Continue(1);
+    }
     if opts.names.is_empty() && opts.array.is_none() {
         if session.readonly("REPLY") {
             diagnostic!("read: REPLY: readonly variable");

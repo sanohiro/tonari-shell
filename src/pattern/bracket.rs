@@ -6,7 +6,11 @@ pub(crate) fn posix_list_item(input: &[u8]) -> Option<(usize, u8)> {
     let [b'[', mark @ (b':' | b'=' | b'.'), rest @ ..] = input else {
         return None;
     };
-    if *mark == b'.' && rest.starts_with(b"].]") {
+    // Either bracket is also a single-character collating or equivalence
+    // operand. Recognize it before looking for the next list delimiter.
+    if matches!(mark, b'.' | b'=')
+        && matches!(rest, [b'[' | b']', close, b']', ..] if close == mark)
+    {
         return Some((5, *mark));
     }
     // A new list delimiter cannot be part of a character-class name.
@@ -16,8 +20,10 @@ pub(crate) fn posix_list_item(input: &[u8]) -> Option<(usize, u8)> {
 
 fn posix_item_len(input: &[u8]) -> Option<usize> {
     let (end, mark) = posix_list_item(input)?;
-    // Bash treats an escaped equivalence operand as ordinary list members.
-    (!(mark == b'=' && input[2..end - 2].contains(&b'\\'))).then_some(end)
+    // Bash's glob grammar treats an escaped equivalence operand or a
+    // leading closing bracket as ordinary list members. ERE accepts both brackets.
+    let operand = &input[2..end - 2];
+    (!(mark == b'=' && (operand == b"]" || operand.contains(&b'\\')))).then_some(end)
 }
 
 // Input starts immediately after '['. The initial ']' is a literal member.

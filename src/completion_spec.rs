@@ -99,6 +99,8 @@ impl CompOptions {
 #[derive(Clone, Default)]
 pub struct Registry {
     specs: BTreeMap<Target<'static>, Spec>,
+    // GNU's first registration changes how removal of an absent name is reported.
+    initialized: bool,
     active: Option<(CompOptions, String)>,
 }
 
@@ -650,13 +652,16 @@ impl Spec {
             if !session.functions.contains_key(func) {
                 return Err("completion function not found".into());
             }
-            let active = callback_target.map(|target| (self.options, target));
-            let old_options = std::mem::replace(&mut session.completions.active, active);
+            // A nested compgen runs inside the active Tab callback. Only a new
+            // registered target installs its own options and restores the parent.
+            let parent = callback_target
+                .map(|target| session.completions.active.replace((self.options, target)));
             let (reply, retry) = callback(session, func, callback_prefix, last, context);
             reload = retry;
             words.extend(reply);
-            if let Some((options, _)) =
-                std::mem::replace(&mut session.completions.active, old_options)
+            if let Some(parent) = parent
+                && let Some((options, _)) =
+                    std::mem::replace(&mut session.completions.active, parent)
             {
                 self.options = options;
             }
@@ -928,7 +933,7 @@ fn apply(
     let targets = request.targets();
     if builtin == CompBuiltin::Complete
         && request.remove
-        && (targets.is_empty() || registry.is_empty())
+        && (targets.is_empty() || !session.completions.initialized)
     {
         registry.clear();
         return Ok(0);
@@ -964,6 +969,7 @@ fn apply(
     let mut line = String::new();
     for key in targets {
         if builtin == CompBuiltin::Complete && !(request.print || request.remove) {
+            session.completions.initialized = true;
             registry.insert(key, request.spec.clone());
             continue;
         }

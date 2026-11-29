@@ -21,6 +21,25 @@ The Linux base took 14.944, 57.707 and 231.596 ms for 500, 1,000 and 2,000 assoc
 
 Native measurements for the whole-shell review of `1754509` cover startup, editing, parsing, expansion and process control. 入力の裾の遅延と Bash との比較は全体監査にまとめた。 [Whole-shell review / 全体監査](whole-shell-audit.md)
 
+### Whole-shell measurements on the review branch / 全体の再計測
+
+The five whole-shell suites (startup, keys, editor, language and process control) completed on both native targets at `0b3f79b`. The table compares that revision with `ee9287c` and GNU Bash 5.3.20 on the same runner. PTY latency ends when the edited text and caret are visible. Startup and process times are medians. [Whole-shell artifacts](https://github.com/sanohiro/tonari-shell/actions/runs/46227046129) · [Final review and completion runs](https://github.com/sanohiro/tonari-shell/actions/runs/46227760719)
+
+| Operation 操作 (ms) | Runner | Previous | Changed | GNU Bash |
+|---|---|---:|---:|---:|
+| Single key, p99 | macOS arm64 | 1.500 | 0.862 | 0.390 |
+| Single key, p99 | Linux x86-64 | 0.076 | 0.066 | 0.092 |
+| Insert in the middle, p99 | macOS arm64 | 0.646 | 0.350 | 0.442 |
+| Insert in the middle, p99 | Linux x86-64 | 0.275 | 0.088 | 0.216 |
+| Clean interactive startup to prompt | macOS arm64 | 3.857 | 3.904 | 10.505 |
+| Clean interactive startup to prompt | Linux x86-64 | 0.403 | 0.427 | 0.921 |
+| 32 external commands | macOS arm64 | 38.188 | 36.503 | 55.168 |
+| 32 external commands | Linux x86-64 | 12.128 | 12.279 | 16.623 |
+
+Linux took 12.781 ms for the corresponding native spawn/wait control. Hosted macOS showed substantial tail variation with all three binaries. For example, the medians for a single visible keystroke were 0.144, 0.147 and 0.147 ms. The hosted macOS result still exceeds the Bash p99. The physical M1 long-line measurements below have a different workload and sample population.
+
+ネイティブの両OSで各5系統を完走した。行中挿入は両OSで改善した。ホスト型macOSでは、単独キーの中央値は3本とも約0.15 msで、p99はBashの方が短い。Linuxの32連続起動はBashの74%で、対応するOS対照の12.781 msに近い。初回プロンプト、初回コマンド、単一CPUでの表示、キャッシュ更新後の補完は各成果物で確認できる。
+
 ### Ctrl-R across 128 history imports / 128 回の履歴取り込みをまたぐ検索
 
 On 2026-11-29, native arm64 `cargo build --release` executables on an Apple M1 running macOS 27.2.1 searched for the oldest command after 128 alternating local commands and plain-file imports. The timer runs from the Ctrl-R input packet through a binding that prints the selected line. Each sample uses a fresh PTY and home. Three warmups precede 21 rotated samples. `python3 tests/review_r3_editor.py CURRENT BASH --previous FIRST --timing 21` includes this case as `journal-search-order`.

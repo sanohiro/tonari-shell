@@ -697,10 +697,16 @@ pub fn at(
             return Some(completion);
         }
     }
-    // Readline leaves a word with inner quotes alone inside a double-quoted
-    // command substitution. An unquoted filename in the same command completes.
-    if context.quoted_command && line[start..cursor].contains(['\'', '"']) {
-        return None;
+    // Readline leaves inner shell quotes alone in a double-quoted substitution.
+    // A backslash-escaped quote is filename data and can be completed.
+    if context.quoted_command {
+        let mut quoting = Quoting::default();
+        if line[start..cursor].chars().any(|c| {
+            let kind = quoting.consume(c);
+            matches!(c, '\'' | '"') && kind == WordChar::Delimiter
+        }) {
+            return None;
+        }
     }
     if !files_only {
         let raw = &line[start..cursor];

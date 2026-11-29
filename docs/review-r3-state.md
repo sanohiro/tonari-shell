@@ -61,3 +61,9 @@ The base is `ee9287c`. The reference for the checks below is GNU Bash 5.3.20. Th
 | R3-XREF-19 | Shared builtin --help handling prevents an arithmetic builtin from mutating a variable named help. Builtins such as echo and test retain their operand semantics. |
 
 日本語での判定例。属性付き配列への追記では、初期化式から既存の要素を読めることを保ったまま、毎回全要素をコピーする経路を取り除いた。ローカル変数では、コマンド前置代入と関数のローカル宣言に別々の寿命がある。名前参照の宣言、参照先への代入、for による参照先の変更はそれぞれ観測結果が異なる。履歴・入力・プロセスなどの実測と残存差は各分冊に記録した。
+
+### Reading from an explicitly selected descriptor / 明示したFDからの入力
+
+A malformed first destination leaves the first record for the next read. Later malformed names can fail after the earlier assignments. GNU Bash 5.3 validates each explicit -u descriptor during option processing. An implicit closed stdin with -t 0 instead returns a failed readiness probe without a diagnostic. The state tests distinguish each result.
+
+M1で1,200行を12回交互計測した中央値は、明示FDの入力で直前版6.028 ms、FD検証を加えた版6.337 ms、GNU Bash 5.3.20で14.929 msだった。標準入力を使った同じ操作は5.939、5.993、14.243 ms。-u指定時の確認をオプション解析で一度だけ行い、後続の端末・タイムアウト処理で重ねて確認する処理を省いた。 [Read tests](../tests/review_r3_state.py)

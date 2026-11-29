@@ -78,6 +78,13 @@ cases = {
         'v=a; [[ abcd =~ $v"b"c"d" ]] && echo ok; [[ b =~ [a"bc"] ]] && echo list\n',
         "ok\nlist\n",
     ),
+    "ERE collating and equivalence punctuation": (
+        (
+            "for p in '[a[.-.]z]' '[[.].]]' '[[.^.]]' '[[.[.]]' '[[=]=]]' '[[=[=]]'; do "
+            "for s in '-' m ']' '^' '['; do [[ $s =~ $p ]]; printf '%s' \"$?\"; done; echo; done\n"
+        ),
+        "01111\n11011\n11101\n11110\n11011\n11110\n",
+    ),
     "required extglob tail": (
         'shopt -s extglob\ns=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab; p=\'*(ab)+(c)\'; x="${s%%$p}"; echo "${#x}"\n',
         "360\n",

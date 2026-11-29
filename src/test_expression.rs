@@ -759,3 +759,16 @@ fn regex_shape(expression: &str) -> (usize, usize) {
     }
     (groups, branches)
 }
+
+#[cfg(test)]
+#[test]
+fn portable_ere_accepts_bracket_operands() {
+    for (source, literal) in [
+        ("[[.[.]]", r"\["),
+        ("[[.].]]", r"\]"),
+        ("[[=[=]]", r"\["),
+        ("[[=]=]]", r"\]"),
+    ] {
+        assert_eq!(portable_ere(source).as_deref(), Some(literal));
+    }
+}

@@ -117,6 +117,7 @@ complete -o nospace -W alpha tight
 snapshot() { printf '\n<draft>%s|%s</draft>\n' "$READLINE_LINE" "$READLINE_POINT"; READLINE_LINE=; READLINE_POINT=0; }
 bind -x '"\C-t":snapshot'
 """)
+    (home / 'odd"file').write_text("literal-quote-content\n")
     (home / "hostnames").write_text("127.0.0.1 xhostname\n")
     (home / "sub dir").mkdir(exist_ok=True)
     (home / "leaf").mkdir(exist_ok=True)
@@ -165,6 +166,12 @@ bind -x '"\C-t":snapshot'
         ]:
             result = draft(line.encode() + b"\x02"*steps + b"\t")
             assert result == expected, (line, result)
+        escaped = r'echo "$(cat odd\"f'
+        expected = escaped + 'ile' if tonari else 'echo "$(cat odd"file'
+        assert draft(escaped.encode() + b"\t").rsplit("|", 1)[0] == expected
+        if tonari:
+            os.write(fd, escaped.encode() + b'\t)"\r')
+            read_until(fd, b"literal-quote-content\r\n")
         assert (home / "callback").read_text() == '0|al|"al'
         os.write(fd, b"false\r")
         read_until(fd, PROMPT)
@@ -285,6 +292,42 @@ complete -F f mode
             os.write(fd, draft + b"\t")
             read_until(fd, b"<mode=9/9>")
             assert (home / "active-options").read_text().endswith(f" -{flag}\n"), target
+
+
+def nested_completion(shell, home):
+    rc = home / "nested-rc"
+    rc.write_text(r"""PS1='tonari$ '
+inner() {
+    if compopt > "$HOME/inner-options"; then COMPREPLY=(alpha); else COMPREPLY=(beta); fi
+    compopt -o nospace
+}
+outer() {
+    compgen -F inner a > "$HOME/nested-words" 2>/dev/null
+    compopt > "$HOME/outer-options"
+    read -r choice < "$HOME/nested-words"
+    COMPREPLY=("$choice")
+}
+captured() { COMPREPLY=($(compgen -F inner a 2>/dev/null)); }
+complete -F outer nested
+complete -F captured captured
+snap() { printf '\n<nested>%s</nested>\n' "$READLINE_LINE"; }
+bind -x '"\C-t":snap'
+""")
+    for line, expected in [(b"nested a", b"nested alpha"), (b"captured ", b"captured alpha ")]:
+        with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+            os.write(fd, line + b"\t\x14")
+            result = read_until(fd, b"</nested>").split(b"<nested>")[-1].split(b"</nested>")[0]
+            assert result == expected, (line, result)
+            target = line.split()[0].decode()
+            before = (home / "inner-options").read_text()
+            assert before.endswith(f" {target}\n") and "+o nospace" in before, before
+            if target == "nested":
+                after = (home / "outer-options").read_text()
+                assert after.endswith(" nested\n") and "-o nospace" in after, after
+    source = ("probe() { compopt >/dev/null 2>&1; echo status=$?; }; "
+              "compgen -F probe a 2>/dev/null; :")
+    standalone = shell_run(shell, home, source)
+    assert standalone.stdout == "status=1\n", standalone
 
 
 def journal_search_check(shell, home, shared=False):
@@ -526,6 +569,12 @@ def startup_checks(shell, home, tonari):
         result = shell_run(shell, home, script)
         assert result.stdout.splitlines()[0] == "1" and result.stdout.endswith(f" -{flag}\n"), result
         assert f"{name}: no completion specification" in result.stderr, result
+    for setup, status in [("", 0), ("complete -r;", 0),
+                          ("complete -W one foo; complete -r foo;", 1),
+                          ("complete -W one foo; complete -r;", 1)]:
+        result = shell_run(shell, home, setup + 'complete -r absent; echo $?')
+        assert result.stdout == f"{status}\n", (setup, result)
+        assert ("absent: no completion specification" in result.stderr) == bool(status), result
     result = shell_run(shell, home, "HOSTFILE=; compgen -A hostname local; echo status=$?")
     assert result.stdout == "status=1\n", result
     script = """history -s 'echo  a'
@@ -579,6 +628,7 @@ def main():
                 persisted_replay(shell.resolve(), home)
             editor_checks(shell.resolve(), home, shell == args.tonari)
             callback_keys(shell.resolve(), home)
+            nested_completion(shell.resolve(), home)
             vi_checks(shell.resolve(), home)
             vi_motion_checks(shell.resolve(), home)
             forward_search_checks(shell.resolve(), home)

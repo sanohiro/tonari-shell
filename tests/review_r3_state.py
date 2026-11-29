@@ -40,6 +40,10 @@ CASES = {
     "global-posix": 'f(){ declare -g POSIXLY_CORRECT=1; }; f; shopt -po posix',
     "posix-array-prefix": 'set -o posix; declare -a a; a=value :; declare -p a',
     "read-invalid-name": 'exec 3< rows; read -u3 a 1invalid 2>/dev/null; echo "$?:$a"; read -u3 b; echo "$b"',
+    "read-array-name-order": """
+        for args in '-ra 1bad' '-ra 1bad -t0' '-ra good 1bad'; do
+            { read $args; echo "status:$?"; read -r next; echo "next:$next"; } < rows
+        done""",
     "read-fd": 'exec 3< rows; read -u " 3 " a; echo "$?:$a"',
     "printf-escape": r"""printf '\%s|%s\n' one two""",
     "printf-precision": r"""printf '%.2147483648s|%.2147483648c\n' one x""",
@@ -148,6 +152,12 @@ def main():
                 continue
             assert (result.returncode, result.stdout) == (reference.returncode, reference.stdout), (
                 name, reference.stdout, result.stdout, result.stderr)
+        for shell in (current, bash):
+            for fd in (0, 7):
+                probe = execute(shell, f"read -u{fd} bad-name {fd}<&-")
+                assert probe.returncode == 1 and b"invalid file descriptor" in probe.stderr, probe
+            probe = execute(shell, "read -t 0 bad-name 0<&-")
+            assert (probe.returncode, probe.stderr) == (1, b""), probe
         # A later pipeline stage can succeed even if the listing aborted.
         for shell in (current, bash):
             listing = execute(shell, """set > before; echo "first:$?"
