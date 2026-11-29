@@ -782,136 +782,130 @@ fn expand_prepared_redirects(
     Ok(())
 }
 
-fn prepare_redirects(
-    raw: Vec<Redirect<Word>>,
+pub(super) fn prepare_redirects(
+    raw: impl IntoIterator<Item = Redirect<Word>>,
     exp: &mut Expansion<'_>,
 ) -> Result<Vec<Redirect>, crate::expansion::Error> {
-    let mut redirects = Vec::with_capacity(raw.len());
+    let raw = raw.into_iter();
+    let mut redirects = Vec::with_capacity(raw.size_hint().0);
     for r in raw {
-        append_redirect(r, exp, &mut redirects)?;
-    }
-    Ok(redirects)
-}
-
-pub(super) fn append_redirect(
-    r: Redirect<Word>,
-    exp: &mut Expansion<'_>,
-    redirects: &mut Vec<Redirect>,
-) -> Result<(), crate::expansion::Error> {
-    let word = match (r.target, r.word) {
-        (Target::HereDoc { expand: true }, Word::Literal(body)) => {
-            if body.contains(['$', '`', '\\']) {
-                let mut expanded = String::with_capacity(body.len());
-                let plain = super::plain_here_parts(&body, |literal, name| {
-                    expanded.push_str(literal);
-                    if let Some(name) = name {
-                        if super::stage_parameter(name, exp.session) {
-                            return false;
+        let word = match (r.target, r.word) {
+            (Target::HereDoc { expand: true }, Word::Literal(body)) => {
+                if body.contains(['$', '`', '\\']) {
+                    let mut expanded = String::with_capacity(body.len());
+                    let plain = super::plain_here_parts(&body, |literal, name| {
+                        expanded.push_str(literal);
+                        if let Some(name) = name {
+                            if super::stage_parameter(name, exp.session) {
+                                return false;
+                            }
+                            if let Some(value) = exp.borrowed_scalar(name) {
+                                expanded.push_str(value);
+                            } else if let Some(value) = exp.lookup(name) {
+                                expanded.push_str(&value);
+                            } else if exp.session.nounset {
+                                return false;
+                            }
                         }
-                        if let Some(value) = exp.borrowed_scalar(name) {
-                            expanded.push_str(value);
-                        } else if let Some(value) = exp.lookup(name) {
-                            expanded.push_str(&value);
-                        } else if exp.session.nounset {
-                            return false;
-                        }
+                        true
+                    });
+                    if plain {
+                        expanded
+                    } else {
+                        exp.scalar(
+                            crate::parser::here_word(exp.session, &body)
+                                .map_err(|e| e.message())?,
+                        )?
                     }
-                    true
-                });
-                if plain {
-                    expanded
                 } else {
-                    exp.scalar(
-                        crate::parser::here_word(exp.session, &body).map_err(|e| e.message())?,
-                    )?
+                    body
                 }
-            } else {
-                body
+            }
+            (Target::HereString, word) => {
+                let mut text = exp.scalar(word)?;
+                text.push('\n');
+                text
+            }
+            (_, Word::Literal(word)) => word,
+            (_, word) => exp
+                .redirect_path(word)
+                .map_err(|e| e.redirect_operand(r.variable.as_deref().or(r.spelling.as_deref())))?,
+        };
+        let mut word = word;
+        let both = r.target == Target::OutputWord
+            && word != "-"
+            && !word.bytes().all(|b| b.is_ascii_digit());
+        let mut target = match r.target {
+            Target::OutputWord if both => Target::Write,
+            Target::MoveWord | Target::OutputWord => Target::Duplicate,
+            target => target,
+        };
+        if r.target == Target::MoveWord && word.is_empty() {
+            word.push('-');
+        }
+        let mut moved = None;
+        if target == Target::Duplicate && word != "-" {
+            let fd = word
+                .parse::<RawFd>()
+                .ok()
+                .filter(|_| word.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or_else(|| {
+                    let (label, reason) = if r.target == Target::MoveWord
+                        || !word.is_empty() && !word.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        (word.clone(), "ambiguous redirect")
+                    } else if word.is_empty() {
+                        ("\"\"".into(), "Bad file descriptor")
+                    } else if r.target == Target::OutputWord {
+                        (word.clone(), "Bad file descriptor")
+                    } else {
+                        (r.fd.to_string(), "Bad file descriptor")
+                    };
+                    let label = if reason == "ambiguous redirect" {
+                        r.variable
+                            .as_deref()
+                            .or(r.spelling.as_deref())
+                            .unwrap_or(&label)
+                    } else {
+                        &label
+                    };
+                    crate::expansion::Error::from(reason).in_expression(label)
+                })?;
+            if r.target == Target::MoveWord && (r.variable.is_some() || fd != r.fd) {
+                moved = Some(fd);
             }
         }
-        (Target::HereString, word) => {
-            let mut text = exp.scalar(word)?;
-            text.push('\n');
-            text
+        if target == Target::Write && exp.session.noclobber {
+            target = Target::NoClobber;
         }
-        (_, Word::Literal(word)) => word,
-        (_, word) => exp
-            .redirect_path(word)
-            .map_err(|e| e.redirect_operand(r.variable.as_deref().or(r.spelling.as_deref())))?,
-    };
-    let mut word = word;
-    let both =
-        r.target == Target::OutputWord && word != "-" && !word.bytes().all(|b| b.is_ascii_digit());
-    let mut target = match r.target {
-        Target::OutputWord if both => Target::Write,
-        Target::MoveWord | Target::OutputWord => Target::Duplicate,
-        target => target,
-    };
-    if r.target == Target::MoveWord && word.is_empty() {
-        word.push('-');
-    }
-    let mut moved = None;
-    if target == Target::Duplicate && word != "-" {
-        let fd = word
-            .parse::<RawFd>()
-            .ok()
-            .filter(|_| word.bytes().all(|b| b.is_ascii_digit()))
-            .ok_or_else(|| {
-                let (label, reason) = if r.target == Target::MoveWord
-                    || !word.is_empty() && !word.bytes().all(|b| b.is_ascii_digit())
-                {
-                    (word.clone(), "ambiguous redirect")
-                } else if word.is_empty() {
-                    ("\"\"".into(), "Bad file descriptor")
-                } else if r.target == Target::OutputWord {
-                    (word.clone(), "Bad file descriptor")
-                } else {
-                    (r.fd.to_string(), "Bad file descriptor")
-                };
-                let label = if reason == "ambiguous redirect" {
-                    r.variable
-                        .as_deref()
-                        .or(r.spelling.as_deref())
-                        .unwrap_or(&label)
-                } else {
-                    &label
-                };
-                crate::expansion::Error::from(reason).in_expression(label)
-            })?;
-        if r.target == Target::MoveWord && (r.variable.is_some() || fd != r.fd) {
-            moved = Some(fd);
-        }
-    }
-    if target == Target::Write && exp.session.noclobber {
-        target = Target::NoClobber;
-    }
-    redirects.push(Redirect {
-        line: r.line,
-        variable: r.variable,
-        spelling: r.spelling,
-        fd: r.fd,
-        target,
-        word,
-    });
-    if both {
         redirects.push(Redirect {
             line: r.line,
-            variable: None,
-            spelling: None,
-            fd: 2,
-            target: Target::Duplicate,
-            word: "1".into(),
+            variable: r.variable,
+            spelling: r.spelling,
+            fd: r.fd,
+            target,
+            word,
         });
+        if both {
+            redirects.push(Redirect {
+                line: r.line,
+                variable: None,
+                spelling: None,
+                fd: 2,
+                target: Target::Duplicate,
+                word: "1".into(),
+            });
+        }
+        if let Some(fd) = moved {
+            redirects.push(Redirect {
+                line: r.line,
+                variable: None,
+                spelling: None,
+                fd,
+                target: Target::CloseMoved,
+                word: String::new(),
+            });
+        }
     }
-    if let Some(fd) = moved {
-        redirects.push(Redirect {
-            line: r.line,
-            variable: None,
-            spelling: None,
-            fd,
-            target: Target::CloseMoved,
-            word: String::new(),
-        });
-    }
-    Ok(())
+    Ok(redirects)
 }

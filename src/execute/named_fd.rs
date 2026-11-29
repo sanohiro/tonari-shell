@@ -18,11 +18,10 @@ impl Scope {
         raw: Redirect<Word>,
         status: u8,
         captured: &Cell<Option<u8>>,
-        expanded: &mut Vec<Redirect>,
     ) -> io::Result<bool> {
         let mut exp = Expansion::new(session, status, captured);
-        append_redirect(raw, &mut exp, expanded).map_err(io::Error::other)?;
-        for mut r in expanded.drain(..) {
+        let expanded = prepare_redirects([raw], &mut exp).map_err(io::Error::other)?;
+        for mut r in expanded {
             let variable = r.variable.take();
             let name = variable.as_deref();
             let close = r.target == Target::Duplicate && r.word == "-";
@@ -137,10 +136,9 @@ impl Scope {
         child_redirects: bool,
         captured: &Cell<Option<u8>>,
     ) -> Option<(Flow, usize)> {
-        let mut expanded = Vec::new();
         for raw in redirects {
             let line = raw.line;
-            let flow = match self.redirect(session, raw, status, captured, &mut expanded) {
+            let flow = match self.redirect(session, raw, status, captured) {
                 Ok(true) => continue,
                 Ok(false) => Flow::Continue(1),
                 Err(error) => {
