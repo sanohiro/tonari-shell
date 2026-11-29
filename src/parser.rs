@@ -60,31 +60,49 @@ use std::rc::Rc;
 // Record their byte positions so an alias or another source read cannot inherit them.
 thread_local! {
     static PROMPT_READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static PROMPT_ESCAPES: std::cell::RefCell<std::collections::BTreeMap<usize, (usize, String)>> =
-        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    static PROMPT_ESCAPES: std::cell::RefCell<Vec<PromptEscape>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn prompt_literal(chars: &mut std::str::Chars, word: &mut crate::word::WordBuilder) -> bool {
     PROMPT_ESCAPES.with_borrow(|entries| {
         let rest = chars.as_str();
-        let Some((len, value)) = entries.get(&rest.as_ptr().addr()) else {
+        let Some(entry) = PromptEscape::at(entries, rest.as_ptr().addr()) else {
             return false;
         };
-        let Some(tail) = rest.get(*len..) else {
+        let Some(tail) = rest.get(entry.length..) else {
             return false;
         };
-        word.literal(value);
+        word.literal(&entry.value);
         *chars = tail.chars();
         true
     })
 }
 
-type PromptEscapes = std::collections::BTreeMap<usize, (usize, String)>;
-struct PromptScope(PromptEscapes);
+struct PromptEscape {
+    position: usize,
+    length: usize,
+    value: String,
+}
+
+impl PromptEscape {
+    fn at(entries: &[Self], address: usize) -> Option<&Self> {
+        let i = entries
+            .binary_search_by_key(&address, |entry| entry.position)
+            .ok()?;
+        Some(&entries[i])
+    }
+}
+
+struct PromptScope(Vec<PromptEscape>);
 impl PromptScope {
-    fn enter(source: &str, entries: PromptEscapes) -> Self {
+    fn enter(source: &str, mut entries: Vec<PromptEscape>) -> Self {
+        // Both readers append offsets in source order. Adding the same base
+        // preserves their ordering once the prepared input has its final address.
         let base = source.as_ptr().addr();
-        Self(PROMPT_ESCAPES.replace(entries.into_iter().map(|(i, e)| (base + i, e)).collect()))
+        for entry in &mut entries {
+            entry.position += base;
+        }
+        Self(PROMPT_ESCAPES.replace(entries))
     }
 }
 impl Drop for PromptScope {
@@ -102,7 +120,7 @@ pub(crate) fn prompt_word(
     mut escape: impl FnMut(char, &mut std::str::Chars, &mut String),
 ) -> Result<Word, Error> {
     let _prompt = crate::ScopedCell::enter(&PROMPT_READING, true);
-    let mut entries = PromptEscapes::new();
+    let mut entries = Vec::new();
     let mut raw_backslashes = Vec::new();
     let mut prepared = String::new();
     let preprocess = expand
@@ -128,7 +146,11 @@ pub(crate) fn prompt_word(
                 escape(code, &mut tail, &mut value);
                 let size = escape_source.len() - tail.as_str().len();
                 if value.strip_prefix('\\') != Some(&escape_source[..size]) {
-                    entries.insert(prepared.len(), (size, value));
+                    entries.push(PromptEscape {
+                        position: prepared.len(),
+                        length: size,
+                        value,
+                    });
                 }
                 prepared.push_str(&escape_source[..size]);
             }
@@ -306,11 +328,11 @@ fn reserved_spelling(word: &str) -> Option<&'static str> {
 }
 
 pub fn parse(source: &str) -> Result<Vec<Statement>, Error> {
-    parse_source(source, false)
+    parse_source(source, false, false)
 }
 
 pub fn parse_final(source: &str) -> Result<Vec<Statement>, Error> {
-    parse_source(source, true)
+    parse_source(source, true, false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -374,6 +396,16 @@ pub fn session_source_at(
     })
 }
 
+// A speculative read must finish on the last physical line of its input.
+// Check the token offsets before discarding the reader's alias edit map.
+pub(crate) fn compound_source(
+    source: &str,
+    session: &crate::Session,
+    line: usize,
+) -> Result<Vec<Statement>, Error> {
+    with_read_options(session, line, || parse_source(source, false, true))
+}
+
 pub(crate) fn validate_tail(source: &str, session: &crate::Session, line: usize) -> bool {
     with_read_options(session, line, || {
         if source.contains('\0') {
@@ -431,6 +463,11 @@ pub(crate) fn with_subscript_aliases<T>(
     // A deferred source subscript already resolves its frozen and live aliases
     // here. Its nested captures must use exactly that selected table.
     let _scope = crate::ScopedCell::enter(&SUBSCRIPT_READ, true);
+    let _aliases = subscript_aliases(session, source).map(aliases::enter);
+    parse()
+}
+
+fn subscript_aliases(session: &crate::Session, source: &str) -> Option<crate::alias::Aliases> {
     let frozen = session
         .current_command
         .as_ref()
@@ -440,16 +477,14 @@ pub(crate) fn with_subscript_aliases<T>(
     } else {
         None
     };
-    let Some(table) = frozen.or(live) else {
-        return parse();
-    };
+    let table = frozen.or(live)?;
     let bytes = source.as_bytes();
     if !memchr::memchr2_iter(b'$', b'\x60', bytes).any(|i| {
         bytes[i] == b'\x60'
             || bytes.get(i + 1) == Some(&b'(')
             || (bytes.get(i + 1) == Some(&b'{') && lexer::starts_braced_command(&source[i + 2..]))
     }) {
-        return parse();
+        return None;
     }
     // A function may be read in POSIX mode and called after switching back.
     // Names resolved by the earlier read take precedence over later aliases.
@@ -486,7 +521,7 @@ pub(crate) fn with_subscript_aliases<T>(
         }
         _ => Rc::clone(table),
     };
-    aliases::with(crate::alias::Aliases(Some(table)), parse)
+    Some(crate::alias::Aliases(Some(table)))
 }
 
 fn with_read_options<T>(session: &crate::Session, line: usize, parse: impl FnOnce() -> T) -> T {
@@ -552,7 +587,11 @@ pub(crate) fn literal_assignment(source: &str, line: usize) -> Option<Statement>
     })
 }
 
-fn parse_source(source: &str, final_input: bool) -> Result<Vec<Statement>, Error> {
+fn parse_source(
+    source: &str,
+    final_input: bool,
+    single_read: bool,
+) -> Result<Vec<Statement>, Error> {
     if source.contains('\0') {
         return Err(Error::NulByte);
     }
@@ -561,10 +600,13 @@ fn parse_source(source: &str, final_input: bool) -> Result<Vec<Statement>, Error
     }
     let (tokens, spans, _) = match lex(source, false, final_input) {
         Ok(tokens) => tokens,
-        Err(error @ Error::Incomplete(_)) => return retry_alias_quote(source, final_input, error),
+        Err(error @ Error::Incomplete(_)) if !single_read => {
+            return retry_alias_quote(source, final_input, error);
+        }
         Err(error) => return Err(error),
     };
     let mut reader = Reader::new(tokens, spans, source);
+    reader.single_read = single_read;
     reader.final_input = final_input;
     reader.source_list()
 }
@@ -686,6 +728,7 @@ struct Reader {
     alias_frames: Vec<aliases::Frame>,
     active_aliases: Option<std::collections::HashSet<String>>,
     final_input: bool,
+    single_read: bool,
     tokens: std::collections::VecDeque<Token>,
 }
 
@@ -755,6 +798,7 @@ impl Reader {
             alias_frames: Vec::new(),
             active_aliases: None,
             final_input: false,
+            single_read: false,
         }
     }
 
@@ -1034,6 +1078,19 @@ impl Reader {
                 statements.reserve_exact(if more { 3 } else { 1 });
             }
             let mut location = self.location(start);
+            if self.single_read && self.depth == 1 && statements.is_empty() {
+                let end = self.alias_source.as_ref().map_or(location.end, |expanded| {
+                    expanded.physical_end(self.position() - 1, self)
+                });
+                // The next physical line must see changes made by this command,
+                // even when its old aliases expand to no statements.
+                let suffix = &self.source.as_bytes()[end..];
+                if memchr::memchr(b'\n', suffix).is_some_and(|i| i + 1 < suffix.len()) {
+                    return Err(Error::Invalid(
+                        "speculative input spans multiple read units",
+                    ));
+                }
+            }
             if location.subscript_aliases.0.is_some()
                 && !aliases::may_read_nested_command(location.text())
             {

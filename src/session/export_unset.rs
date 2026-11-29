@@ -176,17 +176,24 @@ impl Session {
         crate::Flow::Continue(status)
     }
 
+    // Listings and child environments use the same bulk sort and tree build.
+    pub(crate) fn ordered_environment<'a>(
+        entries: Vec<(&'a str, Option<Cow<'a, str>>)>,
+    ) -> BTreeMap<&'a str, Option<Cow<'a, str>>> {
+        entries.into_iter().collect()
+    }
+
     fn list_exported(&self) -> io::Result<()> {
-        let mut vars: BTreeMap<&str, Option<&str>> = self
+        let entries = self
             .listed_environment()
             .iter()
             .filter_map(|(k, v)| {
                 let name = k.to_str()?;
-                is_identifier(name).then(|| (name, v.to_str()))
+                is_identifier(name).then(|| (name, v.to_str().map(Cow::Borrowed)))
             })
             .collect();
-        let pwd = self.get("PWD");
-        vars.insert("PWD", pwd.as_deref());
+        let mut vars = Self::ordered_environment(entries);
+        vars.insert("PWD", self.get("PWD").map(Cow::Owned));
         vars.entry("OLDPWD").or_insert(None);
         vars.remove("_");
         for (name, var) in self.variables.iter() {
@@ -212,7 +219,7 @@ impl Session {
             write!(out, "{} {name}", command.unwrap_or("declare -x"))?;
             if let Some(value) = value {
                 out.write_all(b"=")?;
-                super::format::print_value(&mut out, value, locale)?;
+                super::format::print_value(&mut out, &value, locale)?;
             }
             writeln!(out)?;
         }

@@ -33,10 +33,10 @@ fn label_width(cluster: &str) -> usize {
     }
 }
 
-fn draw<'a>(
+fn draw(
     screen: &mut Screen,
     heading: &str,
-    page: impl Iterator<Item = &'a str>,
+    page: &mut dyn Iterator<Item = &str>,
     selected_row: usize,
     query: &str,
     empty: &str,
@@ -55,7 +55,8 @@ fn draw<'a>(
         remaining -= w;
         start = i;
     }
-    let caret = prefix + label(out, &query[start..], available);
+    super::push_visible(out, &query[start..]);
+    let caret = screen.width - remaining;
     let mut shown = 0;
     for (row, choice) in page.enumerate() {
         out.push_str("\r\n");
@@ -90,10 +91,26 @@ enum Key {
     Ignore,
 }
 
-fn read_key(first: u8, keys: &mut Keys, session: &Session, query: &mut String) -> io::Result<Key> {
+fn read_key(
+    keys: &mut Keys,
+    session: &Session,
+    query: &mut String,
+    history: bool,
+) -> io::Result<Key> {
+    let append_paste = |keys: &mut Keys, query: &mut String| {
+        query.push_str(&keys.resume_paste(&mut |_| Ok(()))?);
+        Ok(Key::Changed)
+    };
+    if keys.pasting() {
+        return append_paste(keys, query);
+    }
+    let Some(first) = keys.get()? else {
+        return Ok(Key::Cancel);
+    };
     Ok(match first {
         b'\r' | b'\n' => Key::Accept,
         b'\t' | 14 => Key::Down,
+        18 if history => Key::Down,
         16 => Key::Up,
         7 => Key::Cancel,
         8 | 127 => {
@@ -139,8 +156,7 @@ fn read_key(first: u8, keys: &mut Keys, session: &Session, query: &mut String) -
                             (b'A' | b'Z', 0) => Key::Up,
                             (b'B', 0) => Key::Down,
                             (b'~', 3) if introducer == b'[' && &params == b"200" => {
-                                query.push_str(&keys.paste(|_| Ok(()))?);
-                                Key::Changed
+                                return append_paste(keys, query);
                             }
                             _ => Key::Ignore,
                         });
@@ -245,7 +261,7 @@ pub(super) fn choose(
             return Ok(Some(index));
         }
         let offset = *selected / rows * rows;
-        let page = hits
+        let mut page = hits
             .iter()
             .skip(offset)
             .take(rows)
@@ -253,7 +269,7 @@ pub(super) fn choose(
         draw(
             screen,
             "filter> ",
-            page,
+            &mut page,
             *selected - offset,
             query,
             if scanned == choices.len() {
@@ -263,11 +279,8 @@ pub(super) fn choose(
             },
         );
         io::stderr().write_all(screen.output.as_bytes())?;
-        let Some(first) = keys.get()? else {
-            return Ok(None);
-        };
         let old_len = query.len();
-        match read_key(first, keys, session, query)? {
+        match read_key(keys, session, query, false)? {
             Key::Changed => {}
             Key::Cancel => return Ok(None),
             Key::Accept => {
@@ -317,7 +330,7 @@ pub(super) fn history(
             draw(
                 screen,
                 "history> ",
-                std::iter::empty(),
+                &mut std::iter::empty(),
                 0,
                 query,
                 "(searching)",
@@ -325,7 +338,7 @@ pub(super) fn history(
             io::stderr().write_all(screen.output.as_bytes())?;
         }
         let filter = snapshot.get_or_insert_with(|| crate::history::Filter::new(session, history));
-        let waiting = || keys.input_pending();
+        let waiting = &|| keys.input_pending();
         if refresh {
             filter.rewind(session);
             filter.fill(session, query, 1, waiting);
@@ -333,7 +346,7 @@ pub(super) fn history(
                 draw(
                     screen,
                     "history> ",
-                    std::iter::once(first.as_ref()),
+                    &mut std::iter::once(first.as_ref()),
                     0,
                     query,
                     "",
@@ -346,7 +359,7 @@ pub(super) fn history(
             *selected = (*selected).min(filter.hits.len().saturating_sub(1));
         }
         let offset = *selected / rows * rows;
-        let page = filter
+        let mut page = filter
             .hits
             .iter()
             .skip(offset)
@@ -355,7 +368,7 @@ pub(super) fn history(
         draw(
             screen,
             "history> ",
-            page,
+            &mut page,
             *selected - offset,
             query,
             if filter.exhausted() {
@@ -366,18 +379,10 @@ pub(super) fn history(
         );
         io::stderr().write_all(screen.output.as_bytes())?;
         refresh = false;
-        let Some(first) = keys.get()? else {
-            return Ok(None);
-        };
-        let key = if first == 18 {
-            Key::Down
-        } else {
-            read_key(first, keys, session, query)?
-        };
-        match key {
+        match read_key(keys, session, query, true)? {
             Key::Cancel => return Ok(None),
             Key::Accept => {
-                filter.fill(session, query, *selected + 1, || {
+                filter.fill(session, query, *selected + 1, &|| {
                     crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
                 });
                 *selected = (*selected).min(filter.hits.len().saturating_sub(1));

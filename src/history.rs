@@ -33,7 +33,11 @@ pub(crate) struct SearchQuery {
     pub skip: usize,
     // Earliest prefix produced by this edit, at a UTF-8 boundary.
     pub shortest: usize,
+    // A paste or recalled query is one edit. Its interior prefixes were never requested.
+    pub atomic: Vec<(usize, usize)>,
 }
+
+type HistoryLookup<'a, T> = dyn FnMut(&str, usize) -> Result<Option<T>, ()> + 'a;
 
 enum Hint {
     Local(usize),
@@ -491,7 +495,21 @@ struct RecordState {
 #[derive(Clone, Default)]
 struct LocalLines {
     rows: HistoryWindow<String>,
+    revision: u64,
+    last_nonappend: u64,
     hint: std::cell::RefCell<PrefixHint>,
+}
+
+impl LocalLines {
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.hint.get_mut().query.clear();
+    }
+
+    fn push(&mut self, line: String) {
+        self.changed();
+        self.rows.push(line);
+    }
 }
 
 impl std::ops::Deref for LocalLines {
@@ -504,7 +522,8 @@ impl std::ops::Deref for LocalLines {
 
 impl std::ops::DerefMut for LocalLines {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.hint.get_mut().query.clear();
+        self.changed();
+        self.last_nonappend = self.revision;
         &mut self.rows
     }
 }
@@ -632,6 +651,15 @@ impl Session {
     pub(crate) fn history_lines(&self) -> &[String] {
         self.history.as_deref().map_or(&[], |h| &h.lines[..])
     }
+    pub(crate) fn history_revision(&self) -> u64 {
+        self.history.as_deref().map_or(0, |h| h.lines.revision)
+    }
+
+    pub(crate) fn history_appends_since(&self, revision: u64) -> Option<usize> {
+        let rows = &self.history.as_ref()?.lines;
+        (rows.last_nonappend <= revision).then(|| rows.revision.wrapping_sub(revision) as usize)
+    }
+
     fn history_mut(&mut self) -> &mut Entries {
         std::rc::Rc::make_mut(self.history.get_or_insert_with(Default::default))
     }
@@ -993,16 +1021,44 @@ fn encoded_fragment(needle: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+type CommandLookup<'a> = dyn FnMut(&str, &mut Occurrence<'_>) -> Result<Option<String>, ()> + 'a;
+
+// Relocation uses the same traversal as Ctrl-R so the next repeat starts at
+// the right occurrence even when local and journal commands are interleaved.
+enum Occurrence<'a> {
+    Nth(usize),
+    Selected(&'a str, &'a mut usize),
+}
+
+impl Occurrence<'_> {
+    fn take(&mut self, line: &str) -> bool {
+        match self {
+            Self::Nth(0) => true,
+            Self::Nth(skip) => {
+                *skip -= 1;
+                false
+            }
+            Self::Selected(selected, rank) => {
+                if line == *selected {
+                    return true;
+                }
+                **rank += 1;
+                false
+            }
+        }
+    }
+}
+
 fn journal_matcher<'a>(
     needle: &'a str,
     prefix: bool,
     raw: &'a str,
-) -> impl Fn(&[u8], &mut usize) -> Option<String> + 'a {
+) -> impl Fn(&[u8], &mut Occurrence<'_>) -> Option<String> + 'a {
     let at_start = prefix && !needle.contains(['\t', '\r']);
     let non_ascii = raw.bytes().find(|b| !b.is_ascii());
     let finder = memchr::memmem::Finder::new(raw.as_bytes());
     let reverse = memchr::memmem::FinderRev::new(raw.as_bytes());
-    move |rows: &[u8], skip: &mut usize| {
+    move |rows: &[u8], occurrence: &mut Occurrence<'_>| {
         let raw = finder.needle();
         // Only candidate blocks need record parsing and UTF-8 validation.
         if non_ascii.is_none_or(|b| memchr::memchr(b, rows).is_some())
@@ -1033,11 +1089,9 @@ fn journal_matcher<'a>(
                     } else {
                         command.contains(needle)
                     }
+                    && occurrence.take(&command)
                 {
-                    if *skip == 0 {
-                        return Some(command);
-                    }
-                    *skip -= 1;
+                    return Some(command);
                 }
             }
         }
@@ -1058,7 +1112,7 @@ impl JournalSearch<'_> {
         range: std::ops::Range<u64>,
         needle: &str,
         prefix: bool,
-        skip: &mut usize,
+        occurrence: &mut Occurrence<'_>,
     ) -> Result<Option<String>, ()> {
         const BLOCK: usize = 240 * 1024;
         let encoded = encoded_fragment(needle);
@@ -1093,7 +1147,7 @@ impl JournalSearch<'_> {
             }
             width = BLOCK as u64;
             let rows = &buf[boundary..];
-            if possible && let Some(hit) = matches(rows, skip) {
+            if possible && let Some(hit) = matches(rows, occurrence) {
                 return Ok(Some(hit));
             }
             end = start + boundary as u64;
@@ -1345,7 +1399,7 @@ impl History {
         session: &Session,
         needle: &str,
         prefix: bool,
-        mut skip: usize,
+        occurrence: &mut Occurrence<'_>,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
         let path = recall_file(session).ok_or(())?;
@@ -1359,7 +1413,7 @@ impl History {
             buffer: &mut self.search_buffer,
             waiting,
         }
-        .find(0..self.tail_start, needle, prefix, &mut skip)
+        .find(0..self.tail_start, needle, prefix, occurrence)
     }
 
     pub fn older_suggestion<'a>(
@@ -1401,7 +1455,9 @@ impl History {
             }
         }
         if !reusable || self.older_prefix.is_empty() {
-            if let Ok(result) = self.older_match(session, prefix, true, 0, waiting) {
+            if let Ok(result) =
+                self.older_match(session, prefix, true, &mut Occurrence::Nth(0), waiting)
+            {
                 self.older_match = result;
                 self.older_prefix.clear();
                 self.older_prefix.push_str(prefix);
@@ -1421,8 +1477,29 @@ impl History {
         session: &Session,
         view: &mut View,
         queries: &[SearchQuery],
+        mut selected: Option<(&str, usize, &mut usize)>,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
+        let mut choose = |find: &mut CommandLookup<'_>| {
+            if let Some((line, preferred, rank)) = &mut selected {
+                **rank = 0;
+                let Some(query) = queries.first() else {
+                    return Ok(None);
+                };
+                // A destructive edit can leave multiple equal commands. Keep the old
+                // occurrence when it still names the selected command.
+                if let Some(hit) = find(&query.text, &mut Occurrence::Nth(*preferred))?
+                    && &hit == line
+                {
+                    **rank = *preferred;
+                    return Ok(Some(hit));
+                }
+                return find(&query.text, &mut Occurrence::Selected(line, rank));
+            }
+            Self::best_match(queries, &mut |needle, skip| {
+                find(needle, &mut Occurrence::Nth(skip))
+            })
+        };
         if let Some(entries) = session.history.as_deref().filter(|h| h.memory_only > 0)
             && let Some((file, meta)) =
                 recall_file(session).and_then(|path| open_journal(&path).ok())
@@ -1435,7 +1512,7 @@ impl History {
                 buffer: &mut self.search_buffer,
                 waiting,
             };
-            return Self::best_match(queries, |needle, mut skip| {
+            return choose(&mut |needle, occurrence| {
                 let mut end = end;
                 for (lines, states) in entries.lines.rchunks(1024).zip(entries.state.rchunks(1024))
                 {
@@ -1454,22 +1531,21 @@ impl History {
                             .filter(|p| p.identity == identity && p.end <= end)
                             .map_or(0, |p| p.end);
                         if pos < end
-                            && let Some(hit) = journal.find(pos..end, needle, false, &mut skip)?
+                            && let Some(hit) = journal.find(pos..end, needle, false, occurrence)?
                         {
                             return Ok(Some(hit));
                         }
                         end = pos;
-                        if skip == 0 {
+                        if occurrence.take(line) {
                             return Ok(Some(line.clone()));
                         }
-                        skip -= 1;
                     }
                 }
-                journal.find(0..end, needle, false, &mut skip)
+                journal.find(0..end, needle, false, occurrence)
             });
         }
         if let Some((bytes, pages)) = self.window.complete(session) {
-            let result = Self::best_match(queries, |needle, mut skip| {
+            let result = choose(&mut |needle, occurrence| {
                 let encoded = encoded_fragment(needle);
                 let matches = journal_matcher(needle, false, &encoded);
                 let unicode = !encoded.is_ascii();
@@ -1486,7 +1562,7 @@ impl History {
                     };
                     if (!unicode
                         || pages[start / window::PAGE..=(end - 1) / window::PAGE].contains(&true))
-                        && let Some(hit) = matches(&bytes[start..end], &mut skip)
+                        && let Some(hit) = matches(&bytes[start..end], occurrence)
                     {
                         return Ok(Some(hit));
                     }
@@ -1503,11 +1579,11 @@ impl History {
             if !self.shared.ends.is_empty() {
                 // Refinements can all miss. Keep the raw reverse search available
                 // for their shorter prefixes instead of decoding the entire journal.
-                let result = Self::best_match(queries, |query, mut skip| {
-                    if let Some(hit) = self.search_query(&[], query, &mut skip, waiting)? {
+                let result = choose(&mut |query, occurrence| {
+                    if let Some(hit) = self.search_query(&[], query, occurrence, waiting)? {
                         return Ok(Some(hit.to_owned()));
                     }
-                    self.older_match(session, query, false, skip, waiting)
+                    self.older_match(session, query, false, occurrence, waiting)
                 });
                 if result.is_ok() || waiting() {
                     return result;
@@ -1517,9 +1593,9 @@ impl History {
                 return Err(());
             }
         }
-        Self::best_match(queries, |query, mut skip| {
+        choose(&mut |query, occurrence| {
             Ok(self
-                .search_query(session.history_lines(), query, &mut skip, waiting)?
+                .search_query(session.history_lines(), query, occurrence, waiting)?
                 .map(str::to_owned))
         })
     }
@@ -1528,31 +1604,42 @@ impl History {
     // prefix. Prefixes with the same skip count form a monotonic predicate.
     pub(crate) fn best_match<T>(
         queries: &[SearchQuery],
-        mut find: impl FnMut(&str, usize) -> Result<Option<T>, ()>,
+        find: &mut HistoryLookup<'_, T>,
     ) -> Result<Option<T>, ()> {
         for query in queries.iter().rev() {
-            if let Some(found) = find(&query.text, query.skip)? {
-                return Ok(Some(found));
-            }
-            if query.shortest < query.text.len() {
-                let lengths: Vec<_> = query.text[query.shortest..]
-                    .char_indices()
-                    .map(|(offset, _)| query.shortest + offset)
-                    .collect();
-                let (mut lo, mut hi) = (0, lengths.len());
-                let mut best = None;
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    if let Some(found) = find(&query.text[..lengths[mid]], query.skip)? {
-                        best = Some(found);
-                        lo = mid + 1;
-                    } else {
-                        hi = mid;
+            let mut end = query.text.len();
+            for &(before, shortest) in query.atomic.iter().rev().chain([&(0, query.shortest)]) {
+                if shortest > end {
+                    break;
+                }
+                if let Some(found) = find(&query.text[..end], query.skip)? {
+                    return Ok(Some(found));
+                }
+                if shortest < end {
+                    // Search only valid UTF-8 boundaries, without collecting every
+                    // offset of a pasted query before the first lookup.
+                    let (mut lo, mut hi) = (shortest, end);
+                    let mut best = None;
+                    while lo < hi {
+                        let mut mid = lo + (hi - lo) / 2;
+                        while !query.text.is_char_boundary(mid) {
+                            mid -= 1;
+                        }
+                        if let Some(found) = find(&query.text[..mid], query.skip)? {
+                            best = Some(found);
+                            lo = mid + 1;
+                            while !query.text.is_char_boundary(lo) {
+                                lo += 1;
+                            }
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    if best.is_some() {
+                        return Ok(best);
                     }
                 }
-                if best.is_some() {
-                    return Ok(best);
-                }
+                end = before;
             }
         }
         Ok(None)
@@ -1562,7 +1649,7 @@ impl History {
         &'a self,
         local: &'a [String],
         query: &str,
-        remaining: &mut usize,
+        occurrence: &mut Occurrence<'_>,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<&'a str>, ()> {
         let use_local = self.shared.ends.is_empty();
@@ -1582,11 +1669,8 @@ impl History {
                 } else {
                     self.shared.get(index)
                 };
-                if value.contains(query) {
-                    if *remaining == 0 {
-                        return Ok(Some(value));
-                    }
-                    *remaining -= 1;
+                if value.contains(query) && occurrence.take(value) {
+                    return Ok(Some(value));
                 }
             }
             end = start;
@@ -1673,6 +1757,35 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refine_search_finds_the_longest_valid_prefix_and_propagates_cancellation() {
+        let text = "日a🇯🇵👩‍💻末";
+        let boundaries: Vec<_> = text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect();
+        for &shortest in &boundaries {
+            let query = SearchQuery {
+                text: text.into(),
+                shortest,
+                skip: 2,
+                atomic: Vec::new(),
+            };
+            for &last_match in &boundaries {
+                let result =
+                    History::best_match(std::slice::from_ref(&query), &mut |prefix, skip| {
+                        assert_eq!(skip, 2);
+                        Ok((prefix.len() <= last_match).then_some(prefix.len()))
+                    });
+                assert_eq!(result, Ok((last_match >= shortest).then_some(last_match)));
+            }
+            let cancelled =
+                History::best_match::<usize>(std::slice::from_ref(&query), &mut |_, _| Err(()));
+            assert_eq!(cancelled, Err(()));
+        }
+    }
 
     #[test]
     fn lazy_builtin_history_keeps_complete_rows_and_resumes_after_rotation() {
@@ -1850,7 +1963,9 @@ mod tests {
         history.prepare_search(&session, &|| false);
         let mut search = |query, prefix, skip| {
             history
-                .older_match(&session, query, prefix, skip, &|| false)
+                .older_match(&session, query, prefix, &mut Occurrence::Nth(skip), &|| {
+                    false
+                })
                 .unwrap()
         };
         assert_eq!(search("hit", false, 0).as_deref(), Some("cmd hit hit\n雪"));
@@ -1890,7 +2005,9 @@ mod tests {
                     text: text.into(),
                     skip,
                     shortest: text.len(),
+                    atomic: Vec::new(),
                 }],
+                None,
                 &|| false,
             )
             .unwrap()

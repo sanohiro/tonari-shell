@@ -85,7 +85,13 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
     }
     if clear {
         let h = session.history_mut();
+        let revision = h.lines.revision.wrapping_add(1);
         *h = Entries {
+            lines: super::LocalLines {
+                revision,
+                last_nonappend: revision,
+                ..Default::default()
+            },
             edited_in_memory: true,
             imported: h.imported.take(),
             local_writes: std::mem::take(&mut h.local_writes),

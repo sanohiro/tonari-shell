@@ -40,7 +40,7 @@ impl Environment {
             live = session.environment_changes(assignments).peekable();
         }
         let mut cached_changes = Vec::new();
-        let mut changes: std::collections::BTreeMap<_, _> = live
+        let entries = live
             .map(|(k, v)| {
                 if cacheable {
                     cached_changes.push((k.to_owned(), v.as_deref().map(str::to_owned)));
@@ -48,6 +48,7 @@ impl Environment {
                 (k, v)
             })
             .collect();
+        let mut changes = Session::ordered_environment(entries);
         let target;
         if replace {
             // Bash adjusts its own binding even when the command prefixes SHLVL.

@@ -15,6 +15,22 @@ pub struct Completion {
     quoting: ChoiceQuoting,
     append_space: bool,
     unmarked: Vec<usize>,
+    literal_slashes: LiteralSlashes,
+}
+
+// Registered words may contain their own trailing slash as argument data.
+pub(crate) enum LiteralSlashes {
+    All,
+    Indices(Vec<usize>),
+}
+
+impl LiteralSlashes {
+    fn contains(&self, index: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Indices(rows) => rows.binary_search(&index).is_ok(),
+        }
+    }
 }
 
 pub(crate) fn default_word_breaks(hostname: bool) -> &'static str {
@@ -399,6 +415,7 @@ struct Common {
     text: String,
     unique: bool,
     unmark_dirs: bool,
+    literal_slash: bool,
 }
 
 impl Common {
@@ -407,6 +424,7 @@ impl Common {
             text,
             unique: true,
             unmark_dirs: false,
+            literal_slash: false,
         }
     }
 
@@ -553,7 +571,7 @@ impl Source {
                         let mut common = Common::new(choices.first()?.clone());
                         for name in &choices[1..] {
                             if directory
-                                .narrow_folded(&mut common, name, prefix)
+                                .narrow_folded(&mut common, name, prefix, None)
                                 .is_break()
                             {
                                 break;
@@ -567,22 +585,14 @@ impl Source {
                     };
                     (common, choices)
                 } else {
-                    let common = if let Some(patterns) = ignored.as_deref() {
-                        let suffixes: Vec<_> =
-                            patterns.split(':').filter(|s| !s.is_empty()).collect();
-                        common_file(&directory, &filter, |name| {
-                            !suffixes
-                                .iter()
-                                .any(|s| ignored_suffix(&directory.dir, name, s))
-                        })
-                        .or_else(|| {
-                            (!session.shopt.force_fignore)
-                                .then(|| common_file(&directory, &filter, |_| true))
-                                .flatten()
-                        })
-                    } else {
-                        common_file(&directory, &filter, |_| true)
-                    };
+                    let suffixes: Vec<_> = ignored
+                        .as_deref()
+                        .into_iter()
+                        .flat_map(|patterns| patterns.split(':'))
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let common =
+                        common_file(&directory, &filter, &suffixes, session.shopt.force_fignore);
                     (common?, Vec::new())
                 };
                 common.unmark_dirs = session.bindings.unmarked_dirs
@@ -663,7 +673,7 @@ pub fn at(
     } else {
         None
     };
-    if let Some(generated) = generated {
+    if let Some(mut generated) = generated {
         let match_prefix = dequote(callback_prefix);
         let paths = matches!(generated.source, Source::Directories | Source::Files);
         let dirs = matches!(generated.source, Source::Directories);
@@ -676,13 +686,20 @@ pub fn at(
                     .flatten()
             });
         let matches = matches.or_else(|| {
-            generated
-                .filenames_fallback
-                .then(|| Source::Files.matches(&match_prefix, session, list))
-                .flatten()
+            if !generated.filenames_fallback {
+                return None;
+            }
+            generated.literal_slashes = LiteralSlashes::Indices(Vec::new());
+            Source::Files.matches(&match_prefix, session, list)
         });
         if matches.is_some() || !generated.fallback || generated.filenames_fallback {
-            let (common, choices) = matches?;
+            let (mut common, choices) = matches?;
+            if common.unique && generated.unmarked.as_slice() == [0] {
+                common.text.push('/');
+                common.unmark_dirs = true;
+            } else if common.unique && common.text.ends_with('/') {
+                common.literal_slash = generated.literal_slashes.contains(0);
+            }
             let mut completion = context.completion(
                 callback.start,
                 common,
@@ -694,6 +711,7 @@ pub fn at(
             if !generated.unmarked.is_empty() {
                 completion.unmarked = generated.unmarked;
             }
+            completion.literal_slashes = generated.literal_slashes;
             return Some(completion);
         }
     }
@@ -1073,12 +1091,14 @@ impl Context<'_> {
             existing_slash: suffix[existing_quote..].starts_with('/'),
         };
         let mut unmarked = Vec::new();
-        let mut replacement =
-            quoting.spell(&common.text, common.unique, append_space && common.unique);
+        let (replacement, consumed) = quoting.spell(
+            &common.text,
+            common.unique,
+            append_space && common.unique,
+            common.unique && common.unmark_dirs && common.text.ends_with('/'),
+            common.literal_slash,
+        );
         if common.unmark_dirs {
-            if common.unique && replacement.ends_with('/') {
-                replacement.pop();
-            }
             // Keep the directory bit for picker insertion after removing its display mark.
             for (i, name) in choices.iter_mut().enumerate() {
                 if name.ends_with('/') {
@@ -1087,39 +1107,28 @@ impl Context<'_> {
                 }
             }
         }
-        let end = self.cursor
-            + if common.unique && common.text.ends_with('/') {
-                existing_quote
-            } else {
-                0
-            };
         Completion {
             start,
-            end,
+            end: self.cursor + consumed,
             replacement,
             choices,
             quoting,
             append_space,
             unmarked,
+            literal_slashes: LiteralSlashes::Indices(Vec::new()),
         }
     }
 }
 
 impl Completion {
     pub fn select(&self, index: usize, cursor: usize) -> (String, usize) {
-        let consumed = if self.choices[index].ends_with('/') {
-            self.quoting.existing_quote
-        } else {
-            0
-        };
-        (
-            self.quoting.spell(
-                &self.choices[index],
-                true,
-                self.append_space && self.unmarked.binary_search(&index).is_err(),
-            ),
-            cursor + consumed,
-        )
+        let unmarked = self.unmarked.binary_search(&index).is_ok();
+        let word = &self.choices[index];
+        let literal_slash = word.ends_with('/') && self.literal_slashes.contains(index);
+        let (word, consumed) =
+            self.quoting
+                .spell(word, true, self.append_space, unmarked, literal_slash);
+        (word, cursor + consumed)
     }
 }
 
@@ -1134,7 +1143,15 @@ struct ChoiceQuoting {
 }
 
 impl ChoiceQuoting {
-    fn spell(&self, common: &str, unique: bool, append_space: bool) -> String {
+    fn spell(
+        &self,
+        common: &str,
+        unique: bool,
+        append_space: bool,
+        unmarked: bool,
+        literal_slash: bool,
+    ) -> (String, usize) {
+        let directory = unmarked || unique && !literal_slash && common.ends_with('/');
         // Keep the suffix in its original quote context when inserting at point.
         if let Some(q) = self.continued {
             let (source, literal) = common.split_at(self.source_prefix);
@@ -1146,10 +1163,8 @@ impl ChoiceQuoting {
                 replacement.push_str(source);
                 replacement.push(q);
             }
-            let directory = unique && literal.ends_with('/');
-            let close = unique && (self.close_quote || directory);
             let literal = if directory {
-                &literal[..literal.len() - 1]
+                literal.strip_suffix('/').unwrap_or(literal)
             } else {
                 literal
             };
@@ -1163,17 +1178,32 @@ impl ChoiceQuoting {
                     replacement.push(c);
                 }
             }
+            // Readline closes a directory's quote only when it had to quote the name.
+            let close = unique
+                && if directory {
+                    !self.noquote
+                        && literal
+                            .bytes()
+                            .any(|b| b" \t\n\\\"'@<>=;|&()#$`?*[!:{~".contains(&b))
+                } else {
+                    self.close_quote
+                };
             if close {
                 replacement.push(q);
             }
+            let consumed = if directory && close {
+                self.existing_quote
+            } else {
+                0
+            };
             if directory {
-                if !self.existing_slash {
+                if !unmarked && !self.existing_slash {
                     replacement.push('/');
                 }
-            } else if append_space && !common.ends_with('/') {
+            } else if append_space {
                 replacement.push(' ');
             }
-            return replacement;
+            return (replacement, consumed);
         }
         // Re-quote the complete word. A unique file followed by Enter must remain
         // a single literal argument even when it contains shell metacharacters.
@@ -1196,12 +1226,12 @@ impl ChoiceQuoting {
             }
             replacement.push(c);
         }
-        if unique && self.existing_slash && common.ends_with('/') {
+        if directory && (unmarked || self.existing_slash) && common.ends_with('/') {
             replacement.pop();
-        } else if append_space && !common.ends_with('/') {
+        } else if append_space && !directory {
             replacement.push(' ');
         }
-        replacement
+        (replacement, 0)
     }
 }
 
@@ -1449,10 +1479,7 @@ pub(crate) fn service_names(prefix: &str) -> Vec<String> {
 pub(crate) fn signal_names(prefix: &str) -> Vec<String> {
     static ALL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     let names = ALL.get_or_init(|| {
-        let mut signals: Vec<_> = crate::traps::signals().collect();
-        signals.sort_unstable_by_key(|&(_, n)| n);
-        let mut names: Vec<_> = signals
-            .into_iter()
+        let mut names: Vec<_> = crate::traps::signals()
             .map(|(name, n)| {
                 if n == 0 {
                     name.into()
@@ -1748,15 +1775,29 @@ impl<'a> Directory<'a> {
 
     // Match the spelling that the sorted list would choose: prefer an exact
     // typed prefix, then byte order. Different folded scalars may have different widths.
-    fn narrow_folded(&self, common: &mut Common, name: &str, prefix: &str) -> ControlFlow<()> {
+    fn narrow_folded(
+        &self,
+        common: &mut Common,
+        name: &str,
+        prefix: &str,
+        defer_fallback: Option<&mut bool>,
+    ) -> ControlFlow<()> {
         let locale = self.fold.unwrap();
         let mut old_len = 0;
         let mut new_len = 0;
         for (a, b) in common.text.chars().zip(name.chars()) {
-            if !(crate::pattern::same_letter(a, b, locale)
-                || self.map_case && matches!((a, b), ('-', '_') | ('_', '-')))
-            {
-                break;
+            if a != b {
+                if !(crate::pattern::same_letter(a, b, locale)
+                    || self.map_case && matches!((a, b), ('-', '_') | ('_', '-')))
+                {
+                    break;
+                }
+                // Choosing a spelling among folded alternatives can require
+                // comparing every ignored name, even when a preferred one wins.
+                if let Some(defer) = defer_fallback {
+                    *defer = true;
+                    return ControlFlow::Break(());
+                }
             }
             old_len += a.len_utf8();
             new_len += b.len_utf8();
@@ -1984,20 +2025,42 @@ fn branch_matches(branches: &[Directory<'_>], dirs: bool) -> Vec<String> {
     })
 }
 
+// Common-prefix comparisons only help when every match is ignored. Bound
+// speculative work on long names until the directory has answered that question.
+const SPECULATIVE_PREFIX_BYTES: usize = 32;
+
 fn common_file(
     directory: &Directory<'_>,
     filter: &FileFilter,
-    accept: impl Fn(&str) -> bool,
+    ignored: &[&str],
+    force: bool,
 ) -> Option<Common> {
-    let mut first_kind = libc::DT_UNKNOWN;
-    let mut common: Option<Common> = None;
+    let mut preferred = None;
+    let mut fallback = None;
+    let mut fallback_complete = false;
+    let mut deferred_fallback = false;
     let mut candidate = crate::execute::Candidate::new();
     let mut marked = String::new();
     directory.visit(false, |name, kind| {
-        if !accept(name) {
-            return ControlFlow::Continue(());
-        }
-        if directory.fold.is_none() && common.as_ref().is_some_and(|c| !c.could_change(name)) {
+        // Accumulate ignored matches while the prefix is cheap to compare.
+        // Once a preferred match appears it alone determines the result.
+        let skip = ignored
+            .iter()
+            .any(|suffix| ignored_suffix(&directory.dir, name, suffix));
+        let slot: &mut Option<(Common, u8)> = if skip {
+            if force || preferred.is_some() || fallback_complete {
+                return ControlFlow::Continue(());
+            }
+            &mut fallback
+        } else {
+            &mut preferred
+        };
+        // A byte-identical prefix of a nonunique match cannot shorten it or
+        // change its preferred spelling, even with case folding or map-case.
+        if let Some((known, _)) = slot.as_ref()
+            && (directory.fold.is_none() || !known.unique)
+            && !known.could_change(name)
+        {
             return ControlFlow::Continue(());
         }
         let is_dir = (directory.fold.is_some() || !matches!(filter, FileFilter::Any))
@@ -2014,17 +2077,36 @@ fn common_file(
         } else {
             name
         };
-        if let Some(known) = &mut common {
-            if directory.fold.is_some() {
-                return directory.narrow_folded(known, name, directory.base);
+        if let Some((known, _)) = slot {
+            let narrowed = if directory.fold.is_some() {
+                directory.narrow_folded(
+                    known,
+                    name,
+                    directory.base,
+                    skip.then_some(&mut deferred_fallback),
+                )
+            } else {
+                known.narrow(name, directory.base)
+            };
+            if !skip {
+                return narrowed;
             }
-            return known.narrow(name, directory.base);
+            fallback_complete = narrowed.is_break();
+            if !fallback_complete
+                && known.text.len().saturating_sub(directory.base.len()) > SPECULATIVE_PREFIX_BYTES
+            {
+                fallback_complete = true;
+                deferred_fallback = true;
+            }
+        } else {
+            *slot = Some((Common::new(name.to_owned()), kind));
         }
-        first_kind = kind;
-        common = Some(Common::new(name.to_owned()));
         ControlFlow::Continue(())
     });
-    let mut common = common?;
+    if preferred.is_none() && deferred_fallback {
+        return common_file(directory, filter, &[], true);
+    }
+    let (mut common, first_kind) = preferred.or(fallback)?;
     if common.unique && directory.fold.is_none() && directory.is_directory(&common.text, first_kind)
     {
         common.text.push('/');

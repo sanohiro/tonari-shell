@@ -20,13 +20,22 @@ pub(super) fn whole_group(
     session: &Session,
     text: &str,
     first_line: usize,
-) -> Option<Vec<parser::Statement>> {
-    if text.len() < GROUP_MIN_BYTES || !starts_group(text.as_bytes()) {
+) -> Option<(Vec<parser::Statement>, usize)> {
+    if session.verbose || text.len() < GROUP_MIN_BYTES || !starts_group(text.as_bytes()) {
         return None;
     }
-    let program = parser::session_source_at(text, false, session, first_line).ok()?;
+    // Comments and blank lines after the group are separate reads. Keep them
+    // in the ordinary reader so changes to verbose mode and history take effect.
+    let mut end = text.len();
+    for line in text.split_inclusive('\n').rev() {
+        if !super::blank_or_comment(line, session) {
+            break;
+        }
+        end -= line.len();
+    }
+    let program = parser::compound_source(&text[..end], session, first_line).ok()?;
     if matches!(program.as_slice(), [s] if matches!(s.command, parser::Command::Group(_))) {
-        Some(program)
+        Some((program, end))
     } else {
         None
     }
@@ -38,7 +47,7 @@ pub(super) fn file_group(
     session: &Session,
     file: &File,
     meta: &std::fs::Metadata,
-) -> Option<(Vec<parser::Statement>, usize)> {
+) -> Option<(Vec<parser::Statement>, u64, usize)> {
     if !meta.is_file() || !(GROUP_MIN_BYTES as u64..=8 * 1024 * 1024).contains(&meta.len()) {
         return None;
     }
@@ -52,8 +61,9 @@ pub(super) fn file_group(
     file.read_exact_at(&mut bytes[prefix.len()..], prefix.len() as u64)
         .ok()?;
     // pread preserves the offset for the ordinary incremental fallback.
-    let program = whole_group(session, std::str::from_utf8(&bytes).ok()?, 1)?;
-    Some((program, 1 + memchr::memchr_iter(b'\n', &bytes).count()))
+    let (program, end) = whole_group(session, std::str::from_utf8(&bytes).ok()?, 1)?;
+    let next_line = 1 + memchr::memchr_iter(b'\n', &bytes[..end]).count();
+    Some((program, end as u64, next_line))
 }
 
 pub(super) fn parse_buffered(
@@ -67,7 +77,11 @@ pub(super) fn parse_buffered(
     let mut unit = String::with_capacity(first.len() + rest.len());
     unit.push_str(first);
     unit.push_str(rest);
-    parser::session_source_at(&unit, false, session, line)
+    if session.reads_aliases() {
+        parser::compound_source(&unit, session, line)
+    } else {
+        parser::session_source_at(&unit, false, session, line)
+    }
 }
 
 // A script on regular stdin shares its offset with read and external commands.
@@ -186,8 +200,46 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
     buffered: &[u8],
     at_eof: bool,
     aliases: bool,
-    mut parse: impl FnMut(usize) -> Result<P, parser::Error>,
+    parse: impl FnMut(usize) -> Result<P, parser::Error>,
 ) -> Result<(P, usize, usize), usize> {
+    let mut source = ParsedPrefix {
+        parse,
+        program: None,
+    };
+    let (bytes, lines) = compound_boundary(first, buffered, at_eof, aliases, &mut source)?;
+    Ok((source.program.unwrap(), bytes, lines))
+}
+
+// A probe may parse either an owned file fragment or a cached string fragment.
+// Keep the accepted program in its original representation for execution.
+trait PrefixParser {
+    fn probe(&mut self, size: usize) -> Result<&[parser::Statement], parser::Error>;
+}
+
+struct ParsedPrefix<P, F> {
+    parse: F,
+    program: Option<P>,
+}
+
+impl<P, F> PrefixParser for ParsedPrefix<P, F>
+where
+    P: AsRef<[parser::Statement]>,
+    F: FnMut(usize) -> Result<P, parser::Error>,
+{
+    fn probe(&mut self, size: usize) -> Result<&[parser::Statement], parser::Error> {
+        let program = (self.parse)(size)?;
+        let stored: &P = self.program.insert(program);
+        Ok(stored.as_ref())
+    }
+}
+
+fn compound_boundary(
+    first: &str,
+    buffered: &[u8],
+    at_eof: bool,
+    aliases: bool,
+    parser: &mut dyn PrefixParser,
+) -> Result<(usize, usize), usize> {
     let header = first.lines().next().ok_or(0usize)?.trim_ascii_start();
     let key = header
         .split(|c: char| c.is_ascii_whitespace() || c == ';')
@@ -208,33 +260,18 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
     let mut needs_open_brace = close == b"}" && !header.contains('{');
     let mut deferred = None;
     let mut next_probe = 0;
-    let mut probe = |size, lines, function_close: Option<usize>| {
+    let mut probe = |size, lines| {
         // Only the final ordinary read may emit an unterminated here-doc warning.
-        match parse(size) {
-            // Private input allows a single alias-expanded compound. The
-            // flush-left function hint additionally needs a physical boundary:
-            // rewritten source can have different offsets from the input.
-            Ok(program) if aliases => {
-                let [stmt] = program.as_ref() else {
-                    return Err(size);
-                };
-                if let Some(close) = function_close {
-                    let source = stmt.location.full_source().as_bytes();
-                    if !matches!(stmt.command, parser::Command::Function { .. })
-                        || source.strip_prefix(first.as_bytes()) != Some(&buffered[..size])
-                        || stmt.location.end <= first.len() + close
-                    {
-                        return Ok(None);
-                    }
-                }
-                Ok(Some((program, size, lines)))
-            }
+        match parser.probe(size) {
+            // compound_source checked the physical end while the parser still
+            // owned the edit map for any alias replacements.
+            Ok([_]) if aliases => Ok(Some((size, lines))),
+            Ok(_) if aliases => Err(size),
             Ok(program) => {
                 // A quoted header and a later comment resembling its terminator
                 // can overshoot even when the parser returned just one statement.
                 // A command reading shared stdin must see those trailing bytes.
                 let end = program
-                    .as_ref()
                     .first()
                     .and_then(|s| s.location.end.checked_sub(first.len()))
                     .filter(|&end| end > 0 && end <= size)
@@ -242,21 +279,20 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
                 let boundary = memchr::memchr(b'\n', &buffered[end..size])
                     .map_or(size, |newline| end + newline + 1);
                 if boundary == size {
-                    return Ok(Some((program, size, lines)));
+                    return Ok(Some((size, lines)));
                 }
                 // Reparse the physical closing line, including any other
                 // commands on it. Here-docs or escaped newlines can require
                 // more input, in which case leave the reader untouched.
-                let unit = parse(boundary).map_err(|_| size)?;
+                let unit = parser.probe(boundary).map_err(|_| size)?;
                 if unit
-                    .as_ref()
                     .first()
                     .is_none_or(|s| s.location.end != first.len() + end)
                 {
                     return Err(size);
                 }
                 let lines = memchr::memchr_iter(b'\n', &buffered[..boundary]).count();
-                Ok(Some((unit, boundary, lines)))
+                Ok(Some((boundary, lines)))
             }
             Err(parser::Error::Incomplete(_) | parser::Error::HereDoc(_)) => Ok(None),
             _ => Err(size),
@@ -274,7 +310,7 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
     {
         let size = at + 3 + len;
         let lines = memchr::memchr_iter(b'\n', &buffered[..size]).count();
-        if let Some(unit) = probe(size, lines, Some(at + 1))? {
+        if let Some(unit) = probe(size, lines)? {
             return Ok(unit);
         }
     }
@@ -299,7 +335,7 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
             deferred = None;
             let lines = memchr::memchr_iter(b'\n', &buffered[..end]).count()
                 + usize::from(!buffered[..end].ends_with(b"\n"));
-            if let Some(unit) = probe(end, lines, None)? {
+            if let Some(unit) = probe(end, lines)? {
                 return Ok(unit);
             }
             probe_after = end.saturating_mul(2);
@@ -307,7 +343,7 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
         if let Some(end) = deferred {
             let lines = memchr::memchr_iter(b'\n', &buffered[..end]).count()
                 + usize::from(!buffered[..end].ends_with(b"\n"));
-            if let Some(unit) = probe(end, lines, None)? {
+            if let Some(unit) = probe(end, lines)? {
                 return Ok(unit);
             }
         }
@@ -330,10 +366,7 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
             let bytes = &buffered[..size];
             let lines =
                 memchr::memchr_iter(b'\n', bytes).count() + usize::from(!bytes.ends_with(b"\n"));
-            return probe(size, lines, None)
-                .ok()
-                .flatten()
-                .ok_or(buffered.len());
+            return probe(size, lines).ok().flatten().ok_or(buffered.len());
         }
     }
     let final_line = at_eof && !buffered.is_empty() && !buffered.ends_with(b"\n");
@@ -385,7 +418,7 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
             continue;
         }
         deferred = None;
-        if let Some(unit) = probe(size, i + 1, None)? {
+        if let Some(unit) = probe(size, i + 1)? {
             return Ok(unit);
         }
         // Quoted and here-document data can contain complete fake terminator
@@ -394,11 +427,21 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
     }
     // A literal header inside a quote or here-document can hide the outer close.
     if let Some((size, lines)) = deferred
-        && let Some(unit) = probe(size, lines, None)?
+        && let Some(unit) = probe(size, lines)?
     {
         return Ok(unit);
     }
     Err(buffered.len())
+}
+
+#[test]
+fn whole_group_leaves_comment_and_blank_footer_lines_unread() {
+    let session = Session::default();
+    let group = format!("{{\n#{}\n:\n}}\n", "x".repeat(GROUP_MIN_BYTES));
+    for footer in ["", "# footer\n\n", " \t# footer\n \t"] {
+        let text = format!("{group}{footer}");
+        assert_eq!(whole_group(&session, &text, 1).unwrap().1, group.len());
+    }
 }
 
 #[test]
@@ -488,10 +531,10 @@ fn function_hint_accepts_an_unused_alias_and_checks_rewritten_source() {
         let mut calls = 0;
         let (_, consumed, _) = buffered_compound(first, text.as_bytes(), true, true, |size| {
             calls += 1;
-            parser::session_source(&format!("{first}{}", &text[..size]), false, &session)
+            parser::compound_source(&format!("{first}{}", &text[..size]), &session, 1)
         })
         .unwrap();
         assert_eq!(consumed, text.len());
-        assert_eq!(calls, if rewritten { 2 } else { 1 });
+        assert_eq!(calls, 1);
     }
 }

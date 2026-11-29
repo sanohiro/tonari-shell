@@ -1,5 +1,15 @@
 # Engineering notes / 開発知見
 
+## Reducing generated code / 生成される機械語を減らす
+
+Sharing the scanner while retaining the parsed result removed duplicated code from compound input. The file reader still owns unread footer bytes through execution. A group that changes verbose mode and reads through a duplicate descriptor tests both the language boundary and the kernel offset. Map each candidate back to an ordinary distribution build and measure it alone. Alignment and LTO can change both the file delta and the cost of a hot loop. [Native trial results](distribution-size.md)
+
+複合コマンドの入力走査を共有しても、解析済みの構文木と、グループ実行後に読む入力はそれぞれの読み手が保持する。末尾コメント、実行中の `set -v`、同じファイルを指す別 FD を組み合わせると、読み飛ばしと余分な再解析の両方を検出できる。リンクマップで見つけた重複は、候補ひとつだけを変えた配布ビルドで効果を検証する。[ネイティブでの試作結果](distribution-size.ja.md)
+
+Check an explicitly selected history occurrence by accepting its command and by continuing to the next older match. Equal commands at different positions render identically. Changing the history file metadata, appending a matching command, deleting another row and evicting the oldest row exercise different state transitions. Include both memory-only and persisted rows. [Distribution audit](distribution-size.md)
+
+履歴で手動選択した位置は、確定したコマンドと、続けて Ctrl-R を押したときの移動先で確かめる。同じコマンドが別の位置にあると表示だけでは判別できない。履歴ファイルへの書き出し、一致行の追記、別の行の削除、最古行の追い出しを区別し、メモリ上の履歴と保存済みの履歴の両方で調べる。[配布版での検証](distribution-size.ja.md)
+
 ## Recurring findings across audit rounds / 複数回の監査で残った原因
 
 R1 JOB-01/JOB-02, R2 BOOT-01 and R3 EXEC-16/JOB-05 describe successive stages of the same limitation. Earlier guards stopped evaluation before the OS stack ran out. Reducing a Rust frame bought more calls, but every nested program still pinned all of its callers on the original thread stack. Follow the complete path from the input reader through the cached or parsed evaluator to the next reader. The shared program executor can now switch to a guarded mapping on the same thread. A small sourced file holds a buffer sized for its bytes during execution. Shell variables, process identity, signal state and Rust destructors follow ordinary function returns. The tests also verify the work performed after each nested call returns. [Nesting contract and measurements](../tests/review_nesting.py)

@@ -257,19 +257,21 @@ pub(super) fn eval_builtin(
                 .any(|(key, _)| key == "POSIXLY_CORRECT")
                 && cmd.search == lookup::Search::Normal
                 && cmd.words.first().is_some_and(|w| special_builtin(w)));
-    let mut bindings = if persistent {
+    if persistent {
         session.persist_prefix(
             &mut cmd.assignments,
             matches!(builtin, Builtin::Eval | Builtin::Source),
         );
-        Default::default()
-    } else {
+    }
+    let has_prefix = !cmd.assignments.is_empty();
+    let mut bindings = if has_prefix {
         session.bind(&cmd.assignments)
+    } else {
+        Default::default()
     };
     let args = cmd.words.get(1..).unwrap_or_default();
-    let scope_prefix = !persistent
-        && !cmd.assignments.is_empty()
-        && matches!(builtin, Builtin::Eval | Builtin::Source | Builtin::Unset);
+    let scope_prefix =
+        has_prefix && matches!(builtin, Builtin::Eval | Builtin::Source | Builtin::Unset);
     if scope_prefix {
         session.enter_scope(&mut bindings, true);
     }
@@ -572,7 +574,7 @@ pub(super) fn eval_builtin(
     } else {
         result
     };
-    if !persistent {
+    if has_prefix && !scope_prefix {
         session.restore(bindings);
     }
     if let Flow::Continue(status @ 1..) = result

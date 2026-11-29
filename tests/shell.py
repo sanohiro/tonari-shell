@@ -2766,6 +2766,84 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
                 self.assertEqual((run.returncode, run.stdout), (status, b""))
                 self.assertEqual(bool(run.stderr), bool(status))
 
+    def test_alias_closer_keeps_following_physical_lines(self):
+        path = self.cwd / "commands"
+        for header, close in (("if true; then", "fi"), ("for i in once; do", "done")):
+            source = (f"shopt -s expand_aliases\nalias close={close} skip=''\n{header}\n"
+                      f"alias skip='echo CHANGED'\nclose\nskip # {close}\necho end\n")
+            path.write_text(source)
+            for shell in self.shells_for():
+                for args, data in ((["-c", source], None), (["-c", '. "$1"', "sh", path], None),
+                                   ([], source.encode())):
+                    with self.subTest(header=header, shell=shell, args=args[:1]):
+                        run = subprocess.run([shell, *args], env=self.env, cwd=self.cwd,
+                                             input=data, capture_output=True, timeout=5)
+                        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                         (0, b"CHANGED\nend\n", b""))
+
+    def test_large_sourced_group_keeps_next_alias_read(self):
+        path = self.cwd / "commands"
+        path.write_text("{\n#" + "p" * (32 * 1024) + "\nalias skip='echo CHANGED'\n}\nskip\n")
+        for shell in self.shells_for():
+            run = self.command(shell, "shopt -s expand_aliases\nalias skip=''\n" + '. "$1"', "sh", path)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"CHANGED\n", b""))
+
+    def test_large_group_reads_footer_with_current_options(self):
+        path = self.cwd / "commands"
+        for pad in (34 * 1024, 132 * 1024):
+            source = "{\n#" + "x" * pad + "\nset -v\nfalse\n}\n# footer\n\n"
+            path.write_text(source)
+            for shell in self.shells_for():
+                entries = [[path], ["-c", '. "$1"', "sh", path]]
+                if pad < 128 * 1024:
+                    entries.append(["-c", source])
+                for args in entries:
+                    with self.subTest(shell=shell, pad=pad, mode=args[0]):
+                        run = subprocess.run([shell, *args], env=self.env, capture_output=True)
+                        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                         (1, b"", b"# footer\n\n"))
+
+    def test_large_file_group_continues_at_the_next_physical_line(self):
+        path = self.cwd / "commands"
+        source = ("{\n#" + "x" * (132 * 1024)
+                  + '\nprintf "%s\\n" \'echo line-"$LINENO"\' >>"$0"\n'
+                  + "set -v\nfalse\n}\n# footer\n\n")
+        for shell in self.shells_for():
+            path.write_text(source)
+            run = subprocess.run([shell, path], env=self.env, capture_output=True)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b"line-9\n", b'# footer\n\necho line-"$LINENO"\n'))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin /dev/fd shares the file offset")
+    def test_large_sourced_group_preserves_shared_fd_read_ahead(self):
+        path = self.cwd / "commands"
+        path.write_text("{\n#" + "x" * (132 * 1024)
+                        + '\nIFS= read -r line <&9; echo "<$line>"\n}\n# footer\n')
+        for shell in self.shells_for():
+            run = self.command(shell, 'exec 9<"$1"; . /dev/fd/9', "sh", path)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"<>\n", b""))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin /dev/fd shares the file offset")
+    def test_sourced_group_does_not_replay_after_shared_fd_rewind(self):
+        path = self.cwd / "commands"
+        position = "\"$2\" -c 'import os; print(os.lseek(9, 0, os.SEEK_CUR))'"
+        invoke = 'exec 9<"$1"; . /dev/fd/9; ' + position
+        for footer in ("", "# footer\n", "# unterminated footer"):
+            for append in (False, True):
+                for shell in self.shells_for():
+                    source = ("{\n#" + "x" * (132 * 1024) + "\necho group-$n\n"
+                              + 'if [[ -z $n ]]; then n=1; "$2" -c \'import os; os.lseek(9, 0, 0)\'; '
+                              + ('printf \'\\necho appended\\n\' >>"$1"; ' if append else "")
+                              + "fi\n}\n" + footer)
+                    path.write_text(source)
+                    with self.subTest(shell=shell, footer=footer, append=append):
+                        result = self.command(shell, invoke, "sh", path, sys.executable)
+                        # Tonari follows appends to a named script. Bash sources its snapshot.
+                        follows_append = append and shell == TONARI
+                        expected = (b"group-\n" + (b"appended\n" if follows_append else b"")
+                                    + str(path.stat().st_size if follows_append else 0).encode() + b"\n")
+                        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
     def test_case_lookahead_preserves_alias_and_line_number(self):
         script = self.cwd / "case.sh"
         source = ("shopt -s expand_aliases\ncase x in\nx) : <<'BODY'\n"
@@ -6086,6 +6164,77 @@ printf '%s\n' "$marker"
         self.read_until(terminal, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "completion-result").read_text(), "target-1-echo\n")
 
+    def test_quoted_directory_completion_keeps_plain_component_open(self):
+        for name in ("realdir", "space dir", "a'b", "d$var"):
+            (self.cwd / name).mkdir()
+        (self.cwd / "linkdir").symlink_to("realdir")
+        (self.cwd / "ff file").touch()
+        cases = [
+            (b"record 'rea\ttwo words'", b"realdir/two words"),
+            (b'record "rea\ttwo words"', b"realdir/two words"),
+            (b"record 'linkdir\ttwo words'", b"linkdir/two words"),
+            (b"record 'lin\t/two words'", b"linkdir/two words"),
+            (b"record 'rea/'" + b"\x02" * 2 + b"\t\x05", b"realdir/"),
+            (b"record 'sp\tend", b"space dir/end"),
+            (b"record 'a\tend", b"a'b/end"),
+            (b"record 'd\tend", b"d$var/end"),
+            (b"record 'ff\t", b"ff file"),
+        ]
+        for shell in self.shells_for(5):
+            fd = self.terminal_session(editing=True, shell=shell)
+            def run(line, expected):
+                os.write(fd, line + b"\r")
+                self.read_until(fd, b"ARG<" + expected + b">\r\n")
+            os.write(fd, b"""record(){ printf 'ARG<%s>\\n' "$@"; }; echo sta''rted\r""")
+            self.read_until(fd, b"started\r\n")
+            for keys, expected in cases:
+                with self.subTest(shell=shell, keys=keys):
+                    run(keys, expected)
+            if shell == TONARI:
+                # GNU Bash 5.3.20 adds a second slash before the closing quote.
+                for quote in (b"'", b'"'):
+                    keys = b"record " + quote + b"rea" + quote + b"/tail" + b"\x02" * 6 + b"\t\x05"
+                    run(keys, b"realdir/tail")
+                # Keep a literal dollar in a double-quoted filename.
+                run(b'record "d\tend', b"d$var/end")
+            os.write(fd, b"""complete -d -o nospace record; bind 'set mark-directories off'; echo rea''dy\r""")
+            self.read_until(fd, b"ready\r\n")
+            run(b"record 'rea\t/two words'", b"realdir/two words")
+
+            os.write(fd, b"""dirs(){ COMPREPLY=(realdir); }; complete -o filenames -F dirs record; echo re''set\r""")
+            self.read_until(fd, b"reset\r\n")
+            run(b"record 'rea\t/two words'", b"realdir/two words")
+
+    def test_registered_word_ending_in_slash_preserves_argument_boundaries(self):
+        (self.cwd / "realdir").mkdir()
+        (self.cwd / "regular").touch()
+        for shell in self.shells_for(5):
+            fd = self.terminal_session(editing=True, shell=shell)
+            setup = rb"""rec(){ printf 'ARGS[%s|%s|%s]\n' "$#" "$1" "$2"; }
+words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
+"""
+            os.write(fd, setup + b"echo init''ialized\r")
+            self.read_until(fd, b"initialized\r\n\x1b[?2004h")
+            for generator in (b"-W 'missing/ regular/ realdir/'", b"-F words"):
+                for files in (False, True):
+                    opts = b"-o filenames " if files else b""
+                    os.write(fd, b"complete " + opts + generator + b" rec; echo rea''dy\r")
+                    self.read_until(fd, b"ready\r\n\x1b[?2004h")
+                    for word, prefix in [(b"missing", b"mis"), (b"regular", b"reg"), (b"realdir", b"rea")]:
+                        for quote in (b"", b"'"):
+                            with self.subTest(shell=shell, generator=generator, files=files, word=word, quote=quote):
+                                directory = files and word == b"realdir"
+                                suffix = b"tail" + (quote if directory else b"")
+                                os.write(fd, b"rec " + quote + prefix + b"\t" + suffix + b"\r")
+                                expected = b"1|" + word + b"/tail|" if directory else b"2|" + word + b"/|tail"
+                                self.read_until(fd, b"ARGS[" + expected + b"]\r\n\x1b[?2004h")
+
+                    if shell == TONARI:
+                        os.write(fd, b"rec 're\t\t")
+                        self.read_until(fd, b"  regular/")
+                        os.write(fd, b"regular\rtail\r")
+                        self.read_until(fd, b"ARGS[2|regular/|tail]\r\n\x1b[?2004h")
+
     def test_native_completion_insertion_listing_and_typeahead(self):
         self.env["PATH"] = f"{self.cwd}:{self.cwd}"
         (self.cwd / "safe path").mkdir()
@@ -6350,6 +6499,61 @@ printf '%s\n' "$marker"
         os.write(fd, b'printf %s "$v" > value\r')
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "value").read_bytes(), payload + "Z日本🌱@".encode())
+
+    def test_canceling_paste_preserves_split_end_marker_and_next_command(self):
+        end = b"\x1b[201~"
+        for split in range(len(end)):
+            with self.subTest(split=split):
+                pid, fd = self.terminal_session(editing=True, with_pid=True)
+                os.write(fd, b"\x1b[200~draft=discarded" + end[:split])
+                self.read_until(fd, b"draft=discarded")
+                os.kill(pid, signal.SIGINT)
+                self.read_until(fd, b"if the paste has stopped.")
+                os.write(fd, end[split:] + b"printf 'next=%s/%s\\n' \"$?\" \"${draft-unset}\"\r")
+                self.read_until(fd, b"next=130/unset\r\n")
+
+    def test_timed_edited_read_discards_remaining_paste(self):
+        end = b"\x1b[201~"
+        for split in (0, 3, 5):
+            with self.subTest(split=split):
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"value=before; read -e -t .35 -p 'timed'PASTE value; printf 'read=%s/%s\\n' \"$?\" \"$value\"\r")
+                self.read_until(fd, b"timedPASTE")
+                os.write(fd, b"\x1b[200~partial" + end[:split])
+                # The next shell command must retain the read's status and value.
+                self.read_until(fd, b"read=142/before\r\n")
+                tail = b"value=discarded\r" if split == 0 else b""
+                os.write(fd, tail + end[split:] + b"printf 'next=%s\\n' \"$value\"\r")
+                self.read_until(fd, b"next=before\r\n")
+
+    def test_second_edited_read_keeps_discarding_after_timeout(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"read -e -t .35 -p first'READ' a; read -e -t .35 -p second'READ' b; echo statuses=$?/${a-unset}/${b-unset}\r")
+        self.read_until(fd, b"firstREAD")
+        os.write(fd, b"\x1b[200~partial")
+        self.read_until(fd, b"if the paste has stopped.")
+        os.write(fd, b"discarded=1\r\x1b[20")
+        self.read_until(fd, b"statuses=142/unset/unset\r\n")
+        os.write(fd, b"1~echo next=${discarded-unset}\r")
+        self.read_until(fd, b"next=unset\r\n")
+
+    def test_picker_resumes_pasted_filter_after_a_trap(self):
+        pid, fd = self.terminal_session(editing=True, with_pid=True)
+        (self.cwd / "pick-apple").touch()
+        (self.cwd / "pick-pear").touch()
+        os.write(fd, b"tty > ttyname; trap 'echo caught''SIGNAL' USR1; echo tty''READY\r")
+        self.read_until(fd, b"ttyREADY\r\n")
+        with open((self.cwd / "ttyname").read_text().strip(), "rb", buffering=0) as terminal:
+            os.write(fd, b": pick-\t\t")
+            self.read_until(fd, b"> pick-apple")
+            os.write(fd, b"\x1b[200~pear\x1b[20")
+            self.wait_for_input_consumed(terminal.fileno())
+            os.kill(pid, signal.SIGUSR1)
+            self.read_until(fd, b"caughtSIGNAL\r\n")
+            os.write(fd, b"1~")
+            self.read_until(fd, b"> pick-pear")
+            os.write(fd, b"\r")
+            self.read_until(fd, PROMPT + b": pick-pear ")
 
     def test_stalled_paste_is_visible_before_the_closing_marker(self):
         fd = self.terminal_session(editing=True)
@@ -6879,6 +7083,165 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
         os.write(fd, b"\x07")
         self.read_until(fd, PROMPT)
         self.assertFalse((self.cwd / ".local/state/tonari/history").exists())
+
+    def test_reverse_search_refreshes_after_a_history_changing_trap(self):
+        for handler, expected in [
+            (b"history -s ': abcd-appended'", b": abcd-appended"),
+            (b"history -c; history -s ': abcd-replaced'", b": abcd-replaced"),
+            (b"history -c", b"savedDraft"),
+        ]:
+            with self.subTest(handler=handler):
+                pid, fd = self.terminal_session(editing=True, with_pid=True)
+                os.write(fd, b"""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }; """
+                         + b"""bind -x '"\\C-t":snap'; unset HISTFILE; change_history(){ """
+                         + handler + b"; }; trap change_history USR1; history -c; "
+                         + b"history -s ': abcd-original'; echo rea''dy\r")
+                self.read_until(fd, b"ready\r\n\x1b[?2004h")
+                os.write(fd, b"savedDraft\x12ab")
+                self.read_until(fd, b"ab': : abcd-original")
+                os.kill(pid, signal.SIGUSR1)
+                # The selected line must settle even before the next key arrives.
+                self.read_until(fd, b"ab': " + expected)
+                os.write(fd, b"c\x05\x14")
+                self.read_until(fd, b"DRAFT<" + expected + b">\r\n")
+
+    def test_history_trap_rechecks_typed_prefixes_and_atomic_paste(self):
+        cases = [
+            (b"history -s ': unrelated'", b"ab", b"Z", b": ab-original"),
+            (b"history -c; history -s ': ab-replaced'", b"ab", b"Z", b": ab-replaced"),
+            (b"history -s ': abZ-new'", b"ab", b"Z", b": abZ-new"),
+            (b"history -c", b"ab", b"Z", b"QQ"),
+            (b"history -s ': ab-only'", b"", b"\x1b[200~abZ\x1b[201~", b"QQ"),
+            (b"history -s ': abZ-only'; history -s ': ab-newer'", b"ab",
+             b"\x1b[200~ZX\x1b[201~", b": ab-newer"),
+        ]
+        for handler, typed, tail, expected in cases:
+            with self.subTest(handler=handler, typed=typed, tail=tail):
+                pid, fd = self.terminal_session(editing=True, with_pid=True)
+                os.write(fd, b"""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }; """
+                         + b"""bind -x '"\\C-t":snap'; unset HISTFILE; change_history(){ """
+                         + handler + b"; echo chan''ged; }; trap change_history USR1; history -c; "
+                         + b"history -s ': ab-original'; echo rea''dy\r")
+                self.read_until(fd, b"ready\r\n\x1b[?2004h")
+                os.write(fd, b"QQ\x12" + typed)
+                if typed:
+                    self.read_until(fd, b"ab': : ab-original")
+                os.write(fd, tail)
+                query = typed + tail.removeprefix(b"\x1b[200~").removesuffix(b"\x1b[201~")
+                self.read_until(fd, query + b"': " + (b": ab-original" if typed else b"QQ"))
+                os.kill(pid, signal.SIGUSR1)
+                self.read_until(fd, b"changed\r\n\x1b[?2004h")
+                os.write(fd, b"\x05\x14")
+                self.read_until(fd, b"DRAFT<" + expected + b">\r\n")
+
+    def test_writing_history_keeps_the_selected_search_result(self):
+        pid, fd = self.terminal_session(editing=True, with_pid=True)
+        os.write(fd, b"""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }; """
+                 + b"""bind -x '"\\C-t":snap'; unset HISTFILE; """
+                 + b"trap 'history -w written; echo han''dled' USR1; history -c; "
+                 + b"history -s ': abc-first'; history -s ': abc-second'; echo rea''dy\r")
+        self.read_until(fd, b"ready\r\n\x1b[?2004h")
+        os.write(fd, b"\x12abc")
+        self.read_until(fd, b"abc': : abc-second")
+        os.write(fd, b"\x12")
+        self.read_until(fd, b"abc': : abc-first")
+        os.kill(pid, signal.SIGUSR1)
+        self.read_until(fd, b"handled\r\n\x1b[?2004h")
+        os.write(fd, b"\x05\x14")
+        self.read_until(fd, b"DRAFT<: abc-first>\r\n")
+
+    def test_history_trap_preserves_an_explicit_reverse_search_occurrence(self):
+        for handler, next_key, expected in [
+            (b"history -s ': unrelated'", b"", b": abc-first"),
+            (b"history -s ': abc-new'", b"", b": abc-first"),
+            (b"history -s ': abc-new'", b"\x12", b": abc-oldest"),
+            (b"history -d 1", b"", b": abc-first"),
+            (b"history -d 3", b"", b": abc-first"),
+            (b"history -d 3", b"\x12", b": abc-oldest"),
+            (b"history -d 2", b"", b": abc-second"),
+            (b"HISTSIZE=3; history -s ': abc-new'", b"", b": abc-first"),
+            (b"HISTSIZE=2; history -s ': abc-new'", b"", b": abc-new"),
+        ]:
+            with self.subTest(handler=handler, next_key=next_key):
+                pid, fd = self.terminal_session(editing=True, with_pid=True)
+                os.write(fd, b"""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }; """
+                         + b"""bind -x '"\\C-t":snap'; unset HISTFILE; change_history(){ """
+                         + handler + b"; echo chan''ged; }; trap change_history USR1; history -c; "
+                         + b"history -s ': abc-oldest'; history -s ': abc-first'; "
+                         + b"history -s ': abc-second'; echo rea''dy\r")
+                self.read_until(fd, b"ready\r\n\x1b[?2004h")
+                os.write(fd, b"\x12abc")
+                self.read_until(fd, b"abc': : abc-second")
+                os.write(fd, b"\x12")
+                self.read_until(fd, b"abc': : abc-first")
+                os.kill(pid, signal.SIGUSR1)
+                self.read_until(fd, b"changed\r\n\x1b[?2004h")
+                os.write(fd, next_key + b"\x05\x14")
+                self.read_until(fd, b"DRAFT<" + expected + b">\r\n")
+
+    def test_repeating_an_explicit_duplicate_after_a_history_change(self):
+        for handler in (b"history -s ': unrelated'", b"history -s ': abc-identical'", b"history -d 1"):
+            with self.subTest(handler=handler):
+                pid, fd = self.terminal_session(editing=True, with_pid=True)
+                os.write(fd, b"""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }; """
+                         + b"""bind -x '"\\C-t":snap'; unset HISTFILE; change_history(){ """
+                         + handler + b"; echo chan''ged; }; trap change_history USR1; history -c; "
+                         + b"history -s ': disposable'; history -s ': abc-oldest'; "
+                         + b"history -s ': abc-identical'; history -s ': abc-middle'; "
+                         + b"history -s ': abc-identical'; history -s ': abc-second'; echo rea''dy\r")
+                self.read_until(fd, b"ready\r\n\x1b[?2004h")
+                os.write(fd, b"\x12abc")
+                self.read_until(fd, b"abc': : abc-second")
+                for expected in (b"identical", b"middle", b"identical"):
+                    os.write(fd, b"\x12")
+                    self.read_until(fd, b"abc': : abc-" + expected)
+                os.kill(pid, signal.SIGUSR1)
+                self.read_until(fd, b"changed\r\n\x1b[?2004h")
+                os.write(fd, b"\x12\x05\x14")
+                self.read_until(fd, b"DRAFT<: abc-oldest>\r\n")
+
+    def test_forward_search_keeps_a_selected_row_moved_before_its_origin(self):
+        pid, fd = self.terminal_session(editing=True, with_pid=True)
+        os.write(fd, b"""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }; bind -x '"\\C-t":snap'; """
+                 + b"""bind '"\\C-g":forward-search-history'; unset HISTFILE; """
+                 + b"""trap 'history -d 1-2; echo done' USR1; history -c; """
+                 + b"history -s ': abc-A'; history -s ': abc-B'; "
+                 + b"history -s ': abc-C'; history -s ': abc-D'; echo rea''dy\r")
+        self.read_until(fd, b"ready\r\n\x1b[?2004h")
+        os.write(fd, b"\x12abc")
+        self.read_until(fd, b"abc': : abc-D")
+        os.write(fd, b"\x12\x12")
+        self.read_until(fd, b"abc': : abc-B")
+        os.write(fd, b"\x07\x07")
+        self.read_until(fd, b"abc': : abc-C")
+        os.kill(pid, signal.SIGUSR1)
+        self.read_until(fd, b"done\r\n\x1b[?2004h")
+        os.write(fd, b"\x07\x05\x14")
+        self.read_until(fd, b"DRAFT<: abc-D>\r\n")
+
+    def test_explicit_journal_search_survives_loading_and_appending_history(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        # Loading the local window leaves these older matches searchable only in the journal.
+        journal.write_text("".join(f"1\t1\t0\t/tmp\t: abc-{row}\n" for row in ("oldest", "first", "second"))
+                           + "1\t1\t0\t/tmp\t: padding\n" * 20)
+        self.env["HISTSIZE"] = "7"
+        (self.cwd / "setup").write_text("""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }
+bind -x '"\\C-t":snap'
+change_history(){ history -s ': abc-new'; echo changed; }
+trap change_history USR1
+""")
+        pid, fd = self.terminal_session(editing=True, with_pid=True)
+        os.write(fd, b". ./setup; echo rea''dy\r")
+        self.read_until(fd, b"ready\r\n\x1b[?2004h")
+        os.write(fd, b"\x12abc")
+        self.read_until(fd, b"abc': : abc-second")
+        os.write(fd, b"\x12")
+        self.read_until(fd, b"abc': : abc-first")
+        os.kill(pid, signal.SIGUSR1)
+        self.read_until(fd, b"changed\r\n\x1b[?2004h")
+        os.write(fd, b"\x12\x05\x14")
+        self.read_until(fd, b"DRAFT<: abc-oldest>\r\n")
 
     def test_unsuccessful_reverse_search_keeps_the_original_draft(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"

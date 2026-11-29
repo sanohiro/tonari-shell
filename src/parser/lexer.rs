@@ -607,7 +607,7 @@ pub(super) fn backquote(
         return Ok(());
     }
     let mut source = String::new();
-    let mut prompt_entries = super::PromptEscapes::new();
+    let mut prompt_entries = Vec::new();
     let mut rest = chars.as_str();
     while let Some(at) = memchr::memchr2(b'`', b'\\', rest.as_bytes()) {
         let (literal, after) = rest.split_at(at);
@@ -633,11 +633,17 @@ pub(super) fn backquote(
         }
         source.push_str(literal);
         if super::PROMPT_READING.get()
-            && let Some((length, value)) = super::PROMPT_ESCAPES
-                .with_borrow(|entries| entries.get(&after[1..].as_ptr().addr()).cloned())
+            && let Some((length, value)) = super::PROMPT_ESCAPES.with_borrow(|entries| {
+                super::PromptEscape::at(entries, after[1..].as_ptr().addr())
+                    .map(|entry| (entry.length, entry.value.clone()))
+            })
         {
             source.push('\\');
-            prompt_entries.insert(source.len(), (length, value));
+            prompt_entries.push(super::PromptEscape {
+                position: source.len(),
+                length,
+                value,
+            });
             source.push_str(&after[1..=length]);
             rest = &after[1 + length..];
             continue;
@@ -996,7 +1002,7 @@ pub(super) fn arithmetic_clauses(source: &str) -> Result<[&str; 3], Error> {
 }
 
 pub(crate) fn initializer_index_word(source: &str) -> Result<Word, Error> {
-    scan_subscript(source, SubscriptMode::InitializerIndex, |_, _| Ok(false))
+    scan_subscript(source, SubscriptMode::InitializerIndex, None)
 }
 
 pub(crate) fn arithmetic_word(source: &str) -> Result<crate::word::Word, Error> {
@@ -1017,39 +1023,43 @@ pub(crate) fn subscript_word(source: &str, associative: bool) -> Result<crate::w
     } else {
         SubscriptMode::Arithmetic
     };
-    scan_subscript(source, mode, |_, _| Ok(false))
+    scan_subscript(source, mode, None)
 }
 
 // Keep an associative key as one shell word during arithmetic expansion. Its
 // expanded characters are data, even when they include a bracket or backslash.
 pub(crate) fn arithmetic_segments(
     source: &str,
-    is_associative: impl Fn(&str) -> bool,
+    session: &crate::Session,
 ) -> Result<(Vec<(Word, Word)>, Word), Error> {
     let mut keys = Vec::new();
-    let tail = scan_subscript(source, SubscriptMode::Arithmetic, |prefix, rest| {
-        let start = source.len() - rest.len() - 1;
-        let before = &source[..start];
-        let name = before
-            .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .next()
-            .unwrap_or("");
-        if !is_identifier(name)
-            || before[..start - name.len()].ends_with('$')
-            || !is_associative(name)
-        {
-            return Ok(false);
-        }
-        let size = super::index_end(&source[start..])?;
-        prefix.push('[');
-        keys.push((
-            std::mem::take(prefix).finish(),
-            subscript_word(&source[start + 1..start + size - 1], true)?,
-        ));
-        *rest = &source[start + size..];
-        prefix.push(']');
-        Ok(true)
-    })?;
+    let tail = scan_subscript(
+        source,
+        SubscriptMode::Arithmetic,
+        Some(&mut |prefix, rest| {
+            let start = source.len() - rest.len() - 1;
+            let before = &source[..start];
+            let name = before
+                .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .next()
+                .unwrap_or("");
+            if !is_identifier(name)
+                || before[..start - name.len()].ends_with('$')
+                || !session.is_associative(name)
+            {
+                return Ok(false);
+            }
+            let size = super::index_end(&source[start..])?;
+            prefix.push('[');
+            keys.push((
+                std::mem::take(prefix).finish(),
+                subscript_word(&source[start + 1..start + size - 1], true)?,
+            ));
+            *rest = &source[start + size..];
+            prefix.push(']');
+            Ok(true)
+        }),
+    )?;
     Ok((keys, tail))
 }
 
@@ -1059,7 +1069,7 @@ pub(crate) fn associative_pair_word(source: &str, assignment_value: bool) -> Res
     } else {
         SubscriptMode::PairKey
     };
-    scan_subscript(source, mode, |_, _| Ok(false))
+    scan_subscript(source, mode, None)
 }
 
 enum SubscriptMode {
@@ -1078,10 +1088,13 @@ fn tilde_prefix(source: &str, colon_delimits: bool) -> Option<(&str, &str)> {
     valid_tilde_user(&rest[..end]).then(|| source.split_at(end + 1))
 }
 
+type SubscriptBracket<'a, 'b> =
+    dyn FnMut(&mut WordBuilder, &mut &'a str) -> Result<bool, Error> + 'b;
+
 fn scan_subscript<'a>(
     source: &'a str,
     mode: SubscriptMode,
-    mut bracket: impl FnMut(&mut WordBuilder, &mut &'a str) -> Result<bool, Error>,
+    mut bracket: Option<&mut SubscriptBracket<'a, '_>>,
 ) -> Result<Word, Error> {
     let associative = !matches!(
         mode,
@@ -1111,7 +1124,9 @@ fn scan_subscript<'a>(
             }
             '[' => {
                 let mut rest = chars.as_str();
-                if bracket(&mut word, &mut rest)? {
+                if let Some(read) = &mut bracket
+                    && read(&mut word, &mut rest)?
+                {
                     chars = rest.chars();
                 } else {
                     word.push(c);

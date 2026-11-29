@@ -4,6 +4,64 @@ bin="$RUNNER_TEMP/bin"
 current="$bin/current"
 out="$PWD/results"
 ref=/bin/bash
+if [[ $SUITE == release-size-perf || $SUITE == release-size && -n ${EXTERNAL_BENCH_CASE:-} ]]; then
+  if [[ $RUNNER_OS == macOS ]]; then
+    ref=$(brew --prefix bash)/bin/bash
+    [[ -x $ref ]] || brew install bash
+  fi
+fi
+if [[ $SUITE == release-size ]]; then
+  # Optional per-variant script workloads, e.g. "lookup=r7-query-command,r7-query-type".
+  # Each workload validates the result and interleaves all three releases.
+  read -r -a trials <<< "${EXTERNAL_BENCH_CASE:-}"
+  for trial in "${trials[@]:-}"; do
+    [[ -n $trial ]] || continue
+    [[ $trial =~ ^([A-Za-z0-9_-]+)=([A-Za-z0-9_,-]+)$ ]] || exit 2
+    label=${BASH_REMATCH[1]}
+    IFS=, read -r -a cases <<< "${BASH_REMATCH[2]}"
+    args=()
+    runs=${EXTERNAL_BENCH_RUNS:-21}
+    for workload in "${cases[@]}"; do
+      case "$workload" in
+        pty-history)
+          python3 tools/bench_editor_input.py "$bin/baseline" "$bin/$label" --runs "$runs" \
+            --entries 100000 --mixed-history --case Ctrl-R --case Miss > "$out/size/$label-history.txt" ;;
+        pty-page)
+          if [[ ! -x $RUNNER_TEMP/size-env/bin/python ]]; then
+            python3 -m venv "$RUNNER_TEMP/size-env"
+            "$RUNNER_TEMP/size-env/bin/python" -m pip install pyte==0.8.2
+          fi
+          "$RUNNER_TEMP/size-env/bin/python" tools/ci/whole-editor.py --shell "before=$bin/baseline" --shell "after=$bin/$label" \
+            --require before --require after --runs "$runs" --case picker-query --case picker-miss --case picker-match \
+            --case picker-cancel --output "$out/size/$label-page.jsonl" > "$out/size/$label-page.txt" ;;
+        pty-mutation)
+          python3 tools/bench_history_fields.py "$bin/baseline" "$bin/$label" --runs "$runs" \
+            --entries 100000 --changed-selection > "$out/size/$label-mutation.txt" ;;
+        pty-picker)
+          python3 tools/bench_history_fields.py "$bin/baseline" "$bin/$label" --runs "$runs" \
+            --entries 100000 > "$out/size/$label-picker.txt" ;;
+        pty-ignored)
+          python3 tools/bench_completion.py "$bin/baseline" "$bin/$label" --bash "$ref" --runs "$runs" \
+            --ignored-fallback > "$out/size/$label-ignored.txt" ;;
+        pty-files)
+          python3 tools/bench_completion.py "$bin/baseline" "$bin/$label" --bash "$ref" --runs "$runs" \
+            --review-completion > "$out/size/$label-files.txt" ;;
+        *) args+=(--case "$workload") ;;
+      esac
+    done
+    if (( ${#args[@]} )); then
+      python3 tools/bench_scripts.py "$bin/$label" --previous "$bin/baseline" --bash "$ref" \
+        --timing both --runs "$runs" "${args[@]}" > "$out/size/$label-timing.txt"
+    fi
+  done
+  exit 0
+fi
+if [[ $SUITE == release-size-perf ]]; then
+  python3 -m venv "$RUNNER_TEMP/size-env"
+  export BENCH_PYTHON="$RUNNER_TEMP/size-env/bin/python"
+  "$BENCH_PYTHON" -m pip install pyte==0.8.2
+  exec bash tools/ci/size-performance.sh "$bin/baseline" "$current" "$ref" "$out/performance"
+fi
 case "$SUITE" in
   bensch-*|oils-*|spec-builtins|spec-previous-builtins|spec-profile-builtins|spec-hot|spec-tty|spec-response|spec-fixes) exec bash tools/ci/external-spec.sh ;;
 esac

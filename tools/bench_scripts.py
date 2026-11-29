@@ -1,6 +1,7 @@
 """Compare complete script launches and sourcing the same files after shell startup."""
 
 import argparse
+import os
 from pathlib import Path
 import random
 import select
@@ -24,6 +25,20 @@ def eval_loop(body, check, expected, setup="", count=2000):
 
 
 # The last command prints a result that the driver checks on every run.
+def trace_dispatch():
+    return (
+        """exec 9>trace.log
+BASH_XTRACEFD=9
+PS4='+ '
+set -x
+for ((i=0; i<160; ++i)); do x=$i; [[ $x == "$i" ]]; ((total+=i)); done
+set +x
+[[ -s trace.log ]] && echo "$total"
+""",
+        "12720",
+    )
+
+
 def assoc_names(count):
     # Bash visits its hash buckets in order and prepends each new key.
     def order(pair):
@@ -41,6 +56,24 @@ def redirected_compound(header, footer):
     return header + "\n" + "v=1\n" * 1000 + footer + '\necho "$v"', "1"
 
 
+def check_glob_order(shells, directory, env):
+    current = None
+    for label, binary in shells:
+        result = subprocess.run(
+            [binary, "--noprofile", "--norc", "-c", r"printf '%s\0' unstructured/*.txt"],
+            env=env, cwd=directory, capture_output=True, check=True,
+        )
+        names = result.stdout.split(b"\0")
+        if result.stderr or names.pop() != b"" or len(set(names)) != 40000 or len(names) != 40000:
+            raise RuntimeError(f"{label} returned invalid filename arguments")
+        if label == "Tonari":
+            current = names
+        elif label == "Previous" and names != current:
+            raise RuntimeError("Tonari changed the order of the 40,000 filenames")
+        elif label == "Bash" and set(names) != set(current):
+            raise RuntimeError("Bash and Tonari expanded different filenames")
+
+
 def function_source():
     return "".join(f"func{k}() {{\n  if :; then\n    v={k}\n  fi\n}}\n" for k in range(200)) + "func199"
 
@@ -50,6 +83,52 @@ def listing_loop(command, count):
 
 
 CASES = {
+    **{f"size-source-{name}": (
+        f'for ((i=0; i<12; ++i)); do . ./library-{name}.sh || exit 1; done\necho "$loads"',
+        "12",
+    ) for name in ("group", "footer")},
+    "size-prompt-escapes": eval_loop(
+        'v=${p@P}', 'echo "$v"', 'A' * 64 + 'Z',
+        setup="p='${unused:-" + r"\101" * 64 + "Z}'", count=500,
+    ),
+    "size-changing-env": eval_loop(
+        'V=$i /usr/bin/true || exit 1', 'echo "$i"', "18", count=18,
+    ),
+    "size-arithmetic-keys": eval_loop(
+        'key=${keys[i%2]}; ((sum+=m[$key]+ref))', 'echo "$sum"', "33000",
+        setup="declare -A m=([left]=1 [right]=2); a=([1]=13 [2]=17); "
+              "keys=(left right); offset=0; declare -n ref='a[$offset+m[$key]]'",
+        count=2000,
+    ),
+    "size-xtrace": trace_dispatch(),
+    "size-eval-alias": eval_loop(
+        "eval 'pick'", 'echo "$x"', "ok",
+        setup="shopt -s expand_aliases\nalias pick='x=ok'\nx=bad", count=10000,
+    ),
+    "size-enoexec": (
+        """printf 'test "$1" = ok || exit 1\\n' > plain-script
+chmod +x plain-script
+for ((i=0; i<24; ++i)); do ./plain-script ok || exit 1; done
+echo "$i"
+""",
+        "24",
+    ),
+    "size-printf-list-target": eval_loop(
+        'v=$(printf -v saved %s text; printf "%s" "$saved")',
+        'echo "$v:$saved"', 'text:outer', setup="saved=outer", count=64,
+    ),
+    "size-printf-wrapper": eval_loop(
+        'v=$(print_word "$i")', 'echo "$v"', '63',
+        setup='print_word() { printf "%s" "$1"; }', count=64,
+    ),
+    "size-printf-count-capture": eval_loop(
+        'v=$(printf "%s%n%s" a count b)', 'echo "$v:$count"', 'ab:outer',
+        setup="count=outer", count=100,
+    ),
+    "size-printf-target-capture": eval_loop(
+        'v=$(printf -v saved %s text)', 'echo "$v:$saved"', ':outer',
+        setup="saved=outer", count=100,
+    ),
     **{f"witness-declare-readonly-{n}": listing_loop("declare -pr", 256)
        for n in (0, 256, 512, 1024)},
     **{f"witness-inherited-{cmd}-{n}": listing_loop("declare -p" if cmd == "declare" else "set", 40)
@@ -215,6 +294,10 @@ CASES = {
                                        "a=({0..99})", 5000),
     "review-negative-index": eval_loop('x=${a[-1]}', 'echo "$x"', "99", "a=({0..99})", 10000),
     "review-length": eval_loop('x=${#s}', 'echo "$x"', "256", "printf -v s '%256s' x", 20000),
+    "recursive-extglob": eval_loop('[[ $s == $p ]] || exit 1', 'echo "$i"', "1000",
+        "s=brackets/file_0600.txt; p='brackets/+(f@(ile|OO)_)0@(5|6)*[.]txt'", 1000),
+    "glob-ignore-recursive-extglob": eval_loop('a=(brackets/*.txt)', 'echo "${#a[@]}"', "800",
+        "shopt -s extglob; GLOBIGNORE='brackets/+(f@(ile|OO)_)0@(5|6)*[.]txt'", 5),
     "glob-ignore-simple-class": eval_loop('a=(brackets/*.txt)', 'echo "${#a[@]}"', "800",
                                          "GLOBIGNORE='brackets/file_0[56]*.txt'", 5),
     "conditional-simple-folded-class": eval_loop('[[ $s == +([aBbC]) ]] || exit 1',
@@ -261,6 +344,15 @@ CASES = {
     "dirs-list": listing_loop("dirs -v", 200),
     "function-list": listing_loop("declare -f", 50),
     "export-function-list": listing_loop("export -fp", 50),
+    "job-marker-query": ("""
+exec 8<>child-gate || exit 1
+(IFS= read -r token <&8; exit 13) & child=$!
+for ((i=0;i<1200;i++)); do jobs -p %+ %- >/dev/null || break; done
+listed=$(jobs -p %+)
+printf 'go\\n' >&8
+wait "$child"; status=$?
+[[ $listed == "$child" ]] && echo "$i $status"
+""", "1200 13"),
     "trap-list": listing_loop("trap -p", 200),
     "trap-list-named": listing_loop("trap -p HUP USR1 USR2", 200),
     "shopt-list": eval_loop("shopt -p >/dev/null || exit 1", "echo ok", "ok", count=200),
@@ -828,6 +920,8 @@ def main():
         shells.append(("Previous", args.previous.resolve()))
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
+        if not args.case or "job-marker-query" in args.case:
+            os.mkfifo(home / "child-gate")
         env = {"HOME": temp, "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
         if not args.case or "r7-control-source" in args.case:
             (home / "small.sh").write_text("v=ok\n")
@@ -836,7 +930,14 @@ def main():
         (home / "rows").write_text("".join(f"record {i}\n" for i in range(2000)))
         if not args.case or "source-functions-repeat" in args.case:
             (home / "functions.sh").write_text(function_source())
-        if not args.case or {"r7-control-files", "glob-bracket-list", "glob-ignore-simple-class", "runtime-glob-prefix", "runtime-glob-nocase", "runtime-glob-ext"}.intersection(args.case):
+        if not args.case or {"size-source-group", "size-source-footer"}.intersection(args.case):
+            # Cross the whole-file parser threshold with identical executable bodies.
+            body = "{\n" + "".join(
+                f'library_{i}() {{ :; }} # {"x" * 80}\n' for i in range(1800)
+            ) + "((++loads))\n}\n"
+            (home / "library-group.sh").write_text(body)
+            (home / "library-footer.sh").write_text(body + "# end of library\n")
+        if not args.case or {"r7-control-files", "glob-bracket-list", "glob-ignore-simple-class", "glob-ignore-recursive-extglob", "runtime-glob-prefix", "runtime-glob-nocase", "runtime-glob-ext"}.intersection(args.case):
             directory = home / "brackets"
             directory.mkdir()
             for i in range(1000):
@@ -903,6 +1004,8 @@ def main():
             ):
                 case_env = dict(env, LC_ALL=args.utf8_locale)
             source, expected = CASES[case]
+            if case == "glob-utf8-mixed-40k":
+                check_glob_order(shells, home, case_env)
             script = home / f"{case}.sh"
             script.write_text(source)
             participants = shells
@@ -974,6 +1077,9 @@ def main():
                 case_setup += 'cd "$HOME/brackets" || exit 1; '
             elif case == "scalar-bracket-list":
                 case_setup += "v=file_0533.txt; "
+            if case == "size-changing-env":
+                case_setup += ('for ((j=0; j<4096; ++j)); do export "VAR$j=value$j"; done; '
+                               "V=probe /bin/sh -c 'test \"$V/$VAR0/$VAR4095\" = probe/value0/value4095' || exit 1; ")
             if case == "external-many-locals":
                 case_setup += ('for ((i=0; i<8192; i++)); do printf -v "bench_local_$i" %d "$i"; done; '
                                'export BENCH_EXPORT=visible; ')

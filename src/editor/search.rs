@@ -12,7 +12,14 @@ pub(super) struct ReverseSearch {
     pub(super) original: String,
     pub(super) original_cursor: usize,
     pub(super) pending: Vec<SearchQuery>,
-    matched: Option<String>,
+    // The rank is present when the user explicitly selected an occurrence.
+    matched: Option<(String, Option<usize>)>,
+    appended: usize,
+    // Only a live history change needs to look up a manually chosen command again.
+    reselect: Option<(String, usize)>,
+    // A trap can clear or replace history while this search is awaiting input.
+    history_revision: u64,
+    atomic: Vec<(usize, usize)>,
 }
 
 struct LocalSearch {
@@ -21,16 +28,35 @@ struct LocalSearch {
     selected: Option<usize>,
     last_query: String,
     last_skip: usize,
-    // A trap can clear or replace history while this search is awaiting input.
-    history: std::rc::Weak<crate::history::Entries>,
 }
 
 impl LocalSearch {
-    fn same_history(&self, session: &Session) -> bool {
-        session
-            .history
-            .as_ref()
-            .is_some_and(|entries| self.history.as_ptr() == std::rc::Rc::as_ptr(entries))
+    fn reselect(
+        &mut self,
+        lines: &[String],
+        selected: &str,
+        waiting: &dyn Fn() -> bool,
+    ) -> Result<bool, ()> {
+        // A directional search can resume from the row itself. The old position
+        // often still holds it, including when a trap only appended commands.
+        self.last_skip = 0;
+        if self
+            .selected
+            .is_some_and(|i| lines.get(i).is_some_and(|line| line == selected))
+        {
+            return Ok(true);
+        }
+        self.selected = None;
+        for (page, rows) in lines.chunks(256).enumerate() {
+            if waiting() {
+                return Err(());
+            }
+            if let Some(offset) = rows.iter().position(|line| line == selected) {
+                self.selected = Some(page * 256 + offset);
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn find(
@@ -109,7 +135,6 @@ impl ReverseSearch {
             selected: None,
             last_query: String::new(),
             last_skip: 0,
-            history: std::rc::Weak::new(),
         });
     }
 
@@ -120,6 +145,8 @@ impl ReverseSearch {
     // A change of direction first visits the current match. Subsequent
     // searches in that direction visit later or earlier history entries.
     pub(super) fn change_direction(&mut self, forward: bool, lines: &[String], displayed: &str) {
+        let lines = &lines[..lines.len() - self.appended];
+        self.appended = 0;
         let position = self
             .local
             .as_ref()
@@ -153,6 +180,7 @@ impl ReverseSearch {
         );
         self.index = 0;
         self.matched = None;
+        self.reselect = None;
         self.pending.clear();
     }
 
@@ -163,29 +191,125 @@ impl ReverseSearch {
         view: &mut View,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
-        let Some(search) = &mut self.local else {
-            return history.find_command(session, view, &self.pending, waiting);
-        };
-        if !search.same_history(session) {
-            search.selected = None;
-            search.history = session
-                .history
-                .as_ref()
-                .map(std::rc::Rc::downgrade)
-                .unwrap_or_default();
+        if self.appended != 0 {
+            // The displayed occurrence survived. Account for newer matching rows
+            // only when navigation asks for its rank in the combined history.
+            let lines = session.history_lines();
+            let mut newer = 0;
+            for rows in lines[lines.len() - self.appended..].chunks(256) {
+                if waiting() {
+                    return Err(());
+                }
+                newer += rows.iter().filter(|row| row.contains(&self.query)).count();
+            }
+            self.index += newer;
+            for query in &mut self.pending {
+                query.skip += newer;
+            }
+            self.appended = 0;
         }
+        if let Some((selected, preferred)) = &self.reselect {
+            let rank = if let Some(search) = &mut self.local {
+                search
+                    .reselect(session.history_lines(), selected, waiting)?
+                    .then_some(0)
+            } else {
+                let mut rank = 0;
+                history
+                    .find_command(
+                        session,
+                        view,
+                        &self.pending,
+                        Some((selected, *preferred, &mut rank)),
+                        waiting,
+                    )?
+                    .map(|_| rank)
+            };
+            if let Some(rank) = rank {
+                self.index += rank;
+                for request in &mut self.pending {
+                    request.skip += rank;
+                }
+                // A repeat key may already be waiting to move past the relocated command.
+                if self.index == rank {
+                    return Ok(Some(selected.clone()));
+                }
+            }
+            self.reselect = None;
+        }
+        let Some(search) = &mut self.local else {
+            return history.find_command(session, view, &self.pending, None, waiting);
+        };
         let lines = session.history_lines();
-        let found = History::best_match(&self.pending, |text, skip| {
+        let found = History::best_match(&self.pending, &mut |text, skip| {
             search.find(lines, text, skip, waiting)
         })?;
         Ok(found.map(|i| lines[i].clone()))
     }
 
-    pub(super) fn new(original: &str, original_cursor: usize) -> Self {
+    pub(super) fn new(original: &str, original_cursor: usize, session: &Session) -> Self {
         Self {
             original: original.to_owned(),
             original_cursor,
+            history_revision: session.history_revision(),
             ..Self::default()
+        }
+    }
+
+    pub(super) fn refresh_history(
+        &mut self,
+        session: &Session,
+        view: &mut View,
+        text: &mut String,
+        cursor: &mut usize,
+    ) {
+        let revision = session.history_revision();
+        if revision == self.history_revision {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.history_revision, revision);
+        if self.vi_direction.is_some() {
+            return;
+        }
+        *view = View::Unread;
+        if self.reselect.is_none()
+            && let Some((needle, Some(rank))) = &self.matched
+            && needle == &self.query
+        {
+            if let Some(added) = session.history_appends_since(previous) {
+                if self.local.is_none() {
+                    self.appended += added;
+                }
+                return;
+            }
+            self.reselect = Some((std::mem::take(text), *rank));
+        }
+        self.appended = 0;
+        if self.reselect.is_none()
+            && let Some(local) = &mut self.local
+        {
+            local.selected = None;
+        }
+        self.index = 0;
+        self.matched = None;
+        self.pending.clear();
+        text.clone_from(&self.original);
+        *cursor = self.original_cursor;
+        if let Some(first) = self.query.chars().next() {
+            self.pending.push(SearchQuery {
+                text: self.query.clone(),
+                skip: 0,
+                shortest: first.len_utf8(),
+                atomic: self.atomic.clone(),
+            });
+        }
+    }
+
+    pub(super) fn append_atomic(&mut self, value: &str) {
+        let start = self.query.len();
+        self.query.push_str(value);
+        if value.chars().nth(1).is_some() {
+            self.atomic.push((start, self.query.len()));
         }
     }
 
@@ -231,8 +355,7 @@ impl ReverseSearch {
         first: u8,
         keys: &mut super::Keys,
         session: &Session,
-        partial: &mut Vec<u8>,
-        frame: impl FnMut(&[u8]) -> std::io::Result<()>,
+        frame: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
     ) -> std::io::Result<Option<usize>> {
         use super::Action;
         let mut shortest = None;
@@ -241,6 +364,12 @@ impl ReverseSearch {
             Action::Rubout => {
                 self.query
                     .truncate(super::previous(&self.query, self.query.len()));
+                let end = self.query.len();
+                self.atomic
+                    .truncate(self.atomic.partition_point(|&(start, _)| start < end));
+                if let Some((_, last)) = self.atomic.last_mut() {
+                    *last = (*last).min(end);
+                }
                 self.index = 0;
             }
             Action::Insert => {
@@ -252,7 +381,7 @@ impl ReverseSearch {
                 }
             }
             Action::Paste => {
-                self.query.push_str(&keys.resume_paste(partial, frame)?);
+                self.append_atomic(&keys.resume_paste(frame)?);
                 self.index = 0;
             }
             _ => {}
@@ -270,10 +399,15 @@ impl ReverseSearch {
     }
 
     pub(super) fn queue(&mut self, shortest: Option<usize>) {
+        if self.index == 0 {
+            self.appended = 0;
+            self.reselect = None;
+        }
         self.pending.push(SearchQuery {
             text: self.query.clone(),
             skip: self.index,
             shortest: shortest.unwrap_or(self.query.len()),
+            atomic: Vec::new(),
         });
     }
 
@@ -288,27 +422,25 @@ impl ReverseSearch {
         let last = self.pending.last()?;
         // If the newest hit still matches a longer query, it is still the newest.
         if last.skip == 0
-            && self
-                .local
-                .as_ref()
-                .is_none_or(|search| search.same_history(session))
-            && self
-                .matched
-                .as_ref()
-                .is_some_and(|prior| last.text.starts_with(prior) && text.contains(&last.text))
+            && self.matched.as_ref().is_some_and(|(prior, explicit)| {
+                explicit.is_none() && last.text.starts_with(prior) && text.contains(&last.text)
+            })
         {
-            self.matched = self.pending.pop().map(|q| q.text);
+            self.matched = self.pending.pop().map(|q| (q.text, None));
             self.pending.clear();
             return None;
         }
 
         // A failed or interrupted lookup leaves its requests available to retry.
         let result = self.find(history, session, view, input_ready).ok()?;
+        let relocated = self.reselect.take().is_some();
         let last = self.pending.pop()?;
-        self.matched = result
-            .as_ref()
-            .filter(|hit| last.skip == 0 && hit.contains(&last.text))
-            .map(|_| last.text);
+        if let Some(hit) = &result {
+            self.matched = hit.contains(&last.text).then_some((
+                last.text,
+                (last.skip != 0 || relocated).then_some(last.skip),
+            ));
+        }
         self.pending.clear();
         result.filter(|found| found != text)
     }
@@ -349,7 +481,7 @@ mod tests {
         let mut session = Session::default();
         session.history_enabled = true;
         assert!(session.begin_history_line("needle A"));
-        let mut state = ReverseSearch::new("", 0);
+        let mut state = ReverseSearch::new("", 0, &session);
         state.set_origin(0, true);
         state.query = "needle".to_owned();
         state.queue(None);
@@ -363,6 +495,10 @@ mod tests {
         session.history = None;
         assert!(session.begin_history_line("other row"));
         assert!(session.begin_history_line("needle B"));
+        let mut display = first.unwrap();
+        let mut cursor = display.len();
+        state.refresh_history(&session, &mut view, &mut display, &mut cursor);
+        assert_eq!((display.as_str(), cursor), ("", 0));
         let second = state
             .find(&mut history, &session, &mut view, &|| false)
             .unwrap();
@@ -371,7 +507,8 @@ mod tests {
 
     #[test]
     fn committing_a_selection_records_the_previous_draft_and_cursor() {
-        let mut state = ReverseSearch::new("draft", 2);
+        let session = Session::default();
+        let mut state = ReverseSearch::new("draft", 2, &session);
         state.query = "green".to_owned();
         let mut text = "choose green".to_owned();
         let mut cursor = text.len();
@@ -381,7 +518,7 @@ mod tests {
             &mut cursor,
             &mut undo,
             &mut History::default(),
-            &Session::default(),
+            &session,
             &mut View::Unread,
         );
         assert_eq!(cursor, 7);

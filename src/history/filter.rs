@@ -120,7 +120,7 @@ impl<'a> Filter<'a> {
         session: &Session,
         query: &str,
         wanted: usize,
-        waiting: impl Fn() -> bool,
+        waiting: &dyn Fn() -> bool,
     ) {
         if self.hits.len() >= wanted || self.exhausted() {
             return;

@@ -769,6 +769,35 @@ fn read_trap(
     Ok(None)
 }
 
+// A key sequence or a paste can be interrupted after consuming some bytes.
+// Return None to retry that same operation, retaining its decoder state.
+#[cold]
+fn read_interrupted(
+    term: &mut Option<Terminal>,
+    session: &mut Session,
+    status: u8,
+    recall: &mut recall::Recall,
+    keys: &mut Keys,
+    screen: &mut Screen,
+    prompts: (&str, LineView<'_>),
+) -> io::Result<Option<Input>> {
+    let (prompt, line) = prompts;
+    if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        screen.resize();
+    } else if session.traps.read_pending() {
+        if let Some(outcome) = read_trap(term, session, status, screen, recall)? {
+            return Ok(Some(outcome));
+        }
+    } else {
+        // A second Ctrl-C stops waiting for an abandoned paste.
+        keys.discard_end = None;
+        screen.cancel(prompt, line.text)?;
+        return Ok(Some(Input::Cancel));
+    }
+    screen.draw(line.prompt, line.text, line.cursor, "")?;
+    Ok(None)
+}
+
 pub fn line(
     prompt: &str,
     history: &mut History,
@@ -786,8 +815,6 @@ pub fn line(
     };
     let mut term = Some(Terminal::enter(session.bindings.paste())?);
     let mut keys = Keys::new(std::mem::take(&mut session.editor_queue));
-    let mut discard_paste = std::mem::take(&mut session.editor_discard_paste);
-    let mut paste_end = 0;
     let mut edit = EditorState::default();
     let mut mark = 0usize;
     let mut screen = Screen::new(terminal_size);
@@ -810,7 +837,7 @@ pub fn line(
     if read.is_none() && keys.queued.is_empty() {
         history.prepare_search(session, &|| poll_readable(0, 0));
     }
-    loop {
+    'editing: loop {
         if session.traps.read_pending()
             && let Some(outcome) = read_trap(&mut term, session, status, &mut screen, &mut recall)?
         {
@@ -819,6 +846,9 @@ pub fn line(
         }
         if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
             screen.resize();
+        }
+        if let Some(state) = &mut search {
+            state.refresh_history(session, &mut view, &mut text, &mut cursor);
         }
         if session.bindings.map == Keymap::Command && !text.is_empty() {
             cursor = cursor.min(previous(&text, text.len()));
@@ -853,31 +883,37 @@ pub fn line(
         // operation with its consumed bytes intact after running a read handler.
         macro_rules! read_key {
             ($operation:expr) => {
+                read_key!($operation, continue)
+            };
+            ($operation:expr, $retry:expr) => {
                 loop {
                     match $operation {
                         Ok(value) => break value,
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                            if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                                screen.resize();
-                                screen.draw(visible_prompt, &text, cursor, "")?;
-                            } else if session.traps.read_pending() {
-                                if let Some(outcome) =
-                                    read_trap(&mut term, session, status, &mut screen, &mut recall)?
-                                {
-                                    session.editor_queue = std::mem::take(&mut keys.queued);
-                                    return Ok(outcome);
+                        Err(error) => {
+                            let result = if error.kind() == io::ErrorKind::Interrupted {
+                                let line = LineView {
+                                    prompt: visible_prompt,
+                                    text: &text,
+                                    cursor,
+                                };
+                                match read_interrupted(
+                                    &mut term,
+                                    session,
+                                    status,
+                                    &mut recall,
+                                    &mut keys,
+                                    &mut screen,
+                                    (prompt, line),
+                                ) {
+                                    Ok(None) => $retry,
+                                    Ok(Some(input)) => Ok(input),
+                                    Err(error) => Err(error),
                                 }
-                                screen.draw(visible_prompt, &text, cursor, "")?;
                             } else {
-                                if keys.paste_open {
-                                    session.editor_discard_paste = true;
-                                    session.editor_queue = std::mem::take(&mut keys.queued);
-                                }
-                                screen.cancel(prompt, &text)?;
-                                return Ok(Input::Cancel);
-                            }
+                                Err(error)
+                            };
+                            return keys.finish_failed_read(session, result);
                         }
-                        Err(e) => return Err(e),
                     }
                 }
             };
@@ -945,14 +981,17 @@ pub fn line(
                 screen.draw(visible_prompt, &text, cursor, "")
             })?;
         }
-        if std::mem::take(&mut discard_paste) {
+        if session.editor_discard_paste.is_some() {
             io::stderr().write_all(
                 b"\r\nPaste canceled. Press Ctrl-C again if the paste has stopped.\r\n",
             )?;
-            read_key!(keys.discard_paste(&mut paste_end));
+            keys.discard_end = session.editor_discard_paste.take();
+            read_key!(keys.discard_paste());
             screen.draw(visible_prompt, &text, cursor, "")?;
         }
-        let Some(first) = read_key!(keys.get()) else {
+        // No key has been consumed here. Redraw a search against the history
+        // left by the trap, even if the terminal stays idle afterwards.
+        let Some(first) = read_key!(keys.get(), continue 'editing) else {
             session.editor_queue = std::mem::take(&mut keys.queued);
             return Ok(Input::End);
         };
@@ -977,7 +1016,13 @@ pub fn line(
         {
             (Binding::Edit(Action::Insert), false)
         } else {
-            read_key!(keys.binding(first, session))
+            read_key!(keys.binding(first, session), {
+                // A trap may have run in the middle of a multibyte binding.
+                if let Some(state) = &mut search {
+                    state.refresh_history(session, &mut view, &mut text, &mut cursor);
+                }
+                continue;
+            })
         };
         let action = match binding {
             Binding::Removed if first == 27 && search.is_some() => Action::End,
@@ -1100,7 +1145,7 @@ pub fn line(
             Action::Search | Action::ForwardSearch | Action::ViSearch
         ) && search.is_none()
         {
-            let mut state = ReverseSearch::new(&text, cursor);
+            let mut state = ReverseSearch::new(&text, cursor, session);
             if action == Action::ViSearch {
                 state.vi_direction = Some(first == b'/');
             } else if action == Action::ForwardSearch {
@@ -1134,15 +1179,10 @@ pub fn line(
                     continue;
                 }
                 if matches!(action, Action::Insert | Action::Rubout | Action::Paste) {
-                    let mut partial = Vec::new();
-                    read_key!(state.edit_query(
-                        action,
-                        first,
-                        &mut keys,
-                        session,
-                        &mut partial,
-                        |bytes| screen.paste_frame(visible_prompt, "", 0, bytes)
-                    ));
+                    read_key!(
+                        state.edit_query(action, first, &mut keys, session, &mut |bytes| screen
+                            .paste_frame(visible_prompt, "", 0, bytes))
+                    );
                     continue;
                 }
             }
@@ -1184,18 +1224,16 @@ pub fn line(
                         && state.query.is_empty()
                         && !history.last_search.is_empty()
                     {
-                        state.query.clone_from(&history.last_search);
+                        state.append_atomic(&history.last_search);
                         state.queue(None);
                         continue;
                     }
-                    let mut partial = Vec::new();
                     let shortest = read_key!(state.edit_query(
                         action,
                         first,
                         &mut keys,
                         session,
-                        &mut partial,
-                        |bytes| screen.paste_frame(visible_prompt, "", 0, bytes)
+                        &mut |bytes| screen.paste_frame(visible_prompt, "", 0, bytes)
                     ));
                     if state.wants_picker(action) {
                         let mut selected_row = 0;
@@ -1571,8 +1609,7 @@ pub fn line(
                 if cursor == text.len() {
                     edit.appended = Some(cursor);
                 }
-                let mut partial = Vec::new();
-                let pasted = read_key!(keys.resume_paste(&mut partial, |bytes| {
+                let pasted = read_key!(keys.resume_paste(&mut |bytes| {
                     screen.paste_frame(prompt, &text, cursor, bytes)
                 }));
                 edit.undo
