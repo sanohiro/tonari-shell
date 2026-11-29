@@ -104,7 +104,7 @@ case "$host:$distribution" in
 esac
 # Use the speed-optimized release profile for both the native trainer and the final link.
 if [ "$use_pgo" = yes ]; then
-    export CARGO_PROFILE_RELEASE_OPT_LEVEL=${CARGO_PROFILE_RELEASE_OPT_LEVEL:-2}
+    export CARGO_PROFILE_RELEASE_OPT_LEVEL=${CARGO_PROFILE_RELEASE_OPT_LEVEL:-s}
 fi
 # Use the same native flags and Cargo options for the trainer and release.
 # Each trainer and its counters are private to this invocation.
