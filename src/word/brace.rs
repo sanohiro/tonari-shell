@@ -325,15 +325,14 @@ fn append_range_product(parts: &[Part], count: usize, result: &mut Vec<String>) 
     }
     result.reserve(count);
     let start = result.len();
-    let mut head = String::with_capacity(max_word);
+    let mut head = String::with_capacity(max_word - suffix.len());
     head.push_str(prefix);
     left.append_value(0, &mut head);
     head.push_str(middle);
     let head_len = head.len();
     for n in 0..right.count() {
         right.append_value(n, &mut head);
-        head.push_str(suffix);
-        result.push(head.clone());
+        result.push([head.as_str(), suffix].concat());
         head.truncate(head_len);
     }
     // Reuse the tails in the first row, including when this word was appended
