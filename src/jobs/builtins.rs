@@ -193,18 +193,11 @@ fn wait_builtin(args: &[String], session: &mut Session) -> u8 {
         diagnostic!("wait: usage: wait [-fn] [-p var] [id ...]");
         return 2;
     };
-    if let Some(name) = options.variable {
-        if !session.valid_builtin_target(name) {
-            diagnostic!("wait: {name}: not a valid identifier");
-            return 1;
-        }
-        if session.readonly(name) {
-            diagnostic!("wait: {name}: cannot unset: readonly variable");
-            return 1;
-        }
-        if session.unset_builtin_target(name) != 0 {
-            return 1;
-        }
+    if let Some(name) = options.variable
+        && let Err(error) = session.prepare_wait_target(name)
+    {
+        diagnostic!("wait: {name}: {error}");
+        return 1;
     }
     let (code, pid) = if options.next {
         wait_next(session, ids, options.force)
@@ -212,10 +205,9 @@ fn wait_builtin(args: &[String], session: &mut Session) -> u8 {
         wait_for_ids(session, ids, options.force)
     };
     if let (Some(name), Some(pid)) = (options.variable, pid)
-        && session
-            .assign_builtin_target(name, &pid.to_string())
-            .is_err()
+        && let Err(error) = session.assign_wait_pid(name, pid)
     {
+        diagnostic!("wait: {name}: {error}");
         return 1;
     }
     code

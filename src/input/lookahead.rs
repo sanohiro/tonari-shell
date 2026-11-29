@@ -33,8 +33,10 @@ pub(super) fn whole_group(
         }
         end -= line.len();
     }
+    let warnings = parser::ReadWarnings::begin();
     let program = parser::compound_source(&text[..end], session, first_line).ok()?;
     if matches!(program.as_slice(), [s] if matches!(s.command, parser::Command::Group(_))) {
+        warnings.accept();
         Some((program, end))
     } else {
         None
@@ -160,6 +162,7 @@ pub(super) fn function_run(
     if count < 4 {
         return None;
     }
+    let warnings = parser::ReadWarnings::begin();
     let program = parse(end).ok()?;
     if program.len() != count
         || !program.iter().all(|s| {
@@ -170,6 +173,7 @@ pub(super) fn function_run(
     {
         return None;
     }
+    warnings.accept();
     Some((
         program,
         end,
@@ -205,8 +209,10 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
     let mut source = ParsedPrefix {
         parse,
         program: None,
+        warnings: parser::ReadWarnings::begin(),
     };
     let (bytes, lines) = compound_boundary(first, buffered, at_eof, aliases, &mut source)?;
+    source.warnings.accept();
     Ok((source.program.unwrap(), bytes, lines))
 }
 
@@ -219,6 +225,7 @@ trait PrefixParser {
 struct ParsedPrefix<P, F> {
     parse: F,
     program: Option<P>,
+    warnings: parser::ReadWarnings,
 }
 
 impl<P, F> PrefixParser for ParsedPrefix<P, F>
@@ -227,6 +234,7 @@ where
     F: FnMut(usize) -> Result<P, parser::Error>,
 {
     fn probe(&mut self, size: usize) -> Result<&[parser::Statement], parser::Error> {
+        self.warnings.reset();
         let program = (self.parse)(size)?;
         let stored: &P = self.program.insert(program);
         Ok(stored.as_ref())

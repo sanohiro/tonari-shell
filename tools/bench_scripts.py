@@ -56,20 +56,36 @@ def redirected_compound(header, footer):
     return header + "\n" + "v=1\n" * 1000 + footer + '\necho "$v"', "1"
 
 
-def check_glob_order(shells, directory, env):
+PREFIX_GLOBS = {
+    "glob-utf8-prefix-bare": "*.txt",
+    "glob-utf8-prefix-short": "x/*.txt",
+    "glob-utf8-prefix-long": "旅行-écran-long-subdirectory/*.txt",
+}
+
+
+def make_mixed_names(directory, count, seed, index_width):
+    directory.mkdir()
+    rng = random.Random(seed)
+    alphabet = "AaBbZzÊéÉöäÅßØôn.-0129ΣσЖЯあキ漢字🚀"
+    for i in range(count):
+        stem = "".join(rng.choices(alphabet, k=14))
+        (directory / f"p{stem}-{i:0{index_width}d}.txt").touch()
+
+
+def check_glob_order(shells, directory, env, pattern="unstructured/*.txt", count=40000):
     current = None
     for label, binary in shells:
         result = subprocess.run(
-            [binary, "--noprofile", "--norc", "-c", r"printf '%s\0' unstructured/*.txt"],
+            [binary, "--noprofile", "--norc", "-c", r"printf '%s\0' " + pattern],
             env=env, cwd=directory, capture_output=True, check=True,
         )
         names = result.stdout.split(b"\0")
-        if result.stderr or names.pop() != b"" or len(set(names)) != 40000 or len(names) != 40000:
+        if result.stderr or names.pop() != b"" or len(names) != count or len(set(names)) != count:
             raise RuntimeError(f"{label} returned invalid filename arguments")
         if label == "Tonari":
             current = names
         elif label == "Previous" and names != current:
-            raise RuntimeError("Tonari changed the order of the 40,000 filenames")
+            raise RuntimeError(f"Tonari changed filename order for {pattern}")
         elif label == "Bash" and set(names) != set(current):
             raise RuntimeError("Bash and Tonari expanded different filenames")
 
@@ -93,6 +109,15 @@ CASES = {
     ),
     "size-changing-env": eval_loop(
         'V=$i /usr/bin/true || exit 1', 'echo "$i"', "18", count=18,
+    ),
+    "size-assoc-keyed-read": eval_loop(
+        'value=${options[$key]}', 'echo "$value"', "511",
+        setup='declare -A options; for ((j=0; j<1024; ++j)); do options[k$j]=$j; done; key=k511',
+        count=12000,
+    ),
+    "size-assoc-small-edits": eval_loop(
+        "options=([a]=1 [b]=2 [c]=3 [d]=4); unset 'options[b]'; options[b]=9",
+        'echo "${#options[@]}/${options[b]}"', "4/9", setup='declare -A options', count=1200,
     ),
     "size-arithmetic-keys": eval_loop(
         'key=${keys[i%2]}; ((sum+=m[$key]+ref))', 'echo "$sum"', "33000",
@@ -310,7 +335,7 @@ echo "$i"
     "review-pwd": ("for ((i=0;i<5000;i++)); do pwd || exit; done >/dev/null\n"
                    '[[ $(pwd) == "$PWD" ]] && echo ok', "ok"),
 
-    "source-functions-repeat": eval_loop(". ./functions.sh", 'echo "$v"', "199", count=25),
+    "source-functions-repeat": eval_loop(". ./source-definitions.sh", 'echo "$v"', "199", count=25),
     "source-literal-wrappers": ("".join(f"fn{k}() {{\n echo ok\n}}\n" for k in range(400))
                                 + "fn399", "ok"),
     "source-functions-mixed": ("".join(
@@ -537,6 +562,7 @@ echo "$#"
     "glob-extension-star": ('set -- extensions/*.log; echo "$#"', "1000"),
     "glob-extension-wild": ('set -- extensions/entry-?????-?.*; echo "$#"', "20000"),
     "glob-utf8-large-repeat": ('for ((i=0; i<8; i++)); do set -- large/*.txt; done; echo "$#"', "4096"),
+    **{case: ('set -- ' + pattern + '; echo "$#"', "18000") for case, pattern in PREFIX_GLOBS.items()},
     "glob-utf8-mixed-40k": ('set -- unstructured/*.txt; echo "$#"', "40000"),
     "glob-utf8-100k": ('set -- numbered/*.txt; echo "$# $1 ${100000}"',
                       "100000 numbered/記録-000000.txt numbered/記録-099999.txt"),
@@ -929,7 +955,7 @@ def main():
             (home / "short-records").write_bytes(b"0123456789" * 2000)
         (home / "rows").write_text("".join(f"record {i}\n" for i in range(2000)))
         if not args.case or "source-functions-repeat" in args.case:
-            (home / "functions.sh").write_text(function_source())
+            (home / "source-definitions.sh").write_text(function_source())
         if not args.case or {"size-source-group", "size-source-footer"}.intersection(args.case):
             # Cross the whole-file parser threshold with identical executable bodies.
             body = "{\n" + "".join(
@@ -955,13 +981,11 @@ def main():
             for i in range(512):
                 (fixtures / f"item-{i:03}.txt").touch()
         if not args.case or "glob-utf8-mixed-40k" in args.case:
-            unstructured = home / "unstructured"
-            unstructured.mkdir()
-            rng = random.Random(81043)
-            alphabet = "AaBbZzÊéÉöäÅßØôn.-0129ΣσЖЯあキ漢字🚀"
-            for i in range(40000):
-                stem = "".join(rng.choices(alphabet, k=14))
-                (unstructured / f"p{stem}-{i:05}.txt").touch()
+            make_mixed_names(home / "unstructured", 40000, 81043, 5)
+        if not args.case or any(case in PREFIX_GLOBS for case in args.case):
+            make_mixed_names(home / "prefix-files", 18000, 84692, 0)
+            for prefix in ("x", "旅行-écran-long-subdirectory"):
+                (home / prefix).symlink_to("prefix-files", target_is_directory=True)
         if not args.case or "glob-utf8-100k" in args.case:
             numbered = home / "numbered"
             numbered.mkdir()
@@ -998,7 +1022,7 @@ def main():
                         (leaf / f"item-{k:02}.txt").touch()
         for case in args.case or CASES:
             case_env = env
-            if case.startswith("glob-extension-") or case in (
+            if case.startswith("glob-extension-") or case in PREFIX_GLOBS or case in (
                 "substitute-single-scalar", "field-split-unicode", "glob-utf8-sort", "glob-utf8-once", "glob-utf8-large", "glob-utf8-large-repeat",
                 "glob-ignore-large", "glob-nocase-large", "glob-utf8-100k", "glob-utf8-mixed-40k",
             ):
@@ -1006,7 +1030,10 @@ def main():
             source, expected = CASES[case]
             if case == "glob-utf8-mixed-40k":
                 check_glob_order(shells, home, case_env)
-            script = home / f"{case}.sh"
+            directory = home / "prefix-files" if case == "glob-utf8-prefix-bare" else home
+            if case in PREFIX_GLOBS:
+                check_glob_order(shells, directory, case_env, PREFIX_GLOBS[case], 18000)
+            script = directory / f"{case}.sh"
             script.write_text(source)
             participants = shells
             if case in ("current-shell-file-capture", "runtime-current-echo") and subprocess.run(

@@ -30,6 +30,14 @@ With RANDOM seeded at 37, a scalar trim, replacement, case conversion or slice o
 
 乱数を使う展開は対象を一度読み取る。添字への名前参照を通じて getopts が OPTARG を解除した場合は、その要素と添字をともに取り除く。いずれも次の操作で観察できる差を回帰試験で確認する。[State checks](../tests/review_r3_state.py)
 
+## Export through an array-element nameref / 配列要素を指す名前参照の export
+
+With `a=(A B); i=0; declare -n r='a[i++]'; export r+=x`, Tonari and GNU Bash 5.3.20 store `Ax` in element zero, leave `B` in element one, increment `i` once and return 0. Tonari applies the export attribute to the containing array and writes no diagnostic. Bash prints “not a valid identifier” for the resolved element and leaves the array’s attributes unchanged. For a readonly array, both return 1 and preserve its values. Tonari rejects the write before incrementing the index. Bash increments it before reporting the readonly error. Stored subscripts use Tonari’s data-expression rules, including for associative keys. A command substitution in a stored subscript returns an error without running the command. [Regression tests](../tests/shell.py)
+
+添字に `i++` を含む名前参照への `export r+=x` は、先に要素を一度だけ選び、その値に追記する。正常時、Tonari は配列本体にエクスポート属性を付けて終了値 0 を返す。GNU Bash 5.3.20 は要素名に対する診断を出し、配列の属性を変えずに 0 を返す。読み取り専用の配列への書き込みでは、Tonari は添字の副作用を起こす前に終了値 1 を返す。
+
+In a parameter assignment such as `${r:=1}`, an invalid lookup *inside* a stored subscript skips the expansion. With `r='outer[inner[$k]]'`, an empty associative key produces a diagnostic, leaves `outer` untouched and allows the next command to run. GNU Bash 5.3.20 reports the invalid key and also writes `outer[0]=1`. Tonari requires a successfully evaluated index before creating an element. 添字の内部にある参照が失敗したときは外側の配列を更新せず、次のコマンドを実行する。[Regression test](../tests/shell.py)
+
 ## Local namerefs that name themselves / 自分を指すローカル名前参照
 
 In GNU Bash 5.3.20, a function declaring `local -n r=r` succeeds with a warning. If its caller has a local `r` and a global `r` also exists, assigning through the reference changes the global while the caller still sees its local value. Tonari rejects the self-reference with status 1. A caller can detect the failed declaration before an assignment writes outside the enclosing scope. The regression uses global and local sentinels to check both outcomes in each shell. [Regression test](../tests/shell.py)
@@ -79,6 +87,16 @@ On GNU Bash 5.3.20, `s=aaa; [[ $s == !(z)*!(z)*y ]]` succeeds. The final literal
 Inside a function with a local associative array `m`, GNU Bash 5.2.21 and 5.3.20 write `declare -g 'm[k]=new'` into the local array in the comparison fixture. Tonari writes the global binding selected by `-g`. The test inspects both the local value before return and the global value afterward. [Shell comparisons](../tests/shell.py)
 
 否定 extglob が空文字列に到達しても、後ろのリテラルや `?` には対応する文字が必要になる。また、ローカルの同名配列がある関数内でも `declare -g` による要素代入はグローバル配列を更新する。どちらも Bash との差を許容する。[実測](benchmarks.md#shell-scaling)
+
+## Waiting with an array destination / wait の配列出力先
+
+With `i=0`, `wait -n -p 'a[i++]'` leaves the index and any existing array elements unchanged when it returns 127 for lack of a child. When a child finishes, Tonari and GNU Bash 5.3.20 store its PID and increment `i` once. If `a` is readonly, Tonari reports the failed write, returns 1 and leaves `i` unchanged. GNU Bash reports the readonly error, increments `i` and returns the child's status. For an indexed destination in the active call-stack arrays or `GROUPS`, Tonari likewise reports the failed write after reaping the child and leaves the subscript untouched. Bash silently preserves these arrays and returns the child’s status. Tonari also treats command-substitution syntax in a stored PID subscript as data. [Wait tests](../tests/shell.py)
+
+`i=0` で `wait -n -p 'a[i++]'` を実行すると、待機できる子プロセスがない場合は 127 を返し、添字と配列の内容を保つ。子プロセスが終了すると、Tonari と GNU Bash 5.3.20 は PID を格納し、`i` を一度増やす。配列が読み取り専用なら、Tonari は代入エラーを報告して 1 を返し、`i` を保つ。GNU Bash はエラーを報告したうえで `i` を増やし、子プロセスの終了ステータスを返す。呼び出しスタックの配列または有効な `GROUPS` の要素を指定した場合も、Tonari は子プロセスの終了を回収してから代入エラーを報告し、添字を評価しない。Bash はこれらの配列を変更せず、子プロセスの終了ステータスを返す。Tonari は PID の出力先の添字に含まれるコマンド置換の構文をデータとして扱う。
+
+With associative subscript expansion enabled, `wait -n -p 'a[~/job]'` stores the PID under the home directory in Tonari and GNU Bash 5.2.37/5.3.20. Ubuntu's Bash 5.2.21 keeps the literal tilde. Quoting the tilde or enabling `assoc_expand_once` preserves it. The 5.2 reference test checks the installed shell's subscript behavior independently through `printf -v`. [GNU Bash patch 5.2-024](https://ftp.gnu.org/gnu/bash/bash-5.2-patches/bash52-024)
+
+連想配列の添字を展開するとき、`wait -n -p 'a[~/job]'` の格納先は Tonari と Bash 5.2.37・5.3.20 ではホーム以下のパスになり、Ubuntu の Bash 5.2.21 ではチルダが文字として残る。チルダを引用するか `assoc_expand_once` を有効にするとそのまま格納する。[GNU Bash の修正 5.2-024](https://ftp.gnu.org/gnu/bash/bash-5.2-patches/bash52-024)
 
 ## Failed compound array assignment / 配列の一括代入中のエラー
 

@@ -427,6 +427,24 @@ printf '%s\n' "${!a[@]}" """
         self.assertEqual((ref.returncode, ref.stderr), (0, b""))
         self.assertEqual((actual.returncode, actual.stdout, actual.stderr), (0, ref.stdout, b""))
 
+    def test_associative_values_after_repeated_reads_and_slot_reuse(self):
+        # These three keys share a Bash bucket. Re-adding a removed key makes it
+        # newest in that bucket, while overwriting a value keeps its position.
+        source = r'''declare -A a=([key-0]=one [key-2130]=two [key-6655]=three)
+emit() { local IFS='|'; printf '%s/%s/%s\n' "${a[*]}" "${!a[*]}" "${a[*]:1:2}"; }
+emit; emit
+a[key-2130]+='雪'; emit
+unset 'a[key-2130]'; a[key-2130]=new; emit
+for ((i=0; i<180; i++)); do a[x$i]=$i; done
+for ((i=0; i<180; i++)); do unset "a[x$i]"; done
+( unset 'a[key-0]'; a[key-0]=sub; emit )
+emit'''
+        original = "three|two|one/key-6655|key-2130|key-0/three|two\n"
+        updated = "new|three|one/key-2130|key-6655|key-0/new|three\n"
+        expected = (original * 2 + "three|two雪|one/key-6655|key-2130|key-0/three|two雪\n"
+                    + updated + "sub|new|three/key-0|key-2130|key-6655/sub|new\n" + updated)
+        self.compare(source, 0, expected.encode(), minimum=4)
+
     def test_second_review_posix_function_prefix(self):
         for shell in (BASH, TONARI):
             for builtin, expected in [('eval :', 'g'), ('. /dev/null', 'g'), (':', 'p')]:
@@ -1214,6 +1232,13 @@ n=0; printf '[%s]' {1..2}$((++n)){1..2}; echo "/$n" """
                      b"<head>\n<p_-02_c>\n<p_-02_a>\n<p_000_c>\n<p_000_a>\n<p_002_c>\n<p_002_a>\n"
                      b"<90>\n<91>\n<100>\n<101>\n<110>\n<111>\n<end>\n[111][122][231][242]/4\n", minimum=4)
 
+        suffix = "_.-" * 1024
+        script = 'set -- keep p{9..11}{-01..01}' + suffix + '; printf "%s\\0" "$@"'
+        expected = ["keep"] + [
+            f"p{left}{right}{suffix}" for left in range(9, 12) for right in ("-01", "000", "001")
+        ]
+        self.compare(script, 0, b"".join(w.encode() + b"\0" for w in expected), minimum=4)
+
     def test_indexed_listing_round_trip(self):
         source = r"""a=(); a[7]=''; a[9]=$'q"\n雪'; printf -v pad '%06000d' 0; a[2000]="$pad"
 line=$(declare -p a); unset a; eval "$line"
@@ -1829,6 +1854,23 @@ printf '<%s>' "${a[i++]:=2+3}" "$i" "${a[0]}" "${m[$(key)]:=one}" "${m[id]}"; ca
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (0, b"<5><1><5><one><one>x", b""))
 
+    def test_nested_subscript_error_preserves_parameter_assignment_flow(self):
+        for declaration, expr, error in (
+            ("declare -A inner; k=", "inner[$k]", b"bad array subscript"),
+            ("declare -a inner", "${inner[-10]}", b"array subscript out of range"),
+        ):
+            with self.subTest(expr=expr):
+                source = "declare -a outer; " + declaration + "; declare -n r='outer[" + expr + "]'; "
+                source += 'echo "${r:=1}"; echo "next/${#outer[@]}"'
+                p = self.command(TONARI, source)
+                self.assertEqual((p.returncode, p.stdout), (0, b"next/0\n"))
+                self.assertIn(error, p.stderr)
+                self.assertNotIn(b"outer", p.stderr)
+                if bash_version() >= (5, 3):
+                    ref = self.command(BASH, source)
+                    self.assertEqual((ref.returncode, ref.stdout), (0, b"1\nnext/1\n"))
+                    self.assertIn(b"bad array subscript", ref.stderr)
+
     def shells_for(self, minimum=0):
         if minimum and bash_version()[0] < minimum:
             return (TONARI,)
@@ -2288,6 +2330,29 @@ declare -A indirect=([k]=v)
 v=blue; show "${!indirect[@]#b}" "${!indirect[@]:-other}"
 """, 0, b"2<empty><empty>\n0\n4<><><two words><present>\n3<><><two words>\n"
         b"3<><><other>\n2<><y>\n2<lue><blue>\n", minimum=5)
+
+    def test_compgen_protects_shell_arrays_and_their_references(self):
+        script = """check() {
+  local name status
+  for name in FUNCNAME BASH_SOURCE BASH_LINENO BASH_ARGC BASH_ARGV GROUPS; do
+    local -n target=$name
+    before=("${target[@]}")
+    compgen -V "$name" -W direct; status=$?
+    [[ $status == 1 && ${target[*]} == "${before[*]}" ]] || return 2
+    compgen -V target -W indirect; status=$?
+    [[ $status == 1 && ${target[*]} == "${before[*]}" ]] || return 3
+  done
+  unset FUNCNAME GROUPS
+  compgen -V FUNCNAME -W restored && compgen -V GROUPS -W ordinary || return 4
+  printf '%s/%s\\n' "${FUNCNAME[0]}" "${GROUPS[0]}"
+}
+check one two
+"""
+        for shell in (TONARI,) if self.bash_before_53() else (BASH, TONARI):
+            with self.subTest(shell=shell):
+                result = self.command(shell, script)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, b"restored/ordinary\n", b""))
 
     def test_compgen_fallback_keywords_and_filters(self):
         (self.cwd / "sp-dir").mkdir()
@@ -2912,6 +2977,82 @@ a=([2]="" [75]=tail); declare -n r=a; declare -A m=([one]=x [two]="")
 printf '<%s>' "${#a[@]}" "${#r[@]}" "${#m[*]}"; unset 'a[75]'; printf '<%s>' "${#r[@]}" """,
                      0, b"<localx><abcdef><2><2><2><1>", minimum=5)
 
+    def test_export_updates_the_selected_nameref_element_once(self):
+        cases = (
+            ("a=(A B); i=0; declare -n r='a[i++]'; export r+=x",
+             'echo "$?/$i/${a[*]}"', b"0/1/Ax B\n"),
+            ("i=4; declare -n q='a[i++]'; declare -n r=q; export r+=x",
+             'echo "$?/$i/${!a[*]}/${a[*]}"', b"0/5/4/x\n"),
+            ("declare -ai a=(4 7); i=0; declare -n r='a[i++]'; export r+='i++'",
+             'echo "$?/$i/${a[*]}"', b"0/2/5 7\n"),
+            ("a=(a b); declare -n r='a[-1]'; export r+=z", 'echo "$?/${a[*]}"', b"0/a bz\n"),
+            ("declare -A a=([label]=old); declare -n r='a[label]'; export r+=x",
+             'echo "$?/${a[label]}"', b"0/oldx\n"),
+            ("declare -A a=(); k='space key'; declare -n r='a[$k]'; export r=x; export r+=y",
+             'echo "$?/${a[$k]}/${#a[@]}"', b"0/xy/1\n"),
+            ("declare -A a=([0]=A [1]=B); i=0; declare -n r='a[$((i++))]'; export r+=x",
+             'echo "$?/$i/${a[0]}/${a[1]}"', b"0/1/Ax/B\n"),
+        )
+        for shell in self.shells_for(5):
+            for setup, check, expected in cases:
+                with self.subTest(shell=shell, setup=setup):
+                    p = self.command(shell, setup + "; " + check)
+                    self.assertEqual((p.returncode, p.stdout), (0, expected))
+                    if shell == TONARI:
+                        self.assertEqual(p.stderr, b"")
+                    elif bash_version() >= (5, 3):
+                        self.assertIn(b"not a valid identifier", p.stderr)
+
+        # The stored key still needs its first expansion with array_expand_once.
+        for mode in ("-s", "-u"):
+            p = self.command(TONARI, "shopt " + mode + " array_expand_once; "
+                             "declare -A a=([label]=old); k=label; declare -n r='a[$k]'; "
+                             'export r+=x; printf "%s/%s/%s" "$?" "${a[label]}" "${#a[@]}"')
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"0/oldx/1", b""))
+
+    def test_export_nameref_element_errors_and_attributes(self):
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                p = self.command(shell, "a=(a); declare -n r='a[0]'; export r+=x; "
+                                 's=$?; declare -p a; exit "$s"')
+                self.assertEqual(p.returncode, 0)
+                self.assertIn(b'"ax"', p.stdout)
+                if shell == TONARI:
+                    self.assertIn(b"declare -ax a=", p.stdout)
+                    self.assertEqual(p.stderr, b"")
+                elif bash_version() >= (5, 3):
+                    self.assertIn(b"declare -a a=", p.stdout)
+                    self.assertIn(b"not a valid identifier", p.stderr)
+                p = self.command(shell, "a=(A B); readonly -a a; i=0; declare -n r='a[i++]'; "
+                                 'export r+=x tail=ok; s=$?; echo "$i/${a[*]}/$tail"; exit "$s"')
+                self.assertEqual(p.returncode, 1)
+                self.assertIn(b"readonly variable", p.stderr)
+                if shell == TONARI:
+                    self.assertEqual(p.stdout, b"0/A B/ok\n")
+                elif bash_version() >= (5, 3):
+                    self.assertEqual(p.stdout, b"1/A B/ok\n")
+                p = self.command(shell, "declare -ai a=(7); declare -n r='a[0]'; "
+                                 "export r+='1/0'; echo after")
+                self.assertEqual((p.returncode, p.stdout), (1, b""))
+                self.assertIn(b"division by 0", p.stderr)
+
+        for expr in ("@", "*"):
+            for shell in self.shells_for(5):
+                with self.subTest(shell=shell, expr=expr):
+                    p = self.command(shell, "declare -A a=([k]=old); declare -n r='a[" + expr + "]'; "
+                                     'export r+=x; s=$?; echo "${a[k]}/${#a[@]}"; exit "$s"')
+                    self.assertEqual((p.returncode, p.stdout), (1, b"old/1\n"))
+                    self.assertIn(b"bad array subscript", p.stderr)
+
+        for decl in ("-a", "-A"):
+            with self.subTest(decl=decl):
+                script = ("declare " + decl + " a; declare -n r='a[$(printf marker > marker)]'; "
+                          'export r+=x tail=ok; s=$?; echo "${#a[@]}/$tail"; exit "$s"')
+                p = self.command(TONARI, script)
+                self.assertEqual((p.returncode, p.stdout), (1, b"0/ok\n"))
+                self.assertIn(b"invalid indirect array subscript", p.stderr)
+                self.assertFalse((self.cwd / "marker").exists())
+
     def test_export_visibility_after_repeated_child_launches(self):
         self.env["FROM_PARENT"] = "parent"
         self.compare("""probe() { /bin/sh -c 'echo "${FROM_PARENT-missing}/${NEW_NAME-missing}"'; }
@@ -3330,6 +3471,26 @@ unset private_7; /usr/bin/printenv private_7 || echo unset
 """
         self.compare(code, 0, b"first\nsecond\nprivate\nchangedpromoted\nlocal\nsecond\n"
                               b"masked\nhidden\nprefix\nrestored\nunset\n")
+
+    def test_literal_replacement_with_adjacent_and_separated_matches(self):
+        needle = "雪猫"
+        subjects = ["", "absent", needle, needle * 15, (needle * 17 + "x") * 2,
+                    "head" + needle * 8 + "gap" + needle + "tail",
+                    needle + "gap" + needle * 7]
+        source = r'''for s do
+            printf '%s\n' "${s//雪猫/花abc}" "${s//雪猫/}" "${s//雪猫/雪猫}" "${s/雪猫/A}" \
+                "${s/#雪猫/P}" "${s/%雪猫/S}"
+        done'''
+        expected = []
+        for text in subjects:
+            expected.extend((text.replace(needle, "花abc"), text.replace(needle, ""),
+                             text, text.replace(needle, "A", 1),
+                             "P" + text[len(needle):] if text.startswith(needle) else text,
+                             text[:-len(needle)] + "S" if text.endswith(needle) else text))
+        for shell in self.shells_for():
+            result = self.command(shell, source, "probe", *subjects)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, ("\n".join(expected) + "\n").encode(), b""))
 
     def test_fixed_width_parameter_patterns(self):
         code = r"""s=ab-12:cd-34
@@ -3784,6 +3945,33 @@ v=$(printf 'z\n' | ( read -r x; printf '%s:%s' "$BASH_SUBSHELL" "$x" )); echo "$
                 proc = self.command(shell, "false > first > data")
                 self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (1, b"", b""))
                 self.assertEqual((self.cwd / "data").read_bytes(), b"")
+
+    def test_external_command_sets_child_underscore_to_its_selected_path(self):
+        probe = self.cwd / "probe"
+        probe.symlink_to("/usr/bin/printenv")
+        script = self.cwd / "plain"
+        script.write_text('printf "%s\\n" "$_"\n')
+        script.chmod(0o755)
+        source = r"""PATH=:/usr/bin:/bin
+/usr/bin/printenv _
+_=prefix probe _
+printf 'parent=%s\n' "$_"
+probe _ | /bin/cat
+PATH=/absent-tonari-directory:.:/usr/bin probe _
+printf 'sub=%s\n' "$(./probe _)"
+./plain
+probe _ > captured & wait "$!"
+/bin/cat captured"""
+        expected = b"/usr/bin/printenv\n./probe\nparent=_\n./probe\n./probe\nsub=./probe\n./plain\n./probe\n"
+        for inherited in ({}, {"_": "parent-shell"}):
+            with self.subTest(inherited=inherited):
+                self.env.update(inherited)
+                self.compare(source, 0, expected)
+                self.compare("exec /usr/bin/printenv _", 0 if inherited else 1,
+                             b"parent-shell\n" if inherited else b"")
+                self.compare("_=prefix exec /usr/bin/printenv _", 0, b"prefix\n")
+                self.compare("exec -c /usr/bin/env", 0)
+                self.compare("/usr/bin/env -i /usr/bin/printenv _", 1)
 
     def test_external_null_redirect_with_pipeline_and_script_fallback(self):
         script = self.cwd / "show"
@@ -4532,15 +4720,21 @@ show @(entry-???-?.log|x?.t.xt)
 
     def test_large_glob_with_unrelated_collation_and_byte_order(self):
         rng = random.Random(42)
+        directory = self.cwd / "旅行-é"
+        directory.mkdir()
+        (self.cwd / "x").symlink_to(directory, target_is_directory=True)
         for i in range(4200):
             stem = "".join(rng.choices("AaBbZzÊéÉöäÅßØôn.-0129ΣσЖЯあキ漢字🚀", k=12))
-            (self.cwd / f"p{stem}-{i}.txt").touch()
-        source = r'printf "%s\0" *.txt'
-        self.env["LC_ALL"] = "ja_JP.UTF-8" if sys.platform == "darwin" else "C"
-        expected = self.command(BASH, source)
-        self.assertEqual(expected.returncode, 0)
-        self.assertEqual(expected.stdout.count(b"\0"), 4200)
-        self.compare(source, 0, expected.stdout)
+            (directory / f"p{stem}-{i}.txt").touch()
+        for locale in (["ja_JP.UTF-8", "en_US.UTF-8"] if sys.platform == "darwin" else ["C"]):
+            self.env["LC_ALL"] = locale
+            for prefix, count in [("", 4200), ("x/", 4200), ("旅行-é/", 4200), ("*/", 8400)]:
+                with self.subTest(locale=locale, prefix=prefix):
+                    source = ("" if prefix else "cd x && ") + r'printf "%s\0" ' + prefix + "*.txt"
+                    expected = self.command(BASH, source)
+                    self.assertEqual((expected.returncode, expected.stderr), (0, b""))
+                    self.assertEqual(expected.stdout.count(b"\0"), count)
+                    self.compare(source, 0, expected.stdout)
 
     def test_numeric_glob_sorts_large_decimal_filenames(self):
         names = ["10", "8", "008", "90000000000000000000", "100000000000000000000",
@@ -4671,6 +4865,62 @@ printf() { echo overridden; }; z=$(printf '%s' hi); echo "$z"''',
         if self.command(BASH, '[[ -n $BASHPID ]]').returncode == 0:
             self.compare('x=$(printf "%s" "$BASHPID"); [[ -n $BASHPID ]] && [[ $x != "$BASHPID" ]]', 0)
 
+    def test_captured_printf_associative_target_process_state(self):
+        (self.cwd / "sub").mkdir()
+        (self.cwd / "mark").touch()
+        shells = (TONARI, BASH) if bash_version() >= (5, 3) else (TONARI,)
+        source = """declare -A map; declare -n ref=map; umask 027
+trap 'echo caught' USR1
+change() { cd sub; umask 077; exec 9>fd; trap '' USR1; printf slot; }
+target='ref[${ change; }]'
+result=$(builtin printf -v ignored "-v$target" %s text)
+printf '<%s:%s:%s>\\n' "$?" "$result" "${#map[@]}"
+if test -f mark; then echo parent; fi
+if test -f sub/fd; then echo file-created; fi
+if { : >&9; } 2>/dev/null; then echo open; else echo closed; fi
+umask; kill -USR1 "$$"; echo done"""
+        expected = b"<0::0>\nparent\nfile-created\nclosed\n0027\ncaught\ndone\n"
+        for shell in shells:
+            with self.subTest(shell=shell):
+                result = self.command(shell, source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
+        # A whole nameref target takes the stored-data path. An explicit
+        # element through a nameref to the array takes the shell-syntax path.
+        result = self.command(TONARI, """declare -A map
+declare -n ref='map[${ cd sub; printf slot; }]'
+result=$(printf -v ref %s text); printf '%s/' "$?"; test -f mark; echo "$?" """)
+        self.assertEqual((result.returncode, result.stdout), (0, b"1/0\n"))
+        self.assertIn(b"invalid indirect array subscript", result.stderr)
+
+    def test_captured_printf_target_reports_parser_warnings_once_per_parse(self):
+        source = """declare -A map; target='map[$(cat <<EOF)
+body
+EOF
+]'; """
+        # The harmless prefix forces the outer substitution to use a child.
+        direct = self.command(TONARI, source + 'x=$(:; printf -v "$target" %s x); echo "$?:$x"')
+        capture = self.command(TONARI, source + 'x=$(printf -v "$target" %s x); echo "$?:$x"')
+        self.assertEqual((direct.returncode, direct.stdout), (0, b"0:\n"))
+        self.assertIn(b"unterminated here-document", direct.stderr)
+        self.assertEqual((capture.returncode, capture.stdout, capture.stderr),
+                         (direct.returncode, direct.stdout, direct.stderr))
+
+    def test_captured_printf_preserves_assignment_state(self):
+        source = """hash -p /bin/echo unique
+x=$(printf 'abc%n' PATH); echo "$?/$x"; hash -t unique
+i=0; declare -ia a=(3 5); declare -n ref='a[i++]'
+x=$(printf 'abc%n%s' ref data); echo "$?/$x/$i/${a[*]}"
+x=$(printf -v 'a[i++]' %s 'i+=7'); echo "$?/$x/$i/${a[*]}"
+declare -A map; x=$(printf -v 'map[$((i++))]' %s text); echo "$?/$x/$i/${#map[@]}"
+set -o history; history -s first; history -s second; x=$(printf 'a%n' HISTSIZE); echo "$?/$x"; history"""
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                result = self.command(shell, source)
+                expected = (b"0/abc\n/bin/echo\n0/abcdata/0/3 5\n0//0/3 5\n"
+                            b"0//0/0\n0/a\n    1  first\n    2  second\n")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
     def test_inherited_trap_listing_and_restore(self):
         self.compare("""trap 'echo caught' USR1
 save=$(trap -p USR1); printf '<%s>\\n' "$save"
@@ -4703,6 +4953,88 @@ printf '%s:%s' "$s" "$x" """
                 proc = subprocess.run([shell, "-c", source], input=data + b"\n\n",
                                       cwd=self.cwd, env=self.env, capture_output=True, timeout=5)
                 self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"23:" + data, b"err"))
+
+    def test_here_document_warnings_follow_the_selected_read(self):
+        pair = ': "$(: <<A)" "$(: <<B)"\nfirst\nA\nsecond\nB\n'
+        early = b"unterminated here-document"
+        wanted = b"wanted"
+        shells = (TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)
+        cases = [
+            ("function", "f(){\n" + pair + "}\nf\necho read\n", 0, [early, early]),
+            ("one-line function", 'f(){ : "$(: <<A)"; }\nx\nA\nf\necho read\n', 0, [early]),
+            ("syntax error", "if :; then\n" + pair + ")\nfi\n", 2, [early, early]),
+            ("incomplete compound", "if :; then\n" + pair + ": <<END\n", 2, [early, early, wanted]),
+            ("missing body", "x=$(: <<END)\n", 0, [early, wanted]),
+            ("missing closer", "x=$(: <<END\nbody\n", 2, [wanted]),
+            ("nested delimiter", "if :; then\n" + pair + "x=$(: <<END\nbody\nEND)\nfi\necho read\n",
+             0, [early, early, wanted]),
+        ]
+        for label, source, status, warnings in cases:
+            script = self.cwd / "script"
+            script.write_text(source)
+            for shell in shells:
+                for mode in ("command", "file", "pipe", "syntax"):
+                    with self.subTest(case=label, shell=shell, mode=mode):
+                        args = {"command": ["-c", source], "file": [script],
+                                "pipe": ["-s"], "syntax": ["-n", script]}[mode]
+                        result = subprocess.run([shell, *args], cwd=self.cwd, env=self.env,
+                                                input=source.encode() if mode == "pipe" else b"",
+                                                capture_output=True, timeout=5)
+                        output = b"read\n" if mode != "syntax" and source.endswith("echo read\n") else b""
+                        self.assertEqual((result.returncode, result.stdout), (status, output), result.stderr)
+                        lines = result.stderr.splitlines()
+                        self.assertEqual(sum(b"warning:" in line for line in lines), len(warnings), lines)
+                        for line, expected in zip(lines, warnings):
+                            self.assertIn(expected, line)
+                            if expected == wanted:
+                                self.assertIn(b"END", line)
+                        if status:
+                            self.assertGreater(len(lines), len(warnings))
+                        else:
+                            self.assertEqual(len(lines), len(warnings))
+
+        # A fresh eval gets a fresh read even when both reuse the same source.
+        for shell in shells:
+            result = self.command(shell, f"code={shlex.quote(pair)}\neval \"$code\"\neval \"$code\"\n")
+            self.assertEqual((result.returncode, result.stdout, result.stderr.count(early)), (0, b"", 4))
+
+    def test_substitution_collects_its_document_before_the_enclosing_command(self):
+        # Both orders find a delimiter for each redirection. The two reads
+        # distinguish which command received each physical body.
+        source = """take() { IFS= read -r line; printf '%s' "$line"; }
+join() { IFS= read -r line; printf '<%s><%s>\\n' "$line" "$1"; }
+B() { :; }
+tail() { :; }
+join <<A "$(take <<B)"
+first
+B
+second
+A
+tail
+B
+"""
+        for shell in ((TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)):
+            result = self.command(shell, source)
+            self.assertEqual((result.returncode, result.stdout), (0, b"<second><first>\n"), result.stderr)
+            self.assertEqual(result.stderr.count(b"warning:"), 1, result.stderr)
+
+    def test_joined_alias_replaces_warnings_from_its_source_suffix(self):
+        pair = ' "$(: <<A)" "$(: <<B)"\nfirst\nA\nsecond\nB\n'
+        source = ("shopt -s expand_aliases\nalias plain=':'; alias sink=': >'; alias hide=': #'\n"
+                  + "{ plain" + pair + "sink /dev/null" + pair + "sink /dev/null" + pair
+                  + 'hide "$(: <<:)"\n:\n:\nsink /dev/null "$(sink /dev/null' + pair + ')"\n}\necho read\n')
+        for shell in ((TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)):
+            result = self.command(shell, source)
+            self.assertEqual((result.returncode, result.stdout), (0, b"read\n"), result.stderr)
+            self.assertEqual(result.stderr.count(b"warning:"), 8, result.stderr)
+
+        for name, expected in (("hide", 0), ("sink /dev/null", 1)):
+            source = ("shopt -s expand_aliases\nalias sink=': >'; alias hide=': #'\n"
+                      + name + r" `echo \x <<END`" + "\necho read\n")
+            for shell in ((TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)):
+                result = self.command(shell, source)
+                self.assertEqual((result.returncode, result.stdout), (0, b"read\n"), result.stderr)
+                self.assertEqual(result.stderr.count(b"warning:"), expected, result.stderr)
 
     def test_heredoc_and_file_substitution(self):
         self.compare("v='two words'; cat <<EOF\n$v $(printf three)\nEOF\n"
@@ -4759,16 +5091,19 @@ printf '%s:%s' "$s" "$x" """
         # Preserve multibyte text after a long ASCII prefix and trim trailing newlines.
         value = b'x' * (8 * 1024 * 1024 - 1) + "🍵\nlast".encode()
         (self.cwd / "input").write_bytes(value + b"\n\n")
-        for shell in (BASH, TONARI):
-            with self.subTest(shell=shell):
-                result = subprocess.run([shell, "-c", 'v=$(<input) && printf %s "$v" >out'],
-                                        cwd=self.cwd, env=self.env, capture_output=True, timeout=30)
-                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
-                self.assertEqual((self.cwd / "out").read_bytes(), value)
-                (self.cwd / "out").unlink()
         os.mkfifo(self.cwd / "feed")
-        self.compare('printf "from fifo\\n" >feed & v=$(<feed); rc=$?; wait; printf "%s:%s" "$v" "$rc"',
-                     0, b"from fifo:0")
+        # The large write cannot finish until the reader has opened the FIFO and drained data.
+        for capture in ('v=$(<input)', '/bin/cat input >feed & writer=$!; v=$(<feed) && wait "$writer"'):
+            for shell in (BASH, TONARI):
+                with self.subTest(shell=shell, capture=capture):
+                    result = subprocess.run([shell, "-c", capture + ' && printf %s "$v" >out'],
+                                            cwd=self.cwd, env=self.env, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+                    self.assertEqual((self.cwd / "out").read_bytes(), value)
+                    (self.cwd / "out").unlink()
+        # Tonari also handles the writer exiting immediately while the reader opens the FIFO.
+        result = self.command(TONARI, 'printf "from fifo\\n" >feed & v=$(<feed); rc=$?; wait; printf "%s:%s" "$v" "$rc"')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"from fifo:0", b""))
         if sys.platform.startswith("linux"):
             self.compare('v=$(</proc/sys/kernel/ostype); printf "%s:%s" "$v" "$?"', 0, b"Linux:0")
             (self.cwd / "self-stat").symlink_to("/proc/self/stat")
@@ -5609,6 +5944,107 @@ wait "$p"; code=$?; kill -l "$code"; exit "$code" """
         proc = self.command(sh, "wait %missing")
         self.assertEqual(proc.returncode, 127)
         self.assertIn(b"%missing: no such job", proc.stderr)
+
+    def test_wait_evaluates_the_pid_subscript_when_a_child_finishes(self):
+        script = """i=0; a=(old keep); plain=old
+wait -n -p 'a[i++]'; printf '%s/%s/%s\\n' "$?" "$i" "${a[*]}"
+wait -n -p 'a[0]'; printf '%s/%s\\n' "$?" "${a[*]}"
+wait -n -p plain; printf '%s/%s\\n' "$?" "${plain-unset}"
+declare -n dest=a
+(sleep .03; exit 9) & p=$!
+wait -n -p 'dest[i++]' "$p"; status=$?
+[[ ${a[0]} == "$p" ]] && printf '%s/%s/%s\\n' "$status" "$i" "${a[1]}"
+"""
+        for shell in (TONARI,) if bash_version() < (5, 1) else (BASH, TONARI):
+            with self.subTest(shell=shell):
+                result = self.command(shell, script)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, b"127/0/old keep\n127/old keep\n127/unset\n9/1/keep\n", b""))
+
+    def test_wait_associative_pid_key_expands_an_unquoted_tilde(self):
+        source = r"""shopt -u assoc_expand_once
+HOME=/example; key='two words'; raw='~/from-data'
+home=$HOME; account=~root
+if [[ $1 == bash52 ]]; then
+    # Ubuntu's 5.2.21 preserves the tilde; Debian's 5.2.37 expands it.
+    # Check wait against an independent assignment on the reference shell.
+    declare -A reference
+    printf -v 'reference[~/job]' %s control
+    case ${!reference[@]} in
+        '~/job') home='~'; account='~root' ;;
+        /example/job) ;;
+        *) exit 1 ;;
+    esac
+fi
+probe() {
+    local -A result
+    sleep .02 & local child=$!
+    wait -n -p "$1" "$child" || return 1
+    [[ ${!result[@]} == "$2" && ${result[@]} == "$child" ]]
+}
+probe 'result[~/job]' "$home/job" &&
+probe 'result[~/"$key"]' "$home/two words" &&
+probe 'result["~"/$key]' '~/two words' &&
+probe 'result[\~/$key]' '~/two words' &&
+probe 'result[$raw]' '~/from-data' &&
+probe 'result[$HOME/job]' /example/job &&
+probe 'result[~root/job]' "$account/job" &&
+probe 'result[~no-such-tonari-login/job]' '~no-such-tonari-login/job' || exit 1
+shopt -s assoc_expand_once
+probe 'result[~/job]' '~/job'
+"""
+        for shell in ((TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)):
+            with self.subTest(shell=shell):
+                reference_mode = "bash52" if shell == BASH and bash_version() == (5, 2) else "default"
+                result = self.command(shell, source, "shell", reference_mode)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+
+    def test_wait_reports_an_unwritable_shell_array_after_reaping(self):
+        source = """probe() {
+    local -n dest=$1
+    local i=0 old=${dest[0]-}
+    (sleep .02; exit 7) & local child=$!
+    wait -n -p 'dest[i++]' "$child"; local status=$?
+    wait -n -p 'dest[i++]'; local empty=$?
+    [[ ${dest[0]-} == "$old" ]] || return 1
+    echo "$status/$empty/$i"
+}
+for name in FUNCNAME BASH_SOURCE BASH_LINENO BASH_ARGC BASH_ARGV GROUPS; do
+    probe "$name" || exit 1
+done
+unset GROUPS; declare -a GROUPS=()
+sleep .02 & p=$!; wait -n -p 'GROUPS[0]' "$p"; [[ ${GROUPS[0]} == "$p" ]]
+"""
+        for shell in ((TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)):
+            with self.subTest(shell=shell):
+                result = self.command(shell, source)
+                expected = b"1/127/0\n" if shell == TONARI else b"7/127/1\n"
+                self.assertEqual((result.returncode, result.stdout), (0, expected * 6), result.stderr)
+                self.assertEqual(result.stderr.count(b"variable may not be assigned a value"),
+                                 6 if shell == TONARI else 0)
+
+    def test_wait_readonly_pid_array_reports_the_failed_write(self):
+        script = """i=0; readonly -a a=(keep)
+wait -n -p 'a[i++]'; echo "$?:$i:${a[0]}"
+(sleep .03; exit 9) & p=$!
+wait -n -p 'a[i++]' "$p"; echo "$?:$i:${a[0]}"
+"""
+        result = self.command(TONARI, script)
+        self.assertEqual((result.returncode, result.stdout), (0, b"127:0:keep\n1:0:keep\n"))
+        self.assertIn(b"readonly variable", result.stderr)
+
+    def test_wait_pid_subscript_treats_stored_command_syntax_as_data(self):
+        script = """shopt -u array_expand_once
+for kind in a A; do
+  unset result; declare -$kind result
+  (sleep .02) & p=$!
+  wait -n -p 'result[$(echo invoked >marker)]' "$p"; echo "$?"
+  [[ ! -e marker ]] || exit 2
+done
+"""
+        result = self.command(TONARI, script)
+        self.assertEqual((result.returncode, result.stdout), (0, b"1\n1\n"))
+        self.assertEqual(result.stderr.count(b"invalid indirect array subscript"), 2)
 
     def test_wait_next_selected_ids_and_signals(self):
         version = self.command(BASH, 'echo "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"')

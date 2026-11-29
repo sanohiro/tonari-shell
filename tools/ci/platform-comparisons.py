@@ -24,6 +24,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 from bench_scripts import sample
 
 
+# These archived experiments explicitly compare manual PGO against ordinary O2.
+historical_build_script = subprocess.check_output(["git", "show", "9ffe929:tools/build-release.sh"])
 def replace(file, old, new):
     p = TREE / file
     text = p.read_text()
@@ -34,7 +36,7 @@ def replace(file, old, new):
 
 def build(label, change=lambda: None, **flags):
     subprocess.run(["git", "restore", "."], cwd=TREE, check=True)
-    shutil.copy2(ROOT / "tools/build-release.sh", TREE / "tools/build-release.sh")
+    (TREE / "tools/build-release.sh").write_bytes(historical_build_script)
     change()
     # The historical manifest has its own release level. Hold it at the O2 control.
     env = dict(os.environ, CARGO_TARGET_DIR=str(TEMP / "build"), CARGO_PROFILE_RELEASE_OPT_LEVEL="2")

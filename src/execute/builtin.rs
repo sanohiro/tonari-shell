@@ -628,10 +628,10 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
     }
     let environment = if clear {
         external::ChildEnvironment::Empty
-    } else if session.parenthesized_subshell {
-        external::ChildEnvironment::Inherit
     } else {
-        external::ChildEnvironment::ReplaceShell
+        external::ChildEnvironment::Exec {
+            replace: !session.parenthesized_subshell,
+        }
     };
     let exits = session.subshell_depth != 0 || !(session.interactive || session.shopt.execfail);
     if !program.contains('/')

@@ -60,6 +60,16 @@ pub(crate) fn run(session: &mut Session, words: &[String], capture: Option<&mut 
     execute(session, words, capture, None).child_status()
 }
 
+pub(crate) fn next_target<'a>(words: &mut &'a [String]) -> Result<Option<&'a str>, &'static str> {
+    let Some(option) = crate::builtins::flags::next(words) else {
+        return Ok(None);
+    };
+    let rest = option.strip_prefix("-v").ok_or("invalid option")?;
+    crate::builtins::flags::value(rest, words)
+        .map(Some)
+        .ok_or("-v requires a variable")
+}
+
 pub(crate) fn execute(
     session: &mut Session,
     mut words: &[String],
@@ -67,14 +77,14 @@ pub(crate) fn execute(
     bindings: Option<&mut super::Bindings>,
 ) -> crate::Flow {
     let mut target = None;
-    while let Some(option) = crate::builtins::flags::next(&mut words) {
-        let Some(attached) = option.strip_prefix("-v") else {
-            diagnostic!("printf: invalid option");
-            return crate::Flow::Continue(2);
-        };
-        let Some(name) = crate::builtins::flags::value(attached, &mut words) else {
-            diagnostic!("printf: -v requires a variable");
-            return crate::Flow::Continue(2);
+    loop {
+        let name = match next_target(&mut words) {
+            Ok(Some(name)) => name,
+            Ok(None) => break,
+            Err(message) => {
+                diagnostic!("printf: {message}");
+                return crate::Flow::Continue(2);
+            }
         };
         if !session.valid_output_target(name) {
             diagnostic!("printf: {name}: invalid identifier");

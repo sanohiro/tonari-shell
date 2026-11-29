@@ -1,4 +1,4 @@
-pub(super) fn tilde(s: &str, env: &crate::expansion::Expansion<'_>) -> String {
+pub(crate) fn tilde(s: &str, env: &crate::expansion::Expansion<'_>) -> String {
     let prefix = s.strip_suffix('/').unwrap_or(s);
     let Some(suffix) = prefix.strip_prefix('~') else {
         return s.to_owned();

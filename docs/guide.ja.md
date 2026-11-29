@@ -41,9 +41,21 @@ case "$(uname -s)" in
   Linux) target="$(uname -m)-unknown-linux-musl" ;;
 esac
 rustup toolchain install nightly-2026-11-20 --profile minimal --component rust-src --target "$target"
+case "$target" in
+  aarch64-apple-darwin|x86_64-unknown-linux-musl)
+    rustup component add --toolchain nightly-2026-11-20 llvm-tools-preview ;;
+esac
 binary=$(tools/build-release.sh)
 "$binary" --noprofile --norc
 ```
+
+macOS arm64 と Linux x86-64 の配布ビルドでは、計測用にビルドした Tonari で短いシェルスクリプトを実行し、その実行回数を使って配布版をコンパイルします。使用したプロファイルのパスは標準エラーに表示され、`$CARGO_TARGET_DIR/release-profiles/<target>/`（既定は `target` 以下）に SHA-256 を名前として保存されます。サイズ比較 CI の成果物にも同じファイルが含まれます。ハッシュ表の初期値は起動ごとに変わるため、同じバイナリを再現するときはリビジョン、ツールチェーン、フラグをそろえ、保存したプロファイルを指定します。
+
+```sh
+TONARI_PGO_PROFILE=/path/to/saved.profdata tools/build-release.sh --offline
+```
+
+オフラインでは、手元に用意したツールチェーンと Cargo の依存キャッシュを使います。`tools/build-release.sh --host-toolchain` はインストール済みのコンパイラと標準ライブラリでビルドします。
 
 開発時は `cargo build --locked` でビルドし、`cargo test --locked` で単体テストを実行できます。シェル・端末の回帰試験では GNU Bash 5.2 または 5.3 を比較対象にします。先にリリース版の実行ファイルをビルドしてください。[ソースからのビルド手順](../README.ja.md#インストールして試す)
 

@@ -395,9 +395,9 @@ pub(crate) fn still_open(
                 // a complete arm, so the real esac stays with the outer parser.
                 !text.contains("esac")
                     && (text.trim_end().ends_with(";;") || text.trim_end().ends_with(";&"))
-                    && parser::validate_tail(&format!("case x in\n{text}\nesac"), session, 1)
+                    && parser::validate_tail(&format!("case x in\n{text}\nesac"), session, 1, false)
             } else {
-                independent_assignment(text) || parser::validate_tail(text, session, 1)
+                independent_assignment(text) || parser::validate_tail(text, session, 1, false)
             }
         }
         Some(SingleQuote) => memchr::memchr2(b'\'', 0, line).is_none(),
@@ -441,7 +441,7 @@ pub(crate) fn still_open(
         Some(Message("expected a command after operator")) => {
             let tail = text.trim_end_matches([' ', '\t', '\n']);
             (tail.ends_with("&&") || tail.ends_with("||"))
-                && parser::validate_tail(&format!("{text}:"), session, 1)
+                && parser::validate_tail(&format!("{text}:"), session, 1, false)
         }
         _ => false,
     }
@@ -516,6 +516,7 @@ impl BodyFragment {
             arm = format!("{candidate}\nesac");
             candidate = &arm;
         }
+        let _warnings = parser::ReadWarnings::begin();
         match parser::session_source_at(candidate, false, session, 1) {
             Ok(_) => {
                 self.text.clear();
@@ -1020,7 +1021,7 @@ pub fn text(
             && matches!(result, Err(parser::Error::Incomplete(_)))
         {
             check_tail = false;
-            if parser::validate_tail(&source[start..], session, base_line) {
+            if parser::validate_tail(&source[start..], session, base_line, true) {
                 return Flow::Continue(0);
             }
         }

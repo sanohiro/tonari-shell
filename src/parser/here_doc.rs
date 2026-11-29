@@ -46,8 +46,8 @@ impl HereDocHint {
     }
 }
 
-#[derive(Clone)]
 pub(super) struct Pending {
+    origin: usize,
     index: usize,
     delimiter: String,
     quoted: bool,
@@ -83,9 +83,11 @@ pub(super) fn redirect(
             "continued here-document operator",
         ));
     }
+    let origin = chars.as_str().as_ptr().addr();
     let (delimiter, quoted) = delimiter(chars)?;
     tokens.push(Token::Redirect(fd, Target::HereDoc { expand: !quoted }));
     pending.push(Pending {
+        origin,
         index: tokens.len(),
         delimiter,
         quoted,
@@ -188,13 +190,89 @@ fn delimiter(chars: &mut Chars<'_>) -> Result<(String, bool), Error> {
 // surrounding word. Keep physical ranges only until the outer lexer returns.
 thread_local! {
     static INPUT: std::cell::Cell<Option<(usize, usize, bool)>> = const { std::cell::Cell::new(None) };
-    static RANGES: std::cell::RefCell<std::collections::BTreeMap<usize,usize>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
-    static ANCESTORS: std::cell::RefCell<Vec<Pending>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RANGES: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn warn(origin: usize, message: std::fmt::Arguments<'_>) {
+    if WARNING_START.get().is_some() {
+        WARNINGS.with_borrow_mut(|warnings| warnings.push((origin, message.to_string())));
+    } else {
+        diagnostic!("warning: {message}");
+    }
+}
+
+thread_local! {
+    static WARNINGS: std::cell::RefCell<Vec<(usize, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static WARNING_START: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+// An incomplete read or a discarded lookahead can encounter the same physical
+// here-document again. Only the selected read publishes its warnings.
+pub(crate) struct ReadWarnings {
+    outer: Option<usize>,
+    start: usize,
+}
+
+impl ReadWarnings {
+    pub(crate) fn begin() -> Self {
+        let start = WARNINGS.with_borrow(Vec::len);
+        Self {
+            start,
+            outer: WARNING_START.replace(Some(start)),
+        }
+    }
+
+    pub(crate) fn reset(&self) {
+        WARNINGS.with_borrow_mut(|warnings| warnings.truncate(self.start));
+    }
+
+    pub(crate) fn accept(mut self) {
+        WARNINGS.with_borrow_mut(|warnings| {
+            if self.outer.is_none() {
+                for (_, warning) in warnings.drain(self.start..) {
+                    diagnostic!("warning: {warning}");
+                }
+            }
+            self.start = warnings.len();
+        });
+    }
+}
+
+impl Drop for ReadWarnings {
+    fn drop(&mut self) {
+        self.reset();
+        WARNING_START.set(self.outer);
+    }
+}
+
+// Keep warnings from before a joined alias with the new source. The lexer
+// will rediscover any surviving redirections in its replacement suffix.
+pub(super) fn rewrite_warnings(
+    old: std::ops::Range<usize>,
+    new_origin: &dyn Fn(usize) -> Option<usize>,
+) {
+    if let Some(start) = WARNING_START.get() {
+        WARNINGS.with_borrow_mut(|warnings| {
+            warnings
+                .extract_if(start.., |(origin, _)| {
+                    if !old.contains(origin) {
+                        return false;
+                    }
+                    if let Some(new) = new_origin(*origin - old.start) {
+                        *origin = new;
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .for_each(drop);
+        });
+    }
 }
 
 pub(super) struct Scan {
     previous: Option<(usize, usize, bool)>,
-    ranges: Option<std::collections::BTreeMap<usize, usize>>,
+    ranges: Option<Vec<(usize, usize)>>,
 }
 impl Scan {
     pub(super) fn enter(source: &str, final_input: bool) -> Self {
@@ -219,32 +297,38 @@ impl Drop for Scan {
     }
 }
 
-pub(super) struct Ancestors(usize);
-pub(super) fn remember(earlier: &[Pending]) -> Ancestors {
-    ANCESTORS.with_borrow_mut(|v| {
-        let start = v.len();
-        v.extend_from_slice(earlier);
-        Ancestors(start)
-    })
-}
-impl Drop for Ancestors {
-    fn drop(&mut self) {
-        ANCESTORS.with_borrow_mut(|v| v.truncate(self.0));
-    }
-}
-
 pub(super) fn preserve(body: &str) {
-    RANGES.with_borrow_mut(|ranges| ranges.insert(body.as_ptr().addr(), body.len()));
+    let start = body.as_ptr().addr();
+    RANGES.with_borrow_mut(
+        |ranges| match ranges.binary_search_by_key(&start, |&(at, _)| at) {
+            Ok(i) => ranges[i].1 = body.len(),
+            Err(i) => ranges.insert(i, (start, body.len())),
+        },
+    );
 }
 
 pub(super) fn skip(chars: &mut Chars<'_>) {
     RANGES.with_borrow(|ranges| {
-        while let Some(&len) = ranges.get(&chars.as_str().as_ptr().addr())
-            && len <= chars.as_str().len()
-        {
-            *chars = chars.as_str()[len..].chars();
+        let first = ranges.partition_point(|&(start, _)| start < chars.as_str().as_ptr().addr());
+        for &(start, len) in &ranges[first..] {
+            let at = chars.as_str().as_ptr().addr();
+            if start > at {
+                break;
+            }
+            if start == at {
+                let Some(rest) = chars.as_str().get(len..) else {
+                    break;
+                };
+                *chars = rest.chars();
+            }
         }
     });
+}
+
+fn ends_at_eof(source: &str) -> bool {
+    INPUT.get().is_some_and(|(_, end, final_input)| {
+        final_input && end == source.as_ptr().addr() + source.len()
+    })
 }
 
 pub(super) fn after_closer(
@@ -256,21 +340,18 @@ pub(super) fn after_closer(
     if pending.is_empty() {
         return Ok(());
     }
-    let final_input = INPUT.get().is_some_and(|(_, end, final_input)| {
-        final_input && end == source.as_ptr().addr() + source.len()
-    });
+    let final_input = ends_at_eof(source);
     let tail = after.split_once('\n').map_or("", |(_, tail)| tail);
     let mut cursor = tail.chars();
-    ANCESTORS.with_borrow(|earlier| -> Result<(), Error> {
-        for doc in earlier {
-            skip(&mut cursor);
-            body(&mut cursor, doc, final_input, false, false)?;
-        }
-        Ok(())
-    })?;
+    // The closed substitution reads its bodies before an enclosing command
+    // reads its own. Only previously collected ranges advance this cursor.
     skip(&mut cursor);
     let start = cursor.as_str();
     let count = pending.len();
+    warn(
+        pending[0].origin,
+        format_args!("command substitution: {count} unterminated here-document(s)"),
+    );
     collect(
         source.len(),
         &mut cursor,
@@ -279,10 +360,9 @@ pub(super) fn after_closer(
         final_input,
         false,
     )?;
-    diagnostic!("warning: command substitution: {count} unterminated here-document(s)");
     let consumed = start.len() - cursor.as_str().len();
     if consumed > 0 {
-        RANGES.with_borrow_mut(|ranges| ranges.insert(start.as_ptr().addr(), consumed));
+        preserve(&start[..consumed]);
     }
     Ok(())
 }
@@ -291,7 +371,6 @@ fn body(
     chars: &mut Chars<'_>,
     doc: &Pending,
     final_input: bool,
-    capture: bool,
     substitution: bool,
 ) -> Result<String, Error> {
     let mut body = String::new();
@@ -309,7 +388,7 @@ fn body(
             }
             bytes += line.len();
         }
-        if capture && (bytes < source.len() || final_input) {
+        if bytes < source.len() || final_input {
             body.push_str(&source[..bytes]);
             if bytes != 0 && !body.ends_with('\n') {
                 body.push('\n');
@@ -331,9 +410,12 @@ fn body(
                     substitution,
                 }));
             }
-            diagnostic!(
-                "warning: here-document reached end of input (wanted '{}')",
-                doc.delimiter
+            warn(
+                doc.origin,
+                format_args!(
+                    "here-document reached end of input (wanted '{}')",
+                    doc.delimiter
+                ),
             );
             if !continued.is_empty() {
                 body.push_str(&continued);
@@ -365,19 +447,20 @@ fn body(
         // containing the delimiter prefix plus ordinary text remains data.
         if substitution && continued.is_empty() && line.strip_prefix(&doc.delimiter) == Some(")") {
             *chars = remaining[physical.len() - 1..].chars();
-            diagnostic!(
-                "warning: here-document ended at command substitution (wanted '{}')",
-                doc.delimiter
+            warn(
+                doc.origin,
+                format_args!(
+                    "here-document ended at command substitution (wanted '{}')",
+                    doc.delimiter
+                ),
             );
             break;
         }
         if line == doc.delimiter {
             break;
         }
-        if capture {
-            body.push_str(line);
-            body.push('\n');
-        }
+        body.push_str(line);
+        body.push('\n');
         continued.clear();
     }
     Ok(body)
@@ -391,17 +474,15 @@ pub(super) fn collect(
     final_input: bool,
     substitution: bool,
 ) -> Result<(), Error> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let final_input = final_input || ends_at_eof(chars.as_str());
     let count = pending.len();
     for (i, doc) in pending.drain(..).enumerate() {
         skip(chars);
         let start = source_len - chars.as_str().len();
-        let text = body(
-            chars,
-            &doc,
-            final_input,
-            true,
-            substitution && i + 1 == count,
-        )?;
+        let text = body(chars, &doc, final_input, substitution && i + 1 == count)?;
         tokens[doc.index] = Token::HereBody(text, (start, source_len - chars.as_str().len()));
     }
     skip(chars);

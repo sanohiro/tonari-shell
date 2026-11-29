@@ -413,12 +413,13 @@ def main():
                     with terminal(shell, home, command_path, prompt=PROMPT) as fd:
                         for order, name in enumerate(commands, 1):
                             prefix = name[:-2]
-                            os.write(fd, prefix)
+                            # Clear the completed draft in the same editor. Readline may
+                            # retain a visible prompt after SIGINT without reprinting it.
+                            os.write(fd, (b"\x15" if order > 1 else b"") + prefix)
                             read_until(fd, prefix)
+                            os.write(fd, b"\x0c")
+                            read_until(fd, PROMPT + prefix)
                             metrics[f"Tab {order}"].append(timed_keys(fd, b"\t", name + b" ", initial=prefix))
-                            if order < len(commands):
-                                os.write(fd, b"\x03")
-                                read_until(fd, PROMPT)
                     continue
                 if args.branches:
                     with terminal(shell, home, bindir, rc, prompt=PROMPT) as fd:

@@ -141,22 +141,21 @@ fn sort_indices(
 }
 
 #[cfg(target_os = "macos")]
+const PARALLEL_SORT_MIN: usize = 4096;
+
+#[cfg(target_os = "macos")]
 fn sort_large(
     indices: &mut [usize],
     compare: &(impl Fn(&usize, &usize) -> Ordering + Sync),
     workers: usize,
 ) {
-    if workers <= 1 || indices.len() < 4096 {
+    if workers <= 1 || indices.len() < PARALLEL_SORT_MIN {
         indices.sort_unstable_by(compare);
         return;
     }
     let (left, right) = indices.split_at_mut(indices.len() / 2);
-    // The enclosing glob keeps this locale alive until the worker joins.
-    let locale = unsafe { libc::uselocale(std::ptr::null_mut()) } as usize;
     let joined = std::thread::scope(|scope| {
         let worker = std::thread::Builder::new().spawn_scoped(scope, || {
-            // POSIX thread locales do not propagate to newly created threads.
-            let _locale = super::LocaleGuard::enter(locale as libc::locale_t);
             sort_large(left, compare, workers / 2);
         });
         sort_large(right, compare, workers / 2);
@@ -190,10 +189,21 @@ fn sort_large(
 fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
     use std::ffi::CStr;
     unsafe extern "C" {
-        fn wcscoll(a: *const libc::wchar_t, b: *const libc::wchar_t) -> libc::c_int;
+        fn wcscoll_l(
+            a: *const libc::wchar_t,
+            b: *const libc::wchar_t,
+            locale: libc::locale_t,
+        ) -> libc::c_int;
     }
     let codeset = unsafe { libc::nl_langinfo(libc::CODESET) };
     if codeset.is_null() || unsafe { CStr::from_ptr(codeset) }.to_bytes() != b"UTF-8" {
+        return false;
+    }
+    // The glob owns this locale until all workers have joined. Pass it
+    // explicitly so every comparison uses the same LC_COLLATE without a
+    // thread-local lookup. Leave the global-locale sentinel to strcoll.
+    let locale = unsafe { libc::uselocale(std::ptr::null_mut()) } as usize;
+    if locale == 0 || locale == usize::MAX {
         return false;
     }
     // Darwin strcoll converts both operands to wide strings before wcscoll.
@@ -208,11 +218,21 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
         wide.extend(path.chars().map(|c| c as libc::wchar_t));
         wide.push(0);
     }
-    // Use one comparator type for the serial sort and each worker.
-    let compare = &|&i: &usize, &j: &usize| {
-        let order = unsafe { wcscoll(wide[offsets[i]..].as_ptr(), wide[offsets[j]..].as_ptr()) };
-        order.cmp(&0).then_with(|| paths[i].cmp(&paths[j]))
+    // Use one comparator type for whole names and suffixes in all sort workers.
+    let comparator = |skip: usize| {
+        let (wide, offsets) = (&wide, &offsets);
+        move |&i: &usize, &j: &usize| {
+            let order = unsafe {
+                wcscoll_l(
+                    wide[offsets[i] + skip..].as_ptr(),
+                    wide[offsets[j] + skip..].as_ptr(),
+                    locale as libc::locale_t,
+                )
+            };
+            order.cmp(&0).then_with(|| paths[i].cmp(&paths[j]))
+        }
     };
+    let compare = &comparator(0);
     // Locale order often has long sorted runs in byte order (e.g. numbered
     // paths). The adaptive sort compares with the real locale and merges runs.
     if indices.len() < 256 {
@@ -221,7 +241,7 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
     }
     // A small sample distinguishes long ordered runs from unrelated byte and
     // collation orders. It chooses an algorithm only; both use the full keys.
-    if indices.len() >= 4096 {
+    if indices.len() >= PARALLEL_SORT_MIN {
         let stride = indices.len() / 128;
         let mut sample: [usize; 128] = std::array::from_fn(|i| i * stride);
         sort_path_indices(paths, &mut sample);
@@ -231,9 +251,27 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
             .count()
             > 16
         {
-            let limit = if indices.len() >= 32768 { 4 } else { 2 };
+            // Give four workers a full chunk each before selecting the wider sort.
+            let limit = if indices.len() / 4 >= PARALLEL_SORT_MIN {
+                4
+            } else {
+                2
+            };
             let workers = std::thread::available_parallelism().map_or(1, |p| p.get().min(limit));
-            sort_large(indices, compare, workers);
+            // Comparing a shared directory thousands of times is expensive in Darwin locales.
+            // The final adaptive sort verifies full pathname order, even if collation rules
+            // give a different result across the directory boundary.
+            let first = &paths[0];
+            let prefix = first.rfind('/').map_or("", |last| &first[..=last]);
+            let skip = if !prefix.is_empty() && paths.iter().all(|p| p.starts_with(prefix)) {
+                prefix.chars().count()
+            } else {
+                0
+            };
+            sort_large(indices, &comparator(skip), workers);
+            if skip != 0 && !indices.is_sorted_by(|a, b| compare(a, b).is_le()) {
+                indices.sort_by(compare);
+            }
             return true;
         }
     }

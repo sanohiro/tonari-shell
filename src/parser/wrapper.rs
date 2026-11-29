@@ -153,6 +153,11 @@ fn simple_command(location: Location, words: Vec<Word>) -> Vec<Statement> {
 }
 
 fn words(text: &str) -> Option<Vec<Word>> {
+    // A quoted substitution can collect its here-document after the closing
+    // brace. The ordinary reader owns both its body and its diagnostics.
+    if text.contains("<<") {
+        return None;
+    }
     let mut rest = text;
     let mut words = Vec::with_capacity(2);
     while !rest.is_empty() {

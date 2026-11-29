@@ -33,12 +33,18 @@ build() {
   git -C "$source_dir" checkout --detach --force -q "$commit"
   if [[ $label == historical ]]; then
     git show "$baseline:tools/build-release.sh" > "$source_dir/tools/build-release.sh"
+    if git cat-file -e "$baseline:tools/pgo-workload.sh" 2>/dev/null; then
+      git show "$baseline:tools/pgo-workload.sh" > "$source_dir/tools/pgo-workload.sh"
+    fi
   fi
   rm -f "$TONARI_SIZE_MAP"
   # Separate target directories prevent Cargo from reusing a previous binary
   # when switching between revisions in a single checkout.
   artifact=$(cd "$source_dir" && CARGO_TARGET_DIR="$RUNNER_TEMP/size-build-$label" tools/build-release.sh)
   cp "$artifact" "$RUNNER_TEMP/bin/$label"
+  if [[ -d "$RUNNER_TEMP/size-build-$label/release-profiles" ]]; then
+    cp -R "$RUNNER_TEMP/size-build-$label/release-profiles" "$out/$label-profiles"
+  fi
   cp "$TONARI_SIZE_MAP" "$out/$label.map"
   printf '%s\t%s\n' "$label" "$commit" >> "$out/revisions.tsv"
   python3 "$root/tools/ci/release-size.py" capture "$artifact" "$out/$label.map" > "$out/$label.json"

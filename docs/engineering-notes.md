@@ -2,6 +2,18 @@
 
 ## Reducing generated code / 生成される機械語を減らす
 
+When comparing Darwin pathnames, pass the active locale to each sort worker. A directory prefix shared by all matches can be expensive to collate repeatedly. Sorting suffixes gives an initial permutation. Checking adjacent **full** paths under the original locale comparator preserves argument order even in locales with contractions. Only an inversion requires a second sort. Compare the complete NUL-delimited output against Bash with bare filenames, single and multiple directories, and accented, Japanese and emoji names. [Release measurements](distribution-size.md)
+
+macOS のファイル名ソートではワーカーにロケールを明示的に渡す。全候補が同じディレクトリにあれば、ディレクトリ名を除いていったん並べ、元のロケールで隣り合うフルパスの順序を検証できる。逆転がある場合だけ再ソートする。ディレクトリなし・単一・複数のパスで、アクセント文字、日本語、絵文字を含めた全引数を Bash と NUL 区切りで比較する。[配布版の実測](distribution-size.ja.md)
+
+For associative array listings, cache the order of value slots along with Bash's key order. Replacing a value keeps that order valid. Remove holes and shrink the lookup table at geometric thresholds after deletions. Measure ordinary keyed reads, four-element remove/reinsert loops and large repeated listings separately. An alternative indexed table had comparable join times but used 12,000 more bytes in the paired native Linux builds. [Array comparison](https://github.com/sanohiro/tonari-shell/actions/runs/46260214642)
+
+連想配列の一覧用に、Bash 順のキーと値の格納位置を対応づけておくと、値の更新後も並べ替えずに読める。大量削除後は空いた領域と検索表を段階的に縮める。通常のキー検索、4要素の削除・再挿入、大きい配列の結合を分けて測った。別の索引付きテーブルも結合は同程度だったが、同じ Linux 実機で配布ファイルが 12,000 バイト増えた。[連想配列の比較](https://github.com/sanohiro/tonari-shell/actions/runs/46260214642)
+
+For a profile-guided build, keep the profile with the measurement. Replaying the saved counts holds the compiler input fixed when comparing binaries. Include shell operations outside the training script when choosing a profile. A Linux candidate improved function calls yet made global literal replacement take 7.05 ms, up from 5.88 ms. The ordinary source benchmark also exposed a slowdown in a smaller build that a short execution-only workload had missed. [Native size and speed trials](distribution-size.md#second-size-pass-against-9ffe929)
+
+実行回数を使って最適化した配布ビルドでは、計測に使ったプロファイルも保存する。同じ入力で再ビルドでき、実装変更の影響を切り分けられる。採用前には学習スクリプトに含まれない操作も測る。Linux では関数が速くなった試作でも、文字列内の全置換は 5.88 → 7.05 ms になった。小さな実行ループだけで見えなかった構文解析の後退は、設定ファイルを繰り返し読み込む試験でわかった。[配布サイズと速度の比較](distribution-size.ja.md)
+
 Sharing the scanner while retaining the parsed result removed duplicated code from compound input. The file reader still owns unread footer bytes through execution. A group that changes verbose mode and reads through a duplicate descriptor tests both the language boundary and the kernel offset. Map each candidate back to an ordinary distribution build and measure it alone. Alignment and LTO can change both the file delta and the cost of a hot loop. [Native trial results](distribution-size.md)
 
 複合コマンドの入力走査を共有しても、解析済みの構文木と、グループ実行後に読む入力はそれぞれの読み手が保持する。末尾コメント、実行中の `set -v`、同じファイルを指す別 FD を組み合わせると、読み飛ばしと余分な再解析の両方を検出できる。リンクマップで見つけた重複は、候補ひとつだけを変えた配布ビルドで効果を検証する。[ネイティブでの試作結果](distribution-size.ja.md)
@@ -9,6 +21,14 @@ Sharing the scanner while retaining the parsed result removed duplicated code fr
 Check an explicitly selected history occurrence by accepting its command and by continuing to the next older match. Equal commands at different positions render identically. Changing the history file metadata, appending a matching command, deleting another row and evicting the oldest row exercise different state transitions. Include both memory-only and persisted rows. [Distribution audit](distribution-size.md)
 
 履歴で手動選択した位置は、確定したコマンドと、続けて Ctrl-R を押したときの移動先で確かめる。同じコマンドが別の位置にあると表示だけでは判別できない。履歴ファイルへの書き出し、一致行の追記、別の行の削除、最古行の追い出しを区別し、メモリ上の履歴と保存済みの履歴の両方で調べる。[配布版での検証](distribution-size.ja.md)
+
+An export through a nameref to an array element resolves the stored subscript before looking up the old value or evaluating an integer right-hand side. Reuse that selected element for the write. A readonly arithmetic lookup can lose the old value of `a[i++]`, even when the writer increments `i` exactly once. The regression checks both the value and the counter. [Timing and reproduction](benchmarks.md#export-through-an-array-element-nameref)
+
+配列要素を指す名前参照に `export` で追記するときは、添字を一度評価して得た要素を読み書きで共有する。書き込みで `i++` が一度だけ実行されても、読み取り側が副作用を許さないと追記前の値を失う。回帰試験では要素の内容と添字の両方を確認する。[計測条件](benchmarks.md#export-through-an-array-element-nameref)
+
+A captured `printf -v` can execute shell code when it expands an explicit associative key. A private session preserves variable, history and hash state. It cannot restore the working directory, umask, open descriptors or signal dispositions after a key invokes a shell function. Exercise all four with a normal command substitution and a nameref to the associative array. Force a real child for keys that can run shell commands. Stored nameref subscripts use the data-only evaluator. The capture test also compares parser diagnostics with an ordinary child for a key containing a here-document.
+
+コマンド置換内の `printf -v` は、連想配列の添字に書いたシェルコードを実行できる。セッションを複製すれば変数・履歴・コマンド検索表は分離できるが、添字から呼んだ関数が変更した作業ディレクトリ、umask、FD、シグナル設定は呼び出し元プロセスにも残る。この場合は実際の子プロセスで処理する。名前参照に保存された添字は従来どおりデータとして評価する。ヒアドキュメントを含む添字は、通常の子プロセスと診断の回数も比較する。
 
 ## Recurring findings across audit rounds / 複数回の監査で残った原因
 
@@ -366,6 +386,12 @@ A star-free ASCII pattern made of literals, question marks, escapes and ordinary
 Comparing cached child environments used to visit every shell binding. Only exported variables and bindings masking inherited names can affect the variable delta. An index can narrow that scan when few of the bindings qualify. Read current values, option strings, exported functions and command-prefix assignments for each launch. Small and densely exported tables use direct iteration.
 
 整数の更新は pure Rust の `itoa` で既存の文字列へ書き戻す。追加の推移依存はなく、配布バイナリの動的リンク先も増えなかった。8,192 個のシェル内変数を先に作成し、子プロセスが実際に受け取った値を検証してから時間を比較する。属性変更、ローカル変数の復元、継承値のマスク、`set -a` は `test_child_environment_with_many_private_variables` で確認する。 [Measurements / 計測](benchmarks.md#sparse-environment)
+
+### November 29 · The executable path in the child environment / 子プロセスに渡す実行パス
+
+An external program reads its selected invocation path from the environment variable `_`. For example, `PATH=:/usr/bin:/bin probe _` with a local `probe` symlink to `/usr/bin/printenv` prints `./probe`. The parent still reads the last argument through `$_`. Preserve the export cache across launches by reserving one pointer for the path. A script entered after ENOEXEC also needs that path in its fresh interpreter. Explicit `exec` uses its prepared environment, including any command prefix or `-c` request. [Shell regression](../tests/shell.py) · [M1 measurements](benchmarks.md#external-command-underscore)
+
+外部コマンドの環境変数 `_` には、シェルが実際に選んだパスを渡す。PATH 検索で見つけたシンボリックリンク、パイプ、非同期起動、シバンのないスクリプトでも同じ規則を使う。親シェルの `$_` からは直前の最後の引数が読める。環境のポインタ配列を再利用し、起動パスの項目だけを差し替える。
 
 ## November 27 · Passing arguments to external programs / 外部コマンドの引数
 
@@ -1103,6 +1129,12 @@ M1 Mac で macOS 13 向けにビルドすると、Mach-O の chained fixups が�
 On macOS 27.2.1, the libc pathname glob and fnmatch interfaces disagreed on POSIX character classes. Tonari walks directory components and calls fnmatch for each, so `[[:alpha:]]ord.rs` selects `word.rs` in both pathname and case patterns. Quoted pieces stay literal when adjacent unquoted text supplies a wildcard. Run `cargo test --locked pattern::tests`. [Matcher](../src/pattern.rs)
 
 macOS 27.2.1 では、libc の glob と fnmatch で POSIX 文字クラスの照合結果に差がありました。Tonari はディレクトリごとに fnmatch で判定し、パス名と case 文のどちらでも `[[:alpha:]]ord.rs` が `word.rs` に一致するようにしました。ワイルドカードと隣り合う引用部分はリテラルとして扱います。
+
+## November 29 · Replaying a distribution profile / 配布ビルドのプロファイル再利用
+
+Native profile-guided optimization uses a separate instrumented Tonari to collect branch counts. Two runs of the same workload on one Apple M1 changed the observed probe counts of the shell variable hash table. On revision `287920d` both releases occupied 2,080,720 bytes, but the code sections differed by 64 bytes in length. Reusing the first run’s merged profile with the pinned compiler reproduced its whole signed Mach-O in a fresh Cargo target directory. Save the profile with release evidence when comparing byte sizes or rebuilding an exact artifact. [Build and replay](guide.md#build)
+
+Apple M1 上で同じ入力を実行しても、変数を調べるハッシュ表の初期値によって分岐回数が変わる。各ビルドで生成したプロファイルを対象別の SHA-256 名で保存する。配布物の再現時は、同じリビジョンとコンパイラで保存済みのプロファイルを指定する。別の Cargo ターゲットディレクトリでも署名を含めてバイト単位で一致した。[ビルドと再現手順](guide.ja.md#build)
 
 ## 2026-11-22 · Choosing Rust’s release optimization level / Rust リリースビルドの最適化
 

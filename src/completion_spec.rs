@@ -920,12 +920,13 @@ fn apply(
             words = complete::file_names(prefix, false, false, session);
         }
         if let Some(name) = request.destination {
-            let status = u8::from(words.is_empty());
-            if let Err(error) = session.store_completions(&name, words) {
-                diagnostic!("compgen: {name}: {error}");
-                return Ok(1);
-            }
-            return Ok(status);
+            return match session.store_completions(&name, words) {
+                Ok(matched) => Ok(u8::from(!matched)),
+                Err(error) => {
+                    diagnostic!("compgen: {name}: {error}");
+                    Ok(1)
+                }
+            };
         }
         let capacity = match words.len() {
             0 => 0,

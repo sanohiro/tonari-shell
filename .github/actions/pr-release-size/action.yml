@@ -1,0 +1,34 @@
+name: Compare native shipping sizes
+description: Build the target branch and the proposed merge with their own release recipes.
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        ref: ${{ github.event.pull_request.base.sha }}
+        path: .pr-base
+        persist-credentials: false
+    - shell: bash
+      run: |
+        set -euo pipefail
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          macOS/ARM64) target=aarch64-apple-darwin ;;
+          Linux/X64) target=x86_64-unknown-linux-musl ;;
+          *) echo "Unsupported shipping runner: $RUNNER_OS/$RUNNER_ARCH" >&2; exit 1 ;;
+        esac
+        build() (
+          cd "$1"
+          toolchain=$(sed -n 's/^ *toolchain=//p' tools/build-release.sh)
+          rustup toolchain install "$toolchain" --profile minimal --component rust-src --component llvm-tools-preview --target "$target"
+          binary=$(tools/build-release.sh)
+          mkdir -p "$RUNNER_TEMP/shell-$2"
+          cp "$binary" "$RUNNER_TEMP/shell-$2/tonari"
+        )
+        # Cargo reads ancestor .cargo/config.toml files. Build the target outside
+        # the merge checkout so a PR's flags cannot affect the reference build.
+        base="$RUNNER_TEMP/pr-size-base"
+        mv .pr-base "$base"
+        build "$base" previous
+        build . current
+        python3 tools/ci/release-size.py report "$RUNNER_TEMP/shell-previous/tonari" "$RUNNER_TEMP/shell-current/tonari" \
+          --base-sha "$(git -C "$base" rev-parse HEAD)" --merge-sha "$(git rev-parse HEAD)" --summary "$GITHUB_STEP_SUMMARY"
