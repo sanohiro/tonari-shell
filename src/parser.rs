@@ -60,31 +60,49 @@ use std::rc::Rc;
 // Record their byte positions so an alias or another source read cannot inherit them.
 thread_local! {
     static PROMPT_READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static PROMPT_ESCAPES: std::cell::RefCell<std::collections::BTreeMap<usize, (usize, String)>> =
-        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    static PROMPT_ESCAPES: std::cell::RefCell<Vec<PromptEscape>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn prompt_literal(chars: &mut std::str::Chars, word: &mut crate::word::WordBuilder) -> bool {
     PROMPT_ESCAPES.with_borrow(|entries| {
         let rest = chars.as_str();
-        let Some((len, value)) = entries.get(&rest.as_ptr().addr()) else {
+        let Some(entry) = PromptEscape::at(entries, rest.as_ptr().addr()) else {
             return false;
         };
-        let Some(tail) = rest.get(*len..) else {
+        let Some(tail) = rest.get(entry.length..) else {
             return false;
         };
-        word.literal(value);
+        word.literal(&entry.value);
         *chars = tail.chars();
         true
     })
 }
 
-type PromptEscapes = std::collections::BTreeMap<usize, (usize, String)>;
-struct PromptScope(PromptEscapes);
+struct PromptEscape {
+    position: usize,
+    length: usize,
+    value: String,
+}
+
+impl PromptEscape {
+    fn at(entries: &[Self], address: usize) -> Option<&Self> {
+        let i = entries
+            .binary_search_by_key(&address, |entry| entry.position)
+            .ok()?;
+        Some(&entries[i])
+    }
+}
+
+struct PromptScope(Vec<PromptEscape>);
 impl PromptScope {
-    fn enter(source: &str, entries: PromptEscapes) -> Self {
+    fn enter(source: &str, mut entries: Vec<PromptEscape>) -> Self {
+        // Both readers append offsets in source order. Adding the same base
+        // preserves their ordering once the prepared input has its final address.
         let base = source.as_ptr().addr();
-        Self(PROMPT_ESCAPES.replace(entries.into_iter().map(|(i, e)| (base + i, e)).collect()))
+        for entry in &mut entries {
+            entry.position += base;
+        }
+        Self(PROMPT_ESCAPES.replace(entries))
     }
 }
 impl Drop for PromptScope {
@@ -102,7 +120,7 @@ pub(crate) fn prompt_word(
     mut escape: impl FnMut(char, &mut std::str::Chars, &mut String),
 ) -> Result<Word, Error> {
     let _prompt = crate::ScopedCell::enter(&PROMPT_READING, true);
-    let mut entries = PromptEscapes::new();
+    let mut entries = Vec::new();
     let mut raw_backslashes = Vec::new();
     let mut prepared = String::new();
     let preprocess = expand
@@ -128,7 +146,11 @@ pub(crate) fn prompt_word(
                 escape(code, &mut tail, &mut value);
                 let size = escape_source.len() - tail.as_str().len();
                 if value.strip_prefix('\\') != Some(&escape_source[..size]) {
-                    entries.insert(prepared.len(), (size, value));
+                    entries.push(PromptEscape {
+                        position: prepared.len(),
+                        length: size,
+                        value,
+                    });
                 }
                 prepared.push_str(&escape_source[..size]);
             }
