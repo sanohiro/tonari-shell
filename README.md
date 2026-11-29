@@ -37,7 +37,7 @@ From the checkout above, install the binary under a stable prefix.
 sudo ./tools/stage.sh target/release/tonari /usr/local
 ```
 
-This installs one executable at `/usr/local/libexec/tonari/bash` and a `/usr/local/bin/tonari` symlink to it. Add the full `/usr/local/libexec/tonari/bash` path on its own line in `/etc/shells`, then select it as your login shell.
+This installs one executable at `/usr/local/libexec/tonari/bash` and a `/usr/local/bin/tonari` symlink to it. As an administrator, add `/usr/local/libexec/tonari/bash` on its own line in `/etc/shells`. Then run the following command as your own user.
 
 ```sh
 /usr/local/libexec/tonari/bash --noprofile --norc -c : && chsh -s /usr/local/libexec/tonari/bash
@@ -55,17 +55,39 @@ if [ -n "${BASH_VERSION-}" ] && [ -r "$HOME/.bashrc" ]; then
 fi
 ```
 
-## Run Bash scripts in a project or CI
+## Use Tonari for `#!/usr/bin/env bash` in your account
 
-When you run `./build.sh` directly, its first line (the shebang) selects the interpreter even if Tonari is your login shell. `#!/bin/bash` selects the system Bash. To try that script with Tonari for one run, use `tonari ./build.sh`. If the shebang includes an option such as `-e`, pass it explicitly with `tonari -e ./build.sh`.
-
-`#!/usr/bin/env bash` uses the first `bash` on `PATH`. With Tonari installed under `/usr/local` as shown above, the following command selects it for a single build.
+`#!/usr/bin/env bash` runs the first `bash` on the script’s inherited `PATH`. To select Tonari for your account with your current login shell, first install it under your home directory.
 
 ```sh
-PATH="/usr/local/libexec/tonari:$PATH" ./build.sh
+./tools/stage.sh target/release/tonari "$HOME/.local"
 ```
 
-Child processes inherit this `PATH`, so tools that invoke `bash` by name also pick up Tonari. Before adopting it in CI, compare exit statuses and build artifacts on the same inputs, then measure the elapsed time for the whole job.
+Add the following line at the end of your login profile. For zsh, use `~/.zprofile`. Bash and Tonari read the first available file among `~/.bash_profile`, `~/.bash_login`, and `~/.profile`, in that order. If none exists, create `~/.bash_profile`.
+
+```sh
+export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"
+```
+
+If you already installed Tonari under `/usr/local` as shown above, use `export PATH="/usr/local/libexec/tonari:$PATH"` in the same profile. In a fresh login session, run `command -v bash` and check that the path ends in `/libexec/tonari/bash`. Calls to `bash` by name in that session and its children also use Tonari. A script with `#!/bin/bash` selects the system Bash by absolute path.
+
+For a single CI build with the home-directory install, use `PATH="$HOME/.local/libexec/tonari:$PATH" ./build.sh` in the job.
+
+## Run a script directly
+
+To run an existing script once with Tonari, pass its path on the command line. From a source build, you can also use `./target/release/tonari ./build.sh`.
+
+```sh
+tonari ./build.sh
+```
+
+If the shebang includes an option such as `-e`, pass it explicitly with `tonari -e ./build.sh`. To run your own script with Tonari every time you invoke `./build.sh`, put `tonari` on `PATH` and use this first line.
+
+```sh
+#!/usr/bin/env tonari
+```
+
+Make the script executable with `chmod +x ./build.sh`, then run `./build.sh`. Before adopting it in CI, compare exit statuses and build artifacts on the same inputs, then measure the elapsed time for the whole job.
 
 ## Performance and compatibility
 

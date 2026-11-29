@@ -37,7 +37,7 @@ cargo build --release --locked
 sudo ./tools/stage.sh target/release/tonari /usr/local
 ```
 
-実体は `/usr/local/libexec/tonari/bash` に入り、`/usr/local/bin/tonari` はそこへのシンボリックリンクになります。`/etc/shells` に `/usr/local/libexec/tonari/bash` を1行追加してから、ログインシェルを変更します。
+実体は `/usr/local/libexec/tonari/bash` に入り、`/usr/local/bin/tonari` はそこへのシンボリックリンクになります。管理者権限で `/etc/shells` に `/usr/local/libexec/tonari/bash` を1行追加し、自分のアカウントで次を実行します。
 
 ```sh
 /usr/local/libexec/tonari/bash --noprofile --norc -c : && chsh -s /usr/local/libexec/tonari/bash
@@ -55,17 +55,39 @@ if [ -n "${BASH_VERSION-}" ] && [ -r "$HOME/.bashrc" ]; then
 fi
 ```
 
-## プロジェクトや CI で Bash スクリプトを実行する
+## 自分のユーザーで `#!/usr/bin/env bash` に Tonari を使う
 
-ログインシェルを Tonari にしても、`./build.sh` を直接実行したときのシェルはスクリプトの先頭行（shebang）で決まります。`#!/bin/bash` はシステムの Bash を指定します。そのスクリプトを1本だけ Tonari で試すには、`tonari ./build.sh` と実行します。先頭行に `-e` などのオプションがあれば、`tonari -e ./build.sh` のように同じオプションを渡します。
-
-`#!/usr/bin/env bash` は `PATH` 上で最初に見つかる `bash` を使います。上の手順で `/usr/local` にインストールした場合、次のようにビルドの実行時だけ Tonari を優先できます。
+`#!/usr/bin/env bash` は、そのスクリプトが受け取った `PATH` から最初に見つかる `bash` を起動します。ログインシェルを変えずに自分のアカウントで使うには、まず Tonari をホームディレクトリにインストールします。
 
 ```sh
-PATH="/usr/local/libexec/tonari:$PATH" ./build.sh
+./tools/stage.sh target/release/tonari "$HOME/.local"
 ```
 
-この設定はビルドの子プロセスにも引き継がれるので、そこから名前で呼び出す `bash` も Tonari になります。CI に採用するときは、同じ入力で終了ステータスと成果物が一致することを確かめ、ジョブ全体の所要時間を比べてください。
+次の1行を自分のログイン設定ファイルの末尾に追加します。zsh は `~/.zprofile`、Bash と Tonari は `~/.bash_profile`、`~/.bash_login`、`~/.profile` のうち最初に読み込まれるファイルです。Bash 用の3つがどれもなければ `~/.bash_profile` を作成します。
+
+```sh
+export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"
+```
+
+すでに上の手順で `/usr/local` にインストールした場合は、同じ設定ファイルに `export PATH="/usr/local/libexec/tonari:$PATH"` と書けば使えます。新しいログインセッションで `command -v bash` を実行し、末尾が `/libexec/tonari/bash` なら設定完了です。このセッションとその子プロセスでは、名前で呼び出す `bash` も Tonari になります。`#!/bin/bash` は絶対パスでシステムの Bash を指定します。
+
+ホームディレクトリにインストールした Tonari を CI のビルド1回だけで使う場合は、ジョブに `PATH="$HOME/.local/libexec/tonari:$PATH" ./build.sh` と書けます。
+
+## スクリプトを直接実行する
+
+既存のスクリプトを1回だけ Tonari で動かすには、先頭行を編集せずに次を実行します。ソースからビルドした直後なら `./target/release/tonari ./build.sh` でも試せます。
+
+```sh
+tonari ./build.sh
+```
+
+先頭行に `-e` などのオプションがあれば、`tonari -e ./build.sh` のように渡します。自分のスクリプトを `./build.sh` で毎回 Tonari から起動したい場合は、`tonari` を `PATH` に置き、先頭行を次のように書きます。
+
+```sh
+#!/usr/bin/env tonari
+```
+
+`chmod +x ./build.sh` で実行権限を付けたら、`./build.sh` で起動できます。CI に採用するときは、同じ入力で終了ステータスと成果物が一致することを確かめ、ジョブ全体の所要時間を比べてください。
 
 ## 速度と互換性
 
