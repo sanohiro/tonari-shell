@@ -28,16 +28,8 @@ pub enum Word {
 #[derive(Clone, Debug)]
 pub struct WordParts(std::rc::Rc<PartList>);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct PartList(Vec<Part>);
-
-impl Clone for PartList {
-    // Both making a shared word writable and consuming it copy the same parts.
-    #[inline(never)]
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
 
 impl Drop for PartList {
     fn drop(&mut self) {
@@ -1066,7 +1058,6 @@ impl Word {
         text
     }
 
-    #[inline(never)]
     fn expand_into(
         self,
         output: &mut Output,
