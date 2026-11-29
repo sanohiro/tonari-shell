@@ -310,7 +310,7 @@ echo "$i"
     "review-pwd": ("for ((i=0;i<5000;i++)); do pwd || exit; done >/dev/null\n"
                    '[[ $(pwd) == "$PWD" ]] && echo ok', "ok"),
 
-    "source-functions-repeat": eval_loop(". ./functions.sh", 'echo "$v"', "199", count=25),
+    "source-functions-repeat": eval_loop(". ./source-definitions.sh", 'echo "$v"', "199", count=25),
     "source-literal-wrappers": ("".join(f"fn{k}() {{\n echo ok\n}}\n" for k in range(400))
                                 + "fn399", "ok"),
     "source-functions-mixed": ("".join(
@@ -929,7 +929,7 @@ def main():
             (home / "short-records").write_bytes(b"0123456789" * 2000)
         (home / "rows").write_text("".join(f"record {i}\n" for i in range(2000)))
         if not args.case or "source-functions-repeat" in args.case:
-            (home / "functions.sh").write_text(function_source())
+            (home / "source-definitions.sh").write_text(function_source())
         if not args.case or {"size-source-group", "size-source-footer"}.intersection(args.case):
             # Cross the whole-file parser threshold with identical executable bodies.
             body = "{\n" + "".join(

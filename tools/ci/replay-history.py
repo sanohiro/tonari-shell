@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
@@ -12,6 +11,8 @@ TEMP = Path(os.environ["RUNNER_TEMP"])
 # End at the last revision that made a runtime change before this review.
 tip = "3999b0e"
 paths = ["src", "Cargo.toml", "Cargo.lock", "tools/build-release.sh", ":(glob)tools/bench*"]
+# These archived experiments explicitly compare manual PGO against ordinary O2.
+historical_build_script = subprocess.check_output(["git", "show", "9ffe929:tools/build-release.sh"])
 revisions = subprocess.check_output(
     ["git", "rev-list", "--reverse", tip, "--", *paths], text=True
 ).splitlines()
@@ -36,8 +37,7 @@ for commit in revisions[shard::len(shards)]:
     folder = OUT / commit[:10]
     folder.mkdir()
     # Hold compiler, ISA and optimization flags constant across source revisions.
-    for script in ("build-release.sh", "pgo-workload.sh"):
-        shutil.copy2(ROOT / "tools" / script, tree / "tools" / script)
+    (tree / "tools/build-release.sh").write_bytes(historical_build_script)
     print("::group::" + commit, flush=True)
     with (folder / "build.log").open("w") as log:
         build = subprocess.run(["sh", "tools/build-release.sh"], cwd=tree, env=env,
