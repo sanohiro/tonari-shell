@@ -1,5 +1,15 @@
 # Engineering notes / 開発知見
 
+## 2026-11-30 · Completion display and command lookup failures / 補完一覧とコマンド名の訂正
+
+A status of 127 alone cannot identify a typo. The foreground lookup records a definitive miss for the submitted literal command. A user handler owns that failure, including when it returns 127. The editor offers a one-shot correction after the next prompt is visible. A blocked stat on one swapped name must not make the user wait for a different command they have already started typing. A PTY fixture delays one such stat by 100 ms. The correction worker owns only candidate paths and its result expires. No filesystem scan or persistent index is needed. [Native PTY measurements and Pay Respects witness](benchmarks.md#completion-display-correction)
+
+終了値 127 だけでは、コマンド名が存在しない場合と起動したプログラムが 127 を返した場合を区別できない。入力した単純コマンドの探索失敗だけを次のエディターに伝える。コマンド未検出ハンドラーを定義した場合は、その戻り値が 127 でも処理を引き継ぐ。プロンプト描画後の候補探索は、無関係な名前を列挙せず、隣接文字を入れ替えた名前だけを確認する。一つのファイル照会を 100 ms 遅らせ、利用者が続けて打った文字を表示できることを疑似端末で検証する。
+
+The completion generator knows whether a spelling is an argument, a directory or a command name. A branch named like a local executable remains an opaque word. Both the picker and the static list apply marks and color only while painting. The picker checks executable permissions for each visible row at most once per list and keeps selection indices on the original strings. Test with an executable and an identically named `complete -W` word, with directory insertion marks disabled, and with a mid-line selection. [Regression tests](../tests/shell.py)
+
+ファイル名・ディレクトリ・コマンド名・任意の引数の違いは候補を作った側で判別する。同名の実行ファイルがあってもブランチ名に `*` は付けない。絞り込み・選択・挿入には元の文字列を使い、印と色は表示時にだけ付ける。選択一覧では表示された行の実行権限を一度だけ確認する。
+
 ## Sharing alias and word expansion / エイリアスと単語展開のコード共有
 
 A native arm64 link map and the disassembly of `Reader::compound` showed the alias token replacement loop at several parser positions. Keeping the empty-alias check at each entry and sharing the loop preserves the cheap miss. Sharing the word renderer and its copy-on-write clone reduced machine code, but cost 4–5% in two Linux expansion workloads. Keep the faster scalar renderer. When examining a self-prefixed assignment, check the shared parsed word before requesting a writable copy. For quoted array-star expansion, join stored values before the next operand can change IFS. Evaluate the separator only after finding the stored values, since even reading a separator can advance a nameref to RANDOM. For completions, Bash uses different orders for generating candidates and for printing `complete -p`. Check both orders, including repeated flags. [Native measurements](benchmarks.md#shared-expansion-and-input)

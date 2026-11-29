@@ -24,26 +24,33 @@ impl Styles {
                 .scalar_setting("NO_COLOR")
                 .is_some_and(|s| !s.is_empty())
             || session.scalar_setting("CLICOLOR").as_deref() == Some("0")
-            || term.is_empty()
-            || term == "dumb"
+            || matches!(term.as_ref(), "" | "dumb" | "xterm-r6" | "vt100" | "vt220")
+            || term.ends_with("-mono")
+            || term.ends_with("-m")
             || !(term.contains("color")
-                || [
-                    "xterm",
-                    "screen",
-                    "tmux",
-                    "rxvt",
-                    "linux",
-                    "ansi",
-                    "alacritty",
-                    "foot",
-                    "kitty",
-                    "wezterm",
-                    "st-",
-                    "konsole",
-                    "cygwin",
-                ]
-                .iter()
-                .any(|prefix| term.starts_with(prefix))
+                || term.ends_with("-direct")
+                || term.starts_with("screen.")
+                || matches!(
+                    term.as_ref(),
+                    "xterm"
+                        | "xterm-kitty"
+                        | "screen"
+                        | "tmux"
+                        | "rxvt"
+                        | "rxvt-unicode"
+                        | "linux"
+                        | "ansi"
+                        | "alacritty"
+                        | "foot"
+                        | "kitty"
+                        | "wezterm"
+                        | "st"
+                        | "konsole"
+                        | "cygwin"
+                        | "putty"
+                        | "vte"
+                        | "Eterm"
+                )
                 || session
                     .scalar_setting("COLORTERM")
                     .is_some_and(|s| !s.is_empty()))
@@ -102,10 +109,32 @@ impl Styles {
         styles
     }
 
-    pub(super) fn row<'a>(&'a self, completion: &'a Completion, i: usize, kind: Kind) -> Row<'a> {
+    pub(super) fn decorated(&self) -> bool {
+        self.marks
+            || !self.directory.is_empty()
+            || !self.command.is_empty()
+            || !self.file.is_empty()
+    }
+
+    pub(super) fn row<'a>(
+        &'a self,
+        completion: &'a Completion,
+        i: usize,
+        kind: impl FnOnce() -> Kind,
+    ) -> Row<'a> {
         let name = &completion.choices[i];
-        let (color, suffix) = match kind {
-            Kind::Directory => (&*self.directory, if name.ends_with('/') { "" } else { "/" }),
+        if !self.decorated() {
+            return Row::plain(name);
+        }
+        let (color, suffix) = match kind() {
+            Kind::Directory if self.marks => {
+                return Row {
+                    name: name.strip_suffix('/').unwrap_or(name),
+                    color: &self.directory,
+                    suffix: "/",
+                };
+            }
+            Kind::Directory => (&*self.directory, ""),
             Kind::Command => (&*self.command, "*"),
             Kind::File => (&*self.file, ""),
             Kind::Plain => ("", ""),

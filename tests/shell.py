@@ -7490,24 +7490,84 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             os.write(fd, line + b"\r")
             return self.read_until(fd, b"\x1b[?2004h")
         run(b"abc(){ echo corrected >>ran; }; acb(){ return 127; }")
+        def accept_after_probe():
+            # The initial prompt precedes the bounded correction lookup. Give
+            # it time to finish before pressing Right, including in negative cases.
+            time.sleep(.06)
+            run(b"\x1b[C")
+        run(b"bac")
+        accept_after_probe()
+        self.assertEqual((self.cwd / "ran").read_bytes(), b"corrected\n")
+        (self.cwd / "ran").unlink()
         for line in (b"acb", b"bac | :", b"X=1 bac", b"bac >redirect", b"bac $(echo arg)", b"./bac",
                      b"alias typo=bac; typo", b"! bac", b"command bac"):
             run(line)
-            run(b"\x1b[C")
+            accept_after_probe()
             self.assertFalse((self.cwd / "ran").exists(), line)
         run(b"bca(){ echo ambiguous >>ran; }")
         run(b"bac")
-        run(b"\x1b[C")
+        accept_after_probe()
         self.assertFalse((self.cwd / "ran").exists())
         run(b"unset -f bca; TONARI_COMMAND_CORRECTION=0")
         run(b"bac")
-        run(b"\x1b[C")
+        accept_after_probe()
         self.assertFalse((self.cwd / "ran").exists())
         run(b"unset TONARI_COMMAND_CORRECTION; command_not_found_handle(){ echo handled >>hook; return 127; }")
         run(b"bac")
-        run(b"\x1b[C")
+        accept_after_probe()
         self.assertEqual((self.cwd / "hook").read_bytes(), b"handled\n")
         self.assertFalse((self.cwd / "ran").exists())
+
+    def test_command_correction_with_job_notice_and_trap(self):
+        self.env["PATH"] = str(self.cwd)
+        pid, fd = self.terminal_session(editing=True, with_pid=True)
+        os.write(fd, b"set -bm; sample(){ echo yes >>ran; }; trap 'unset -f sample; echo changed' USR1\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"/bin/sleep 0.30 &\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"sapmle\r")
+        self.read_until(fd, b"\x1b[2msample\x1b[0m")
+        out = self.read_until(fd, b"Done")
+        if b"\x1b[2msample" not in out.split(b"Done", 1)[1]:
+            self.read_until(fd, b"\x1b[2msample")
+        os.kill(pid, signal.SIGUSR1)
+        self.read_until(fd, b"changed\r\n")
+        time.sleep(.03)
+        os.write(fd, b"\x1b[C\r")
+        out = self.read_until(fd, b"\x1b[?2004h")
+        self.assertNotIn(b"sample: command not found", out)
+        self.assertFalse((self.cwd / "ran").exists())
+
+    def test_completion_display_sources_and_monochrome(self):
+        for folder in ("ech", "p-dir"):
+            (self.cwd / folder).mkdir()
+        (self.cwd / "p-file").touch()
+        exe = self.cwd / "p-run"
+        exe.touch()
+        exe.chmod(0o755)
+        fd = self.terminal_session(editing=True)
+        def listing(line, end):
+            os.write(fd, line + b"\x1b?")
+            return self.read_until(fd, end)
+        def configure(line):
+            os.write(fd, b"\x15" + line + b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+        configure(b"NO_COLOR=1; complete -o nosort -c cmds; complete -G 'p-*' glob")
+        listing(b"ech", b"ech/  echo*")
+        configure(b":")
+        data = listing(b"glob p-", b"p-run*")
+        self.assertIn(b"p-dir/  p-file  p-run*", data)
+        configure(b":")
+        os.write(fd, b"cmds ./p-\x1b?@")
+        data = self.read_until(fd, b"@")
+        self.assertIn(b"./p-dir/", data)
+        self.assertIn(b"./p-run*", data)
+        configure(b"unset NO_COLOR; TERM=ansi-mono; LS_COLORS=di=35:ex=36")
+        data = listing(b": p-", b"p-dir/  p-file  p-run*")
+        self.assertNotIn(b"\x1b[35m", data)
+        configure(b"TERM=vte")
+        data = listing(b": p-", b"p-run*\x1b[0m")
+        self.assertIn(b"\x1b[35mp-dir/", data)
 
     def test_completion_display_marks_colors_and_raw_choice(self):
         (self.cwd / "mark-dir").mkdir()

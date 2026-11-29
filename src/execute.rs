@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 mod here_input;
 mod lookup;
 pub(crate) use lookup::{Candidate, IgnoredExecutables, check_candidate, describe_words};
-pub(crate) use lookup::{executable, search_directories};
+pub(crate) use lookup::{check_executable, executable, search_directories};
 mod spawn;
 pub(crate) use spawn::inherited_env;
 
@@ -1248,49 +1248,53 @@ fn run_external(
     let _interrupt = crate::traps::ForegroundInterrupt::new(session, !replace);
     let mut launch = session.jobs.launch(false, true);
     if !replace {
-        let resolution = hash::resolve_command(session, cmd);
-        if (resolution.is_err() || !session.hashes.enabled)
-            && session.command_watch.is_some()
-            && !session
-                .functions
-                .contains_key(PreparedCommand::MISSING_HOOK)
+        let resolution = if !session.hashes.enabled
             && session
                 .command_watch
                 .as_ref()
                 .is_some_and(|w| w.matches(session, &cmd.words[0]))
-            && (resolution.is_err()
-                || !session.hashes.enabled && hash::search(&cmd.words[0], session).is_err())
             && !lookup::path_unset(&lookup::path(cmd, session), cmd, session)
         {
-            session.command_watch.as_mut().unwrap().missed = true;
-        }
+            // Use the result for this launch only. set +h still leaves the
+            // persistent command hash untouched.
+            hash::search(&cmd.words[0], session).map(|hit| hit.map(|e| e.path))
+        } else {
+            hash::resolve_command(session, cmd)
+        };
         match resolution {
             Ok(path) => cmd.resolved = path,
-            Err(hash::Absent)
-                if !lookup::path_unset(&lookup::path(cmd, session), cmd, session)
+            Err(hash::Absent) => {
+                let searched = !lookup::path_unset(&lookup::path(cmd, session), cmd, session);
+                if searched
                     && session
                         .functions
-                        .contains_key(PreparedCommand::MISSING_HOOK) =>
-            {
-                cmd.select_missing_hook();
+                        .contains_key(PreparedCommand::MISSING_HOOK)
+                {
+                    cmd.select_missing_hook();
+                } else {
+                    if searched
+                        && session
+                            .command_watch
+                            .as_ref()
+                            .is_some_and(|w| w.matches(session, &cmd.words[0]))
+                    {
+                        session.command_watch.as_mut().unwrap().missed = true;
+                    }
+                    if cmd.redirects.is_empty()
+                        && launch.group.is_none()
+                        && parent_reports_exec_error(session)
+                    {
+                        let code = external::report_exec_error(
+                            session,
+                            std::path::Path::new(&cmd.words[0]),
+                            searched,
+                            libc::ENOENT,
+                        );
+                        return Ok(Flow::Continue(code));
+                    }
+                    // A child owns diagnostics that may receive SIGPIPE or be observed.
+                }
             }
-            Err(hash::Absent)
-                if cmd.redirects.is_empty()
-                    && launch.group.is_none()
-                    && parent_reports_exec_error(session) =>
-            {
-                let name = &cmd.words[0];
-                let code = external::report_exec_error(
-                    session,
-                    std::path::Path::new(name),
-                    !lookup::path_unset(&lookup::path(cmd, session), cmd, session),
-                    libc::ENOENT,
-                );
-                return Ok(Flow::Continue(code));
-            }
-            // Failed lookup diagnostics belong to a child. A closed pipeline
-            // on stderr must not deliver the command's SIGPIPE to this shell.
-            Err(hash::Absent) => {}
         }
     }
     if replace

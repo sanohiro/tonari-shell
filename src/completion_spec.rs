@@ -631,7 +631,23 @@ impl Spec {
                 CompAction::Service => words.extend(complete::service_names(prefix)),
                 CompAction::Signal => words.extend(complete::signal_names(prefix)),
                 CompAction::Hostname => words.extend(complete::host_names(prefix, session)),
-                CompAction::Command => words.extend(complete::command_names(prefix, session, true)),
+                CompAction::Command => {
+                    let (names, directory) = complete::command_names(prefix, session, true);
+                    if let Some(map) = origins.as_deref_mut() {
+                        for name in &names {
+                            let kind = if directory && name == prefix {
+                                complete::Origin::Directory
+                            } else if prefix.contains('/') {
+                                complete::Origin::Path
+                            } else {
+                                complete::Origin::Command
+                            };
+                            map.insert(name.clone(), kind);
+                        }
+                    }
+                    words.extend(names);
+                    continue;
+                }
                 CompAction::Directory | CompAction::File => {
                     let files = complete::generated_files(
                         prefix,

@@ -191,7 +191,7 @@ impl Screen {
                 self.output.push_str("  ");
             }
             styles
-                .row(result, i, result.kind(i, session))
+                .row(result, i, || result.kind(i, session))
                 .draw(&mut self.output, usize::MAX);
         }
         self.output.push_str("\r\n");
@@ -850,11 +850,14 @@ pub fn line(
         history.prepare_search(session, &|| poll_readable(0, 0));
     }
     'editing: loop {
-        if session.traps.read_pending()
-            && let Some(outcome) = read_trap(&mut term, session, status, &mut screen, &mut recall)?
-        {
-            session.editor_queue = std::mem::take(&mut keys.queued);
-            return Ok(outcome);
+        if session.traps.read_pending() {
+            correction = None;
+            watch = None;
+            if let Some(outcome) = read_trap(&mut term, session, status, &mut screen, &mut recall)?
+            {
+                session.editor_queue = std::mem::take(&mut keys.queued);
+                return Ok(outcome);
+            }
         }
         if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
             screen.resize();
@@ -910,6 +913,10 @@ pub fn line(
                                     text: &text,
                                     cursor,
                                 };
+                                if session.traps.read_pending() {
+                                    correction = None;
+                                    watch = None;
+                                }
                                 match read_interrupted(
                                     &mut term,
                                     session,
@@ -1005,7 +1012,12 @@ pub fn line(
             crate::wait_for_job_notice(&mut session.jobs, |jobs| {
                 screen.draw("", "", 0, "")?;
                 jobs.report_changes(session.posix);
-                screen.draw(visible_prompt, &text, cursor, "")
+                screen.draw(
+                    visible_prompt,
+                    &text,
+                    cursor,
+                    correction.as_deref().unwrap_or(""),
+                )
             })?;
         }
         if session.editor_discard_paste.is_some() {

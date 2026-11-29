@@ -263,7 +263,11 @@ pub(super) fn choose(
     let styles = Styles::new(session);
     // The first page has at most eight rows, even in a directory with thousands
     // of files. Query execute permission only when a row first becomes visible.
-    let mut kinds = vec![None; choices.len()];
+    let mut kinds = if styles.decorated() {
+        vec![None; choices.len()]
+    } else {
+        Vec::new()
+    };
     let mut hits = Vec::new();
     let mut scanned = 0;
     let mut refine = false;
@@ -314,11 +318,9 @@ pub(super) fn choose(
         }
         let offset = *selected / rows * rows;
         let mut page = hits.iter().skip(offset).take(rows).map(|&i| {
-            styles.row(
-                completion,
-                i,
-                *kinds[i].get_or_insert_with(|| completion.kind(i, session)),
-            )
+            styles.row(completion, i, || {
+                *kinds[i].get_or_insert_with(|| completion.kind(i, session))
+            })
         });
         draw(
             screen,

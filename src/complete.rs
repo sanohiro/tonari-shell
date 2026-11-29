@@ -521,6 +521,7 @@ impl Source {
             Self::Commands => Origin::Command,
             _ => Origin::Word,
         };
+        let mut bare_directory = false;
         let words = match self {
             Self::Words(words) => {
                 return Some((
@@ -572,7 +573,8 @@ impl Source {
                 if !list {
                     return Some((common_command(prefix, session)?, Vec::new()));
                 }
-                let mut names = command_names(prefix, session, false);
+                let (mut names, directory) = command_names(prefix, session, false);
+                bare_directory = directory;
                 names.sort_unstable();
                 names.dedup();
                 names
@@ -650,7 +652,11 @@ impl Source {
         // These generators return sorted choices. The first and last determine
         // the common prefix of the whole list, including multibyte boundaries.
         let mut common = Common::endpoints(words.first()?, words.last()?, words.len() > 1, prefix);
-        common.origins = Origins::Uniform(origin);
+        common.origins = if bare_directory {
+            Origins::CommandsWithDirectory(prefix.to_owned())
+        } else {
+            Origins::Uniform(origin)
+        };
         Some((common, words))
     }
 }
@@ -1273,7 +1279,7 @@ impl ChoiceQuoting {
     }
 }
 
-type CommandVisitor<'a> = dyn FnMut(&str, Option<(&Path, u8)>) -> ControlFlow<()> + 'a;
+type CommandVisitor<'a> = dyn FnMut(&str, Option<(&Path, u8)>, bool) -> ControlFlow<()> + 'a;
 
 fn visit_commands(
     prefix: &str,
@@ -1317,16 +1323,16 @@ fn visit_commands(
                 .filter(|n| matches(n)),
         )
     {
-        visit(name, None)?;
+        visit(name, None, false)?;
     }
     for &name in builtins
         .iter()
         .filter(|n| matches(n) && !session.disabled_builtins.contains(**n))
     {
-        visit(name, None)?;
+        visit(name, None, false)?;
     }
     if !prefix.is_empty() && Path::new(prefix).is_dir() {
-        visit(prefix, None)?;
+        visit(prefix, None, true)?;
     }
     let editing = crate::editor::preview::active();
     let mut entries = 0usize;
@@ -1358,7 +1364,7 @@ fn visit_commands(
                 && (fold.is_none() || matches(name))
                 && (!ignored.active() || !ignored.contains(&path.join(name)))
             {
-                return visit(name, Some((path, kind)));
+                return visit(name, Some((path, kind)), false);
             }
             ControlFlow::Continue(())
         };
@@ -1398,7 +1404,7 @@ fn executable(
 fn common_command(prefix: &str, session: &Session) -> Option<Common> {
     let mut common: Option<Common> = None;
     let mut candidate = crate::execute::Candidate::new();
-    let _ = visit_commands(prefix, session, true, false, &mut |name, entry| {
+    let _ = visit_commands(prefix, session, true, false, &mut |name, entry, _| {
         if let Some(known) = &mut common {
             // Only a name that could shorten the prefix or change uniqueness
             // needs a filesystem permission check.
@@ -1555,29 +1561,37 @@ pub(crate) fn host_names(prefix: &str, session: &Session) -> Vec<String> {
         .collect()
 }
 
-pub fn command_names(prefix: &str, session: &Session, preserve_duplicates: bool) -> Vec<String> {
+pub fn command_names(
+    prefix: &str,
+    session: &Session,
+    preserve_duplicates: bool,
+) -> (Vec<String>, bool) {
     let mut names = Vec::new();
     if prefix.contains('/') {
         if let Some(dir) = Directory::open(prefix, session) {
             let filter = FileFilter::Commands(crate::execute::IgnoredExecutables::new(session));
             dir.collect(&filter, false, true, &mut names);
         }
-        return names;
+        return (names, false);
     }
     let mut candidate = crate::execute::Candidate::new();
+    let mut exact_directory = false;
+    let mut exact_command = false;
     let _ = visit_commands(
         prefix,
         session,
         false,
         preserve_duplicates,
-        &mut |name, entry| {
+        &mut |name, entry, directory| {
             if executable(&mut candidate, name, entry) {
+                exact_directory |= directory;
+                exact_command |= !directory && name == prefix;
                 names.push(name.to_owned());
             }
             ControlFlow::Continue(())
         },
     );
-    names
+    (names, exact_directory && !exact_command)
 }
 
 // Prefer a transposition over a single inserted, deleted or substituted scalar.

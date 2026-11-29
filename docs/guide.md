@@ -17,6 +17,12 @@
 | Ctrl-Space, Alt-W, Ctrl-Y | Set a mark, copy the region, then paste it. Insert toggles overwrite mode. Bracketed paste leaves multiline input editable until Enter. |
 | Alt-← / Alt-→ | At an empty prompt, move back or forward through directories visited in this shell. |
 
+Completion lists mark directories with `/` and executables, shell builtins, functions and aliases with `*`. Regular files and opaque values such as Git branch names keep their original spelling. Display marks and colors do not enter the edited line. On color terminals the list honors the `di`, `ex` and `fi` fields of `LS_COLORS`, or the directory and executable colors of BSD `LSCOLORS`. Use `NO_COLOR=1` or `bind 'set colored-stats off'` to disable color. Use `bind 'set visible-stats off'` to disable extra marks.
+
+When a simple command such as `gti log -- "a b"` fails lookup and swapping adjacent letters identifies only `git`, the next blank prompt shows the corrected line in dim text. Press Right to edit it, then Enter to run it. Enter alone submits an empty line. Typing or recalling history dismisses the offer. Set `TONARI_COMMAND_CORRECTION=0` to disable it.
+
+An installed `command_not_found_handle` takes precedence, including the default Pay Respects handler. To use Tonari’s hint alongside the manual Pay Respects `f` command, put `eval "$(pay-respects bash --alias --nocnf)"` in `~/.bashrc`. [Pay Respects configuration](https://github.com/iffse/pay-respects#how-to-pay-respects)
+
 With the default history setting, Tonari shares its journal across sessions under `$XDG_STATE_HOME/tonari` or `~/.local/state/tonari`. An explicit alternative `HISTFILE` selects a separate plain history file.
 
 ### Starship

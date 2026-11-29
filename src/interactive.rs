@@ -436,9 +436,14 @@ pub(super) fn interactive_loop(
                         session.begin_history_line(text)
                     };
                     let cwd = if record { session.get("PWD") } else { None };
-                    session.command_watch = direct_input
-                        .then(|| editor::correction::Watch::submitted(&program, text))
-                        .flatten();
+                    session.command_watch = (direct_input
+                        && session
+                            .scalar_setting("TONARI_COMMAND_CORRECTION")
+                            .as_deref()
+                            != Some("0")
+                        && !session.functions.contains_key("command_not_found_handle"))
+                    .then(|| editor::correction::Watch::submitted(&program, text))
+                    .flatten();
                     let flow = if session.noexec {
                         Flow::Continue(0)
                     } else {

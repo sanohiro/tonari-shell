@@ -57,12 +57,59 @@ def measure(shell, home, mode):
     return times
 
 
+def slow_probe(shell, home, library):
+    # Re-exec only this PTY shell with the delay fixture. The marker confirms
+    # that the key arrived during stat, independently of scheduling.
+    import shlex
+    rc = home / "delayrc"
+    rc.write_text(f"export DYLD_INSERT_LIBRARIES={shlex.quote(str(library))}\n"
+                  f"exec {shlex.quote(shell)} --norc -i\n")
+    with terminal(shell, home, home, rc, prompt=PROMPT) as fd:
+        os.write(fd, b"sapmle\r")
+        read_until(fd, b"<slow-stat>")
+        start = time.perf_counter_ns()
+        os.write(fd, b"@")
+        read_until(fd, b"@")
+        ms = (time.perf_counter_ns() - start) / 1e6
+        time.sleep(.125)
+        os.write(fd, b"\x0c")
+        data = read_until(fd, PROMPT + b"@")
+        if b"\x1b[2msample" in data:
+            raise ValueError("expired suggestion")
+        return ms
+
+
+def delay_library(home):
+    import subprocess
+    source = home / "slow.c"
+    library = home / "slow.dylib"
+    source.write_text(r'''
+#include <sys/stat.h>
+#include <string.h>
+#include <unistd.h>
+static int slow_stat(const char *path, struct stat *out) {
+    const char *name = strrchr(path, '/');
+    if (name && !strcmp(name + 1, "sample")) {
+        write(2, "<slow-stat>", 11);
+        usleep(100000);
+    }
+    return stat(path, out);
+}
+__attribute__((used, section("__DATA,__interpose")))
+static const struct { void *new_function, *old_function; } hook = {slow_stat, stat};
+''')
+    subprocess.run(["cc", "-dynamiclib", str(source), "-o", str(library)], check=True)
+    (home / "sample").touch(mode=0o755)
+    return library
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("candidates", type=Path, nargs="+")
     p.add_argument("--base", type=Path)
     p.add_argument("--bash", type=Path)
     p.add_argument("--runs", type=int, default=31)
+    p.add_argument("--delay-stat", action="store_true", help="inject one 100 ms candidate stat on macOS")
     args = p.parse_args()
     binaries = [(str(s.resolve()), mode) for mode, group in
                 [("base", [args.base]), ("candidate", args.candidates), ("bash", [args.bash])]
@@ -79,11 +126,15 @@ def main():
             f.touch()
             if i % 4 == 0:
                 f.chmod(0o755)
+        library = delay_library(home) if args.delay_stat else None
         samples = defaultdict(list)
         for i in range(args.runs + 3):
             offset = i % len(binaries)
             for shell, mode in binaries[offset:] + binaries[:offset]:
-                for case, ms in measure(shell, home, mode).items():
+                results = measure(shell, home, mode)
+                if library and mode == "candidate":
+                    results["key during slow stat"] = slow_probe(shell, home, library)
+                for case, ms in results.items():
                     if i >= 3:
                         samples[shell, case].append(ms)
         for (shell, case), values in samples.items():

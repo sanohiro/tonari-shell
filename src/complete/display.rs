@@ -16,6 +16,7 @@ pub(crate) enum Origins {
     #[default]
     Words,
     Uniform(Origin),
+    CommandsWithDirectory(String),
     Mixed(Box<foldhash::HashMap<String, Origin>>),
 }
 
@@ -32,6 +33,13 @@ impl Completion {
         let word = &self.choices[index];
         let origin = match &self.origins {
             Origins::Words => Origin::Word,
+            Origins::CommandsWithDirectory(dir) => {
+                if word == dir {
+                    Origin::Directory
+                } else {
+                    Origin::Command
+                }
+            }
             Origins::Uniform(origin) => *origin,
             Origins::Mixed(map) => map
                 .get(word.as_str())
@@ -67,12 +75,12 @@ impl Completion {
                 } else {
                     None
                 };
-                if crate::execute::executable(
+                match crate::execute::check_executable(
                     expanded.as_deref().unwrap_or_else(|| Path::new(word)),
                 ) {
-                    Kind::Command
-                } else {
-                    Kind::File
+                    Ok(true) => Kind::Command,
+                    Err(err) if err.raw_os_error() == Some(libc::EISDIR) => Kind::Directory,
+                    _ => Kind::File,
                 }
             }
         }
