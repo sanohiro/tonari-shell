@@ -1998,7 +1998,12 @@ fn common_file(
         } else {
             &mut preferred
         };
-        if directory.fold.is_none() && slot.as_ref().is_some_and(|(c, _)| !c.could_change(name)) {
+        // A byte-identical prefix of a nonunique match cannot shorten it or
+        // change its preferred spelling, even with case folding or map-case.
+        if let Some((known, _)) = slot.as_ref()
+            && (directory.fold.is_none() || !known.unique)
+            && !known.could_change(name)
+        {
             return ControlFlow::Continue(());
         }
         let is_dir = (directory.fold.is_some() || !matches!(filter, FileFilter::Any))
