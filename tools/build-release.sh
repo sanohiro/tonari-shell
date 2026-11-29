@@ -2,6 +2,10 @@
 # Build the distribution executable. --host-toolchain uses the installed Rust std.
 # Remaining arguments go to Cargo.
 set -eu
+case ${TMPDIR:-} in
+    ''|/*) ;;
+    *) export TMPDIR="$PWD/$TMPDIR" ;;
+esac
 cd "$(dirname "$0")/.."
 
 # musl 1.2.4 added packed relocations to its static PIE startup code.
