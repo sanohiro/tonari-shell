@@ -256,3 +256,48 @@ The array collector also reuses the field expansion implementation, and integer 
 The source-only integration at `390bf32` saved 33,056 file bytes on hosted macOS and 48,448 on Linux with the old distribution compiler settings. Further builds separated source changes from the effects of LLVM optimization level, inline limits, outlining, and profile feedback. Using a short interpreter-only profile reduced Linux size to 2,148,792 bytes with `-Oz`, but loading a large script took 14.4% longer. The same trial took 34.3% longer on macOS. Including settings and function definitions in training improved the source workload. An extra set of independently timed string and pattern operations exposed a slowdown in dense substitution and case-insensitive matches. The release exercises case-insensitive package matching and path normalization, and batches adjacent literal replacements. The latter uses four direct writes before doubling a verified sequence, preserving short and sparse replacements. [Source-only integration](https://github.com/sanohiro/tonari-shell/actions/runs/46250077384) · [Compiler trials](https://github.com/sanohiro/tonari-shell/actions/runs/46250506019) · [Independent workloads](https://github.com/sanohiro/tonari-shell/actions/runs/46252859222)
 
 The independent review also covered parent state after captured `printf`, shell-owned array destinations in `compgen` and `wait`, exported nameref elements, the child's `_`, and here-document input and diagnostics. Regression tests check the actual parent working directory, PID slot, child environment, body bytes and diagnostic count. An alias can discard a diagnostic from a replaced input suffix, including a decoded backquote. Repeated speculative reads of 128 early-closed documents formerly produced 8,256 warnings. The selected read emits 128. The PGO trainer runs only at build time. The release build verifies its link dependencies and checks for leftover instrumentation. The training profile and linker map can be downloaded separately for reproduction. [Building and replaying the profile](guide.md#build-and-test)
+
+### Final native measurements
+
+The final runtime is `5b0aa44`. [Native comparison](https://github.com/sanohiro/tonari-shell/actions/runs/46254018849) · [Held-out workloads](https://github.com/sanohiro/tonari-shell/actions/runs/46254021161)
+
+| Bytes | M1 PR 62 | M1 PR 63 | Δ | Linux PR 62 | Linux PR 63 | Δ |
+|---|---:|---:|---:|---:|---:|---:|
+| File | 2,162,816 | 1,965,536 | -197,280 | 2,856,888 | 2,640,152 | -216,736 |
+| __text / .text | 1,976,312 | 1,773,332 | -202,980 | 2,593,714 | 2,396,155 | -197,559 |
+| Read-only data | 85,463 | 83,712 | -1,751 | 230,134 | 211,030 | -19,104 |
+| Relocated read-only | 22,152 | 22,072 | -80 | 22,568 | 22,504 | -64 |
+| Other sections | 20,976 | 23,808 | +2,832 | 8,239 | 8,247 | +8 |
+| Headers | 1,976 | 1,976 | +0 | 2,160 | 2,160 | +0 |
+| __LINKEDIT | 32,896 | 32,224 | -672 | 0 | 0 | +0 |
+| Padding and gaps | 23,041 | 28,412 | +5,371 | 73 | 56 | -17 |
+
+Median/p95 in ms. The physical M1 run uses 41 interleaved samples per executable and 151 observations per label in the editor controls. The Linux suite uses 35 and 121. The single-key, IME, mid-insert and multiline rows end when the expected screen and caret are visible. Read times cover a running interpreter. The startup rows end at the first prompt.
+
+| Workload | M1 PR 62 | M1 PR 63 | Linux PR 62 | Linux PR 63 |
+|---|---:|---:|---:|---:|
+| single-key | 0.044/0.131 | 0.058/0.141 | 0.052/0.082 | 0.051/0.068 |
+| mid-insert | 0.052/0.141 | 0.047/0.188 | 0.061/0.193 | 0.060/0.076 |
+| ime | 1.910/2.738 | 1.920/2.186 | 1.054/1.082 | 1.074/1.104 |
+| multiline | 0.200/0.224 | 0.200/0.233 | 0.131/0.150 | 0.134/0.155 |
+| Ctrl-R (100k entries) | 1.274/1.322 | 1.273/1.397 | 1.198/1.437 | 1.163/1.468 |
+| picker-match | 0.415/0.537 | 0.439/0.576 | 0.090/0.103 | 0.106/0.122 |
+| Tab (10k files) | 3.723/4.073 | 3.717/4.033 | 1.461/1.490 | 1.481/1.492 |
+| Tab 2 | 0.068/0.083 | 0.070/0.090 | 0.051/0.062 | 0.053/0.075 |
+| agent-c | 4.174/5.858 | 4.196/7.014 | 0.253/0.292 | 0.240/0.321 |
+| clean-interactive | 3.214/4.787 | 3.256/5.098 | 0.561/0.612 | 0.560/0.641 |
+| configured-interactive | 3.007/3.173 | 3.052/3.212 | 1.374/1.441 | 1.368/1.428 |
+| login-interactive | 4.660/5.269 | 4.596/4.991 | 7.003/7.191 | 6.962/7.059 |
+| glob-utf8-mixed-40k | 85.219/105.263 | 88.297/106.597 | 25.141/25.494 | 25.368/25.938 |
+| bindings-1000-copy | 3.094/4.257 | 2.772/3.565 | 3.555/3.617 | 3.474/3.538 |
+| functions | 4.507/4.733 | 4.000/4.226 | 4.973/5.026 | 4.516/4.667 |
+| substitutions | 0.514/1.355 | 0.486/1.079 | 0.248/0.269 | 0.210/0.282 |
+| external | 20.254/37.060 | 20.970/32.925 | 4.957/5.174 | 4.972/5.250 |
+| pipeline | 29.578/38.205 | 27.278/36.628 | 7.187/7.457 | 7.139/7.471 |
+| redirect-stderr | 18.815/19.828 | 18.803/20.607 | 5.452/5.700 | 5.550/5.738 |
+| 268435456 bytes dd | 56.323/74.790 | 57.042/70.275 | 65.757/68.247 | 65.890/69.028 |
+| size-source-group | 14.292/21.567 | 12.513/20.129 | 21.339/21.717 | 19.487/19.728 |
+
+On the M1 the measured signed executable could be rebuilt byte-for-byte at the normal Cargo target path by replaying its saved profile (SHA-256 `8c7eaa0fb5cb16620701fc9cb2d0d5ec0b906f8a89345f4cc28b25d62ad6552e` for the executable). It imports only libSystem. The Linux result above is a stripped static PIE on a Xeon 6975P-C. An independent training/build on EPYC 9V45 produced 2,641,624 bytes. On that EPYC the dense replacement took 6.710 → 0.756 ms; on hosted Apple arm64 it took 3.067 → 0.740 ms. A literal miss took 1.667 → 1.576 ms and 3.566 → 3.507 ms respectively. The case-insensitive case statement took 3.084 → 2.286 ms and 3.454 → 3.147 ms. The array of 500 elements joined 500 times took 17.344 → 18.488 ms on EPYC and 8.083 → 8.463 ms on hosted macOS. [Per-workload medians and p95](https://github.com/sanohiro/tonari-shell/actions/runs/46254021161)
+
+After fat LTO the largest surviving symbols in the measured M1/Linux binaries were foreground command execution (48,112/89,110 B), compound parsing (46,012/57,914 B) and the editor loop (32,420/44,775 B). Their sizes include inlined callees. They remain candidates for future measurements. A wholesale replacement of these three components was outside the tested implementations. The earlier forced fork for private printf targets and vector-based Readline bindings both measured substantially slower in ordinary use. The source-only and release-profile savings overlap and cannot be added.

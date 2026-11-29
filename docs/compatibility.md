@@ -94,6 +94,10 @@ With `i=0`, `wait -n -p 'a[i++]'` leaves the index and any existing array elemen
 
 `i=0` で `wait -n -p 'a[i++]'` を実行すると、待機できる子プロセスがない場合は 127 を返し、添字と配列の内容を保つ。子プロセスが終了すると、Tonari と GNU Bash 5.3.20 は PID を格納し、`i` を一度増やす。配列が読み取り専用なら、Tonari は代入エラーを報告して 1 を返し、`i` を保つ。GNU Bash はエラーを報告したうえで `i` を増やし、子プロセスの終了ステータスを返す。呼び出しスタックの配列または有効な `GROUPS` の要素を指定した場合も、Tonari は子プロセスの終了を回収してから代入エラーを報告し、添字を評価しない。Bash はこれらの配列を変更せず、子プロセスの終了ステータスを返す。Tonari は PID の出力先の添字に含まれるコマンド置換の構文をデータとして扱う。
 
+With associative subscript expansion enabled, `wait -n -p 'a[~/job]'` stores the PID under the home directory in Tonari and GNU Bash 5.2.37/5.3.20. Ubuntu's Bash 5.2.21 keeps the literal tilde. Quoting the tilde or enabling `assoc_expand_once` preserves it. The 5.2 reference test checks the installed shell's subscript behavior independently through `printf -v`. [GNU Bash patch 5.2-024](https://ftp.gnu.org/gnu/bash/bash-5.2-patches/bash52-024)
+
+連想配列の添字を展開するとき、`wait -n -p 'a[~/job]'` の格納先は Tonari と Bash 5.2.37・5.3.20 ではホーム以下のパスになり、Ubuntu の Bash 5.2.21 ではチルダが文字として残る。チルダを引用するか `assoc_expand_once` を有効にするとそのまま格納する。[GNU Bash の修正 5.2-024](https://ftp.gnu.org/gnu/bash/bash-5.2-patches/bash52-024)
+
 ## Failed compound array assignment / 配列の一括代入中のエラー
 
 With `a=(old); a+=([1]=first [-99]=invalid)`, the second subscript lies outside the array. An EXIT trap sees `old first` and the shell emits a diagnostic. Tonari and GNU Bash 5.3 exit with status 1. Ubuntu's Bash 5.2.21 exits successfully despite the error. Tonari keeps the failure visible to callers and preserves the preceding successful write. [Regression test](../tests/shell.py)
