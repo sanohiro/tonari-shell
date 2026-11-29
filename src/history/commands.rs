@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub(crate) fn run(session: &mut Session, words: &[String], status: u8) -> Flow {
     let args = &words[1..];
     if let Some(snapshot) = session.initial_history.take() {
-        if words[0] == "history" && args.first().is_some_and(|s| s == "-c") {
+        if words[0] == "history" && args.len() == 1 && args[0] == "-c" {
             session.history_mut().imported = Some(std::rc::Rc::unwrap_or_clone(snapshot));
         } else {
             let _ = snapshot.load(session);
@@ -45,63 +45,93 @@ fn error(message: &str) -> io::Error {
 }
 
 fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
-    let mut operation = None;
+    let mut file_operation = None;
+    let (mut clear, mut store, mut print) = (false, false, false);
+    let mut position_arg = None;
     while let Some(flag) = crate::builtins::flags::next(&mut args) {
-        for c in flag[1..].chars() {
-            if c == 'c' {
-                let h = session.history_mut();
-                *h = Entries {
-                    imported: h.imported.take(),
-                    local_writes: std::mem::take(&mut h.local_writes),
-                    incomplete_files: std::mem::take(&mut h.incomplete_files),
-                    ..Entries::default()
-                };
-            } else if "dspawrn".contains(c) && operation.is_none() {
-                operation = Some(c);
-            } else if !"dspawrn".contains(c) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("-{c}: invalid option"),
-                ));
-            } else {
-                return Err(error("invalid option combination"));
+        let mut flags = flag[1..].chars();
+        while let Some(c) = flags.next() {
+            match c {
+                'a' | 'n' | 'r' | 'w' => {
+                    if file_operation.is_some_and(|prior| prior != c) {
+                        return Err(error("cannot use more than one of -anrw"));
+                    }
+                    file_operation = Some(c);
+                }
+                'c' => clear = true,
+                's' => store = true,
+                'p' => print = true,
+                'd' => {
+                    position_arg = Some(
+                        crate::builtins::flags::value(flags.as_str(), &mut args).ok_or_else(
+                            || {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidInput,
+                                    "-d: option requires an argument",
+                                )
+                            },
+                        )?,
+                    );
+                    break;
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("-{c}: invalid option"),
+                    ));
+                }
             }
         }
-        if operation.is_some() {
-            break;
-        }
+    }
+    if clear {
+        let h = session.history_mut();
+        *h = Entries {
+            edited_in_memory: true,
+            imported: h.imported.take(),
+            local_writes: std::mem::take(&mut h.local_writes),
+            incomplete_files: std::mem::take(&mut h.incomplete_files),
+            ..Entries::default()
+        };
         if args.is_empty() {
             return Ok(0);
         }
     }
+    let operation = if store {
+        Some('s')
+    } else if print {
+        Some('p')
+    } else if position_arg.is_some() {
+        Some('d')
+    } else {
+        file_operation
+    };
     match operation {
         Some('s') => {
             if !args.is_empty() {
                 session.history_mut().discard_current();
                 let text = args.join(" ");
                 if session.record_replay(&text) && session.interactive {
-                    History::persist(session, &text, session.get("PWD").as_deref(), 0);
+                    let cwd = session.get("PWD");
+                    History::persist(session, &text, cwd.as_deref(), 0);
                 }
             }
         }
         Some('d') => {
-            let arg = args
-                .first()
+            let arg = position_arg
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "position required"))?;
             let h = session.history_mut();
             let (a, b) = arg
                 .char_indices()
                 .skip(1)
                 .find(|&(_, c)| c == '-')
-                .map_or((arg.as_str(), arg.as_str()), |(i, _)| {
-                    (&arg[..i], &arg[i + 1..])
-                });
+                .map_or((arg, arg), |(i, _)| (&arg[..i], &arg[i + 1..]));
             let first = position(h, a, h.lines.len())?;
             let last = position(h, b, h.lines.len())?;
             if first > last {
                 return Err(error("history position out of range"));
             }
             h.remove_range(first, last + 1);
+            h.edited_in_memory = true;
         }
         Some('p') => {
             if args.is_empty() {
@@ -113,8 +143,8 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
             for arg in args {
                 match super::expand::expand(session, arg) {
                     Ok(result) => writeln!(out, "{}", result.text)?,
-                    Err(e) => {
-                        diagnostic!("history: {arg}: {e}");
+                    Err(_) => {
+                        diagnostic!("history: {arg}: history expansion failed");
                         status = 1;
                     }
                 }
@@ -123,7 +153,18 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
         }
         Some(op) => {
             if let Err(e) = history_file(session, op, args) {
-                if matches!(op, 'r' | 'n') && e.raw_os_error().is_some() {
+                if e.raw_os_error().is_some() {
+                    if op == 'a' {
+                        let path = args
+                            .first()
+                            .cloned()
+                            .or_else(|| session.get("HISTFILE"))
+                            .unwrap_or_default();
+                        diagnostic!(
+                            "history: {path}: cannot create: {}",
+                            crate::builtins::os_message(&e)
+                        );
+                    }
                     return Ok(1);
                 }
                 return Err(e);
@@ -148,13 +189,18 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                 let format = session.get("HISTTIMEFORMAT").filter(|s| !s.is_empty());
                 let mut out = io::BufWriter::new(crate::builtins::StdoutFd(None));
                 let mut list = |stamp: &dyn Fn(i64) -> String| -> io::Result<()> {
+                    let mut last_time = None;
+                    let mut timestamp = String::new();
                     for i in h.lines.len().saturating_sub(count)..h.lines.len() {
-                        let timestamp =
-                            if format.is_some() && h.timestamps[i] == super::UNKNOWN_TIME {
+                        let time = h.timestamps[i];
+                        if format.is_some() && last_time != Some(time) {
+                            timestamp = if time == super::UNKNOWN_TIME {
                                 "??".into()
                             } else {
-                                stamp(h.timestamps[i])
+                                stamp(time)
                             };
+                            last_time = Some(time);
+                        }
                         writeln!(out, "{:5}  {timestamp}{}", h.base + i + 1, h.lines[i])?;
                     }
                     out.flush()
@@ -329,6 +375,7 @@ pub(super) fn limit_plain_file(
         {
             seen.identity = new_identity;
             seen.len = seen.len.saturating_sub(pos);
+            seen.modified = (new.mtime(), new.mtime_nsec());
         }
         history.local_writes.retain_mut(|(id, span)| {
             if *id == identity {
@@ -386,8 +433,16 @@ fn imported_prefix(
     Ok(seen.len)
 }
 
-fn import_entry(h: &mut Entries, value: String, time: i64, limit: usize) {
-    h.append_line(value, false, false);
+fn import_entry(
+    h: &mut Entries,
+    value: String,
+    time: i64,
+    limit: usize,
+    private: bool,
+    after: &Option<std::rc::Rc<super::JournalPosition>>,
+) {
+    h.append_line(value, false, false, !private);
+    h.state.last_mut().unwrap().after.clone_from(after);
     h.timestamps.push(time);
     // Trim bounded batches while the intermediate window is unobservable.
     if h.lines.len().saturating_sub(limit) >= 1024 {
@@ -444,13 +499,10 @@ pub(super) fn history_file(session: &mut Session, op: char, args: &[String]) -> 
     let timestamped = session.get("HISTTIMEFORMAT").is_some();
     let histfile = session.get("HISTFILE");
     let chosen = args.first().map(String::as_str).or(histfile.as_deref());
-    let default = session
-        .personal_home()
-        .map(|s| Path::new(s.as_ref()).join(".bash_history"));
     let chosen = chosen
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| error("history file is not set"))?;
-    let private = args.is_empty() && default.as_deref() == Some(Path::new(chosen));
+        .ok_or_else(|| error("HISTFILE: parameter null or not set"))?;
+    let private = args.is_empty() && super::default_history(session, Path::new(chosen));
     if private && matches!(op, 'a' | 'w') {
         return Ok(());
     } // The private journal is written when a command finishes.
@@ -531,7 +583,7 @@ fn read_history_file(
     {
         return Ok(());
     }
-    let limit = session.history_limit("HISTSIZE", super::DEFAULT_HISTSIZE);
+    let limit = session.history_limit();
     let skip = if op == 'r' && private && meta.is_file() {
         let retained = bounded_journal(&mut file, meta.len(), limit).ok().flatten();
         file.seek(SeekFrom::Start(0))?;
@@ -593,10 +645,13 @@ fn read_history_file(
         reader.seek(SeekFrom::Start(skip))?;
     }
     let owner = session.shell_pid();
+    let after = (!private)
+        .then(|| super::JournalPosition::snapshot(session))
+        .flatten();
     let h = session.history_mut();
     let mut pending: Option<(String, i64)> = None;
     let mut previous = if skip > 0 {
-        h.pending.iter().rposition(|pending| !pending)
+        h.state.iter().rposition(|s| !s.pending)
     } else {
         None
     };
@@ -607,7 +662,7 @@ fn read_history_file(
             let i = local.partition_point(|span| span.end <= start);
             if local.get(i).is_some_and(|span| span.contains(&start)) {
                 if let Some((value, time)) = pending.take() {
-                    import_entry(h, value, time, limit);
+                    import_entry(h, value, time, limit, private, &after);
                 }
                 previous = None;
                 timestamp = None;
@@ -640,7 +695,7 @@ fn read_history_file(
             }
             if recognize && let Some(ts) = bash_timestamp(line) {
                 if let Some((value, time)) = pending.take() {
-                    import_entry(h, value, time, limit);
+                    import_entry(h, value, time, limit, private, &after);
                 }
                 previous = None;
                 timestamp = Some(ts);
@@ -680,12 +735,12 @@ fn read_history_file(
             if multiline && !private {
                 pending = Some((value, seconds));
             } else {
-                import_entry(h, value, seconds, limit);
+                import_entry(h, value, seconds, limit, private, &after);
             }
         }
     });
     if let Some((value, time)) = pending {
-        import_entry(h, value, time, limit);
+        import_entry(h, value, time, limit, private, &after);
     }
     h.trim_to(limit);
     if result.is_err() {
@@ -699,6 +754,7 @@ fn read_history_file(
         path,
         identity,
         len: marker_offset.unwrap_or(offset),
+        modified: (meta.mtime(), meta.mtime_nsec()),
     });
     result
 }
@@ -714,18 +770,37 @@ fn write_history_file(
         OpenOptions::new()
             .write(true)
             .create(true)
-            .append(op == 'a')
+            .append(matches!(op, 'a' | 'S'))
             .mode(0o600),
     )?;
     let meta = file.metadata()?;
     let h = session.history_mut();
+    let op = if op == 'S' {
+        if !meta.is_file()
+            || h.imported.as_ref().is_none_or(|seen| {
+                seen.identity != (meta.dev(), meta.ino())
+                    || seen.len != meta.len()
+                    || seen.modified != (meta.mtime(), meta.mtime_nsec())
+            })
+        {
+            'a'
+        } else {
+            'w'
+        }
+    } else {
+        op
+    };
     if op == 'w' && h.incomplete_files.contains(&(meta.dev(), meta.ino())) {
         return Err(error("refusing to overwrite incompletely read history"));
     }
     let first = if op == 'a' { h.written } else { 0 };
     let write = |target: &File| -> io::Result<()> {
         let mut output = io::BufWriter::new(target);
-        if op == 'a' && meta.is_file() && meta.len() > 0 && h.pending[first..].contains(&true) {
+        if op == 'a'
+            && meta.is_file()
+            && meta.len() > 0
+            && h.state[first..].iter().any(|s| s.pending)
+        {
             // Retain write-only and FIFO semantics on the primary descriptor.
             // Only a readable regular file needs this optional boundary check.
             let input = OpenOptions::new()
@@ -744,7 +819,7 @@ fn write_history_file(
             }
         }
         for i in first..h.lines.len() {
-            if op == 'a' && !h.pending[i] {
+            if op == 'a' && !h.state[i].pending {
                 continue;
             }
             let time = h.timestamps[i];
@@ -763,7 +838,7 @@ fn write_history_file(
         Some((new, 0))
     } else {
         write(&file)?;
-        if meta.is_file() && h.pending[first..].contains(&true) {
+        if meta.is_file() && h.state[first..].iter().any(|s| s.pending) {
             Some((file.metadata()?, meta.len()))
         } else {
             None
@@ -779,6 +854,7 @@ fn write_history_file(
                 path: path.to_owned(),
                 identity,
                 len: new.len(),
+                modified: (new.mtime(), new.mtime_nsec()),
             });
         } else if let Some((id, last)) = h.local_writes.last_mut()
             && *id == identity
@@ -789,8 +865,11 @@ fn write_history_file(
             h.local_writes.push((identity, start..new.len()));
         }
     }
-    h.pending[first..].fill(false);
+    for state in &mut h.state[first..] {
+        state.pending = false;
+    }
     h.written = h.lines.len();
+    h.lost_pending = false;
     Ok(())
 }
 
@@ -860,6 +939,13 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
     if session.posix && args.len() > if substitute { 1 } else { 2 } {
         return Err(error("too many arguments"));
     }
+    // GNU fc -s takes all leading substitutions and replays only the
+    // first event operand. In ordinary mode trailing operands are ignored.
+    let args = if substitute {
+        &args[..args.len().min(1)]
+    } else {
+        args
+    };
     let h = session.history.as_deref();
     let end = h.map_or(0, |h| h.current.unwrap_or(h.lines.len()));
     if end == 0 {
@@ -880,11 +966,18 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
                     if list {
                         Ok(h.lines.len() - 1)
                     } else {
-                        Err(error("invalid history specification"))
+                        Err(error(if substitute {
+                            "no command found"
+                        } else {
+                            "invalid history specification"
+                        }))
                     }
                 } else {
                     Ok(end - 1)
                 };
+            }
+            if n == i64::MAX {
+                return Ok(end - 1);
             }
             let index = (n as usize).checked_sub(h.base + 1);
             Ok(index
@@ -916,7 +1009,7 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
     for step in 0..=last - first {
         let i = if reverse { last - step } else { first + step };
         if list && numbers {
-            source.push_str(&(h.base + i + 1).to_string());
+            source.push_str(itoa::Buffer::new().format(h.base + i + 1));
         }
         if list {
             source.push_str(if session.posix { "\t" } else { "\t " });
@@ -953,17 +1046,23 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
         };
     }
     session.history_mut().discard_current();
+    let mut replayed = 0;
     if substitute || session.shopt.cmdhist {
         let entry = source.strip_suffix('\n').unwrap_or(&source);
         if !substitute && !session.shopt.lithist && entry.contains('\n') {
-            session.record_replay(&crate::parser::history_command(entry));
+            replayed += usize::from(session.record_replay(&crate::parser::history_command(entry)));
         } else {
-            session.record_replay(entry);
+            replayed += usize::from(session.record_replay(entry));
         }
     } else {
         for line in source.lines() {
-            session.record_replay(line);
+            replayed += usize::from(session.record_replay(line));
         }
+    }
+    if session.interactive && replayed != 0 {
+        let h = session.history_mut();
+        h.current = h.lines.len().checked_sub(1);
+        h.current_lines = replayed;
     }
     stderr_text!("{source}");
     Ok(crate::eval_text(session, &source, status))

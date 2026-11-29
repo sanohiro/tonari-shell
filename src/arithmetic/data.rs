@@ -111,6 +111,18 @@ fn element(
 
 fn value(name: &str, vars: &mut dyn Variables, depth: u16) -> Evaluation<Option<String>> {
     check_depth(depth)?;
+    if matches!(name, "?" | "$" | "!" | "-") {
+        return Ok(crate::execute::parameter(
+            vars.session(),
+            vars.parameter_status(),
+            name,
+        ));
+    }
+    if matches!(name, "*" | "@") {
+        let ifs = vars.session().ifs();
+        let separator = ifs.chars().next().map_or("", |c| &ifs[..c.len_utf8()]);
+        return Ok(Some(vars.session().positional.as_slice().join(separator)));
+    }
     if name == "#" {
         return Ok(Some(vars.session().positional.len().to_string()));
     }
@@ -191,7 +203,7 @@ fn resolved_word(mut word: Word, vars: &mut dyn Variables, depth: u16) -> Evalua
         Word::Expanded(parts) => parts,
         _ => return Err("invalid indirect array subscript".into()),
     };
-    for part in parts {
+    for part in parts.iter_mut() {
         let (text, quoted) = match part {
             Part::Text(_) | Part::Pattern(_) | Part::Unquoted(_) => continue,
             Part::BraceParameter(name) => (data_parameter(vars, name, depth + 1)?, false),
@@ -202,6 +214,7 @@ fn resolved_word(mut word: Word, vars: &mut dyn Variables, depth: u16) -> Evalua
                 check_empty,
                 word,
                 quoted,
+                supplied: _,
             } => {
                 let v = value(name, vars, depth + 1)?.filter(|s| !*check_empty || !s.is_empty());
                 let chosen = if (*op == Alternative::Default) == v.is_none() {

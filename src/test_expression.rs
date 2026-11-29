@@ -254,12 +254,14 @@ fn condition(expr: &Expr, session: &mut Session, status: u8) -> Result<bool, Flo
                 "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" => {
                     let right = operand(session, right, status)?;
                     trace(session, status, &[&left, op, &right]);
-                    let arith_error = |message| {
-                        diagnostic!("[[: {message}");
-                        Flow::Continue(1)
+                    let mut number = |source: &str| {
+                        arithmetic::conditional_operand(source, session).map_err(|e| {
+                            e.report("[[: ");
+                            e.flow(session)
+                        })
                     };
-                    let a = arithmetic::run(&left, session).map_err(arith_error)?;
-                    let b = arithmetic::run(&right, session).map_err(arith_error)?;
+                    let a = number(&left)?;
+                    let b = number(&right)?;
                     Ok(match op {
                         "-eq" => a == b,
                         "-ne" => a != b,
@@ -370,9 +372,12 @@ fn open_list(pattern: &str) -> Option<usize> {
     None
 }
 
-pub(crate) fn quote_regex(buffer: &mut String, mut text: &str) {
-    if let Some(start) = open_list(buffer) {
-        let before = buffer.len();
+pub(crate) fn quote_regex(buffer: &mut String, scan_from: &mut usize, mut text: &str) {
+    let before = buffer.len();
+    let mut pending_escape = None;
+    if let Some(at) = open_list(&buffer[*scan_from..]) {
+        let start = *scan_from + at;
+        *scan_from = start;
         buffer.push_str(text);
         let Some(close) = ere_list_end(&buffer.as_bytes()[start + 1..]) else {
             return;
@@ -380,6 +385,18 @@ pub(crate) fn quote_regex(buffer: &mut String, mut text: &str) {
         let end = start + close + 2;
         buffer.truncate(end);
         text = &text[end - before..];
+    } else if buffer
+        .as_bytes()
+        .iter()
+        .rev()
+        .take_while(|&&b| b == b'\\')
+        .count()
+        % 2
+        != 0
+    {
+        // A raw trailing escape can change whether the next quoted byte
+        // opens a bracket list. Revisit just that delimiter next time.
+        pending_escape = before.checked_sub(1);
     }
     for c in text.chars() {
         if "\\.[]{}()*+?^$|".contains(c) {
@@ -387,6 +404,7 @@ pub(crate) fn quote_regex(buffer: &mut String, mut text: &str) {
         }
         buffer.push(c);
     }
+    *scan_from = pending_escape.unwrap_or(buffer.len());
 }
 
 // Some POSIX regex implementations reject even the single-character
@@ -553,6 +571,7 @@ pub struct Compiled {
     regex: Result<Box<libc::regex_t>, String>,
     captures: usize,
     suffix_len: usize,
+    stack_reserve: usize,
 }
 
 impl Compiled {
@@ -561,6 +580,11 @@ impl Compiled {
         ignore_case: bool,
         locale: Option<std::rc::Rc<pattern::PatternLocale>>,
     ) -> Result<Self, ()> {
+        let (groups, branches) = regex_shape(&pattern);
+        // Native regex libraries can traverse a tree recursively. Shell call
+        // depth can change between compilation and a later cached match.
+        let stack_reserve = groups.saturating_add(branches).saturating_mul(256);
+        regex_stack_available(stack_reserve)?;
         let encoded = CString::new(pattern.as_str()).map_err(|_| ())?;
         let mut regex = Box::<libc::regex_t>::new_uninit();
         let flags = if ignore_case {
@@ -590,10 +614,11 @@ impl Compiled {
                     }
                 }),
                 captures: 0,
+                stack_reserve,
                 suffix_len: 0,
             });
         }
-        let captures = capture_count(&pattern) + 1;
+        let captures = groups + 1;
         let suffix_len = if ignore_case {
             0
         } else {
@@ -604,6 +629,7 @@ impl Compiled {
             locale,
             regex: Ok(unsafe { regex.assume_init() }),
             captures,
+            stack_reserve,
             suffix_len,
         })
     }
@@ -647,6 +673,7 @@ impl Compiled {
             large_matches = vec![empty; self.captures];
             &mut large_matches[..]
         };
+        regex_stack_available(self.stack_reserve)?;
         match unsafe {
             libc::regexec(
                 regex,
@@ -701,19 +728,47 @@ impl Drop for Compiled {
 
 // libc exposes regex_t as opaque on our targets. Count ERE capture groups
 // so trailing unmatched groups are still published as empty Bash array elements.
-fn capture_count(expression: &str) -> usize {
+fn regex_stack_available(reserve: usize) -> Result<(), ()> {
+    if reserve > 4096 {
+        let marker = 0u8;
+        if crate::stack_budget_exceeded_at(
+            std::ptr::from_ref(&marker).addr().saturating_sub(reserve),
+        ) {
+            diagnostic!("[[: regular expression exceeds available stack");
+            return Err(());
+        }
+    }
+    Ok(())
+}
+
+fn regex_shape(expression: &str) -> (usize, usize) {
     let mut bytes = expression.as_bytes();
     let mut groups = 0;
+    let mut branches = 0;
     while let Some((&byte, rest)) = bytes.split_first() {
         bytes = rest;
         match byte {
             b'\\' => bytes = bytes.get(1..).unwrap_or_default(),
             b'(' => groups += 1,
+            b'|' | b'+' | b'*' | b'?' | b'{' => branches += 1,
             b'[' => {
                 bytes = ere_list_end(bytes).map_or(&[][..], |end| &bytes[end + 1..]);
             }
             _ => {}
         }
     }
-    groups
+    (groups, branches)
+}
+
+#[cfg(test)]
+#[test]
+fn portable_ere_accepts_bracket_operands() {
+    for (source, literal) in [
+        ("[[.[.]]", r"\["),
+        ("[[.].]]", r"\]"),
+        ("[[=[=]]", r"\["),
+        ("[[=]=]]", r"\]"),
+    ] {
+        assert_eq!(portable_ere(source).as_deref(), Some(literal));
+    }
 }

@@ -150,7 +150,7 @@ macro_rules! set_options {
                 $( set_options!(@read self, flag, $($field).+ $(, $short)?); )+
                 match flag {
                     'i' => self.interactive,
-                    'c' => self.command_string,
+                    'c' => self.command_string_option || self.command_string,
                     's' => self.stdin_script,
                     _ => false,
                 }
@@ -340,6 +340,10 @@ impl Session {
     }
 
     pub(crate) fn apply_posix_mode(&mut self, enabled: bool) {
+        if !self.interactive {
+            crate::traps::shell_quit_mode(enabled);
+        }
+
         self.posix = enabled;
         self.shopt.shift_verbose = enabled;
         self.jobs.quiet = enabled && !self.interactive;
@@ -356,6 +360,9 @@ impl Session {
         use crate::editor::bindings::Keymap;
         if name == "noexec" && self.interactive {
             self.noexec = false;
+        }
+        if name == "monitor" {
+            self.jobs.inherited_monitor = false;
         }
         if name == "monitor" && enabled {
             self.jobs.init(self.interactive);
@@ -418,11 +425,19 @@ impl Session {
         if set { SET_OPTIONS } else { SHOPT_OPTIONS }
     }
 
+    fn find_option(name: &str, set: bool) -> Option<&'static OptionEntry> {
+        let options = Self::option_entries(set);
+        options
+            .binary_search_by_key(&name, |entry| entry.name)
+            .ok()
+            .map(|index| &options[index])
+    }
+
     pub(super) fn save_local_options(&mut self) {
         if let Some(index) = self.declaration_scope("-")
             && self.locals[index].set_options.is_none()
         {
-            self.locals[index].set_options = std::num::NonZeroU32::new(set_bits(self) | (1 << 31));
+            self.locals[index].set_options = Some(set_bits(self));
         }
     }
 
@@ -447,9 +462,7 @@ impl Session {
     }
 
     pub(crate) fn set_option_enabled(&self, name: &str) -> bool {
-        SET_OPTIONS
-            .binary_search_by_key(&name, |entry| entry.name)
-            .is_ok_and(|i| (SET_OPTIONS[i].read)(self))
+        Self::find_option(name, true).is_some_and(|entry| (entry.read)(self))
     }
 
     pub(super) fn option_list(&self, set: bool) -> String {
@@ -477,10 +490,8 @@ impl Session {
             if let Some(list) = list {
                 for name in list.split(':') {
                     if !set
-                        && let Some(level) = SHOPT_OPTIONS
-                            .iter()
-                            .find(|entry| entry.name == name)
-                            .and_then(|entry| entry.compat)
+                        && let Some(level) =
+                            Self::find_option(name, false).and_then(|entry| entry.compat)
                     {
                         self.toggle_compat(level, true);
                     } else if let Some(value) = self.option_value(name, set) {
@@ -488,6 +499,8 @@ impl Session {
                         if set {
                             self.option_changed(name, true);
                         }
+                    } else if set && !name.is_empty() {
+                        diagnostic!("{name}: invalid option name");
                     }
                 }
                 let var = self.declared_variable(variable, false).unwrap();
@@ -497,10 +510,7 @@ impl Session {
     }
 
     pub(super) fn option_value(&mut self, name: &str, set: bool) -> Option<&mut bool> {
-        Self::option_entries(set)
-            .iter()
-            .find(|entry| entry.name == name)
-            .and_then(|entry| entry.write.map(|write| write(self)))
+        Self::find_option(name, set).and_then(|entry| entry.write.map(|write| write(self)))
     }
 
     pub fn shopt(&mut self, args: &[String]) -> u8 {
@@ -529,13 +539,10 @@ impl Session {
         let mut status = 0;
         let mut out: Option<std::io::BufWriter<_>> = None;
         let all = names.is_empty();
-        let known = if set { SET_OPTIONS } else { SHOPT_OPTIONS };
-        let requested = names.iter().map(|name| {
-            known
-                .binary_search_by_key(&name.as_str(), |entry| entry.name)
-                .map(|i| &known[i])
-                .map_err(|_| name)
-        });
+        let known = Self::option_entries(set);
+        let requested = names
+            .iter()
+            .map(|name| Self::find_option(name, set).ok_or(name));
         let listed = if all { known } else { &[] };
         for entry in listed.iter().map(Ok).chain(requested) {
             let entry = match entry {
@@ -664,7 +671,11 @@ impl Session {
                     let var = if let Some(var) = stored.filter(|v| !v.dynamic) {
                         var
                     } else {
-                        snapshot = self.declared_variable(name, false).unwrap();
+                        let Some(value) = self.declared_variable(name, false) else {
+                            // PIPESTATUS has no declaration before the first command completes.
+                            continue;
+                        };
+                        snapshot = value;
                         &snapshot
                     };
                     if !var.array_assigned
@@ -705,6 +716,8 @@ impl Session {
             }
             for flag in rest.chars() {
                 if flag == 'o' {
+                    // In the validation pass Bash consumes an empty operand or
+                    // a lone sign here, so a later invalid short flag still fails.
                     flags.next_if(|name| !name.starts_with(['-', '+']) || name.len() == 1);
                 } else if Self::short_option_name(flag).is_none() {
                     diagnostic!("set: {prefix}{flag}: invalid option");
@@ -771,6 +784,7 @@ impl Session {
                         }
                     }
                     'm' => {
+                        self.jobs.inherited_monitor = false;
                         self.jobs.monitor = enable;
                         self.option_changed("monitor", enable);
                     }
@@ -793,6 +807,13 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn option_names_are_strictly_sorted() {
+        for entries in [super::SET_OPTIONS, super::SHOPT_OPTIONS] {
+            assert!(entries.windows(2).all(|pair| pair[0].name < pair[1].name));
+        }
+    }
+
     use super::Session;
 
     fn options(s: &str) -> Vec<String> {

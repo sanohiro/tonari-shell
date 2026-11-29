@@ -53,7 +53,7 @@ pub(crate) fn after_fork(session: &mut Session) {
 }
 
 pub(crate) fn refresh(session: &mut Session) {
-    session.jobs.poll();
+    session.jobs.poll_changes(&mut session.traps);
     for i in (0..session.coprocesses.len()).rev() {
         if !session.jobs.has_live_pid(session.coprocesses[i].pid) {
             let job = session.coprocesses.remove(i);
@@ -78,6 +78,8 @@ pub(crate) fn launch(
     body: Command,
     status: u8,
 ) -> io::Result<Flow> {
+    // The PID variable uses the name written after coproc. Only its descriptor
+    // array follows a nameref. This keeps the PID name stable across launches.
     let pid_name = format!("{name}_PID");
     let name = match session
         .indexed_receiver(&name, true)
@@ -99,6 +101,13 @@ pub(crate) fn launch(
             super::fd::duplicate_except(fd.as_raw_fd(), super::fd::SHELL_FD_MIN, |_| false)
         })
         .map(Into::into)
+        .or_else(|error| {
+            if fd.as_raw_fd() >= 3 {
+                Ok(fd)
+            } else {
+                Err(error)
+            }
+        })
     };
     let reader = high(reader)?;
     let writer = high(writer)?;

@@ -11,7 +11,7 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
     if args.first().is_some_and(|s| s == "-l" || s == "-L") {
         let mut out = crate::builtins::stdout_for("kill");
         let mut status = 0;
-        if args.len() == 1 {
+        if args.len() == 1 || args.get(1).is_some_and(|a| a == "-1") {
             if posix {
                 static NAMES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
                     let mut text = String::new();
@@ -36,7 +36,7 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
                         .find(|s| i64::from(s.1) == number)
                         .map(|(name, _)| writeln!(out, "{name}"))
                 } else {
-                    number(arg).map(|n| writeln!(out, "{n}"))
+                    crate::traps::listed_number(arg).map(|n| writeln!(out, "{n}"))
                 };
                 let Some(result) = result else {
                     // stderr is unbuffered. Submit the whole diagnostic in one write.
@@ -102,6 +102,16 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
                 continue;
             };
             let terminate = matches!(sig, libc::SIGTERM | libc::SIGHUP);
+            if !job.active() && !job.stopped() {
+                if let Some(group) = job.group {
+                    diagnostic!(
+                        "kill: ({group}) - {}",
+                        crate::builtins::os_message(&io::Error::from_raw_os_error(libc::ESRCH))
+                    );
+                    status = 1;
+                }
+                continue;
+            }
             let mut sent = false;
             if let Some(group) = job.group {
                 sent = send(-group);
@@ -158,11 +168,19 @@ impl<'a> WaitOptions<'a> {
                     'n' => options.next = true,
                     'f' => options.force = true,
                     'p' => {
-                        options.variable =
-                            Some(crate::builtins::flags::value(flags.as_str(), &mut args)?);
+                        let Some(variable) =
+                            crate::builtins::flags::value(flags.as_str(), &mut args)
+                        else {
+                            diagnostic!("wait: -p: option requires an argument");
+                            return None;
+                        };
+                        options.variable = Some(variable);
                         break;
                     }
-                    _ => return None,
+                    _ => {
+                        diagnostic!("wait: -{flag}: invalid option");
+                        return None;
+                    }
                 }
             }
         }
@@ -178,6 +196,10 @@ fn wait_builtin(args: &[String], session: &mut Session) -> u8 {
     if let Some(name) = options.variable {
         if !session.valid_builtin_target(name) {
             diagnostic!("wait: {name}: not a valid identifier");
+            return 1;
+        }
+        if session.readonly(name) {
+            diagnostic!("wait: {name}: cannot unset: readonly variable");
             return 1;
         }
         if session.unset_builtin_target(name) != 0 {
@@ -208,15 +230,18 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
         if let Some(index) = jobs.select(spec, pid) {
             selected.push(jobs.table[index].id);
         } else if let Some(pid) = pid
-            && let Some(&(_, code)) = jobs.finished.iter().rev().find(|(p, _)| *p == pid)
-        {
-            return (code, Some(pid));
-        } else if let Some(pid) = pid
             && session.substitutions.knows(pid)
         {
             substitutions.push(pid);
         } else {
-            report_missing("wait", spec, jobs.table.iter());
+            if pid.is_some() {
+                diagnostic!("wait: `{spec}': not a pid or valid job spec");
+            } else if spec.starts_with('%') {
+                report_missing("wait", spec, jobs.table.iter());
+            } else {
+                diagnostic!("wait: warning: {spec}: job specification requires leading `%'");
+                diagnostic!("wait: `{spec}': not a pid or valid job spec");
+            }
         }
     }
     selected.sort_unstable();
@@ -287,7 +312,7 @@ fn report_waited(job: &Job, pid: Option<pid_t>, interactive: bool, posix: bool, 
 }
 
 fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<pid_t>) {
-    let force = force || !session.jobs.monitor;
+    let force = force || !session.jobs.controlling();
     let Ok(mask) = crate::traps::WaitMask::new(&session.traps) else {
         return (1, None);
     };
@@ -314,8 +339,17 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             (None, None)
         };
         for job in &mut jobs.table {
+            let done_at_entry = !job.active() && !job.stopped();
             match job.wait(mask.as_ref(), force, false) {
                 Ok(Some(code)) => return (code, None),
+                Ok(None) if job.stopped() => {
+                    diagnostic!(
+                        "wait: warning: job {}[{}] stopped",
+                        job.id,
+                        job.last_pid().unwrap_or(0)
+                    );
+                }
+                Ok(None) if done_at_entry && session.command_string && !session.interactive => {}
                 Ok(None) => report_waited(
                     job,
                     None,
@@ -350,6 +384,9 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             .filter(|&pid| pid > 0);
         if let Some(i) = jobs.select(spec, number) {
             let job = &mut jobs.table[i];
+            if job.stopped() && !force {
+                diagnostic!("warning: wait_for_job: job {} is stopped", job.id);
+            }
             result = match job.wait(mask.as_ref(), force, false) {
                 Ok(Some(code)) => return (code, None),
                 Ok(None) => (job.status(), number.or_else(|| job.last_pid())),
@@ -411,10 +448,24 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
     result
 }
 
-pub(super) fn marked_jobs<'a>(jobs: impl Iterator<Item = &'a Job>) -> (Option<u32>, Option<u32>) {
+pub(super) fn marked_jobs<'a>(
+    jobs: impl Iterator<Item = &'a Job> + Clone,
+) -> (Option<u32>, Option<u32>) {
+    // When a stopped job terminates, reset the markers to jobs that survived
+    // its reap cycle. A surviving job keeps its marker until the next reset.
+    let reset = jobs
+        .clone()
+        .filter(|job| job.was_stopped)
+        .filter_map(|job| job.completed_at)
+        .max();
     let mut current = None;
     let mut previous = None;
-    for job in jobs.filter(|job| !job.foreground_notice) {
+    for job in jobs.filter(|job| {
+        !job.foreground_notice
+            && job
+                .completed_at
+                .is_none_or(|completed| Some(completed) > reset)
+    }) {
         let rank = Some((job.stopped_at, job.id));
         if rank > current {
             previous = current;
@@ -459,10 +510,10 @@ pub(super) fn job_matches(name: &str, spec: &str) -> bool {
 pub(super) fn report_missing<'a>(command: &str, spec: &str, jobs: impl Iterator<Item = &'a Job>) {
     let name = spec.strip_prefix('%').unwrap_or(spec);
     if !name.is_empty() && jobs.filter(|j| job_matches(&j.name, name)).nth(1).is_some() {
-        diagnostic!("{command}: {name}: ambiguous job spec");
-    } else {
-        diagnostic!("{command}: {spec}: no such job");
+        let pattern = name.strip_prefix('?').unwrap_or(name);
+        diagnostic!("{command}: {pattern}: ambiguous job spec");
     }
+    diagnostic!("{command}: {spec}: no such job");
 }
 
 pub(super) fn list_position(
@@ -475,10 +526,10 @@ pub(super) fn list_position(
     }
     let mut all = jobs.all_jobs();
     let spec = spec.strip_prefix('%').unwrap_or(spec);
-    let id = match spec {
-        "" | "+" | "%" => markers.0,
-        "-" => markers.1,
-        s => s.parse::<u32>().ok(),
+    let id = match spec.as_bytes().first() {
+        None | Some(b'+' | b'%') => markers.0,
+        Some(b'-') => markers.1,
+        _ => spec.parse::<u32>().ok(),
     };
     if let Some(id) = id {
         return all.position(|j| j.id == id);
@@ -486,6 +537,12 @@ pub(super) fn list_position(
     let mut matches = all.enumerate().filter(|(_, j)| job_matches(&j.name, spec));
     let (index, _) = matches.next()?;
     matches.next().is_none().then_some(index)
+}
+
+fn warn_job_prefix(command: &str, spec: &str) {
+    if !spec.starts_with('%') {
+        diagnostic!("{command}: warning: {spec}: job specification requires leading `%'");
+    }
 }
 
 fn list(jobs: &mut Jobs, args: &[String], posix: bool) -> u8 {
@@ -519,6 +576,7 @@ pub(super) fn list_to(jobs: &mut Jobs, args: &[String], posix: bool, out: &mut d
     };
     let mut selected = Vec::new();
     for spec in args {
+        warn_job_prefix("jobs", spec);
         if let Some(index) = list_position(jobs, spec, markers) {
             selected.push(index);
         } else {
@@ -609,7 +667,7 @@ pub fn dispatch(words: &[String], session: &mut Session, last: u8) -> crate::Flo
         if words.clone().next().is_some_and(|s| s == "--") {
             words.next();
         }
-        session.jobs.poll();
+        session.jobs.poll_changes(&mut session.traps);
         let all = || session.jobs.all_jobs();
         let markers = marked_jobs(all());
         let command = crate::parser::SimpleCommand {
@@ -647,13 +705,13 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
         return wait_builtin(&words[1..], session);
     }
     let jobs = &mut session.jobs;
-    jobs.poll();
+    jobs.poll_changes(&mut session.traps);
     match words[0].as_str() {
         "kill" => kill(jobs, &words[1..], session.posix),
         "jobs" => list(jobs, &words[1..], session.posix),
         "disown" => jobs.disown(&words[1..]),
         "bg" => {
-            if !jobs.monitor {
+            if !jobs.controlling() {
                 diagnostic!("bg: no job control");
                 return 1;
             }
@@ -669,8 +727,13 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
                 .map(String::as_str)
                 .chain(operands.is_empty().then_some("%+"))
             {
+                warn_job_prefix("bg", spec);
                 let Some(i) = jobs.select_job(spec) else {
-                    report_missing("bg", spec, jobs.table.iter());
+                    if operands.is_empty() {
+                        diagnostic!("bg: current: no such job");
+                    } else {
+                        report_missing("bg", spec, jobs.table.iter());
+                    }
                     status = 1;
                     continue;
                 };
@@ -703,7 +766,7 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
             if out.flush().is_err() { 1 } else { status }
         }
         name => {
-            if !jobs.monitor {
+            if !jobs.controlling() {
                 diagnostic!("{name}: no job control");
                 return 1;
             }
@@ -712,6 +775,7 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
                 args = &args[1..];
             }
             let spec = args.first().map_or("%+", String::as_str);
+            warn_job_prefix(name, spec);
             let Some(i) = jobs.select_job(spec) else {
                 if args.is_empty() {
                     diagnostic!("{name}: current: no such job");

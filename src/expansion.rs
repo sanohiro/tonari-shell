@@ -16,10 +16,20 @@ enum Recovery {
 pub struct Error {
     message: std::borrow::Cow<'static, str>,
     recovery: Recovery,
+    variable_diagnostic: bool,
     pub status: u8,
 }
 
 impl Error {
+    pub(crate) fn redirect_operand(self, label: Option<&str>) -> Self {
+        if self.message == "ambiguous redirect"
+            && let Some(label) = label
+        {
+            return self.in_expression(label);
+        }
+        self
+    }
+
     pub(crate) fn in_expression(mut self, text: &str) -> Self {
         self.message = format!("{text}: {}", self.message).into();
         self
@@ -28,6 +38,7 @@ impl Error {
     pub fn fatal(message: impl Into<std::borrow::Cow<'static, str>>, status: u8) -> Self {
         Self {
             message: message.into(),
+            variable_diagnostic: false,
             recovery: Recovery::Exit,
             status,
         }
@@ -36,6 +47,7 @@ impl Error {
     pub fn discard(message: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         Self {
             message: message.into(),
+            variable_diagnostic: false,
             recovery: Recovery::Input,
             status: 1,
         }
@@ -44,6 +56,7 @@ impl Error {
     pub fn discard_line(message: &'static str) -> Self {
         Self {
             message: message.into(),
+            variable_diagnostic: false,
             recovery: Recovery::Line,
             status: 1,
         }
@@ -63,8 +76,22 @@ impl Error {
                 | crate::Flow::Break(_, n) => n,
                 _ => 0,
             },
+            variable_diagnostic: false,
             recovery: Recovery::Control(flow),
         }
+    }
+
+    pub(crate) fn variable_diagnostic(mut self) -> Self {
+        self.variable_diagnostic = true;
+        self
+    }
+
+    pub(crate) fn report_arithmetic(&self, context: &str) {
+        self.report(if self.variable_diagnostic {
+            ""
+        } else {
+            context
+        });
     }
 
     pub(crate) fn report(&self, context: &str) {
@@ -97,6 +124,7 @@ impl From<&'static str> for Error {
     fn from(message: &'static str) -> Self {
         Self {
             message: message.into(),
+            variable_diagnostic: false,
             recovery: Recovery::Command,
             status: 1,
         }
@@ -173,6 +201,23 @@ impl<'a> Expansion<'a> {
     }
 
     pub fn lookup(&self, name: &str) -> Option<String> {
+        if !self.persistent && !self.assignments.is_empty() {
+            // A temporary scalar has a single element at index zero even
+            // when it shadows an array. All-element reads use this key list.
+            if let Some(base) = name.strip_prefix(crate::word::ARRAY_INDEXES_PREFIX)
+                && self.shadows(base)
+            {
+                return Some("0".into());
+            }
+            if let Some((base, index)) = crate::session::array::subscript(name)
+                && self.shadows(base)
+            {
+                return match index {
+                    "0" | "-1" => self.lookup(base),
+                    _ => None,
+                };
+            }
+        }
         self.assignments
             .iter()
             .rev()
@@ -182,12 +227,7 @@ impl<'a> Expansion<'a> {
     }
 
     pub(crate) fn ifs_separator(&self) -> std::borrow::Cow<'_, str> {
-        let ifs = self
-            .assignments
-            .iter()
-            .rev()
-            .find(|(key, _)| key == "IFS")
-            .map_or_else(|| self.session.ifs(), |(_, value)| value.as_str().into());
+        let ifs = self.session.ifs();
         let end = ifs.chars().next().map_or(0, char::len_utf8);
         match ifs {
             std::borrow::Cow::Borrowed(value) => (&value[..end]).into(),
@@ -200,6 +240,17 @@ impl<'a> Expansion<'a> {
 
     pub(crate) fn has_pending_assignments(&self) -> bool {
         !self.assignments.is_empty()
+    }
+
+    pub(crate) fn temporary_scalar(&self, name: &str) -> Option<&str> {
+        if self.persistent {
+            return None;
+        }
+        self.assignments
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
     }
 
     pub(super) fn shadows(&self, name: &str) -> bool {
@@ -241,12 +292,25 @@ impl<'a> Expansion<'a> {
         }
         let stored = name != resolved && !name.contains('[');
         let base = base.to_owned();
+        let bad_index = || {
+            diagnostic!("{base}: bad array subscript");
+            Error::discard(format!("{resolved}: bad array subscript"))
+        };
         Ok(Some(if self.session.is_associative(&base) {
             let key = if stored {
-                arithmetic::data_key(expr, self)?
+                arithmetic::data_key(expr, self).map_err(|e| {
+                    if e == "bad array subscript" {
+                        bad_index()
+                    } else {
+                        e.into()
+                    }
+                })?
             } else {
-                self.key(expr)?
+                self.expanded_key(expr)?
             };
+            if key.is_empty() {
+                return Err(bad_index());
+            }
             AssignmentElement::Key(base, key)
         } else {
             let n = if stored {
@@ -254,7 +318,10 @@ impl<'a> Expansion<'a> {
             } else {
                 self.arithmetic(expr)?
             };
-            let index = self.session.relative_index(&base, n)?;
+            let index = self
+                .session
+                .relative_index(&base, n)
+                .map_err(|_| bad_index())?;
             AssignmentElement::Index(base, index)
         }))
     }
@@ -321,6 +388,20 @@ impl<'a> Expansion<'a> {
             crate::subshell::current_substitution(self.session, body, last, reply)?;
         self.captured.set(Some(status));
         Ok(text)
+    }
+
+    pub(crate) fn capture_substitution(
+        &mut self,
+        body: &crate::parser::SubstitutionBody,
+    ) -> Result<String, Error> {
+        match body.resolve(self.session) {
+            Ok(program) => Ok(self.capture(&program)?),
+            Err(error) => {
+                error.report("command substitution: ");
+                self.captured.set(Some(2));
+                Ok(String::new())
+            }
+        }
     }
 
     pub fn capture(&mut self, body: &[Statement]) -> Result<String, &'static str> {
@@ -415,7 +496,8 @@ impl<'a> Expansion<'a> {
             return Ok(ArrayItems::Associative(items, error));
         }
         let mut items = Vec::with_capacity(parts.words.len());
-        for (index, word) in parts.indexed_words() {
+        for item in parts.indexed_words() {
+            let (index, word) = item?;
             if let Some(crate::parser::Subscript { index, append }) = index {
                 // Shell expansions in a subscript precede its RHS, but arithmetic
                 // in the resulting text runs when the initialized array is written.
@@ -445,7 +527,9 @@ impl<'a> Expansion<'a> {
             && !rest.contains(['$', '`', '"', '\'', '\\'])
             && let Some(mut home) = self.lookup("HOME")
         {
-            home.push('/');
+            if !self.session.posix || !home.ends_with('/') {
+                home.push('/');
+            }
             home.push_str(rest);
             return Ok(home);
         }
@@ -571,7 +655,12 @@ impl<'a> Expansion<'a> {
             })
             && let Word::Expanded(parts) = word
         {
-            return crate::word::brace::append_fields(parts, self, glob, fields);
+            return crate::word::brace::append_fields(
+                parts.into_iter().collect(),
+                self,
+                glob,
+                fields,
+            );
         }
         self.append_resolved_fields(word, glob, fields)
     }
@@ -621,6 +710,22 @@ impl<'a> Expansion<'a> {
     }
 
     pub fn scalar(&mut self, mut word: Word) -> Result<String, Error> {
+        if let Word::Expanded(parts) = &word {
+            let parts = match parts.as_slice() {
+                [crate::word::Part::Text(prefix), tail @ ..] if prefix.is_empty() => tail,
+                parts => parts,
+            };
+            if let [crate::word::Part::Parameter { name, quoted: true }] = parts
+                && let Some((base, true, false)) = crate::word::array_elements_name(name)
+                && !self.session.nounset
+                && !crate::stack_budget_exceeded()
+                && !self.shadows(base)
+                && (!self.has_pending_assignments() || !self.session.is_nameref(base))
+                && let Some(joined) = self.session.join_array(base, " ")
+            {
+                return Ok(joined);
+            }
+        }
         word.resolve(self)?;
         Ok(word.scalar(
             &|name| self.lookup(name),
@@ -653,6 +758,9 @@ impl<'a> Expansion<'a> {
 }
 
 impl Variables for Expansion<'_> {
+    fn parameter_status(&self) -> u8 {
+        self.status()
+    }
     fn session(&self) -> &Session {
         self.session
     }

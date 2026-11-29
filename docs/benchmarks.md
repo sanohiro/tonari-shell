@@ -1,6 +1,78 @@
 # Startup and execution / 起動と実行性能
 
+<a id="third-review"></a>
+
+## Third external review / 第3回外部レビュー
+
+These medians include shell startup, completion of the script and process exit. Each sample checked the observable result in an isolated HOME. The base was `ee9287c`. The Apple M1 run used nine interleaved measurements per executable after warm-up; the Ubuntu 24.04 x86-64 job used five. Both used GNU Bash 5.3.20. The Linux measurements below are from `7613077` on a Xeon 6975P-C. The state suite completed on that runner; a later, separate language check reported a locale difference. [Run and artifacts](https://github.com/sanohiro/tonari-shell/actions/runs/46224311809)
+
+| Workload | Machine | Base (ms) | Changed (ms) | Bash (ms) |
+|---|---|---:|---:|---:|
+| Integer indexed append ×2,000 | M1 | 38.564 | 5.675 | 12.533 |
+| Lowercase indexed append ×2,000 | M1 | 38.171 | 5.063 | 12.173 |
+| Integer associative append ×2,000 | M1 | 82.153 | 5.787 | 13.240 |
+| Integer indexed append ×2,000 | Xeon | 110.274 | 2.136 | 4.206 |
+| Lowercase indexed append ×2,000 | Xeon | 108.531 | 1.643 | 3.918 |
+| Integer associative append ×2,000 | Xeon | 231.596 | 2.662 | 4.865 |
+
+The Linux base took 14.944, 57.707 and 231.596 ms for 500, 1,000 and 2,000 associative appends. The changed path took 0.832, 1.446 and 2.662 ms. Keeping an extra shared owner during numeric append previously forced the entire table to be copied before insertion. A different workload populated 800 shell variables and ran 100 command substitutions assigning a literal index with printf. On M1 this took 7.753, 4.940 and 85.431 ms for the base, changed shell and Bash. In the corresponding 800-variable creation control the medians were 4.639, 4.617 and 10.949 ms; the change in that control is within timing variation.
+
+配列へ500、1,000、2,000回と追記し、要素数を毎回検証した。変更前の連想配列では追記のたびに既存の表を複製していた。通常の変数作成だけを測った対照では明確な改善を確認できず、高速化の件数には含めていない。再実行は `python3 tests/review_r3_state.py CURRENT BASH --before BASE --runs 9`。[State cases](../tests/review_r3_state.py) · [Language measurements](review-r3-language.md) · [Interactive measurements](review-r3-editor.md) · [Runtime measurements](review-r3-runtime.md)
+
 Native measurements for the whole-shell review of `1754509` cover startup, editing, parsing, expansion and process control. 入力の裾の遅延と Bash との比較は全体監査にまとめた。 [Whole-shell review / 全体監査](whole-shell-audit.md)
+
+### Whole-shell measurements on the review branch / 全体の再計測
+
+The five whole-shell suites (startup, keys, editor, language and process control) completed on both native targets at `0b3f79b`. The table compares that revision with `ee9287c` and GNU Bash 5.3.20 on the same runner. PTY latency ends when the edited text and caret are visible. Startup and process times are medians. [Whole-shell artifacts](https://github.com/sanohiro/tonari-shell/actions/runs/46227046129) · [Review and completion at 6823d92](https://github.com/sanohiro/tonari-shell/actions/runs/46228298045)
+
+| Operation 操作 (ms) | Runner | Previous | Changed | GNU Bash |
+|---|---|---:|---:|---:|
+| Single key, p99 | macOS arm64 | 1.500 | 0.862 | 0.390 |
+| Single key, p99 | Linux x86-64 | 0.076 | 0.066 | 0.092 |
+| Insert in the middle, p99 | macOS arm64 | 0.646 | 0.350 | 0.442 |
+| Insert in the middle, p99 | Linux x86-64 | 0.275 | 0.088 | 0.216 |
+| Clean interactive startup to prompt | macOS arm64 | 3.857 | 3.904 | 10.505 |
+| Clean interactive startup to prompt | Linux x86-64 | 0.403 | 0.427 | 0.921 |
+| 32 external commands | macOS arm64 | 38.188 | 36.503 | 55.168 |
+| 32 external commands | Linux x86-64 | 12.128 | 12.279 | 16.623 |
+
+Linux took 12.781 ms for the corresponding native spawn/wait control. Hosted macOS showed substantial tail variation with all three binaries. For example, the medians for a single visible keystroke were 0.144, 0.147 and 0.147 ms. The hosted macOS result still exceeds the Bash p99. The physical M1 long-line measurements below have a different workload and sample population.
+
+ネイティブの両OSで各5系統を完走した。行中挿入は両OSで改善した。ホスト型macOSでは、単独キーの中央値は3本とも約0.15 msで、p99はBashの方が短い。Linuxの32連続起動はBashの74%で、対応するOS対照の12.781 msに近い。初回プロンプト、初回コマンド、単一CPUでの表示、キャッシュ更新後の補完は各成果物で確認できる。
+
+On the physical M1, a Time Profiler control sourced a regular file with 2,048 unmatched literal case arms and a matching final arm 64 times. It yielded 50 samples on the base and 47 on the release at `6823d92`. This small difference does not establish a CPU gain for that regular-file workload. A separate System Trace on 48 two-stage pipelines recorded 48 pipe calls, 96 posix_spawn calls and 96 wait4 calls in the parent. Wait4 accounted for 81.9 ms of cumulative traced duration, including 10.3 ms on CPU. Profiling adds overhead. For uninstrumented timings see the process-control rows above. The Linux UTF-8 append-and-length control retired 65.55 million instructions on the base and 63.94 million on the reviewed branch. [Linux perf counters](https://github.com/sanohiro/tonari-shell/actions/runs/46228126154)
+
+M1実機で通常ファイルから読む `case` とパイプ由来の入力を区別した。前者のCPUサンプルは50対47で明確な差は出なかった。別計測の48組のパイプでは親が子96個を起動しており、wait4の累積81.9 msのうちCPU実行は10.3 msだった。待機時間をシェルがCPUで実行した処理時間として数えていない。
+
+### Ctrl-R across 128 history imports / 128 回の履歴取り込みをまたぐ検索
+
+On 2026-11-29, native arm64 `cargo build --release` executables on an Apple M1 running macOS 27.2.1 searched for the oldest command after 128 alternating local commands and plain-file imports. The timer runs from the Ctrl-R input packet through a binding that prints the selected line. Each sample uses a fresh PTY and home. Three warmups precede 21 rotated samples. `python3 tests/review_r3_editor.py CURRENT BASH --previous FIRST --timing 21` includes this case as `journal-search-order`.
+
+| Shell | Median ms | p95 ms | Range ms |
+|---|---:|---:|---:|
+| First ordered merge | 0.224 | 0.518 | 0.185–1.811 |
+| Ordered merge scanning across nonmatching imports | 0.176 | 0.398 | 0.127–0.540 |
+| GNU Bash 5.3.20 | 0.338 | 0.690 | 0.293–0.755 |
+
+The first implementation searched a separate journal interval at every imported row. The revision searches one contiguous interval when none of the imported rows match. An earlier 21-sample run gave medians of 0.177 / 0.117 / 0.287 ms. Concurrent build activity increased variation in the final run.
+
+Apple M1 の実機で、128 回の通常履歴取り込みとローカル入力のあと、最も古いコマンドを Ctrl-R で検索した。監査用バインドが選択行を出力するまでを計測した。取り込んだ行に一致がなければ共有ジャーナルの区間をまとめて検索できる。各回の HOME と PTY を分け、3 回の暖機後に順番を変えて 21 回計測した。最終計測では並行ビルドによりばらつきが大きかった。[回帰試験と計測](../tests/review_r3_editor.py)
+
+## Editing a long visible line / 長い行の編集
+
+On M1, 25 rotated PTY samples started with a 16 KiB pasted line. The timer stopped at the visible edit marker. A binding then checked the complete buffer. Values are median / p95 milliseconds.
+
+| Operation | Before ASCII viewport change | After | GNU Bash 5.3.20 |
+|---|---:|---:|---:|
+| Insert near the beginning | 0.209 / 0.222 | 0.133 / 0.150 | 0.883 / 0.932 |
+| Delete near the beginning | 0.275 / 0.406 | 0.169 / 0.189 | 0.893 / 0.941 |
+| Home followed by insertion | 0.114 / 0.137 | 0.064 / 0.084 | 0.455 / 0.466 |
+
+端末が表示できる範囲に限って印字可能な ASCII と隣接境界を検査する。複合文字を含む場合は既存の書記素処理に戻る。計測は目的の文字が PTY に現れるまでで、物理ディスプレイの描画時間は含まない。[Editing driver](../tools/bench_editing.py)
+
+On the same M1, forward history search from a recalled entry now compiles the query once and resumes at the previous occurrence on repeated keys. For a single search over 1,000 / 2,000 / 4,000 entries, the first working implementation took 0.177 / 0.195 / 0.299 ms. A reusable substring finder took 0.110 / 0.147 / 0.225 ms and Bash took 0.066 / 0.123 / 0.168 ms. The previous release did not implement this operation. Repeating search through 64 / 128 / 256 matching rows, separated by 24 unrelated rows each, took 4.34 / 13.83 / 47.49 ms before caching the selected position and 4.39 / 8.47 / 17.23 ms after. Bash took 1.12 / 2.17 / 4.28 ms. The 256-match single-key p95 was 0.334 / 0.081 / 0.020 ms respectively.
+
+前方検索の連打で、それまでに通過した行を毎回検索する処理を取り除いた。256 回の合計と一打の p95 は改善し、Bash との速度差は残った。既に表示できる一致行の目印を PTY で読み取り、次のキーを送る方法で計測した。[Forward search checks](../tests/review_r3_editor.py)
 
 ## Copying an existing scalar / 既存スカラーへの代入
 

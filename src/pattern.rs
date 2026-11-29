@@ -87,6 +87,9 @@ pub(crate) fn parameter_locale(
     session: &crate::Session,
     pattern: &str,
 ) -> Option<(LocaleGuard, std::rc::Rc<PatternLocale>)> {
+    if pattern.contains('[') && !session.shopt.globasciiranges {
+        sync_ranges(session);
+    }
     if !pattern.contains(['[', '?']) || !session.pattern_locale_overridden() {
         return None;
     }
@@ -171,14 +174,6 @@ impl<T: AsRef<str>> Matcher<T> {
         if unfinished_star_escape(text) {
             return Self::Invalid;
         }
-        if !pathname && trailing_escape(text) {
-            if !text[..text.len() - 1].contains(['*', '?', '[', '\\']) {
-                return Self::Literal(pattern);
-            }
-            let mut quoted = text.to_owned();
-            quoted.push('\\');
-            return CString::new(quoted).map_or(Self::Invalid, Self::Native);
-        }
         if let Some(list) = text.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
             && !list.is_empty()
             && list.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -196,6 +191,14 @@ impl<T: AsRef<str>> Matcher<T> {
                 .map_or(Self::Invalid, |compiled| {
                     Self::Bracket(Box::new(compiled), pattern)
                 });
+        }
+        if !pathname && trailing_escape(text) {
+            if !text[..text.len() - 1].contains(['*', '?', '[', '\\']) {
+                return Self::Literal(pattern);
+            }
+            let mut quoted = text.to_owned();
+            quoted.push('\\');
+            return CString::new(quoted).map_or(Self::Invalid, Self::Native);
         }
         CString::new(text).map_or(Self::Invalid, Self::Native)
     }
@@ -415,11 +418,34 @@ pub fn matches(value: &str, pattern: &str) -> bool {
     Matcher::new(pattern).matches(value)
 }
 
+// The filter and locale are fixed for one string operation. Repeated ASCII
+// characters need only one match each, including locale-sensitive classes.
+pub(crate) fn cache_character_filter(
+    enabled: bool,
+    mut accepts: impl FnMut(char) -> bool,
+) -> impl FnMut(char) -> bool {
+    let (mut known, mut matched) = (0u128, 0u128);
+    move |c| {
+        if !enabled || !c.is_ascii() {
+            return accepts(c);
+        }
+        let bit = 1u128 << u32::from(c);
+        if known & bit == 0 {
+            known |= bit;
+            if accepts(c) {
+                matched |= bit;
+            }
+        }
+        matched & bit != 0
+    }
+}
+
 mod case;
 use case::mapped_char;
 pub(crate) use case::printable_utf8;
 pub(crate) use case::{
     CaseDirection, capitalize, case_chars, convert_chars, folded_prefix, same_letter,
+    strip_folded_suffix,
 };
 
 pub(crate) struct ParameterPattern<'a> {
@@ -528,6 +554,19 @@ pub(crate) fn trim_boundary(
         return None;
     }
     let group = compiled.group.as_ref();
+    if group.is_none()
+        && pattern.contains('\\')
+        && !has_magic(pattern, false)
+        && !trailing_escape(pattern)
+        && !value.contains('\0')
+    {
+        let literal = unescape(pattern);
+        return if prefix {
+            value.starts_with(literal.as_ref()).then_some(literal.len())
+        } else {
+            value.strip_suffix(literal.as_ref()).map(str::len)
+        };
+    }
     // A question mark consumes one character. An ASCII boundary has the
     // same width in every supported locale.
     if pattern == "?" {
@@ -773,7 +812,14 @@ impl GlobOptions {
                         }
                     }
                 }
-                '(' if self.extglob => depth += 1,
+                '(' if self.extglob
+                    && (depth > 0
+                        || i.checked_sub(1).is_some_and(|j| {
+                            matches!(value.as_bytes()[j], b'@' | b'!' | b'*' | b'+' | b'?')
+                        })) =>
+                {
+                    depth += 1
+                }
                 ')' => depth = depth.saturating_sub(1),
                 ':' if depth == 0 => {
                     if begin != i {
@@ -918,7 +964,7 @@ fn paths(
         // Bash matches a wildcard directory component against directory entries.
         // A final backslash in that component denotes a literal backslash.
         let quoted_component;
-        let part = if !rest.is_empty() && trailing_escape(part) {
+        let part = if trailing_escape(part) && (!rest.is_empty() || !unfinished_star_escape(part)) {
             quoted_component = [part, "\\"].concat();
             quoted_component.as_str()
         } else {

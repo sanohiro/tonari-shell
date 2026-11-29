@@ -19,7 +19,7 @@ pub(super) struct Dynamic {
     listed: [Cell<Option<i64>>; 5],
     pub(super) lineno: Cell<Option<usize>>,
     pub(super) pid: Cell<Option<u32>>,
-    pub(super) depth: Cell<Option<u32>>,
+    pub(super) depth: Cell<Option<i64>>,
     text: std::cell::RefCell<Vec<(&'static str, String)>>,
     pub(super) groups_read: Cell<bool>,
     pub(super) stack_read: Cell<bool>,

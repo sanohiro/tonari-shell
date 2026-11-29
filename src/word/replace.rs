@@ -147,14 +147,17 @@ pub(crate) fn substitute(
     {
         let matcher = compiled.basic();
         let mut bytes = [0; 4];
+        let mut accepts = crate::pattern::cache_character_filter(text.len() >= 256, |c| {
+            matcher.matches(c.encode_utf8(&mut bytes))
+        });
         if template.is_empty() {
-            text.retain(|c| !matcher.matches(c.encode_utf8(&mut bytes)));
+            text.retain(|c| !accepts(c));
             return text;
         }
         let mut out = String::with_capacity(text.len());
-        for c in text.chars() {
-            let value = c.encode_utf8(&mut bytes);
-            if matcher.matches(value) {
+        for (i, c) in text.char_indices() {
+            let value = &text[i..i + c.len_utf8()];
+            if accepts(c) {
                 write_replacement(&mut out, template, value, expand_amp);
             } else {
                 out.push(c);
@@ -168,25 +171,44 @@ pub(crate) fn substitute(
         && !(extglob && crate::pattern::extended::has_group(pattern))
     {
         let needle = crate::pattern::unescape(pattern);
+        if mode == Suffix {
+            if let Some(prefix) = crate::pattern::strip_folded_suffix(&text, &needle, locale) {
+                let cut = prefix.len();
+                let replacement = literal_replacement(template, &text[cut..], expand_amp);
+                let replacement = replacement.into_owned();
+                text.replace_range(cut.., &replacement);
+            }
+            return text;
+        }
         let mut out = String::new();
         let mut copied = 0;
-        for (start, _) in text.char_indices() {
+        let mut replace_at = |start| {
             if start < copied {
-                continue;
+                return false;
             }
-            if mode == Prefix && start != 0 {
-                break;
-            }
-            if let Some(n) = crate::pattern::folded_prefix(&text[start..], &needle, locale)
-                && (mode != Suffix || start + n == text.len())
-            {
+            if let Some(n) = crate::pattern::folded_prefix(&text[start..], &needle, locale) {
                 out.push_str(&text[copied..start]);
                 copied = start + n;
                 write_replacement(&mut out, template, &text[start..copied], expand_amp);
-                if mode != All {
-                    break;
-                }
+                return mode != All;
             }
+            false
+        };
+        if mode == Prefix {
+            replace_at(0);
+        } else if locale != crate::session::CharacterLocale::Turkic
+            && text.is_ascii()
+            && needle.is_ascii()
+        {
+            let first = needle.as_bytes()[0];
+            memchr::memchr2_iter(
+                first.to_ascii_lowercase(),
+                first.to_ascii_uppercase(),
+                text.as_bytes(),
+            )
+            .any(&mut replace_at);
+        } else {
+            text.char_indices().any(|(start, _)| replace_at(start));
         }
         if copied == 0 {
             return text;

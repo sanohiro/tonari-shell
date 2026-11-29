@@ -80,14 +80,24 @@ impl Environment {
             };
             let value = value.filter(|_| element.is_none() && !session.array_parameter(name));
             changes.insert(name, value.map(std::borrow::Cow::Owned));
-            if assignments.is_empty() {
-                // ENOEXEC can start a fresh interpreter in the same process.
-                // Its replayed environment must include all changes, including SHLVL.
-                cached_changes = changes
+        }
+        if !cacheable {
+            // SHLVL may depend on a nameref, a prefix and the current command
+            // depth. Compare the final delta, after those values are resolved.
+            if let Some(cached) = &*session.external_command_env.borrow()
+                && cached.changes.len() == changes.len()
+                && cached
+                    .changes
                     .iter()
-                    .map(|(&key, value)| (key.to_owned(), value.as_deref().map(str::to_owned)))
-                    .collect();
+                    .zip(&changes)
+                    .all(|((key, value), (k, v))| key == *k && value.as_deref() == v.as_deref())
+            {
+                return Ok(Some(cached.clone()));
             }
+            cached_changes = changes
+                .iter()
+                .map(|(&key, value)| (key.to_owned(), value.as_deref().map(str::to_owned)))
+                .collect();
         }
         // SAFETY: ordinary assignments live in Session. Script reentry replaces
         // process variables only after it has abandoned this environment and
@@ -123,9 +133,12 @@ impl Environment {
             pointers,
             changes: cached_changes,
         });
-        if cacheable {
-            *session.external_env.borrow_mut() = Some(env.clone());
-        }
+        let cache = if cacheable {
+            &session.external_env
+        } else {
+            &session.external_command_env
+        };
+        *cache.borrow_mut() = Some(env.clone());
         Ok(Some(env))
     }
 }
@@ -239,33 +252,60 @@ impl External {
         let mut sample = [0u8; 128];
         let length = file.read(&mut sample)?;
         if !file.metadata()?.is_file()
-            || sample[..length].contains(&0)
+            || sample[..length]
+                .split(|&byte| byte == b'\n')
+                .next()
+                .unwrap_or_default()
+                .contains(&0)
             || crate::input::executable_header(&sample[..length])
         {
             return Err(io::Error::from_raw_os_error(libc::ENOEXEC));
         }
         drop(file);
-        let shell = CString::new(std::env::current_exe()?.as_os_str().as_bytes())?;
+        // Linux retains a reference to this image across a package update or unlink.
+        #[cfg(target_os = "linux")]
+        let shell = if std::path::Path::new("/proc/self/exe").exists() {
+            CString::from(c"/proc/self/exe")
+        } else {
+            CString::new(std::env::current_exe()?.as_os_str().as_bytes())?
+        };
+        #[cfg(not(target_os = "linux"))]
+        let shell = match std::env::current_exe() {
+            Ok(path) => CString::new(path.as_os_str().as_bytes())?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => CString::default(),
+            Err(error) => return Err(error),
+        };
         let mut args = Vec::with_capacity(self.argv.len() + 2);
         args.extend([shell.as_ptr(), c"--".as_ptr(), path.as_ptr()]);
         args.extend_from_slice(&self.argv[1..]);
         launch(&shell, &args)
     }
 
-    fn script_fallback(&self, path: &CStr, session: Option<&Session>) -> i32 {
+    fn script_fallback(
+        &self,
+        path: &CStr,
+        session: &Session,
+        ordinary_reentry: bool,
+        forked: bool,
+    ) -> i32 {
         self.with_script(path, |shell, args| {
             let env = self.env.as_ref().map_or_else(
                 || inherited_env().cast::<*const libc::c_char>(),
                 |e| e.pointers.as_ptr(),
             );
-            if let Some(session) = session {
+            let orphaned = forked && spawn::missing_image(shell);
+            if ordinary_reentry || orphaned {
                 self.start_script(
                     session,
                     path,
                     shell,
                     args,
                     env,
-                    spawn::ScriptProcess::Replace,
+                    if orphaned {
+                        spawn::ScriptProcess::OrphanedChild
+                    } else {
+                        spawn::ScriptProcess::Replace
+                    },
                 );
             }
             unsafe { libc::execve(shell.as_ptr(), args.as_ptr(), env) };
@@ -277,6 +317,14 @@ impl External {
     }
 
     pub(super) fn exec(&self, session: &Session, fallback_in_session: bool) -> u8 {
+        self.exec_mode(session, fallback_in_session, false)
+    }
+
+    pub(super) fn exec_in_child(&self, session: &Session) -> u8 {
+        self.exec_mode(session, false, true)
+    }
+
+    fn exec_mode(&self, session: &Session, fallback_in_session: bool, forked: bool) -> u8 {
         let program = &self.program;
         if program.as_bytes().is_empty() {
             write_error(b"", b": command not found");
@@ -301,10 +349,20 @@ impl External {
                 failed_path = path;
             }
             match failure {
-                libc::ENOENT | libc::ENOTDIR => continue,
+                libc::ENOENT | libc::ENOTDIR => {
+                    if self.searching_path && failure == libc::ENOENT {
+                        let candidate =
+                            std::path::Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
+                        if candidate.is_file() {
+                            failed_path = path;
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 libc::ENOEXEC => {
                     failed_path = path;
-                    error = self.script_fallback(path, fallback_in_session.then_some(session));
+                    error = self.script_fallback(path, session, fallback_in_session, forked);
                     break;
                 }
                 libc::EACCES | libc::EISDIR => {
@@ -336,6 +394,28 @@ impl External {
     }
 }
 
+// ENOENT from execve can identify an absent interpreter in an existing script.
+fn missing_interpreter(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut sample = [0; 256];
+    let size = file.read(&mut sample).ok()?;
+    let header = sample[..size].strip_prefix(b"#!")?;
+    let header = header.split(|&byte| byte == b'\n').next()?;
+    let path = header
+        .split(|&byte| matches!(byte, b' ' | b'\t'))
+        .find(|word| !word.is_empty())?;
+    Some(String::from_utf8_lossy(path).into_owned())
+}
+
 #[cold]
 pub(super) fn report_exec_error(
     session: &Session,
@@ -343,6 +423,15 @@ pub(super) fn report_exec_error(
     missing_command: bool,
     error: i32,
 ) -> u8 {
+    if error == libc::ENOENT
+        && let Some(interpreter) = missing_interpreter(path)
+    {
+        diagnostic!(
+            "{}: {interpreter}: bad interpreter: No such file or directory",
+            path.display()
+        );
+        return 126;
+    }
     let mut buffer = [0 as libc::c_char; 128];
     let reason: &[u8] = match error {
         _ if missing_command => b"command not found",

@@ -7,3 +7,21 @@ download_bash() {
 }
 version=5.2.37
 digest=9599b22ecd1d5787ad7d3b7bf0c59f312b3396d1e281175dd1f8a4014da621ff
+
+# Keep the reference identical on distribution and macOS hosts.
+build_reference_bash() (
+  set -eu
+  local root=$1 manifest=$2
+  mkdir -p "$root"
+  cd "$root"
+  download_bash 5.3 0d5cd86965f869a26cf64f4b71be7b96f90a3ba8b3d74e27e8e9d9d5550f31ba bash.tar.gz
+  tar xzf bash.tar.gz
+  curl -fsSL --parallel --retry 3 --max-time 120 \
+    'https://ftp.gnu.org/gnu/bash/bash-5.3-patches/bash53-[001-020]' -o 'bash53-#1'
+  shasum -a 256 -c "$manifest"
+  for patchfile in bash53-???; do patch -s -d bash-5.3 -p0 < "$patchfile"; done
+  cd bash-5.3
+  ./configure --without-bash-malloc --disable-nls
+  make -s -j"$(getconf _NPROCESSORS_ONLN)"
+  ./bash --version
+)

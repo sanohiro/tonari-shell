@@ -173,10 +173,11 @@ impl std::ops::DerefMut for Variables {
 
 impl Variables {
     fn value_mut(&mut self, name: &str, allexport: bool) -> Option<&mut Variable> {
-        if allexport {
+        let var = self.entries.get_mut(name)?;
+        if allexport && !var.exported {
             self.environment_names.take();
         }
-        self.entries.get_mut(name)
+        Some(var)
     }
 
     fn append_visible<'a>(&'a self, prefix: &str, listing: NameList, names: &mut Vec<&'a str>) {
@@ -323,6 +324,7 @@ pub struct Session {
     dynamic: dynamic::Dynamic,
     groups_unset: bool,
     funcname_unset: bool,
+    argv0_unset: bool,
     word_breaks_unset: bool,
     has_namerefs: bool,
     reference_depth: std::cell::Cell<u8>,
@@ -346,6 +348,8 @@ pub struct Session {
     pub xtrace: bool,
     pub onecmd: bool,
     pub subshell_depth: u32,
+    // The user-visible counter can be assigned without changing job control or exec decisions.
+    subshell_offset: i64,
     // A command substitution inherits the enclosing parentheses or pipeline
     // flag. A newly forked compound command establishes its own context.
     pub(crate) parenthesized_subshell: bool,
@@ -355,6 +359,7 @@ pub struct Session {
     pub emacs: bool,
     pub vi: bool,
     pub history_enabled: bool,
+    pub(crate) history_capacity: Option<usize>,
     pub verbose: bool,
     pub(crate) history: Option<Rc<crate::history::Entries>>,
     pub(crate) history_expansion: Option<Box<crate::history::expand::Memory>>,
@@ -364,6 +369,7 @@ pub struct Session {
     pub(crate) trace_depth: u32,
     pub(crate) signal_line: Option<usize>,
     pub command_string: bool,
+    pub(crate) command_string_option: bool,
     pub(crate) command_string_at_end: bool,
     pub(crate) execution_string: Option<Rc<String>>,
     pub(crate) source_set_args: bool,
@@ -382,6 +388,7 @@ pub struct Session {
     pub noclobber: bool,
     pub shopt: options::ShellOptions,
     pub(crate) external_env: std::cell::RefCell<Option<Rc<crate::execute::Environment>>>,
+    pub(crate) external_command_env: std::cell::RefCell<Option<Rc<crate::execute::Environment>>>,
     pub(crate) eval_cache: crate::input::EvalCache,
     pub regex: [Vec<Rc<crate::test_expression::Compiled>>; 2],
     pub(crate) coprocesses: Vec<Rc<crate::execute::coprocess::Coprocess>>,
@@ -409,6 +416,7 @@ pub struct Session {
     pub parent_loop_in_subshell: bool,
     pub editor_kill: crate::editor::KillRing,
     pub editor_queue: std::collections::VecDeque<u8>,
+    pub editor_discard_paste: bool,
     pub bindings: crate::editor::bindings::Bindings,
     pub disabled_builtins: std::collections::BTreeSet<String>,
     pub aliases: crate::alias::Aliases,
@@ -423,7 +431,7 @@ pub struct Bindings {
     variables: HashMap<String, Option<Variable>>,
     opt_offset: Option<usize>,
     temporary: bool,
-    set_options: Option<std::num::NonZeroU32>,
+    set_options: Option<u32>,
     posix_settings: Option<PosixSettings>,
 }
 
@@ -481,6 +489,9 @@ impl Session {
         }
     }
 
+    pub(crate) fn prefix_append_case(&self, name: &str, text: String) -> String {
+        self.convert_case(text, self.variables.get(name).and_then(|v| v.letter_case))
+    }
     fn convert_case(&self, mut text: String, letter_case: Option<LetterCase>) -> String {
         let Some(mode) = letter_case else { return text };
         if mode == LetterCase::Capitalize {
@@ -641,7 +652,7 @@ impl Session {
                 !(self.variables.contains_key(*key)
                     || *key == "FUNCNAME"
                         && (self.funcname_unset
-                            || listing == NameList::Assigned && self.function_depth == 0)
+                            || listing == NameList::Assigned && !self.in_function())
                     || *key == "OLDPWD"
                         && listing == NameList::Assigned
                         && std::env::var_os("OLDPWD").is_none()
@@ -668,8 +679,23 @@ impl Session {
         self.shell_pid.0
     }
 
-    pub fn printf(&mut self, args: &[String]) -> u8 {
-        printf::run(self, args, None)
+    fn assignment_failure(
+        &self,
+        name: &str,
+        error: &'static str,
+        readonly_status: u8,
+    ) -> crate::Flow {
+        if error == READONLY {
+            return crate::Flow::Continue(readonly_status);
+        }
+        if self.reference_name(name).is_ok_and(|target| {
+            let base = array::subscript(&target).map_or(target.as_ref(), |(base, _)| base);
+            self.integer(base)
+        }) {
+            crate::Flow::Discard(1)
+        } else {
+            crate::Flow::Continue(1)
+        }
     }
 
     fn memory_array_target(&self, name: &str) -> bool {
@@ -726,6 +752,10 @@ impl Session {
         0
     }
 
+    pub(super) fn in_function(&self) -> bool {
+        self.function_depth > self.substitution_scopes
+    }
+
     pub fn is_nameref(&self, name: &str) -> bool {
         self.has_namerefs && self.variables.get(name).is_some_and(|v| v.nameref)
     }
@@ -760,6 +790,9 @@ impl Session {
             {
                 current = next;
                 continue;
+            }
+            if value == current {
+                return Err("nameref variable self references not allowed");
             }
             let key = if current == name {
                 Cow::Borrowed(name)
@@ -868,8 +901,8 @@ impl Session {
             None => {
                 // In-process script reentry changes only PATH and directory/level
                 // variables. These inherited settings stay constant.
-                static INHERITED: [std::sync::OnceLock<Option<String>>; 7] =
-                    [const { std::sync::OnceLock::new() }; 7];
+                static INHERITED: [std::sync::OnceLock<Option<String>>; 12] =
+                    [const { std::sync::OnceLock::new() }; 12];
                 let slot = match name {
                     "HISTSIZE" => Some(0),
                     "HISTCONTROL" => Some(1),
@@ -878,6 +911,11 @@ impl Session {
                     "HOME" => Some(4),
                     "PROMPT_DIRTRIM" => Some(5),
                     "TMOUT" => Some(6),
+                    "TZ" => Some(7),
+                    "LC_TIME" => Some(8),
+                    "LC_ALL" => Some(9),
+                    "LANG" => Some(10),
+                    "LC_NUMERIC" => Some(11),
                     "IFS" => return Some(Cow::Borrowed(crate::word::DEFAULT_IFS)),
                     _ => None,
                 };
@@ -1019,8 +1057,9 @@ impl Session {
                 Some(pid.to_string())
             }
             "BASH_SUBSHELL" => {
-                self.dynamic.depth.set(Some(self.subshell_depth));
-                Some(self.subshell_depth.to_string())
+                let level = i64::from(self.subshell_depth).wrapping_add(self.subshell_offset);
+                self.dynamic.depth.set(Some(level));
+                Some(level.to_string())
             }
             "BASH_ARGV0" => Some(self.observe_text("BASH_ARGV0", self.arg0.clone())),
             "EPOCHSECONDS" | "EPOCHREALTIME" => {
@@ -1148,6 +1187,16 @@ impl Session {
         !matches!(
             name,
             "BASH_ARGV0"
+                | "BASHPID"
+                | "BASH_SUBSHELL"
+                | "LINENO"
+                | "BASH_COMMAND"
+                | "EPOCHSECONDS"
+                | "EPOCHREALTIME"
+                | "BASH_SOURCE"
+                | "BASH_LINENO"
+                | "BASH_ARGC"
+                | "BASH_ARGV"
                 | "BASH_XTRACEFD"
                 | "GLOBIGNORE"
                 | "IGNOREEOF"
@@ -1176,6 +1225,15 @@ impl Session {
                     && v.elements.is_none()
                     && v.letter_case.is_none()
             })
+    }
+
+    pub(crate) fn discarded_printf_target(&self, target: &str) -> bool {
+        let Some((name, index)) = array::subscript(target) else {
+            return self.capture_local(target);
+        };
+        // A nonnegative literal index has no expansion or mutation to preserve.
+        // Use the ordinary scalar guard so an attributed array still runs normally.
+        Self::plain_decimal(index).is_some_and(|n| n >= 0) && self.capture_local(name)
     }
 
     fn plain_read_target(&self, name: &str) -> bool {
@@ -1218,6 +1276,7 @@ impl Session {
 
     fn apply_variable_effects(&mut self, name: &str, value: &str) {
         match name {
+            "HISTSIZE" | "HISTFILESIZE" => self.apply_history_limit(name, value),
             "BASH_COMPAT" => self.apply_compat(value),
             "POSIXLY_CORRECT" => self.apply_posix_mode(true),
             "OPTIND" => self.opt_offset = 0,
@@ -1258,7 +1317,18 @@ impl Session {
             let _ = self.assign_key(name, "0".into(), value.into_owned());
             return;
         }
-        if self.protected_array(name) {
+        if self.protected_array(name)
+            || matches!(
+                name,
+                "BASHPID" | "LINENO" | "BASH_COMMAND" | "EPOCHSECONDS" | "EPOCHREALTIME"
+            ) && !self.variables.contains_key(name)
+        {
+            return;
+        }
+        if name == "BASH_SUBSHELL" && !self.variables.contains_key(name) {
+            if let Some(number) = crate::builtins::integer_operand(&value) {
+                self.subshell_offset = number.wrapping_sub(i64::from(self.subshell_depth));
+            }
             return;
         }
         let live = dynamic::is_dynamic(name) && self.variables.get(name).is_none_or(|v| v.dynamic);
@@ -1266,10 +1336,8 @@ impl Session {
             value = Cow::Owned(self.convert_case(value.into_owned(), Some(upper)));
         }
         self.apply_variable_effects(name, &value);
-        if matches!(name, "HISTSIZE" | "HISTFILESIZE") {
-            self.apply_history_limit(name, &value);
-        }
         if name == "BASH_ARGV0"
+            && !self.argv0_unset
             && !self
                 .locals
                 .iter()
@@ -1494,6 +1562,9 @@ impl Session {
     }
 
     pub(crate) fn scalar_decimal(&self, name: &str) -> Option<i64> {
+        if name == "_" {
+            return Self::plain_decimal(self.last_argument.as_deref()?);
+        }
         let var = self.variables.get(name)?;
         if var.dynamic || var.nameref || var.elements.is_some() {
             return None;
@@ -1614,6 +1685,9 @@ impl Session {
             let case = self.variables.get(&name).and_then(|v| v.letter_case);
             let value = self.convert_case(value, case);
             self.apply_variable_effects(&name, &value);
+            if name == "BASH_ARGV0" && !self.argv0_unset {
+                self.arg0.clone_from(&value);
+            }
             let var = self.variables.entry(name).or_default();
             var.exported = true;
             var.declared = true;
@@ -1622,6 +1696,7 @@ impl Session {
             }
             if let Some(array) = var.elements.as_mut() {
                 Rc::make_mut(array).insert(0, value);
+                var.array_assigned = true;
             } else {
                 *var.scalar_mut() = Some(value);
             }
@@ -1736,14 +1811,21 @@ impl Session {
                             .then(|| std::env::var(&name).ok().map(Cow::Owned))
                             .flatten()
                     });
-                if let Some(value) = value {
-                    self.apply_history_limit(&name, &value);
-                }
+                self.apply_history_limit(&name, value.as_deref().unwrap_or(""));
             }
             if name == "PATH" {
                 self.hashes.clear();
             }
             self.restore_binding(name, original);
+        }
+    }
+
+    fn reveal_output_binding(&mut self, name: &str, bindings: &mut Bindings) {
+        if !bindings.variables.is_empty() {
+            let base = array::subscript(name).map_or(name, |(base, _)| base);
+            if let Some((name, previous)) = bindings.variables.remove_entry(base) {
+                self.restore_binding(name, previous);
+            }
         }
     }
 
@@ -1773,7 +1855,9 @@ impl Session {
                     _ => var.value.as_deref().map(Cow::Borrowed),
                 };
                 Some((name, value))
-            } else if var.inherited(name) && !outer.iter().any(|s| s.variables.contains_key(name)) {
+            } else if var.exported && var.elements.is_some()
+                || var.inherited(name) && !outer.iter().any(|s| s.variables.contains_key(name))
+            {
                 Some((name, None))
             } else {
                 None
@@ -1826,6 +1910,34 @@ impl Session {
             .unwrap_or_else(|| self.current_command.as_ref().map_or(1, |c| c.line))
     }
 
+    pub(crate) fn declaration_inherits_type(&self, name: &str, args: &[String]) -> bool {
+        let flags = || {
+            args.iter()
+                .skip(1)
+                .take_while(|arg| crate::builtins::flags::cluster(arg))
+        };
+        if flags().any(|arg| arg.starts_with('-') && arg.contains('A')) {
+            return true;
+        }
+        if flags().any(|arg| arg.starts_with('-') && arg.contains('a')) {
+            return false;
+        }
+        if self.function_depth != 0
+            && matches!(
+                args.first().map(String::as_str),
+                Some("local" | "declare" | "typeset")
+            )
+            && !self.shopt.localvar_inherit
+            && !flags().any(|arg| arg.starts_with('-') && arg.contains(['I', 'g']))
+            && self
+                .declaration_scope(name)
+                .is_some_and(|index| !self.locals[index].variables.contains_key(name))
+        {
+            return false;
+        }
+        self.is_associative(name)
+    }
+
     fn declaration_scope(&self, name: &str) -> Option<usize> {
         if self.function_depth == 0 {
             return None;
@@ -1846,7 +1958,7 @@ impl Session {
         let saved_options = scope.set_options;
         self.restore(scope);
         if let Some(bits) = saved_options {
-            self.restore_set_options(bits.get() & !(1 << 31));
+            self.restore_set_options(bits);
         }
     }
 

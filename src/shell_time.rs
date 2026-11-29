@@ -10,24 +10,45 @@ mod regional;
 // literal formats, but a short prompt cannot request unbounded expansion.
 const MAX_TIME_PADDING: usize = 64 * 1024;
 
+struct Directive<'a> {
+    flags: &'a str,
+    width: &'a str,
+    modifier: Option<char>,
+    code: Option<char>,
+    rest: &'a str,
+}
+
+fn directive(after: &str) -> Directive<'_> {
+    let width = after.trim_start_matches(['_', '-', '0', '^', '#']);
+    let code = width.trim_start_matches(|c: char| c.is_ascii_digit());
+    let mut chars = code.chars();
+    let first = chars.next();
+    let modifier = first.filter(|c| matches!(c, 'E' | 'O'));
+    Directive {
+        flags: &after[..after.len() - width.len()],
+        width: &width[..width.len() - code.len()],
+        modifier,
+        code: if modifier.is_some() {
+            chars.next()
+        } else {
+            first
+        },
+        rest: chars.as_str(),
+    }
+}
+
 fn total_padding(format: &str) -> Option<usize> {
     let mut rest = format;
     let mut total = 0usize;
-    while let Some((_, next)) = rest.split_once('%') {
-        if let Some(tail) = next.strip_prefix('%') {
-            rest = tail;
-            continue;
-        }
-        let width = next.trim_start_matches(['_', '-', '0', '^', '#']);
-        let code = width.trim_start_matches(|c: char| c.is_ascii_digit());
-        if code.len() != width.len() {
-            let n = width[..width.len() - code.len()].parse::<usize>().ok()?;
-            total = total.saturating_add(n);
+    while let Some((_, after)) = rest.split_once('%') {
+        let token = directive(after);
+        if !token.width.is_empty() {
+            total = total.checked_add(token.width.parse::<usize>().ok()?)?;
             if total > MAX_TIME_PADDING {
                 return None;
             }
         }
-        rest = code;
+        rest = token.rest;
     }
     Some(total)
 }
@@ -124,9 +145,6 @@ fn using_clock<T>(
     format: &str,
     run: impl FnOnce(&dyn Fn(i64) -> Option<String>) -> T,
 ) -> T {
-    if format == "%s" {
-        return run(&|seconds| Some(seconds.to_string()));
-    }
     let padding = if format.as_bytes().iter().any(u8::is_ascii_digit) {
         let Some(padding) = total_padding(format) else {
             return run(&|_| None);
@@ -137,16 +155,19 @@ fn using_clock<T>(
     };
     let name = session
         .is_exported("TZ")
-        .then(|| session.get("TZ"))
+        .then(|| session.scalar_setting("TZ"))
         .flatten();
     let locale = session.locale_category("LC_TIME").unwrap_or("C".into());
     thread_local! { static CLOCK: RefCell<Option<Clock>> = const { RefCell::new(None) }; }
     CLOCK.with_borrow_mut(|slot| {
         if slot
             .as_ref()
-            .is_none_or(|c| c.name != name || c.locale_name != locale)
+            .is_none_or(|c| c.name.as_deref() != name.as_deref() || c.locale_name != locale)
         {
-            *slot = Some(Clock::new(name, locale.into_owned()));
+            *slot = Some(Clock::new(
+                name.map(|s| s.into_owned()),
+                locale.into_owned(),
+            ));
         }
         let clock = slot.as_ref().unwrap();
         run(&|seconds| format_in_zone(clock, format, seconds, padding))
@@ -197,65 +218,82 @@ fn format_in_zone(clock: &Clock, format: &str, seconds: i64, padding: usize) -> 
 
     // strftime's %s can consult the process zone; musl also verifies its own
     // zone pointers for %Z. Render those directives from the shell's zone.
-    use std::fmt::Write;
     let mut fmt = String::with_capacity(format.len() + 2);
     fmt.push(' ');
-    let mut chars = format.chars();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            fmt.push(c);
-            continue;
-        }
-        let remaining = chars.as_str();
-        let width = remaining.trim_start_matches(['-', '_', '^', '#', '0']);
-        let tail = width.trim_start_matches(|c: char| c.is_ascii_digit());
-        let conversion = tail.strip_prefix(['E', 'O']).unwrap_or(tail);
-        if conversion.len() != remaining.len()
-            && let Some(spec @ ('s' | 'Z' | 'z')) = conversion.chars().next()
-            && !(cfg!(target_env = "gnu") && spec == 'z')
-        {
-            let mut value = match spec {
-                's' => seconds.to_string(),
-                'Z' => designation.to_owned(),
-                _ => {
-                    let mut s = String::new();
-                    push_zone_offset(&mut s, offset);
-                    s
+    let mut rest = format;
+    while let Some((prefix, after)) = rest.split_once('%') {
+        fmt.push_str(prefix);
+        let token = directive(after);
+        let source = &after[..after.len() - token.rest.len()];
+        rest = token.rest;
+        let mut value = match token.code {
+            Some('s') => seconds.to_string(),
+            Some('Z') => {
+                let mut name = designation.to_owned();
+                if token.flags.contains('#') {
+                    name.make_ascii_lowercase();
+                } else if token.flags.contains('^') {
+                    name.make_ascii_uppercase();
                 }
-            };
-            let flags = &remaining[..remaining.len() - width.len()];
-            if spec == 'Z' {
-                if flags.contains('#') {
-                    value.make_ascii_lowercase();
-                } else if flags.contains('^') {
-                    value.make_ascii_uppercase();
-                }
+                name
             }
-            let digits = &width[..width.len() - tail.len()];
-            let size = if digits.is_empty() {
-                0
-            } else {
-                digits.parse::<i32>().ok()? as usize
-            };
-            let pad = if flags.ends_with('0') { '0' } else { ' ' };
-            let count = size.saturating_sub(value.len());
-            fmt.try_reserve(count).ok()?;
-            fmt.extend(std::iter::repeat_n(pad, count));
-            fmt.push_str(&value.replace('%', "%%"));
-            chars = conversion[1..].chars();
-            continue;
-        }
-        match chars.next() {
-            Some('s') => write!(fmt, "{seconds}").ok()?,
-            Some('Z') => fmt.push_str(&designation.replace('%', "%%")),
-            Some('z') => push_zone_offset(&mut fmt, offset),
-            Some(c) => {
+            #[cfg(not(target_env = "gnu"))]
+            Some('z') if !token.flags.is_empty() || !token.width.is_empty() => {
+                use std::fmt::Write;
+                let width: usize = if token.width.is_empty() {
+                    0
+                } else {
+                    token.width.parse().ok()?
+                };
+                let flag = token
+                    .flags
+                    .bytes()
+                    .rev()
+                    .find(|c| matches!(c, b'0' | b'-' | b'_'));
+                let sign_padding = if flag == Some(b'0') { '0' } else { ' ' };
+                fmt.extend(std::iter::repeat_n(sign_padding, width.saturating_sub(1)));
+                fmt.push(if offset < 0 { '-' } else { '+' });
+                let minutes = (offset / 60).unsigned_abs();
+                let number = minutes / 60 * 100 + minutes % 60;
+                let natural = if flag == Some(b'-') { 0 } else { 4 };
+                let width = width.max(natural);
+                if matches!(flag, Some(b'-' | b'_')) {
+                    write!(fmt, "{number:width$}").ok()?;
+                } else {
+                    write!(fmt, "{number:0width$}").ok()?;
+                }
+                continue;
+            }
+            Some('z') if !cfg!(target_env = "gnu") || source == "z" => {
+                let mut value = String::new();
+                push_zone_offset(&mut value, offset);
+                value
+            }
+            Some('%') if token.modifier.is_none() => "%".to_owned(),
+            _ => {
                 fmt.push('%');
-                fmt.push(c);
+                fmt.push_str(source);
+                continue;
             }
-            None => fmt.push('%'),
+        };
+        if !token.width.is_empty() {
+            let size = token.width.parse::<usize>().ok()?;
+            let pad = token
+                .flags
+                .bytes()
+                .rev()
+                .find(|c| matches!(c, b'0' | b'-' | b'_'));
+            fmt.extend(std::iter::repeat_n(
+                if pad == Some(b'0') { '0' } else { ' ' },
+                size.saturating_sub(value.len()),
+            ));
         }
+        if value.contains('%') {
+            value = value.replace('%', "%%");
+        }
+        fmt.push_str(&value);
     }
+    fmt.push_str(rest);
     // A literal prefix distinguishes an empty conversion from a short buffer.
     let mut size = (fmt.len() + 1).max(128);
     let fmt = std::ffi::CString::new(fmt).ok()?;

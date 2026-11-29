@@ -34,8 +34,9 @@ fn run_statements<'a>(
         if session.noexec {
             return Flow::Continue(0);
         }
-        if session.jobs.notify
-            && session.jobs.monitor
+        if session.interactive
+            && session.jobs.notify
+            && session.jobs.controlling()
             && !session.jobs.is_empty()
             && session.traps.notification_pending()
         {
@@ -78,19 +79,7 @@ fn run_statements<'a>(
         session.tested_depth += u32::from(tested);
         // Compound lists test each command in their body. A failed condition
         // such as { false && :; } must not fire ERR again at the closing brace.
-        let subject = match &statement.command {
-            Command::Timed { command, .. } => command.as_ref(),
-            command => command,
-        };
-        let reports_failure = match subject {
-            Command::Pipeline(stages) => stages.len() != 1 || stages[0].compound.is_none(),
-            Command::LiteralAssignment(..)
-            | Command::Scalar(_)
-            | Command::Subshell(_)
-            | Command::Test(_)
-            | Command::Arithmetic(_) => true,
-            _ => false,
-        };
+        let reports_failure = reports_failure(&statement.command);
         // Bash decides whether ERR applies before executing the simple command.
         // A function can install the first handler while that command runs.
         let error_trapped = reports_failure && !tested && session.traps.error_handler();
@@ -112,7 +101,10 @@ fn run_statements<'a>(
             )
         };
         session.tested_depth -= u32::from(tested);
-        if session.traps.active() && crate::traps::terminating_pipe() {
+        if session.traps.active()
+            && crate::traps::terminating_signal().is_some()
+            && !matches!(flow, Flow::Exit(_))
+        {
             // The interrupted write never completed. EXIT sees the status
             // that was current before the producer's command began.
             return Flow::Exit(status);
@@ -125,6 +117,7 @@ fn run_statements<'a>(
             return Flow::Unwind(crate::traps::signal_status(libc::SIGINT));
         }
         match flow {
+            Flow::CompoundRedirect(code) => status = code,
             Flow::Discard(code) if session.errexit && !tested && session.tested_depth == 0 => {
                 return Flow::Exit(code);
             }
@@ -150,6 +143,46 @@ fn run_statements<'a>(
     } else {
         Flow::Continue(status)
     }
+}
+
+fn reports_failure(command: &Command) -> bool {
+    match command {
+        Command::Pipeline(stages) => {
+            stages.len() != 1
+                || matches!(
+                    stages[0].compound.as_deref(),
+                    None | Some(Command::Subshell(_))
+                )
+        }
+        Command::LiteralAssignment(..)
+        | Command::Scalar(_)
+        | Command::Subshell(_)
+        | Command::Test(_)
+        | Command::Arithmetic(_) => true,
+        _ => false,
+    }
+}
+
+fn timed(session: &mut Session, command: Cow<'_, Command>, status: u8, posix: bool) -> Flow {
+    let report_error = reports_failure(&command) && session.tested_depth == 0;
+    let has_handler = report_error && session.traps.error_handler();
+    let timer = timing::Timer::start();
+    let mut flow = dispatch(session, command, status, false);
+    if report_error
+        && let Flow::Continue(code) = flow
+        && code != 0
+    {
+        if has_handler {
+            flow = crate::traps::error(session, code);
+        }
+        if session.errexit && matches!(flow, Flow::Continue(_)) {
+            flow = Flow::Exit(code);
+        }
+    }
+    if !matches!(flow, Flow::Return(_)) {
+        timer.report(session, posix);
+    }
+    flow
 }
 
 pub(crate) fn borrowed_program(
@@ -208,6 +241,7 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
         return flow;
     }
     let scope = session.substitutions.scope();
+    let outer_scope = std::mem::replace(&mut session.substitutions.current_scope, scope);
     let single = match command.as_ref() {
         Command::Pipeline(stages) => stages.len() == 1,
         Command::LiteralAssignment(..)
@@ -238,10 +272,7 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
                 .unwrap_or_else(execution_error)
         }
         Cow::Borrowed(Command::Timed { posix, command }) => {
-            let timer = timing::Timer::start();
-            let flow = dispatch(session, Cow::Borrowed(command), status, false);
-            timer.report(session, *posix);
-            flow
+            timed(session, Cow::Borrowed(command), status, *posix)
         }
         Cow::Borrowed(Command::Subshell(body)) => {
             crate::subshell::launch_borrowed(session, body, status)
@@ -307,13 +338,14 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
     if single {
         single_status(session, &result);
     }
-    session.substitutions.finish(scope);
+    session.substitutions.current_scope = outer_scope;
+    session.substitutions.finish(scope, &mut session.traps);
     result
 }
 
 #[cold]
 fn execution_error(error: std::io::Error) -> Flow {
-    diagnostic!("{error}");
+    diagnostic!("{}", crate::builtins::os_message(&error));
     Flow::Continue(1)
 }
 
@@ -404,33 +436,7 @@ fn run_for(
             fields
         }
     };
-    if select {
-        if session.traps.debug_handler() {
-            session.current_command = Some(header.clone());
-            if let Some(flow) = crate::traps::debug(session, status) {
-                return flow;
-            }
-        }
-        if session.xtrace {
-            execute::trace_line(session, status, |line| {
-                line.push_str(header.text());
-                if implicit_words {
-                    line.push_str(" in \"$@\"");
-                }
-            });
-        }
-        return select::run(session, name, &items, body, status);
-    }
-    let mut items = items.iter().map(String::as_str).chain(
-        literals
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|word| word.as_literal()),
-    );
-    repeat(session, body, status, |s, last| {
-        let Some(value) = items.next() else {
-            return Ok(None);
-        };
+    let trace_header = |s: &mut Session, last| {
         if s.traps.debug_handler() {
             s.current_command = Some(header.clone());
             if let Some(flow) = crate::traps::debug(s, last) {
@@ -445,34 +451,68 @@ fn run_for(
                 }
             });
         }
-        let error = if s.is_nameref(name) {
-            s.assign_for_reference(name, value.to_owned()).err()
-        } else if s.assign_existing_literal(name, value) {
-            return Ok(Some(last));
-        } else if s.readonly(name) {
-            Some(crate::session::READONLY)
-        } else if s.integer(name) {
-            if let Err(error) = s.assign_target(name, value) {
+        Ok(())
+    };
+    if select {
+        return match trace_header(session, status) {
+            Ok(()) => select::run(session, name, &items, body, status),
+            Err(flow) => flow,
+        };
+    }
+    let mut items = items.iter().map(String::as_str).chain(
+        literals
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|word| word.as_literal()),
+    );
+    repeat(session, body, status, |s, last| {
+        let Some(value) = items.next() else {
+            return Ok(None);
+        };
+        trace_header(s, last)?;
+        assign_loop_item(s, name, value, false)?;
+        Ok(Some(last))
+    })
+}
+
+fn assign_loop_item(s: &mut Session, name: &str, value: &str, select: bool) -> Result<(), Flow> {
+    let error = if select {
+        match s.assign_target(name, value) {
+            Err(error) if error != crate::session::READONLY => {
                 diagnostic!("{name}: {error}");
                 return Err(Flow::Discard(1));
             }
-            None
-        } else {
-            s.assign(name, value);
-            None
-        };
-        if let Some(error) = error {
-            diagnostic!("{name}: {error}");
-            return Err(
-                if error == crate::session::READONLY && s.posix && !s.interactive {
-                    Flow::Exit(1)
-                } else {
-                    Flow::Continue(1)
-                },
-            );
+            result => result.err(),
         }
-        Ok(Some(last))
-    })
+    } else if s.is_nameref(name) {
+        s.assign_for_reference(name, value.to_owned()).err()
+    } else if s.assign_existing_literal(name, value) {
+        return Ok(());
+    } else if s.readonly(name) {
+        Some(crate::session::READONLY)
+    } else if s.integer(name) {
+        if let Err(error) = s.assign_target(name, value) {
+            diagnostic!("{name}: {error}");
+            return Err(Flow::Discard(1));
+        }
+        None
+    } else {
+        s.assign(name, value);
+        None
+    };
+    if let Some(error) = error {
+        diagnostic!("{name}: {error}");
+        return Err(
+            if (error == crate::session::READONLY && s.posix && !s.interactive)
+                || s.errexit && s.tested_depth == 0
+            {
+                Flow::Exit(1)
+            } else {
+                Flow::Continue(1)
+            },
+        );
+    }
+    Ok(())
 }
 
 fn run_arithmetic_loop(
@@ -489,13 +529,17 @@ fn run_arithmetic_loop(
     let arithmetic = |s: &mut Session,
                       expr: &str,
                       compiled: &crate::arithmetic::Repeated,
+                      label: &std::cell::OnceCell<crate::parser::Location>,
                       last: u8|
      -> Result<i64, Flow> {
         if s.traps.debug_handler() {
-            s.current_command = Some(crate::parser::Location::label(
-                format!("(({}))", expr.trim()),
-                line,
-            ));
+            s.current_command = Some(
+                label
+                    .get_or_init(|| {
+                        crate::parser::Location::label(format!("(({}))", expr.trim()), line)
+                    })
+                    .clone(),
+            );
             if let Some(flow) = crate::traps::debug(s, last) {
                 return Err(flow);
             }
@@ -511,7 +555,7 @@ fn run_arithmetic_loop(
             compiled.run(s, last)
         };
         result.map_err(|e| {
-            e.report("");
+            e.report_arithmetic("((: ");
             e.flow(s)
         })
     };
@@ -520,6 +564,7 @@ fn run_arithmetic_loop(
             session,
             init,
             &crate::arithmetic::Repeated::Other(init, Default::default()),
+            &Default::default(),
             status,
         )
     {
@@ -527,16 +572,18 @@ fn run_arithmetic_loop(
     }
     let test = crate::arithmetic::Repeated::new(condition);
     let update = crate::arithmetic::Repeated::new(step);
+    let condition_label = Default::default();
+    let step_label = Default::default();
     repeat(session, body, status, |s, last| {
         if !first && !s.traps.debug_handler() {
             s.current_command.clone_from(&header);
         }
         if !first && (s.xtrace || !step.trim().is_empty()) {
-            arithmetic(s, step, &update, last)?;
+            arithmetic(s, step, &update, &step_label, last)?;
         }
         first = false;
         Ok(((!s.xtrace && condition.trim().is_empty())
-            || arithmetic(s, condition, &test, last)? != 0)
+            || arithmetic(s, condition, &test, &condition_label, last)? != 0)
             .then_some(last))
     })
 }
@@ -674,12 +721,7 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
         Command::Timed {
             posix,
             command: inner,
-        } => {
-            let timer = timing::Timer::start();
-            let flow = self::command(session, *inner, status, false);
-            timer.report(session, posix);
-            flow
-        }
+        } => timed(session, Cow::Owned(*inner), status, posix),
         Command::Pipeline(stages) => {
             execute::run(stages, status, tail, session).unwrap_or_else(execution_error)
         }
@@ -708,7 +750,7 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
         }
         Command::Coprocess { name, body } => {
             crate::execute::coprocess::launch(session, name, *body, status).unwrap_or_else(|e| {
-                diagnostic!("coproc: {e}");
+                diagnostic!("coproc: {}", crate::builtins::os_message(&e));
                 Flow::Continue(1)
             })
         }

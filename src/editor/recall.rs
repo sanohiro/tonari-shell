@@ -41,9 +41,42 @@ impl Recall {
         }
     }
 
+    pub(super) fn search(
+        &mut self,
+        lines: &[String],
+        query: &str,
+        reverse: bool,
+        text: &mut String,
+        cursor: &mut usize,
+    ) {
+        if query.is_empty() {
+            return;
+        }
+        let pos = self.index.min(lines.len());
+        let prefix = query.strip_prefix('^');
+        let matches = |s: &String| prefix.map_or_else(|| s.contains(query), |p| s.starts_with(p));
+        let found = if reverse {
+            lines[..pos].iter().rposition(matches)
+        } else {
+            let start = pos.saturating_add(1).min(lines.len());
+            lines[start..].iter().position(matches).map(|i| start + i)
+        };
+        if let Some(i) = found {
+            if pos == lines.len() {
+                self.draft.clone_from(text);
+                self.cursor = *cursor;
+            }
+            self.index = i;
+            self.filter = None;
+            text.clone_from(&lines[i]);
+            *cursor = 0;
+        }
+    }
+
     pub(super) fn navigate(
         &mut self,
         action: Action,
+        steps: usize,
         lines: &[String],
         text: &mut String,
         cursor: &mut usize,
@@ -98,8 +131,8 @@ impl Recall {
             }
             _ if action == FirstHistory => 0,
             _ if action == LastHistory => end,
-            _ if older => self.index.saturating_sub(1),
-            _ => (self.index + 1).min(end),
+            _ if older => self.index.saturating_sub(steps),
+            _ => self.index.saturating_add(steps).min(end),
         };
         if self.index != next {
             self.index = next;

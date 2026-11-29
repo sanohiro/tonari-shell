@@ -99,7 +99,9 @@ impl CompOptions {
 #[derive(Clone, Default)]
 pub struct Registry {
     specs: BTreeMap<Target<'static>, Spec>,
-    active: Option<CompOptions>,
+    // GNU's first registration changes how removal of an absent name is reported.
+    initialized: bool,
+    active: Option<(CompOptions, String)>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -260,6 +262,15 @@ enum Target<'a> {
 }
 
 impl Target<'_> {
+    fn diagnostic_name(&self) -> &str {
+        match self {
+            Self::Command(name) => name,
+            Self::Default => "_DefaultCmD_",
+            Self::Empty => "_EmptycmD_",
+            Self::Initial => "_InitialWorD_",
+        }
+    }
+
     fn argument(&self) -> String {
         match self {
             Self::Command(name) if name.starts_with('-') => format!("-- {}", shell_quote(name)),
@@ -435,7 +446,11 @@ impl Spec {
             },
             ([CompAction::File], None) => complete::Source::Files,
             ([CompAction::Directory], None) => complete::Source::Directories,
-            ([CompAction::Command], None) if !file_options => complete::Source::Commands,
+            ([CompAction::Command], None)
+                if !file_options && !self.options.contains(CompOption::Nosort) =>
+            {
+                complete::Source::Commands
+            }
             _ => return None,
         };
         Some(Generated {
@@ -443,6 +458,8 @@ impl Spec {
             source,
             noquote: self.options.contains(CompOption::Noquote),
             nospace: self.options.contains(CompOption::Nospace),
+            filenames_fallback: self.options.contains(CompOption::Default)
+                && !self.options.contains(CompOption::Bashdefault),
             fallback: self.options.contains(CompOption::Default)
                 || self.options.contains(CompOption::Bashdefault),
         })
@@ -500,8 +517,13 @@ impl Spec {
         prefix: &str,
         last: u8,
         context: Option<&complete::Context<'_>>,
+        callback_target: Option<String>,
     ) -> Result<(Vec<String>, bool), crate::expansion::Error> {
-        let callback_prefix = prefix;
+        let callback_prefix = if context.is_some() {
+            complete::callback_word(prefix)
+        } else {
+            prefix
+        };
         let dequoted;
         let prefix = if context.is_some() {
             dequoted = complete::dequote(prefix);
@@ -600,15 +622,19 @@ impl Spec {
                 CompAction::Export => {
                     let mut names: BTreeSet<_> = std::env::vars_os()
                         .filter_map(|(n, _)| n.into_string().ok())
+                        .filter(|n| n.starts_with(prefix))
                         .collect();
                     for (key, value) in session.environment_changes(&[]) {
+                        if !key.starts_with(prefix) {
+                            continue;
+                        }
                         if value.is_some() {
                             names.insert(key.to_owned());
                         } else {
                             names.remove(key);
                         }
                     }
-                    words.extend(names.into_iter().filter(|n| n.starts_with(prefix)));
+                    words.extend(names);
                 }
             }
         }
@@ -626,11 +652,17 @@ impl Spec {
             if !session.functions.contains_key(func) {
                 return Err("completion function not found".into());
             }
-            let old_options = session.completions.active.replace(self.options);
+            // A nested compgen runs inside the active Tab callback. Only a new
+            // registered target installs its own options and restores the parent.
+            let parent = callback_target
+                .map(|target| session.completions.active.replace((self.options, target)));
             let (reply, retry) = callback(session, func, callback_prefix, last, context);
             reload = retry;
             words.extend(reply);
-            if let Some(options) = std::mem::replace(&mut session.completions.active, old_options) {
+            if let Some(parent) = parent
+                && let Some((options, _)) =
+                    std::mem::replace(&mut session.completions.active, parent)
+            {
                 self.options = options;
             }
         }
@@ -698,7 +730,8 @@ struct CallbackContext<'a> {
     previous: &'a str,
     line: &'a str,
     point: usize,
-    key: &'static str,
+    key: u8,
+    kind: u8,
 }
 
 impl<'a> CallbackContext<'a> {
@@ -709,14 +742,16 @@ impl<'a> CallbackContext<'a> {
                 previous: c.current.checked_sub(1).map_or("", |i| c.words[i].as_str()),
                 line: &c.line[c.command_start..c.command_end],
                 point: c.line[c.command_start..c.cursor].chars().count(),
-                key: "9",
+                key: c.key,
+                kind: if c.list { b'?' } else { b'\t' },
             },
             None => Self {
                 name: "compgen",
                 previous: "",
                 line: "",
                 point: 0,
-                key: "0",
+                key: 0,
+                kind: 0,
             },
         }
     }
@@ -735,6 +770,7 @@ fn command_callback(
         line,
         point,
         key,
+        kind,
     } = CallbackContext::new(context);
     // Only the registered command is shell source. Append the three arguments as literals.
     let mut source = command.to_owned();
@@ -746,8 +782,8 @@ fn command_callback(
     let old = session.bind(&[
         ("COMP_LINE".into(), line.into()),
         ("COMP_POINT".into(), point.to_string()),
-        ("COMP_TYPE".into(), key.into()),
-        ("COMP_KEY".into(), key.into()),
+        ("COMP_TYPE".into(), kind.to_string()),
+        ("COMP_KEY".into(), key.to_string()),
     ]);
     let result = crate::capture_substitution(session, &program, last);
     session.restore(old);
@@ -793,8 +829,8 @@ fn callback(
     ];
     session.assign("COMP_LINE", fields.line);
     session.assign("COMP_POINT", &fields.point.to_string());
-    session.assign("COMP_TYPE", fields.key);
-    session.assign("COMP_KEY", fields.key);
+    session.assign("COMP_TYPE", itoa::Buffer::new().format(fields.kind));
+    session.assign("COMP_KEY", itoa::Buffer::new().format(fields.key));
     if let Some(c) = context {
         session.assign("COMP_CWORD", &c.current.to_string());
         session.replace_array("COMP_WORDS", c.words.clone());
@@ -835,7 +871,10 @@ fn set_options(
                 opt.name()
             )?;
         }
-        writeln!(out, " {target}")?;
+        if !target.is_empty() {
+            write!(out, " {target}")?;
+        }
+        writeln!(out)?;
     } else {
         for (enable, opt) in changes {
             options.set(*opt, *enable);
@@ -853,7 +892,7 @@ fn apply(
 ) -> io::Result<u8> {
     if builtin == CompBuiltin::Compgen {
         let prefix = request.operands.first().map_or("", String::as_str);
-        let mut words = match request.spec.candidates(session, prefix, last, None) {
+        let mut words = match request.spec.candidates(session, prefix, last, None, None) {
             Ok((words, _)) => words,
             Err(error) => {
                 diagnostic!("compgen: {error}");
@@ -892,7 +931,10 @@ fn apply(
     }
     let registry = &mut session.completions.specs;
     let targets = request.targets();
-    if builtin == CompBuiltin::Complete && request.remove && targets.is_empty() {
+    if builtin == CompBuiltin::Complete
+        && request.remove
+        && (targets.is_empty() || !session.completions.initialized)
+    {
         registry.clear();
         return Ok(0);
     }
@@ -908,7 +950,7 @@ fn apply(
         return Ok(0);
     }
     if builtin == CompBuiltin::Compopt && targets.is_empty() {
-        if let Some(options) = session.completions.active.as_mut() {
+        if let Some((options, target)) = session.completions.active.as_mut() {
             if request
                 .options
                 .iter()
@@ -917,22 +959,26 @@ fn apply(
                 diagnostic!("compopt: register typeahead before the callback starts");
                 return Ok(1);
             }
-            set_options(options, &request.options, "", out)?;
+            set_options(options, &request.options, target, out)?;
             return Ok(0);
         }
-        diagnostic!("compopt: no completion specification is active");
+        diagnostic!("compopt: not currently executing completion function");
         return Ok(1);
     }
     let mut status = 0;
     let mut line = String::new();
     for key in targets {
         if builtin == CompBuiltin::Complete && !(request.print || request.remove) {
+            session.completions.initialized = true;
             registry.insert(key, request.spec.clone());
             continue;
         }
         let Some(spec) = registry.get_mut(&key) else {
             let name = builtin.name();
-            diagnostic!("{name}: {}: no completion specification", key.argument());
+            diagnostic!(
+                "{name}: {}: no completion specification",
+                key.diagnostic_name()
+            );
             status = 1;
             continue;
         };
@@ -1027,6 +1073,7 @@ pub struct Generated {
     pub unmarked: Vec<usize>,
     pub source: complete::Source,
     pub fallback: bool,
+    pub filenames_fallback: bool,
     pub noquote: bool,
     pub nospace: bool,
 }
@@ -1048,20 +1095,24 @@ impl Registry {
         self.active.is_some()
     }
 
-    fn lookup<'a>(&'a self, command: Option<&'a str>, prefix: &str) -> Option<&'a Spec> {
+    fn lookup<'a>(
+        &'a self,
+        command: Option<&'a str>,
+        prefix: &str,
+    ) -> Option<(&'a Target<'a>, &'a Spec)> {
         let registry = &self.specs;
         match command {
             Some(cmd) => registry
-                .get(&Target::Command(cmd.into()))
+                .get_key_value(&Target::Command(cmd.into()))
                 .or_else(|| {
                     cmd.rsplit_once('/')
-                        .and_then(|(_, base)| registry.get(&Target::Command(base.into())))
+                        .and_then(|(_, base)| registry.get_key_value(&Target::Command(base.into())))
                 })
-                .or_else(|| registry.get(&Target::Default)),
+                .or_else(|| registry.get_key_value(&Target::Default)),
             None if prefix.is_empty() => registry
-                .get(&Target::Empty)
-                .or_else(|| registry.get(&Target::Initial)),
-            None => registry.get(&Target::Initial),
+                .get_key_value(&Target::Empty)
+                .or_else(|| registry.get_key_value(&Target::Initial)),
+            None => registry.get_key_value(&Target::Initial),
         }
     }
 }
@@ -1072,6 +1123,7 @@ pub fn for_tab(
     prefix: &str,
     context: Option<&complete::Context<'_>>,
     list: bool,
+    status: u8,
 ) -> Option<Generated> {
     if !session.shopt.progcomp || session.completions.specs.is_empty() {
         return None;
@@ -1093,18 +1145,27 @@ pub fn for_tab(
             }
             line.replace_range(at..at + name.len(), alias);
             cursor = cursor - name.len() + alias.len();
-            let expanded = complete::Context::scan(&line, cursor)?;
+            let mut expanded = complete::Context::scan(&line, cursor)?;
+            expanded.key = ctx.key;
+            expanded.list = ctx.list;
             name = expanded.words.first()?.clone();
             at = expanded.command_start;
             if session.completions.lookup(Some(&name), prefix).is_some() {
                 let expanded =
                     expanded.programmable(&session.completion_breaks(), session.shopt.hostcomplete);
-                return generate_for_tab(session, Some(&name), prefix, Some(&expanded), list);
+                return generate_for_tab(
+                    session,
+                    Some(&name),
+                    prefix,
+                    Some(&expanded),
+                    list,
+                    status,
+                );
             }
         }
         return None;
     }
-    generate_for_tab(session, command, prefix, context, list)
+    generate_for_tab(session, command, prefix, context, list, status)
 }
 
 fn generate_for_tab(
@@ -1113,11 +1174,13 @@ fn generate_for_tab(
     prefix: &str,
     context: Option<&complete::Context<'_>>,
     list: bool,
+    status: u8,
 ) -> Option<Generated> {
-    let initial = session.completions.lookup(command, prefix)?;
+    let (target, initial) = session.completions.lookup(command, prefix)?;
     if let Some(generated) = initial.native_generator() {
         return Some(generated);
     }
+    let mut callback_target = initial.function.is_some().then(|| target.argument());
     let mut original = initial.clone();
     let mut seen = Vec::new();
     let (spec, mut words) = loop {
@@ -1127,7 +1190,7 @@ fn generate_for_tab(
             || spec.words.as_ref().is_some_and(|w| !w.literal);
         let (words, reload) = crate::editor::preview::with_input(
             !scripted || spec.options.contains(CompOption::Typeahead),
-            || spec.candidates(session, prefix, 0, context),
+            || spec.candidates(session, prefix, status, context, callback_target.take()),
         )
         .unwrap_or_else(|error| {
             diagnostic!("completion: {error}");
@@ -1142,7 +1205,9 @@ fn generate_for_tab(
             diagnostic!("completion: possible retry loop");
             break (spec, words);
         }
-        original = session.completions.lookup(command, prefix)?.clone();
+        let (target, current) = session.completions.lookup(command, prefix)?;
+        callback_target = current.function.is_some().then(|| target.argument());
+        original = current.clone();
         if seen.contains(&original) {
             break (spec, words);
         }
@@ -1165,7 +1230,17 @@ fn generate_for_tab(
         words.extend(extra);
     }
     if words.is_empty() && allows_default {
-        return None;
+        if spec.options.contains(CompOption::Bashdefault) {
+            return None;
+        }
+        return Some(Generated {
+            source: complete::Source::Files,
+            unmarked: Vec::new(),
+            fallback: false,
+            filenames_fallback: false,
+            noquote: false,
+            nospace: false,
+        });
     }
     let filenames = spec.options.contains(CompOption::Filenames)
         || spec
@@ -1189,15 +1264,28 @@ fn generate_for_tab(
         words.dedup();
     }
     let mut unmarked = Vec::new();
-    let check_files =
-        filenames && (list || words.len() == 1 || words.iter().any(|w| w.contains('/')));
-    if check_files || !unmarked_directories.is_empty() {
+    // On the first Tab, adding a slash can extend the common prefix only
+    // when the shortest candidate is the parent of every other candidate.
+    let directory_prefix = if filenames && !list && words.len() > 1 {
+        let (index, shortest) = words.iter().enumerate().min_by_key(|(_, w)| w.len())?;
+        (!shortest.ends_with('/')
+            && words.iter().all(|w| {
+                w == shortest
+                    || w.strip_prefix(shortest)
+                        .is_some_and(|tail| tail.starts_with('/'))
+            }))
+        .then_some(index)
+    } else {
+        None
+    };
+    let check_files = filenames && (list || words.len() == 1);
+    if check_files || directory_prefix.is_some() || !unmarked_directories.is_empty() {
         for (index, word) in words.iter_mut().enumerate() {
             if unmarked_directories.contains(word) {
                 unmarked.push(index);
                 continue;
             }
-            if !check_files {
+            if !check_files && Some(index) != directory_prefix {
                 continue;
             }
             let directory = word
@@ -1223,6 +1311,7 @@ fn generate_for_tab(
         unmarked,
         source: complete::Source::Words(words),
         fallback: false,
+        filenames_fallback: false,
         // Bash callbacks may supply shell syntax, including their own trailing separator.
         noquote: spec.options.contains(CompOption::Noquote)
             || (!filenames && (spec.function.is_some() || spec.command.is_some())),
@@ -1268,23 +1357,23 @@ mod tests {
         invoke(&mut session, "complete", &["-W", words, "demo"]);
         session.assign("IFS", "😀");
         let line = "demo se";
-        let first = complete::at(line, line.len(), &mut session, false, false).unwrap();
+        let first = complete::at(line, line.len(), &mut session, (false, 9), false, 0).unwrap();
         assert_eq!(first.replacement, "sea");
         assert!(first.choices.is_empty());
-        let list = complete::at(line, line.len(), &mut session, true, false).unwrap();
+        let list = complete::at(line, line.len(), &mut session, (true, 9), false, 0).unwrap();
         assert_eq!(list.choices, ["sea", "seat"]);
         invoke(&mut session, "compopt", &["-o", "nosort", "demo"]);
-        let list = complete::at(line, line.len(), &mut session, true, false).unwrap();
+        let list = complete::at(line, line.len(), &mut session, (true, 9), false, 0).unwrap();
         assert_eq!(list.choices, ["seat", "sea"]);
         invoke(&mut session, "compopt", &["+o", "nosort", "demo"]);
         session.assign("IFS", "");
-        let list = complete::at(line, line.len(), &mut session, true, false).unwrap();
+        let list = complete::at(line, line.len(), &mut session, (true, 9), false, 0).unwrap();
         assert_eq!(list.choices, [words]);
         session.assign("IFS", " ");
         invoke(&mut session, "complete", &["-W", "same same", "demo"]);
         let line = "demo sa";
         assert_eq!(
-            complete::at(line, line.len(), &mut session, false, false)
+            complete::at(line, line.len(), &mut session, (false, 9), false, 0)
                 .unwrap()
                 .replacement,
             "same "
@@ -1304,12 +1393,12 @@ mod tests {
             &["-W", "'two words' test", "demo"],
         );
         let line = "printf x | demo tw";
-        let c = complete::at(line, line.len(), &mut session, false, false).unwrap();
+        let c = complete::at(line, line.len(), &mut session, (false, 9), false, 0).unwrap();
         assert_eq!(&line[c.start..], "tw");
         assert_eq!(c.replacement, "two\\ words ");
         invoke(&mut session, "compopt", &["-o", "nospace", "demo"]);
         assert_eq!(
-            complete::at(line, line.len(), &mut session, false, false)
+            complete::at(line, line.len(), &mut session, (false, 9), false, 0)
                 .unwrap()
                 .replacement,
             "two\\ words"
@@ -1320,7 +1409,7 @@ mod tests {
                 .contains(" -o nospace ")
         );
         invoke(&mut session, "complete", &["-r", "demo"]);
-        assert!(for_tab(&mut session, Some("demo"), "tw", None, true).is_none());
+        assert!(for_tab(&mut session, Some("demo"), "tw", None, true, 0).is_none());
     }
 
     #[test]
@@ -1337,7 +1426,7 @@ mod tests {
         invoke(&mut session, "complete", &["-F", "choose", "demo"]);
         let line = "demo α be later";
         let cursor = line.find(" later").unwrap();
-        let result = complete::at(line, cursor, &mut session, true, false).unwrap();
+        let result = complete::at(line, cursor, &mut session, (true, 9), false, 0).unwrap();
         assert_eq!(result.choices, ["demo:α:be:α:later:2:9"]);
         assert!(!result.replacement.ends_with(' '));
         assert_eq!(session.get("COMP_LINE").as_deref(), Some("saved"));
@@ -1358,7 +1447,7 @@ mod tests {
                 "complete",
                 &["-o", "nosort", "-F", "choose", "demo"],
             );
-            let result = complete::at("demo ", 5, &mut session, true, false).unwrap();
+            let result = complete::at("demo ", 5, &mut session, (true, 9), false, 0).unwrap();
             assert_eq!(result.choices, ["zeta", "alpha", "amber"]);
             assert_eq!(session.array_values("COMPREPLY"), ["saved"]);
         }
@@ -1376,10 +1465,11 @@ mod tests {
         );
         invoke(&mut session, "complete", &["-D", "-F", "load"]);
         let line = "demo sta";
-        let completion = complete::at(line, line.len(), &mut session, false, false).unwrap();
+        let completion =
+            complete::at(line, line.len(), &mut session, (false, 9), false, 0).unwrap();
         assert_eq!(completion.replacement, "start ");
         session.shopt.progcomp = false;
-        assert!(for_tab(&mut session, Some("demo"), "sta", None, true).is_none());
+        assert!(for_tab(&mut session, Some("demo"), "sta", None, true, 0).is_none());
     }
 
     #[test]
@@ -1391,7 +1481,7 @@ mod tests {
             &["-W", "\"$items\" $items ab;cd #hi /x*", "demo"],
         );
         session.assign("items", "two words");
-        let complete::Source::Words(known) = for_tab(&mut session, Some("demo"), "", None, true)
+        let complete::Source::Words(known) = for_tab(&mut session, Some("demo"), "", None, true, 0)
             .unwrap()
             .source
         else {
@@ -1399,7 +1489,7 @@ mod tests {
         };
         assert_eq!(known, ["#hi", "/x*", "ab;cd", "two", "two words", "words"]);
         assert!(
-            matches!(for_tab(&mut session, Some("demo"), "$(echo two)", None, true).unwrap().source,
+            matches!(for_tab(&mut session, Some("demo"), "$(echo two)", None, true, 0).unwrap().source,
                          complete::Source::Words(words) if words.is_empty())
         );
         assert_eq!(

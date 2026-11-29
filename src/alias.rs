@@ -26,6 +26,37 @@ impl Aliases {
         Ok(())
     }
 
+    pub(crate) fn may_occur(&self, text: &str) -> bool {
+        let Some(table) = &self.0 else { return false };
+        if table.len() <= 3 {
+            return table.keys().any(|name| text.contains(name));
+        }
+        // A larger table is cheaper to probe at literal word boundaries.
+        // Continued words can combine physical lines into a single alias.
+        text.contains("\\\n")
+            || text
+                .split(|c| {
+                    matches!(
+                        c,
+                        ' ' | '\t'
+                            | '\n'
+                            | ';'
+                            | '|'
+                            | '&'
+                            | '<'
+                            | '>'
+                            | '('
+                            | ')'
+                            | '\\'
+                            | '\''
+                            | '"'
+                            | '`'
+                            | '$'
+                    )
+                })
+                .any(|word| !word.is_empty() && table.contains_key(word))
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &String> {
         self.0.iter().flat_map(|map| map.keys())
     }

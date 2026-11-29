@@ -82,14 +82,7 @@ pub(super) fn run(
                 .ok()
                 .and_then(|n| n.checked_sub(1))
                 .and_then(|n| items.get(n));
-            if s.readonly(name) {
-                diagnostic!("{name}: readonly variable");
-                return Err(Flow::Continue(1));
-            }
-            if let Err(error) = s.assign_target(name, item.map_or("", String::as_str)) {
-                diagnostic!("{name}: {error}");
-                return Err(Flow::Discard(1));
-            }
+            super::assign_loop_item(s, name, item.map_or("", String::as_str), true)?;
             return Ok(Some(last));
         }
     })

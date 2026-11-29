@@ -170,7 +170,7 @@ fn dollar_word(
     // Only the structural prefix needs joining. Quotes, expansions and here-doc
     // bodies in the suffix are read in their own lexical context.
     if rest.starts_with('{') {
-        let structural = |b: u8| b.is_ascii_alphanumeric() || b"_#{!:+-=?%".contains(&b);
+        let structural = |b: u8| b.is_ascii_alphanumeric() || b"_#{!:+-=?%/^,~@*".contains(&b);
         let mut end = rest.bytes().take_while(|&b| structural(b)).count();
         if rest[end..].starts_with("\\\n") {
             while let Some(after) = rest[end..].strip_prefix("\\\n") {
@@ -251,11 +251,8 @@ fn dollar_word(
             }
             // Arithmetic lookahead may already have advanced the cursor.
             *chars = rest[1..].chars();
-            let body = nested_program(chars)?;
-            word.part(Part::Substitution {
-                body: body.into(),
-                quoted,
-            });
+            let body = command_substitution(chars)?;
+            word.part(Part::Substitution { body, quoted });
             return Ok(());
         }
         Some('\'') if !quoted => {
@@ -299,7 +296,11 @@ fn braced_parameter<'a>(
         let nested = if reply { &content[1..] } else { content };
         let (body, after) = substitution_body(nested, true)?;
         word.part(Part::CurrentSubstitution {
-            body: body.into(),
+            body: super::SubstitutionBody::new(
+                body,
+                &nested[..nested.len() - after.len() - 1],
+                super::source_line(nested),
+            ),
             quoted,
             reply,
         });
@@ -317,10 +318,6 @@ fn braced_parameter<'a>(
         }
         _ => return bad_substitution(content, chars, word, quoted),
     };
-    if !super::READ_OPTIONS.get().posix && content.starts_with("!#") && !content.starts_with("!#}")
-    {
-        return bad_substitution(content, chars, word, quoted);
-    }
     let prefixed = content.starts_with(['#', '!'])
         && content
             .as_bytes()
@@ -338,7 +335,8 @@ fn braced_parameter<'a>(
                     && matches!(content.as_bytes().get(1), Some(b'?' | b'#'))))
         && (content.as_bytes().get(2) == Some(&b'}')
             || content.starts_with("!*")
-            || content.starts_with("!@"))
+            || content.starts_with("!@")
+            || !super::READ_OPTIONS.get().posix && content.starts_with("!#"))
         && matches!(
             content.as_bytes().get(1),
             Some(b'@' | b'*' | b'-' | b'#' | b'?' | b'$' | b'!')
@@ -423,14 +421,13 @@ fn braced_parameter<'a>(
             }
             let (pattern, separator) = parameter_word(
                 chars,
-                false,
-                true,
-                false,
-                mode == crate::word::ReplaceMode::All,
+                OperandMode::Pattern {
+                    global: mode == crate::word::ReplaceMode::All,
+                },
                 quoted_name,
             )?;
             let replacement = if separator == '/' {
-                parameter_word(chars, false, false, false, false, quoted_name)?.0
+                parameter_word(chars, OperandMode::Plain, quoted_name)?.0
             } else {
                 Word::Literal(String::new())
             };
@@ -510,7 +507,7 @@ fn braced_parameter<'a>(
             if all {
                 chars.next();
             }
-            let pattern = parameter_word(chars, false, false, false, false, quoted_name)?.0;
+            let pattern = parameter_word(chars, OperandMode::Plain, quoted_name)?.0;
             word.part(Part::Modify {
                 name: parameter_name(name),
                 operation: Box::new(crate::word::Modification::Case {
@@ -532,7 +529,7 @@ fn braced_parameter<'a>(
             if longest {
                 chars.next();
             }
-            let pattern = parameter_word(chars, false, false, false, false, quoted_name)?.0;
+            let pattern = parameter_word(chars, OperandMode::Plain, quoted_name)?.0;
             word.part(Part::Trim {
                 name: parameter_name(name),
                 pattern: Box::new(pattern),
@@ -571,12 +568,17 @@ fn braced_parameter<'a>(
             }
             _ => return bad_substitution(content, chars, word, quoted),
         };
-        let (alternative, _) =
-            parameter_word(chars, quoted, false, assignment, false, quoted_name)?;
+        let supplied = !chars.as_str().starts_with('}');
+        let (alternative, _) = parameter_word(
+            chars,
+            OperandMode::Alternative { quoted, assignment },
+            quoted_name,
+        )?;
         word.part(Part::Alternative {
             name: parameter_name(name),
             check_empty,
             op,
+            supplied,
             word: Box::new(alternative),
             quoted,
         });
@@ -599,15 +601,13 @@ pub(super) fn backquote(
             .windows(2)
             .any(|p| p[0] == b'\\' && matches!(p[1], b'$' | b'\\' | b'\n' | b'"'))
     {
-        let body = parse_final(body)?;
+        let body = super::SubstitutionBody::new(parse_final(body)?, body, super::source_line(body));
         *chars = tail.chars();
-        word.part(Part::Substitution {
-            body: body.into(),
-            quoted,
-        });
+        word.part(Part::Substitution { body, quoted });
         return Ok(());
     }
     let mut source = String::new();
+    let mut prompt_entries = super::PromptEscapes::new();
     let mut rest = chars.as_str();
     while let Some(at) = memchr::memchr2(b'`', b'\\', rest.as_bytes()) {
         let (literal, after) = rest.split_at(at);
@@ -620,16 +620,28 @@ pub(super) fn backquote(
                     &super::FIRST_LINE,
                     super::source_line(chars.as_str()),
                 );
+                let _prompt = (!prompt_entries.is_empty()).then(|| {
+                    super::PromptScope::enter(&source, std::mem::take(&mut prompt_entries))
+                });
                 parse_final(&source)?
             };
+            let raw = if source.is_empty() { literal } else { &source };
+            let body = super::SubstitutionBody::new(body, raw, super::source_line(chars.as_str()));
             *chars = tail.chars();
-            word.part(Part::Substitution {
-                body: body.into(),
-                quoted,
-            });
+            word.part(Part::Substitution { body, quoted });
             return Ok(());
         }
         source.push_str(literal);
+        if super::PROMPT_READING.get()
+            && let Some((length, value)) = super::PROMPT_ESCAPES
+                .with_borrow(|entries| entries.get(&after[1..].as_ptr().addr()).cloned())
+        {
+            source.push('\\');
+            prompt_entries.insert(source.len(), (length, value));
+            source.push_str(&after[1..=length]);
+            rest = &after[1 + length..];
+            continue;
+        }
         let mut escaped = after[1..].chars();
         let next = escaped
             .next()
@@ -646,17 +658,38 @@ pub(super) fn backquote(
 }
 
 fn alternative_word(chars: &mut Chars<'_>, outer_quoted: bool) -> Result<Word, Error> {
-    Ok(parameter_word(chars, outer_quoted, false, false, false, outer_quoted)?.0)
+    Ok(parameter_word(
+        chars,
+        OperandMode::Alternative {
+            quoted: outer_quoted,
+            assignment: false,
+        },
+        outer_quoted,
+    )?
+    .0)
+}
+
+enum OperandMode {
+    Plain,
+    Pattern { global: bool },
+    Alternative { quoted: bool, assignment: bool },
 }
 
 fn parameter_word(
     chars: &mut Chars<'_>,
-    outer_quoted: bool,
-    stop_slash: bool,
-    assignment: bool,
-    initial_slash_is_literal: bool,
+    mode: OperandMode,
     quoted_name: bool,
 ) -> Result<(Word, char), Error> {
+    let outer_quoted = matches!(mode, OperandMode::Alternative { quoted: true, .. });
+    let assignment = matches!(
+        mode,
+        OperandMode::Alternative {
+            assignment: true,
+            ..
+        }
+    );
+    let stop_slash = matches!(mode, OperandMode::Pattern { .. });
+    let initial_slash_is_literal = matches!(mode, OperandMode::Pattern { global: true });
     let mut word = WordBuilder::default();
     let mut empty = true;
     let mut after_colon = false;
@@ -855,6 +888,32 @@ fn substitution_body(nested: &str, brace: bool) -> Result<(Vec<super::Statement>
     Ok((body, after))
 }
 
+fn command_substitution(chars: &mut Chars<'_>) -> Result<super::SubstitutionBody, Error> {
+    super::check_expansion_stack()?;
+    let nested = chars.as_str();
+    let (tokens, spans, after) = lex_words(nested, true, false, None, false)?;
+    let source = &nested[..nested.len() - after.len() - 1];
+    let parse = || {
+        let parsed = Reader::new(tokens, spans, source).list(&[])?;
+        Ok(super::SubstitutionBody::new(
+            parsed,
+            source,
+            super::source_line(source),
+        ))
+    };
+    // Outside POSIX mode, aliases active at execution can change the inner
+    // grammar, but cannot change which parenthesis ends the physical word.
+    let body = if super::aliases::dynamic_substitution(source)
+        && super::aliases::current().may_occur(source)
+    {
+        super::aliases::with(Default::default(), parse)?
+    } else {
+        parse()?
+    };
+    *chars = after.chars();
+    Ok(body)
+}
+
 fn nested_program(chars: &mut Chars<'_>) -> Result<Vec<super::Statement>, Error> {
     super::check_expansion_stack()?;
     let nested = chars.as_str();
@@ -876,7 +935,9 @@ fn process_start(source: &str) -> bool {
 
 // These bytes never introduce quoting, expansion, assignment or a shell operator.
 pub(super) fn plain_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'/' | b'.' | b':')
+    !byte.is_ascii()
+        || byte.is_ascii_alphanumeric()
+        || matches!(byte, b'_' | b'-' | b'/' | b'.' | b':')
 }
 
 pub(super) fn plain_prefix(source: &str) -> usize {
@@ -1092,6 +1153,14 @@ fn arithmetic_source(chars: &mut Chars<'_>) -> Result<String, Error> {
     let mut depth = 0usize;
     while let Some(c) = chars.next() {
         match c {
+            '\'' | '"' => quoted(chars, c, &mut WordBuilder::default())?,
+            '\\' => {
+                chars.next();
+            }
+            '$' if chars.as_str().starts_with(['(', '{']) => {
+                dollar(chars, &mut WordBuilder::default(), false)?
+            }
+            '`' => backquote(chars, &mut WordBuilder::default(), false)?,
             '(' => depth += 1,
             ')' if depth > 0 => depth -= 1,
             ')' if joined(chars.as_str()).starts_with(')') => {
@@ -1295,6 +1364,11 @@ fn indexed_assignment_position(
         {
             tokens = prefix;
             continue;
+        }
+        if (matches!(last.keyword(), Some("!" | "time")) || matches!(last, Token::TimeUtility))
+            && command_position(before)
+        {
+            return if operands { Arguments } else { Prefix };
         }
         if matches!(last, Token::Word(w) if w.assignment.is_some())
             || matches!(last, Token::DescriptorName(_))
@@ -1691,7 +1765,11 @@ fn scan_word(
             }
             '~' if !started
                 || assignment.is_some_and(|length| {
-                    follows_colon || start.len() - rest.len() == length.get() + 1
+                    follows_colon
+                        || start.len() - rest.len() == length.get() + 1
+                        || start[..start.len() - rest.len()].ends_with('=')
+                            && start[..start.len() - rest.len()].replace("\\\n", "").len()
+                                == length.get() + 1
                 }) =>
             {
                 let length = chars
@@ -1714,10 +1792,11 @@ fn scan_word(
             _ if pattern_context => {
                 pattern_chunk(chars, &mut word, rest, extended, assignment.is_some())
             }
-            _ if c.is_ascii() && plain_byte(c as u8) => {
+            _ if !c.is_ascii() || plain_byte(c as u8) => {
                 let len = plain_prefix(chars.as_str());
-                after_colon = rest.as_bytes()[len] == b':';
-                word.literal(&rest[..1 + len]);
+                let end = c.len_utf8() + len;
+                after_colon = rest.as_bytes()[end - 1] == b':';
+                word.literal(&rest[..end]);
                 *chars = chars.as_str()[len..].chars();
             }
             _ => word.push(c),
@@ -1789,7 +1868,7 @@ fn scan(
     let mut chars = source.chars();
     let mut parentheses = 0usize;
     let mut saw_case = false;
-    let mut brace_groups = 0usize;
+    let mut brace_groups = Vec::new();
     let mut alias_opens_group = false;
     let sub_aliases = if (substitution || brace_substitution) && super::READ_OPTIONS.get().posix {
         super::aliases::current()
@@ -1845,15 +1924,31 @@ fn scan(
             chars = rest.chars();
             continue;
         }
-        if brace_substitution && c == '}' && command_position(&tokens) {
-            if brace_groups > 0 && chars.as_str()[1..].chars().next().is_none_or(separator) {
-                brace_groups -= 1;
+        let complete_list = std::cell::OnceCell::new();
+        let complete = || {
+            *complete_list.get_or_init(|| probe_list(&tokens, &spans, &source[..offset]).is_ok())
+        };
+        if brace_substitution
+            && c == '}'
+            && (command_position(&tokens)
+                || tokens
+                    .last()
+                    .and_then(Token::keyword)
+                    .is_some_and(|s| matches!(s, "}" | "fi" | "esac" | "done")))
+        {
+            if brace_groups
+                .last()
+                .is_some_and(|&certain| certain || !complete())
+                && chars.as_str()[1..].chars().next().is_none_or(separator)
+            {
+                brace_groups.pop();
             } else if !saw_case
                 && !alias_opens_group
                 && !in_test
                 && parentheses == 0
-                && brace_groups == 0
-                || probe_list(&tokens, &spans, &source[..offset]).is_ok()
+                && brace_groups.is_empty()
+                && command_position(&tokens)
+                || complete()
             {
                 chars.next();
                 here_doc::after_closer(source, chars.as_str(), &mut tokens, &mut pending_docs)?;
@@ -1941,12 +2036,25 @@ fn scan(
             let token = if c == '\n' {
                 here_doc::skip(&mut chars);
                 if !pending_docs.is_empty() {
+                    // The interactive reader must discard a malformed command
+                    // before prompting for the body of its pending document.
+                    if super::READ_OPTIONS.get().interactive
+                        && !final_input
+                        && chars.as_str().is_empty()
+                        && !substitution
+                        && !brace_substitution
+                        && let Err(error @ Error::Invalid(_)) =
+                            probe_list(&tokens, &spans, &source[..offset])
+                    {
+                        return Err(error);
+                    }
                     here_doc::collect(
                         source.len(),
                         &mut chars,
                         &mut tokens,
                         &mut pending_docs,
                         final_input,
+                        substitution && parentheses == 0,
                     )?;
                 }
                 Token::Newline
@@ -2013,13 +2121,20 @@ fn scan(
         else {
             if brace_substitution
                 && matches!(token, Token::Reserved("{"))
-                && command_position(&tokens)
                 && !chars
                     .as_str()
                     .trim_start_matches([' ', '\t'])
                     .starts_with([')', '|'])
             {
-                brace_groups += 1;
+                let certain = !in_test
+                    && !alias_opens_group
+                    && !saw_case
+                    && (command_position(&tokens)
+                        || matches!(tokens.as_slice(), [prefix @ .., Token::Reserved("for"), Token::Arithmetic(_)]
+                        if command_position(prefix))
+                        || matches!(tokens.as_slice(), [prefix @ .., Token::Reserved("function"), name]
+                        if name.keyword().is_some_and(is_identifier) && command_position(prefix)));
+                brace_groups.push(certain);
             }
             saw_case |= substitution && matches!(token, Token::Reserved("case"));
             tokens.push(token);
@@ -2063,7 +2178,11 @@ fn scan(
         {
             saw_case |= name == "case";
             if let Some(replacement) = sub_aliases.get(name) {
-                saw_case |= replacement.trim() == "case";
+                saw_case |= command_position(&tokens)
+                    && replacement
+                        .trim_start_matches([' ', '\t', '\n'])
+                        .strip_prefix("case")
+                        .is_some_and(|tail| tail.chars().next().is_none_or(separator));
                 alias_opens_group |= (replacement.contains('(')
                     || brace_substitution && replacement.contains('{'))
                     && command_position(&tokens);
@@ -2096,6 +2215,7 @@ fn scan(
         &mut tokens,
         &mut pending_docs,
         final_input,
+        substitution && parentheses == 0,
     )?;
     if substitution
         && saw_case

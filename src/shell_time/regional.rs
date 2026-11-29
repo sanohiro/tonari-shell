@@ -37,19 +37,12 @@ fn expand_into(
     let mut rest = format;
     while let Some((prefix, after)) = rest.split_once('%') {
         out.push_str(prefix);
-        let flags = after.trim_start_matches(['_', '-', '0', '^', '#']);
-        let code = flags.trim_start_matches(|ch: char| ch.is_ascii_digit());
-        let flags_len = after.len() - flags.len();
-        let prefix_len = after.len() - code.len();
-        let mut chars = code.chars();
-        let first = chars.next();
-        let modifier = first.filter(|c| matches!(c, 'E' | 'O'));
-        let spec = if modifier.is_some() {
-            chars.next()
-        } else {
-            first
-        };
-        rest = chars.as_str();
+        let token = super::directive(after);
+        let flags_len = token.flags.len();
+        let prefix_len = flags_len + token.width.len();
+        let modifier = token.modifier;
+        let spec = token.code;
+        rest = token.rest;
         let directive = &after[..after.len() - rest.len()];
         if let Some(zone_code @ ('s' | 'z' | 'Z')) = spec {
             // Epoch and zone directives are rendered from the shell timezone.
@@ -241,8 +234,12 @@ fn decorated(out: &mut String, value: &str, spec: char, flags: &str, width: &str
         .bytes()
         .rev()
         .find(|c| matches!(c, b'-' | b'_' | b'0'));
-    let numeric =
-        "CdeGgHIjklmMSuUVwWyY".contains(spec) && value.trim().bytes().all(|b| b.is_ascii_digit());
+    let trimmed = value.trim_start();
+    let negative = trimmed.starts_with('-');
+    let magnitude = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    let numeric = "CdeGgHIjklmMSuUVwWyY".contains(spec)
+        && !magnitude.is_empty()
+        && magnitude.bytes().all(|b| b.is_ascii_digit());
     let default = if numeric && !matches!(spec, 'e' | 'k' | 'l') {
         '0'
     } else {
@@ -258,8 +255,9 @@ fn decorated(out: &mut String, value: &str, spec: char, flags: &str, width: &str
     } else {
         0
     };
-    let value = if numeric && (padding.is_some() || !width.is_empty()) {
-        let digits = value.trim_start_matches(['0', ' ']);
+    let normalized = numeric && (padding.is_some() || !width.is_empty());
+    let value = if normalized {
+        let digits = magnitude.trim_start_matches('0');
         if digits.is_empty() { "0" } else { digits }
     } else {
         value
@@ -272,9 +270,18 @@ fn decorated(out: &mut String, value: &str, spec: char, flags: &str, width: &str
         };
         size as usize
     };
-    let count = width.max(natural).saturating_sub(value.len());
+    let sign = normalized && negative;
+    let count = width
+        .max(natural)
+        .saturating_sub(value.len() + usize::from(sign));
     if out.try_reserve(count).is_ok() {
+        if sign && pad == '0' {
+            out.push('-');
+        }
         out.extend(std::iter::repeat_n(pad, count));
+        if sign && pad != '0' {
+            out.push('-');
+        }
         literal(out, value);
     }
 }

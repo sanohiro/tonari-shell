@@ -18,6 +18,12 @@ struct Stamp {
 }
 
 impl Stamp {
+    fn recent_coarse_time(&self, now: i64) -> bool {
+        self.modified.1 == 0
+            && self.changed.1 == 0
+            && now.saturating_sub(self.modified.0.max(self.changed.0)) < 2
+    }
+
     fn new(meta: &Metadata) -> Self {
         Self {
             identity: (meta.dev(), meta.ino()),
@@ -152,6 +158,7 @@ pub(super) fn scan(
         if let Some(i) = slot {
             let (_, old, listing) = &cache.directories[i];
             let Ok(meta) = path.metadata() else {
+                cache.directories.swap_remove(i);
                 return ControlFlow::Continue(());
             };
             if *old == Stamp::new(&meta) {
@@ -188,6 +195,16 @@ pub(super) fn scan(
             return ControlFlow::Continue(());
         };
         let stamp = Stamp::new(&meta);
+        // A second directory edit can share these whole-second timestamps.
+        // Stream it until the current (possibly two-second) clock tick ends
+        // so that no ambiguous listing is ever inserted in the cache.
+        if stamp.modified.1 == 0
+            && stamp.changed.1 == 0
+            && stamp.recent_coarse_time(unsafe { libc::time(std::ptr::null_mut()) })
+        {
+            return directory::scan_checked(dir, prefix, visit)
+                .unwrap_or(ControlFlow::Continue(()));
+        }
         if meta.ino() != 0
             && let Some(listing) = cache.directories.iter().find_map(|(_, old, listing)| {
                 listing.as_ref().filter(|l| l.complete && *old == stamp)
@@ -232,4 +249,23 @@ pub(super) fn scan(
         }
         result.unwrap_or(ControlFlow::Continue(()))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Stamp;
+
+    #[test]
+    fn a_coarse_directory_stamp_must_age_before_caching() {
+        let mut stamp = Stamp {
+            identity: (1, 2),
+            modified: (50, 0),
+            changed: (51, 0),
+        };
+        assert!(stamp.recent_coarse_time(51));
+        assert!(stamp.recent_coarse_time(52));
+        assert!(!stamp.recent_coarse_time(53));
+        stamp.changed.1 = 1;
+        assert!(!stamp.recent_coarse_time(51));
+    }
 }

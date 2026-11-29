@@ -247,7 +247,7 @@ fn update_stack_budget(soft: libc::rlim_t) {
     #[cfg(not(all(target_os = "linux", target_env = "musl")))]
     let bounds = thread_stack_bounds();
     let limit = if soft == libc::RLIM_INFINITY {
-        8 * 1024 * 1024
+        usize::MAX
     } else {
         soft as usize
     };
@@ -310,6 +310,16 @@ fn stack_limit_respects_the_allocation_and_soft_limit() {
 fn command_and_expansion_check_the_active_stack() {
     let mut session = Session::default();
     let statements = parser::session_source("{ value=ran; } 2>&1", true, &session).unwrap();
+    let status_word = word::Word::Expanded(
+        vec![
+            word::Part::Text("status=".to_owned()),
+            word::Part::Parameter {
+                name: "?".into(),
+                quoted: true,
+            },
+        ]
+        .into(),
+    );
     let _guard = ScopedCell::enter(&STACK_FLOOR, usize::MAX);
     assert_eq!(
         execute_program(&mut session, statements, 0, false),
@@ -317,6 +327,9 @@ fn command_and_expansion_check_the_active_stack() {
     );
     assert!(parser::check_expansion_stack().is_err());
     assert!(session.get("value").is_none());
+    let captured = std::cell::Cell::new(None);
+    let mut expansion = expansion::Expansion::new(&mut session, 3, &captured);
+    assert_eq!(expansion.scalar(status_word).unwrap(), "status=3");
 }
 
 #[cfg(test)]
@@ -346,10 +359,13 @@ fn main() -> ExitCode {
     traps::enter_process();
     let marker = 0u8;
     MAIN_STACK_ORIGIN.set(std::ptr::from_ref(&marker).addr());
-    invoke(std::env::args_os()).into()
+    invoke(std::env::args_os(), None).into()
 }
 
-fn invoke(args: impl Iterator<Item = std::ffi::OsString>) -> u8 {
+fn invoke(
+    args: impl Iterator<Item = std::ffi::OsString>,
+    script_parent: Option<(&Session, u32)>,
+) -> u8 {
     use cli::Action;
     let invocation = match cli::parse(args, shell_terminal) {
         Ok(Action::Run(invocation)) => invocation,
@@ -369,6 +385,10 @@ fn invoke(args: impl Iterator<Item = std::ffi::OsString>) -> u8 {
         }
     };
     let mut session = Session::default();
+    if let Some((parent, depth)) = script_parent {
+        session.subshell_depth = depth;
+        session.hashes.clone_from(&parent.hashes);
+    }
     let code = run_invocation(&mut session, invocation);
     // Both callers exit the process after this invocation. The function table
     // owns parsed shell text, which the kernel reclaims in bulk. Coprocesses,
@@ -389,15 +409,19 @@ fn apply_invocation_options(
     session.allexport = invocation.options.allexport;
     session.jobs.notify = invocation.options.notify;
     session.noexec = invocation.options.check;
-    if let Some(enabled) = invocation.options.ignoreeof {
+    if let Some(value) = env.ignore_eof.as_deref() {
+        if invocation.interactive {
+            session.set_eof_variable(Some(value));
+        } else {
+            session.ignoreeof = invocation.options.ignoreeof.unwrap_or(false);
+        }
+    } else if let Some(enabled) = invocation.options.ignoreeof {
         if enabled {
             session.assign("IGNOREEOF", "10");
         } else {
             session.unset_variable("ignoreeof");
             session.unset_variable("IGNOREEOF");
         }
-    } else if let Some(value) = env.ignore_eof.as_deref() {
-        session.set_eof_variable(Some(value));
     }
     session.onecmd = invocation.options.onecmd;
     session.xtrace = invocation.options.xtrace;
@@ -444,6 +468,7 @@ fn apply_invocation_options(
         session.jobs.init(false);
     }
     session.command_string = matches!(invocation.input, Input::Command(_));
+    session.command_string_option = session.command_string;
     if !invocation.pretty
         && let Input::Command(text) = &mut invocation.input
     {
@@ -535,20 +560,23 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
         return 1;
     }
     let initial = match startup::initialize(session, &invocation, &env) {
-        Flow::Unwind(status) | Flow::Discard(status) | Flow::Continue(status) => status,
+        Flow::Unwind(status)
+        | Flow::Discard(status)
+        | Flow::CompoundRedirect(status)
+        | Flow::Continue(status) => status,
         Flow::Return(status) | Flow::Exit(status) => {
-            return traps::finish_shell(session, status, invocation.interactive);
+            return traps::finish_shell(session, status, true);
         }
         Flow::Break(..) | Flow::LoopContinue(_) => {
-            return traps::finish_shell(session, 1, invocation.interactive);
+            return traps::finish_shell(session, 1, true);
         }
     };
-    if invocation.debugger
+    if (invocation.debugger || session.shopt.extdebug)
         && !invocation.options.check
         && (!session.interactive || !matches!(invocation.input, Input::Stdin))
         && let Flow::Exit(code) = startup::debugger(session)
     {
-        return traps::finish_shell(session, code, invocation.interactive);
+        return traps::finish_shell(session, code, true);
     }
     if invocation.interactive
         && !matches!(invocation.input, Input::Command(_))
@@ -601,11 +629,12 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
     };
     let code = match flow {
         Flow::Unwind(s)
+        | Flow::CompoundRedirect(s)
         | Flow::Discard(s)
         | Flow::Continue(s)
         | Flow::Exit(s)
         | Flow::Return(s) => s,
         Flow::Break(..) | Flow::LoopContinue(_) => 1,
     };
-    traps::finish_shell(session, code, invocation.interactive)
+    traps::finish_shell(session, code, true)
 }

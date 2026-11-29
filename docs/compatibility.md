@@ -1,5 +1,23 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## Source lines, temporary bindings and character matching / 行番号・一時代入・文字照合
+
+Tonari reports the physical line of a command inside a dollar substitution. For a command string whose first line is `echo "$(`, second line is `echo $LINENO`, and third line is `)"`, Tonari prints 2. GNU Bash 5.3.20 prints 1. A temporary scalar assignment stays local to the command, including arithmetic writes through that temporary binding. After `x=0; x=5 k=$((x++)) env >/dev/null`, Tonari reads 0 from the outer `x` and GNU Bash 5.3.20 reads 6.
+
+Within a C-locale regex, a native matcher can return the byte range of part of a UTF-8 scalar. Tonari represents captures as valid UTF-8 shell strings. Named-locale equivalence classes use the platform's matching tables. On Darwin with en_US.UTF-8, the class of a matches a, A, à and á. Linux release builds use musl, whose locale tables can differ from a glibc-linked Bash on the same system. Both implementations accept just a among those four characters under the C locale.
+
+コマンド置換内の行番号には元の物理行を使います。一時代入の算術更新はそのコマンド内で有効です。正規表現のキャプチャも有効な UTF-8 文字列として扱い、等価クラスの照合は配布先のライブラリに従います。[Language audit and comparisons](review-r3-language.md)
+
+## Array slices, temporary random seeds and lookup / 配列スライス・乱数・検索
+
+An associative slice of length zero produces zero arguments. The relative enumeration order of unrelated keys may differ from GNU Bash after a hash table grows and for the live alias and command tables. Keys and values use the same traversal. A temporary assignment to RANDOM does not consume an extra draw from the surrounding seeded sequence. A failed write through a circular reference leaves the bindings intact; an indexed or compound write returns failure and allows the following command to observe the error.
+
+連想配列の長さゼロの部分列からは引数を生成しない。配列順の一致は保証せず、キーと値の対応を維持する。RANDOM の一時代入で外側の乱数列を余計に進めない。循環する名前参照への配列書き込みでは変数を変更せず、後続のコマンドで失敗を確認できる。[Review cases / 検証結果](review-r3-state.md)
+
+With RANDOM seeded at 37, a scalar trim, replacement, case conversion or slice observes the same initial value as a direct expansion. GNU Bash 5.3.20 returns the initial value but also consumes another draw before the next read. Tonari consumes one draw per expansion. Removing an option argument through a nameref to an array element also removes its index. GNU can leave the index visible after clearing the value.
+
+乱数を使う展開は対象を一度読み取る。添字への名前参照を通じて getopts が OPTARG を解除した場合は、その要素と添字をともに取り除く。いずれも次の操作で観察できる差を回帰試験で確認する。[State checks](../tests/review_r3_state.py)
+
 ## Local namerefs that name themselves / 自分を指すローカル名前参照
 
 In GNU Bash 5.3.20, a function declaring `local -n r=r` succeeds with a warning. If its caller has a local `r` and a global `r` also exists, assigning through the reference changes the global while the caller still sees its local value. Tonari rejects the self-reference with status 1. A caller can detect the failed declaration before an assignment writes outside the enclosing scope. The regression uses global and local sentinels to check both outcomes in each shell. [Regression test](../tests/shell.py)

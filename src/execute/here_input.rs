@@ -27,15 +27,9 @@ pub(super) fn open(
     if data.len() <= pipe_limit
         && let Ok((reader, mut writer)) = io::pipe()
         && unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == 0
+        && writer.write_all(data).is_ok()
     {
-        loop {
-            match writer.write(data) {
-                Ok(n) if n == data.len() => return Ok(reader.into()),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                // A partial pipe stays private and is dropped in its entirety.
-                _ => break,
-            }
-        }
+        return Ok(reader.into());
     }
     if let Some(directory) = session
         .scalar_setting("TMPDIR")
@@ -65,8 +59,7 @@ pub(super) fn open(
     temporary(data, std::path::Path::new("/tmp"))
 }
 
-fn temporary(data: &[u8], directory: &std::path::Path) -> io::Result<OwnedFd> {
-    let template = directory.join("tonari-here-XXXXXX");
+pub(super) fn temporary_file(template: &std::path::Path) -> io::Result<(File, CString)> {
     let mut path = CString::new(template.as_os_str().as_bytes())?.into_bytes_with_nul();
     // macOS 10.12+ and both Linux libc targets expose mkostemp.
     unsafe extern "C" {
@@ -76,7 +69,15 @@ fn temporary(data: &[u8], directory: &std::path::Path) -> io::Result<OwnedFd> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    let mut writer = unsafe { File::from_raw_fd(fd) };
+    // mkostemp only replaces the six trailing Xs in the original C string.
+    Ok((unsafe { File::from_raw_fd(fd) }, unsafe {
+        CString::from_vec_with_nul_unchecked(path)
+    }))
+}
+
+fn temporary(data: &[u8], directory: &std::path::Path) -> io::Result<OwnedFd> {
+    let (mut writer, path) = temporary_file(&directory.join("tonari-here-XXXXXX"))?;
+    let fd = writer.as_raw_fd();
     // mkostemp honors the caller's umask. The shell still needs to reopen the
     // file for reading when even owner-read permission was masked off.
     if unsafe { libc::fchmod(fd, 0o600) } < 0 {
@@ -105,6 +106,14 @@ fn temporary(data: &[u8], directory: &std::path::Path) -> io::Result<OwnedFd> {
     let reopened = reader.metadata()?;
     if (created.dev(), created.ino()) != (reopened.dev(), reopened.ino()) {
         return Err(io::Error::other("here-document file was replaced"));
+    }
+    // Opening nonblocking avoids blocking on a substituted FIFO before the
+    // identity check. Deliver a normal, blocking regular file to the command.
+    let flags = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0
+        || unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0
+    {
+        return Err(io::Error::last_os_error());
     }
     writer.write_all(data)?;
     Ok(reader.into())

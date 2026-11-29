@@ -7,7 +7,6 @@ use crate::{Session, parser::Statement};
 
 struct Endpoint {
     fd: Cell<Option<RawFd>>,
-    pid: libc::pid_t,
 }
 
 impl Drop for Endpoint {
@@ -22,29 +21,45 @@ impl Drop for Endpoint {
 pub(crate) struct Substitutions {
     active: Vec<Rc<Endpoint>>,
     // A completed process may still be named by wait after its fd closes.
+    pub(crate) current_scope: usize,
     pending: Vec<libc::pid_t>,
+    last_poll: Option<usize>,
     finished: FinishedStatuses,
 }
 
 #[derive(Default, Clone)]
 struct FinishedStatuses {
-    codes: BTreeMap<libc::pid_t, u8>,
+    codes: BTreeMap<libc::pid_t, Finished>,
     order: VecDeque<libc::pid_t>,
 }
 
+#[derive(Clone, Copy)]
+struct Finished {
+    code: u8,
+    delivered: bool,
+}
+
 impl FinishedStatuses {
-    fn insert(&mut self, pid: libc::pid_t, code: u8) {
+    fn insert(&mut self, pid: libc::pid_t, code: u8, delivered: bool) {
         if self.codes.len() == crate::jobs::MAX_FINISHED_STATUSES
             && let Some(oldest) = self.order.pop_front()
         {
             self.codes.remove(&oldest);
         }
         self.order.push_back(pid);
-        self.codes.insert(pid, code);
+        self.codes.insert(pid, Finished { code, delivered });
+    }
+
+    fn next_event(&mut self, pid: libc::pid_t) -> Option<u8> {
+        let finished = self.codes.get_mut(&pid)?;
+        if std::mem::replace(&mut finished.delivered, true) {
+            return None;
+        }
+        Some(finished.code)
     }
 
     fn take(&mut self, pid: libc::pid_t) -> Option<u8> {
-        let code = self.codes.remove(&pid)?;
+        let code = self.codes.remove(&pid)?.code;
         self.order.retain(|&p| p != pid);
         Some(code)
     }
@@ -62,21 +77,22 @@ impl Substitutions {
         self.pending.clear();
         self.finished = FinishedStatuses::default();
     }
-    pub(super) fn adopt(&mut self, mut other: Self, from: usize) {
-        for end in other.active.drain(from..) {
-            self.finished.take(end.pid);
-            self.pending.push(end.pid);
-            self.active.push(end);
-        }
-    }
     pub(crate) fn scope(&self) -> usize {
         self.active.len()
     }
-    pub(crate) fn finish(&mut self, start: usize) {
+    pub(crate) fn finish(&mut self, start: usize, traps: &mut crate::traps::Traps) {
         self.active.truncate(start);
+        if self.pending.is_empty() {
+            return;
+        }
+        let generation = traps.child_generation();
+        if generation.is_some() && generation == self.last_poll {
+            return;
+        }
+        self.last_poll = generation;
         self.pending.retain(|&pid| {
             if let Some(code) = status(pid, libc::WNOHANG) {
-                self.finished.insert(pid, code);
+                self.finished.insert(pid, code, false);
                 false
             } else {
                 true
@@ -93,9 +109,9 @@ impl Substitutions {
         selected: &[libc::pid_t],
         all: bool,
     ) -> (Option<(u8, libc::pid_t)>, bool) {
-        if let Some((&pid, &code)) = selected
+        if let Some((pid, code)) = selected
             .iter()
-            .find_map(|pid| self.finished.codes.get_key_value(pid))
+            .find_map(|&pid| self.finished.next_event(pid).map(|code| (pid, code)))
         {
             return (Some((code, pid)), false);
         }
@@ -106,7 +122,7 @@ impl Substitutions {
             }
             if let Some(code) = status(pid, libc::WNOHANG) {
                 self.pending.swap_remove(i);
-                self.finished.insert(pid, code);
+                self.finished.insert(pid, code, true);
                 return (Some((code, pid)), false);
             }
             running = true;
@@ -181,7 +197,24 @@ pub(crate) fn launch(
         .map_err(|_| "cannot fork process substitution")?;
     if pid == 0 {
         drop(keep);
+        // Only this substitution owns its endpoint. A sibling retaining a
+        // writer can delay EOF even after the parent closes its command scope.
+        for endpoint in session
+            .substitutions
+            .active
+            .drain(session.substitutions.current_scope..)
+        {
+            if let Some(fd) = endpoint.fd.take() {
+                unsafe {
+                    libc::close(fd);
+                }
+            }
+        }
         super::reset_child_signals();
+        if !session.interactive && !session.jobs.controlling() {
+            session.traps.ignore_async(libc::SIGINT);
+            session.traps.ignore_async(libc::SIGQUIT);
+        }
         if super::duplicate(child.as_raw_fd(), target).is_err() {
             unsafe { libc::_exit(1) }
         }
@@ -207,9 +240,9 @@ pub(crate) fn launch(
     session.substitutions.finished.take(pid);
     session.substitutions.active.push(Rc::new(Endpoint {
         fd: Cell::new(Some(keep.into_raw_fd())),
-        pid,
     }));
     session.substitutions.pending.push(pid);
+    session.substitutions.last_poll = None;
     session.last_background = Some(pid);
     Ok(format!("/dev/fd/{fd}"))
 }
@@ -222,12 +255,16 @@ mod tests {
     fn completion_history_evicts_by_age_across_pid_wrap() {
         let mut history = FinishedStatuses::default();
         for i in 0..crate::jobs::MAX_FINISHED_STATUSES as i32 {
-            history.insert(10000 + i, 2);
+            history.insert(10000 + i, 2, false);
         }
-        history.insert(5, 7);
-        history.insert(6, 8);
+        history.insert(5, 7, false);
+        history.insert(6, 8, true);
         assert_eq!(history.take(10000), None);
         assert_eq!(history.take(10001), None);
+        assert_eq!(history.next_event(6), None);
+        assert_eq!(history.take(6), Some(8));
+        assert_eq!(history.next_event(5), Some(7));
+        assert_eq!(history.next_event(5), None);
         assert_eq!(history.take(5), Some(7));
         assert_eq!(history.take(5), None);
     }

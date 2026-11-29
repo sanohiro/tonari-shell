@@ -6,14 +6,181 @@ use crate::{
 #[derive(Default)]
 pub(super) struct ReverseSearch {
     pub(super) query: String,
+    pub(super) vi_direction: Option<bool>,
     index: usize,
+    local: Option<LocalSearch>,
     pub(super) original: String,
     pub(super) original_cursor: usize,
     pub(super) pending: Vec<SearchQuery>,
     matched: Option<String>,
 }
 
+struct LocalSearch {
+    forward: bool,
+    start: usize,
+    selected: Option<usize>,
+    last_query: String,
+    last_skip: usize,
+    // A trap can clear or replace history while this search is awaiting input.
+    history: std::rc::Weak<crate::history::Entries>,
+}
+
+impl LocalSearch {
+    fn same_history(&self, session: &Session) -> bool {
+        session
+            .history
+            .as_ref()
+            .is_some_and(|entries| self.history.as_ptr() == std::rc::Rc::as_ptr(entries))
+    }
+
+    fn find(
+        &mut self,
+        lines: &[String],
+        needle: &str,
+        skip: usize,
+        waiting: &dyn Fn() -> bool,
+    ) -> Result<Option<usize>, ()> {
+        let (start, mut remaining) = if let Some(i) = self.selected
+            && i < lines.len()
+            && self.last_query == needle
+            && skip >= self.last_skip
+        {
+            if skip == self.last_skip {
+                return Ok(Some(i));
+            }
+            (i + usize::from(self.forward), skip - self.last_skip - 1)
+        } else {
+            (self.start.min(lines.len()), skip)
+        };
+        // Build the substring finder once for the whole history query.
+        // Poll between chunks, outside the per-record match.
+        let finder = memchr::memmem::Finder::new(needle.as_bytes());
+        let mut offset = start;
+        let mut matches = |row: &String| {
+            if finder.find(row.as_bytes()).is_none() {
+                return false;
+            }
+            if remaining == 0 {
+                return true;
+            }
+            remaining -= 1;
+            false
+        };
+        while if self.forward {
+            offset < lines.len()
+        } else {
+            offset > 0
+        } {
+            if waiting() {
+                return Err(());
+            }
+            let index = if self.forward {
+                let end = offset.saturating_add(256).min(lines.len());
+                let found = lines[offset..end]
+                    .iter()
+                    .position(&mut matches)
+                    .map(|i| offset + i);
+                offset = end;
+                found
+            } else {
+                let end = offset;
+                offset = end.saturating_sub(256);
+                lines[offset..end]
+                    .iter()
+                    .rposition(&mut matches)
+                    .map(|i| offset + i)
+            };
+            if let Some(index) = index {
+                needle.clone_into(&mut self.last_query);
+                self.last_skip = skip;
+                self.selected = Some(index);
+                return Ok(Some(index));
+            }
+        }
+        Ok(None)
+    }
+}
+
 impl ReverseSearch {
+    pub(super) fn set_origin(&mut self, start: usize, forward: bool) {
+        self.local = Some(LocalSearch {
+            forward,
+            start,
+            selected: None,
+            last_query: String::new(),
+            last_skip: 0,
+            history: std::rc::Weak::new(),
+        });
+    }
+
+    pub(super) fn forward(&self) -> bool {
+        self.local.as_ref().is_some_and(|search| search.forward)
+    }
+
+    // A change of direction first visits the current match. Subsequent
+    // searches in that direction visit later or earlier history entries.
+    pub(super) fn change_direction(&mut self, forward: bool, lines: &[String], displayed: &str) {
+        let position = self
+            .local
+            .as_ref()
+            .and_then(|search| search.selected)
+            .or_else(|| {
+                if displayed.is_empty() || self.query.is_empty() {
+                    return None;
+                }
+                // Identical command text may occupy several history positions.
+                let (i, line) = lines
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(|(_, line)| line.contains(&self.query))
+                    .nth(self.index)?;
+                (line == displayed).then_some(i)
+            })
+            .or_else(|| {
+                (!displayed.is_empty())
+                    .then(|| lines.iter().rposition(|line| line == displayed))
+                    .flatten()
+            })
+            .unwrap_or(lines.len());
+        self.set_origin(
+            if forward {
+                position
+            } else {
+                position.saturating_add(1)
+            },
+            forward,
+        );
+        self.index = 0;
+        self.matched = None;
+        self.pending.clear();
+    }
+
+    fn find(
+        &mut self,
+        history: &mut History,
+        session: &Session,
+        view: &mut View,
+        waiting: &dyn Fn() -> bool,
+    ) -> Result<Option<String>, ()> {
+        let Some(search) = &mut self.local else {
+            return history.find_command(session, view, &self.pending, waiting);
+        };
+        if !search.same_history(session) {
+            search.selected = None;
+            search.history = session
+                .history
+                .as_ref()
+                .map(std::rc::Rc::downgrade)
+                .unwrap_or_default();
+        }
+        let lines = session.history_lines();
+        let found = History::best_match(&self.pending, |text, skip| {
+            search.find(lines, text, skip, waiting)
+        })?;
+        Ok(found.map(|i| lines[i].clone()))
+    }
+
     pub(super) fn new(original: &str, original_cursor: usize) -> Self {
         Self {
             original: original.to_owned(),
@@ -23,7 +190,7 @@ impl ReverseSearch {
     }
 
     pub(super) fn accept(
-        self,
+        mut self,
         text: &mut String,
         cursor: &mut usize,
         undo: &mut super::Undo,
@@ -32,7 +199,7 @@ impl ReverseSearch {
         view: &mut View,
     ) {
         if !self.pending.is_empty()
-            && let Ok(Some(found)) = history.find_command(session, view, &self.pending, &|| false)
+            && let Ok(Some(found)) = self.find(history, session, view, &|| false)
         {
             if !self.query.is_empty() {
                 history.last_search.clone_from(&self.query);
@@ -70,7 +237,7 @@ impl ReverseSearch {
         use super::Action;
         let mut shortest = None;
         match action {
-            Action::Search => self.index += 1,
+            Action::Search | Action::ForwardSearch => self.index += 1,
             Action::Rubout => {
                 self.query
                     .truncate(super::previous(&self.query, self.query.len()));
@@ -122,6 +289,10 @@ impl ReverseSearch {
         // If the newest hit still matches a longer query, it is still the newest.
         if last.skip == 0
             && self
+                .local
+                .as_ref()
+                .is_none_or(|search| search.same_history(session))
+            && self
                 .matched
                 .as_ref()
                 .is_some_and(|prior| last.text.starts_with(prior) && text.contains(&last.text))
@@ -132,9 +303,7 @@ impl ReverseSearch {
         }
 
         // A failed or interrupted lookup leaves its requests available to retry.
-        let result = history
-            .find_command(session, view, &self.pending, input_ready)
-            .ok()?;
+        let result = self.find(history, session, view, input_ready).ok()?;
         let last = self.pending.pop()?;
         self.matched = result
             .as_ref()
@@ -147,7 +316,13 @@ impl ReverseSearch {
     pub(super) fn prompt(&self, width: usize, display: &mut String) {
         let query = &self.query;
         display.clear();
-        display.push_str("(reverse-i-search) `");
+        if let Some(reverse) = self.vi_direction {
+            display.push(if reverse { '/' } else { '?' });
+        } else if self.local.as_ref().is_some_and(|search| search.forward) {
+            display.push_str("(i-search) `");
+        } else {
+            display.push_str("(reverse-i-search) `");
+        }
         let visible = if query.len() > super::VIEWPORT_THRESHOLD {
             display.push('…');
             let mut start = query.len().saturating_sub(width * 2);
@@ -159,13 +334,40 @@ impl ReverseSearch {
             query
         };
         super::push_visible(display, visible);
-        display.push_str("': ");
+        if self.vi_direction.is_none() {
+            display.push_str("': ");
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forward_search_discards_positions_when_a_handler_replaces_history() {
+        let mut session = Session::default();
+        session.history_enabled = true;
+        assert!(session.begin_history_line("needle A"));
+        let mut state = ReverseSearch::new("", 0);
+        state.set_origin(0, true);
+        state.query = "needle".to_owned();
+        state.queue(None);
+        let mut history = History::default();
+        let mut view = View::Unread;
+        let first = state
+            .find(&mut history, &session, &mut view, &|| false)
+            .unwrap();
+        assert_eq!(first.as_deref(), Some("needle A"));
+
+        session.history = None;
+        assert!(session.begin_history_line("other row"));
+        assert!(session.begin_history_line("needle B"));
+        let second = state
+            .find(&mut history, &session, &mut view, &|| false)
+            .unwrap();
+        assert_eq!(second.as_deref(), Some("needle B"));
+    }
 
     #[test]
     fn committing_a_selection_records_the_previous_draft_and_cursor() {

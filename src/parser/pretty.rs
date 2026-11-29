@@ -17,11 +17,16 @@ pub(crate) fn format<'a>(source: &'a str, session: &crate::Session) -> Result<Co
         }
         let tokens = reader.tokens.make_contiguous();
         let spans = &reader.spans;
-        if tokens.iter().any(Token::preserve_layout) {
+        // A compact brace group can contain a function header and several
+        // nested lists on the same physical line. Preserve that complete
+        // line rather than indenting only the inner then/do body.
+        let compact_braces = !source.trim_end_matches('\n').contains('\n')
+            && tokens.iter().any(|t| matches!(t, Token::Reserved("{")));
+        if compact_braces || tokens.iter().any(Token::preserve_layout) {
             reader.list(&[])?;
             return Ok(Cow::Borrowed(source));
         }
-        let mut result = String::new();
+        let mut result = String::with_capacity(source.len());
         let mut copied = 0;
         let mut depth: usize = 0;
         let mut after_body_start = false;
@@ -54,7 +59,7 @@ pub(crate) fn format<'a>(source: &'a str, session: &crate::Session) -> Result<Co
                     .find(|&index| !matches!(tokens[index], Token::Newline));
                 if let Some(last) = last {
                     result.push_str(&source[copied..spans[last].1]);
-                    if matches!(tokens[last], Token::End) {
+                    if matches!(tokens[last], Token::End | Token::Background) {
                         result.push(' ');
                     } else {
                         result.push_str("; ");

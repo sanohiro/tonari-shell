@@ -350,7 +350,7 @@ def main():
             scores["Bash-only or unstable Tonari"] += 1
             if args.require_bash_passes:
                 print("missing Bash pass", key)
-        if args.previous and passed("previous") and passed("bash") and not passed("tonari"):
+        if args.previous and passed("previous") and not passed("tonari"):
             scores["new differences"] += 1
             print("review new difference", key)
     print(dict(scores), flush=True)

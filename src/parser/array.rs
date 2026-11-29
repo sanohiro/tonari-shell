@@ -17,15 +17,17 @@ pub struct ArrayItems<W> {
 }
 
 impl ArrayItems<Word> {
-    pub(crate) fn indexed_words(self) -> impl Iterator<Item = (Option<Subscript<String>>, Word)> {
+    pub(crate) fn indexed_words(
+        self,
+    ) -> impl Iterator<Item = Result<(Option<Subscript<String>>, Word), &'static str>> {
         let possible_pairs = self.words.first().is_some_and(|(index, _)| index.is_none());
         self.words.into_iter().map(move |(index, mut word)| {
             if possible_pairs && let Some(index) = &index {
                 // The lexer retained the prefix for either interpretation.
                 word.remove_assignment_prefix(index.index.len() + 3 + usize::from(index.append))
-                    .expect("parsed array subscript");
+                    .ok_or("invalid array assignment prefix")?;
             }
-            (index, word)
+            Ok((index, word))
         })
     }
 }

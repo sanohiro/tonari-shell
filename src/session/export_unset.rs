@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 impl Session {
-    pub fn export(&mut self, args: &[String], bindings: &mut Bindings) -> u8 {
+    pub fn export(&mut self, args: &[String], bindings: &mut Bindings) -> crate::Flow {
         let mut functions = false;
         let mut remove = false;
         let mut args = args;
@@ -14,7 +14,7 @@ impl Session {
                     'p' => {}
                     _ => {
                         diagnostic!("export: unsupported option {opt}");
-                        return 2;
+                        return crate::Flow::Continue(2);
                     }
                 }
             }
@@ -29,11 +29,11 @@ impl Session {
                             .print(&mut out, name, self.function_attributes(name))
                             .is_err()
                     {
-                        return 1;
+                        return crate::Flow::Continue(1);
                     }
                 }
                 if out.flush().is_err() {
-                    return 1;
+                    return crate::Flow::Continue(1);
                 }
             } else {
                 for name in args {
@@ -48,10 +48,10 @@ impl Session {
                     }
                 }
             }
-            return status;
+            return crate::Flow::Continue(status);
         }
         if args.is_empty() {
-            return self.list_exported().map_or(1, |()| 0);
+            return crate::Flow::Continue(self.list_exported().map_or(1, |()| 0));
         }
         let mut status = 0;
         for arg in args {
@@ -83,6 +83,9 @@ impl Session {
             let name = element.map_or(target, |(base, _)| base);
             let readonly = self.readonly(name);
             if readonly && value.is_some() {
+                if !remove && let Some(var) = self.variables.get_mut(name) {
+                    var.exported = true;
+                }
                 diagnostic!("export: {name}: readonly variable");
                 status = 1;
                 continue;
@@ -92,7 +95,16 @@ impl Session {
             }
             let value = if element.is_some() {
                 if let Some(value) = value {
-                    let value = if append {
+                    let value = if append && self.integer(name) {
+                        match self.integer_value(self.get(target).as_deref(), value, true) {
+                            Ok(number) => Cow::Owned(number),
+                            Err(error) => {
+                                diagnostic!("export: {target}: {error}");
+                                status = 1;
+                                continue;
+                            }
+                        }
+                    } else if append {
                         Cow::Owned(self.get(target).unwrap_or_default() + value)
                     } else {
                         Cow::Borrowed(value)
@@ -117,9 +129,8 @@ impl Session {
                         (Some(normalized.as_str()), false)
                     }
                     Err(e) => {
-                        diagnostic!("export: {e}");
-                        status = 1;
-                        continue;
+                        diagnostic!("export: {name}: {e}");
+                        return crate::Flow::Discard(1);
                     }
                 }
             } else {
@@ -145,7 +156,7 @@ impl Session {
                     *var.scalar_mut() = Some(number.to_string());
                 }
                 var.exported = !remove;
-                var.declared = true;
+                var.declared |= !remove;
             } else {
                 let mut var = match self.declared_variable(name, false) {
                     Some(var) => var,
@@ -162,22 +173,25 @@ impl Session {
                 bindings.variables.remove(name);
             }
         }
-        status
+        crate::Flow::Continue(status)
     }
 
     fn list_exported(&self) -> io::Result<()> {
-        let mut vars: BTreeMap<Cow<'_, str>, Option<String>> = std::env::vars_os()
+        let mut vars: BTreeMap<&str, Option<&str>> = self
+            .listed_environment()
+            .iter()
             .filter_map(|(k, v)| {
-                let name = k.into_string().ok()?;
-                is_identifier(&name).then(|| (Cow::Owned(name), v.into_string().ok()))
+                let name = k.to_str()?;
+                is_identifier(name).then(|| (name, v.to_str()))
             })
             .collect();
-        vars.insert("PWD".into(), self.get("PWD"));
-        vars.entry("OLDPWD".into()).or_insert(None);
+        let pwd = self.get("PWD");
+        vars.insert("PWD", pwd.as_deref());
+        vars.entry("OLDPWD").or_insert(None);
         vars.remove("_");
         for (name, var) in self.variables.iter() {
             if var.exported {
-                vars.insert(Cow::Borrowed(name), None);
+                vars.insert(name, None);
             } else {
                 vars.remove(name.as_str());
             }
@@ -186,22 +200,21 @@ impl Session {
         let command = self.posix.then_some("export");
         let locale = self.character_locale();
         for (name, value) in vars {
-            if let Some(var) = self.variables.get(name.as_ref()) {
-                if matches!(name.as_ref(), "BASHOPTS" | "SHELLOPTS") {
-                    let current = self.declared_variable(&name, false).unwrap();
-                    print_attribute(&mut out, &name, &current, command, locale)?;
+            if let Some(var) = self.variables.get(name) {
+                if matches!(name, "BASHOPTS" | "SHELLOPTS") {
+                    let current = self.declared_variable(name, false).unwrap();
+                    print_attribute(&mut out, name, &current, command, locale)?;
                 } else {
-                    print_attribute(&mut out, &name, var, command, locale)?;
+                    print_attribute(&mut out, name, var, command, locale)?;
                 }
                 continue;
             }
-            print_attribute(
-                &mut out,
-                &name,
-                &Variable::scalar(value, true),
-                command,
-                locale,
-            )?;
+            write!(out, "{} {name}", command.unwrap_or("declare -x"))?;
+            if let Some(value) = value {
+                out.write_all(b"=")?;
+                super::format::print_value(&mut out, value, locale)?;
+            }
+            writeln!(out)?;
         }
         out.flush()
     }
@@ -209,6 +222,9 @@ impl Session {
     pub(crate) fn unset_variable(&mut self, name: &str) {
         if Self::builtin_readonly(name) || self.variables.get(name).is_some_and(|v| v.readonly) {
             return;
+        }
+        if name == "HISTSIZE" {
+            self.history_capacity = Some(usize::MAX);
         }
         if name == "BASH_COMPAT" {
             self.apply_compat("");
@@ -221,6 +237,9 @@ impl Session {
         }
         if name == "GROUPS" {
             self.groups_unset = true;
+        }
+        if name == "BASH_ARGV0" {
+            self.argv0_unset = true;
         }
         if name == "FUNCNAME" {
             self.funcname_unset = true;
@@ -258,6 +277,12 @@ impl Session {
             {
                 self.opt_offset = offset;
             }
+            if name == "BASH_COMPAT" {
+                self.apply_compat(self.get(name).as_deref().unwrap_or(""));
+            }
+            if name == "POSIXLY_CORRECT" {
+                self.apply_posix_mode(self.get(name).is_some());
+            }
             if matches!(name, "IGNOREEOF" | "ignoreeof") {
                 self.set_eof_variable(self.get(name).as_deref());
             }
@@ -284,7 +309,7 @@ impl Session {
         );
     }
 
-    pub fn unset(&mut self, args: &[String]) -> crate::Flow {
+    pub fn unset(&mut self, args: &[String], marked: &[usize]) -> crate::Flow {
         let mut args = args;
         let mut literal_ref = false;
         let mut functions_only = false;
@@ -307,7 +332,9 @@ impl Session {
             return crate::Flow::Continue(1);
         }
         self.unset_operands(
-            args.iter().map(String::as_str),
+            args.iter()
+                .enumerate()
+                .map(|(i, arg)| (arg.as_str(), marked.contains(&(args.len() - i - 1)))),
             literal_ref,
             functions_only,
             variables_only,
@@ -315,19 +342,19 @@ impl Session {
     }
 
     pub(crate) fn unset_builtin_target(&mut self, name: &str) -> u8 {
-        self.unset_operands(std::iter::once(name), false, false, true)
+        self.unset_operands(std::iter::once((name, false)), false, false, true)
             .child_status()
     }
 
     fn unset_operands<'a>(
         &mut self,
-        args: impl Iterator<Item = &'a str>,
+        args: impl Iterator<Item = (&'a str, bool)>,
         literal_ref: bool,
         functions_only: bool,
         variables_only: bool,
     ) -> crate::Flow {
         let mut status = 0;
-        for original in args {
+        for (original, expanded) in args {
             if literal_ref && !functions_only && !self.is_nameref(original) {
                 continue;
             }
@@ -355,6 +382,11 @@ impl Session {
                 continue;
             }
             let base = subscript.map_or(name, |(base, _)| base);
+            if !functions_only && Self::call_stack_array(base) {
+                diagnostic!("unset: {base}: cannot unset");
+                status = 1;
+                continue;
+            }
             if !functions_only
                 && (Self::builtin_readonly(base)
                     || self.variables.get(base).is_some_and(|v| v.readonly))
@@ -390,7 +422,7 @@ impl Session {
                     }
                 }
                 if self.is_associative(base) {
-                    if self.shopt.array_expand_once && !index.is_empty() {
+                    if (expanded || self.shopt.array_expand_once) && !index.is_empty() {
                         self.remove_key(base, index);
                         continue;
                     }
@@ -408,6 +440,9 @@ impl Session {
                     self.variables.insert(base.into(), var);
                 }
                 let variable = self.variables.get(base);
+                if variable.is_some_and(|v| v.nameref && v.value.is_none()) {
+                    continue;
+                }
                 let array = variable.is_some_and(|v| v.elements.is_some());
                 if !array
                     && !variable
@@ -415,11 +450,30 @@ impl Session {
                 {
                     continue;
                 }
-                let i = match crate::arithmetic::data_index(index, self) {
-                    Ok(i) => i,
-                    Err(e) => {
-                        diagnostic!("unset: {e}");
-                        return crate::Flow::Discard(1);
+                let i = if expanded {
+                    // One shell expansion already produced this numeric expression.
+                    match crate::arithmetic::with_variables(index, self) {
+                        Ok(i) => i,
+                        Err(e) => {
+                            let e = e.error(index, self, true);
+                            e.report("unset: ");
+                            if self.command_string && self.source_depth == 0 && !self.interactive {
+                                return crate::Flow::Exit(1);
+                            }
+                            return e.flow(self);
+                        }
+                    }
+                } else {
+                    match crate::arithmetic::data_index(index, self) {
+                        Ok(i) => i,
+                        Err(e) => {
+                            diagnostic!("unset: {e}");
+                            if e == "invalid indirect array subscript" {
+                                status = 1;
+                                continue;
+                            }
+                            return crate::Flow::Discard(1);
+                        }
                     }
                 };
                 if !array && i != 0 {

@@ -127,12 +127,13 @@ pub(crate) fn current_substitution(
     if reply {
         session.local_reply(last);
     }
+    let directory = (!reply).then(|| session.get("TMPDIR")).flatten();
     let mut run = || crate::eval::borrowed_program(session, body, last, false);
     let captured = if reply {
         let flow = run();
         Ok((flow, Vec::new()))
     } else {
-        crate::execute::capture_stdout(run)
+        crate::execute::capture_stdout(directory.as_deref().map(std::path::Path::new), run)
     };
     let value = reply.then(|| session.get("REPLY").unwrap_or_default());
     session.substitution_scopes -= 1;
@@ -467,8 +468,8 @@ fn nested_output(word: &parser::Word, session: &Session, depth: usize) -> bool {
         Word::Literal(_) => true,
         Word::Expanded(parts) => parts.iter().all(|part| match part {
             Part::Text(_) => true,
-            Part::Substitution { body, .. } if depth < 8 => {
-                sole_plain_command(body).is_some_and(|cmd| {
+            Part::Substitution { body, .. } if depth < 8 && body.current(session) => {
+                sole_plain_command(&body.parsed).is_some_and(|cmd| {
                     cmd.words.split_first().is_some_and(|(program, args)| {
                         program.as_literal().is_some_and(|name| {
                             matches!(name, "echo" | ":" | "true" | "false")
@@ -490,15 +491,14 @@ fn inert_parameter(name: &str, session: &Session) -> bool {
     matches!(name, "@" | "*" | "#")
         || (!name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()))
         || (parser::is_identifier(name)
+            // Eliding the whole substitution also removes a command frame.
+            && !crate::execute::process_parameter(name)
             && !matches!(
                 name,
-                "BASHPID"
-                    | "BASH_SUBSHELL"
+                "BASH_SUBSHELL"
                     | "BASH_COMMAND"
                     | "LINENO"
                     | "SHELLOPTS"
-                    | "RANDOM"
-                    | "SRANDOM"
                     | "_"
                     | "PIPESTATUS"
                     | "FUNCNAME"
@@ -748,7 +748,7 @@ fn capture_simple(
             // SHELLOPTS lets even a literal external command observe those changes.
             _ if body.len() == 1
                 && crate::execute::can_capture_external(program)
-                && !((session.errexit || session.jobs.monitor)
+                && !((session.errexit || session.jobs.controlling())
                     && session.is_exported("SHELLOPTS")) =>
             {
                 true
@@ -813,7 +813,7 @@ fn capture_simple(
             .first()
             .and_then(Word::as_literal)
             .is_some_and(crate::execute::can_capture_external)
-        && !session.jobs.monitor
+        && !session.jobs.controlling()
         && can_elide_child(session)
         && command(writer).is_some()
         && command(reader).is_some()
@@ -918,7 +918,7 @@ fn foreground_builtin(
     body: &[parser::Statement],
     mut status: u8,
 ) -> Option<Flow> {
-    if session.jobs.monitor
+    if session.jobs.controlling()
         || session.xtrace
         || session.errexit
         || session.noexec
@@ -985,7 +985,7 @@ fn foreground_builtin(
                 if name == "echo" {
                     crate::builtins::echo(&args, session)
                 } else {
-                    session.printf(&args)
+                    crate::session::printf::run(session, &args, None)
                 }
             }
             _ => return None,
@@ -1052,12 +1052,13 @@ pub(crate) fn launch_borrowed(
     })
 }
 
-fn launch_list(
+pub(crate) fn launch_list(
     session: &mut Session,
     background: bool,
     parenthesized: bool,
     run: impl FnOnce(&mut Session) -> Flow,
 ) -> Flow {
+    let _interrupt = crate::traps::ForegroundInterrupt::new(session, !background);
     let mut launch = session.jobs.launch(background, false);
     let pid = match session.fork_shell() {
         Ok(pid) => pid,
@@ -1090,7 +1091,7 @@ fn launch_list(
     }
     launch.parent(pid);
     if launch.group.is_none() && !background {
-        return Flow::Continue(crate::execute::wait(pid).unwrap_or(1));
+        return Flow::Continue(crate::execute::wait_foreground(pid, session).unwrap_or(1));
     }
     match session.jobs.finish(
         launch,

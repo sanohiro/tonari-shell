@@ -8,6 +8,7 @@ struct Scope {
     restore: Vec<(RawFd, SavedFd)>,
     changed: Vec<RawFd>,
     isolated: bool,
+    permanent: bool,
 }
 
 impl Scope {
@@ -34,7 +35,7 @@ impl Scope {
                         None => session.get(name),
                     };
                     r.fd = value
-                        .and_then(|s| s.parse::<i32>().ok())
+                        .and_then(|s| s.trim().parse::<i32>().ok())
                         .filter(|&fd| fd >= 0)
                         .ok_or_else(|| io::Error::other(format!("{name}: ambiguous redirect")))?;
                 } else {
@@ -50,7 +51,11 @@ impl Scope {
                     protect_fds(std::slice::from_ref(&action))?;
                     let fd = match action {
                         Action::Open(_, path, flags) => {
-                            let Some(opened) = open_redirect(path, flags) else {
+                            let Some(opened) = open_redirect(path, flags, session, status)
+                                .map_err(|flow| {
+                                    io::Error::other(crate::expansion::Error::control(flow))
+                                })?
+                            else {
                                 return Ok(false);
                             };
                             source = opened;
@@ -60,7 +65,7 @@ impl Scope {
                             source = here_input::open(text, libc::PIPE_BUF, session)?;
                             source.as_raw_fd()
                         }
-                        Action::Dup(fd, _) => {
+                        Action::Dup(fd, _, _) => {
                             if fd::is_private(fd) {
                                 return Err(io::Error::other(format!("{fd}: Bad file descriptor")));
                             }
@@ -81,7 +86,14 @@ impl Scope {
                         unsafe {
                             libc::close(allocated);
                         }
-                        return Err(io::Error::other(error));
+                        if error == "array subscript out of range" {
+                            diagnostic!("{name}: bad array subscript");
+                        } else {
+                            diagnostic!("{error}");
+                        }
+                        return Err(io::Error::other(format!(
+                            "{name}: cannot assign fd to variable"
+                        )));
                     }
                     if self.isolated || session.shopt.varredir_close {
                         self.restore.push((allocated, SavedFd::Closed));
@@ -96,12 +108,19 @@ impl Scope {
             }
             let actions = std::slice::from_ref(&action);
             protect_fds(actions)?;
-            if (name.is_none() || close) && !self.restore.iter().any(|(n, _)| *n == r.fd) {
+            if !self.permanent
+                && (name.is_none() || close)
+                && !self.restore.iter().any(|(n, _)| *n == r.fd)
+            {
                 self.restore
                     .push((r.fd, SavedFd::capture(&action, actions)?));
             }
-            if apply_protected(actions, libc::PIPE_BUF, session).is_err() {
-                return Ok(false);
+            match apply_protected(actions, libc::PIPE_BUF, session, status) {
+                Ok(()) => {}
+                Err(ApplyFailure::At(_)) => return Ok(false),
+                Err(ApplyFailure::Trap(flow)) => {
+                    return Err(io::Error::other(crate::expansion::Error::control(flow)));
+                }
             }
             self.changed.push(r.fd);
             session.stdin_redirected |= r.fd == 0;
@@ -170,16 +189,7 @@ pub(super) fn with_redirects(
         isolated: child_redirects,
         ..Scope::default()
     };
-    let saved_substitutions = session.substitutions.scope();
-    let mut child = child_redirects.then(|| session.clone());
-    let env = child.as_mut().unwrap_or(session);
-    let applied = scope.install(redirects, env, status, child_redirects, captured);
-    if let Some(child) = child {
-        session.stdin_redirected = child.stdin_redirected;
-        session
-            .substitutions
-            .adopt(child.substitutions, saved_substitutions);
-    }
+    let applied = scope.install(redirects, session, status, child_redirects, captured);
     if let Some((flow, line)) = applied {
         session.stdin_redirected = old_input;
         scope.finish(session, false)?;
@@ -238,6 +248,48 @@ fn command(mut cmd: PreparedCommand, session: &mut Session, status: u8) -> io::R
     )
 }
 
+// An outer stage setup failure supplies a process status. The parent applies
+// ERR to the completed pipeline. Failures inside the body keep their own scope.
+pub(super) fn compound_stage(
+    mut raw: SimpleCommand<Word>,
+    session: &mut Session,
+    status: u8,
+) -> io::Result<Flow> {
+    let redirects = std::mem::take(&mut raw.redirects);
+    let run_body =
+        |session: &mut Session| foreground(std::borrow::Cow::Owned(raw), status, true, session);
+    if session.parenthesized_subshell || !session.posix {
+        return match install_subshell(redirects, session, status) {
+            Some(flow) => Ok(flow),
+            None => run_body(session),
+        };
+    }
+    with_redirects(
+        redirects,
+        session,
+        status,
+        false,
+        &Cell::new(None),
+        |_, flow, _| flow,
+        |session| run_body(session).map(|flow| (flow, false)),
+    )
+}
+
+// These redirects belong to the subshell itself and remain active through EXIT.
+pub(super) fn install_subshell(
+    redirects: Vec<Redirect<Word>>,
+    session: &mut Session,
+    status: u8,
+) -> Option<Flow> {
+    let mut scope = Scope {
+        permanent: true,
+        ..Scope::default()
+    };
+    scope
+        .install(redirects, session, status, true, &Cell::new(None))
+        .map(|(flow, _)| flow)
+}
+
 pub(super) fn run(
     mut cmd: PreparedCommand,
     session: &mut Session,
@@ -245,6 +297,23 @@ pub(super) fn run(
     replace: bool,
     mut launch: crate::jobs::Launch,
 ) -> io::Result<Flow> {
+    if matches!(
+        cmd.compound.as_deref(),
+        Some(crate::parser::Command::Subshell(_))
+    ) {
+        let body = cmd.compound.take().unwrap();
+        return Ok(crate::subshell::launch_list(
+            session,
+            false,
+            true,
+            |session| {
+                if let Some(flow) = install_subshell(cmd.deferred_redirects, session, status) {
+                    return flow;
+                }
+                crate::eval::compound(session, body, status, true)
+            },
+        ));
+    }
     let isolated_null = cmd.words.is_empty()
         && cmd.compound.is_none()
         && isolated_null_redirects(&cmd.deferred_redirects);
@@ -259,6 +328,7 @@ pub(super) fn run(
     if local || replace && launch.group.is_none() && !session.traps.child_ignores_chld() {
         return command(cmd, session, status);
     }
+    let _interrupt = crate::traps::ForegroundInterrupt::new(session, true);
     let pid = session.fork_shell()?;
     if pid == 0 {
         launch.pipeline_child(&mut session.traps);
@@ -275,7 +345,7 @@ pub(super) fn run(
     }
     launch.parent(pid);
     if launch.group.is_none() {
-        return wait(pid).map(Flow::Continue);
+        return wait_foreground(pid, session).map(Flow::Continue);
     }
     let (code, _) = session.jobs.finish(
         launch,

@@ -331,7 +331,11 @@ impl Session {
                     } else {
                         diagnostic!(
                             "{command}: {}: directory stack index out of range",
-                            &text[1..]
+                            if op == StackOp::List {
+                                &text[1..]
+                            } else {
+                                text
+                            }
                         );
                     }
                     return 1;
@@ -414,7 +418,7 @@ impl Session {
             Ok(())
         })();
         if let Err(e) = result {
-            diagnostic!("{command}: {e}");
+            diagnostic!("{command}: {}", crate::builtins::os_message(&e));
             return 1;
         }
         if op == StackOp::Push && no_cd && (operand.is_none() || slot.is_some()) {
@@ -425,21 +429,46 @@ impl Session {
 }
 
 impl Session {
-    pub(crate) fn initialize_directory(&mut self, inherited: Option<&Path>) {
+    pub(crate) fn initialize_directory(
+        &mut self,
+        inherited: Option<&Path>,
+        interactive_login: bool,
+        posix_startup: bool,
+    ) {
         if let Some(path) = inherited
             && path.is_absolute()
-            && !path
-                .as_os_str()
-                .as_bytes()
-                .split(|&b| b == b'/')
-                .any(|part| matches!(part, b"." | b".."))
             && same_directory(path, Path::new("."))
         {
-            // PWD already reaches children through the original environment.
-            self.logical_cwd = std::cell::OnceCell::from(path.to_owned());
-            return;
+            let bytes = path.as_os_str().as_bytes();
+            let normalized = bytes.len() > 1
+                && (bytes.ends_with(b"/")
+                    || bytes[1..]
+                        .split(|&b| b == b'/')
+                        .any(|s| matches!(s, b"" | b"." | b"..")));
+            if !normalized {
+                self.logical_cwd = std::cell::OnceCell::from(path.to_owned());
+                return;
+            }
+            if let Ok(cwd) = normalize_directory(path)
+                && same_directory(&cwd, Path::new("."))
+            {
+                if posix_startup {
+                    let value = cwd.to_str().map(str::to_owned);
+                    self.variables
+                        .insert("PWD".into(), super::Variable::scalar(value, true));
+                }
+                self.logical_cwd = std::cell::OnceCell::from(cwd);
+                return;
+            }
         }
-        let cwd = physical_path().ok();
+        let home = if interactive_login {
+            self.personal_home()
+                .map(|s| PathBuf::from(s.as_ref()))
+                .filter(|p| p.is_absolute() && same_directory(p, Path::new(".")))
+        } else {
+            None
+        };
+        let cwd = home.or_else(|| physical_path().ok());
         let value = cwd.as_deref().and_then(Path::to_str).map(str::to_owned);
         if let Some(cwd) = cwd {
             self.logical_cwd = std::cell::OnceCell::from(cwd);
@@ -522,8 +551,15 @@ impl Session {
         } else {
             if args.len() > 1 {
                 diagnostic!("cd: too many arguments");
-                return 1;
+                return 2;
             }
+            // POSIX reserves status 1 for a successful physical chdir whose
+            // new pathname could not be obtained. GNU mode uses its usual 1.
+            let change_failed = if self.posix && physical && require_pwd {
+                2
+            } else {
+                1
+            };
             let arg = args.first().map(String::as_str);
             let (target, previous) = match arg {
                 None => (self.get("HOME"), false),
@@ -532,11 +568,11 @@ impl Session {
             };
             let Some(target) = target else {
                 diagnostic!("cd: {} not set", if previous { "OLDPWD" } else { "HOME" });
-                return 1;
+                return change_failed;
             };
             if target.is_empty() && arg == Some("") {
                 diagnostic!("cd: null directory");
-                return 1;
+                return change_failed;
             }
             match self.try_change_directory(Path::new(&target), physical, previous, arg.is_some()) {
                 Ok(()) => return 0,
@@ -550,18 +586,14 @@ impl Session {
                     return u8::from(physical && require_pwd);
                 }
                 Err(DirectoryError::Other(e)) => {
-                    diagnostic!("cd: {e}");
-                    return if physical && self.posix && require_pwd {
-                        2
-                    } else {
-                        1
-                    };
+                    diagnostic!("cd: {}", crate::builtins::os_message(&e));
+                    return change_failed;
                 }
             }
         };
         result.map_or_else(
             |e| {
-                diagnostic!("{name}: {e}");
+                diagnostic!("{name}: {}", crate::builtins::os_message(&e));
                 1
             },
             |()| 0,
@@ -834,14 +866,19 @@ fn normalize_directory(path: &Path) -> io::Result<PathBuf> {
 }
 
 fn print_path(path: &Path) -> io::Result<()> {
-    write_path(
-        path,
-        &mut io::LineWriter::new(crate::builtins::StdoutFd(None)),
-    )
+    write_path(path, &mut crate::builtins::StdoutFd(None))
 }
 
 fn write_path(path: &Path, out: &mut dyn Write) -> io::Result<()> {
-    let bytes = path.as_os_str().as_bytes();
+    write_path_bytes(path.as_os_str().as_bytes(), out).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("write error: {}", crate::builtins::os_message(&e)),
+        )
+    })
+}
+
+fn write_path_bytes(bytes: &[u8], out: &mut dyn Write) -> io::Result<()> {
     let mut line = [0; 512];
     if bytes.len() < line.len() {
         line[..bytes.len()].copy_from_slice(bytes);

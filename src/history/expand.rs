@@ -205,30 +205,6 @@ pub(crate) fn expand<'a>(session: &mut Session, line: &'a str) -> io::Result<Exp
     expand_line(session, line, None)
 }
 
-fn quick_substitution(
-    session: &mut Session,
-    q: char,
-    mut rest: &str,
-) -> io::Result<Expansion<'static>> {
-    let old = field(&mut rest, q);
-    let new = field(&mut rest, q);
-    let previous = session
-        .history
-        .as_deref()
-        .and_then(|h| h.lines.last())
-        .ok_or_else(|| error("event not found"))?;
-    let memory = session
-        .history_expansion
-        .get_or_insert_with(Default::default);
-    remember(memory, old, new)?;
-    Ok(Expansion {
-        text: Cow::Owned(
-            substitute(previous, memory, false)? + rest.strip_prefix(":p").unwrap_or(rest),
-        ),
-        print: rest.starts_with(":p"),
-    })
-}
-
 // Select words from the borrowed event before allocating the transformed output.
 fn expand_event(
     value: &str,
@@ -249,9 +225,15 @@ fn expand_event(
             input = rest;
             spec
         } else {
-            take(&mut input, |c| {
+            let token = take(&mut input, |c| {
                 c.is_ascii_digit() || matches!(c, '-' | '$' | '*' | '^')
-            })
+            });
+            if let Some(at) = token.find("--") {
+                input = &candidate[at + 1..];
+                &token[..at + 1]
+            } else {
+                token
+            }
         };
         if spec == "%" {
             memory
@@ -304,6 +286,9 @@ fn expand_event(
                 value
             }
             's' => {
+                if input.starts_with(char::is_whitespace) {
+                    break;
+                }
                 let Some(d) = pop(&mut input) else { break };
                 let old = field(&mut input, d);
                 let new = field(&mut input, d);
@@ -327,7 +312,7 @@ fn expand_event(
     Ok(match quote {
         Some('q') => shell_quote(&value),
         Some('x') => value
-            .split_whitespace()
+            .split([' ', '\t', '\n'])
             .map(shell_quote)
             .collect::<Vec<_>>()
             .join(" "),
@@ -338,7 +323,16 @@ fn expand_event(
 pub(crate) fn expand_line<'a>(
     session: &mut Session,
     line: &'a str,
+    quote: Option<char>,
+) -> io::Result<Expansion<'a>> {
+    expand_markers(session, line, quote, true)
+}
+
+fn expand_markers<'a>(
+    session: &mut Session,
+    line: &'a str,
     mut quote: Option<char>,
+    allow_quick: bool,
 ) -> io::Result<Expansion<'a>> {
     let chars = session.scalar_setting("histchars");
     let mut chars = chars.as_deref().unwrap_or("!^#").chars();
@@ -352,16 +346,23 @@ pub(crate) fn expand_line<'a>(
     let Some(event) = event else {
         return Ok(unchanged());
     };
-    let history = session.history.as_deref();
-    if quote.is_none()
+    if allow_quick
+        && quote.is_none()
         && let Some(q) = quick
         && let Some(rest) = line.strip_prefix(q)
     {
-        return quick_substitution(session, q, rest);
+        let rewritten = format!("{event}{event}:s{q}{rest}");
+        let expanded = expand_markers(session, &rewritten, quote, false)?;
+        return Ok(Expansion {
+            text: Cow::Owned(expanded.text.into_owned()),
+            print: expanded.print,
+        });
     }
     if !line.contains(event) {
         return Ok(unchanged());
     }
+    session.load_initial_history();
+    let history = session.history.as_deref();
     let mut out = String::with_capacity(line.len());
     let mut input = line;
     let mut print = false;
@@ -401,11 +402,23 @@ pub(crate) fn expand_line<'a>(
         if c == '$' && quote != Some('\'') && input.starts_with('(') {
             out.push_str("$(");
             input = &input[1..];
-            substitutions.push((quote.take(), 0usize));
+            substitutions.push((quote.take(), Some(0usize)));
+            continue;
+        }
+        if c == '`' && quote != Some('\'') {
+            if substitutions
+                .last()
+                .is_some_and(|(_, depth)| depth.is_none())
+            {
+                quote = substitutions.pop().unwrap().0;
+            } else {
+                substitutions.push((quote.take(), None));
+            }
+            out.push(c);
             continue;
         }
         if quote.is_none()
-            && let Some((_, depth)) = substitutions.last_mut()
+            && let Some((_, Some(depth))) = substitutions.last_mut()
         {
             if c == '(' {
                 *depth += 1;
@@ -428,7 +441,11 @@ pub(crate) fn expand_line<'a>(
             out.push(c);
             continue;
         }
-        if c == comment && quote.is_none() && (out.is_empty() || out.ends_with(char::is_whitespace))
+        if c == comment
+            && quote.is_none()
+            && (out.is_empty()
+                || out.ends_with(char::is_whitespace)
+                || out.ends_with([';', '|', '&', '(', ')', '<', '>']))
         {
             out.push(c);
             out.push_str(input);
@@ -525,10 +542,22 @@ pub(crate) fn expand_line<'a>(
                     && !c.is_whitespace()
                     && !matches!(
                         c,
-                        ':' | ';' | '|' | '&' | '(' | ')' | '<' | '>' | '^' | '$' | '*' | '%' | '-'
+                        ':' | ';' | '|' | '&' | '(' | ')' | '<' | '>' | '^' | '$' | '*' | '%'
                     )
             });
-            let prefix = &original[..original.len() - input.len()];
+            let mut prefix = &original[..original.len() - input.len()];
+            // A dash followed by a word index starts a range even without a
+            // colon (!cmd-2). Ordinary hyphens remain part of the event name.
+            if let Some(at) = prefix
+                .as_bytes()
+                .windows(2)
+                .position(|pair| pair[0] == b'-' && pair[1].is_ascii_digit())
+                .or_else(|| prefix.strip_suffix('-').map(str::len))
+                .filter(|&at| at != 0)
+            {
+                prefix = &original[..at];
+                input = &original[at..];
+            }
             if prefix.is_empty() {
                 out.push(event);
                 continue;

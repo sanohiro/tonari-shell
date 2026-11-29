@@ -1,6 +1,6 @@
 // Argument completion is demand-driven. Read a bounded snapshot of the existing
 // journal; never source a history line or expand one of its words.
-use super::{decode, file};
+use super::{decode, recall_file};
 use crate::{Session, parser};
 use foldhash::{HashMap, HashMapExt as _};
 use std::io::{Read, Seek, SeekFrom};
@@ -12,7 +12,7 @@ fn project(dir: &Path) -> Option<&Path> {
 
 fn recent_journal(session: &Session) -> Option<(Vec<u8>, usize)> {
     const WINDOW: u64 = 256 * 1024;
-    let (mut input, meta) = super::open_journal(&file(session)?).ok()?;
+    let (mut input, meta) = super::open_journal(&recall_file(session)?).ok()?;
     let count = meta.len().min(WINDOW);
     if count == 0 {
         return None;

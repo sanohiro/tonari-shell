@@ -10,6 +10,7 @@ use crate::Session;
 pub struct Completion {
     pub start: usize,
     pub replacement: String,
+    pub end: usize,
     pub choices: Vec<String>,
     quoting: ChoiceQuoting,
     append_space: bool,
@@ -33,6 +34,8 @@ pub struct Context<'a> {
     pub command_start: usize,
     pub command_end: usize,
     quoted_command: bool,
+    pub key: u8,
+    pub list: bool,
 }
 
 #[derive(Default)]
@@ -50,6 +53,21 @@ enum WordChar {
     Unquoted,
     Quoted,
     Delimiter,
+}
+
+pub(crate) fn callback_word(raw: &str) -> &str {
+    if !raw.starts_with(['\'', '"']) {
+        return raw;
+    }
+    let mut q = Quoting::default();
+    for c in raw.chars() {
+        q.consume(c);
+    }
+    if matches!(q, Quoting::Single | Quoting::Double | Quoting::DoubleEscape) {
+        &raw[1..]
+    } else {
+        raw
+    }
 }
 
 impl Quoting {
@@ -159,7 +177,7 @@ fn command_span(line: &str, cursor: usize) -> (std::ops::Range<usize>, bool) {
                 start: i + 1,
                 close: if c == '`' { '`' } else { ')' },
                 command,
-                quoted: c == '`' || !unquoted,
+                quoted: !unquoted,
                 outer: std::mem::take(&mut quoting),
             });
         } else {
@@ -214,7 +232,7 @@ impl<'a> Context<'a> {
             // inside closed process substitutions when constructing COMP_WORDS.
             let protected = quoting.consume(c, false) != WordChar::Unquoted;
             let split = !protected && breaks.contains(c);
-            let white = split && matches!(c, ' ' | '\t');
+            let white = !protected && matches!(c, ' ' | '\t');
             if white || punctuation != split {
                 if token < i {
                     emit(token, i, punctuation);
@@ -239,6 +257,8 @@ impl<'a> Context<'a> {
             command_start: self.command_start,
             command_end: end,
             quoted_command: self.quoted_command,
+            key: self.key,
+            list: self.list,
         }
     }
 
@@ -268,7 +288,20 @@ impl<'a> Context<'a> {
                 if in_word {
                     if i < cursor
                         && words.is_empty()
-                        && (assignment_prefix(&line[start..i]).is_some() || &line[start..i] == "{")
+                        && (assignment_prefix(&line[start..i]).is_some()
+                            || matches!(
+                                &line[start..i],
+                                "{" | "!"
+                                    | "time"
+                                    | "then"
+                                    | "do"
+                                    | "else"
+                                    | "elif"
+                                    | "if"
+                                    | "while"
+                                    | "until"
+                                    | "coproc"
+                            ))
                     {
                         word.clear();
                     } else {
@@ -316,6 +349,8 @@ impl<'a> Context<'a> {
             command_start,
             command_end,
             quoted_command,
+            key: 9,
+            list: false,
         })
     }
 }
@@ -526,7 +561,9 @@ impl Source {
                         }
                         common
                     } else {
-                        Common::from_names(choices.iter().map(String::as_str), prefix)?
+                        let first = choices.first()?;
+                        let last = choices.last()?;
+                        Common::endpoints(first, last, first != last, prefix)
                     };
                     (common, choices)
                 } else {
@@ -548,7 +585,15 @@ impl Source {
                     };
                     (common?, Vec::new())
                 };
-                common.unmark_dirs = session.bindings.unmarked_dirs;
+                common.unmark_dirs = session.bindings.unmarked_dirs
+                    || (common.unique
+                        && !session.bindings.mark_symlinked_dirs
+                        && common.text.strip_suffix('/').is_some_and(|parent| {
+                            parent != prefix
+                                && parent
+                                    .strip_prefix(directory.dir.as_ref())
+                                    .is_some_and(|name| directory.path.join(name).is_symlink())
+                        }));
                 if common.unmark_dirs
                     && !common.unique
                     && common.text.len() > directory.dir.len()
@@ -570,10 +615,14 @@ pub fn at(
     line: &str,
     cursor: usize,
     session: &mut Session,
-    list: bool,
+    request: (bool, u8),
     files_only: bool,
+    last_status: u8,
 ) -> Option<Completion> {
-    let context = Context::scan(line, cursor)?;
+    let (list, key) = request;
+    let mut context = Context::scan(line, cursor)?;
+    context.key = key;
+    context.list = list;
     let first = context.current == 0;
     let start = context.start;
     // COMP_WORDS includes the untouched suffix, but Tab replaces only up to point.
@@ -603,7 +652,14 @@ pub fn at(
     let callback = adjusted.as_ref().unwrap_or(&context);
     let callback_prefix = &line[callback.start..cursor];
     let generated = if configured && (callback.current != 0 || command.is_none()) {
-        crate::completion_spec::for_tab(session, command, callback_prefix, Some(callback), list)
+        crate::completion_spec::for_tab(
+            session,
+            command,
+            callback_prefix,
+            Some(callback),
+            list,
+            last_status,
+        )
     } else {
         None
     };
@@ -619,7 +675,13 @@ pub fn at(
                     .then(|| abbreviated(&match_prefix, dirs, false, session))
                     .flatten()
             });
-        if matches.is_some() || !generated.fallback {
+        let matches = matches.or_else(|| {
+            generated
+                .filenames_fallback
+                .then(|| Source::Files.matches(&match_prefix, session, list))
+                .flatten()
+        });
+        if matches.is_some() || !generated.fallback || generated.filenames_fallback {
             let (common, choices) = matches?;
             let mut completion = context.completion(
                 callback.start,
@@ -633,6 +695,17 @@ pub fn at(
                 completion.unmarked = generated.unmarked;
             }
             return Some(completion);
+        }
+    }
+    // Readline leaves inner shell quotes alone in a double-quoted substitution.
+    // A backslash-escaped quote is filename data and can be completed.
+    if context.quoted_command {
+        let mut quoting = Quoting::default();
+        if line[start..cursor].chars().any(|c| {
+            let kind = quoting.consume(c);
+            matches!(c, '\'' | '"') && kind == WordChar::Delimiter
+        }) {
+            return None;
         }
     }
     if !files_only {
@@ -655,8 +728,18 @@ pub fn at(
         }
         if let Some(skip) = file_start {
             let prefix = dequote(&raw[skip..]);
+            let suffix_context = Context {
+                start: start + skip,
+                ..context
+            };
+            if let Some(result) = expanded_path(&suffix_context, &prefix, session, None, list, true)
+                .or_else(|| variable_completion(&suffix_context, session, list))
+                .or_else(|| user_completion(&suffix_context, &raw[skip..], start + skip))
+            {
+                return Some(result);
+            }
             let (common, choices) = Source::Files.matches(&prefix, session, list)?;
-            return Some(context.completion(
+            return Some(suffix_context.completion(
                 start + skip,
                 common,
                 choices,
@@ -665,17 +748,14 @@ pub fn at(
                 0,
             ));
         }
-        if let Some(user) = raw.strip_prefix('~')
-            && !user.is_empty()
-            && !user.contains('/')
-        {
-            let choices: Vec<_> = user_names(user)
-                .into_iter()
-                .map(|s| format!("~{s}/"))
-                .collect();
-            let common = Common::from_names(choices.iter().map(String::as_str), raw)?;
-            return Some(context.completion(start, common, choices, false, false, 0));
+        if let Some(result) = user_completion(&context, raw, start) {
+            return Some(result);
         }
+    }
+    if line[start..cursor].starts_with("\\~/") {
+        let relative = format!("./{prefix}");
+        let (common, choices) = Source::Files.matches(&relative, session, list)?;
+        return Some(context.completion(start, common, choices, false, cursor == line.len(), 0));
     }
     if let Some(result) = expanded_path(&context, prefix, session, command, list, files_only) {
         return Some(result);
@@ -685,6 +765,21 @@ pub fn at(
     }
     let (common, choices) = ordinary(&context, prefix, session, command, list, files_only)?;
     Some(context.completion(start, common, choices, false, cursor == line.len(), 0))
+}
+
+fn user_completion(context: &Context<'_>, raw: &str, start: usize) -> Option<Completion> {
+    if let Some(user) = raw.strip_prefix('~')
+        && !user.is_empty()
+        && !user.contains('/')
+    {
+        let choices: Vec<_> = user_names(user)
+            .into_iter()
+            .map(|s| format!("~{s}/"))
+            .collect();
+        let common = Common::from_names(choices.iter().map(String::as_str), raw)?;
+        return Some(context.completion(start, common, choices, false, false, 1));
+    }
+    None
 }
 
 fn ordinary(
@@ -714,6 +809,14 @@ fn ordinary(
     let default_source = if files_only {
         Source::Files
     } else if session.shopt.hostcomplete
+        && {
+            let raw = &context.line[context.start..context.cursor];
+            let mut quoting = Quoting::default();
+            raw.char_indices().any(|(i, c)| {
+                let kind = quoting.consume(c);
+                c == '@' && (kind == WordChar::Unquoted || i == 1 && raw.starts_with(['\'', '"']))
+            })
+        }
         && let Some((user, host)) = prefix.rsplit_once('@')
     {
         let mut names: Vec<_> = host_names(host, session)
@@ -741,6 +844,11 @@ fn ordinary(
     let command_path = matches!(source, Source::Commands) && prefix.contains('/');
     source
         .matches(prefix, session, list)
+        .or_else(|| {
+            (first && !files_only)
+                .then(|| Source::Directories.matches(prefix, session, list))
+                .flatten()
+        })
         .or_else(|| {
             (files || command_path)
                 .then(|| abbreviated(prefix, dirs, command_path, session))
@@ -776,8 +884,15 @@ fn expanded_path(
         cursor,
         ..
     } = *context;
-    if let Some((head, rest)) = line[start..cursor].split_once('/')
-        && (head.starts_with('$') || head == "~" && session.shopt.direxpand)
+    let raw = &line[start..cursor];
+    let (outer, raw) = if let Some(q @ ('"' | '\'')) = raw.chars().next() {
+        (Some(q), &raw[1..])
+    } else {
+        (None, raw)
+    };
+    if let Some((head, rest)) = raw.split_once('/')
+        && (head.starts_with('$') && outer != Some('\'')
+            || head.starts_with('~') && (session.shopt.direxpand || outer.is_some()))
     {
         let value = if head == "~" {
             session.tilde_home().map(|home| {
@@ -787,6 +902,8 @@ fn expanded_path(
                     home.into_owned()
                 }
             })
+        } else if let Some(user) = head.strip_prefix('~') {
+            crate::word::named_home(user)
         } else {
             let name = &head[1..];
             let name = name
@@ -820,14 +937,16 @@ fn expanded_path(
             };
             if let Some((mut common, mut choices)) = source.matches(&expanded, session, list) {
                 let mut offset = 0;
-                if !session.shopt.direxpand {
+                if head.starts_with('$')
+                    && !session.shopt.direxpand
+                    && common.text.starts_with(&parent)
+                {
+                    // A corrected parent is a literal path, with no source prefix.
                     // Preserve only syntax typed by the user. Names read from
                     // the directory remain literal even if they contain '$'.
-                    let display = &line[start..start + head.len() + 1];
+                    let display = &raw[..head.len() + 1];
                     for name in std::iter::once(&mut common.text).chain(&mut choices) {
-                        if name.starts_with(&parent) {
-                            name.replace_range(..parent.len(), display);
-                        }
+                        name.replace_range(..parent.len(), display);
                     }
                     offset = display.len();
                     if !session.shopt.complete_fullquote {
@@ -866,24 +985,18 @@ fn variable_completion(context: &Context<'_>, session: &Session, list: bool) -> 
         Some(&q @ (b'\'' | b'"')) => (Some(char::from(q)), &raw[1..]),
         _ => (None, raw),
     };
-    let dollar = raw.rfind('$')?;
-    if raw.as_bytes()[..dollar]
-        .iter()
-        .rev()
-        .take_while(|&&b| b == b'\\')
-        .count()
-        % 2
-        == 1
-    {
-        return None;
-    }
-    let tail = &raw[dollar + 1..];
+    let tail = raw.strip_prefix('$')?;
     let (braced, prefix) = tail.strip_prefix('{').map_or((false, tail), |p| (true, p));
     if !prefix.is_empty() && !crate::parser::is_identifier(prefix) {
         return None;
     }
     let names = session.variable_names(prefix);
     let mut common = Common::endpoints(names.first()?, names.last()?, names.len() > 1, prefix);
+    let directory = common.unique
+        && cursor == end
+        && session
+            .get(&common.text)
+            .is_some_and(|value| Path::new(&value).is_dir());
     let close = |name: &mut String| {
         if braced && !context.line[cursor..].starts_with('}') {
             name.push('}');
@@ -892,6 +1005,9 @@ fn variable_completion(context: &Context<'_>, session: &Session, list: bool) -> 
             && let Some(q) = quote
         {
             name.push(q);
+        }
+        if directory {
+            name.push('/');
         }
     };
     if common.unique {
@@ -928,7 +1044,8 @@ impl Context<'_> {
         append_space: bool,
         source_prefix: usize,
     ) -> Completion {
-        let append_space = append_space && !self.quoted_command;
+        let backtick_name = self.current == 0 && self.line[..start].ends_with('`');
+        let append_space = append_space && !self.quoted_command && !backtick_name;
         let mut continued = None;
         let typed = &self.line[start..self.cursor];
         if typed.contains(['\'', '"']) {
@@ -942,13 +1059,22 @@ impl Context<'_> {
                 _ => None,
             };
         }
+        let suffix = &self.line[self.cursor..];
+        let existing_quote = continued
+            .filter(|&q| suffix.starts_with(q))
+            .map_or(0, char::len_utf8);
         let quoting = ChoiceQuoting {
             noquote,
             source_prefix,
             continued,
+            quote_first: typed.starts_with(['\'', '"']),
+            close_quote: self.cursor == self.line.len(),
+            existing_quote,
+            existing_slash: suffix[existing_quote..].starts_with('/'),
         };
         let mut unmarked = Vec::new();
-        let mut replacement = quoting.spell(&common.text, append_space && common.unique);
+        let mut replacement =
+            quoting.spell(&common.text, common.unique, append_space && common.unique);
         if common.unmark_dirs {
             if common.unique && replacement.ends_with('/') {
                 replacement.pop();
@@ -961,8 +1087,15 @@ impl Context<'_> {
                 }
             }
         }
+        let end = self.cursor
+            + if common.unique && common.text.ends_with('/') {
+                existing_quote
+            } else {
+                0
+            };
         Completion {
             start,
+            end,
             replacement,
             choices,
             quoting,
@@ -973,10 +1106,19 @@ impl Context<'_> {
 }
 
 impl Completion {
-    pub fn select(&self, index: usize) -> String {
-        self.quoting.spell(
-            &self.choices[index],
-            self.append_space && self.unmarked.binary_search(&index).is_err(),
+    pub fn select(&self, index: usize, cursor: usize) -> (String, usize) {
+        let consumed = if self.choices[index].ends_with('/') {
+            self.quoting.existing_quote
+        } else {
+            0
+        };
+        (
+            self.quoting.spell(
+                &self.choices[index],
+                true,
+                self.append_space && self.unmarked.binary_search(&index).is_err(),
+            ),
+            cursor + consumed,
         )
     }
 }
@@ -985,15 +1127,33 @@ struct ChoiceQuoting {
     noquote: bool,
     source_prefix: usize,
     continued: Option<char>,
+    quote_first: bool,
+    close_quote: bool,
+    existing_quote: usize,
+    existing_slash: bool,
 }
 
 impl ChoiceQuoting {
-    fn spell(&self, common: &str, append_space: bool) -> String {
+    fn spell(&self, common: &str, unique: bool, append_space: bool) -> String {
         // Keep the suffix in its original quote context when inserting at point.
         if let Some(q) = self.continued {
-            let mut replacement = common[..self.source_prefix].to_owned();
-            replacement.push(q);
-            for c in common[self.source_prefix..].chars() {
+            let (source, literal) = common.split_at(self.source_prefix);
+            let mut replacement = String::new();
+            if self.quote_first {
+                replacement.push(q);
+                replacement.push_str(source);
+            } else {
+                replacement.push_str(source);
+                replacement.push(q);
+            }
+            let directory = unique && literal.ends_with('/');
+            let close = unique && (self.close_quote || directory);
+            let literal = if directory {
+                &literal[..literal.len() - 1]
+            } else {
+                literal
+            };
+            for c in literal.chars() {
                 if !self.noquote && q == '\'' && c == '\'' {
                     replacement.push_str("'\\''");
                 } else {
@@ -1003,8 +1163,14 @@ impl ChoiceQuoting {
                     replacement.push(c);
                 }
             }
-            if append_space && !common.ends_with('/') {
+            if close {
                 replacement.push(q);
+            }
+            if directory {
+                if !self.existing_slash {
+                    replacement.push('/');
+                }
+            } else if append_space && !common.ends_with('/') {
                 replacement.push(' ');
             }
             return replacement;
@@ -1030,7 +1196,9 @@ impl ChoiceQuoting {
             }
             replacement.push(c);
         }
-        if append_space && !common.ends_with('/') {
+        if unique && self.existing_slash && common.ends_with('/') {
+            replacement.pop();
+        } else if append_space && !common.ends_with('/') {
             replacement.push(' ');
         }
         replacement
@@ -1052,28 +1220,54 @@ fn visit_commands(
         names.sort_unstable();
         names
     });
+    let fold = session
+        .bindings
+        .ignore_case
+        .then(|| session.character_locale());
+    let scan_prefix = if fold.is_some() { "" } else { prefix };
+    let matches = |name: &str| {
+        name.starts_with(prefix)
+            || fold
+                .is_some_and(|locale| crate::pattern::folded_prefix(name, prefix, locale).is_some())
+    };
     for name in session
         .aliases
         .names()
         .map(String::as_str)
-        .chain(crate::completion_spec::KEYWORDS.iter().copied())
-        .chain(session.functions.names(prefix).map(String::as_str))
+        .filter(|n| matches(n))
         .chain(
-            builtins
+            crate::completion_spec::KEYWORDS
                 .iter()
                 .copied()
-                .filter(|n| !session.disabled_builtins.contains(*n)),
+                .filter(|n| n.starts_with(prefix)),
+        )
+        .chain(
+            session
+                .functions
+                .names(scan_prefix)
+                .map(String::as_str)
+                .filter(|n| matches(n)),
         )
     {
-        if name.starts_with(prefix) {
-            visit(name, None)?;
-        }
+        visit(name, None)?;
+    }
+    for &name in builtins
+        .iter()
+        .filter(|n| matches(n) && !session.disabled_builtins.contains(**n))
+    {
+        visit(name, None)?;
+    }
+    if !prefix.is_empty() && Path::new(prefix).is_dir() {
+        visit(prefix, None)?;
     }
     let editing = crate::editor::preview::active();
     let mut entries = 0usize;
     let mut checked_fd = false;
     let ignored = crate::execute::IgnoredExecutables::new(session);
     let search = session.search_path(&[]);
+    if search.is_empty() && session.get("PATH").is_none() {
+        return ControlFlow::Continue(());
+    }
     use std::os::unix::ffi::OsStrExt;
     let mut seen = foldhash::HashSet::default();
     for (position, component) in search.as_bytes().split(|&b| b == b':').enumerate() {
@@ -1093,6 +1287,7 @@ fn visit_commands(
             if let Some(raw) = raw
                 && !matches!(raw.to_bytes(), b"." | b"..")
                 && let Ok(name) = raw.to_str()
+                && (fold.is_none() || matches(name))
                 && (!ignored.active() || !ignored.contains(&path.join(name)))
             {
                 return visit(name, Some((path, kind)));
@@ -1102,14 +1297,14 @@ fn visit_commands(
         if position < command_cache::MAX_DIRECTORIES {
             command_cache::scan(
                 path,
-                prefix.as_bytes(),
+                scan_prefix.as_bytes(),
                 &mut checked_fd,
                 common_only,
                 editing,
                 &mut candidate,
             )?;
         } else {
-            scan(path, prefix.as_bytes(), &mut candidate)?;
+            scan(path, scan_prefix.as_bytes(), &mut candidate)?;
         }
     }
     ControlFlow::Continue(())
@@ -1147,6 +1342,13 @@ fn common_command(prefix: &str, session: &Session) -> Option<Common> {
         }
         ControlFlow::Continue(())
     });
+    if let Some(value) = &mut common
+        && value.unique
+        && value.text == prefix
+        && Path::new(prefix).is_dir()
+    {
+        value.text.push('/');
+    }
     common
 }
 
@@ -1259,7 +1461,7 @@ pub(crate) fn signal_names(prefix: &str) -> Vec<String> {
                 }
             })
             .collect();
-        names.extend(["DEBUG", "ERR", "RETURN"].map(str::to_owned));
+        names.extend(crate::traps::PSEUDO_SIGNALS.map(str::to_owned));
         names
     });
     names

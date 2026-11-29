@@ -1,7 +1,7 @@
 // Only ordinary decimal loads and eager binary operators are compiled. A
 // dynamic value, array or lazy branch goes through the full arithmetic parser.
 // No assignment occurs until every operand has been resolved successfully.
-use super::{Binary, Evaluation, Failure, Parser, Token, Variables, number, precedence};
+use super::{Binary, Evaluation, Parser, Token, Variables, number, precedence};
 
 #[derive(Debug, Clone)]
 enum Op {
@@ -160,11 +160,7 @@ impl Program {
                     Err(e) => return Some(Err(e.into())),
                 };
             }
-            return Some(
-                vars.set(name, value)
-                    .map(|()| value)
-                    .map_err(|e| Failure::write(name, e)),
-            );
+            return Some(vars.write_scalar(name, value).map(|()| value));
         }
         Some(Ok(value))
     }

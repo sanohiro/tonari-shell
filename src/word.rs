@@ -19,8 +19,91 @@ fn array_indexes_key(base: &str) -> String {
 #[derive(Clone, Debug)]
 pub enum Word {
     Literal(String),
-    Expanded(Vec<Part>),
-    Declaration(Vec<Part>),
+    Expanded(WordParts),
+    Declaration(WordParts),
+}
+
+// Cloning a parsed word may happen far below the stack on which it was read.
+// Share the parts until expansion mutates them. Iteratively release the last
+// reference so removing a stored function also uses bounded native stack.
+#[derive(Clone, Debug)]
+pub struct WordParts(std::rc::Rc<PartList>);
+
+#[derive(Clone, Debug)]
+struct PartList(Vec<Part>);
+
+impl Drop for PartList {
+    fn drop(&mut self) {
+        if !self.0.iter().any(|p| {
+            matches!(
+                p,
+                Part::Nested(_)
+                    | Part::Alternative { .. }
+                    | Part::Trim { .. }
+                    | Part::Modify { .. }
+                    | Part::Substitution { .. }
+                    | Part::CurrentSubstitution { .. }
+                    | Part::Process { .. }
+            )
+        }) {
+            return;
+        }
+        thread_local! {
+            static PENDING: std::cell::RefCell<Option<Vec<Vec<Part>>>> = const {
+                std::cell::RefCell::new(None)
+            };
+        }
+        let mut parts = std::mem::take(&mut self.0);
+        let nested = PENDING.with_borrow_mut(|pending| match pending {
+            Some(queue) => {
+                queue.push(std::mem::take(&mut parts));
+                true
+            }
+            None => {
+                *pending = Some(Vec::new());
+                false
+            }
+        });
+        if !nested {
+            loop {
+                drop(parts);
+                match PENDING.with_borrow_mut(|pending| {
+                    let next = pending.as_mut()?.pop();
+                    if next.is_none() {
+                        *pending = None;
+                    }
+                    next
+                }) {
+                    Some(next) => parts = next,
+                    None => break,
+                }
+            }
+        }
+    }
+}
+
+impl From<Vec<Part>> for WordParts {
+    fn from(parts: Vec<Part>) -> Self {
+        Self(std::rc::Rc::new(PartList(parts)))
+    }
+}
+impl std::ops::Deref for WordParts {
+    type Target = Vec<Part>;
+    fn deref(&self) -> &Self::Target {
+        &self.0.0
+    }
+}
+impl std::ops::DerefMut for WordParts {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut std::rc::Rc::make_mut(&mut self.0).0
+    }
+}
+impl IntoIterator for WordParts {
+    type Item = Part;
+    type IntoIter = std::vec::IntoIter<Part>;
+    fn into_iter(self) -> Self::IntoIter {
+        std::mem::take(&mut std::rc::Rc::unwrap_or_clone(self.0).0).into_iter()
+    }
 }
 
 fn indirect_target(
@@ -39,10 +122,9 @@ fn indirect_target(
             // so its characters survive that stage literally.
             let key = crate::arithmetic::data_key(expr, env)?;
             target = format!("{base}[{}]", quote::single_quote(&key));
-        } else if !expr.bytes().all(|b| b.is_ascii_digit()) {
-            let index = env.session.resolve_index(base, expr).map_err(|_| {
-                crate::expansion::Error::discard(format!("{target}: invalid variable name"))
-            })?;
+        } else if crate::Session::plain_decimal(expr).is_none() {
+            let index = crate::arithmetic::stored_index(expr, env)
+                .map_err(|e| e.error(expr, env.session, true))?;
             target = format!("{base}[{index}]");
         }
     } else if !(is_identifier(&target)
@@ -80,6 +162,7 @@ pub enum Alternative {
 
 #[derive(Clone, Debug)]
 pub enum Part {
+    ArrayReferenceArgument,
     BadSubstitution(String),
     InvalidCommandSubstitution,
     PrefixNames {
@@ -98,6 +181,11 @@ pub enum Part {
         values: Vec<String>,
         at: bool,
         quoted: bool,
+    },
+    ModifiedElements {
+        values: Vec<String>,
+        quoted: bool,
+        separator: Option<char>,
     },
     Modify {
         name: std::borrow::Cow<'static, str>,
@@ -126,18 +214,19 @@ pub enum Part {
         input: bool,
     },
     CurrentSubstitution {
-        body: std::rc::Rc<[Statement]>,
+        body: crate::parser::SubstitutionBody,
         quoted: bool,
         reply: bool,
     },
     Substitution {
-        body: std::rc::Rc<[Statement]>,
+        body: crate::parser::SubstitutionBody,
         quoted: bool,
     },
     Alternative {
         name: std::borrow::Cow<'static, str>,
         check_empty: bool,
         op: Alternative,
+        supplied: bool,
         word: Box<Word>,
         quoted: bool,
     },
@@ -169,7 +258,31 @@ pub(crate) fn valid_tilde_user(user: &str) -> bool {
         .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '+' | '.' | '@'))
 }
 
+impl Part {
+    // Preserve the argument vector for a quoted @ expansion. A scalar
+    // destination joins modified elements with the IFS visible at this point.
+    fn with_scalar_join(self, env: &crate::expansion::Expansion<'_>, join_at: bool) -> Self {
+        match self {
+            Self::Elements {
+                values,
+                at: false,
+                quoted: true,
+            } => Self::Text(values.join(&env.ifs_separator())),
+            Self::Elements { values, at, quoted } if !at || join_at => Self::ModifiedElements {
+                values,
+                quoted,
+                separator: env.ifs_separator().chars().next(),
+            },
+            other => other,
+        }
+    }
+}
+
 impl Word {
+    pub(crate) fn array_reference_argument(&self) -> bool {
+        matches!(self, Self::Expanded(parts) if matches!(parts.last(), Some(Part::ArrayReferenceArgument)))
+    }
+
     pub fn as_literal(&self) -> Option<&str> {
         match self {
             Self::Literal(s) => Some(s),
@@ -336,8 +449,24 @@ impl Word {
             Self::Literal(_) => return Ok(()),
             Self::Expanded(parts) | Self::Declaration(parts) => parts,
         };
-        crate::parser::check_expansion_stack()
-            .map_err(|error| crate::expansion::Error::discard(error.message()))?;
+        if let Err(error) = crate::parser::check_expansion_stack() {
+            // Lowering RLIMIT_STACK can leave the current frame in the guard
+            // reserve. A flat word still permits a status or scalar diagnostic.
+            // Indirection, subscripts and nested syntax need the normal budget.
+            let flat = parts.iter().all(|part| match part {
+                Part::Text(_) | Part::Pattern(_) | Part::Unquoted(_) => true,
+                Part::Parameter { name, .. } | Part::BraceParameter(name) => {
+                    matches!(name.as_ref(), "?" | "$" | "#")
+                        || is_identifier(name)
+                            && !env.session.is_nameref(name)
+                            && env.session.stored_scalar(name).is_some()
+                }
+                _ => false,
+            });
+            if !flat {
+                return Err(crate::expansion::Error::discard(error.message()));
+            }
+        }
         let literal = modifier::scalar_part;
         let mixed = parts.len() > 1;
         for part in parts.iter_mut() {
@@ -382,15 +511,14 @@ impl Word {
                 *part = literal(target.unwrap_or_default().into_owned(), *quoted);
                 continue;
             }
-            if let Part::Parameter { name, .. } = part
+            if let Part::Parameter { name, quoted } = part
                 && env.session.is_nameref(name)
             {
                 let Some(target) = env.session.read_reference_name(name) else {
                     if env.session.nounset {
                         return Err(env.missing(name, "unbound variable"));
                     }
-                    let quoted = matches!(part, Part::Parameter { quoted: true, .. });
-                    *part = literal(String::new(), quoted);
+                    *part = literal(String::new(), *quoted);
                     continue;
                 };
                 if array_elements_name(&target).is_some() {
@@ -406,6 +534,19 @@ impl Word {
             | Part::Trim { name, .. }
             | Part::Modify { name, .. } = part
             {
+                // A prefix assignment to a nameref's target shadows the full
+                // stored array. Read the temporary scalar as an array of one.
+                if env.has_pending_assignments()
+                    && let Some((base, _, _)) =
+                        array_elements_name(name.strip_prefix('#').unwrap_or(name))
+                    && env.session.is_nameref(base)
+                    && let Ok(std::borrow::Cow::Owned(target)) = env.session.reference_name(base)
+                    && env.temporary_scalar(&target).is_some()
+                {
+                    let start = name.len() - name.trim_start_matches(['#', '!']).len();
+                    let end = start + base.len();
+                    name.to_mut().replace_range(start..end, &target);
+                }
                 if name.ends_with("[]") {
                     return Err(crate::expansion::Error::discard(format!(
                         "{name}: bad array subscript"
@@ -424,7 +565,9 @@ impl Word {
                     *name = "".into();
                 }
                 if let Some(reference) = name.strip_prefix('!').filter(|s| {
-                    !s.is_empty() && (plain_quote.is_none() || array_elements_name(name).is_none())
+                    !s.is_empty()
+                        && !env.session.is_nameref(s)
+                        && (plain_quote.is_none() || array_elements_name(name).is_none())
                 }) {
                     let Some(target) = modifier::value(reference, env)? else {
                         if let Some(quoted) = plain_quote
@@ -457,6 +600,59 @@ impl Word {
                 *part = value;
                 continue;
             }
+            let mut element_subject = None;
+            let uses_subject = match &*part {
+                Part::Trim { .. } => true,
+                Part::Modify { operation, .. } => matches!(
+                    operation.as_ref(),
+                    Modification::Case { .. }
+                        | Modification::Replace { .. }
+                        | Modification::Slice { .. }
+                ),
+                _ => false,
+            };
+            if let Part::Trim { name, quoted, .. }
+            | Part::Modify {
+                name,
+                operation: _,
+                quoted,
+            } = part
+                && !env.session.nounset
+                && !env.session.is_nameref(name)
+            {
+                // Parameter operators on an absent subject do not expand their
+                // pattern or arithmetic bounds. Keep empty array field cardinality.
+                if uses_subject
+                    && let Some((base, at, false)) = array_elements_name(name)
+                    && !env.shadows(base)
+                    && (env.session.referenced_array_len(base) == Some(0)
+                        || env.session.referenced_array_len(base).is_none()
+                            && env.lookup(base).is_none()
+                            && env
+                                .lookup(&array_indexes_key(base))
+                                .is_none_or(|indexes| indexes.is_empty()))
+                {
+                    *part = Part::Elements {
+                        values: Vec::new(),
+                        at,
+                        quoted: *quoted,
+                    };
+                    continue;
+                }
+                if uses_subject
+                    && array_elements_name(name).is_none()
+                    && (crate::session::array::subscript(name).is_some()
+                        || is_identifier(name) && env.borrowed_scalar(name).is_none())
+                {
+                    // A dynamic parameter such as RANDOM changes on each read.
+                    // Its presence and the operand value must come from the same lookup.
+                    let Some(text) = modifier::value(name, env)? else {
+                        *part = literal(String::new(), *quoted);
+                        continue;
+                    };
+                    element_subject = Some(text);
+                }
+            }
             match part {
                 Part::Tilde(s) => *part = Part::Text(tilde(s, env)),
                 Part::Modify {
@@ -464,7 +660,10 @@ impl Word {
                     operation,
                     quoted,
                 } => {
-                    *part = operation.evaluate(name, *quoted, env)?;
+                    let join_at = *quoted || matches!(operation.as_ref(), Modification::Quote);
+                    *part = operation
+                        .evaluate(name, *quoted, env, element_subject)?
+                        .with_scalar_join(env, join_at);
                 }
                 Part::Trim {
                     name,
@@ -490,7 +689,10 @@ impl Word {
                         *part = literal(result.to_owned(), *quoted);
                         continue;
                     }
-                    let values = modifier::Values::read(name, env)?;
+                    let values = match element_subject {
+                        Some(text) => modifier::Values::Scalar(text),
+                        None => modifier::Values::read(name, env)?,
+                    };
                     let pattern = env.pattern(std::mem::take(pattern.as_mut()))?;
                     let _locale = crate::pattern::parameter_locale(env.session, &pattern);
                     let compiled = crate::pattern::ParameterPattern::new(
@@ -498,9 +700,11 @@ impl Word {
                         env.session.shopt.glob.extglob,
                         None,
                     );
-                    *part = values.map(*quoted, |v| {
-                        crate::pattern::trim(v, &compiled, *prefix, *longest)
-                    });
+                    *part = values
+                        .map(*quoted, |v| {
+                            crate::pattern::trim(v, &compiled, *prefix, *longest)
+                        })
+                        .with_scalar_join(env, true);
                 }
                 Part::Arithmetic { expression, quoted } => {
                     let value = match expression.compiled(env, true) {
@@ -518,15 +722,19 @@ impl Word {
                     quoted,
                     reply,
                 } => {
-                    *part = literal(env.current_capture(body, *reply)?, *quoted);
+                    *part = literal(
+                        env.current_capture(&body.resolve(env.session)?, *reply)?,
+                        *quoted,
+                    );
                 }
                 Part::Substitution { body, quoted } => {
-                    *part = literal(env.capture(body)?, *quoted);
+                    *part = literal(env.capture_substitution(body)?, *quoted);
                 }
                 Part::Alternative {
                     name,
                     check_empty,
                     op,
+                    supplied,
                     word,
                     quoted,
                 } => {
@@ -571,7 +779,7 @@ impl Word {
                             let nonempty = values.iter().any(|s| !s.is_empty())
                                 || values.len() > 1 && (at || !*quoted || !separator.is_empty());
                             let set = !values.is_empty() && (!*check_empty || nonempty);
-                            let part = if !*quoted && !separator.is_empty() {
+                            let part = if !at && !*quoted && !separator.is_empty() {
                                 Part::Unquoted(values.join(&separator))
                             } else {
                                 Part::Elements {
@@ -605,10 +813,9 @@ impl Word {
                                 } else {
                                     "parameter not set"
                                 };
-                                return Err(env.missing(
-                                    name,
-                                    if value.is_empty() { default } else { &value },
-                                ));
+                                return Err(
+                                    env.missing(name, if *supplied { &value } else { default })
+                                );
                             }
                             let value = env.assign_parameter(name, element, value)?;
                             *part = literal(value, *quoted);
@@ -805,7 +1012,7 @@ impl Word {
         self.expand_pattern(PatternKind::Replacement, lookup, positional)
     }
     pub fn regex(self, lookup: &dyn Fn(&str) -> Option<String>, positional: &[String]) -> String {
-        self.expand_pattern(PatternKind::Regex, lookup, positional)
+        self.expand_pattern(PatternKind::Regex { scan_from: 0 }, lookup, positional)
     }
 
     fn expand_pattern(
@@ -831,18 +1038,25 @@ impl Word {
         positional: &[String],
         ifs: &str,
     ) {
-        let parts = match self {
+        let parts = |word: Word, output: &mut Output| match word {
             Self::Literal(s) => {
                 output.append(&s, true, ifs);
-                return;
+                Vec::new().into_iter()
             }
             Self::Declaration(_) if matches!(output, Output::Fields(_)) => {
-                output.append(&self.scalar(lookup, positional), true, ifs);
-                return;
+                output.append(&word.scalar(lookup, positional), true, ifs);
+                Vec::new().into_iter()
             }
-            Self::Expanded(parts) | Self::Declaration(parts) => parts,
+            Self::Expanded(p) | Self::Declaration(p) => p.into_iter(),
         };
-        for part in parts {
+        let mut cursor = parts(self, output);
+        let mut parents = Vec::new();
+        loop {
+            let Some(part) = cursor.next() else {
+                let Some(parent) = parents.pop() else { break };
+                cursor = parent;
+                continue;
+            };
             let part = match part {
                 Part::BraceParameter(name) => Part::Parameter {
                     name,
@@ -851,9 +1065,28 @@ impl Word {
                 other => other,
             };
             match part {
+                Part::ArrayReferenceArgument => {}
                 Part::BraceParameter(_) => unreachable!(),
                 Part::Modify { .. } => {
                     unreachable!("parameter modifiers resolve before field splitting")
+                }
+                Part::ModifiedElements {
+                    values,
+                    quoted,
+                    separator,
+                } => {
+                    if matches!(output, Output::Fields(_)) {
+                        output.elements(&values, quoted, ifs);
+                    } else {
+                        let mut buf = [0; 4];
+                        let sep = separator.map_or("", |c| c.encode_utf8(&mut buf));
+                        for (i, value) in values.iter().enumerate() {
+                            if i > 0 {
+                                output.append(sep, quoted, ifs);
+                            }
+                            output.append(value, quoted, ifs);
+                        }
+                    }
                 }
                 Part::Elements { values, at, quoted } => {
                     if at || !quoted && matches!(output, Output::Fields(_)) {
@@ -882,7 +1115,12 @@ impl Word {
                     Output::Scalar(text) | Output::Pattern(text, _) => text.push_str(&s),
                     Output::Fields(fields) => fields.literal(&s, true),
                 },
-                Part::Nested(word) => word.expand_into(output, lookup, positional, ifs),
+                Part::Nested(word) => {
+                    if cursor.len() != 0 {
+                        parents.push(cursor);
+                    }
+                    cursor = parts(word, output);
+                }
                 Part::Unquoted(s) => output.append(&s, false, ifs),
                 Part::Parameter { name, quoted }
                     if name == "@"
@@ -913,6 +1151,7 @@ impl Word {
                     name,
                     check_empty,
                     op,
+                    supplied: _,
                     word,
                     quoted,
                 } => {
@@ -922,7 +1161,10 @@ impl Word {
                         .is_some_and(|s| !check_empty || !s.is_empty());
                     let use_word_if_set = op == Alternative::Alternate;
                     if set == use_word_if_set {
-                        word.expand_into(output, lookup, positional, ifs);
+                        if cursor.len() != 0 {
+                            parents.push(cursor);
+                        }
+                        cursor = parts(*word, output);
                     } else {
                         let original = if use_word_if_set { None } else { value };
                         output.append(original.as_deref().unwrap_or(""), quoted, ifs);
@@ -937,7 +1179,7 @@ enum PatternKind {
     Replacement,
     Glob,
     Extended,
-    Regex,
+    Regex { scan_from: usize },
 }
 
 enum Output<'out, 'fields> {
@@ -964,6 +1206,7 @@ impl Output<'_, '_> {
                         fields.present = false;
                         fields.whitespace = false;
                     }
+                    Self::Fields(fields) if !quoted && !ifs.is_empty() => fields.whitespace = true,
                     Self::Fields(fields) => fields.finish_field(),
                 }
             }
@@ -991,8 +1234,8 @@ impl Output<'_, '_> {
                 crate::pattern::quote_pattern(buffer, text, true)
             }
             Self::Pattern(buffer, PatternKind::Glob) => quote_into(buffer, text),
-            Self::Pattern(buffer, PatternKind::Regex) => {
-                crate::test_expression::quote_regex(buffer, text)
+            Self::Pattern(buffer, PatternKind::Regex { scan_from }) => {
+                crate::test_expression::quote_regex(buffer, scan_from, text)
             }
             Self::Fields(fields) => fields.expansion(text, quoted, ifs),
         }
@@ -1050,7 +1293,7 @@ fn parameter(
                 .filter(|i| !i.is_empty())
                 .count()
         } else {
-            parameter(name, lookup, positional)?.chars().count()
+            character_count(&parameter(name, lookup, positional)?)
         };
         return Some(count.to_string());
     }
@@ -1251,7 +1494,7 @@ impl WordBuilder {
             Word::Literal(self.text)
         } else {
             self.flush();
-            Word::Expanded(self.parts)
+            Word::Expanded(self.parts.into())
         }
     }
 }

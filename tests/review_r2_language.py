@@ -181,7 +181,9 @@ echo "${!r}/$n/$((n))/$((index))"; ((n+=2)); echo "${!r}" """
     run(programs["tonari"], r"""printf '%s/' $'\ud800' $'\U110000'; echo next""", "\\ud800/\\U110000/next\n", env)
     result = subprocess.run([programs["tonari"], "-c", "if true; then\nx=(a ; b)\necho early\nfi\necho next"],
                             capture_output=True, env=env, timeout=30)
-    assert result.returncode == 0 and result.stdout == b"next\n" and result.stderr, result
+    # GNU stops at the later fi after executing the detached body line. Tonari
+    # keeps the failed compound intact and terminates at the same syntax error.
+    assert result.returncode == 2 and result.stdout == b"" and result.stderr, result
     for text in ("e\u0301", "❤️", "A\u00a0B", "\ue000"):
         env["v"] = text
         source = """x=$v; declare -p x; printf '%q\\n' "$x"; echo "${x@Q}"; set | while IFS= read -r line; do case $line in x=*) echo "$line";; esac; done"""

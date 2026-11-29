@@ -863,13 +863,20 @@ printf three >&7; exec {slot}>&7; : 6>&7- {slot}>&-; printf four >&7; exec 6>&7-
             ('readonly fd=42; printf keep >protected; { : {fd}>protected; } 2>/dev/null; printf "%s/" "$?"; cat protected', b"1/keep"),
             ('export local_env_probe=outer; f(){ local local_env_probe=inner; declare +x local_env_probe; echo "$local_env_probe"; printenv local_env_probe; }; f', b"inner\nouter\n"),
             ('declare -n ref; declare ref=123 2>/dev/null; echo "$?"; declare -p ref', b"1\ndeclare -n ref\n"),
-            ('declare -n job=ends; coproc job { :; }; echo "${job_PID:+named}/${ends_PID:+resolved}"; wait', b"named/\n"),
             ("declare -n job='ends[0]'; { coproc job { echo started >unexpected-job; }; } 2>/dev/null; echo \"$?\"; wait; test ! -e unexpected-job", b"1\n"),
             ('set --; x=; f(){ echo "$#"; }; f "$x$@"; f "$x""$@"; f "$@"', b"1\n1\n0\n"),
             ("HISTIGNORE='*reject'; history -c; history -s ': source'; history -s ': keep'; fc -s source=reject 1 2>/dev/null; fc -ln 1 -1", b"\t : source\n\t : keep\n"),
             ("function if { printf ok; }; text=$(declare -f if); unset -f if; eval \"$text\"; command_name=if; \"$command_name\"", b"ok"),
         ]:
             assert run(shells[1], code)[0] == (0, output, False), code
+        # Keep the coprocess live while inspecting its PID and descriptor array.
+        # Tonari uses the written name for the PID whether or not the target existed.
+        coprocess = r"""declare -n job=ends; coproc job { read -r -t 3 value && test "$value" = release; }
+pid=$!; printf '%s/%s/%s\n' "${job_PID:+named}" "${ends_PID:+resolved}" "$((job_PID == pid))"
+printf '%s\n' release >&"${ends[1]}"; wait "$pid" """
+        for setup in ("", "ends=(old); "):
+            result = run(shells[1], setup + coprocess)[0]
+            assert result == (0, b"named//1\n", False), (setup, result)
         failed = []
         for name, code in cases.items():
             expected = run(shells[0], code)[0]

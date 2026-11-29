@@ -20,6 +20,7 @@ pub enum Target {
 pub struct Redirect<W = String> {
     pub line: usize,
     pub variable: Option<Box<str>>,
+    pub spelling: Option<Rc<str>>,
     pub fd: i32,
     pub target: Target,
     pub word: W,

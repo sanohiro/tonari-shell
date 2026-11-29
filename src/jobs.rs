@@ -264,6 +264,8 @@ struct Job {
     id: u32,
     foreground_notice: bool,
     stopped_at: u64,
+    was_stopped: bool,
+    completed_at: Option<u64>,
     group: Option<pid_t>,
     children: Vec<Process>,
     name: String,
@@ -301,6 +303,13 @@ impl Process {
             }
         }
     }
+}
+
+fn next_job_event() -> u64 {
+    thread_local! { static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+    let generation = GENERATION.get() + 1;
+    GENERATION.set(generation);
+    generation
 }
 
 impl Job {
@@ -383,10 +392,11 @@ impl Job {
         }
         0
     }
-    fn update(&mut self, pid: pid_t, event: ChildEvent) {
+    fn update(&mut self, pid: pid_t, event: ChildEvent, generation: u64) {
         crate::traps::job_changed();
         if let Some(p) = self.children.iter_mut().find(|p| p.pid == pid) {
             self.listed = false;
+            self.was_stopped |= matches!(event, ChildEvent::Stopped(_));
             p.state = match event {
                 ChildEvent::Stopped(signal) => State::Stopped(signal_status(signal)),
                 ChildEvent::Continued => State::Running,
@@ -404,9 +414,15 @@ impl Job {
                 && !self.active()
                 && self.stopped()
             {
-                thread_local! { static NEXT_STOP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
-                self.stopped_at = NEXT_STOP.get() + 1;
-                NEXT_STOP.set(self.stopped_at);
+                self.stopped_at = next_job_event();
+            }
+            if matches!(event, ChildEvent::Exited(_) | ChildEvent::Signaled(_))
+                && self
+                    .children
+                    .iter()
+                    .all(|p| matches!(p.state, State::Done(_)))
+            {
+                self.completed_at = Some(generation);
             }
         }
     }
@@ -425,21 +441,24 @@ impl Job {
             if let Some(code) = mask.and_then(crate::traps::WaitMask::interrupt_status) {
                 return Ok(Some(code));
             }
-            let pid = group.map(|g| -g).unwrap_or_else(|| {
+            let Some(pid) = group.map(|g| -g).or_else(|| {
                 self.children
                     .iter()
                     .find(|p| {
                         p.state == State::Running || (force && matches!(p.state, State::Stopped(_)))
                     })
-                    .unwrap()
-                    .pid
-            });
+                    .map(|p| p.pid)
+            }) else {
+                break;
+            };
             let mut status = 0;
             let flags =
                 libc::WUNTRACED | libc::WCONTINUED | if mask.is_some() { libc::WNOHANG } else { 0 };
             let got = crate::traps::waitpid(pid, &mut status, flags);
-            if got == 0 {
-                mask.unwrap().suspend();
+            if got == 0
+                && let Some(mask) = mask
+            {
+                mask.suspend();
                 continue;
             }
             if got < 0 {
@@ -449,13 +468,13 @@ impl Job {
                 }
                 if e.raw_os_error() == Some(libc::ECHILD) {
                     if group.take().is_none() {
-                        self.update(pid, ChildEvent::Exited(127));
+                        self.update(pid, ChildEvent::Exited(127), next_job_event());
                     }
                     continue;
                 }
                 return Err(e);
             }
-            self.update(got, ChildEvent::decode(status));
+            self.update(got, ChildEvent::decode(status), next_job_event());
         }
         Ok(None)
     }
@@ -478,10 +497,12 @@ impl Job {
 #[derive(Clone, Default)]
 pub struct Jobs {
     pub monitor: bool,
+    pub(crate) inherited_monitor: bool,
     pub notify: bool,
     pub(crate) posix_interactive: bool,
     pub(crate) running_prompt_hook: bool,
     exit_warning: Option<usize>,
+    last_poll: Option<usize>,
     pub(crate) foreground_interrupted: bool,
     pub(crate) quiet: bool,
     tty: Option<Terminal>,
@@ -493,15 +514,24 @@ pub struct Jobs {
 }
 
 impl Jobs {
+    pub(crate) fn controlling(&self) -> bool {
+        self.monitor && !self.inherited_monitor
+    }
     fn all_jobs(&self) -> impl DoubleEndedIterator<Item = &Job> + Clone {
         self.inherited.iter().chain(&self.table)
     }
 
-    pub(crate) fn defer_exit(&mut self, check_running: bool, command: usize, posix: bool) -> bool {
+    pub(crate) fn defer_exit(
+        &mut self,
+        check_running: bool,
+        command: usize,
+        posix: bool,
+        explicit: bool,
+    ) -> bool {
         if self.table.is_empty()
             || self
                 .exit_warning
-                .is_some_and(|n| command.wrapping_sub(n) <= 1)
+                .is_some_and(|n| command.wrapping_sub(n) <= usize::from(explicit))
         {
             return false;
         }
@@ -570,11 +600,11 @@ impl Jobs {
         // A caught disposition becomes default on exec. Preserve a signal
         // explicitly ignored by our parent across child process creation.
         extern "C" fn stay_running(_: i32) {}
-        if crate::traps::disposition(libc::SIGTSTP)
-            .is_ok_and(|old| old.sa_sigaction != libc::SIG_IGN)
-        {
-            unsafe {
-                libc::signal(libc::SIGTSTP, stay_running as *const () as usize);
+        for sig in [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU] {
+            if crate::traps::disposition(sig).is_ok_and(|old| old.sa_sigaction != libc::SIG_IGN) {
+                unsafe {
+                    libc::signal(sig, stay_running as *const () as usize);
+                }
             }
         }
         self.tty = Some(Terminal {
@@ -591,10 +621,10 @@ impl Jobs {
             .filter(|t| t.owner == unsafe { libc::getpid() })
     }
     pub fn launch(&self, background: bool, single: bool) -> Launch {
-        let tty = self.terminal().filter(|_| self.monitor);
+        let tty = self.terminal().filter(|_| self.controlling());
         let foreground_fd = tty.filter(|_| !background).map(|t| t.fd.as_raw_fd());
         Launch {
-            group: self.monitor.then_some(0),
+            group: self.controlling().then_some(0),
             tty: foreground_fd,
             defer_tty: single && foreground_fd.is_some() && crate::editor::preview::can_wait(),
             shell_modes: foreground_fd.and_then(terminal_modes),
@@ -617,13 +647,13 @@ impl Jobs {
             self.inherited.clear();
         }
         if self.tty.is_some() {
-            crate::traps::reset_caught_signals(&[libc::SIGTSTP]);
+            crate::traps::reset_caught_signals(&[libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU]);
         }
         self.tty = None;
         self.running_prompt_hook = false;
         self.posix_interactive = false;
         self.foreground_interrupted = false;
-        self.monitor = false;
+        self.inherited_monitor = self.monitor;
         self.table.clear();
         self.detached.clear();
         self.finished.clear();
@@ -699,6 +729,8 @@ impl Jobs {
             id: 0,
             foreground_notice: false,
             stopped_at: 0,
+            was_stopped: false,
+            completed_at: None,
             group: launch.group.filter(|g| *g != 0),
             children,
             name,
@@ -731,7 +763,7 @@ impl Jobs {
                         libc::kill(-pid, libc::SIGCONT);
                     }
                 } else {
-                    job.update(pid, event);
+                    job.update(pid, event, next_job_event());
                 }
             }
             let code = if job.active() || job.stopped() || !launch.defer_tty {
@@ -778,6 +810,15 @@ impl Jobs {
             && job.children.iter().find_map(|child| child.signal) == Some(libc::SIGINT)
         {
             self.foreground_interrupted = true;
+            if !self.quiet
+                && let Some(tty) = self.terminal()
+            {
+                let echo = terminal_modes(tty.fd.as_raw_fd())
+                    .is_some_and(|mode| mode.c_lflag & libc::ECHO != 0);
+                if echo {
+                    let _ = io::stderr().write_all(b"\n");
+                }
+            }
         }
         if let Some(sig) = job.children.last().and_then(|c| c.signal) {
             if self.posix_interactive
@@ -828,6 +869,7 @@ impl Jobs {
         let id = self.all_jobs().next_back().map_or(1, |last| last.id + 1);
         job.id = id;
         self.table.push(job);
+        self.last_poll = None;
         crate::traps::job_changed();
         id
     }
@@ -921,7 +963,11 @@ impl Jobs {
             if let Some(i) = self.select(spec, crate::builtins::integer_in_range(spec)) {
                 self.detach(i, nohup, true);
             } else {
-                diagnostic!("disown: {spec}: no such job");
+                if specs.is_empty() {
+                    diagnostic!("disown: current: no such job");
+                } else {
+                    report_missing("disown", spec, self.table.iter());
+                }
                 status = 1;
             }
         }
@@ -988,7 +1034,20 @@ impl Jobs {
         self.remove_reported();
     }
 
+    pub(crate) fn poll_changes(&mut self, traps: &mut crate::traps::Traps) -> bool {
+        if self.table.is_empty() && self.detached.is_empty() {
+            return false;
+        }
+        let generation = traps.child_generation();
+        if generation.is_some() && generation == self.last_poll {
+            return false;
+        }
+        self.last_poll = generation;
+        self.poll();
+        true
+    }
     pub fn poll(&mut self) {
+        let mut generation = None;
         self.detached.retain(|pid| {
             let result = crate::traps::waitpid(*pid, &mut 0, libc::WNOHANG);
             result == 0
@@ -1007,11 +1066,19 @@ impl Jobs {
                     libc::WNOHANG | libc::WUNTRACED | libc::WCONTINUED,
                 );
                 if got > 0 {
-                    job.update(got, ChildEvent::decode(status));
+                    job.update(
+                        got,
+                        ChildEvent::decode(status),
+                        *generation.get_or_insert_with(next_job_event),
+                    );
                 } else if got < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
                 {
                     // No further status can arrive for an already reaped child.
-                    job.update(p.pid, ChildEvent::Exited(127));
+                    job.update(
+                        p.pid,
+                        ChildEvent::Exited(127),
+                        *generation.get_or_insert_with(next_job_event),
+                    );
                 }
             }
         }
@@ -1025,9 +1092,13 @@ impl Jobs {
     }
     fn select(&self, spec: &str, pid: Option<pid_t>) -> Option<usize> {
         match spec {
-            "%" | "%+" | "%%" | "%-" => {
+            s if s == "%" || matches!(s.as_bytes(), [b'%', b'+' | b'%' | b'-', ..]) => {
                 let (current, previous) = marked_jobs(self.table.iter());
-                let id = if spec == "%-" { previous } else { current }?;
+                let id = if spec.starts_with("%-") {
+                    previous
+                } else {
+                    current
+                }?;
                 self.table.iter().position(|job| job.id == id)
             }
             s if s.starts_with('%') => {

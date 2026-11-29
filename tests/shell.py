@@ -1420,9 +1420,7 @@ history -d 1602; history -w saved; history 1; head -n 2 saved; tail -n 1 saved""
     def test_clock_flags_use_shell_timezone_and_prompt_octets_form_utf8(self):
         source = r"""export TZ=Asia/Tokyo; printf '%(%-s|%z|%-z|%-Z)T\n' 0
 p='\360\237\230\200'; echo "${p@P}" """
-        result = self.command(TONARI, source)
-        self.assertEqual(result.stdout.decode(), "0|+0900|+0900|JST\n😀\n")
-        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.compare(source, 0, "0|+0900|+900|JST\n😀\n".encode(), minimum=5)
 
     def test_flat_conditional_chains_keep_short_circuit_order(self):
         prefix = " && ".join(["1"] * 24)
@@ -3788,14 +3786,19 @@ v=$(printf 'z\n' | ( read -r x; printf '%s:%s' "$BASH_SUBSHELL" "$x" )); echo "$
                              (0, f"{link}\n{renamed}\n{link}\n{link}\n".encode(), b""))
             renamed.rmdir()
 
-        # POSIX requires the physical path when PWD contains a dot or dot-dot component.
         real.mkdir()
-        for inherited in (f"{link}/.", f"{link}/../link"):
-            env = dict(self.env, PWD=inherited)
-            proc = subprocess.run([TONARI, "-c", 'pwd; echo "$PWD"; /usr/bin/printenv PWD'],
-                                  cwd=real, env=env, capture_output=True, timeout=5)
-            self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
-                             (0, (os.fsencode(real) + b"\n") * 3, b""))
+        for shell in self.shells_for(5):
+            for inherited in (f"{link}/.", f"{link}/../link", "."):
+                for flags in ([], ["--posix"]):
+                    env = dict(self.env, PWD=inherited)
+                    proc = subprocess.run([shell, *flags, "-c",
+                                           'pwd; echo "$PWD"; /usr/bin/printenv PWD'],
+                                          cwd=real, env=env, capture_output=True, timeout=5)
+                    logical = real if inherited == "." else link
+                    variable = logical if flags or inherited == "." else inherited
+                    with self.subTest(shell=shell, inherited=inherited, flags=flags):
+                        self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                                         (0, f"{logical}\n{variable}\n{variable}\n".encode(), b""))
 
     def test_pwd_export_edits_after_startup_repair(self):
         self.env["PWD"] = str(self.cwd / "missing")
@@ -3922,8 +3925,14 @@ eval -- 'printf' '%s' '":雪"'
                      0, b"script /pattern/{\n}\n23\n")
         (self.cwd / "config").write_text("echo before\nif )\n")
         self.compare(". ./config", 2, b"before\n")
-        self.assertIn(b"./config: command starting at line 2:",
-                      self.command(TONARI, ". ./config").stderr)
+        for shell in self.shells_for(5):
+            self.assertIn(b"./config: line 2:", self.command(shell, ". ./config").stderr)
+        (self.cwd / "config").write_text("echo before\nif true; then\n\nfi\n")
+        for shell in self.shells_for(5):
+            invalid = self.command(shell, ". ./config")
+            self.assertEqual((invalid.returncode, invalid.stdout), (2, b"before\n"))
+            self.assertIn(b"./config: line 4:", invalid.stderr)
+            self.assertIn(b"fi", invalid.stderr)
 
     def test_eval_rechecks_parser_options_aliases_and_lines(self):
         self.compare(r"""run() { eval "$code"; }
@@ -5946,28 +5955,30 @@ print("pending=" + str(signal.SIGCONT in signal.sigpending()))
                 self.check_foreground_pipeline(self.terminal_session(shell=shell))
 
     def check_foreground_pipeline(self, fd):
+        shell_group = os.tcgetpgrp(fd)
         os.write(fd, b"/bin/sh -c 'printf R%sY EAD; exec sleep 20' | cat\n")
         self.read_until(fd, b"READY")
         os.write(fd, b"\x1a")
-        self.assertIn(b"Stopped", self.read_until(fd, PROMPT))
-        os.write(fd, b"printf 'STOP=%s\\n' $?\n")
-        self.assertIn(f"STOP={128 + signal.SIGTSTP}\r\n".encode(), self.read_until(fd, PROMPT))
-        os.write(fd, b"jobs\n")
-        self.assertIn(b"Stopped", self.read_until(fd, PROMPT))
-        os.write(fd, b"bg\n")
-        self.read_until(fd, PROMPT)
-        os.write(fd, b"jobs\n")
-        self.assertIn(b"Running", self.read_until(fd, PROMPT))
-        shell_group = os.tcgetpgrp(fd)
+        self.read_until(fd, b"Stopped")
+        os.write(fd, b"printf 'STOP=%s\\n' $?; jobs; printf 'R3-%s\\n' STOPPED\n")
+        stopped = self.read_until(fd, b"R3-STOPPED\r\n")
+        self.assertIn(f"STOP={128 + signal.SIGTSTP}\r\n".encode(), stopped)
+        self.assertIn(b"Stopped", stopped)
+        os.write(fd, b"bg; jobs; printf 'R3-%s\\n' RUNNING\n")
+        self.assertIn(b"Running", self.read_until(fd, b"R3-RUNNING\r\n"))
         os.write(fd, b"fg\n")
         end = time.monotonic() + 3
         while os.tcgetpgrp(fd) == shell_group and time.monotonic() < end:
             time.sleep(0.005)
         self.assertNotEqual(os.tcgetpgrp(fd), shell_group)
         os.write(fd, b"\x03")
-        self.read_until(fd, PROMPT)
-        os.write(fd, b"printf 'STATUS=%s\\n' $?\n")
-        self.assertIn(b"STATUS=130\r\n", self.read_until(fd, PROMPT))
+        end = time.monotonic() + 3
+        while os.tcgetpgrp(fd) != shell_group and time.monotonic() < end:
+            time.sleep(0.005)
+        self.assertEqual(os.tcgetpgrp(fd), shell_group)
+        # A SIGCHLD prompt redraw can precede the status output on both shells.
+        os.write(fd, b"printf 'STATUS=%s\\n' $?; printf 'R3-%s\\n' INTERRUPTED\n")
+        self.assertIn(b"STATUS=130\r\n", self.read_until(fd, b"R3-INTERRUPTED\r\n"))
 
     def test_completion_command_callbacks(self):
         source = r"""marker=parent
@@ -6008,11 +6019,12 @@ printf '%s\n' "$marker"
         send(clear + b": it\t", PROMPT + b": item-a")
         (self.cwd / "item-au").touch()
         send(b"\x1b?", b"item-as  item-at  item-au")
-        send(clear + b": x-l\tmore", PROMPT + b": x-link/more")
+        send(clear + b": x-l\tmore", PROMPT + b": x-linkmore")
+        send(clear + b": x-link\tmore", PROMPT + b": x-link/more")
         send(clear + b"tool-\targ", PROMPT + b"tool-allowed arg")
         send(clear + b"complete -d -o nospace -o default demo\r", b"\x1b[?2004h")
         send(b"demo safe\tmore", PROMPT + b"demo safe\\ path/more")
-        send(clear + b"demo item-at\targ", PROMPT + b"demo item-at arg")
+        send(clear + b"demo item-at\targ", PROMPT + b"demo item-atarg")
         send(clear + b"complete -W 'start stop start' demo\r", b"\x1b[?2004h")
         send(b"demo s\t", PROMPT + b"demo st")
         listing = send(b"\t", b"  stop")

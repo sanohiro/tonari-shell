@@ -5,6 +5,7 @@ pub(crate) use history::{
     history_command, history_designator_spans, last_history_argument, suggestion_end,
 };
 mod aliases;
+pub(crate) use aliases::SubstitutionBody;
 mod array;
 pub(crate) mod pretty;
 mod test_expr;
@@ -58,6 +59,7 @@ use std::rc::Rc;
 // Nested prompt readers receive decoded escapes as literal word segments.
 // Record their byte positions so an alias or another source read cannot inherit them.
 thread_local! {
+    static PROMPT_READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PROMPT_ESCAPES: std::cell::RefCell<std::collections::BTreeMap<usize, (usize, String)>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
@@ -77,6 +79,20 @@ fn prompt_literal(chars: &mut std::str::Chars, word: &mut crate::word::WordBuild
     })
 }
 
+type PromptEscapes = std::collections::BTreeMap<usize, (usize, String)>;
+struct PromptScope(PromptEscapes);
+impl PromptScope {
+    fn enter(source: &str, entries: PromptEscapes) -> Self {
+        let base = source.as_ptr().addr();
+        Self(PROMPT_ESCAPES.replace(entries.into_iter().map(|(i, e)| (base + i, e)).collect()))
+    }
+}
+impl Drop for PromptScope {
+    fn drop(&mut self) {
+        PROMPT_ESCAPES.replace(std::mem::take(&mut self.0));
+    }
+}
+
 // Keep text supplied by prompt escapes (including the working directory) in
 // literal word segments. It must never be parsed as shell code.
 pub(crate) fn prompt_word(
@@ -85,36 +101,45 @@ pub(crate) fn prompt_word(
     posix: bool,
     mut escape: impl FnMut(char, &mut std::str::Chars, &mut String),
 ) -> Result<Word, Error> {
-    let mut entries = std::collections::BTreeMap::new();
-    if expand
+    let _prompt = crate::ScopedCell::enter(&PROMPT_READING, true);
+    let mut entries = PromptEscapes::new();
+    let mut raw_backslashes = Vec::new();
+    let mut prepared = String::new();
+    let preprocess = expand
         && source.contains('\\')
-        && (source.contains("$(") || source.contains("${") || source.contains('`'))
-    {
-        let mut pending = source.chars();
-        while let Some(c) = pending.next() {
-            if c != '\\' {
-                continue;
-            }
-            let rest = pending.as_str();
-            let Some(code) = pending.next() else { break };
+        && (source.contains("$(") || source.contains("${") || source.contains('`'));
+    let source = if preprocess {
+        // Prompt escapes precede shell expansion. A doubled slash becomes
+        // syntax for the nested shell reader; directory/time strings remain
+        // literal segments tied to their positions in this prepared input.
+        let mut rest = source;
+        while let Some((ordinary, escape_source)) = rest.split_once('\\') {
+            prepared.push_str(ordinary);
+            prepared.push('\\');
+            let mut tail = escape_source.chars();
+            let Some(code) = tail.next() else {
+                rest = "";
+                break;
+            };
             if code == '\\' {
-                continue;
+                raw_backslashes.push(prepared.len() - 1);
+            } else {
+                let mut value = String::new();
+                escape(code, &mut tail, &mut value);
+                let size = escape_source.len() - tail.as_str().len();
+                if value.strip_prefix('\\') != Some(&escape_source[..size]) {
+                    entries.insert(prepared.len(), (size, value));
+                }
+                prepared.push_str(&escape_source[..size]);
             }
-            let mut value = String::new();
-            escape(code, &mut pending, &mut value);
-            let size = rest.len() - pending.as_str().len();
-            if value.strip_prefix('\\') != Some(&rest[..size]) {
-                entries.insert(rest.as_ptr().addr(), (size, value));
-            }
+            rest = tail.as_str();
         }
-    }
-    struct Restore(std::collections::BTreeMap<usize, (usize, String)>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            PROMPT_ESCAPES.replace(std::mem::take(&mut self.0));
-        }
-    }
-    let _restore = (!entries.is_empty()).then(|| Restore(PROMPT_ESCAPES.replace(entries)));
+        prepared.push_str(rest);
+        prepared.as_str()
+    } else {
+        source
+    };
+    let _escapes = preprocess.then(|| PromptScope::enter(source, entries));
     let mut builder = crate::word::WordBuilder::default();
     let mut chars = source.chars();
     let mut escaped = String::new();
@@ -141,7 +166,26 @@ pub(crate) fn prompt_word(
             }
             '$' if expand => lexer::dollar(&mut chars, &mut builder, true)?,
             '\x60' if expand => lexer::backquote(&mut chars, &mut builder, true)?,
+            '\\' if preprocess
+                && raw_backslashes
+                    .binary_search(&(source.len() - chars.as_str().len() - 1))
+                    .is_ok() =>
+            {
+                if backslash {
+                    builder.push('\\');
+                }
+                backslash = !backslash;
+            }
             '\\' => {
+                if preprocess {
+                    if backslash {
+                        builder.push('\\');
+                        backslash = false;
+                    }
+                    if prompt_literal(&mut chars, &mut builder) {
+                        continue;
+                    }
+                }
                 let Some(code) = chars.next() else {
                     builder.push('\\');
                     break;
@@ -188,6 +232,11 @@ pub enum Error {
     ArithmeticClose,
     HereDoc(HereDocHint),
     Invalid(&'static str),
+    Syntax {
+        message: &'static str,
+        line: usize,
+        near: Option<String>,
+    },
     ArrayToken(u8),
 }
 
@@ -215,7 +264,9 @@ impl Error {
 
     pub fn message(&self) -> &'static str {
         match self {
-            Self::Incomplete(Incomplete::Message(s)) | Self::Invalid(s) => s,
+            Self::Incomplete(Incomplete::Message(s))
+            | Self::Invalid(s)
+            | Self::Syntax { message: s, .. } => s,
             Self::Incomplete(Incomplete::SingleQuote) => "unterminated single quote",
             Self::Incomplete(Incomplete::DoubleQuote) => "unterminated double quote",
             Self::Incomplete(Incomplete::AnsiQuote) => "unterminated dollar-single-quoted string",
@@ -262,8 +313,9 @@ pub fn parse_final(source: &str) -> Result<Vec<Statement>, Error> {
     parse_source(source, true)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReadOptions {
+    interactive: bool,
     comments: bool,
     posix: bool,
     time_options_external: bool,
@@ -273,6 +325,7 @@ pub(crate) struct ReadOptions {
 impl From<&crate::Session> for ReadOptions {
     fn from(session: &crate::Session) -> Self {
         ReadOptions {
+            interactive: session.interactive,
             comments: session.read_comments(),
             posix: session.posix,
             time_options_external: session.posix && session.shopt.compat > 41,
@@ -284,8 +337,10 @@ impl From<&crate::Session> for ReadOptions {
 
 thread_local! {
     // Lexers invoked recursively by a substitution inherit the outer read's options.
+    static LOCATE_ERRORS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SUBSCRIPT_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FIRST_LINE: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
-    static READ_OPTIONS: std::cell::Cell<ReadOptions> = const { std::cell::Cell::new(ReadOptions{ comments:true, posix:false,time_options_external:false,extquote:true,extglob:false }) };
+    static READ_OPTIONS: std::cell::Cell<ReadOptions> = const { std::cell::Cell::new(ReadOptions{ interactive:false, comments:true, posix:false,time_options_external:false,extquote:true,extglob:false }) };
 
 }
 
@@ -309,6 +364,7 @@ pub fn session_source_at(
     {
         return Ok(vec![statement]);
     }
+    let _locations = crate::ScopedCell::enter(&LOCATE_ERRORS, true);
     with_read_options(session, line, || {
         if eof {
             parse_final(source)
@@ -372,6 +428,9 @@ pub(crate) fn with_subscript_aliases<T>(
     source: &str,
     parse: impl FnOnce() -> T,
 ) -> T {
+    // A deferred source subscript already resolves its frozen and live aliases
+    // here. Its nested captures must use exactly that selected table.
+    let _scope = crate::ScopedCell::enter(&SUBSCRIPT_READ, true);
     let frozen = session
         .current_command
         .as_ref()
@@ -507,7 +566,7 @@ fn parse_source(source: &str, final_input: bool) -> Result<Vec<Statement>, Error
     };
     let mut reader = Reader::new(tokens, spans, source);
     reader.final_input = final_input;
-    reader.list(&[])
+    reader.source_list()
 }
 
 // Most shell reads are a few lines. Reuse their token and span allocations;
@@ -549,7 +608,7 @@ fn retry_alias_quote(
     let mut reader = Reader::new(tokens, spans, source);
     reader.final_input = final_input;
     reader.joined_alias(name.into(), value, nested)?;
-    reader.list(&[])
+    reader.source_list()
 }
 
 struct SourceLines {
@@ -625,6 +684,7 @@ struct Reader {
     line_index: std::cell::Cell<usize>,
     aliases: crate::alias::Aliases,
     alias_frames: Vec<aliases::Frame>,
+    active_aliases: Option<std::collections::HashSet<String>>,
     final_input: bool,
     tokens: std::collections::VecDeque<Token>,
 }
@@ -660,6 +720,7 @@ fn duplicate_stdout(line: usize) -> Redirect<Word> {
     Redirect {
         line,
         variable: None,
+        spelling: None,
         fd: 2,
         target: Target::Duplicate,
         word: Word::Literal("1".into()),
@@ -692,6 +753,7 @@ impl Reader {
             tokens: tokens.into(),
             aliases: aliases::current(),
             alias_frames: Vec::new(),
+            active_aliases: None,
             final_input: false,
         }
     }
@@ -782,6 +844,42 @@ impl Reader {
                 })
             }
             token => token.into_operand(),
+        })
+    }
+
+    fn source_list(&mut self) -> Result<Vec<Statement>, Error> {
+        self.list(&[]).map_err(|error| {
+            if let Error::Invalid(message) = error
+                && LOCATE_ERRORS.get()
+            {
+                let position = self.position();
+                let line = if let Some(expanded) = &self.alias_source {
+                    expanded.location(self, position, position).line
+                } else {
+                    let start = self.spans.get(position).map_or(self.source.len(), |s| s.0);
+                    self.first_line + self.newlines.partition_point(|&n| n < start)
+                };
+                let near = self
+                    .peek()
+                    .and_then(|token| match token {
+                        Token::Newline => Some("newline"),
+                        Token::End => Some(";"),
+                        Token::And => Some("&&"),
+                        Token::Or => Some("||"),
+                        Token::Pipe => Some("|"),
+                        Token::LeftParen => Some("("),
+                        Token::RightParen => Some(")"),
+                        other => other.keyword(),
+                    })
+                    .map(|s| s.chars().take(48).collect());
+                Error::Syntax {
+                    message,
+                    line,
+                    near,
+                }
+            } else {
+                error
+            }
         })
     }
 
@@ -1192,7 +1290,7 @@ impl Reader {
                 match self.operand() {
                     Some(Token::Word(word)) => patterns.push(CasePattern::new(word.word)),
                     None => {
-                        return Err(Error::incomplete_message("unfinished case command"));
+                        return Err(Error::Incomplete(Incomplete::CompoundEnd("esac")));
                     }
                     _ => return Err(Error::Invalid("expected a case pattern")),
                 }
@@ -1305,7 +1403,11 @@ impl Reader {
             "expected a loop variable",
             "expected a loop variable",
         )?;
-        self.alias_newlines(false, &["in", "do"])?;
+        let header_newline = matches!(self.peek(), Some(Token::Newline));
+        self.alias_newlines(false, &["in", "do", "{"])?;
+        if header_newline && matches!(self.peek(), Some(Token::End)) {
+            return Err(Error::Invalid("unexpected semicolon in loop header"));
+        }
         let words = if self.keyword() == Some("in") {
             self.tokens.pop_front();
             let mut words = Vec::new();
@@ -1329,10 +1431,16 @@ impl Reader {
         if matches!(self.peek(), Some(Token::End)) {
             self.tokens.pop_front();
         }
-        self.alias_newlines(true, &["do"])?;
-        self.expect("do")?;
-        let body = self.list(&["done"])?;
-        self.expect("done")?;
+        self.alias_newlines(true, &["do", "{"])?;
+        let close = if self.keyword() == Some("{") {
+            self.tokens.pop_front();
+            "}"
+        } else {
+            self.expect("do")?;
+            "done"
+        };
+        let body = self.list(&[close])?;
+        self.expect(close)?;
         Ok(Command::For(Box::new(ForClause {
             select,
             header,
@@ -1384,7 +1492,13 @@ impl Reader {
                 _ => return Err(Error::Invalid("expected empty function parentheses")),
             }
         }
-        self.alias_newlines(true, &["{", "if", "while", "until", "for", "case"])?;
+        self.alias_newlines(
+            true,
+            &["{", "if", "while", "until", "for", "select", "case", "[["],
+        )?;
+        if self.keyword() == Some("coproc") {
+            return Err(Error::Invalid("expected a compound function body"));
+        }
         let start = self.position();
         let compound = self.nested(Self::compound)?.ok_or_else(|| {
             if self.peek().is_none() {
@@ -1398,11 +1512,12 @@ impl Reader {
         }
         let body = if self.has_redirect() {
             // Function redirections are applied when the function is invoked.
+            let stage = self.compound_stage(compound)?;
             vec![Statement {
                 location: self.location(start),
                 condition: Condition::Always,
                 negated: false,
-                command: Command::Pipeline(vec![self.compound_stage(compound)?]),
+                command: Command::Pipeline(vec![stage]),
             }]
         } else if let Command::Group(body) = compound {
             body
@@ -1422,9 +1537,12 @@ impl Reader {
             self.location(start_name).line
         };
         let mut location = location;
+        let physical_end = self.alias_source.as_ref().map_or(location.end, |expanded| {
+            expanded.physical_end(self.position() - 1, self)
+        });
         let mut rendered = None;
         for &(start, end) in &self.here_extents[first_here..] {
-            if start >= location.end
+            if start >= physical_end
                 && let Some(raw) = self.source.get(start..end)
             {
                 let text = rendered.get_or_insert_with(|| {
@@ -1451,6 +1569,12 @@ impl Reader {
         })
     }
 
+    fn redirect_spelling(&self, start: usize, word: &Word) -> Option<Rc<str>> {
+        let location = self.location(start);
+        let text = location.text();
+        (word.as_literal() != Some(text)).then(|| Rc::from(text))
+    }
+
     fn redirection(
         &mut self,
         token: Token,
@@ -1474,12 +1598,14 @@ impl Reader {
                 redirects[first].variable = Some(name.into());
             }
             Token::BothRedirect(target) => {
+                let start = self.position();
                 let Some(Token::Word(LexWord { word, .. })) = self.operand() else {
                     return Err(Error::Invalid("expected a redirection target"));
                 };
                 redirects.push(Redirect {
                     line,
                     variable: None,
+                    spelling: self.redirect_spelling(start, &word),
                     fd: 1,
                     target,
                     word,
@@ -1491,6 +1617,7 @@ impl Reader {
                 let Some(Token::Word(LexWord { mut word, .. })) = self.operand() else {
                     return Err(Error::Invalid("expected a redirection target"));
                 };
+                let spelling = self.redirect_spelling(start, &word);
                 let target = if matches!(target, Target::Duplicate | Target::OutputWord)
                     && word
                         .as_literal()
@@ -1515,6 +1642,9 @@ impl Reader {
                                 ) => {
                                     text.pop();
                                 }
+                                Some(part @ Part::BraceTilde("~-")) => {
+                                    *part = Part::Text("~".into())
+                                }
                                 Some(part @ Part::Parameter { .. }) => {
                                     *part = Part::Text("$".into())
                                 }
@@ -1535,6 +1665,7 @@ impl Reader {
                 redirects.push(Redirect {
                     line,
                     variable: None,
+                    spelling,
                     fd,
                     target,
                     word,
@@ -1726,6 +1857,24 @@ impl Reader {
                     {
                         cmd.keyword_args.record(cmd.words.len(), name);
                     }
+                    // The unset builtin receives the result of expanding a source
+                    // array reference. A quoted name or a variable containing an
+                    // entire reference is instead a stored operand.
+                    if let Word::Expanded(parts) = &mut word
+                        && matches!(parts.as_slice(), [crate::word::Part::Text(name), crate::word::Part::Pattern(open), ..]
+                            if is_identifier(name) && open.starts_with('['))
+                        && cmd
+                            .words
+                            .iter()
+                            .filter_map(Word::as_literal)
+                            .find(|s| *s != "command")
+                            == Some("unset")
+                    {
+                        let location = self.location(self.position() - 1);
+                        if crate::Session::valid_reference_target(location.text()) {
+                            parts.push(crate::word::Part::ArrayReferenceArgument);
+                        }
+                    }
                     cmd.words.push(word);
                 }
                 token => self.redirection(token, &mut cmd.redirects)?,
@@ -1758,6 +1907,65 @@ mod tests {
             .iter()
             .map(|w| w.as_literal().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn interactive_here_document_checks_the_header_before_asking_for_data() {
+        let mut session = crate::Session::default();
+        session.interactive = true;
+        assert!(
+            !session_source(": <<END; if then\n", false, &session)
+                .unwrap_err()
+                .incomplete()
+        );
+        assert!(
+            session_source(": <<END\n", false, &session)
+                .unwrap_err()
+                .incomplete()
+        );
+    }
+
+    #[test]
+    fn live_substitution_reuses_only_its_current_alias_context() {
+        let mut session = crate::Session::default();
+        session.shopt.expand_aliases = true;
+        let body = SubstitutionBody::new(parse("q").unwrap(), "q", 1);
+        session.aliases.insert("q", "echo old").unwrap();
+        let old = body.resolve(&session).unwrap();
+        assert!(Rc::ptr_eq(&old, &body.resolve(&session).unwrap()));
+        session.aliases.insert("q", "echo new").unwrap();
+        let new = body.resolve(&session).unwrap();
+        assert!(!Rc::ptr_eq(&old, &new));
+        assert_eq!(literals(&new[0].clone().pipeline()[0]), ["echo", "new"]);
+    }
+
+    #[test]
+    fn unset_distinguishes_source_array_words_from_stored_references() {
+        let ast = parse(r#"command unset -v map[blue] "map[blue]" "$target""#).unwrap();
+        let pipeline = ast[0].clone().pipeline();
+        let words = &pipeline[0].words;
+        assert!(words[3].array_reference_argument());
+        assert!(!words[4].array_reference_argument());
+        assert!(!words[5].array_reference_argument());
+    }
+
+    #[test]
+    fn joined_alias_keeps_preceding_document_in_its_redirect() {
+        let mut session = crate::Session::default();
+        session.shopt.expand_aliases = true;
+        session.aliases.insert("comment", ": # line ends").unwrap();
+        let source = "{ : <<'TEXT'; comment\nordinary document data\nTEXT\n}\n";
+        let tree = session_source(source, true, &session).unwrap();
+        let Command::Group(body) = &tree[0].command else {
+            panic!("expected group")
+        };
+        assert_eq!(body.len(), 2);
+        let first = body[0].clone().pipeline();
+        assert_eq!(literals(&first[0]), [":"]);
+        let redirect = &first[0].redirects[0];
+        assert_eq!(redirect.target, Target::HereDoc { expand: false });
+        assert_eq!(redirect.word.as_literal(), Some("ordinary document data\n"));
+        assert_eq!(literals(&body[1].clone().pipeline()[0]), [":"]);
     }
 
     #[test]

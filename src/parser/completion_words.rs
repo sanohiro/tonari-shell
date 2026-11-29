@@ -7,12 +7,14 @@ pub(crate) fn parse(text: &str, ifs: &str) -> Result<Vec<Word>, Error> {
     let mut words = Vec::new();
     let mut word = WordBuilder::default();
     let mut started = false;
+    let mut braces = 0;
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         if ifs.contains(c) {
             if started {
                 words.push(std::mem::take(&mut word).finish());
                 started = false;
+                braces = 0;
             }
             continue;
         }
@@ -41,6 +43,23 @@ pub(crate) fn parse(text: &str, ifs: &str) -> Result<Vec<Word>, Error> {
                     word.push('~');
                 }
             }
+            '{' => {
+                let tail = chars.as_str();
+                if let Some(end) = tail.find('}')
+                    && let Some(range) = crate::word::brace::Range::parse(&tail[..end])
+                {
+                    word.part(Part::Range(Box::new(range)));
+                    chars = tail[end + 1..].chars();
+                } else {
+                    word.part(Part::Brace("{"));
+                    braces += 1;
+                }
+            }
+            '}' if braces > 0 => {
+                word.part(Part::Brace("}"));
+                braces -= 1;
+            }
+            ',' if braces > 0 => word.part(Part::Brace(",")),
             _ => word.push(c),
         }
         started = true;

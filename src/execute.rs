@@ -5,6 +5,7 @@ mod external;
 pub(crate) use external::Environment;
 use external::External;
 mod builtin;
+pub(crate) use builtin::discard_arguments;
 use builtin::*;
 pub(crate) use builtin::{builtin_names, special_builtin};
 mod prepare;
@@ -37,6 +38,7 @@ use crate::session::Session;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Flow {
     Continue(u8),
+    CompoundRedirect(u8),
     Discard(u8),
     // Abort nested shell input through to the outer reader.
     Unwind(u8),
@@ -50,6 +52,7 @@ impl Flow {
     pub(crate) fn child_status(self) -> u8 {
         match self {
             Self::Continue(code)
+            | Self::CompoundRedirect(code)
             | Self::Exit(code)
             | Self::Return(code)
             | Self::Discard(code)
@@ -178,7 +181,7 @@ fn connect_pipe(
     let mut setup = Vec::new();
     for (fd, dest) in [(input, 0), (output, 1)] {
         if let Some(fd) = fd {
-            setup.push(Action::Dup(fd.as_raw_fd(), dest));
+            setup.push(Action::Dup(fd.as_raw_fd(), dest, None));
             setup.push(Action::Close(fd.as_raw_fd()));
         }
     }
@@ -191,41 +194,62 @@ pub(crate) fn reset_child_signals() {
     crate::traps::reset_caught_signals(&[libc::SIGINT, libc::SIGQUIT, libc::SIGTERM]);
 }
 
+pub(crate) fn process_parameter(name: &str) -> bool {
+    matches!(name, "BASHPID" | "RANDOM" | "SRANDOM")
+}
+
 fn stage_parameter(name: &str, session: &Session) -> bool {
     if name.starts_with('!') {
         return true;
     }
     let name = name.trim_start_matches('#');
-    matches!(name, "BASHPID" | "RANDOM" | "SRANDOM")
-        || name.contains('[')
-        || session.is_nameref(name)
+    process_parameter(name) || name.contains('[') || session.is_nameref(name)
 }
 
 fn stage_expansion(word: &Word, session: &Session) -> bool {
     use crate::word::Part;
-    match word {
-        Word::Literal(_) => false,
-        Word::Expanded(parts) | Word::Declaration(parts) => parts.iter().any(|part| match part {
-            Part::CurrentSubstitution { .. }
-            | Part::Substitution { .. }
-            | Part::Process { .. }
-            | Part::Arithmetic { .. } => true,
-            Part::Modify { .. } => true,
-            Part::Nested(word) => stage_expansion(word, session),
-            Part::Parameter { name, .. } | Part::BraceParameter(name) => {
-                stage_parameter(name, session)
+    let mut pending = Vec::new();
+    let mut next = Some(word);
+    while let Some(word) = next.take() {
+        if let Word::Expanded(parts) | Word::Declaration(parts) = word {
+            for part in parts.iter() {
+                match part {
+                    Part::CurrentSubstitution { .. }
+                    | Part::Substitution { .. }
+                    | Part::Process { .. }
+                    | Part::Arithmetic { .. }
+                    | Part::Modify { .. } => return true,
+                    Part::Parameter { name, .. } | Part::BraceParameter(name)
+                        if stage_parameter(name, session) =>
+                    {
+                        return true;
+                    }
+                    Part::Alternative { name, op, .. }
+                        if *op == crate::word::Alternative::Assign
+                            || stage_parameter(name, session) =>
+                    {
+                        return true;
+                    }
+                    Part::Trim { name, .. } if stage_parameter(name, session) => return true,
+                    Part::Nested(child) => {
+                        if let Some(previous) = next.replace(child) {
+                            pending.push(previous);
+                        }
+                    }
+                    Part::Trim { pattern, .. } | Part::Alternative { word: pattern, .. } => {
+                        if let Some(previous) = next.replace(pattern) {
+                            pending.push(previous);
+                        }
+                    }
+                    _ => {}
+                }
             }
-            Part::Alternative { name, op, word, .. } => {
-                *op == crate::word::Alternative::Assign
-                    || stage_parameter(name, session)
-                    || stage_expansion(word, session)
-            }
-            Part::Trim { name, pattern, .. } => {
-                stage_parameter(name, session) || stage_expansion(pattern, session)
-            }
-            _ => false,
-        }),
+        }
+        if next.is_none() {
+            next = pending.pop();
+        }
     }
+    false
 }
 
 // Plain here-documents need only parameter lookup and concatenation. Anything
@@ -344,6 +368,7 @@ fn start_raw(
                 || session.is_nameref(name)
                 || session.readonly(name)
         })
+        || !raw.redirects.is_empty() && raw.compound.is_some()
         || needs_ordered_redirects(&raw, session)
         || deferred_redirects(&raw.redirects, session)
         || raw
@@ -394,7 +419,9 @@ fn start_raw(
         let code = if apply(&setup, libc::PIPE_BUF, session) {
             // A foreground pipeline increments BASH_SUBSHELL after word
             // expansion. Asynchronous stages enter that level before expansion.
-            let result = if raw.compound.is_none() && !needs_ordered_redirects(&raw, session) {
+            let result = if raw.compound.is_some() && !raw.redirects.is_empty() {
+                named_fd::compound_stage(raw, session, last_status)
+            } else if raw.compound.is_none() && !needs_ordered_redirects(&raw, session) {
                 let later = u32::from(!launch.background);
                 session.subshell_depth -= later;
                 let prepared = prepare(raw, session, last_status, CommandContext::Child);
@@ -552,10 +579,7 @@ fn start(
             || output.is_some())
         && (cached || cmd.words[0].contains('/'))
     {
-        let copies = cmd
-            .redirects
-            .first()
-            .is_none_or(|r| r.target == Target::Duplicate && (0..=2).contains(&r.fd));
+        let copies = cmd.redirects.iter().all(|r| spawn::dup_source(r).is_some());
         let null = open_null_redirect(&cmd.redirects);
         let opened = null.as_ref().map(|(dest, fd)| (*dest, fd));
         if copies || opened.is_some() {
@@ -660,11 +684,14 @@ fn fork_stage(
     // Opening a FIFO can block until a later pipeline stage starts. Do those
     // opens in a child so the parent can launch the remaining stages first.
     let mut setup = connect_pipe(input, output, next_reader);
-    // A trap installed by this command runs after its local redirects end.
-    // An explicit subshell retains its enclosing redirects through shell exit.
-    let scoped = !cmd.redirects.is_empty() && builtin.is_some_and(|b| can_install_trap(b, cmd));
+    // POSIX EXIT observes the state after command-local redirects are restored.
+    // GNU pipeline and asynchronous stages keep them for the terminating action.
+    let scoped = (session.posix || !launch.background && input.is_none() && output.is_none())
+        && !cmd.redirects.is_empty()
+        && builtin.is_some_and(|b| can_install_trap(b, cmd));
     if let Some((dest, fd)) = opened {
-        setup.push(Action::Dup(fd.as_raw_fd(), dest));
+        setup.push(Action::Dup(fd.as_raw_fd(), dest, None));
+        setup.extend(cmd.redirects.iter().skip(1).map(action));
     } else if !scoped {
         setup.extend(actions(cmd));
     }
@@ -698,7 +725,7 @@ fn fork_stage(
             1
         } else if let Some(external) = external.as_ref() {
             session.traps.export_child_dispositions();
-            external.exec(session, false)
+            external.exec_in_child(session)
         } else {
             coprocess::after_fork(session);
             let flow = if scoped {
@@ -713,6 +740,9 @@ fn fork_stage(
             };
             flow.child_status()
         };
+        if cmd.missing_hook {
+            session.traps.discard_exit();
+        }
         crate::subshell::exit_child(session, code)
     }
     Ok(Stage::Child(pid))
@@ -819,14 +849,33 @@ fn wait_child(pid: libc::pid_t, signaled: impl FnOnce(i32)) -> io::Result<u8> {
     }
 }
 
-fn wait_foreground(pid: libc::pid_t, session: &Session) -> io::Result<u8> {
-    wait_child(pid, |signal| {
+pub(crate) fn wait_foreground(pid: libc::pid_t, session: &Session) -> io::Result<u8> {
+    let report = |signal| {
+        crate::traps::ForegroundInterrupt::child_signaled(signal);
         let command = session
             .current_command
             .as_ref()
             .map_or("", |c| job_command(c.text()));
         session.jobs.report_signal(signal, command);
-    })
+    };
+    if session.traps.watches_termination() {
+        let mask = crate::traps::WaitMask::watch_children(&session.traps)?;
+        loop {
+            if let Some(signal) = crate::traps::terminating_signal() {
+                return Ok(crate::traps::signal_status(signal));
+            }
+            if let Some(event) = crate::traps::child_event(pid, libc::WNOHANG)?
+                && let Some(code) = event.exit_status()
+            {
+                if let crate::traps::ChildEvent::Signaled(signal) = event {
+                    report(signal);
+                }
+                return Ok(code);
+            }
+            mask.suspend();
+        }
+    }
+    wait_child(pid, report)
 }
 
 pub(crate) fn parameter(session: &Session, last_status: u8, name: &str) -> Option<String> {
@@ -918,12 +967,10 @@ fn job_label(
 ) -> Option<String> {
     // Literal arguments survive preparation, except for lookup prefixes.
     // Build their job label only if a foreground child is actually launched.
-    if !background && !session.jobs.monitor {
+    if !background && !session.jobs.controlling() {
         return None;
     }
-    if pipeline.iter().any(|cmd| cmd.compound.is_some())
-        && let Some(location) = &session.current_command
-    {
+    if let Some(location) = &session.current_command {
         return Some(job_command(location.text()).to_owned());
     }
     if !background
@@ -1004,14 +1051,14 @@ fn run_ordered(
     session: &mut Session,
 ) -> io::Result<Flow> {
     let captured = Cell::new(None);
-    let words = match expand_command_words(&mut raw, session, status, &captured) {
+    let (words, marked) = match expand_command_words(&mut raw, session, status, &captured) {
         Ok(words) => words,
         Err(e) => {
             e.report("");
             return Ok(e.flow(session));
         }
     };
-    let (skip, search, _) = lookup::scan_prefix(&words, lookup::Search::Normal, session);
+    let (skip, search, default_path) = lookup::scan_prefix(&words, lookup::Search::Normal, session);
     if search != lookup::Search::BuiltinsOnly && words.get(skip).is_some_and(|w| w.starts_with('%'))
     {
         raw.redirects.clear();
@@ -1027,13 +1074,44 @@ fn run_ordered(
         .iter()
         .any(|r| r.word.as_literal().is_none() || redirection_observable(r, session))
         && {
-            let (skip, search, _) = lookup::scan_prefix(&words, lookup::Search::Normal, session);
             builtin_words(&words[skip..], search, 0, status, session, || {
                 session.search_path(&[])
             })
             .is_none()
         };
-    named_fd::with_redirects(
+    if child_redirects {
+        let mut launch = session.jobs.launch(false, true);
+        let _ = hash::resolve_name(
+            session,
+            &words[skip],
+            default_path,
+            raw.assignments.iter().any(|(key, _)| key == "PATH"),
+        );
+        let _interrupt = crate::traps::ForegroundInterrupt::new(session, !replace);
+        let pid = session.fork_shell()?;
+        if pid != 0 {
+            launch.parent(pid);
+            session.last_argument = words.last().cloned();
+            return if launch.group.is_some() {
+                session
+                    .jobs
+                    .finish(
+                        launch,
+                        vec![Ok(pid)],
+                        name.unwrap_or_else(|| words.join(" ")),
+                        false,
+                        &mut session.pipe_status,
+                    )
+                    .map(|(code, _)| Flow::Continue(code))
+            } else {
+                wait_foreground(pid, session).map(Flow::Continue)
+            };
+        }
+        launch.pipeline_child(&mut session.traps);
+        session.jobs.forked(false);
+        coprocess::after_fork(session);
+    }
+    let result = named_fd::with_redirects(
         redirects,
         session,
         status,
@@ -1043,7 +1121,7 @@ fn run_ordered(
         |session| {
             let cmd = match prepare_expanded(
                 raw,
-                words,
+                (words, marked),
                 session,
                 status,
                 CommandContext::Shell,
@@ -1056,11 +1134,21 @@ fn run_ordered(
                 }
             };
             let exec = matches!(builtin(&cmd, status, session), Some(Builtin::Exec));
-            let flow = run_prepared(cmd, name, status, replace, session)?;
+            let flow = run_prepared(cmd, name, status, replace || child_redirects, session)?;
             let commit = exec && matches!(flow, Flow::Continue(0));
             Ok((flow, commit))
         },
-    )
+    );
+    if child_redirects {
+        let code = result
+            .unwrap_or_else(|e| {
+                diagnostic!("{}", crate::builtins::os_message(&e));
+                Flow::Continue(1)
+            })
+            .child_status();
+        crate::subshell::exit_child(session, code);
+    }
+    result
 }
 
 fn run_prepared(
@@ -1072,6 +1160,13 @@ fn run_prepared(
 ) -> io::Result<Flow> {
     if !replace {
         cmd.environment = external::ChildEnvironment::Inherit;
+    } else if session.function_depth != 0
+        && matches!(
+            cmd.compound.as_deref(),
+            Some(crate::parser::Command::Group(_))
+        )
+    {
+        cmd.environment = external::ChildEnvironment::AsyncCommand;
     }
     if cmd.search == lookup::Search::JobSpec {
         let flow = crate::jobs::dispatch(&cmd.words, session, last_status);
@@ -1113,14 +1208,16 @@ fn run_external(
 ) -> io::Result<Flow> {
     // A foreground builtin runs in this shell. Snapshot terminal modes
     // only when preparing to hand the terminal to a child process.
+    let _interrupt = crate::traps::ForegroundInterrupt::new(session, !replace);
     let mut launch = session.jobs.launch(false, true);
     if !replace {
         match hash::resolve_command(session, cmd) {
             Ok(path) => cmd.resolved = path,
             Err(hash::Absent)
-                if session
-                    .functions
-                    .contains_key(PreparedCommand::MISSING_HOOK) =>
+                if !lookup::path_unset(lookup::path(cmd, session), cmd, session)
+                    && session
+                        .functions
+                        .contains_key(PreparedCommand::MISSING_HOOK) =>
             {
                 cmd.select_missing_hook();
             }
@@ -1253,14 +1350,18 @@ fn lastpipe(
     last_status: u8,
     session: &mut Session,
 ) -> io::Result<Flow> {
-    let pipe = Action::Dup(incoming.as_raw_fd(), 0);
+    let pipe = Action::Dup(incoming.as_raw_fd(), 0, None);
     let saved = SavedFd::capture(&pipe, std::slice::from_ref(&pipe))?;
     duplicate(incoming.as_raw_fd(), 0)?;
     drop(incoming);
     let was_redirected = std::mem::replace(&mut session.stdin_redirected, true);
+    let was_replaced = std::mem::take(&mut session.stdin_replaced);
     let result = foreground(std::borrow::Cow::Owned(raw), last_status, false, session);
-    session.stdin_redirected = was_redirected;
-    saved.restore(0)?;
+    if !session.stdin_replaced {
+        session.stdin_redirected = was_redirected;
+        saved.restore(0)?;
+    }
+    session.stdin_replaced |= was_replaced;
     result
 }
 
@@ -1391,6 +1492,7 @@ pub fn run_pipeline(
             session,
         );
     }
+    let _interrupt = crate::traps::ForegroundInterrupt::new(session, !background);
     // Only an unquoted percent at the start of the original command word can
     // resume an existing job in the parent for an asynchronous command.
     if background
@@ -1449,7 +1551,9 @@ pub fn run_pipeline(
             {
                 let flow = lastpipe(raw, reader, last_status, session)?;
                 let code = match flow {
-                    Flow::Continue(code) => return Ok(Stage::Status(code)),
+                    Flow::Continue(code) | Flow::CompoundRedirect(code) => {
+                        return Ok(Stage::Status(code));
+                    }
                     Flow::Exit(code)
                     | Flow::Discard(code)
                     | Flow::Unwind(code)

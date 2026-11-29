@@ -5,10 +5,12 @@ use std::cell::RefCell;
 thread_local! {
     // Substitutions and backquotes start nested parsers while their outer
     // command is being read. They inherit that read's alias definitions.
+    static REPLACEMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CONTEXT: RefCell<Aliases> = const { RefCell::new(Aliases(None)) };
 }
 
 pub(super) fn resume(aliases: Aliases) {
+    REPLACEMENT.set(false);
     CONTEXT.replace(aliases);
 }
 
@@ -27,6 +29,120 @@ pub(super) fn with<T>(aliases: Aliases, work: impl FnOnce() -> T) -> T {
     work()
 }
 
+fn replacement<T>(aliases: Aliases, work: impl FnOnce() -> T) -> T {
+    let _scope = crate::ScopedCell::enter(&REPLACEMENT, true);
+    with(aliases, work)
+}
+
+// Keep the source of a normal command substitution so aliases defined after a
+// function was read can take effect. POSIX parses with the surrounding unit.
+// A replacement's masked alias context and an outer-collected here-document
+// belong to that physical read and must stay with their parsed tree.
+#[derive(Debug, Clone)]
+pub struct SubstitutionBody {
+    pub(crate) parsed: std::rc::Rc<[super::Statement]>,
+    live: Option<std::rc::Rc<LiveSource>>,
+}
+type WeakTable = std::rc::Weak<std::collections::BTreeMap<String, String>>;
+#[derive(Debug)]
+struct LiveSource {
+    source: std::rc::Rc<str>,
+    line: usize,
+    context: AliasRead,
+    replacement: RefCell<Option<(AliasRead, std::rc::Rc<[super::Statement]>)>>,
+}
+
+#[derive(Debug)]
+struct AliasRead {
+    table: Option<WeakTable>,
+    options: super::ReadOptions,
+}
+impl AliasRead {
+    fn matches(&self, session: &crate::Session) -> bool {
+        if self.options != super::ReadOptions::from(session) {
+            return false;
+        }
+        let aliases = session
+            .reads_aliases()
+            .then_some(session.aliases.0.as_ref())
+            .flatten();
+        match (&self.table, aliases) {
+            (None, None) => true,
+            (Some(old), Some(now)) => old.as_ptr() == std::rc::Rc::as_ptr(now),
+            _ => false,
+        }
+    }
+}
+
+pub(super) fn dynamic_substitution(source: &str) -> bool {
+    !super::READ_OPTIONS.get().posix
+        && !super::SUBSCRIPT_READ.get()
+        && !super::PROMPT_READING.get()
+        && !REPLACEMENT.get()
+        && !source.contains("<<")
+}
+
+impl SubstitutionBody {
+    pub(super) fn new(parsed: Vec<super::Statement>, source: &str, line: usize) -> Self {
+        let live = dynamic_substitution(source).then(|| {
+            // The normal statement location already owns precisely this source.
+            let text = parsed
+                .first()
+                .map(|s| &s.location.source)
+                .filter(|s| s.as_ref() == source)
+                .cloned()
+                .unwrap_or_else(|| source.into());
+            std::rc::Rc::new(LiveSource {
+                source: text,
+                line,
+                context: AliasRead {
+                    table: current().0.as_ref().map(std::rc::Rc::downgrade),
+                    options: super::READ_OPTIONS.get(),
+                },
+                replacement: RefCell::default(),
+            })
+        });
+        Self {
+            parsed: parsed.into(),
+            live,
+        }
+    }
+
+    pub(crate) fn current(&self, session: &crate::Session) -> bool {
+        self.live
+            .as_ref()
+            .is_none_or(|read| read.context.matches(session))
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        session: &crate::Session,
+    ) -> Result<std::rc::Rc<[super::Statement]>, crate::expansion::Error> {
+        if self.current(session) {
+            return Ok(self.parsed.clone());
+        }
+        let read = self.live.as_ref().unwrap();
+        if let Some((context, body)) = read.replacement.borrow().as_ref()
+            && context.matches(session)
+        {
+            return Ok(body.clone());
+        }
+        let body: std::rc::Rc<[super::Statement]> =
+            super::session_source_at(&read.source, true, session, read.line)
+                .map(Into::into)
+                .map_err(|e| crate::expansion::Error::discard(e.message()))?;
+        let context = AliasRead {
+            table: session
+                .reads_aliases()
+                .then(|| session.aliases.0.as_ref().map(std::rc::Rc::downgrade))
+                .flatten(),
+            options: super::ReadOptions::from(session),
+        };
+        read.replacement.replace(Some((context, body.clone())));
+        Ok(body)
+    }
+}
+
 pub(super) struct Frame {
     name: String,
     remaining: usize,
@@ -39,7 +155,8 @@ pub(super) struct Frame {
 pub(super) struct Expanded {
     text: String,
     spans: Vec<(usize, usize)>,
-    newlines: Vec<usize>,
+    // End offsets of replaced physical tokens and their rewritten ends.
+    edits: Vec<(usize, usize)>,
     original_byte: usize,
     original_token: usize,
 }
@@ -57,12 +174,11 @@ impl Expanded {
         original: &str,
         tokens: &[(usize, usize)],
     ) {
-        let rescan;
         if index >= self.spans.len() {
             let token = self.original_token + (index - self.spans.len());
             let (start, end) = tokens[token];
             let prefix = self.text.len();
-            rescan = prefix;
+
             self.spans
                 .extend(tokens[self.original_token..token].iter().map(|&(a, b)| {
                     (
@@ -75,15 +191,14 @@ impl Expanded {
             self.text.push_str(value);
             self.spans
                 .extend(replacement.into_iter().map(|(a, b)| (at + a, at + b)));
+            self.edits.push((end, self.text.len()));
             self.original_byte = end;
             self.original_token = token + 1;
         } else {
             // A nested alias rewrites a token in the replacement just inserted.
             let (start, end) = self.spans[index];
             self.text.replace_range(start..end, value);
-            self.newlines
-                .truncate(self.newlines.partition_point(|&n| n < start));
-            rescan = start;
+            self.edits.last_mut().unwrap().1 = self.text.len();
             if value.len() != end - start {
                 for (a, b) in &mut self.spans[index + 1..] {
                     *a = *a - (end - start) + value.len();
@@ -95,9 +210,31 @@ impl Expanded {
                 replacement.into_iter().map(|(a, b)| (start + a, start + b)),
             );
         }
-        self.newlines.extend(
-            memchr::memchr_iter(b'\n', &self.text.as_bytes()[rescan..]).map(|i| rescan + i),
-        );
+    }
+
+    // Bytes outside replacement words retain their distance from the preceding
+    // edit. Here-document bodies always occupy such physical source ranges.
+    fn rewritten_offset(&self, physical: usize) -> usize {
+        let i = self.edits.partition_point(|&(end, _)| end <= physical);
+        if i == 0 {
+            physical
+        } else {
+            let (from, to) = self.edits[i - 1];
+            to + (physical - from)
+        }
+    }
+
+    fn physical_offset(&self, rewritten: usize) -> usize {
+        let i = self.edits.partition_point(|&(_, end)| end <= rewritten);
+        let (from, to) = if i == 0 { (0, 0) } else { self.edits[i - 1] };
+        let offset = from + (rewritten - to);
+        self.edits
+            .get(i)
+            .map_or(offset, |&(next, _)| offset.min(next))
+    }
+
+    pub(super) fn physical_end(&self, index: usize, reader: &Reader) -> usize {
+        self.physical_offset(self.span(index, reader).1)
     }
 
     pub(super) fn span(&self, index: usize, reader: &Reader) -> (usize, usize) {
@@ -140,12 +277,8 @@ impl Expanded {
             command.push_str(&reader.source[self.original_byte..original_at(end)]);
             command.into()
         };
-        let lines = if start <= boundary {
-            self.newlines.partition_point(|&n| n < start)
-        } else {
-            let a = reader.newlines.partition_point(|&n| n < self.original_byte);
-            self.newlines.len() + (reader.newlines.partition_point(|&n| n < original_at(start)) - a)
-        };
+        let physical_start = self.physical_offset(start);
+        let lines = reader.newlines.partition_point(|&n| n < physical_start);
         super::Location {
             start: 0,
             end: text.len(),
@@ -170,6 +303,16 @@ pub(super) fn may_read_nested_command(value: &str) -> bool {
 }
 
 impl Reader {
+    fn push_alias(&mut self, frame: Frame) {
+        if self.active_aliases.is_none() && self.alias_frames.len() == 16 {
+            self.active_aliases = Some(self.alias_frames.iter().map(|f| f.name.clone()).collect());
+        }
+        if let Some(active) = &mut self.active_aliases {
+            active.insert(frame.name.clone());
+        }
+        self.alias_frames.push(frame);
+    }
+
     pub(super) fn alias_newlines(
         &mut self,
         command_word: bool,
@@ -204,20 +347,25 @@ impl Reader {
             active: Vec<String>,
             aliases: Aliases,
         }
-        thread_local! { static LAST: RefCell<Option<Mask>> = const { RefCell::new(None) }; }
-        LAST.with_borrow_mut(|cache| {
-            if let Some(previous) = cache
-                && previous.table.as_ptr() == std::rc::Rc::as_ptr(original)
-                && previous.name == name
-                && previous
-                    .active
-                    .iter()
-                    .eq(self.alias_frames.iter().map(|f| &f.name))
-            {
+        // Alternating aliases frequently parse their own command
+        // substitutions. Bound both the number of masks and underlying
+        // tables retained, and discard old table generations immediately.
+        thread_local! { static MASKS: RefCell<Vec<Mask>> = const { RefCell::new(Vec::new()) }; }
+        MASKS.with_borrow_mut(|cache| {
+            cache.retain(|m| m.table.as_ptr() == std::rc::Rc::as_ptr(original));
+            if let Some(previous) = cache.iter().find(|m| {
+                m.name == name
+                    && m.active
+                        .iter()
+                        .eq(self.alias_frames.iter().map(|f| &f.name))
+            }) {
                 return previous.aliases.clone();
             }
             let replacement = masked();
-            *cache = Some(Mask {
+            if cache.len() == 4 {
+                cache.remove(0);
+            }
+            cache.push(Mask {
                 table: std::rc::Rc::downgrade(original),
                 name: name.into(),
                 active: self.alias_frames.iter().map(|f| f.name.clone()).collect(),
@@ -262,7 +410,8 @@ impl Reader {
         source.push_str(value);
         // A trailing blank permits alias substitution on the delimiter word
         // before the lexer starts collecting its here-document.
-        if value.ends_with([' ', '\t']) && value.trim_end_matches([' ', '\t']).ends_with("<<") {
+        let trimmed = value.trim_end_matches([' ', '\t']);
+        if trimmed.len() < value.len() && (trimmed.ends_with("<<") || trimmed.ends_with("<<-")) {
             let rest = suffix.trim_start_matches([' ', '\t']);
             let n = rest.find(super::lexer::separator).unwrap_or(rest.len());
             if n != 0
@@ -276,7 +425,35 @@ impl Reader {
         let boundary = source.len();
         let old_boundary = physical.len() - suffix.len();
         source.push_str(suffix);
-        let (mut tokens, offsets, _) = with(nested, || {
+        // Delimiters already consumed by this Reader precede the replacement.
+        // Their bodies can still follow it on a later physical line. Preserve
+        // those ranges for the lexer and for subsequent function rendering.
+        let map = |p| {
+            let p = self
+                .alias_source
+                .as_ref()
+                .map_or(p, |s| s.rewritten_offset(p));
+            if p >= old_boundary {
+                boundary + (p - old_boundary)
+            } else {
+                p
+            }
+        };
+        // The aliases may insert or remove newlines. Keep one marker per
+        // physical source newline so subsequent location queries see LINENO.
+        let newlines = self.newlines.iter().map(|&p| map(p)).collect();
+        let extents: Vec<_> = self
+            .here_extents
+            .iter()
+            .map(|&(a, b)| (map(a), map(b)))
+            .collect();
+        let _here_scan = super::here_doc::Scan::enter(&source[start..], self.final_input);
+        for &(a, b) in &extents {
+            if a >= start && a < b {
+                super::here_doc::preserve(&source[a..b]);
+            }
+        }
+        let (mut tokens, offsets, _) = replacement(nested, || {
             super::lexer::lex_joined(
                 &source[start..],
                 self.final_input,
@@ -295,11 +472,12 @@ impl Reader {
         for (f, old) in self.alias_frames.iter_mut().zip(boundaries) {
             f.remaining = remaining(boundary + old.saturating_sub(old_boundary));
         }
-        self.alias_frames.push(Frame {
+        self.push_alias(Frame {
             name,
             remaining: remaining(boundary),
             next_word: value.ends_with([' ', '\t']),
         });
+        self.here_extents = extents;
         self.spans = spans;
         for token in &mut tokens {
             if let Token::HereBody(_, (begin, end)) = token {
@@ -309,7 +487,7 @@ impl Reader {
         }
         self.tokens = tokens.into();
         self.alias_source = None;
-        self.newlines = memchr::memchr_iter(b'\n', source.as_bytes()).collect();
+        self.newlines = newlines;
         self.source = source.into();
         Ok(())
     }
@@ -352,6 +530,9 @@ impl Reader {
                 .is_some_and(|f| remaining <= f.remaining)
             {
                 let frame = self.alias_frames.pop().unwrap();
+                if let Some(active) = &mut self.active_aliases {
+                    active.remove(&frame.name);
+                }
                 after_blank |= frame.next_word && frame.remaining == remaining;
                 enabled |= after_blank;
             }
@@ -375,7 +556,10 @@ impl Reader {
             if ((!after_blank || super::READ_OPTIONS.get().posix)
                 && !matches!(self.peek(), Some(Token::TimeUtility))
                 && protected.map_or_else(|| reserved(name), |words| words.contains(&name)))
-                || self.alias_frames.iter().any(|f| f.name == name)
+                || self.active_aliases.as_ref().map_or_else(
+                    || self.alias_frames.iter().any(|f| f.name == name),
+                    |active| active.contains(name),
+                )
             {
                 return Ok(());
             }
@@ -383,7 +567,12 @@ impl Reader {
             let next_word = value.ends_with([' ', '\t']);
             if value.ends_with(['<', '>', '\\'])
                 || value.contains("<<")
-                || value.contains('#')
+                || value.match_indices('#').any(|(i, _)| {
+                    value[..i]
+                        .chars()
+                        .next_back()
+                        .is_none_or(super::lexer::separator)
+                })
                 || value.ends_with("\\\n")
             {
                 let nested = self.replacement_aliases(&name, value.contains(['$', '`']));
@@ -392,7 +581,7 @@ impl Reader {
                 continue;
             }
             let nested = self.replacement_aliases(&name, may_read_nested_command(value));
-            let replacement = with(nested, || lex(value, false, true));
+            let replacement = replacement(nested, || lex(value, false, true));
             let (replacement, spans, _) = match replacement {
                 Err(Error::Incomplete(_)) => {
                     let nested = self.replacement_aliases(&name, value.contains(['$', '`']));
@@ -407,7 +596,7 @@ impl Reader {
                 .get_or_insert_with(Default::default)
                 .replace(index, value, spans, &self.source, &self.spans);
             self.tokens.pop_front();
-            self.alias_frames.push(Frame {
+            self.push_alias(Frame {
                 name,
                 remaining: self.tokens.len(),
                 next_word,

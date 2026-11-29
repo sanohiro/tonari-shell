@@ -38,7 +38,7 @@ pub(super) struct Window {
 
 impl Window {
     pub(super) fn prepare(&mut self, session: &crate::Session, waiting: &dyn Fn() -> bool) {
-        let Some(path) = super::file(session) else {
+        let Some(path) = super::recall_file(session) else {
             return;
         };
         let Ok((mut file, meta)) = super::open_journal(&path) else {
@@ -95,7 +95,7 @@ impl Window {
         if self.start != 0 || self.bytes.len() as u64 != stamp.len {
             return None;
         }
-        let meta = std::fs::metadata(super::file(session)?).ok()?;
+        let meta = std::fs::metadata(super::recall_file(session)?).ok()?;
         if stamp != Stamp::from(&meta) {
             return None;
         }

@@ -8,8 +8,18 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Entry {
     pub(super) path: PathBuf,
     hits: u64,
-    relative_search: bool,
+    explicit: bool,
+    current_candidate: Option<PathBuf>,
 }
+impl Entry {
+    fn resolved(&self) -> &Path {
+        self.current_candidate
+            .as_deref()
+            .filter(|p| super::lookup::executable(p))
+            .unwrap_or(&self.path)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Table {
     pub enabled: bool,
@@ -43,7 +53,8 @@ impl Table {
                 Entry {
                     path: value.into(),
                     hits: 0,
-                    relative_search: false,
+                    explicit: true,
+                    current_candidate: None,
                 },
             );
         }
@@ -61,14 +72,16 @@ impl Table {
     }
 
     pub(crate) fn directory_changed(&mut self) {
-        self.entries.retain(|_, e| !e.relative_search);
+        self.entries.retain(|_, e| {
+            e.explicit || e.path.is_absolute() || super::lookup::executable(&e.path)
+        });
     }
 
     pub(super) fn get(&self, name: &str) -> Option<&Path> {
         self.enabled
             .then(|| self.entries.get(name))
             .flatten()
-            .map(|e| e.path.as_path())
+            .map(Entry::resolved)
     }
 
     pub(super) fn hit(&mut self, name: &str) -> Option<&Path> {
@@ -77,7 +90,7 @@ impl Table {
         }
         let e = self.entries.get_mut(name)?;
         e.hits = e.hits.saturating_add(1);
-        Some(&e.path)
+        Some(e.resolved())
     }
 }
 
@@ -95,11 +108,11 @@ pub(super) fn search_in(
     path: &std::ffi::OsStr,
 ) -> Result<Option<Entry>, Absent> {
     let ignored = super::lookup::IgnoredExecutables::new(session);
-    let mut relative = false;
+    let mut saw_dot = false;
     let mut absent = true;
     let mut candidate = super::lookup::Candidate::new();
     for dir in super::lookup::search_directories(path) {
-        relative |= !dir.is_absolute();
+        saw_dot |= dir == Path::new(".");
         let Some(c) = candidate.join(dir, name) else {
             absent = false;
             continue;
@@ -113,7 +126,14 @@ pub(super) fn search_in(
                 return Ok(Some(Entry {
                     path: path.to_owned(),
                     hits: 0,
-                    relative_search: relative,
+                    explicit: false,
+                    current_candidate: if saw_dot && dir != Path::new(".") {
+                        Some(Path::new(".").join(name))
+                    } else if !dir.is_absolute() && !path.as_os_str().as_bytes().starts_with(b".") {
+                        Some(Path::new(".").join(path))
+                    } else {
+                        None
+                    },
                 }));
             }
             Err(e)
@@ -146,20 +166,35 @@ pub(super) fn resolve_command(
     session: &mut Session,
     cmd: &super::PreparedCommand,
 ) -> Result<Option<PathBuf>, Absent> {
-    if cmd.assignments.iter().any(|(key, _)| key == "PATH") {
+    resolve_name(
+        session,
+        &cmd.words[0],
+        cmd.default_path,
+        cmd.assignments.iter().any(|(key, _)| key == "PATH"),
+    )
+}
+
+pub(super) fn resolve_name(
+    session: &mut Session,
+    name: &str,
+    default_path: bool,
+    temporary_path: bool,
+) -> Result<Option<PathBuf>, Absent> {
+    if temporary_path {
         session.hashes.clear();
         return Ok(None);
     }
-    let name = &cmd.words[0];
-    if !cmd.default_path {
+    if !default_path {
         return resolve(session, name);
     }
     if !session.hashes.enabled || name.is_empty() || name.contains('/') {
         return Ok(None);
     }
     // command -p bypasses an old hash and records the standard-path result.
-    Ok(search_in(name, session, super::lookup::path(cmd, session))?
-        .map(|entry| session.hashes.record(name, entry)))
+    Ok(
+        search_in(name, session, super::lookup::default_system_path())?
+            .map(|entry| session.hashes.record(name, entry)),
+    )
 }
 
 pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
@@ -195,7 +230,9 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
     }
     if clear {
         session.hashes.clear();
-        return 0;
+        if args.is_empty() {
+            return 0;
+        }
     }
     let print_entry = |out: &mut dyn Write, name: &str, path: &Path| -> io::Result<()> {
         let path = path.to_string_lossy();
@@ -205,7 +242,11 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
     if args.is_empty() {
         let mut out = crate::builtins::listing_stdout("hash");
         if remove || print || supplied.is_some() {
-            diagnostic!("hash: command name required");
+            if print {
+                diagnostic!("hash: -t: option requires an argument");
+            } else {
+                diagnostic!("hash: command name required");
+            }
             return 1;
         }
         if !session.posix
@@ -275,17 +316,20 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
                 entry.path.clear();
                 entry.path.push(path);
                 entry.hits = 0;
-                entry.relative_search = false;
+                entry.current_candidate = None;
+                entry.explicit = true;
                 continue;
             }
             Some(Entry {
                 path: path.into(),
                 hits: 0,
-                relative_search: false,
+                explicit: true,
+                current_candidate: None,
             })
         } else {
             if name.contains('/')
-                || super::named_builtin(name, &[], 0).is_some()
+                || !session.disabled_builtins.contains(name)
+                    && super::named_builtin(name, &[], 0).is_some()
                 || session.functions.contains_key(name)
             {
                 continue;

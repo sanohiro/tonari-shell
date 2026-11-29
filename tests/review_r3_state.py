@@ -1,0 +1,213 @@
+"""Exercise variable scopes, builtin output and terminal reads in an isolated shell."""
+import argparse
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import statistics
+import subprocess
+import tempfile
+import termios
+import time
+
+
+CASES = {
+    "dynamic-subject": """
+        RANDOM=37; a=$RANDOM
+        for op in trim case slice replace quote; do
+            RANDOM=37
+            case $op in
+                trim) x=${RANDOM#q};;
+                case) x=${RANDOM^^};;
+                slice) x=${RANDOM:0};;
+                replace) x=${RANDOM/q/r};;
+                quote) x=${RANDOM@Q};;
+            esac
+            [[ $op == quote ]] && a="'$a'"
+            [[ $x == "$a" ]]; echo "$op:$?"
+        done""",
+    "prefix-source": 'v=outer; f(){ v=prefix . ./local.sh; echo "$v"; }; f; declare -p v',
+    "prefix-unset": 'v=outer; f(){ local v=inner; v=prefix unset v; echo "$v"; }; f; declare -p v',
+    "local-exported-array": 'export X=outer; f(){ local X=(a b); printenv X; echo "$?"; }; f; echo "$X"',
+    "mapfile-import": 'mapfile -t -O 1 IMPORTED < rows; declare -p IMPORTED',
+    "mapfile-limit-import": 'mapfile -t -O 1 -n 1 IMPORTED < rows; declare -p IMPORTED',
+    "mapfile-callback": 'cb(){ unset dest; declare -gn dest=other; }; mapfile -t -c 1 -C cb dest < rows; declare -p dest other',
+    "readonly": 'readonly v=OK; declare -u v 2>/dev/null; echo "$?"; declare -p v',
+    "function-attributes": 'f(){ :; }; g(){ :; }; declare -fxr f; declare -Fx; declare -Fr; declare -pF f g',
+    "local-arrays": 'f(){ local x=old; local -a x; local y=old; local -A y; declare -p x y; };f',
+    "export-tombstone": 'unset v; export -n v; declare -p v 2>/dev/null; echo "$?"',
+    "global-posix": 'f(){ declare -g POSIXLY_CORRECT=1; }; f; shopt -po posix',
+    "posix-array-prefix": 'set -o posix; declare -a a; a=value :; declare -p a',
+    "read-invalid-name": 'exec 3< rows; read -u3 a 1invalid 2>/dev/null; echo "$?:$a"; read -u3 b; echo "$b"',
+    "read-array-name-order": """
+        for args in '-ra 1bad' '-ra 1bad -t0' '-ra good 1bad'; do
+            { read $args; echo "status:$?"; read -r next; echo "next:$next"; } < rows
+        done""",
+    "read-fd": 'exec 3< rows; read -u " 3 " a; echo "$?:$a"',
+    "printf-escape": r"""printf '\%s|%s\n' one two""",
+    "printf-precision": r"""printf '%.2147483648s|%.2147483648c\n' one x""",
+    "localized-error": r"""LC_NUMERIC=de_DE.UTF-8 printf "first\nvalue=%'.1f\n" invalid 2>/dev/null; echo "rc:$?" """,
+    "c-locale-listing": 'declare -A m=([é]=é); declare -a a=(é); v=é; LC_ALL=C declare -p m a v',
+    "getopts-element": 'declare -n OPTARG="a[1]"; a=(x y z); getopts a name -a; echo "${a[0]}:${a[1]-missing}:${a[2]}:$OPTARG"; declare -p OPTARG',
+    "getopts-reference": 'declare -n OPTARG=dest; getopts a:b opt -a word -b; getopts a:b opt -a word -b; declare -p OPTARG dest',
+    "attributed-append": 'declare -ai a=(2); a+=(a[0]+1); a+=(a[1]*3); declare -p a',
+    "local-array-type": 'declare -A m=([k]=v); f(){ local -a m=(a b); declare -p m; }; f; declare -p m',
+    "unset-array-state": 'declare u[-1]=x 2>/dev/null; declare -a v; declare v[-1]=x 2>/dev/null; declare -p u v',
+    "nameref-index": 'declare -n v; v[0]=word; echo unexpected',
+    "prefix-targets": 'x=p printf -v x result; declare -p x; unset x; x=p getopts a x -a; declare -p x',
+    "live-declare-key": 'declare BASH_ALIASES[aa]=word; alias aa; declare BASH_CMDS[mycmd]=/bin/echo; hash -t mycmd',
+    "nonfatal-declaration": 'readonly b=1; f(){ local b=(x); echo "in:$?"; };f; echo "out:$?"',
+    "invalid-conversion": 'a=(1); declare -A a=(); echo unexpected',
+    "prefix-posix": 'POSIXLY_CORRECT=1 :; shopt -po posix; echo "$POSIXLY_CORRECT"',
+    "invalid-export-arithmetic": 'declare -i i; export i=1+; echo unexpected',
+    "invalid-printf-arithmetic": 'declare -i i; printf -v i %s 1+; echo unexpected',
+    "extra-exit-args": 'exit 7 0; echo unexpected',
+    "extra-return-args": 'f(){ return 7 0; echo unexpected; }; f; echo after',
+    "builtin-help": 'let --help >/dev/null; echo "$?:${help-unset}"; cd --help >/dev/null; echo "$?"; echo --help',
+    "subshell-counter": 'BASH_SUBSHELL=5; (echo "$BASH_SUBSHELL"); echo "$BASH_SUBSHELL"; unset BASH_SUBSHELL; BASH_SUBSHELL=9; (echo "$BASH_SUBSHELL")',
+    "clock-assignment": 'BASHPID=4242; [[ $BASHPID == $$ ]]; echo "$?"; unset BASHPID; BASHPID=word; echo "$BASHPID"',
+    "option-restore": 'BASH_COMPAT=4.2; g(){ unset BASH_COMPAT; }; f(){ local BASH_COMPAT=4.3; g; shopt -p compat42 compat43; }; f',
+    "array-path-element": 'hash ls; PATH[0]=/usr/bin; hash -t ls 2>/dev/null; echo $?; command -v ls; echo $?',
+    "help-wrappers": 'builtin --help >/dev/null; echo $?; command --help >/dev/null; echo $?; builtin let --help >/dev/null; echo "$?:${help-u}"',
+    "initial-pipeline": 'declare -p PIPESTATUS 2>/dev/null; echo $?; declare -p PIPESTATUS',
+    "function-scope": 'v=${ echo "[${FUNCNAME[*]}] ${#FUNCNAME[@]}"; declare -p FUNCNAME; }; echo "$v"',
+    "protected-arithmetic": '(( GROUPS[0]=5, x=1 )); echo "$? x=${x-u}"',
+    "self-reference-loop": 'declare -n r=x; for r in r; do echo body; done; declare -p r',
+    "printf-borrow": 'declare -i n; printf -v n %s "3+4"; x=outside; u=$(printf -v "x[0]" %s inner); echo "$n:$x:$u"',
+    "array-path": 'hash ls; PATH=(/usr/bin); hash -t ls 2>/dev/null; echo $?; command -v env; echo $?',
+    "argv0-unset": 'unset BASH_ARGV0; BASH_ARGV0=word; echo "$0:$BASH_ARGV0"',
+}
+
+
+def bounded_input(shell, env, cwd, flag):
+    delim = " -d :" if flag == "-d" else " " + flag + " 1"
+    pid, master = pty.fork()
+    if pid == 0:
+        os.chdir(cwd)
+        os.execve(shell, [str(shell), "--norc", "-c",
+                  f'read -p READY{delim} v; printf "<%s>" "$v"'], env)
+    reaped = False
+    try:
+        output = bytearray()
+        deadline = time.monotonic() + 4
+        def receive(marker):
+            while marker not in output:
+                if not select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
+                    raise TimeoutError((shell, flag, bytes(output)))
+                data = os.read(master, 4096)
+                if not data:
+                    raise EOFError((shell, flag, bytes(output)))
+                output.extend(data)
+        old = termios.tcgetattr(master)
+        receive(b"READY")
+        # GNU Bash may print its prompt before changing ICANON.
+        while termios.tcgetattr(master)[3] & termios.ICANON:
+            if time.monotonic() >= deadline:
+                raise TimeoutError((shell, flag, "canonical mode"))
+            time.sleep(.001)
+        os.write(master, b"a:" if flag == "-d" else b"a")
+        receive(b"<a>")
+        _, status = os.waitpid(pid, 0)
+        reaped = True
+        assert os.waitstatus_to_exitcode(status) == 0
+        restored = termios.tcgetattr(master)
+        # Darwin sets PENDIN when canonical mode is restored.
+        mask = ~getattr(termios, "PENDIN", 0)
+        assert (old[3] & mask, old[6]) == (restored[3] & mask, restored[6]), (shell, flag)
+    finally:
+        if not reaped:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        os.close(master)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("shell", type=Path)
+    parser.add_argument("bash", type=Path)
+    parser.add_argument("--before", type=Path)
+    parser.add_argument("--runs", type=int, default=5)
+    args = parser.parse_args()
+    current, bash = (p.resolve() for p in (args.shell, args.bash))
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / "local.sh").write_text("local v=inside\n")
+        (root / "rows").write_text("one two\nnext\n")
+        env = dict(HOME=folder, TMPDIR=folder, HISTFILE="/dev/null", PATH="/usr/bin:/bin",
+                   TERM="dumb", LC_CTYPE="C", LC_COLLATE="C", LC_MESSAGES="C", LANG="C", IMPORTED="base")
+        def execute(shell, source):
+            return subprocess.run([shell, "--noprofile", "--norc", "-c", source, "shell"],
+                                  env=env, cwd=root, capture_output=True, timeout=10)
+        for name, source in CASES.items():
+            reference, result = (execute(s, source) for s in (bash, current))
+            if name == "printf-precision":
+                # An unrepresentable precision makes libc printf platform-specific.
+                # The precision exceeds the length of each finite operand.
+                assert (result.returncode, result.stdout) == (0, b"one|x\n")
+                continue
+            if name == "localized-error" and b"," not in reference.stdout:
+                # A hosted Linux image may omit this locale from its libc archive.
+                assert result.returncode == 0 and result.stdout == b"first\nvalue=0,0\nrc:1\n", result
+                continue
+            assert (result.returncode, result.stdout) == (reference.returncode, reference.stdout), (
+                name, reference.stdout, result.stdout, result.stderr)
+        for shell in (current, bash):
+            for fd in (0, 7):
+                probe = execute(shell, f"read -u{fd} bad-name {fd}<&-")
+                assert probe.returncode == 1 and b"invalid file descriptor" in probe.stderr, probe
+            probe = execute(shell, "read -t 0 bad-name 0<&-")
+            assert (probe.returncode, probe.stderr) == (1, b""), probe
+        for mode, failed in (("set +o posix", 1), ("set -o posix", 2)):
+            cd = execute(current, f"""{mode}; old=$PWD; cd -Pe missing; echo "$?"
+                unset OLDPWD; cd -Pe -; echo "$?"; cd -Pe ''; echo "$?"
+                cd -Pe .; echo "$?"; [[ $PWD == "$old" ]]""")
+            assert (cd.returncode, cd.stdout) == (0, f"{failed}\n{failed}\n{failed}\n0\n".encode()), cd
+        # A later pipeline stage can succeed even if the listing aborted.
+        for shell in (current, bash):
+            listing = execute(shell, """set > before; echo "first:$?"
+                false; set > after; echo "next:$?"
+                grep -c '^PIPESTATUS=' before
+                grep '^PIPESTATUS=' after""")
+            assert listing.returncode == 0 and listing.stderr == b"", listing
+            assert listing.stdout == b'first:0\nnext:0\n0\nPIPESTATUS=([0]="1")\n', listing
+        # Each Tonari expansion consumes one value. GNU 5.3.20 returns the
+        # same subject but advances its generator once more after expansion.
+        sequence = execute(current, 'RANDOM=37; a=$RANDOM; b=$RANDOM; RANDOM=37; '
+                           'x=${RANDOM#q}; y=$RANDOM; [[ $a == "$x" && $b == "$y" ]]')
+        assert sequence.returncode == 0, sequence
+        for shell in (current, bash):
+            for flag in ("-n", "-N", "-d"):
+                bounded_input(shell, env, root, flag)
+        print(f"{len(CASES)} state cases and three PTY reads passed")
+        if args.before:
+            shells = (args.before.resolve(), current, bash)
+            def measure(label, n, source, expected):
+                times = {shell: [] for shell in shells}
+                for run in range(args.runs + 1):
+                    for shell in shells[run % 3:] + shells[:run % 3]:
+                        start = time.perf_counter_ns()
+                        result = execute(shell, source)
+                        elapsed = (time.perf_counter_ns() - start) / 1e6
+                        assert result.returncode == 0 and result.stdout == expected, (label, shell, result)
+                        if run:
+                            times[shell].append(elapsed)
+                print(label, n, *(f"{statistics.median(times[s]):.3f}" for s in shells), flush=True)
+
+            for flag, body in (("-ai", 'a+=($i)'), ("-al", 'a+=(AbC)'), ("-Ai", 'a+=([k$i]=$i)')):
+                for n in (500, 1000, 2000):
+                    source = f'declare {flag} a; for ((i=0;i<{n};i++)); do {body}; done; echo "${{#a[@]}}"'
+                    measure(flag, n, source, f"{n}\n".encode())
+            for n in (200, 400, 800):
+                # Measure creation separately from repeatedly updating one name.
+                measure("printf-create", n,
+                        f'for ((i=0;i<{n};i++)); do printf -v "v$i" %s "$i"; done; echo "$v{n-1}"',
+                        f"{n-1}\n".encode())
+                measure("printf-captured-index", n,
+                        f'for ((i=0;i<{n};i++)); do printf -v "v$i" %s "$i"; done; '
+                        'a=outer; for ((j=0;j<100;j++)); do x=$(printf -v "a[0]" %s inner); done; '
+                        'echo "$a:$x"', b"outer:\n")
+
+
+if __name__ == "__main__":
+    main()

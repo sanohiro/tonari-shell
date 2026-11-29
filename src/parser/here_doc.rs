@@ -9,6 +9,7 @@ pub struct HereDocHint {
     quoted: bool,
     strip_tabs: bool,
     continued: bool,
+    substitution: bool,
 }
 
 fn continues(line: &str) -> bool {
@@ -40,6 +41,7 @@ impl HereDocHint {
             self.delimiter.ends_with(line)
         } else {
             self.delimiter == line
+                || self.substitution && line.strip_prefix(&self.delimiter) == Some(")")
         }
     }
 }
@@ -108,10 +110,8 @@ fn delimiter(chars: &mut Chars<'_>) -> Result<(String, bool), Error> {
     let mut quoted = false;
     let mut started = false;
     let mut quote = None;
-    let mut depth = 0usize;
     while let Some(c) = chars.clone().next() {
         if quote.is_none()
-            && depth == 0
             && (separator(c) || !started && c == '#' && super::READ_OPTIONS.get().comments)
         {
             break;
@@ -144,18 +144,13 @@ fn delimiter(chars: &mut Chars<'_>) -> Result<(String, bool), Error> {
             '$' if quote.is_none() && chars.as_str().starts_with('"') => {
                 // The following quote delimits the localized string.
             }
-            '$' if quote.is_none() && chars.as_str().starts_with('(') => {
-                chars.next();
-                text.push_str("$(");
-                depth += 1;
-            }
-            '(' if quote.is_none() && depth > 0 => {
-                depth += 1;
-                text.push(c);
-            }
-            ')' if quote.is_none() && depth > 0 => {
-                depth -= 1;
-                text.push(c);
+            '$' if quote.is_none() && chars.as_str().starts_with(['(', '{']) => {
+                let start = chars.as_str();
+                // The substitution is part of the literal delimiter spelling.
+                // Quotes inside it neither unquote the body nor disappear.
+                super::lexer::dollar(chars, &mut WordBuilder::default(), false)?;
+                text.push('$');
+                text.push_str(&start[..start.len() - chars.as_str().len()]);
             }
             '`' if quote.is_none() => {
                 text.push(c);
@@ -178,7 +173,7 @@ fn delimiter(chars: &mut Chars<'_>) -> Result<(String, bool), Error> {
         }
         started = true;
     }
-    if quote.is_some() || depth != 0 {
+    if quote.is_some() {
         return Err(Error::incomplete_message(
             "unterminated here-document delimiter",
         ));
@@ -238,6 +233,10 @@ impl Drop for Ancestors {
     }
 }
 
+pub(super) fn preserve(body: &str) {
+    RANGES.with_borrow_mut(|ranges| ranges.insert(body.as_ptr().addr(), body.len()));
+}
+
 pub(super) fn skip(chars: &mut Chars<'_>) {
     RANGES.with_borrow(|ranges| {
         while let Some(&len) = ranges.get(&chars.as_str().as_ptr().addr())
@@ -265,13 +264,22 @@ pub(super) fn after_closer(
     ANCESTORS.with_borrow(|earlier| -> Result<(), Error> {
         for doc in earlier {
             skip(&mut cursor);
-            body(&mut cursor, doc, final_input, false)?;
+            body(&mut cursor, doc, final_input, false, false)?;
         }
         Ok(())
     })?;
     skip(&mut cursor);
     let start = cursor.as_str();
-    collect(source.len(), &mut cursor, tokens, pending, final_input)?;
+    let count = pending.len();
+    collect(
+        source.len(),
+        &mut cursor,
+        tokens,
+        pending,
+        final_input,
+        false,
+    )?;
+    diagnostic!("warning: command substitution: {count} unterminated here-document(s)");
     let consumed = start.len() - cursor.as_str().len();
     if consumed > 0 {
         RANGES.with_borrow_mut(|ranges| ranges.insert(start.as_ptr().addr(), consumed));
@@ -284,8 +292,31 @@ fn body(
     doc: &Pending,
     final_input: bool,
     capture: bool,
+    substitution: bool,
 ) -> Result<String, Error> {
     let mut body = String::new();
+    if doc.quoted && !doc.strip_tabs {
+        // Literal lines have no continuation or tab processing. Retain their
+        // source span and copy once, after finding the candidate delimiter.
+        let source = chars.as_str();
+        let mut bytes = 0;
+        for line in source.split_inclusive('\n') {
+            let text = line.strip_suffix('\n').unwrap_or(line);
+            if text == doc.delimiter
+                || substitution && text.strip_prefix(&doc.delimiter) == Some(")")
+            {
+                break;
+            }
+            bytes += line.len();
+        }
+        if capture && (bytes < source.len() || final_input) {
+            body.push_str(&source[..bytes]);
+            if bytes != 0 && !body.ends_with('\n') {
+                body.push('\n');
+            }
+        }
+        *chars = source[bytes..].chars();
+    }
     let mut continued = String::new();
     let mut was_continued = false;
     loop {
@@ -297,6 +328,7 @@ fn body(
                     quoted: doc.quoted,
                     strip_tabs: doc.strip_tabs,
                     continued: was_continued,
+                    substitution,
                 }));
             }
             diagnostic!(
@@ -328,6 +360,17 @@ fn body(
         } else {
             line
         };
+        // Accept a delimiter immediately followed by the substitution closer.
+        // The physical cursor still points into the original source. A body
+        // containing the delimiter prefix plus ordinary text remains data.
+        if substitution && continued.is_empty() && line.strip_prefix(&doc.delimiter) == Some(")") {
+            *chars = remaining[physical.len() - 1..].chars();
+            diagnostic!(
+                "warning: here-document ended at command substitution (wanted '{}')",
+                doc.delimiter
+            );
+            break;
+        }
         if line == doc.delimiter {
             break;
         }
@@ -346,11 +389,19 @@ pub(super) fn collect(
     tokens: &mut [Token],
     pending: &mut Vec<Pending>,
     final_input: bool,
+    substitution: bool,
 ) -> Result<(), Error> {
-    for doc in pending.drain(..) {
+    let count = pending.len();
+    for (i, doc) in pending.drain(..).enumerate() {
         skip(chars);
         let start = source_len - chars.as_str().len();
-        let text = body(chars, &doc, final_input, true)?;
+        let text = body(
+            chars,
+            &doc,
+            final_input,
+            true,
+            substitution && i + 1 == count,
+        )?;
         tokens[doc.index] = Token::HereBody(text, (start, source_len - chars.as_str().len()));
     }
     skip(chars);
@@ -370,7 +421,7 @@ pub(crate) fn expansion_string(source: &str) -> Result<Word, Error> {
         chars = rest[idx..].chars();
         match chars.next().unwrap() {
             '$' => dollar(&mut chars, &mut result, true)?,
-            '`' => backquote(&mut chars, &mut result, true)?,
+            '`' => backquote(&mut chars, &mut result, super::READ_OPTIONS.get().posix)?,
             '\\' => match chars.clone().next() {
                 Some('$' | '`' | '\\') => result.push(chars.next().unwrap()),
                 Some('\n') => {

@@ -15,7 +15,8 @@ paths = ["src", "Cargo.toml", "Cargo.lock", "tools/build-release.sh", ":(glob)to
 revisions = subprocess.check_output(
     ["git", "rev-list", "--reverse", tip, "--", *paths], text=True
 ).splitlines()
-shard = int(os.environ["SHARD"])
+shards = json.loads(os.environ["SHARDS"])
+shard = shards.index(int(os.environ["SHARD"]))
 bash = Path("/bin/bash")
 if sys.platform == "darwin":
     bash = Path("/opt/homebrew/bin/bash")
@@ -27,7 +28,7 @@ records = []
 failures = []
 outcome = OUT / "revisions.json"
 selected = os.environ.get("REVISIONS", "").split()
-for commit in revisions[shard::6]:
+for commit in revisions[shard::len(shards)]:
     if selected and not any(commit.startswith(prefix) for prefix in selected):
         continue
     tree = TEMP / commit[:10]

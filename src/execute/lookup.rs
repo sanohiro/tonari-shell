@@ -15,7 +15,7 @@ pub(super) enum Search {
     JobSpec,
 }
 
-fn default_system_path() -> &'static std::ffi::OsStr {
+pub(super) fn default_system_path() -> &'static std::ffi::OsStr {
     static PATH: std::sync::LazyLock<OsString> = std::sync::LazyLock::new(|| {
         let size = unsafe { libc::confstr(libc::_CS_PATH, std::ptr::null_mut(), 0) };
         if size > 0 {
@@ -84,6 +84,9 @@ pub(super) fn scan_prefix(
             break;
         }
         if builtin {
+            if words.get(passed + 1).is_some_and(|word| word == "--help") {
+                break;
+            }
             passed += 1;
             if words.get(passed).is_some_and(|s| s == "--") {
                 passed += 1;
@@ -480,7 +483,9 @@ fn candidate_mode(path: &CStr) -> std::io::Result<libc::mode_t> {
 fn executable_mode(path: &CStr, mode: libc::mode_t) -> bool {
     // An execute ACL alone can satisfy X_OK on Darwin, even when exec
     // rejects a regular file with no executable mode bit.
-    mode & 0o111 != 0 && unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0
+    mode & 0o111 != 0
+        && unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) }
+            == 0
 }
 
 fn check_executable(path: &Path) -> std::io::Result<bool> {

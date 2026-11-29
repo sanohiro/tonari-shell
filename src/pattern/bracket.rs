@@ -6,14 +6,24 @@ pub(crate) fn posix_list_item(input: &[u8]) -> Option<(usize, u8)> {
     let [b'[', mark @ (b':' | b'=' | b'.'), rest @ ..] = input else {
         return None;
     };
-    let end = rest.windows(2).position(|p| p == [*mark, b']'])?;
-    Some((end + 4, *mark))
+    // Either bracket is also a single-character collating or equivalence
+    // operand. Recognize it before looking for the next list delimiter.
+    if matches!(mark, b'.' | b'=')
+        && matches!(rest, [b'[' | b']', close, b']', ..] if close == mark)
+    {
+        return Some((5, *mark));
+    }
+    // A new list delimiter cannot be part of a character-class name.
+    let end = memchr::memchr2(b'[', b']', rest)?;
+    (end > 0 && rest[end] == b']' && rest[end - 1] == *mark).then_some((end + 3, *mark))
 }
 
 fn posix_item_len(input: &[u8]) -> Option<usize> {
     let (end, mark) = posix_list_item(input)?;
-    // Bash treats an escaped equivalence operand as ordinary list members.
-    (!(mark == b'=' && input[2..end - 2].contains(&b'\\'))).then_some(end)
+    // Bash's glob grammar treats an escaped equivalence operand or a
+    // leading closing bracket as ordinary list members. ERE accepts both brackets.
+    let operand = &input[2..end - 2];
+    (!(mark == b'=' && (operand == b"]" || operand.contains(&b'\\')))).then_some(end)
 }
 
 // Input starts immediately after '['. The initial ']' is a literal member.
@@ -72,6 +82,7 @@ pub(super) fn needs_parser(source: &[u8]) -> bool {
                     || body[..end].split(|&b| b == b'[').skip(1).any(|item| {
                         matches!(item.first(), Some(b'.' | b'='))
                             || item.starts_with(b":ascii:]")
+                            || item.starts_with(b":word:]")
                             || (item.starts_with(b":") && !item.ends_with(b":]"))
                     })
                 {
@@ -189,10 +200,11 @@ pub(crate) fn portable_symbol(name: &[u8]) -> Option<u8> {
 #[derive(Debug)]
 enum Member {
     Literal([u8; 4]),
-    Equivalence([u8; 4]),
+    Equivalence([u8; 4], CString),
     Range([u8; 4], [u8; 4]),
     Native(CString),
     Ascii,
+    Word,
     Never,
 }
 
@@ -203,6 +215,7 @@ impl Member {
             let item = &input[..len];
             match item[1] {
                 b'.' if item.contains(&b'\\') => return (Self::Never, &input[len..]),
+                b':' if &item[2..len - 2] == b"word" => return (Self::Word, &input[len..]),
                 b':' if &item[2..len - 2] == b"ascii" => return (Self::Ascii, &input[len..]),
                 b'.' if let Some(byte) = portable_symbol(&item[2..len - 2]) => {
                     return (Self::Literal(packed(&[byte])), &input[len..]);
@@ -211,7 +224,9 @@ impl Member {
                     let (first, rest) = unit(&item[2..len - 2], utf8);
                     if rest.is_empty() {
                         let member = if item[1] == b'=' {
-                            Self::Equivalence(packed(first))
+                            pattern.extend_from_slice(item);
+                            pattern.push(b']');
+                            Self::Equivalence(packed(first), CString::new(pattern).unwrap())
                         } else {
                             Self::Literal(packed(first))
                         };
@@ -231,11 +246,16 @@ impl Member {
 
     fn accepts(&self, value: &[u8; 4]) -> bool {
         match self {
-            Self::Literal(v) | Self::Equivalence(v) => v == value,
+            Self::Literal(v) => v == value,
+            Self::Equivalence(v, _) if v == value => true,
             Self::Range(lo, hi) => super::glob_locale::in_range(lo, value, hi),
             Self::Never => false,
             Self::Ascii => value[0].is_ascii(),
-            Self::Native(pattern) => {
+            Self::Word => std::str::from_utf8(value)
+                .ok()
+                .and_then(|s| s.chars().next())
+                .is_some_and(|c| c == '_' || c.is_alphanumeric()),
+            Self::Native(pattern) | Self::Equivalence(_, pattern) => {
                 let mut name = [0u8; 5];
                 name[..value.len()].copy_from_slice(value);
                 unsafe { libc::fnmatch(pattern.as_ptr(), name.as_ptr().cast(), 0) == 0 }
@@ -369,7 +389,8 @@ impl CharacterClass {
         let lower = |c| super::mapped_char(c, false, locale);
         let folded = lower(c);
         members.iter().any(|m| match m {
-            Member::Literal(bytes) | Member::Equivalence(bytes) => {
+            Member::Equivalence(_, _) if m.accepts(&original) => true,
+            Member::Literal(bytes) | Member::Equivalence(bytes, _) => {
                 scalar(bytes).is_some_and(|v| lower(v) == folded)
             }
             Member::Range(lo, hi) => scalar(lo).zip(scalar(hi)).is_some_and(|(lo, hi)| {
@@ -456,7 +477,7 @@ impl BracketPattern {
         tokens.drain(..head);
         let needs_locale = tokens.iter().any(|t| {
             matches!(t, Token::List { members, .. }
-            if members.iter().any(|m| matches!(m, Member::Native(_))))
+            if members.iter().any(|m| matches!(m, Member::Native(_) | Member::Equivalence(_, _))))
         });
         Some(Self {
             tokens,

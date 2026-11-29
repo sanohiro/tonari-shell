@@ -5,7 +5,6 @@ use std::ffi::CString;
 
 #[derive(Debug)]
 pub(crate) struct Cached {
-    ctype: String,
     characters: CharacterLocale,
     pub(super) collate: String,
     pub(super) handle: libc::locale_t,
@@ -38,7 +37,6 @@ impl Cached {
         }
         Some(Self {
             characters: CharacterLocale::from_name(&ctype),
-            ctype,
             collate,
             handle,
         })
@@ -55,6 +53,17 @@ pub(super) fn run<T>(
     let Some(locale) = locale else {
         return work(Collation::Bytes, CharacterLocale::Ascii, None);
     };
+    let _ranges = (!ASCII_RANGES.get()).then(|| {
+        let handle = if matches!(
+            locale.collate.as_str(),
+            "C" | "POSIX" | "C.UTF-8" | "C.utf8"
+        ) {
+            std::ptr::null_mut()
+        } else {
+            locale.handle
+        };
+        crate::ScopedCell::enter(&RANGE_HANDLE, handle)
+    });
     let _guard = super::LocaleGuard::enter(locale.handle);
     let order = if matches!(locale.collate.as_str(), "C" | "POSIX") {
         Collation::Bytes
@@ -79,31 +88,44 @@ pub(crate) fn resolve(lookup: &dyn Fn(&str) -> Option<String>) -> Option<std::rc
 }
 
 pub(super) fn resolve_names(ctype: &str, collate: &str) -> Option<std::rc::Rc<Cached>> {
-    thread_local! { static LAST: RefCell<Option<std::rc::Rc<Cached>>> = const { RefCell::new(None) }; }
+    struct Entry {
+        ctype: String,
+        collate: String,
+        locale: Option<std::rc::Rc<Cached>>,
+    }
+    thread_local! { static LAST: RefCell<Option<Entry>> = const { RefCell::new(None) }; }
     LAST.with_borrow_mut(|slot| {
-        if slot
-            .as_ref()
-            .is_none_or(|c| c.ctype != ctype || c.collate != collate)
+        if let Some(entry) = slot
+            && entry.ctype == ctype
+            && entry.collate == collate
         {
-            *slot = Cached::new(ctype.into(), collate.into())
-                .or_else(|| Cached::new("C".into(), "C".into()))
-                .map(std::rc::Rc::new);
-            if !cfg!(target_os = "linux") {
-                order::invalidate();
-            }
+            return entry.locale.clone();
         }
-        slot.clone()
+        let locale = Cached::new(ctype.into(), collate.into())
+            .or_else(|| Cached::new("C".into(), "C".into()))
+            .map(std::rc::Rc::new);
+        *slot = Some(Entry {
+            ctype: ctype.into(),
+            collate: collate.into(),
+            locale: locale.clone(),
+        });
+        if !cfg!(target_os = "linux") {
+            order::invalidate();
+        }
+        locale
     })
 }
 
 // A script may change LC_COLLATE or the shopt between two matches against
 // the same compiled case pattern. Keep the comparison mode out of its AST.
 thread_local! {
+    static ASCII_RANGES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static RANGE_CACHE: RefCell<Option<Cached>> = const { RefCell::new(None) };
     static RANGE_HANDLE: std::cell::Cell<libc::locale_t> = const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
 pub(crate) fn sync_ranges(session: &crate::Session) {
+    ASCII_RANGES.set(session.shopt.globasciiranges);
     if session.shopt.globasciiranges {
         RANGE_HANDLE.set(std::ptr::null_mut());
         return;
