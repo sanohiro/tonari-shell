@@ -35,6 +35,8 @@ pub(crate) struct SearchQuery {
     pub shortest: usize,
 }
 
+type HistoryLookup<'a, T> = dyn FnMut(&str, usize) -> Result<Option<T>, ()> + 'a;
+
 enum Hint {
     Local(usize),
     Shared(usize),
@@ -1528,7 +1530,7 @@ impl History {
     // prefix. Prefixes with the same skip count form a monotonic predicate.
     pub(crate) fn best_match<T>(
         queries: &[SearchQuery],
-        find: &mut dyn FnMut(&str, usize) -> Result<Option<T>, ()>,
+        find: &mut HistoryLookup<'_, T>,
     ) -> Result<Option<T>, ()> {
         for query in queries.iter().rev() {
             if let Some(found) = find(&query.text, query.skip)? {
@@ -1677,6 +1679,34 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refine_search_finds_the_longest_valid_prefix_and_propagates_cancellation() {
+        let text = "日a🇯🇵👩‍💻末";
+        let boundaries: Vec<_> = text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect();
+        for &shortest in &boundaries {
+            let query = SearchQuery {
+                text: text.into(),
+                shortest,
+                skip: 2,
+            };
+            for &last_match in &boundaries {
+                let result =
+                    History::best_match(std::slice::from_ref(&query), &mut |prefix, skip| {
+                        assert_eq!(skip, 2);
+                        Ok((prefix.len() <= last_match).then_some(prefix.len()))
+                    });
+                assert_eq!(result, Ok((last_match >= shortest).then_some(last_match)));
+            }
+            let cancelled =
+                History::best_match::<usize>(std::slice::from_ref(&query), &mut |_, _| Err(()));
+            assert_eq!(cancelled, Err(()));
+        }
+    }
 
     #[test]
     fn lazy_builtin_history_keeps_complete_rows_and_resumes_after_rotation() {
