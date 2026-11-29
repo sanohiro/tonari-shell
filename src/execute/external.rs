@@ -40,14 +40,13 @@ impl Environment {
             live = session.environment_changes(assignments).peekable();
         }
         let mut cached_changes = Vec::new();
-        let mut changes: std::collections::BTreeMap<_, _> = live
-            .map(|(k, v)| {
-                if cacheable {
-                    cached_changes.push((k.to_owned(), v.as_deref().map(str::to_owned)));
-                }
-                (k, v)
-            })
-            .collect();
+        let mut changes = std::collections::BTreeMap::new();
+        for (key, value) in live {
+            if cacheable {
+                cached_changes.push((key.to_owned(), value.as_deref().map(str::to_owned)));
+            }
+            changes.insert(key, value);
+        }
         let target;
         if replace {
             // Bash adjusts its own binding even when the command prefixes SHLVL.
