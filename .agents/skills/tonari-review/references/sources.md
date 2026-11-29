@@ -4,7 +4,7 @@ From the repository root, `python3 tools/review-skill.py NAME` prints the pinned
 
 | When | Read | How it applies |
 | --- | --- | --- |
-| Every PR | `review-agent` | Fresh read-only reviewer, merge-base diff, changed lines and affected callers. Reserve a separate context for the existing-code pass. |
+| Every PR | `review-agent` | Fresh read-only reviewer. Use the first-pass or follow-up range defined in SKILL.md, plus affected callers. Reserve a separate context for the existing-code pass. |
 | Establish a performance cause | `rust-performance`, then `references/benchmarking.md` | Check build identity, coverage of the costly path, workload setup and variance. Use Tonari's existing PTY or running-shell harness. |
 | Remove a confirmed cost | `rust-hot-path` | Follow `references/allocation-reduction.md` for growth/ownership, `references/hashing-and-io.md` for tables and I/O. Recheck semantics and binary size. |
 | Review Rust design | `rust-best-practices` | Start with `references/chapter_01.md` (ownership) and `references/chapter_04.md` (errors). Apply where the change removes a responsibility, intermediate value or inconsistent state. |
