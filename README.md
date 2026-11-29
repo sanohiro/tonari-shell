@@ -63,7 +63,7 @@ fi
 | Launch 48 external commands with output to `/dev/null`, Linux x86-64 | 14.0 ms | 22.4 ms |
 | Write `pwd` to a regular file 1,000 times, Linux x86-64 | 68.7 ms | 65.0 ms |
 
-The M1 comparison used 61 starts per shell and GNU Bash 5.3.20. Both Linux tests used the same native runner. The optimized binaries measured 1.78 MB on macOS arm64 and 2.47 MB on Linux x86-64 in CI. [Measurements and conditions](docs/benchmarks.md#runtime-audit-v2) · [M1 startup results](https://github.com/sanohiro/tonari-shell/pull/18)
+The M1 comparison used 61 starts per shell and GNU Bash 5.3.20. Both Linux tests used the same native runner. That historical CI build measured 1.78 MB on macOS arm64 and 2.47 MB on Linux x86-64. See the [distribution-size record](docs/distribution-size.md) for later builds. [Measurements and conditions](docs/benchmarks.md#runtime-audit-v2) · [M1 startup results](https://github.com/sanohiro/tonari-shell/pull/18)
 
 Tonari is tested against GNU Bash on Debian, Ubuntu, and macOS. It accepts UTF-8 shell text and passes arbitrary bytes through pipes and redirections. The compatibility guide records differences in scripting and interactive behavior. [Bash compatibility](docs/compatibility.md) · [Intentional differences](docs/compatibility.md#intentional-differences)
 

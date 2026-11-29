@@ -17,7 +17,7 @@ import tempfile
 import time
 
 from audit import Audit
-from terminal import prompt, dialogue
+from terminal import prompt, dialogue, dialogue_field
 from upstream import run as upstream_run
 
 
@@ -81,10 +81,7 @@ def sample(a, work, index, mode, cli, test_class):
         elif "dialogue" in work:
             name = work["dialogue"]
             value = dialogue(shell, cwd, name)
-            if name in ("completion", "READLINE", "COLUMNS"):
-                fields = value.split(b"," if name == "COLUMNS" else b"\0")
-                idx = work["field"]
-                value = b"\0".join(fields[idx:]) if work["item"] == "COMP_WORDS" else (fields[idx] if idx < len(fields) else b"no field")
+            value = dialogue_field(value, name, work.get("field", 0), work.get("item"))
             valid = value.hex() == work["expected"]
         else:
             test = test_class()
@@ -94,8 +91,16 @@ def sample(a, work, index, mode, cli, test_class):
                     test.check_foreground_pipeline(test.terminal_session(shell=shell))
                 elif work["pty_test"] == "suspend and resume":
                     test.check_suspension(shell)
+                elif work["pty_test"] == "repeat last argument":
+                    test.check_last_arg(shell)
+                elif work["pty_test"] == "undo line edits":
+                    test.check_undo_line(shell)
+                elif work["pty_test"] == "prefix history arrows":
+                    test.check_prefix_history(shell, index == 0)
+                elif work["pty_test"] == "interactive alias and signal":
+                    test.check_interactive_alias_and_interrupt_trap(shell, index == 0 and cli.reference_major < 4)
                 else:
-                    test.check_interactive_alias_and_interrupt_trap(shell)
+                    raise ValueError(f"Unknown terminal witness: {work['pty_test']}")
                 valid = True
             except (AssertionError, OSError):
                 valid = False
@@ -211,6 +216,7 @@ def main():
         if audited is not None and hashes != audited:
             parser.error("executable changed since the compatibility check; regenerate the audit before timing")
         a = Audit(*shells, Path(temp))
+        args.reference_major = int(a.script(0, 'echo "${BASH_VERSINFO[0]}"').out)
         controls = {}
         for iterations in (4, 16, 128):
             source = f"for __tonari_bench_i in {{1..{iterations}}}; do :; done\nbuiltin printf __TONARI_BENCH_COMPLETE__"

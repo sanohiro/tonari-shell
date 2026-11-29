@@ -32,7 +32,7 @@ def main():
                 ("pipe", b"/bin/cat <input | /bin/cat | /bin/cat >out\n", raw),
                 ("capture", b'v=$(<text); printf %s "$v" >out\n', text),
                 ("external capture", b'v=$(/bin/cat text); printf %s "$v" >out\n', text),
-                ("read -N", f'/bin/cat text | {{ IFS= read -r -N {size} v; printf %s "$v"; /bin/cat; }} >out\n'.encode(), text + b"\n\n"),
+                ("read -N", f'/bin/cat text | {{ IFS= read -r -N {size} v || exit 1; printf "%s|" "$v"; /bin/cat; }} >out\n'.encode(), text + b"|\n\n"),
                 ("quoted heredoc", b"/bin/cat >out <<'END'\n" + document + b"END\n", document),
             ):
                 if args.case and name not in args.case:

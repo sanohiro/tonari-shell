@@ -593,3 +593,8 @@ When an interactive `exec ./missing-program 2>"$other_pty"` fails, the shell sti
 With the default comment prefix, Meta-# submits each physical line of a bracketed paste as a comment. Pasting two assignments on separate lines and pressing Meta-# leaves both variables unchanged. GNU Bash 5.3.20 with Readline comments the first line and executes the second assignment. Tonari applies the requested editing operation to the whole draft.
 
 ブラケットペーストした複数行で Meta-# を押すと、各行をコメントとして確定する。代入を2行貼った試験では、GNU Bash 5.3.20 は2行目を実行した。Tonari では次のプロンプトでも元の変数値を読める。[PTY regression](../tests/shell.py)
+
+
+A backslash followed by a physical newline inside double quotes continues a shell word. When both `foldgood` and a filename containing a newline after `fold` exist, completing `fold` plus that continuation and `go` selects `foldgood`. In the tested GNU Bash 5.3.20 session the filename helper retained the newline and selected the other file. Tonari keeps the original bytes when passing the input to a programmable completion callback. Vi replacement and case changes operate on whole grapheme clusters, including decomposed accents.
+
+二重引用符内でバックスラッシュに続く実改行は行継続になる。通常のファイル名補完と `complete -f` ではシェルで実行したときの単語に合わせ、補完関数には元の入力を渡す。vi 編集では結合文字を含む1書記素を置換・大文字小文字変換の単位とする。[Completion](../src/complete.rs) · [Vi editing](../src/editor/vi.rs)

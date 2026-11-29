@@ -2,6 +2,27 @@
 
 <a id="mapfile-destinations"></a>
 
+## Post-64 history, prefix expansion and editor measurements / 履歴・一時代入・編集の計測
+
+November 30, 2026. Native Apple M1, arm64 Darwin, shipping release builds and GNU Bash 5.3.20. Each shell opened the same script, signalled readiness, then read a start byte. The driver checks stdout, stderr, exit status and the history entry or caller state for each sample. It rotates the shell order, discards one warmup and reports elapsed milliseconds. Reproduce with `python3 tools/ci/post64.py BASE CANDIDATE BASH --runs 11`. [Driver](../tools/ci/post64.py)
+
+| Checked operation | Size | PR #64 median | First fix median | Bash median |
+| --- | ---: | ---: | ---: | ---: |
+| Fold a history entry | 2,048 blank lines | 1.563 | 0.857 | 0.793 |
+| Fold a history entry | 4,096 blank lines | 4.306 | 1.164 | 0.849 |
+| Fold a history entry | 8,192 blank lines | 17.272 | 1.910 | 1.036 |
+| Parse with history disabled | 8,192 blank lines | 0.634 | 0.636 | 0.878 |
+| Read the preceding scalar prefix | 2,000 calls | 2.811 | 3.139 | 9.732 |
+
+A separate 25-sample interleaved run compared the first working implementation with the optimization under the same conditions. Reading `a=$i v=$a f` changed from 2.959 to 2.386 ms median (p95 3.049 to 2.512 ms). GNU Bash took 9.333 ms median and 9.400 ms p95. Reading a single staged scalar can reuse its stored value without temporarily installing each variable. For a nameref write that promotes the prefix to an indexed array, medians were 7.434, 7.366 and 13.728 ms respectively. PR #64 changed the caller's array, which excludes that binary from the typed-array timing comparison.
+
+Apple M1 の配布設定でシェルの準備完了後から測った。8,192空行で履歴を整形する中央値は17.272 msから1.910 msになった。空行を1行ずつ処理するたびに次の単語まで走査していた実装を改め、各区間を一度だけ先読みする。一時配列対応の初回版では単純なスカラー読み出しも遅くなった。直前の一時値を直接読める経路を使い、同時比較の2,000回で2.959 msから2.386 msに短縮した。配列を変更する経路では関数内の値と呼び出し元の値を両方確認した。
+
+The earlier compatibility timings for last-argument editing, line undo and prefix-history arrows ran a shared alias dialogue. Use a fresh run of the corrected named operations for those rows. A reference-version difference is identified separately in matrix reports. Native PR measurements retain raw key-to-visible samples, including p95, p99 and maximum. [PR #65 measurements](https://github.com/sanohiro/tonari-shell/pull/65)
+
+従来の対話計測のうち、最後の引数の挿入、行の取り消し、履歴の前方一致の3項目は別の操作を測っていた。修正後は各項目の実際の操作を呼び、参照 Bash の版による差も明示する。両 OS の入力遅延は PR の実測結果に掲載する。
+
+
 ## Mapfile callbacks and directory stack writes / mapfile の書き込み先
 
 Apple M1, macOS 27.2.1, November 29, 2026. Times are median milliseconds from process start to exit for 12 samples per executable after one warmup, rotating order in an isolated C locale. Tonari used its distribution release profile. The first correct implementation of `mapfile -O` committed the temporary indexed array through the directory stack setter. The tuned bulk reader retained only rows corresponding to existing stack slots. With one saved directory and 32,000 rows this reduced the number of retained paths to one per call.

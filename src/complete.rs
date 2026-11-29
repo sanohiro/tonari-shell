@@ -107,6 +107,8 @@ impl Quoting {
     fn consume(&mut self, ch: char) -> WordChar {
         use Quoting::*;
         let (next, kind) = match (&*self, ch) {
+            (Escape, '\n') => (Unquoted, WordChar::Delimiter),
+            (DoubleEscape, '\n') => (Double, WordChar::Delimiter),
             (Escape, _) => (Unquoted, WordChar::Quoted),
             (DoubleEscape, _) => (Double, WordChar::Quoted),
             (Single, '\'') | (Double, '"') => (Unquoted, WordChar::Delimiter),
@@ -2168,6 +2170,26 @@ pub(crate) fn generated_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pathname_prefix_removes_only_active_line_continuations() {
+        for (raw, expected) in [
+            ("one\\\ntwo", "onetwo"),
+            ("\"one\\\ntwo", "onetwo"),
+            ("'one\\\ntwo", "one\\\ntwo"),
+            ("\"one\\\\\ntwo", "one\\\ntwo"),
+            ("\"one\\\\\\\ntwo", "one\\two"),
+        ] {
+            // At end of line the full scanner supplies the prefix. In the
+            // middle of a word the editor dequotes the prefix up to point.
+            let line = format!("cmd {raw}");
+            let context = Context::scan(&line, line.len()).unwrap();
+            assert_eq!(context.words[context.current], expected);
+            assert_eq!(dequote(raw), expected);
+            let callback = context.programmable(default_word_breaks(true), true);
+            assert_eq!(callback.words[callback.current], raw);
+        }
+    }
 
     #[test]
     fn completion_scanners_share_quoted_word_boundaries() {

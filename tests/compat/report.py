@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 PASS = {"match", "golden match"}
-CODES = {"intentional difference":"◎", "contract violation":"!", "match":"✓", "golden match":"G", "different":"Δ", "stderr differs":"E",
+CODES = {"reference version difference":"R", "intentional difference":"◎", "contract violation":"!", "match":"✓", "golden match":"G", "different":"Δ", "stderr differs":"E",
          "missing interface":"M", "missing default":"V", "interface only":"I", "index":"§",
          "mode unavailable":"P", "control inconclusive":"?", "fixture unavailable":"F",
          "not in reference":"N", "separate export-function probe":"↗", "timeout":"T",
@@ -114,7 +114,7 @@ def markdown(data):
              " · ".join(f"[{label} TSV]({label}.tsv)" for label in data) + " · [Environment](environment.json)", "",
              "Each cell gives the compatibility result and the median elapsed-time ratio (Tonari/Bash), whole run followed by already-started where applicable. Exact nanoseconds, p95, sample counts and witnesses are in each platform TSV. Bold ratios exceed 2/3 before rounding. An upward arrow marks Bash time or slower. Shared witnesses appear under each public name. Manual sections are index entries.",
              "", "各セルは互換判定と所要時間の中央値の比（Tonari/Bash）です。左が起動込み、右が起動後です。数値が一つなら起動込みのみです。太字は上限 2/3 を超えた値、↑ は Bash と同じか遅い値です。TSV にナノ秒単位の中央値・p95、サンプル数、検証内容を収録しました。同じ処理を参照する項目があり、マニュアルの節は索引として数えています。", "",
-             "✓ match / 一致 · ◎ verified Tonari contract / 意図した差 · ! Tonari contract violation / 仕様違反 · G GNU golden match · Δ difference / 動作差 · E stderr difference · M missing interface · V missing default · I interface only · P POSIX mode unavailable · F fixture unavailable · ? inconclusive · N absent from reference · T timeout · ↗ separate function-export probe · § manual index · × observation changed during timing · — outside this lane.", ""]
+             "✓ match / 一致 · ◎ verified Tonari contract / 意図した差 · ! Tonari contract violation / 仕様違反 · G GNU golden match · R reference version difference / 参照版による差 · Δ difference / 動作差 · E stderr difference · M missing interface · V missing default · I interface only · P POSIX mode unavailable · F fixture unavailable · ? inconclusive · N absent from reference · T timeout · ↗ separate function-export probe · § manual index · × observation changed during timing · — outside this lane.", ""]
     for group in sorted({g for g, _ in keys}):
         lines.extend([f"## {group}", "", "| Feature / 項目 | " + " | ".join(data) + " |",
                       "| --- | " + " | ".join("---" for _ in data) + " |"])

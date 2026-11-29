@@ -1,5 +1,12 @@
 # Engineering notes / 開発知見
 
+## Post-64 source audit / PR #64 後の全ソース監査
+
+The ledger identifies each tracked path at `3bc070c`, the source or data that was examined, and the limits of the evidence. For the editor fixes, a PTY test submits the next command and checks its actual output. For job display, each PID now obtains its command label from the parsed stage, preserving a quoted pipe and an escaped final ampersand. For prefix arithmetic, subsequent RHS operands and shell functions see the same indexed value. Check its absence in an actual child environment, then check the caller's value and attributes after success or an expansion error. [File ledger](source-audit-64.tsv) · [Regression tests](../tests/shell.py)
+
+台帳には基準コミットの追跡パスごとに、調べた実装・データと検証範囲を記した。編集の試験ではキー入力後に次のコマンドを実行して値を確認する。ジョブ表示では引用符内のパイプと末尾のアンパサンドを保存する。一時配列は後続の右辺・関数・外部プロセスでの見え方を確かめ、成功時と失敗時の親変数も検証する。
+
+
 ## Live mapfile destinations / mapfile の代入先
 
 An inert final `mapfile` can read through its existing input descriptor. Keep command-local descriptors available for restoration when the operation can reenter the evaluator, including a callback installing an EXIT trap. Check one spare descriptor, a failing second redirect and a successful final pipeline stage separately. [Runtime regressions](../tests/review_r3_runtime.py)

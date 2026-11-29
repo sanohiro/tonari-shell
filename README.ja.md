@@ -63,7 +63,7 @@ fi
 | 出力を `/dev/null` に向けて外部コマンドを48回起動、Linux x86-64 | 14.0 ms | 22.4 ms |
 | `pwd` の結果を通常ファイルに1,000回書き込み、Linux x86-64 | 68.7 ms | 65.0 ms |
 
-M1 では GNU Bash 5.3.20 と各61回比較し、Linux の2項目は同じネイティブランナーで測定しました。CI での配布用バイナリのサイズは macOS arm64 で 1.78 MB、Linux x86-64 で 2.47 MB です。[測定条件と結果](docs/benchmarks.md#runtime-audit-v2) · [M1 での起動計測](https://github.com/sanohiro/tonari-shell/pull/18)
+M1 では GNU Bash 5.3.20 と各61回比較し、Linux の2項目は同じネイティブランナーで測定しました。この計測当時の CI ビルドは macOS arm64 で 1.78 MB、Linux x86-64 で 2.47 MB でした。その後の計測は[配布サイズの記録](docs/distribution-size.ja.md)にあります。[測定条件と結果](docs/benchmarks.md#runtime-audit-v2) · [M1 での起動計測](https://github.com/sanohiro/tonari-shell/pull/18)
 
 Debian・Ubuntu・macOS 上で GNU Bash と比較しています。シェル構文の文字コードは UTF-8 です。パイプやリダイレクトにはバイナリデータも流せます。スクリプトや対話操作で Bash と挙動が違う箇所は、入力例と一緒に公開しています。[Bash 互換性の検証](docs/compatibility.md) · [意図して違いを残した挙動](docs/compatibility.md#intentional-differences)
 

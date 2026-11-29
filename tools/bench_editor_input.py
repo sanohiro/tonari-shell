@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 
+from bench_io import expect_line, sample_process
 from bench_history import PROMPT, read_until, terminal
 
 
@@ -80,12 +81,11 @@ def sample(shell, home, name, packet, expected):
 
 
 def scan_sample(binary, folder, query):
-    with subprocess.Popen([binary, "--complete", folder, query.decode()],
+    with sample_process([binary, "--complete", folder, query.decode()],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as control:
-        if control.stdout.readline() != b"ready\n":
-            raise ValueError("scan control failed to start")
+        expect_line(control.stdout, b"ready\n")
         start = time.perf_counter_ns()
-        out = control.communicate(b"\n")[0]
+        out = control.communicate(b"\n", timeout=90)[0]
         spent = (time.perf_counter_ns() - start) / 1e6
         if out != query + FLAG + b"\n" or control.returncode:
             raise ValueError("scan control found different candidates")

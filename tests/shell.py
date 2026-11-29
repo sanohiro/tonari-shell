@@ -75,13 +75,21 @@ f() {
             source = 'a=2; declare -n r=a; f(){ echo "$a:$v:$w"; }; a=4 v=$(('+lhs+'++)) w=$a f; echo "$a"'
             run = self.command(TONARI, source)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, result + b'\n2\n', b''))
-        source = r'''export a=old; declare -n r=a
+        for target in ('a[2]', 'r[2]'):
+            source = """export a=old; declare -n r=a
 trap 'declare -p a; echo "unrelated=$q"' EXIT
-a=4 v=$((q=6,r[2]=7,1/0)) /usr/bin/env'''
-        run = self.command(TONARI, source)
-        self.assertNotEqual(run.returncode, 0)
-        self.assertEqual(run.stdout, b'declare -x a="old"\nunrelated=6\n')
-        self.assertIn(b'division by 0', run.stderr)
+a=4 v=$((q=6,TARGET=7,1/0)) /usr/bin/env""".replace("TARGET", target)
+            run = self.command(TONARI, source)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertEqual(run.stdout, b'declare -x a="old"\nunrelated=6\n')
+            self.assertIn(b'division by 0', run.stderr)
+
+            source = """export a=old; declare -n r=a
+f() { echo "$1|$a|${a[2]}|$v"; return 7; }
+a=4 v=$((TARGET=7)) f "$a"; echo "$?"; declare -p a""".replace("TARGET", target)
+            run = self.command(TONARI, source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b'old|4|7|7\n7\ndeclare -x a="old"\n', b''))
         for expr in ('a[2]=7', 'r[2]=7', 'r++'):
             source = ('declare -n r=a; a=4 v=$((' + expr + ')) /usr/bin/env; '
                       'printf "after=%s\\n" "$a"')

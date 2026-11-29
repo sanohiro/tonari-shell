@@ -4,7 +4,7 @@ from pathlib import Path
 
 from cases import BUILTINS
 from options import flags, FLAG_SCRIPTS, SET_FLAGS
-from terminal import audit_prompts, dialogue
+from terminal import audit_prompts, dialogue, dialogue_field
 
 # These are cross-references, not extra successful tests. Every source @node
 # is retained, including explanatory sections and release-build appendices.
@@ -43,13 +43,7 @@ def audit_dialogues(a):
         with tempfile.TemporaryDirectory(dir=a.root) as temp:
             pair = [dialogue(sh, Path(temp), key) for sh in a.shells]
         for idx, name in enumerate(names):
-            left, right = pair
-            if key in ("completion","READLINE","COLUMNS"):
-                def part(v):
-                    if v == b"no capture": return v
-                    fields = v.split(b"," if key == "COLUMNS" else b"\0")
-                    return b"\0".join(fields[idx:]) if name == "COMP_WORDS" else (fields[idx] if idx<len(fields) else b"no field")
-                left,right = part(left),part(right)
+            left, right = (dialogue_field(value, key, idx, name) for value in pair)
             expected = {"read -p": b"asked", "read -s": b"secret", "read -e": b"Xtail",
                         "read -E": b"Xtail", "read -i": b"Xinitialtail", "FIGNORE": b"audit-a.txt",
                         "PROMPT_DIRTRIM": b"trimmed", "PS0": b"active", "PS2": b"MORE>", "TMOUT": b"expired",

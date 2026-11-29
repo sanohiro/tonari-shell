@@ -98,7 +98,14 @@ fn replace_chars(
         };
         c.encode_utf8(&mut [0; 4]).repeat(count)
     };
-    undo.replace(text, start..end, &replacement, end);
+    // Readline groups a counted r into one undo. Restoring the first
+    // replaced character is the final step and leaves point just after it.
+    let restored_cursor = if action == Action::ViReplaceChar {
+        next(text, start)
+    } else {
+        end
+    };
+    undo.replace(text, start..end, &replacement, restored_cursor);
     let after = start + replacement.len();
     *cursor = if action == Action::ViReplaceChar || after == text.len() {
         previous(text, after)
@@ -278,5 +285,32 @@ impl State {
             session.bindings.map = Keymap::Insert;
         }
         Some(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counted_replace_and_undo_use_grapheme_positions() {
+        let mut text = String::from("e\u{301}b\u{301}c");
+        let mut cursor = 0;
+        let mut undo = Undo::default();
+        replace_chars(
+            &mut text,
+            &mut cursor,
+            2,
+            Action::ViReplaceChar,
+            Some('X'),
+            &Session::default(),
+            &mut undo,
+        );
+        assert_eq!((text.as_str(), cursor), ("XXc", 1));
+        undo.apply(&mut text, &mut cursor);
+        assert_eq!(
+            (text.as_str(), cursor),
+            ("e\u{301}b\u{301}c", "e\u{301}".len())
+        );
     }
 }

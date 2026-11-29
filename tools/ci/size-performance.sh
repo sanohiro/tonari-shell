@@ -69,10 +69,20 @@ export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
 # Measure a complete launch and verify initialization of the distributed nvm script.
 # A cached copy can also be supplied for offline runners.
 nvm=${BENCH_NVM_SCRIPT:-$out/nvm.sh}
-if [[ ! -f $nvm && -z ${BENCH_NVM_SCRIPT:-} ]]; then
-  curl --retry 3 -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.5/nvm.sh -o "$nvm"
+expected=cd6f374433a22ec01919a834cf59d03e0ba07c226bed460a50ef5eecc38c39ef
+valid_nvm() {
+  [[ -f $1 ]] && [[ $(shasum -a 256 < "$1") == "$expected "* ]]
+}
+if ! valid_nvm "$nvm"; then
+  if [[ -n ${BENCH_NVM_SCRIPT:-} ]]; then
+    echo "Supplied nvm script does not match v0.40.5" >&2
+    exit 1
+  fi
+  download=$(mktemp "$out/.nvm.XXXXXXXX")
+  trap 'rm -f "$download"' EXIT
+  curl --retry 3 -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.5/nvm.sh -o "$download"
+  valid_nvm "$download"
+  mv -f "$download" "$nvm"
 fi
-digest=$(shasum -a 256 < "$nvm")
-[[ ${digest%% *} == cd6f374433a22ec01919a834cf59d03e0ba07c226bed460a50ef5eecc38c39ef ]]
 "$python" tools/bench.py "$after" --compare-tonari Previous "$before" --bash "$reference" \
   --case nvm --nvm-script "$nvm" --runs "$runs" > "$out/nvm.txt"

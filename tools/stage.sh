@@ -33,5 +33,10 @@ cp "$binary" "$tmp"
 chmod 755 "$tmp"
 mv -f "$tmp" "$lib/bash"
 if [ ! -L "$bin/tonari" ]; then
-    ln -s "$link" "$bin/tonari"
+    # Concurrent first installs can publish the same link after the check.
+    ln -s "$link" "$bin/tonari" 2>/dev/null ||
+        [ "$(readlink "$bin/tonari")" = "$link" ] || {
+            echo "could not install $bin/tonari" >&2
+            exit 1
+        }
 fi
