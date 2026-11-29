@@ -316,7 +316,10 @@ pub(super) fn append_expansion(
     let start = fields.len();
     append(paths, fields, collation);
     let paths = &mut fields[start..];
-    if let Some(make_key) = glob_sort_key(key) {
+    if !matches!(key, "" | "name") {
+        let Some(make_key) = glob_sort_key(key) else {
+            return;
+        };
         paths.sort_by_cached_key(|p| make_key(p));
     }
     if reverse {
