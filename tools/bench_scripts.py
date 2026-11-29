@@ -1,6 +1,7 @@
 """Compare complete script launches and sourcing the same files after shell startup."""
 
 import argparse
+import os
 from pathlib import Path
 import random
 import select
@@ -300,6 +301,15 @@ echo "$i"
     "dirs-list": listing_loop("dirs -v", 200),
     "function-list": listing_loop("declare -f", 50),
     "export-function-list": listing_loop("export -fp", 50),
+    "job-marker-query": ("""
+exec 8<>child-gate || exit 1
+(IFS= read -r token <&8; exit 13) & child=$!
+for ((i=0;i<1200;i++)); do jobs -p %+ %- >/dev/null || break; done
+listed=$(jobs -p %+)
+printf 'go\\n' >&8
+wait "$child"; status=$?
+[[ $listed == "$child" ]] && echo "$i $status"
+""", "1200 13"),
     "trap-list": listing_loop("trap -p", 200),
     "trap-list-named": listing_loop("trap -p HUP USR1 USR2", 200),
     "shopt-list": eval_loop("shopt -p >/dev/null || exit 1", "echo ok", "ok", count=200),
@@ -867,6 +877,8 @@ def main():
         shells.append(("Previous", args.previous.resolve()))
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
+        if not args.case or "job-marker-query" in args.case:
+            os.mkfifo(home / "child-gate")
         env = {"HOME": temp, "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
         if not args.case or "r7-control-source" in args.case:
             (home / "small.sh").write_text("v=ok\n")
