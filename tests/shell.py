@@ -8490,6 +8490,7 @@ trap change_history USR1
         self.assertEqual((self.cwd / "result").read_text(), word + "END😺!")
 
     def test_overwrite_keeps_suffix_after_committed_grapheme(self):
+        (self.cwd / ".inputrc").write_text('"\\e[2~": overwrite-mode\n')
         for cluster in ("👩‍💻", "か\u3099"):
             with self.subTest(cluster=cluster):
                 fd = self.terminal_session(editing=True)
