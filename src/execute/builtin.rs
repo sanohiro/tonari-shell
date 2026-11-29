@@ -861,7 +861,7 @@ pub(super) fn redirect_failure(cmd: &PreparedCommand, session: &Session) -> Flow
 pub(super) fn can_install_trap(builtin: Builtin, cmd: &PreparedCommand) -> bool {
     matches!(
         builtin,
-        Builtin::Trap | Builtin::Function | Builtin::Eval | Builtin::Source
+        Builtin::Trap | Builtin::Function | Builtin::Eval | Builtin::Source | Builtin::Mapfile
     ) || matches!(builtin, Builtin::Compound)
         && !matches!(
             cmd.compound.as_deref(),

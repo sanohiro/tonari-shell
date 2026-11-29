@@ -106,6 +106,15 @@ class Runtime(unittest.TestCase):
         reference = subprocess.check_output([SHELL, "--version"], cwd=self.cwd, env=self.env).startswith(b"GNU bash")
         for mode, argv in [("normal", [SHELL]), ("--posix", [SHELL, "--posix"]), ("sh", [sh])]:
             stage_file = mode == "normal" or reference
+            callback = "cb(){ echo row; trap 'echo closed' EXIT; }; "
+            for reader, suffix, stage in [("mapfile", "", False), ("readarray", " | cat", True)]:
+                with self.subTest(mode=mode, reader=reader, suffix=suffix):
+                    result = subprocess.run([*argv, "-c", callback + reader + " -tc1 -C cb dst >out <<<one" + suffix],
+                                            cwd=self.cwd, env=self.env, capture_output=True, timeout=4)
+                    in_file = stage and stage_file
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, b"" if in_file else b"closed\n", b""))
+                    self.assertEqual((self.cwd / "out").read_bytes(), b"row\nclosed\n" if in_file else b"row\n")
             for source, in_file in [
                 ("trap 'echo closed' EXIT >out & wait $!", stage_file),
                 ("target=out; trap 'echo closed' EXIT >\"$target\" | cat", stage_file),
