@@ -2,6 +2,10 @@
 
 ## Reducing generated code / 生成される機械語を減らす
 
+For a profile-guided build, keep the profile with the measurement. Replaying the saved counts holds the compiler input fixed when comparing binaries. Include shell operations outside the training script when choosing a profile. A Linux candidate improved function calls yet made global literal replacement take 7.05 ms, up from 5.88 ms. The ordinary source benchmark also exposed a slowdown in a smaller build that a short execution-only workload had missed. [Native size and speed trials](distribution-size.md#second-size-pass-against-9ffe929)
+
+実行回数を使って最適化した配布ビルドでは、計測に使ったプロファイルも保存する。同じ入力で再ビルドでき、実装変更の影響を切り分けられる。採用前には学習スクリプトに含まれない操作も測る。Linux では関数が速くなった試作でも、文字列内の全置換は 5.88 → 7.05 ms になった。小さな実行ループだけで見えなかった構文解析の後退は、設定ファイルを繰り返し読み込む試験でわかった。[配布サイズと速度の比較](distribution-size.ja.md)
+
 Sharing the scanner while retaining the parsed result removed duplicated code from compound input. The file reader still owns unread footer bytes through execution. A group that changes verbose mode and reads through a duplicate descriptor tests both the language boundary and the kernel offset. Map each candidate back to an ordinary distribution build and measure it alone. Alignment and LTO can change both the file delta and the cost of a hot loop. [Native trial results](distribution-size.md)
 
 複合コマンドの入力走査を共有しても、解析済みの構文木と、グループ実行後に読む入力はそれぞれの読み手が保持する。末尾コメント、実行中の `set -v`、同じファイルを指す別 FD を組み合わせると、読み飛ばしと余分な再解析の両方を検出できる。リンクマップで見つけた重複は、候補ひとつだけを変えた配布ビルドで効果を検証する。[ネイティブでの試作結果](distribution-size.ja.md)
