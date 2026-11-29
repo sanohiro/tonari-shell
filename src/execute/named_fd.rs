@@ -191,18 +191,32 @@ impl Scope {
         run: impl FnOnce(&mut Session) -> io::Result<(Flow, bool)>,
     ) -> io::Result<Flow> {
         let old_input = session.stdin_redirected;
+        // A terminating GNU stage can list an EXIT action inherited from word
+        // expansion. Only an action installed in this stage runs on its exit.
+        let inherited_exit = if self.permanent {
+            session.traps.exit_command().cloned()
+        } else {
+            None
+        };
         let applied = self.install(redirects, session, status, self.isolated, captured);
         if let Some((flow, line)) = applied {
             if self.permanent && matches!(flow, Flow::Continue(_)) {
                 // GNU ends this stage on a failed open or dup before executing
                 // the command or its EXIT action. Explicit exits retain it.
                 session.traps.discard_exit();
+            } else {
+                session
+                    .traps
+                    .discard_inherited_exit(inherited_exit.as_ref());
             }
             session.stdin_redirected = old_input;
             self.finish(session, false)?;
             return Ok(on_failure(session, flow, line));
         }
         let result = run(session);
+        session
+            .traps
+            .discard_inherited_exit(inherited_exit.as_ref());
         let committed = matches!(result, Ok((_, true)));
         if !committed {
             session.stdin_redirected = old_input;

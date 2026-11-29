@@ -543,6 +543,20 @@ impl Traps {
             .is_some_and(|e| !e.command.is_empty())
     }
 
+    pub(crate) fn exit_command(&self) -> Option<&std::rc::Rc<str>> {
+        self.entries.get(0).map(|entry| &entry.command)
+    }
+
+    pub(crate) fn discard_inherited_exit(&mut self, inherited: Option<&std::rc::Rc<str>>) {
+        if let Some(old) = inherited
+            && self
+                .exit_command()
+                .is_some_and(|current| std::rc::Rc::ptr_eq(old, current))
+        {
+            self.discard_exit();
+        }
+    }
+
     // Bash runs EXIT cleanup on asynchronous termination before restoring the
     // default action and delivering the original signal to itself.
     pub(crate) fn discard_exit(&mut self) {

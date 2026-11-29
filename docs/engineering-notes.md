@@ -6,6 +6,10 @@ An inert final `mapfile` can read through its existing input descriptor. Keep co
 
 最後の `mapfile` がシェルを再び呼び出さずに一括読み込みできる場合、元の入力 FD をそのまま使える。コールバックが終了トラップを登録する場合にはリダイレクトの復元先も必要になる。空き FD が1個の起動、2番目のリダイレクトでの失敗、正常に終わるパイプをそれぞれ確認する。
 
+In a terminating GNU pipeline stage with named redirections, an EXIT action installed while expanding command arguments can still appear in `trap -p`. Only a fresh installation during redirection or command execution runs on exit. Reinstalling identical text counts. Check both the exit marker and the file reached through the allocated descriptor, on success and on fatal operand expansion. [Runtime witness](../tests/review_r3_runtime.py)
+
+GNU モードで終了するパイプ段では、引数展開中に登録した EXIT トラップが `trap -p` に表示されても、名前付き FD のリダイレクトやコマンド実行中に登録したものだけが終了時に動く。同じ本文の再登録も区別する。正常終了とリダイレクト先の展開エラーの両方で、トラップの実行記録と FD が指すファイルの内容を確認する。
+
 November 29, 2026. GNU Bash 5.3.20 looks up the original array operand again after a callback. With `declare -n r=a`, a callback that runs `declare -gn r=b` sends that record to `b`. Records written before the callback stay in `a`. For `DIRSTACK`, each writable index refers to an existing directory saved by `pushd`. Check both the variable and `dirs -p`, including after a bounded read and after unsetting the special binding. The bulk reader validates all records and retains only paths with existing slots. A partial input error still commits those paths. [State regressions](../tests/review_r3_state.py) · [Native measurements](benchmarks.md#mapfile-destinations)
 
 2026年11月29日。コールバックが名前参照を書き換えた場合は、元の引数名から代入先を引き直す。すでに書いた要素は以前の配列に残る。`DIRSTACK` の変更は変数の表示と `dirs -p` の両方で確認する。一括読み込みでは、スタックに存在する位置の入力だけを保持する。範囲外の行も検証し、不正な UTF-8 で終了した場合は、それまでに読み込んだ有効な位置を更新する。

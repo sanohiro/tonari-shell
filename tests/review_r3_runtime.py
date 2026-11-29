@@ -215,6 +215,21 @@ check(){ echo ran >events; { echo ordinary >&8; } 2>/dev/null || :; { echo named
         self.assertEqual(self.run_shell(source), (0, b"", b""))
         self.assertEqual((self.cwd / "side").read_bytes(), b"done\n")
 
+    def test_stage_exit_trap_installation(self):
+        for operand, code in [('echo "${missing?stop}"', 127), ("echo out", 0)]:
+            for install, expected in [("", b""), ("trap earlier EXIT;", b"earlier\n"),
+                                      ("trap later EXIT;", b"later\n")]:
+                with self.subTest(operand=operand, install=install):
+                    events = self.cwd / "events"
+                    events.write_bytes(b"")
+                    source = """shopt -s varredir_close
+earlier(){ echo earlier >>events; echo earlier >&"$side"; }
+later(){ echo later >>events; echo later >&"$side"; }
+: | : "${ trap earlier EXIT; }" {side}>side >"${ """ + install + " " + operand + '; }"'
+                    self.assertEqual(self.run_shell(source)[0], code)
+                    self.assertEqual(events.read_bytes(), expected)
+                    self.assertEqual((self.cwd / "side").read_bytes(), expected)
+
     def test_compound_redirect_failure(self):
         proc = self.run_shell('false | true; ! { echo hidden; } >absent/out; echo "$?/${PIPESTATUS[*]}"')
         self.assertEqual(proc[:2], (0, b"1/1 0\n"))
