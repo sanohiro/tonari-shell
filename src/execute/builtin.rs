@@ -1086,12 +1086,8 @@ fn run_redirected_builtin(
     }
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();
-    let stage_exit = final_command
-        && !session.posix
-        && !session.parenthesized_subshell
-        && (session.pipeline_subshell
-            || cmd.environment == external::ChildEnvironment::AsyncCommand);
-    if !stage_exit && (!final_command || can_install_trap(builtin, cmd) || session.traps.catches(0))
+    if !stage_owns_redirects(cmd, session, final_command)
+        && (!final_command || can_install_trap(builtin, cmd) || session.traps.catches(0))
     {
         for action in actions {
             if action.same_fd() {

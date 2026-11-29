@@ -115,6 +115,25 @@ class Runtime(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout, result.stderr),
                                      (0, b"" if in_file else b"closed\n", b""))
                     self.assertEqual((self.cwd / "out").read_bytes(), b"row\nclosed\n" if in_file else b"row\n")
+            named_callback = """shopt -s varredir_close
+cb(){ echo row; trap 'echo closed; { echo open >&"$side"; } 2>/dev/null || :' EXIT; }
+"""
+            reader = "mapfile -tc1 -C cb dst >out {side}>side"
+            for source, retained, prior_stdout in [
+                (f"printf one | {reader}", stage_file, b""),
+                (f"{reader} <<<one & wait $!", stage_file, b""),
+                (f"{reader} <<<one", False, b""),
+                (f"printf one | {{ {reader}; echo next; }}", False, b"next\n"),
+                (f"({reader} <<<one) | cat", False, b""),
+                ("(mapfile -tc1 -C cb dst <<<one) >out {side}>side | cat", True, b""),
+            ]:
+                with self.subTest(mode=mode, source=source):
+                    result = subprocess.run([*argv, "-c", named_callback + source], cwd=self.cwd,
+                                            env=self.env, capture_output=True, timeout=4)
+                    self.assertEqual((result.returncode, result.stderr), (0, b""))
+                    self.assertEqual(result.stdout, prior_stdout + (b"" if retained else b"closed\n"))
+                    self.assertEqual((self.cwd / "out").read_bytes(), b"row\nclosed\n" if retained else b"row\n")
+                    self.assertEqual((self.cwd / "side").read_bytes(), b"open\n" if retained else b"")
             for source, in_file in [
                 ("trap 'echo closed' EXIT >out & wait $!", stage_file),
                 ("target=out; trap 'echo closed' EXIT >\"$target\" | cat", stage_file),
