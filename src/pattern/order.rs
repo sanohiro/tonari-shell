@@ -151,12 +151,8 @@ fn sort_large(
         return;
     }
     let (left, right) = indices.split_at_mut(indices.len() / 2);
-    // The enclosing glob keeps this locale alive until the worker joins.
-    let locale = unsafe { libc::uselocale(std::ptr::null_mut()) } as usize;
     let joined = std::thread::scope(|scope| {
         let worker = std::thread::Builder::new().spawn_scoped(scope, || {
-            // POSIX thread locales do not propagate to newly created threads.
-            let _locale = super::LocaleGuard::enter(locale as libc::locale_t);
             sort_large(left, compare, workers / 2);
         });
         sort_large(right, compare, workers / 2);
@@ -190,10 +186,21 @@ fn sort_large(
 fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
     use std::ffi::CStr;
     unsafe extern "C" {
-        fn wcscoll(a: *const libc::wchar_t, b: *const libc::wchar_t) -> libc::c_int;
+        fn wcscoll_l(
+            a: *const libc::wchar_t,
+            b: *const libc::wchar_t,
+            locale: libc::locale_t,
+        ) -> libc::c_int;
     }
     let codeset = unsafe { libc::nl_langinfo(libc::CODESET) };
     if codeset.is_null() || unsafe { CStr::from_ptr(codeset) }.to_bytes() != b"UTF-8" {
+        return false;
+    }
+    // The glob owns this locale until all workers have joined. Pass it
+    // explicitly so every comparison uses the same LC_COLLATE without a
+    // thread-local lookup. Leave the global-locale sentinel to strcoll.
+    let locale = unsafe { libc::uselocale(std::ptr::null_mut()) } as usize;
+    if locale == 0 || locale == usize::MAX {
         return false;
     }
     // Darwin strcoll converts both operands to wide strings before wcscoll.
@@ -210,7 +217,13 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
     }
     // Use one comparator type for the serial sort and each worker.
     let compare = &|&i: &usize, &j: &usize| {
-        let order = unsafe { wcscoll(wide[offsets[i]..].as_ptr(), wide[offsets[j]..].as_ptr()) };
+        let order = unsafe {
+            wcscoll_l(
+                wide[offsets[i]..].as_ptr(),
+                wide[offsets[j]..].as_ptr(),
+                locale as libc::locale_t,
+            )
+        };
         order.cmp(&0).then_with(|| paths[i].cmp(&paths[j]))
     };
     // Locale order often has long sorted runs in byte order (e.g. numbered
