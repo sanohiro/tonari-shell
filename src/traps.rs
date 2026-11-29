@@ -178,6 +178,10 @@ pub(crate) fn child_event(pid: libc::pid_t, flags: i32) -> io::Result<Option<Chi
 const DEBUG: i32 = i32::MAX - 2;
 const ERR: i32 = i32::MAX - 1;
 const RETURN: i32 = i32::MAX;
+const OBSERVE_DEBUG: u8 = 1;
+const OBSERVE_ERR: u8 = 2;
+const OBSERVE_RETURN: u8 = 4;
+const OBSERVE_SIGNAL: u8 = 8;
 pub(crate) const PSEUDO_SIGNALS: [&str; 3] = ["DEBUG", "ERR", "RETURN"];
 pub(crate) fn listed_number(name: &str) -> Option<i32> {
     let signal = trap_number(name)?;
@@ -219,7 +223,7 @@ pub struct Traps {
     inherited_listing: Option<std::rc::Rc<BTreeMap<i32, Entry>>>,
     notification_watch: Option<bool>,
     notification_generation: usize,
-    command_observer: bool,
+    command_observers: u8,
     running: u64,
     handling_debug: bool,
     handling_error: bool,
@@ -408,14 +412,22 @@ impl Traps {
     // inert builtin. Termination and pending actions are dispatched at command
     // boundaries. Keep real children when SIGCHLD or tracing is observable.
     pub(crate) fn observes_commands(&self) -> bool {
-        self.in_action() || self.command_observer
+        self.in_action() || self.command_observers != 0
     }
 
     fn refresh_command_observer(&mut self) {
-        self.command_observer = self
-            .entries
-            .iter()
-            .any(|(&sig, action)| sig != 0 && !action.command.is_empty());
+        self.command_observers = self.entries.iter().fold(0, |mask, (&sig, action)| {
+            if action.command.is_empty() {
+                return mask;
+            }
+            mask | match sig {
+                0 => 0,
+                DEBUG => OBSERVE_DEBUG,
+                ERR => OBSERVE_ERR,
+                RETURN => OBSERVE_RETURN,
+                _ => OBSERVE_SIGNAL,
+            }
+        });
     }
 
     pub(crate) fn can_replace_shell(&self) -> bool {
@@ -661,11 +673,13 @@ impl Traps {
         self.restore(DEBUG, saved);
     }
     pub fn return_handler(&self) -> bool {
-        !self.handling_return && !self.handling_debug && self.catches(RETURN)
+        !self.handling_return
+            && !self.handling_debug
+            && self.command_observers & OBSERVE_RETURN != 0
     }
 
     pub fn debug_handler(&self) -> bool {
-        !self.handling_debug && self.catches(DEBUG)
+        !self.handling_debug && self.command_observers & OBSERVE_DEBUG != 0
     }
 
     pub fn enter_function(
@@ -690,7 +704,7 @@ impl Traps {
     }
 
     pub fn error_handler(&self) -> bool {
-        self.catches(ERR) && !self.handling_error
+        self.command_observers & OBSERVE_ERR != 0 && !self.handling_error
     }
 
     pub fn after_fork(&mut self, errtrace: bool, functrace: bool) {
