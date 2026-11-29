@@ -498,6 +498,7 @@ pub struct Session {
     pub readonly_functions: std::collections::BTreeSet<String>,
     pub(crate) functions: functions::FunctionTable,
     locals: Vec<Bindings>,
+    spare_scope_variables: HashMap<String, Option<Variable>>,
 }
 
 #[derive(Clone, Default)]
@@ -1848,18 +1849,24 @@ impl Session {
         saved
     }
 
-    pub fn restore(&mut self, bindings: Bindings) {
+    pub fn restore(&mut self, mut bindings: Bindings) {
         if let Some(offset) = bindings.opt_offset {
             self.opt_offset = offset;
         }
         // Restore the entire scope before resolving a setting. Its nameref
         // target can be another local in this same frame.
         let mut changed = Vec::new();
-        for (name, original) in bindings.variables {
+        for (name, original) in bindings.variables.drain() {
             if !Self::ordinary_assignment(&name) {
                 changed.push(name.clone());
             }
             self.restore_binding(name, original);
+        }
+        // Small function scopes recur in loops. Keep one cleared table for
+        // the next scope without retaining a large function's allocation.
+        let capacity = bindings.variables.capacity();
+        if capacity <= 32 && capacity > self.spare_scope_variables.capacity() {
+            self.spare_scope_variables = bindings.variables;
         }
         // Both spellings of IGNOREEOF can leave scope together.
         changed.sort_unstable();
@@ -2020,6 +2027,9 @@ impl Session {
     pub fn enter_scope(&mut self, bindings: &mut Bindings, temporary: bool) {
         let mut scope = std::mem::take(bindings);
         scope.temporary = temporary;
+        if scope.variables.capacity() == 0 {
+            std::mem::swap(&mut scope.variables, &mut self.spare_scope_variables);
+        }
         self.locals.push(scope);
     }
 
