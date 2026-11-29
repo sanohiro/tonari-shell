@@ -2788,6 +2788,41 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
             run = self.command(shell, "shopt -s expand_aliases\nalias skip=''\n" + '. "$1"', "sh", path)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"CHANGED\n", b""))
 
+    def test_large_group_reads_footer_with_current_options(self):
+        path = self.cwd / "commands"
+        for pad in (34 * 1024, 132 * 1024):
+            source = "{\n#" + "x" * pad + "\nset -v\nfalse\n}\n# footer\n\n"
+            path.write_text(source)
+            for shell in self.shells_for():
+                entries = [[path], ["-c", '. "$1"', "sh", path]]
+                if pad < 128 * 1024:
+                    entries.append(["-c", source])
+                for args in entries:
+                    with self.subTest(shell=shell, pad=pad, mode=args[0]):
+                        run = subprocess.run([shell, *args], env=self.env, capture_output=True)
+                        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                         (1, b"", b"# footer\n\n"))
+
+    def test_large_file_group_continues_at_the_next_physical_line(self):
+        path = self.cwd / "commands"
+        source = ("{\n#" + "x" * (132 * 1024)
+                  + '\nprintf "%s\\n" \'echo line-"$LINENO"\' >>"$0"\n'
+                  + "set -v\nfalse\n}\n# footer\n\n")
+        for shell in self.shells_for():
+            path.write_text(source)
+            run = subprocess.run([shell, path], env=self.env, capture_output=True)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b"line-9\n", b'# footer\n\necho line-"$LINENO"\n'))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin /dev/fd shares the file offset")
+    def test_large_sourced_group_preserves_shared_fd_read_ahead(self):
+        path = self.cwd / "commands"
+        path.write_text("{\n#" + "x" * (132 * 1024)
+                        + '\nIFS= read -r line <&9; echo "<$line>"\n}\n# footer\n')
+        for shell in self.shells_for():
+            run = self.command(shell, 'exec 9<"$1"; . /dev/fd/9', "sh", path)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"<>\n", b""))
+
     def test_case_lookahead_preserves_alias_and_line_number(self):
         script = self.cwd / "case.sh"
         source = ("shopt -s expand_aliases\ncase x in\nx) : <<'BODY'\n"

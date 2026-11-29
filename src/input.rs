@@ -151,13 +151,22 @@ pub fn file_script(
     }
     if let Some(meta) = &metadata
         && (session.source_depth != 0 || !session.history_enabled)
-        && let Some((program, next_line)) = file_group(session, &file, meta)
+        && let Some((program, end, next_line)) = file_group(session, &file, meta)
     {
         let mut file = match PrivateFile::new(file) {
             Ok(file) => file,
             Err(e) => return error(e, 1),
         };
-        if let Err(e) = file.seek(io::SeekFrom::Start(meta.len())) {
+        if let Err(e) = file.seek(io::SeekFrom::Start(end)) {
+            return error(e, 1);
+        }
+        // A whole-file read advances any duplicate descriptor to EOF before
+        // execution. Keep the unread footer in the reader across the group.
+        let footer = (meta.len() - end) as usize;
+        let mut reader = BufReader::with_capacity(footer.max(8192), file);
+        if footer != 0
+            && let Err(e) = reader.fill_buf()
+        {
             return error(e, 1);
         }
         let flow = if check {
@@ -171,17 +180,12 @@ pub fn file_script(
             }
         };
         if let Flow::Continue(code) = flow
-            && !session.onecmd
-            && file
-                .metadata()
-                .is_ok_and(|current| current.len() > meta.len())
+            && !(session.onecmd && session.source_depth == 0 && session.function_depth == 0)
+            && (end < meta.len() || reader.get_ref().metadata().is_ok_and(|m| m.len() > end))
         {
-            if let Err(e) = file.seek(io::SeekFrom::Start(meta.len())) {
-                return error(e, 1);
-            }
             return run(
                 session,
-                BufReader::new(file),
+                reader,
                 false,
                 false,
                 None,
@@ -858,26 +862,34 @@ pub fn text(
     eval_line: Option<usize>,
 ) -> Flow {
     let _reader = enter_string_reader();
-    let first_line = eval_line.unwrap_or(1);
+    let mut first_line = eval_line.unwrap_or(1);
+    let mut source = source;
+    let mut state = ScriptState::new(status);
     if !session.verbose
         && !session.history_enabled
         && !session.histexpand
-        && let Some(program) = whole_group(session, source, first_line)
+        && let Some((program, end)) = whole_group(session, source, first_line)
     {
+        let last = end == source.len();
         if tail && session.command_string {
-            session.command_string_at_end = true;
+            session.command_string_at_end = last;
         }
-        return if check {
+        let flow = if check {
             Flow::Continue(0)
         } else {
-            let result = execute_program(session, program, status, tail);
+            let result = execute_program(session, program, status, tail && last);
             session.command_number += usize::from(tail && !session.interactive);
             result.finish_input_unit()
         };
+        match flow {
+            Flow::Continue(code) if !last => state.record(code),
+            other => return other,
+        }
+        first_line += memchr::memchr_iter(b'\n', &source.as_bytes()[..end]).count();
+        source = &source[end..];
     }
     let mut start = 0;
     let mut end = 0;
-    let mut state = ScriptState::new(status);
     let mut base_line = first_line;
     let mut line_number = first_line - 1;
     // Successful lookahead consumes a command. Across misses, allow one

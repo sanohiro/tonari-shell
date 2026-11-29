@@ -20,13 +20,22 @@ pub(super) fn whole_group(
     session: &Session,
     text: &str,
     first_line: usize,
-) -> Option<Vec<parser::Statement>> {
+) -> Option<(Vec<parser::Statement>, usize)> {
     if session.verbose || text.len() < GROUP_MIN_BYTES || !starts_group(text.as_bytes()) {
         return None;
     }
-    let program = parser::compound_source(text, session, first_line).ok()?;
+    // Comments and blank lines after the group are separate reads. Keep them
+    // in the ordinary reader so changes to verbose mode and history take effect.
+    let mut end = text.len();
+    for line in text.split_inclusive('\n').rev() {
+        if !super::blank_or_comment(line, session) {
+            break;
+        }
+        end -= line.len();
+    }
+    let program = parser::compound_source(&text[..end], session, first_line).ok()?;
     if matches!(program.as_slice(), [s] if matches!(s.command, parser::Command::Group(_))) {
-        Some(program)
+        Some((program, end))
     } else {
         None
     }
@@ -38,7 +47,7 @@ pub(super) fn file_group(
     session: &Session,
     file: &File,
     meta: &std::fs::Metadata,
-) -> Option<(Vec<parser::Statement>, usize)> {
+) -> Option<(Vec<parser::Statement>, u64, usize)> {
     if !meta.is_file() || !(GROUP_MIN_BYTES as u64..=8 * 1024 * 1024).contains(&meta.len()) {
         return None;
     }
@@ -52,8 +61,9 @@ pub(super) fn file_group(
     file.read_exact_at(&mut bytes[prefix.len()..], prefix.len() as u64)
         .ok()?;
     // pread preserves the offset for the ordinary incremental fallback.
-    let program = whole_group(session, std::str::from_utf8(&bytes).ok()?, 1)?;
-    Some((program, 1 + memchr::memchr_iter(b'\n', &bytes).count()))
+    let (program, end) = whole_group(session, std::str::from_utf8(&bytes).ok()?, 1)?;
+    let next_line = 1 + memchr::memchr_iter(b'\n', &bytes[..end]).count();
+    Some((program, end as u64, next_line))
 }
 
 pub(super) fn parse_buffered(
@@ -422,6 +432,16 @@ fn compound_boundary(
         return Ok(unit);
     }
     Err(buffered.len())
+}
+
+#[test]
+fn whole_group_leaves_comment_and_blank_footer_lines_unread() {
+    let session = Session::default();
+    let group = format!("{{\n#{}\n:\n}}\n", "x".repeat(GROUP_MIN_BYTES));
+    for footer in ["", "# footer\n\n", " \t# footer\n \t"] {
+        let text = format!("{group}{footer}");
+        assert_eq!(whole_group(&session, &text, 1).unwrap().1, group.len());
+    }
 }
 
 #[test]
