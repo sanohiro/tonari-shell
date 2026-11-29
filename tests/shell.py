@@ -6143,6 +6143,43 @@ printf '%s\n' "$marker"
         self.read_until(terminal, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "completion-result").read_text(), "target-1-echo\n")
 
+    def test_quoted_directory_completion_keeps_plain_component_open(self):
+        for name in ("realdir", "space dir", "a'b", "d$var"):
+            (self.cwd / name).mkdir()
+        (self.cwd / "linkdir").symlink_to("realdir")
+        (self.cwd / "ff file").touch()
+        cases = [
+            (b"record 'rea\ttwo words'", b"realdir/two words"),
+            (b'record "rea\ttwo words"', b"realdir/two words"),
+            (b"record 'linkdir\ttwo words'", b"linkdir/two words"),
+            (b"record 'lin\t/two words'", b"linkdir/two words"),
+            (b"record 'rea/'" + b"\x02" * 2 + b"\t\x05", b"realdir/"),
+            (b"record 'sp\tend", b"space dir/end"),
+            (b"record 'a\tend", b"a'b/end"),
+            (b"record 'd\tend", b"d$var/end"),
+            (b"record 'ff\t", b"ff file"),
+        ]
+        for shell in self.shells_for(5):
+            fd = self.terminal_session(editing=True, shell=shell)
+            def run(line, expected):
+                os.write(fd, line + b"\r")
+                self.read_until(fd, b"ARG<" + expected + b">\r\n")
+            os.write(fd, b"""record(){ printf 'ARG<%s>\\n' "$@"; }; echo sta''rted\r""")
+            self.read_until(fd, b"started\r\n")
+            for keys, expected in cases:
+                with self.subTest(shell=shell, keys=keys):
+                    run(keys, expected)
+            if shell == TONARI:
+                # Keep a literal dollar in a double-quoted filename.
+                run(b'record "d\tend', b"d$var/end")
+            os.write(fd, b"""complete -d -o nospace record; bind 'set mark-directories off'; echo rea''dy\r""")
+            self.read_until(fd, b"ready\r\n")
+            run(b"record 'rea\t/two words'", b"realdir/two words")
+
+            os.write(fd, b"""dirs(){ COMPREPLY=(realdir); }; complete -o filenames -F dirs record; echo re''set\r""")
+            self.read_until(fd, b"reset\r\n")
+            run(b"record 'rea\t/two words'", b"realdir/two words")
+
     def test_native_completion_insertion_listing_and_typeahead(self):
         self.env["PATH"] = f"{self.cwd}:{self.cwd}"
         (self.cwd / "safe path").mkdir()
