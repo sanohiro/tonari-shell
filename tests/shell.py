@@ -4713,15 +4713,21 @@ show @(entry-???-?.log|x?.t.xt)
 
     def test_large_glob_with_unrelated_collation_and_byte_order(self):
         rng = random.Random(42)
+        directory = self.cwd / "旅行-é"
+        directory.mkdir()
+        (self.cwd / "x").symlink_to(directory, target_is_directory=True)
         for i in range(4200):
             stem = "".join(rng.choices("AaBbZzÊéÉöäÅßØôn.-0129ΣσЖЯあキ漢字🚀", k=12))
-            (self.cwd / f"p{stem}-{i}.txt").touch()
-        source = r'printf "%s\0" *.txt'
-        self.env["LC_ALL"] = "ja_JP.UTF-8" if sys.platform == "darwin" else "C"
-        expected = self.command(BASH, source)
-        self.assertEqual(expected.returncode, 0)
-        self.assertEqual(expected.stdout.count(b"\0"), 4200)
-        self.compare(source, 0, expected.stdout)
+            (directory / f"p{stem}-{i}.txt").touch()
+        for locale in (["ja_JP.UTF-8", "en_US.UTF-8"] if sys.platform == "darwin" else ["C"]):
+            self.env["LC_ALL"] = locale
+            for prefix, count in [("", 4200), ("x/", 4200), ("旅行-é/", 4200), ("*/", 8400)]:
+                with self.subTest(locale=locale, prefix=prefix):
+                    source = ("" if prefix else "cd x && ") + r'printf "%s\0" ' + prefix + "*.txt"
+                    expected = self.command(BASH, source)
+                    self.assertEqual((expected.returncode, expected.stderr), (0, b""))
+                    self.assertEqual(expected.stdout.count(b"\0"), count)
+                    self.compare(source, 0, expected.stdout)
 
     def test_numeric_glob_sorts_large_decimal_filenames(self):
         names = ["10", "8", "008", "90000000000000000000", "100000000000000000000",
