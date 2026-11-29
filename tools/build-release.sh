@@ -72,7 +72,7 @@ if [ "$distribution" = yes ]; then
     tuning="$tuning -Zon-broken-pipe=inherit --cfg tonari_inherit_sigpipe -Zlocation-detail=none -Zfmt-debug=none"
     set -- -Zbuild-std=std,panic_abort -Zbuild-std-features= "$@"
 fi
-export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$tuning"
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$tuning -C llvm-args=-inline-threshold=175"
 case "$host" in
     *-apple-darwin)
         binary="${CARGO_TARGET_DIR:-target}/release/tonari"
