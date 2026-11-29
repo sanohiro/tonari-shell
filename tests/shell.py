@@ -5930,26 +5930,39 @@ wait -n -p 'dest[i++]' "$p"; status=$?
     def test_wait_associative_pid_key_expands_an_unquoted_tilde(self):
         source = r"""shopt -u assoc_expand_once
 HOME=/example; key='two words'; raw='~/from-data'
+home=$HOME; account=~root
+if [[ $1 == bash52 ]]; then
+    # Ubuntu's 5.2.21 preserves the tilde; Debian's 5.2.37 expands it.
+    # Check wait against an independent assignment on the reference shell.
+    declare -A reference
+    printf -v 'reference[~/job]' %s control
+    case ${!reference[@]} in
+        '~/job') home='~'; account='~root' ;;
+        /example/job) ;;
+        *) exit 1 ;;
+    esac
+fi
 probe() {
     local -A result
     sleep .02 & local child=$!
     wait -n -p "$1" "$child" || return 1
     [[ ${!result[@]} == "$2" && ${result[@]} == "$child" ]]
 }
-probe 'result[~/job]' /example/job &&
-probe 'result[~/"$key"]' '/example/two words' &&
+probe 'result[~/job]' "$home/job" &&
+probe 'result[~/"$key"]' "$home/two words" &&
 probe 'result["~"/$key]' '~/two words' &&
 probe 'result[\~/$key]' '~/two words' &&
 probe 'result[$raw]' '~/from-data' &&
 probe 'result[$HOME/job]' /example/job &&
-probe 'result[~root/job]' ~root/job &&
+probe 'result[~root/job]' "$account/job" &&
 probe 'result[~no-such-tonari-login/job]' '~no-such-tonari-login/job' || exit 1
 shopt -s assoc_expand_once
 probe 'result[~/job]' '~/job'
 """
         for shell in ((TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)):
             with self.subTest(shell=shell):
-                result = self.command(shell, source)
+                reference_mode = "bash52" if shell == BASH and bash_version() == (5, 2) else "default"
+                result = self.command(shell, source, "shell", reference_mode)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
 
     def test_wait_reports_an_unwritable_shell_array_after_reaping(self):
