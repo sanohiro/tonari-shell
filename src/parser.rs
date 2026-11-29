@@ -431,6 +431,11 @@ pub(crate) fn with_subscript_aliases<T>(
     // A deferred source subscript already resolves its frozen and live aliases
     // here. Its nested captures must use exactly that selected table.
     let _scope = crate::ScopedCell::enter(&SUBSCRIPT_READ, true);
+    let _aliases = subscript_aliases(session, source).map(aliases::enter);
+    parse()
+}
+
+fn subscript_aliases(session: &crate::Session, source: &str) -> Option<crate::alias::Aliases> {
     let frozen = session
         .current_command
         .as_ref()
@@ -440,16 +445,14 @@ pub(crate) fn with_subscript_aliases<T>(
     } else {
         None
     };
-    let Some(table) = frozen.or(live) else {
-        return parse();
-    };
+    let table = frozen.or(live)?;
     let bytes = source.as_bytes();
     if !memchr::memchr2_iter(b'$', b'\x60', bytes).any(|i| {
         bytes[i] == b'\x60'
             || bytes.get(i + 1) == Some(&b'(')
             || (bytes.get(i + 1) == Some(&b'{') && lexer::starts_braced_command(&source[i + 2..]))
     }) {
-        return parse();
+        return None;
     }
     // A function may be read in POSIX mode and called after switching back.
     // Names resolved by the earlier read take precedence over later aliases.
@@ -486,7 +489,7 @@ pub(crate) fn with_subscript_aliases<T>(
         }
         _ => Rc::clone(table),
     };
-    aliases::with(crate::alias::Aliases(Some(table)), parse)
+    Some(crate::alias::Aliases(Some(table)))
 }
 
 fn with_read_options<T>(session: &crate::Session, line: usize, parse: impl FnOnce() -> T) -> T {

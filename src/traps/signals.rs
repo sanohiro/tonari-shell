@@ -1,6 +1,21 @@
 use super::*;
 
-const SIGNALS: &[(&str, i32)] = &[
+// The platform constants differ between Darwin and Linux. Keep one numeric
+// order for kill, trap and compgen without sorting or allocating on first use.
+const fn by_number<const N: usize>(mut signals: [(&str, i32); N]) -> [(&str, i32); N] {
+    let mut end = 1;
+    while end < N {
+        let mut i = end;
+        while i > 0 && signals[i - 1].1 > signals[i].1 {
+            signals.swap(i - 1, i);
+            i -= 1;
+        }
+        end += 1;
+    }
+    signals
+}
+
+const SIGNALS: &[(&str, i32)] = &by_number([
     ("EXIT", 0),
     ("HUP", libc::SIGHUP),
     ("INT", libc::SIGINT),
@@ -39,15 +54,10 @@ const SIGNALS: &[(&str, i32)] = &[
     ("PWR", libc::SIGPWR),
     #[cfg(target_os = "linux")]
     ("STKFLT", libc::SIGSTKFLT),
-];
+]);
 
 pub(crate) fn signals() -> impl Iterator<Item = (&'static str, i32)> {
-    static ORDERED: std::sync::LazyLock<Vec<(&str, i32)>> = std::sync::LazyLock::new(|| {
-        let mut signals = SIGNALS.to_vec();
-        signals.sort_unstable_by_key(|s| s.1);
-        signals
-    });
-    let signals = ORDERED.iter().copied();
+    let signals = SIGNALS.iter().copied();
     #[cfg(target_os = "linux")]
     {
         static REALTIME: std::sync::LazyLock<Vec<(String, i32)>> = std::sync::LazyLock::new(|| {
