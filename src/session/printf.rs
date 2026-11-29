@@ -215,6 +215,11 @@ struct StdoutProgress {
     written: usize,
 }
 
+enum NumberInput<'a> {
+    Character(u32),
+    Digits(&'a str, CString),
+}
+
 struct Arguments<'a> {
     stdout: Option<StdoutProgress>,
     values: &'a [String],
@@ -271,25 +276,19 @@ impl<'a> Arguments<'a> {
         }
     }
 
-    fn number<T>(
-        &mut self,
-        parse: impl FnOnce(*const libc::c_char, *mut *mut libc::c_char) -> T,
-        from_char: impl Fn(u32) -> T,
-        decimal: &str,
-        output: &[u8],
-    ) -> T {
+    fn number_input(&mut self, decimal: &str, output: &[u8]) -> NumberInput<'a> {
         if self.values.is_empty() {
-            return from_char(0);
+            return NumberInput::Character(0);
         }
         let value = self.next();
         if value.is_empty() {
             self.flush_lines(output);
             diagnostic!("printf: : invalid number");
             self.status = 1;
-            return from_char(0);
+            return NumberInput::Character(0);
         }
         if let Some(rest) = value.strip_prefix(['\'', '"']) {
-            return from_char(if self.byte_char_codes {
+            return NumberInput::Character(if self.byte_char_codes {
                 rest.as_bytes().first().copied().unwrap_or(0).into()
             } else {
                 rest.chars().next().map_or(0, u32::from)
@@ -312,7 +311,34 @@ impl<'a> Arguments<'a> {
             self.flush_lines(output);
             diagnostic!("printf: invalid number");
             self.status = 1;
-            return from_char(0);
+            return NumberInput::Character(0);
+        };
+        NumberInput::Digits(value, input)
+    }
+
+    #[cold]
+    fn number_error(&mut self, value: &str, error: i32, remaining: bool, output: &[u8]) {
+        if remaining || error != libc::ERANGE {
+            self.flush_lines(output);
+            diagnostic!("printf: {value}: invalid number");
+            self.status = 1;
+        } else {
+            self.flush_lines(output);
+            diagnostic!("printf: {value}: value out of range");
+            self.status = 1;
+        }
+    }
+
+    fn number<T>(
+        &mut self,
+        parse: impl FnOnce(*const libc::c_char, *mut *mut libc::c_char) -> T,
+        from_char: impl Fn(u32) -> T,
+        decimal: &str,
+        output: &[u8],
+    ) -> T {
+        let (value, input) = match self.number_input(decimal, output) {
+            NumberInput::Character(code) => return from_char(code),
+            NumberInput::Digits(value, input) => (value, input),
         };
         let mut end = std::ptr::null_mut();
         let errno = unsafe {
@@ -330,14 +356,8 @@ impl<'a> Arguments<'a> {
         }
         let result = parse(input.as_ptr(), &mut end);
         let (error, remaining) = unsafe { (*errno, *end) };
-        if remaining != 0 || error != 0 && error != libc::ERANGE {
-            self.flush_lines(output);
-            diagnostic!("printf: {value}: invalid number");
-            self.status = 1;
-        } else if error == libc::ERANGE {
-            self.flush_lines(output);
-            diagnostic!("printf: {value}: value out of range");
-            self.status = 1;
+        if error != 0 || remaining != 0 {
+            self.number_error(value, error, remaining != 0, output);
         }
         result
     }
