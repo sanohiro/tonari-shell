@@ -356,36 +356,16 @@ fn wrapped_capture(
             None,
         ));
     }
-    if !can_elide_child(session)
-        || session.functions.contains_key(path)
-        || session.disabled_builtins.contains(path)
-        || session.keyword && !cmd.keyword_args.is_empty()
-    {
+    if !can_elide_child(session) {
         return None;
     }
-    let (program, operands) = if matches!(path, "builtin" | "command") {
-        let (name, operands) = operands.split_first()?;
-        let name = name.as_literal()?;
-        if session.disabled_builtins.contains(name) {
-            return None;
-        }
-        (name, operands)
-    } else {
-        (path, operands)
-    };
-    match program {
-        "echo" | ":" | "true" | "false" => {}
-        "printf" => {
-            let format = operands.first()?.as_literal()?;
-            if !crate::session::printf::read_only_format(format) {
-                return None;
-            }
-        }
-        _ => return None,
-    }
+    // The helper's eligible words read positional parameters but cannot
+    // change variables or use their values as code. Check once before
+    // expanding arguments, then execute with the temporary positional frame.
+    let line = std::cell::Cell::new(None);
+    let command = classify_capture(cmd, session, body, &line, true)?;
     if !arguments
         .iter()
-        .chain(operands)
         .all(|arg| inert_operand(arg, session, false))
     {
         return None;
@@ -397,10 +377,7 @@ fn wrapped_capture(
         env.append_fields(argument.clone(), &mut fields).ok()?;
     }
     let outer = std::mem::replace(&mut session.positional, fields.into_iter());
-    let line = std::cell::Cell::new(None);
-    let result = classify_capture(cmd, session, body, &line).and_then(|command| {
-        run_captures(session, std::slice::from_ref(&command), line.get(), last)
-    });
+    let result = run_captures(session, std::slice::from_ref(&command), line.get(), last);
     session.positional = outer;
     result
 }
@@ -688,6 +665,7 @@ fn classify_capture<'a>(
     session: &Session,
     body: &[parser::Statement],
     capture_line: &std::cell::Cell<Option<usize>>,
+    helper: bool,
 ) -> Option<Capture<'a>> {
     use crate::word::Word;
     if session.keyword && !cmd.keyword_args.is_empty() {
@@ -718,7 +696,8 @@ fn classify_capture<'a>(
     let builtin = |output| Capture::Builtin(output, args, !cmd.redirects.is_empty());
     let kind = match program {
         "jobs"
-            if body.len() == 1
+            if !helper
+                && body.len() == 1
                 && session.jobs.is_empty()
                 && !session.traps.observes_commands()
                 && (args.is_empty()
@@ -729,7 +708,7 @@ fn classify_capture<'a>(
         "jobs" => return None,
         "printf" => {
             // A dynamic format, -v or %n can change a later command in the list.
-            if body.len() > 1
+            if (helper || body.len() > 1)
                 && !crate::session::printf::read_only_format(args.first()?.as_literal()?)
             {
                 return None;
@@ -741,7 +720,8 @@ fn classify_capture<'a>(
         "false" => builtin(Output::Status(1)),
         // A child drops monitor mode and normally clears errexit. An exported
         // SHELLOPTS lets even a literal external command observe those changes.
-        _ if body.len() == 1
+        _ if !helper
+            && body.len() == 1
             && crate::execute::can_capture_external(program)
             && !((session.errexit || session.jobs.controlling())
                 && session.is_exported("SHELLOPTS")) =>
@@ -752,8 +732,12 @@ fn classify_capture<'a>(
     };
     let external = matches!(kind, Capture::External(_));
     if !args.iter().all(|arg| {
-        safe_capture_word(arg, session, external, body, capture_line)
-            || can_elide_child(session) && nested_output(arg, session, 0)
+        if helper {
+            inert_operand(arg, session, false)
+        } else {
+            safe_capture_word(arg, session, external, body, capture_line)
+                || can_elide_child(session) && nested_output(arg, session, 0)
+        }
     }) {
         return None;
     }
@@ -856,8 +840,8 @@ fn capture_simple(
             .is_some_and(crate::execute::can_capture_external)
         && !session.jobs.controlling()
         && can_elide_child(session)
-        && classify_capture(writer, session, body, &capture_line).is_some()
-        && classify_capture(reader, session, body, &capture_line).is_some()
+        && classify_capture(writer, session, body, &capture_line, false).is_some()
+        && classify_capture(reader, session, body, &capture_line, false).is_some()
     {
         return crate::execute::capture_with_writer(writer, reader, session, last);
     }
@@ -869,7 +853,7 @@ fn capture_simple(
     }
     let (first, rest) = body.split_first()?;
     let Some(first) =
-        stage(first).and_then(|cmd| classify_capture(cmd, session, body, &capture_line))
+        stage(first).and_then(|cmd| classify_capture(cmd, session, body, &capture_line, false))
     else {
         return wrapped_capture(session, plain?, last);
     };
@@ -890,6 +874,7 @@ fn capture_simple(
             session,
             body,
             &capture_line,
+            false,
         )?);
     }
     run_captures(session, &commands, capture_line.get(), last)
