@@ -2823,6 +2823,27 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
             run = self.command(shell, 'exec 9<"$1"; . /dev/fd/9', "sh", path)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"<>\n", b""))
 
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin /dev/fd shares the file offset")
+    def test_sourced_group_does_not_replay_after_shared_fd_rewind(self):
+        path = self.cwd / "commands"
+        position = "\"$2\" -c 'import os; print(os.lseek(9, 0, os.SEEK_CUR))'"
+        invoke = 'exec 9<"$1"; . /dev/fd/9; ' + position
+        for footer in ("", "# footer\n", "# unterminated footer"):
+            for append in (False, True):
+                for shell in self.shells_for():
+                    source = ("{\n#" + "x" * (132 * 1024) + "\necho group-$n\n"
+                              + 'if [[ -z $n ]]; then n=1; "$2" -c \'import os; os.lseek(9, 0, 0)\'; '
+                              + ('printf \'\\necho appended\\n\' >>"$1"; ' if append else "")
+                              + "fi\n}\n" + footer)
+                    path.write_text(source)
+                    with self.subTest(shell=shell, footer=footer, append=append):
+                        result = self.command(shell, invoke, "sh", path, sys.executable)
+                        # Tonari follows appends to a named script. Bash sources its snapshot.
+                        follows_append = append and shell == TONARI
+                        expected = (b"group-\n" + (b"appended\n" if follows_append else b"")
+                                    + str(path.stat().st_size if follows_append else 0).encode() + b"\n")
+                        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
     def test_case_lookahead_preserves_alias_and_line_number(self):
         script = self.cwd / "case.sh"
         source = ("shopt -s expand_aliases\ncase x in\nx) : <<'BODY'\n"
@@ -6142,6 +6163,43 @@ printf '%s\n' "$marker"
         os.write(terminal, b"echo target\t> completion-result\r")
         self.read_until(terminal, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "completion-result").read_text(), "target-1-echo\n")
+
+    def test_quoted_directory_completion_keeps_plain_component_open(self):
+        for name in ("realdir", "space dir", "a'b", "d$var"):
+            (self.cwd / name).mkdir()
+        (self.cwd / "linkdir").symlink_to("realdir")
+        (self.cwd / "ff file").touch()
+        cases = [
+            (b"record 'rea\ttwo words'", b"realdir/two words"),
+            (b'record "rea\ttwo words"', b"realdir/two words"),
+            (b"record 'linkdir\ttwo words'", b"linkdir/two words"),
+            (b"record 'lin\t/two words'", b"linkdir/two words"),
+            (b"record 'rea/'" + b"\x02" * 2 + b"\t\x05", b"realdir/"),
+            (b"record 'sp\tend", b"space dir/end"),
+            (b"record 'a\tend", b"a'b/end"),
+            (b"record 'd\tend", b"d$var/end"),
+            (b"record 'ff\t", b"ff file"),
+        ]
+        for shell in self.shells_for(5):
+            fd = self.terminal_session(editing=True, shell=shell)
+            def run(line, expected):
+                os.write(fd, line + b"\r")
+                self.read_until(fd, b"ARG<" + expected + b">\r\n")
+            os.write(fd, b"""record(){ printf 'ARG<%s>\\n' "$@"; }; echo sta''rted\r""")
+            self.read_until(fd, b"started\r\n")
+            for keys, expected in cases:
+                with self.subTest(shell=shell, keys=keys):
+                    run(keys, expected)
+            if shell == TONARI:
+                # Keep a literal dollar in a double-quoted filename.
+                run(b'record "d\tend', b"d$var/end")
+            os.write(fd, b"""complete -d -o nospace record; bind 'set mark-directories off'; echo rea''dy\r""")
+            self.read_until(fd, b"ready\r\n")
+            run(b"record 'rea\t/two words'", b"realdir/two words")
+
+            os.write(fd, b"""dirs(){ COMPREPLY=(realdir); }; complete -o filenames -F dirs record; echo re''set\r""")
+            self.read_until(fd, b"reset\r\n")
+            run(b"record 'rea\t/two words'", b"realdir/two words")
 
     def test_native_completion_insertion_listing_and_typeahead(self):
         self.env["PATH"] = f"{self.cwd}:{self.cwd}"
