@@ -65,6 +65,10 @@ def listing_loop(command, count):
 
 CASES = {
     "size-xtrace": trace_dispatch(),
+    "size-eval-alias": eval_loop(
+        "eval 'pick'", 'echo "$x"', "ok",
+        setup="shopt -s expand_aliases\nalias pick='x=ok'\nx=bad", count=10000,
+    ),
     "size-enoexec": (
         """printf 'test "$1" = ok || exit 1\\n' > plain-script
 chmod +x plain-script
