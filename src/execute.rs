@@ -19,8 +19,8 @@ pub(crate) mod process_substitution;
 use std::path::{Path, PathBuf};
 mod here_input;
 mod lookup;
-pub(crate) use lookup::search_directories;
 pub(crate) use lookup::{Candidate, IgnoredExecutables, check_candidate, describe_words};
+pub(crate) use lookup::{executable, search_directories};
 mod spawn;
 pub(crate) use spawn::inherited_env;
 
@@ -1248,7 +1248,23 @@ fn run_external(
     let _interrupt = crate::traps::ForegroundInterrupt::new(session, !replace);
     let mut launch = session.jobs.launch(false, true);
     if !replace {
-        match hash::resolve_command(session, cmd) {
+        let resolution = hash::resolve_command(session, cmd);
+        if (resolution.is_err() || !session.hashes.enabled)
+            && session.command_watch.is_some()
+            && !session
+                .functions
+                .contains_key(PreparedCommand::MISSING_HOOK)
+            && session
+                .command_watch
+                .as_ref()
+                .is_some_and(|w| w.matches(session, &cmd.words[0]))
+            && (resolution.is_err()
+                || !session.hashes.enabled && hash::search(&cmd.words[0], session).is_err())
+            && !lookup::path_unset(&lookup::path(cmd, session), cmd, session)
+        {
+            session.command_watch.as_mut().unwrap().missed = true;
+        }
+        match resolution {
             Ok(path) => cmd.resolved = path,
             Err(hash::Absent)
                 if !lookup::path_unset(&lookup::path(cmd, session), cmd, session)

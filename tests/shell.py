@@ -7458,6 +7458,83 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         listing = send(b"\t", b"  stop")
         self.assertIn(b"> start\n  stop", listing.replace(b"\r", b""))
 
+    def test_transposed_command_suggestion(self):
+        self.env["PATH"] = str(self.cwd)
+        target = self.cwd / "sample"
+        target.write_text("#!/bin/sh\nprintf '<%s>\\n' \"$@\" >>ran\n")
+        target.chmod(0o755)
+        fd = self.terminal_session(editing=True)
+        typo = b'  sapmle  -- "a b"'
+        fixed = b'  sample  -- "a b"'
+        for action in (b"\r", b"X\x7f\x1b[C\r", b"\x1b[C\x1f\r"):
+            os.write(fd, typo + b"\r")
+            self.read_until(fd, b"\x1b[2m" + fixed + b"\x1b[0m")
+            os.write(fd, action)
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertFalse((self.cwd / "ran").exists())
+        os.write(fd, b"set +h\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, typo + b"\r")
+        self.read_until(fd, b"\x1b[2m" + fixed)
+        os.write(fd, b"\x1b[C")
+        self.read_until(fd, PROMPT + fixed)
+        self.assertFalse((self.cwd / "ran").exists())
+        os.write(fd, b"\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "ran").read_bytes(), b"<-->\n<a b>\n")
+
+    def test_command_suggestion_eligibility(self):
+        self.env["PATH"] = str(self.cwd)
+        fd = self.terminal_session(editing=True)
+        def run(line):
+            os.write(fd, line + b"\r")
+            return self.read_until(fd, b"\x1b[?2004h")
+        run(b"abc(){ echo corrected >>ran; }; acb(){ return 127; }")
+        for line in (b"acb", b"bac | :", b"X=1 bac", b"bac >redirect", b"bac $(echo arg)", b"./bac",
+                     b"alias typo=bac; typo", b"! bac", b"command bac"):
+            run(line)
+            run(b"\x1b[C")
+            self.assertFalse((self.cwd / "ran").exists(), line)
+        run(b"bca(){ echo ambiguous >>ran; }")
+        run(b"bac")
+        run(b"\x1b[C")
+        self.assertFalse((self.cwd / "ran").exists())
+        run(b"unset -f bca; TONARI_COMMAND_CORRECTION=0")
+        run(b"bac")
+        run(b"\x1b[C")
+        self.assertFalse((self.cwd / "ran").exists())
+        run(b"unset TONARI_COMMAND_CORRECTION; command_not_found_handle(){ echo handled >>hook; return 127; }")
+        run(b"bac")
+        run(b"\x1b[C")
+        self.assertEqual((self.cwd / "hook").read_bytes(), b"handled\n")
+        self.assertFalse((self.cwd / "ran").exists())
+
+    def test_completion_display_marks_colors_and_raw_choice(self):
+        (self.cwd / "mark-dir").mkdir()
+        (self.cwd / "mark-file").touch()
+        exe = self.cwd / "mark-run"
+        exe.touch()
+        exe.chmod(0o755)
+        self.env.update(PATH=str(self.cwd), LS_COLORS="di=35:ex=36")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"printf '<%s>' mark-\t\t")
+        data = self.read_until(fd, b"mark-run*\x1b[0m")
+        self.assertIn(b"\x1b[35mmark-dir/\x1b[0m", data)
+        self.assertIn(b"  mark-file\n", data.replace(b"\r", b""))
+        self.assertIn(b"\x1b[36mmark-run*", data)
+        os.write(fd, b"run\r>chosen\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_text(), "<mark-run>")
+        os.write(fd, b"NO_COLOR=1; bind 'set mark-directories off'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b": mark-\x1b?")
+        data = self.read_until(fd, b"mark-dir/  mark-file  mark-run*")
+        self.assertNotIn(b"\x1b[35m", data)
+        os.write(fd, b"\x15complete -o nosort -W 'mark-run mark-dir mark-data/' demo\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"demo mark-\x1b?")
+        self.read_until(fd, b"mark-run  mark-dir  mark-data/")
+
     def test_picker_filters_selects_and_preserves_the_draft(self):
         for name in ["pick-apple", "pick-red apple🐟", "pick-red pear🐟", "pick-dollar$(bad)"]:
             (self.cwd / name).touch()

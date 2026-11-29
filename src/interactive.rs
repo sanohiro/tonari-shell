@@ -136,6 +136,7 @@ pub(super) fn interactive_loop(
     let mut history = history::History::default();
     let mut eof_count = 0;
     let mut editable_history = String::new();
+    let mut correction = None;
     let mut incomplete = None;
     let mut history_quote = None;
     let mut here_doc: Option<parser::HereDocHint> = None;
@@ -203,7 +204,7 @@ pub(super) fn interactive_loop(
                 &mut history,
                 session,
                 status,
-                editor::Start::Command(std::mem::take(&mut editable_history)),
+                editor::Start::Command(std::mem::take(&mut editable_history), correction.take()),
                 source.is_empty(),
                 terminal_size,
             ) {
@@ -317,6 +318,7 @@ pub(super) fn interactive_loop(
             return Ok(startup::logout(session, status, status));
         }
         eof_count = 0;
+        let mut direct_input = line_editing && start == 0 && paste_offset == 0;
         let line = std::str::from_utf8(&source[start..]);
         if more && let Ok(line) = line {
             if let Some(hint) = &mut here_doc {
@@ -335,6 +337,7 @@ pub(super) fn interactive_loop(
                     }
                     Ok(event) => {
                         if let std::borrow::Cow::Owned(expanded) = event.text {
+                            direct_input = false;
                             if session.shopt.histverify && line_editing {
                                 editable_history = expanded.trim_end_matches('\n').to_owned();
                                 source.truncate(start);
@@ -433,6 +436,9 @@ pub(super) fn interactive_loop(
                         session.begin_history_line(text)
                     };
                     let cwd = if record { session.get("PWD") } else { None };
+                    session.command_watch = direct_input
+                        .then(|| editor::correction::Watch::submitted(&program, text))
+                        .flatten();
                     let flow = if session.noexec {
                         Flow::Continue(0)
                     } else {
@@ -447,6 +453,10 @@ pub(super) fn interactive_loop(
                         | Flow::Exit(s) => s,
                         _ => 1,
                     };
+                    correction = session
+                        .command_watch
+                        .take()
+                        .filter(|w| w.missed && status == 127);
                     if status == 128 + libc::SIGINT as u8 {
                         paste_offset = paste.len();
                     }

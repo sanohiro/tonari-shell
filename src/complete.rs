@@ -1,4 +1,6 @@
 mod command_cache;
+mod display;
+pub(crate) use display::{Kind, Origin, Origins};
 
 use crate::pattern::directory::scan;
 use std::fs;
@@ -12,6 +14,8 @@ pub struct Completion {
     pub replacement: String,
     pub end: usize,
     pub choices: Vec<String>,
+    origins: Origins,
+    display_parent: Option<(usize, PathBuf)>,
     quoting: ChoiceQuoting,
     append_space: bool,
     unmarked: Vec<usize>,
@@ -432,6 +436,7 @@ pub(crate) fn dequote(raw: &str) -> std::borrow::Cow<'_, str> {
 }
 
 struct Common {
+    origins: Origins,
     text: String,
     unique: bool,
     unmark_dirs: bool,
@@ -442,6 +447,7 @@ impl Common {
     fn new(text: String) -> Self {
         Self {
             text,
+            origins: Origins::Words,
             unique: true,
             unmark_dirs: false,
             literal_slash: false,
@@ -509,6 +515,12 @@ pub enum Source {
 
 impl Source {
     fn matches(self, prefix: &str, session: &Session, list: bool) -> Option<(Common, Vec<String>)> {
+        let origin = match &self {
+            Self::Directories => Origin::Directory,
+            Self::Files => Origin::Path,
+            Self::Commands => Origin::Command,
+            _ => Origin::Word,
+        };
         let words = match self {
             Self::Words(words) => {
                 return Some((
@@ -631,12 +643,14 @@ impl Source {
                 {
                     common.text.pop();
                 }
+                common.origins = Origins::Uniform(origin);
                 return Some((common, choices));
             }
         };
         // These generators return sorted choices. The first and last determine
         // the common prefix of the whole list, including multibyte boundaries.
-        let common = Common::endpoints(words.first()?, words.last()?, words.len() > 1, prefix);
+        let mut common = Common::endpoints(words.first()?, words.last()?, words.len() > 1, prefix);
+        common.origins = Origins::Uniform(origin);
         Some((common, words))
     }
 }
@@ -719,6 +733,9 @@ pub fn at(
                 common.unmark_dirs = true;
             } else if common.unique && common.text.ends_with('/') {
                 common.literal_slash = generated.literal_slashes.contains(0);
+            }
+            if let Some(origins) = generated.origins.take() {
+                common.origins = origins;
             }
             let mut completion = context.completion(
                 callback.start,
@@ -814,7 +831,8 @@ fn user_completion(context: &Context<'_>, raw: &str, start: usize) -> Option<Com
             .into_iter()
             .map(|s| format!("~{s}/"))
             .collect();
-        let common = Common::from_names(choices.iter().map(String::as_str), raw)?;
+        let mut common = Common::from_names(choices.iter().map(String::as_str), raw)?;
+        common.origins = Origins::Uniform(Origin::Directory);
         return Some(context.completion(start, common, choices, false, false, 1));
     }
     None
@@ -1001,14 +1019,12 @@ fn expanded_path(
                         }
                     }
                 }
-                return Some(context.completion(
-                    start,
-                    common,
-                    choices,
-                    false,
-                    cursor == line.len(),
-                    offset,
-                ));
+                let mut result =
+                    context.completion(start, common, choices, false, cursor == line.len(), offset);
+                if offset > 0 && list {
+                    result.display_parent = Some((head.len() + 1, parent.into()));
+                }
+                return Some(result);
             }
         }
     }
@@ -1132,6 +1148,8 @@ impl Context<'_> {
             end: self.cursor + consumed,
             replacement,
             choices,
+            origins: common.origins,
+            display_parent: None,
             quoting,
             append_space,
             unmarked,
@@ -1977,6 +1995,13 @@ fn abbreviated(
     matches.sort_unstable();
     matches.dedup();
     let (mut common, matches) = alternatives(matches, prefix)?;
+    common.origins = Origins::Uniform(if dirs {
+        Origin::Directory
+    } else if command_path {
+        Origin::Command
+    } else {
+        Origin::Path
+    });
     common.unmark_dirs = session.bindings.unmarked_dirs;
     Some((common, matches))
 }

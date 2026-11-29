@@ -1,5 +1,6 @@
 // The picker owns only its query. The draft and its cursor stay in the editor
 // until the user accepts a single, normally quoted completion.
+use super::listing::{Row, Styles};
 use super::{Keys, Screen};
 use crate::Session;
 use std::fmt::Write as _;
@@ -12,7 +13,7 @@ fn page_rows(screen: &Screen) -> usize {
     screen.height.saturating_sub(1).clamp(1, MAX_ROWS)
 }
 
-fn label(out: &mut String, text: &str, mut cells: usize) -> usize {
+pub(super) fn label(out: &mut String, text: &str, mut cells: usize) -> usize {
     let start = cells;
     for cluster in text.graphemes(true) {
         let w = label_width(cluster);
@@ -33,10 +34,10 @@ fn label_width(cluster: &str) -> usize {
     }
 }
 
-fn draw(
+fn draw<'a>(
     screen: &mut Screen,
     heading: &str,
-    page: &mut dyn Iterator<Item = &str>,
+    page: &mut dyn Iterator<Item = Row<'a>>,
     selected_row: usize,
     query: &str,
     empty: &str,
@@ -65,7 +66,7 @@ fn draw(
             if row == selected_row { "> " } else { "  " },
             screen.width,
         );
-        label(out, choice, screen.width - prefix);
+        choice.draw(out, screen.width - prefix);
         shown += 1;
     }
     if shown == 0 {
@@ -251,13 +252,18 @@ fn query_matcher(
 }
 
 pub(super) fn choose(
-    choices: &[String],
+    completion: &crate::complete::Completion,
     keys: &mut Keys,
     screen: &mut Screen,
     session: &Session,
     query: &mut String,
     selected: &mut usize,
 ) -> io::Result<Option<usize>> {
+    let choices = &completion.choices;
+    let styles = Styles::new(session);
+    // The first page has at most eight rows, even in a directory with thousands
+    // of files. Query execute permission only when a row first becomes visible.
+    let mut kinds = vec![None; choices.len()];
     let mut hits = Vec::new();
     let mut scanned = 0;
     let mut refine = false;
@@ -307,11 +313,13 @@ pub(super) fn choose(
             return Ok(Some(index));
         }
         let offset = *selected / rows * rows;
-        let mut page = hits
-            .iter()
-            .skip(offset)
-            .take(rows)
-            .map(|&i| choices[i].as_str());
+        let mut page = hits.iter().skip(offset).take(rows).map(|&i| {
+            styles.row(
+                completion,
+                i,
+                *kinds[i].get_or_insert_with(|| completion.kind(i, session)),
+            )
+        });
         draw(
             screen,
             "filter> ",
@@ -391,7 +399,7 @@ pub(super) fn history(
                 draw(
                     screen,
                     "history> ",
-                    &mut std::iter::once(first.as_ref()),
+                    &mut std::iter::once(Row::plain(first.as_ref())),
                     0,
                     query,
                     "",
@@ -409,7 +417,7 @@ pub(super) fn history(
             .iter()
             .skip(offset)
             .take(rows)
-            .map(AsRef::as_ref);
+            .map(|s| Row::plain(s.as_ref()));
         draw(
             screen,
             "history> ",

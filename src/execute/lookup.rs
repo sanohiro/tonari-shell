@@ -425,7 +425,7 @@ impl IgnoredExecutables {
     }
 }
 
-pub(super) fn executable(path: &Path) -> bool {
+pub(crate) fn executable(path: &Path) -> bool {
     check_executable(path).unwrap_or(false)
 }
 
