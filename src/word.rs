@@ -290,7 +290,7 @@ impl Word {
     }
 
     // Assignment words can retain an empty literal where their name was removed.
-    pub(crate) fn stored_parameter<'s>(&self, session: &'s crate::Session) -> Option<&'s str> {
+    pub(crate) fn single_parameter(&self) -> Option<&str> {
         let Self::Expanded(parts) = self else {
             return None;
         };
@@ -301,6 +301,11 @@ impl Word {
         let [Part::Parameter { name, .. } | Part::BraceParameter(name)] = parts else {
             return None;
         };
+        Some(name)
+    }
+
+    pub(crate) fn stored_parameter<'s>(&self, session: &'s crate::Session) -> Option<&'s str> {
+        let name = self.single_parameter()?;
         match name.as_bytes() {
             [digit @ b'1'..=b'9'] => session
                 .positional

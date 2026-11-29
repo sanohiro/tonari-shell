@@ -18,6 +18,7 @@ args = parser.parse_args()
 shells = [str(p.resolve()) for p in (args.tonari, args.bash)]
 if args.baseline:
     shells.append(str(args.baseline.resolve()))
+labels = dict(zip(shells, ("candidate", "bash", "baseline")))
 
 
 def run(shell, source, mode="string", options=()):
@@ -429,7 +430,7 @@ def benchmark_proposals():
         print(
             label,
             n,
-            {Path(s).name: round(statistics.median(t), 2) for s, t in elapsed.items()},
+            {labels[s]: round(statistics.median(t), 2) for s, t in elapsed.items()},
         )
 
 
@@ -487,7 +488,7 @@ def benchmark():
         print(
             name,
             {
-                Path(s).name: round(statistics.median(times), 2)
+                labels[s]: round(statistics.median(times), 2)
                 for s, times in elapsed.items()
             },
         )

@@ -1360,7 +1360,17 @@ pub fn line(
             }
             Action::Accept | Action::Comment => {
                 if action == Action::Comment {
-                    text.insert_str(0, session.bindings.comment_begin.as_deref().unwrap_or("#"));
+                    let prefix = session.bindings.comment_begin.as_deref().unwrap_or("#");
+                    if text.contains('\n') {
+                        let mut commented = String::with_capacity(text.len() + prefix.len());
+                        for line in text.split_inclusive('\n') {
+                            commented.push_str(prefix);
+                            commented.push_str(line);
+                        }
+                        text = commented;
+                    } else {
+                        text.insert_str(0, prefix);
+                    }
                 }
                 if action == Action::Comment
                     || visible_prompt != prompt

@@ -77,8 +77,8 @@ fn replace_chars(
     let start = *cursor;
     let mut end = start;
     let mut count = 0;
-    for c in text[start..].chars().take(repeat) {
-        end += c.len_utf8();
+    for cluster in text[start..].graphemes(true).take(repeat) {
+        end += cluster.len();
         count += 1;
     }
     if end == start {

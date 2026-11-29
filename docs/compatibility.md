@@ -30,6 +30,10 @@ If redefining a readonly function triggers an ERR trap, Tonari reports the faili
 
 Tonari reports the physical line of a command inside a dollar substitution. For a command string whose first line is `echo "$(`, second line is `echo $LINENO`, and third line is `)"`, Tonari prints 2. GNU Bash 5.3.20 prints 1. A temporary scalar assignment stays local to the command, including arithmetic writes through that temporary binding. After `x=0; x=5 k=$((x++)) env >/dev/null`, Tonari reads 0 from the outer `x` and GNU Bash 5.3.20 reads 6.
 
+With an exported scalar `a=outer`, the command `a=4 v=$((a[2]=7)) w=${a[2]} f` gives the function `a[0]=4`, `a[2]=7` and `w=7`. An external command sees no `a` environment entry. Afterwards the parent still has the exported scalar `outer`. GNU Bash 5.3.20 writes index 2 into the parent, passes the scalar `a=4` to the command and leaves `w` empty. Using `declare -n r=a` and writing `r[2]=7` gives the command-local array in both shells. Ordinary arguments expand before these prefix operands. The current-shell substitution `${ command; }` accesses the caller, including writes that should survive the command.
+
+一時代入の右辺で添字に書くと、そのコマンドだけで使う配列になる。後続の右辺と関数には要素 0 と新しい要素が見え、外部コマンドの環境では同名の親変数も隠れる。GNU Bash 5.3.20 は直接の添字代入で親を配列に変更するが、名前参照経由では一時配列を使う。Tonari はどちらの書き方でも親の値と属性を保つ。現在のシェルで実行する置換による明示的な書き込みは親に残る。[Regression cases](../tests/shell.py)
+
 Within a C-locale regex, a native matcher can return the byte range of part of a UTF-8 scalar. Tonari represents captures as valid UTF-8 shell strings. Named-locale equivalence classes use the platform's matching tables. On Darwin with en_US.UTF-8, the class of a matches a, A, à and á. Linux release builds use musl, whose locale tables can differ from a glibc-linked Bash on the same system. Both implementations accept just a among those four characters under the C locale.
 
 コマンド置換内の行番号には元の物理行を使います。一時代入の算術更新はそのコマンド内で有効です。正規表現のキャプチャも有効な UTF-8 文字列として扱い、等価クラスの照合は配布先のライブラリに従います。[Language audit and comparisons](review-r3-language.md)
@@ -582,3 +586,10 @@ Tonari bounds name-reference chains at 32 lookup steps. At the limit it reports 
 When an interactive `exec ./missing-program 2>"$other_pty"` fails, the shell still owns its original controlling terminal. Tonari keeps job control active, so `shopt -qo monitor` returns 0. GNU Bash 5.3.20 disables it in this case. The regression uses two private pseudo-terminals and also checks the foreground group after the shell exits. [Terminal ownership regression](../tests/shell.py)
 
 対話中の `exec` が失敗し、そのコマンドの標準エラーを別の端末に向けていた場合でも、実際の制御端末は元のままである。Tonari はジョブ制御を維持する。GNU Bash 5.3.20 ではこの条件で無効になる。
+
+
+## Commenting a pasted draft / 貼り付けた入力のコメント化
+
+With the default comment prefix, Meta-# submits each physical line of a bracketed paste as a comment. Pasting two assignments on separate lines and pressing Meta-# leaves both variables unchanged. GNU Bash 5.3.20 with Readline comments the first line and executes the second assignment. Tonari applies the requested editing operation to the whole draft.
+
+ブラケットペーストした複数行で Meta-# を押すと、各行をコメントとして確定する。代入を2行貼った試験では、GNU Bash 5.3.20 は2行目を実行した。Tonari では次のプロンプトでも元の変数値を読める。[PTY regression](../tests/shell.py)

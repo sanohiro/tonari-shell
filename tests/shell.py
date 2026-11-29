@@ -48,6 +48,142 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_post64_staged_arithmetic_array(self):
+        fn = r'''
+f() {
+  printf '%s:%s:%s:%s:%s\n' "$a" "${a[2]}" "$v" "$w" "$z"
+  /usr/bin/env | /usr/bin/grep '^a=' || echo masked
+}
+'''
+        for seed, outer in [('export a=old', 'declare -x a="old"'),
+                            ('a=(old tail)', 'declare -a a=([0]="old" [1]="tail")'),
+                            ('unset a', 'absent')]:
+            for expr in ('a[2]=7', 'r[2]=7'):
+                with self.subTest(seed=seed, expr=expr):
+                    source = fn + seed + '; declare -n r=a; a=4 v=$((' + expr + ')) w=${a[2]} ' + (
+                        'z=$(printf %s "${r[2]}") f; declare -p a 2>/dev/null || echo absent')
+                    result = self.command(TONARI, source)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, ('4:7:7:7:7\nmasked\n' + outer + '\n').encode(), b''))
+                    if expr == 'r[2]=7' and bash_version() >= (5, 3):
+                        ref = self.command(BASH, source)
+                        self.assertEqual((ref.returncode, ref.stdout, ref.stderr),
+                                         (result.returncode, result.stdout, result.stderr))
+
+        for lhs, result in [('a', b'5:4:5'), ('r', b'5:4:5'),
+                            ('a[0]', b'5:4:5'), ('r[-1]', b'5:4:5')]:
+            source = 'a=2; declare -n r=a; f(){ echo "$a:$v:$w"; }; a=4 v=$(('+lhs+'++)) w=$a f; echo "$a"'
+            run = self.command(TONARI, source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, result + b'\n2\n', b''))
+        source = r'''export a=old; declare -n r=a
+trap 'declare -p a; echo "unrelated=$q"' EXIT
+a=4 v=$((q=6,r[2]=7,1/0)) /usr/bin/env'''
+        run = self.command(TONARI, source)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual(run.stdout, b'declare -x a="old"\nunrelated=6\n')
+        self.assertIn(b'division by 0', run.stderr)
+        for expr in ('a[2]=7', 'r[2]=7', 'r++'):
+            source = ('declare -n r=a; a=4 v=$((' + expr + ')) /usr/bin/env; '
+                      'printf "after=%s\\n" "$a"')
+            run = subprocess.run([TONARI, '-c', source], cwd=self.cwd,
+                                 env=self.env | {'a': 'inherited'}, capture_output=True, timeout=5)
+            env_rows = [row for row in run.stdout.splitlines() if row.startswith(b'a=')]
+            self.assertEqual(env_rows, [b'a=5'] if expr == 'r++' else [])
+            self.assertEqual(run.stdout.splitlines()[-1], b'after=inherited')
+            self.assertEqual((run.returncode, run.stderr), (0, b''))
+        source = """export a=old; declare -n r=a
+f() { printf '%s|%s|%s|%s|%s\\n' "$a" "${a[2]}" "${a[3]}" "$w" "$z"; }
+a=4 v=$((r[2]=7)) w=(${a[2]} $((a[3]=8))) z=${ echo "$a"; a=current; } f
+declare -p a"""
+        run = self.command(TONARI, source)
+        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                         (0, b'4|7|8|(7 8)|old\ndeclare -x a="current"\n', b''))
+
+    def test_post64_history_limit_during_prefix_expansion(self):
+        source = """set -o history; history -s keep-this-entry
+HISTSIZE=2 v=$((HISTSIZE=0)) /usr/bin/env >/dev/null
+history | /usr/bin/grep keep-this-entry"""
+        run = self.command(TONARI, source)
+        self.assertEqual((run.returncode, run.stderr), (0, b''))
+        self.assertIn(b'keep-this-entry', run.stdout)
+
+    def test_post64_select_preserves_reply(self):
+        source = r'''select v in first second; do printf '<%s>|%s\n' "$v" "$REPLY"; done; echo "next:$?"'''
+        data = ' +1\n\v2\r\n　1\n1\u00a0\n0\n'
+        expected = '<first>| +1\n<second>|\v2\r\n<>|　1\n<>|1\u00a0\n<>|0\n\nnext:1\n'.encode()
+        for shell in self.shells_for(5):
+            out = subprocess.run([shell, '-c', source], input=data.encode(), env=self.env,
+                                 cwd=self.cwd, capture_output=True, timeout=5)
+            self.assertEqual((out.returncode, out.stdout), (0, expected))
+
+    def test_post64_job_process_labels(self):
+        import re
+        for shell in self.shells_for(5):
+            script = r"""/bin/sh -c 'sleep 0.12' 'left | literal'|cat & p=$!
+jobs -l; wait "$p"; echo "wait:$?"
+/bin/sh -c 'sleep 0.12' one\& & p=$!
+jobs -l; wait "$p"; echo "wait:$?" """
+            result = self.command(shell, script)
+            output = result.stdout.decode().splitlines()
+            self.assertEqual((result.returncode, result.stderr), (0, b''))
+            self.assertEqual(len(output), 5, output)
+            self.assertRegex(output[0], r"/bin/sh -c 'sleep 0.12' 'left \| literal'$")
+            self.assertRegex(output[1], r'\d+\s+\| cat &$')
+            self.assertRegex(output[3], re.escape(r"one\& &") + '$')
+            self.assertEqual([output[2], output[4]], ['wait:0', 'wait:0'])
+
+    def test_post64_path_reference_and_return_diagnostics(self):
+        for directory in ('one', 'two'):
+            (self.cwd / directory).mkdir()
+            (self.cwd / directory / 'cat').symlink_to('/bin/cat')
+        for shell in self.shells_for(5):
+            source = r'''unset PATH; declare -n PATH=PTH
+type -P cat; cat </dev/null; echo "first:$?"
+hash -r; PTH=two; type -P cat; cat </dev/null; echo "second:$?"
+return wrong; echo "return:$?"'''
+            run = subprocess.run([shell, '-c', source], cwd=self.cwd, env=self.env | {'PTH': 'one'},
+                                 capture_output=True, timeout=5)
+            self.assertEqual((run.returncode, run.stdout), (0, b'one/cat\nfirst:0\ntwo/cat\nsecond:0\nreturn:2\n'))
+            self.assertIn(b'numeric argument required', run.stderr)
+            self.assertIn(b"from a function or sourced script", run.stderr)
+
+    def test_post64_completion_actions(self):
+        source = r'''alias dot=:
+compgen -k -A keyword do
+compgen -ka do
+compgen -ak do
+compgen -W 'dot dot' do'''
+        for shell in self.shells_for(5):
+            result = self.command(shell, source)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, b'do\ndone\ndot\ndo\ndone\ndot\ndo\ndone\ndot\ndot\n', b''))
+
+    def test_post64_editor_following_operation(self):
+        # Meta-# accepts the whole edited draft as a history comment.
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'v=initial; echo rea\'\'dy\r')
+        self.edited_prompt_after(fd, b'ready\r\n')
+        os.write(fd, b'\x1b[200~v=first\nv=second\x1b[201~\x1b#')
+        os.write(fd, b'printf "<%s>\\n" "$v"\r')
+        self.edited_prompt_after(fd, b'<initial>\r\n')
+        # Count replacement clusters and leave the cursor on the last replacement.
+        os.write(fd, b'set -o vi; echo rea\'\'dy\r')
+        self.read_until(fd, b'ready\r\n')
+        os.write(fd, 'v=éb́c'.encode() + b'\x1b0ll2rXlrY\r')
+        os.write(fd, b'printf "<%s>\\n" "$v"\r')
+        self.read_until(fd, b'<XXY>\r\n')
+
+    def test_post64_complete_literal_backslash(self):
+        (self.cwd / r'qa\beta').touch()
+        (self.cwd / 'qabeet').touch()
+        for shell in self.shells_for(5):
+            for mode in (b'', b'complete -f show; '):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"show(){ printf '<%s>\\n' \"$1\"; }; " + mode + b"echo rea''dy\r")
+                self.read_until(fd, b'ready\r\n')
+                os.write(fd, rb'show "qa\b' + b'\t\r')
+                self.read_until(fd, rb'<qa\beta>' + b'\r\n')
+
     def test_whole_audit_function_import_modes(self):
         functions = {"BASH_FUNC_good%%": "() { echo ok; }", "BASH_FUNC_a-b%%": "() { echo dash; }"}
         source = 'type -t good; type -t a-b; shopt -qo posix; echo "mode=$? env=${POSIXLY_CORRECT-unset}"'
@@ -7205,35 +7341,41 @@ f; printf 'END\0'; printf '%s\0' names/*'''
     def test_last_arg_repeats_and_preserves_quoting(self):
         for shell in self.shells_for(5):
             with self.subTest(shell=shell):
-                fd = self.terminal_session(editing=True, shell=shell)
-                seed = ["cmd escaped\\ space", "cmd '東京 の🌱.txt'", "cmd $(printf nested)"]
-                setup = "show(){ printf '<%s>\\n' \"$@\"; }; " + "; ".join(
-                    "history -s " + shlex.quote(line) for line in seed)
-                os.write(fd, (setup + "; echo rea''dy\r").encode())
-                self.edited_prompt_after(fd, b"ready\r\n")
-                os.write(fd, b"show zz\x02\x02\x1b.\x1b.zz\r")
-                self.edited_prompt_after(fd, "<東京 の🌱.txtzzzz>\r\n".encode())
-                os.write(fd, b"history -s 'cmd escaped\\ space'; echo rea''dy\r")
-                self.edited_prompt_after(fd, b"ready\r\n")
-                os.write(fd, b"show \x1b_\r")
-                self.edited_prompt_after(fd, b"<escaped space>\r\n")
-                os.write(fd, b"history -s 'cmd $(printf nested)'; echo rea''dy\r")
-                self.edited_prompt_after(fd, b"ready\r\n")
-                os.write(fd, b"show \x1b.\r")
-                self.edited_prompt_after(fd, b"<nested>\r\n")
+                self.check_last_arg(shell)
+
+    def check_last_arg(self, shell):
+        fd = self.terminal_session(editing=True, shell=shell)
+        seed = ["cmd escaped\\ space", "cmd '東京 の🌱.txt'", "cmd $(printf nested)"]
+        setup = "show(){ printf '<%s>\\n' \"$@\"; }; " + "; ".join(
+            "history -s " + shlex.quote(line) for line in seed)
+        os.write(fd, (setup + "; echo rea''dy\r").encode())
+        self.edited_prompt_after(fd, b"ready\r\n")
+        os.write(fd, b"show zz\x02\x02\x1b.\x1b.zz\r")
+        self.edited_prompt_after(fd, "<東京 の🌱.txtzzzz>\r\n".encode())
+        os.write(fd, b"history -s 'cmd escaped\\ space'; echo rea''dy\r")
+        self.edited_prompt_after(fd, b"ready\r\n")
+        os.write(fd, b"show \x1b_\r")
+        self.edited_prompt_after(fd, b"<escaped space>\r\n")
+        os.write(fd, b"history -s 'cmd $(printf nested)'; echo rea''dy\r")
+        self.edited_prompt_after(fd, b"ready\r\n")
+        os.write(fd, b"show \x1b.\r")
+        self.edited_prompt_after(fd, b"<nested>\r\n")
 
     def test_undo_paste_delete_and_last_arg_against_bash(self):
         for shell in self.shells_for(5):
             with self.subTest(shell=shell):
-                fd = self.terminal_session(editing=True, shell=shell)
-                os.write(fd, b"show(){ printf '<%s>\\n' \"$1\"; }; history -s 'cmd alpha'; echo rea''dy\r")
-                self.edited_prompt_after(fd, b"ready\r\n")
-                os.write(fd, b"show \x1b.\x1fplain\r")
-                self.edited_prompt_after(fd, b"<plain>\r\n")
-                os.write(fd, b"show AB\x02\x1b[200~" + "日本🌱\nline".encode() + b"\x1b[201~\x1fX\r")
-                self.edited_prompt_after(fd, b"<AXB>\r\n")
-                os.write(fd, b"show final\x7f\x18\x15\r")
-                self.edited_prompt_after(fd, b"<final>\r\n")
+                self.check_undo_line(shell)
+
+    def check_undo_line(self, shell):
+        fd = self.terminal_session(editing=True, shell=shell)
+        os.write(fd, b"show(){ printf '<%s>\\n' \"$1\"; }; history -s 'cmd alpha'; echo rea''dy\r")
+        self.edited_prompt_after(fd, b"ready\r\n")
+        os.write(fd, b"show \x1b.\x1fplain\r")
+        self.edited_prompt_after(fd, b"<plain>\r\n")
+        os.write(fd, b"show AB\x02\x1b[200~" + "日本🌱\nline".encode() + b"\x1b[201~\x1fX\r")
+        self.edited_prompt_after(fd, b"<AXB>\r\n")
+        os.write(fd, b"show final\x7f\x18\x15\r")
+        self.edited_prompt_after(fd, b"<final>\r\n")
 
     def test_undo_suggestion_and_completion(self):
         (self.cwd / "only-file").touch()
@@ -7308,17 +7450,20 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
     def test_navigation_prefix_arrows_and_bash_bindings(self):
         for shell in self.shells_for():
             with self.subTest(shell=shell):
-                fd = self.terminal_session(editing=True, shell=shell)
-                setup = (b"""bind '"\\e[A":history-search-backward'; bind '"\\e[B":history-search-forward'; """
-                         if shell == BASH else b"")
-                os.write(fd, setup + b"history -s v=pickFIRST; history -s v=other; history -s v=pickLAST; echo rea''dy\r")
-                self.read_until(fd, b"ready\r\n")
-                os.write(fd, b"v=pick\x1b[A\x1b[A\x1b[B\r")
-                os.write(fd, b'printf "<%s>\\n" "$v"\r')
-                self.read_until(fd, b"<pickLAST>\r\n")
-                os.write(fd, b"v=pick\x1b[A\x1b[A\x1b[A\r")
-                os.write(fd, b'printf "<%s>\\n" "$v"\r')
-                self.read_until(fd, b"<pickFIRST>\r\n")
+                self.check_prefix_history(shell, shell == BASH)
+
+    def check_prefix_history(self, shell, reference):
+        fd = self.terminal_session(editing=True, shell=shell)
+        setup = (b"""bind '"\\e[A":history-search-backward'; bind '"\\e[B":history-search-forward'; """
+                 if reference else b"")
+        os.write(fd, setup + b"history -s v=pickFIRST; history -s v=other; history -s v=pickLAST; echo rea''dy\r")
+        self.read_until(fd, b"ready\r\n")
+        os.write(fd, b"v=pick\x1b[A\x1b[A\x1b[B\r")
+        os.write(fd, b'printf "<%s>\\n" "$v"\r')
+        self.read_until(fd, b"<pickLAST>\r\n")
+        os.write(fd, b"v=pick\x1b[A\x1b[A\x1b[A\r")
+        os.write(fd, b'printf "<%s>\\n" "$v"\r')
+        self.read_until(fd, b"<pickFIRST>\r\n")
 
     def test_vi_counted_prefix_navigation(self):
         for shell in self.shells_for():

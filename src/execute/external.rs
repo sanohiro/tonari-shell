@@ -28,6 +28,7 @@ impl Environment {
     pub(super) fn prepare(
         session: &Session,
         assignments: &[(String, String)],
+        arrays: &crate::session::array::PrefixArrays,
         replace: bool,
     ) -> io::Result<Rc<Self>> {
         let cacheable = !replace && assignments.is_empty();
@@ -86,6 +87,8 @@ impl Environment {
             let value = value.filter(|_| element.is_none() && !session.array_parameter(name));
             changes.push((name, value.map(std::borrow::Cow::Owned)));
         }
+        // An indexed prefix masks any exported scalar with the same name.
+        changes.extend(arrays.names().map(|name| (name, None)));
         // A prefix or inner scope overrides an earlier entry. Keep the latest
         // value for each name, in the order used to compare cached environments.
         changes.reverse();
@@ -222,13 +225,13 @@ impl External {
             (!arguments[0].contains('/'))
                 .then(|| {
                     let path = lookup::path(cmd, session);
-                    if lookup::path_unset(path, cmd, session) {
+                    if lookup::path_unset(&path, cmd, session) {
                         // Bash executes the unqualified name directly after unset PATH.
                         searching_path = false;
                         return Ok(vec![program.clone()]);
                     }
                     let ignored = IgnoredExecutables::new(session);
-                    lookup::search_directories(path)
+                    lookup::search_directories(&path)
                         .map(|dir| dir.join(name))
                         .filter(|path| !ignored.contains(path))
                         .map(|path| CString::new(path.into_os_string().into_encoded_bytes()))
@@ -261,6 +264,7 @@ impl External {
                 Environment::prepare(
                     session,
                     &cmd.assignments,
+                    &cmd.prefix_arrays,
                     matches!(
                         environment,
                         ChildEnvironment::ReplaceShell

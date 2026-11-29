@@ -227,6 +227,7 @@ pub struct Expansion<'a> {
     pub session: &'a mut Session,
     assignments: &'a mut [(String, String)],
     persistent: bool,
+    outer_prefix: Option<&'a mut crate::session::Bindings>,
     initial: u8,
     captured: &'a Cell<Option<u8>>,
 }
@@ -247,9 +248,30 @@ impl<'a> Expansion<'a> {
             session,
             assignments,
             persistent,
+            outer_prefix: None,
             initial,
             captured,
         }
+    }
+
+    pub(crate) fn with_staged_bindings<T>(
+        &mut self,
+        arrays: &mut crate::session::array::PrefixArrays,
+        expand: impl FnOnce(&mut Expansion<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        if self.assignments.is_empty() || self.persistent {
+            return expand(self);
+        }
+        let mut saved = self.session.stage_prefix(self.assignments);
+        arrays.install(self.session);
+        let mut visible = Expansion::new(self.session, self.initial, self.captured);
+        visible.outer_prefix = Some(&mut saved);
+        let result = expand(&mut visible);
+        if result.is_ok() {
+            arrays.collect(self.session, self.assignments);
+        }
+        self.session.finish_staging(saved);
+        result
     }
 
     pub(crate) fn borrowed_scalar(&self, name: &str) -> Option<&str> {
@@ -427,19 +449,34 @@ impl<'a> Expansion<'a> {
     }
 
     pub fn process(&mut self, body: Vec<Statement>, input: bool) -> Result<String, Error> {
-        Ok(crate::execute::process_substitution::launch(
+        if let Some(saved) = &self.outer_prefix {
+            self.session.prefix_substitution(saved, true);
+        }
+        let result = crate::execute::process_substitution::launch(
             self.session,
             body,
             input,
             self.captured.get().unwrap_or(self.initial),
             self.assignments,
-        )?)
+        );
+        if let Some(saved) = &self.outer_prefix {
+            self.session.prefix_substitution(saved, false);
+        }
+        Ok(result?)
     }
 
     pub fn current_capture(&mut self, body: &[Statement], reply: bool) -> Result<String, Error> {
         let last = self.status();
-        let (text, status) =
-            crate::subshell::current_substitution(self.session, body, last, reply)?;
+        // Current-shell substitution operates in the caller even while a later
+        // command-prefix operand is being expanded. Preserve its caller writes.
+        if let Some(saved) = &mut self.outer_prefix {
+            self.session.exchange_prefix(saved);
+        }
+        let result = crate::subshell::current_substitution(self.session, body, last, reply);
+        if let Some(saved) = &mut self.outer_prefix {
+            self.session.exchange_prefix(saved);
+        }
+        let (text, status) = result?;
         self.captured.set(Some(status));
         Ok(text)
     }
@@ -461,7 +498,13 @@ impl<'a> Expansion<'a> {
     pub fn capture(&mut self, body: &[Statement]) -> Result<String, &'static str> {
         let status = self.captured.get().unwrap_or(self.initial);
         let bindings = (!self.assignments.is_empty()).then(|| self.session.bind(self.assignments));
+        if let Some(saved) = &self.outer_prefix {
+            self.session.prefix_substitution(saved, true);
+        }
         let result = crate::capture_substitution(self.session, body, status);
+        if let Some(saved) = &self.outer_prefix {
+            self.session.prefix_substitution(saved, false);
+        }
         if let Some(bindings) = bindings {
             self.session.restore(bindings);
         }

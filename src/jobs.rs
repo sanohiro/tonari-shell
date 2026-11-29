@@ -269,6 +269,7 @@ struct Job {
     group: Option<pid_t>,
     children: Vec<Process>,
     name: String,
+    stage_names: Box<[Box<str>]>,
     pipefail: bool,
     modes: Option<libc::termios>,
     signaled: bool,
@@ -717,6 +718,7 @@ impl Jobs {
         launch: Launch,
         stages: Vec<Result<pid_t, u8>>,
         name: String,
+        stage_names: Box<[Box<str>]>,
         pipefail: bool,
         statuses: &mut crate::session::PipelineStatus,
     ) -> io::Result<(u8, Option<pid_t>)> {
@@ -744,6 +746,7 @@ impl Jobs {
             group: launch.group.filter(|g| *g != 0),
             children,
             name,
+            stage_names,
             pipefail,
             modes: None,
             signaled: false,

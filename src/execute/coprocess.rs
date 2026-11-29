@@ -139,6 +139,7 @@ pub(crate) fn launch(
         launch,
         vec![Ok(pid)],
         format!("coproc {name}"),
+        Box::default(),
         false,
         &mut session.pipe_status,
     )?;

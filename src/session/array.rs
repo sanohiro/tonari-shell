@@ -17,6 +17,53 @@ pub(crate) fn absolute_index(offset: i64, last: impl FnOnce() -> Option<i64>) ->
     }
 }
 
+// Command prefixes are normally exported scalars. Keep indexed values made by
+// an assignment expression until the command consumes its prepared environment.
+#[derive(Default)]
+pub(crate) struct PrefixArrays(Vec<(String, Rc<Elements>)>);
+
+impl PrefixArrays {
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(name, _)| name.as_str())
+    }
+
+    pub(crate) fn set_scalar(&mut self, name: &str, value: &str) {
+        if let Some((_, elements)) = self.0.iter_mut().find(|(key, _)| key == name) {
+            Rc::make_mut(elements).insert(0, value.to_owned());
+        }
+    }
+
+    pub(crate) fn install(&self, session: &mut Session) {
+        for (name, elements) in &self.0 {
+            if let Some(var) = session.variables.get_mut(name) {
+                *var.scalar_mut() = None;
+                var.elements = Some(Rc::clone(elements));
+                var.array_assigned = true;
+                if var.origin != super::BindingOrigin::ExpandingPrefix {
+                    session.array_assignment_effects(name);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn collect(&mut self, session: &Session, assignments: &mut [(String, String)]) {
+        self.0.clear();
+        for (name, scalar) in assignments {
+            if let Some(var) = session.variables.get(name) {
+                if let Some(elements) = &var.elements {
+                    scalar.clear();
+                    scalar.push_str(elements.get(&0).unwrap_or_default());
+                    if !self.names().any(|key| key == name) {
+                        self.0.push((name.clone(), Rc::clone(elements)));
+                    }
+                } else if let Some(value) = &var.value {
+                    scalar.clone_from(value);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) enum Element<'a> {
     Indexed(i64),
     Key(&'a str),
@@ -1395,7 +1442,35 @@ impl Session {
         true
     }
 
+    // Pending values have plain scalar or indexed storage. Special-variable
+    // writes take effect only when the command actually installs its prefix.
+    pub(super) fn store_expanding_prefix(
+        &mut self,
+        name: &str,
+        index: Option<i64>,
+        value: &str,
+    ) -> bool {
+        if !self
+            .variables
+            .get(name)
+            .is_some_and(|var| var.origin == super::BindingOrigin::ExpandingPrefix)
+        {
+            return false;
+        }
+        let var = self.variables.value_mut(name, false).unwrap();
+        if let Some(index) = index.or_else(|| var.elements.as_ref().map(|_| 0)) {
+            var.make_array().insert(index, value.to_owned());
+            var.array_assigned = true;
+        } else {
+            *var.scalar_mut() = Some(value.to_owned());
+        }
+        true
+    }
+
     pub fn assign_element(&mut self, name: &str, index: i64, value: String) {
+        if self.store_expanding_prefix(name, Some(index), &value) {
+            return;
+        }
         if self.protected_array(name) || self.readonly(name) {
             return;
         }

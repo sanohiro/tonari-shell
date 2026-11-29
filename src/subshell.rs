@@ -1138,10 +1138,11 @@ pub(crate) fn launch_list(
     match session.jobs.finish(
         launch,
         vec![Ok(pid)],
-        session.current_command.as_ref().map_or_else(
-            || "command list".into(),
-            |location| crate::execute::job_command(location.text()).into(),
-        ),
+        session
+            .current_command
+            .as_ref()
+            .map_or_else(|| "command list".into(), |location| location.text().into()),
+        Box::default(),
         false,
         &mut session.pipe_status,
     ) {

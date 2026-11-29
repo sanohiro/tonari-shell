@@ -21,6 +21,7 @@ pub(crate) struct PreparedCommand {
     pub(super) words: Vec<String>,
     pub(super) redirects: Vec<Redirect>,
     pub(super) assignments: Vec<(String, String)>,
+    pub(super) prefix_arrays: crate::session::array::PrefixArrays,
     pub(super) empty_status: u8,
     pub(super) environment: external::ChildEnvironment,
     pub(super) literal_has_keywords: bool,
@@ -174,14 +175,14 @@ impl PreparedCommand {
         let Some(name) = self.words.first() else {
             return false;
         };
-        if lookup::path_unset(lookup::path(self, session), self, session)
+        if lookup::path_unset(&lookup::path(self, session), self, session)
             || !session.functions.contains_key(Self::MISSING_HOOK)
             || name.contains('/')
             || self.cached_path(session, name).is_some()
         {
             return false;
         }
-        match hash::search_in(name, session, lookup::path(self, session)) {
+        match hash::search_in(name, session, &lookup::path(self, session)) {
             Err(hash::Absent) => {
                 self.select_missing_hook();
                 true
@@ -388,6 +389,7 @@ pub(super) fn prepare_expanded(
     let mut traced_operands = Vec::new();
     // Each assignment sees its predecessors, while command arguments saw the
     // outer environment. Standalone assignments persist even on redirect failure.
+    let mut prefix_arrays = crate::session::array::PrefixArrays::default();
     let typed_assignment = words.is_empty()
         || session.posix
             && words
@@ -428,29 +430,33 @@ pub(super) fn prepare_expanded(
                     } else {
                         String::new()
                     };
-                    text.push('(');
-                    for (i, item) in parts.indexed_words().enumerate() {
-                        let (index, mut word) = item?;
-                        if i != 0 {
-                            text.push(' ');
-                        }
-                        if let Some(index) = index {
-                            text.push('[');
-                            text.push_str(&exp.key(&index.index)?);
-                            text.push_str(if index.append { "]+=" } else { "]=" });
-                        }
-                        // This command environment entry is a scalar. Preserve
-                        // tildes, braces and globs while expanding substitutions.
-                        if let Word::Expanded(parts) = &mut word {
-                            for part in parts.iter_mut() {
-                                if let crate::word::Part::Tilde(s) = part {
-                                    *part = crate::word::Part::Text(std::mem::take(s));
+                    exp.with_staged_bindings(&mut prefix_arrays, |exp| {
+                        text.push('(');
+                        for (i, item) in parts.indexed_words().enumerate() {
+                            let (index, mut word) = item?;
+                            if i != 0 {
+                                text.push(' ');
+                            }
+                            if let Some(index) = index {
+                                text.push('[');
+                                text.push_str(&exp.key(&index.index)?);
+                                text.push_str(if index.append { "]+=" } else { "]=" });
+                            }
+                            // This command environment entry is a scalar. Preserve
+                            // tildes, braces and globs while expanding substitutions.
+                            if let Word::Expanded(parts) = &mut word {
+                                for part in parts.iter_mut() {
+                                    if let crate::word::Part::Tilde(s) = part {
+                                        *part = crate::word::Part::Text(std::mem::take(s));
+                                    }
                                 }
                             }
+                            text.push_str(&exp.scalar(word)?);
                         }
-                        text.push_str(&exp.scalar(word)?);
-                    }
+                        Ok(())
+                    })?;
                     text.push(')');
+                    prefix_arrays.set_scalar(&key, &text);
                     assignments.push((key, text));
                     continue;
                 }
@@ -459,7 +465,9 @@ pub(super) fn prepare_expanded(
                 } else {
                     exp.session.is_associative(&key)
                 };
-                let items = exp.array_items(parts, assoc, operand.is_some())?;
+                let items = exp.with_staged_bindings(&mut prefix_arrays, |view| {
+                    view.array_items(parts, assoc, operand.is_some())
+                })?;
                 if words.is_empty() {
                     if standalone {
                         let error = items.initializer_error();
@@ -492,7 +500,18 @@ pub(super) fn prepare_expanded(
                 }
                 let append =
                     append || direct_assignment && word.take_append_suffix(&key, exp.session);
-                let value = exp.scalar(word)?;
+                let value = match word {
+                    Word::Literal(text) => text,
+                    word if let Some(value) = word
+                        .single_parameter()
+                        .and_then(|name| exp.temporary_scalar(name)) =>
+                    {
+                        value.to_owned()
+                    }
+                    word => {
+                        exp.with_staged_bindings(&mut prefix_arrays, |view| view.scalar(word))?
+                    }
+                };
                 if exp.session.xtrace {
                     trace_line(exp.session, last_status, |out| {
                         out.push_str(&key);
@@ -649,6 +668,7 @@ pub(super) fn prepare_expanded(
                     } else {
                         value
                     };
+                    prefix_arrays.set_scalar(&key, &value);
                     assignments.push((key, value));
                 }
             }
@@ -672,6 +692,7 @@ pub(super) fn prepare_expanded(
         words,
         redirects: Vec::new(),
         assignments,
+        prefix_arrays,
         empty_status: captured.get().unwrap_or(0),
         environment: if raw.direct_exec {
             external::ChildEnvironment::ReplaceShell

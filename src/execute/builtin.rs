@@ -95,7 +95,7 @@ pub(super) fn builtin_words<'a>(
     empty_status: u8,
     last_status: u8,
     session: &Session,
-    path: impl FnOnce() -> &'a std::ffi::OsStr,
+    path: impl FnOnce() -> std::borrow::Cow<'a, std::ffi::OsStr>,
 ) -> Option<Builtin> {
     let Some(name) = words.first() else {
         return Some(Builtin::Status(empty_status));
@@ -269,6 +269,7 @@ pub(super) fn eval_builtin(
     } else {
         Default::default()
     };
+    cmd.prefix_arrays.install(session);
     let args = cmd.words.get(1..).unwrap_or_default();
     let scope_prefix =
         has_prefix && matches!(builtin, Builtin::Eval | Builtin::Source | Builtin::Unset);
@@ -509,6 +510,12 @@ pub(super) fn eval_builtin(
         ),
         Builtin::Eval => crate::input::eval_builtin(session, args, last_status),
         Builtin::Return(status) => {
+            if status.is_none() {
+                diagnostic!(
+                    "return: {}: numeric argument required",
+                    status_operands(args)[0]
+                );
+            }
             if status.is_some() && status_operands(args).len() > 1 {
                 write_error(b"return", b": too many arguments");
                 discard_arguments(session)
@@ -530,10 +537,6 @@ pub(super) fn eval_builtin(
                 };
                 Flow::Return(code)
             } else {
-                diagnostic!(
-                    "return: {}: numeric argument required",
-                    status_operands(args)[0]
-                );
                 Flow::Return(2)
             }
         }
@@ -636,7 +639,7 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
     let exits = session.subshell_depth != 0 || !(session.interactive || session.shopt.execfail);
     if !program.contains('/')
         && cmd.cached_path(session, program).is_none()
-        && let Err(hash::Absent) = hash::search_in(program, session, lookup::path(cmd, session))
+        && let Err(hash::Absent) = hash::search_in(program, session, &lookup::path(cmd, session))
     {
         diagnostic!("exec: {program}: not found");
         return if exits {
@@ -1009,6 +1012,7 @@ fn run_redirected_builtin(
     {
         drop((reader, writer));
         let bindings = session.bind(&cmd.assignments);
+        cmd.prefix_arrays.install(session);
         let result = input.run(session, &cmd.words[0], last_status);
         session.restore(bindings);
         return Ok(result);

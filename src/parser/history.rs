@@ -35,17 +35,20 @@ pub(crate) fn history_command(text: &str) -> std::borrow::Cow<'_, str> {
         }
         let mut result = String::new();
         let mut start = 0;
+        let mut next_word = 0;
         for (i, &(a, b)) in spans.iter().enumerate() {
             if !matches!(tokens[i], Token::Newline) || i == 0 {
                 continue;
             }
             let previous = &tokens[i - 1];
+            if i >= next_word {
+                next_word = i + 1;
+                while matches!(tokens.get(next_word), Some(Token::Newline)) {
+                    next_word += 1;
+                }
+            }
             if matches!(previous, Token::RightParen)
-                || tokens[i + 1..]
-                    .iter()
-                    .find(|t| !matches!(t, Token::Newline))
-                    .and_then(Token::keyword)
-                    == Some("in")
+                || tokens.get(next_word).and_then(Token::keyword) == Some("in")
             {
                 continue;
             }
@@ -258,6 +261,21 @@ pub(crate) fn suggestion_end(line: &str, cursor: usize) -> usize {
 #[cfg(test)]
 mod folding_tests {
     use super::history_command;
+
+    #[test]
+    fn consecutive_newlines_keep_the_next_keyword_and_quoted_content() {
+        let blanks = "\n".repeat(128);
+        let source = format!("for i{blanks}in x\ndo echo 'a\nb'\ndone");
+        assert_eq!(
+            history_command(&source),
+            format!("for i{blanks}in x; do echo 'a\nb'; done")
+        );
+        let body = format!("{{\n{blanks}echo ok\n}}");
+        assert_eq!(
+            history_command(&body),
+            format!("{{{}echo ok; }}", " ".repeat(129))
+        );
+    }
 
     #[test]
     fn a_hash_in_a_parameter_does_not_end_a_history_line() {

@@ -611,10 +611,12 @@ pub(super) fn list_to(jobs: &mut Jobs, args: &[String], posix: bool, out: &mut d
         let marker = job_marker(id, markers);
         let bg = if job.active() { " &" } else { "" };
         if mode == 'l' {
-            let mut names = job.name.split(" | ");
             let mut previous = None;
             for (stage, child) in job.children.iter().enumerate() {
-                let name = names.next().unwrap_or("command");
+                let name = job
+                    .stage_names
+                    .get(stage)
+                    .map_or(job.name.as_str(), AsRef::as_ref);
                 if child.pid <= 0 {
                     continue;
                 }

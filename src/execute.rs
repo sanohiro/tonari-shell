@@ -873,10 +873,7 @@ fn wait_child(pid: libc::pid_t, signaled: impl FnOnce(i32)) -> io::Result<u8> {
 pub(crate) fn wait_foreground(pid: libc::pid_t, session: &Session) -> io::Result<u8> {
     let report = |signal| {
         crate::traps::ForegroundInterrupt::child_signaled(signal);
-        let command = session
-            .current_command
-            .as_ref()
-            .map_or("", |c| job_command(c.text()));
+        let command = session.current_command.as_ref().map_or("", |c| c.text());
         session.jobs.report_signal(signal, command);
     };
     if session.traps.watches_termination() {
@@ -987,10 +984,6 @@ pub fn run(
     run_pipeline(pipeline, last_status, replace, session, false)
 }
 
-pub(crate) fn job_command(source: &str) -> &str {
-    source.trim().trim_end_matches('&').trim_end()
-}
-
 fn job_label(
     pipeline: &[SimpleCommand<Word>],
     background: bool,
@@ -1002,7 +995,7 @@ fn job_label(
         return None;
     }
     if let Some(location) = &session.current_command {
-        return Some(job_command(location.text()).to_owned());
+        return Some(location.text().to_owned());
     }
     if !background
         && let [cmd] = pipeline
@@ -1130,6 +1123,7 @@ fn run_ordered(
                         launch,
                         vec![Ok(pid)],
                         name.unwrap_or_else(|| words.join(" ")),
+                        Box::default(),
                         false,
                         &mut session.pipe_status,
                     )
@@ -1244,7 +1238,7 @@ fn run_external(
         match hash::resolve_command(session, cmd) {
             Ok(path) => cmd.resolved = path,
             Err(hash::Absent)
-                if !lookup::path_unset(lookup::path(cmd, session), cmd, session)
+                if !lookup::path_unset(&lookup::path(cmd, session), cmd, session)
                     && session
                         .functions
                         .contains_key(PreparedCommand::MISSING_HOOK) =>
@@ -1260,7 +1254,7 @@ fn run_external(
                 let code = external::report_exec_error(
                     session,
                     std::path::Path::new(name),
-                    !lookup::path_unset(lookup::path(cmd, session), cmd, session),
+                    !lookup::path_unset(&lookup::path(cmd, session), cmd, session),
                     libc::ENOENT,
                 );
                 return Ok(Flow::Continue(code));
@@ -1303,6 +1297,7 @@ fn run_external(
                     launch,
                     vec![Ok(pid)],
                     name.unwrap_or_else(|| cmd.words.join(" ")),
+                    Box::default(),
                     session.pipefail,
                     &mut session.pipe_status,
                 )?
@@ -1547,6 +1542,19 @@ pub fn run_pipeline(
     let mut launch = session.jobs.launch(background, pipeline.len() == 1);
     let managed = background || launch.group.is_some();
     let name = job_label(&pipeline, background, session);
+    let stage_names = if managed && pipeline.len() > 1 {
+        pipeline
+            .iter()
+            .map(|cmd| {
+                cmd.location
+                    .as_ref()
+                    .map_or("command", |location| location.text())
+                    .into()
+            })
+            .collect()
+    } else {
+        Box::default()
+    };
     let mut input =
         if background && launch.group.is_none() && (session.posix || !session.stdin_redirected) {
             Some(private_fd(std::fs::File::open("/dev/null")?.into())?)
@@ -1638,6 +1646,7 @@ pub fn run_pipeline(
             launch,
             processes,
             name.unwrap_or_default(),
+            stage_names,
             session.pipefail,
             &mut session.pipe_status,
         )?;

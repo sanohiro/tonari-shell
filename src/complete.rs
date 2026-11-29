@@ -69,6 +69,23 @@ enum WordChar {
     Unquoted,
     Quoted,
     Delimiter,
+    DoubleBackslash,
+}
+
+impl WordChar {
+    fn append(self, word: &mut String, c: char, rest: &str) {
+        // In double quotes a backslash before an ordinary character is data.
+        // This includes an unfinished filename ending with a backslash at Tab.
+        if self != Self::Delimiter
+            && !(self == Self::DoubleBackslash
+                && matches!(
+                    rest.as_bytes().first(),
+                    Some(b'$' | b'`' | b'"' | b'\\' | b'\n')
+                ))
+        {
+            word.push(c);
+        }
+    }
 }
 
 pub(crate) fn callback_word(raw: &str) -> &str {
@@ -93,7 +110,7 @@ impl Quoting {
             (Escape, _) => (Unquoted, WordChar::Quoted),
             (DoubleEscape, _) => (Double, WordChar::Quoted),
             (Single, '\'') | (Double, '"') => (Unquoted, WordChar::Delimiter),
-            (Double, '\\') => (DoubleEscape, WordChar::Delimiter),
+            (Double, '\\') => (DoubleEscape, WordChar::DoubleBackslash),
             (Single | Double, _) => return WordChar::Quoted,
             (Unquoted, '\'') => (Single, WordChar::Delimiter),
             (Unquoted, '"') => (Double, WordChar::Delimiter),
@@ -345,9 +362,7 @@ impl<'a> Context<'a> {
                     command_start = i;
                 }
                 in_word = true;
-                if kind != WordChar::Delimiter {
-                    word.push(c);
-                }
+                kind.append(&mut word, c, &line[i + c.len_utf8()..]);
             }
         }
         if current.is_none() {
@@ -405,10 +420,13 @@ pub(crate) fn dequote(raw: &str) -> std::borrow::Cow<'_, str> {
         return raw.into();
     }
     let mut quote = Quoting::default();
-    raw.chars()
-        .filter(|&c| quote.consume(c) != WordChar::Delimiter)
-        .collect::<String>()
-        .into()
+    let mut word = String::with_capacity(raw.len());
+    for (i, c) in raw.char_indices() {
+        quote
+            .consume(c)
+            .append(&mut word, c, &raw[i + c.len_utf8()..]);
+    }
+    word.into()
 }
 
 struct Common {

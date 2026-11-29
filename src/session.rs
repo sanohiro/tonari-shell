@@ -71,6 +71,7 @@ enum BindingOrigin {
     #[default]
     Ordinary,
     CommandPrefix,
+    ExpandingPrefix,
     LocalFromPrefix,
 }
 
@@ -1412,6 +1413,9 @@ impl Session {
         if self.readonly(name) {
             return;
         }
+        if self.store_expanding_prefix(name, None, &value) {
+            return;
+        }
         if self.live_table(name) {
             let _ = self.assign_key(name, "0".into(), value.into_owned());
             return;
@@ -1848,6 +1852,52 @@ impl Session {
         saved
     }
 
+    // Pending RHS operands can read and update these values before the command
+    // starts. Installing them must not run PATH, HISTSIZE or option handlers.
+    pub(crate) fn stage_prefix(&mut self, assignments: &[(String, String)]) -> Bindings {
+        let mut saved = Bindings::default();
+        for (name, value) in assignments {
+            let previous = self.variables.insert(
+                name.clone(),
+                Variable {
+                    origin: BindingOrigin::ExpandingPrefix,
+                    ..Variable::scalar(Some(value.clone()), true)
+                },
+            );
+            saved.variables.entry(name.clone()).or_insert(previous);
+        }
+        saved
+    }
+
+    pub(crate) fn finish_staging(&mut self, saved: Bindings) {
+        for (name, previous) in saved.variables {
+            self.restore_binding(name, previous);
+        }
+    }
+
+    // A substitution executes shell commands with the staged variables. Its
+    // own assignments use the ordinary command-prefix rules.
+    pub(crate) fn prefix_substitution(&mut self, saved: &Bindings, entering: bool) {
+        for name in saved.variables.keys() {
+            if let Some(var) = self.variables.get_mut(name) {
+                var.origin = if entering {
+                    BindingOrigin::CommandPrefix
+                } else {
+                    BindingOrigin::ExpandingPrefix
+                };
+            }
+        }
+    }
+
+    pub(crate) fn exchange_prefix(&mut self, saved: &mut Bindings) {
+        for (key, other) in &mut saved.variables {
+            let current = self.variables.remove(key);
+            if let Some(value) = std::mem::replace(other, current) {
+                self.variables.insert(key.clone(), value);
+            }
+        }
+    }
+
     pub fn restore(&mut self, bindings: Bindings) {
         if let Some(offset) = bindings.opt_offset {
             self.opt_offset = offset;
@@ -1960,12 +2010,24 @@ impl Session {
             )
     }
 
-    pub fn search_path<'a>(&'a self, assignments: &'a [(String, String)]) -> &'a std::ffi::OsStr {
+    pub fn search_path<'a>(
+        &'a self,
+        assignments: &'a [(String, String)],
+    ) -> Cow<'a, std::ffi::OsStr> {
         if let Some((_, path)) = assignments.iter().rev().find(|(k, _)| k == "PATH") {
-            return path.as_ref();
+            return Cow::Borrowed(path.as_ref());
         }
         if let Some(var) = self.variables.get("PATH") {
-            return var.value.as_deref().unwrap_or("").as_ref();
+            if var.nameref {
+                let Some(target) = self.scalar_reference_target("PATH") else {
+                    return Cow::Borrowed("".as_ref());
+                };
+                if let Some(value) = self.variables.get(target) {
+                    return Cow::Borrowed(value.value.as_deref().unwrap_or("").as_ref());
+                }
+                return Cow::Owned(std::env::var_os(target).unwrap_or_default());
+            }
+            return Cow::Borrowed(var.value.as_deref().unwrap_or("").as_ref());
         }
         self.inherited_path
             .get_or_init(|| {
@@ -1973,6 +2035,7 @@ impl Session {
                     .unwrap_or_else(|| self.get("PATH").unwrap_or_default().into())
             })
             .as_os_str()
+            .into()
     }
 
     pub fn line(&self) -> usize {
