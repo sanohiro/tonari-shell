@@ -209,13 +209,16 @@ impl WordList {
                     }
                     previous = word;
                 }
-                words.push((word.as_ptr() as usize - base, word.len()));
+                words.push(word);
             }
             if !sorted {
-                words.sort_unstable_by_key(|&r| self.word(r));
-                words.dedup_by_key(|&mut r| self.word(r));
+                words.sort_unstable();
+                words.dedup();
             }
             words
+                .into_iter()
+                .map(|word| (word.as_ptr() as usize - base, word.len()))
+                .collect()
         });
         let start = index.partition_point(|&r| self.word(r) < prefix);
         let matches = &index[start..];

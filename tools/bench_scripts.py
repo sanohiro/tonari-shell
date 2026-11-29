@@ -1,6 +1,7 @@
 """Compare complete script launches and sourcing the same files after shell startup."""
 
 import argparse
+import os
 from pathlib import Path
 import random
 import select
@@ -24,6 +25,20 @@ def eval_loop(body, check, expected, setup="", count=2000):
 
 
 # The last command prints a result that the driver checks on every run.
+def trace_dispatch():
+    return (
+        """exec 9>trace.log
+BASH_XTRACEFD=9
+PS4='+ '
+set -x
+for ((i=0; i<160; ++i)); do x=$i; [[ $x == "$i" ]]; ((total+=i)); done
+set +x
+[[ -s trace.log ]] && echo "$total"
+""",
+        "12720",
+    )
+
+
 def assoc_names(count):
     # Bash visits its hash buckets in order and prepends each new key.
     def order(pair):
@@ -50,6 +65,35 @@ def listing_loop(command, count):
 
 
 CASES = {
+    "size-xtrace": trace_dispatch(),
+    "size-eval-alias": eval_loop(
+        "eval 'pick'", 'echo "$x"', "ok",
+        setup="shopt -s expand_aliases\nalias pick='x=ok'\nx=bad", count=10000,
+    ),
+    "size-enoexec": (
+        """printf 'test "$1" = ok || exit 1\\n' > plain-script
+chmod +x plain-script
+for ((i=0; i<24; ++i)); do ./plain-script ok || exit 1; done
+echo "$i"
+""",
+        "24",
+    ),
+    "size-printf-list-target": eval_loop(
+        'v=$(printf -v saved %s text; printf "%s" "$saved")',
+        'echo "$v:$saved"', 'text:outer', setup="saved=outer", count=64,
+    ),
+    "size-printf-wrapper": eval_loop(
+        'v=$(print_word "$i")', 'echo "$v"', '63',
+        setup='print_word() { printf "%s" "$1"; }', count=64,
+    ),
+    "size-printf-count-capture": eval_loop(
+        'v=$(printf "%s%n%s" a count b)', 'echo "$v:$count"', 'ab:outer',
+        setup="count=outer", count=100,
+    ),
+    "size-printf-target-capture": eval_loop(
+        'v=$(printf -v saved %s text)', 'echo "$v:$saved"', ':outer',
+        setup="saved=outer", count=100,
+    ),
     **{f"witness-declare-readonly-{n}": listing_loop("declare -pr", 256)
        for n in (0, 256, 512, 1024)},
     **{f"witness-inherited-{cmd}-{n}": listing_loop("declare -p" if cmd == "declare" else "set", 40)
@@ -215,6 +259,10 @@ CASES = {
                                        "a=({0..99})", 5000),
     "review-negative-index": eval_loop('x=${a[-1]}', 'echo "$x"', "99", "a=({0..99})", 10000),
     "review-length": eval_loop('x=${#s}', 'echo "$x"', "256", "printf -v s '%256s' x", 20000),
+    "recursive-extglob": eval_loop('[[ $s == $p ]] || exit 1', 'echo "$i"', "1000",
+        "s=brackets/file_0600.txt; p='brackets/+(f@(ile|OO)_)0@(5|6)*[.]txt'", 1000),
+    "glob-ignore-recursive-extglob": eval_loop('a=(brackets/*.txt)', 'echo "${#a[@]}"', "800",
+        "shopt -s extglob; GLOBIGNORE='brackets/+(f@(ile|OO)_)0@(5|6)*[.]txt'", 5),
     "glob-ignore-simple-class": eval_loop('a=(brackets/*.txt)', 'echo "${#a[@]}"', "800",
                                          "GLOBIGNORE='brackets/file_0[56]*.txt'", 5),
     "conditional-simple-folded-class": eval_loop('[[ $s == +([aBbC]) ]] || exit 1',
@@ -261,6 +309,15 @@ CASES = {
     "dirs-list": listing_loop("dirs -v", 200),
     "function-list": listing_loop("declare -f", 50),
     "export-function-list": listing_loop("export -fp", 50),
+    "job-marker-query": ("""
+exec 8<>child-gate || exit 1
+(IFS= read -r token <&8; exit 13) & child=$!
+for ((i=0;i<1200;i++)); do jobs -p %+ %- >/dev/null || break; done
+listed=$(jobs -p %+)
+printf 'go\\n' >&8
+wait "$child"; status=$?
+[[ $listed == "$child" ]] && echo "$i $status"
+""", "1200 13"),
     "trap-list": listing_loop("trap -p", 200),
     "trap-list-named": listing_loop("trap -p HUP USR1 USR2", 200),
     "shopt-list": eval_loop("shopt -p >/dev/null || exit 1", "echo ok", "ok", count=200),
@@ -828,6 +885,8 @@ def main():
         shells.append(("Previous", args.previous.resolve()))
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
+        if not args.case or "job-marker-query" in args.case:
+            os.mkfifo(home / "child-gate")
         env = {"HOME": temp, "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
         if not args.case or "r7-control-source" in args.case:
             (home / "small.sh").write_text("v=ok\n")
@@ -836,7 +895,7 @@ def main():
         (home / "rows").write_text("".join(f"record {i}\n" for i in range(2000)))
         if not args.case or "source-functions-repeat" in args.case:
             (home / "functions.sh").write_text(function_source())
-        if not args.case or {"r7-control-files", "glob-bracket-list", "glob-ignore-simple-class", "runtime-glob-prefix", "runtime-glob-nocase", "runtime-glob-ext"}.intersection(args.case):
+        if not args.case or {"r7-control-files", "glob-bracket-list", "glob-ignore-simple-class", "glob-ignore-recursive-extglob", "runtime-glob-prefix", "runtime-glob-nocase", "runtime-glob-ext"}.intersection(args.case):
             directory = home / "brackets"
             directory.mkdir()
             for i in range(1000):

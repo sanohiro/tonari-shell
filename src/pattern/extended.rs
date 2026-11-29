@@ -19,11 +19,7 @@ enum Atom {
     Group(u8, Vec<Vec<Atom>>),
 }
 
-fn sequence<const PATHNAME: bool>(
-    source: &mut &str,
-    depth: usize,
-    extended: bool,
-) -> Option<Vec<Atom>> {
+fn sequence(source: &mut &str, depth: usize, extended: bool, pathname: bool) -> Option<Vec<Atom>> {
     let mut atoms = Vec::new();
     let mut literal_parens = 0usize;
     let last_close = std::cell::OnceCell::new();
@@ -57,7 +53,7 @@ fn sequence<const PATHNAME: bool>(
             }
             let mut alternatives = Vec::new();
             let closed = loop {
-                let Some(sequence) = sequence::<PATHNAME>(source, depth + 1, extended) else {
+                let Some(sequence) = sequence(source, depth + 1, extended, pathname) else {
                     break false;
                 };
                 alternatives.push(sequence);
@@ -74,7 +70,7 @@ fn sequence<const PATHNAME: bool>(
                 *source = "";
                 break;
             }
-            if !PATHNAME
+            if !pathname
                 && matches!(bytes[0], b'*' | b'+' | b'@')
                 && let [only] = alternatives.as_mut_slice()
                 && let [Atom::Group(inner, _)] = only.as_slice()
@@ -120,7 +116,7 @@ fn sequence<const PATHNAME: bool>(
                 .get_or_init(|| memchr::memrchr(b']', bytes).map(|i| bytes.len() - i))
                 .is_some_and(|distance| distance <= class.len())
             && let Some(end) = bracket::class_end(class)
-            && !(PATHNAME && class[..=end].contains(&b'/'))
+            && !(pathname && class[..=end].contains(&b'/'))
         {
             let len = end + 2;
             atoms.push(Atom::Class(
@@ -188,17 +184,24 @@ fn prepare_classes_and_case(atoms: &mut [Atom], fold: Option<super::CharacterLoc
 }
 
 fn one_character<const PATHNAME: bool>(atom: &Atom, value: &str, pos: usize) -> Option<usize> {
-    one_character_in_range::<PATHNAME>(atom, value, pos, !super::glob_locale::collated_ranges())
+    one_character_in_range(
+        atom,
+        value,
+        pos,
+        !super::glob_locale::collated_ranges(),
+        PATHNAME,
+    )
 }
 
-fn one_character_in_range<const PATHNAME: bool>(
+fn one_character_in_range(
     atom: &Atom,
     value: &str,
     pos: usize,
     cache_ascii: bool,
+    pathname: bool,
 ) -> Option<usize> {
     let c = value[pos..].chars().next()?;
-    if PATHNAME && c == '/' {
+    if pathname && c == '/' {
         return None;
     }
     let end = pos + c.len_utf8();
@@ -234,21 +237,22 @@ fn one_character_in_range<const PATHNAME: bool>(
 // Different paths through nested repetitions revisit the same branch and
 // starting offset. Keep results for one match only and bound their total size.
 #[derive(Default)]
-struct BranchCache {
-    ends: std::collections::HashMap<(usize, usize), Vec<usize>>,
+struct Search {
+    pathname: bool,
+    ends: foldhash::HashMap<(usize, usize), Vec<usize>>,
     units: usize,
 }
 
 // Repetition from several starting offsets is one reachability problem. A
 // boundary can be both an original start and the result of a nonempty path.
-fn repeat_ends<const PATHNAME: bool>(
+fn repeat_ends(
+    search: &mut Search,
     options: &[Vec<Atom>],
     value: &str,
     starts: &[usize],
     period: bool,
     empty: bool,
     out: &mut Vec<usize>,
-    cache: &std::cell::RefCell<BranchCache>,
 ) {
     let mut visited = vec![0u8; value.len() - starts[0] + 1];
     let mut pending = starts.to_vec();
@@ -286,23 +290,28 @@ fn repeat_ends<const PATHNAME: bool>(
                 }
                 [a @ (Atom::Any | Atom::Class(..) | Atom::CharacterClass(_))] => {
                     if (!period || i != 0)
-                        && let Some(end) = one_character::<PATHNAME>(a, value, i)
+                        && let Some(end) = one_character_in_range(
+                            a,
+                            value,
+                            i,
+                            !super::glob_locale::collated_ranges(),
+                            search.pathname,
+                        )
                     {
                         reach(end);
                     }
                 }
                 _ => {
                     let key = (branch.as_ptr() as usize, i);
-                    if let Some(ends) = cache.borrow().ends.get(&key) {
+                    if let Some(ends) = search.ends.get(&key) {
                         ends.iter().copied().for_each(&mut reach);
                         continue;
                     }
-                    let ends = endings_with_cache::<PATHNAME>(branch, value, i, period, cache);
+                    let ends = endings_with_cache(search, branch, value, i, period);
                     ends.iter().copied().for_each(&mut reach);
-                    let mut memo = cache.borrow_mut();
-                    if memo.units + ends.len() < 64 * 1024 {
-                        memo.units += ends.len() + 1;
-                        memo.ends.insert(key, ends);
+                    if search.units + ends.len() < 64 * 1024 {
+                        search.units += ends.len() + 1;
+                        search.ends.insert(key, ends);
                     }
                 }
             }
@@ -322,15 +331,19 @@ fn endings<const PATHNAME: bool>(
     start: usize,
     period: bool,
 ) -> Vec<usize> {
-    endings_with_cache::<PATHNAME>(atoms, value, start, period, &Default::default())
+    let mut search = Search {
+        pathname: PATHNAME,
+        ..Default::default()
+    };
+    endings_with_cache(&mut search, atoms, value, start, period)
 }
 
-fn endings_with_cache<const PATHNAME: bool>(
+fn endings_with_cache(
+    search: &mut Search,
     atoms: &[Atom],
     value: &str,
     start: usize,
     period: bool,
-    cache: &std::cell::RefCell<BranchCache>,
 ) -> Vec<usize> {
     let mut points = vec![start];
     let mut next = Vec::new();
@@ -369,12 +382,18 @@ fn endings_with_cache<const PATHNAME: bool>(
                     }
                 }
                 Atom::Any | Atom::Class(..) | Atom::CharacterClass(_) => {
-                    if let Some(end) = one_character::<PATHNAME>(atom, value, pos) {
+                    if let Some(end) = one_character_in_range(
+                        atom,
+                        value,
+                        pos,
+                        !super::glob_locale::collated_ranges(),
+                        search.pathname,
+                    ) {
                         next.push(end);
                     }
                 }
                 Atom::Star => {
-                    if PATHNAME
+                    if search.pathname
                         && atoms.get(i + 1).is_some()
                         && let Some(slash) = value[pos..].find('/')
                     {
@@ -411,17 +430,23 @@ fn endings_with_cache<const PATHNAME: bool>(
                         }
                         if !period || pos != 0 {
                             let mut previous = pos;
-                            while let Some(end) = one_character::<PATHNAME>(unit, value, previous) {
+                            while let Some(end) = one_character_in_range(
+                                unit,
+                                value,
+                                previous,
+                                !super::glob_locale::collated_ranges(),
+                                search.pathname,
+                            ) {
                                 next.push(end);
                                 previous = end;
                             }
                         }
                         continue;
                     }
-                    let options = |from| {
-                        alternatives.iter().flat_map(move |seq| {
-                            endings_with_cache::<PATHNAME>(seq, value, from, period, cache)
-                        })
+                    let mut append_options = |out: &mut Vec<usize>| {
+                        for seq in alternatives {
+                            out.extend(endings_with_cache(search, seq, value, pos, period));
+                        }
                     };
                     if *op == b'!' {
                         // The first start reaches every boundary except its
@@ -432,7 +457,8 @@ fn endings_with_cache<const PATHNAME: bool>(
                         {
                             break;
                         }
-                        let mut excluded = options(pos).collect::<Vec<_>>();
+                        let mut excluded = Vec::new();
+                        append_options(&mut excluded);
                         excluded.sort_unstable();
                         if let Some(missing) = &mut holes {
                             missing.retain(|&end| {
@@ -455,21 +481,21 @@ fn endings_with_cache<const PATHNAME: bool>(
                         }
                     } else {
                         if matches!(op, b'+' | b'*') {
-                            repeat_ends::<PATHNAME>(
+                            repeat_ends(
+                                search,
                                 alternatives,
                                 value,
                                 &points,
                                 period,
                                 *op == b'*',
                                 &mut next,
-                                cache,
                             );
                             break;
                         }
                         if *op == b'?' {
                             next.push(pos);
                         }
-                        next.extend(options(pos));
+                        append_options(&mut next);
                     }
                 }
             }
@@ -477,7 +503,8 @@ fn endings_with_cache<const PATHNAME: bool>(
         if next.is_empty() {
             return next;
         }
-        if next.len() > 1 {
+        // Repetitions already enumerate distinct reachable boundaries in order.
+        if next.len() > 1 && !matches!(atom, Atom::Group(b'+' | b'*', _)) {
             next.sort_unstable();
             next.dedup();
         }
@@ -633,7 +660,7 @@ impl Pattern {
             }
         }
         let original = text;
-        let atoms = sequence::<PATHNAME>(&mut text, 0, extended)
+        let atoms = sequence(&mut text, 0, extended, PATHNAME)
             .unwrap_or_else(|| vec![Atom::Text(original.into())]);
         let mut variable = atoms
             .iter()
@@ -684,7 +711,7 @@ impl Pattern {
         let mut pos = 0;
         let cache_ascii = !super::glob_locale::collated_ranges();
         while pos < rest.len() {
-            let Some(end) = one_character_in_range::<PATHNAME>(unit, rest, pos, cache_ascii) else {
+            let Some(end) = one_character_in_range(unit, rest, pos, cache_ascii, PATHNAME) else {
                 return Some(false);
             };
             pos = end;
@@ -737,7 +764,7 @@ impl Pattern {
         let cache_ascii = !super::glob_locale::collated_ranges();
         let advance = |pos| {
             if let Some(unit) = unit {
-                one_character_in_range::<false>(unit, value, pos, cache_ascii)
+                one_character_in_range(unit, value, pos, cache_ascii, false)
             } else {
                 alternatives.iter().find_map(|seq| match &seq[0] {
                     Atom::Text(s) if value[pos..].starts_with(&**s) => Some(pos + s.len()),

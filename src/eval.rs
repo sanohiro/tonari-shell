@@ -27,15 +27,18 @@ enum Statements<'a> {
 }
 
 impl<'a> Statements<'a> {
-    // Both uses of lookahead need only the following command condition.
-    fn next(&mut self) -> Option<(Cow<'a, Statement>, Option<crate::parser::Condition>)> {
-        let (current, rest) = match self {
-            Self::Owned(statements) => (Cow::Owned(statements.next()?), statements.as_slice()),
-            Self::Borrowed(statements) => {
-                (Cow::Borrowed(statements.next()?), statements.as_slice())
-            }
-        };
-        Some((current, rest.first().map(|next| next.condition)))
+    fn first(&self) -> Option<&Statement> {
+        match self {
+            Self::Owned(statements) => statements.as_slice().first(),
+            Self::Borrowed(statements) => statements.as_slice().first(),
+        }
+    }
+
+    fn next(&mut self) -> Option<Cow<'a, Statement>> {
+        match self {
+            Self::Owned(statements) => statements.next().map(Cow::Owned),
+            Self::Borrowed(statements) => statements.next().map(Cow::Borrowed),
+        }
     }
 }
 
@@ -52,7 +55,7 @@ fn run_statements(
         });
     }
     let mut literals = literals.iter_mut();
-    while let Some((statement, following)) = statements.next() {
+    while let Some(statement) = statements.next() {
         if session.noexec {
             return Flow::Continue(0);
         }
@@ -96,7 +99,9 @@ fn run_statements(
         }
         let negated = statement.negated;
         let tested = negated
-            || following.is_some_and(|condition| condition != crate::parser::Condition::Always);
+            || statements
+                .first()
+                .is_some_and(|s| s.condition != crate::parser::Condition::Always);
         session.tested_depth += u32::from(tested);
         // Compound lists test each command in their body. A failed condition
         // such as { false && :; } must not fire ERR again at the closing brace.
@@ -116,7 +121,7 @@ fn run_statements(
                 },
                 status,
                 replace_last
-                    && following.is_none()
+                    && statements.first().is_none()
                     && !negated
                     && session.traps.can_replace_shell(),
             )
