@@ -903,14 +903,6 @@ pub(crate) fn parameter(session: &Session, last_status: u8, name: &str) -> Optio
 }
 
 pub(crate) fn trace_line(session: &mut Session, status: u8, append: impl FnOnce(&mut String)) {
-    let mut line = trace_prefix(session, status);
-    append(&mut line);
-    line.push('\n');
-    write_trace(session, line.as_bytes());
-}
-
-#[inline(never)]
-fn trace_prefix(session: &mut Session, status: u8) -> String {
     let prefix = session.get("PS4").unwrap_or_default();
     session.xtrace = false;
     let mut line = crate::prompt::render_text(session, prefix, status);
@@ -924,15 +916,13 @@ fn trace_prefix(session: &mut Session, status: u8) -> String {
         nested.push_str(&line);
         line = nested;
     }
-    line
-}
-
-#[inline(never)]
-fn write_trace(session: &Session, mut data: &[u8]) {
+    append(&mut line);
+    line.push('\n');
     let fd = session
         .scalar_setting("BASH_XTRACEFD")
         .and_then(|v| trace_descriptor(&v))
         .unwrap_or(2);
+    let mut data = line.as_bytes();
     while !data.is_empty() {
         let n = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
         if n > 0 {
