@@ -2,6 +2,10 @@
 
 ## Live mapfile destinations / mapfile の代入先
 
+An inert final `mapfile` can read through its existing input descriptor. Keep command-local descriptors available for restoration when the operation can reenter the evaluator, including a callback installing an EXIT trap. Check one spare descriptor, a failing second redirect and a successful final pipeline stage separately. [Runtime regressions](../tests/review_r3_runtime.py)
+
+最後の `mapfile` がシェルを再び呼び出さずに一括読み込みできる場合、元の入力 FD をそのまま使える。コールバックが終了トラップを登録する場合にはリダイレクトの復元先も必要になる。空き FD が1個の起動、2番目のリダイレクトでの失敗、正常に終わるパイプをそれぞれ確認する。
+
 November 29, 2026. GNU Bash 5.3.20 looks up the original array operand again after a callback. With `declare -n r=a`, a callback that runs `declare -gn r=b` sends that record to `b`. Records written before the callback stay in `a`. For `DIRSTACK`, each writable index refers to an existing directory saved by `pushd`. Check both the variable and `dirs -p`, including after a bounded read and after unsetting the special binding. The bulk reader validates all records and retains only paths with existing slots. A partial input error still commits those paths. [State regressions](../tests/review_r3_state.py) · [Native measurements](benchmarks.md#mapfile-destinations)
 
 2026年11月29日。コールバックが名前参照を書き換えた場合は、元の引数名から代入先を引き直す。すでに書いた要素は以前の配列に残る。`DIRSTACK` の変更は変数の表示と `dirs -p` の両方で確認する。一括読み込みでは、スタックに存在する位置の入力だけを保持する。範囲外の行も検証し、不正な UTF-8 で終了した場合は、それまでに読み込んだ有効な位置を更新する。
@@ -41,6 +45,10 @@ A captured `printf -v` can execute shell code when it expands an explicit associ
 コマンド置換内の `printf -v` は、連想配列の添字に書いたシェルコードを実行できる。セッションを複製すれば変数・履歴・コマンド検索表は分離できるが、添字から呼んだ関数が変更した作業ディレクトリ、umask、FD、シグナル設定は呼び出し元プロセスにも残る。この場合は実際の子プロセスで処理する。名前参照に保存された添字は従来どおりデータとして評価する。ヒアドキュメントを含む添字は、通常の子プロセスと診断の回数も比較する。
 
 ## Recurring findings across audit rounds / 複数回の監査で残った原因
+
+For a trapped signal in the completion picker, split the opening escape sequence as well as the paste payload and closing marker. The terminal can deliver the opener in fragments. Losing `ESC [` made the remaining `200~` searchable text. The PTY witness selects the filtered item and checks the resulting draft. [Interrupted picker input](../tests/shell.py)
+
+補完候補の絞り込み中にシグナルが届く試験では、ペーストの開始記号も途中で区切る。`ESC [` を読み捨てると、続く `200~` が検索文字列に入った。候補を選んだ後のコマンド行まで確認すると判別できる。
 
 Two blind reviews of the same historical code reached the same score but found different defects outside the answer key. A callback that creates a nameref under a destination's old name and one that retargets an existing nameref reach different writes. Replay both histories and inspect both arrays. Use the same principle for shell redirections by checking the output of a callback and the output of the EXIT trap it installs independently. [Review trial](review-evaluation.md#historical-comparison)
 

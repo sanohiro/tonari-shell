@@ -6977,19 +6977,28 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         pid, fd = self.terminal_session(editing=True, with_pid=True)
         (self.cwd / "pick-apple").touch()
         (self.cwd / "pick-pear").touch()
-        os.write(fd, b"tty > ttyname; trap 'echo caught''SIGNAL' USR1; echo tty''READY\r")
+        os.write(fd, b"tty > ttyname; bind 'set keyseq-timeout 5000'; trap 'echo caught''SIGNAL' USR1; echo tty''READY\r")
         self.read_until(fd, b"ttyREADY\r\n")
+        paste = b"\x1b[200~pear\x1b[201~"
         with open((self.cwd / "ttyname").read_text().strip(), "rb", buffering=0) as terminal:
-            os.write(fd, b": pick-\t\t")
-            self.read_until(fd, b"> pick-apple")
-            os.write(fd, b"\x1b[200~pear\x1b[20")
-            self.wait_for_input_consumed(terminal.fileno())
-            os.kill(pid, signal.SIGUSR1)
-            self.read_until(fd, b"caughtSIGNAL\r\n")
-            os.write(fd, b"1~")
-            self.read_until(fd, b"> pick-pear")
-            os.write(fd, b"\r")
-            self.read_until(fd, PROMPT + b": pick-pear ")
+            for split in (2, 5, len(paste) - 2):
+                with self.subTest(split=split):
+                    os.write(fd, b"\x15: pick-\t\t")
+                    self.read_until(fd, b"> pick-apple")
+                    # Observe the prefix on the slave before letting the picker
+                    # drain it. A new master write can initially report zero there.
+                    os.kill(pid, signal.SIGSTOP)
+                    self.assertTrue(os.WIFSTOPPED(os.waitpid(pid, os.WUNTRACED)[1]))
+                    os.write(fd, paste[:split])
+                    self.assertTrue(select.select([terminal], [], [], 3)[0])
+                    os.kill(pid, signal.SIGCONT)
+                    self.wait_for_input_consumed(terminal.fileno())
+                    os.kill(pid, signal.SIGUSR1)
+                    self.read_until(fd, b"caughtSIGNAL\r\n")
+                    os.write(fd, paste[split:])
+                    self.read_until(fd, b"> pick-pear")
+                    os.write(fd, b"\r")
+                    self.read_until(fd, PROMPT + b": pick-pear ")
 
     def test_stalled_paste_is_visible_before_the_closing_marker(self):
         fd = self.terminal_session(editing=True)

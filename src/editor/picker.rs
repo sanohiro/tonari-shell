@@ -91,16 +91,76 @@ enum Key {
     Ignore,
 }
 
+fn append_paste(keys: &mut Keys, query: &mut String) -> io::Result<Key> {
+    query.push_str(&keys.resume_paste(&mut |_| Ok(()))?);
+    Ok(Key::Changed)
+}
+
+fn read_escape(keys: &mut Keys, session: &Session, query: &mut String) -> io::Result<Key> {
+    // Four parameter bytes rule out every recognized sequence. Keeping that
+    // fourth byte lets a retry consume any longer sequence through its final.
+    let mut prefix = [27, 0, 0, 0, 0, 0];
+    let mut len = 1;
+    let timeout = session.bindings.timeout();
+    loop {
+        let delay = if len == 1 {
+            if timeout > 0 { timeout.min(50) } else { 50 }
+        } else {
+            timeout
+        };
+        let ready = if keys.queued.is_empty() {
+            super::input::wait_for_key(session, delay)
+        } else {
+            Ok(true)
+        };
+        let next = match ready {
+            Ok(false) => return Ok(if len == 1 { Key::Cancel } else { Key::Ignore }),
+            Ok(true) => keys.get(),
+            Err(error) => Err(error),
+        };
+        let Some(b) = next.inspect_err(|error| {
+            if error.kind() == io::ErrorKind::Interrupted {
+                keys.unread(&prefix[..len]);
+            }
+        })?
+        else {
+            return Ok(Key::Cancel);
+        };
+        if len == 1 {
+            if !matches!(b, b'[' | b'O') {
+                keys.queued.push_front(b);
+                return Ok(Key::Cancel);
+            }
+        } else {
+            match b {
+                0x20..=0x3f => {}
+                0x40..=0x7e => {
+                    return Ok(match (b, &prefix[..len]) {
+                        (b'A' | b'Z', [_, _]) => Key::Up,
+                        (b'B', [_, _]) => Key::Down,
+                        (b'~', b"\x1b[200") => return append_paste(keys, query),
+                        _ => Key::Ignore,
+                    });
+                }
+                _ => {
+                    keys.queued.push_front(b);
+                    return Ok(Key::Ignore);
+                }
+            }
+        }
+        if let Some(slot) = prefix.get_mut(len) {
+            *slot = b;
+            len += 1;
+        }
+    }
+}
+
 fn read_key(
     keys: &mut Keys,
     session: &Session,
     query: &mut String,
     history: bool,
 ) -> io::Result<Key> {
-    let append_paste = |keys: &mut Keys, query: &mut String| {
-        query.push_str(&keys.resume_paste(&mut |_| Ok(()))?);
-        Ok(Key::Changed)
-    };
     if keys.pasting() {
         return append_paste(keys, query);
     }
@@ -117,57 +177,7 @@ fn read_key(
             query.truncate(super::previous(query, query.len()));
             Key::Changed
         }
-        27 => {
-            // Disambiguate a lone Escape from an arrow or bracketed paste.
-            let timeout = session.bindings.timeout();
-            if keys.queued.is_empty()
-                && !super::input::wait_for_key(
-                    session,
-                    if timeout > 0 { timeout.min(50) } else { 50 },
-                )?
-            {
-                return Ok(Key::Cancel);
-            }
-            let Some(introducer) = keys.get()? else {
-                return Ok(Key::Cancel);
-            };
-            if !matches!(introducer, b'[' | b'O') {
-                keys.queued.push_front(introducer);
-                return Ok(Key::Cancel);
-            }
-            let mut params = [0u8; 3];
-            let mut len = 0;
-            loop {
-                if keys.queued.is_empty() && !super::input::wait_for_key(session, timeout)? {
-                    return Ok(Key::Ignore);
-                }
-                let Some(b) = keys.get()? else {
-                    return Ok(Key::Cancel);
-                };
-                match b {
-                    0x20..=0x3f => {
-                        if let Some(slot) = params.get_mut(len) {
-                            *slot = b;
-                        }
-                        len += 1;
-                    }
-                    0x40..=0x7e => {
-                        return Ok(match (b, len) {
-                            (b'A' | b'Z', 0) => Key::Up,
-                            (b'B', 0) => Key::Down,
-                            (b'~', 3) if introducer == b'[' && &params == b"200" => {
-                                return append_paste(keys, query);
-                            }
-                            _ => Key::Ignore,
-                        });
-                    }
-                    _ => {
-                        keys.queued.push_front(b);
-                        return Ok(Key::Ignore);
-                    }
-                }
-            }
-        }
+        27 => return read_escape(keys, session, query),
         32.. => {
             keys.append_burst(first, session, query)?;
             Key::Changed
