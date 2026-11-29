@@ -1513,6 +1513,19 @@ mapfile -t -n1 a <<<"$s"; echo "${#a[0]}"
 readarray -t -u 3 a 3<<<other <<<"$s"; echo "${a[0]}"
 """, 0, b"0/16387/second\n16387\nother\n", minimum=4)
 
+    def test_quoted_star_reads_dynamic_separator_once_on_fallback(self):
+        self.compare("""a=hello
+alias left=v right=v
+RANDOM=1234; first=$RANDOM; next=$RANDOM
+unset IFS; declare -n IFS=RANDOM
+RANDOM=1234; value="L${a[*]}R"; unset -n IFS; after=$RANDOM
+[[ $value == LhelloR && $after == "$next" ]] && echo scalar
+declare -n IFS=RANDOM
+RANDOM=1234; value="L${BASH_ALIASES[*]}R"; unset -n IFS; after=$RANDOM
+[[ $value == Lv[0-9]vR && $after == "$next" ]] && echo aliases
+IFS=,; printf '%s\\n' "L${BASH_ALIASES[*]}R"
+""", 0, b"scalar\naliases\nLv,vR\n", minimum=5)
+
     def test_array_evaluation_case_snapshot_and_quotes(self):
         self.env["LC_ALL"] = "C.UTF-8"
         self.compare(r"""s=abc; case $s in a*) s=zzz ;;& abc) echo old;; esac
@@ -8488,6 +8501,17 @@ trap change_history USR1
         os.write(fd, b"\x98\xba\x05; printf %s \"$v\" > result\r")
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "result").read_text(), word + "END😺!")
+
+    def test_overwrite_keeps_suffix_after_committed_grapheme(self):
+        (self.cwd / ".inputrc").write_text('"\\e[2~": overwrite-mode\n')
+        for cluster in ("👩‍💻", "か\u3099"):
+            with self.subTest(cluster=cluster):
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"v=ABCD" + b"\x02" * 4 + b"\x1b[2~")
+                self.read_until(fd, b"\x1b[10C")
+                os.write(fd, cluster.encode() + b'\x05; printf %s "$v" > result\r')
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "result").read_text(), cluster + "BCD")
 
     def test_bulk_history_completion_and_foreground_input(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"

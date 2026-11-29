@@ -130,6 +130,22 @@ CASES = {
         "eval 'pick'", 'echo "$x"', "ok",
         setup="shopt -s expand_aliases\nalias pick='x=ok'\nx=bad", count=10000,
     ),
+    "size-completion-actions": eval_loop(
+        "complete -v -c -f -d -k -a -d -A arrayvar probe", "complete -p probe",
+        "complete -a -c -d -f -k -v -A arrayvar probe",
+    ),
+    "size-scalar-parts": eval_loop(
+        "run", 'echo "$result"', "one field/two:3 4",
+        setup="""a='one field'; b=two; c='3 4'
+run() { result="$a/$b:$c"; }""", count=10000,
+    ),
+    "size-array-parts": eval_loop(
+        'run "$@"', 'echo "$result"',
+        "[one field two  3 4]-A B-[one field two  3 4]-A B C  D",
+        setup="""set -- 'A B' C '' D
+a=('one field' two '' '3 4')
+run() { result="[${a[@]}]-${missing:-${1}}-[${a[*]}]-$@"; }""", count=10000,
+    ),
     "size-enoexec": (
         """printf 'test "$1" = ok || exit 1\\n' > plain-script
 chmod +x plain-script

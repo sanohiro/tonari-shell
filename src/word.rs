@@ -428,11 +428,8 @@ impl Word {
         let Self::Expanded(parts) = self else {
             return false;
         };
-        let parts = match parts.as_mut_slice() {
-            [Part::Text(empty), rest @ ..] if empty.is_empty() => rest,
-            other => other,
-        };
-        let Some((head, tail)) = parts.split_first_mut() else {
+        let start = usize::from(matches!(parts.first(), Some(Part::Text(s)) if s.is_empty()));
+        let Some((head, tail)) = parts[start..].split_first() else {
             return false;
         };
         if !matches!(head, Part::Parameter { name, .. } | Part::BraceParameter(name) if name == target)
@@ -447,7 +444,7 @@ impl Word {
         {
             return false;
         }
-        *head = Part::Text(String::new());
+        parts[start] = Part::Text(String::new());
         true
     }
 
@@ -605,13 +602,23 @@ impl Word {
                 }
             }
             if let Part::Parameter { name, quoted } = part
-                && (mixed || !*quoted)
                 && let Some((base, at, keys)) = array_elements_name(name)
                 && !env.shadows(base)
-                && let Some(value) = snapshot_array(base, at, keys, *quoted, env)
             {
-                *part = value.snapshot_staged_join(env);
-                continue;
+                if *quoted
+                    && !at
+                    && !keys
+                    && let Some(joined) = env.session.join_array(base, || env.ifs_separator())
+                {
+                    *part = Part::Text(joined);
+                    continue;
+                }
+                if (mixed || !*quoted)
+                    && let Some(value) = snapshot_array(base, at, keys, *quoted, env)
+                {
+                    *part = value.snapshot_staged_join(env);
+                    continue;
+                }
             }
             let mut element_subject = None;
             let uses_subject = match &*part {
@@ -872,15 +879,7 @@ impl Word {
                 Part::Parameter { name, quoted: true }
                     if name.ends_with("[*]") && array_elements_name(name).is_some() =>
                 {
-                    let separator = env.ifs_separator();
-                    if let Some((base, _, false)) = array_elements_name(name)
-                        && !env.shadows(base)
-                        && let Some(joined) = env.session.join_array(base, &separator)
-                    {
-                        *part = Part::Text(joined);
-                        continue;
-                    }
-                    let separator = separator.into_owned();
+                    let separator = env.ifs_separator().into_owned();
                     let modifier::Values::Elements(values, _) = modifier::Values::read(name, env)?
                     else {
                         unreachable!()

@@ -10,11 +10,15 @@ pub(crate) const KEYWORDS: &[&str] = &[
     "done", "in", "function", "time", "{", "}", "!", "[[", "]]", "coproc",
 ];
 macro_rules! actions {
-    ($( $kind:ident => ($name:literal, $flag:literal $(, $short:literal)?) ),+ $(,)?) => {
+    (
+        generation_order: [$($ordered:ident),+ $(,)?],
+        $( $kind:ident => ($name:literal, $flag:literal $(, $short:literal)?) ),+ $(,)?
+    ) => {
         #[derive(Clone, Copy, PartialEq, Eq)]
-        enum CompAction { $( $kind ),+ }
+        enum CompAction { $( $ordered ),+ }
         impl CompAction {
-            const ALL: &[(Self, &'static str)] = &[$((Self::$kind, $flag)),+];
+            const GENERATION_ORDER: &[Self] = &[$(Self::$ordered),+];
+            const DISPLAY_ORDER: &[(Self, &'static str)] = &[$((Self::$kind, $flag)),+];
             fn parse(name: &str) -> Option<Self> {
                 match name { $($name => Some(Self::$kind),)+ _ => None }
             }
@@ -25,7 +29,13 @@ macro_rules! actions {
     }
 }
 
+// GNU generates action groups in a different order from the flags in complete -p.
 actions! {
+    generation_order: [
+        Alias, Arrayvar, Binding, Builtin, Disabled, Enabled, Export, Function, Helptopic,
+        Hostname, Job, Keyword, Running, Setopt, Shopt, Signal, Stopped, Variable, Command,
+        File, User, Group, Service, Directory,
+    ],
     Alias => ("alias", "-a", 'a'),
     Builtin => ("builtin", "-b", 'b'),
     Command => ("command", "-c", 'c'),
@@ -50,6 +60,43 @@ actions! {
     Shopt => ("shopt", "-A shopt"),
     Signal => ("signal", "-A signal"),
     Stopped => ("stopped", "-A stopped"),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct CompActions(u32);
+
+const _: () = assert!(CompAction::GENERATION_ORDER.len() <= u32::BITS as usize);
+
+impl CompAction {
+    const fn bit(self) -> u32 {
+        1 << self as u8
+    }
+}
+
+impl CompActions {
+    fn insert(&mut self, action: CompAction) {
+        self.0 |= action.bit();
+    }
+
+    fn only(self, action: CompAction) -> bool {
+        self.0 == action.bit()
+    }
+
+    fn contains(self, action: CompAction) -> bool {
+        self.0 & action.bit() != 0
+    }
+
+    fn iter(self) -> impl Iterator<Item = CompAction> {
+        let mut bits = self.0;
+        std::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            Some(CompAction::GENERATION_ORDER[i])
+        })
+    }
 }
 
 macro_rules! options {
@@ -106,7 +153,7 @@ pub struct Registry {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Spec {
-    actions: Vec<CompAction>,
+    actions: CompActions,
     options: CompOptions,
     words: Option<Rc<WordList>>,
     glob: Option<String>,
@@ -379,7 +426,7 @@ impl Request {
                     }
                     'A' => {
                         let action = value()?;
-                        result.spec.actions.push(
+                        result.spec.actions.insert(
                             CompAction::parse(action).ok_or_else(|| {
                                 format!("unsupported completion action: {action}")
                             })?,
@@ -399,45 +446,13 @@ impl Request {
                     'X' => result.spec.filter = Some(value()?.to_owned()),
                     'F' => result.spec.function = Some(value()?.to_owned()),
                     'C' => result.spec.command = Some(value()?.to_owned()),
-                    _ => result.spec.actions.push(
+                    _ => result.spec.actions.insert(
                         CompAction::short(flag)
                             .ok_or_else(|| format!("invalid option: -{flag}"))?,
                     ),
                 }
             }
         }
-        // GNU generates one group per action, in a fixed order independent of
-        // the user's flag order. Listing a spec uses the separate flag order.
-        result.spec.actions.sort_unstable_by_key(|action| {
-            use CompAction::*;
-            match action {
-                Alias => 0,
-                Arrayvar => 1,
-                Binding => 2,
-                Builtin => 3,
-                Disabled => 4,
-                Enabled => 5,
-                Export => 6,
-                Function => 7,
-                Helptopic => 8,
-                Hostname => 9,
-                Job => 10,
-                Keyword => 11,
-                Running => 12,
-                Setopt => 13,
-                Shopt => 14,
-                Signal => 15,
-                Stopped => 16,
-                Variable => 17,
-                Command => 18,
-                File => 19,
-                User => 20,
-                Group => 21,
-                Service => 22,
-                Directory => 23,
-            }
-        });
-        result.spec.actions.dedup();
         Ok(result)
     }
 
@@ -474,15 +489,18 @@ impl Spec {
         ]
         .iter()
         .any(|o| self.options.contains(*o));
-        let source = match (self.actions.as_slice(), self.words.as_ref()) {
-            ([], Some(list)) if list.literal && !file_options => complete::Source::LiteralWords {
-                source: Rc::clone(list),
-                keep_order: self.options.contains(CompOption::Nosort),
-            },
-            ([CompAction::File], None) => complete::Source::Files,
-            ([CompAction::Directory], None) => complete::Source::Directories,
-            ([CompAction::Command], None)
-                if !file_options && !self.options.contains(CompOption::Nosort) =>
+        let source = match self.words.as_ref() {
+            Some(list) if self.actions.0 == 0 && list.literal && !file_options => {
+                complete::Source::LiteralWords {
+                    source: Rc::clone(list),
+                    keep_order: self.options.contains(CompOption::Nosort),
+                }
+            }
+            None if self.actions.only(CompAction::File) => complete::Source::Files,
+            None if self.actions.only(CompAction::Directory) => complete::Source::Directories,
+            None if self.actions.only(CompAction::Command)
+                && !file_options
+                && !self.options.contains(CompOption::Nosort) =>
             {
                 complete::Source::Commands
             }
@@ -519,8 +537,8 @@ impl Spec {
                 line.push_str(option.name());
             }
         }
-        for &(action, flag) in CompAction::ALL {
-            if self.actions.contains(&action) {
+        for &(action, flag) in CompAction::DISPLAY_ORDER {
+            if self.actions.contains(action) {
                 line.push(' ');
                 line.push_str(flag);
             }
@@ -573,7 +591,7 @@ impl Spec {
         };
         let mut reload = false;
         let mut words = Vec::new();
-        for &action in &self.actions {
+        for action in self.actions.iter() {
             match action {
                 CompAction::Alias => words.extend(
                     session
@@ -1260,10 +1278,8 @@ fn generate_for_tab(
     let allows_default = spec.options.contains(CompOption::Default)
         || spec.options.contains(CompOption::Bashdefault);
     let filenames = spec.options.contains(CompOption::Filenames)
-        || spec
-            .actions
-            .iter()
-            .any(|a| matches!(a, CompAction::Directory | CompAction::File));
+        || spec.actions.contains(CompAction::Directory)
+        || spec.actions.contains(CompAction::File);
     let mut extra_directories = foldhash::HashSet::default();
     if spec.options.contains(CompOption::Plusdirs)
         || (words.is_empty() && spec.options.contains(CompOption::Dirnames))
