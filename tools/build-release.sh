@@ -85,7 +85,7 @@ TRAINING
 fi
 case "$host" in
     aarch64-apple-darwin)
-        tuning='-C link-arg=-Wl,-dead_strip_dylibs -C target-cpu=apple-m1 -C llvm-args=--enable-machine-outliner=always -C llvm-args=--outliner-benefit-threshold=384'
+        tuning='-C link-arg=-Wl,-dead_strip_dylibs -C target-cpu=apple-m1'
         ;;
     aarch64-*-linux-gnu|aarch64-*-linux-musl)
         tuning='-C target-cpu=generic'
@@ -102,7 +102,7 @@ esac
 if [ "$distribution" = yes ]; then
     # Keep Display and explicit panic messages in releases. Source locations,
     # derived Debug formatting and std's backtrace support are development aids.
-    tuning="$tuning -Zon-broken-pipe=inherit --cfg tonari_inherit_sigpipe -Zlocation-detail=none -Zfmt-debug=none"
+    tuning="$tuning -C llvm-args=--enable-machine-outliner=conservative-pgo -Zon-broken-pipe=inherit --cfg tonari_inherit_sigpipe -Zlocation-detail=none -Zfmt-debug=none"
     set -- -Zbuild-std=std,panic_abort -Zbuild-std-features= "$@"
 fi
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$tuning"
