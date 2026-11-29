@@ -22,6 +22,13 @@ pub(crate) enum Element<'a> {
     Key(&'a str),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetUse {
+    Shell,
+    Builtin,
+    Wait,
+}
+
 pub(crate) enum Index {
     Literal(i64),
     Expression(String),
@@ -300,28 +307,32 @@ impl Session {
     }
 
     pub fn assign_target(&mut self, target: &str, value: &str) -> Result<(), &'static str> {
-        self.assign_target_value(target, value, false, false)
+        self.assign_target_value(target, value, TargetUse::Shell)
     }
 
     pub fn assign_builtin_target(&mut self, target: &str, value: &str) -> Result<(), &'static str> {
         if !target.ends_with('+') && self.assign_existing_literal(target, value) {
             return Ok(());
         }
-        self.assign_target_value(
-            target,
-            value,
-            self.shopt.array_expand_once && target.as_bytes().last() == Some(&b']'),
-            true,
-        )
+        self.assign_target_value(target, value, TargetUse::Builtin)
+    }
+
+    pub(crate) fn assign_wait_pid(
+        &mut self,
+        target: &str,
+        pid: libc::pid_t,
+    ) -> Result<(), &'static str> {
+        self.assign_target_value(target, &pid.to_string(), TargetUse::Wait)
     }
 
     fn assign_target_value(
         &mut self,
         target: &str,
         value: &str,
-        literal_key: bool,
-        builtin: bool,
+        kind: TargetUse,
     ) -> Result<(), &'static str> {
+        let literal_key =
+            kind != TargetUse::Shell && self.shopt.array_expand_once && target.ends_with(']');
         let resolved = self.reference_name(target)?;
         let stored = resolved != target && !target.contains('[');
         let target = resolved.as_ref();
@@ -350,14 +361,14 @@ impl Session {
                         return Err("bad array subscript");
                     }
                     expr.to_owned()
-                } else if stored {
+                } else if stored || kind == TargetUse::Wait {
                     crate::arithmetic::data_key(expr, self)?
                 } else {
                     self.subscript_key(expr)?
                 };
                 return self.assign_key(base, key, value.into());
             }
-            let index = if stored || builtin {
+            let index = if stored || kind != TargetUse::Shell {
                 let index = crate::arithmetic::data_index(expr, self)?;
                 self.relative_index(base, index)?
             } else {

@@ -5633,6 +5633,45 @@ wait "$p"; code=$?; kill -l "$code"; exit "$code" """
         self.assertEqual(proc.returncode, 127)
         self.assertIn(b"%missing: no such job", proc.stderr)
 
+    def test_wait_evaluates_the_pid_subscript_when_a_child_finishes(self):
+        script = """i=0; a=(old keep); plain=old
+wait -n -p 'a[i++]'; printf '%s/%s/%s\\n' "$?" "$i" "${a[*]}"
+wait -n -p 'a[0]'; printf '%s/%s\\n' "$?" "${a[*]}"
+wait -n -p plain; printf '%s/%s\\n' "$?" "${plain-unset}"
+declare -n dest=a
+(sleep .03; exit 9) & p=$!
+wait -n -p 'dest[i++]' "$p"; status=$?
+[[ ${a[0]} == "$p" ]] && printf '%s/%s/%s\\n' "$status" "$i" "${a[1]}"
+"""
+        for shell in (TONARI,) if bash_version() < (5, 1) else (BASH, TONARI):
+            with self.subTest(shell=shell):
+                result = self.command(shell, script)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, b"127/0/old keep\n127/old keep\n127/unset\n9/1/keep\n", b""))
+
+    def test_wait_readonly_pid_array_reports_the_failed_write(self):
+        script = """i=0; readonly -a a=(keep)
+wait -n -p 'a[i++]'; echo "$?:$i:${a[0]}"
+(sleep .03; exit 9) & p=$!
+wait -n -p 'a[i++]' "$p"; echo "$?:$i:${a[0]}"
+"""
+        result = self.command(TONARI, script)
+        self.assertEqual((result.returncode, result.stdout), (0, b"127:0:keep\n1:0:keep\n"))
+        self.assertIn(b"readonly variable", result.stderr)
+
+    def test_wait_pid_subscript_treats_stored_command_syntax_as_data(self):
+        script = """shopt -u array_expand_once
+for kind in a A; do
+  unset result; declare -$kind result
+  (sleep .02) & p=$!
+  wait -n -p 'result[$(echo invoked >marker)]' "$p"; echo "$?"
+  [[ ! -e marker ]] || exit 2
+done
+"""
+        result = self.command(TONARI, script)
+        self.assertEqual((result.returncode, result.stdout), (0, b"1\n1\n"))
+        self.assertEqual(result.stderr.count(b"invalid indirect array subscript"), 2)
+
     def test_wait_next_selected_ids_and_signals(self):
         version = self.command(BASH, 'echo "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"')
         if tuple(map(int, version.stdout.split(b"."))) < (5, 1):

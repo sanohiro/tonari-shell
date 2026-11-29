@@ -80,6 +80,12 @@ Inside a function with a local associative array `m`, GNU Bash 5.2.21 and 5.3.20
 
 否定 extglob が空文字列に到達しても、後ろのリテラルや `?` には対応する文字が必要になる。また、ローカルの同名配列がある関数内でも `declare -g` による要素代入はグローバル配列を更新する。どちらも Bash との差を許容する。[実測](benchmarks.md#shell-scaling)
 
+## Waiting with an array destination / wait の配列出力先
+
+With `i=0`, `wait -n -p 'a[i++]'` leaves the index and any existing array elements unchanged when it returns 127 for lack of a child. When a child finishes, Tonari and GNU Bash 5.3.20 store its PID and increment `i` once. If `a` is readonly, Tonari reports the failed write, returns 1 and leaves `i` unchanged. GNU Bash reports the readonly error, increments `i` and returns the child's status. Tonari also treats command-substitution syntax in a stored PID subscript as data. [Wait tests](../tests/shell.py)
+
+`i=0` で `wait -n -p 'a[i++]'` を実行すると、待機できる子プロセスがない場合は 127 を返し、添字と配列の内容を保つ。子プロセスが終了すると、Tonari と GNU Bash 5.3.20 は PID を格納し、`i` を一度増やす。配列が読み取り専用なら、Tonari は代入エラーを報告して 1 を返し、`i` を保つ。GNU Bash はエラーを報告したうえで `i` を増やし、子プロセスの終了ステータスを返す。Tonari は PID の出力先の添字に含まれるコマンド置換の構文をデータとして扱う。
+
 ## Failed compound array assignment / 配列の一括代入中のエラー
 
 With `a=(old); a+=([1]=first [-99]=invalid)`, the second subscript lies outside the array. An EXIT trap sees `old first` and the shell emits a diagnostic. Tonari and GNU Bash 5.3 exit with status 1. Ubuntu's Bash 5.2.21 exits successfully despite the error. Tonari keeps the failure visible to callers and preserves the preceding successful write. [Regression test](../tests/shell.py)

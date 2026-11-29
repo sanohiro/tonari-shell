@@ -325,9 +325,36 @@ impl Session {
         )
     }
 
-    pub(crate) fn unset_builtin_target(&mut self, name: &str) -> u8 {
-        self.unset_operands(std::iter::once((name, false)), false, false, true)
-            .child_status()
+    pub(crate) fn prepare_wait_target(&mut self, name: &str) -> Result<(), &'static str> {
+        if !self.valid_output_target(name) {
+            return Err("not a valid identifier");
+        }
+        // Bash unbinds a variable by name. An explicit subscript belongs only
+        // to the later PID assignment, even when the element already exists.
+        if array::subscript(name).is_some() {
+            return Ok(());
+        }
+        let resolved = self.reference_name(name)?;
+        let target = if resolved != name
+            && (array::subscript(&resolved).is_some()
+                || !self.variables.get(resolved.as_ref()).map_or_else(
+                    || self.declared_variable(&resolved, false).is_some(),
+                    |v| v.declared,
+                )) {
+            // A nameref without a variable-table binding is itself unset.
+            name
+        } else {
+            resolved.as_ref()
+        };
+        if Self::builtin_readonly(target) || self.variables.get(target).is_some_and(|v| v.readonly)
+        {
+            return Err("cannot unset: readonly variable");
+        }
+        if Self::call_stack_array(target) {
+            return Err("cannot unset");
+        }
+        self.unset_variable(target);
+        Ok(())
     }
 
     fn unset_operands<'a>(
