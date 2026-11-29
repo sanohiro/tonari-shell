@@ -20,9 +20,28 @@ if [[ $SUITE == release-size ]]; then
     label=${BASH_REMATCH[1]}
     IFS=, read -r -a cases <<< "${BASH_REMATCH[2]}"
     args=()
-    for workload in "${cases[@]}"; do args+=(--case "$workload"); done
-    python3 tools/bench_scripts.py "$bin/$label" --previous "$bin/baseline" --bash "$ref" \
-      --timing both --runs "${EXTERNAL_BENCH_RUNS:-21}" "${args[@]}" > "$out/size/$label-timing.txt"
+    runs=${EXTERNAL_BENCH_RUNS:-21}
+    for workload in "${cases[@]}"; do
+      case "$workload" in
+        pty-history)
+          python3 tools/bench_editor_input.py "$current" "$bin/$label" --runs "$runs" \
+            --entries 100000 --mixed-history --case Ctrl-R --case Miss > "$out/size/$label-history.txt" ;;
+        pty-picker)
+          python3 tools/bench_history_fields.py "$current" "$bin/$label" --runs "$runs" \
+            --entries 100000 > "$out/size/$label-picker.txt" ;;
+        pty-ignored)
+          python3 tools/bench_completion.py "$current" "$bin/$label" --bash "$ref" --runs "$runs" \
+            --ignored-fallback > "$out/size/$label-ignored.txt" ;;
+        pty-files)
+          python3 tools/bench_completion.py "$current" "$bin/$label" --bash "$ref" --runs "$runs" \
+            --review-completion > "$out/size/$label-files.txt" ;;
+        *) args+=(--case "$workload") ;;
+      esac
+    done
+    if (( ${#args[@]} )); then
+      python3 tools/bench_scripts.py "$bin/$label" --previous "$bin/baseline" --bash "$ref" \
+        --timing both --runs "$runs" "${args[@]}" > "$out/size/$label-timing.txt"
+    fi
   done
   exit 0
 fi
