@@ -255,10 +255,8 @@ fn compound_boundary(
         match parser.probe(size) {
             // compound_source checked the physical end while the parser still
             // owned the edit map for any alias replacements.
-            Ok(program) if aliases => match program {
-                [_] => Ok(Some((size, lines))),
-                _ => Err(size),
-            },
+            Ok([_]) if aliases => Ok(Some((size, lines))),
+            Ok(_) if aliases => Err(size),
             Ok(program) => {
                 // A quoted header and a later comment resembling its terminator
                 // can overshoot even when the parser returned just one statement.
