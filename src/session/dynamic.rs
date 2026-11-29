@@ -16,7 +16,7 @@ enum Observation {
     #[default]
     Normal,
     Passive,
-    Volatile,
+    ExplicitOnly,
 }
 
 #[derive(Clone, Default)]
@@ -43,16 +43,16 @@ impl Dynamic {
         (self.observation.replace(prior) == Observation::Passive).then_some(value)
     }
 
-    pub(super) fn withhold_volatile(&self) -> bool {
+    pub(super) fn withhold_implicit_read(&self) -> bool {
         if self.observation.get() == Observation::Normal {
             return false;
         }
-        self.observation.set(Observation::Volatile);
+        self.observation.set(Observation::ExplicitOnly);
         true
     }
 
     pub(super) fn observe_dirstack(&self) {
-        if !self.withhold_volatile() {
+        if !self.withhold_implicit_read() {
             self.stack_read.set(true);
         }
     }
@@ -168,7 +168,7 @@ impl Session {
     }
 
     pub(super) fn dynamic_number(&self, name: &str) -> Option<i64> {
-        if self.dynamic.withhold_volatile() {
+        if self.dynamic.withhold_implicit_read() {
             return None;
         }
         let value = match name {

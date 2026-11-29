@@ -221,6 +221,12 @@ def main():
             b".config main.h main.o", b".config main.c main.h", b"main.c main.h main.o",
             b"shopt -u dotglob", b".config main.c main.h main.o",
         ]), live_filter
+        for index in ("b[]", "b[-1]", "b[@]"):
+            setup = f"a=(foo bar); i='{index}'; declare -n GLOBIGNORE='a[i]'; "
+            direct = execute(current, setup + "echo done")
+            extra = execute(current, setup + ":; :; printf %s * >/dev/null; echo done")
+            assert direct.stderr.count(b"bad array subscript") == 1, (index, direct)
+            assert (extra.returncode, extra.stdout, extra.stderr) == (0, b"done\n", direct.stderr), (index, extra)
         for target in ("RANDOM", "a[RANDOM%2]", "a[i%2]", "a[r%2]", "nested"):
             sample = ("RANDOM=42; a=(foo bar); i=RANDOM; declare -n r=i; "
                       f"declare -n nested='a[r%2]'; declare -n GLOBIGNORE='{target}'; ")

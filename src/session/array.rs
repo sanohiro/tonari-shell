@@ -242,7 +242,7 @@ impl Session {
     }
 
     fn group_ids(&self) -> &'static [String] {
-        if self.dynamic.withhold_volatile() {
+        if self.dynamic.withhold_implicit_read() {
             return &[];
         }
         self.dynamic.groups_read.set(true);
@@ -374,7 +374,7 @@ impl Session {
     }
 
     fn debug_frames(&self) -> impl DoubleEndedIterator<Item = &Vec<String>> {
-        if !self.dynamic.withhold_volatile() && self.function_depth == 0 {
+        if !self.dynamic.withhold_implicit_read() && self.function_depth == 0 {
             self.debug_base
                 .get_or_init(|| self.positional.as_slice().to_vec());
         }

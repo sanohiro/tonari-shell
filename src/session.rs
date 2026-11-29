@@ -1038,6 +1038,12 @@ impl Session {
         value
     }
 
+    pub(crate) fn bad_read_subscript(&self, target: impl std::fmt::Display) {
+        if !self.dynamic.withhold_implicit_read() {
+            diagnostic!("{target}: bad array subscript");
+        }
+    }
+
     pub fn get(&self, name: &str) -> Option<String> {
         if name == "_" {
             return self
@@ -1080,7 +1086,7 @@ impl Session {
                 .resolve_index(base, index)
                 .map_err(|error| {
                     if error == crate::session::SUBSCRIPT_RANGE {
-                        diagnostic!("{base}: bad array subscript");
+                        self.bad_read_subscript(base);
                     }
                 })
                 .ok()?;
@@ -1114,7 +1120,7 @@ impl Session {
     }
 
     fn inherited_value(&self, name: &str) -> Option<String> {
-        if Self::listed_dynamic_text(name) && self.dynamic.withhold_volatile() {
+        if Self::listed_dynamic_text(name) && self.dynamic.withhold_implicit_read() {
             return None;
         }
         match name {
