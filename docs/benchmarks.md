@@ -23,7 +23,7 @@ Native measurements for the whole-shell review of `1754509` cover startup, editi
 
 ### Whole-shell measurements on the review branch / 全体の再計測
 
-The five whole-shell suites (startup, keys, editor, language and process control) completed on both native targets at `0b3f79b`. The table compares that revision with `ee9287c` and GNU Bash 5.3.20 on the same runner. PTY latency ends when the edited text and caret are visible. Startup and process times are medians. [Whole-shell artifacts](https://github.com/sanohiro/tonari-shell/actions/runs/46227046129) · [Final review and completion runs](https://github.com/sanohiro/tonari-shell/actions/runs/46227760719)
+The five whole-shell suites (startup, keys, editor, language and process control) completed on both native targets at `0b3f79b`. The table compares that revision with `ee9287c` and GNU Bash 5.3.20 on the same runner. PTY latency ends when the edited text and caret are visible. Startup and process times are medians. [Whole-shell artifacts](https://github.com/sanohiro/tonari-shell/actions/runs/46227046129) · [Final review and completion runs](https://github.com/sanohiro/tonari-shell/actions/runs/46228298045)
 
 | Operation 操作 (ms) | Runner | Previous | Changed | GNU Bash |
 |---|---|---:|---:|---:|
@@ -39,6 +39,10 @@ The five whole-shell suites (startup, keys, editor, language and process control
 Linux took 12.781 ms for the corresponding native spawn/wait control. Hosted macOS showed substantial tail variation with all three binaries. For example, the medians for a single visible keystroke were 0.144, 0.147 and 0.147 ms. The hosted macOS result still exceeds the Bash p99. The physical M1 long-line measurements below have a different workload and sample population.
 
 ネイティブの両OSで各5系統を完走した。行中挿入は両OSで改善した。ホスト型macOSでは、単独キーの中央値は3本とも約0.15 msで、p99はBashの方が短い。Linuxの32連続起動はBashの74%で、対応するOS対照の12.781 msに近い。初回プロンプト、初回コマンド、単一CPUでの表示、キャッシュ更新後の補完は各成果物で確認できる。
+
+On the physical M1, a Time Profiler control sourced a regular file with 2,048 unmatched literal case arms and a matching final arm 64 times. It yielded 50 samples on the base and 47 on the release at `6823d92`. This small difference does not establish a CPU gain for that regular-file workload. A separate System Trace on 48 two-stage pipelines recorded 48 pipe calls, 96 posix_spawn calls and 96 wait4 calls in the parent. Wait4 accounted for 81.9 ms of cumulative traced duration, including 10.3 ms on CPU. Profiling adds overhead. For uninstrumented timings see the process-control rows above. The Linux UTF-8 append-and-length control retired 65.55 million instructions on the base and 63.94 million on the reviewed branch. [Linux perf counters](https://github.com/sanohiro/tonari-shell/actions/runs/46228126154)
+
+M1実機で通常ファイルから読む `case` とパイプ由来の入力を区別した。前者のCPUサンプルは50対47で明確な差は出なかった。別計測の48組のパイプでは親が子96個を起動しており、wait4の累積81.9 msのうちCPU実行は10.3 msだった。待機時間をシェルがCPUで実行した処理時間として数えていない。
 
 ### Ctrl-R across 128 history imports / 128 回の履歴取り込みをまたぐ検索
 
