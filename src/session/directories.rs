@@ -433,6 +433,7 @@ impl Session {
         &mut self,
         inherited: Option<&Path>,
         interactive_login: bool,
+        posix_startup: bool,
     ) {
         if let Some(path) = inherited
             && path.is_absolute()
@@ -451,6 +452,11 @@ impl Session {
             if let Ok(cwd) = normalize_directory(path)
                 && same_directory(&cwd, Path::new("."))
             {
+                if posix_startup {
+                    let value = cwd.to_str().map(str::to_owned);
+                    self.variables
+                        .insert("PWD".into(), super::Variable::scalar(value, true));
+                }
                 self.logical_cwd = std::cell::OnceCell::from(cwd);
                 return;
             }
@@ -853,10 +859,7 @@ fn normalize_directory(path: &Path) -> io::Result<PathBuf> {
 }
 
 fn print_path(path: &Path) -> io::Result<()> {
-    write_path(
-        path,
-        &mut io::LineWriter::new(crate::builtins::StdoutFd(None)),
-    )
+    write_path(path, &mut crate::builtins::StdoutFd(None))
 }
 
 fn write_path(path: &Path, out: &mut dyn Write) -> io::Result<()> {

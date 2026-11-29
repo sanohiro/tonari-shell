@@ -481,6 +481,7 @@ impl Job {
 #[derive(Clone, Default)]
 pub struct Jobs {
     pub monitor: bool,
+    pub(crate) inherited_monitor: bool,
     pub notify: bool,
     pub(crate) posix_interactive: bool,
     pub(crate) running_prompt_hook: bool,
@@ -497,15 +498,24 @@ pub struct Jobs {
 }
 
 impl Jobs {
+    pub(crate) fn controlling(&self) -> bool {
+        self.monitor && !self.inherited_monitor
+    }
     fn all_jobs(&self) -> impl DoubleEndedIterator<Item = &Job> + Clone {
         self.inherited.iter().chain(&self.table)
     }
 
-    pub(crate) fn defer_exit(&mut self, check_running: bool, command: usize, posix: bool) -> bool {
+    pub(crate) fn defer_exit(
+        &mut self,
+        check_running: bool,
+        command: usize,
+        posix: bool,
+        explicit: bool,
+    ) -> bool {
         if self.table.is_empty()
             || self
                 .exit_warning
-                .is_some_and(|n| command.wrapping_sub(n) <= 1)
+                .is_some_and(|n| command.wrapping_sub(n) <= usize::from(explicit))
         {
             return false;
         }
@@ -595,10 +605,10 @@ impl Jobs {
             .filter(|t| t.owner == unsafe { libc::getpid() })
     }
     pub fn launch(&self, background: bool, single: bool) -> Launch {
-        let tty = self.terminal().filter(|_| self.monitor);
+        let tty = self.terminal().filter(|_| self.controlling());
         let foreground_fd = tty.filter(|_| !background).map(|t| t.fd.as_raw_fd());
         Launch {
-            group: self.monitor.then_some(0),
+            group: self.controlling().then_some(0),
             tty: foreground_fd,
             defer_tty: single && foreground_fd.is_some() && crate::editor::preview::can_wait(),
             shell_modes: foreground_fd.and_then(terminal_modes),
@@ -627,7 +637,7 @@ impl Jobs {
         self.running_prompt_hook = false;
         self.posix_interactive = false;
         self.foreground_interrupted = false;
-        self.monitor = false;
+        self.inherited_monitor = self.monitor;
         self.table.clear();
         self.detached.clear();
         self.finished.clear();
@@ -926,7 +936,11 @@ impl Jobs {
             if let Some(i) = self.select(spec, crate::builtins::integer_in_range(spec)) {
                 self.detach(i, nohup, true);
             } else {
-                diagnostic!("disown: {spec}: no such job");
+                if specs.is_empty() {
+                    diagnostic!("disown: current: no such job");
+                } else {
+                    report_missing("disown", spec, self.table.iter());
+                }
                 status = 1;
             }
         }

@@ -251,9 +251,11 @@ fn dollar_word(
             }
             // Arithmetic lookahead may already have advanced the cursor.
             *chars = rest[1..].chars();
-            let body = nested_program(chars)?;
+            let raw = chars.as_str();
+            let parsed = nested_program(chars)?;
+            let source = &raw[..raw.len() - chars.as_str().len() - 1];
             word.part(Part::Substitution {
-                body: body.into(),
+                body: super::SubstitutionBody::new(parsed, source, super::source_line(source)),
                 quoted,
             });
             return Ok(());
@@ -299,7 +301,11 @@ fn braced_parameter<'a>(
         let nested = if reply { &content[1..] } else { content };
         let (body, after) = substitution_body(nested, true)?;
         word.part(Part::CurrentSubstitution {
-            body: body.into(),
+            body: super::SubstitutionBody::new(
+                body,
+                &nested[..nested.len() - after.len() - 1],
+                super::source_line(nested),
+            ),
             quoted,
             reply,
         });
@@ -568,12 +574,14 @@ fn braced_parameter<'a>(
             }
             _ => return bad_substitution(content, chars, word, quoted),
         };
+        let supplied = !chars.as_str().starts_with('}');
         let (alternative, _) =
             parameter_word(chars, quoted, false, assignment, false, quoted_name)?;
         word.part(Part::Alternative {
             name: parameter_name(name),
             check_empty,
             op,
+            supplied,
             word: Box::new(alternative),
             quoted,
         });
@@ -596,12 +604,9 @@ pub(super) fn backquote(
             .windows(2)
             .any(|p| p[0] == b'\\' && matches!(p[1], b'$' | b'\\' | b'\n' | b'"'))
     {
-        let body = parse_final(body)?;
+        let body = super::SubstitutionBody::new(parse_final(body)?, body, super::source_line(body));
         *chars = tail.chars();
-        word.part(Part::Substitution {
-            body: body.into(),
-            quoted,
-        });
+        word.part(Part::Substitution { body, quoted });
         return Ok(());
     }
     let mut source = String::new();
@@ -619,11 +624,10 @@ pub(super) fn backquote(
                 );
                 parse_final(&source)?
             };
+            let raw = if source.is_empty() { literal } else { &source };
+            let body = super::SubstitutionBody::new(body, raw, super::source_line(chars.as_str()));
             *chars = tail.chars();
-            word.part(Part::Substitution {
-                body: body.into(),
-                quoted,
-            });
+            word.part(Part::Substitution { body, quoted });
             return Ok(());
         }
         source.push_str(literal);
@@ -1975,6 +1979,7 @@ fn scan(
                         &mut tokens,
                         &mut pending_docs,
                         final_input,
+                        substitution && parentheses == 0,
                     )?;
                 }
                 Token::Newline
@@ -2123,6 +2128,7 @@ fn scan(
         &mut tokens,
         &mut pending_docs,
         final_input,
+        substitution && parentheses == 0,
     )?;
     if substitution
         && saw_case

@@ -196,7 +196,7 @@ pub(crate) fn launch(
             }
         }
         super::reset_child_signals();
-        if !session.interactive && !session.jobs.monitor {
+        if !session.interactive && !session.jobs.controlling() {
             session.traps.ignore_async(libc::SIGINT);
             session.traps.ignore_async(libc::SIGQUIT);
         }

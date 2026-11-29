@@ -259,6 +259,7 @@ pub(crate) struct Bindings {
     pub(crate) map_case: bool,
     pub(crate) hide_dotfiles: bool,
     pub(crate) unmarked_dirs: bool,
+    pub(crate) mark_symlinked_dirs: bool,
     pub(super) comment_begin: Option<Rc<str>>,
     bracketed_paste: Option<bool>,
     timeout: Option<i32>,
@@ -568,6 +569,7 @@ boolean_settings! {
     "completion-map-case" => map_case, false;
     "match-hidden-files" => hide_dotfiles, true;
     "mark-directories" => unmarked_dirs, true;
+    "mark-symlinked-directories" => mark_symlinked_dirs, false;
     "disable-completion" => disable_completion, false;
     "blink-matching-paren" => blink_matching_paren, false;
 }
@@ -623,13 +625,13 @@ fn configure(bindings: &mut Bindings, spec: &str, shell: bool) -> Result<(), Str
         return Ok(());
     }
     let (key, value) = if let Some(end) = quoted_end(spec) {
-        (
-            decode(&spec[..=end])?,
-            spec[end + 1..]
-                .trim_start()
-                .strip_prefix(':')
-                .ok_or("expected ':'")?,
-        )
+        let tail = &spec[end + 1..];
+        let value = tail
+            .trim_start()
+            .strip_prefix(':')
+            .or_else(|| (shell && tail.starts_with(char::is_whitespace)).then(|| tail.trim_start()))
+            .ok_or("expected ':'")?;
+        (decode(&spec[..=end])?, value)
     } else {
         let (name, value) = spec.split_once(':').ok_or("expected ':'")?;
         (named_key(name.trim())?, value)

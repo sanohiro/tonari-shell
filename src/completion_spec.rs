@@ -435,7 +435,11 @@ impl Spec {
             },
             ([CompAction::File], None) => complete::Source::Files,
             ([CompAction::Directory], None) => complete::Source::Directories,
-            ([CompAction::Command], None) if !file_options => complete::Source::Commands,
+            ([CompAction::Command], None)
+                if !file_options && !self.options.contains(CompOption::Nosort) =>
+            {
+                complete::Source::Commands
+            }
             _ => return None,
         };
         Some(Generated {
@@ -443,6 +447,8 @@ impl Spec {
             source,
             noquote: self.options.contains(CompOption::Noquote),
             nospace: self.options.contains(CompOption::Nospace),
+            filenames_fallback: self.options.contains(CompOption::Default)
+                && !self.options.contains(CompOption::Bashdefault),
             fallback: self.options.contains(CompOption::Default)
                 || self.options.contains(CompOption::Bashdefault),
         })
@@ -1038,6 +1044,7 @@ pub struct Generated {
     pub unmarked: Vec<usize>,
     pub source: complete::Source,
     pub fallback: bool,
+    pub filenames_fallback: bool,
     pub noquote: bool,
     pub nospace: bool,
 }
@@ -1185,7 +1192,17 @@ fn generate_for_tab(
         words.extend(extra);
     }
     if words.is_empty() && allows_default {
-        return None;
+        if spec.options.contains(CompOption::Bashdefault) {
+            return None;
+        }
+        return Some(Generated {
+            source: complete::Source::Files,
+            unmarked: Vec::new(),
+            fallback: false,
+            filenames_fallback: false,
+            noquote: false,
+            nospace: false,
+        });
     }
     let filenames = spec.options.contains(CompOption::Filenames)
         || spec
@@ -1243,6 +1260,7 @@ fn generate_for_tab(
         unmarked,
         source: complete::Source::Words(words),
         fallback: false,
+        filenames_fallback: false,
         // Bash callbacks may supply shell syntax, including their own trailing separator.
         noquote: spec.options.contains(CompOption::Noquote)
             || (!filenames && (spec.function.is_some() || spec.command.is_some())),

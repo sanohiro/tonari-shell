@@ -30,7 +30,23 @@ CASES = {
     "printf-escape": r"""printf '\%s|%s\n' one two""",
     "printf-precision": r"""printf '%.2147483648s|%.2147483648c\n' one x""",
     "localized-error": r"""LC_NUMERIC=de_DE.UTF-8 printf "first\nvalue=%'.1f\n" invalid 2>/dev/null; echo "rc:$?" """,
+    "c-locale-listing": 'declare -A m=([é]=é); declare -a a=(é); v=é; LC_ALL=C declare -p m a v',
     "getopts-reference": 'declare -n OPTARG=dest; getopts a:b opt -a word -b; getopts a:b opt -a word -b; declare -p OPTARG dest',
+    "attributed-append": 'declare -ai a=(2); a+=(a[0]+1); a+=(a[1]*3); declare -p a',
+    "local-array-type": 'declare -A m=([k]=v); f(){ local -a m=(a b); declare -p m; }; f; declare -p m',
+    "unset-array-state": 'declare u[-1]=x 2>/dev/null; declare -a v; declare v[-1]=x 2>/dev/null; declare -p u v',
+    "nameref-index": 'declare -n v; v[0]=word; echo unexpected',
+    "prefix-targets": 'x=p printf -v x result; declare -p x; unset x; x=p getopts a x -a; declare -p x',
+    "live-declare-key": 'declare BASH_ALIASES[aa]=word; alias aa; declare BASH_CMDS[mycmd]=/bin/echo; hash -t mycmd',
+    "nonfatal-declaration": 'readonly b=1; f(){ local b=(x); echo "in:$?"; };f; echo "out:$?"',
+    "invalid-conversion": 'a=(1); declare -A a=(); echo unexpected',
+    "prefix-posix": 'POSIXLY_CORRECT=1 :; shopt -po posix; echo "$POSIXLY_CORRECT"',
+    "invalid-export-arithmetic": 'declare -i i; export i=1+; echo unexpected',
+    "invalid-printf-arithmetic": 'declare -i i; printf -v i %s 1+; echo unexpected',
+    "extra-exit-args": 'exit 7 0; echo unexpected',
+    "extra-return-args": 'f(){ return 7 0; echo unexpected; }; f; echo after',
+    "builtin-help": 'let --help >/dev/null; echo "$?:${help-unset}"; cd --help >/dev/null; echo "$?"; echo --help',
+    "subshell-counter": 'BASH_SUBSHELL=5; (echo "$BASH_SUBSHELL"); echo "$BASH_SUBSHELL"; unset BASH_SUBSHELL; BASH_SUBSHELL=9; (echo "$BASH_SUBSHELL")',
     "clock-assignment": 'BASHPID=4242; [[ $BASHPID == $$ ]]; echo "$?"; unset BASHPID; BASHPID=word; echo "$BASHPID"',
     "argv0-unset": 'unset BASH_ARGV0; BASH_ARGV0=word; echo "$0:$BASH_ARGV0"',
 }
@@ -97,6 +113,15 @@ def main():
                                   env=env, cwd=root, capture_output=True, timeout=10)
         for name, source in CASES.items():
             reference, result = (execute(s, source) for s in (bash, current))
+            if name == "printf-precision":
+                # An unrepresentable precision makes libc printf platform-specific.
+                # The precision exceeds the length of each finite operand.
+                assert (result.returncode, result.stdout) == (0, b"one|x\n")
+                continue
+            if name == "localized-error" and b"," not in reference.stdout:
+                # A hosted Linux image may omit this locale from its libc archive.
+                assert result.returncode == 0 and result.stdout == b"first\nvalue=0,0\nrc:1\n", result
+                continue
             assert (result.returncode, result.stdout) == (reference.returncode, reference.stdout), (
                 name, reference.stdout, result.stdout, result.stderr)
         for shell in (current, bash):

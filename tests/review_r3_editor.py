@@ -66,6 +66,11 @@ unset HISTFILE
 TEST_DIRECTORY=雪道x
 shopt -s dirspell
 scalar=leaf
+bind 'set completion-ignore-case on'
+PATH=$HOME:/usr/bin:/bin
+empty_func() { COMPREPLY=(); }
+complete -o default -F empty_func onlyfiles
+complete -W 'Zebra' words
 callback() { printf '%s|%s|%s' "$?" "$2" "${COMP_WORDS[COMP_CWORD]}" > "$HOME/callback"; COMPREPLY=(alpha); }
 complete -F callback abc
 complete -o nospace -W alpha tight
@@ -75,6 +80,8 @@ bind -x '"\C-t":snapshot'
     (home / "sub dir").mkdir(exist_ok=True)
     (home / "leaf").mkdir(exist_ok=True)
     (home / "leaf" / "paper").touch()
+    (home / "linkleaf").symlink_to("leaf")
+    (home / "QwErExec").touch(mode=0o755)
     (home / "雪道").mkdir(exist_ok=True)
     (home / "雪道" / "paper").touch()
     with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
@@ -91,6 +98,9 @@ bind -x '"\C-t":snapshot'
         for line, expected in [('tight "al', 'tight "alpha"'), ('echo "sub d', 'echo "sub dir"/'),
                                ('abc "al', 'abc "alpha" '), ('echo ~/leaf/pa', 'echo ~/leaf/paper '),
                                ('cat <$scalar/pa', 'cat <$scalar/paper '),
+                               ('echo linkl', 'echo linkleaf'), ('echo linkleaf', 'echo linkleaf/'),
+                               ('qwerex', 'QwErExec '), ('words zeb', 'words zeb'),
+                               ('onlyfiles $TEST_UNI', 'onlyfiles $TEST_UNI'),
                                ('echo "$scalar/pa', 'echo "$scalar/paper" ')]:
             result = draft(line.encode() + b"\t")
             assert result.rsplit("|", 1)[0] == expected, (line, result)

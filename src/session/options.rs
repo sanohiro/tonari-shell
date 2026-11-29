@@ -361,6 +361,9 @@ impl Session {
         if name == "noexec" && self.interactive {
             self.noexec = false;
         }
+        if name == "monitor" {
+            self.jobs.inherited_monitor = false;
+        }
         if name == "monitor" && enabled {
             self.jobs.init(self.interactive);
         }
@@ -426,7 +429,7 @@ impl Session {
         if let Some(index) = self.declaration_scope("-")
             && self.locals[index].set_options.is_none()
         {
-            self.locals[index].set_options = std::num::NonZeroU32::new(set_bits(self) | (1 << 31));
+            self.locals[index].set_options = Some(set_bits(self));
         }
     }
 
@@ -777,6 +780,7 @@ impl Session {
                         }
                     }
                     'm' => {
+                        self.jobs.inherited_monitor = false;
                         self.jobs.monitor = enable;
                         self.option_changed("monitor", enable);
                     }

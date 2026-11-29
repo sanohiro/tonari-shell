@@ -5,10 +5,12 @@ use std::cell::RefCell;
 thread_local! {
     // Substitutions and backquotes start nested parsers while their outer
     // command is being read. They inherit that read's alias definitions.
+    static REPLACEMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CONTEXT: RefCell<Aliases> = const { RefCell::new(Aliases(None)) };
 }
 
 pub(super) fn resume(aliases: Aliases) {
+    REPLACEMENT.set(false);
     CONTEXT.replace(aliases);
 }
 
@@ -25,6 +27,80 @@ pub(super) fn with<T>(aliases: Aliases, work: impl FnOnce() -> T) -> T {
     }
     let _restore = Restore(Some(CONTEXT.replace(aliases)));
     work()
+}
+
+fn replacement<T>(aliases: Aliases, work: impl FnOnce() -> T) -> T {
+    let _scope = crate::ScopedCell::enter(&REPLACEMENT, true);
+    with(aliases, work)
+}
+
+// Keep the source of a normal command substitution so aliases defined after a
+// function was read can take effect. POSIX parses with the surrounding unit.
+// A replacement's masked alias context and an outer-collected here-document
+// belong to that physical read and must stay with their parsed tree.
+#[derive(Debug, Clone)]
+pub struct SubstitutionBody {
+    pub(crate) parsed: std::rc::Rc<[super::Statement]>,
+    live: Option<std::rc::Rc<LiveSource>>,
+}
+type WeakTable = std::rc::Weak<std::collections::BTreeMap<String, String>>;
+#[derive(Debug)]
+struct LiveSource {
+    source: std::rc::Rc<str>,
+    line: usize,
+    aliases: Option<WeakTable>,
+}
+impl SubstitutionBody {
+    pub(super) fn new(parsed: Vec<super::Statement>, source: &str, line: usize) -> Self {
+        let live =
+            (!super::READ_OPTIONS.get().posix && !REPLACEMENT.get() && !source.contains("<<"))
+                .then(|| {
+                    // The normal statement location already owns precisely this source.
+                    let text = parsed
+                        .first()
+                        .map(|s| &s.location.source)
+                        .filter(|s| s.as_ref() == source)
+                        .cloned()
+                        .unwrap_or_else(|| source.into());
+                    std::rc::Rc::new(LiveSource {
+                        source: text,
+                        line,
+                        aliases: current().0.as_ref().map(std::rc::Rc::downgrade),
+                    })
+                });
+        Self {
+            parsed: parsed.into(),
+            live,
+        }
+    }
+
+    pub(crate) fn current(&self, session: &crate::Session) -> bool {
+        self.live.as_ref().is_none_or(|read| {
+            let aliases = if session.reads_aliases() {
+                session.aliases.0.as_ref()
+            } else {
+                None
+            };
+            match (&read.aliases, aliases) {
+                (None, None) => true,
+                (Some(old), Some(now)) => old.as_ptr() == std::rc::Rc::as_ptr(now),
+                _ => false,
+            }
+        })
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        session: &crate::Session,
+    ) -> Result<std::rc::Rc<[super::Statement]>, crate::expansion::Error> {
+        if self.current(session) {
+            return Ok(self.parsed.clone());
+        }
+        let read = self.live.as_ref().unwrap();
+        super::session_source_at(&read.source, true, session, read.line)
+            .map(Into::into)
+            .map_err(|e| crate::expansion::Error::discard(e.message()))
+    }
 }
 
 pub(super) struct Frame {
@@ -319,7 +395,7 @@ impl Reader {
                 super::here_doc::preserve(&source[a..b]);
             }
         }
-        let (mut tokens, offsets, _) = with(nested, || {
+        let (mut tokens, offsets, _) = replacement(nested, || {
             super::lexer::lex_joined(
                 &source[start..],
                 self.final_input,
@@ -436,7 +512,7 @@ impl Reader {
                 continue;
             }
             let nested = self.replacement_aliases(&name, may_read_nested_command(value));
-            let replacement = with(nested, || lex(value, false, true));
+            let replacement = replacement(nested, || lex(value, false, true));
             let (replacement, spans, _) = match replacement {
                 Err(Error::Incomplete(_)) => {
                     let nested = self.replacement_aliases(&name, value.contains(['$', '`']));

@@ -25,6 +25,7 @@ pub(super) enum Builtin {
     Shift,
     Getopts,
     DirectoryStack,
+    Help,
     Umask,
     Ulimit,
     Times,
@@ -107,6 +108,15 @@ pub(super) fn builtin_words<'a>(
     }
     if session.disabled_builtins.contains(name) {
         return (search == lookup::Search::BuiltinsOnly).then_some(Builtin::Unknown);
+    }
+    if words.get(1).is_some_and(|arg| arg == "--help")
+        && !matches!(
+            name.as_str(),
+            ":" | "[" | "echo" | "false" | "test" | "true"
+        )
+        && builtin_names().contains(&name.as_str())
+    {
+        return Some(Builtin::Help);
     }
     if name == "logout" && !session.login {
         return Some(Builtin::NotLogin);
@@ -211,7 +221,7 @@ fn status_value(args: &[String], previous: u8) -> Option<u8> {
     })
 }
 
-fn discard_arguments(session: &Session) -> Flow {
+pub(crate) fn discard_arguments(session: &Session) -> Flow {
     if session.command_string && !session.interactive {
         Flow::Exit(1)
     } else {
@@ -264,13 +274,19 @@ pub(super) fn eval_builtin(
         session.enter_scope(&mut bindings, true);
     }
     let result = match builtin {
+        Builtin::Help => {
+            crate::builtins::control::help(&cmd.words[..1]);
+            Flow::Continue(2)
+        }
         Builtin::History => crate::history::commands::run(session, &cmd.words, last_status),
+        Builtin::Control if cmd.words[0] == "suspend" => {
+            crate::builtins::control::suspend(session, args)
+        }
         Builtin::Control => Flow::Continue(match cmd.words[0].as_str() {
             "bind" => crate::editor::bindings::builtin(session, args),
             "caller" => crate::builtins::control::caller(session, args),
             "enable" => crate::builtins::control::enable(session, args),
-            "help" => crate::builtins::control::help(args),
-            _ => crate::builtins::control::suspend(session, args),
+            _ => crate::builtins::control::help(args),
         }),
         Builtin::NotLogin => {
             write_error(b"logout", b": not login shell: use `exit'");
@@ -344,7 +360,9 @@ pub(super) fn eval_builtin(
             write_error(cmd.words[0].as_bytes(), b": not a shell builtin");
             Flow::Continue(1)
         }
-        Builtin::Printf => crate::session::printf::execute(session, args, None),
+        Builtin::Printf => {
+            crate::session::printf::execute(session, args, None, Some(&mut bindings))
+        }
         Builtin::Jobs => crate::jobs::dispatch(&cmd.words, session, last_status),
         Builtin::Times => Flow::Continue(crate::builtins::times(args)),
         Builtin::Ulimit => Flow::Continue(crate::builtins::limits::run(
@@ -371,7 +389,7 @@ pub(super) fn eval_builtin(
         Builtin::Set => Flow::Continue(session.set(&mut cmd.words)),
         Builtin::Hash => Flow::Continue(hash::run(session, args)),
         Builtin::Shopt => Flow::Continue(session.shopt(args)),
-        Builtin::Getopts => session.getopts(args),
+        Builtin::Getopts => session.getopts(args, &mut bindings),
         Builtin::Let => crate::arithmetic::let_builtin(args, session),
         Builtin::Shift => Flow::Continue(session.shift(args)),
         Builtin::Declare => session.declare(
@@ -385,11 +403,12 @@ pub(super) fn eval_builtin(
         Builtin::Test => Flow::Continue(crate::builtins::test(&cmd.words, session)),
         Builtin::LoopControl => {
             let args = status_operands(args);
-            if session.loop_depth == 0
-                && session.parent_loop_in_subshell
-                && session.substitution_shell
-            {
-                Flow::Exit(0)
+            if session.loop_depth == 0 && session.parent_loop_in_subshell {
+                write_error(
+                    cmd.words[0].as_bytes(),
+                    b": loop control cannot cross a subshell boundary",
+                );
+                Flow::Exit(1)
             } else if session.loop_depth == 0 {
                 if !session.posix && !(in_stage_child && session.pipeline_subshell) {
                     write_error(
@@ -498,7 +517,9 @@ pub(super) fn eval_builtin(
             }
         }
         Builtin::Status(code) => Flow::Continue(code),
-        Builtin::Exit(_) if crate::startup::defer_interactive_exit(session) => Flow::Continue(1),
+        Builtin::Exit(_) if crate::startup::defer_interactive_exit(session, true) => {
+            Flow::Continue(1)
+        }
         Builtin::Exit(code) if status_operands(args).is_empty() => {
             Flow::Exit(crate::startup::logout(
                 session,
@@ -591,7 +612,43 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
     } else {
         external::ChildEnvironment::ReplaceShell
     };
-    let status = match External::for_words(cmd, session, args, arg0, environment) {
+    let exits = session.subshell_depth != 0 || !(session.interactive || session.shopt.execfail);
+    if !program.contains('/')
+        && let Err(hash::Absent) = hash::search_in(program, session, lookup::path(cmd, session))
+    {
+        diagnostic!("exec: {program}: not found");
+        return if exits {
+            Flow::Exit(127)
+        } else {
+            Flow::Continue(127)
+        };
+    }
+    if std::path::Path::new(program).is_dir() {
+        diagnostic!("exec: {program}: cannot execute: Is a directory");
+        return if exits {
+            Flow::Exit(126)
+        } else {
+            Flow::Continue(126)
+        };
+    }
+    let mut normalized;
+    let exec_args = if program.contains('/')
+        && !std::path::Path::new(program).is_absolute()
+        && let Ok(cwd) = std::env::current_dir()
+    {
+        normalized = args.to_vec();
+        normalized[0] = cwd
+            .join(program.trim_start_matches("./"))
+            .to_string_lossy()
+            .into_owned();
+        if arg0.is_none() {
+            arg0 = Some(program.clone());
+        }
+        &normalized[..]
+    } else {
+        args
+    };
+    let status = match External::for_words(cmd, session, exec_args, arg0, environment) {
         Ok(external) => {
             let released = session.jobs.restore_initial_group();
             let previous = session
@@ -618,10 +675,11 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
             126
         }
     };
-    if session.subshell_depth == 0 && (session.interactive || session.shopt.execfail) {
-        Flow::Continue(status)
-    } else {
+    if exits {
+        session.traps.discard_exit();
         Flow::Exit(status)
+    } else {
+        Flow::Continue(status)
     }
 }
 
@@ -994,7 +1052,12 @@ fn run_redirected_builtin(
     }
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();
-    if !final_command || can_install_trap(builtin, cmd) || session.traps.catches(0) {
+    let stage_exit = final_command
+        && !session.parenthesized_subshell
+        && (session.pipeline_subshell
+            || cmd.environment == external::ChildEnvironment::AsyncCommand);
+    if !stage_exit && (!final_command || can_install_trap(builtin, cmd) || session.traps.catches(0))
+    {
         for action in actions {
             if action.same_fd() {
                 continue;

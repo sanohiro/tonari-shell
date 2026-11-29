@@ -43,7 +43,7 @@ pub(crate) fn shell_quit_mode(posix: bool) {
 pub(crate) struct ForegroundInterrupt(Option<libc::sigaction>);
 impl ForegroundInterrupt {
     pub(crate) fn new(session: &Session, foreground: bool) -> Self {
-        if !foreground || session.interactive || session.posix || session.jobs.monitor {
+        if !foreground || session.interactive || session.posix || session.jobs.controlling() {
             return Self(None);
         }
         let Ok(old) = disposition(libc::SIGINT) else {
@@ -245,7 +245,9 @@ fn action(handler: usize) -> libc::sigaction {
     a
 }
 
-pub(crate) fn terminating_pipe() -> bool { TERMINATING.load(Relaxed) == libc::SIGPIPE }
+pub(crate) fn terminating_pipe() -> bool {
+    TERMINATING.load(Relaxed) == libc::SIGPIPE
+}
 pub(crate) fn terminating_signal() -> Option<i32> {
     let signal = TERMINATING.load(Relaxed);
     (signal != 0).then_some(signal)
@@ -498,6 +500,11 @@ impl Traps {
 
     // Bash runs EXIT cleanup on asynchronous termination before restoring the
     // default action and delivering the original signal to itself.
+    pub(crate) fn discard_exit(&mut self) {
+        if self.entries.remove(&0).is_some() {
+            let _ = self.watch_exit(false);
+        }
+    }
     fn watch_exit(&mut self, enable: bool) -> io::Result<()> {
         if !enable {
             for (sig, old) in std::mem::take(&mut self.implicit) {

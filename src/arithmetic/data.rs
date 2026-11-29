@@ -214,6 +214,7 @@ fn resolved_word(mut word: Word, vars: &mut dyn Variables, depth: u16) -> Evalua
                 check_empty,
                 word,
                 quoted,
+                supplied: _,
             } => {
                 let v = value(name, vars, depth + 1)?.filter(|s| !*check_empty || !s.is_empty());
                 let chosen = if (*op == Alternative::Default) == v.is_none() {

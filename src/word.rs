@@ -209,18 +209,19 @@ pub enum Part {
         input: bool,
     },
     CurrentSubstitution {
-        body: std::rc::Rc<[Statement]>,
+        body: crate::parser::SubstitutionBody,
         quoted: bool,
         reply: bool,
     },
     Substitution {
-        body: std::rc::Rc<[Statement]>,
+        body: crate::parser::SubstitutionBody,
         quoted: bool,
     },
     Alternative {
         name: std::borrow::Cow<'static, str>,
         check_empty: bool,
         op: Alternative,
+        supplied: bool,
         word: Box<Word>,
         quoted: bool,
     },
@@ -637,15 +638,19 @@ impl Word {
                     quoted,
                     reply,
                 } => {
-                    *part = literal(env.current_capture(body, *reply)?, *quoted);
+                    *part = literal(
+                        env.current_capture(&body.resolve(env.session)?, *reply)?,
+                        *quoted,
+                    );
                 }
                 Part::Substitution { body, quoted } => {
-                    *part = literal(env.capture(body)?, *quoted);
+                    *part = literal(env.capture(&body.resolve(env.session)?)?, *quoted);
                 }
                 Part::Alternative {
                     name,
                     check_empty,
                     op,
+                    supplied,
                     word,
                     quoted,
                 } => {
@@ -724,10 +729,9 @@ impl Word {
                                 } else {
                                     "parameter not set"
                                 };
-                                return Err(env.missing(
-                                    name,
-                                    if value.is_empty() { default } else { &value },
-                                ));
+                                return Err(
+                                    env.missing(name, if *supplied { &value } else { default })
+                                );
                             }
                             let value = env.assign_parameter(name, element, value)?;
                             *part = literal(value, *quoted);
@@ -1032,6 +1036,7 @@ impl Word {
                     name,
                     check_empty,
                     op,
+                    supplied: _,
                     word,
                     quoted,
                 } => {
@@ -1083,6 +1088,7 @@ impl Output<'_, '_> {
                         fields.present = false;
                         fields.whitespace = false;
                     }
+                    Self::Fields(fields) if !quoted && !ifs.is_empty() => fields.whitespace = true,
                     Self::Fields(fields) => fields.finish_field(),
                 }
             }

@@ -440,7 +440,9 @@ impl<'a> Expansion<'a> {
             && !rest.contains(['$', '`', '"', '\'', '\\'])
             && let Some(mut home) = self.lookup("HOME")
         {
-            home.push('/');
+            if !self.session.posix || !home.ends_with('/') {
+                home.push('/');
+            }
             home.push_str(rest);
             return Ok(home);
         }

@@ -36,7 +36,7 @@ fn run_statements<'a>(
         }
         if session.interactive
             && session.jobs.notify
-            && session.jobs.monitor
+            && session.jobs.controlling()
             && !session.jobs.is_empty()
             && session.traps.notification_pending()
         {
@@ -416,33 +416,7 @@ fn run_for(
             fields
         }
     };
-    if select {
-        if session.traps.debug_handler() {
-            session.current_command = Some(header.clone());
-            if let Some(flow) = crate::traps::debug(session, status) {
-                return flow;
-            }
-        }
-        if session.xtrace {
-            execute::trace_line(session, status, |line| {
-                line.push_str(header.text());
-                if implicit_words {
-                    line.push_str(" in \"$@\"");
-                }
-            });
-        }
-        return select::run(session, name, &items, body, status);
-    }
-    let mut items = items.iter().map(String::as_str).chain(
-        literals
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|word| word.as_literal()),
-    );
-    repeat(session, body, status, |s, last| {
-        let Some(value) = items.next() else {
-            return Ok(None);
-        };
+    let trace_header = |s: &mut Session, last| {
         if s.traps.debug_handler() {
             s.current_command = Some(header.clone());
             if let Some(flow) = crate::traps::debug(s, last) {
@@ -457,34 +431,60 @@ fn run_for(
                 }
             });
         }
-        let error = if s.is_nameref(name) {
-            s.assign_for_reference(name, value.to_owned()).err()
-        } else if s.assign_existing_literal(name, value) {
-            return Ok(Some(last));
-        } else if s.readonly(name) {
-            Some(crate::session::READONLY)
-        } else if s.integer(name) {
-            if let Err(error) = s.assign_target(name, value) {
-                diagnostic!("{name}: {error}");
-                return Err(Flow::Discard(1));
-            }
-            None
-        } else {
-            s.assign(name, value);
-            None
+        Ok(())
+    };
+    if select {
+        return match trace_header(session, status) {
+            Ok(()) => select::run(session, name, &items, body, status),
+            Err(flow) => flow,
         };
-        if let Some(error) = error {
-            diagnostic!("{name}: {error}");
-            return Err(
-                if error == crate::session::READONLY && s.posix && !s.interactive {
-                    Flow::Exit(1)
-                } else {
-                    Flow::Continue(1)
-                },
-            );
-        }
+    }
+    let mut items = items.iter().map(String::as_str).chain(
+        literals
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|word| word.as_literal()),
+    );
+    repeat(session, body, status, |s, last| {
+        let Some(value) = items.next() else {
+            return Ok(None);
+        };
+        trace_header(s, last)?;
+        assign_loop_item(s, name, value)?;
         Ok(Some(last))
     })
+}
+
+fn assign_loop_item(s: &mut Session, name: &str, value: &str) -> Result<(), Flow> {
+    let error = if s.is_nameref(name) {
+        s.assign_for_reference(name, value.to_owned()).err()
+    } else if s.assign_existing_literal(name, value) {
+        return Ok(());
+    } else if s.readonly(name) {
+        Some(crate::session::READONLY)
+    } else if s.integer(name) {
+        if let Err(error) = s.assign_target(name, value) {
+            diagnostic!("{name}: {error}");
+            return Err(Flow::Discard(1));
+        }
+        None
+    } else {
+        s.assign(name, value);
+        None
+    };
+    if let Some(error) = error {
+        diagnostic!("{name}: {error}");
+        return Err(
+            if (error == crate::session::READONLY && s.posix && !s.interactive)
+                || s.errexit && s.tested_depth == 0
+            {
+                Flow::Exit(1)
+            } else {
+                Flow::Continue(1)
+            },
+        );
+    }
+    Ok(())
 }
 
 fn run_arithmetic_loop(
@@ -523,7 +523,7 @@ fn run_arithmetic_loop(
             compiled.run(s, last)
         };
         result.map_err(|e| {
-            e.report("");
+            e.report("((: ");
             e.flow(s)
         })
     };

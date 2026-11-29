@@ -109,7 +109,11 @@ impl Environment {
         for function in functions {
             session.import_function(function, posix);
         }
-        session.initialize_directory(pwd, invocation.interactive && invocation.login);
+        session.initialize_directory(
+            pwd,
+            invocation.interactive && invocation.login,
+            settings.posix || posix,
+        );
         settings.ignore_eof = settings.ignore_eof.or(lower_eof);
         settings
     }
@@ -357,13 +361,14 @@ fn optional(session: &mut Session, path: &Path, status: u8) -> Option<Flow> {
     }
 }
 
-pub fn defer_interactive_exit(session: &mut Session) -> bool {
+pub fn defer_interactive_exit(session: &mut Session, explicit: bool) -> bool {
     session.interactive
         && session.subshell_depth == 0
         && session.jobs.defer_exit(
             session.shopt.checkjobs,
             session.command_number,
             session.posix,
+            explicit,
         )
 }
 

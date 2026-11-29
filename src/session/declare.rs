@@ -526,6 +526,10 @@ fn assign_value(
         var.make_array();
     }
     if let Some(key) = assoc_key {
+        if var.dynamic && session.live_table(name) {
+            session.assign_key(name, key, text)?;
+            return Ok(());
+        }
         var.make_associative().unwrap().insert(key, text);
         var.array_assigned = true;
     } else if let Some(array) = var.elements.as_mut().map(Rc::make_mut) {
@@ -826,6 +830,7 @@ impl Session {
                 *var.scalar_mut() = None;
                 var.array_assigned = true;
             }
+            let new_subscript = target.is_some() && var.elements.is_none();
             if let Err(e) = flags.apply_value_attributes(
                 &mut var,
                 target.is_some(),
@@ -913,6 +918,7 @@ impl Session {
                 } else {
                     diagnostic!("{command}: {e}");
                     if target.is_some() && var.elements.is_some() {
+                        var.array_assigned |= new_subscript;
                         self.store_variable(name, var, flags.global);
                     }
                 }

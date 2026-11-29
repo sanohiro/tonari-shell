@@ -632,21 +632,27 @@ impl Session {
         if name == "PIPESTATUS" || self.live_table(&name) {
             return None;
         }
+        let join = |values: &mut dyn Iterator<Item = &str>, capacity| {
+            let mut result = String::with_capacity(capacity);
+            if let Some(first) = values.next() {
+                result.push_str(first);
+                for value in values {
+                    result.push_str(separator);
+                    result.push_str(value);
+                }
+            }
+            result
+        };
         Some(
             match self.variables.get(name.as_ref())?.elements.as_deref()? {
                 Elements::Dense(values) => values.join(separator),
                 Elements::Records(records) if separator.is_empty() => records.text.clone(),
-                Elements::Records(records) => records.values().collect::<Vec<_>>().join(separator),
-                Elements::Sparse(values) => values
-                    .values()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .join(separator),
-                Elements::Associative(map) => map
-                    .ordered()
-                    .map(|(_, v)| v)
-                    .collect::<Vec<_>>()
-                    .join(separator),
+                Elements::Records(records) => join(
+                    &mut records.values(),
+                    records.text.len() + records.ends.len().saturating_sub(1) * separator.len(),
+                ),
+                Elements::Sparse(values) => join(&mut values.values().map(String::as_str), 0),
+                Elements::Associative(map) => join(&mut map.ordered().map(|(_, value)| value), 0),
             },
         )
     }
@@ -890,6 +896,19 @@ impl Session {
     }
 
     pub(crate) fn assign_expanded_array(
+        &mut self,
+        name: &str,
+        append: bool,
+        items: ArrayItems,
+    ) -> Result<(), &'static str> {
+        self.store_expanded_array(name, append, items)?;
+        if !Self::ordinary_assignment(name) {
+            self.apply_variable_effects(name, self.get(name).as_deref().unwrap_or(""));
+        }
+        Ok(())
+    }
+
+    fn store_expanded_array(
         &mut self,
         name: &str,
         append: bool,

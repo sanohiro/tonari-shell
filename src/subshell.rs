@@ -466,8 +466,8 @@ fn nested_output(word: &parser::Word, session: &Session, depth: usize) -> bool {
         Word::Literal(_) => true,
         Word::Expanded(parts) => parts.iter().all(|part| match part {
             Part::Text(_) => true,
-            Part::Substitution { body, .. } if depth < 8 => {
-                sole_plain_command(body).is_some_and(|cmd| {
+            Part::Substitution { body, .. } if depth < 8 && body.current(session) => {
+                sole_plain_command(&body.parsed).is_some_and(|cmd| {
                     cmd.words.split_first().is_some_and(|(program, args)| {
                         program.as_literal().is_some_and(|name| {
                             matches!(name, "echo" | ":" | "true" | "false")
@@ -747,7 +747,7 @@ fn capture_simple(
             // SHELLOPTS lets even a literal external command observe those changes.
             _ if body.len() == 1
                 && crate::execute::can_capture_external(program)
-                && !((session.errexit || session.jobs.monitor)
+                && !((session.errexit || session.jobs.controlling())
                     && session.is_exported("SHELLOPTS")) =>
             {
                 true
@@ -812,7 +812,7 @@ fn capture_simple(
             .first()
             .and_then(Word::as_literal)
             .is_some_and(crate::execute::can_capture_external)
-        && !session.jobs.monitor
+        && !session.jobs.controlling()
         && can_elide_child(session)
         && command(writer).is_some()
         && command(reader).is_some()
@@ -917,7 +917,7 @@ fn foreground_builtin(
     body: &[parser::Statement],
     mut status: u8,
 ) -> Option<Flow> {
-    if session.jobs.monitor
+    if session.jobs.controlling()
         || session.xtrace
         || session.errexit
         || session.noexec

@@ -32,13 +32,14 @@ impl Variables<'_> {
 }
 
 pub(crate) fn run(session: &mut Session, words: &[String], capture: Option<&mut Vec<u8>>) -> u8 {
-    execute(session, words, capture).child_status()
+    execute(session, words, capture, None).child_status()
 }
 
 pub(crate) fn execute(
     session: &mut Session,
     mut words: &[String],
     mut capture: Option<&mut Vec<u8>>,
+    mut bindings: Option<&mut super::Bindings>,
 ) -> crate::Flow {
     let mut target = None;
     while let Some(option) = crate::builtins::flags::next(&mut words) {
@@ -150,6 +151,9 @@ pub(crate) fn execute(
         };
         if variables.capture && variables.read().capture_local(name) {
             return crate::Flow::Continue(args.status);
+        }
+        if let Some(prefix) = bindings.take() {
+            variables.write().reveal_output_binding(name, prefix);
         }
         if let Err(e) = variables.write().assign_builtin_target(name, value) {
             diagnostic!("printf: {name}: {e}");

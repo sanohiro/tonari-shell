@@ -5,6 +5,7 @@ mod external;
 pub(crate) use external::Environment;
 use external::External;
 mod builtin;
+pub(crate) use builtin::discard_arguments;
 use builtin::*;
 pub(crate) use builtin::{builtin_names, special_builtin};
 mod prepare;
@@ -656,7 +657,11 @@ fn fork_stage(
     let mut setup = connect_pipe(input, output, next_reader);
     // A trap installed by this command runs after its local redirects end.
     // An explicit subshell retains its enclosing redirects through shell exit.
-    let scoped = !cmd.redirects.is_empty() && builtin.is_some_and(|b| can_install_trap(b, cmd));
+    let scoped = !launch.background
+        && input.is_none()
+        && output.is_none()
+        && !cmd.redirects.is_empty()
+        && builtin.is_some_and(|b| can_install_trap(b, cmd));
     if let Some((dest, fd)) = opened {
         setup.push(Action::Dup(fd.as_raw_fd(), dest));
         setup.extend(cmd.redirects.iter().skip(1).map(action));
@@ -708,6 +713,9 @@ fn fork_stage(
             };
             flow.child_status()
         };
+        if cmd.missing_hook {
+            session.traps.discard_exit();
+        }
         crate::subshell::exit_child(session, code)
     }
     Ok(Stage::Child(pid))
@@ -932,7 +940,7 @@ fn job_label(
 ) -> Option<String> {
     // Literal arguments survive preparation, except for lookup prefixes.
     // Build their job label only if a foreground child is actually launched.
-    if !background && !session.jobs.monitor {
+    if !background && !session.jobs.controlling() {
         return None;
     }
     if let Some(location) = &session.current_command {

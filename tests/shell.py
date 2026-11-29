@@ -3788,14 +3788,19 @@ v=$(printf 'z\n' | ( read -r x; printf '%s:%s' "$BASH_SUBSHELL" "$x" )); echo "$
                              (0, f"{link}\n{renamed}\n{link}\n{link}\n".encode(), b""))
             renamed.rmdir()
 
-        # POSIX requires the physical path when PWD contains a dot or dot-dot component.
         real.mkdir()
-        for inherited in (f"{link}/.", f"{link}/../link"):
-            env = dict(self.env, PWD=inherited)
-            proc = subprocess.run([TONARI, "-c", 'pwd; echo "$PWD"; /usr/bin/printenv PWD'],
-                                  cwd=real, env=env, capture_output=True, timeout=5)
-            self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
-                             (0, (os.fsencode(real) + b"\n") * 3, b""))
+        for shell in self.shells_for(5):
+            for inherited in (f"{link}/.", f"{link}/../link", "."):
+                for flags in ([], ["--posix"]):
+                    env = dict(self.env, PWD=inherited)
+                    proc = subprocess.run([shell, *flags, "-c",
+                                           'pwd; echo "$PWD"; /usr/bin/printenv PWD'],
+                                          cwd=real, env=env, capture_output=True, timeout=5)
+                    logical = real if inherited == "." else link
+                    variable = logical if flags or inherited == "." else inherited
+                    with self.subTest(shell=shell, inherited=inherited, flags=flags):
+                        self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                                         (0, f"{logical}\n{variable}\n{variable}\n".encode(), b""))
 
     def test_pwd_export_edits_after_startup_repair(self):
         self.env["PWD"] = str(self.cwd / "missing")

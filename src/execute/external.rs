@@ -305,7 +305,17 @@ impl External {
                 failed_path = path;
             }
             match failure {
-                libc::ENOENT | libc::ENOTDIR => continue,
+                libc::ENOENT | libc::ENOTDIR => {
+                    if self.searching_path && failure == libc::ENOENT {
+                        let candidate =
+                            std::path::Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
+                        if candidate.is_file() {
+                            failed_path = path;
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 libc::ENOEXEC => {
                     failed_path = path;
                     error = self.script_fallback(path, fallback_in_session.then_some(session));
@@ -340,6 +350,28 @@ impl External {
     }
 }
 
+// ENOENT from execve can identify an absent interpreter in an existing script.
+fn missing_interpreter(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut sample = [0; 256];
+    let size = file.read(&mut sample).ok()?;
+    let header = sample[..size].strip_prefix(b"#!")?;
+    let header = header.split(|&byte| byte == b'\n').next()?;
+    let path = header
+        .split(|&byte| matches!(byte, b' ' | b'\t'))
+        .find(|word| !word.is_empty())?;
+    Some(String::from_utf8_lossy(path).into_owned())
+}
+
 #[cold]
 pub(super) fn report_exec_error(
     session: &Session,
@@ -347,6 +379,15 @@ pub(super) fn report_exec_error(
     missing_command: bool,
     error: i32,
 ) -> u8 {
+    if error == libc::ENOENT
+        && let Some(interpreter) = missing_interpreter(path)
+    {
+        diagnostic!(
+            "{}: {interpreter}: bad interpreter: No such file or directory",
+            path.display()
+        );
+        return 126;
+    }
     let mut buffer = [0 as libc::c_char; 128];
     let reason: &[u8] = match error {
         _ if missing_command => b"command not found",

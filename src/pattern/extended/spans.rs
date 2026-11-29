@@ -38,6 +38,21 @@ pub(crate) fn match_ends(
     {
         return None;
     }
+    // A non-optional literal is required even if the final atom is a wildcard.
+    // Check one longest literal before a non-ASCII '?' can select native fnmatch.
+    if pattern.group.is_none()
+        && pattern.fold.is_none()
+        && atoms
+            .iter()
+            .filter_map(|atom| match atom {
+                Atom::Text(s) if !s.is_empty() => Some(s.as_ref()),
+                _ => None,
+            })
+            .max_by_key(|s| s.len())
+            .is_some_and(|s| !text.contains(s))
+    {
+        return Some(Vec::new());
+    }
     if atoms
         .last()
         .is_some_and(|atom| !possible_tail(atom, text, ascii, anchored))

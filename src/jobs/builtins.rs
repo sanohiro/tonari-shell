@@ -212,7 +212,14 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
         {
             substitutions.push(pid);
         } else {
-            report_missing("wait", spec, jobs.table.iter());
+            if pid.is_some() {
+                diagnostic!("wait: `{spec}': not a pid or valid job spec");
+            } else if spec.starts_with('%') {
+                report_missing("wait", spec, jobs.table.iter());
+            } else {
+                diagnostic!("wait: warning: {spec}: job specification requires leading `%'");
+                diagnostic!("wait: `{spec}': not a pid or valid job spec");
+            }
         }
     }
     selected.sort_unstable();
@@ -283,7 +290,7 @@ fn report_waited(job: &Job, pid: Option<pid_t>, interactive: bool, posix: bool, 
 }
 
 fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<pid_t>) {
-    let force = force || !session.jobs.monitor;
+    let force = force || !session.jobs.controlling();
     let Ok(mask) = crate::traps::WaitMask::new(&session.traps) else {
         return (1, None);
     };
@@ -310,8 +317,17 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             (None, None)
         };
         for job in &mut jobs.table {
+            let done_at_entry = !job.active() && !job.stopped();
             match job.wait(mask.as_ref(), force, false) {
                 Ok(Some(code)) => return (code, None),
+                Ok(None) if job.stopped() => {
+                    diagnostic!(
+                        "wait: warning: job {}[{}] stopped",
+                        job.id,
+                        job.last_pid().unwrap_or(0)
+                    );
+                }
+                Ok(None) if done_at_entry && session.command_string && !session.interactive => {}
                 Ok(None) => report_waited(
                     job,
                     None,
@@ -346,6 +362,9 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             .filter(|&pid| pid > 0);
         if let Some(i) = jobs.select(spec, number) {
             let job = &mut jobs.table[i];
+            if job.stopped() && !force {
+                diagnostic!("warning: wait_for_job: job {} is stopped", job.id);
+            }
             result = match job.wait(mask.as_ref(), force, false) {
                 Ok(Some(code)) => return (code, None),
                 Ok(None) => (job.status(), number.or_else(|| job.last_pid())),
@@ -455,10 +474,10 @@ pub(super) fn job_matches(name: &str, spec: &str) -> bool {
 pub(super) fn report_missing<'a>(command: &str, spec: &str, jobs: impl Iterator<Item = &'a Job>) {
     let name = spec.strip_prefix('%').unwrap_or(spec);
     if !name.is_empty() && jobs.filter(|j| job_matches(&j.name, name)).nth(1).is_some() {
-        diagnostic!("{command}: {name}: ambiguous job spec");
-    } else {
-        diagnostic!("{command}: {spec}: no such job");
+        let pattern = name.strip_prefix('?').unwrap_or(name);
+        diagnostic!("{command}: {pattern}: ambiguous job spec");
     }
+    diagnostic!("{command}: {spec}: no such job");
 }
 
 pub(super) fn list_position(
@@ -649,7 +668,7 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
         "jobs" => list(jobs, &words[1..], session.posix),
         "disown" => jobs.disown(&words[1..]),
         "bg" => {
-            if !jobs.monitor {
+            if !jobs.controlling() {
                 diagnostic!("bg: no job control");
                 return 1;
             }
@@ -666,7 +685,11 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
                 .chain(operands.is_empty().then_some("%+"))
             {
                 let Some(i) = jobs.select_job(spec) else {
-                    report_missing("bg", spec, jobs.table.iter());
+                    if operands.is_empty() {
+                        diagnostic!("bg: current: no such job");
+                    } else {
+                        report_missing("bg", spec, jobs.table.iter());
+                    }
                     status = 1;
                     continue;
                 };
@@ -699,7 +722,7 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
             if out.flush().is_err() { 1 } else { status }
         }
         name => {
-            if !jobs.monitor {
+            if !jobs.controlling() {
                 diagnostic!("{name}: no job control");
                 return 1;
             }

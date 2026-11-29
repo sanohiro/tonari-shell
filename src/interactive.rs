@@ -264,7 +264,7 @@ pub(super) fn interactive_loop(
         let more = match result {
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                 stderr_line!("\x07timed out waiting for input: auto-logout");
-                if startup::defer_interactive_exit(session) {
+                if startup::defer_interactive_exit(session, false) {
                     continue;
                 }
                 return Ok(startup::logout(session, status, status));
@@ -311,7 +311,7 @@ pub(super) fn interactive_loop(
                 );
                 continue;
             }
-            if startup::defer_interactive_exit(session) {
+            if startup::defer_interactive_exit(session, false) {
                 continue;
             }
             return Ok(startup::logout(session, status, status));
@@ -481,7 +481,7 @@ pub(super) fn interactive_loop(
                 status = 2;
             }
         }
-        if !more && !startup::defer_interactive_exit(session) {
+        if !more && !startup::defer_interactive_exit(session, false) {
             return Ok(startup::logout(session, status, status));
         }
         source.clear();

@@ -9,6 +9,7 @@ pub struct HereDocHint {
     quoted: bool,
     strip_tabs: bool,
     continued: bool,
+    substitution: bool,
 }
 
 fn continues(line: &str) -> bool {
@@ -40,6 +41,7 @@ impl HereDocHint {
             self.delimiter.ends_with(line)
         } else {
             self.delimiter == line
+                || self.substitution && line.strip_prefix(&self.delimiter) == Some(")")
         }
     }
 }
@@ -262,13 +264,22 @@ pub(super) fn after_closer(
     ANCESTORS.with_borrow(|earlier| -> Result<(), Error> {
         for doc in earlier {
             skip(&mut cursor);
-            body(&mut cursor, doc, final_input, false)?;
+            body(&mut cursor, doc, final_input, false, false)?;
         }
         Ok(())
     })?;
     skip(&mut cursor);
     let start = cursor.as_str();
-    collect(source.len(), &mut cursor, tokens, pending, final_input)?;
+    let count = pending.len();
+    collect(
+        source.len(),
+        &mut cursor,
+        tokens,
+        pending,
+        final_input,
+        false,
+    )?;
+    diagnostic!("warning: command substitution: {count} unterminated here-document(s)");
     let consumed = start.len() - cursor.as_str().len();
     if consumed > 0 {
         RANGES.with_borrow_mut(|ranges| ranges.insert(start.as_ptr().addr(), consumed));
@@ -281,6 +292,7 @@ fn body(
     doc: &Pending,
     final_input: bool,
     capture: bool,
+    substitution: bool,
 ) -> Result<String, Error> {
     let mut body = String::new();
     let mut continued = String::new();
@@ -294,6 +306,7 @@ fn body(
                     quoted: doc.quoted,
                     strip_tabs: doc.strip_tabs,
                     continued: was_continued,
+                    substitution,
                 }));
             }
             diagnostic!(
@@ -325,6 +338,17 @@ fn body(
         } else {
             line
         };
+        // Accept a delimiter immediately followed by the substitution closer.
+        // The physical cursor still points into the original source. A body
+        // containing the delimiter prefix plus ordinary text remains data.
+        if substitution && continued.is_empty() && line.strip_prefix(&doc.delimiter) == Some(")") {
+            *chars = remaining[physical.len() - 1..].chars();
+            diagnostic!(
+                "warning: here-document ended at command substitution (wanted '{}')",
+                doc.delimiter
+            );
+            break;
+        }
         if line == doc.delimiter {
             break;
         }
@@ -343,11 +367,19 @@ pub(super) fn collect(
     tokens: &mut [Token],
     pending: &mut Vec<Pending>,
     final_input: bool,
+    substitution: bool,
 ) -> Result<(), Error> {
-    for doc in pending.drain(..) {
+    let count = pending.len();
+    for (i, doc) in pending.drain(..).enumerate() {
         skip(chars);
         let start = source_len - chars.as_str().len();
-        let text = body(chars, &doc, final_input, true)?;
+        let text = body(
+            chars,
+            &doc,
+            final_input,
+            true,
+            substitution && i + 1 == count,
+        )?;
         tokens[doc.index] = Token::HereBody(text, (start, source_len - chars.as_str().len()));
     }
     skip(chars);

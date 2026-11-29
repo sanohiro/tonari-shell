@@ -317,7 +317,7 @@ impl TerminalGuard {
             modes.c_cc[libc::VMIN] = 1;
             modes.c_cc[libc::VTIME] = 0;
         }
-        (unsafe { libc::tcsetattr(fd, libc::TCSANOW, &modes) } == 0).then_some(Self(fd, original))
+        (unsafe { libc::tcsetattr(fd, libc::TCSANOW, &modes) } == 0).then(|| Self(fd, original))
     }
 }
 

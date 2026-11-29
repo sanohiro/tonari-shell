@@ -251,11 +251,15 @@ impl Siblings {
                 *next += 1;
                 let mut word = Vec::with_capacity(parts.len());
                 word.extend_from_slice(&parts[..i]);
-                word.push(if value.as_bytes()[0].is_ascii_alphanumeric() {
-                    Part::Pattern(value)
-                } else {
-                    Part::Text(value)
-                });
+                word.push(
+                    if value.as_bytes()[0].is_ascii_alphanumeric()
+                        || matches!(value.as_bytes()[0], b'_' | b'-')
+                    {
+                        Part::Pattern(value)
+                    } else {
+                        Part::Text(value)
+                    },
+                );
                 word.extend_from_slice(&parts[i + 1..]);
                 Some(word)
             }

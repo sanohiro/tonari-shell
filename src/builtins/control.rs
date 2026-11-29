@@ -92,7 +92,7 @@ pub fn enable(session: &mut Session, mut args: &[String]) -> u8 {
     status
 }
 
-pub fn suspend(session: &Session, mut args: &[String]) -> u8 {
+pub fn suspend(session: &Session, mut args: &[String]) -> crate::Flow {
     let force = args.first().is_some_and(|s| s == "-f");
     if force {
         args = &args[1..];
@@ -101,12 +101,16 @@ pub fn suspend(session: &Session, mut args: &[String]) -> u8 {
         args = &args[1..];
     }
     if !args.is_empty() {
-        diagnostic!("suspend: expected suspend [-f]");
-        return 2;
+        if args[0].starts_with('-') {
+            diagnostic!("suspend: expected suspend [-f]");
+            return crate::Flow::Continue(2);
+        }
+        diagnostic!("suspend: too many arguments");
+        return crate::execute::discard_arguments(session);
     }
     if !force && (session.login || !session.jobs.monitor) {
         diagnostic!("suspend: cannot suspend this shell");
-        return 1;
+        return crate::Flow::Continue(1);
     }
     // A nested shell can share a process group with its launcher when job control is off.
     // Signal its own group only when it owns that group.
@@ -116,7 +120,7 @@ pub fn suspend(session: &Session, mut args: &[String]) -> u8 {
     } else {
         pid
     };
-    u8::from(unsafe { libc::kill(target, libc::SIGSTOP) } != 0)
+    crate::Flow::Continue(u8::from(unsafe { libc::kill(target, libc::SIGSTOP) } != 0))
 }
 
 #[inline(never)]

@@ -103,7 +103,7 @@ impl PreparedCommand {
             || session.keyword && self.literal_has_keywords
             || session.xtrace
             || session.traps.observes_commands()
-            || session.jobs.monitor
+            || session.jobs.controlling()
         {
             return None;
         }
@@ -510,6 +510,13 @@ pub(super) fn prepare_expanded(
                 if target.is_some_and(|(_, index)| index.is_empty()) {
                     return Err(crate::expansion::Error::discard(format!(
                         "{key}: bad array subscript"
+                    )));
+                }
+                if let Some((base, _)) = target
+                    && exp.session.is_nameref(base)
+                {
+                    return Err(crate::expansion::Error::discard(format!(
+                        "{base}: invalid name reference"
                     )));
                 }
                 if target.is_some() && !words.is_empty() {

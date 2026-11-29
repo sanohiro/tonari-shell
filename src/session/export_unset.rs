@@ -83,6 +83,9 @@ impl Session {
             let name = element.map_or(target, |(base, _)| base);
             let readonly = self.readonly(name);
             if readonly && value.is_some() {
+                if !remove && let Some(var) = self.variables.get_mut(name) {
+                    var.exported = true;
+                }
                 diagnostic!("export: {name}: readonly variable");
                 status = 1;
                 continue;
@@ -174,18 +177,21 @@ impl Session {
     }
 
     fn list_exported(&self) -> io::Result<()> {
-        let mut vars: BTreeMap<Cow<'_, str>, Option<String>> = std::env::vars_os()
+        let mut vars: BTreeMap<&str, Option<&str>> = self
+            .listed_environment()
+            .iter()
             .filter_map(|(k, v)| {
-                let name = k.into_string().ok()?;
-                is_identifier(&name).then(|| (Cow::Owned(name), v.into_string().ok()))
+                let name = k.to_str()?;
+                is_identifier(name).then(|| (name, v.to_str()))
             })
             .collect();
-        vars.insert("PWD".into(), self.get("PWD"));
-        vars.entry("OLDPWD".into()).or_insert(None);
+        let pwd = self.get("PWD");
+        vars.insert("PWD", pwd.as_deref());
+        vars.entry("OLDPWD").or_insert(None);
         vars.remove("_");
         for (name, var) in self.variables.iter() {
             if var.exported {
-                vars.insert(Cow::Borrowed(name), None);
+                vars.insert(name, None);
             } else {
                 vars.remove(name.as_str());
             }
@@ -194,8 +200,8 @@ impl Session {
         let command = self.posix.then_some("export");
         let locale = self.character_locale();
         for (name, value) in vars {
-            if let Some(var) = self.variables.get(name.as_ref()) {
-                if matches!(name.as_ref(), "BASHOPTS" | "SHELLOPTS") {
+            if let Some(var) = self.variables.get(name) {
+                if matches!(name, "BASHOPTS" | "SHELLOPTS") {
                     let current = self.declared_variable(&name, false).unwrap();
                     print_attribute(&mut out, &name, &current, command, locale)?;
                 } else {
@@ -203,13 +209,12 @@ impl Session {
                 }
                 continue;
             }
-            print_attribute(
-                &mut out,
-                &name,
-                &Variable::scalar(value, true),
-                command,
-                locale,
-            )?;
+            write!(out, "{} {name}", command.unwrap_or("declare -x"))?;
+            if let Some(value) = value {
+                out.write_all(b"=")?;
+                super::format::print_value(&mut out, value, locale)?;
+            }
+            writeln!(out)?;
         }
         out.flush()
     }

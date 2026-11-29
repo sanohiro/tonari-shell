@@ -773,7 +773,14 @@ impl GlobOptions {
                         }
                     }
                 }
-                '(' if self.extglob => depth += 1,
+                '(' if self.extglob
+                    && (depth > 0
+                        || i.checked_sub(1).is_some_and(|j| {
+                            matches!(value.as_bytes()[j], b'@' | b'!' | b'*' | b'+' | b'?')
+                        })) =>
+                {
+                    depth += 1
+                }
                 ')' => depth = depth.saturating_sub(1),
                 ':' if depth == 0 => {
                     if begin != i {

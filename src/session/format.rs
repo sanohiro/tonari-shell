@@ -69,7 +69,7 @@ impl Session {
                 }
                 print_key(&mut text, key, locale).expect("in-memory write");
                 text.push(b' ');
-                print_value(&mut text, value).expect("in-memory write");
+                print_value(&mut text, value, locale).expect("in-memory write");
             }
         };
         if let Some(map) = var.associative() {
@@ -205,7 +205,7 @@ fn print_key(out: &mut dyn Write, key: &str, locale: CharacterLocale) -> io::Res
     if crate::word::quote::needs_ansi(key.as_bytes(), ascii) {
         out.write_all(&crate::word::quote::ansi_quote(key.as_bytes(), ascii))
     } else if key.is_empty() || key == "@" || contains_shell_syntax(key) {
-        print_value(out, key)
+        print_value(out, key, locale)
     } else {
         out.write_all(key.as_bytes())
     }
@@ -235,7 +235,7 @@ pub(super) fn print_variable_value(
                 write!(out, "[")?;
                 print_key(out, key, locale)?;
                 write!(out, "]=")?;
-                print_value(out, value)?;
+                print_value(out, value, locale)?;
                 write!(out, " ")?;
             }
             write!(out, ")")?;
@@ -256,13 +256,14 @@ pub(super) fn print_variable_value(
                 if value.len() >= CHUNK_SIZE {
                     out.write_all(&chunk)?;
                     chunk.clear();
-                    print_value(out, value)?;
+                    print_value(out, value, locale)?;
                 } else {
-                    if value
-                        .bytes()
-                        .any(|b| b.is_ascii_control() || double_quote_escape(b))
+                    if locale == CharacterLocale::Ascii && !value.is_ascii()
+                        || value
+                            .bytes()
+                            .any(|b| b.is_ascii_control() || double_quote_escape(b))
                     {
-                        print_value(&mut chunk, value)?;
+                        print_value(&mut chunk, value, locale)?;
                     } else {
                         chunk.push(b'"');
                         append_listing_bytes(&mut chunk, value.as_bytes());
@@ -279,7 +280,7 @@ pub(super) fn print_variable_value(
         }
     } else if let Some(value) = &var.value {
         write!(out, "=")?;
-        print_value(out, value)?;
+        print_value(out, value, locale)?;
     }
     writeln!(out)
 }
@@ -288,9 +289,14 @@ fn double_quote_escape(byte: u8) -> bool {
     matches!(byte, b'"' | b'\\' | b'$' | b'`')
 }
 
-pub(super) fn print_value(out: &mut dyn Write, value: &str) -> io::Result<()> {
-    if crate::word::quote::needs_ansi(value.as_bytes(), false) {
-        return out.write_all(&crate::word::quote::ansi_quote(value.as_bytes(), false));
+pub(super) fn print_value(
+    out: &mut dyn Write,
+    value: &str,
+    locale: CharacterLocale,
+) -> io::Result<()> {
+    let ascii = locale == CharacterLocale::Ascii;
+    if crate::word::quote::needs_ansi(value.as_bytes(), ascii) {
+        return out.write_all(&crate::word::quote::ansi_quote(value.as_bytes(), ascii));
     }
     out.write_all(b"\"")?;
     let mut start = 0;

@@ -9,28 +9,40 @@ pub(super) fn slice(chars: &mut Chars<'_>) -> Result<(Word, Option<Word>), Error
     let mut word = WordBuilder::default();
     let mut offset = None;
     let mut parens = 0usize;
+    let mut brackets = 0usize;
     let mut conditional = 0usize;
     while let Some(c) = chars.next() {
         match c {
             '"' => quoted(chars, c, &mut word)?,
             '$' => dollar(chars, &mut word, true)?,
             '`' => backquote(chars, &mut word, true)?,
-            '}' => {
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    if next != '\n' {
+                        word.push(next);
+                    }
+                }
+            }
+            '}' if brackets == 0 => {
                 let last = word.finish();
                 return Ok(match offset {
                     Some(start) => (start, Some(last)),
                     None => (last, None),
                 });
             }
-            ':' if parens == 0 && conditional == 0 && offset.is_none() => {
+            ':' if parens == 0 && brackets == 0 && conditional == 0 && offset.is_none() => {
                 offset = Some(std::mem::take(&mut word).finish());
             }
             _ => {
                 match c {
+                    '[' => brackets += 1,
+                    ']' => brackets = brackets.saturating_sub(1),
                     '(' => parens += 1,
                     ')' => parens = parens.saturating_sub(1),
-                    '?' if parens == 0 => conditional += 1,
-                    ':' if parens == 0 => conditional = conditional.saturating_sub(1),
+                    '?' if parens == 0 && brackets == 0 => conditional += 1,
+                    ':' if parens == 0 && brackets == 0 => {
+                        conditional = conditional.saturating_sub(1)
+                    }
                     _ => {}
                 }
                 word.push(c);

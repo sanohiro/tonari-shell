@@ -480,7 +480,9 @@ fn candidate_mode(path: &CStr) -> std::io::Result<libc::mode_t> {
 fn executable_mode(path: &CStr, mode: libc::mode_t) -> bool {
     // An execute ACL alone can satisfy X_OK on Darwin, even when exec
     // rejects a regular file with no executable mode bit.
-    mode & 0o111 != 0 && unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0
+    mode & 0o111 != 0
+        && unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) }
+            == 0
 }
 
 fn check_executable(path: &Path) -> std::io::Result<bool> {

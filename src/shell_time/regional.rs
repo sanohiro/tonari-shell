@@ -37,19 +37,12 @@ fn expand_into(
     let mut rest = format;
     while let Some((prefix, after)) = rest.split_once('%') {
         out.push_str(prefix);
-        let flags = after.trim_start_matches(['_', '-', '0', '^', '#']);
-        let code = flags.trim_start_matches(|ch: char| ch.is_ascii_digit());
-        let flags_len = after.len() - flags.len();
-        let prefix_len = after.len() - code.len();
-        let mut chars = code.chars();
-        let first = chars.next();
-        let modifier = first.filter(|c| matches!(c, 'E' | 'O'));
-        let spec = if modifier.is_some() {
-            chars.next()
-        } else {
-            first
-        };
-        rest = chars.as_str();
+        let token = super::directive(after);
+        let flags_len = token.flags.len();
+        let prefix_len = flags_len + token.width.len();
+        let modifier = token.modifier;
+        let spec = token.code;
+        rest = token.rest;
         let directive = &after[..after.len() - rest.len()];
         if let Some(zone_code @ ('s' | 'z' | 'Z')) = spec {
             // Epoch and zone directives are rendered from the shell timezone.

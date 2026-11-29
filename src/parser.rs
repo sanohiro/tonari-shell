@@ -5,6 +5,7 @@ pub(crate) use history::{
     history_command, history_designator_spans, last_history_argument, suggestion_end,
 };
 mod aliases;
+pub(crate) use aliases::SubstitutionBody;
 mod array;
 pub(crate) mod pretty;
 mod test_expr;

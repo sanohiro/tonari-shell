@@ -36,6 +36,25 @@ def run(shell, source, mode="string", options=()):
 
 
 cases = {
+    "live aliases in substitutions": ("""shopt -s expand_aliases
+alias q='echo one'; echo "$(q)"
+f(){ printf '<%s>\\n' "$(q)" "`q`" "${ q; }"; }
+alias q='echo two'
+f
+""", "one\n<two>\n<two>\n<two>\n"),
+    "closed here document substitution": ('v=$(cat <<TEXT\nbody data\nTEXT)\necho "$v"\n', "body data\n"),
+    "quoted arithmetic key": ("""declare -A m=([")"]=4); echo $((m[")"]+1))
+""", "5\n"),
+    "whitespace separators across elements": ('IFS=" :"; set -- "a " ":b"; printf "<%s>\\n" $@\n', "<a>\n<b>\n"),
+    "all-element nameref modifiers": ("""a=(one two); declare -n r='a[@]'; IFS=,; printf '<%s>\\n' "${r^^}"
+""", "<ONE,TWO>\n"),
+    "nameref name modifiers": ('v=blue; declare -n ref=v; echo "${!ref:-f} ${!ref#x} ${!ref^^}"\n', "v v V\n"),
+    "continued parameter operator": ('v=AAA; echo "${v/\\\n/A/b}"\n', "bbb\n"),
+    "indirect final argument": ('set -- blue teal; echo "${!#:-fallback}"\n', "teal\n"),
+    "word class": ('for c in a _ 7 -; do [[ $c == [[:word:]] ]]; echo $?; done\n', "0\n0\n0\n1\n"),
+    "case pattern parentheses": ('p="@(a(1)|b)"; for s in "a(1)" b a1; do [[ $s == $p ]]; echo $?; done\n', "0\n0\n1\n"),
+    "ungrouped invalid pattern spelling": ('p="@(@([a))"; [[ $p == $p ]]; echo $?\n', "0\n"),
+    "prefixed scalar read": ('a=(old); declare -n r=a; a=new b=$r c=${a[0]} env | sort | sed -n \'/^[bc]=/p\'\n', "b=new\nc=new\n"),
     "original alias line numbers": ("shopt -s expand_aliases\nalias both=$':\\n:'\n{ both\nprintf '%s\\n' \"$LINENO\"\n}\n", "4\n"),
     "stored status": ('a=(zero one); declare -n n=\'a[$?]\'; false; printf "%s\\n" "$n"\n', "one\n"),
     "unset status": ("a=(zero one); false; unset 'a[$?]'; printf '%s\\n' \"${a[@]}\"\n", "zero\n"),

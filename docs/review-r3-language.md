@@ -17,7 +17,7 @@ The comparison starts at ee9287c. The native reference is GNU Bash 5.3.20(1)-rel
 | R3-PARSE-07 | Improved with a live, unused alias. Only a line containing a potential alias spelling falls back to the full grammar. A regression also uses an alias as the real closing brace. |
 | R3-PARSE-08 | Fixed. The braced substitution reader verifies a possible closing brace against the grammar when a group opener appeared in a function header. |
 | R3-PARSE-09 | Fixed. Pretty-printing a background condition retains the background separator and produces rereadable syntax. |
-| R3-PARSE-10 | Open. Normal command substitutions store an AST at read time. Bash can use definitions live at execution time. POSIX mode has its own frozen alias rules. Changing the representation must preserve physical line locations and deferred diagnostics. |
+| R3-PARSE-10 | Fixed for ordinary substitutions, backquotes, and braced captures. Non-POSIX reads retain the original spelling and physical line, reuse the parsed AST while the alias table is identical, and reparse when definitions change. POSIX and substitutions inside a masked alias retain their read-time AST. Alias changes on substitutions with externally owned here-documents remain limited to preserve data ownership. |
 | R3-PARSE-11 | Open. An ordinary delimiter is a whole physical line in here_doc::body. Bash also accepts an adjacent substitution closer with a warning. |
 | R3-PARSE-12 | Fixed for ordinary expanded aliases. Rewritten token positions map to original byte positions before computing the line number. Materialized joined replacements with embedded newlines remain a separate case. |
 | R3-PARSE-13 | Retain physical-stack protection. Function and eval recursion use the runtime stack; a fixed count from Bash is not a portable capacity. See runtime review. |
@@ -63,7 +63,7 @@ The comparison starts at ee9287c. The native reference is GNU Bash 5.3.20(1)-rel
 | R3-WORD-06 | Fixed. Arithmetic reads of absent entries in an initialized array produce zero under nounset. Missing arrays still use the unbound-variable diagnostic. |
 | R3-WORD-07 | Fixed numeric index provenance. Previously expanded arithmetic treats a remaining dollar expression in a numeric index as invalid. Recursively read variable text and stored names retain their data-only evaluator. |
 | R3-WORD-08 | Open. Unset receives flattened argv. The remaining re-expansion difference needs per-argument provenance through preparation and builtin dispatch. Indexed stored command substitutions remain unsupported. |
-| R3-WORD-09 | Open non-ASCII substitution performance. Width and bulk matching optimizations are restricted to particular pattern forms. The general matcher still examines multiple candidate boundaries. |
+| R3-WORD-09 | Improved. An absent required unquoted top-level literal rules out a match before entering the non-ASCII native-boundary fallback. Folded expressions and complex groups still have separate paths. |
 | R3-WORD-10 | Fixed. The decimal scalar fast path for underscore consults the last command argument. Other arithmetic reads already use the dynamic scalar path. |
 | R3-WORD-11 | Partial. Numeric nameref errors retain the expression, and unbound array arithmetic names the base. Exact GNU error token and prefix text still vary by arithmetic context. |
 | R3-WORD-12 | Open. Indirect target validation has its own invalid-name diagnostic, which still merges malformed names with some computed index failures. |
@@ -86,3 +86,129 @@ The comparison starts at ee9287c. The native reference is GNU Bash 5.3.20(1)-rel
 | R3-WORD-29 | Partial. Numeric arithmetic now distinguishes already-expanded input from stored subscript spelling. Associative quoting paths still encode different context rules. |
 | R3-WORD-30 | Partial. Nounset length handling was corrected on initialized indexed targets and uninitialized arrays. Stored arithmetic parameter lengths and ordinary word lengths retain different entry points. |
 | R3-WORD-31 | Open maintainability. Failure::write maps a static session diagnostic into the typed arithmetic readonly failure. |
+
+## Pattern matching and conditional expressions
+
+| ID | Disposition and evidence |
+|---|---|
+| R3-PAT-01 | Improved. Nested repetitions reuse the endpoints for each branch and input offset within a match. The cache has a fixed total budget. The bounded benchmark measures matching through a real conditional. |
+| R3-PAT-02 | Fixed. Literal parentheses inside an extglob alternative balance before the alternative separator or outer close. Both the literal-parenthesized branch and a following alternative match GNU. |
+| R3-PAT-03 | Fixed. has_group skips escaped bytes. Generated literal operator text does not enter pathname expansion merely because it precedes an opening parenthesis. |
+| R3-PAT-04 | Open platform limit. The OS POSIX regex implementation controls its own native stack. The runtime guard for shell-owned frames cannot bound its internal allocations. Static assessment only. |
+| R3-PAT-05 | Improved. Scanning an incomplete POSIX bracket-list member stops at the next list delimiter. Repeated openers no longer scan the complete suffix for every candidate. |
+| R3-PAT-06 | Retain compilation depth guard. The current fallback to literal text can hide an excess-nesting difference. A diagnostic would require changing the boolean matcher API and its callers. |
+| R3-PAT-07 | Fixed. A literal closing bracket in the single-character collating element remains valid. The superficially similar equivalence-class spelling follows ordinary list parsing. The native Bash comparison gives false/true, respectively. |
+| R3-PAT-08 | Open locale capability. Member::Equivalence compares packed character values. A native locale equivalence relation, including accented characters where available, is broader. |
+| R3-PAT-09 | Open pathname detail. The tail-backslash treatment differs across the native and compiled bracket pattern paths. Literal and wildcard path operands need separate handling. |
+| R3-PAT-10 | Retain native enumeration for explicit unsorted order. Bash can build its list in reverse readdir order. Normal Linux pathname sorting remains byte ordered. |
+| R3-PAT-11 | Open. Statement entry synchronizes the range locale. Changing a locale during a single expansion can precede another range comparison in that statement. |
+| R3-PAT-12 | Retain declared UTF-8 shell text model. Byte, code-point, OS-regex and path handling can differ in C locale. Normal filename ordering has a separate platform contract. |
+| R3-PAT-13 | Open representation limit. A C-locale regex capture may end inside UTF-8, and the Rust string range cannot represent an isolated byte fragment. |
+| R3-PAT-14 | Retain the reachable-end interpretation for nullable groups. GNU gives context-dependent answers for some combinations of empty alternatives and wildcards. |
+| R3-PAT-15 | Retain literal fallback for a malformed group. An unclosed extglob should not silently match an arbitrary remainder. |
+| R3-PAT-16 | Retain reparsing GLOBIGNORE under current options on assignment. This follows the active setting and also avoids stale behavior on reassignment. |
+| R3-PAT-17 | Retain the stored-data subscript contract. Test-variable operands use data-only evaluation. A command substitution provided in the string is outside that contract. |
+| R3-PAT-18 | Open performance. The bulk prefix/suffix matcher still excludes some single-character collating and equivalence elements, consistent with the incomplete locale support in PAT-08. |
+| R3-PAT-19 | Open performance. Prefix-independent patterns can return all possible ends. General suffix trims still test candidate cut positions. |
+| R3-PAT-20 | Open performance. quote_regex scans the accumulated buffer to recover bracket context across quoted pieces. |
+| R3-PAT-21 | Fixed in resolve_names. The cache stores the requested locale names separately from the C-locale fallback handle. Repeated identical unavailable names now reuse the fallback. |
+| R3-PAT-22 | Retain separate caches for different outputs. AST conditional matchers, global regex cache and pathname enumeration have different owners. Range-mode key consistency remains tied to PAT-11. |
+| R3-PAT-23 | Partial. Real group recognition now handles escapes. Magic recognition for pathname, replacement, and bracket contexts still differs by design. |
+| R3-PAT-24 | Open configuration issue. Scoped session locales coexist with a process-default localized path. Consolidation requires passing the range and character configuration through each caller. |
+| R3-PAT-25 | Retain distinct ASCII paths. Byte range matching, case mapping and fixed-literal matching consume different representations. No common faster implementation was established. |
+
+## Second opinion cross-check
+
+These IDs name the Gemini report entries. Ordinary parser and expansion witnesses were run independently with private HOME and cwd. A claim of a measured speedup is limited to the workloads below. Other performance entries describe inspected opportunities.
+
+| ID | Disposition and evidence |
+|---|---|
+| A-BUG-01 | Fixed. The arithmetic delimiter scanner traverses quoted/escaped material and nested substitutions. An associative key containing a closing parenthesis evaluates to 5 in both shells. |
+| A-BUG-02 | Fixed. The shared-offset stdin shortcut trims shell blanks. A colon followed by CR identifies a different command and produces status 127 in both shells. |
+| A-BUG-03 | Fixed for braced substitutions under PARSE-08/20. Grammar lookahead at brace boundaries handles function and compound prefixes. |
+| A-BUG-04 | Reject proposed Bash behavior. GNU 5.3.20 expands the replacement tilde and removes the unquoted backslash from the replacement word in the reported double-quoted examples. |
+| A-BUG-05 | Changed. Here-document backquotes now use their ordinary unquoted backquote-escape context. The outer document still performs the prescribed expansion operations. |
+| A-BUG-06 | Fixed. Delimiter scanning preserves the spelling of a nested substitution with its internal whitespace and quotes. The unquoted body still expands. |
+| A-BUG-07 | Fixed bracket-aware slice scanning, including colons/question marks and escaped quote characters inside array indices. GNU itself treats an unparenthesized colon in a bare associative key as a substring delimiter. Tonari also accepts that natural key spelling. |
+| A-BUG-08 | Fixed. The continuation joiner includes replacement and case-modification operators. A split double slash performs global substitution in both shells. |
+| A-BUG-09 | Fixed. Non-POSIX indirect argument-count expansion can have a default modifier and resolve to the final position. |
+| A-BUG-10 | Fixed. A continued assignment name uses its logical length for the tilde prefix check. The result is the private HOME in both shells. |
+| A-BUG-11 | Reject both suggested changes. GNU 5.3.20 prints POSIX timing for time with a double-dash argument, and rejects the empty timed command directly before a case arm separator. |
+| A-BUG-12 | Fixed. Normal for/select accept brace bodies. A standalone semicolon after a newline-separated loop variable is a syntax error with status 2. |
+| A-BUG-13 | Fixed. Nested substitutions in a one-command function wrapper use the outer source-line map. |
+| A-BUG-14 | Open. A nested scanner's alias-based case/parenthesis hint has narrower scope than ordinary alias expansion. A dynamic default-mode AST remains the broader PARSE-10 issue. |
+| A-BUG-15 | Fixed. Tab-stripping here-document aliases with a trailing blank can expand the delimiter alias. |
+| A-BUG-16 | Reject reported expected output. The final backslash on a final physical line is retained by actual Bash. The continued-newline case has different semantics. |
+| A-BUG-17 | Fixed with WORD-01. The data evaluator shares status, PID and flag spelling with execute::parameter. |
+| A-BUG-18 | Fixed. Repeated arithmetic comparisons trim exactly the whitespace consumed by the ordinary arithmetic scanner. |
+| A-BUG-19 | Partial. A coprocess cannot be a function body, and select/conditional keywords are protected while parsing a body. Source locations for attached redirections still have distinct coverage from the function declaration text. |
+| A-BUG-20 | Completion owner. The working revision produces both words for a simple brace list, matching GNU. Nonwhitespace IFS splitting has separate word-expansion coverage. |
+| A-BUG-21 | Fixed. History word splitting preserves Unicode blanks, and history folding inspects the next non-newline word before inserting a semicolon ahead of in. |
+| A-BUG-22 | Partial. Whole-string group shortcut is suppressed when history recording/expansion is active. Group source file offsets are committed on execution; explicit command-number equivalence needs additional history coverage. |
+| B-BUG-01 | Fixed. Indirect modifiers on a nameref operate on its target name. Native comparison of default, trim and uppercase yields the same target spelling. |
+| B-BUG-02 | Fixed for scalar modifiers. A nameref to all elements joins the subject using the current IFS. Plain quoted expansion still exposes separate fields. |
+| B-BUG-03 | Fixed for ordinary parameter modifiers. Only canonical decimal subscripts bypass arithmetic. A leading zero or excessive digit count reaches the arithmetic evaluator. Some indirect target validation still has its own shortcut. |
+| B-BUG-04 | Reject proposed change. Bash 5.3.20 returns an empty successful string when a positive offset exceeds the subject length, even with negative length. At the final boundary a negative endpoint can still be invalid. Existing UTF-8 endpoint tests cover this distinction. |
+| B-BUG-05 | Reject range rule as a Bash parity change. The reported mixed-case ranges use folded endpoints in GNU 5.3.20 on this host as well. |
+| B-BUG-06 | Reject blanket prohibition on leading-dot alternatives. GNU matches an explicitly written dot after entering such an alternative. Directory and literal-prefix conditions still matter. |
+| B-BUG-07 | Fixed. An implicit whitespace element separator participates in ordinary IFS delimiter grouping. This avoids an extra empty field between a trailing blank and a leading nonblank delimiter. |
+| B-BUG-08 | Fixed. The Bash word class accepts letters, digits and underscore through a compiled class. It does not depend on the host fnmatch extension. |
+| B-BUG-09 | Open with PAT-08. The packed equivalence operand is literal on the compiled path. |
+| B-BUG-10 | Reject the claimed Bash result for the reported bracket expression. The host GNU binary's regexp also interprets the caret as a negation, matching b and the caret while rejecting a. |
+| B-BUG-11 | Fixed account recognition. A directory-stack subscript consists entirely of digits after its optional sign. Mixed digit-leading login names reach account lookup. |
+| B-BUG-12 | Partial. A named file with an unsupported transform and set subject fails with status 1 in both shells. The separate command-string recovery/diagnostic remains mode-specific. |
+| B-BUG-13 | Reject generalized empty-subject replacement rule. Actual Bash leaves the reported empty prefix match unchanged, just as Tonari does. Suffix replacement and literal-star patterns have separate behavior. |
+| B-BUG-14 | Open timing of joins. Deferred Elements values can observe a later IFS in the same word. Ordinary positional star now takes the bound IFS at resolution. |
+| B-BUG-15 | Open. Native fallback for a trailing escape bypasses custom bracket behavior in some non-pathname cases. |
+| B-BUG-16 | Fixed. The nested wrapper shortcut excludes a bracket opener. The ordinary fallback compares the malformed expression literally as GNU does. |
+| B-BUG-17 | Split finding. GNU 5.3.20 source recognizes nosort; native ordinary checks for the none spelling produce sorted names. The metadata fallback for broken directory links is independent. |
+| B-BUG-18 | Partial reference contradiction. A leading plus in the reported numeric example produces unpadded decimal output in GNU as well. Punctuation generated by an alphabetic range can affect the preceding parameter spelling. |
+| B-BUG-19 | Fixed. The AST records whether a diagnostic operand was supplied, including an explicitly empty word. Only an omitted operand uses the default text. |
+| B-BUG-20 | Same range-locale synchronization issue as PAT-11. |
+| B-BUG-21 | Partial with WORD-14. Temporary scalar and element-zero bindings are visible through namerefs; array-wide attributes and special arrays still have separate lookup paths. |
+| B-BUG-22 | Split finding. GLOBIGNORE now starts nesting at an extglob operator. POSIX tilde expansion avoids doubling a root slash. Direct POSIX HOME assignment was checked against the reference; cached GNU tilde-directory state can affect the expected spelling. |
+| B-BUG-23 | Reject the blanket change. GNU 5.3.20 produces different traversal orders/sets for a leading recursive component and an explicit dot-slash recursive component in the ordinary symlink fixture, matching Tonari. |
+
+| Performance ID | Result of implementation inspection |
+|---|---|
+| Y-PERF-01 | Partial. Streaming fragment validation avoids a full reparse for completed nested commands. The seekable lookahead still uses speculative boundaries and a deferred candidate. |
+| Y-PERF-02 | Open. The ordered alias table provides predictable listing order. Replacing it globally would need end-to-end lookup, mutation, and sorted-list benchmarks. |
+| A-PERF-01 | Improved under PARSE-04–07. The large prefix now receives UTF-8 validation and a full parse at synchronization boundaries. Individual new lines are checked as they arrive. |
+| A-PERF-02 | Partial. Shared Word parts reduce deep AST cloning. Statement/Location and buffered token sizes still affect memory traffic. The reports did not measure a representation change for those structs. |
+| A-PERF-03 | Retain the non-seekable reader's ownership rule. Bulk reads may take data that the following builtin or external command must receive on fd 0. The shared-stdin regression checks the actual record. |
+| A-PERF-04 | Open. validate_tail constructs a short-lived reader, while parse_buffered assembles its own source. Buffer caches cover successful paths. |
+| A-PERF-05 | Implemented. Plain UTF-8 runs copy across complete codepoint boundaries, including immediately next to expansions. Parser unit and end-to-end tests cover multibyte text. |
+| A-PERF-06 | Partial with PARSE-15/16/33. Joining preserves data ranges and location provenance. Table masking can still allocate. |
+| A-PERF-07 | Open. The immutable expression plan excludes some unary and array operations. Numeric data/index provenance must survive any broader compilation. |
+| A-PERF-08 | Open. The here-document collector builds a String across physical lines. A single-pass quoted body slice could avoid copying intermediate pieces. |
+| A-PERF-09 | Open. ANSI and subscript scanners have incremental character pushes at locations where quote/substitution syntax changes behavior. |
+| A-PERF-10 | Open. Eval's short cache retains insertion order. The value of LRU promotion depends on hit distribution and observer state. |
+| A-PERF-11 | Partial. Pretty output reserves the source length. Syntax verification still constructs an AST, including the unchanged-source case. |
+| B-PERF-01 | Fixed fallback key through PAT-21. |
+| B-PERF-02 | Partial. Simple missing required literals short-circuit. General extglob substitution still has expensive ambiguous boundary searches that are independent of repetition memoization. |
+| B-PERF-03 | Open. Single-character replacement has a class path, and general case conversion invokes a compiled filter per character. The class masks and locale choices differ. |
+| B-PERF-04 | Open. Static POSIX regex still consults a shared small cache per evaluation; flags and locale are part of the key. |
+| B-PERF-05 | Open. Owned array expansion can copy all values before scalar joining. Pending shadowing and element cardinality must remain observable. |
+| B-PERF-06 | Open. Quoted prefix/suffix trims may route escaped literals through general matching. Folding and quote provenance affect whether direct comparison is valid. |
+| B-PERF-07 | Open. General bracket matchers can enter the thread locale each call. Default ASCII range ordering and named classes have different locale dependencies. |
+| B-PERF-08 | Open. Case-insensitive substitution uses repeated folded-prefix checks. ASCII filtering must still honor Turkic case mapping where enabled. |
+| B-PERF-09 | Retain live account lookup. Caching named home directories across commands needs a freshness contract for a mutable operating-system account service. |
+| B-PERF-10 | Open micro-optimizations. The character class, quoting and brace helpers perform independent scans. No measured whole-command improvement is claimed. |
+
+## Input and cross references
+
+EDIT-02/03/04/05 correspond to PARSE-05/04/06/07. EDIT-10 now starts a sourced file from its live file position and commits successful fast reads. EDIT-11 corresponds to PARSE-18, EDIT-12 to PARSE-14, EDIT-28 to PARSE-24, and EDIT-34 to PARSE-42. XREF-06 remains a shared-offset synchronization cost before commands with observable stdin. XREF-11 is improved by the borrowed variable-bound ASCII slice. XREF-14 and XREF-15 refer to WORD-01–03. XREF-24 now has a native repeatable pipe and large-file benchmark in the language runner.
+
+## Native verification
+
+Run `python3 tests/review_r3_language.py /path/to/release/tonari /path/to/bash-5.3 --bench --baseline /path/to/ee9287c/tonari`. The driver uses private HOME/cwd, fixed locale, process timeouts and interleaves three repetitions. It verifies output before accepting timings. Runtime and session changes were developing in the same checkout. Timings are representative observations rather than a cross-platform baseline.
+
+| Script workload, milliseconds, median of three | ee9287c release | New release | Bash 5.3.20 |
+|---|---:|---:|---:|
+| 600-arm case, pipe | 72.04 | 8.45 | 16.45 |
+| 350 nested if blocks, pipe | 103.28 | 14.66 | 18.75 |
+| 900 nested if blocks in an aliased source file over 128 KiB | 257.36 | 15.79 | 22.66 |
+| 12 nested extglob matches | 18.36 | 6.24 | 11.47 |
+| 12,000 variable-bound ASCII slices | 27.12 | 14.20 | 1838.76 |
+
+The pipe still uses a one-byte reader. On this machine the two compound-input measurements take 51% and 78% of Bash time respectively. The large sourced definition takes 70%. Both latter cases miss the two-thirds target in this sample.

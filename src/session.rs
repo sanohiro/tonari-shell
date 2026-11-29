@@ -173,10 +173,11 @@ impl std::ops::DerefMut for Variables {
 
 impl Variables {
     fn value_mut(&mut self, name: &str, allexport: bool) -> Option<&mut Variable> {
-        if allexport {
+        let var = self.entries.get_mut(name)?;
+        if allexport && !var.exported {
             self.environment_names.take();
         }
-        self.entries.get_mut(name)
+        Some(var)
     }
 
     fn append_visible<'a>(&'a self, prefix: &str, listing: NameList, names: &mut Vec<&'a str>) {
@@ -347,6 +348,8 @@ pub struct Session {
     pub xtrace: bool,
     pub onecmd: bool,
     pub subshell_depth: u32,
+    // The user-visible counter can be assigned without changing job control or exec decisions.
+    subshell_offset: i64,
     // A command substitution inherits the enclosing parentheses or pipeline
     // flag. A newly forked compound command establishes its own context.
     pub(crate) parenthesized_subshell: bool,
@@ -425,7 +428,7 @@ pub struct Bindings {
     variables: HashMap<String, Option<Variable>>,
     opt_offset: Option<usize>,
     temporary: bool,
-    set_options: Option<std::num::NonZeroU32>,
+    set_options: Option<u32>,
     posix_settings: Option<PosixSettings>,
 }
 
@@ -1044,8 +1047,9 @@ impl Session {
                 Some(pid.to_string())
             }
             "BASH_SUBSHELL" => {
-                self.dynamic.depth.set(Some(self.subshell_depth));
-                Some(self.subshell_depth.to_string())
+                let level = i64::from(self.subshell_depth).wrapping_add(self.subshell_offset);
+                self.dynamic.depth.set(Some(level));
+                Some(level.to_string())
             }
             "BASH_ARGV0" => Some(self.observe_text("BASH_ARGV0", self.arg0.clone())),
             "EPOCHSECONDS" | "EPOCHREALTIME" => {
@@ -1174,6 +1178,7 @@ impl Session {
             name,
             "BASH_ARGV0"
                 | "BASHPID"
+                | "BASH_SUBSHELL"
                 | "LINENO"
                 | "BASH_COMMAND"
                 | "EPOCHSECONDS"
@@ -1252,6 +1257,7 @@ impl Session {
 
     fn apply_variable_effects(&mut self, name: &str, value: &str) {
         match name {
+            "HISTSIZE" | "HISTFILESIZE" => self.apply_history_limit(name, value),
             "BASH_COMPAT" => self.apply_compat(value),
             "POSIXLY_CORRECT" => self.apply_posix_mode(true),
             "OPTIND" => self.opt_offset = 0,
@@ -1300,14 +1306,17 @@ impl Session {
         {
             return;
         }
+        if name == "BASH_SUBSHELL" && !self.variables.contains_key(name) {
+            if let Some(number) = crate::builtins::integer_operand(&value) {
+                self.subshell_offset = number.wrapping_sub(i64::from(self.subshell_depth));
+            }
+            return;
+        }
         let live = dynamic::is_dynamic(name) && self.variables.get(name).is_none_or(|v| v.dynamic);
         if let Some(upper) = self.variables.get(name).and_then(|v| v.letter_case) {
             value = Cow::Owned(self.convert_case(value.into_owned(), Some(upper)));
         }
         self.apply_variable_effects(name, &value);
-        if matches!(name, "HISTSIZE" | "HISTFILESIZE") {
-            self.apply_history_limit(name, &value);
-        }
         if name == "BASH_ARGV0"
             && !self.argv0_unset
             && !self
@@ -1660,9 +1669,6 @@ impl Session {
             if name == "BASH_ARGV0" && !self.argv0_unset {
                 self.arg0.clone_from(&value);
             }
-            if matches!(name.as_str(), "HISTSIZE" | "HISTFILESIZE") {
-                self.apply_history_limit(&name, &value);
-            }
             let var = self.variables.entry(name).or_default();
             var.exported = true;
             var.declared = true;
@@ -1795,6 +1801,15 @@ impl Session {
         }
     }
 
+    fn reveal_output_binding(&mut self, name: &str, bindings: &mut Bindings) {
+        if !bindings.variables.is_empty() {
+            let base = array::subscript(name).map_or(name, |(base, _)| base);
+            if let Some((name, previous)) = bindings.variables.remove_entry(base) {
+                self.restore_binding(name, previous);
+            }
+        }
+    }
+
     fn restore_binding(&mut self, name: String, original: Option<Variable>) {
         if let Some(var) = original {
             self.variables.insert(name, var);
@@ -1924,7 +1939,7 @@ impl Session {
         let saved_options = scope.set_options;
         self.restore(scope);
         if let Some(bits) = saved_options {
-            self.restore_set_options(bits.get() & !(1 << 31));
+            self.restore_set_options(bits);
         }
     }
 

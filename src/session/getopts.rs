@@ -2,7 +2,7 @@ use super::{Session, is_identifier};
 use crate::Flow;
 
 impl Session {
-    pub fn getopts(&mut self, args: &[String]) -> Flow {
+    pub fn getopts(&mut self, args: &[String], bindings: &mut super::Bindings) -> Flow {
         let terminated = args.first().is_some_and(|a| a == "--");
         let args = if terminated { &args[1..] } else { args };
         let [spec, name, explicit @ ..] = args else {
@@ -137,6 +137,7 @@ impl Session {
             diagnostic!("getopts: {name}: not a valid identifier");
             return Flow::Continue(1);
         }
+        self.reveal_output_binding(name, bindings);
         if self.readonly(name) {
             diagnostic!("getopts: {name}: readonly variable");
             return Flow::Continue(if option.is_none() { 1 } else { 2 });

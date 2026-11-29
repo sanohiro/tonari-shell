@@ -576,7 +576,15 @@ impl Source {
                     };
                     (common?, Vec::new())
                 };
-                common.unmark_dirs = session.bindings.unmarked_dirs;
+                common.unmark_dirs = session.bindings.unmarked_dirs
+                    || (common.unique
+                        && !session.bindings.mark_symlinked_dirs
+                        && common.text.strip_suffix('/').is_some_and(|parent| {
+                            parent != prefix
+                                && parent
+                                    .strip_prefix(directory.dir.as_ref())
+                                    .is_some_and(|name| directory.path.join(name).is_symlink())
+                        }));
                 if common.unmark_dirs
                     && !common.unique
                     && common.text.len() > directory.dir.len()
@@ -655,7 +663,13 @@ pub fn at(
                     .then(|| abbreviated(&match_prefix, dirs, false, session))
                     .flatten()
             });
-        if matches.is_some() || !generated.fallback {
+        let matches = matches.or_else(|| {
+            generated
+                .filenames_fallback
+                .then(|| Source::Files.matches(&match_prefix, session, list))
+                .flatten()
+        });
+        if matches.is_some() || !generated.fallback || generated.filenames_fallback {
             let (common, choices) = matches?;
             let mut completion = context.completion(
                 callback.start,
@@ -697,6 +711,7 @@ pub fn at(
             };
             if let Some(result) = expanded_path(&suffix_context, &prefix, session, None, list, true)
                 .or_else(|| variable_completion(&suffix_context, session, list))
+                .or_else(|| user_completion(&suffix_context, &raw[skip..], start + skip))
             {
                 return Some(result);
             }
@@ -710,17 +725,14 @@ pub fn at(
                 0,
             ));
         }
-        if let Some(user) = raw.strip_prefix('~')
-            && !user.is_empty()
-            && !user.contains('/')
-        {
-            let choices: Vec<_> = user_names(user)
-                .into_iter()
-                .map(|s| format!("~{s}/"))
-                .collect();
-            let common = Common::from_names(choices.iter().map(String::as_str), raw)?;
-            return Some(context.completion(start, common, choices, false, false, 1));
+        if let Some(result) = user_completion(&context, raw, start) {
+            return Some(result);
         }
+    }
+    if line[start..cursor].starts_with("\\~/") {
+        let relative = format!("./{prefix}");
+        let (common, choices) = Source::Files.matches(&relative, session, list)?;
+        return Some(context.completion(start, common, choices, false, cursor == line.len(), 0));
     }
     if let Some(result) = expanded_path(&context, prefix, session, command, list, files_only) {
         return Some(result);
@@ -730,6 +742,21 @@ pub fn at(
     }
     let (common, choices) = ordinary(&context, prefix, session, command, list, files_only)?;
     Some(context.completion(start, common, choices, false, cursor == line.len(), 0))
+}
+
+fn user_completion(context: &Context<'_>, raw: &str, start: usize) -> Option<Completion> {
+    if let Some(user) = raw.strip_prefix('~')
+        && !user.is_empty()
+        && !user.contains('/')
+    {
+        let choices: Vec<_> = user_names(user)
+            .into_iter()
+            .map(|s| format!("~{s}/"))
+            .collect();
+        let common = Common::from_names(choices.iter().map(String::as_str), raw)?;
+        return Some(context.completion(start, common, choices, false, false, 1));
+    }
+    None
 }
 
 fn ordinary(
@@ -759,6 +786,15 @@ fn ordinary(
     let default_source = if files_only {
         Source::Files
     } else if session.shopt.hostcomplete
+        && {
+            let mut quoting = Quoting::default();
+            context.line[context.start..context.cursor]
+                .chars()
+                .any(|c| {
+                    let kind = quoting.consume(c);
+                    c == '@' && kind == WordChar::Unquoted
+                })
+        }
         && let Some((user, host)) = prefix.rsplit_once('@')
     {
         let mut names: Vec<_> = host_names(host, session)
@@ -786,6 +822,11 @@ fn ordinary(
     let command_path = matches!(source, Source::Commands) && prefix.contains('/');
     source
         .matches(prefix, session, list)
+        .or_else(|| {
+            (first && !files_only)
+                .then(|| Source::Directories.matches(prefix, session, list))
+                .flatten()
+        })
         .or_else(|| {
             (files || command_path)
                 .then(|| abbreviated(prefix, dirs, command_path, session))
@@ -1132,29 +1173,52 @@ fn visit_commands(
         names.sort_unstable();
         names
     });
+    let fold = session
+        .bindings
+        .ignore_case
+        .then(|| session.character_locale());
+    let scan_prefix = if fold.is_some() { "" } else { prefix };
+    let matches = |name: &str| {
+        name.starts_with(prefix)
+            || fold
+                .is_some_and(|locale| crate::pattern::folded_prefix(name, prefix, locale).is_some())
+    };
     for name in session
         .aliases
         .names()
         .map(String::as_str)
-        .chain(crate::completion_spec::KEYWORDS.iter().copied())
-        .chain(session.functions.names(prefix).map(String::as_str))
+        .filter(|n| matches(n))
         .chain(
-            builtins
+            crate::completion_spec::KEYWORDS
                 .iter()
                 .copied()
-                .filter(|n| !session.disabled_builtins.contains(*n)),
+                .filter(|n| n.starts_with(prefix)),
+        )
+        .chain(
+            session
+                .functions
+                .names(scan_prefix)
+                .map(String::as_str)
+                .filter(|n| matches(n)),
         )
     {
-        if name.starts_with(prefix) {
-            visit(name, None)?;
-        }
+        visit(name, None)?;
+    }
+    for &name in builtins
+        .iter()
+        .filter(|n| matches(n) && !session.disabled_builtins.contains(**n))
+    {
+        visit(name, None)?;
+    }
+    if !prefix.is_empty() && Path::new(prefix).is_dir() {
+        visit(prefix, None)?;
     }
     let editing = crate::editor::preview::active();
     let mut entries = 0usize;
     let mut checked_fd = false;
     let ignored = crate::execute::IgnoredExecutables::new(session);
     let search = session.search_path(&[]);
-    if search.is_empty() {
+    if search.is_empty() && session.get("PATH").is_none() {
         return ControlFlow::Continue(());
     }
     use std::os::unix::ffi::OsStrExt;
@@ -1176,6 +1240,7 @@ fn visit_commands(
             if let Some(raw) = raw
                 && !matches!(raw.to_bytes(), b"." | b"..")
                 && let Ok(name) = raw.to_str()
+                && (fold.is_none() || matches(name))
                 && (!ignored.active() || !ignored.contains(&path.join(name)))
             {
                 return visit(name, Some((path, kind)));
@@ -1185,14 +1250,14 @@ fn visit_commands(
         if position < command_cache::MAX_DIRECTORIES {
             command_cache::scan(
                 path,
-                prefix.as_bytes(),
+                scan_prefix.as_bytes(),
                 &mut checked_fd,
                 common_only,
                 editing,
                 &mut candidate,
             )?;
         } else {
-            scan(path, prefix.as_bytes(), &mut candidate)?;
+            scan(path, scan_prefix.as_bytes(), &mut candidate)?;
         }
     }
     ControlFlow::Continue(())
@@ -1230,6 +1295,13 @@ fn common_command(prefix: &str, session: &Session) -> Option<Common> {
         }
         ControlFlow::Continue(())
     });
+    if let Some(value) = &mut common
+        && value.unique
+        && value.text == prefix
+        && Path::new(prefix).is_dir()
+    {
+        value.text.push('/');
+    }
     common
 }
 
