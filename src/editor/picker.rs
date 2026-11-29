@@ -212,8 +212,33 @@ fn query_matcher(
                 return false;
             };
             // Positions in this slice are the possible substring starts.
-            return memchr::memchr2_iter(lower, upper, &value[at..=at + last]).any(|start| {
-                value[start..start + needle.len()].eq_ignore_ascii_case(needle.as_bytes())
+            let mut starts = memchr::memchr2_iter(lower, upper, &value[at..=at + last]);
+            let needle = needle.as_bytes();
+            let matches_tail =
+                |i: usize| value[i + 1..i + needle.len()].eq_ignore_ascii_case(&needle[1..]);
+            if at == 0 {
+                return starts.any(matches_tail);
+            }
+            let Some(start) = starts.next() else {
+                return false;
+            };
+            let first = needle[0];
+            if value[start].eq_ignore_ascii_case(&first) && matches_tail(start) {
+                return true;
+            }
+            // A repeated digit can be a poor anchor in padded numbers. Switch
+            // to the leading byte once another digit could start a match.
+            let Some(next) = starts.next() else {
+                return false;
+            };
+            return memchr::memchr2_iter(
+                first.to_ascii_lowercase(),
+                first.to_ascii_uppercase(),
+                &value[next..=last],
+            )
+            .any(|offset| {
+                let i = next + offset;
+                value[i + at] == lower && matches_tail(i)
             });
         }
         value
