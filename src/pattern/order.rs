@@ -257,13 +257,57 @@ pub(super) fn sort_mode(value: Option<&str>) -> (&str, bool) {
     }
 }
 
+// All secondary orders are stable with respect to the name order.
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum SortKey {
+    Number(u64),
+    LargeNumber(usize, Box<str>),
+    Text,
+    Metadata(i64, i64),
+}
+
+fn numeric_key(name: &str) -> SortKey {
+    if !name.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        return SortKey::Text;
+    }
+    match name.parse::<u64>() {
+        Ok(n) => SortKey::Number(n),
+        Err(e)
+            if e.kind() == &std::num::IntErrorKind::PosOverflow
+                && name.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            let digits = name.trim_start_matches('0');
+            SortKey::LargeNumber(digits.len(), digits.into())
+        }
+        Err(_) => SortKey::Text,
+    }
+}
+
+fn glob_sort_key(mode: &str) -> Option<fn(&str) -> SortKey> {
+    use std::os::unix::fs::MetadataExt;
+
+    fn stat(name: &str, field: fn(&std::fs::Metadata) -> (i64, i64)) -> SortKey {
+        let (primary, secondary) = std::fs::metadata(name).map_or((-1, -1), |m| field(&m));
+        SortKey::Metadata(primary, secondary)
+    }
+
+    Some(match mode {
+        "numeric" => numeric_key,
+        "size" => |p| stat(p, |m| (m.size() as i64, 0)),
+        "blocks" => |p| stat(p, |m| (m.blocks() as i64, 0)),
+        "mtime" => |p| stat(p, |m| (m.mtime(), m.mtime_nsec())),
+        "ctime" => |p| stat(p, |m| (m.ctime(), m.ctime_nsec())),
+        "atime" => |p| stat(p, |m| (m.atime(), m.atime_nsec())),
+        _ => return None,
+    })
+}
+
 pub(super) fn append_expansion(
     paths: Vec<String>,
     fields: &mut Vec<String>,
     collation: Collation,
     sorting: Option<&str>,
 ) {
-    use std::os::unix::fs::MetadataExt;
     let (key, reverse) = sort_mode(sorting);
     if key == "nosort" {
         fields.extend(paths);
@@ -272,40 +316,8 @@ pub(super) fn append_expansion(
     let start = fields.len();
     append(paths, fields, collation);
     let paths = &mut fields[start..];
-    match key {
-        "" | "name" => {}
-        "numeric" => paths.sort_by_cached_key(|name| {
-            #[derive(Eq, Ord, PartialEq, PartialOrd)]
-            enum Number {
-                Small(u64),
-                Large(usize, Box<str>),
-                Text,
-            }
-            if !name.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-                return Number::Text;
-            }
-            match name.parse::<u64>() {
-                Ok(n) => Number::Small(n),
-                Err(e)
-                    if e.kind() == &std::num::IntErrorKind::PosOverflow
-                        && name.bytes().all(|b| b.is_ascii_digit()) =>
-                {
-                    let digits = name.trim_start_matches('0');
-                    Number::Large(digits.len(), digits.into())
-                }
-                Err(_) => Number::Text,
-            }
-        }),
-        "size" | "blocks" | "mtime" | "ctime" | "atime" => paths.sort_by_cached_key(|p| {
-            std::fs::metadata(p).map_or((-1, -1), |m| match key {
-                "size" => (m.size() as i64, 0),
-                "blocks" => (m.blocks() as i64, 0),
-                "mtime" => (m.mtime(), m.mtime_nsec()),
-                "ctime" => (m.ctime(), m.ctime_nsec()),
-                _ => (m.atime(), m.atime_nsec()),
-            })
-        }),
-        _ => return,
+    if let Some(make_key) = glob_sort_key(key) {
+        paths.sort_by_cached_key(|p| make_key(p));
     }
     if reverse {
         paths.reverse();
