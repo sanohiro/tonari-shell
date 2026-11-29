@@ -42,7 +42,7 @@ export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
 "$python" tools/bench_history_fields.py "$before" "$after" --runs "$runs" --entries 100000 \
   > "$out/history-picker.txt"
 "$python" tools/ci/whole-startup.py "$before" "$after" "$reference" --runs "$runs" \
-  --only clean-interactive --only configured-interactive > "$out/prompt.jsonl"
+  --only clean-interactive --only configured-interactive --only agent-c --only login > "$out/prompt.jsonl"
 
 # Source only after a ready marker. Each fixture checks stdout, stderr and status.
 "$python" tools/bench_scripts.py "$after" --previous "$before" --bash "$reference" \
@@ -50,6 +50,9 @@ export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
   --case functions --case substitutions --case printf-list-count --case printf-formats \
   --case core-printf --case external --case pipeline --case redirect-stderr \
   > "$out/started.txt"
+
+# Check complete transfers and statuses, including a reader that exits early.
+"$python" tools/bench_pipe_controls.py "$before" "$after" "$reference" --runs "$runs" > "$out/pipes.txt"
 
 # Measure a complete launch and verify initialization of the distributed nvm script.
 # A cached copy can also be supplied for offline runners.
