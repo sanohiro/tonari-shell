@@ -694,10 +694,9 @@ impl Session {
                 self.locals[scope_index.unwrap()]
                     .variables
                     .insert(name.to_owned(), None);
-                self.store_variable(
-                    name,
+                self.variables.insert(
+                    name.to_owned(),
                     Variable::scalar(value.map(str::to_owned), self.allexport && value.is_some()),
-                    false,
                 );
                 continue;
             }
