@@ -652,6 +652,48 @@ fn capture_query(
     Some(captured_output(output, status))
 }
 
+// A literal associative target can expand its key as shell syntax. A private
+// Session cannot isolate changes to the process cwd, descriptors or signal state.
+fn printf_target_needs_child(mut words: &[String], session: &Session) -> bool {
+    if session.shopt.array_expand_once || !words.first().is_some_and(|s| s.starts_with("-v")) {
+        return false;
+    }
+    let mut target = None;
+    loop {
+        match crate::session::printf::next_target(&mut words) {
+            Ok(Some(name)) => target = Some(name),
+            Ok(None) => break,
+            Err(_) => return false,
+        }
+    }
+    let Some((base, expr)) = target.and_then(crate::session::array::subscript) else {
+        // An element spelled only through a nameref uses the data subscript reader.
+        return false;
+    };
+    if !expr.contains(['$', '`']) || !session.is_associative(base) {
+        return false;
+    }
+    if crate::arithmetic::single_data_parameter(expr)
+        .is_some_and(|name| session.referenced_scalar(name).is_some())
+    {
+        return false;
+    }
+    // A single arithmetic expansion can write private variables. With no
+    // nested shell syntax, even a stored operand is evaluated only as data.
+    if let Some(arithmetic) = expr.strip_prefix("$((").and_then(|s| s.strip_suffix("))"))
+        && arithmetic
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" _+-*/%&|!^~<>=?:(),[]".contains(&b))
+    {
+        return false;
+    }
+    // Parsing a command can consume a here-document and emit diagnostics.
+    // Leave its only parse to the ordinary child.
+    expr.contains("<<")
+        || !crate::parser::subscript_word(expr, true)
+            .is_ok_and(|word| inert_operand(&word, session, true))
+}
+
 fn capture_simple(
     session: &mut Session,
     body: &[parser::Statement],
@@ -873,6 +915,11 @@ fn capture_simple(
                 }
                 flow => return Some(captured_output(output, flow.child_status())),
             }
+        }
+        if name == Some("printf") && printf_target_needs_child(&fields, session) {
+            // Only a single mutating printf can get here; its arguments were
+            // checked above for side effects before their expansion.
+            return None;
         }
         if !cmd.redirects.is_empty() {
             let device = crate::execute::open_null_device(libc::O_WRONLY)?;

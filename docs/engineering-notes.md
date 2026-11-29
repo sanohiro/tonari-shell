@@ -14,6 +14,10 @@ An export through a nameref to an array element resolves the stored subscript be
 
 配列要素を指す名前参照に `export` で追記するときは、添字を一度評価して得た要素を読み書きで共有する。書き込みで `i++` が一度だけ実行されても、読み取り側が副作用を許さないと追記前の値を失う。回帰試験では要素の内容と添字の両方を確認する。[計測条件](benchmarks.md#export-through-an-array-element-nameref)
 
+A captured `printf -v` can execute shell code when it expands an explicit associative key. A private session preserves variable, history and hash state. It cannot restore the working directory, umask, open descriptors or signal dispositions after a key invokes a shell function. Exercise all four with a normal command substitution and a nameref to the associative array. Force a real child for keys that can run shell commands. Stored nameref subscripts use the data-only evaluator. The capture test also compares parser diagnostics with an ordinary child for a key containing a here-document.
+
+コマンド置換内の `printf -v` は、連想配列の添字に書いたシェルコードを実行できる。セッションを複製すれば変数・履歴・コマンド検索表は分離できるが、添字から呼んだ関数が変更した作業ディレクトリ、umask、FD、シグナル設定は呼び出し元プロセスにも残る。この場合は実際の子プロセスで処理する。名前参照に保存された添字は従来どおりデータとして評価する。ヒアドキュメントを含む添字は、通常の子プロセスと診断の回数も比較する。
+
 ## Recurring findings across audit rounds / 複数回の監査で残った原因
 
 R1 JOB-01/JOB-02, R2 BOOT-01 and R3 EXEC-16/JOB-05 describe successive stages of the same limitation. Earlier guards stopped evaluation before the OS stack ran out. Reducing a Rust frame bought more calls, but every nested program still pinned all of its callers on the original thread stack. Follow the complete path from the input reader through the cached or parsed evaluator to the next reader. The shared program executor can now switch to a guarded mapping on the same thread. A small sourced file holds a buffer sized for its bytes during execution. Shell variables, process identity, signal state and Rust destructors follow ordinary function returns. The tests also verify the work performed after each nested call returns. [Nesting contract and measurements](../tests/review_nesting.py)

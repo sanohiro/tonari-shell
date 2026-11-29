@@ -4814,6 +4814,62 @@ printf() { echo overridden; }; z=$(printf '%s' hi); echo "$z"''',
         if self.command(BASH, '[[ -n $BASHPID ]]').returncode == 0:
             self.compare('x=$(printf "%s" "$BASHPID"); [[ -n $BASHPID ]] && [[ $x != "$BASHPID" ]]', 0)
 
+    def test_captured_printf_associative_target_process_state(self):
+        (self.cwd / "sub").mkdir()
+        (self.cwd / "mark").touch()
+        shells = (TONARI, BASH) if bash_version() >= (5, 3) else (TONARI,)
+        source = """declare -A map; declare -n ref=map; umask 027
+trap 'echo caught' USR1
+change() { cd sub; umask 077; exec 9>fd; trap '' USR1; printf slot; }
+target='ref[${ change; }]'
+result=$(builtin printf -v ignored "-v$target" %s text)
+printf '<%s:%s:%s>\\n' "$?" "$result" "${#map[@]}"
+if test -f mark; then echo parent; fi
+if test -f sub/fd; then echo file-created; fi
+if { : >&9; } 2>/dev/null; then echo open; else echo closed; fi
+umask; kill -USR1 "$$"; echo done"""
+        expected = b"<0::0>\nparent\nfile-created\nclosed\n0027\ncaught\ndone\n"
+        for shell in shells:
+            with self.subTest(shell=shell):
+                result = self.command(shell, source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
+        # A whole nameref target takes the stored-data path. An explicit
+        # element through a nameref to the array takes the shell-syntax path.
+        result = self.command(TONARI, """declare -A map
+declare -n ref='map[${ cd sub; printf slot; }]'
+result=$(printf -v ref %s text); printf '%s/' "$?"; test -f mark; echo "$?" """)
+        self.assertEqual((result.returncode, result.stdout), (0, b"1/0\n"))
+        self.assertIn(b"invalid indirect array subscript", result.stderr)
+
+    def test_captured_printf_target_reports_parser_warnings_once_per_parse(self):
+        source = """declare -A map; target='map[$(cat <<EOF)
+body
+EOF
+]'; """
+        # The harmless prefix forces the outer substitution to use a child.
+        direct = self.command(TONARI, source + 'x=$(:; printf -v "$target" %s x); echo "$?:$x"')
+        capture = self.command(TONARI, source + 'x=$(printf -v "$target" %s x); echo "$?:$x"')
+        self.assertEqual((direct.returncode, direct.stdout), (0, b"0:\n"))
+        self.assertIn(b"unterminated here-document", direct.stderr)
+        self.assertEqual((capture.returncode, capture.stdout, capture.stderr),
+                         (direct.returncode, direct.stdout, direct.stderr))
+
+    def test_captured_printf_preserves_assignment_state(self):
+        source = """hash -p /bin/echo unique
+x=$(printf 'abc%n' PATH); echo "$?/$x"; hash -t unique
+i=0; declare -ia a=(3 5); declare -n ref='a[i++]'
+x=$(printf 'abc%n%s' ref data); echo "$?/$x/$i/${a[*]}"
+x=$(printf -v 'a[i++]' %s 'i+=7'); echo "$?/$x/$i/${a[*]}"
+declare -A map; x=$(printf -v 'map[$((i++))]' %s text); echo "$?/$x/$i/${#map[@]}"
+set -o history; history -s first; history -s second; x=$(printf 'a%n' HISTSIZE); echo "$?/$x"; history"""
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                result = self.command(shell, source)
+                expected = (b"0/abc\n/bin/echo\n0/abcdata/0/3 5\n0//0/3 5\n"
+                            b"0//0/0\n0/a\n    1  first\n    2  second\n")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
     def test_inherited_trap_listing_and_restore(self):
         self.compare("""trap 'echo caught' USR1
 save=$(trap -p USR1); printf '<%s>\\n' "$save"

@@ -5,7 +5,7 @@ pub(crate) fn data_key(source: &str, vars: &mut dyn Variables) -> Result<String>
     data_key_at(source, vars, 0).map_err(Failure::message)
 }
 
-fn single_data_parameter(source: &str) -> Option<&str> {
+pub(crate) fn single_data_parameter(source: &str) -> Option<&str> {
     let parameter = source.strip_prefix('$')?;
     let name = parameter
         .strip_prefix('{')
