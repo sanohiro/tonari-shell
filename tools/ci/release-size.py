@@ -128,14 +128,19 @@ def group_name(name):
     return "other symbols"
 
 
-def capture(binary, linker_map):
-    data = binary.read_bytes()
+def native_layout(data):
     macho = data[:4] == b"\xcf\xfa\xed\xfe"
     if not macho and data[:6] != b"\x7fELF\x02\x01":
         raise ValueError("expected a native little-endian ELF64 or 64-bit Mach-O binary")
     regions, bounds = (macho_layout if macho else elf_layout)(data)
     if not bounds:
         raise ValueError("missing main text section")
+    return macho, regions, bounds
+
+
+def capture(binary, linker_map):
+    data = binary.read_bytes()
+    macho, regions, bounds = native_layout(data)
     sections, groups = Counter(), Counter()
     end = 0
     for name, start, size, group in sorted(regions, key=lambda r: r[1]):
@@ -192,13 +197,72 @@ def compare(before, after):
                 print(f"{k}\t{a}\t{b}\t{diff:+d}")
 
 
+# Whole-file byte thresholds for the two measured distribution targets.
+SIZE_TARGETS = {
+    "aarch64-apple-darwin": {"cap": 2_000_000, "goal": 1_900_000},
+    "x86_64-unknown-linux-musl": {"cap": 2_700_000, "goal": 2_500_000},
+}
+
+
+def shipping_sizes(binary):
+    data = binary.read_bytes()
+    macho, _, (_, text_size) = native_layout(data)
+    if macho and struct.unpack_from("<I", data, 4)[0] == 0x0100000C:
+        return "aarch64-apple-darwin", len(data), text_size
+    if not macho and struct.unpack_from("<H", data, 18)[0] == 62:
+        return "x86_64-unknown-linux-musl", len(data), text_size
+    raise ValueError("expected an arm64 Mach-O or x86-64 Linux release")
+
+
+def pr_size_report(before, after, base_sha, merge_sha):
+    target, old_file, old_text = before
+    new_target, new_file, new_text = after
+    if new_target != target:
+        raise ValueError("base and merge executables target different platforms")
+    cap, goal = SIZE_TARGETS[target]["cap"], SIZE_TARGETS[target]["goal"]
+    text_section = "__TEXT,__text" if target == "aarch64-apple-darwin" else ".text"
+    rows = [
+        ("Whole executable", old_file, new_file),
+        (f"`{text_section}`", old_text, new_text),
+        (f"Excess over {cap:,}-byte maintenance cap", max(0, old_file - cap), max(0, new_file - cap)),
+        (f"Remaining reduction to {goal:,}-byte goal", max(0, old_file - goal), max(0, new_file - goal)),
+    ]
+    lines = [f"## Shipping size on `{target}`", "",
+             f"PR target `{base_sha}` and proposed merge `{merge_sha}`.", "",
+             "| Measurement (bytes) | Target | Merge | Change |", "|---|---:|---:|---:|"]
+    lines.extend(f"| {label} | {old:,} | {new:,} | {new - old:+,d} |" for label, old, new in rows)
+    warning = None
+    if new_file > cap:
+        status = "crosses" if old_file <= cap else "remains above"
+        warning = (f"The proposed merge {status} the {cap:,}-byte maintenance cap "
+                   f"on {target} and exceeds it by {new_file - cap:,} bytes. "
+                   "Record the measured performance gain and its timing, or the regression case this PR fixes.")
+        lines.extend(["", "**Advisory.** " + warning])
+    return "\n".join(lines), warning
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("capture", "compare"))
-    parser.add_argument("first", type=Path)
-    parser.add_argument("second", type=Path)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("capture", "compare", "report"):
+        command = commands.add_parser(name)
+        command.add_argument("first", type=Path)
+        command.add_argument("second", type=Path)
+        if name == "report":
+            command.add_argument("--base-sha", required=True)
+            command.add_argument("--merge-sha", required=True)
+            command.add_argument("--summary", type=Path)
     args = parser.parse_args()
     if args.command == "capture":
         print(json.dumps(capture(args.first, args.second), sort_keys=True, indent=2))
-    else:
+    elif args.command == "compare":
         compare(*(json.loads(path.read_text()) for path in (args.first, args.second)))
+    else:
+        report, warning = pr_size_report(shipping_sizes(args.first), shipping_sizes(args.second),
+                                         args.base_sha, args.merge_sha)
+        print(report)
+        if args.summary:
+            with args.summary.open("a") as summary:
+                print(report, file=summary)
+        if warning:
+            print("::warning title=Shipping size exceeds maintenance cap::" + warning)

@@ -6,22 +6,22 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        revision: [current, previous]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ matrix.revision == 'previous' && github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Build the Linux distribution executable
-        run: |
-          rustup toolchain install "$(sed -n 's/^ *toolchain=//p' tools/build-release.sh)" --profile minimal --component rust-src --component llvm-tools-preview --target x86_64-unknown-linux-musl
-          cp "$(tools/build-release.sh)" "$RUNNER_TEMP/tonari"
+      - uses: ./.github/actions/pr-release-size
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: shell-${{ matrix.revision }}
-          path: ${{ runner.temp }}/tonari
+          name: shell-current
+          path: ${{ runner.temp }}/shell-current/tonari
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: shell-previous
+          path: ${{ runner.temp }}/shell-previous/tonari
           if-no-files-found: error
           retention-days: 1
 
@@ -35,6 +35,7 @@ jobs:
       - run: rustup target add x86_64-unknown-linux-musl
       - run: cargo test --locked --target x86_64-unknown-linux-musl
       - run: python3 -m unittest discover -s tests/compat -p test_benchmark_helpers.py
+      - run: python3 tests/compat/test_release_size.py
 
   integration:
     strategy:
@@ -76,16 +77,16 @@ jobs:
 
   macos-integration:
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/pr-release-size
       - name: Check the arm64 release against GNU Bash
         run: |
-          rustup toolchain install "$(sed -n 's/^ *toolchain=//p' tools/build-release.sh)" --profile minimal --component rust-src --component llvm-tools-preview --target aarch64-apple-darwin
-          shell=$(tools/build-release.sh)
-          shell=$(python3 -c 'import os,sys;print(os.path.abspath(sys.argv[1]))' "$shell")
+          shell="$RUNNER_TEMP/shell-current/tonari"
           source tools/ci/bash-source.sh
           build_reference_bash "$RUNNER_TEMP/gnu" "$PWD/tools/ci/bash53-patches.sha256" > "$RUNNER_TEMP/bash-build.log"
           reference="$RUNNER_TEMP/gnu/bash-5.3/bash"
