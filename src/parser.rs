@@ -445,9 +445,7 @@ fn subscript_aliases(session: &crate::Session, source: &str) -> Option<crate::al
     } else {
         None
     };
-    let Some(table) = frozen.or(live) else {
-        return None;
-    };
+    let table = frozen.or(live)?;
     let bytes = source.as_bytes();
     if !memchr::memchr2_iter(b'$', b'\x60', bytes).any(|i| {
         bytes[i] == b'\x60'
@@ -495,12 +493,16 @@ fn subscript_aliases(session: &crate::Session, source: &str) -> Option<crate::al
 }
 
 fn with_read_options<T>(session: &crate::Session, line: usize, parse: impl FnOnce() -> T) -> T {
-    let _aliases = session
-        .reads_aliases()
-        .then(|| aliases::enter(session.aliases.clone()));
-    let _first_line = crate::ScopedCell::enter(&FIRST_LINE, line);
-    let _options = crate::ScopedCell::enter(&READ_OPTIONS, ReadOptions::from(session));
-    parse()
+    let read = || {
+        let _first_line = crate::ScopedCell::enter(&FIRST_LINE, line);
+        let _options = crate::ScopedCell::enter(&READ_OPTIONS, ReadOptions::from(session));
+        parse()
+    };
+    if session.reads_aliases() {
+        aliases::with(session.aliases.clone(), read)
+    } else {
+        read()
+    }
 }
 
 pub(crate) fn plain_assignment(command: &str) -> Option<(&str, &str)> {
@@ -644,15 +646,6 @@ fn source_line(source: &str) -> usize {
 }
 
 fn with_source_lines<T>(source: &str, lex: impl FnOnce() -> T) -> T {
-    let previous = source_lines(source).map(|map| SOURCE_LINES.replace(Some(map)));
-    let result = lex();
-    if let Some(previous) = previous {
-        SOURCE_LINES.replace(previous);
-    }
-    result
-}
-
-fn source_lines(source: &str) -> Option<SourceLines> {
     // A trailing newline cannot move any nested command to another line.
     let text = source.trim_end_matches('\n');
     if !text.contains('\n')
@@ -668,15 +661,18 @@ fn source_lines(source: &str) -> Option<SourceLines> {
             }
         })
     {
-        return None;
+        return lex();
     }
     let start = source.as_ptr() as usize;
-    Some(SourceLines {
+    let previous = SOURCE_LINES.replace(Some(SourceLines {
         start,
         end: start + source.len(),
         first: FIRST_LINE.get(),
         newlines: memchr::memchr_iter(b'\n', source.as_bytes()).collect(),
-    })
+    }));
+    let result = lex();
+    SOURCE_LINES.replace(previous);
+    result
 }
 
 struct Reader {
