@@ -187,10 +187,10 @@ check(){ echo ran >events; { echo ordinary >&8; } 2>/dev/null || :; { echo named
         failed = '>"${ trap check EXIT; echo missing/file; }"'
         events = self.cwd / "events"
         for posix in (False, True):
-            # Tonari preserves an existing stage action and its POSIX command scope.
+            # In POSIX mode Tonari restores the command's descriptors before EXIT.
             for source, ran, status, stdout in [
                 (f": | : {redirects} {failed}", posix and not reference, 1, b""),
-                (f': | : "${{ trap check EXIT; }}" {redirects} >missing/file', not reference, 1, b""),
+                (f': | : "${{ trap check EXIT; }}" {redirects} >missing/file', posix and not reference, 1, b""),
                 (f"true {redirects} {failed}; echo next", True, 0, b"next\n"),
             ]:
                 with self.subTest(posix=posix, source=source):
@@ -208,6 +208,12 @@ check(){ echo ran >events; { echo ordinary >&8; } 2>/dev/null || :; { echo named
                     source = f""": | : {redirects} >"${{ trap 'echo ran >events' EXIT; {operand}; }}" """
                     self.assertEqual(self.run_shell(source, posix=posix)[0], status)
                     self.assertEqual(events.read_bytes(), b"ran\n")
+
+    def test_last_named_fd_in_terminating_stage(self):
+        source = """ulimit -n 11; f(){ echo done >&"$side"; }
+: | f "${ trap : EXIT; }" >out {side}>side"""
+        self.assertEqual(self.run_shell(source), (0, b"", b""))
+        self.assertEqual((self.cwd / "side").read_bytes(), b"done\n")
 
     def test_compound_redirect_failure(self):
         proc = self.run_shell('false | true; ! { echo hidden; } >absent/out; echo "$?/${PIPESTATUS[*]}"')

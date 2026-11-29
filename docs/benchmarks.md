@@ -20,6 +20,10 @@ The base missed the callback retarget and the bulk directory stack update. The b
 
 M1 実機で各12回の中央値を計測した。保存先が1箇所のとき、32,000行を100回読み込む時間は、一時配列を反映する初回修正版の266.907 msから37.741 msになった。全行を検証し、スタックに入る行だけを保持する。通常の大文字属性付き配列への1行追記は、修正前から既存の配列を再利用している。
 
+On the M1, the picker comparison timed an uninterrupted paste through the visible selected row. The first 41 interleaved pairs measured 0.040/0.059 ms before and 0.043/0.063 ms after the fix (median/p95). Reversing the starting order gave 0.037/0.046 and 0.037/0.049 ms. Each series had three warmups, a private PTY and otherwise matching Cargo release builds. The interrupted-input check also verified the accepted draft at every interior byte boundary of the paste.
+
+補完候補の選択行が表示されるまでを M1 の疑似端末で測った。開始順を反転した2組の計測で p95 の差は 0.003〜0.004 ms。割り込み時の正しさは確定後のコマンド行で別に確認した。[PTY regression](../tests/shell.py)
+
 ## Distribution builds after PR 62 / PR 62 以降の配布ビルド
 
 The signed M1 distribution shrank from 2,162,816 to 1,982,048 bytes. The static Linux x86-64 release shrank from 2,856,888 to 2,648,952 bytes on AMD EPYC. Reusing the saved M1 profile reproduced the measured binary byte for byte. The report includes all section sizes, visible-input controls, first prompt, short and long pathname prefixes and the numeric-array regression. [Size and latency](distribution-size.md#shipping-build-measured-against-pr-62)

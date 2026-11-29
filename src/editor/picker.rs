@@ -102,12 +102,8 @@ fn read_escape(keys: &mut Keys, session: &Session, query: &mut String) -> io::Re
     let mut prefix = [27, 0, 0, 0, 0, 0];
     let mut len = 1;
     let timeout = session.bindings.timeout();
+    let mut delay = if timeout > 0 { timeout.min(50) } else { 50 };
     loop {
-        let delay = if len == 1 {
-            if timeout > 0 { timeout.min(50) } else { 50 }
-        } else {
-            timeout
-        };
         let ready = if keys.queued.is_empty() {
             super::input::wait_for_key(session, delay)
         } else {
@@ -118,39 +114,36 @@ fn read_escape(keys: &mut Keys, session: &Session, query: &mut String) -> io::Re
             Ok(true) => keys.get(),
             Err(error) => Err(error),
         };
-        let Some(b) = next.inspect_err(|error| {
-            if error.kind() == io::ErrorKind::Interrupted {
-                keys.unread(&prefix[..len]);
+        let b = match next {
+            Ok(Some(b)) => b,
+            Ok(None) => return Ok(Key::Cancel),
+            Err(error) => {
+                if error.kind() == io::ErrorKind::Interrupted {
+                    keys.unread(&prefix[..len]);
+                }
+                return Err(error);
             }
-        })?
-        else {
-            return Ok(Key::Cancel);
         };
-        if len == 1 {
-            if !matches!(b, b'[' | b'O') {
+        match (len, b) {
+            (1, b'[' | b'O') | (2.., 0x20..=0x3f) => {
+                if let Some(slot) = prefix.get_mut(len) {
+                    *slot = b;
+                    len += 1;
+                }
+                delay = timeout;
+            }
+            (2.., 0x40..=0x7e) => {
+                return match (b, &prefix[..len]) {
+                    (b'A' | b'Z', [_, _]) => Ok(Key::Up),
+                    (b'B', [_, _]) => Ok(Key::Down),
+                    (b'~', b"\x1b[200") => append_paste(keys, query),
+                    _ => Ok(Key::Ignore),
+                };
+            }
+            _ => {
                 keys.queued.push_front(b);
-                return Ok(Key::Cancel);
+                return Ok(if len == 1 { Key::Cancel } else { Key::Ignore });
             }
-        } else {
-            match b {
-                0x20..=0x3f => {}
-                0x40..=0x7e => {
-                    return Ok(match (b, &prefix[..len]) {
-                        (b'A' | b'Z', [_, _]) => Key::Up,
-                        (b'B', [_, _]) => Key::Down,
-                        (b'~', b"\x1b[200") => return append_paste(keys, query),
-                        _ => Key::Ignore,
-                    });
-                }
-                _ => {
-                    keys.queued.push_front(b);
-                    return Ok(Key::Ignore);
-                }
-            }
-        }
-        if let Some(slot) = prefix.get_mut(len) {
-            *slot = b;
-            len += 1;
         }
     }
 }

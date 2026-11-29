@@ -191,23 +191,16 @@ impl Scope {
         run: impl FnOnce(&mut Session) -> io::Result<(Flow, bool)>,
     ) -> io::Result<Flow> {
         let old_input = session.stdin_redirected;
-        // A preexisting EXIT action can inspect a failed stage's partial setup.
-        // Save its original descriptors until every redirect has succeeded.
-        let stage_owned = self.permanent;
-        self.permanent = stage_owned && !session.traps.catches(0);
         let applied = self.install(redirects, session, status, self.isolated, captured);
         if let Some((flow, line)) = applied {
             if self.permanent && matches!(flow, Flow::Continue(_)) {
-                // A failed open or dup terminates this stage before an EXIT
-                // installed by an operand runs. Explicit exits retain the action.
+                // GNU ends this stage on a failed open or dup before executing
+                // the command or its EXIT action. Explicit exits retain it.
                 session.traps.discard_exit();
             }
             session.stdin_redirected = old_input;
             self.finish(session, false)?;
             return Ok(on_failure(session, flow, line));
-        }
-        if stage_owned {
-            self.restore.clear();
         }
         let result = run(session);
         let committed = matches!(result, Ok((_, true)));
