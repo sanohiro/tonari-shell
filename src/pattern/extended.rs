@@ -237,35 +237,23 @@ fn one_character_in_range(
 // Different paths through nested repetitions revisit the same branch and
 // starting offset. Keep results for one match only and bound their total size.
 #[derive(Default)]
-struct BranchCache {
-    ends: std::collections::HashMap<(usize, usize), Vec<usize>>,
-    units: usize,
-}
-
-struct Search<'a> {
-    value: &'a str,
-    period: bool,
+struct Search {
     pathname: bool,
-    cache_ascii: bool,
-    cache: std::cell::RefCell<BranchCache>,
-}
-
-impl Search<'_> {
-    fn one_character(&self, atom: &Atom, pos: usize) -> Option<usize> {
-        one_character_in_range(atom, self.value, pos, self.cache_ascii, self.pathname)
-    }
+    ends: foldhash::HashMap<(usize, usize), Vec<usize>>,
+    units: usize,
 }
 
 // Repetition from several starting offsets is one reachability problem. A
 // boundary can be both an original start and the result of a nonempty path.
 fn repeat_ends(
-    search: &Search<'_>,
+    search: &mut Search,
     options: &[Vec<Atom>],
+    value: &str,
     starts: &[usize],
+    period: bool,
     empty: bool,
     out: &mut Vec<usize>,
 ) {
-    let value = search.value;
     let mut visited = vec![0u8; value.len() - starts[0] + 1];
     let mut pending = starts.to_vec();
     let first = starts[0];
@@ -301,24 +289,29 @@ fn repeat_ends(
                     }
                 }
                 [a @ (Atom::Any | Atom::Class(..) | Atom::CharacterClass(_))] => {
-                    if (!search.period || i != 0)
-                        && let Some(end) = search.one_character(a, i)
+                    if (!period || i != 0)
+                        && let Some(end) = one_character_in_range(
+                            a,
+                            value,
+                            i,
+                            !super::glob_locale::collated_ranges(),
+                            search.pathname,
+                        )
                     {
                         reach(end);
                     }
                 }
                 _ => {
                     let key = (branch.as_ptr() as usize, i);
-                    if let Some(ends) = search.cache.borrow().ends.get(&key) {
+                    if let Some(ends) = search.ends.get(&key) {
                         ends.iter().copied().for_each(&mut reach);
                         continue;
                     }
-                    let ends = endings_with_cache(search, branch, i);
+                    let ends = endings_with_cache(search, branch, value, i, period);
                     ends.iter().copied().for_each(&mut reach);
-                    let mut memo = search.cache.borrow_mut();
-                    if memo.units + ends.len() < 64 * 1024 {
-                        memo.units += ends.len() + 1;
-                        memo.ends.insert(key, ends);
+                    if search.units + ends.len() < 64 * 1024 {
+                        search.units += ends.len() + 1;
+                        search.ends.insert(key, ends);
                     }
                 }
             }
@@ -338,19 +331,20 @@ fn endings<const PATHNAME: bool>(
     start: usize,
     period: bool,
 ) -> Vec<usize> {
-    let search = Search {
-        value,
-        period,
+    let mut search = Search {
         pathname: PATHNAME,
-        cache_ascii: !super::glob_locale::collated_ranges(),
-        cache: Default::default(),
+        ..Default::default()
     };
-    endings_with_cache(&search, atoms, start)
+    endings_with_cache(&mut search, atoms, value, start, period)
 }
 
-fn endings_with_cache(search: &Search<'_>, atoms: &[Atom], start: usize) -> Vec<usize> {
-    let value = search.value;
-    let period = search.period;
+fn endings_with_cache(
+    search: &mut Search,
+    atoms: &[Atom],
+    value: &str,
+    start: usize,
+    period: bool,
+) -> Vec<usize> {
     let mut points = vec![start];
     let mut next = Vec::new();
     for (i, atom) in atoms.iter().enumerate() {
@@ -388,7 +382,13 @@ fn endings_with_cache(search: &Search<'_>, atoms: &[Atom], start: usize) -> Vec<
                     }
                 }
                 Atom::Any | Atom::Class(..) | Atom::CharacterClass(_) => {
-                    if let Some(end) = search.one_character(atom, pos) {
+                    if let Some(end) = one_character_in_range(
+                        atom,
+                        value,
+                        pos,
+                        !super::glob_locale::collated_ranges(),
+                        search.pathname,
+                    ) {
                         next.push(end);
                     }
                 }
@@ -430,17 +430,23 @@ fn endings_with_cache(search: &Search<'_>, atoms: &[Atom], start: usize) -> Vec<
                         }
                         if !period || pos != 0 {
                             let mut previous = pos;
-                            while let Some(end) = search.one_character(unit, previous) {
+                            while let Some(end) = one_character_in_range(
+                                unit,
+                                value,
+                                previous,
+                                !super::glob_locale::collated_ranges(),
+                                search.pathname,
+                            ) {
                                 next.push(end);
                                 previous = end;
                             }
                         }
                         continue;
                     }
-                    let options = |from| {
-                        alternatives
-                            .iter()
-                            .flat_map(move |seq| endings_with_cache(search, seq, from))
+                    let mut append_options = |out: &mut Vec<usize>| {
+                        for seq in alternatives {
+                            out.extend(endings_with_cache(search, seq, value, pos, period));
+                        }
                     };
                     if *op == b'!' {
                         // The first start reaches every boundary except its
@@ -451,7 +457,8 @@ fn endings_with_cache(search: &Search<'_>, atoms: &[Atom], start: usize) -> Vec<
                         {
                             break;
                         }
-                        let mut excluded = options(pos).collect::<Vec<_>>();
+                        let mut excluded = Vec::new();
+                        append_options(&mut excluded);
                         excluded.sort_unstable();
                         if let Some(missing) = &mut holes {
                             missing.retain(|&end| {
@@ -474,13 +481,21 @@ fn endings_with_cache(search: &Search<'_>, atoms: &[Atom], start: usize) -> Vec<
                         }
                     } else {
                         if matches!(op, b'+' | b'*') {
-                            repeat_ends(search, alternatives, &points, *op == b'*', &mut next);
+                            repeat_ends(
+                                search,
+                                alternatives,
+                                value,
+                                &points,
+                                period,
+                                *op == b'*',
+                                &mut next,
+                            );
                             break;
                         }
                         if *op == b'?' {
                             next.push(pos);
                         }
-                        next.extend(options(pos));
+                        append_options(&mut next);
                     }
                 }
             }
@@ -488,7 +503,8 @@ fn endings_with_cache(search: &Search<'_>, atoms: &[Atom], start: usize) -> Vec<
         if next.is_empty() {
             return next;
         }
-        if next.len() > 1 {
+        // Repetitions already enumerate distinct reachable boundaries in order.
+        if next.len() > 1 && !matches!(atom, Atom::Group(b'+' | b'*', _)) {
             next.sort_unstable();
             next.dedup();
         }
