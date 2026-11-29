@@ -24,7 +24,9 @@ toolchain=$(sed -n 's/^ *toolchain=//p' tools/build-release.sh)
 rustup toolchain install "$toolchain" --profile minimal --component rust-src --target "$target"
 rustc +"$toolchain" -vV >> results/host.txt
 export CARGO_TARGET_DIR="$RUNNER_TEMP/build"
-if [[ $SUITE == spec-previous-builtins ]]; then
+if [[ $SUITE == release-size || $SUITE == release-size-perf ]]; then
+  bash tools/ci/release-size-build.sh
+elif [[ $SUITE == spec-previous-builtins ]]; then
   previous=$(git rev-parse --verify --end-of-options "${PREVIOUS_REVISION}^{commit}")
   git worktree add -q --detach "$RUNNER_TEMP/previous-shell" "$previous"
   echo "Tested runtime revision $previous" >> results/host.txt

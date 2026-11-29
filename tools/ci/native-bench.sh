@@ -4,6 +4,17 @@ bin="$RUNNER_TEMP/bin"
 current="$bin/current"
 out="$PWD/results"
 ref=/bin/bash
+if [[ $SUITE == release-size ]]; then exit 0; fi
+if [[ $SUITE == release-size-perf ]]; then
+  if [[ $RUNNER_OS == macOS ]]; then
+    ref=$(brew --prefix bash)/bin/bash
+    [[ -x $ref ]] || brew install bash
+  fi
+  python3 -m venv "$RUNNER_TEMP/size-env"
+  export BENCH_PYTHON="$RUNNER_TEMP/size-env/bin/python"
+  "$BENCH_PYTHON" -m pip install pyte==0.8.2
+  exec bash tools/ci/size-performance.sh "$bin/baseline" "$current" "$ref" "$out/performance"
+fi
 case "$SUITE" in
   bensch-*|oils-*|spec-builtins|spec-previous-builtins|spec-profile-builtins|spec-hot|spec-tty|spec-response|spec-fixes) exec bash tools/ci/external-spec.sh ;;
 esac
