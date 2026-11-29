@@ -1829,6 +1829,23 @@ printf '<%s>' "${a[i++]:=2+3}" "$i" "${a[0]}" "${m[$(key)]:=one}" "${m[id]}"; ca
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (0, b"<5><1><5><one><one>x", b""))
 
+    def test_nested_subscript_error_preserves_parameter_assignment_flow(self):
+        for declaration, expr, error in (
+            ("declare -A inner; k=", "inner[$k]", b"bad array subscript"),
+            ("declare -a inner", "${inner[-10]}", b"array subscript out of range"),
+        ):
+            with self.subTest(expr=expr):
+                source = "declare -a outer; " + declaration + "; declare -n r='outer[" + expr + "]'; "
+                source += 'echo "${r:=1}"; echo "next/${#outer[@]}"'
+                p = self.command(TONARI, source)
+                self.assertEqual((p.returncode, p.stdout), (0, b"next/0\n"))
+                self.assertIn(error, p.stderr)
+                self.assertNotIn(b"outer", p.stderr)
+                if bash_version() >= (5, 3):
+                    ref = self.command(BASH, source)
+                    self.assertEqual((ref.returncode, ref.stdout), (0, b"1\nnext/1\n"))
+                    self.assertIn(b"bad array subscript", ref.stderr)
+
     def shells_for(self, minimum=0):
         if minimum and bash_version()[0] < minimum:
             return (TONARI,)

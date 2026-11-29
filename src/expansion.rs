@@ -168,21 +168,30 @@ pub(crate) enum AssignmentElement {
 }
 
 impl AssignmentElement {
+    // An expression can fail before it selects an element. Keep that error
+    // distinct from an empty key, whole array, or out-of-range relative index.
     pub(crate) fn stored(
         base: &str,
         expr: &str,
         vars: &mut dyn arithmetic::Variables,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Option<Self>, &'static str> {
         if matches!(expr, "@" | "*") {
-            return Err("bad array subscript");
+            return Ok(None);
         }
         if vars.is_associative(base) {
-            let key = arithmetic::data_key(expr, vars)?;
-            Ok(Self::Key(base.to_owned(), key))
+            let key = match arithmetic::data_key(expr, vars) {
+                Ok(key) => key,
+                Err("bad array subscript") => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            Ok(Some(Self::Key(base.to_owned(), key)))
         } else {
             let n = arithmetic::data_index(expr, vars)?;
-            let index = vars.session().relative_index(base, n)?;
-            Ok(Self::Index(base.to_owned(), index))
+            Ok(vars
+                .session()
+                .relative_index(base, n)
+                .ok()
+                .map(|index| Self::Index(base.to_owned(), index)))
         }
     }
 
@@ -356,15 +365,8 @@ impl<'a> Expansion<'a> {
             Error::discard(format!("{resolved}: bad array subscript"))
         };
         if name != resolved && !name.contains('[') {
-            return AssignmentElement::stored(base, expr, self)
-                .map(Some)
-                .map_err(|e| {
-                    if e == crate::session::SUBSCRIPT_RANGE || e == "bad array subscript" {
-                        bad_index()
-                    } else {
-                        e.into()
-                    }
-                });
+            let element = AssignmentElement::stored(base, expr, self)?.ok_or_else(bad_index)?;
+            return Ok(Some(element));
         }
         Ok(Some(if self.session.is_associative(base) {
             let key = self.expanded_key(expr)?;

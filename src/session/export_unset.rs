@@ -96,7 +96,9 @@ impl Session {
                 // Resolve a nameref's stored subscript before reading the old
                 // value or evaluating an integer RHS. Either can change it.
                 let slot = if let Some((base, expr)) = element {
-                    match crate::expansion::AssignmentElement::stored(base, expr, self) {
+                    match crate::expansion::AssignmentElement::stored(base, expr, self)
+                        .and_then(|slot| slot.ok_or("bad array subscript"))
+                    {
                         Ok(slot) => Some(slot),
                         Err(error) => {
                             diagnostic!("export: {target}: {error}");

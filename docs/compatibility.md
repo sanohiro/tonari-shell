@@ -36,6 +36,8 @@ With `a=(A B); i=0; declare -n r='a[i++]'; export r+=x`, Tonari and GNU Bash 5.3
 
 添字に `i++` を含む名前参照への `export r+=x` は、先に要素を一度だけ選び、その値に追記する。正常時、Tonari は配列本体にエクスポート属性を付けて終了値 0 を返す。GNU Bash 5.3.20 は要素名に対する診断を出し、配列の属性を変えずに 0 を返す。読み取り専用の配列への書き込みでは、Tonari は添字の副作用を起こす前に終了値 1 を返す。
 
+In a parameter assignment such as `${r:=1}`, an invalid lookup *inside* a stored subscript skips the expansion. With `r='outer[inner[$k]]'`, an empty associative key produces a diagnostic, leaves `outer` untouched and allows the next command to run. GNU Bash 5.3.20 reports the invalid key and also writes `outer[0]=1`. Tonari requires a successfully evaluated index before creating an element. 添字の内部にある参照が失敗したときは外側の配列を更新せず、次のコマンドを実行する。[Regression test](../tests/shell.py)
+
 ## Local namerefs that name themselves / 自分を指すローカル名前参照
 
 In GNU Bash 5.3.20, a function declaring `local -n r=r` succeeds with a warning. If its caller has a local `r` and a global `r` also exists, assigning through the reference changes the global while the caller still sees its local value. Tonari rejects the self-reference with status 1. A caller can detect the failed declaration before an assignment writes outside the enclosing scope. The regression uses global and local sentinels to check both outcomes in each shell. [Regression test](../tests/shell.py)
