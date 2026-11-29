@@ -89,7 +89,6 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
         *h = Entries {
             lines: super::LocalLines {
                 revision,
-                changed_rows: revision,
                 ..Default::default()
             },
             edited_in_memory: true,

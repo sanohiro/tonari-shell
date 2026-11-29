@@ -496,28 +496,7 @@ struct RecordState {
 struct LocalLines {
     rows: HistoryWindow<String>,
     revision: u64,
-    changed_rows: u64,
-    loaded_journal: u64,
     hint: std::cell::RefCell<PrefixHint>,
-}
-
-impl LocalLines {
-    fn changed(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
-        self.hint.get_mut().query.clear();
-    }
-
-    fn push(&mut self, line: String) {
-        self.changed();
-        self.rows.push(line);
-    }
-
-    fn prepend_journal(&mut self, older: Vec<String>) {
-        self.changed();
-        // These commands were already searchable in the journal.
-        self.loaded_journal = self.revision;
-        self.rows.prepend(older);
-    }
 }
 
 impl std::ops::Deref for LocalLines {
@@ -530,8 +509,8 @@ impl std::ops::Deref for LocalLines {
 
 impl std::ops::DerefMut for LocalLines {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.changed();
-        self.changed_rows = self.revision;
+        self.revision = self.revision.wrapping_add(1);
+        self.hint.get_mut().query.clear();
         &mut self.rows
     }
 }
@@ -622,7 +601,7 @@ impl InitialJournal {
         let h = session.history_mut();
         let n = older.len();
         h.erase_counts = None;
-        h.lines.prepend_journal(older);
+        h.lines.prepend(older);
         h.current = h.current.map(|index| index + n);
         h.timestamps.prepend(timestamps);
         h.state.prepend(vec![RecordState::default(); n]);
@@ -661,15 +640,6 @@ impl Session {
     }
     pub(crate) fn history_revision(&self) -> u64 {
         self.history.as_deref().map_or(0, |h| h.lines.revision)
-    }
-
-    pub(crate) fn history_appends_since(&self, revision: u64, local: bool) -> Option<usize> {
-        let lines = &self.history.as_deref()?.lines;
-        let loaded = lines.loaded_journal > revision;
-        if lines.changed_rows > revision || loaded && local {
-            return None;
-        }
-        usize::try_from(lines.revision.checked_sub(revision)? - u64::from(loaded)).ok()
     }
 
     fn history_mut(&mut self) -> &mut Entries {
@@ -1033,16 +1003,44 @@ fn encoded_fragment(needle: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+type CommandLookup<'a> = dyn FnMut(&str, &mut Occurrence<'_>) -> Result<Option<String>, ()> + 'a;
+
+// Relocation uses the same traversal as Ctrl-R so the next repeat starts at
+// the right occurrence even when local and journal commands are interleaved.
+enum Occurrence<'a> {
+    Nth(usize),
+    Selected(&'a str, &'a mut usize),
+}
+
+impl Occurrence<'_> {
+    fn take(&mut self, line: &str) -> bool {
+        match self {
+            Self::Nth(0) => true,
+            Self::Nth(skip) => {
+                *skip -= 1;
+                false
+            }
+            Self::Selected(selected, rank) => {
+                if line == *selected {
+                    return true;
+                }
+                **rank += 1;
+                false
+            }
+        }
+    }
+}
+
 fn journal_matcher<'a>(
     needle: &'a str,
     prefix: bool,
     raw: &'a str,
-) -> impl Fn(&[u8], &mut usize) -> Option<String> + 'a {
+) -> impl Fn(&[u8], &mut Occurrence<'_>) -> Option<String> + 'a {
     let at_start = prefix && !needle.contains(['\t', '\r']);
     let non_ascii = raw.bytes().find(|b| !b.is_ascii());
     let finder = memchr::memmem::Finder::new(raw.as_bytes());
     let reverse = memchr::memmem::FinderRev::new(raw.as_bytes());
-    move |rows: &[u8], skip: &mut usize| {
+    move |rows: &[u8], occurrence: &mut Occurrence<'_>| {
         let raw = finder.needle();
         // Only candidate blocks need record parsing and UTF-8 validation.
         if non_ascii.is_none_or(|b| memchr::memchr(b, rows).is_some())
@@ -1073,11 +1071,9 @@ fn journal_matcher<'a>(
                     } else {
                         command.contains(needle)
                     }
+                    && occurrence.take(&command)
                 {
-                    if *skip == 0 {
-                        return Some(command);
-                    }
-                    *skip -= 1;
+                    return Some(command);
                 }
             }
         }
@@ -1098,7 +1094,7 @@ impl JournalSearch<'_> {
         range: std::ops::Range<u64>,
         needle: &str,
         prefix: bool,
-        skip: &mut usize,
+        occurrence: &mut Occurrence<'_>,
     ) -> Result<Option<String>, ()> {
         const BLOCK: usize = 240 * 1024;
         let encoded = encoded_fragment(needle);
@@ -1133,7 +1129,7 @@ impl JournalSearch<'_> {
             }
             width = BLOCK as u64;
             let rows = &buf[boundary..];
-            if possible && let Some(hit) = matches(rows, skip) {
+            if possible && let Some(hit) = matches(rows, occurrence) {
                 return Ok(Some(hit));
             }
             end = start + boundary as u64;
@@ -1385,7 +1381,7 @@ impl History {
         session: &Session,
         needle: &str,
         prefix: bool,
-        mut skip: usize,
+        occurrence: &mut Occurrence<'_>,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
         let path = recall_file(session).ok_or(())?;
@@ -1399,7 +1395,7 @@ impl History {
             buffer: &mut self.search_buffer,
             waiting,
         }
-        .find(0..self.tail_start, needle, prefix, &mut skip)
+        .find(0..self.tail_start, needle, prefix, occurrence)
     }
 
     pub fn older_suggestion<'a>(
@@ -1441,7 +1437,9 @@ impl History {
             }
         }
         if !reusable || self.older_prefix.is_empty() {
-            if let Ok(result) = self.older_match(session, prefix, true, 0, waiting) {
+            if let Ok(result) =
+                self.older_match(session, prefix, true, &mut Occurrence::Nth(0), waiting)
+            {
                 self.older_match = result;
                 self.older_prefix.clear();
                 self.older_prefix.push_str(prefix);
@@ -1461,8 +1459,21 @@ impl History {
         session: &Session,
         view: &mut View,
         queries: &[SearchQuery],
+        mut selected: Option<(&str, &mut usize)>,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
+        let mut choose = |find: &mut CommandLookup<'_>| {
+            if let Some((line, rank)) = &mut selected {
+                **rank = 0;
+                let Some(query) = queries.first() else {
+                    return Ok(None);
+                };
+                return find(&query.text, &mut Occurrence::Selected(line, rank));
+            }
+            Self::best_match(queries, &mut |needle, skip| {
+                find(needle, &mut Occurrence::Nth(skip))
+            })
+        };
         if let Some(entries) = session.history.as_deref().filter(|h| h.memory_only > 0)
             && let Some((file, meta)) =
                 recall_file(session).and_then(|path| open_journal(&path).ok())
@@ -1475,7 +1486,7 @@ impl History {
                 buffer: &mut self.search_buffer,
                 waiting,
             };
-            return Self::best_match(queries, &mut |needle, mut skip| {
+            return choose(&mut |needle, occurrence| {
                 let mut end = end;
                 for (lines, states) in entries.lines.rchunks(1024).zip(entries.state.rchunks(1024))
                 {
@@ -1494,22 +1505,21 @@ impl History {
                             .filter(|p| p.identity == identity && p.end <= end)
                             .map_or(0, |p| p.end);
                         if pos < end
-                            && let Some(hit) = journal.find(pos..end, needle, false, &mut skip)?
+                            && let Some(hit) = journal.find(pos..end, needle, false, occurrence)?
                         {
                             return Ok(Some(hit));
                         }
                         end = pos;
-                        if skip == 0 {
+                        if occurrence.take(line) {
                             return Ok(Some(line.clone()));
                         }
-                        skip -= 1;
                     }
                 }
-                journal.find(0..end, needle, false, &mut skip)
+                journal.find(0..end, needle, false, occurrence)
             });
         }
         if let Some((bytes, pages)) = self.window.complete(session) {
-            let result = Self::best_match(queries, &mut |needle, mut skip| {
+            let result = choose(&mut |needle, occurrence| {
                 let encoded = encoded_fragment(needle);
                 let matches = journal_matcher(needle, false, &encoded);
                 let unicode = !encoded.is_ascii();
@@ -1526,7 +1536,7 @@ impl History {
                     };
                     if (!unicode
                         || pages[start / window::PAGE..=(end - 1) / window::PAGE].contains(&true))
-                        && let Some(hit) = matches(&bytes[start..end], &mut skip)
+                        && let Some(hit) = matches(&bytes[start..end], occurrence)
                     {
                         return Ok(Some(hit));
                     }
@@ -1543,11 +1553,11 @@ impl History {
             if !self.shared.ends.is_empty() {
                 // Refinements can all miss. Keep the raw reverse search available
                 // for their shorter prefixes instead of decoding the entire journal.
-                let result = Self::best_match(queries, &mut |query, mut skip| {
-                    if let Some(hit) = self.search_query(&[], query, &mut skip, waiting)? {
+                let result = choose(&mut |query, occurrence| {
+                    if let Some(hit) = self.search_query(&[], query, occurrence, waiting)? {
                         return Ok(Some(hit.to_owned()));
                     }
-                    self.older_match(session, query, false, skip, waiting)
+                    self.older_match(session, query, false, occurrence, waiting)
                 });
                 if result.is_ok() || waiting() {
                     return result;
@@ -1557,9 +1567,9 @@ impl History {
                 return Err(());
             }
         }
-        Self::best_match(queries, &mut |query, mut skip| {
+        choose(&mut |query, occurrence| {
             Ok(self
-                .search_query(session.history_lines(), query, &mut skip, waiting)?
+                .search_query(session.history_lines(), query, occurrence, waiting)?
                 .map(str::to_owned))
         })
     }
@@ -1613,7 +1623,7 @@ impl History {
         &'a self,
         local: &'a [String],
         query: &str,
-        remaining: &mut usize,
+        occurrence: &mut Occurrence<'_>,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<&'a str>, ()> {
         let use_local = self.shared.ends.is_empty();
@@ -1633,11 +1643,8 @@ impl History {
                 } else {
                     self.shared.get(index)
                 };
-                if value.contains(query) {
-                    if *remaining == 0 {
-                        return Ok(Some(value));
-                    }
-                    *remaining -= 1;
+                if value.contains(query) && occurrence.take(value) {
+                    return Ok(Some(value));
                 }
             }
             end = start;
@@ -1930,7 +1937,9 @@ mod tests {
         history.prepare_search(&session, &|| false);
         let mut search = |query, prefix, skip| {
             history
-                .older_match(&session, query, prefix, skip, &|| false)
+                .older_match(&session, query, prefix, &mut Occurrence::Nth(skip), &|| {
+                    false
+                })
                 .unwrap()
         };
         assert_eq!(search("hit", false, 0).as_deref(), Some("cmd hit hit\n雪"));
@@ -1972,6 +1981,7 @@ mod tests {
                     shortest: text.len(),
                     atomic: Vec::new(),
                 }],
+                None,
                 &|| false,
             )
             .unwrap()

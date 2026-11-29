@@ -7155,7 +7155,12 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
             (b"history -s ': unrelated'", b"", b": abc-first"),
             (b"history -s ': abc-new'", b"", b": abc-first"),
             (b"history -s ': abc-new'", b"\x12", b": abc-oldest"),
+            (b"history -d 1", b"", b": abc-first"),
+            (b"history -d 3", b"", b": abc-first"),
+            (b"history -d 3", b"\x12", b": abc-oldest"),
             (b"history -d 2", b"", b": abc-second"),
+            (b"HISTSIZE=3; history -s ': abc-new'", b"", b": abc-first"),
+            (b"HISTSIZE=2; history -s ': abc-new'", b"", b": abc-new"),
         ]:
             with self.subTest(handler=handler, next_key=next_key):
                 pid, fd = self.terminal_session(editing=True, with_pid=True)
@@ -7174,11 +7179,32 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
                 os.write(fd, next_key + b"\x05\x14")
                 self.read_until(fd, b"DRAFT<" + expected + b">\r\n")
 
+    def test_forward_search_keeps_a_selected_row_moved_before_its_origin(self):
+        pid, fd = self.terminal_session(editing=True, with_pid=True)
+        os.write(fd, b"""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }; bind -x '"\\C-t":snap'; """
+                 + b"""bind '"\\C-g":forward-search-history'; unset HISTFILE; """
+                 + b"""trap 'history -d 1-2; echo done' USR1; history -c; """
+                 + b"history -s ': abc-A'; history -s ': abc-B'; "
+                 + b"history -s ': abc-C'; history -s ': abc-D'; echo rea''dy\r")
+        self.read_until(fd, b"ready\r\n\x1b[?2004h")
+        os.write(fd, b"\x12abc")
+        self.read_until(fd, b"abc': : abc-D")
+        os.write(fd, b"\x12\x12")
+        self.read_until(fd, b"abc': : abc-B")
+        os.write(fd, b"\x07\x07")
+        self.read_until(fd, b"abc': : abc-C")
+        os.kill(pid, signal.SIGUSR1)
+        self.read_until(fd, b"done\r\n\x1b[?2004h")
+        os.write(fd, b"\x07\x05\x14")
+        self.read_until(fd, b"DRAFT<: abc-D>\r\n")
+
     def test_explicit_journal_search_survives_loading_and_appending_history(self):
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
-        # The first history builtin materializes the rows already searched in the journal.
-        journal.write_text("".join(f"1\t1\t0\t/tmp\t: abc-{row}\n" for row in ("oldest", "first", "second")))
+        # Loading the local window leaves these older matches searchable only in the journal.
+        journal.write_text("".join(f"1\t1\t0\t/tmp\t: abc-{row}\n" for row in ("oldest", "first", "second"))
+                           + "1\t1\t0\t/tmp\t: padding\n" * 20)
+        self.env["HISTSIZE"] = "7"
         (self.cwd / "setup").write_text("""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }
 bind -x '"\\C-t":snap'
 change_history(){ history -s ': abc-new'; echo changed; }
