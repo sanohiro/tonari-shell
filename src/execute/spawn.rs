@@ -280,7 +280,7 @@ impl External {
                 None => unsafe { std::env::remove_var(name) },
             }
         }
-        let argv = [
+        let mut argv = [
             OsString::from("tonari"),
             OsString::from("--"),
             OsStr::from_bytes(path.to_bytes()).into(),
@@ -294,7 +294,7 @@ impl External {
         // A dedicated externals-only stage adds an implementation fork. The
         // script observes the caller's shell scope, as in ordinary ENOEXEC.
         let depth = session.subshell_depth.saturating_sub(u32::from(orphaned));
-        let status = crate::invoke(argv, Some((session, depth)));
+        let status = crate::invoke(&mut argv, Some((session, depth)));
         let _ = std::io::stdout().flush();
         unsafe { libc::_exit(i32::from(status)) }
     }

@@ -124,7 +124,7 @@ fn read_all(
     options: &Options<'_>,
     here: Option<&[u8]>,
     signals: Option<&crate::traps::Traps>,
-    store: impl FnMut(&str),
+    store: &mut dyn FnMut(&str),
 ) -> io::Result<()> {
     if let Some(mut bytes) = here {
         return records(&mut bytes, options, store);
@@ -151,7 +151,7 @@ fn read_all(
 fn records(
     reader: &mut dyn BufRead,
     options: &Options<'_>,
-    mut store: impl FnMut(&str),
+    store: &mut dyn FnMut(&str),
 ) -> io::Result<()> {
     let mut pending = Vec::new();
     let mut skip = options.skip;
@@ -298,7 +298,7 @@ pub(super) fn run_parsed(
             var.array_assigned = true;
             let elements = var.make_array();
             let mut index = origin;
-            let result = read_all(&options, here, signals, |line| {
+            let result = read_all(&options, here, signals, &mut |line| {
                 elements.insert(index, session.convert_case(line.to_owned(), letter_case));
                 index += 1;
             });
@@ -306,7 +306,7 @@ pub(super) fn run_parsed(
             result
         } else {
             let mut lines = Records::default();
-            let result = read_all(&options, here, signals, |line| {
+            let result = read_all(&options, here, signals, &mut |line| {
                 if letter_case.is_some() {
                     lines.push(&session.convert_case(line.to_owned(), letter_case));
                 } else {
