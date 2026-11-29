@@ -1034,9 +1034,9 @@ pub fn line(
             session.editor_queue = std::mem::take(&mut keys.queued);
             return Ok(Input::End);
         };
-        let offered = correction.take();
         // Ordinary committed text can bypass key-sequence and editing-action dispatch.
         if search.is_none() && unbound_text(first, session) {
+            correction = None;
             edit.killing = false;
             edit.yank = None;
             edit.last_argument = None;
@@ -1064,7 +1064,7 @@ pub fn line(
                 continue;
             })
         };
-        if let Some(line) = offered
+        if let Some(line) = correction.take()
             && right_arrow
             && matches!(binding, Binding::Edit(Action::Forward))
         {

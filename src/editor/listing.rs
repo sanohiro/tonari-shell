@@ -19,19 +19,19 @@ impl Styles {
             marks: !session.bindings.hide_stats,
         };
         let term = session.scalar_setting("TERM").unwrap_or_default();
+        let term = term.trim_start_matches("screen.");
         if session.bindings.no_colored_stats
             || session
                 .scalar_setting("NO_COLOR")
                 .is_some_and(|s| !s.is_empty())
             || session.scalar_setting("CLICOLOR").as_deref() == Some("0")
-            || matches!(term.as_ref(), "" | "dumb" | "xterm-r6" | "vt100" | "vt220")
+            || matches!(term, "" | "dumb" | "xterm-r6" | "vt100" | "vt220")
             || term.ends_with("-mono")
             || term.ends_with("-m")
             || !(term.contains("color")
                 || term.ends_with("-direct")
-                || term.starts_with("screen.")
                 || matches!(
-                    term.as_ref(),
+                    term,
                     "xterm"
                         | "xterm-kitty"
                         | "screen"

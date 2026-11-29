@@ -857,16 +857,28 @@ fn ordinary(
         return None;
     }
     let dirs = matches!(command, Some("cd" | "pushd")) && !files_only;
+    let history = || {
+        let mut kinds = Vec::new();
+        let names = crate::history::arguments::candidates(
+            session,
+            &context.words,
+            context.current,
+            dirs,
+            list.then_some(&mut kinds),
+        );
+        let (mut common, names) = alternatives(names, prefix)?;
+        if list {
+            common.origins = Origins::Ranked(kinds);
+        }
+        Some((common, names))
+    };
     if prefix.is_empty()
         && !files_only
         && context.current > 1
         && context.words[context.current - 1].starts_with('-')
+        && let Some(result) = history()
     {
-        let names =
-            crate::history::arguments::candidates(session, &context.words, context.current, dirs);
-        if !names.is_empty() {
-            return alternatives(names, prefix);
-        }
+        return Some(result);
     }
     let default_source = if files_only {
         Source::Files
@@ -920,15 +932,7 @@ fn ordinary(
             if files_only || first || prefix.is_empty() {
                 return None;
             }
-            alternatives(
-                crate::history::arguments::candidates(
-                    session,
-                    &context.words,
-                    context.current,
-                    dirs,
-                ),
-                prefix,
-            )
+            history()
         })
 }
 

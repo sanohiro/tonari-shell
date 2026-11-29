@@ -48,12 +48,12 @@ def measure(shell, home, mode):
             times["picker first page"], out = elapsed(t, marker)
             if mode == "candidate" and b"files/probe-00000*" not in out:
                 raise ValueError(out)
-        else:
-            # GNU Readline's possible-completions displays the entire list.
-            t = start(b"\x1b?")
-            times["static full list"], out = elapsed(t, b"probe-04095")
-            if b"probe-00000*" not in out:
-                raise ValueError("Bash visible-stats witness missing")
+            os.write(fd, b"\x07")
+            read_until(fd, PROMPT + b": files/probe-")
+        t = start(b"\x1b?")
+        times["static full list"], out = elapsed(t, b"probe-04095")
+        if mode != "base" and b"probe-00000*" not in out:
+            raise ValueError("visible-stats witness missing")
     return times
 
 

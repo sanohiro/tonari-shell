@@ -7521,7 +7521,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
     def test_command_correction_with_job_notice_and_trap(self):
         self.env["PATH"] = str(self.cwd)
         pid, fd = self.terminal_session(editing=True, with_pid=True)
-        os.write(fd, b"set -bm; sample(){ echo yes >>ran; }; trap 'unset -f sample; echo changed' USR1\r")
+        os.write(fd, b"bind 'set keyseq-timeout 4000'; set -bm; sample(){ echo yes >>ran; }; trap 'unset -f sample; echo changed' USR1\r")
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"/bin/sleep 0.30 &\r")
         self.read_until(fd, b"\x1b[?2004h")
@@ -7530,10 +7530,14 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         out = self.read_until(fd, b"Done")
         if b"\x1b[2msample" not in out.split(b"Done", 1)[1]:
             self.read_until(fd, b"\x1b[2msample")
+        # A trap may run while the editor waits for the final byte of Right.
+        os.write(fd, b"\x1b[")
+        time.sleep(.02)
         os.kill(pid, signal.SIGUSR1)
-        self.read_until(fd, b"changed\r\n")
-        time.sleep(.03)
-        os.write(fd, b"\x1b[C\r")
+        data = self.read_until(fd, b"changed\r\n")
+        if PROMPT not in data.split(b"changed\r\n", 1)[1]:
+            self.read_until(fd, PROMPT)
+        os.write(fd, b"C\r")
         out = self.read_until(fd, b"\x1b[?2004h")
         self.assertNotIn(b"sample: command not found", out)
         self.assertFalse((self.cwd / "ran").exists())
@@ -7558,16 +7562,38 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         data = listing(b"glob p-", b"p-run*")
         self.assertIn(b"p-dir/  p-file  p-run*", data)
         configure(b":")
-        os.write(fd, b"cmds ./p-\x1b?@")
-        data = self.read_until(fd, b"@")
+        os.write(fd, b"cmds ./p-\x1b?")
+        data = self.read_until(fd, b"./p-dir/")
+        if b"./p-run*" not in data:
+            data += self.read_until(fd, b"./p-run*")
         self.assertIn(b"./p-dir/", data)
         self.assertIn(b"./p-run*", data)
         configure(b"unset NO_COLOR; TERM=ansi-mono; LS_COLORS=di=35:ex=36")
         data = listing(b": p-", b"p-dir/  p-file  p-run*")
         self.assertNotIn(b"\x1b[35m", data)
+        configure(b"TERM=screen.xterm-r6")
+        listing(b": p-", b"p-dir/  p-file  p-run*")
         configure(b"TERM=vte")
         data = listing(b": p-", b"p-run*\x1b[0m")
         self.assertIn(b"\x1b[35mp-dir/", data)
+
+    def test_completion_display_for_learned_paths(self):
+        folder = self.cwd / "project"
+        folder.mkdir()
+        exe = folder / "learn-tool"
+        exe.touch()
+        exe.chmod(0o755)
+        (folder / "learn-data").mkdir()
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        journal.write_text(f"1\t1\t0\t{self.cwd}\t: project/learn-data\n"
+                           f"1\t1\t0\t{self.cwd}\t: project/learn-tool\n")
+        self.env["LS_COLORS"] = "di=35:ex=36"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b": learn-\x1b?")
+        output = self.read_until(fd, b"\x1b[35mproject/learn-data/")
+        if b"\x1b[36mproject/learn-tool*" not in output:
+            self.read_until(fd, b"\x1b[36mproject/learn-tool*")
 
     def test_completion_display_marks_colors_and_raw_choice(self):
         (self.cwd / "mark-dir").mkdir()

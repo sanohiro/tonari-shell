@@ -17,6 +17,7 @@ pub(crate) enum Origins {
     Words,
     Uniform(Origin),
     CommandsWithDirectory(String),
+    Ranked(Vec<Origin>),
     Mixed(Box<foldhash::HashMap<String, Origin>>),
 }
 
@@ -33,6 +34,7 @@ impl Completion {
         let word = &self.choices[index];
         let origin = match &self.origins {
             Origins::Words => Origin::Word,
+            Origins::Ranked(kinds) => kinds[index],
             Origins::CommandsWithDirectory(dir) => {
                 if word == dir {
                     Origin::Directory
