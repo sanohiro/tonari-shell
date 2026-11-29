@@ -1,5 +1,25 @@
 # Startup and execution / 起動と実行性能
 
+<a id="mapfile-destinations"></a>
+
+## Mapfile callbacks and directory stack writes / mapfile の書き込み先
+
+Apple M1, macOS 27.2.1, November 29, 2026. Times are median milliseconds from process start to exit for 12 samples per executable after one warmup, rotating order in an isolated C locale. Tonari used its distribution release profile. The first correct implementation of `mapfile -O` committed the temporary indexed array through the directory stack setter. The tuned bulk reader retained only rows corresponding to existing stack slots. With one saved directory and 32,000 rows this reduced the number of retained paths to one per call.
+
+| Operation | 38b7192 | First correct | Tuned | Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| Final ordinary `mapfile -t a < rows`, two rows | 3.889 | 3.950 | 3.771 | 8.554 |
+| 500 reads of two rows, callback retargets existing nameref | 13.643 | 13.687 | 13.504 | 23.259 |
+| One `mapfile -O1 -t DIRSTACK`, 32,000 rows | 5.201 | 5.231 | 4.251 | 10.236 |
+| Same 32,000 rows, 100 reads in one shell | 104.807 | 266.907 | 37.741 | 133.512 |
+| 1,000 bounded one-row directory stack updates | 17.632 | 17.622 | 17.556 | 26.412 |
+| 1,000 / 2,000 / 4,000 one-row appends to `declare -au a` | 6.333 / 8.557 / 13.033 | 6.072 / 8.559 / 13.040 | 6.254 / 8.383 / 12.947 | 16.413 / 24.009 / 39.071 |
+| 1,000 pairs of bulk reads alternating two `GLOBIGNORE` patterns | 9.914 | 9.957 | 10.039 | 24.558 |
+
+The base missed the callback retarget and the bulk directory stack update. The bounded base updated the stack but exposed a stale variable listing. The base, first correct directory stack version and Bash retained the prior filter between the two bulk GLOBIGNORE assignments. The tuned version applied both changes. For the 100 bulk reads, the first correct version ranged from 264.793 to 270.246 ms, the tuned version from 37.200 to 38.550 ms and Bash from 132.728 to 134.457 ms. The 1,000 bounded reads took 0.665 of Bash time on this machine. Ordinary attributed appends already took ownership of the existing array before inserting. Counting those writes and varying the number of calls confirmed linear growth. Reproduce with `python3 tests/review_r3_state.py CANDIDATE BASH --before BASE --runs 12`. The signed base and tuned executables measured 1,982,048 and 1,982,080 bytes. Their Mach-O machine code measured 1,781,928 and 1,786,364 bytes. The tuned executable also includes the final redirection restoration change. [State and timing driver](../tests/review_r3_state.py)
+
+M1 実機で各12回の中央値を計測した。保存先が1箇所のとき、32,000行を100回読み込む時間は、一時配列を反映する初回修正版の266.907 msから37.741 msになった。全行を検証し、スタックに入る行だけを保持する。通常の大文字属性付き配列への1行追記は、修正前から既存の配列を再利用している。
+
 ## Distribution builds after PR 62 / PR 62 以降の配布ビルド
 
 The signed M1 distribution shrank from 2,162,816 to 1,982,048 bytes. The static Linux x86-64 release shrank from 2,856,888 to 2,648,952 bytes on AMD EPYC. Reusing the saved M1 profile reproduced the measured binary byte for byte. The report includes all section sizes, visible-input controls, first prompt, short and long pathname prefixes and the numeric-array regression. [Size and latency](distribution-size.md#shipping-build-measured-against-pr-62)

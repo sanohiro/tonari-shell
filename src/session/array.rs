@@ -916,7 +916,12 @@ impl Session {
                 *v = self.convert_case(std::mem::take(v), Some(upper));
             }
         }
-        self.store_elements(name, Elements::Dense(values), false);
+        self.replace_input_elements(name, Elements::Dense(values));
+    }
+
+    pub(super) fn replace_input_elements(&mut self, name: &str, values: Elements) {
+        self.store_elements(name, values, false);
+        self.refresh_binding_setting(name);
     }
 
     pub(crate) fn assign_expanded_array(
@@ -1394,6 +1399,7 @@ impl Session {
         if self.protected_array(name) || self.readonly(name) {
             return;
         }
+        let value = self.convert_case(value, self.variables.get(name).and_then(|v| v.letter_case));
         if self.live_dirstack(name) {
             if index > 0
                 && let Some(i) = self.dir_stack.len().checked_sub(index as usize)
@@ -1408,7 +1414,6 @@ impl Session {
             self.variables
                 .insert(name.into(), Variable::scalar(inherited, exported));
         }
-        let value = self.convert_case(value, self.variables[name].letter_case);
         let var = self.variables.value_mut(name, false).unwrap();
         var.declared = true;
         var.array_assigned = true;

@@ -1,5 +1,15 @@
 # Engineering notes / 開発知見
 
+## Live mapfile destinations / mapfile の代入先
+
+November 29, 2026. GNU Bash 5.3.20 looks up the original array operand again after a callback. With `declare -n r=a`, a callback that runs `declare -gn r=b` sends that record to `b`. Records written before the callback stay in `a`. For `DIRSTACK`, each writable index refers to an existing directory saved by `pushd`. Check both the variable and `dirs -p`, including after a bounded read and after unsetting the special binding. The bulk reader validates all records and retains only paths with existing slots. A partial input error still commits those paths. [State regressions](../tests/review_r3_state.py) · [Native measurements](benchmarks.md#mapfile-destinations)
+
+2026年11月29日。コールバックが名前参照を書き換えた場合は、元の引数名から代入先を引き直す。すでに書いた要素は以前の配列に残る。`DIRSTACK` の変更は変数の表示と `dirs -p` の両方で確認する。一括読み込みでは、スタックに存在する位置の入力だけを保持する。範囲外の行も検証し、不正な UTF-8 で終了した場合は、それまでに読み込んだ有効な位置を更新する。
+
+Input builtins commit changes to the visible binding. A bulk replacement or promotion to an indexed array must refresh settings derived from it. Clearing the old array before the first callback matters when the callback itself expands filenames. The test starts with an active `GLOBIGNORE` and observes the matches both inside the callback and after the next record. [State regressions](../tests/review_r3_state.py)
+
+変数から決まるシェルの設定は、入力組み込みが配列を置き換えたときやスカラーを配列に変えたときにも更新する。コールバックの中でファイル名展開を行うと、以前のパターンがいつ消え、新しい添字0がいつ有効になったかを確認できる。
+
 ## Reducing generated code / 生成される機械語を減らす
 
 When comparing Darwin pathnames, pass the active locale to each sort worker. A directory prefix shared by all matches can be expensive to collate repeatedly. Sorting suffixes gives an initial permutation. Checking adjacent **full** paths under the original locale comparator preserves argument order even in locales with contractions. Only an inversion requires a second sort. Compare the complete NUL-delimited output against Bash with bare filenames, single and multiple directories, and accented, Japanese and emoji names. [Release measurements](distribution-size.md)

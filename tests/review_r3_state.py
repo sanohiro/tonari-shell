@@ -33,6 +33,40 @@ CASES = {
     "mapfile-import": 'mapfile -t -O 1 IMPORTED < rows; declare -p IMPORTED',
     "mapfile-limit-import": 'mapfile -t -O 1 -n 1 IMPORTED < rows; declare -p IMPORTED',
     "mapfile-callback": 'cb(){ unset dest; declare -gn dest=other; }; mapfile -t -c 1 -C cb dest < rows; declare -p dest other',
+    "mapfile-retarget": """
+        for cmd in mapfile readarray; do
+            a=(old); b=(keep keep keep); declare -n r=a
+            cb(){ declare -gn r=b; }
+            if [[ $cmd == mapfile ]]; then quantum=1; else quantum=2; fi
+            $cmd -t -c "$quantum" -C cb r < rows; echo "$?"
+            declare -p r a b
+            unset -n r
+        done""",
+    "mapfile-retarget-readonly": """
+        a=(old); readonly -a b=(keep); declare -n r=a
+        cb(){ declare -gn r=b; }
+        { mapfile -t -c1 -C cb r; echo "$?"; read -r next; echo "$next"; } < rows
+        declare -p r a b""",
+    "mapfile-dirstack": """
+        fixture=$PWD/rows
+        for mode in plain origin bounded callback; do (
+            cd /; pushd -n /saved >/dev/null
+            case $mode in plain) opts=();; origin) opts=(-O 1);;
+                bounded) opts=(-O 1 -n 2);; callback) opts=(-O 1 -c1 -C inspect);; esac
+            inspect(){ dirs +1; }
+            declare -au DIRSTACK
+            mapfile -t "${opts[@]}" DIRSTACK < "$fixture"; echo "$?"
+            dirs -p; declare -p DIRSTACK
+        ); done""",
+    "mapfile-dirstack-bindings": """
+        fixture=$PWD/rows
+        for mode in readonly ordinary; do (
+            cd /; pushd -n /saved >/dev/null
+            if [[ $mode == readonly ]]; then readonly -a DIRSTACK; else unset DIRSTACK; fi
+            declare -n r=DIRSTACK
+            { mapfile -t -O 1 r; echo "$?"; read -r next; echo "$?:$next"; } < "$fixture"
+            dirs -p; declare -p DIRSTACK
+        ); done""",
     "readonly": 'readonly v=OK; declare -u v 2>/dev/null; echo "$?"; declare -p v',
     "function-attributes": 'f(){ :; }; g(){ :; }; declare -fxr f; declare -Fx; declare -Fr; declare -pF f g',
     "local-arrays": 'f(){ local x=old; local -a x; local y=old; local -A y; declare -p x y; };f',
@@ -202,6 +236,42 @@ def main():
                 continue
             assert (result.returncode, result.stdout) == (reference.returncode, reference.stdout), (
                 name, reference.stdout, result.stdout, result.stderr)
+        # A callback may install a keyed array. Preserve the newly declared keys.
+        assoc = execute(current, """cb(){ unset a; declare -gA a=([key]=keep); }
+            { mapfile -t -c1 -C cb a; echo "$?"; read -r next; echo "$next"; } < rows
+            echo "${a[key]}:${#a[@]}" """)
+        assert (assoc.returncode, assoc.stdout) == (0, b"1\nnext\nkeep:1\n"), assoc
+        assert b"not an indexed array" in assoc.stderr, assoc
+        # set and dirs should report the same saved directory immediately after mapfile.
+        stack = execute(current, """cd /; pushd -n saved >/dev/null
+            mapfile -O1 -t DIRSTACK <<< row; set | grep '^DIRSTACK='; dirs +1""")
+        assert (stack.returncode, stack.stdout) == (0, b'DIRSTACK=([0]="/" [1]="row")\nrow\n'), stack
+        (root / "bad-rows").write_bytes(b"updated\nunused\n\xff\n")
+        prefix = execute(current, """pushd -n saved >/dev/null
+            mapfile -O1 -t DIRSTACK < bad-rows; echo "$?"; dirs +1""")
+        assert (prefix.returncode, prefix.stdout) == (0, b"1\nupdated\n"), prefix
+        assert b"expected UTF-8 input" in prefix.stderr, prefix
+        for command in ("mapfile -t", "mapfile -tn1", "mapfile -t -O0",
+                        "mapfile -t -O0 -n1", "read -ra"):
+            filtered = execute(current, f"""cd patterns; GLOBIGNORE=('*.o')
+                {command} GLOBIGNORE <<< '*.h'; echo *
+                {command} GLOBIGNORE </dev/null; echo *""")
+            after_empty = b".config main.c main.o" if "-O0" in command else b"main.c main.h main.o"
+            assert (filtered.returncode, filtered.stdout.splitlines()) == (
+                0, [b".config main.c main.o", after_empty]), (command, filtered)
+        for options in ("", "-n1", "-O1", "-O1 -n1"):
+            settings = execute(current, f"""set +o posix; unset IGNOREEOF; BASH_COMPAT=4.2
+                mapfile {options} POSIXLY_CORRECT </dev/null; shopt -po posix
+                mapfile {options} IGNOREEOF </dev/null; shopt -po ignoreeof
+                mapfile {options} BASH_COMPAT </dev/null; shopt -p compat42""")
+            assert settings.stdout.splitlines() == [
+                b"set -o posix", b"set -o ignoreeof", b"shopt -u compat42",
+            ], (options, settings)
+        callback_glob = execute(current, """cd patterns; GLOBIGNORE=('*.o'); seen(){ echo *; }
+            mapfile -t -c1 -C seen GLOBIGNORE <<< $'*.h\\nunused'; echo *""")
+        assert callback_glob.stdout.splitlines() == [
+            b"main.c main.h main.o", b".config main.c main.o", b".config main.c main.o",
+        ], callback_glob
         # Removing the filter through a reference must also expose the file.
         # GNU Bash 5.3.20 leaves the old pattern active after clearing index zero.
         indirect = execute(current, """cd patterns; GLOBIGNORE=('*.o')
@@ -274,18 +344,47 @@ def main():
         print(f"{len(CASES)} state cases and three PTY reads passed")
         if args.before:
             shells = (args.before.resolve(), current, bash)
-            def measure(label, n, source, expected):
+            def measure(label, n, source, expected, previous=None):
                 times = {shell: [] for shell in shells}
                 for run in range(args.runs + 1):
                     for shell in shells[run % 3:] + shells[:run % 3]:
                         start = time.perf_counter_ns()
                         result = execute(shell, source)
                         elapsed = (time.perf_counter_ns() - start) / 1e6
-                        assert result.returncode == 0 and result.stdout == expected, (label, shell, result)
+                        valid = (expected, previous) if shell == shells[0] else (expected,)
+                        assert result.returncode == 0 and result.stdout in valid, (label, shell, result)
                         if run:
                             times[shell].append(elapsed)
                 print(label, n, *(f"{statistics.median(times[s]):.3f}" for s in shells), flush=True)
 
+            for n in (1000, 2000, 4000):
+                measure("mapfile-upper-origin", n,
+                        f'declare -au a; for ((i=0;i<{n};i++)); do mapfile -t -O "$i" a <<< row; done; '
+                        'echo "${#a[@]}:${a[0]}:${a[-1]}"', f"{n}:ROW:ROW\n".encode())
+            measure("mapfile-callback-nameref", 500,
+                    'cb(){ declare -gn r=b; }; for ((i=0;i<500;i++)); do '
+                    'declare -n r=a; mapfile -t -c1 -C cb r < rows; done; '
+                    'echo "${#a[@]}:${b[*]}"', b"0:one two next\n", b"2:\n")
+            n = 32000
+            (root / "many-rows").write_text("word\n" * n)
+            for count in (1, 100):
+                load = "mapfile -O1 -t DIRSTACK < many-rows"
+                if count > 1:
+                    load = f"for ((i=0;i<{count};i++)); do {load}; done"
+                measure("mapfile-dirstack-origin", n * count,
+                        f'pushd -n saved >/dev/null; {load}; '
+                        'echo "$?:${DIRSTACK[1]}:${#DIRSTACK[@]}"; dirs +1',
+                        b"0:word:2\nword\n", b"0:saved:2\nsaved\n")
+            measure("mapfile-dirstack-bounded", 1000,
+                    'pushd -n saved >/dev/null; for ((i=0;i<1000;i++)); do '
+                    'mapfile -n1 -O1 -t DIRSTACK < rows; done; '
+                    'echo "$?:${DIRSTACK[1]}:${#DIRSTACK[@]}"; dirs +1',
+                    b"0:one two:2\none two\n")
+            measure("mapfile-final-ordinary", 1, 'mapfile -t a < rows', b"")
+            measure("mapfile-replace-filter", 1000,
+                    'cd patterns; GLOBIGNORE=main.c; for ((i=0;i<1000;i++)); do '
+                    'mapfile -t GLOBIGNORE <<< main.o; mapfile -t GLOBIGNORE <<< main.c; done; echo *',
+                    b".config main.h main.o\n")
             for flag, body in (("-ai", 'a+=($i)'), ("-al", 'a+=(AbC)'), ("-Ai", 'a+=([k$i]=$i)')):
                 for n in (500, 1000, 2000):
                     source = f'declare {flag} a; for ((i=0;i<{n};i++)); do {body}; done; echo "${{#a[@]}}"'
