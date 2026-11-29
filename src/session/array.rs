@@ -1012,7 +1012,7 @@ impl Session {
         map: &mut Elements,
         visible: bool,
         expression: &str,
-        evaluate: impl FnOnce(&str, &mut Session) -> Result<i64, &'static str>,
+        evaluate: fn(&str, &mut Session) -> Result<i64, &'static str>,
     ) -> Result<i64, &'static str> {
         if let Some(number) = Self::plain_decimal(expression) {
             return Ok(number);
