@@ -416,17 +416,10 @@ impl Keys {
 
     // After the end marker one byte still belongs to the editor. It could be
     // Enter, so leave everything after that byte on the tty for the next reader.
-    pub(super) fn paste(
-        &mut self,
-        paint: impl FnMut(&[u8]) -> io::Result<()>,
-    ) -> io::Result<String> {
-        self.resume_paste(&mut Vec::new(), paint)
-    }
-
     pub(super) fn resume_paste(
         &mut self,
         data: &mut Vec<u8>,
-        mut paint: impl FnMut(&[u8]) -> io::Result<()>,
+        paint: &mut dyn FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<String> {
         self.paste_open = true;
         const END: &[u8; 6] = b"\x1b[201~";
