@@ -1053,11 +1053,14 @@ impl Session {
             // global assignment can reach that binding while it is shadowed.
             let untouched = var.unwritten_redirect_ifs;
             var.unwritten_redirect_ifs &= previous;
+            // Promoting the binding to an array preserves an earlier scalar write.
+            if !untouched {
+                return false;
+            }
             if !var.dynamic && var.elements.is_none() {
-                return untouched
-                    && self
-                        .reference_name("IFS")
-                        .is_ok_and(|name| name == watch.target);
+                return self
+                    .reference_name("IFS")
+                    .is_ok_and(|name| name == watch.target);
             }
         }
         // An array supplies only the selected element (zero for its scalar

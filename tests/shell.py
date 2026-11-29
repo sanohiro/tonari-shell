@@ -134,7 +134,8 @@ echo "${!TNR_F*}" """
         # GNU discards ordinary prefix bindings after the first child command.
         # Explicit global declarations survive on both shells.
         for body in ('declare -g IFS=,', 'local IFS=@; declare -g IFS=,',
-                     'declare -g IFS=@; declare -g IFS=,', 'declare -g IFS=,; return 7'):
+                     'declare -g IFS=@; declare -g IFS=,', 'declare -g IFS=,; return 7',
+                     'declare -gx IFS=,; IFS[2]=sibling', 'IFS[2]=sibling; declare -gx IFS=,'):
             source = (setup + 'f(){ ' + body + '; }; '
                       'IFS=, v=$(f <<< row; echo "$?:$IFS:$*") /usr/bin/printenv v; echo "$IFS/$*"')
             for shell in self.shells_for(5):
@@ -149,11 +150,18 @@ echo "${!TNR_F*}" """
                 ('IFS=,', 'IFS=@; IFS=,; return 4', 4, ','),
                 ('IFS=,', 'local IFS=,; return 3', 3, ':'),
                 ('IFS=,', 'IFS=, :; export IFS', 0, ':'),
+                ('IFS=,', 'declare -gx IFS', 0, ':'),
+                ('IFS=,', 'local IFS=@; declare -gx IFS', 0, ':'),
+                ('IFS=,', 'export IFS=,', 0, ','),
                 ('IFS=,', 'readonly IFS', 0, ':'),
+                ('IFS=,', 'readonly IFS=,', 0, ','),
+                ('IFS=,', 'readonly IFS; declare -gx IFS=, 2>/dev/null', 1, ':'),
                 ('IFS=,', 'IFS[2]=sibling', 0, ':'),
                 ('IFS=,', 'g(){ local IFS=,; return 6; }; g', 6, ':'),
                 ('IFS=,', 'local -r IFS=@; declare IFS=, 2>/dev/null', 1, ':'),
                 ('sep=,', 'sep=,', 0, ','),
+                ('sep=,', 'declare -gx IFS', 0, ':'),
+                ('sep=,', 'declare -gx IFS=,; sep[2]=sibling', 0, ','),
                 ('sep=,', 'local sep=@; sep=,', 0, ':')]:
             alias = 'unset IFS; sep=:; declare -n IFS=sep; ' if prefix == 'sep=,' else ''
             source = (setup + alias + 'f(){ ' + body + '; }; ' + prefix

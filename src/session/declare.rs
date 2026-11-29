@@ -564,6 +564,10 @@ fn assign_value(
         }
         *var.scalar_mut() = Some(text);
     }
+    // A declaration can change attributes without assigning its scalar value.
+    if subscript.is_none() {
+        var.unwritten_redirect_ifs = false;
+    }
     Ok(())
 }
 
@@ -1146,8 +1150,7 @@ impl Session {
     }
 
     // A failed initializer can still commit a partially populated declaration.
-    fn store_declaration(&mut self, name: &str, mut var: Variable, global: bool) {
-        var.unwritten_redirect_ifs = false;
+    fn store_declaration(&mut self, name: &str, var: Variable, global: bool) {
         if self.store_variable(name, var, global) {
             self.refresh_binding_setting(name);
         }
