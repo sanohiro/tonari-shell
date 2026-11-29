@@ -141,12 +141,15 @@ fn sort_indices(
 }
 
 #[cfg(target_os = "macos")]
+const PARALLEL_SORT_MIN: usize = 4096;
+
+#[cfg(target_os = "macos")]
 fn sort_large(
     indices: &mut [usize],
     compare: &(impl Fn(&usize, &usize) -> Ordering + Sync),
     workers: usize,
 ) {
-    if workers <= 1 || indices.len() < 4096 {
+    if workers <= 1 || indices.len() < PARALLEL_SORT_MIN {
         indices.sort_unstable_by(compare);
         return;
     }
@@ -238,7 +241,7 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
     }
     // A small sample distinguishes long ordered runs from unrelated byte and
     // collation orders. It chooses an algorithm only; both use the full keys.
-    if indices.len() >= 4096 {
+    if indices.len() >= PARALLEL_SORT_MIN {
         let stride = indices.len() / 128;
         let mut sample: [usize; 128] = std::array::from_fn(|i| i * stride);
         sort_path_indices(paths, &mut sample);
@@ -248,7 +251,12 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
             .count()
             > 16
         {
-            let limit = if indices.len() >= 32768 { 4 } else { 2 };
+            // Give four workers a full chunk each before selecting the wider sort.
+            let limit = if indices.len() / 4 >= PARALLEL_SORT_MIN {
+                4
+            } else {
+                2
+            };
             let workers = std::thread::available_parallelism().map_or(1, |p| p.get().min(limit));
             // Comparing a shared directory thousands of times is expensive in Darwin locales.
             // The final adaptive sort verifies full pathname order, even if collation rules
