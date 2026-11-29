@@ -605,20 +605,20 @@ impl Session {
             return None;
         }
         let map = self.variables.get(name.as_ref())?.associative()?;
-        let order = map.ordered_keys();
+        let len = map.len();
         let start = if offset < 0 {
-            usize::try_from((order.len() as i64).saturating_add(offset)).unwrap_or(order.len())
+            usize::try_from((len as i64).saturating_add(offset)).unwrap_or(len)
         } else {
             offset.saturating_sub(1).max(0) as usize
         }
-        .min(order.len());
-        let selected = &order[start..start.saturating_add(count).min(order.len())];
+        .min(len);
         Some(if keys {
-            selected.to_vec()
+            map.ordered_keys()[start..start.saturating_add(count).min(len)].to_vec()
         } else {
-            selected
-                .iter()
-                .filter_map(|key| map.get(key).cloned())
+            map.ordered_values()
+                .skip(start)
+                .take(count)
+                .map(str::to_owned)
                 .collect()
         })
     }
@@ -684,7 +684,7 @@ impl Session {
                     records.text.len() + records.ends.len().saturating_sub(1) * separator.len(),
                 ),
                 Elements::Sparse(values) => join(&mut values.values().map(String::as_str), 0),
-                Elements::Associative(map) => join(&mut map.ordered().map(|(_, value)| value), 0),
+                Elements::Associative(map) => join(&mut map.ordered_values(), 0),
             },
         )
     }
@@ -715,7 +715,7 @@ impl Session {
         match (elements, keys) {
             (Elements::Associative(map), true) => fields.extend_from_slice(map.ordered_keys()),
             (Elements::Associative(map), false) => {
-                fields.extend(map.ordered().map(|(_, v)| v.to_owned()))
+                fields.extend(map.ordered_values().map(str::to_owned))
             }
             (Elements::Sparse(values), true) => {
                 fields.extend(values.keys().map(|&i| decimal.format(i).to_owned()))
