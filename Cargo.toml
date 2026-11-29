@@ -28,5 +28,8 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+[profile.release.package."*"]
+opt-level = "s"
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tonari_inherit_sigpipe)'] }
