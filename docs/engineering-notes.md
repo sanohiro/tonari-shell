@@ -32,6 +32,10 @@ A captured `printf -v` can execute shell code when it expands an explicit associ
 
 ## Recurring findings across audit rounds / 複数回の監査で残った原因
 
+Two blind reviews of the same historical code reached the same score but found different defects outside the answer key. A callback that creates a nameref under a destination's old name and one that retargets an existing nameref reach different writes. Replay both histories and inspect both arrays. Use the same principle for shell redirections by checking the output of a callback and the output of the EXIT trap it installs independently. [Review trial](review-evaluation.md#historical-comparison)
+
+同じ修正前コードの抜き打ち試験では、旧版と更新版の得点は同じでも、採点外で見つけた不具合が異なった。コールバックが元の名前に参照を作る場合と、すでにある参照の向き先を変える場合では、戻ってから書き込む配列が異なる。両方の配列を調べる。リダイレクトも、コールバックの出力と、そこから登録した終了トラップの出力を別々に確かめる。[比較結果](review-evaluation.md#historical-comparison)
+
 R1 JOB-01/JOB-02, R2 BOOT-01 and R3 EXEC-16/JOB-05 describe successive stages of the same limitation. Earlier guards stopped evaluation before the OS stack ran out. Reducing a Rust frame bought more calls, but every nested program still pinned all of its callers on the original thread stack. Follow the complete path from the input reader through the cached or parsed evaluator to the next reader. The shared program executor can now switch to a guarded mapping on the same thread. A small sourced file holds a buffer sized for its bytes during execution. Shell variables, process identity, signal state and Rust destructors follow ordinary function returns. The tests also verify the work performed after each nested call returns. [Nesting contract and measurements](../tests/review_nesting.py)
 
 これまでのガードは異常終了を防いだが、関数のフレームを小さくしても、すべての呼び出しを元の OS スタックに積む構造は残っていた。今回、解析済みの関数・文字列の eval・ファイル入力が合流する実行器で、必要時だけ同じスレッドの別のスタック領域を使う。戻る途中の加算、ローカル変数、位置引数、子シェルの PID、外部コマンドの終了までを検査する。
