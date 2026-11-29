@@ -33,7 +33,7 @@ export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
 # Rotate two labels for the same baseline executable to expose PTY scheduling noise.
 "$python" tools/ci/whole-editor.py --shell "base=$before" --shell "base2=$before" --shell "ship=$after" \
   --require base --require base2 --require ship --runs "${BENCH_EDITOR_CONTROL_RUNS:-121}" \
-  --case single-emoji --case ime --case mid-insert --case mid-backspace --case multiline --case picker-match \
+  --case single-key --case single-emoji --case ascii --case ime --case mid-insert --case mid-backspace --case multiline --case picker-match \
   --output "$out/important-control.jsonl" > "$out/important-control.txt"
 "$python" tools/bench_editor_input.py "$before" "$after" "$reference" --runs "$runs" \
   --entries 100000 --mixed-history --case Ctrl-R --case Miss --case Tab --prompt-time \
@@ -57,7 +57,8 @@ export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
 # Source only after a ready marker. Each fixture checks stdout, stderr and status.
 "$python" tools/bench_scripts.py "$after" --previous "$before" --bash "$reference" \
   --timing started --runs "$runs" --case glob-utf8-large-repeat --case glob-utf8-mixed-40k --case bindings-1000-copy \
-  --case functions --case substitutions --case printf-list-count --case printf-formats \
+  --case functions --case substitutions --case brace-product --case r7-array-keys --case r7-array-assoc \
+  --case printf-list-count --case printf-formats \
   --case core-printf --case external --case pipeline --case redirect-stderr \
   --case size-source-group --case size-source-footer --case size-changing-env --case export-list \
   > "$out/started.txt"

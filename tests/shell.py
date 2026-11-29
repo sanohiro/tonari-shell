@@ -1232,6 +1232,13 @@ n=0; printf '[%s]' {1..2}$((++n)){1..2}; echo "/$n" """
                      b"<head>\n<p_-02_c>\n<p_-02_a>\n<p_000_c>\n<p_000_a>\n<p_002_c>\n<p_002_a>\n"
                      b"<90>\n<91>\n<100>\n<101>\n<110>\n<111>\n<end>\n[111][122][231][242]/4\n", minimum=4)
 
+        suffix = "_.-" * 1024
+        script = 'set -- keep p{9..11}{-01..01}' + suffix + '; printf "%s\\0" "$@"'
+        expected = ["keep"] + [
+            f"p{left}{right}{suffix}" for left in range(9, 12) for right in ("-01", "000", "001")
+        ]
+        self.compare(script, 0, b"".join(w.encode() + b"\0" for w in expected), minimum=4)
+
     def test_indexed_listing_round_trip(self):
         source = r"""a=(); a[7]=''; a[9]=$'q"\n雪'; printf -v pad '%06000d' 0; a[2000]="$pad"
 line=$(declare -p a); unset a; eval "$line"
