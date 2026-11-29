@@ -233,6 +233,19 @@ def main():
             if args.ignored_fallback:
                 (bindir / "pass.tmp").touch()
                 (bindir / "pass.valid").touch()
+                folded = home / "folded"
+                folded.mkdir()
+                stem = "report-shared-customer-data-" + "shared-summary-" * 3
+                for i in range(args.files):
+                    (folded / f"{stem}{i:05d}.bak").touch()
+                # Directory enumeration order varies by filesystem. Keep the
+                # latest preferred entry so Tab first sees many ignored names.
+                for i in range(32):
+                    (folded / f"report-zzzz-{i:02d}.keep").touch()
+                eligible = [p for p in folded.iterdir() if p.suffix == ".keep"]
+                late = eligible.pop()
+                for other in eligible:
+                    other.unlink()
             else:
                 (bindir / "zzneedleResolved").touch(mode=0o755)
             rc = home / "rc"
@@ -354,6 +367,8 @@ def main():
                     with terminal(shell, home, bindir, rc, prompt=PROMPT) as fd:
                         settled(fd, metrics, "all ignored", b": files/par", (b": files/part-0" if args.files == 10000 else b": files/part-"))
                         settled(fd, metrics, "one preferred", b": files/pas", b": files/pass.valid ")
+                        settled(fd, metrics, "late preferred after folded ignored names", b": folded/report",
+                                f": folded/{late.name} ".encode())
                     continue
                 if args.review_completion:
                     review_completion(shell, home, bindir, rc, metrics)
