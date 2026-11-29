@@ -103,7 +103,7 @@ if [ "$distribution" = yes ]; then
     # Keep Display and explicit panic messages in releases. Source locations,
     # derived Debug formatting and std's backtrace support are development aids.
     tuning="$tuning -Zon-broken-pipe=inherit --cfg tonari_inherit_sigpipe -Zlocation-detail=none -Zfmt-debug=none"
-    set -- -Zbuild-std=std,panic_abort -Zbuild-std-features= "$@"
+    set -- -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size "$@"
 fi
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$tuning"
 case "$host" in
