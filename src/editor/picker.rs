@@ -450,3 +450,29 @@ pub(super) fn history(
         *selected = 0;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::query_matcher;
+    use crate::session::CharacterLocale::{Turkic, Utf8};
+
+    #[test]
+    fn picker_matches_overlapping_and_folded_queries() {
+        for (query, choice, fold, locale, expected) in [
+            ("z0", "v0Z0", true, Utf8, true),
+            ("z0", "000000000000", true, Utf8, false),
+            ("a1a", "A1A1a", true, Utf8, true),
+            ("item12", "12", true, Utf8, false),
+            ("z0", "v0Z0", false, Utf8, false),
+            ("k0", "K0", true, Utf8, true),
+            ("i1", "İ1", true, Turkic, true),
+            ("i1", "I1", true, Turkic, false),
+        ] {
+            assert_eq!(
+                query_matcher(query, fold, locale)(choice),
+                expected,
+                "{choice}/{query}"
+            );
+        }
+    }
+}
