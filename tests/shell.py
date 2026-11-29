@@ -5907,6 +5907,55 @@ wait -n -p 'dest[i++]' "$p"; status=$?
                 self.assertEqual((result.returncode, result.stdout, result.stderr),
                                  (0, b"127/0/old keep\n127/old keep\n127/unset\n9/1/keep\n", b""))
 
+    def test_wait_associative_pid_key_expands_an_unquoted_tilde(self):
+        source = r"""shopt -u assoc_expand_once
+HOME=/example; key='two words'; raw='~/from-data'
+probe() {
+    local -A result
+    sleep .02 & local child=$!
+    wait -n -p "$1" "$child" || return 1
+    [[ ${!result[@]} == "$2" && ${result[@]} == "$child" ]]
+}
+probe 'result[~/job]' /example/job &&
+probe 'result[~/"$key"]' '/example/two words' &&
+probe 'result["~"/$key]' '~/two words' &&
+probe 'result[\~/$key]' '~/two words' &&
+probe 'result[$raw]' '~/from-data' &&
+probe 'result[$HOME/job]' /example/job &&
+probe 'result[~root/job]' ~root/job &&
+probe 'result[~no-such-tonari-login/job]' '~no-such-tonari-login/job' || exit 1
+shopt -s assoc_expand_once
+probe 'result[~/job]' '~/job'
+"""
+        for shell in ((TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)):
+            with self.subTest(shell=shell):
+                result = self.command(shell, source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+
+    def test_wait_reports_an_unwritable_shell_array_after_reaping(self):
+        source = """probe() {
+    local -n dest=$1
+    local i=0 old=${dest[0]-}
+    (sleep .02; exit 7) & local child=$!
+    wait -n -p 'dest[i++]' "$child"; local status=$?
+    wait -n -p 'dest[i++]'; local empty=$?
+    [[ ${dest[0]-} == "$old" ]] || return 1
+    echo "$status/$empty/$i"
+}
+for name in FUNCNAME BASH_SOURCE BASH_LINENO BASH_ARGC BASH_ARGV GROUPS; do
+    probe "$name" || exit 1
+done
+unset GROUPS; declare -a GROUPS=()
+sleep .02 & p=$!; wait -n -p 'GROUPS[0]' "$p"; [[ ${GROUPS[0]} == "$p" ]]
+"""
+        for shell in ((TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)):
+            with self.subTest(shell=shell):
+                result = self.command(shell, source)
+                expected = b"1/127/0\n" if shell == TONARI else b"7/127/1\n"
+                self.assertEqual((result.returncode, result.stdout), (0, expected * 6), result.stderr)
+                self.assertEqual(result.stderr.count(b"variable may not be assigned a value"),
+                                 6 if shell == TONARI else 0)
+
     def test_wait_readonly_pid_array_reports_the_failed_write(self):
         script = """i=0; readonly -a a=(keep)
 wait -n -p 'a[i++]'; echo "$?:$i:${a[0]}"

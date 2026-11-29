@@ -341,6 +341,9 @@ impl Session {
         if self.readonly(base) {
             return Err(crate::session::READONLY);
         }
+        if kind == TargetUse::Wait && element.is_some() && self.protected_array(base) {
+            return Err("variable may not be assigned a value");
+        }
         if self.is_nameref(base) && (element.is_some() || !Self::valid_reference_target(value)) {
             return Err("invalid name reference");
         }
@@ -361,8 +364,10 @@ impl Session {
                         return Err("bad array subscript");
                     }
                     expr.to_owned()
-                } else if stored || kind == TargetUse::Wait {
+                } else if stored {
                     crate::arithmetic::data_key(expr, self)?
+                } else if kind == TargetUse::Wait {
+                    self.wait_key(expr)?
                 } else {
                     self.subscript_key(expr)?
                 };

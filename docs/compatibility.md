@@ -90,9 +90,9 @@ Inside a function with a local associative array `m`, GNU Bash 5.2.21 and 5.3.20
 
 ## Waiting with an array destination / wait の配列出力先
 
-With `i=0`, `wait -n -p 'a[i++]'` leaves the index and any existing array elements unchanged when it returns 127 for lack of a child. When a child finishes, Tonari and GNU Bash 5.3.20 store its PID and increment `i` once. If `a` is readonly, Tonari reports the failed write, returns 1 and leaves `i` unchanged. GNU Bash reports the readonly error, increments `i` and returns the child's status. Tonari also treats command-substitution syntax in a stored PID subscript as data. [Wait tests](../tests/shell.py)
+With `i=0`, `wait -n -p 'a[i++]'` leaves the index and any existing array elements unchanged when it returns 127 for lack of a child. When a child finishes, Tonari and GNU Bash 5.3.20 store its PID and increment `i` once. If `a` is readonly, Tonari reports the failed write, returns 1 and leaves `i` unchanged. GNU Bash reports the readonly error, increments `i` and returns the child's status. For an indexed destination in the active call-stack arrays or `GROUPS`, Tonari likewise reports the failed write after reaping the child and leaves the subscript untouched. Bash silently preserves these arrays and returns the child’s status. Tonari also treats command-substitution syntax in a stored PID subscript as data. [Wait tests](../tests/shell.py)
 
-`i=0` で `wait -n -p 'a[i++]'` を実行すると、待機できる子プロセスがない場合は 127 を返し、添字と配列の内容を保つ。子プロセスが終了すると、Tonari と GNU Bash 5.3.20 は PID を格納し、`i` を一度増やす。配列が読み取り専用なら、Tonari は代入エラーを報告して 1 を返し、`i` を保つ。GNU Bash はエラーを報告したうえで `i` を増やし、子プロセスの終了ステータスを返す。Tonari は PID の出力先の添字に含まれるコマンド置換の構文をデータとして扱う。
+`i=0` で `wait -n -p 'a[i++]'` を実行すると、待機できる子プロセスがない場合は 127 を返し、添字と配列の内容を保つ。子プロセスが終了すると、Tonari と GNU Bash 5.3.20 は PID を格納し、`i` を一度増やす。配列が読み取り専用なら、Tonari は代入エラーを報告して 1 を返し、`i` を保つ。GNU Bash はエラーを報告したうえで `i` を増やし、子プロセスの終了ステータスを返す。呼び出しスタックの配列または有効な `GROUPS` の要素を指定した場合も、Tonari は子プロセスの終了を回収してから代入エラーを報告し、添字を評価しない。Bash はこれらの配列を変更せず、子プロセスの終了ステータスを返す。Tonari は PID の出力先の添字に含まれるコマンド置換の構文をデータとして扱う。
 
 ## Failed compound array assignment / 配列の一括代入中のエラー
 

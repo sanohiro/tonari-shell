@@ -208,6 +208,27 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn wait_key(&mut self, source: &str) -> Result<String, &'static str> {
+        let Some((prefix, tail)) = crate::parser::tilde_prefix(source, false) else {
+            return crate::arithmetic::data_key(source, self);
+        };
+        // Only the original, unquoted tilde prefix undergoes home lookup.
+        // Parameter values and the remainder of the key stay in the data evaluator.
+        let captured = std::cell::Cell::new(None);
+        let mut key = crate::word::tilde(
+            prefix,
+            &crate::expansion::Expansion::new(self, 0, &captured),
+        );
+        if !tail.is_empty() {
+            key.push_str(&crate::arithmetic::data_key(tail, self)?);
+        }
+        if key.is_empty() {
+            Err("bad array subscript")
+        } else {
+            Ok(key)
+        }
+    }
+
     pub fn subscript_key(&mut self, source: &str) -> Result<String, &'static str> {
         let captured = std::cell::Cell::new(None);
         crate::expansion::Expansion::new(self, 0, &captured)

@@ -1087,7 +1087,7 @@ enum SubscriptMode {
     PairValue,
 }
 
-fn tilde_prefix(source: &str, colon_delimits: bool) -> Option<(&str, &str)> {
+pub(crate) fn tilde_prefix(source: &str, colon_delimits: bool) -> Option<(&str, &str)> {
     let rest = source.strip_prefix('~')?;
     let end = rest
         .find(|c| c == '/' || colon_delimits && c == ':')

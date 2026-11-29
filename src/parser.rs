@@ -52,6 +52,7 @@ pub(crate) fn is_function_name(name: &str) -> bool {
         })
 }
 pub(crate) use here_doc::{HereDocHint, ReadWarnings, expansion_string};
+pub(crate) use lexer::tilde_prefix;
 use lexer::{LexWord, Token, lex};
 pub(crate) use modifier::index_end;
 use std::rc::Rc;
