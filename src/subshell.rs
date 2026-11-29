@@ -867,7 +867,8 @@ fn capture_simple(
             last,
         );
     }
-    let mut commands = vec![first];
+    let mut commands = Vec::new();
+    commands.push(first);
     for statement in rest {
         commands.push(classify_capture(
             stage(statement)?,

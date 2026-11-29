@@ -6,7 +6,7 @@ use std::cell::Cell;
 
 // Only read positional scalars and previously established locals. The overlay
 // never installs a shell variable, so abandoning a branch before output is safe.
-fn scalar(word: &Word, known_local: &impl Fn(&str) -> bool, quoted: bool) -> bool {
+fn scalar(word: &Word, known_local: &dyn Fn(&str) -> bool, quoted: bool) -> bool {
     let known = |name: &str| {
         (!name.is_empty() && name.bytes().all(|b| b.is_ascii_digit())) || known_local(name)
     };
