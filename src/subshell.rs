@@ -95,9 +95,7 @@ pub(crate) fn current_substitution(
                 .words
                 .get(1)
                 .and_then(parser::Word::as_literal)
-                .is_some_and(|format| {
-                    !format.starts_with('-') && !crate::session::printf::may_assign_count(format)
-                }))
+                .is_some_and(crate::session::printf::read_only_format))
         && let Some(words) = capture_arguments(&cmd.words, session, last)
     {
         let mut output = Vec::new();
@@ -384,7 +382,7 @@ fn wrapped_capture(
         "echo" | ":" | "true" | "false" => {}
         "printf" => {
             let format = operands.first()?.as_literal()?;
-            if format.starts_with('-') || crate::session::printf::may_assign_count(format) {
+            if !crate::session::printf::read_only_format(format) {
                 return None;
             }
         }
@@ -738,7 +736,7 @@ fn capture_simple(
                 // A dynamic format, -v or a %n conversion can assign a variable
                 // used by the next command. Keep such lists in a real subshell.
                 let fmt = args.first()?.as_literal()?;
-                if fmt.starts_with('-') || crate::session::printf::may_assign_count(fmt) {
+                if !crate::session::printf::read_only_format(fmt) {
                     return None;
                 }
                 false
