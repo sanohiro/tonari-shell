@@ -61,6 +61,7 @@ export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
   --case printf-list-count --case printf-formats \
   --case core-printf --case external --case pipeline --case redirect-stderr \
   --case size-source-group --case size-source-footer --case size-changing-env --case export-list \
+  --case size-eval-alias --case size-completion-actions --case size-scalar-parts --case size-array-parts \
   > "$out/started.txt"
 
 # Check complete transfers and statuses, including a reader that exits early.
