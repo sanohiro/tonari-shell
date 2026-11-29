@@ -78,6 +78,14 @@ echo "$i"
 """,
         "24",
     ),
+    "size-printf-list-target": eval_loop(
+        'v=$(printf -v saved %s text; printf "%s" "$saved")',
+        'echo "$v:$saved"', 'text:outer', setup="saved=outer", count=64,
+    ),
+    "size-printf-wrapper": eval_loop(
+        'v=$(print_word "$i")', 'echo "$v"', '63',
+        setup='print_word() { printf "%s" "$1"; }', count=64,
+    ),
     "size-printf-count-capture": eval_loop(
         'v=$(printf "%s%n%s" a count b)', 'echo "$v:$count"', 'ab:outer',
         setup="count=outer", count=100,
@@ -975,7 +983,7 @@ def main():
                 "merged-pipeline-redirect", "builtin-merged-pipeline",
                 "background-subshell-wait", "descriptor-moves", "external-substitutions", "runtime-file",
                 "glob-sparse", "glob-multi-star", "glob-utf8-once", "glob-utf8-large",
-                "glob-ignore-simple-class", "glob-ignore-recursive-extglob", "runtime-glob-prefix", "runtime-glob-nocase", "runtime-glob-ext",
+                "glob-ignore-simple-class", "runtime-glob-prefix", "runtime-glob-nocase", "runtime-glob-ext",
             ):
                 participants = [*shells, ("Direct C", args.spawn_control.resolve())]
             case_setup = setup

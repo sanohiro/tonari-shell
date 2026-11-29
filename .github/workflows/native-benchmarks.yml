@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       previous:
-        description: Previous revision for the functions and throughput suites
+        description: Comparison revision (defaults to the branch parent, or b55dcac for the size audit)
         type: string
-        default: HEAD^
+        default: ''
       timing_run:
         description: Workflow run whose saved inventory timings should be replayed by budget-extra
         type: string
@@ -30,7 +30,7 @@ jobs:
       SUITE: ${{ matrix.suite }}
       EXTERNAL_BENCH_CASE: ${{ matrix.case }}
       EXTERNAL_BENCH_RUNS: ${{ matrix.runs }}
-      PREVIOUS_REVISION: ${{ inputs.previous }}
+      PREVIOUS_REVISION: ${{ inputs.previous || (startsWith(matrix.suite, 'release-size') && 'b55dcac') || 'HEAD^' }}
       NATIVE_RUNNER: ${{ matrix.runner }}
       TIMING_RUN: ${{ inputs.timing_run }}
       SIZE_VARIANTS: ${{ matrix.variants }}
