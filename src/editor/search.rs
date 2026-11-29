@@ -359,7 +359,7 @@ mod tests {
         let mut session = Session::default();
         session.history_enabled = true;
         assert!(session.begin_history_line("needle A"));
-        let mut state = ReverseSearch::new("", 0);
+        let mut state = ReverseSearch::new("", 0, &session);
         state.set_origin(0, true);
         state.query = "needle".to_owned();
         state.queue(None);
@@ -373,6 +373,10 @@ mod tests {
         session.history = None;
         assert!(session.begin_history_line("other row"));
         assert!(session.begin_history_line("needle B"));
+        let mut display = first.unwrap();
+        let mut cursor = display.len();
+        state.refresh_history(&session, &mut view, &mut display, &mut cursor);
+        assert_eq!((display.as_str(), cursor), ("", 0));
         let second = state
             .find(&mut history, &session, &mut view, &|| false)
             .unwrap();
@@ -381,7 +385,8 @@ mod tests {
 
     #[test]
     fn committing_a_selection_records_the_previous_draft_and_cursor() {
-        let mut state = ReverseSearch::new("draft", 2);
+        let session = Session::default();
+        let mut state = ReverseSearch::new("draft", 2, &session);
         state.query = "green".to_owned();
         let mut text = "choose green".to_owned();
         let mut cursor = text.len();
@@ -391,7 +396,7 @@ mod tests {
             &mut cursor,
             &mut undo,
             &mut History::default(),
-            &Session::default(),
+            &session,
             &mut View::Unread,
         );
         assert_eq!(cursor, 7);
