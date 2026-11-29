@@ -214,7 +214,8 @@ where
 {
     fn probe(&mut self, size: usize) -> Result<&[parser::Statement], parser::Error> {
         let program = (self.parse)(size)?;
-        Ok(self.program.insert(program).as_ref())
+        let stored: &P = self.program.insert(program);
+        Ok(stored.as_ref())
     }
 }
 
