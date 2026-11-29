@@ -8,6 +8,7 @@ description: Independently review Tonari PRs and existing shell subsystems for o
 Delegate PR review to a fresh, read-only OpenAI `review-agent`. Resolve specialist texts with the pinned [source catalog](references/sources.md). Use the upstream defect and location criteria for introduced findings.
 
 - **First pass.** Review the entire diff from the PR's merge base to its head and trace the affected callers. Record the exact reviewed head SHA and the witnesses for each finding.
+- **Batch fixes in the same PR.** Collect findings from all reviewers for the reviewed head. While fixing them, run focused local reproductions. Push the fixes together, then request one incremental review of the batch. Reuse passing checks for the same revision, inputs and configuration. Open another round only for unresolved in-scope findings or regressions caused by the fixes. Report unrelated discoveries under the scope rule in AGENTS.md.
 - **Subsequent passes.** Give the reviewer `git diff <last-reviewed-head> <current-head>`, its affected callers and the previous findings' reproduction cases. Re-run those cases on the current head. If shared code or a specification assumption changed, follow its consumers as far as the changed behavior reaches, including unchanged callers. Record the newly reviewed head for the next pass.
 - **Final validation.** Run the established compatibility tests and native performance checks on the final candidate. Incremental review changes the reading scope only.
 
