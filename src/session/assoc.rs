@@ -270,3 +270,24 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Associative;
+
+    #[test]
+    fn bulk_removal_releases_the_key_table_alongside_value_slots() {
+        let mut map = Associative::default();
+        for i in 0..4096 {
+            map.insert(i.to_string(), i.to_string());
+        }
+        for i in 8..4096 {
+            map.remove(&i.to_string());
+        }
+        assert_eq!(map.len(), 8);
+        assert!(map.entries.capacity() <= 128);
+        for (key, value) in map.ordered() {
+            assert_eq!(key, value);
+        }
+    }
+}
