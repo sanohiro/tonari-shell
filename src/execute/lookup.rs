@@ -42,9 +42,14 @@ pub(crate) fn search_directories(path: &OsStr) -> impl Iterator<Item = &Path> {
     })
 }
 
-pub(super) fn path<'a>(cmd: &'a PreparedCommand, session: &'a Session) -> &'a OsStr {
+pub(super) fn path<'a>(
+    cmd: &'a PreparedCommand,
+    session: &'a Session,
+) -> std::borrow::Cow<'a, OsStr> {
     if cmd.default_path {
-        default_system_path()
+        default_system_path().into()
+    } else if cmd.prefix_arrays.names().any(|name| name == "PATH") {
+        std::borrow::Cow::Borrowed(OsStr::new(""))
     } else {
         session.search_path(&cmd.assignments)
     }
@@ -179,7 +184,7 @@ pub(crate) fn describe_words(
     }
     let search = std::cell::LazyCell::new(|| {
         if default_path {
-            default_system_path()
+            default_system_path().into()
         } else {
             session.search_path(&[])
         }

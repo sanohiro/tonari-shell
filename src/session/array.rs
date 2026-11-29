@@ -17,6 +17,61 @@ pub(crate) fn absolute_index(offset: i64, last: impl FnOnce() -> Option<i64>) ->
     }
 }
 
+// Command prefixes are normally exported scalars. Keep indexed values made by
+// an assignment expression until the command consumes its prepared environment.
+#[derive(Default)]
+pub(crate) struct PrefixArrays(Vec<(String, Rc<Elements>)>);
+
+impl PrefixArrays {
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(name, _)| name.as_str())
+    }
+
+    // An array without element zero must remain distinct from a pending scalar.
+    pub(crate) fn scalar(&self, name: &str) -> Option<Option<&str>> {
+        self.0
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, elements)| elements.get(&0))
+    }
+
+    pub(crate) fn set_scalar(&mut self, name: &str, value: &str) {
+        if let Some((_, elements)) = self.0.iter_mut().find(|(key, _)| key == name) {
+            Rc::make_mut(elements).insert(0, value.to_owned());
+        }
+    }
+
+    pub(crate) fn install(&self, session: &mut Session) {
+        for (name, elements) in &self.0 {
+            if let Some(var) = session.variables.get_mut(name) {
+                *var.scalar_mut() = None;
+                var.elements = Some(Rc::clone(elements));
+                var.array_assigned = true;
+                if var.origin != super::BindingOrigin::ExpandingPrefix {
+                    session.array_assignment_effects(name);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn collect(&mut self, session: &Session, assignments: &mut [(String, String)]) {
+        self.0.clear();
+        for (name, scalar) in assignments {
+            if let Some(var) = session.variables.get(name) {
+                if let Some(elements) = &var.elements {
+                    scalar.clear();
+                    scalar.push_str(elements.get(&0).unwrap_or_default());
+                    if !self.names().any(|key| key == name) {
+                        self.0.push((name.clone(), Rc::clone(elements)));
+                    }
+                } else if let Some(value) = &var.value {
+                    scalar.clone_from(value);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) enum Element<'a> {
     Indexed(i64),
     Key(&'a str),
@@ -398,7 +453,7 @@ impl Session {
     }
 
     pub(crate) fn indices(&self, name: &str) -> Vec<i64> {
-        if name == "PIPESTATUS" {
+        if self.live_pipeline_status(name) {
             let len = usize::from(self.pipe_status.first.is_some()) + self.pipe_status.rest.len();
             return (0..len as i64).collect();
         }
@@ -432,7 +487,7 @@ impl Session {
     }
 
     pub(crate) fn element(&self, name: &str, index: i64) -> Option<String> {
-        if name == "PIPESTATUS" {
+        if self.live_pipeline_status(name) {
             return self
                 .pipe_status
                 .first
@@ -504,7 +559,7 @@ impl Session {
     }
 
     pub(crate) fn stored_array(&self, name: &str) -> bool {
-        name != "PIPESTATUS"
+        !self.live_pipeline_status(name)
             && self
                 .variables
                 .get(name)
@@ -582,7 +637,7 @@ impl Session {
                 self.hashes.items().count()
             });
         }
-        if name == "PIPESTATUS" {
+        if self.live_pipeline_status(name) {
             return None;
         }
         match self.variables.get(name)?.elements.as_deref()? {
@@ -632,7 +687,7 @@ impl Session {
         let resolved = self.reference_name(name).ok()?;
         let name = resolved.as_ref();
         let variable = self.variables.get(name)?;
-        if variable.dynamic || name == "PIPESTATUS" {
+        if variable.dynamic || self.live_pipeline_status(name) {
             return None;
         }
         let elements = variable.elements.as_deref()?;
@@ -661,7 +716,7 @@ impl Session {
 
     pub(crate) fn join_array(&self, name: &str, separator: &str) -> Option<String> {
         let name = self.reference_name(name).ok()?;
-        if name == "PIPESTATUS" || self.live_table(&name) {
+        if self.live_pipeline_status(&name) || self.live_table(&name) {
             return None;
         }
         let join = |values: &mut dyn Iterator<Item = &str>, capacity| {
@@ -693,7 +748,8 @@ impl Session {
         let Ok(resolved) = self.reference_name(name) else {
             return false;
         };
-        resolved != "PIPESTATUS" && self.append_resolved_fields(&resolved, keys, fields)
+        !self.live_pipeline_status(&resolved)
+            && self.append_resolved_fields(&resolved, keys, fields)
     }
 
     fn append_resolved_fields(&self, name: &str, keys: bool, fields: &mut Vec<String>) -> bool {
@@ -796,7 +852,7 @@ impl Session {
         }
         let matched = !words.is_empty();
         if let Some(variable) = self.variables.get_mut(target.as_ref()) {
-            variable.declared = true;
+            variable.mark_declared();
             variable.array_assigned = true;
             *variable.scalar_mut() = None;
             variable.elements = Some(Rc::new(Elements::Dense(words)));
@@ -1011,7 +1067,7 @@ impl Session {
                     array.insert(last + (offset as i64 + 1), word);
                 }
             }
-            var.declared = true;
+            var.mark_declared();
             var.array_assigned = true;
             self.array_assignment_effects(name);
             return Ok(());
@@ -1131,7 +1187,7 @@ impl Session {
         let items = match items {
             ArrayItems::Associative(items, _) => {
                 var.array_assigned = true;
-                var.declared = true;
+                var.mark_declared();
                 let integer = var.integer;
                 let letter_case = var.letter_case;
                 let map = var.make_associative()?;
@@ -1249,7 +1305,7 @@ impl Session {
         })();
         var.elements = Some(Rc::new(map));
         *var.scalar_mut() = None;
-        var.declared = true;
+        var.mark_declared();
         var.array_assigned = true;
         result
     }
@@ -1259,7 +1315,7 @@ impl Session {
         if variable.readonly {
             return;
         }
-        variable.declared = true;
+        variable.mark_declared();
         *variable.scalar_mut() = None;
         variable.array_assigned = true;
         variable.elements = Some(Rc::new(values));
@@ -1347,7 +1403,7 @@ impl Session {
                 None => v.value.as_ref().map(|_| 0),
             };
         }
-        let count = if name == "PIPESTATUS" {
+        let count = if self.live_pipeline_status(name) {
             usize::from(self.pipe_status.first.is_some()) + self.pipe_status.rest.len()
         } else {
             self.implicit_indices_len(name)
@@ -1391,11 +1447,39 @@ impl Session {
         let Some(slot) = slot else { return false };
         itoa::Buffer::new().format(value).clone_into(slot);
         var.array_assigned = true;
-        var.declared = true;
+        var.mark_declared();
+        true
+    }
+
+    // Pending values have plain scalar or indexed storage. Special-variable
+    // writes take effect only when the command actually installs its prefix.
+    pub(super) fn store_expanding_prefix(
+        &mut self,
+        name: &str,
+        index: Option<i64>,
+        value: &str,
+    ) -> bool {
+        if !self
+            .variables
+            .get(name)
+            .is_some_and(|var| var.origin == super::BindingOrigin::ExpandingPrefix)
+        {
+            return false;
+        }
+        let var = self.variables.value_mut(name, false).unwrap();
+        if let Some(index) = index.or_else(|| var.elements.as_ref().map(|_| 0)) {
+            var.make_array().insert(index, value.to_owned());
+            var.array_assigned = true;
+        } else {
+            *var.scalar_mut() = Some(value.to_owned());
+        }
         true
     }
 
     pub fn assign_element(&mut self, name: &str, index: i64, value: String) {
+        if self.store_expanding_prefix(name, Some(index), &value) {
+            return;
+        }
         if self.protected_array(name) || self.readonly(name) {
             return;
         }
@@ -1416,7 +1500,7 @@ impl Session {
                 .insert(name.into(), Variable::scalar(inherited, exported));
         }
         let var = self.variables.value_mut(name, false).unwrap();
-        var.declared = true;
+        var.mark_declared();
         var.array_assigned = true;
         var.make_array().insert(index, value);
         if index == 0 {
@@ -1454,7 +1538,7 @@ mod tests {
             shell.declare(
                 "local",
                 &["-a".into(), "a".into()],
-                &[],
+                None,
                 0,
                 &mut Default::default()
             ),

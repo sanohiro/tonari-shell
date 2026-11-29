@@ -3,19 +3,15 @@
 import argparse
 import math
 from pathlib import Path
-import select
 import statistics
 import subprocess
 import tempfile
 import time
 
+from bench_io import expect_line, sample_process
+
 
 CASES = [(0, 24), (5, 256), (4096, 128), (262144, 16), (4194304, 4), (16777216, 1)]
-
-
-def wait_marker(pipe, marker):
-    if not select.select([pipe], [], [], 90)[0] or pipe.readline() != marker:
-        raise RuntimeError(f"shell did not reach {marker!r}")
 
 
 def sample(binary, work, expected):
@@ -24,21 +20,17 @@ def sample(binary, work, expected):
     env = {"HOME": str(work), "LC_ALL": "C", "PATH": "/usr/bin:/bin"}
     argv = [binary, "--noprofile", "--norc", "-c",
             'printf "ready\\n"; IFS= read -r gate && . ./work.sh']
-    with subprocess.Popen(argv, env=env, cwd=work, stdin=subprocess.PIPE,
+    with sample_process(argv, env=env, cwd=work, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
-        try:
-            wait_marker(child.stdout, b"ready\n")
-            start = time.perf_counter_ns()
-            child.stdin.write(b"\n")
-            child.stdin.flush()
-            wait_marker(child.stdout, b"done\n")
-            elapsed = (time.perf_counter_ns() - start) / 1e6
-            out, err = child.communicate(timeout=90)
-            if (child.returncode, out, err) != (0, b"", b"") or output.read_bytes() != expected:
-                raise ValueError(f"{binary}: incorrect file capture (status {child.returncode}, {err!r})")
-        finally:
-            if child.poll() is None:
-                child.kill()
+        expect_line(child.stdout, b"ready\n", timeout=90)
+        start = time.perf_counter_ns()
+        child.stdin.write(b"\n")
+        child.stdin.flush()
+        expect_line(child.stdout, b"done\n", timeout=90)
+        elapsed = (time.perf_counter_ns() - start) / 1e6
+        out, err = child.communicate(timeout=90)
+        if (child.returncode, out, err) != (0, b"", b"") or output.read_bytes() != expected:
+            raise ValueError(f"{binary}: incorrect file capture (status {child.returncode}, {err!r})")
     return elapsed
 
 

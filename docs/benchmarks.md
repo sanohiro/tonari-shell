@@ -1,5 +1,43 @@
 # Startup and execution / 起動と実行性能
 
+## Post-64 history, prefix expansion and editor measurements / 履歴・一時代入・編集の計測
+
+November 30, 2026. Native Apple M1, arm64 Darwin, shipping release builds and GNU Bash 5.3.20. Each shell opened the same script, signalled readiness, then read a start byte. The driver checks stdout, stderr, exit status and the history entry or caller state for each sample. It rotates the shell order, discards one warmup and reports elapsed milliseconds. Reproduce with `python3 tools/ci/post64.py BASE CANDIDATE BASH --runs 11`. [Driver](../tools/ci/post64.py)
+
+| Checked operation | Size | PR #64 median | First fix median | Bash median |
+| --- | ---: | ---: | ---: | ---: |
+| Fold a history entry | 2,048 blank lines | 1.563 | 0.857 | 0.793 |
+| Fold a history entry | 4,096 blank lines | 4.306 | 1.164 | 0.849 |
+| Fold a history entry | 8,192 blank lines | 17.272 | 1.910 | 1.036 |
+| Parse with history disabled | 8,192 blank lines | 0.634 | 0.636 | 0.878 |
+| Read the preceding scalar prefix | 2,000 calls | 2.811 | 3.139 | 9.732 |
+
+A separate 25-sample interleaved run compared the first working implementation with the optimization under the same conditions. Reading `a=$i v=$a f` changed from 2.959 to 2.386 ms median (p95 3.049 to 2.512 ms). GNU Bash took 9.333 ms median and 9.400 ms p95. Reading a single staged scalar can reuse its stored value without temporarily installing each variable. For a nameref write that promotes the prefix to an indexed array, medians were 7.434, 7.366 and 13.728 ms respectively. PR #64 changed the caller's array, which excludes that binary from the typed-array timing comparison.
+
+Apple M1 の配布設定でシェルの準備完了後から測った。8,192空行で履歴を整形する中央値は17.272 msから1.910 msになった。空行を1行ずつ処理するたびに次の単語まで走査していた実装を改め、各区間を一度だけ先読みする。一時配列対応の初回版では単純なスカラー読み出しも遅くなった。直前の一時値を直接読める経路を使い、同時比較の2,000回で2.959 msから2.386 msに短縮した。配列を変更する経路では関数内の値と呼び出し元の値を両方確認した。
+
+Full-diff review found a different cost when ten calls each had 256 computed prefixes. At `e73cc20` each operand rebuilt the preceding variable bindings. On Apple M1 the median was 37.78 ms for constant arithmetic, against 1.73 ms with proven read-only expressions reading the pending scalars directly and 2.56 ms for Bash. With an array promotion preceding a chain of 256 ordinary decimal reads, medians were 39.47, 2.02 and 3.07 ms. The driver includes sizes 64, 128 and 256 with literal controls. Recursive arithmetic and subscript writes require a mutable view.
+
+一つの呼び出しに多数の一時値を渡す場合は、右辺ごとに先行する変数をすべて退避するコストも生じた。256個の定数式を使う関数を10回呼ぶ試験で、中央値は37.78 msから1.73 msになった。書き込みのない式は先行値を直接参照し、再帰的に解釈する算術変数や添字への代入には変更可能な一時変数を使う。
+
+A subsequent nine-trial comparison included repeated reads through a simple nameref to element zero of a promoted prefix. Across ten calls with 256 prefixes, keeping only the referenced scalar values reduced the median from 40.59 to 3.66 ms, with GNU Bash at 3.14 ms. A mixed two-link reference, text and arithmetic workload took 9.72 ms against Bash at 5.42 ms. Each sample checks the visible value and the next caller operation.
+
+昇格した配列の要素0を名前参照経由で繰り返し読んだ場合も、必要な値だけを一時的に保持すると40.59 msから3.66 msに短縮できた。2段の名前参照・文字列・算術を混ぜた場合は9.72 msで、同じ条件の Bash は5.42 msだった。
+
+A nine-trial shipping-build comparison at 256 prefixes per call, repeated ten times, isolated ordinary arithmetic on the parent. Reading an absent variable took 39.15 ms at `8ba6d1a`, 2.84 ms with the optimized operand check and 3.12 ms in GNU Bash 5.3.20. Incrementing a parent counter took 39.72, 2.37 and 3.40 ms. Every sample checked both the function operand and the parent's next value. The shared arithmetic lexer proves which names the expression touches. Recursive values, subscripts and writes involving earlier prefixes retain the full temporary scope.
+
+同じ M1 で256個の一時代入を伴う関数を10回呼んだ。未設定変数の算術読み取りは39.15 msから2.84 ms、親のカウンターの増分は39.72 msから2.37 msになった。各試行で関数に渡る値と実行後の親変数を確認した。[Native workload](../tools/ci/post64.py)
+
+
+The earlier compatibility timings for last-argument editing, line undo and prefix-history arrows ran a shared alias dialogue. Use a fresh run of the corrected named operations for those rows. A reference-version difference is identified separately in matrix reports. Native PR measurements retain raw key-to-visible samples, including p95, p99 and maximum. [PR #65 measurements](https://github.com/sanohiro/tonari-shell/pull/65)
+
+従来の対話計測のうち、最後の引数の挿入、行の取り消し、履歴の前方一致の3項目は別の操作を測っていた。修正後は各項目の実際の操作を呼び、参照 Bash の版による差も明示する。両 OS の入力遅延は PR の実測結果に掲載する。
+
+
+A subsequent M1 test isolated the cost of replacing element zero with a prefixed scalar. At 1,024, 2,048, 4,096 and 8,192 keys, 300 `a=next export a` operations took 5.913, 11.502, 22.614 and 44.755 ms at `857b12e`. Moving ownership of the existing elements into the destination gave 0.254, 0.254, 0.250 and 0.252 ms. GNU Bash 5.3.20 took 1.020, 1.019, 1.003 and 0.991 ms. These are medians of seven interleaved runs after one warmup, timed in the ready shell with setup and checks outside the interval. Each run checked the first, middle and last values, array attributes and count. The candidate reused the baseline PGO profile for this comparison. Sparse, associative and uppercase conversions at 4,096 keys also preserved their contents.
+
+要素ゼロを一時スカラーで更新する処理では、通常の代入時に共有配列全体をコピーしていた。8,192要素・300回の更新は44.755 msから0.252 msになった。M1 実機上で初期化後に時間を測り、終了後に値・個数・属性を確認した。整数変換が失敗する際の復元は回帰試験で確認している。
+
 <a id="mapfile-destinations"></a>
 
 ## Mapfile callbacks and directory stack writes / mapfile の書き込み先
@@ -3913,8 +3951,8 @@ On 2026-11-22, on an Apple M1 with macOS 27.2.1 and a Debian 13 arm64 VM, we com
 |---|---:|---:|---:|---:|---:|---:|
 | 16 sequential `/usr/bin/true` | 16.540 / 16.975 | 16.449 / 17.043 | 25.659 / 26.740 | 3.172 / 3.977 | 3.179 / 3.502 | 4.380 / 4.732 |
 | 16 × `$(/usr/bin/printf …)` | 18.206 / 19.130 | 18.258 / 19.060 | 28.772 / 32.272 | 4.256 / 4.630 | 3.557 / 3.918 | 5.314 / 5.796 |
-| 16 × `/usr/bin/printf … |& /bin/cat` | 29.434 / 32.600 | 21.667 / 23.309 | 33.463 / 37.443 | 5.096 / 5.351 | 5.154 / 5.570 | 6.289 / 6.829 |
-| 16 × `/usr/bin/printf … | /bin/cat` | 23.364 / 34.105 | 22.066 / 34.865 | 34.326 / 42.694 | 5.006 / 5.611 | 4.992 / 5.435 | 6.117 / 6.798 |
+| 16 × `/usr/bin/printf … \|& /bin/cat` | 29.434 / 32.600 | 21.667 / 23.309 | 33.463 / 37.443 | 5.096 / 5.351 | 5.154 / 5.570 | 6.289 / 6.829 |
+| 16 × `/usr/bin/printf … \| /bin/cat` | 23.364 / 34.105 | 22.066 / 34.865 | 34.326 / 42.694 | 5.006 / 5.611 | 4.992 / 5.435 | 6.117 / 6.798 |
 | 400 splits, 32 fields, `IFS=:` | 4.816 / 5.100 | 3.224 / 3.266 | 16.505 / 16.803 | 5.907 / 6.375 | 4.428 / 4.790 | 18.204 / 19.136 |
 | 400 splits, 32 fields, `IFS=😀` | 7.524 / 7.880 | 3.192 / 3.381 | 18.707 / 18.946 | 8.457 / 8.802 | 4.283 / 4.508 | 21.912 / 22.381 |
 | 2,000 short path trims (basename and extension) | 5.136 / 5.291 | 4.954 / 5.271 | 10.750 / 10.865 | 4.567 / 4.829 | 4.472 / 4.784 | 13.756 / 14.542 |
@@ -3930,7 +3968,7 @@ The driver fills a private, unexported shell variable before the ready marker. I
 | Workload / 処理 | Mac previous | Mac Tonari | Mac Bash | Debian previous | Debian Tonari | Debian Bash |
 |---|---:|---:|---:|---:|---:|---:|
 | 16 × `$(/usr/bin/printf …)` | 29.121 / 31.489 | 19.100 / 20.138 | 29.923 / 35.012 | 32.208 / 33.367 | 3.903 / 4.349 | 5.899 / 6.490 |
-| 16 × `/usr/bin/printf … |& /bin/cat` | 30.251 / 31.605 | 22.500 / 24.389 | 34.495 / 37.449 | 5.647 / 5.903 | 5.404 / 6.223 | 6.855 / 7.652 |
+| 16 × `/usr/bin/printf … \|& /bin/cat` | 30.251 / 31.605 | 22.500 / 24.389 | 34.495 / 37.449 | 5.647 / 5.903 | 5.404 / 6.223 | 6.855 / 7.652 |
 | 64 × `$(printf …)` | 31.379 / 38.031 | 0.954 / 0.991 | 45.333 / 47.300 | 73.942 / 80.318 | 0.422 / 0.547 | 14.949 / 15.185 |
 | 16 × `$(printf v; printf …)` | 60.884 / 64.197 | 9.622 / 11.125 | 12.303 / 12.623 | 28.288 / 29.697 | 2.693 / 2.765 | 4.162 / 4.370 |
 

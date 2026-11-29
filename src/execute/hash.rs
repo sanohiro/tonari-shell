@@ -99,7 +99,7 @@ impl Table {
 pub(super) struct Absent;
 
 pub(super) fn search(name: &str, session: &Session) -> Result<Option<Entry>, Absent> {
-    search_in(name, session, session.search_path(&[]))
+    search_in(name, session, &session.search_path(&[]))
 }
 
 pub(super) fn search_in(
@@ -148,7 +148,8 @@ pub(super) fn search_in(
 }
 
 pub(super) fn resolve(session: &mut Session, name: &str) -> Result<Option<PathBuf>, Absent> {
-    if !session.hashes.enabled || name.contains('/') || name.is_empty() {
+    if session.substitution_path || !session.hashes.enabled || name.contains('/') || name.is_empty()
+    {
         return Ok(None);
     }
     if let Some(path) = session.hashes.hit(name) {

@@ -11,6 +11,7 @@ pub struct Subscript<T> {
 #[derive(Debug, Clone, Default)]
 pub struct ArrayItems<W> {
     pub words: Vec<(Option<Subscript<String>>, W)>,
+    pub(crate) declaration_options: Option<std::rc::Rc<Vec<String>>>,
     // A bare first word can introduce either indexed entries or associative
     // pairs. Only keep alternate spellings where those interpretations differ.
     pub pair_sources: Vec<(usize, std::rc::Rc<str>)>,
@@ -95,6 +96,7 @@ pub(crate) fn quoted_initializer(source: &str) -> Result<ArrayItems<Word>, Error
                 .map(|word| (None, Word::Literal(word.into())))
                 .collect(),
             pair_sources: Vec::new(),
+            declaration_options: None,
         });
     }
     let (tokens, spans, _) = super::lexer::lex_initializer(source)?;

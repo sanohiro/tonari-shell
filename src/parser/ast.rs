@@ -73,6 +73,8 @@ pub struct SimpleCommand<W = String> {
     // A lone external can directly replace its explicit subshell or coprocess
     // even when the command has redirections of its own.
     pub direct_exec: bool,
+    // The implicit 2>&1 in |& lies outside this stage's source location.
+    pub(crate) pipe_stderr: bool,
     pub compound: Option<std::rc::Rc<Command>>,
     pub words: Vec<W>,
     pub redirects: Vec<Redirect<W>>,
@@ -85,6 +87,7 @@ impl<W> Default for SimpleCommand<W> {
         Self {
             location: None,
             direct_exec: false,
+            pipe_stderr: false,
             compound: None,
             words: Vec::new(),
             redirects: Vec::new(),

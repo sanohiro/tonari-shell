@@ -74,11 +74,20 @@ fn replace_chars(
     session: &Session,
     undo: &mut Undo,
 ) {
-    let start = *cursor;
+    // A scalar find motion may stop on a combining character inside a cluster.
+    let mut point = unicode_segmentation::GraphemeCursor::new(*cursor, text.len(), true);
+    let start = if point.is_boundary(text, 0).expect("complete edit buffer") {
+        *cursor
+    } else {
+        point
+            .prev_boundary(text, 0)
+            .expect("complete edit buffer")
+            .unwrap_or(0)
+    };
     let mut end = start;
     let mut count = 0;
-    for c in text[start..].chars().take(repeat) {
-        end += c.len_utf8();
+    for cluster in text[start..].graphemes(true).take(repeat) {
+        end += cluster.len();
         count += 1;
     }
     if end == start {
@@ -98,7 +107,14 @@ fn replace_chars(
         };
         c.encode_utf8(&mut [0; 4]).repeat(count)
     };
-    undo.replace(text, start..end, &replacement, end);
+    // Readline groups a counted r into one undo. Restoring the first
+    // replaced character is the final step and leaves point just after it.
+    let restored_cursor = if action == Action::ViReplaceChar {
+        next(text, start)
+    } else {
+        end
+    };
+    undo.replace(text, start..end, &replacement, restored_cursor);
     let after = start + replacement.len();
     *cursor = if action == Action::ViReplaceChar || after == text.len() {
         previous(text, after)
@@ -278,5 +294,32 @@ impl State {
             session.bindings.map = Keymap::Insert;
         }
         Some(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counted_replace_and_undo_use_grapheme_positions() {
+        let mut text = String::from("e\u{301}b\u{301}c");
+        let mut cursor = 0;
+        let mut undo = Undo::default();
+        replace_chars(
+            &mut text,
+            &mut cursor,
+            2,
+            Action::ViReplaceChar,
+            Some('X'),
+            &Session::default(),
+            &mut undo,
+        );
+        assert_eq!((text.as_str(), cursor), ("XXc", 1));
+        undo.apply(&mut text, &mut cursor);
+        assert_eq!(
+            (text.as_str(), cursor),
+            ("e\u{301}b\u{301}c", "e\u{301}".len())
+        );
     }
 }

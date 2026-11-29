@@ -1,18 +1,10 @@
 use super::*;
 
-pub(crate) struct ArrayDeclaration {
-    pub operand: usize,
-    pub name: String,
-    pub append: bool,
-    pub items: crate::session::array::ArrayItems,
-}
-
 #[derive(Default)]
 pub(crate) struct PreparedCommand {
     pub(super) missing_hook: bool,
     pub(super) deferred_redirects: Vec<Redirect<Word>>,
     pub(super) resolved: Option<PathBuf>,
-    pub(super) array_declarations: Vec<ArrayDeclaration>,
     // Count from the end so removing command/builtin prefixes preserves identity.
     pub(super) expanded_subscripts: Vec<usize>,
     pub(super) compound: Option<std::rc::Rc<crate::parser::Command>>,
@@ -21,8 +13,10 @@ pub(crate) struct PreparedCommand {
     pub(super) words: Vec<String>,
     pub(super) redirects: Vec<Redirect>,
     pub(super) assignments: Vec<(String, String)>,
+    pub(super) prefix_arrays: crate::session::array::PrefixArrays,
     pub(super) empty_status: u8,
     pub(super) environment: external::ChildEnvironment,
+    pub(super) read_redirect_word: bool,
     pub(super) literal_has_keywords: bool,
     pub(super) literal_has_braces: bool,
 }
@@ -92,6 +86,7 @@ impl PreparedCommand {
             .ok()?
         };
         Some(Box::new(Self {
+            read_redirect_word: expands_read_redirect(&cmd.redirects),
             literal_has_keywords: !cmd.keyword_args.is_empty(),
             literal_has_braces,
             words,
@@ -101,7 +96,8 @@ impl PreparedCommand {
     }
 
     pub(crate) fn run_literal(&mut self, session: &mut Session, status: u8) -> Option<Flow> {
-        if self.literal_has_braces && !session.shopt.braceexpand
+        if session.pending_path.is_some()
+            || self.literal_has_braces && !session.shopt.braceexpand
             || session.keyword && self.literal_has_keywords
             || session.xtrace
             || session.traps.observes_commands()
@@ -174,14 +170,14 @@ impl PreparedCommand {
         let Some(name) = self.words.first() else {
             return false;
         };
-        if lookup::path_unset(lookup::path(self, session), self, session)
+        if lookup::path_unset(&lookup::path(self, session), self, session)
             || !session.functions.contains_key(Self::MISSING_HOOK)
             || name.contains('/')
             || self.cached_path(session, name).is_some()
         {
             return false;
         }
-        match hash::search_in(name, session, lookup::path(self, session)) {
+        match hash::search_in(name, session, &lookup::path(self, session)) {
             Err(hash::Absent) => {
                 self.select_missing_hook();
                 true
@@ -200,7 +196,7 @@ impl PreparedCommand {
             return None;
         }
         self.resolved.as_deref().or_else(|| {
-            if !self.cacheable() {
+            if session.substitution_path || !self.cacheable() {
                 return None;
             }
             session.hashes.get(name).filter(|path| {
@@ -320,7 +316,7 @@ pub(super) fn expand_command_words(
     last_status: u8,
     captured: &Cell<Option<u8>>,
 ) -> Result<(Vec<String>, Vec<usize>), crate::expansion::Error> {
-    let mut words = Vec::with_capacity(raw.words.len());
+    let mut words: Vec<String> = Vec::with_capacity(raw.words.len());
     let mut marked = Vec::new();
     if session.posix && !raw.keyword_args.is_empty() {
         for (index, word) in raw.words.iter_mut().enumerate() {
@@ -336,17 +332,68 @@ pub(super) fn expand_command_words(
         }
     }
     let mut original = Expansion::new(session, last_status, captured);
-    let mut positions = raw
+    let mut operands = raw
         .assignments
         .iter_mut()
-        .filter_map(|(_, assignment)| match assignment {
-            Assignment::Array(Some(position), _, _) => Some(position),
+        .filter_map(|(name, assignment)| match assignment {
+            Assignment::Array(Some(position), parts, source) => {
+                Some((name, position, parts, source))
+            }
             _ => None,
         })
         .peekable();
+    // Bash classifies assignment builtins before expanding any command word.
+    // A current-shell substitution may change the enabled set during expansion.
+    let declaration_enabled = operands.peek().is_some()
+        && raw
+            .words
+            .first()
+            .and_then(Word::as_literal)
+            .is_some_and(|name| !original.session.disabled_builtins.contains(name));
     for (index, word) in std::mem::take(&mut raw.words).into_iter().enumerate() {
-        if positions.peek().is_some_and(|p| **p == index) {
-            *positions.next().unwrap() = words.len();
+        if let Some((name, position, parts, source)) =
+            operands.next_if(|(_, pos, ..)| **pos == index)
+        {
+            *position = words.len();
+            if !declaration_enabled {
+                let word =
+                    crate::parser::subscript_word(source.text(), true).map_err(|e| e.message())?;
+                original.append_fields(word, &mut words)?;
+                continue;
+            }
+            let append = name.ends_with('+');
+            let key = name.strip_suffix('+').unwrap_or(name);
+            let options = parts.declaration_options.take();
+            let options = options.as_deref().map(Vec::as_slice).unwrap_or_default();
+            let associative = original
+                .session
+                .declaration_inherits_type(key, &words[0], options);
+            let items = original.array_items(std::mem::take(parts), associative, true)?;
+            // Bash installs each compound declaration at its word position.
+            // Later arguments and prefix assignments see the result. Scalar
+            // declaration arguments remain assignments for the builtin itself.
+            let Word::Literal(word) = word else {
+                unreachable!("array operand placeholder")
+            };
+            words.push(word);
+            let flow = original.session.declare(
+                &words[0],
+                &words[1..],
+                Some((append, &items, options)),
+                last_status,
+                &mut Default::default(),
+            );
+            match flow {
+                Flow::Continue(0) => {}
+                Flow::Continue(_)
+                    if original.session.function_depth != 0
+                        && matches!(words[0].as_str(), "declare" | "local" | "typeset") => {}
+                Flow::Continue(code) => {
+                    return Err(crate::expansion::Error::control(Flow::Discard(code)));
+                }
+                flow => return Err(crate::expansion::Error::control(flow)),
+            }
+            continue;
         }
         match word {
             Word::Literal(word) => words.push(word),
@@ -384,10 +431,11 @@ pub(super) fn prepare_expanded(
     } else {
         Vec::with_capacity(raw.assignments.len())
     };
-    let mut array_declarations = Vec::new();
     let mut traced_operands = Vec::new();
     // Each assignment sees its predecessors, while command arguments saw the
     // outer environment. Standalone assignments persist even on redirect failure.
+    let mut prefix_arrays = crate::session::array::PrefixArrays::default();
+    let mut prefix_ifs = crate::expansion::PrefixIfs::default();
     let typed_assignment = words.is_empty()
         || session.posix
             && words
@@ -407,76 +455,72 @@ pub(super) fn prepare_expanded(
         }
         match word {
             Assignment::Array(operand, parts, source) => {
-                if exp.session.xtrace {
-                    if let Some(index) = operand {
+                if let Some(index) = operand {
+                    if exp.session.xtrace {
                         traced_operands.push((index, source));
-                    } else {
-                        trace_line(exp.session, last_status, |out| out.push_str(source.text()));
                     }
+                    continue;
                 }
-                if operand.is_none() {
-                    let target = exp.session.reference_name(&key).map_err(|error| {
-                        crate::expansion::Error::from(error).in_expression(&key)
-                    })?;
-                    if exp.session.readonly(&target) {
-                        return Err(crate::expansion::Error::readonly(&key));
-                    }
+                if exp.session.xtrace {
+                    trace_line(exp.session, last_status, |out| out.push_str(source.text()));
                 }
-                if operand.is_none() && !words.is_empty() {
+                let target = exp
+                    .session
+                    .reference_name(&key)
+                    .map_err(|error| crate::expansion::Error::from(error).in_expression(&key))?;
+                if exp.session.readonly(&target) {
+                    return Err(crate::expansion::Error::readonly(&key));
+                }
+                if !words.is_empty() {
                     let mut text = if append {
                         exp.lookup(&key).unwrap_or_default()
                     } else {
                         String::new()
                     };
-                    text.push('(');
-                    for (i, item) in parts.indexed_words().enumerate() {
-                        let (index, mut word) = item?;
-                        if i != 0 {
-                            text.push(' ');
-                        }
-                        if let Some(index) = index {
-                            text.push('[');
-                            text.push_str(&exp.key(&index.index)?);
-                            text.push_str(if index.append { "]+=" } else { "]=" });
-                        }
-                        // This command environment entry is a scalar. Preserve
-                        // tildes, braces and globs while expanding substitutions.
-                        if let Word::Expanded(parts) = &mut word {
-                            for part in parts.iter_mut() {
-                                if let crate::word::Part::Tilde(s) = part {
-                                    *part = crate::word::Part::Text(std::mem::take(s));
+                    exp.with_staged_bindings(&mut prefix_arrays, &mut prefix_ifs, |exp| {
+                        text.push('(');
+                        for (i, item) in parts.indexed_words().enumerate() {
+                            let (index, mut word) = item?;
+                            if i != 0 {
+                                text.push(' ');
+                            }
+                            if let Some(index) = index {
+                                text.push('[');
+                                text.push_str(&exp.key(&index.index)?);
+                                text.push_str(if index.append { "]+=" } else { "]=" });
+                            }
+                            // This command environment entry is a scalar. Preserve
+                            // tildes, braces and globs while expanding substitutions.
+                            if let Word::Expanded(parts) = &mut word {
+                                for part in parts.iter_mut() {
+                                    if let crate::word::Part::Tilde(s) = part {
+                                        *part = crate::word::Part::Text(std::mem::take(s));
+                                    }
                                 }
                             }
+                            text.push_str(&exp.scalar(word)?);
                         }
-                        text.push_str(&exp.scalar(word)?);
-                    }
+                        Ok(())
+                    })?;
                     text.push(')');
+                    crate::expansion::prefix_setting(&mut prefix_ifs, &key, &words, exp.session);
+                    prefix_arrays.set_scalar(&key, &text);
                     assignments.push((key, text));
                     continue;
                 }
-                let assoc = if operand.is_some() {
-                    exp.session.declaration_inherits_type(&key, &words)
-                } else {
-                    exp.session.is_associative(&key)
-                };
-                let items = exp.array_items(parts, assoc, operand.is_some())?;
-                if words.is_empty() {
-                    if standalone {
-                        let error = items.initializer_error();
-                        session
-                            .assign_expanded_array(&key, append, items)
-                            .map_err(crate::expansion::Error::discard_line)?;
-                        if let Some(error) = error {
-                            return Err(crate::expansion::Error::discard(error));
-                        }
+                let associative = exp.session.is_associative(&key);
+                let items =
+                    exp.with_staged_bindings(&mut prefix_arrays, &mut prefix_ifs, |view| {
+                        view.array_items(parts, associative, false)
+                    })?;
+                if standalone {
+                    let error = items.initializer_error();
+                    session
+                        .assign_expanded_array(&key, append, items)
+                        .map_err(crate::expansion::Error::discard_line)?;
+                    if let Some(error) = error {
+                        return Err(crate::expansion::Error::discard(error));
                     }
-                } else if let Some(operand) = operand {
-                    array_declarations.push(ArrayDeclaration {
-                        operand,
-                        name: key,
-                        append,
-                        items,
-                    });
                 }
             }
             Assignment::Scalar(mut word) => {
@@ -492,7 +536,18 @@ pub(super) fn prepare_expanded(
                 }
                 let append =
                     append || direct_assignment && word.take_append_suffix(&key, exp.session);
-                let value = exp.scalar(word)?;
+                let value = match word {
+                    Word::Literal(text) => text,
+                    word if let Some(value) = word.single_parameter().and_then(|name| {
+                        prefix_arrays
+                            .scalar(name)
+                            .unwrap_or_else(|| exp.temporary_scalar(name))
+                    }) =>
+                    {
+                        value.to_owned()
+                    }
+                    word => exp.prefix_scalar_word(word, &mut prefix_arrays, &mut prefix_ifs)?,
+                };
                 if exp.session.xtrace {
                     trace_line(exp.session, last_status, |out| {
                         out.push_str(&key);
@@ -608,13 +663,16 @@ pub(super) fn prepare_expanded(
                     None => exp.lookup(&key),
                 };
                 let value = if (typed_assignment || append) && exp.session.integer(base) {
-                    let old = if append {
-                        let old = old(&exp).unwrap_or_default();
-                        exp.arithmetic_value(&old)?
-                    } else {
-                        0
-                    };
-                    old.wrapping_add(exp.arithmetic_value(&value)?).to_string()
+                    let previous = append.then(|| old(&exp).unwrap_or_default());
+                    exp.with_staged_bindings(&mut prefix_arrays, &mut prefix_ifs, |view| {
+                        let initial = match previous {
+                            Some(text) => view.arithmetic_value(&text)?,
+                            None => 0,
+                        };
+                        Ok(initial
+                            .wrapping_add(view.arithmetic_value(&value)?)
+                            .to_string())
+                    })?
                 } else if append {
                     if let Some(i) = index {
                         if exp.session.append_element_text(
@@ -649,6 +707,8 @@ pub(super) fn prepare_expanded(
                     } else {
                         value
                     };
+                    crate::expansion::prefix_setting(&mut prefix_ifs, &key, &words, session);
+                    prefix_arrays.set_scalar(&key, &value);
                     assignments.push((key, value));
                 }
             }
@@ -661,17 +721,18 @@ pub(super) fn prepare_expanded(
     let mut cmd = PreparedCommand {
         expanded_subscripts: marked,
         missing_hook: false,
+        read_redirect_word: session.prefix_ifs.is_some() && expands_read_redirect(&raw.redirects),
         literal_has_keywords: false,
         literal_has_braces: false,
         deferred_redirects: Vec::new(),
         resolved: None,
-        array_declarations,
         compound: raw.compound,
         search: lookup::Search::Normal,
         default_path: false,
         words,
         redirects: Vec::new(),
         assignments,
+        prefix_arrays,
         empty_status: captured.get().unwrap_or(0),
         environment: if raw.direct_exec {
             external::ChildEnvironment::ReplaceShell

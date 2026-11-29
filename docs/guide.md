@@ -55,7 +55,7 @@ On macOS arm64 and Linux x86-64, the distribution build runs a small shell workl
 TONARI_PGO_PROFILE=/path/to/saved.profdata tools/build-release.sh --offline
 ```
 
-The offline command uses locally installed toolchain components and cached Cargo dependencies. `tools/build-release.sh --host-toolchain` uses the installed compiler and prebuilt standard library.
+The build script uses Python 3 to read Cargo’s configured target directory when `CARGO_TARGET_DIR` is unset. The offline command uses locally installed toolchain components and cached Cargo dependencies. `tools/build-release.sh --host-toolchain` uses the installed compiler and prebuilt standard library.
 
 For development, use `cargo build --locked` and `cargo test --locked`. The shell and terminal regression suite compares against GNU Bash 5.2 or 5.3. Build the release executable first. [Source build instructions](../README.md#install-and-try-it)
 

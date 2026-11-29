@@ -1202,11 +1202,9 @@ impl Reader {
         let mut pipeline = vec![first];
         while self.has_pipe() {
             if matches!(self.tokens.pop_front(), Some(Token::PipeBoth)) {
-                pipeline
-                    .last_mut()
-                    .unwrap()
-                    .redirects
-                    .push(duplicate_stdout(self.previous_line()));
+                let stage = pipeline.last_mut().unwrap();
+                stage.pipe_stderr = true;
+                stage.redirects.push(duplicate_stdout(self.previous_line()));
             }
             loop {
                 self.newlines();
@@ -1790,6 +1788,8 @@ impl Reader {
 
     fn simple(&mut self) -> Result<SimpleCommand<Word>, Error> {
         let mut cmd = SimpleCommand::default();
+        let mut declaration_options: Option<std::rc::Rc<Vec<String>>> = None;
+        let mut leading_options = 0;
         loop {
             self.expand_alias(cmd.words.is_empty())?;
             if !matches!(
@@ -1852,7 +1852,7 @@ impl Reader {
                             return Err(Error::Invalid("invalid array assignment"));
                         }
                         let source_start = self.position() - 1;
-                        let items = self.array_items::<true>()?;
+                        let mut items = self.array_items::<true>()?;
                         if self.array_word_suffix() {
                             let expr = self.location(source_start);
                             if declaration {
@@ -1887,6 +1887,7 @@ impl Reader {
                         }
                         let operand = declaration.then_some(cmd.words.len());
                         if declaration {
+                            items.declaration_options.clone_from(&declaration_options);
                             cmd.words
                                 .push(Word::Literal(name.trim_end_matches('+').into()));
                         }
@@ -1949,6 +1950,45 @@ impl Reader {
                             array::indexed_prefix(self.location(self.position() - 1).text())
                     {
                         cmd.keyword_args.record(cmd.words.len(), name);
+                    }
+                    // Initializer flags are recognized from source words. A later
+                    // expansion can produce an option for the builtin itself.
+                    if matches!(
+                        cmd.words.first().and_then(Word::as_literal),
+                        Some("declare" | "local" | "typeset" | "export" | "readonly")
+                    ) {
+                        let location = self.location(self.position() - 1);
+                        // An unquoted literal already excludes physical line continuations.
+                        // Quoted and expanded options retain their source spelling here.
+                        let source = word
+                            .as_literal()
+                            .filter(|_| !protected)
+                            .unwrap_or_else(|| location.text());
+                        if cmd.words.len() == 1 + leading_options
+                            && source.len() > 1
+                            && source != "--"
+                            && source.starts_with(['-', '+'])
+                        {
+                            leading_options += 1;
+                            let options = declaration_options.get_or_insert_with(Default::default);
+                            std::rc::Rc::make_mut(options).push(source.to_owned());
+                        } else if source.starts_with('-') {
+                            // Bash also marks a following compound word with -A/-a/-g
+                            // when such a flag appears after the leading option list.
+                            for (present, option) in [
+                                (source.contains('A'), "-A"),
+                                (!source.contains('A') && source.contains('a'), "-a"),
+                                (source.contains('g'), "-g"),
+                            ] {
+                                if present {
+                                    let options =
+                                        declaration_options.get_or_insert_with(Default::default);
+                                    if !options.iter().any(|seen| seen == option) {
+                                        std::rc::Rc::make_mut(options).push(option.into());
+                                    }
+                                }
+                            }
+                        }
                     }
                     // The unset builtin receives the result of expanding a source
                     // array reference. A quoted name or a variable containing an

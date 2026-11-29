@@ -380,6 +380,7 @@ pub(super) fn run(
         launch,
         vec![Ok(pid)],
         cmd.words.join(" "),
+        Box::default(),
         false,
         &mut session.pipe_status,
     )?;

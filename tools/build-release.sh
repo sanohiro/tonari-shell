@@ -102,6 +102,30 @@ case "$host:$distribution" in
         fi
         ;;
 esac
+# Cargo resolves configuration relative to the workspace and its ancestors.
+# Query its effective directory with the same manifest and config overrides.
+if [ -z "${CARGO_TARGET_DIR:-}" ]; then
+    CARGO_TARGET_DIR=$(python3 - "$@" <<'METADATA'
+import json
+import subprocess
+import sys
+
+options = []
+arguments = iter(sys.argv[1:])
+for argument in arguments:
+    if argument in ("--config", "--manifest-path"):
+        value = next(arguments, None)
+        if value is None:
+            sys.exit(f"{argument} requires a value")
+        options.extend((argument, value))
+    elif argument.startswith(("--config=", "--manifest-path=")):
+        options.append(argument)
+result = subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version=1", *options])
+print(json.loads(result)["target_directory"])
+METADATA
+    )
+    export CARGO_TARGET_DIR
+fi
 # Use the measured release optimization level in both native PGO stages.
 if [ "$use_pgo" = yes ]; then
     export CARGO_PROFILE_RELEASE_OPT_LEVEL=${CARGO_PROFILE_RELEASE_OPT_LEVEL:-s}

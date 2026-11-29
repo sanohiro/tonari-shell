@@ -7,7 +7,6 @@ import hashlib
 import os
 from pathlib import Path
 import re
-import select
 import shlex
 import shutil
 import signal
@@ -16,6 +15,9 @@ from surface import extra
 import subprocess
 import sys
 import tempfile
+
+sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
+from bench_io import stop_group
 
 from cases import (PRINTF, ARITHMETIC, BUILTINS, CONDITIONS, INVOCATION, KEYWORDS, LANGUAGE,
                    PARAMETERS, REDIRS, SETOPT, SHOPT, VARIABLES)
@@ -71,18 +73,21 @@ class Audit:
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 start_new_session=True)
         timeout = False
+
+        def expired(signum, frame):
+            raise subprocess.TimeoutExpired(args, 2)
+
         try:
-            if timing == "started":
-                if not select.select([proc.stdout], [], [], 2)[0] or proc.stdout.readline() != b"__READY__\n":
-                    raise subprocess.TimeoutExpired(args, 2)
-                started = time.perf_counter_ns()
             if timing:
-                # communicate(timeout=...) can poll child exit in millisecond increments.
-                def expired(signum, frame):
-                    raise subprocess.TimeoutExpired(args, 2)
+                # Bound the complete handshake, including a partial marker line.
                 previous = signal.signal(signal.SIGALRM, expired)
                 try:
                     signal.setitimer(signal.ITIMER_REAL, 2)
+                    if timing == "started":
+                        if proc.stdout.readline() != b"__READY__\n":
+                            raise subprocess.TimeoutExpired(args, 2)
+                        started = time.perf_counter_ns()
+                        signal.setitimer(signal.ITIMER_REAL, 2)
                     out, err = proc.communicate(stdin.encode())
                     elapsed = time.perf_counter_ns() - started
                 finally:
@@ -93,14 +98,14 @@ class Audit:
                 elapsed = time.perf_counter_ns() - started
         except subprocess.TimeoutExpired:
             timeout = True
-            os.killpg(proc.pid, signal.SIGKILL)
+            stop_group(proc)
             out, err = proc.communicate(timeout=2)
             elapsed = time.perf_counter_ns() - started
-        # A completed test can have short-lived children in its session.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        finally:
+            # A completed or interrupted fixture may still have children.
+            with proc:
+                stop_group(proc)
+
         def normalize(data):
             return data.replace(os.fsencode(cwd), b"$WORK").replace(os.fsencode(path), b"$SHELL")
         return Outcome(proc.returncode, normalize(out), normalize(err), timeout, elapsed)
@@ -299,8 +304,16 @@ def main():
     args = cli.parse_args()
     with tempfile.TemporaryDirectory() as work:
         a = Audit(args.bash.resolve(), args.tonari.resolve(), Path(work))
-        a.tty("repeat last argument", "test_last_arg_repeats_and_preserves_quoting")
-        a.tty("undo line edits", "test_undo_paste_delete_and_last_arg_against_bash")
+        editing_cases = (
+            ("repeat last argument", "test_last_arg_repeats_and_preserves_quoting"),
+            ("undo line edits", "test_undo_paste_delete_and_last_arg_against_bash"),
+        )
+        modern = int(a.script(0, 'echo "${BASH_VERSINFO[0]}"').out) >= 5
+        for name, method in editing_cases:
+            if modern:
+                a.tty(name, method)
+            else:
+                a.add("Terminal", name, "control inconclusive", "Editing witness requires GNU Bash 5")
         a.tty("prefix history arrows", "test_navigation_prefix_arrows_and_bash_bindings")
         a.tty("foreground pipeline", "test_stop_and_resume_foreground_pipeline")
         a.tty("interactive alias and signal", "test_interactive_alias_and_interrupt_trap")

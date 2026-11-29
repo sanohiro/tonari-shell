@@ -61,7 +61,7 @@ pub(super) fn run(
             } else {
                 stderr_text!("{prompt}");
             }
-            match s.read(&[], None, last) {
+            match s.read(&[], None, last, false) {
                 Flow::Continue(0) => {}
                 Flow::Continue(_) => {
                     crate::builtins::write_stdout_for("select", b"\n");
@@ -76,10 +76,7 @@ pub(super) fn run(
                 show = true;
                 continue;
             }
-            let item = reply
-                .trim()
-                .parse::<usize>()
-                .ok()
+            let item = crate::builtins::integer_in_range::<usize>(&reply)
                 .and_then(|n| n.checked_sub(1))
                 .and_then(|n| items.get(n));
             super::assign_loop_item(s, name, item.map_or("", String::as_str), true)?;

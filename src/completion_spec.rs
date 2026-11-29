@@ -406,6 +406,38 @@ impl Request {
                 }
             }
         }
+        // GNU generates one group per action, in a fixed order independent of
+        // the user's flag order. Listing a spec uses the separate flag order.
+        result.spec.actions.sort_unstable_by_key(|action| {
+            use CompAction::*;
+            match action {
+                Alias => 0,
+                Arrayvar => 1,
+                Binding => 2,
+                Builtin => 3,
+                Disabled => 4,
+                Enabled => 5,
+                Export => 6,
+                Function => 7,
+                Helptopic => 8,
+                Hostname => 9,
+                Job => 10,
+                Keyword => 11,
+                Running => 12,
+                Setopt => 13,
+                Shopt => 14,
+                Signal => 15,
+                Stopped => 16,
+                Variable => 17,
+                Command => 18,
+                File => 19,
+                User => 20,
+                Group => 21,
+                Service => 22,
+                Directory => 23,
+            }
+        });
+        result.spec.actions.dedup();
         Ok(result)
     }
 

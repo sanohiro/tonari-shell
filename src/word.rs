@@ -258,6 +258,14 @@ pub(crate) fn valid_tilde_user(user: &str) -> bool {
 }
 
 impl Part {
+    fn snapshot_staged_join(self, env: &crate::expansion::Expansion<'_>) -> Self {
+        if env.staging_ifs() {
+            self.with_scalar_join(env, false)
+        } else {
+            self
+        }
+    }
+
     // Preserve the argument vector for a quoted @ expansion. A scalar
     // destination joins modified elements with the IFS visible at this point.
     fn with_scalar_join(self, env: &crate::expansion::Expansion<'_>, join_at: bool) -> Self {
@@ -290,7 +298,7 @@ impl Word {
     }
 
     // Assignment words can retain an empty literal where their name was removed.
-    pub(crate) fn stored_parameter<'s>(&self, session: &'s crate::Session) -> Option<&'s str> {
+    pub(crate) fn single_parameter(&self) -> Option<&str> {
         let Self::Expanded(parts) = self else {
             return None;
         };
@@ -301,6 +309,11 @@ impl Word {
         let [Part::Parameter { name, .. } | Part::BraceParameter(name)] = parts else {
             return None;
         };
+        Some(name)
+    }
+
+    pub(crate) fn stored_parameter<'s>(&self, session: &'s crate::Session) -> Option<&'s str> {
+        let name = self.single_parameter()?;
         match name.as_bytes() {
             [digit @ b'1'..=b'9'] => session
                 .positional
@@ -472,10 +485,11 @@ impl Word {
             let mut indirect_name = None;
             if let Part::PrefixNames { prefix, at, quoted } = part {
                 *part = Part::Elements {
-                    values: env.session.variable_names(prefix),
+                    values: env.variable_names(prefix),
                     at: *at,
                     quoted: *quoted,
-                };
+                }
+                .snapshot_staged_join(env);
                 continue;
             }
             if matches!(part, Part::InvalidCommandSubstitution) {
@@ -596,7 +610,7 @@ impl Word {
                 && !env.shadows(base)
                 && let Some(value) = snapshot_array(base, at, keys, *quoted, env)
             {
-                *part = value;
+                *part = value.snapshot_staged_join(env);
                 continue;
             }
             let mut element_subject = None;
@@ -791,7 +805,7 @@ impl Word {
                                     quoted: *quoted,
                                 }
                             };
-                            (set, part)
+                            (set, part.snapshot_staged_join(env))
                         } else {
                             let value = if let Some(element) = &element {
                                 element.value(env.session)
@@ -839,6 +853,16 @@ impl Word {
                             original
                         };
                     }
+                }
+                Part::Parameter {
+                    name,
+                    quoted: false,
+                } if name == "*" && env.staging_ifs() => {
+                    *part = Part::ModifiedElements {
+                        values: env.session.positional.as_slice().to_vec(),
+                        separator: env.ifs_separator().chars().next(),
+                        quoted: false,
+                    };
                 }
                 Part::Parameter { name, quoted: true } if name == "*" => {
                     // A later expansion in this word can change IFS or the arguments.

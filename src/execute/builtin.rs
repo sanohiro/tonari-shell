@@ -95,7 +95,7 @@ pub(super) fn builtin_words<'a>(
     empty_status: u8,
     last_status: u8,
     session: &Session,
-    path: impl FnOnce() -> &'a std::ffi::OsStr,
+    path: impl FnOnce() -> std::borrow::Cow<'a, std::ffi::OsStr>,
 ) -> Option<Builtin> {
     let Some(name) = words.first() else {
         return Some(Builtin::Status(empty_status));
@@ -262,10 +262,11 @@ pub(super) fn eval_builtin(
             &mut cmd.assignments,
             matches!(builtin, Builtin::Eval | Builtin::Source),
         );
+        cmd.prefix_arrays.install(session);
     }
     let has_prefix = !cmd.assignments.is_empty();
     let mut bindings = if has_prefix {
-        session.bind(&cmd.assignments)
+        session.bind_command(&cmd.assignments, &cmd.prefix_arrays)
     } else {
         Default::default()
     };
@@ -362,6 +363,7 @@ pub(super) fn eval_builtin(
                 last_status,
                 replace,
                 &mut bindings,
+                cmd.read_redirect_word,
             )
         }
         Builtin::Trap => Flow::Continue(session.traps.builtin(
@@ -402,7 +404,7 @@ pub(super) fn eval_builtin(
                 _ => None,
             };
             if matches!(builtin, Builtin::Read) {
-                session.read(args, here, last_status)
+                session.read(args, here, last_status, cmd.read_redirect_word)
             } else {
                 crate::session::mapfile::run(session, &cmd.words[0], args, last_status, here)
             }
@@ -413,13 +415,7 @@ pub(super) fn eval_builtin(
         Builtin::Getopts => session.getopts(args, &mut bindings),
         Builtin::Let => crate::arithmetic::let_builtin(args, session),
         Builtin::Shift => Flow::Continue(session.shift(args)),
-        Builtin::Declare => session.declare(
-            &cmd.words[0],
-            args,
-            &cmd.array_declarations,
-            last_status,
-            &mut bindings,
-        ),
+        Builtin::Declare => session.declare(&cmd.words[0], args, None, last_status, &mut bindings),
         Builtin::Echo => Flow::Continue(crate::builtins::echo(args, session)),
         Builtin::Test => Flow::Continue(crate::builtins::test(&cmd.words, session)),
         Builtin::LoopControl => {
@@ -471,20 +467,9 @@ pub(super) fn eval_builtin(
                 .take_while(|s| crate::builtins::flags::cluster(s))
                 .any(|s| s.contains(['a', 'A']))
             {
-                session.declare(
-                    "export",
-                    args,
-                    &cmd.array_declarations,
-                    last_status,
-                    &mut bindings,
-                )
+                session.declare("export", args, None, last_status, &mut bindings)
             } else {
-                match session.export(args, &mut bindings) {
-                    Flow::Continue(status) => {
-                        Flow::Continue(apply_array_declarations(cmd, status, session))
-                    }
-                    flow => flow,
-                }
+                session.export(args, &mut bindings)
             }
         }
         Builtin::Unset => session.unset(args, &cmd.expanded_subscripts),
@@ -509,6 +494,12 @@ pub(super) fn eval_builtin(
         ),
         Builtin::Eval => crate::input::eval_builtin(session, args, last_status),
         Builtin::Return(status) => {
+            if status.is_none() {
+                diagnostic!(
+                    "return: {}: numeric argument required",
+                    status_operands(args)[0]
+                );
+            }
             if status.is_some() && status_operands(args).len() > 1 {
                 write_error(b"return", b": too many arguments");
                 discard_arguments(session)
@@ -530,10 +521,6 @@ pub(super) fn eval_builtin(
                 };
                 Flow::Return(code)
             } else {
-                diagnostic!(
-                    "return: {}: numeric argument required",
-                    status_operands(args)[0]
-                );
                 Flow::Return(2)
             }
         }
@@ -636,7 +623,7 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
     let exits = session.subshell_depth != 0 || !(session.interactive || session.shopt.execfail);
     if !program.contains('/')
         && cmd.cached_path(session, program).is_none()
-        && let Err(hash::Absent) = hash::search_in(program, session, lookup::path(cmd, session))
+        && let Err(hash::Absent) = hash::search_in(program, session, &lookup::path(cmd, session))
     {
         diagnostic!("exec: {program}: not found");
         return if exits {
@@ -705,25 +692,6 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
     } else {
         Flow::Continue(status)
     }
-}
-
-fn apply_array_declarations(cmd: &mut PreparedCommand, status: u8, session: &mut Session) -> u8 {
-    if status != 0 || cmd.array_declarations.is_empty() {
-        return status;
-    }
-    let global = cmd
-        .words
-        .iter()
-        .skip(1)
-        .take_while(|a| crate::builtins::flags::cluster(a))
-        .any(|a| a.contains('g'));
-    for d in cmd.array_declarations.drain(..) {
-        if let Err(e) = session.assign_array(&d.name, d.append, d.items, global) {
-            diagnostic!("{}: {e}", cmd.words[0]);
-            return 1;
-        }
-    }
-    0
 }
 
 // Only these forms produce bytes without changing shell variables, reading a
@@ -948,11 +916,13 @@ pub(super) fn run_builtin(
         && cmd.assignments.is_empty()
         && session.substitutions.scope() == 0
     {
-        return Ok(crate::call_function(
+        return Ok(crate::eval::call_with_bindings(
             session,
             std::mem::take(&mut cmd.words),
             last_status,
             true,
+            &mut Default::default(),
+            cmd.read_redirect_word,
         ));
     }
     if cmd.redirects.is_empty() {
@@ -1001,14 +971,18 @@ fn run_redirected_builtin(
         && !session.traps.observes_commands()
         && (cmd.assignments.is_empty()
             || matches!(cmd.assignments.as_slice(), [(key, _)] if key == "IFS" && !session.is_nameref(key) && !session.integer(key)))
-        && let Some(input) =
-            session.memory_input(matches!(builtin, Builtin::Read), &cmd.words[1..], bytes)
+        && let Some(input) = session.memory_input(
+            matches!(builtin, Builtin::Read),
+            &cmd.words[1..],
+            bytes,
+            cmd.read_redirect_word,
+        )
         && let Ok((reader, writer)) = io::pipe()
         && reader.as_raw_fd() > 2
         && writer.as_raw_fd() > 2
     {
         drop((reader, writer));
-        let bindings = session.bind(&cmd.assignments);
+        let bindings = session.bind_command(&cmd.assignments, &cmd.prefix_arrays);
         let result = input.run(session, &cmd.words[0], last_status);
         session.restore(bindings);
         return Ok(result);

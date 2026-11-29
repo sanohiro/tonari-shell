@@ -786,7 +786,25 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
                     };
                     body = group;
                 }
-                crate::subshell::launch_group(session, body, status, true, parenthesized)
+                let ends_path = session.pending_path.is_some()
+                    && !parenthesized
+                    && body.len() == 1
+                    && match &body[0].command {
+                        Command::Pipeline(stages) => {
+                            stages.iter().any(|stage| stage.compound.is_none())
+                        }
+                        Command::Scalar(_) | Command::LiteralAssignment(..) => true,
+                        _ => false,
+                    };
+                // The child needs its own scope between stages. The parent
+                // releases the first simple command's environment after fork.
+                let flow =
+                    crate::subshell::launch_group(session, body, status, true, parenthesized);
+                if ends_path {
+                    let path = session.pending_path.take();
+                    session.finish_substitution_path(path);
+                }
+                flow
             }
         }
         Command::Group(body) => execute_program(session, body, status, tail),
@@ -927,7 +945,14 @@ pub fn call_function(
     status: u8,
     replace_last: bool,
 ) -> Flow {
-    call_with_bindings(session, argv, status, replace_last, &mut Default::default())
+    call_with_bindings(
+        session,
+        argv,
+        status,
+        replace_last,
+        &mut Default::default(),
+        false,
+    )
 }
 
 pub(crate) fn call_with_bindings(
@@ -936,6 +961,7 @@ pub(crate) fn call_with_bindings(
     status: u8,
     replace_last: bool,
     bindings: &mut crate::session::Bindings,
+    redirect_word: bool,
 ) -> Flow {
     let mut arguments = argv.into_iter();
     let name = arguments.next().expect("function name");
@@ -952,6 +978,23 @@ pub(crate) fn call_with_bindings(
         diagnostic!("{name}: command not found");
         return Flow::Continue(127);
     };
+    // A function executes with its bound IFS when a redirection on the call
+    // or definition expands a word. Restore the enclosing separator when
+    // the body leaves the original binding unwritten.
+    let enclosing_ifs = session
+        .prefix_ifs
+        .take_if(|_| {
+            if redirect_word {
+                return true;
+            }
+            let [statement] = function.definition.body.statements() else {
+                return false;
+            };
+            statement.single_stage().is_some_and(|stage| {
+                stage.compound.is_some() && crate::execute::expands_read_redirect(&stage.redirects)
+            })
+        })
+        .map(|ifs| (ifs, session.watch_redirect_ifs()));
     let traced = session.traced_functions.contains(&name);
     let callsite = session.current_command.clone();
     let caller_signal_line = session.signal_line;
@@ -1014,6 +1057,11 @@ pub(crate) fn call_with_bindings(
         session.debug_args.pop();
     }
     session.leave_function();
+    if let Some((caller, watch)) = enclosing_ifs
+        && session.redirect_ifs_unwritten(watch)
+    {
+        session.prefix_ifs = Some(caller);
+    }
     session.loop_depth = outer_loop;
     if matches!(flow, Flow::Continue(1..) | Flow::Return(1..))
         && session.traps.error_handler()

@@ -15,6 +15,8 @@ import time
 from audit import Audit
 from bench import as_workload
 
+from bench_io import expect_line, sample_process
+
 MANIFEST = Path(__file__).with_name("budget-2026-11-24.jsonl")
 END = b"__TONARI_BENCH_COMPLETE__"
 
@@ -60,11 +62,10 @@ def sample_floor(binary, args, root, fixture):
         value = (args[3] or "unset").encode()
         expected = (value + (b"\n" if args[-1].startswith("echo") else b"")) * int(args[1])
     env = dict(PATH="/usr/bin:/bin", HOME=str(cwd), TMPDIR=str(cwd), LC_ALL="C", TERM="dumb")
-    with subprocess.Popen([binary, *args], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        if proc.stdout.readline() != b"__READY__\n":
-            raise ValueError("control failed to start")
+    with sample_process([binary, *args], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        expect_line(proc.stdout, b"__READY__\n")
         start = time.perf_counter_ns()
-        out = proc.communicate(b"\n")[0]
+        out = proc.communicate(b"\n", timeout=90)[0]
         elapsed = time.perf_counter_ns() - start
         if proc.returncode or out != expected:
             raise ValueError("control failed")

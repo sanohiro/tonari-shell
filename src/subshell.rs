@@ -702,6 +702,7 @@ fn capture_simple(
 ) -> Option<Result<(String, u8), &'static str>> {
     use crate::word::Word;
     if body.is_empty()
+        || single.is_none() && session.pending_path.is_some()
         || session.traps.catches(libc::SIGCHLD)
         || session.xtrace
         || session.functrace && session.traps.debug_handler()
@@ -1138,10 +1139,11 @@ pub(crate) fn launch_list(
     match session.jobs.finish(
         launch,
         vec![Ok(pid)],
-        session.current_command.as_ref().map_or_else(
-            || "command list".into(),
-            |location| crate::execute::job_command(location.text()).into(),
-        ),
+        session
+            .current_command
+            .as_ref()
+            .map_or_else(|| "command list".into(), |location| location.text().into()),
+        Box::default(),
         false,
         &mut session.pipe_status,
     ) {

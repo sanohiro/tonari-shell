@@ -223,10 +223,58 @@ impl AssignmentElement {
     }
 }
 
+// The named IFS is visible to later operands in either case. GNU Bash
+// updates the implicit separator only for a shell function or enabled builtin.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum PrefixIfs {
+    #[default]
+    Unaffected,
+    Caller,
+    Command,
+}
+
+// A builtin or function activates special-variable handlers as each prefix
+// is accepted. An external command still expands the RHS with the caller's
+// separator and can inspect its existing hash before PATH takes effect.
+pub(crate) fn prefix_setting(
+    ifs: &mut PrefixIfs,
+    key: &str,
+    words: &[String],
+    session: &mut Session,
+) {
+    if matches!(key, "IFS" | "PATH") {
+        let shell_command = words.first().is_none_or(|name| {
+            session.functions.contains_key(name)
+                || crate::execute::builtin_names().contains(&name.as_str())
+                    && !session.disabled_builtins.contains(name)
+        });
+        if key == "IFS" {
+            *ifs = if shell_command {
+                PrefixIfs::Command
+            } else {
+                PrefixIfs::Caller
+            };
+            return;
+        }
+        if shell_command {
+            session.hashes.clear();
+        }
+    }
+    if session.is_nameref("IFS")
+        && session.reference_name("IFS").is_ok_and(|target| {
+            crate::session::array::subscript(&target).map_or(target.as_ref(), |(base, _)| base)
+                == key
+        })
+    {
+        *ifs = PrefixIfs::Caller;
+    }
+}
+
 pub struct Expansion<'a> {
     pub session: &'a mut Session,
     assignments: &'a mut [(String, String)],
     persistent: bool,
+    outer_prefix: Option<(&'a mut crate::session::Bindings, &'a mut PrefixIfs)>,
     initial: u8,
     captured: &'a Cell<Option<u8>>,
 }
@@ -247,8 +295,153 @@ impl<'a> Expansion<'a> {
             session,
             assignments,
             persistent,
+            outer_prefix: None,
             initial,
             captured,
+        }
+    }
+
+    pub(crate) fn with_staged_bindings<T>(
+        &mut self,
+        arrays: &mut crate::session::array::PrefixArrays,
+        ifs: &mut PrefixIfs,
+        expand: impl FnOnce(&mut Expansion<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        if self.assignments.is_empty() || self.persistent {
+            return expand(self);
+        }
+        let inherited = self.session.prefix_ifs.clone();
+        match ifs {
+            PrefixIfs::Caller if inherited.is_none() => {
+                self.session.prefix_ifs = Some(self.session.ifs().as_ref().into());
+            }
+            PrefixIfs::Command => self.session.prefix_ifs = None,
+            _ => {}
+        }
+        let mut saved = self.session.stage_prefix(self.assignments);
+        arrays.install(self.session);
+        let mut visible = Expansion::new(self.session, self.initial, self.captured);
+        visible.outer_prefix = Some((&mut saved, ifs));
+        let result = expand(&mut visible);
+        if result.is_ok() {
+            arrays.collect(self.session, self.assignments);
+        }
+        self.session.finish_staging(saved);
+        if *ifs != PrefixIfs::Unaffected {
+            self.session.prefix_ifs = inherited;
+        }
+        result
+    }
+
+    fn prefix_word_operand(
+        &self,
+        name: &str,
+        numeric: bool,
+        arrays: &crate::session::array::PrefixArrays,
+        references: &mut Vec<(String, String)>,
+        reads_prefix: &mut bool,
+    ) -> bool {
+        if !crate::word::is_identifier(name) || !Session::plain_prefix_operand(name) {
+            return false;
+        }
+        let value = if self.session.is_nameref(name) {
+            if self.shadows(name) {
+                return false;
+            }
+            let Some(target) = self
+                .session
+                .scalar_reference_target_if(name, |n| !self.shadows(n))
+            else {
+                return false;
+            };
+            if !Session::plain_prefix_operand(target) {
+                return false;
+            }
+            let Some(value) = arrays
+                .scalar(target)
+                .unwrap_or_else(|| self.temporary_scalar(target))
+            else {
+                return false;
+            };
+            references.push((name.to_owned(), value.to_owned()));
+            value
+        } else if let Some(element) = arrays.scalar(name) {
+            let Some(value) = element else {
+                return false;
+            };
+            value
+        } else if let Some(value) = self.temporary_scalar(name) {
+            value
+        } else {
+            return self.session.plain_parent_operand(name, numeric);
+        };
+        *reads_prefix = true;
+        !numeric || Session::plain_arithmetic_leaf(Some(value))
+    }
+
+    // When an expression touches only ordinary parent scalars, pending prefixes
+    // cannot affect its reads or stores. A write involving staged bindings still
+    // needs their complete typed frame; a read may project simple namerefs.
+    pub(crate) fn prefix_scalar_word(
+        &mut self,
+        word: Word,
+        arrays: &mut crate::session::array::PrefixArrays,
+        ifs: &mut PrefixIfs,
+    ) -> Result<String, Error> {
+        if self.assignments.is_empty() || self.persistent {
+            return self.scalar(word);
+        }
+        let mut references = Vec::new();
+        let mut reads_prefix = false;
+        let mut writes = false;
+        let mut operand = |name: &str, numeric| {
+            self.prefix_word_operand(name, numeric, arrays, &mut references, &mut reads_prefix)
+        };
+        let simple = if let Word::Expanded(parts) = &word {
+            parts.iter().all(|part| match part {
+                crate::word::Part::Text(_)
+                | crate::word::Part::Pattern(_)
+                | crate::word::Part::Unquoted(_) => true,
+                crate::word::Part::Parameter { name, .. }
+                | crate::word::Part::BraceParameter(name) => operand(name, false),
+                crate::word::Part::Arithmetic { expression, .. } => arithmetic::scalar_expression(
+                    expression,
+                    |name| operand(name, true),
+                    || {
+                        writes = true;
+                        true
+                    },
+                ),
+                _ => false,
+            })
+        } else {
+            false
+        };
+        if !simple || writes && reads_prefix {
+            return self.with_staged_bindings(arrays, ifs, |view| view.scalar(word));
+        }
+        if !reads_prefix {
+            return Expansion::new(self.session, self.initial, self.captured).scalar(word);
+        }
+        if references.is_empty() {
+            return self.scalar(word);
+        }
+        let saved = self.session.stage_prefix(&references);
+        let result = self.scalar(word);
+        self.session.finish_staging(saved);
+        result
+    }
+
+    pub(crate) fn variable_names(&mut self, prefix: &str) -> Vec<String> {
+        // A pending assignment supplies a value but does not declare a shell
+        // name. Current-shell substitutions may have changed these bindings.
+        if let Some((saved, _)) = &mut self.outer_prefix {
+            self.session.exchange_prefix(saved);
+            let names = self.session.parameter_names(prefix);
+            self.session.exchange_prefix(saved);
+            names
+        } else {
+            self.session.parameter_names(prefix)
         }
     }
 
@@ -306,6 +499,14 @@ impl<'a> Expansion<'a> {
                 value.into()
             }
         }
+    }
+
+    pub(crate) fn staging_ifs(&self) -> bool {
+        self.session.prefix_ifs.is_some()
+            || self
+                .outer_prefix
+                .as_ref()
+                .is_some_and(|(_, ifs)| **ifs != PrefixIfs::Unaffected)
     }
 
     pub(crate) fn has_pending_assignments(&self) -> bool {
@@ -427,19 +628,51 @@ impl<'a> Expansion<'a> {
     }
 
     pub fn process(&mut self, body: Vec<Statement>, input: bool) -> Result<String, Error> {
-        Ok(crate::execute::process_substitution::launch(
-            self.session,
-            body,
-            input,
-            self.captured.get().unwrap_or(self.initial),
-            self.assignments,
-        )?)
+        let saved = self.outer_prefix.as_ref().map(|(bindings, _)| &**bindings);
+        let status = self.captured.get().unwrap_or(self.initial);
+        Ok(self.session.prefix_substitution(saved, |session| {
+            crate::execute::process_substitution::launch(
+                session,
+                body,
+                input,
+                status,
+                self.assignments,
+            )
+        })?)
     }
 
     pub fn current_capture(&mut self, body: &[Statement], reply: bool) -> Result<String, Error> {
         let last = self.status();
-        let (text, status) =
-            crate::subshell::current_substitution(self.session, body, last, reply)?;
+        // Current-shell substitution operates in the caller even while a later
+        // command-prefix operand is being expanded. Preserve its caller writes.
+        let result = if let Some((saved, ifs)) = &mut self.outer_prefix {
+            let staged = self.session.prefix_ifs.clone();
+            if **ifs != PrefixIfs::Unaffected && staged.is_none() {
+                self.session.prefix_ifs = Some(self.session.ifs().as_ref().into());
+            }
+            self.session.exchange_prefix(saved);
+            let reference = (**ifs != PrefixIfs::Unaffected && self.session.is_nameref("IFS"))
+                .then(|| self.session.scalar_setting("IFS").map(|v| v.into_owned()));
+            let result = crate::subshell::current_substitution(self.session, body, last, reply);
+            if reference
+                .is_some_and(|v| v.as_deref() != self.session.scalar_setting("IFS").as_deref())
+            {
+                self.session.prefix_ifs = None;
+            }
+            // A write/unset of the caller's IFS clears the saved separator.
+            // Keep that write for the rest of this word and later operands.
+            if **ifs != PrefixIfs::Unaffected && self.session.prefix_ifs.is_none() {
+                **ifs = PrefixIfs::Caller;
+                self.session.prefix_ifs = Some(self.session.ifs().as_ref().into());
+            } else if **ifs != PrefixIfs::Unaffected {
+                self.session.prefix_ifs = staged;
+            }
+            self.session.exchange_prefix(saved);
+            result
+        } else {
+            crate::subshell::current_substitution(self.session, body, last, reply)
+        };
+        let (text, status) = result?;
         self.captured.set(Some(status));
         Ok(text)
     }
@@ -461,7 +694,10 @@ impl<'a> Expansion<'a> {
     pub fn capture(&mut self, body: &[Statement]) -> Result<String, &'static str> {
         let status = self.captured.get().unwrap_or(self.initial);
         let bindings = (!self.assignments.is_empty()).then(|| self.session.bind(self.assignments));
-        let result = crate::capture_substitution(self.session, body, status);
+        let saved = self.outer_prefix.as_ref().map(|(bindings, _)| &**bindings);
+        let result = self.session.prefix_substitution(saved, |session| {
+            crate::capture_substitution(session, body, status)
+        });
         if let Some(bindings) = bindings {
             self.session.restore(bindings);
         }
@@ -755,7 +991,10 @@ impl<'a> Expansion<'a> {
             &|name| self.lookup(name),
             self.session.positional.as_slice(),
             || {
-                self.borrowed_scalar("IFS")
+                self.session
+                    .prefix_ifs
+                    .as_deref()
+                    .or_else(|| self.borrowed_scalar("IFS"))
                     .map(Into::into)
                     .or_else(|| self.lookup("IFS").map(Into::into))
             },
@@ -782,8 +1021,16 @@ impl<'a> Expansion<'a> {
             }
         }
         word.resolve(self)?;
+        // Explicit parameters have been resolved. The scalar renderer can still
+        // ask for the implicit IFS when joining an unquoted star or alternative.
         Ok(word.scalar(
-            &|name| self.lookup(name),
+            &|name| {
+                if name == "IFS" {
+                    Some(self.session.ifs().into_owned())
+                } else {
+                    self.lookup(name)
+                }
+            },
             self.session.positional.as_slice(),
         ))
     }
@@ -883,6 +1130,40 @@ mod tests {
         assert_eq!(value("$x$((x=8))$x", &mut env).unwrap(), "388");
         assert_eq!(value("${x:-$((x=1))} $x", &mut env).unwrap(), "8 8");
         assert_eq!(value("${y:=$((x+1))} $y", &mut env).unwrap(), "9 9");
+    }
+
+    #[test]
+    fn sparse_prefix_array_preserves_an_absent_zero_through_a_reference() {
+        let mut session = Session::default();
+        session.assign("a", "outer");
+        session.declare(
+            "declare",
+            &["-n".into(), "r=a".into()],
+            None,
+            0,
+            &mut Default::default(),
+        );
+        let captured = Cell::new(None);
+        let mut prefix = [("a".into(), "4".into())];
+        let mut arrays = crate::session::array::PrefixArrays::default();
+        let mut env = Expansion::with_assignments(&mut session, 0, &captured, &mut prefix, false);
+        env.with_staged_bindings(&mut arrays, &mut PrefixIfs::default(), |view| {
+            view.session.assign_element("a", 2, "7".into());
+            view.session.unset(&["a[0]".into()], &[]);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(arrays.scalar("a"), Some(None));
+        env.session.nounset = true;
+        for name in ["a", "r"] {
+            let source = format!("p${name}");
+            let word = crate::parser::expansion_string(&source).unwrap();
+            assert!(
+                env.prefix_scalar_word(word, &mut arrays, &mut PrefixIfs::default())
+                    .is_err()
+            );
+        }
+        assert_eq!(env.session.get("r").as_deref(), Some("outer"));
     }
 
     #[test]

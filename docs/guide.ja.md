@@ -55,7 +55,7 @@ macOS arm64 と Linux x86-64 の配布ビルドでは、計測用にビルドし
 TONARI_PGO_PROFILE=/path/to/saved.profdata tools/build-release.sh --offline
 ```
 
-オフラインでは、手元に用意したツールチェーンと Cargo の依存キャッシュを使います。`tools/build-release.sh --host-toolchain` はインストール済みのコンパイラと標準ライブラリでビルドします。
+ビルドスクリプトは `CARGO_TARGET_DIR` が未設定のとき、Python 3 で Cargo が解決した出力先を取得します。オフラインでは、手元に用意したツールチェーンと Cargo の依存キャッシュを使います。`tools/build-release.sh --host-toolchain` はインストール済みのコンパイラと標準ライブラリでビルドします。
 
 開発時は `cargo build --locked` でビルドし、`cargo test --locked` で単体テストを実行できます。シェル・端末の回帰試験では GNU Bash 5.2 または 5.3 を比較対象にします。先にリリース版の実行ファイルをビルドしてください。[ソースからのビルド手順](../README.ja.md#インストールして試す)
 

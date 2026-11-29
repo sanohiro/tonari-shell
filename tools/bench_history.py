@@ -4,7 +4,6 @@ import argparse
 import math
 import os
 import pty
-import select
 import signal
 import statistics
 import tempfile
@@ -12,23 +11,11 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from bench_io import read_until
+
 
 PROMPT = b"tonari$ "
 NEW_PROMPT = b"\x1b[?2004h\r\x1b[J" + PROMPT
-
-
-def read_until(fd, marker, initial=b""):
-    # Include the already visible prefix when an edit may append or redraw.
-    output = bytearray(initial)
-    deadline = time.monotonic() + 10
-    while marker not in output:
-        if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
-            raise TimeoutError(f"waiting for {marker!r}: {output[-120:]!r}")
-        data = os.read(fd, 4096)
-        if not data:
-            raise EOFError(marker)
-        output.extend(data)
-    return output
 
 
 @contextmanager

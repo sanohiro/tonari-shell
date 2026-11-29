@@ -30,6 +30,38 @@ If redefining a readonly function triggers an ERR trap, Tonari reports the faili
 
 Tonari reports the physical line of a command inside a dollar substitution. For a command string whose first line is `echo "$(`, second line is `echo $LINENO`, and third line is `)"`, Tonari prints 2. GNU Bash 5.3.20 prints 1. A temporary scalar assignment stays local to the command, including arithmetic writes through that temporary binding. After `x=0; x=5 k=$((x++)) env >/dev/null`, Tonari reads 0 from the outer `x` and GNU Bash 5.3.20 reads 6.
 
+With an exported scalar `a=outer`, the command `a=4 v=$((a[2]=7)) w=${a[2]} f` gives the function `a[0]=4`, `a[2]=7` and `w=7`. An external command sees no `a` environment entry. Afterwards the parent still has the exported scalar `outer`. GNU Bash 5.3.20 writes index 2 into the parent, passes the scalar `a=4` to the command and leaves `w` empty. Using `declare -n r=a` and writing `r[2]=7` gives the command-local array in both shells. Ordinary arguments expand before these prefix operands. The current-shell substitution `${ command; }` accesses the caller, including writes that should survive the command.
+
+一時代入の右辺で添字に書くと、そのコマンドだけで使う配列になる。後続の右辺と関数には要素 0 と新しい要素が見え、外部コマンドの環境では同名の親変数も隠れる。GNU Bash 5.3.20 は直接の添字代入で親を配列に変更するが、名前参照経由では一時配列を使う。Tonari はどちらの書き方でも親の値と属性を保つ。現在のシェルで実行する置換による明示的な書き込みは親に残る。[Regression cases](../tests/shell.py)
+
+With positional arguments `a b` and outer `IFS=:`, the RHS in `IFS=, x="$*" /usr/bin/env` joins with a colon. With a shell function as the command, it joins with a comma. A direct `$IFS` read sees the staged comma in both cases. GNU Bash 5.3.20 can change separator state inside a single operand. For a function that prints `x`, `IFS=, x="$*${ :; }$*" f` gives `a,ba:b` in GNU and `a,ba,b` in Tonari. If a current-shell substitution explicitly sets the caller's IFS to `@`, later joins for a bare external command use `@`. Tonari still reads the command-local comma from `$IFS`. In GNU, a direct read immediately following the substitution can see `@` until the next operand, depending on whether the command is in a pipeline.
+
+外側の `IFS=:` に対する `IFS=, x="$*"` は、外部コマンドの右辺ではコロン、関数ではカンマで引数を連結する。直接読む `$IFS` には一時値が見える。何も変更しない現在シェル置換を挟むと GNU 5.3.20 は関数呼び出しでも途中から外側の区切りに戻るが、Tonari は同じ区切りを保つ。置換が外側の IFS を明示的に書き換えた場合も、一時変数の値と、連結用の外側の区切りは別々に観察できる。[Prefix tests](../tests/shell.py)
+
+Inside the command substitution in `IFS=:; IFS=, x=$(read -r a b <<< a,b:c; echo "$a|$b") /usr/bin/printenv x`, the here-string makes `read` split on the bound comma. Both Tonari and GNU Bash 5.3.20 print `a|b:c`. With identical input on inherited stdin or in a quoted here-document, both split on the enclosing colon and print `a,b|c`. If `:` precedes the here-string read inside the substitution, GNU uses the colon for that read and Tonari still uses the bound comma.
+
+コマンド置換内の最初の `read` では、ヒアストリングを使うと一時変数のカンマ、継承した標準入力や引用したヒアドキュメントでは外側のコロンで分割する。ヒアストリングの `read` の直前で `:` を実行すると、GNU Bash 5.3.20 はコロンに戻る。Tonari はこの場合もカンマを使う。
+
+In a command substitution, an initial read of a prefixed `_` or `PIPESTATUS` sees its staged value. A parameter-name expansion such as `${!TNR_T@}` includes a newly staged name inside a called function. A direct expansion in the substitution can read the value by name and lists it after an explicit assignment. With `TNR_TEMP=41 x=$(echo "$TNR_TEMP"; echo "$TNR_TEMP") /usr/bin/printenv x` in a clean environment, Tonari prints 41 on both lines. GNU Bash 5.3.20 prints 41 followed by an empty line. Tonari retains the command-local value throughout the substitution. Ordinary commands still update the last argument and pipeline status.
+
+コマンド置換の先頭で `_` と `PIPESTATUS` を読むと一時値が見える。新しい一時変数の名前は、呼び出した関数や明示的な代入後の名前一覧に現れる。GNU Bash 5.3.20 は置換内の最初の単純コマンドを実行した後に一時変数を失うことがある。Tonari は同じ置換の後続コマンドでも一時値を保持する。[Regression tests](../tests/shell.py)
+
+A substituted command initially searches a temporary PATH even when the caller has a hash entry for the same name. Explicit `hash -t` can inspect the old entry. After the first simple command with a direct temporary PATH finishes, the substitution clears those entries and can use subsequent `hash -p` registrations. For example, `PATH=/bin x=$(:; hash -p /usr/bin/true demo; demo; echo $?) /usr/bin/printenv x` prints 0. A shell function called first holds the temporary PATH until it returns.
+
+一時 PATH を伴うコマンド置換では、先頭コマンドの検索先と既存ハッシュの照会を区別する。直接指定した PATH は最初の単純コマンドが終了すると古いハッシュを消去し、その後の `hash -p` で登録した名前を実行できる。先頭が関数なら、関数が戻るまで一時 PATH が有効になる。[Lookup tests](../tests/shell.py)
+
+When an operand makes the caller's variable readonly, a later `export` can add the export attribute to that binding. Its value and array elements survive. For `a=temp w=${| readonly a=locked; } declare -x a`, GNU Bash 5.3.20 diagnoses the readonly assignment and prints `temp` on a subsequent read. Tonari retains `locked` with the readonly and export attributes. This preserves the protection installed by the caller.
+
+右辺の実行中に読み取り専用になった変数へ `declare -x` すると、Tonari は元の値と配列要素を保ったままエクスポート属性を付ける。GNU Bash 5.3.20 は診断を出した後で一時値を残すことがある。
+
+Attribute promotion preserves the caller's other array elements. Tonari evaluates an integer conversion once, so `n=2; declare -ai a=(3 5); a='a[1]+=n++' declare -x a; echo "$a:${a[1]}:$n"` prints `7:7:3`. GNU Bash 5.3.20 evaluates again during promotion and prints `5:5:4`. The once-only evaluation preserves sibling writes and increments the counter once. When case attributes overlap, Tonari stores the effective conversion, with capitalize, uppercase and lowercase in descending precedence. GNU can display multiple flags. An existing function-local variable made readonly during expansion retains its protected value under `declare -x` in Tonari. A fresh local can still shadow the readonly variable in an enclosing scope.
+
+整数配列の属性を引き継ぐ場合、Tonari は変換式を一度評価し、他の要素への書き込みも保存する。上の例でカウンターは 3 になる。GNU Bash 5.3.20 は再評価して 4 にする。大文字・小文字の属性が重複した場合、Tonari は有効な変換を一つ記録する。既存の関数ローカル変数が展開中に読み取り専用になった場合も、値と保護を維持したままエクスポート属性を付ける。[Promotion tests](../tests/shell.py)
+
+A quoted declaration operand can defer its subscript arithmetic until the builtin runs. After `a=1; a=5 declare 'b[a++]=x'`, Tonari and GNU Bash 5.3.20 set `b[5]=x`. Tonari restores the caller's `a=1`; GNU leaves `a=6`. The same command-local arithmetic rule applies to temporary assignments introduced by `set -k`.
+
+引用した宣言引数の添字は組み込みの実行時に評価される。上の例では両シェルとも添字5に書き、Tonari は一時変数を復元する。GNU は算術更新を呼び出し元に残す。
+
 Within a C-locale regex, a native matcher can return the byte range of part of a UTF-8 scalar. Tonari represents captures as valid UTF-8 shell strings. Named-locale equivalence classes use the platform's matching tables. On Darwin with en_US.UTF-8, the class of a matches a, A, à and á. Linux release builds use musl, whose locale tables can differ from a glibc-linked Bash on the same system. Both implementations accept just a among those four characters under the C locale.
 
 コマンド置換内の行番号には元の物理行を使います。一時代入の算術更新はそのコマンド内で有効です。正規表現のキャプチャも有効な UTF-8 文字列として扱い、等価クラスの照合は配布先のライブラリに従います。[Language audit and comparisons](review-r3-language.md)
@@ -582,3 +614,20 @@ Tonari bounds name-reference chains at 32 lookup steps. At the limit it reports 
 When an interactive `exec ./missing-program 2>"$other_pty"` fails, the shell still owns its original controlling terminal. Tonari keeps job control active, so `shopt -qo monitor` returns 0. GNU Bash 5.3.20 disables it in this case. The regression uses two private pseudo-terminals and also checks the foreground group after the shell exits. [Terminal ownership regression](../tests/shell.py)
 
 対話中の `exec` が失敗し、そのコマンドの標準エラーを別の端末に向けていた場合でも、実際の制御端末は元のままである。Tonari はジョブ制御を維持する。GNU Bash 5.3.20 ではこの条件で無効になる。
+
+
+## Commenting a pasted draft / 貼り付けた入力のコメント化
+
+With the default comment prefix, Meta-# submits each physical line of a bracketed paste as a comment. Pasting two assignments on separate lines and pressing Meta-# leaves both variables unchanged. GNU Bash 5.3.20 with Readline comments the first line and executes the second assignment. Tonari applies the requested editing operation to the whole draft.
+
+ブラケットペーストした複数行で Meta-# を押すと、各行をコメントとして確定する。代入を2行貼った試験では、GNU Bash 5.3.20 は2行目を実行した。Tonari では次のプロンプトでも元の変数値を読める。[PTY regression](../tests/shell.py)
+
+
+A backslash followed by a physical newline inside double quotes continues a shell word. When both `foldgood` and a filename containing a newline after `fold` exist, completing `fold` plus that continuation and `go` selects `foldgood`. In the tested GNU Bash 5.3.20 session the filename helper retained the newline and selected the other file. Tonari keeps the original bytes when passing the input to a programmable completion callback. Vi replacement and case changes operate on whole grapheme clusters, including decomposed accents.
+
+二重引用符内でバックスラッシュに続く実改行は行継続になる。通常のファイル名補完と `complete -f` ではシェルで実行したときの単語に合わせ、補完関数には元の入力を渡す。vi 編集では結合文字を含む1書記素を置換・大文字小文字変換の単位とする。[Completion](../src/complete.rs) · [Vi editing](../src/editor/vi.rs)
+
+
+In the C locale, `select` accepts a leading vertical tab in a decimal selection and preserves the input in `REPLY`. A trailing carriage return is accepted by Tonari and GNU Bash 5.3.20. GNU Bash 5.2.21 treats that reply as an invalid selection. A full-width space or nonbreaking space makes the selection invalid on all three.
+
+C ロケールの `select` は先頭の垂直タブを許し、元の入力を `REPLY` に保存する。末尾の CR は Tonari と GNU Bash 5.3.20 で有効、GNU Bash 5.2.21 では無効だった。全角空白とノーブレークスペースはどれも無効になる。[Selection tests](../tests/shell.py)

@@ -4,13 +4,13 @@ import argparse
 import os
 from pathlib import Path
 import random
-import select
 import sys
 import subprocess
 import tempfile
 import time
 
 from bench import report
+from bench_io import expect_line, read_until, sample_process
 
 
 def split_case(separator):
@@ -885,35 +885,23 @@ def sample(binary, script, expected, env, started, setup="", syntax=False, sourc
     else:
         argv.append(script)
     start = time.perf_counter_ns()
-    with subprocess.Popen(argv, env=env, cwd=script.parent, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0 if sourced else -1) as child:
-        try:
-            if started:
-                if not select.select([child.stdout], [], [], 10)[0] or child.stdout.readline() != b"ready\n":
-                    raise RuntimeError(f"{binary} did not reach the startup marker")
-                start = time.perf_counter_ns()
-            if sourced:
-                child.stdin.write(b"\n")
-                child.stdin.flush()
-                observed = bytearray()
-                while True:
-                    if not select.select([child.stdout], [], [], 10)[0]:
-                        raise RuntimeError(f"{binary} did not finish sourcing {script.name}")
-                    line = child.stdout.readline()
-                    if not line:
-                        raise RuntimeError(f"{binary} exited before the source-return marker")
-                    if line == b"SOURCE_DONE\n":
-                        break
-                    observed.extend(line)
-                elapsed = (time.perf_counter_ns() - start) / 1e6
-                tail, err = child.communicate(b"\n")
-                out = observed + tail
-            else:
-                out, err = child.communicate(b"\n" if started else None)
-                elapsed = (time.perf_counter_ns() - start) / 1e6
-        finally:
-            if child.poll() is None:
-                child.kill()
+    with sample_process(argv, env=env, cwd=script.parent, stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+        if started:
+            expect_line(child.stdout, b"ready\n")
+            start = time.perf_counter_ns()
+        if sourced:
+            child.stdin.write(b"\n")
+            child.stdin.flush()
+            marker = b"\nSOURCE_DONE\n"
+            observed = read_until(child.stdout.fileno(), marker, initial=b"\n")
+            elapsed = (time.perf_counter_ns() - start) / 1e6
+            end = observed.index(marker)
+            tail, err = child.communicate(b"\n", timeout=10)
+            out = observed[1:end + 1] + observed[end + len(marker):] + tail
+        else:
+            out, err = child.communicate(b"\n" if started else None)
+            elapsed = (time.perf_counter_ns() - start) / 1e6
     if (child.returncode, out, err) != (0, expected, b""):
         raise RuntimeError(f"{binary} {script.name}: status={child.returncode}, stdout={out!r}, stderr={err!r}")
     return elapsed
@@ -1048,7 +1036,7 @@ def main():
             ).returncode:
                 print("cdable-vars: previous shell lacks the option", flush=True)
                 participants = [(name, shell) for name, shell in shells if name != "Previous"]
-            if args.spawn_control and case in (
+            if args.spawn_control and args.timing not in ("sourced", "syntax") and case in (
                 "null-builtin-out", "r7-control-source", "r7-control-files",
                 "external", "external-env", "redirect-stderr", "pipeline", "merged-pipeline",
                 "merged-pipeline-redirect", "builtin-merged-pipeline",

@@ -59,6 +59,9 @@ case "$SUITE" in
     python3 tests/shell.py "$current" -v -k command_completion_through_path_aliases
     "$python" tools/ci/completion-alias.py "main=$baseline" "candidate=$current" "bash=$ref" --runs 50 > "$out/completion-alias.txt"
     ;;
+  whole-post64)
+    python3 tools/ci/post64.py "$baseline" "$current" "$ref" > "$out/post64.tsv"
+    ;;
   whole-keys)
     cases=(--case single-key --case single-emoji --case mid-insert --case mid-delete --case mid-backspace --case mid-left)
     "$python" tools/ci/whole-editor.py --shell "main=$baseline" --shell "candidate=$current" --shell "bash=$ref" --require candidate "${cases[@]}" --runs 100 --output "$out/keys.jsonl" > "$out/keys.txt"

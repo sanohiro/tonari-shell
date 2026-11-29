@@ -204,7 +204,7 @@ impl Options {
         {
             return Err("cannot destroy array variables in this way");
         }
-        if self.array && var.associative().is_some() {
+        if self.array && may_create_array && var.associative().is_some() {
             return Err("cannot convert associative to indexed array");
         }
         if (self.array || subscript && !self.associative && var.associative().is_none())
@@ -216,9 +216,13 @@ impl Options {
         Ok(())
     }
 
-    fn parse<'a>(command: &str, mut operands: &'a [String]) -> Result<(Self, &'a [String]), ()> {
-        let readonly = command == "readonly";
-        let exporting = command == "export";
+    fn parse<'a>(
+        command: &str,
+        mut operands: &'a [String],
+        initializing: bool,
+    ) -> Result<(Self, &'a [String]), ()> {
+        let readonly = !initializing && command == "readonly";
+        let exporting = !initializing && command == "export";
         let attribute = readonly || exporting;
         let mut flags = Options {
             listing_attributes: if readonly {
@@ -245,6 +249,12 @@ impl Options {
                 break;
             }
             for c in option[1..].chars() {
+                if initializing
+                    && !(matches!(c, 'i' | 'l' | 'u' | 'c')
+                        || on && matches!(c, 'a' | 'A' | 'I' | 'g'))
+                {
+                    continue;
+                }
                 if attribute && !(matches!(c, 'a' | 'A' | 'f' | 'p') || exporting && c == 'n') {
                     diagnostic!("{command}: {option}: unsupported option");
                     return Err(());
@@ -289,6 +299,19 @@ impl Options {
                 }
             }
             operands = rest;
+        }
+        if flags.array && flags.associative {
+            if !initializing && !attribute {
+                diagnostic!("{command}: -a: invalid option");
+                return Err(());
+            }
+            if initializing {
+                flags.array = false;
+            } else if !operands.is_empty() {
+                // Attribute builtins prefer indexed arrays when assigning an operand.
+                // Without operands both requested filters apply to the listing.
+                flags.associative = false;
+            }
         }
         Ok((flags, operands))
     }
@@ -541,6 +564,10 @@ fn assign_value(
         }
         *var.scalar_mut() = Some(text);
     }
+    // A declaration can change attributes without assigning its scalar value.
+    if subscript.is_none() {
+        var.unwritten_redirect_ifs = false;
+    }
     Ok(())
 }
 
@@ -549,7 +576,7 @@ impl Session {
         &mut self,
         command: &str,
         operands: &[String],
-        arrays: &[crate::execute::ArrayDeclaration],
+        array: Option<(bool, &super::array::ArrayItems, &[String])>,
         previous_status: u8,
         bindings: &mut super::Bindings,
     ) -> crate::execute::Flow {
@@ -558,14 +585,25 @@ impl Session {
         let exporting = command == "export";
         let attribute = readonly || exporting;
         let local = command == "local";
-        if local && self.function_depth == 0 {
+        // Syntactic compound operands are initialized during word expansion.
+        // The later builtin invocation applies the remaining flags to bare names.
+        if local && self.function_depth == 0 && array.is_none() {
             diagnostic!("local: can only be used in a function");
             return crate::execute::Flow::Continue(1);
         }
-        let Ok((flags, operands)) = Options::parse(command, operands) else {
+        let options = array.map_or(operands, |(_, _, options)| options);
+        let Ok((flags, remaining)) = Options::parse(command, options, array.is_some()) else {
             return crate::Flow::Continue(2);
         };
+        let operands = if array.is_some() {
+            &operands[operands.len() - 1..]
+        } else {
+            remaining
+        };
         if flags.functions {
+            if attribute && operands.is_empty() && (flags.array || flags.associative) {
+                return crate::Flow::Continue(0);
+            }
             return declare_functions(self, command, operands, &flags, readonly);
         }
         if operands.is_empty() || flags.print && !attribute {
@@ -580,17 +618,16 @@ impl Session {
                 .variables
                 .reserve(operands.len().saturating_sub(scope.variables.len()));
         }
-        let first_operand = total_args - operands.len() + 1;
-        let mut arrays = arrays.iter().peekable();
-        for (index, arg) in operands.iter().enumerate() {
+        for arg in operands {
             if local && arg == "-" {
                 self.save_local_options();
                 continue;
             }
-            let array = arrays.next_if(|a| a.operand == index + first_operand);
             let (name, value, append) = declaration_operand(arg);
             let assigns = !attribute || value.is_some() || array.is_some();
             let base = super::array::subscript(name).map_or(name, |(base, _)| base);
+            let plain_attribute = attribute && !flags.array && !flags.associative;
+            let append = append && (!plain_attribute || !bindings.variables.contains_key(base));
             if flags.global
                 && let Some(previous) = bindings.variables.remove(base)
             {
@@ -659,7 +696,10 @@ impl Session {
             if name == "PATH" && assigns {
                 self.hashes.clear();
             }
-            if self.protected_array(name) && (local || value.is_some() || array.is_some()) {
+            if self.protected_array(name) && array.is_some() {
+                continue;
+            }
+            if self.protected_array(name) && (local || value.is_some()) {
                 diagnostic!("{command}: {name}: variable may not be assigned a value");
                 status = 1;
                 continue;
@@ -745,14 +785,14 @@ impl Session {
                     || flags.nameref.is_some())
             {
                 diagnostic!("{command}: {name}: readonly variable");
-                if array.is_some() && !fresh_local {
+                if array.is_some() && !fresh_local && !flags.changes_target() {
                     return crate::execute::Flow::Discard(1);
                 }
                 status = 1;
                 continue;
             }
             let new_global = !fresh_local && !var.declared && !self.variables.contains_key(name);
-            var.declared = true;
+            var.mark_declared();
             if fresh_local {
                 var.dynamic = false;
                 var.nameref = false;
@@ -841,9 +881,6 @@ impl Session {
             let new_subscript = target.is_some() && var.elements.is_none();
             if let Err(e) = flags.apply_value_attributes(&mut var, target.is_some(), assigns) {
                 diagnostic!("{command}: {name}: {e}");
-                if array.is_some() {
-                    return crate::Flow::Discard(1);
-                }
                 status = 1;
                 continue;
             }
@@ -853,6 +890,12 @@ impl Session {
                     None => self.variables.remove(name),
                 };
                 let scope = &mut self.locals[scope_index.unwrap()];
+                if name == "IFS" {
+                    scope.prefix_ifs = bindings
+                        .prefix_ifs
+                        .take()
+                        .or_else(|| self.prefix_ifs.take());
+                }
                 if name == "OPTIND" {
                     scope.opt_offset = Some(self.opt_offset);
                     self.opt_offset = 0;
@@ -864,7 +907,7 @@ impl Session {
                     self.store_variable(name, var.clone(), false);
                 }
             }
-            let mut initializer_error = array.and_then(|d| d.items.initializer_error());
+            let mut initializer_error = array.and_then(|(_, items, _)| items.initializer_error());
             if let Some(text) = value
                 && (target.is_none() || flags.array || flags.associative)
                 && array.is_none()
@@ -937,8 +980,8 @@ impl Session {
             } else if let Some(on) = flags.exported {
                 var.exported = on;
             }
-            if let Some(d) = array
-                && let Err(e) = self.array_items(name, flags.global, &mut var, d.append, &d.items)
+            if let Some((append, items, _)) = array
+                && let Err(e) = self.array_items(name, flags.global, &mut var, append, items)
             {
                 self.store_declaration(name, var, flags.global);
                 diagnostic!("{command}: {name}: {e}");
@@ -974,18 +1017,31 @@ impl Session {
             {
                 self.apply_history_limit(name, value);
             }
-            if flags.readonly == Some(true)
-                || flags.exported == Some(true)
-                || (!attribute && !flags.global && scope_index.is_some())
-            {
-                bindings.variables.remove(name);
-            }
             if assigns {
                 self.store_declaration(name, var, flags.global);
             } else {
                 // Bare readonly/export only change attributes. A bare declare
                 // also applies the special parameter's assignment behavior.
                 self.store_variable(name, var, flags.global);
+            }
+            if (flags.readonly == Some(true) || flags.exported == Some(true))
+                && (attribute
+                    || scope_index.is_none()
+                    || bindings
+                        .variables
+                        .get(name)
+                        .is_some_and(|saved| saved.as_ref().is_some_and(|caller| caller.readonly)))
+            {
+                match self.promote_prefix_attribute(name, bindings, !attribute) {
+                    Ok(false) if value.is_some() => status = 1,
+                    Ok(_) => {}
+                    Err(error) => {
+                        error.report(&format!("{command}: "));
+                        return error.flow(self);
+                    }
+                }
+            } else if !attribute && !flags.global && scope_index.is_some() {
+                bindings.variables.remove(name);
             }
             if let Some(source) = remove_reference
                 && let Some(reference) = self.variables.get_mut(source)
@@ -999,6 +1055,98 @@ impl Session {
             }
         }
         crate::execute::Flow::Continue(status)
+    }
+
+    // Promoting a temporary scalar binds its value to element zero of the
+    // caller's array. A temporary that is itself an array supplies the whole value.
+    pub(super) fn promote_prefix_attribute(
+        &mut self,
+        name: &str,
+        bindings: &mut super::Bindings,
+        declaration: bool,
+    ) -> Result<bool, crate::expansion::Error> {
+        let Some(Some(mut outer)) = bindings.variables.remove(name) else {
+            return Ok(true);
+        };
+        if outer.readonly {
+            // A later prefix substitution may have made the caller readonly.
+            // Its attributes can be promoted, but its value is protected.
+            diagnostic!("{name}: readonly variable");
+            outer.exported |= self.variables.get(name).is_some_and(|var| var.exported);
+            self.store_variable(name, outer, false);
+            return Ok(false);
+        }
+        if outer.elements.is_none() {
+            return Ok(true);
+        }
+        let Some(prefix) = self
+            .variables
+            .get(name)
+            .filter(|v| {
+                v.origin == super::BindingOrigin::CommandPrefix
+                    && v.elements.is_none()
+                    && !v.nameref
+            })
+            .cloned()
+        else {
+            return Ok(true);
+        };
+        let mut promoted = outer.clone();
+        let integer = outer.integer || prefix.integer;
+        let raw = prefix.value.as_deref().unwrap_or("");
+        let converted;
+        let value = if integer {
+            if declaration {
+                // declare evaluates against the caller's array. export/readonly
+                // still see the temporary scalar until promotion is complete.
+                self.variables.insert(name.into(), outer.clone());
+            } else if let Some(temp) = self.variables.get_mut(name) {
+                temp.readonly = false;
+            }
+            converted = match self.integer_value(None, raw, false) {
+                Ok(number) => number,
+                Err(error) => {
+                    self.store_variable(name, outer, false);
+                    return Err(crate::expansion::Error::discard(error).in_expression(raw));
+                }
+            };
+            let active = self.variables.get(name).and_then(|v| v.elements.as_ref());
+            if declaration {
+                promoted.elements = active.cloned();
+            } else if let Some(writes) = active {
+                // Arithmetic can turn the temporary scalar into an indexed
+                // array. Keep its sibling writes alongside untouched caller keys.
+                let elements = promoted.make_array();
+                for (index, value) in writes.iter() {
+                    if index != 0 {
+                        elements.insert(index, value.to_owned());
+                    }
+                }
+            }
+            converted.as_str()
+        } else {
+            // Only arithmetic can mutate sibling elements before the store.
+            // Give the plain store ownership of the caller's array.
+            outer.elements = None;
+            raw
+        };
+        // The integer operand has already run; the final store still applies
+        // case conversion and the normal element-zero behavior of live arrays.
+        promoted.integer = false;
+        promoted.letter_case = outer.letter_case.max(prefix.letter_case);
+        if let Err(error) = assign_value(self, &mut promoted, name, None, value, false, false) {
+            if !integer {
+                outer.elements = promoted.elements;
+            }
+            self.store_variable(name, outer, false);
+            return Err(error);
+        }
+        promoted.exported |= prefix.exported;
+        promoted.readonly |= prefix.readonly;
+        promoted.integer = integer;
+        promoted.traced |= prefix.traced;
+        self.store_declaration(name, promoted, false);
+        Ok(true)
     }
 
     // A failed initializer can still commit a partially populated declaration.
@@ -1108,7 +1256,7 @@ impl Session {
         }
         if live_table {
             let var = var.to_mut();
-            var.declared = true;
+            var.mark_declared();
             var.dynamic = true;
             var.array_assigned = true;
             var.elements = Some(Rc::new(super::array::Elements::Associative(
@@ -1156,7 +1304,7 @@ mod tests {
                 s.declare(
                     "local",
                     &[format!("x={inner}")],
-                    &[],
+                    None,
                     0,
                     &mut Default::default()
                 ),
@@ -1167,7 +1315,7 @@ mod tests {
             s.declare(
                 "declare",
                 &["-g".into(), "x+=d".into()],
-                &[],
+                None,
                 0,
                 &mut Default::default()
             ),

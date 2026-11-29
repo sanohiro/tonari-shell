@@ -86,7 +86,7 @@ def main():
                         continue
                     try:
                         ns = run(sh, home, name)
-                    except TimeoutError:
+                    except (TimeoutError, subprocess.TimeoutExpired):
                         ns = None
                     if ns is None:
                         excluded.add(sh)

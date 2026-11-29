@@ -114,6 +114,17 @@ class Terminal:
         stop(self.proc, self.master)
 
 
+def dialogue_field(value, group, index, item):
+    if group not in ("completion", "READLINE", "COLUMNS"):
+        return value
+    if value in (b"no initial prompt", b"no capture"):
+        return value
+    fields = value.split(b"," if group == "COLUMNS" else b"\0")
+    if index >= len(fields) or (group != "COLUMNS" and index == len(fields) - 1 and value.endswith(b"\0")):
+        return b"no field"
+    return b"\0".join(fields[index:]) if item == "COMP_WORDS" else fields[index]
+
+
 def dialogue(shell, root, name):
     observed = root / "capture"
     observed.unlink(missing_ok=True)

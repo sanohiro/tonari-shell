@@ -2,10 +2,11 @@
 
 import argparse
 from pathlib import Path
-import select
 import statistics
 import subprocess
 import tempfile
+
+from bench_io import expect_line, sample_process
 
 
 SCRIPT = """echo ready; read -r _
@@ -19,16 +20,11 @@ STAGES = ("ready", "10000", "cleared", "16777216", "unset")
 
 def sample(shell, home):
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
-    with subprocess.Popen([shell, "--norc", "--noprofile", "-c", SCRIPT], cwd=home, env=env,
+    with sample_process([shell, "--norc", "--noprofile", "-c", SCRIPT], cwd=home, env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         sizes = []
         for expected in STAGES:
-            if not select.select([child.stdout], [], [], 10)[0]:
-                child.kill()
-                raise TimeoutError(f"{shell} timed out before {expected!r}")
-            if child.stdout.readline().strip() != expected.encode():
-                child.kill()
-                raise RuntimeError(f"{shell} failed the {expected!r} checkpoint")
+            expect_line(child.stdout, expected.encode() + b"\n")
             fields = Path(f"/proc/{child.pid}/smaps_rollup").read_text().splitlines()
             sizes.append(int(next(row.split()[1] for row in fields if row.startswith("Rss:"))))
             child.stdin.write(b"\n")
