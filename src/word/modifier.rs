@@ -151,10 +151,8 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
         && !env.shadows(reference)
     {
         let target = env.session.reference_name(reference)?;
-        if let Some((base, _, _)) = array_elements_name(&target) {
-            if let Some(count) = env.session.stored_array_len(base) {
-                return Ok(Some(count.to_string()));
-            }
+        if array_elements_name(&target).is_some() {
+            return value(&format!("#{target}"), env);
         } else if crate::session::array::subscript(&target).is_some() {
             let initialized = crate::session::array::subscript(&target)
                 .is_some_and(|(base, _)| env.session.initialized_array(base));
@@ -171,6 +169,13 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
             return Ok(env.lookup(&target));
         }
         if let Some((base, _, keys)) = array_elements_name(&target) {
+            if env.shadows(base) {
+                return Ok(if keys {
+                    Some("0".into())
+                } else {
+                    env.lookup(base)
+                });
+            }
             let mut fields = Vec::new();
             if env.session.append_array_fields(base, keys, &mut fields) {
                 return Ok((!fields.is_empty()).then(|| fields.join(&env.ifs_separator())));
@@ -206,7 +211,7 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
             let key = env.key(index)?;
             let value = env.session.assoc_value(base.trim_start_matches('#'), &key);
             return Ok(if base.starts_with('#') {
-                Some(value.map_or(0, |s| s.chars().count()).to_string())
+                Some(value.map_or(0, character_count).to_string())
             } else {
                 value.map(str::to_owned)
             });
@@ -287,6 +292,17 @@ fn assignment(name: &str, quoted: bool, env: &mut Expansion<'_>) -> Result<Part,
     } else {
         let resolved = attribute_base(name, elements, env.session);
         let base = resolved.as_ref();
+        if let Some(text) = env.temporary_scalar(base)
+            && (elements.is_some() || name == base)
+        {
+            return Ok(scalar_part(
+                format!(
+                    "declare -x {base}={}",
+                    super::quote::parameter_quote(text, env.session)
+                ),
+                quoted,
+            ));
+        }
         if elements.is_some()
             && let Some(fields) = env.session.array_declaration_fields(base)
         {
@@ -460,7 +476,9 @@ impl Modification {
                     && let Some((base, at, false)) = array_elements_name(name)
                 {
                     let base = attribute_base(base, None, env.session);
-                    if let Some(values) = env.session.array_pair_fields(&base, *separate) {
+                    if env.temporary_scalar(&base).is_none()
+                        && let Some(values) = env.session.array_pair_fields(&base, *separate)
+                    {
                         return Ok(Part::Elements { values, at, quoted });
                     }
                 }
@@ -506,6 +524,9 @@ impl Modification {
                 let elements = array_elements_name(name);
                 let resolved = attribute_base(name, elements, env.session);
                 let base = resolved.as_ref();
+                if env.temporary_scalar(base).is_some() && (elements.is_some() || name == base) {
+                    return Ok(scalar("x".to_owned()));
+                }
                 let (flags, assigned_array) = env.session.attributes(base).unwrap_or_default();
                 let stored_len = env.session.stored_array_len(base);
                 if env.session.nounset

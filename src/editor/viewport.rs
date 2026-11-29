@@ -147,7 +147,13 @@ impl Screen {
         let mut pos = self.prompt.draw(prompt, self.width, &mut self.output);
         let width = self.width;
         let rows = self.height.saturating_sub(pos.row + 3).clamp(1, 16);
-        let budget = (width * rows).saturating_sub(pos.col + 2).max(width);
+        // Reserve one cell for each truncation mark on a single-row viewport.
+        // A full prompt would leave no place for the caret or its draft.
+        if self.height <= pos.row + 1 && (pos.row >= self.height || pos.col + 2 >= width) {
+            self.output.clear();
+            pos = Position::default();
+        }
+        let budget = (width * rows).saturating_sub(pos.col + 2);
         let mut start = self.view.start.min(text.len());
         while !text.is_char_boundary(start) {
             start -= 1;
@@ -231,6 +237,20 @@ mod tests {
                     extent(line, budget, 8, true),
                     cluster_extent(line.graphemes(true).rev(), budget, 8)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn one_row_view_keeps_its_cursor_and_truncation_marks_inside_the_row() {
+        let mut screen = Screen::new(Some((1, 13)));
+        let text = "abcdefghijklmnopqrstuvwxyz";
+        for prompt in ["abc> ", "a very long prompt that spans several rows> "] {
+            for at in [0, 15, text.len()] {
+                screen.window_frame(prompt, text, at, "");
+                assert_eq!(screen.row, 0);
+                assert!(screen.column <= screen.width);
+                assert!(!screen.view.image.contains('\n'));
             }
         }
     }

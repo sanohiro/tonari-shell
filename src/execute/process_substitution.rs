@@ -29,8 +29,14 @@ pub(crate) struct Substitutions {
 
 #[derive(Default, Clone)]
 struct FinishedStatuses {
-    codes: BTreeMap<libc::pid_t, u8>,
+    codes: BTreeMap<libc::pid_t, Finished>,
     order: VecDeque<libc::pid_t>,
+}
+
+#[derive(Clone, Copy)]
+struct Finished {
+    code: u8,
+    delivered: bool,
 }
 
 impl FinishedStatuses {
@@ -41,11 +47,25 @@ impl FinishedStatuses {
             self.codes.remove(&oldest);
         }
         self.order.push_back(pid);
-        self.codes.insert(pid, code);
+        self.codes.insert(
+            pid,
+            Finished {
+                code,
+                delivered: false,
+            },
+        );
+    }
+
+    fn next_event(&mut self, pid: libc::pid_t) -> Option<u8> {
+        let finished = self.codes.get_mut(&pid)?;
+        if std::mem::replace(&mut finished.delivered, true) {
+            return None;
+        }
+        Some(finished.code)
     }
 
     fn take(&mut self, pid: libc::pid_t) -> Option<u8> {
-        let code = self.codes.remove(&pid)?;
+        let code = self.codes.remove(&pid)?.code;
         self.order.retain(|&p| p != pid);
         Some(code)
     }
@@ -97,7 +117,7 @@ impl Substitutions {
     ) -> (Option<(u8, libc::pid_t)>, bool) {
         if let Some((pid, code)) = selected
             .iter()
-            .find_map(|&pid| self.finished.take(pid).map(|code| (pid, code)))
+            .find_map(|&pid| self.finished.next_event(pid).map(|code| (pid, code)))
         {
             return (Some((code, pid)), false);
         }
@@ -108,6 +128,8 @@ impl Substitutions {
             }
             if let Some(code) = status(pid, libc::WNOHANG) {
                 self.pending.swap_remove(i);
+                self.finished.insert(pid, code);
+                self.finished.next_event(pid);
                 return (Some((code, pid)), false);
             }
             running = true;

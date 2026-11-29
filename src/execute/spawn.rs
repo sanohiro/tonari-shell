@@ -253,16 +253,15 @@ impl External {
             // any other inherited handles before the fresh interpreter runs.
             super::fd::close_in_script_child();
             if close_on_exec_fds(true) {
-                return None;
+                diagnostic!("cannot close descriptors for script interpreter");
+                unsafe {
+                    libc::_exit(126);
+                }
             }
             for (_, sig) in crate::traps::signals().filter(|(_, n)| *n > 0) {
                 crate::traps::reset_caught_signals(&[sig]);
             }
-            if session.traps.child_ignores_chld() {
-                unsafe {
-                    libc::signal(libc::SIGCHLD, libc::SIG_DFL);
-                }
-            }
+            crate::traps::adopt_child_disposition();
         } else if close_on_exec_fds(false) {
             if process == ScriptProcess::Replace {
                 return None;
@@ -292,7 +291,10 @@ impl External {
                 .split_inclusive(|&b| b == 0)
                 .map(|word| OsStr::from_bytes(&word[..word.len() - 1]).to_owned()),
         );
-        let status = crate::invoke(argv, Some(session));
+        // A dedicated externals-only stage adds an implementation fork. The
+        // script observes the caller's shell scope, as in ordinary ENOEXEC.
+        let depth = session.subshell_depth.saturating_sub(u32::from(orphaned));
+        let status = crate::invoke(argv, Some((session, depth)));
         let _ = std::io::stdout().flush();
         unsafe { libc::_exit(i32::from(status)) }
     }

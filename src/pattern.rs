@@ -418,6 +418,28 @@ pub fn matches(value: &str, pattern: &str) -> bool {
     Matcher::new(pattern).matches(value)
 }
 
+// The filter and locale are fixed for one string operation. Repeated ASCII
+// characters need only one match each, including locale-sensitive classes.
+pub(crate) fn cache_character_filter(
+    enabled: bool,
+    mut accepts: impl FnMut(char) -> bool,
+) -> impl FnMut(char) -> bool {
+    let (mut known, mut matched) = (0u128, 0u128);
+    move |c| {
+        if !enabled || !c.is_ascii() {
+            return accepts(c);
+        }
+        let bit = 1u128 << u32::from(c);
+        if known & bit == 0 {
+            known |= bit;
+            if accepts(c) {
+                matched |= bit;
+            }
+        }
+        matched & bit != 0
+    }
+}
+
 mod case;
 use case::mapped_char;
 pub(crate) use case::printable_utf8;

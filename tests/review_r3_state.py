@@ -148,6 +148,14 @@ def main():
                 continue
             assert (result.returncode, result.stdout) == (reference.returncode, reference.stdout), (
                 name, reference.stdout, result.stdout, result.stderr)
+        # A later pipeline stage can succeed even if the listing aborted.
+        for shell in (current, bash):
+            listing = execute(shell, """set > before; echo "first:$?"
+                false; set > after; echo "next:$?"
+                grep -c '^PIPESTATUS=' before
+                grep '^PIPESTATUS=' after""")
+            assert listing.returncode == 0 and listing.stderr == b"", listing
+            assert listing.stdout == b'first:0\nnext:0\n0\nPIPESTATUS=([0]="1")\n', listing
         # Each Tonari expansion consumes one value. GNU 5.3.20 returns the
         # same subject but advances its generator once more after expansion.
         sequence = execute(current, 'RANDOM=37; a=$RANDOM; b=$RANDOM; RANDOM=37; '

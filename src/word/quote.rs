@@ -92,29 +92,28 @@ fn escaped_scalar(c: char) -> bool {
     !c.is_ascii() && !crate::pattern::printable_utf8(c)
 }
 
-fn contains_nonprinting(data: &[u8]) -> bool {
-    !data.is_ascii()
-        && match std::str::from_utf8(data) {
-            Ok(s) => s.chars().any(escaped_scalar),
-            Err(_) => true,
-        }
-}
-
 pub(crate) fn needs_ansi(data: &[u8], ascii: bool) -> bool {
     let (blocks, tail) = data.as_chunks::<8>();
     let ones = u64::from_ne_bytes([1; 8]);
     let high = ones << 7;
     let has_zero = |x: u64| x.wrapping_sub(ones) & !x & high != 0;
-    blocks.iter().any(|block| {
+    let mut non_ascii = false;
+    for block in blocks {
         let word = u64::from_ne_bytes(*block);
+        non_ascii |= word & high != 0;
         // A C0 control has its top three bits clear. DEL is exactly 0x7f.
-        (ascii && word & high != 0)
-            || has_zero(word & (ones * 0xe0))
-            || has_zero(word ^ (ones * 0x7f))
-    }) || tail
-        .iter()
-        .any(|b| b.is_ascii_control() || ascii && !b.is_ascii())
-        || !ascii && contains_nonprinting(data)
+        if (ascii && non_ascii) || has_zero(word & (ones * 0xe0)) || has_zero(word ^ (ones * 0x7f))
+        {
+            return true;
+        }
+    }
+    for &b in tail {
+        non_ascii |= !b.is_ascii();
+        if b.is_ascii_control() || ascii && non_ascii {
+            return true;
+        }
+    }
+    non_ascii && std::str::from_utf8(data).map_or(true, |s| s.chars().any(escaped_scalar))
 }
 
 pub(crate) fn ansi_quote(data: &[u8], ascii_locale: bool) -> Vec<u8> {

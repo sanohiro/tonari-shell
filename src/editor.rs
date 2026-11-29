@@ -1458,6 +1458,7 @@ pub fn line(
             }
             Action::Complete | Action::List if !session.bindings.disable_completion => {
                 let was_tab = was_tab || action == Action::List;
+                let completion_key = keys.binding_key;
                 let bindings = session.bindings.clone();
                 let result = preview::during(
                     LineView {
@@ -1474,7 +1475,7 @@ pub fn line(
                             &text,
                             cursor,
                             session,
-                            was_tab,
+                            (was_tab, completion_key),
                             read.unwrap_or(false),
                             status,
                         )
@@ -1499,9 +1500,9 @@ pub fn line(
                         ));
                         replaying = false;
                         if let Some(index) = selected {
-                            let word = result.select(index);
+                            let (word, end) = result.select(index, cursor);
                             edit.undo
-                                .replace(&mut text, result.start..cursor, &word, cursor);
+                                .replace(&mut text, result.start..end, &word, cursor);
                             cursor = result.start + word.len();
                         }
                     } else if was_tab && result.choices.len() > 1 {
@@ -1509,7 +1510,7 @@ pub fn line(
                     } else {
                         edit.undo.replace(
                             &mut text,
-                            result.start..cursor,
+                            result.start..result.end,
                             &result.replacement,
                             cursor,
                         );

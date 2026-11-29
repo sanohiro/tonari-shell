@@ -337,6 +337,10 @@ pub fn enter_process() {
     // std installs its stack-overflow handlers only over SIG_DFL. An explicit
     // kill delivers just one signal, so returning from that handler loses it.
     reset_caught_signals(&[libc::SIGBUS, libc::SIGSEGV]);
+    adopt_child_disposition();
+}
+
+pub(crate) fn adopt_child_disposition() {
     // An inherited SIG_IGN automatically discards child exit status on Linux.
     if disposition(libc::SIGCHLD).is_ok_and(|d| d.sa_sigaction == libc::SIG_IGN) {
         INHERITED_CHLD_IGNORED.store(true, Relaxed);

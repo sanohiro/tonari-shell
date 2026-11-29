@@ -712,7 +712,8 @@ struct CallbackContext<'a> {
     previous: &'a str,
     line: &'a str,
     point: usize,
-    key: &'static str,
+    key: u8,
+    kind: u8,
 }
 
 impl<'a> CallbackContext<'a> {
@@ -723,14 +724,16 @@ impl<'a> CallbackContext<'a> {
                 previous: c.current.checked_sub(1).map_or("", |i| c.words[i].as_str()),
                 line: &c.line[c.command_start..c.command_end],
                 point: c.line[c.command_start..c.cursor].chars().count(),
-                key: "9",
+                key: c.key,
+                kind: if c.list { b'?' } else { b'\t' },
             },
             None => Self {
                 name: "compgen",
                 previous: "",
                 line: "",
                 point: 0,
-                key: "0",
+                key: 0,
+                kind: 0,
             },
         }
     }
@@ -749,6 +752,7 @@ fn command_callback(
         line,
         point,
         key,
+        kind,
     } = CallbackContext::new(context);
     // Only the registered command is shell source. Append the three arguments as literals.
     let mut source = command.to_owned();
@@ -760,8 +764,8 @@ fn command_callback(
     let old = session.bind(&[
         ("COMP_LINE".into(), line.into()),
         ("COMP_POINT".into(), point.to_string()),
-        ("COMP_TYPE".into(), key.into()),
-        ("COMP_KEY".into(), key.into()),
+        ("COMP_TYPE".into(), kind.to_string()),
+        ("COMP_KEY".into(), key.to_string()),
     ]);
     let result = crate::capture_substitution(session, &program, last);
     session.restore(old);
@@ -807,8 +811,8 @@ fn callback(
     ];
     session.assign("COMP_LINE", fields.line);
     session.assign("COMP_POINT", &fields.point.to_string());
-    session.assign("COMP_TYPE", fields.key);
-    session.assign("COMP_KEY", fields.key);
+    session.assign("COMP_TYPE", itoa::Buffer::new().format(fields.kind));
+    session.assign("COMP_KEY", itoa::Buffer::new().format(fields.key));
     if let Some(c) = context {
         session.assign("COMP_CWORD", &c.current.to_string());
         session.replace_array("COMP_WORDS", c.words.clone());
@@ -1319,23 +1323,23 @@ mod tests {
         invoke(&mut session, "complete", &["-W", words, "demo"]);
         session.assign("IFS", "😀");
         let line = "demo se";
-        let first = complete::at(line, line.len(), &mut session, false, false, 0).unwrap();
+        let first = complete::at(line, line.len(), &mut session, (false, 9), false, 0).unwrap();
         assert_eq!(first.replacement, "sea");
         assert!(first.choices.is_empty());
-        let list = complete::at(line, line.len(), &mut session, true, false, 0).unwrap();
+        let list = complete::at(line, line.len(), &mut session, (true, 9), false, 0).unwrap();
         assert_eq!(list.choices, ["sea", "seat"]);
         invoke(&mut session, "compopt", &["-o", "nosort", "demo"]);
-        let list = complete::at(line, line.len(), &mut session, true, false, 0).unwrap();
+        let list = complete::at(line, line.len(), &mut session, (true, 9), false, 0).unwrap();
         assert_eq!(list.choices, ["seat", "sea"]);
         invoke(&mut session, "compopt", &["+o", "nosort", "demo"]);
         session.assign("IFS", "");
-        let list = complete::at(line, line.len(), &mut session, true, false, 0).unwrap();
+        let list = complete::at(line, line.len(), &mut session, (true, 9), false, 0).unwrap();
         assert_eq!(list.choices, [words]);
         session.assign("IFS", " ");
         invoke(&mut session, "complete", &["-W", "same same", "demo"]);
         let line = "demo sa";
         assert_eq!(
-            complete::at(line, line.len(), &mut session, false, false, 0)
+            complete::at(line, line.len(), &mut session, (false, 9), false, 0)
                 .unwrap()
                 .replacement,
             "same "
@@ -1355,12 +1359,12 @@ mod tests {
             &["-W", "'two words' test", "demo"],
         );
         let line = "printf x | demo tw";
-        let c = complete::at(line, line.len(), &mut session, false, false, 0).unwrap();
+        let c = complete::at(line, line.len(), &mut session, (false, 9), false, 0).unwrap();
         assert_eq!(&line[c.start..], "tw");
         assert_eq!(c.replacement, "two\\ words ");
         invoke(&mut session, "compopt", &["-o", "nospace", "demo"]);
         assert_eq!(
-            complete::at(line, line.len(), &mut session, false, false, 0)
+            complete::at(line, line.len(), &mut session, (false, 9), false, 0)
                 .unwrap()
                 .replacement,
             "two\\ words"
@@ -1388,7 +1392,7 @@ mod tests {
         invoke(&mut session, "complete", &["-F", "choose", "demo"]);
         let line = "demo α be later";
         let cursor = line.find(" later").unwrap();
-        let result = complete::at(line, cursor, &mut session, true, false, 0).unwrap();
+        let result = complete::at(line, cursor, &mut session, (true, 9), false, 0).unwrap();
         assert_eq!(result.choices, ["demo:α:be:α:later:2:9"]);
         assert!(!result.replacement.ends_with(' '));
         assert_eq!(session.get("COMP_LINE").as_deref(), Some("saved"));
@@ -1409,7 +1413,7 @@ mod tests {
                 "complete",
                 &["-o", "nosort", "-F", "choose", "demo"],
             );
-            let result = complete::at("demo ", 5, &mut session, true, false, 0).unwrap();
+            let result = complete::at("demo ", 5, &mut session, (true, 9), false, 0).unwrap();
             assert_eq!(result.choices, ["zeta", "alpha", "amber"]);
             assert_eq!(session.array_values("COMPREPLY"), ["saved"]);
         }
@@ -1427,7 +1431,8 @@ mod tests {
         );
         invoke(&mut session, "complete", &["-D", "-F", "load"]);
         let line = "demo sta";
-        let completion = complete::at(line, line.len(), &mut session, false, false, 0).unwrap();
+        let completion =
+            complete::at(line, line.len(), &mut session, (false, 9), false, 0).unwrap();
         assert_eq!(completion.replacement, "start ");
         session.shopt.progcomp = false;
         assert!(for_tab(&mut session, Some("demo"), "sta", None, true, 0).is_none());

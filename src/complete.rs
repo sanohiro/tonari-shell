@@ -10,6 +10,7 @@ use crate::Session;
 pub struct Completion {
     pub start: usize,
     pub replacement: String,
+    pub end: usize,
     pub choices: Vec<String>,
     quoting: ChoiceQuoting,
     append_space: bool,
@@ -33,6 +34,8 @@ pub struct Context<'a> {
     pub command_start: usize,
     pub command_end: usize,
     quoted_command: bool,
+    pub key: u8,
+    pub list: bool,
 }
 
 #[derive(Default)]
@@ -254,6 +257,8 @@ impl<'a> Context<'a> {
             command_start: self.command_start,
             command_end: end,
             quoted_command: self.quoted_command,
+            key: self.key,
+            list: self.list,
         }
     }
 
@@ -344,6 +349,8 @@ impl<'a> Context<'a> {
             command_start,
             command_end,
             quoted_command,
+            key: 9,
+            list: false,
         })
     }
 }
@@ -608,11 +615,14 @@ pub fn at(
     line: &str,
     cursor: usize,
     session: &mut Session,
-    list: bool,
+    request: (bool, u8),
     files_only: bool,
     last_status: u8,
 ) -> Option<Completion> {
-    let context = Context::scan(line, cursor)?;
+    let (list, key) = request;
+    let mut context = Context::scan(line, cursor)?;
+    context.key = key;
+    context.list = list;
     let first = context.current == 0;
     let start = context.start;
     // COMP_WORDS includes the untouched suffix, but Tab replaces only up to point.
@@ -965,24 +975,18 @@ fn variable_completion(context: &Context<'_>, session: &Session, list: bool) -> 
         Some(&q @ (b'\'' | b'"')) => (Some(char::from(q)), &raw[1..]),
         _ => (None, raw),
     };
-    let dollar = raw.rfind('$')?;
-    if raw.as_bytes()[..dollar]
-        .iter()
-        .rev()
-        .take_while(|&&b| b == b'\\')
-        .count()
-        % 2
-        == 1
-    {
-        return None;
-    }
-    let tail = &raw[dollar + 1..];
+    let tail = raw.strip_prefix('$')?;
     let (braced, prefix) = tail.strip_prefix('{').map_or((false, tail), |p| (true, p));
     if !prefix.is_empty() && !crate::parser::is_identifier(prefix) {
         return None;
     }
     let names = session.variable_names(prefix);
     let mut common = Common::endpoints(names.first()?, names.last()?, names.len() > 1, prefix);
+    let directory = common.unique
+        && cursor == end
+        && session
+            .get(&common.text)
+            .is_some_and(|value| Path::new(&value).is_dir());
     let close = |name: &mut String| {
         if braced && !context.line[cursor..].starts_with('}') {
             name.push('}');
@@ -991,6 +995,9 @@ fn variable_completion(context: &Context<'_>, session: &Session, list: bool) -> 
             && let Some(q) = quote
         {
             name.push(q);
+        }
+        if directory {
+            name.push('/');
         }
     };
     if common.unique {
@@ -1041,12 +1048,18 @@ impl Context<'_> {
                 _ => None,
             };
         }
+        let suffix = &self.line[self.cursor..];
+        let existing_quote = continued
+            .filter(|&q| suffix.starts_with(q))
+            .map_or(0, char::len_utf8);
         let quoting = ChoiceQuoting {
             noquote,
             source_prefix,
             continued,
             quote_first: typed.starts_with(['\'', '"']),
             close_quote: self.cursor == self.line.len(),
+            existing_quote,
+            existing_slash: suffix[existing_quote..].starts_with('/'),
         };
         let mut unmarked = Vec::new();
         let mut replacement =
@@ -1063,8 +1076,15 @@ impl Context<'_> {
                 }
             }
         }
+        let end = self.cursor
+            + if common.unique && common.text.ends_with('/') {
+                existing_quote
+            } else {
+                0
+            };
         Completion {
             start,
+            end,
             replacement,
             choices,
             quoting,
@@ -1075,11 +1095,19 @@ impl Context<'_> {
 }
 
 impl Completion {
-    pub fn select(&self, index: usize) -> String {
-        self.quoting.spell(
-            &self.choices[index],
-            true,
-            self.append_space && self.unmarked.binary_search(&index).is_err(),
+    pub fn select(&self, index: usize, cursor: usize) -> (String, usize) {
+        let consumed = if self.choices[index].ends_with('/') {
+            self.quoting.existing_quote
+        } else {
+            0
+        };
+        (
+            self.quoting.spell(
+                &self.choices[index],
+                true,
+                self.append_space && self.unmarked.binary_search(&index).is_err(),
+            ),
+            cursor + consumed,
         )
     }
 }
@@ -1090,6 +1118,8 @@ struct ChoiceQuoting {
     continued: Option<char>,
     quote_first: bool,
     close_quote: bool,
+    existing_quote: usize,
+    existing_slash: bool,
 }
 
 impl ChoiceQuoting {
@@ -1105,8 +1135,8 @@ impl ChoiceQuoting {
                 replacement.push_str(source);
                 replacement.push(q);
             }
-            let close = unique && self.close_quote;
-            let directory = close && literal.ends_with('/');
+            let directory = unique && literal.ends_with('/');
+            let close = unique && (self.close_quote || directory);
             let literal = if directory {
                 &literal[..literal.len() - 1]
             } else {
@@ -1126,7 +1156,9 @@ impl ChoiceQuoting {
                 replacement.push(q);
             }
             if directory {
-                replacement.push('/');
+                if !self.existing_slash {
+                    replacement.push('/');
+                }
             } else if append_space && !common.ends_with('/') {
                 replacement.push(' ');
             }
@@ -1153,7 +1185,9 @@ impl ChoiceQuoting {
             }
             replacement.push(c);
         }
-        if append_space && !common.ends_with('/') {
+        if unique && self.existing_slash && common.ends_with('/') {
+            replacement.pop();
+        } else if append_space && !common.ends_with('/') {
             replacement.push(' ');
         }
         replacement

@@ -1279,7 +1279,7 @@ fn parameter(
                 .filter(|i| !i.is_empty())
                 .count()
         } else {
-            parameter(name, lookup, positional)?.chars().count()
+            character_count(&parameter(name, lookup, positional)?)
         };
         return Some(count.to_string());
     }

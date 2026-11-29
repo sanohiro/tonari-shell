@@ -362,7 +362,10 @@ fn main() -> ExitCode {
     invoke(std::env::args_os(), None).into()
 }
 
-fn invoke(args: impl Iterator<Item = std::ffi::OsString>, script_parent: Option<&Session>) -> u8 {
+fn invoke(
+    args: impl Iterator<Item = std::ffi::OsString>,
+    script_parent: Option<(&Session, u32)>,
+) -> u8 {
     use cli::Action;
     let invocation = match cli::parse(args, shell_terminal) {
         Ok(Action::Run(invocation)) => invocation,
@@ -382,8 +385,8 @@ fn invoke(args: impl Iterator<Item = std::ffi::OsString>, script_parent: Option<
         }
     };
     let mut session = Session::default();
-    if let Some(parent) = script_parent {
-        session.subshell_depth = parent.subshell_depth;
+    if let Some((parent, depth)) = script_parent {
+        session.subshell_depth = depth;
         session.hashes.clone_from(&parent.hashes);
     }
     let code = run_invocation(&mut session, invocation);

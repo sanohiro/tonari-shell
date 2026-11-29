@@ -174,8 +174,16 @@ R3Y=s /usr/bin/env | grep '^R3X='; R3X=c; echo "$(R3Y=s /usr/bin/env | grep '^R3
     def test_completed_stopped_job_markers(self):
         helper = self.cwd / "pause.py"
         helper.write_text("import os, signal\nprint('ready', flush=True)\nos.kill(os.getpid(), signal.SIGSTOP)\n")
-        source = ('set -m; "$1" pause.py & p=$!; sleep .15 & q=$!; sleep .08; jobs >initial; '
-                  'kill -CONT "$p"; sleep .20; jobs; wait')
+        (self.cwd / "sibling.py").write_text(
+            "import os, time\n"
+            "for _ in range(100):\n"
+            "    if os.path.exists('release'): break\n"
+            "    time.sleep(.015)\n"
+        )
+        source = ('set -m; "$1" pause.py & p=$!; "$1" sibling.py & q=$!; wait %1 2>/dev/null; jobs >initial; '
+                  'kill -CONT "$p"; : >release; '
+                  'for ((i=0;i<100;i++)); do if ! kill -0 "$p" 2>/dev/null && ! kill -0 "$q" 2>/dev/null; '
+                  'then break; fi; sleep .015; done; jobs; wait')
         code, out, err = self.run_shell(source, sys.executable)
         self.assertEqual((code, err), (0, b""))
         rows = [line for line in out.splitlines() if line.startswith(b"[")]
@@ -189,6 +197,29 @@ R3Y=s /usr/bin/env | grep '^R3X='; R3X=c; echo "$(R3Y=s /usr/bin/env | grep '^R3
         self.assertEqual(out.splitlines()[2::3], [b"finished", b"finished"])
         source = "f(){ shopt -s expand_aliases; alias note='echo alias'; }; trap 'f\nnote' USR1; kill -USR1 $$"
         self.assertEqual(self.run_shell(source), (0, b"alias\n", b""))
+
+    def test_enoexec_after_local_image_removal(self):
+        # Remove only the disposable copy created for this test. The running
+        # interpreter and its input script are otherwise ordinary user files.
+        image = self.cwd / "local-shell"
+        shutil.copyfile(SHELL, image)
+        image.chmod(0o755)
+        script = self.cwd / "plain"
+        script.write_text('echo "script:$BASH_SUBSHELL"; hash -t marker 2>/dev/null; :\n')
+        script.chmod(0o755)
+        action = 'hash -p /bin/echo marker; trap : USR1; echo ready; read go; ./plain; (./plain)'
+        with subprocess.Popen([image, "--noprofile", "--norc", "-c", action], cwd=self.cwd, env=self.env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            self.assertTrue(select.select([proc.stdout], [], [], 3)[0])
+            self.assertEqual(proc.stdout.readline(), b"ready\n")
+            image.unlink()
+            out, err = proc.communicate(b"go\n", timeout=4)
+            if sys.platform == "darwin" or "bash" in SHELL.name:
+                self.assertEqual((proc.returncode, out, err), (0, b"script:0\n/bin/echo\nscript:1\n/bin/echo\n", b""))
+            else:
+                # Linux can execute the old image directly via /proc/self/exe.
+                self.assertEqual((proc.returncode, err), (0, b""))
+                self.assertEqual(out.count(b"script:"), 2)
 
     def test_blocking_redirect_trap(self):
         gate = self.cwd / "gate"
@@ -230,6 +261,10 @@ R3Y=s /usr/bin/env | grep '^R3X='; R3X=c; echo "$(R3Y=s /usr/bin/env | grep '^R3
                                        'wait -n "$p"; echo $?; wait "$p"; echo $?')
         expected = b"17\n17\n17\n" if "bash" in SHELL.name else b"17\n127\n17\n"
         self.assertEqual((code, out), (0, expected))
+
+    def test_substitution_wait_event_and_status(self):
+        source = 'exec 8< <(sleep .06; exit 7); p=$!; wait -n -p got "$p"; echo "$?:$((p==got))"; wait "$p"; echo $?'
+        self.assertEqual(self.run_shell(source)[:2], (0, b"7:1\n7\n"))
 
     def test_timing_and_signal_names(self):
         code, out, err = self.run_shell('kill -l DEBUG ERR RETURN; trap -p SIGEXIT; TIMEFORMAT=%6R; time :')
@@ -292,6 +327,7 @@ if __name__ == "__main__":
                 "jobs": 'coproc C { read -r line; }; for ((i=0;i<6000;i++)); do :; done; echo done >&"${C[1]}"; wait',
                 "redirect": 'for ((i=0;i<1500;i++)); do printf -v v$i %d "$i"; done; for ((i=0;i<20;i++)); do /usr/bin/true >"f$((x+=1))"; done; test "${x-}" = ""',
                 "environment": 'for ((i=0;i<120;i++)); do export r3v$i=$i; done; for ((i=0;i<20;i++)); do R3=ok /usr/bin/true; done',
+                "multiline trap": "trap ':\n:\n:\n:\n:' DEBUG; for ((i=0;i<600;i++)); do :; done",
                 "EXIT": 'trap : EXIT; for ((i=0;i<20;i++)); do (:); done',
             }
             for name, source in cases.items():

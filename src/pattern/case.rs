@@ -197,10 +197,12 @@ fn convert(
     let reuse = all && text.len() >= 256;
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
+    let mut buf = [0; 4];
+    let mut accepts = super::cache_character_filter(reuse && pattern.is_some(), |c| {
+        pattern.is_none_or(|p| p.accepts(c.encode_utf8(&mut buf)))
+    });
     for c in chars.by_ref() {
-        let mut buf = [0; 4];
-        let eligible = (c.is_lowercase() || c.is_uppercase())
-            && pattern.is_none_or(|p| p.accepts(c.encode_utf8(&mut buf)));
+        let eligible = (c.is_lowercase() || c.is_uppercase()) && accepts(c);
         let upper = match direction {
             CaseDirection::Upper => true,
             CaseDirection::Lower => false,

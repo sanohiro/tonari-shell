@@ -421,7 +421,7 @@ pub(crate) fn expansion_string(source: &str) -> Result<Word, Error> {
         chars = rest[idx..].chars();
         match chars.next().unwrap() {
             '$' => dollar(&mut chars, &mut result, true)?,
-            '`' => backquote(&mut chars, &mut result, false)?,
+            '`' => backquote(&mut chars, &mut result, super::READ_OPTIONS.get().posix)?,
             '\\' => match chars.clone().next() {
                 Some('$' | '`' | '\\') => result.push(chars.next().unwrap()),
                 Some('\n') => {

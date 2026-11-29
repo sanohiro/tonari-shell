@@ -114,6 +114,7 @@ pub(super) struct Keys {
     expansions: usize,
     continuing_burst: bool,
     pub(super) anchor_history: bool,
+    pub(super) binding_key: u8,
     pub(super) paste_open: bool,
     sequence: Vec<u8>,
 }
@@ -348,6 +349,7 @@ impl Keys {
     }
 
     pub(super) fn binding(&mut self, first: u8, session: &Session) -> io::Result<(Binding, bool)> {
+        self.binding_key = first;
         if unbound_text(first, session) {
             return Ok((Binding::Edit(Action::Insert), false));
         }
@@ -406,6 +408,7 @@ impl Keys {
             return Ok((Binding::Removed, false));
         }
         self.unread(&seq[len..]);
+        self.binding_key = seq[len - 1];
         let right = matches!(&seq[..len], b"\x1b[C" | b"\x1bOC");
         self.sequence = seq;
         Ok((action, right))

@@ -17,7 +17,7 @@ The comparison starts at ee9287c. The native reference is GNU Bash 5.3.20(1)-rel
 | R3-PARSE-07 | Improved with a live, unused alias. Only a line containing a potential alias spelling falls back to the full grammar. A regression also uses an alias as the real closing brace. |
 | R3-PARSE-08 | Fixed. The braced substitution reader verifies a possible closing brace against the grammar when a group opener appeared in a function header. |
 | R3-PARSE-09 | Fixed. Pretty-printing a background condition retains the background separator and produces rereadable syntax. |
-| R3-PARSE-10 | Fixed for ordinary substitutions, backquotes, and braced captures. Non-POSIX reads retain the original spelling and physical line, reuse the parsed AST while the alias table is identical, and reparse when definitions change. POSIX and substitutions inside a masked alias retain their read-time AST. Alias changes on substitutions with externally owned here-documents remain limited to preserve data ownership. |
+| R3-PARSE-10 | Fixed for ordinary substitutions, backquotes, and braced captures. Non-POSIX reads retain the original spelling and physical line, cache the executable AST by alias table identity and read options, and reparse when either changes. A Rust unit checks tree reuse and invalidation on redefinition. POSIX and substitutions inside a masked alias retain their read-time AST. Alias changes on substitutions with externally owned here-documents remain limited to preserve data ownership. |
 | R3-PARSE-11 | Fixed. The last pending document in a command substitution can end on a physical delimiter immediately followed by its closing parenthesis. The parser retains the actual closer and reports a warning. Normal lines containing a delimiter prefix remain body text. |
 | R3-PARSE-12 | Fixed. Ordinary alias edits map token positions back to source offsets. Joined replacements retain one location marker for each original physical newline, including when the replacement inserts additional command lines. |
 | R3-PARSE-13 | Retain physical-stack protection. Function and eval recursion use the runtime stack; a fixed count from Bash is not a portable capacity. See runtime review. |
@@ -114,12 +114,12 @@ The comparison starts at ee9287c. The native reference is GNU Bash 5.3.20(1)-rel
 | R3-PAT-21 | Fixed in resolve_names. The cache stores the requested locale names separately from the C-locale fallback handle. Repeated identical unavailable names now reuse the fallback. |
 | R3-PAT-22 | Retain separate caches for different outputs. AST conditional matchers, global regex cache and pathname enumeration have different owners. Range-mode key consistency remains tied to PAT-11. |
 | R3-PAT-23 | Partial. Real group recognition now handles escapes. Magic recognition for pathname, replacement, and bracket contexts still differs by design. |
-| R3-PAT-24 | Open configuration issue. Scoped session locales coexist with a process-default localized path. Consolidation requires passing the range and character configuration through each caller. |
+| R3-PAT-24 | Retain session-local and sessionless matching entry points. Parameter and pathname callers now explicitly scope their range handle, and regex and case use their respective character locale. The report supplied no behavioral failure at the sessionless fallback. Native and C-locale regressions exercise the scoped operations. |
 | R3-PAT-25 | Retain distinct ASCII paths. Byte range matching, case mapping and fixed-literal matching consume different representations. No common faster implementation was established. |
 
 ## Second opinion cross-check
 
-These IDs name the Gemini report entries. Ordinary parser and expansion witnesses were run independently with private HOME and cwd. A claim of a measured speedup is limited to the workloads below. Other performance entries describe inspected opportunities.
+These IDs name the Gemini report entries. Ordinary parser and expansion witnesses were run independently with private HOME and cwd. A claim of a measured speedup is limited to the workloads below. Other performance entries describe inspected opportunities. Registration in the ledger distinguishes measured changes from proposals.
 
 | ID | Disposition and evidence |
 |---|---|
@@ -165,7 +165,7 @@ These IDs name the Gemini report entries. Ordinary parser and expansion witnesse
 | B-BUG-18 | Fixed the generated punctuation path. A generated underscore or hyphen now participates in adjacent parameter spelling. The leading-plus numerical example is a reference contradiction: GNU also prints unpadded decimal values. |
 | B-BUG-19 | Fixed. The AST records whether a diagnostic operand was supplied, including an explicitly empty word. Only an omitted operand uses the default text. |
 | B-BUG-20 | Fixed with PAT-11. Inline and separate locale assignments agree on each runtime. The named locale tables are host dependent. |
-| B-BUG-21 | Partial with WORD-14. Temporary scalar and element-zero bindings are visible through namerefs; array-wide attributes and special arrays still have separate lookup paths. |
+| B-BUG-21 | Fixed. Reading a nameref to the elements of a scalar or PIPESTATUS uses the same count as the corresponding direct reference. A temporary exported scalar has one index, its temporary value and the export attribute during assignment expansion. The driver checks lengths 1/2 and subsequent exported modifier values. |
 | B-BUG-22 | Split finding. GLOBIGNORE now starts nesting at an extglob operator. POSIX tilde expansion avoids doubling a root slash. Direct POSIX HOME assignment was checked against the reference; cached GNU tilde-directory state can affect the expected spelling. |
 | B-BUG-23 | Reject the blanket change. GNU 5.3.20 produces different traversal orders/sets for a leading recursive component and an explicit dot-slash recursive component in the ordinary symlink fixture, matching Tonari. |
 
@@ -186,14 +186,14 @@ These IDs name the Gemini report entries. Ordinary parser and expansion witnesse
 | A-PERF-11 | Partial. Pretty output reserves the source length. Syntax verification still constructs an AST, including the unchanged-source case. |
 | B-PERF-01 | Fixed fallback key through PAT-21. |
 | B-PERF-02 | Partial. Simple missing required literals short-circuit. General extglob substitution still has expensive ambiguous boundary searches that are independent of repetition memoization. |
-| B-PERF-03 | Open. Single-character replacement has a class path, and general case conversion invokes a compiled filter per character. The class masks and locale choices differ. |
+| B-PERF-03 | Improved. A long single-class replacement or repeated case-filter operation caches results for ASCII characters in two bitsets scoped to that operation. Non-ASCII and Turkic folding continue to use the active locale. The cache applies only while the pattern and locale stay fixed. |
 | B-PERF-04 | Open. Static POSIX regex still consults a shared small cache per evaluation; flags and locale are part of the key. |
 | B-PERF-05 | Open. Owned array expansion can copy all values before scalar joining. Pending shadowing and element cardinality must remain observable. |
 | B-PERF-06 | Implemented. A fully escaped literal trim with no active pattern matcher decodes the literal once and performs a direct prefix/suffix comparison. The ordinary pattern grammar still handles active wildcards. |
-| B-PERF-07 | Open. General bracket matchers can enter the thread locale each call. Default ASCII range ordering and named classes have different locale dependencies. |
+| B-PERF-07 | Improved for repeated ASCII class checks in a single string operation with B-PERF-03. A scoped active locale and range handle also cover pathname iteration. An individual general bracket match can still enter its active locale. |
 | B-PERF-08 | Improved. A case-insensitive suffix replacement walks backwards from the end of the subject. An ASCII first/all search uses two byte candidates for the initial character and verifies the whole folded needle at each candidate. Turkic and non-ASCII input use the locale-aware scalar search. |
 | B-PERF-09 | Retain live account lookup. Caching named home directories across commands needs a freshness contract for a mutable operating-system account service. |
-| B-PERF-10 | Open micro-optimizations. The character class, quoting and brace helpers perform independent scans. No measured whole-command improvement is claimed. |
+| B-PERF-10 | Improved the ANSI-quoting decision. Its control-byte scan now records high bytes, so plain printable ASCII skips a second classification pass. General class range endpoints and brace output still use their existing representations. |
 
 ## Input and cross references
 
@@ -216,6 +216,18 @@ Run `python3 tests/review_r3_language.py /path/to/release/tonari /path/to/bash-5
 | Two alternating aliases with nested substitutions, 180 definitions | 10.16 | 5.10 | 9.55 |
 
 The pipe uses a one-byte reader to preserve the next command’s access to fd 0. The case and nested-if pipes took 59% and 63% of Bash time. The large sourced definition took 49%. All seven workloads met the two-thirds target in this native run. Earlier measurements of the compound pipes varied with machine load.
+
+### Pattern and decoder controls
+
+A separate interleaved native run used one warmup and four timed fresh processes per shell. The bounded fixtures verified the resulting value after every invocation. For the shorter decoder and case-filter controls, startup represents much of the elapsed time.
+
+| Workload, median milliseconds | ee9287c release | New release | GNU Bash 5.3.20 |
+|---|---:|---:|---:|
+| Trim a single collating element from a 1,040-character subject | 4.28 | 4.09 | 10.16 |
+| Match an ERE containing 900 alternating quoted pieces | 6.13 | 4.57 | 9.31 |
+| Decode 30 ANSI-C quoted 128-character runs with escapes | 3.85 | 3.79 | 8.47 |
+| Apply a case filter six times to 16,800 ASCII characters | 4.62 | 4.43 | 14.85 |
+| Replace a folded suffix 50 times on 15,003 ASCII characters | 8.10 | 3.92 | 13.55 |
 
 ### Alias table prototype
 

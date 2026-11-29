@@ -237,6 +237,33 @@ fn format_in_zone(clock: &Clock, format: &str, seconds: i64, padding: usize) -> 
                 }
                 name
             }
+            #[cfg(target_env = "musl")]
+            Some('z') if !token.flags.is_empty() || !token.width.is_empty() => {
+                use std::fmt::Write;
+                let width: usize = if token.width.is_empty() {
+                    0
+                } else {
+                    token.width.parse().ok()?
+                };
+                let flag = token
+                    .flags
+                    .bytes()
+                    .rev()
+                    .find(|c| matches!(c, b'0' | b'-' | b'_'));
+                let sign_padding = if flag == Some(b'0') { '0' } else { ' ' };
+                fmt.extend(std::iter::repeat_n(sign_padding, width.saturating_sub(1)));
+                fmt.push(if offset < 0 { '-' } else { '+' });
+                let minutes = (offset / 60).unsigned_abs();
+                let number = minutes / 60 * 100 + minutes % 60;
+                let natural = if flag == Some(b'-') { 0 } else { 4 };
+                let width = width.max(natural);
+                if matches!(flag, Some(b'-' | b'_')) {
+                    write!(fmt, "{number:width$}").ok()?;
+                } else {
+                    write!(fmt, "{number:0width$}").ok()?;
+                }
+                continue;
+            }
             Some('z') if !cfg!(target_env = "gnu") || source == "z" => {
                 let mut value = String::new();
                 push_zone_offset(&mut value, offset);

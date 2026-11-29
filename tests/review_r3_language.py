@@ -1,14 +1,13 @@
-#!/usr/bin/env python3
 """Bounded third-round language comparison. Pass release Tonari and GNU Bash."""
 
 import argparse
 import os
-from pathlib import Path
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("tonari", type=Path)
@@ -24,19 +23,30 @@ if args.baseline:
 def run(shell, source, mode="string", options=()):
     argv = [shell, "--noprofile", "--norc", *options]
     if mode == "string":
-        return subprocess.run([*argv, "-c", source], capture_output=True, **context)
+        return subprocess.run(
+            [*argv, "-c", source], capture_output=True, check=False, **context
+        )
     if mode == "pipe":
-        return subprocess.run(argv, input=source, capture_output=True, **context)
+        return subprocess.run(
+            argv, input=source, capture_output=True, check=False, **context
+        )
     path = Path(workdir, "input.sh")
     path.write_text(source)
     if mode == "file":
-        return subprocess.run([*argv, str(path)], capture_output=True, **context)
+        return subprocess.run(
+            [*argv, str(path)], capture_output=True, check=False, **context
+        )
     if mode == "source":
         return subprocess.run(
-            [*argv, "-c", '. "$1"', "review", str(path)], capture_output=True, **context
+            [*argv, "-c", '. "$1"', "review", str(path)],
+            capture_output=True,
+            check=False,
+            **context,
         )
     with path.open() as fd:
-        return subprocess.run(argv, stdin=fd, capture_output=True, **context)
+        return subprocess.run(
+            argv, stdin=fd, capture_output=True, check=False, **context
+        )
 
 
 cases = {
@@ -87,6 +97,27 @@ cases = {
     "folded literal substitution": (
         'shopt -s nocasematch; s=xyABaB; printf \'%s\\n\' "${s//Ab/_}" "${s/%aB/_}" "${s/#Ab/_}"\n',
         "xy__\nxyAB_\nxyABaB\n",
+    ),
+    "all-element nameref lengths": (
+        (
+            "a=hello; declare -n r='a[@]'; declare -n p='PIPESTATUS[@]'; true | false; "
+            'echo "${#r} ${#p}"\n'
+        ),
+        "1 2\n",
+    ),
+    "temporary array modifiers": (
+        (
+            "a=(old old2); declare -n r='a[@]'; "
+            "a=new b=${#r} c=${#a[@]} d=${a[@]^^} e=${a[@]:0:1} env | sort | sed -n '/^[bcde]=/p'\n"
+        ),
+        "b=1\nc=1\nd=NEW\ne=n\n",
+    ),
+    "temporary array attributes": (
+        (
+            'a=(old old2); a=new v="${a[@]@a}" w="${a[@]@Q}" '
+            "u=\"${a[1]-ABS}\" env | sort | sed -n '/^[uvw]=/p'\n"
+        ),
+        "u=ABS\nv=x\nw='new'\n",
     ),
     "nested prompt 1": (
         'cd /; p=\'$(echo \\\\\\\\)\'; printf "<%s>\\n" "${p@P}"\n',
@@ -338,16 +369,16 @@ def benchmark():
 
 
 with tempfile.TemporaryDirectory() as workdir:
-    context = dict(
-        cwd=workdir,
-        env={
+    context = {
+        "cwd": workdir,
+        "env": {
             "HOME": workdir,
             "PATH": os.defpath,
             "LC_ALL": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8",
         },
-        text=True,
-        timeout=20,
-    )
+        "text": True,
+        "timeout": 20,
+    }
     backslashes = Path(workdir, "backslash-files")
     backslashes.mkdir()
     (backslashes / "a\\").mkdir()
@@ -382,6 +413,14 @@ with tempfile.TemporaryDirectory() as workdir:
                             result.stderr[:240],
                         )
                     )
+    # POSIX backquote processing removes the escape on a double quote
+    # in an expanding here-document. Default mode passes it to the inner shell.
+    document = "cat <<TEXT\n" + r"""`printf '%s' \"ok\"`""" + "\nTEXT\n"
+    for flags, expected in (((), '"ok"\n'), (("--posix",), "ok\n")):
+        for shell in shells[:2]:
+            result = run(shell, document, mode="pipe", options=flags)
+            if (result.stdout, result.returncode) != (expected, 0):
+                failures.append(("here-document backquote", flags, shell, result))
     # An alias rendering check uses only inert text, without executing the definition.
     declaration = "shopt -s expand_aliases\nalias a=: \n{ : long-padding-for-function-offset\na\nf(){ cat <<'TEXT'\nbody data\nTEXT\n}\n}\ndeclare -f f\n"
     for s in shells[:2]:
@@ -463,6 +502,6 @@ with tempfile.TemporaryDirectory() as workdir:
         print(item)
     if failures:
         raise SystemExit(f"{len(failures)} failures")
-    print(f"{len(cases) + 11} language checks passed")
+    print(f"{len(cases) + 13} language checks passed")
     if args.bench:
         benchmark()

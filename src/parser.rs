@@ -313,7 +313,7 @@ pub fn parse_final(source: &str) -> Result<Vec<Statement>, Error> {
     parse_source(source, true)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReadOptions {
     interactive: bool,
     comments: bool,
@@ -1923,6 +1923,20 @@ mod tests {
                 .unwrap_err()
                 .incomplete()
         );
+    }
+
+    #[test]
+    fn live_substitution_reuses_only_its_current_alias_context() {
+        let mut session = crate::Session::default();
+        session.shopt.expand_aliases = true;
+        let body = SubstitutionBody::new(parse("q").unwrap(), "q", 1);
+        session.aliases.insert("q", "echo old").unwrap();
+        let old = body.resolve(&session).unwrap();
+        assert!(Rc::ptr_eq(&old, &body.resolve(&session).unwrap()));
+        session.aliases.insert("q", "echo new").unwrap();
+        let new = body.resolve(&session).unwrap();
+        assert!(!Rc::ptr_eq(&old, &new));
+        assert_eq!(literals(&new[0].clone().pipeline()[0]), ["echo", "new"]);
     }
 
     #[test]

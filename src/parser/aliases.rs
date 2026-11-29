@@ -48,8 +48,32 @@ type WeakTable = std::rc::Weak<std::collections::BTreeMap<String, String>>;
 struct LiveSource {
     source: std::rc::Rc<str>,
     line: usize,
-    aliases: Option<WeakTable>,
+    context: AliasRead,
+    replacement: RefCell<Option<(AliasRead, std::rc::Rc<[super::Statement]>)>>,
 }
+
+#[derive(Debug)]
+struct AliasRead {
+    table: Option<WeakTable>,
+    options: super::ReadOptions,
+}
+impl AliasRead {
+    fn matches(&self, session: &crate::Session) -> bool {
+        if self.options != super::ReadOptions::from(session) {
+            return false;
+        }
+        let aliases = session
+            .reads_aliases()
+            .then_some(session.aliases.0.as_ref())
+            .flatten();
+        match (&self.table, aliases) {
+            (None, None) => true,
+            (Some(old), Some(now)) => old.as_ptr() == std::rc::Rc::as_ptr(now),
+            _ => false,
+        }
+    }
+}
+
 pub(super) fn dynamic_substitution(source: &str) -> bool {
     !super::READ_OPTIONS.get().posix
         && !super::SUBSCRIPT_READ.get()
@@ -71,7 +95,11 @@ impl SubstitutionBody {
             std::rc::Rc::new(LiveSource {
                 source: text,
                 line,
-                aliases: current().0.as_ref().map(std::rc::Rc::downgrade),
+                context: AliasRead {
+                    table: current().0.as_ref().map(std::rc::Rc::downgrade),
+                    options: super::READ_OPTIONS.get(),
+                },
+                replacement: RefCell::default(),
             })
         });
         Self {
@@ -81,18 +109,9 @@ impl SubstitutionBody {
     }
 
     pub(crate) fn current(&self, session: &crate::Session) -> bool {
-        self.live.as_ref().is_none_or(|read| {
-            let aliases = if session.reads_aliases() {
-                session.aliases.0.as_ref()
-            } else {
-                None
-            };
-            match (&read.aliases, aliases) {
-                (None, None) => true,
-                (Some(old), Some(now)) => old.as_ptr() == std::rc::Rc::as_ptr(now),
-                _ => false,
-            }
-        })
+        self.live
+            .as_ref()
+            .is_none_or(|read| read.context.matches(session))
     }
 
     pub(crate) fn resolve(
@@ -103,9 +122,24 @@ impl SubstitutionBody {
             return Ok(self.parsed.clone());
         }
         let read = self.live.as_ref().unwrap();
-        super::session_source_at(&read.source, true, session, read.line)
-            .map(Into::into)
-            .map_err(|e| crate::expansion::Error::discard(e.message()))
+        if let Some((context, body)) = read.replacement.borrow().as_ref()
+            && context.matches(session)
+        {
+            return Ok(body.clone());
+        }
+        let body: std::rc::Rc<[super::Statement]> =
+            super::session_source_at(&read.source, true, session, read.line)
+                .map(Into::into)
+                .map_err(|e| crate::expansion::Error::discard(e.message()))?;
+        let context = AliasRead {
+            table: session
+                .reads_aliases()
+                .then(|| session.aliases.0.as_ref().map(std::rc::Rc::downgrade))
+                .flatten(),
+            options: super::ReadOptions::from(session),
+        };
+        read.replacement.replace(Some((context, body.clone())));
+        Ok(body)
     }
 }
 

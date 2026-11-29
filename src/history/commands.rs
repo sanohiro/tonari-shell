@@ -911,6 +911,13 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
     if session.posix && args.len() > if substitute { 1 } else { 2 } {
         return Err(error("too many arguments"));
     }
+    // GNU fc -s takes all leading substitutions and replays only the
+    // first event operand. In ordinary mode trailing operands are ignored.
+    let args = if substitute {
+        &args[..args.len().min(1)]
+    } else {
+        args
+    };
     let h = session.history.as_deref();
     let end = h.map_or(0, |h| h.current.unwrap_or(h.lines.len()));
     if end == 0 {
@@ -931,7 +938,11 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
                     if list {
                         Ok(h.lines.len() - 1)
                     } else {
-                        Err(error("invalid history specification"))
+                        Err(error(if substitute {
+                            "no command found"
+                        } else {
+                            "invalid history specification"
+                        }))
                     }
                 } else {
                     Ok(end - 1)
@@ -1007,17 +1018,23 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
         };
     }
     session.history_mut().discard_current();
+    let mut replayed = 0;
     if substitute || session.shopt.cmdhist {
         let entry = source.strip_suffix('\n').unwrap_or(&source);
         if !substitute && !session.shopt.lithist && entry.contains('\n') {
-            session.record_replay(&crate::parser::history_command(entry));
+            replayed += usize::from(session.record_replay(&crate::parser::history_command(entry)));
         } else {
-            session.record_replay(entry);
+            replayed += usize::from(session.record_replay(entry));
         }
     } else {
         for line in source.lines() {
-            session.record_replay(line);
+            replayed += usize::from(session.record_replay(line));
         }
+    }
+    if session.interactive && replayed != 0 {
+        let h = session.history_mut();
+        h.current = h.lines.len().checked_sub(1);
+        h.current_lines = replayed;
     }
     stderr_text!("{source}");
     Ok(crate::eval_text(session, &source, status))

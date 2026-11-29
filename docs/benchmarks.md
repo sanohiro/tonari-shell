@@ -35,6 +35,22 @@ The first implementation searched a separate journal interval at every imported 
 
 Apple M1 の実機で、128 回の通常履歴取り込みとローカル入力のあと、最も古いコマンドを Ctrl-R で検索した。監査用バインドが選択行を出力するまでを計測した。取り込んだ行に一致がなければ共有ジャーナルの区間をまとめて検索できる。各回の HOME と PTY を分け、3 回の暖機後に順番を変えて 21 回計測した。最終計測では並行ビルドによりばらつきが大きかった。[回帰試験と計測](../tests/review_r3_editor.py)
 
+## Editing a long visible line / 長い行の編集
+
+On M1, 25 rotated PTY samples started with a 16 KiB pasted line. The timer stopped at the visible edit marker. A binding then checked the complete buffer. Values are median / p95 milliseconds.
+
+| Operation | Before ASCII viewport change | After | GNU Bash 5.3.20 |
+|---|---:|---:|---:|
+| Insert near the beginning | 0.209 / 0.222 | 0.133 / 0.150 | 0.883 / 0.932 |
+| Delete near the beginning | 0.275 / 0.406 | 0.169 / 0.189 | 0.893 / 0.941 |
+| Home followed by insertion | 0.114 / 0.137 | 0.064 / 0.084 | 0.455 / 0.466 |
+
+端末が表示できる範囲に限って印字可能な ASCII と隣接境界を検査する。複合文字を含む場合は既存の書記素処理に戻る。計測は目的の文字が PTY に現れるまでで、物理ディスプレイの描画時間は含まない。[Editing driver](../tools/bench_editing.py)
+
+On the same M1, forward history search from a recalled entry now compiles the query once and resumes at the previous occurrence on repeated keys. For a single search over 1,000 / 2,000 / 4,000 entries, the first working implementation took 0.177 / 0.195 / 0.299 ms. A reusable substring finder took 0.110 / 0.147 / 0.225 ms and Bash took 0.066 / 0.123 / 0.168 ms. The previous release did not implement this operation. Repeating search through 64 / 128 / 256 matching rows, separated by 24 unrelated rows each, took 4.34 / 13.83 / 47.49 ms before caching the selected position and 4.39 / 8.47 / 17.23 ms after. Bash took 1.12 / 2.17 / 4.28 ms. The 256-match single-key p95 was 0.334 / 0.081 / 0.020 ms respectively.
+
+前方検索の連打で、それまでに通過した行を毎回検索する処理を取り除いた。256 回の合計と一打の p95 は改善し、Bash との速度差は残った。既に表示できる一致行の目印を PTY で読み取り、次のキーを送る方法で計測した。[Forward search checks](../tests/review_r3_editor.py)
+
 ## Copying an existing scalar / 既存スカラーへの代入
 
 A plain assignment from another stored variable took an owned snapshot and then copied it again into the destination. The plain assignment now moves the snapshot. Literal and append operations still reuse the destination buffer. On a native Apple M1, UTF-8 text of 16,384 ASCII bytes assigned 1,024 / 2,048 / 4,096 times took 9.574 / 11.272 / 11.957 ms before and 8.619 / 9.641 / 11.027 ms after. GNU Bash 5.3.20 took 68.480 / 122.061 / 217.433 ms. Each sample launched a release shell in an isolated directory and verified the length. Nine interleaved timings followed three warmups per executable. Other processes were active. The absolute gains on short inputs were small.

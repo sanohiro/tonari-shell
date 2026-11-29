@@ -671,7 +671,11 @@ impl Session {
                     let var = if let Some(var) = stored.filter(|v| !v.dynamic) {
                         var
                     } else {
-                        snapshot = self.declared_variable(name, false).unwrap();
+                        let Some(value) = self.declared_variable(name, false) else {
+                            // PIPESTATUS has no declaration before the first command completes.
+                            continue;
+                        };
+                        snapshot = value;
                         &snapshot
                     };
                     if !var.array_assigned

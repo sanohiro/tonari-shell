@@ -166,6 +166,15 @@ def vi_motion_checks(shell, home):
             assert result == f"{expected}|{point}".encode(), (keys, result)
 
 
+    for original, keys, expected in [("xßA", b"0l~", "xßA|2"),
+                                     ("xﬃz", b"0l~", "xﬃz|2"),
+                                     ("áb", "0f́".encode(), "áb|1")]:
+        with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+            os.write(fd, original.encode() + b"\x1b" + keys + b"\x14")
+            out = read_until(fd, b"</vi>")
+            assert out.split(b"<vi>")[-1].split(b"</vi>")[0].decode() == expected, out
+
+
 def forward_search_checks(shell, home):
     rc = home / "forward-rc"
     rc.write_text(r"""PS1='tonari$ '
@@ -272,7 +281,8 @@ bind -x '"\C-t":snapshot'
 def forward_search_timings(shells, home, samples):
     rows = home / "forward-rows"
     rc = home / "forward-timing-rc"
-    rc.write_text(r"""PS1='tonari$ '
+    locale = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+    rc.write_text(f"export LC_ALL={locale}\n" + r"""PS1='tonari$ '
 unset HISTFILE
 HISTSIZE=20000
 history -r forward-rows
@@ -292,6 +302,28 @@ bind '"\C-xf":forward-search-history'
                     if i:
                         values.append((time.perf_counter_ns() - start) / 1e6)
             print(f"forward search {count} {shell} median {statistics.median(values):.3f} ms")
+
+
+def repeated_forward_timing(shells, home):
+    rows = home / "forward-rows"
+    rc = home / "forward-timing-rc"
+    for count in (64, 128, 256):
+        rows.write_text(": origin-event\n" + "".join(
+            ": ordinary\n" * 24 + f": hit {chr(0x4e00+i)}\n" for i in range(count)))
+        for shell in shells:
+            times = []
+            for _ in range(5):
+                with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+                    os.write(fd, b"\x1b<")
+                    read_until(fd, b"origin-event")
+                    total = 0
+                    for i in range(count):
+                        start = time.perf_counter_ns()
+                        os.write(fd, b"\x18fhit" if i == 0 else b"\x18f")
+                        read_until(fd, chr(0x4e00+i).encode())
+                        total += time.perf_counter_ns() - start
+                    times.append(total / 1e6)
+            print(f"forward {count} matches {shell} median {statistics.median(times):.3f} ms")
 
 
 def timed_operation(shell, home, case):
@@ -420,7 +452,9 @@ def main():
             print(f"startup/history/editor {shell}: passed")
     if args.timing:
         with tempfile.TemporaryDirectory() as temp:
-            forward_search_timings([args.tonari.resolve(), args.bash.resolve()], Path(temp), args.timing)
+            searchable = [args.tonari.resolve(), args.bash.resolve()]
+            forward_search_timings(searchable, Path(temp), args.timing)
+            repeated_forward_timing(searchable, Path(temp))
             timings([s.resolve() for s in [args.bash, args.tonari, args.previous] if s],
                     Path(temp), args.timing)
             if args.previous:

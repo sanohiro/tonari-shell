@@ -182,6 +182,23 @@ impl<'a> Expansion<'a> {
     }
 
     pub fn lookup(&self, name: &str) -> Option<String> {
+        if !self.persistent && !self.assignments.is_empty() {
+            // A temporary scalar has a single element at index zero even
+            // when it shadows an array. All-element reads use this key list.
+            if let Some(base) = name.strip_prefix(crate::word::ARRAY_INDEXES_PREFIX)
+                && self.shadows(base)
+            {
+                return Some("0".into());
+            }
+            if let Some((base, index)) = crate::session::array::subscript(name)
+                && self.shadows(base)
+            {
+                return match index {
+                    "0" | "-1" => self.lookup(base),
+                    _ => None,
+                };
+            }
+        }
         self.assignments
             .iter()
             .rev()
@@ -204,6 +221,17 @@ impl<'a> Expansion<'a> {
 
     pub(crate) fn has_pending_assignments(&self) -> bool {
         !self.assignments.is_empty()
+    }
+
+    pub(crate) fn temporary_scalar(&self, name: &str) -> Option<&str> {
+        if self.persistent {
+            return None;
+        }
+        self.assignments
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
     }
 
     pub(super) fn shadows(&self, name: &str) -> bool {

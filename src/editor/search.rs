@@ -19,55 +19,73 @@ struct LocalSearch {
     forward: bool,
     start: usize,
     selected: Option<usize>,
+    last_query: String,
+    last_skip: usize,
 }
 
 impl LocalSearch {
     fn find(
-        &self,
+        &mut self,
         lines: &[String],
         needle: &str,
-        mut skip: usize,
+        skip: usize,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<usize>, ()> {
+        let (start, mut remaining) = if let Some(i) = self.selected
+            && i < lines.len()
+            && self.last_query == needle
+            && skip >= self.last_skip
+        {
+            if skip == self.last_skip {
+                return Ok(Some(i));
+            }
+            (i + usize::from(self.forward), skip - self.last_skip - 1)
+        } else {
+            (self.start.min(lines.len()), skip)
+        };
         // Build the substring finder once for the whole history query.
         // Poll between chunks, outside the per-record match.
         let finder = memchr::memmem::Finder::new(needle.as_bytes());
-        let start = self.start.min(lines.len());
-        let rows = if self.forward {
-            &lines[start..]
-        } else {
-            &lines[..start]
-        };
         let mut offset = start;
         let mut matches = |row: &String| {
             if finder.find(row.as_bytes()).is_none() {
                 return false;
             }
-            if skip == 0 {
+            if remaining == 0 {
                 return true;
             }
-            skip -= 1;
+            remaining -= 1;
             false
         };
-        if self.forward {
-            for chunk in rows.chunks(256) {
-                if waiting() {
-                    return Err(());
-                }
-                if let Some(i) = chunk.iter().position(&mut matches) {
-                    return Ok(Some(offset + i));
-                }
-                offset += chunk.len();
-            }
+        while if self.forward {
+            offset < lines.len()
         } else {
-            for chunk in rows.rchunks(256) {
-                if waiting() {
-                    return Err(());
-                }
-                offset -= chunk.len();
-                if let Some(i) = chunk.iter().rposition(&mut matches) {
-                    return Ok(Some(offset + i));
-                }
+            offset > 0
+        } {
+            if waiting() {
+                return Err(());
+            }
+            let index = if self.forward {
+                let end = offset.saturating_add(256).min(lines.len());
+                let found = lines[offset..end]
+                    .iter()
+                    .position(&mut matches)
+                    .map(|i| offset + i);
+                offset = end;
+                found
+            } else {
+                let end = offset;
+                offset = end.saturating_sub(256);
+                lines[offset..end]
+                    .iter()
+                    .rposition(&mut matches)
+                    .map(|i| offset + i)
+            };
+            if let Some(index) = index {
+                needle.clone_into(&mut self.last_query);
+                self.last_skip = skip;
+                self.selected = Some(index);
+                return Ok(Some(index));
             }
         }
         Ok(None)
@@ -80,6 +98,8 @@ impl ReverseSearch {
             forward,
             start,
             selected: None,
+            last_query: String::new(),
+            last_skip: 0,
         });
     }
 
@@ -140,9 +160,6 @@ impl ReverseSearch {
         let found = History::best_match(&self.pending, |text, skip| {
             search.find(lines, text, skip, waiting)
         })?;
-        if found.is_some() {
-            search.selected = found;
-        }
         Ok(found.map(|i| lines[i].clone()))
     }
 
