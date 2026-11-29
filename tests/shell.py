@@ -6351,6 +6351,61 @@ printf '%s\n' "$marker"
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "value").read_bytes(), payload + "Z日本🌱@".encode())
 
+    def test_canceling_paste_preserves_split_end_marker_and_next_command(self):
+        end = b"\x1b[201~"
+        for split in range(len(end)):
+            with self.subTest(split=split):
+                pid, fd = self.terminal_session(editing=True, with_pid=True)
+                os.write(fd, b"\x1b[200~draft=discarded" + end[:split])
+                self.read_until(fd, b"draft=discarded")
+                os.kill(pid, signal.SIGINT)
+                self.read_until(fd, b"if the paste has stopped.")
+                os.write(fd, end[split:] + b"printf 'next=%s/%s\\n' \"$?\" \"${draft-unset}\"\r")
+                self.read_until(fd, b"next=130/unset\r\n")
+
+    def test_timed_edited_read_discards_remaining_paste(self):
+        end = b"\x1b[201~"
+        for split in (0, 3, 5):
+            with self.subTest(split=split):
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"value=before; read -e -t .35 -p 'timed'PASTE value; printf 'read=%s/%s\\n' \"$?\" \"$value\"\r")
+                self.read_until(fd, b"timedPASTE")
+                os.write(fd, b"\x1b[200~partial" + end[:split])
+                # The next shell command must retain the read's status and value.
+                self.read_until(fd, b"read=142/before\r\n")
+                tail = b"value=discarded\r" if split == 0 else b""
+                os.write(fd, tail + end[split:] + b"printf 'next=%s\\n' \"$value\"\r")
+                self.read_until(fd, b"next=before\r\n")
+
+    def test_second_edited_read_keeps_discarding_after_timeout(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"read -e -t .35 -p first'READ' a; read -e -t .35 -p second'READ' b; echo statuses=$?/${a-unset}/${b-unset}\r")
+        self.read_until(fd, b"firstREAD")
+        os.write(fd, b"\x1b[200~partial")
+        self.read_until(fd, b"if the paste has stopped.")
+        os.write(fd, b"discarded=1\r\x1b[20")
+        self.read_until(fd, b"statuses=142/unset/unset\r\n")
+        os.write(fd, b"1~echo next=${discarded-unset}\r")
+        self.read_until(fd, b"next=unset\r\n")
+
+    def test_picker_resumes_pasted_filter_after_a_trap(self):
+        pid, fd = self.terminal_session(editing=True, with_pid=True)
+        (self.cwd / "pick-apple").touch()
+        (self.cwd / "pick-pear").touch()
+        os.write(fd, b"tty > ttyname; trap 'echo caught''SIGNAL' USR1; echo tty''READY\r")
+        self.read_until(fd, b"ttyREADY\r\n")
+        with open((self.cwd / "ttyname").read_text().strip(), "rb", buffering=0) as terminal:
+            os.write(fd, b": pick-\t\t")
+            self.read_until(fd, b"> pick-apple")
+            os.write(fd, b"\x1b[200~pear\x1b[20")
+            self.wait_for_input_consumed(terminal.fileno())
+            os.kill(pid, signal.SIGUSR1)
+            self.read_until(fd, b"caughtSIGNAL\r\n")
+            os.write(fd, b"1~")
+            self.read_until(fd, b"> pick-pear")
+            os.write(fd, b"\r")
+            self.read_until(fd, PROMPT + b": pick-pear ")
+
     def test_stalled_paste_is_visible_before_the_closing_marker(self):
         fd = self.terminal_session(editing=True)
         os.write(fd, b"v='!'\x02\x02\x1b[200~" + "日本".encode() + b"\xf0\x9f")

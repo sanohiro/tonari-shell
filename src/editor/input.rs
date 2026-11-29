@@ -108,6 +108,15 @@ pub(super) fn wait_for_key(session: &Session, millis: i32) -> io::Result<bool> {
     Ok(ready)
 }
 
+const PASTE_END: &[u8; 6] = b"\x1b[201~";
+
+fn paste_end_prefix(data: &[u8]) -> u8 {
+    (1..PASTE_END.len())
+        .rev()
+        .find(|&len| data.ends_with(&PASTE_END[..len]))
+        .unwrap_or(0) as u8
+}
+
 #[derive(Default)]
 pub(super) struct Keys {
     pub(super) queued: VecDeque<u8>,
@@ -115,7 +124,8 @@ pub(super) struct Keys {
     continuing_burst: bool,
     pub(super) anchor_history: bool,
     pub(super) binding_key: u8,
-    pub(super) paste_open: bool,
+    paste: Option<Vec<u8>>,
+    pub(super) discard_end: Option<u8>,
     sequence: Vec<u8>,
 }
 
@@ -175,19 +185,47 @@ impl Keys {
 
     // After canceling a split paste, later packets still belong to the
     // canceled edit. Read through its end marker without growing a buffer.
-    pub(super) fn discard_paste(&mut self, matched: &mut usize) -> io::Result<()> {
-        const END: &[u8] = b"\x1b[201~";
+    pub(super) fn discard_paste(&mut self) -> io::Result<()> {
         while let Some(byte) = self.get()? {
-            *matched = if byte == END[*matched] {
-                *matched + 1
+            let matched = self.discard_end.unwrap();
+            let next = if byte == PASTE_END[usize::from(matched)] {
+                matched + 1
             } else {
-                usize::from(byte == END[0])
+                u8::from(byte == PASTE_END[0])
             };
-            if *matched == END.len() {
+            if usize::from(next) == PASTE_END.len() {
                 break;
             }
+            self.discard_end = Some(next);
         }
+        self.discard_end = None;
         Ok(())
+    }
+
+    pub(super) fn pasting(&self) -> bool {
+        self.paste.is_some()
+    }
+
+    // A later editor may receive the rest of this packet. Only the marker
+    // prefix is needed after the caller has abandoned the pasted text.
+    #[cold]
+    pub(super) fn finish_failed_read(
+        &mut self,
+        session: &mut Session,
+        result: io::Result<super::Input>,
+    ) -> io::Result<super::Input> {
+        let prefix = self
+            .paste
+            .as_deref()
+            .map(paste_end_prefix)
+            .or(self.discard_end);
+        if prefix.is_some() {
+            session.editor_discard_paste = prefix;
+        }
+        if prefix.is_some() || matches!(result, Ok(super::Input::Control(_))) {
+            session.editor_queue = std::mem::take(&mut self.queued);
+        }
+        result
     }
 
     // VMIN and VTIME are zero. Only consume bytes belonging to this edit:
@@ -418,17 +456,11 @@ impl Keys {
     // Enter, so leave everything after that byte on the tty for the next reader.
     pub(super) fn resume_paste(
         &mut self,
-        data: &mut Vec<u8>,
         paint: &mut dyn FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<String> {
-        self.paste_open = true;
-        const END: &[u8; 6] = b"\x1b[201~";
-        // Only a caught signal can leave a partially received end marker.
-        let mut matched = (1..=data.len().min(END.len() - 1))
-            .rev()
-            .find(|&n| data.ends_with(&END[..n]))
-            .unwrap_or(0);
-        let mut chunk = [0; END.len() + 1];
+        let data = self.paste.get_or_insert_default();
+        let mut matched = usize::from(paste_end_prefix(data));
+        let mut chunk = [0; PASTE_END.len() + 1];
         let mut displayed = 0;
         const PREVIEW_INTERVAL: usize = 16 * 1024;
         let mut checkpoint = PREVIEW_INTERVAL;
@@ -476,27 +508,26 @@ impl Keys {
                 n
             };
             data.extend_from_slice(&chunk[..n]);
-            if matched == 0 && !chunk[..n].contains(&END[0]) {
+            if matched == 0 && !chunk[..n].contains(&PASTE_END[0]) {
                 continue;
             }
             for (i, &b) in chunk[..n].iter().enumerate() {
-                matched = if b == END[matched] {
+                matched = if b == PASTE_END[matched] {
                     matched + 1
                 } else {
-                    usize::from(b == END[0])
+                    usize::from(b == PASTE_END[0])
                 };
-                if matched == END.len() {
+                if matched == PASTE_END.len() {
                     let following = &chunk[i + 1..n];
                     if let Some(&key) = following.first() {
                         self.queued.push_front(key);
                     }
-                    data.truncate(data.len() - END.len() - following.len());
+                    data.truncate(data.len() - PASTE_END.len() - following.len());
                     break 'paste;
                 }
             }
         }
-        self.paste_open = false;
-        let mut data = std::mem::take(data);
+        let mut data = self.paste.take().unwrap();
         if memchr::memchr(b'\r', &data).is_some() {
             let mut after_cr = false;
             data.retain_mut(|b| {
@@ -532,7 +563,8 @@ mod tests {
     #[test]
     fn canceled_paste_stops_at_its_terminator() {
         let mut keys = Keys::new(b"discarded draft\nsecond line\x1b[201~z".to_vec().into());
-        keys.discard_paste(&mut 0).unwrap();
+        keys.discard_end = Some(0);
+        keys.discard_paste().unwrap();
         assert_eq!(keys.get().unwrap(), Some(b'z'));
     }
 }

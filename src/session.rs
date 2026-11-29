@@ -490,7 +490,7 @@ pub struct Session {
     pub parent_loop_in_subshell: bool,
     pub editor_kill: crate::editor::KillRing,
     pub editor_queue: std::collections::VecDeque<u8>,
-    pub editor_discard_paste: bool,
+    pub editor_discard_paste: Option<u8>,
     pub bindings: crate::editor::bindings::Bindings,
     pub disabled_builtins: std::collections::BTreeSet<String>,
     pub aliases: crate::alias::Aliases,

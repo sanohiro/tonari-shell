@@ -231,7 +231,6 @@ impl ReverseSearch {
         first: u8,
         keys: &mut super::Keys,
         session: &Session,
-        partial: &mut Vec<u8>,
         frame: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
     ) -> std::io::Result<Option<usize>> {
         use super::Action;
@@ -252,7 +251,7 @@ impl ReverseSearch {
                 }
             }
             Action::Paste => {
-                self.query.push_str(&keys.resume_paste(partial, frame)?);
+                self.query.push_str(&keys.resume_paste(frame)?);
                 self.index = 0;
             }
             _ => {}

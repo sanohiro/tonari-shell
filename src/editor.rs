@@ -786,14 +786,11 @@ fn read_interrupted(
         screen.resize();
     } else if session.traps.read_pending() {
         if let Some(outcome) = read_trap(term, session, status, screen, recall)? {
-            session.editor_queue = std::mem::take(&mut keys.queued);
             return Ok(Some(outcome));
         }
     } else {
-        if keys.paste_open {
-            session.editor_discard_paste = true;
-            session.editor_queue = std::mem::take(&mut keys.queued);
-        }
+        // A second Ctrl-C stops waiting for an abandoned paste.
+        keys.discard_end = None;
         screen.cancel(prompt, line.text)?;
         return Ok(Some(Input::Cancel));
     }
@@ -818,8 +815,6 @@ pub fn line(
     };
     let mut term = Some(Terminal::enter(session.bindings.paste())?);
     let mut keys = Keys::new(std::mem::take(&mut session.editor_queue));
-    let mut discard_paste = std::mem::take(&mut session.editor_discard_paste);
-    let mut paste_end = 0;
     let mut edit = EditorState::default();
     let mut mark = 0usize;
     let mut screen = Screen::new(terminal_size);
@@ -888,25 +883,31 @@ pub fn line(
                 loop {
                     match $operation {
                         Ok(value) => break value,
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                            let line = LineView {
-                                prompt: visible_prompt,
-                                text: &text,
-                                cursor,
+                        Err(error) => {
+                            let result = if error.kind() == io::ErrorKind::Interrupted {
+                                let line = LineView {
+                                    prompt: visible_prompt,
+                                    text: &text,
+                                    cursor,
+                                };
+                                match read_interrupted(
+                                    &mut term,
+                                    session,
+                                    status,
+                                    &mut recall,
+                                    &mut keys,
+                                    &mut screen,
+                                    (prompt, line),
+                                ) {
+                                    Ok(None) => continue,
+                                    Ok(Some(input)) => Ok(input),
+                                    Err(error) => Err(error),
+                                }
+                            } else {
+                                Err(error)
                             };
-                            if let Some(input) = read_interrupted(
-                                &mut term,
-                                session,
-                                status,
-                                &mut recall,
-                                &mut keys,
-                                &mut screen,
-                                (prompt, line),
-                            )? {
-                                return Ok(input);
-                            }
+                            return keys.finish_failed_read(session, result);
                         }
-                        Err(e) => return Err(e),
                     }
                 }
             };
@@ -974,11 +975,12 @@ pub fn line(
                 screen.draw(visible_prompt, &text, cursor, "")
             })?;
         }
-        if std::mem::take(&mut discard_paste) {
+        if session.editor_discard_paste.is_some() {
             io::stderr().write_all(
                 b"\r\nPaste canceled. Press Ctrl-C again if the paste has stopped.\r\n",
             )?;
-            read_key!(keys.discard_paste(&mut paste_end));
+            keys.discard_end = session.editor_discard_paste.take();
+            read_key!(keys.discard_paste());
             screen.draw(visible_prompt, &text, cursor, "")?;
         }
         let Some(first) = read_key!(keys.get()) else {
@@ -1163,15 +1165,10 @@ pub fn line(
                     continue;
                 }
                 if matches!(action, Action::Insert | Action::Rubout | Action::Paste) {
-                    let mut partial = Vec::new();
-                    read_key!(state.edit_query(
-                        action,
-                        first,
-                        &mut keys,
-                        session,
-                        &mut partial,
-                        &mut |bytes| screen.paste_frame(visible_prompt, "", 0, bytes)
-                    ));
+                    read_key!(
+                        state.edit_query(action, first, &mut keys, session, &mut |bytes| screen
+                            .paste_frame(visible_prompt, "", 0, bytes))
+                    );
                     continue;
                 }
             }
@@ -1217,13 +1214,11 @@ pub fn line(
                         state.queue(None);
                         continue;
                     }
-                    let mut partial = Vec::new();
                     let shortest = read_key!(state.edit_query(
                         action,
                         first,
                         &mut keys,
                         session,
-                        &mut partial,
                         &mut |bytes| screen.paste_frame(visible_prompt, "", 0, bytes)
                     ));
                     if state.wants_picker(action) {
@@ -1600,8 +1595,7 @@ pub fn line(
                 if cursor == text.len() {
                     edit.appended = Some(cursor);
                 }
-                let mut partial = Vec::new();
-                let pasted = read_key!(keys.resume_paste(&mut partial, &mut |bytes| {
+                let pasted = read_key!(keys.resume_paste(&mut |bytes| {
                     screen.paste_frame(prompt, &text, cursor, bytes)
                 }));
                 edit.undo
