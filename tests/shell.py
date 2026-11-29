@@ -8489,6 +8489,16 @@ trap change_history USR1
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "result").read_text(), word + "END😺!")
 
+    def test_overwrite_keeps_suffix_after_committed_grapheme(self):
+        for cluster in ("👩‍💻", "か\u3099"):
+            with self.subTest(cluster=cluster):
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"v=ABCD" + b"\x02" * 4 + b"\x1b[2~")
+                self.read_until(fd, b"\x1b[10C")
+                os.write(fd, cluster.encode() + b'\x05; printf %s "$v" > result\r')
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "result").read_text(), cluster + "BCD")
+
     def test_bulk_history_completion_and_foreground_input(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         for shell in self.shells_for(5):
