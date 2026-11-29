@@ -4947,6 +4947,26 @@ printf '%s:%s' "$s" "$x" """
             result = self.command(shell, f"code={shlex.quote(pair)}\neval \"$code\"\neval \"$code\"\n")
             self.assertEqual((result.returncode, result.stdout, result.stderr.count(early)), (0, b"", 4))
 
+    def test_substitution_collects_its_document_before_the_enclosing_command(self):
+        # Both orders find a delimiter for each redirection. The two reads
+        # distinguish which command received each physical body.
+        source = """take() { IFS= read -r line; printf '%s' "$line"; }
+join() { IFS= read -r line; printf '<%s><%s>\\n' "$line" "$1"; }
+B() { :; }
+tail() { :; }
+join <<A "$(take <<B)"
+first
+B
+second
+A
+tail
+B
+"""
+        for shell in ((TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)):
+            result = self.command(shell, source)
+            self.assertEqual((result.returncode, result.stdout), (0, b"<second><first>\n"), result.stderr)
+            self.assertEqual(result.stderr.count(b"warning:"), 1, result.stderr)
+
     def test_joined_alias_replaces_warnings_from_its_source_suffix(self):
         pair = ' "$(: <<A)" "$(: <<B)"\nfirst\nA\nsecond\nB\n'
         source = ("shopt -s expand_aliases\nalias plain=':'; alias sink=': >'; alias hide=': #'\n"

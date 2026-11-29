@@ -46,7 +46,6 @@ impl HereDocHint {
     }
 }
 
-#[derive(Clone)]
 pub(super) struct Pending {
     origin: usize,
     index: usize,
@@ -192,7 +191,6 @@ fn delimiter(chars: &mut Chars<'_>) -> Result<(String, bool), Error> {
 thread_local! {
     static INPUT: std::cell::Cell<Option<(usize, usize, bool)>> = const { std::cell::Cell::new(None) };
     static RANGES: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
-    static ANCESTORS: std::cell::RefCell<Vec<Pending>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn warn(origin: usize, message: std::fmt::Arguments<'_>) {
@@ -299,20 +297,6 @@ impl Drop for Scan {
     }
 }
 
-pub(super) struct Ancestors(usize);
-pub(super) fn remember(earlier: &[Pending]) -> Ancestors {
-    ANCESTORS.with_borrow_mut(|v| {
-        let start = v.len();
-        v.extend_from_slice(earlier);
-        Ancestors(start)
-    })
-}
-impl Drop for Ancestors {
-    fn drop(&mut self) {
-        ANCESTORS.with_borrow_mut(|v| v.truncate(self.0));
-    }
-}
-
 pub(super) fn preserve(body: &str) {
     let start = body.as_ptr().addr();
     RANGES.with_borrow_mut(
@@ -359,13 +343,8 @@ pub(super) fn after_closer(
     let final_input = ends_at_eof(source);
     let tail = after.split_once('\n').map_or("", |(_, tail)| tail);
     let mut cursor = tail.chars();
-    ANCESTORS.with_borrow(|earlier| -> Result<(), Error> {
-        for doc in earlier {
-            skip(&mut cursor);
-            body(&mut cursor, doc, final_input, false, false)?;
-        }
-        Ok(())
-    })?;
+    // The closed substitution reads its bodies before an enclosing command
+    // reads its own. Only previously collected ranges advance this cursor.
     skip(&mut cursor);
     let start = cursor.as_str();
     let count = pending.len();
@@ -392,7 +371,6 @@ fn body(
     chars: &mut Chars<'_>,
     doc: &Pending,
     final_input: bool,
-    capture: bool,
     substitution: bool,
 ) -> Result<String, Error> {
     let mut body = String::new();
@@ -410,7 +388,7 @@ fn body(
             }
             bytes += line.len();
         }
-        if capture && (bytes < source.len() || final_input) {
+        if bytes < source.len() || final_input {
             body.push_str(&source[..bytes]);
             if bytes != 0 && !body.ends_with('\n') {
                 body.push('\n');
@@ -432,15 +410,13 @@ fn body(
                     substitution,
                 }));
             }
-            if capture {
-                warn(
-                    doc.origin,
-                    format_args!(
-                        "here-document reached end of input (wanted '{}')",
-                        doc.delimiter
-                    ),
-                );
-            }
+            warn(
+                doc.origin,
+                format_args!(
+                    "here-document reached end of input (wanted '{}')",
+                    doc.delimiter
+                ),
+            );
             if !continued.is_empty() {
                 body.push_str(&continued);
                 body.push('\n');
@@ -483,10 +459,8 @@ fn body(
         if line == doc.delimiter {
             break;
         }
-        if capture {
-            body.push_str(line);
-            body.push('\n');
-        }
+        body.push_str(line);
+        body.push('\n');
         continued.clear();
     }
     Ok(body)
@@ -508,13 +482,7 @@ pub(super) fn collect(
     for (i, doc) in pending.drain(..).enumerate() {
         skip(chars);
         let start = source_len - chars.as_str().len();
-        let text = body(
-            chars,
-            &doc,
-            final_input,
-            true,
-            substitution && i + 1 == count,
-        )?;
+        let text = body(chars, &doc, final_input, substitution && i + 1 == count)?;
         tokens[doc.index] = Token::HereBody(text, (start, source_len - chars.as_str().len()));
     }
     skip(chars);

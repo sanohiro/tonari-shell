@@ -2110,12 +2110,6 @@ fn scan(
                 continue;
             }
         }
-        let ancestors = (!pending_docs.is_empty() && {
-            let plain = plain_prefix(chars.as_str());
-            !chars.as_str()[plain..].chars().next().is_none_or(separator)
-                || process_start(&chars.as_str()[plain..])
-        })
-        .then(|| here_doc::remember(&pending_docs));
         let token = scan_word(
             &mut chars,
             c,
@@ -2125,7 +2119,6 @@ fn scan(
             final_input,
             extended,
         )?;
-        drop(ancestors);
         let Some(token) = token else {
             continue;
         };
