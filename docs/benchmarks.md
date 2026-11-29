@@ -1,5 +1,9 @@
 # Startup and execution / 起動と実行性能
 
+## Distribution builds after PR 62 / PR 62 以降の配布ビルド
+
+The paired native measurements include the complete file and text sizes, time through visible edits, first prompt, history and completion, and already-started workloads. Each row compares against the previous shipping Tonari. [English](distribution-size.md#second-size-pass-against-9ffe929) · [日本語](distribution-size.ja.md)
+
 ## Export through an array-element nameref
 
 Native Apple M1, distribution build, November 29, 2026. The table gives median shell CPU milliseconds from `times` around 12,000 builtin calls. Twelve measured runs per executable followed four warmups, with rotating order. GNU Bash 5.3.20 prints a diagnostic for each successful element export. All four shells redirected the loop's stderr to `/dev/null`.
