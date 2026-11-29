@@ -74,17 +74,6 @@ pub(crate) fn write_stdout_for(name: &str, bytes: &[u8]) -> u8 {
     u8::from(StdoutFd(Some(name)).write_all(bytes).is_err())
 }
 
-// Keep the newline in the same write for small paths, including FIFOs.
-pub(crate) fn write_short_line(bytes: &[u8], out: &mut dyn Write) -> Option<io::Result<()>> {
-    let mut line = [0; 512];
-    if bytes.len() >= line.len() {
-        return None;
-    }
-    line[..bytes.len()].copy_from_slice(bytes);
-    line[bytes.len()] = b'\n';
-    Some(out.write_all(&line[..=bytes.len()]))
-}
-
 pub fn echo(args: &[String], session: &Session) -> u8 {
     match args {
         [] => write_stdout_for("echo", b"\n"),

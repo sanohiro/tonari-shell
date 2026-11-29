@@ -1062,8 +1062,15 @@ fn run_redirected_builtin(
                     return Ok(Flow::Continue(1));
                 }
             };
-            if let Some(result) = crate::builtins::write_short_line(path, &mut file) {
-                return Ok(Flow::Continue(output_status("pwd", result, 0)));
+            let mut line = [0u8; 512];
+            if path.len() < line.len() {
+                line[..path.len()].copy_from_slice(path);
+                line[path.len()] = b'\n';
+                return Ok(Flow::Continue(output_status(
+                    "pwd",
+                    file.write_all(&line[..=path.len()]),
+                    0,
+                )));
             }
         }
         let (data, status) = output.render(session);

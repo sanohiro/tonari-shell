@@ -879,8 +879,11 @@ fn write_path(path: &Path, out: &mut dyn Write) -> io::Result<()> {
 }
 
 fn write_path_bytes(bytes: &[u8], out: &mut dyn Write) -> io::Result<()> {
-    if let Some(result) = crate::builtins::write_short_line(bytes, out) {
-        result?;
+    let mut line = [0; 512];
+    if bytes.len() < line.len() {
+        line[..bytes.len()].copy_from_slice(bytes);
+        line[bytes.len()] = b'\n';
+        out.write_all(&line[..=bytes.len()])?;
     } else {
         out.write_all(bytes)?;
         out.write_all(b"\n")?;
