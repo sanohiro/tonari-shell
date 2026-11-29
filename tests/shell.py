@@ -7050,6 +7050,27 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
         self.read_until(fd, PROMPT)
         self.assertFalse((self.cwd / ".local/state/tonari/history").exists())
 
+    def test_reverse_search_refreshes_after_a_history_changing_trap(self):
+        for handler, expected in [
+            (b"history -s ': abcd-appended'", b": abcd-appended"),
+            (b"history -c; history -s ': abcd-replaced'", b": abcd-replaced"),
+            (b"history -c", b"savedDraft"),
+        ]:
+            with self.subTest(handler=handler):
+                pid, fd = self.terminal_session(editing=True, with_pid=True)
+                os.write(fd, b"""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }; """
+                         + b"""bind -x '"\\C-t":snap'; unset HISTFILE; change_history(){ """
+                         + handler + b"; }; trap change_history USR1; history -c; "
+                         + b"history -s ': abcd-original'; echo rea''dy\r")
+                self.read_until(fd, b"ready\r\n\x1b[?2004h")
+                os.write(fd, b"savedDraft\x12ab")
+                self.read_until(fd, b"ab': : abcd-original")
+                os.kill(pid, signal.SIGUSR1)
+                # The selected line must settle even before the next key arrives.
+                self.read_until(fd, b"ab': " + expected)
+                os.write(fd, b"c\x05\x14")
+                self.read_until(fd, b"DRAFT<" + expected + b">\r\n")
+
     def test_unsuccessful_reverse_search_keeps_the_original_draft(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         for shell in self.shells_for(5):

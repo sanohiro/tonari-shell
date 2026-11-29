@@ -837,7 +837,7 @@ pub fn line(
     if read.is_none() && keys.queued.is_empty() {
         history.prepare_search(session, &|| poll_readable(0, 0));
     }
-    loop {
+    'editing: loop {
         if session.traps.read_pending()
             && let Some(outcome) = read_trap(&mut term, session, status, &mut screen, &mut recall)?
         {
@@ -846,6 +846,9 @@ pub fn line(
         }
         if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
             screen.resize();
+        }
+        if let Some(state) = &mut search {
+            state.refresh_history(session, &mut view, &mut text, &mut cursor);
         }
         if session.bindings.map == Keymap::Command && !text.is_empty() {
             cursor = cursor.min(previous(&text, text.len()));
@@ -880,6 +883,9 @@ pub fn line(
         // operation with its consumed bytes intact after running a read handler.
         macro_rules! read_key {
             ($operation:expr) => {
+                read_key!($operation, continue)
+            };
+            ($operation:expr, $retry:expr) => {
                 loop {
                     match $operation {
                         Ok(value) => break value,
@@ -899,7 +905,7 @@ pub fn line(
                                     &mut screen,
                                     (prompt, line),
                                 ) {
-                                    Ok(None) => continue,
+                                    Ok(None) => $retry,
                                     Ok(Some(input)) => Ok(input),
                                     Err(error) => Err(error),
                                 }
@@ -983,7 +989,9 @@ pub fn line(
             read_key!(keys.discard_paste());
             screen.draw(visible_prompt, &text, cursor, "")?;
         }
-        let Some(first) = read_key!(keys.get()) else {
+        // No key has been consumed here. Redraw a search against the history
+        // left by the trap, even if the terminal stays idle afterwards.
+        let Some(first) = read_key!(keys.get(), continue 'editing) else {
             session.editor_queue = std::mem::take(&mut keys.queued);
             return Ok(Input::End);
         };
@@ -1008,7 +1016,13 @@ pub fn line(
         {
             (Binding::Edit(Action::Insert), false)
         } else {
-            read_key!(keys.binding(first, session))
+            read_key!(keys.binding(first, session), {
+                // A trap may have run in the middle of a multibyte binding.
+                if let Some(state) = &mut search {
+                    state.refresh_history(session, &mut view, &mut text, &mut cursor);
+                }
+                continue;
+            })
         };
         let action = match binding {
             Binding::Removed if first == 27 && search.is_some() => Action::End,
@@ -1131,7 +1145,7 @@ pub fn line(
             Action::Search | Action::ForwardSearch | Action::ViSearch
         ) && search.is_none()
         {
-            let mut state = ReverseSearch::new(&text, cursor);
+            let mut state = ReverseSearch::new(&text, cursor, session);
             if action == Action::ViSearch {
                 state.vi_direction = Some(first == b'/');
             } else if action == Action::ForwardSearch {

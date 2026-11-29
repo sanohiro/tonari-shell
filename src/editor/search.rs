@@ -13,6 +13,8 @@ pub(super) struct ReverseSearch {
     pub(super) original_cursor: usize,
     pub(super) pending: Vec<SearchQuery>,
     matched: Option<String>,
+    // A trap can clear or replace history while this search is awaiting input.
+    history: Option<std::rc::Weak<crate::history::Entries>>,
 }
 
 struct LocalSearch {
@@ -21,18 +23,9 @@ struct LocalSearch {
     selected: Option<usize>,
     last_query: String,
     last_skip: usize,
-    // A trap can clear or replace history while this search is awaiting input.
-    history: std::rc::Weak<crate::history::Entries>,
 }
 
 impl LocalSearch {
-    fn same_history(&self, session: &Session) -> bool {
-        session
-            .history
-            .as_ref()
-            .is_some_and(|entries| self.history.as_ptr() == std::rc::Rc::as_ptr(entries))
-    }
-
     fn find(
         &mut self,
         lines: &[String],
@@ -109,7 +102,6 @@ impl ReverseSearch {
             selected: None,
             last_query: String::new(),
             last_skip: 0,
-            history: std::rc::Weak::new(),
         });
     }
 
@@ -166,14 +158,6 @@ impl ReverseSearch {
         let Some(search) = &mut self.local else {
             return history.find_command(session, view, &self.pending, waiting);
         };
-        if !search.same_history(session) {
-            search.selected = None;
-            search.history = session
-                .history
-                .as_ref()
-                .map(std::rc::Rc::downgrade)
-                .unwrap_or_default();
-        }
         let lines = session.history_lines();
         let found = History::best_match(&self.pending, &mut |text, skip| {
             search.find(lines, text, skip, waiting)
@@ -181,11 +165,42 @@ impl ReverseSearch {
         Ok(found.map(|i| lines[i].clone()))
     }
 
-    pub(super) fn new(original: &str, original_cursor: usize) -> Self {
+    pub(super) fn new(original: &str, original_cursor: usize, session: &Session) -> Self {
         Self {
             original: original.to_owned(),
             original_cursor,
+            history: session.history.as_ref().map(std::rc::Rc::downgrade),
             ..Self::default()
+        }
+    }
+
+    pub(super) fn refresh_history(
+        &mut self,
+        session: &Session,
+        view: &mut View,
+        text: &mut String,
+        cursor: &mut usize,
+    ) {
+        if self.history.as_ref().map(std::rc::Weak::as_ptr)
+            == session.history.as_ref().map(std::rc::Rc::as_ptr)
+        {
+            return;
+        }
+        self.history = session.history.as_ref().map(std::rc::Rc::downgrade);
+        if self.vi_direction.is_some() {
+            return;
+        }
+        if let Some(local) = &mut self.local {
+            local.selected = None;
+        }
+        *view = View::Unread;
+        self.index = 0;
+        self.matched = None;
+        self.pending.clear();
+        text.clone_from(&self.original);
+        *cursor = self.original_cursor;
+        if !self.query.is_empty() {
+            self.queue(None);
         }
     }
 
@@ -287,10 +302,6 @@ impl ReverseSearch {
         let last = self.pending.last()?;
         // If the newest hit still matches a longer query, it is still the newest.
         if last.skip == 0
-            && self
-                .local
-                .as_ref()
-                .is_none_or(|search| search.same_history(session))
             && self
                 .matched
                 .as_ref()
