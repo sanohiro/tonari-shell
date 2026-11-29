@@ -208,8 +208,7 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
         wide.extend(path.chars().map(|c| c as libc::wchar_t));
         wide.push(0);
     }
-    // Use one comparator type for the serial sort and each worker.
-    let compare = &|&i: &usize, &j: &usize| {
+    let compare = |&i: &usize, &j: &usize| {
         let order = unsafe { wcscoll(wide[offsets[i]..].as_ptr(), wide[offsets[j]..].as_ptr()) };
         order.cmp(&0).then_with(|| paths[i].cmp(&paths[j]))
     };
@@ -233,7 +232,7 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
         {
             let limit = if indices.len() >= 32768 { 4 } else { 2 };
             let workers = std::thread::available_parallelism().map_or(1, |p| p.get().min(limit));
-            sort_large(indices, compare, workers);
+            sort_large(indices, &compare, workers);
             return true;
         }
     }
