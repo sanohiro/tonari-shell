@@ -1403,6 +1403,9 @@ impl Session {
         var.declared = true;
         var.array_assigned = true;
         var.make_array().insert(index, value);
+        if index == 0 && !Self::ordinary_assignment(name) {
+            self.apply_variable_effects(name, self.get(name).as_deref().unwrap_or(""));
+        }
     }
 
     pub(super) fn unset_element(&mut self, name: &str, index: i64) {

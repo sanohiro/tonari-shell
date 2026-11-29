@@ -466,7 +466,7 @@ pub(super) fn eval_builtin(
                 }
             }
         }
-        Builtin::Unset => session.unset(args),
+        Builtin::Unset => session.unset(args, &cmd.expanded_subscripts),
         Builtin::DirectoryStack => Flow::Continue(session.directory_stack(
             &cmd.words[0],
             args,
@@ -985,7 +985,7 @@ fn run_redirected_builtin(
         return Ok(result);
     }
     if !final_command
-        && let [Action::Dup(src, 1)] = actions
+        && let [Action::Dup(src, 1, _)] = actions
         && *src != 1
         && let Some(output) = PlainOutput::new(builtin, cmd, 512)
         && let Ok(reservation) = fd::duplicate_except(*src, 0, |_| false)

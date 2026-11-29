@@ -554,7 +554,9 @@ impl Source {
                         }
                         common
                     } else {
-                        Common::from_names(choices.iter().map(String::as_str), prefix)?
+                        let first = choices.first()?;
+                        let last = choices.last()?;
+                        Common::endpoints(first, last, first != last, prefix)
                     };
                     (common, choices)
                 } else {

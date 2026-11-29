@@ -41,6 +41,9 @@ fn render_mode(session: &mut Session, mut prompt: String, status: u8, editing: b
         });
         return prompt;
     }
+    if session.initial_history.is_some() && (posix_bang || prompt.contains(r"\!")) {
+        session.load_initial_history();
+    }
     let parse = |session: &Session, expand| {
         crate::parser::prompt_word(&prompt, expand, session.posix, |c, chars, output| match c {
             '[' if editing => output.push('\x01'),

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import select
 import signal
+import shutil
 import statistics
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import unittest
 parser = argparse.ArgumentParser()
 parser.add_argument("shell", type=Path)
 parser.add_argument("--bench", action="store_true")
+parser.add_argument("--compare", nargs="*", type=Path, default=[])
 options, remainder = parser.parse_known_args()
 SHELL = options.shell.resolve()
 
@@ -43,7 +45,7 @@ class Runtime(unittest.TestCase):
 
     def test_redirection_scope(self):
         code, out, err = self.run_shell('x=0; (echo inside) >"f$((x+=1))"; echo "$x"; cat f1; '
-                                        '/usr/bin/true >"${ cd /; printf /dev/null; }"; pwd')
+                                        '/usr/bin/true >"${ cd /; printf /dev/null; }"; /bin/pwd -P')
         self.assertEqual((code, out.decode().splitlines(), err), (0, ["0", "inside", str(self.cwd.resolve())], b""))
 
     def test_word_lifetime(self):
@@ -62,7 +64,7 @@ class Runtime(unittest.TestCase):
             "hash ls; PATH=/bin /usr/bin/true; hash -t ls; hash -r ls; hash -t ls; "
             "for i in a; do break --; echo continued; done; declare -i x=2; x+=3 eval 'echo \"$x\"'; echo $x"
         )
-        self.assertEqual((code, out), (0, b"/bin/ls\n5\n2\n"))
+        self.assertEqual((code, out), (0, (shutil.which("ls", path=self.env["PATH"]) + "\n5\n2\n").encode()))
 
     def test_missing_hook_and_flags(self):
         code, out, _ = self.run_shell(
@@ -71,6 +73,73 @@ class Runtime(unittest.TestCase):
             'command_not_found_handle(){ echo wrong; }; round3_missing; echo $?'
         )
         self.assertEqual((code, out), (0, b"substitution\nsubshell\n127\n"))
+
+    def test_hash_current_directory(self):
+        tools = self.cwd / "tools"
+        tools.mkdir()
+        (self.cwd / "inner").mkdir()
+        (tools / "pick").symlink_to("/bin/echo")
+        proc = self.run_shell(
+            'PATH=.:$PWD/tools:/bin; pick distant; /bin/ln -s /bin/pwd pick; '
+            'hash -t pick; pick; cd inner; hash -t pick'
+        )
+        self.assertEqual(proc, (0, f"distant\n./pick\n{self.cwd.resolve()}\n{tools.resolve()}/pick\n".encode(), b""))
+
+    def test_exit_action_redirections(self):
+        for source in ["trap 'echo closed' EXIT >out | cat", "trap 'echo closed' EXIT >out & wait",
+                       "f(){ trap 'echo closed' EXIT; }; f >out & wait"]:
+            with self.subTest(source=source):
+                self.assertEqual(self.run_shell(source), (0, b"", b""))
+                self.assertEqual((self.cwd / "out").read_bytes(), b"closed\n")
+
+    def test_subshell_diagnostic_routing(self):
+        one = self.run_shell('(: "${absent?one  two}")', posix=True)
+        piped = self.run_shell('(: "${absent?one  two}") 2>&1 | cat', posix=True)
+        self.assertEqual(one[:2], (1, b""))
+        self.assertIn(b"one  two", one[2])
+        self.assertEqual((piped[0], piped[2]), (0, b""))
+        self.assertIn(b"one  two", piped[1])
+
+    def test_missing_hook_exit(self):
+        src = "command_not_found_handle(){ trap 'echo closed' EXIT; echo missing; return 17; }; r3_absent; echo $?"
+        self.assertEqual(self.run_shell(src), (0, b"missing\n17\n", b""))
+
+    def test_compound_redirect_failure(self):
+        proc = self.run_shell('false | true; ! { echo hidden; } >absent/out; echo "$?/${PIPESTATUS[*]}"')
+        self.assertEqual(proc[:2], (0, b"1/1 0\n"))
+        self.assertIn(b"absent/out", proc[2])
+
+    def test_timing_order(self):
+        proc = self.run_shell("TIMEFORMAT=T%0R; trap 'echo ERR >&2' ERR; time false; f(){ time return 4; }; f")
+        self.assertEqual(proc, (4, b"", b"ERR\nT0\nERR\n"))
+
+    def test_descriptor_and_wait_errors(self):
+        proc = self.run_shell('exec {a[-9]}>/dev/null')
+        self.assertEqual(proc[:2], (1, b""))
+        self.assertIn(b"a[-9]: bad array subscript", proc[2])
+        self.assertIn(b"a[-9]: cannot assign fd to variable", proc[2])
+        proc = self.run_shell('wait -n word; wait -p; readonly result=1; wait -p result')
+        for match in [b"job specification requires leading", b"not a pid", b"option requires an argument", b"cannot unset: readonly variable"]:
+            self.assertIn(match, proc[2])
+
+    def test_environment_cache_inputs(self):
+        source = """export R3X=a; f(){ local -x R3X=b; R3Y=s /usr/bin/env | grep '^R3X='; }; f;
+R3Y=s /usr/bin/env | grep '^R3X='; R3X=c; echo "$(R3Y=s /usr/bin/env | grep '^R3X=')"
+"""
+        self.assertEqual(self.run_shell(source), (0, b"R3X=b\nR3X=a\nR3X=c\n", b""))
+
+    def test_capture_descriptor_lifetime(self):
+        # A persistent descriptor can outlive the capture which created it.
+        source = 'x=${ exec 8>&1; printf one; }; y=${ printf two; }; echo later >&8; echo "$x/$y"'
+        self.assertEqual(self.run_shell(source), (0, b"one/two\n", b""))
+
+    def test_redirect_operand_labels(self):
+        source = 'fd=9; echo hidden >&$fd; f="two names"; : >$f; exec {w}>&foo'
+        code, out, err = self.run_shell(source)
+        self.assertEqual((code, out), (1, b""))
+        self.assertIn(b"$fd: Bad file descriptor", err)
+        self.assertIn(b"$f: ambiguous redirect", err)
+        self.assertIn(b"w: ambiguous redirect", err)
 
     def test_wait_once(self):
         # The child outlives registration. An ordinary wait may still retrieve its code.
@@ -122,7 +191,7 @@ class Runtime(unittest.TestCase):
         # completion. The shell under test is the helper's immediate parent.
         (self.cwd / "quit.py").write_text("import os, signal\nos.kill(os.getppid(), signal.SIGQUIT)\n")
         for posix in [True, False]:
-            code, out, _ = self.run_shell('"$1" quit.py; echo after', sys.executable, posix=posix)
+            code, out, _ = self.run_shell('ulimit -c 0; "$1" quit.py; echo after', sys.executable, posix=posix)
             if posix and "bash" not in SHELL.name:
                 self.assertIn(code, (-signal.SIGQUIT, 128 + signal.SIGQUIT))
             else:
@@ -134,19 +203,29 @@ if __name__ == "__main__":
         test = Runtime()
         test.setUp()
         try:
-            for name, source in {
+            shells = [SHELL, *(shell.resolve() for shell in options.compare)]
+            cases = {
                 "word": 'f(){ : "${x:-${y:-${z:-value}}}"; }; for ((i=0;i<4000;i++)); do f; done',
                 "jobs": 'coproc C { read -r line; }; for ((i=0;i<6000;i++)); do :; done; echo done >&"${C[1]}"; wait',
                 "redirect": 'for ((i=0;i<1500;i++)); do printf -v v$i %d "$i"; done; for ((i=0;i<20;i++)); do /usr/bin/true >"f$((x+=1))"; done; test "${x-}" = ""',
-            }.items():
-                samples = []
-                for _ in range(5):
-                    start = time.perf_counter()
-                    code, _, err = test.run_shell(source)
-                    if code or err:
-                        raise RuntimeError((code, err))
-                    samples.append(1000 * (time.perf_counter() - start))
-                print(f"{name} {statistics.median(samples):.3f} ms")
+                "environment": 'for ((i=0;i<120;i++)); do export r3v$i=$i; done; for ((i=0;i<20;i++)); do R3=ok /usr/bin/true; done',
+                "EXIT": 'trap : EXIT; for ((i=0;i<20;i++)); do (:); done',
+            }
+            for name, source in cases.items():
+                samples = {shell: [] for shell in shells}
+                for index in range(10):
+                    start_index = index % len(shells)
+                    for shell in shells[start_index:] + shells[:start_index]:
+                        SHELL = shell
+                        start = time.perf_counter()
+                        code, _, err = test.run_shell(source)
+                        elapsed = 1000 * (time.perf_counter() - start)
+                        if code or err:
+                            raise RuntimeError((shell, code, err))
+                        if index:
+                            samples[shell].append(elapsed)
+                for shell in shells:
+                    print(f"{name} {shell} {statistics.median(samples[shell]):.3f} ms")
         finally:
             test.doCleanups()
     else:

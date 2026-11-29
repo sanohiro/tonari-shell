@@ -555,6 +555,7 @@ pub struct Compiled {
     regex: Result<Box<libc::regex_t>, String>,
     captures: usize,
     suffix_len: usize,
+    stack_reserve: usize,
 }
 
 impl Compiled {
@@ -563,6 +564,11 @@ impl Compiled {
         ignore_case: bool,
         locale: Option<std::rc::Rc<pattern::PatternLocale>>,
     ) -> Result<Self, ()> {
+        let (groups, branches) = regex_shape(&pattern);
+        // Native regex libraries can traverse a tree recursively. Shell call
+        // depth can change between compilation and a later cached match.
+        let stack_reserve = groups.saturating_add(branches).saturating_mul(256);
+        regex_stack_available(stack_reserve)?;
         let encoded = CString::new(pattern.as_str()).map_err(|_| ())?;
         let mut regex = Box::<libc::regex_t>::new_uninit();
         let flags = if ignore_case {
@@ -592,10 +598,11 @@ impl Compiled {
                     }
                 }),
                 captures: 0,
+                stack_reserve,
                 suffix_len: 0,
             });
         }
-        let captures = capture_count(&pattern) + 1;
+        let captures = groups + 1;
         let suffix_len = if ignore_case {
             0
         } else {
@@ -606,6 +613,7 @@ impl Compiled {
             locale,
             regex: Ok(unsafe { regex.assume_init() }),
             captures,
+            stack_reserve,
             suffix_len,
         })
     }
@@ -649,6 +657,7 @@ impl Compiled {
             large_matches = vec![empty; self.captures];
             &mut large_matches[..]
         };
+        regex_stack_available(self.stack_reserve)?;
         match unsafe {
             libc::regexec(
                 regex,
@@ -703,19 +712,34 @@ impl Drop for Compiled {
 
 // libc exposes regex_t as opaque on our targets. Count ERE capture groups
 // so trailing unmatched groups are still published as empty Bash array elements.
-fn capture_count(expression: &str) -> usize {
+fn regex_stack_available(reserve: usize) -> Result<(), ()> {
+    if reserve > 4096 {
+        let marker = 0u8;
+        if crate::stack_budget_exceeded_at(
+            std::ptr::from_ref(&marker).addr().saturating_sub(reserve),
+        ) {
+            diagnostic!("[[: regular expression exceeds available stack");
+            return Err(());
+        }
+    }
+    Ok(())
+}
+
+fn regex_shape(expression: &str) -> (usize, usize) {
     let mut bytes = expression.as_bytes();
     let mut groups = 0;
+    let mut branches = 0;
     while let Some((&byte, rest)) = bytes.split_first() {
         bytes = rest;
         match byte {
             b'\\' => bytes = bytes.get(1..).unwrap_or_default(),
             b'(' => groups += 1,
+            b'|' | b'+' | b'*' | b'?' | b'{' => branches += 1,
             b'[' => {
                 bytes = ere_list_end(bytes).map_or(&[][..], |end| &bytes[end + 1..]);
             }
             _ => {}
         }
     }
-    groups
+    (groups, branches)
 }

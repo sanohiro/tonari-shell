@@ -41,6 +41,7 @@ pub(crate) fn shell_quit_mode(posix: bool) {
 }
 
 pub(crate) struct ForegroundInterrupt(Option<libc::sigaction>);
+static FOREGROUND_GUARD: AtomicBool = AtomicBool::new(false);
 impl ForegroundInterrupt {
     pub(crate) fn new(session: &Session, foreground: bool) -> Self {
         if !foreground || session.interactive || session.posix || session.jobs.controlling() {
@@ -61,7 +62,10 @@ impl ForegroundInterrupt {
                 &action(foreground_interrupt as *const () as usize),
             )
             .ok()
-            .map(|()| old),
+            .map(|()| {
+                FOREGROUND_GUARD.store(true, Relaxed);
+                old
+            }),
         )
     }
     pub(crate) fn child_signaled(signal: i32) {
@@ -73,6 +77,7 @@ impl ForegroundInterrupt {
 impl Drop for ForegroundInterrupt {
     fn drop(&mut self) {
         if let Some(old) = &self.0 {
+            FOREGROUND_GUARD.store(false, Relaxed);
             let _ = set_disposition(libc::SIGINT, old);
             if WAIT_INT.swap(false, Relaxed) && CHILD_INT.swap(false, Relaxed) {
                 unsafe {
@@ -681,8 +686,9 @@ impl Traps {
     }
 
     pub fn after_fork(&mut self, errtrace: bool, functrace: bool) {
-        if disposition(libc::SIGINT)
-            .is_ok_and(|a| a.sa_sigaction == foreground_interrupt as *const () as usize)
+        if FOREGROUND_GUARD.swap(false, Relaxed)
+            && disposition(libc::SIGINT)
+                .is_ok_and(|a| a.sa_sigaction == foreground_interrupt as *const () as usize)
         {
             let _ = set_disposition(libc::SIGINT, &action(libc::SIG_DFL));
         }

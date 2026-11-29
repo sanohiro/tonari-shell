@@ -189,6 +189,11 @@ pub enum Error {
     ArithmeticClose,
     HereDoc(HereDocHint),
     Invalid(&'static str),
+    Syntax {
+        message: &'static str,
+        line: usize,
+        near: Option<String>,
+    },
     ArrayToken(u8),
 }
 
@@ -216,7 +221,9 @@ impl Error {
 
     pub fn message(&self) -> &'static str {
         match self {
-            Self::Incomplete(Incomplete::Message(s)) | Self::Invalid(s) => s,
+            Self::Incomplete(Incomplete::Message(s))
+            | Self::Invalid(s)
+            | Self::Syntax { message: s, .. } => s,
             Self::Incomplete(Incomplete::SingleQuote) => "unterminated single quote",
             Self::Incomplete(Incomplete::DoubleQuote) => "unterminated double quote",
             Self::Incomplete(Incomplete::AnsiQuote) => "unterminated dollar-single-quoted string",
@@ -265,6 +272,7 @@ pub fn parse_final(source: &str) -> Result<Vec<Statement>, Error> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReadOptions {
+    interactive: bool,
     comments: bool,
     posix: bool,
     time_options_external: bool,
@@ -274,6 +282,7 @@ pub(crate) struct ReadOptions {
 impl From<&crate::Session> for ReadOptions {
     fn from(session: &crate::Session) -> Self {
         ReadOptions {
+            interactive: session.interactive,
             comments: session.read_comments(),
             posix: session.posix,
             time_options_external: session.posix && session.shopt.compat > 41,
@@ -285,9 +294,10 @@ impl From<&crate::Session> for ReadOptions {
 
 thread_local! {
     // Lexers invoked recursively by a substitution inherit the outer read's options.
+    static LOCATE_ERRORS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SUBSCRIPT_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FIRST_LINE: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
-    static READ_OPTIONS: std::cell::Cell<ReadOptions> = const { std::cell::Cell::new(ReadOptions{ comments:true, posix:false,time_options_external:false,extquote:true,extglob:false }) };
+    static READ_OPTIONS: std::cell::Cell<ReadOptions> = const { std::cell::Cell::new(ReadOptions{ interactive:false, comments:true, posix:false,time_options_external:false,extquote:true,extglob:false }) };
 
 }
 
@@ -311,6 +321,7 @@ pub fn session_source_at(
     {
         return Ok(vec![statement]);
     }
+    let _locations = crate::ScopedCell::enter(&LOCATE_ERRORS, true);
     with_read_options(session, line, || {
         if eof {
             parse_final(source)
@@ -512,7 +523,7 @@ fn parse_source(source: &str, final_input: bool) -> Result<Vec<Statement>, Error
     };
     let mut reader = Reader::new(tokens, spans, source);
     reader.final_input = final_input;
-    reader.list(&[])
+    reader.source_list()
 }
 
 // Most shell reads are a few lines. Reuse their token and span allocations;
@@ -554,7 +565,7 @@ fn retry_alias_quote(
     let mut reader = Reader::new(tokens, spans, source);
     reader.final_input = final_input;
     reader.joined_alias(name.into(), value, nested)?;
-    reader.list(&[])
+    reader.source_list()
 }
 
 struct SourceLines {
@@ -666,6 +677,7 @@ fn duplicate_stdout(line: usize) -> Redirect<Word> {
     Redirect {
         line,
         variable: None,
+        spelling: None,
         fd: 2,
         target: Target::Duplicate,
         word: Word::Literal("1".into()),
@@ -789,6 +801,42 @@ impl Reader {
                 })
             }
             token => token.into_operand(),
+        })
+    }
+
+    fn source_list(&mut self) -> Result<Vec<Statement>, Error> {
+        self.list(&[]).map_err(|error| {
+            if let Error::Invalid(message) = error
+                && LOCATE_ERRORS.get()
+            {
+                let position = self.position();
+                let line = if let Some(expanded) = &self.alias_source {
+                    expanded.location(self, position, position).line
+                } else {
+                    let start = self.spans.get(position).map_or(self.source.len(), |s| s.0);
+                    self.first_line + self.newlines.partition_point(|&n| n < start)
+                };
+                let near = self
+                    .peek()
+                    .and_then(|token| match token {
+                        Token::Newline => Some("newline"),
+                        Token::End => Some(";"),
+                        Token::And => Some("&&"),
+                        Token::Or => Some("||"),
+                        Token::Pipe => Some("|"),
+                        Token::LeftParen => Some("("),
+                        Token::RightParen => Some(")"),
+                        other => other.keyword(),
+                    })
+                    .map(|s| s.chars().take(48).collect());
+                Error::Syntax {
+                    message,
+                    line,
+                    near,
+                }
+            } else {
+                error
+            }
         })
     }
 
@@ -1477,6 +1525,12 @@ impl Reader {
         })
     }
 
+    fn redirect_spelling(&self, start: usize, word: &Word) -> Option<Rc<str>> {
+        let location = self.location(start);
+        let text = location.text();
+        (word.as_literal() != Some(text)).then(|| Rc::from(text))
+    }
+
     fn redirection(
         &mut self,
         token: Token,
@@ -1500,12 +1554,14 @@ impl Reader {
                 redirects[first].variable = Some(name.into());
             }
             Token::BothRedirect(target) => {
+                let start = self.position();
                 let Some(Token::Word(LexWord { word, .. })) = self.operand() else {
                     return Err(Error::Invalid("expected a redirection target"));
                 };
                 redirects.push(Redirect {
                     line,
                     variable: None,
+                    spelling: self.redirect_spelling(start, &word),
                     fd: 1,
                     target,
                     word,
@@ -1517,6 +1573,7 @@ impl Reader {
                 let Some(Token::Word(LexWord { mut word, .. })) = self.operand() else {
                     return Err(Error::Invalid("expected a redirection target"));
                 };
+                let spelling = self.redirect_spelling(start, &word);
                 let target = if matches!(target, Target::Duplicate | Target::OutputWord)
                     && word
                         .as_literal()
@@ -1564,6 +1621,7 @@ impl Reader {
                 redirects.push(Redirect {
                     line,
                     variable: None,
+                    spelling,
                     fd,
                     target,
                     word,
@@ -1755,6 +1813,24 @@ impl Reader {
                     {
                         cmd.keyword_args.record(cmd.words.len(), name);
                     }
+                    // The unset builtin receives the result of expanding a source
+                    // array reference. A quoted name or a variable containing an
+                    // entire reference is instead a stored operand.
+                    if let Word::Expanded(parts) = &mut word
+                        && matches!(parts.as_slice(), [crate::word::Part::Text(name), crate::word::Part::Pattern(open), ..]
+                            if is_identifier(name) && open.starts_with('['))
+                        && cmd
+                            .words
+                            .iter()
+                            .filter_map(Word::as_literal)
+                            .find(|s| *s != "command")
+                            == Some("unset")
+                    {
+                        let location = self.location(self.position() - 1);
+                        if crate::Session::valid_reference_target(location.text()) {
+                            parts.push(crate::word::Part::ArrayReferenceArgument);
+                        }
+                    }
                     cmd.words.push(word);
                 }
                 token => self.redirection(token, &mut cmd.redirects)?,
@@ -1787,6 +1863,24 @@ mod tests {
             .iter()
             .map(|w| w.as_literal().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn interactive_here_document_checks_the_header_before_asking_for_data() {
+        let session = crate::Session {
+            interactive: true,
+            ..Default::default()
+        };
+        assert!(
+            !session_source(": <<END; if then\n", false, &session)
+                .unwrap_err()
+                .incomplete()
+        );
+        assert!(
+            session_source(": <<END\n", false, &session)
+                .unwrap_err()
+                .incomplete()
+        );
     }
 
     #[test]

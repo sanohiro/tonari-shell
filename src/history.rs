@@ -413,6 +413,7 @@ pub(crate) struct InitialJournal {
     path: PathBuf,
     identity: (u64, u64),
     len: u64,
+    modified: (i64, i64),
 }
 
 impl InitialJournal {
@@ -431,6 +432,7 @@ impl InitialJournal {
             path,
             identity: (m.dev(), m.ino()),
             len: m.len(),
+            modified: (m.mtime(), m.mtime_nsec()),
         })
     }
 
@@ -514,6 +516,9 @@ impl Session {
     }
     pub(crate) fn apply_history_limit(&mut self, name: &str, value: &str) {
         let Some(limit) = history_size(value) else {
+            if name == "HISTSIZE" && self.history_capacity.is_none() {
+                self.history_capacity = Some(self.history_limit());
+            }
             return;
         };
         if name == "HISTSIZE" {
@@ -1700,6 +1705,34 @@ mod tests {
         assert!(lookup(&mut history, "🌱", 0).is_none());
         assert!(lookup(&mut history, "needle", 0).is_none());
         assert_eq!(lookup(&mut history, "text", 0).as_deref(), Some("new text"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn older_hint_refreshes_when_the_journal_changes_during_an_edit() {
+        let root = std::env::temp_dir().join(format!("tonari-hint-replace-{}", std::process::id()));
+        fs::create_dir_all(root.join("tonari")).unwrap();
+        let mut session = Session::default();
+        session.assign("HOME", root.to_str().unwrap());
+        session.assign("XDG_STATE_HOME", root.to_str().unwrap());
+        session.assign("HISTFILE", root.join(".bash_history").to_str().unwrap());
+        let path = file(&session).unwrap();
+        let pad = "1\t1\t0\t/\tpadding\n".repeat(2400);
+        fs::write(&path, format!("1\t1\t0\t/\tlookup first\n{pad}")).unwrap();
+        let mut h = History::default();
+        let mut view = View::Unread;
+        assert!(h.ensure(&session, &mut view, false, &|| false));
+        assert_eq!(
+            h.older_suggestion(&session, &mut view, "look", &|| false),
+            Some("up first")
+        );
+        let replacement = path.with_extension("replacement");
+        fs::write(&replacement, format!("{pad}1\t1\t0\t/\tlookup second\n")).unwrap();
+        fs::rename(replacement, &path).unwrap();
+        assert_eq!(
+            h.older_suggestion(&session, &mut view, "looku", &|| false),
+            Some("p second")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

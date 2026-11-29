@@ -162,6 +162,7 @@ pub enum Alternative {
 
 #[derive(Clone, Debug)]
 pub enum Part {
+    ArrayReferenceArgument,
     BadSubstitution(String),
     InvalidCommandSubstitution,
     PrefixNames {
@@ -278,6 +279,10 @@ impl Part {
 }
 
 impl Word {
+    pub(crate) fn array_reference_argument(&self) -> bool {
+        matches!(self, Self::Expanded(parts) if matches!(parts.last(), Some(Part::ArrayReferenceArgument)))
+    }
+
     pub fn as_literal(&self) -> Option<&str> {
         match self {
             Self::Literal(s) => Some(s),
@@ -444,8 +449,24 @@ impl Word {
             Self::Literal(_) => return Ok(()),
             Self::Expanded(parts) | Self::Declaration(parts) => parts,
         };
-        crate::parser::check_expansion_stack()
-            .map_err(|error| crate::expansion::Error::discard(error.message()))?;
+        if let Err(error) = crate::parser::check_expansion_stack() {
+            // Lowering RLIMIT_STACK can leave the current frame in the guard
+            // reserve. A flat word still permits a status or scalar diagnostic.
+            // Indirection, subscripts and nested syntax need the normal budget.
+            let flat = parts.iter().all(|part| match part {
+                Part::Text(_) | Part::Pattern(_) | Part::Unquoted(_) => true,
+                Part::Parameter { name, .. } | Part::BraceParameter(name) => {
+                    matches!(name.as_ref(), "?" | "$" | "#")
+                        || is_identifier(name)
+                            && !env.session.is_nameref(name)
+                            && env.session.stored_scalar(name).is_some()
+                }
+                _ => false,
+            });
+            if !flat {
+                return Err(crate::expansion::Error::discard(error.message()));
+            }
+        }
         let literal = modifier::scalar_part;
         let mixed = parts.len() > 1;
         for part in parts.iter_mut() {
@@ -1010,6 +1031,7 @@ impl Word {
                 other => other,
             };
             match part {
+                Part::ArrayReferenceArgument => {}
                 Part::BraceParameter(_) => unreachable!(),
                 Part::Modify { .. } => {
                     unreachable!("parameter modifiers resolve before field splitting")

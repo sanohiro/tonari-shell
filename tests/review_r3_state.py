@@ -31,6 +31,7 @@ CASES = {
     "printf-precision": r"""printf '%.2147483648s|%.2147483648c\n' one x""",
     "localized-error": r"""LC_NUMERIC=de_DE.UTF-8 printf "first\nvalue=%'.1f\n" invalid 2>/dev/null; echo "rc:$?" """,
     "c-locale-listing": 'declare -A m=([é]=é); declare -a a=(é); v=é; LC_ALL=C declare -p m a v',
+    "getopts-element": 'declare -n OPTARG="a[1]"; a=(x y z); getopts a name -a; echo "${a[0]}:${a[1]-missing}:${a[2]}:$OPTARG"; declare -p OPTARG',
     "getopts-reference": 'declare -n OPTARG=dest; getopts a:b opt -a word -b; getopts a:b opt -a word -b; declare -p OPTARG dest',
     "attributed-append": 'declare -ai a=(2); a+=(a[0]+1); a+=(a[1]*3); declare -p a',
     "local-array-type": 'declare -A m=([k]=v); f(){ local -a m=(a b); declare -p m; }; f; declare -p m',
@@ -48,6 +49,9 @@ CASES = {
     "builtin-help": 'let --help >/dev/null; echo "$?:${help-unset}"; cd --help >/dev/null; echo "$?"; echo --help',
     "subshell-counter": 'BASH_SUBSHELL=5; (echo "$BASH_SUBSHELL"); echo "$BASH_SUBSHELL"; unset BASH_SUBSHELL; BASH_SUBSHELL=9; (echo "$BASH_SUBSHELL")',
     "clock-assignment": 'BASHPID=4242; [[ $BASHPID == $$ ]]; echo "$?"; unset BASHPID; BASHPID=word; echo "$BASHPID"',
+    "option-restore": 'BASH_COMPAT=4.2; g(){ unset BASH_COMPAT; }; f(){ local BASH_COMPAT=4.3; g; shopt -p compat42 compat43; }; f',
+    "array-path-element": 'hash ls; PATH[0]=/usr/bin; hash -t ls 2>/dev/null; echo $?; command -v ls; echo $?',
+    "help-wrappers": 'builtin --help >/dev/null; echo $?; command --help >/dev/null; echo $?; builtin let --help >/dev/null; echo "$?:${help-u}"',
     "initial-pipeline": 'declare -p PIPESTATUS 2>/dev/null; echo $?; declare -p PIPESTATUS',
     "function-scope": 'v=${ echo "[${FUNCNAME[*]}] ${#FUNCNAME[@]}"; declare -p FUNCNAME; }; echo "$v"',
     "protected-arithmetic": '(( GROUPS[0]=5, x=1 )); echo "$? x=${x-u}"',
@@ -136,19 +140,31 @@ def main():
         print(f"{len(CASES)} state cases and three PTY reads passed")
         if args.before:
             shells = (args.before.resolve(), current, bash)
+            def measure(label, n, source, expected):
+                times = {shell: [] for shell in shells}
+                for run in range(args.runs + 1):
+                    for shell in shells[run % 3:] + shells[:run % 3]:
+                        start = time.perf_counter_ns()
+                        result = execute(shell, source)
+                        elapsed = (time.perf_counter_ns() - start) / 1e6
+                        assert result.returncode == 0 and result.stdout == expected, (label, shell, result)
+                        if run:
+                            times[shell].append(elapsed)
+                print(label, n, *(f"{statistics.median(times[s]):.3f}" for s in shells), flush=True)
+
             for flag, body in (("-ai", 'a+=($i)'), ("-al", 'a+=(AbC)'), ("-Ai", 'a+=([k$i]=$i)')):
                 for n in (500, 1000, 2000):
                     source = f'declare {flag} a; for ((i=0;i<{n};i++)); do {body}; done; echo "${{#a[@]}}"'
-                    times = {shell: [] for shell in shells}
-                    for run in range(args.runs + 1):
-                        for shell in shells[run % 3:] + shells[:run % 3]:
-                            start = time.perf_counter_ns()
-                            result = execute(shell, source)
-                            elapsed = (time.perf_counter_ns() - start) / 1e6
-                            assert result.returncode == 0 and result.stdout == f"{n}\n".encode()
-                            if run:
-                                times[shell].append(elapsed)
-                    print(flag, n, *(f"{statistics.median(times[s]):.3f}" for s in shells), flush=True)
+                    measure(flag, n, source, f"{n}\n".encode())
+            for n in (200, 400, 800):
+                # Measure creation separately from repeatedly updating one name.
+                measure("printf-create", n,
+                        f'for ((i=0;i<{n};i++)); do printf -v "v$i" %s "$i"; done; echo "$v{n-1}"',
+                        f"{n-1}\n".encode())
+                measure("printf-captured-index", n,
+                        f'for ((i=0;i<{n};i++)); do printf -v "v$i" %s "$i"; done; '
+                        'a=outer; for ((j=0;j<100;j++)); do x=$(printf -v "a[0]" %s inner); done; '
+                        'echo "$a:$x"', b"outer:\n")
 
 
 if __name__ == "__main__":

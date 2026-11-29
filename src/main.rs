@@ -310,6 +310,16 @@ fn stack_limit_respects_the_allocation_and_soft_limit() {
 fn command_and_expansion_check_the_active_stack() {
     let mut session = Session::default();
     let statements = parser::session_source("{ value=ran; } 2>&1", true, &session).unwrap();
+    let status_word = word::Word::Expanded(
+        vec![
+            word::Part::Text("status=".to_owned()),
+            word::Part::Parameter {
+                name: "?".into(),
+                quoted: true,
+            },
+        ]
+        .into(),
+    );
     let _guard = ScopedCell::enter(&STACK_FLOOR, usize::MAX);
     assert_eq!(
         execute_program(&mut session, statements, 0, false),
@@ -317,6 +327,9 @@ fn command_and_expansion_check_the_active_stack() {
     );
     assert!(parser::check_expansion_stack().is_err());
     assert!(session.get("value").is_none());
+    let captured = std::cell::Cell::new(None);
+    let mut expansion = expansion::Expansion::new(&mut session, 3, &captured);
+    assert_eq!(expansion.scalar(status_word).unwrap(), "status=3");
 }
 
 #[cfg(test)]
@@ -555,7 +568,7 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
             return traps::finish_shell(session, 1, true);
         }
     };
-    if invocation.debugger
+    if (invocation.debugger || session.shopt.extdebug)
         && !invocation.options.check
         && (!session.interactive || !matches!(invocation.input, Input::Stdin))
         && let Flow::Exit(code) = startup::debugger(session)

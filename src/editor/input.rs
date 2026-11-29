@@ -12,17 +12,22 @@ extern "C" fn resized(_: libc::c_int) {
 }
 
 fn watch_resize() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| unsafe {
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
+    if INSTALLED.load(Ordering::Relaxed) {
+        return;
+    }
+    unsafe {
         let mut previous = std::mem::zeroed::<libc::sigaction>();
         if libc::sigaction(libc::SIGWINCH, std::ptr::null(), &mut previous) == 0
             && previous.sa_sigaction == libc::SIG_DFL
         {
             previous.sa_sigaction = resized as *const () as usize;
             previous.sa_flags = 0;
-            libc::sigaction(libc::SIGWINCH, &previous, std::ptr::null_mut());
+            if libc::sigaction(libc::SIGWINCH, &previous, std::ptr::null_mut()) == 0 {
+                INSTALLED.store(true, Ordering::Relaxed);
+            }
         }
-    });
+    }
 }
 
 pub(super) struct Terminal {
@@ -522,4 +527,16 @@ fn multibyte_width(first: u8) -> Option<usize> {
 
 pub(super) fn unbound_text(first: u8, session: &Session) -> bool {
     session.bindings.map != Keymap::Command && session.bindings.literal_byte(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Keys;
+
+    #[test]
+    fn canceled_paste_stops_at_its_terminator() {
+        let mut keys = Keys::new(b"discarded draft\nsecond line\x1b[201~z".to_vec().into());
+        keys.discard_paste(&mut 0).unwrap();
+        assert_eq!(keys.get().unwrap(), Some(b'z'));
+    }
 }

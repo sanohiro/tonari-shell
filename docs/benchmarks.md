@@ -1,5 +1,24 @@
 # Startup and execution / 起動と実行性能
 
+<a id="third-review"></a>
+
+## Third external review / 第3回外部レビュー
+
+These medians include shell startup, completion of the script and process exit. Each sample checked the observable result in an isolated HOME. The base was `ee9287c`. The Apple M1 run used nine interleaved measurements per executable after warm-up; the Ubuntu 24.04 x86-64 job used five. Both used GNU Bash 5.3.20. The Linux measurements below are from `7613077` on a Xeon 6975P-C. The state suite completed on that runner; a later, separate language check reported a locale difference. [Run and artifacts](https://github.com/sanohiro/tonari-shell/actions/runs/46224311809)
+
+| Workload | Machine | Base (ms) | Changed (ms) | Bash (ms) |
+|---|---|---:|---:|---:|
+| Integer indexed append ×2,000 | M1 | 38.564 | 5.675 | 12.533 |
+| Lowercase indexed append ×2,000 | M1 | 38.171 | 5.063 | 12.173 |
+| Integer associative append ×2,000 | M1 | 82.153 | 5.787 | 13.240 |
+| Integer indexed append ×2,000 | Xeon | 110.274 | 2.136 | 4.206 |
+| Lowercase indexed append ×2,000 | Xeon | 108.531 | 1.643 | 3.918 |
+| Integer associative append ×2,000 | Xeon | 231.596 | 2.662 | 4.865 |
+
+The Linux base took 14.944, 57.707 and 231.596 ms for 500, 1,000 and 2,000 associative appends. The changed path took 0.832, 1.446 and 2.662 ms. Keeping an extra shared owner during numeric append previously forced the entire table to be copied before insertion. A different workload populated 800 shell variables and ran 100 command substitutions assigning a literal index with printf. On M1 this took 7.753, 4.940 and 85.431 ms for the base, changed shell and Bash. In the corresponding 800-variable creation control the medians were 4.639, 4.617 and 10.949 ms; the change in that control is within timing variation.
+
+配列へ500、1,000、2,000回と追記し、要素数を毎回検証した。変更前の連想配列では追記のたびに既存の表を複製していた。通常の変数作成だけを測った対照では明確な改善を確認できず、高速化の件数には含めていない。再実行は `python3 tests/review_r3_state.py CURRENT BASH --before BASE --runs 9`。[State cases](../tests/review_r3_state.py) · [Language measurements](review-r3-language.md) · [Interactive measurements](review-r3-editor.md) · [Runtime measurements](review-r3-runtime.md)
+
 Native measurements for the whole-shell review of `1754509` cover startup, editing, parsing, expansion and process control. 入力の裾の遅延と Bash との比較は全体監査にまとめた。 [Whole-shell review / 全体監査](whole-shell-audit.md)
 
 ## Copying an existing scalar / 既存スカラーへの代入

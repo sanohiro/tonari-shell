@@ -181,7 +181,7 @@ fn connect_pipe(
     let mut setup = Vec::new();
     for (fd, dest) in [(input, 0), (output, 1)] {
         if let Some(fd) = fd {
-            setup.push(Action::Dup(fd.as_raw_fd(), dest));
+            setup.push(Action::Dup(fd.as_raw_fd(), dest, None));
             setup.push(Action::Close(fd.as_raw_fd()));
         }
     }
@@ -194,14 +194,16 @@ pub(crate) fn reset_child_signals() {
     crate::traps::reset_caught_signals(&[libc::SIGINT, libc::SIGQUIT, libc::SIGTERM]);
 }
 
+pub(crate) fn process_parameter(name: &str) -> bool {
+    matches!(name, "BASHPID" | "RANDOM" | "SRANDOM")
+}
+
 fn stage_parameter(name: &str, session: &Session) -> bool {
     if name.starts_with('!') {
         return true;
     }
     let name = name.trim_start_matches('#');
-    matches!(name, "BASHPID" | "RANDOM" | "SRANDOM")
-        || name.contains('[')
-        || session.is_nameref(name)
+    process_parameter(name) || name.contains('[') || session.is_nameref(name)
 }
 
 fn stage_expansion(word: &Word, session: &Session) -> bool {
@@ -692,7 +694,7 @@ fn fork_stage(
         && !cmd.redirects.is_empty()
         && builtin.is_some_and(|b| can_install_trap(b, cmd));
     if let Some((dest, fd)) = opened {
-        setup.push(Action::Dup(fd.as_raw_fd(), dest));
+        setup.push(Action::Dup(fd.as_raw_fd(), dest, None));
         setup.extend(cmd.redirects.iter().skip(1).map(action));
     } else if !scoped {
         setup.extend(actions(cmd));
@@ -1053,7 +1055,7 @@ fn run_ordered(
     session: &mut Session,
 ) -> io::Result<Flow> {
     let captured = Cell::new(None);
-    let words = match expand_command_words(&mut raw, session, status, &captured) {
+    let (words, marked) = match expand_command_words(&mut raw, session, status, &captured) {
         Ok(words) => words,
         Err(e) => {
             e.report("");
@@ -1123,7 +1125,7 @@ fn run_ordered(
         |session| {
             let cmd = match prepare_expanded(
                 raw,
-                words,
+                (words, marked),
                 session,
                 status,
                 CommandContext::Shell,
@@ -1345,7 +1347,7 @@ fn lastpipe(
     last_status: u8,
     session: &mut Session,
 ) -> io::Result<Flow> {
-    let pipe = Action::Dup(incoming.as_raw_fd(), 0);
+    let pipe = Action::Dup(incoming.as_raw_fd(), 0, None);
     let saved = SavedFd::capture(&pipe, std::slice::from_ref(&pipe))?;
     duplicate(incoming.as_raw_fd(), 0)?;
     drop(incoming);

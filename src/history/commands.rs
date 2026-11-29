@@ -344,6 +344,7 @@ pub(super) fn limit_plain_file(
         {
             seen.identity = new_identity;
             seen.len = seen.len.saturating_sub(pos);
+            seen.modified = (new.mtime(), new.mtime_nsec());
         }
         history.local_writes.retain_mut(|(id, span)| {
             if *id == identity {
@@ -714,6 +715,7 @@ fn read_history_file(
         path,
         identity,
         len: marker_offset.unwrap_or(offset),
+        modified: (meta.mtime(), meta.mtime_nsec()),
     });
     result
 }
@@ -737,7 +739,9 @@ fn write_history_file(
     let op = if op == 'S' {
         if !meta.is_file()
             || h.imported.as_ref().is_none_or(|seen| {
-                seen.identity != (meta.dev(), meta.ino()) || seen.len != meta.len()
+                seen.identity != (meta.dev(), meta.ino())
+                    || seen.len != meta.len()
+                    || seen.modified != (meta.mtime(), meta.mtime_nsec())
             })
         {
             'a'
@@ -811,6 +815,7 @@ fn write_history_file(
                 path: path.to_owned(),
                 identity,
                 len: new.len(),
+                modified: (new.mtime(), new.mtime_nsec()),
             });
         } else if let Some((id, last)) = h.local_writes.last_mut()
             && *id == identity

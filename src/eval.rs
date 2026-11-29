@@ -79,25 +79,7 @@ fn run_statements<'a>(
         session.tested_depth += u32::from(tested);
         // Compound lists test each command in their body. A failed condition
         // such as { false && :; } must not fire ERR again at the closing brace.
-        let subject = match &statement.command {
-            Command::Timed { command, .. } => command.as_ref(),
-            command => command,
-        };
-        let reports_failure = match subject {
-            Command::Pipeline(stages) => {
-                stages.len() != 1
-                    || matches!(
-                        stages[0].compound.as_deref(),
-                        None | Some(Command::Subshell(_))
-                    )
-            }
-            Command::LiteralAssignment(..)
-            | Command::Scalar(_)
-            | Command::Subshell(_)
-            | Command::Test(_)
-            | Command::Arithmetic(_) => true,
-            _ => false,
-        };
+        let reports_failure = reports_failure(&statement.command);
         // Bash decides whether ERR applies before executing the simple command.
         // A function can install the first handler while that command runs.
         let error_trapped = reports_failure && !tested && session.traps.error_handler();
@@ -161,6 +143,46 @@ fn run_statements<'a>(
     } else {
         Flow::Continue(status)
     }
+}
+
+fn reports_failure(command: &Command) -> bool {
+    match command {
+        Command::Pipeline(stages) => {
+            stages.len() != 1
+                || matches!(
+                    stages[0].compound.as_deref(),
+                    None | Some(Command::Subshell(_))
+                )
+        }
+        Command::LiteralAssignment(..)
+        | Command::Scalar(_)
+        | Command::Subshell(_)
+        | Command::Test(_)
+        | Command::Arithmetic(_) => true,
+        _ => false,
+    }
+}
+
+fn timed(session: &mut Session, command: Cow<'_, Command>, status: u8, posix: bool) -> Flow {
+    let report_error = reports_failure(&command) && session.tested_depth == 0;
+    let has_handler = report_error && session.traps.error_handler();
+    let timer = timing::Timer::start();
+    let mut flow = dispatch(session, command, status, false);
+    if report_error
+        && let Flow::Continue(code) = flow
+        && code != 0
+    {
+        if has_handler {
+            flow = crate::traps::error(session, code);
+        }
+        if session.errexit && matches!(flow, Flow::Continue(_)) {
+            flow = Flow::Exit(code);
+        }
+    }
+    if !matches!(flow, Flow::Return(_)) {
+        timer.report(session, posix);
+    }
+    flow
 }
 
 pub(crate) fn borrowed_program(
@@ -250,10 +272,7 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
                 .unwrap_or_else(execution_error)
         }
         Cow::Borrowed(Command::Timed { posix, command }) => {
-            let timer = timing::Timer::start();
-            let flow = dispatch(session, Cow::Borrowed(command), status, false);
-            timer.report(session, *posix);
-            flow
+            timed(session, Cow::Borrowed(command), status, *posix)
         }
         Cow::Borrowed(Command::Subshell(body)) => {
             crate::subshell::launch_borrowed(session, body, status)
@@ -458,7 +477,13 @@ fn run_for(
 
 fn assign_loop_item(s: &mut Session, name: &str, value: &str, select: bool) -> Result<(), Flow> {
     let error = if select {
-        s.assign_target(name, value).err()
+        match s.assign_target(name, value) {
+            Err(error) if error != crate::session::READONLY => {
+                diagnostic!("{name}: {error}");
+                return Err(Flow::Discard(1));
+            }
+            result => result.err(),
+        }
     } else if s.is_nameref(name) {
         s.assign_for_reference(name, value.to_owned()).err()
     } else if s.assign_existing_literal(name, value) {
@@ -696,12 +721,7 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
         Command::Timed {
             posix,
             command: inner,
-        } => {
-            let timer = timing::Timer::start();
-            let flow = self::command(session, *inner, status, false);
-            timer.report(session, posix);
-            flow
-        }
+        } => timed(session, Cow::Owned(*inner), status, posix),
         Command::Pipeline(stages) => {
             execute::run(stages, status, tail, session).unwrap_or_else(execution_error)
         }

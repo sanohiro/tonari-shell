@@ -712,6 +712,8 @@ impl Session {
             }
             for flag in rest.chars() {
                 if flag == 'o' {
+                    // In the validation pass Bash consumes an empty operand or
+                    // a lone sign here, so a later invalid short flag still fails.
                     flags.next_if(|name| !name.starts_with(['-', '+']) || name.len() == 1);
                 } else if Self::short_option_name(flag).is_none() {
                     diagnostic!("set: {prefix}{flag}: invalid option");

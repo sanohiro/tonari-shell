@@ -97,6 +97,8 @@ bind -x '"\C-t":snapshot'
 
         for key, expected in [(b"\x1b[99~", "a9~b|4"), (b"\x1bOZ", "ab|2")]:
             assert draft(b"a" + key + b"b") == expected
+        assert draft(b"one two  \x1bt") == "two   one|9"
+        assert draft(b"one two\x01\x1bt") == "one two|0"
         # Delete a word containing a full-width space, bounded by an ASCII blank.
         result = draft("x y　z".encode() + b"\x17")
         assert result == "x |2", result
@@ -110,6 +112,10 @@ bind -x '"\C-t":snapshot'
             result = draft(line.encode() + b"\t")
             assert result.rsplit("|", 1)[0] == expected, (line, result)
         assert (home / "callback").read_text() == '0|al|"al'
+        os.write(fd, b"false\r")
+        read_until(fd, PROMPT)
+        assert draft(b'abc "al\t').startswith('abc "alpha" ')
+        assert (home / "callback").read_text() == '1|al|"al'
         # Point can lie between a base/combining mark after a normal insertion.
         result = draft("́".encode() + b"\x01" + "a ́".encode() + b"\x17")
         assert result.rsplit("|", 1)[0] == "a ́", result
@@ -255,6 +261,10 @@ compgen -W 'a{1,2} b{3..4} "c{5,6}"'
     quoted = '"`echo ' + "'!!'" + '`"'
     script = "history -s previous\nhistory -p " + shlex.quote(quoted)
     assert shell_run(shell, home, script).stdout.strip() == quoted
+    if not Path("/usr/share/bashdb/bashdb-main.inc").exists():
+        probe = shell_run(shell, home, "shopt -p extdebug; echo flags=$-",
+                          BASHOPTS="extdebug")
+        assert "shopt -u extdebug" in probe.stdout and "cannot start debugger" in probe.stderr, probe
     result = shell_run(shell, home, "TIMEFORMAT='%6R'; time :")
     assert len(result.stderr.strip().rsplit(".", 1)[-1]) == 6, result
 

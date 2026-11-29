@@ -121,15 +121,23 @@ impl Session {
                 diagnostic!("getopts: OPTARG: {error}");
                 return Flow::Discard(1);
             }
-        } else {
-            if let Ok(target) = self.reference_name("OPTARG") {
-                if let std::borrow::Cow::Owned(name) = target {
-                    // Bash preserves the reference and clears its target value.
+        } else if let Ok(target) = self.reference_name("OPTARG") {
+            match target {
+                std::borrow::Cow::Borrowed(_) => self.unset_variable("OPTARG"),
+                std::borrow::Cow::Owned(name) if super::array::subscript(&name).is_some() => {
+                    // A missing option argument unsets the referenced element while
+                    // the reference and the other elements stay visible.
+                    let flow = self.unset(std::slice::from_ref(&name), &[]);
+                    if flow != Flow::Continue(0) {
+                        return flow;
+                    }
+                }
+                std::borrow::Cow::Owned(name) => {
                     if let Some(var) = self.variables.get_mut(&name) {
                         *var.scalar_mut() = None;
+                    } else if self.get(&name).is_some() {
+                        self.unset_variable(&name);
                     }
-                } else {
-                    self.unset_variable("OPTARG");
                 }
             }
         }

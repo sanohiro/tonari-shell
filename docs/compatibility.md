@@ -1,5 +1,11 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## Array slices, temporary random seeds and lookup / 配列スライス・乱数・検索
+
+An associative slice of length zero produces zero arguments. The relative enumeration order of unrelated keys may differ from GNU Bash after a hash table grows and for the live alias and command tables. Keys and values use the same traversal. A temporary assignment to RANDOM does not consume an extra draw from the surrounding seeded sequence. A failed write through a circular reference leaves the bindings intact; an indexed or compound write returns failure and allows the following command to observe the error.
+
+連想配列の長さゼロの部分列からは引数を生成しない。配列順の一致は保証せず、キーと値の対応を維持する。RANDOM の一時代入で外側の乱数列を余計に進めない。循環する名前参照への配列書き込みでは変数を変更せず、後続のコマンドで失敗を確認できる。[Review cases / 検証結果](review-r3-state.md)
+
 ## Local namerefs that name themselves / 自分を指すローカル名前参照
 
 In GNU Bash 5.3.20, a function declaring `local -n r=r` succeeds with a warning. If its caller has a local `r` and a global `r` also exists, assigning through the reference changes the global while the caller still sees its local value. Tonari rejects the self-reference with status 1. A caller can detect the failed declaration before an assignment writes outside the enclosing scope. The regression uses global and local sentinels to check both outcomes in each shell. [Regression test](../tests/shell.py)

@@ -3,7 +3,7 @@ use super::*;
 pub(super) enum Action<'a> {
     Open(RawFd, &'a str, i32),
     HereInput(RawFd, &'a [u8]),
-    Dup(RawFd, RawFd),
+    Dup(RawFd, RawFd, Option<&'a str>),
     Close(RawFd),
     CloseMoved(RawFd),
 }
@@ -12,7 +12,7 @@ pub(super) fn action(r: &Redirect) -> Action<'_> {
     match r.target {
         Target::CloseMoved => Action::CloseMoved(r.fd),
         Target::Duplicate if r.word == "-" => Action::Close(r.fd),
-        Target::Duplicate => Action::Dup(r.word.parse().unwrap(), r.fd),
+        Target::Duplicate => Action::Dup(r.word.parse().unwrap(), r.fd, r.spelling.as_deref()),
         Target::HereDoc { .. } | Target::HereString => Action::HereInput(r.fd, r.word.as_bytes()),
         _ => {
             let flags = match r.target {
@@ -315,14 +315,14 @@ pub(super) fn open_redirect(path: &str, flags: i32) -> Option<OwnedFd> {
 
 impl Action<'_> {
     pub(super) fn same_fd(&self) -> bool {
-        matches!(self, Self::Dup(from, to) if from == to)
+        matches!(self, Self::Dup(from, to, _) if from == to)
     }
 
     pub(super) fn destination(&self) -> RawFd {
         match *self {
             Self::Open(fd, ..)
             | Self::HereInput(fd, _)
-            | Self::Dup(_, fd)
+            | Self::Dup(_, fd, _)
             | Self::Close(fd)
             | Self::CloseMoved(fd) => fd,
         }
@@ -334,7 +334,7 @@ impl Action<'_> {
         }
         self.destination() == fd
             || match self {
-                Self::Dup(src, _) => *src == fd,
+                Self::Dup(src, _, _) => *src == fd,
                 Self::Open(_, path, _) => path_fd(path) == Some(fd),
                 _ => false,
             }
@@ -346,7 +346,7 @@ impl Action<'_> {
         }
         self.destination() >= 3
             || match self {
-                Self::Dup(src, _) => *src >= 3,
+                Self::Dup(src, _, _) => *src >= 3,
                 Self::Open(_, path, _) => path_fd(path).is_some_and(|n| n >= 3),
                 _ => false,
             }
@@ -410,13 +410,17 @@ pub(super) fn apply_protected(
                     return Err(index);
                 }
             }
-            Action::Dup(src, dst) => {
+            Action::Dup(src, dst, label) => {
                 if src == dst {
                     continue;
                 }
                 if let Err(error) = duplicate(*src, *dst) {
                     if error.raw_os_error() == Some(libc::EBADF) {
-                        diagnostic!("{src}: Bad file descriptor");
+                        match label {
+                            Some(_) if *dst > 1 => diagnostic!("{dst}: Bad file descriptor"),
+                            Some(text) => diagnostic!("{text}: Bad file descriptor"),
+                            None => diagnostic!("{src}: Bad file descriptor"),
+                        }
                     } else {
                         write_error(b"redirection", b": cannot duplicate file descriptor");
                     }
@@ -431,14 +435,12 @@ pub(super) fn apply_protected(
     Ok(())
 }
 
-fn capture_file() -> io::Result<fd::PrivateFile> {
-    use std::os::fd::BorrowedFd;
+fn capture_file(directory: &std::path::Path) -> io::Result<fd::PrivateFile> {
     #[cfg(target_os = "linux")]
-    {
-        // The filesystem supplies an unnamed regular file with a private offset.
+    if let Ok(path) = CString::new(directory.as_os_str().as_bytes()) {
         let raw = unsafe {
             libc::open(
-                c"/tmp".as_ptr(),
+                path.as_ptr(),
                 libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC,
                 0o600 as libc::c_uint,
             )
@@ -447,24 +449,27 @@ fn capture_file() -> io::Result<fd::PrivateFile> {
             return fd::PrivateFile::new(unsafe { std::fs::File::from_raw_fd(raw) });
         }
     }
-    let stream = unsafe { libc::tmpfile() };
-    if stream.is_null() {
+    let (file, path) = here_input::temporary_file(&directory.join("tonari-capture-XXXXXX"))?;
+    if unsafe { libc::unlink(path.as_ptr()) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    let file = unsafe { fd::PrivateFile::duplicate(BorrowedFd::borrow_raw(libc::fileno(stream))) };
-    unsafe {
-        libc::fclose(stream);
-    }
-    file
+    fd::PrivateFile::new(file)
 }
 
 // The temporary output and the saved stdout are both private descriptors. A
 // redirect inside the body can reuse their numbers without breaking restoration.
-pub(crate) fn capture_stdout(run: impl FnOnce() -> Flow) -> io::Result<(Flow, Vec<u8>)> {
+pub(crate) fn capture_stdout(
+    directory: Option<&std::path::Path>,
+    run: impl FnOnce() -> Flow,
+) -> io::Result<(Flow, Vec<u8>)> {
     use std::io::{Read, Seek, Write};
     io::stdout().flush()?;
-    let saved = SavedFd::capture(&Action::Dup(1, 1), &[])?;
-    let mut file = capture_file()?;
+    let saved = SavedFd::capture(&Action::Dup(1, 1, None), &[])?;
+    let fallback = std::path::Path::new("/tmp");
+    let mut file = match directory.filter(|p| !p.as_os_str().is_empty() && *p != fallback) {
+        Some(preferred) => capture_file(preferred).or_else(|_| capture_file(fallback))?,
+        None => capture_file(fallback)?,
+    };
     duplicate(file.as_raw_fd(), 1)?;
     let flow = run();
     let flushed = io::stdout().flush();
@@ -554,9 +559,9 @@ mod tests {
     fn only_effective_actions_relocate_private_files() {
         let file = fd::PrivateFile::new(std::fs::File::open("/dev/null").unwrap()).unwrap();
         let n = file.as_raw_fd();
-        protect_fds(&[Action::Dup(n, n)]).unwrap();
+        protect_fds(&[Action::Dup(n, n, None)]).unwrap();
         assert_eq!(file.as_raw_fd(), n);
-        protect_fds(&[Action::Dup(n, n), Action::Dup(n, 1)]).unwrap();
+        protect_fds(&[Action::Dup(n, n, None), Action::Dup(n, 1, None)]).unwrap();
         assert_ne!(file.as_raw_fd(), n);
     }
 

@@ -277,6 +277,9 @@ impl Session {
             {
                 self.opt_offset = offset;
             }
+            if name == "BASH_COMPAT" {
+                self.apply_compat(self.get(name).as_deref().unwrap_or(""));
+            }
             if name == "POSIXLY_CORRECT" {
                 self.apply_posix_mode(self.get(name).is_some());
             }
@@ -306,7 +309,7 @@ impl Session {
         );
     }
 
-    pub fn unset(&mut self, args: &[String]) -> crate::Flow {
+    pub fn unset(&mut self, args: &[String], marked: &[usize]) -> crate::Flow {
         let mut args = args;
         let mut literal_ref = false;
         let mut functions_only = false;
@@ -329,7 +332,9 @@ impl Session {
             return crate::Flow::Continue(1);
         }
         self.unset_operands(
-            args.iter().map(String::as_str),
+            args.iter()
+                .enumerate()
+                .map(|(i, arg)| (arg.as_str(), marked.contains(&(args.len() - i - 1)))),
             literal_ref,
             functions_only,
             variables_only,
@@ -337,19 +342,19 @@ impl Session {
     }
 
     pub(crate) fn unset_builtin_target(&mut self, name: &str) -> u8 {
-        self.unset_operands(std::iter::once(name), false, false, true)
+        self.unset_operands(std::iter::once((name, false)), false, false, true)
             .child_status()
     }
 
     fn unset_operands<'a>(
         &mut self,
-        args: impl Iterator<Item = &'a str>,
+        args: impl Iterator<Item = (&'a str, bool)>,
         literal_ref: bool,
         functions_only: bool,
         variables_only: bool,
     ) -> crate::Flow {
         let mut status = 0;
-        for original in args {
+        for (original, expanded) in args {
             if literal_ref && !functions_only && !self.is_nameref(original) {
                 continue;
             }
@@ -417,7 +422,7 @@ impl Session {
                     }
                 }
                 if self.is_associative(base) {
-                    if self.shopt.array_expand_once && !index.is_empty() {
+                    if (expanded || self.shopt.array_expand_once) && !index.is_empty() {
                         self.remove_key(base, index);
                         continue;
                     }
@@ -445,15 +450,30 @@ impl Session {
                 {
                     continue;
                 }
-                let i = match crate::arithmetic::data_index(index, self) {
-                    Ok(i) => i,
-                    Err(e) => {
-                        diagnostic!("unset: {e}");
-                        if e == "invalid indirect array subscript" {
-                            status = 1;
-                            continue;
+                let i = if expanded {
+                    // One shell expansion already produced this numeric expression.
+                    match crate::arithmetic::with_variables(index, self) {
+                        Ok(i) => i,
+                        Err(e) => {
+                            let e = e.error(index, self, true);
+                            e.report("unset: ");
+                            if self.command_string && self.source_depth == 0 && !self.interactive {
+                                return crate::Flow::Exit(1);
+                            }
+                            return e.flow(self);
                         }
-                        return crate::Flow::Discard(1);
+                    }
+                } else {
+                    match crate::arithmetic::data_index(index, self) {
+                        Ok(i) => i,
+                        Err(e) => {
+                            diagnostic!("unset: {e}");
+                            if e == "invalid indirect array subscript" {
+                                status = 1;
+                                continue;
+                            }
+                            return crate::Flow::Discard(1);
+                        }
                     }
                 };
                 if !array && i != 0 {

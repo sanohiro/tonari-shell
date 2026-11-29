@@ -127,12 +127,13 @@ pub(crate) fn current_substitution(
     if reply {
         session.local_reply(last);
     }
+    let directory = (!reply).then(|| session.get("TMPDIR")).flatten();
     let mut run = || crate::eval::borrowed_program(session, body, last, false);
     let captured = if reply {
         let flow = run();
         Ok((flow, Vec::new()))
     } else {
-        crate::execute::capture_stdout(run)
+        crate::execute::capture_stdout(directory.as_deref().map(std::path::Path::new), run)
     };
     let value = reply.then(|| session.get("REPLY").unwrap_or_default());
     session.substitution_scopes -= 1;
@@ -490,15 +491,14 @@ fn inert_parameter(name: &str, session: &Session) -> bool {
     matches!(name, "@" | "*" | "#")
         || (!name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()))
         || (parser::is_identifier(name)
+            // Eliding the whole substitution also removes a command frame.
+            && !crate::execute::process_parameter(name)
             && !matches!(
                 name,
-                "BASHPID"
-                    | "BASH_SUBSHELL"
+                "BASH_SUBSHELL"
                     | "BASH_COMMAND"
                     | "LINENO"
                     | "SHELLOPTS"
-                    | "RANDOM"
-                    | "SRANDOM"
                     | "_"
                     | "PIPESTATUS"
                     | "FUNCNAME"

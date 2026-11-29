@@ -388,6 +388,7 @@ pub struct Session {
     pub noclobber: bool,
     pub shopt: options::ShellOptions,
     pub(crate) external_env: std::cell::RefCell<Option<Rc<crate::execute::Environment>>>,
+    pub(crate) external_command_env: std::cell::RefCell<Option<Rc<crate::execute::Environment>>>,
     pub(crate) eval_cache: crate::input::EvalCache,
     pub regex: [Vec<Rc<crate::test_expression::Compiled>>; 2],
     pub(crate) coprocesses: Vec<Rc<crate::execute::coprocess::Coprocess>>,

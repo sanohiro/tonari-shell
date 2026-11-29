@@ -1810,7 +1810,7 @@ fn scan(
     let mut chars = source.chars();
     let mut parentheses = 0usize;
     let mut saw_case = false;
-    let mut brace_groups = 0usize;
+    let mut brace_groups = Vec::new();
     let mut alias_opens_group = false;
     let sub_aliases = if (substitution || brace_substitution) && super::READ_OPTIONS.get().posix {
         super::aliases::current()
@@ -1866,26 +1866,31 @@ fn scan(
             chars = rest.chars();
             continue;
         }
+        let complete_list = std::cell::OnceCell::new();
+        let complete = || {
+            *complete_list.get_or_init(|| probe_list(&tokens, &spans, &source[..offset]).is_ok())
+        };
         if brace_substitution
             && c == '}'
             && (command_position(&tokens)
                 || tokens
                     .last()
                     .and_then(Token::keyword)
-                    .is_some_and(|s| matches!(s, "}" | "fi" | "esac" | "done"))
-                    && probe_list(&tokens, &spans, &source[..offset]).is_ok())
+                    .is_some_and(|s| matches!(s, "}" | "fi" | "esac" | "done")))
         {
-            if brace_groups > 0
+            if brace_groups
+                .last()
+                .is_some_and(|&certain| certain || !complete())
                 && chars.as_str()[1..].chars().next().is_none_or(separator)
-                && probe_list(&tokens, &spans, &source[..offset]).is_err()
             {
-                brace_groups -= 1;
+                brace_groups.pop();
             } else if !saw_case
                 && !alias_opens_group
                 && !in_test
                 && parentheses == 0
-                && brace_groups == 0
-                || probe_list(&tokens, &spans, &source[..offset]).is_ok()
+                && brace_groups.is_empty()
+                && command_position(&tokens)
+                || complete()
             {
                 chars.next();
                 here_doc::after_closer(source, chars.as_str(), &mut tokens, &mut pending_docs)?;
@@ -1973,6 +1978,18 @@ fn scan(
             let token = if c == '\n' {
                 here_doc::skip(&mut chars);
                 if !pending_docs.is_empty() {
+                    // The interactive reader must discard a malformed command
+                    // before prompting for the body of its pending document.
+                    if super::READ_OPTIONS.get().interactive
+                        && !final_input
+                        && chars.as_str().is_empty()
+                        && !substitution
+                        && !brace_substitution
+                        && let Err(error @ Error::Invalid(_)) =
+                            probe_list(&tokens, &spans, &source[..offset])
+                    {
+                        return Err(error);
+                    }
                     here_doc::collect(
                         source.len(),
                         &mut chars,
@@ -2051,7 +2068,15 @@ fn scan(
                     .trim_start_matches([' ', '\t'])
                     .starts_with([')', '|'])
             {
-                brace_groups += 1;
+                let certain = !in_test
+                    && !alias_opens_group
+                    && !saw_case
+                    && (command_position(&tokens)
+                        || matches!(tokens.as_slice(), [prefix @ .., Token::Reserved("for"), Token::Arithmetic(_)]
+                        if command_position(prefix))
+                        || matches!(tokens.as_slice(), [prefix @ .., Token::Reserved("function"), name]
+                        if name.keyword().is_some_and(is_identifier) && command_position(prefix)));
+                brace_groups.push(certain);
             }
             saw_case |= substitution && matches!(token, Token::Reserved("case"));
             tokens.push(token);

@@ -61,7 +61,7 @@ impl Scope {
                             source = here_input::open(text, libc::PIPE_BUF, session)?;
                             source.as_raw_fd()
                         }
-                        Action::Dup(fd, _) => {
+                        Action::Dup(fd, _, _) => {
                             if fd::is_private(fd) {
                                 return Err(io::Error::other(format!("{fd}: Bad file descriptor")));
                             }

@@ -20,6 +20,15 @@ pub struct Error {
 }
 
 impl Error {
+    pub(crate) fn redirect_operand(self, label: Option<&str>) -> Self {
+        if self.message == "ambiguous redirect"
+            && let Some(label) = label
+        {
+            return self.in_expression(label);
+        }
+        self
+    }
+
     pub(crate) fn in_expression(mut self, text: &str) -> Self {
         self.message = format!("{text}: {}", self.message).into();
         self

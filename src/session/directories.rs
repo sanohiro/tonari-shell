@@ -863,7 +863,15 @@ fn print_path(path: &Path) -> io::Result<()> {
 }
 
 fn write_path(path: &Path, out: &mut dyn Write) -> io::Result<()> {
-    let bytes = path.as_os_str().as_bytes();
+    write_path_bytes(path.as_os_str().as_bytes(), out).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("write error: {}", crate::builtins::os_message(&e)),
+        )
+    })
+}
+
+fn write_path_bytes(bytes: &[u8], out: &mut dyn Write) -> io::Result<()> {
     let mut line = [0; 512];
     if bytes.len() < line.len() {
         line[..bytes.len()].copy_from_slice(bytes);

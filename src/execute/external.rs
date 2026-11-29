@@ -80,14 +80,24 @@ impl Environment {
             };
             let value = value.filter(|_| element.is_none() && !session.array_parameter(name));
             changes.insert(name, value.map(std::borrow::Cow::Owned));
-            if assignments.is_empty() {
-                // ENOEXEC can start a fresh interpreter in the same process.
-                // Its replayed environment must include all changes, including SHLVL.
-                cached_changes = changes
+        }
+        if !cacheable {
+            // SHLVL may depend on a nameref, a prefix and the current command
+            // depth. Compare the final delta, after those values are resolved.
+            if let Some(cached) = &*session.external_command_env.borrow()
+                && cached.changes.len() == changes.len()
+                && cached
+                    .changes
                     .iter()
-                    .map(|(&key, value)| (key.to_owned(), value.as_deref().map(str::to_owned)))
-                    .collect();
+                    .zip(&changes)
+                    .all(|((key, value), (k, v))| key == *k && value.as_deref() == v.as_deref())
+            {
+                return Ok(Some(cached.clone()));
             }
+            cached_changes = changes
+                .iter()
+                .map(|(&key, value)| (key.to_owned(), value.as_deref().map(str::to_owned)))
+                .collect();
         }
         // SAFETY: ordinary assignments live in Session. Script reentry replaces
         // process variables only after it has abandoned this environment and
@@ -123,9 +133,12 @@ impl Environment {
             pointers,
             changes: cached_changes,
         });
-        if cacheable {
-            *session.external_env.borrow_mut() = Some(env.clone());
-        }
+        let cache = if cacheable {
+            &session.external_env
+        } else {
+            &session.external_command_env
+        };
+        *cache.borrow_mut() = Some(env.clone());
         Ok(Some(env))
     }
 }

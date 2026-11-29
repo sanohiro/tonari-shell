@@ -1,5 +1,11 @@
 # Engineering notes / 開発知見
 
+## Third external review of input ownership and shell state / 第3回外部レビュー
+
+Buffer ownership matters beyond parsing. After alias rewriting, the lexer must retain the source interval occupied by each consumed here-document. The command that runs next may own unread stdin. The same ownership question occurs in a different place when a sourced file declares a local with the same name as a command prefix. Test the outside binding and child environment again after the function returns. For history on disk, exercise two live shells with distinct new entries, then reopen the history. A single shell exiting successfully cannot establish that the other shell's entry survived.
+
+エイリアスで入力を書き換えた後も、読み取り済みヒアドキュメントの物理範囲を保つ。変数の試験では関数から戻った後の親と次に起動する子の両方を確認する。履歴では別セッションが追記した行も終了後に再読して確かめる。案件別の判定と、計測条件を再現できるテストを各分冊に記録した。[Variables, builtins and CI / 変数・組み込み・CI](review-r3-state.md) · [Parser and expansion / 構文と展開](review-r3-language.md) · [Process and job control / プロセスとジョブ](review-r3-runtime.md) · [Editor and history / 入力と履歴](review-r3-editor.md)
+
 The whole-shell review documents the physical stdin boundary, the verified terminal-frame observer, and the cost of repeated UTF-8 scans. 標準入力の境界と端末表示の検証方法を全体監査に記録した。 [Whole-shell review / 全体監査](whole-shell-audit.md)
 
 ## Foreground signal notices at the prompt / フォアグラウンドのシグナル通知

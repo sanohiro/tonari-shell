@@ -209,19 +209,32 @@ fn syntax_error(session: &Session, problem: parser::Error, first_line: usize) ->
     } else {
         Flow::Continue(2)
     };
-    if let Some(prefix) = session.diagnostic_prefix(|| first_line) {
-        stderr_line!("{prefix}{}", problem.message());
+    let (line, message) = match &problem {
+        parser::Error::Syntax {
+            line,
+            near,
+            message,
+        } => {
+            let text = near.as_ref().map_or_else(
+                || (*message).into(),
+                |token| std::borrow::Cow::Owned(format!("{message} near {token:?}")),
+            );
+            (*line, text)
+        }
+        _ => (first_line, std::borrow::Cow::Borrowed(problem.message())),
+    };
+    if let Some(prefix) = session.diagnostic_prefix(|| line) {
+        stderr_line!("{prefix}{message}");
     } else if session.source_depth > 0
         && let Some(path) = session.source_names.last()
     {
-        diagnostic!(
-            "{path}: command starting at line {first_line}: {}",
-            problem.message()
-        );
+        diagnostic!("{path}: line {line}: {message}");
     } else if !session.command_string && !session.stdin_script && !session.interactive {
-        stderr_line!("{}: line {first_line}: {}", session.arg0, problem.message());
+        stderr_line!("{}: line {line}: {message}", session.arg0);
+    } else if matches!(problem, parser::Error::Syntax { .. }) {
+        diagnostic!("line {line}: {message}");
     } else {
-        diagnostic!("{}", problem.message());
+        diagnostic!("{message}");
     }
     flow
 }
@@ -325,9 +338,14 @@ pub(crate) fn still_open(
             }
             true
         }
-        Some(Message("line continuation")) => line
-            .strip_suffix(b"\\\n")
-            .is_some_and(|s| s.iter().all(plain)),
+        Some(Message("line continuation")) => line.strip_suffix(b"\\\n").is_some_and(|s| {
+            let words = s.trim_ascii_start();
+            let tail = words
+                .strip_prefix(b"&&")
+                .or_else(|| words.strip_prefix(b"||"))
+                .unwrap_or(words);
+            tail.iter().all(plain)
+        }),
         Some(
             Message(
                 "unfinished array assignment"

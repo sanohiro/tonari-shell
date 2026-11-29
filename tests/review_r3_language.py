@@ -42,6 +42,8 @@ cases = {
     "modified array join timing": ('IFS=:; a=(x y); echo "${a[*]/x/X}$((IFS=1))"\n', "X:y1\n"),
     "subshell error through pipeline": ('(: "${u?ordinary  message}") 2>&1 | grep -Fq "ordinary  message"; echo $?\n', '0\n'),
     "indirect range default": ('r="a[-9]"; a=(one); printf "<%s>\\n" "${!r:-f}"\n', '<f>\n'),
+    "source subscript with escaped key": ("""declare -A a=([x]=one ['q v']=two); unset -v a[q\\ v]; echo "${!a[@]}"
+""", "x\n"),
     "relative builtin targets": ("a=(x); printf -v 'a[-5]' z; echo $?; read 'a[-5]' <<< q; echo $?\n", "1\n1\n"),
     "builtin target evaluated once": ("i=0; printf -v 'a[i++]' p; read 'a[i++]' <<< q; echo \"$i ${a[*]}\"\n", "2 p q\n"),
     "literal quoted trim": ('s="a*b"; p="a*"; echo "${s#"$p"}"; s="b+a*"; echo "${s%"$p"}"\n', 'b\nb+\n'),
@@ -154,11 +156,24 @@ with tempfile.TemporaryDirectory() as workdir:
         result = run(shell, "[[ a\n]] && echo wrong\n")
         if result.returncode != 2 or result.stdout:
             failures.append(("bare conditional word before newline", shell, result))
-    # Native locale-equivalence definitions vary, so use the reference on this host.
-    locale_source = 'unset LC_ALL; LC_COLLATE=C; shopt -u globasciiranges; v=b; echo "${LC_ALL=en_US.UTF-8} ${v/[A-C]/X}"; p="[[=a=]]"; for c in a A à á b; do [[ $c == $p ]]; echo $?; done'
-    first, reference = (run(shell, locale_source) for shell in shells[:2])
-    if (first.stdout, first.returncode) != (reference.stdout, reference.returncode):
-        failures.append(("live ranges and equivalence", first.stdout, reference.stdout))
+    # Compare inline and preceding locale assignment against the same libc.
+    # The Linux release links musl; its en_US range and equivalence tables
+    # can differ from the system's GNU Bash linked against glibc.
+    checks = {}
+    for shell in shells[:2]:
+        setup = 'unset LC_ALL; LC_COLLATE=C; shopt -u globasciiranges; v=b; '
+        inline = run(shell, setup + 'printf "%s %s" "${LC_ALL=en_US.UTF-8}" "${v/[A-C]/X}"')
+        separate = run(shell, setup + 'LC_ALL=en_US.UTF-8; printf "%s %s" "$LC_ALL" "${v/[A-C]/X}"')
+        if inline.stdout != separate.stdout or inline.returncode or separate.returncode:
+            failures.append(("live range locale", shell, inline, separate))
+        equivalence = 'p="[[=a=]]"; for c in a A à á b; do [[ $c == $p ]]; echo $?; done'
+        c = run(shell, 'LC_ALL=C; ' + equivalence)
+        native = run(shell, 'LC_ALL=en_US.UTF-8; ' + equivalence)
+        if c.stdout.splitlines() != ["0", "1", "1", "1", "1"] or native.stdout.splitlines()[::4] != ["0", "1"]:
+            failures.append(("equivalence class", shell, c, native))
+        checks[shell] = (inline.stdout, native.stdout)
+    if sys.platform == "darwin" and checks[shells[0]] != checks[shells[1]]:
+        failures.append(("Darwin collation comparison", checks))
     for item in failures: print(item)
     if failures: raise SystemExit(f"{len(failures)} failures")
     print(f"{len(cases)+9} language checks passed")

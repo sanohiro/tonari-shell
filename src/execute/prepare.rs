@@ -13,6 +13,8 @@ pub(crate) struct PreparedCommand {
     pub(super) deferred_redirects: Vec<Redirect<Word>>,
     pub(super) resolved: Option<PathBuf>,
     pub(super) array_declarations: Vec<ArrayDeclaration>,
+    // Count from the end so removing command/builtin prefixes preserves identity.
+    pub(super) expanded_subscripts: Vec<usize>,
     pub(super) compound: Option<std::rc::Rc<crate::parser::Command>>,
     pub(super) search: lookup::Search,
     pub(super) default_path: bool,
@@ -218,6 +220,7 @@ pub(super) fn borrowed_arguments(
     let captured = Cell::new(None);
     let mut exp = Expansion::new(session, status, &captured);
     let mut words = Vec::with_capacity(raw.len());
+    let mut marked = Vec::new();
     for word in raw {
         if let Some(s) = word.as_literal() {
             words.push(s.to_owned());
@@ -232,12 +235,16 @@ pub(super) fn borrowed_arguments(
             {
                 continue;
             }
+            let start = words.len();
             exp.append_fields(word.clone(), &mut words)?;
+            if word.array_reference_argument() && words.len() == start + 1 {
+                marked.push(start);
+            }
         }
     }
     prepare_expanded(
         SimpleCommand::default(),
-        words,
+        (words, marked),
         session,
         status,
         CommandContext::Shell,
@@ -312,8 +319,9 @@ pub(super) fn expand_command_words(
     session: &mut Session,
     last_status: u8,
     captured: &Cell<Option<u8>>,
-) -> Result<Vec<String>, crate::expansion::Error> {
+) -> Result<(Vec<String>, Vec<usize>), crate::expansion::Error> {
     let mut words = Vec::with_capacity(raw.words.len());
+    let mut marked = Vec::new();
     if session.posix && !raw.keyword_args.is_empty() {
         for (index, word) in raw.words.iter_mut().enumerate() {
             if raw.keyword_args.key(index, word).is_some()
@@ -342,15 +350,22 @@ pub(super) fn expand_command_words(
         }
         match word {
             Word::Literal(word) => words.push(word),
-            word => original.append_fields(word, &mut words)?,
+            word => {
+                let mark = word.array_reference_argument();
+                let start = words.len();
+                original.append_fields(word, &mut words)?;
+                if mark && words.len() == start + 1 {
+                    marked.push(start);
+                }
+            }
         }
     }
-    Ok(words)
+    Ok((words, marked))
 }
 
 pub(super) fn prepare_expanded(
     raw: SimpleCommand<Word>,
-    words: Vec<String>,
+    (words, mut marked): (Vec<String>, Vec<usize>),
     session: &mut Session,
     last_status: u8,
     context: CommandContext,
@@ -639,7 +654,11 @@ pub(super) fn prepare_expanded(
         }
     }
     let assignment_only = words.is_empty() && raw.compound.is_none();
+    for index in &mut marked {
+        *index = words.len() - 1 - *index;
+    }
     let mut cmd = PreparedCommand {
+        expanded_subscripts: marked,
         missing_hook: false,
         literal_has_keywords: false,
         literal_has_braces: false,
@@ -807,7 +826,9 @@ pub(super) fn prepare_redirects(
                 text
             }
             (_, Word::Literal(word)) => word,
-            (_, word) => exp.redirect_path(word)?,
+            (_, word) => exp
+                .redirect_path(word)
+                .map_err(|e| e.redirect_operand(r.variable.as_deref().or(r.spelling.as_deref())))?,
         };
         let mut word = word;
         let both = r.target == Target::OutputWord
@@ -839,7 +860,15 @@ pub(super) fn prepare_redirects(
                     } else {
                         (r.fd.to_string(), "Bad file descriptor")
                     };
-                    crate::expansion::Error::from(reason).in_expression(&label)
+                    let label = if reason == "ambiguous redirect" {
+                        r.variable
+                            .as_deref()
+                            .or(r.spelling.as_deref())
+                            .unwrap_or(&label)
+                    } else {
+                        &label
+                    };
+                    crate::expansion::Error::from(reason).in_expression(label)
                 })?;
             if r.target == Target::MoveWord && (r.variable.is_some() || fd != r.fd) {
                 moved = Some(fd);
@@ -851,6 +880,7 @@ pub(super) fn prepare_redirects(
         redirects.push(Redirect {
             line: r.line,
             variable: r.variable,
+            spelling: r.spelling,
             fd: r.fd,
             target,
             word,
@@ -859,6 +889,7 @@ pub(super) fn prepare_redirects(
             redirects.push(Redirect {
                 line: r.line,
                 variable: None,
+                spelling: None,
                 fd: 2,
                 target: Target::Duplicate,
                 word: "1".into(),
@@ -868,6 +899,7 @@ pub(super) fn prepare_redirects(
             redirects.push(Redirect {
                 line: r.line,
                 variable: None,
+                spelling: None,
                 fd,
                 target: Target::CloseMoved,
                 word: String::new(),

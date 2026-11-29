@@ -970,6 +970,9 @@ impl Session {
             {
                 self.arg0 = text.to_owned();
             }
+            if visible && name == "BASH_XTRACEFD" && value.is_some() {
+                self.apply_variable_effects(name, var.value.as_deref().unwrap_or(""));
+            }
             if visible && name == "GLOBIGNORE" && (value.is_some() || fresh_local) {
                 self.shopt.glob.set_ignore(var.value.as_deref());
             }
