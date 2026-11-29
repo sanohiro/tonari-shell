@@ -10,6 +10,7 @@ cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')" >&2
 trial_dir="$PWD/.unicode-size-study"
 mkdir -p "$trial_dir"
 package=$(python3 tools/ci/unicode-size-source.py "$trial_dir")
+python3 tools/ci/unicode-size-compact.py "$package"
 override="patch.crates-io.unicode-segmentation.path=\"$package\""
 cp Cargo.lock "$trial_dir/original.lock"
 trap 'cp "$trial_dir/original.lock" Cargo.lock' EXIT
