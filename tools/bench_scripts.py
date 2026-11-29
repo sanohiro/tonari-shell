@@ -246,6 +246,10 @@ echo "$i"
                                        "a=({0..99})", 5000),
     "review-negative-index": eval_loop('x=${a[-1]}', 'echo "$x"', "99", "a=({0..99})", 10000),
     "review-length": eval_loop('x=${#s}', 'echo "$x"', "256", "printf -v s '%256s' x", 20000),
+    "recursive-extglob": eval_loop('[[ $s == $p ]] || exit 1', 'echo "$i"', "1000",
+        "s=brackets/file_0600.txt; p='brackets/+(f@(ile|OO)_)0@(5|6)*[.]txt'", 1000),
+    "glob-ignore-recursive-extglob": eval_loop('a=(brackets/*.txt)', 'echo "${#a[@]}"', "800",
+        "shopt -s extglob; GLOBIGNORE='brackets/+(f@(ile|OO)_)0@(5|6)*[.]txt'", 5),
     "glob-ignore-simple-class": eval_loop('a=(brackets/*.txt)', 'echo "${#a[@]}"', "800",
                                          "GLOBIGNORE='brackets/file_0[56]*.txt'", 5),
     "conditional-simple-folded-class": eval_loop('[[ $s == +([aBbC]) ]] || exit 1',
@@ -867,7 +871,7 @@ def main():
         (home / "rows").write_text("".join(f"record {i}\n" for i in range(2000)))
         if not args.case or "source-functions-repeat" in args.case:
             (home / "functions.sh").write_text(function_source())
-        if not args.case or {"r7-control-files", "glob-bracket-list", "glob-ignore-simple-class", "runtime-glob-prefix", "runtime-glob-nocase", "runtime-glob-ext"}.intersection(args.case):
+        if not args.case or {"r7-control-files", "glob-bracket-list", "glob-ignore-simple-class", "glob-ignore-recursive-extglob", "runtime-glob-prefix", "runtime-glob-nocase", "runtime-glob-ext"}.intersection(args.case):
             directory = home / "brackets"
             directory.mkdir()
             for i in range(1000):
@@ -955,7 +959,7 @@ def main():
                 "merged-pipeline-redirect", "builtin-merged-pipeline",
                 "background-subshell-wait", "descriptor-moves", "external-substitutions", "runtime-file",
                 "glob-sparse", "glob-multi-star", "glob-utf8-once", "glob-utf8-large",
-                "glob-ignore-simple-class", "runtime-glob-prefix", "runtime-glob-nocase", "runtime-glob-ext",
+                "glob-ignore-simple-class", "glob-ignore-recursive-extglob", "runtime-glob-prefix", "runtime-glob-nocase", "runtime-glob-ext",
             ):
                 participants = [*shells, ("Direct C", args.spawn_control.resolve())]
             case_setup = setup
