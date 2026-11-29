@@ -1,5 +1,11 @@
 # Startup and execution / 起動と実行性能
 
+## Shipping binary size and latency / 配布サイズと応答時間
+
+The shipping binaries built from the same Rust toolchain are 132,176 bytes smaller on Apple M1 and 142,400 bytes smaller on Linux x86-64 than at `b55dcac`. The comparison includes the first prompt, full editor updates, history and completion, script execution and verified pipe transfers through 256 MiB. [Measurements and isolated trials](distribution-size.md)
+
+着手時の Tonari と、通常の配布条件で再ビルドした過去版・統合版を比較した。ファイルサイズ、機械語、読み取り専用データ、応答時間の中央値と p95、速度低下で採用を見送った実装を記録している。[配布サイズと応答時間](distribution-size.ja.md)
+
 ## Recurring evaluator, history and binding paths / 入れ子実行・履歴・特殊変数
 
 The base is `5b6daf2`. The table gives median milliseconds from process start through verified output, exit status and stderr for that base, the integrated candidate `cfa3ed1` and GNU Bash 5.3.20. The physical Apple M1 ran 15 samples per executable. The native Ubuntu x86-64 runner used an Intel Xeon 6975P-C and nine samples, rotating the executable order after a warmup. [Nesting driver](../tests/review_nesting.py) · [Hosted artifacts](https://github.com/sanohiro/tonari-shell/actions/runs/46232875667)

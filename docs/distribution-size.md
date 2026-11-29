@@ -1,0 +1,232 @@
+# Distribution size and latency
+
+[日本語](distribution-size.ja.md)
+
+The reference is the shipping release at `b55dcac`. The integrated runtime is `c85249a`. The historical release at `0bf6aa0` uses the same target, toolchain, build script and release profile. The measurements below are complete files and on-disk section ranges. Zero-fill virtual memory costs no file bytes. Mach-O segment alignment and code signatures can absorb a text reduction or amplify it by a page. Earlier growth was concentrated in machine code. The size reductions below come from the integrated implementation with the shipping compiler and linker settings.
+
+## Distribution bytes
+
+| Bytes | M1 0bf6aa0 | M1 b55dcac | M1 final | Δ | Linux 0bf6aa0 | Linux b55dcac | Linux final | Δ |
+|---|---|---|---|---|---|---|---|---|
+| Whole file | 1,765,104 | 2,294,992 | 2,162,816 | -132,176 | 2,410,200 | 2,999,288 | 2,856,888 | -142,400 |
+| __text / .text | 1,620,144 | 2,108,024 | 1,976,312 | -131,712 | 2,189,442 | 2,735,778 | 2,593,714 | -142,064 |
+| Read-only constants and strings | 54,426 | 85,335 | 85,463 | +128 | 191,894 | 230,646 | 230,134 | -512 |
+| Relocated read-only data | 18,864 | 21,872 | 22,152 | +280 | 19,368 | 22,376 | 22,568 | +192 |
+| Other file-backed sections | 8,608 | 21,184 | 20,976 | -208 | 7,247 | 8,271 | 8,239 | -32 |
+| Headers | 1,816 | 1,976 | 1,976 | +0 | 2,160 | 2,160 | 2,160 | +0 |
+| __LINKEDIT | 28,400 | 34,000 | 32,896 | -1,104 | 0 | 0 | 0 | +0 |
+| Padding and gaps | 32,846 | 22,601 | 23,041 | +440 | 89 | 57 | 73 | +16 |
+
+Rust nightly `2026-11-20`, release `-O2`, one codegen unit and fat LTO throughout. macOS is native Apple M1. Linux is native x86-64 static musl PIE. Linux SHA-256 was identical across benchmark hosts for the unchanged baseline. The hosted macOS runner uses a different Apple linker and SDK. Its within-run median comparisons and raw Mach-O partitions are also available. The local Apple binary links only libSystem. The Linux binary has no dynamic interpreter or shared library dependency. [Linux baseline](https://github.com/sanohiro/tonari-shell/actions/runs/46234795975) · [Integrated native run](https://github.com/sanohiro/tonari-shell/actions/runs/46245631982)
+
+## Attribution before changes
+
+| Module | M1 baseline | Since old | Linux baseline | Since old |
+|---|---|---|---|---|
+| session | 281,196 | +59,028 | 351,065 | +66,221 |
+| input | 72,348 | +45,356 | 56,307 | +25,474 |
+| execute | 189,504 | +42,428 | 246,362 | +54,252 |
+| parser | 180,460 | +40,432 | 219,370 | +54,813 |
+| pattern | 121,188 | +38,996 | 133,039 | +42,119 |
+| editor | 137,872 | +33,644 | 175,052 | +50,263 |
+| arithmetic | 42,076 | +27,288 | 49,552 | +32,337 |
+| word | 98,608 | +26,636 | 121,722 | +30,948 |
+| interactive | 24,560 | +23,808 | 20,764 | +19,556 |
+| jobs | 42,724 | +20,452 | 64,513 | +30,688 |
+| complete | 73,536 | +19,568 | 107,749 | +25,998 |
+| history | 98,316 | +14,960 | 120,384 | +19,680 |
+
+The mapping assigns bytes to the symbol left after fat LTO. Inlined callees therefore count towards their surviving caller. The largest single Mac symbols were builtin dispatch (34,056 B), the editor read loop (28,768 B), and the lexer (26,616 B). Functions that changed names or inlining boundaries can look entirely new in a map. The individual builds below establish the actual effect. In the read-only data, three arrays from the locked Unicode grapheme implementation accounted for 24,480 of the 28,408 added `__TEXT,__const` bytes. Compact unwind information grew by 11,136 bytes.
+
+## Isolated production builds
+
+Each row gives the change in machine code and total file bytes against b55dcac on the same hosted runner. Physical and hosted Apple results have the same text sizes for the checked builds. Rows represent separate experiments. Compiler placement and alignment prevent addition of the row deltas. The paste and physical reader fixes are included in the integrated totals.
+
+| Experiment | Mac Δ __text | Mac Δ file | Linux Δ .text | Linux Δ file | Decision | Build |
+|---|---|---|---|---|---|---|
+| Compound input scanner | -37,568 | -49,536 | -16,880 | -16,736 | Adopted | [397c220](https://github.com/sanohiro/tonari-shell/actions/runs/46235279232) |
+| Subscript scanner and alias scope | -9,408 | -16,496 | -12,512 | -12,448 | Adopted | [a8e545f](https://github.com/sanohiro/tonari-shell/actions/runs/46235544136) |
+| Command-line parsing for both invocation paths | -6,336 | -16,496 | -7,696 | -7,712 | Adopted | [8b8631b](https://github.com/sanohiro/tonari-shell/actions/runs/46235285407) |
+| Live command/type listing and captured output | -3,776 | +0 | -7,376 | -7,488 | Adopted | [8d6c6bb](https://github.com/sanohiro/tonari-shell/actions/runs/46235285407) |
+| Side-effect-free printf format eligibility | -64 | +0 | -96 | -96 | Adopted | [170e72b](https://github.com/sanohiro/tonari-shell/actions/runs/46235394180) |
+| Trace prefix and write | -3,904 | +0 | -5,520 | -5,504 | Adopted | [38aef5f](https://github.com/sanohiro/tonari-shell/actions/runs/46235398688) |
+| Bulk record reader and array store callback | -2,304 | +16 | -2,480 | -2,464 | Adopted | [736d129](https://github.com/sanohiro/tonari-shell/actions/runs/46235398688) |
+| Extended pattern parser and memoized matcher | -12,096 | -16,528 | -15,504 | -15,488 | Adopted | [f8a0525](https://github.com/sanohiro/tonari-shell/actions/runs/46235870727) |
+| macOS serial and worker glob sort | -5,376 | -16,528 | +0 | +0 | Adopted | [151f0ff](https://github.com/sanohiro/tonari-shell/actions/runs/46235291961) |
+| Paste decoder and interrupted key handling | -8,320 | -16,512 | -11,280 | -11,264 | Adopted | [c50fbe8](https://github.com/sanohiro/tonari-shell/actions/runs/46235291961) |
+| History picker scan | -4,736 | -16,512 | -3,984 | -3,968 | Adopted | [eeeb437](https://github.com/sanohiro/tonari-shell/actions/runs/46235549102) |
+| Signal ordering for completion and builtins | -4,096 | -16 | -7,904 | -7,968 | Adopted | [35f9aa6](https://github.com/sanohiro/tonari-shell/actions/runs/46235549102) |
+| Sort borrowed completion words | -12,864 | -16,528 | -15,808 | -15,808 | Adopted | [28ff95d](https://github.com/sanohiro/tonari-shell/actions/runs/46235654961) |
+| Job marker iteration and finished-process scans | -3,072 | +0 | -7,616 | -7,616 | Adopted | [68bb746](https://github.com/sanohiro/tonari-shell/actions/runs/46235870727) |
+| Also share general parser scopes | -11,008 | -16,512 | -14,112 | -14,048 | Declined | [821a661](https://github.com/sanohiro/tonari-shell/actions/runs/46235544136) |
+| Merge owned and borrowed evaluator loops | -2,496 | -16 | -3,376 | -3,360 | Declined | [eb684fc](https://github.com/sanohiro/tonari-shell/actions/runs/46235285407) |
+| Merge loops and look ahead once | -2,560 | -16 | -3,312 | -3,296 | Declined | [68ae309](https://github.com/sanohiro/tonari-shell/actions/runs/46236308427) |
+| Use general arithmetic plan for loop headers | -5,120 | -16,512 | -5,904 | -5,888 | Declined | [807c251](https://github.com/sanohiro/tonari-shell/actions/runs/46235654961) |
+| Remove private session from captured printf | -21,504 | -33,040 | -33,136 | -33,120 | Declined | [04f8fd3](https://github.com/sanohiro/tonari-shell/actions/runs/46235394180) |
+| Unify numeric conversion front ends | -1,216 | +0 | -992 | -992 | Declined | [c147bdc](https://github.com/sanohiro/tonari-shell/actions/runs/46235394180) |
+| Unify borrowed and owned literal replacements | -448 | +0 | -256 | -256 | Declined | [9f6eb96](https://github.com/sanohiro/tonari-shell/actions/runs/46235549102) |
+| Outline declaration operand diagnostics | -1,472 | +0 | +80 | -32 | Declined | [d1e7ed5](https://github.com/sanohiro/tonari-shell/actions/runs/46235654961) |
+| Install and restore stdout for file redirect | -1,344 | +0 | -1,632 | -1,632 | Declined | [631e3f1](https://github.com/sanohiro/tonari-shell/actions/runs/46235870727) |
+| Carry the subscript through declaration option processing | -320 | +0 | -272 | -256 | Declined | [ee90d5b](https://github.com/sanohiro/tonari-shell/actions/runs/46237572552) |
+| One short pathname writer | +64 | +0 | -48 | -32 | Declined | [a7e83e4](https://github.com/sanohiro/tonari-shell/actions/runs/46235870727) |
+
+### Why some code remains
+
+A child-process fallback for captured `printf -v` and `%n` removed the full private session clone. For 100 `%n` substitutions the M1 median went from 1.555 to 134.064 ms. For `-v` it went from 1.569 to 179.869 ms. Native Linux also slowed by 35.7× and 51.9×. The shipped change shares the read-only format test at three entry points and preserves private mutation and the ordinary assignment path. [A/B](https://github.com/sanohiro/tonari-shell/actions/runs/46235394180)
+
+Unifying the owned and borrowed evaluator loops cost 1.9% on function throughput on Linux. Combining the current statement and the following condition still cost 1.8% in a second run. The common arithmetic plan lost 26.7% on a nested arithmetic loop (4.332 → 5.487 ms). Installing stdout for builtin redirections added 24.1% for 1,000 `pwd >/dev/null` operations (2.228 → 2.766 ms). A shared short pathname writer saved at most 48 text bytes on Linux and grew on the Mac. [Evaluator](https://github.com/sanohiro/tonari-shell/actions/runs/46236308427) · [Arithmetic](https://github.com/sanohiro/tonari-shell/actions/runs/46235654961) · [I/O](https://github.com/sanohiro/tonari-shell/actions/runs/46235870727)
+
+Sharing the general parser scopes saved a further 1,600 Mac text bytes beyond subscript sharing. Active-alias eval had higher wall medians in repeated M1 trials. Paired uncertainty included parity. We kept the narrower change. The original shared pattern matcher also lost 7–13% on recursive value matches. Reusing a mutable branch cache and already-ordered endpoints removed that loss. The common word-replacement path saved only 448/256 text bytes with mixed repeats. Numeric formatting fallback took 9.565 → 11.742 ms for 10,000 conversions. Outlining twelve declaration diagnostics reduced M1 text by 1,472 bytes but increased Linux text by 80 bytes. [Parser / pattern](https://github.com/sanohiro/tonari-shell/actions/runs/46235544136) · [Words](https://github.com/sanohiro/tonari-shell/actions/runs/46235549102)
+
+A development-only experiment in the locked grapheme dependency computed Hangul syllable ranges and stored the other ranges by start and span. All 1,112,064 valid Unicode scalars retained their category and both cached endpoints. The upstream Unicode 17 conformance test and ten editor PTY checks passed. On M1, read-only data fell by 12,800 bytes, text grew by 64 bytes and the isolated file stayed the same size. A Hangul word motion had a higher p95 (0.713 → 1.043 ms). The native Linux file fell by 12,736 bytes and text grew by 64 bytes against its path-matched control. Tonari retains the unmodified upstream crate. This experiment and the other implementation comparisons used the existing release compiler and linker settings.
+
+### Following up on the integrated build
+
+A 4,000-call loop with a plain local declaration took 4.956 → 5.023 ms on one Xeon and 6.839 → 6.987 ms on a second. We inspected the linked evaluator and the normal builtin and function entry points. The interpreter called the prefix-binding and restore routines even when the command had no assignments to save. Skipping both calls gave 4.909 → 4.916 ms and p95 4.960 → 4.950 ms against the base in a separate run. Removing the redundant calls cost 192 text bytes on the M1 and removed 304 text bytes on Linux relative to the integrated trial. The retained implementation still drains POSIX special-builtin assignments and restores real temporary scopes. [Reproduction](https://github.com/sanohiro/tonari-shell/actions/runs/46237968556) · [Prefix trial](https://github.com/sanohiro/tonari-shell/actions/runs/46238577585)
+
+Other trials made different tradeoffs. Sharing the parsed declaration operand saved 320/272 text bytes, but the M1 flat associative assignment median rose from 1.622 to 1.702 ms in the physical run. Direct insertion of a fresh local and a packed paste marker still took 5.002 vs 4.946 ms and 5.064 vs 5.015 ms for the function loop on Linux. A one-scope table cache reached 5.017 vs 5.038 ms but retained an additional table per shell and grew the M1 text by 320 bytes. A cached pseudo-trap mask also left a 4.974 vs 4.921 ms function-loop difference and required scanning all installed actions when changing traps. [declare](https://github.com/sanohiro/tonari-shell/actions/runs/46237572552) · [Paste](https://github.com/sanohiro/tonari-shell/actions/runs/46238743592) · [Scope](https://github.com/sanohiro/tonari-shell/actions/runs/46238815040) · [Traps](https://github.com/sanohiro/tonari-shell/actions/runs/46238625487)
+
+For the 40,000-filename macOS workload we compared the shared comparator, the former two comparator types, borrowed wide keys and the unmodified base. All four produced the reference Bash argument sequence. Four passes over every permutation gave 96 samples per binary. Median/p95 in ms were 169.548/215.933 for the base, 166.271/228.708 for the integrated shared comparator, 172.766/219.722 for the former comparators and 172.066/208.833 for borrowed keys. The paired shared/base median ratio was 0.997 with a 95% bootstrap interval of 0.971–1.035. The higher median from the initial 35-sample run did not repeat. The table below reports the separately rebuilt final runtime.
+
+## Native latency
+
+Times are median/p95 in milliseconds for the base and final candidate. The editor measures through the expected screen contents and caret position. Started-script rows exclude shell launch and verify output and status. The native workflow artifacts contain terminal samples, Bash controls, startup-to-first-command times, pipe byte counts and read-only data partitions. [Native measurements](https://github.com/sanohiro/tonari-shell/actions/runs/46245631982)
+
+| Workload | M1 b55dcac | M1 final | Linux b55dcac | Linux final |
+|---|---|---|---|---|
+| single-key | 0.051/0.119 | 0.055/0.128 | 0.047/0.050 | 0.047/0.051 |
+| mid-insert | 0.046/0.086 | 0.050/0.080 | 0.051/0.055 | 0.051/0.067 |
+| mid-backspace | 0.044/0.071 | 0.046/0.125 | 0.049/0.067 | 0.049/0.060 |
+| single-emoji | 0.054/0.098 | 0.062/0.089 | 0.047/0.069 | 0.047/0.064 |
+| ime | 2.884/3.742 | 3.252/3.780 | 1.039/1.081 | 1.036/1.049 |
+| multiline | 0.218/0.252 | 0.219/0.538 | 0.120/0.135 | 0.121/0.143 |
+| Ctrl-R (100k entries) | 1.307/1.399 | 1.311/1.472 | 0.941/1.116 | 0.954/1.196 |
+| command Tab 1 | 0.972/1.123 | 0.958/1.144 | 0.527/0.564 | 0.499/0.542 |
+| command Tab 2 | 0.080/0.107 | 0.074/0.098 | 0.058/0.089 | 0.054/0.079 |
+| clean-interactive | 3.318/7.031 | 3.220/3.625 | 0.522/0.562 | 0.524/0.573 |
+| configured-interactive | 3.088/3.586 | 3.017/3.213 | 1.302/1.342 | 1.302/1.341 |
+| login-interactive | 4.616/5.299 | 4.556/5.132 | 6.577/6.796 | 6.597/6.671 |
+| agent-c | 4.207/9.580 | 4.149/4.888 | 0.238/0.329 | 0.241/0.320 |
+| glob-utf8-mixed-40k | 84.313/117.853 | 84.068/102.991 | 23.822/24.176 | 23.846/24.687 |
+| bindings-1000-copy | 2.996/3.221 | 3.014/3.231 | 3.605/3.662 | 3.501/3.562 |
+| functions | 4.513/4.630 | 4.491/4.607 | 4.923/4.984 | 4.896/4.937 |
+| substitutions | 0.505/0.656 | 0.497/0.583 | 0.201/0.242 | 0.188/0.223 |
+| external | 19.169/25.687 | 19.070/24.997 | 4.658/5.108 | 4.645/4.839 |
+| pipeline | 22.460/32.940 | 22.424/28.843 | 6.863/7.412 | 6.857/7.140 |
+| redirect-stderr | 18.472/19.808 | 18.893/22.637 | 5.235/5.465 | 5.241/5.452 |
+
+| Completion, history and I/O | M1 b55dcac | M1 final | Linux b55dcac | Linux final |
+|---|---|---|---|---|
+| 10k words, second | 0.825/0.857 | 0.558/0.591 | 1.600/1.634 | 1.326/1.360 |
+| 10k words, warm | 0.015/0.020 | 0.015/0.021 | 0.035/0.066 | 0.040/0.068 |
+| 100k history, old, selected row visible | 0.529/0.627 | 0.509/0.576 | 0.142/0.174 | 0.144/0.182 |
+| 100k history, typeahead, selected row visible | 0.077/0.089 | 0.077/0.127 | 0.103/0.116 | 0.106/0.130 |
+| 32 short pipes | 53.924/61.636 | 53.085/58.064 | 13.568/13.940 | 13.576/14.037 |
+| early close | 5.888/7.296 | 5.844/7.036 | 0.885/0.932 | 0.876/0.920 |
+| 64 bytes dd | 5.826/6.965 | 5.832/7.203 | 0.867/0.894 | 0.860/0.902 |
+| 268435456 bytes dd | 67.633/168.731 | 71.832/189.634 | 61.719/63.475 | 62.285/63.343 |
+| nvm --no-use | 7.412/10.348 | 7.541/10.276 | 4.123/4.283 | 4.122/4.286 |
+
+## Reproduction and review
+
+Run the release-size suite with `previous=b55dcac` and a native runner. For an independent candidate, add `variants` with a space-separated list of `label=commit` pairs and `case` with `label=workload1,workload2`. Use `release-size-perf` for the full terminal, shell, nvm and I/O comparison. The isolated script comparisons used 21–101 interleaved samples. The final sweep used 35 or more. The complete link maps, SHA-256 digests, CPU model, sections, symbol tables and per-case results are in the artifacts. The experiment inputs are reachable from `bench/distribution-size-inputs`.
+
+```sh
+gh workflow run native-benchmarks.yml --ref main -f previous=b55dcac \
+  -f 'matrix={"runner":["ubuntu-24.04","macos-15"],"suite":["release-size-perf"]}'
+```
+
+An independent source review found two lost input boundaries. A partial bracketed-paste terminator at interrupt or timeout could consume or execute text at the next prompt. Alias expansion during compound lookahead could skip a following command whose meaning had just changed. Both fixes have tests through the public entry points, with checks on command status, parent state and actual bytes consumed. A large sourced group with a comment footer exposed an additional full-file reparse in the first fix. The corrected reader resumes at the physical end of the group, holds the unread footer through execution and preserves the shared descriptor offset. The independent release review checked 12 descriptor/boundary combinations and 26 alias/error/execution routes against GNU Bash 5.3.20. On the M1, seven rotating samples of 12 loads took 27.88 ms on b55dcac, 85.52 ms with the intermediate regression and 25.09 ms with the fix. The integration runs the repository Bash comparisons, PTY suite and four upstream yash POSIX shards against the previous release. [PR #62](https://github.com/sanohiro/tonari-shell/pull/62)
+
+The additional prefix-dispatch review compared 168 invocations before and after the change, including prefixed functions, POSIX mode, declarations, input builtins and state after scope exit. All matched. One pre-existing reference difference appears in six variants of the same example. With `x=outer; x=temp builtin eval 'x=inside'; echo "$x"`, both Tonari revisions print `outer`, while GNU Bash 3.2.57, 5.2.21 and 5.3.20 print `inside`. Each exits 0 with empty stderr. Direct `eval` and `command eval` print `outer` in both Tonari and GNU Bash. This audit preserves the previously shipped scope behavior.
+
+The final tables use a physical Apple M1 with GNU Bash 5.3.20 and a native Intel Xeon 6975P-C with system GNU Bash 5.2.21. Some isolated Linux trials used an AMD EPYC 9V74 or another Xeon. The final sweep represents one Linux runner. Cold boot immediately after an OS restart was not measured. PTY and I/O p95 values remain sensitive to scheduling. The compatibility evidence covers the repository fixtures and the state each case observes.
+
+## Shared code after the first integration
+
+These isolated results use 71de4fe as their starting point unless the row identifies another parent. Sizes are differences from that revision within the same hosted native run. The M1 and hosted Apple linkers can cross different alignment boundaries. Whole-file numbers for the physical M1 are in the distribution table above. Each trial has its own build directory and map. A local trial that reused a Cargo target directory yielded an identical hash for two different sources. We discarded it and rebuilt from a clean target before timing.
+
+| Change | Mac Δ __text | Mac Δ file | Linux Δ .text | Linux Δ file | Decision | Evidence |
+|---|---|---|---|---|---|---|
+| Ordered prompt escape offsets | -7,040 | -16,528 | -11,984 | -11,968 | Adopted | [prompt-offset](https://github.com/sanohiro/tonari-shell/actions/runs/46239855058) |
+| Associative arithmetic scanner | -1,024 | +0 | -1,472 | -1,568 | Adopted | [arith-valid](https://github.com/sanohiro/tonari-shell/actions/runs/46240417321) |
+| First filename completion and ignored fallback, single visit | -5,184 | +0 | -7,696 | -7,680 | Adopted | [filename-complete](https://github.com/sanohiro/tonari-shell/actions/runs/46240099505) |
+| Longest matching history prefix | -3,584 | +0 | -4,560 | -4,544 | Adopted | [history-refinement](https://github.com/sanohiro/tonari-shell/actions/runs/46240099505) |
+| History and completion picker page | -896 | +0 | -3,104 | -3,104 | Adopted | [picker-frames](https://github.com/sanohiro/tonari-shell/actions/runs/46240264025) |
+| Reuse command substitution shape and input redirection | -256 | -16 | -144 | -128 | Adopted | [plain-once](https://github.com/sanohiro/tonari-shell/actions/runs/46240701487) |
+| Plan command substitution before execution | +448 | +0 | +1,328 | +1,344 | Declined | [captured-plan](https://github.com/sanohiro/tonari-shell/actions/runs/46239849296) |
+| Shared execution for helpers and ordinary captures | +768 | +0 | +1,232 | +1,248 | Declined | [capture-body](https://github.com/sanohiro/tonari-shell/actions/runs/46240099505) |
+| Shared helper argument classifier | +320 | +0 | +864 | +864 | Declined | [capture-all](https://github.com/sanohiro/tonari-shell/actions/runs/46240204153) |
+| Also share helper scalar classification | +0 | +0 | +288 | +288 | Declined | [capture-final2](https://github.com/sanohiro/tonari-shell/actions/runs/46240264025) |
+| Route traps and queries through that classifier | -64 | +0 | +144 | +160 | Declined | [capture-forkscan](https://github.com/sanohiro/tonari-shell/actions/runs/46240518497) |
+| Build child environment by inserting individual keys | -7,168 | -16,528 | -9,792 | -9,792 | Declined | [environment-map](https://github.com/sanohiro/tonari-shell/actions/runs/46239855058) |
+| Common short cursor formatting | +1,088 | +0 | +1,904 | +1,920 | Declined | [cursor-writer](https://github.com/sanohiro/tonari-shell/actions/runs/46241919032) |
+| Outline absolute column positioning | -128 | +0 | -720 | -704 | Declined | [cursor-column](https://github.com/sanohiro/tonari-shell/actions/runs/46241919032) |
+| Resume a sourced group after a shared seek (from 93cb7bd) | +704 | +0 | -16 | +0 | Adopted | [resume-fd](https://github.com/sanohiro/tonari-shell/actions/runs/46241539843) |
+| Bound speculative folded comparison (from 93cb7bd) | +384 | +0 | +176 | +192 | Adopted | [fold-ready](https://github.com/sanohiro/tonari-shell/actions/runs/46242095521) |
+| Continue a quoted directory (initial correction, from 93cb7bd) | +384 | +0 | +448 | +448 | Adopted | [quote-ready](https://github.com/sanohiro/tonari-shell/actions/runs/46242095521) |
+| Share the stable environment bulk build (from 9679c7d) | -6,336 | +0 | -10,096 | -10,080 | Adopted | [bulk-share](https://github.com/sanohiro/tonari-shell/actions/runs/46243017295) |
+| Bound speculative work on long ignored names (from 4608a76) | +0 | +0 | +64 | +64 | Adopted | [prefix-bounded](https://github.com/sanohiro/tonari-shell/actions/runs/46243429446) |
+
+The prompt scanner emits offsets in order. Reusing this order removes a map build and its stable sort. On physical M1, 64 nested escapes took 11.052 → 9.192 ms. On Linux the started fixture took 5.141 ms, compared with 2.062 ms for GNU Bash 5.2.21. The arithmetic scanner had two implementations that differed only in how they reached the same session. In a 20,000-iteration M1 control, shell CPU was 63 ms before and after, including associative and stored nameref operands.
+
+With 10,000 ignored filenames, Tab to the settled draft on the M1 went from 9.905/19.521 to 5.366/7.702 ms (median/p95, 41 trials). On Linux it went from 3.762/3.799 to 2.231/2.262 ms. When one preferred file existed under a different prefix, the Linux medians were 1.643 and 1.669 ms. The initial isolated PTY comparisons use the same-run current build as their 71de4fe control. The final workflow honors the selected previous revision for per-variant PTYs as well as scripts.
+
+History refinement now probes UTF-8 boundaries directly without allocating an offset per scalar. Every possible lower bound and success boundary in a mixed-width query, including cancellation, is covered. The single picker renderer also reuses the width calculated during clipping. In 101 M1 trials, p95 for the complete mixed-width picker screen and caret was 0.363 and 0.386 ms for two identical base binaries and 0.385 ms for the candidate. Long, matching, missing and canceled queries all restored the expected screen. Cursor-formatting alternatives grew M1 text by 1,088 bytes or grew the distributed file by 16 bytes.
+
+The narrower capture shares the result of determining whether there is one plain command across trap listing, command lookup, function helpers and LINENO handling. It also passes the input-only result to a forked child. In 14 paired M1 samples, the ratio of elapsed time for 24,000 direct echoes was 0.942 (bootstrap 95% interval 0.911–0.990). For 3,600 redirected helpers it was 1.045 (0.976–1.181), with a CPU ratio of 1.008. Building and executing a general shared plan instead grew Linux text, and increased redirected-helper wall time by 8% in the M1 repeat. Insertion into a map for each exported variable made child-environment setup smaller, but when 4,096 exports changed across 40 launches M1 shell CPU rose from 69 to 79 ms (paired +10.3%). We kept the bulk build.
+
+The large-group reader now differentiates an already-buffered footer from bytes appended during execution. An independent reviewer checked 18 combinations of a shared seek (to zero, inside the group, or beyond EOF), footer termination and file growth. On Darwin both the returned FD position and command count match the previous distribution. GNU Bash can finish from its original source snapshot, while Tonari also runs newly appended commands exactly once. Tests cover both observable results.
+
+In a directory with 10,000 ignored names sharing a long prefix, looking for the eventual preferred match made the first one-pass folded implementation slower. The final scanner ignores an unchanged byte prefix and delays expensive equivalent-but-differently-spelled comparisons until the directory really has no preferred hit. Across 24 M1 trials the late mixed-case candidate went from 5.137 ms before the change to 6.310 ms in the intermediate version and 5.263 ms in the bounded version (p95 8.490 and 6.840 ms for old/final). All-ignored equal-spelling matches took 8.908 → 4.564 ms. The 768 draft comparisons exercised directories, symlinks, force settings, case preservation, accents and ZWJ emoji.
+
+A slash in a registered completion can be argument data or a real directory separator. The final implementation distinguishes both during Tab and picker acceptance. The public PTY matrix checked 24 argument boundaries in each shell plus four Tonari picker cases. A separator already present after a closing quote is reused. For that case GNU Bash 5.3.20 inserts a second slash. Two alternatives to the quoted-name loop passed output tests but added 512 and 128 M1 text bytes without a repeatable latency gain. For the latter, a reversed 90-sample trial gave identical median times for the original and the proposed loop: 0.092 ms (plain) and 0.055 ms (space); plain-directory p95 was 0.133 versus 0.156 ms.
+
+Child environment construction and export listings now share the stable bulk build while retaining duplicate-key precedence and the child environment cache. In 21 native AMD runs with 4,096 exports and a changing prefix assignment across 18 launches, the already-started median/p95 was 57.208/59.514 ms before and 56.907/58.630 ms with the shared constructor. Hosted Mac timings and the unchanged within-block reference both shifted, so the lower hosted Mac absolute median does not establish a speedup. The saved machine code on both platforms and the stable Linux timings distinguish this change from inserting keys individually.
+
+A further native comparison exposed a cost for a late preferred filename even when the ignored spellings had identical case. On AMD EPYC 7763, the base/unbounded/bounded medians were 6.226/6.834/6.297 ms. If all long-prefix names were ignored, the same three versions took 15.185/6.859/12.894 ms. With ordinary short ignored prefixes they took 8.288/4.279/4.162 ms. The threshold is 32 additional common bytes. The bounded approach keeps the late-match response near the original distribution and still improves both all-ignored cases. On M1, the same long all-ignored case took 12.789/5.397/10.559 ms in 31 trials.
+
+The independent review also found that a running reverse search could accept a deleted command after a trap changed history. Ordinary edits use a row revision check. When a row can have disappeared, the search revalidates the selected command against live memory and journal rows, yielding to pending input. An append preserves a manually chosen occurrence immediately, including the older of two identical commands; the next navigation accounts for newly appended matches. Metadata-only writes preserve the display. Six mutation and paste scenarios, chronological continuation, bounded eviction, Ctrl-S and a trap during a split key binding exercise these paths. With a 100,000-row history, always searching for the displayed command after a signal increased M1 signal-to-accept p95 from 0.129 to 1.789 ms. Deferring the rank update on append measured 0.195 ms versus 0.189 ms in its paired baseline, with the same accepted command. These are 41 interleaved samples each. Run `python3 tools/bench_history_fields.py BEFORE AFTER --entries 100000 --changed-selection --runs 41` to reproduce.
+
+The live-history control starts with exactly 100,000 entries, selects the older of two matches, appends a different command through a trap, then checks the accepted draft. Across 41 interleaved trials, median/p95 from the append through acceptance were 0.175/0.205 → 0.172/0.200 ms on hosted macOS arm64 and 0.204/0.269 → 0.221/0.275 ms on Linux x86-64. [Native control](https://github.com/sanohiro/tonari-shell/actions/runs/46245821290)
+
+### Remaining large implementations
+
+In the M1 map of 71de4fe, the lexer scan, word resolver and parameter-modifier evaluator occupy 26,592, 20,820 and 13,856 text bytes respectively (20,520, 14,700 and 9,152 in the historical build). Each has one linked implementation. Their major switches implement distinct observable shell syntax and expansion rules. The scanner, subscript reader, command substitutions and matching paths were exercised. A wholesale replacement of these three implementations, all editor command handling, and an AST arena were not prototyped. Their remaining savings and performance cost are unknown.
+
+### Repeated input and startup measurements on M1
+
+Measurements rotated two baseline runs of the byte-identical b55dcac executable and one run of the final distribution. Values are median/p95 in ms. The PTY observer waits until the intended screen contents and cursor position are visible. The screen tests have 121 samples per executable, history and Tab have 81, and the first prompt has 101. The two base columns show variation on the same executable.
+
+| Workload | b55dcac A | b55dcac B | Final |
+|---|---|---|---|
+| One emoji | 0.066/0.099 | 0.066/0.090 | 0.072/0.162 |
+| Japanese IME commit | 4.380/5.334 | 4.387/5.332 | 4.370/5.319 |
+| Insert in the middle | 0.059/0.142 | 0.059/0.139 | 0.066/0.143 |
+| Delete in the middle | 0.048/0.108 | 0.050/0.103 | 0.048/0.117 |
+| Multiline paste | 0.505/0.610 | 0.504/0.614 | 0.511/0.560 |
+| Picker match | 0.418/0.536 | 0.418/0.528 | 0.422/0.502 |
+| Ctrl-R (100k entries) | 1.547/2.510 | 1.585/3.458 | 1.544/3.177 |
+| Miss (100k entries, through Enter) | 1.421/2.826 | 1.382/2.188 | 1.330/2.123 |
+| Tab (10k files) | 4.136/5.450 | 4.128/5.000 | 4.195/5.042 |
+| clean-interactive | 4.217/7.328 | 4.185/7.618 | 4.036/6.704 |
+| configured-interactive | 4.035/9.042 | 4.141/8.111 | 4.085/8.524 |
+
+All 40,000 expanded arguments matched the Bash reference in order. Across 96 balanced trials per binary, median/p95 were 148.137/243.807 ms for b55dcac and 149.517/284.211 ms for the final executable. The paired median time ratio was 1.0264, with a bootstrap 95% interval of 0.9524–1.0532.
+
+The same 121-run screen control on native Linux x86-64 produced the following complete-display times.
+
+| Linux workload | b55dcac A | b55dcac B | Final |
+|---|---|---|---|
+| One emoji | 0.048/0.059 | 0.047/0.058 | 0.048/0.064 |
+| Japanese IME commit | 1.034/1.054 | 1.036/1.071 | 1.035/1.061 |
+| Insert in the middle | 0.050/0.078 | 0.050/0.070 | 0.050/0.069 |
+| Delete in the middle | 0.048/0.067 | 0.048/0.069 | 0.048/0.068 |
+| Multiline paste | 0.121/0.139 | 0.121/0.140 | 0.121/0.151 |
+| Picker match | 0.081/0.096 | 0.081/0.095 | 0.082/0.095 |
+
+On M1, inserting one emoji in a newly opened PTY took 0.066 ms at the median on both baseline controls and 0.072 ms on the final build. Its p95 increased in the 121-sample run and decreased in the 35-sample run. We also kept three shells open, placed the caret between `abc` and `TAIL`, and alternated insertion of 😀 with a verified backspace. Over 300 insertions per executable, median/p95 were 0.0875/0.4113 and 0.0906/0.2899 ms for the two baseline controls and 0.0866/0.3312 ms for the final build. The median difference is specific to the measured fresh-terminal setup.
+
+The first M1 transfer of 256 MiB through `dd | dd` showed higher median and p95 in the final column. In a separate rotating 61-run check with two identical starting binaries, the baseline controls took 107.012/197.751 and 104.740/196.607 ms and the final executable took 104.394/187.641 ms. Each trial verified the transferred byte count and both pipeline statuses.
+
+The 81-run M1 repeat of the started-shell stderr redirection workload gave median/p95 of 41.415/69.567 and 39.265/55.878 ms for the two baseline controls and 39.216/52.530 ms for the integrated release.
