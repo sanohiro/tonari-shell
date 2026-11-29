@@ -46,9 +46,17 @@ In a command substitution, an initial read of a prefixed `_` or `PIPESTATUS` see
 
 コマンド置換の先頭で `_` と `PIPESTATUS` を読むと一時値が見える。新しい一時変数の名前は、呼び出した関数や明示的な代入後の名前一覧に現れる。GNU Bash 5.3.20 は置換内の最初の単純コマンドを実行した後に一時変数を失うことがある。Tonari は同じ置換の後続コマンドでも一時値を保持する。[Regression tests](../tests/shell.py)
 
+A substituted command initially searches a temporary PATH even when the caller has a hash entry for the same name. Explicit `hash -t` can inspect the old entry. After the first simple command with a direct temporary PATH finishes, the substitution clears those entries and can use subsequent `hash -p` registrations. For example, `PATH=/bin x=$(:; hash -p /usr/bin/true demo; demo; echo $?) /usr/bin/printenv x` prints 0. A shell function called first holds the temporary PATH until it returns.
+
+一時 PATH を伴うコマンド置換では、先頭コマンドの検索先と既存ハッシュの照会を区別する。直接指定した PATH は最初の単純コマンドが終了すると古いハッシュを消去し、その後の `hash -p` で登録した名前を実行できる。先頭が関数なら、関数が戻るまで一時 PATH が有効になる。[Lookup tests](../tests/shell.py)
+
 When an operand makes the caller's variable readonly, a later `export` can add the export attribute to that binding. Its value and array elements survive. For `a=temp w=${| readonly a=locked; } declare -x a`, GNU Bash 5.3.20 diagnoses the readonly assignment and prints `temp` on a subsequent read. Tonari retains `locked` with the readonly and export attributes. This preserves the protection installed by the caller.
 
 右辺の実行中に読み取り専用になった変数へ `declare -x` すると、Tonari は元の値と配列要素を保ったままエクスポート属性を付ける。GNU Bash 5.3.20 は診断を出した後で一時値を残すことがある。
+
+Attribute promotion preserves the caller's other array elements. Tonari evaluates an integer conversion once, so `n=2; declare -ai a=(3 5); a='a[1]+=n++' declare -x a; echo "$a:${a[1]}:$n"` prints `7:7:3`. GNU Bash 5.3.20 evaluates again during promotion and prints `5:5:4`. The once-only evaluation preserves sibling writes and increments the counter once. When case attributes overlap, Tonari stores the effective conversion, with capitalize, uppercase and lowercase in descending precedence. GNU can display multiple flags. An existing function-local variable made readonly during expansion retains its protected value under `declare -x` in Tonari. A fresh local can still shadow the readonly variable in an enclosing scope.
+
+整数配列の属性を引き継ぐ場合、Tonari は変換式を一度評価し、他の要素への書き込みも保存する。上の例でカウンターは 3 になる。GNU Bash 5.3.20 は再評価して 4 にする。大文字・小文字の属性が重複した場合、Tonari は有効な変換を一つ記録する。既存の関数ローカル変数が展開中に読み取り専用になった場合も、値と保護を維持したままエクスポート属性を付ける。[Promotion tests](../tests/shell.py)
 
 A quoted declaration operand can defer its subscript arithmetic until the builtin runs. After `a=1; a=5 declare 'b[a++]=x'`, Tonari and GNU Bash 5.3.20 set `b[5]=x`. Tonari restores the caller's `a=1`; GNU leaves `a=6`. The same command-local arithmetic rule applies to temporary assignments introduced by `set -k`.
 

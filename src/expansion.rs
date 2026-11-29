@@ -254,10 +254,13 @@ pub(crate) fn prefix_setting(
             } else {
                 PrefixIfs::Caller
             };
-        } else if shell_command {
+            return;
+        }
+        if shell_command {
             session.hashes.clear();
         }
-    } else if session.is_nameref("IFS")
+    }
+    if session.is_nameref("IFS")
         && session.reference_name("IFS").is_ok_and(|target| {
             crate::session::array::subscript(&target).map_or(target.as_ref(), |(base, _)| base)
                 == key

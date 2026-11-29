@@ -89,6 +89,18 @@ fn run_statements<'a>(
         // Bash decides whether ERR applies before executing the simple command.
         // A function can install the first handler while that command runs.
         let error_trapped = reports_failure && !tested && session.traps.error_handler();
+        // Leave a function's prefix in effect until that invocation returns.
+        // Compound syntax enters its first simple command in the nested list.
+        let path = if session.pending_path.is_some()
+            && match &statement.command {
+                Command::Pipeline(stages) => stages.len() != 1 || stages[0].compound.is_none(),
+                Command::LiteralAssignment(..) | Command::Scalar(_) => true,
+                _ => false,
+            } {
+            session.pending_path.take()
+        } else {
+            None
+        };
         let flow = if let Some(flow) = literal.and_then(|cmd| cmd.run_literal(session, status)) {
             single_status(session, &flow);
             flow
@@ -106,6 +118,9 @@ fn run_statements<'a>(
                     && session.traps.can_replace_shell(),
             )
         };
+        if let Some(path) = path {
+            session.finish_substitution_path(*path);
+        }
         session.tested_depth -= u32::from(tested);
         if session.traps.active()
             && crate::traps::terminating_signal().is_some()
@@ -927,7 +942,14 @@ pub fn call_function(
     status: u8,
     replace_last: bool,
 ) -> Flow {
-    call_with_bindings(session, argv, status, replace_last, &mut Default::default())
+    call_with_bindings(
+        session,
+        argv,
+        status,
+        replace_last,
+        &mut Default::default(),
+        false,
+    )
 }
 
 pub(crate) fn call_with_bindings(
@@ -936,6 +958,7 @@ pub(crate) fn call_with_bindings(
     status: u8,
     replace_last: bool,
     bindings: &mut crate::session::Bindings,
+    redirect_word: bool,
 ) -> Flow {
     let mut arguments = argv.into_iter();
     let name = arguments.next().expect("function name");
@@ -952,6 +975,23 @@ pub(crate) fn call_with_bindings(
         diagnostic!("{name}: command not found");
         return Flow::Continue(127);
     };
+    // A function executes with its bound IFS when a redirection on the call
+    // or definition expands a word. Restore the enclosing separator when
+    // the body leaves the bound value intact.
+    let enclosing_ifs = session
+        .prefix_ifs
+        .take_if(|_| {
+            if redirect_word {
+                return true;
+            }
+            let [statement] = function.definition.body.statements() else {
+                return false;
+            };
+            statement.single_stage().is_some_and(|stage| {
+                stage.compound.is_some() && crate::execute::expands_read_redirect(&stage.redirects)
+            })
+        })
+        .map(|ifs| (ifs, session.ifs().into_owned()));
     let traced = session.traced_functions.contains(&name);
     let callsite = session.current_command.clone();
     let caller_signal_line = session.signal_line;
@@ -1014,6 +1054,11 @@ pub(crate) fn call_with_bindings(
         session.debug_args.pop();
     }
     session.leave_function();
+    if let Some((caller, before)) = enclosing_ifs
+        && session.ifs() == before
+    {
+        session.prefix_ifs = Some(caller);
+    }
     session.loop_depth = outer_loop;
     if matches!(flow, Flow::Continue(1..) | Flow::Return(1..))
         && session.traps.error_handler()

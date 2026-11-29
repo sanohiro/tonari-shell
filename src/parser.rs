@@ -1958,7 +1958,12 @@ impl Reader {
                         Some("declare" | "local" | "typeset" | "export" | "readonly")
                     ) {
                         let location = self.location(self.position() - 1);
-                        let source = location.text();
+                        // An unquoted literal already excludes physical line continuations.
+                        // Quoted and expanded options retain their source spelling here.
+                        let source = word
+                            .as_literal()
+                            .filter(|_| !protected)
+                            .unwrap_or_else(|| location.text());
                         if cmd.words.len() == 1 + leading_options
                             && source.len() > 1
                             && source != "--"

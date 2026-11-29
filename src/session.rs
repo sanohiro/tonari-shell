@@ -59,7 +59,9 @@ impl CharacterLocale {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+// When a prefix promotion combines case attributes, Bash gives capitalize
+// priority over uppercase, then lowercase.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum LetterCase {
     Lower,
     Upper,
@@ -165,6 +167,7 @@ struct Variable {
     declared: bool,
     // A new prefix name enters parameter-name expansion inside a called function.
     name_depth: u32,
+    substitution_path_binding: bool,
     value: Option<String>,
     char_count: std::cell::Cell<u32>,
     exported: bool,
@@ -190,6 +193,7 @@ impl Variable {
     fn mark_declared(&mut self) {
         self.declared = true;
         self.name_depth = 0;
+        self.substitution_path_binding = false;
     }
 
     fn scalar_mut(&mut self) -> &mut Option<String> {
@@ -486,6 +490,7 @@ pub struct Session {
     pub traps: crate::traps::Traps,
     pub hashes: crate::execute::hash::Table,
     pub(crate) substitution_path: bool,
+    pub(crate) pending_path: Option<Box<SubstitutionPath>>,
     pub last_background: Option<libc::pid_t>,
     pub arg0: String,
     pub(crate) last_argument: Option<String>,
@@ -514,6 +519,12 @@ pub struct Session {
     pub readonly_functions: std::collections::BTreeSet<String>,
     pub(crate) functions: functions::FunctionTable,
     locals: Vec<Bindings>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SubstitutionPath {
+    name: String,
+    previous: Option<Variable>,
 }
 
 #[derive(Clone, Default)]
@@ -2006,15 +2017,30 @@ impl Session {
         run: impl FnOnce(&mut Self) -> T,
     ) -> T {
         let Some(saved) = saved else { return run(self) };
-        let changes_path = saved.variables.contains_key("PATH")
-            || self.is_nameref("PATH")
-                && self
-                    .scalar_reference_target("PATH")
-                    .is_some_and(|name| saved.variables.contains_key(name));
-        // A temporary PATH bypasses the caller's hash for execution. Explicit
-        // inspection (hash -t, command -v, BASH_CMDS) still sees the table.
+        let path_name = if saved.variables.contains_key("PATH") {
+            Some("PATH")
+        } else if self.is_nameref("PATH") {
+            self.scalar_reference_target("PATH")
+                .filter(|n| saved.variables.contains_key(*n))
+        } else {
+            None
+        };
+        // Keep inherited entries inspectable while the first simple command
+        // searches the temporary PATH. A nested function is one such command.
+        let pending = path_name.map(|name| {
+            Box::new(SubstitutionPath {
+                name: name.into(),
+                previous: saved.variables[name].clone(),
+            })
+        });
         let parent_path = self.substitution_path;
-        self.substitution_path |= changes_path;
+        let parent_pending = pending.map(|path| {
+            self.substitution_path = true;
+            if let Some(var) = self.variables.get_mut(&path.name) {
+                var.substitution_path_binding = true;
+            }
+            self.pending_path.replace(path)
+        });
         let parent_argument = saved.variables.contains_key("_").then(|| {
             let staged = self.get("_");
             std::mem::replace(&mut self.last_argument, staged)
@@ -2038,7 +2064,11 @@ impl Session {
             if let Some(var) = self.variables.get_mut(name) {
                 var.origin = BindingOrigin::ExpandingPrefix;
                 var.name_depth = 0;
+                var.substitution_path_binding = false;
             }
+        }
+        if let Some(pending) = parent_pending {
+            self.pending_path = pending;
         }
         self.substitution_path = parent_path;
         self.pipe_status.substitution_prefix = parent_status;
@@ -2046,6 +2076,20 @@ impl Session {
             self.last_argument = arg;
         }
         result
+    }
+
+    pub(crate) fn finish_substitution_path(&mut self, path: SubstitutionPath) {
+        self.substitution_path = false;
+        if path.name == "PATH" {
+            self.hashes.clear();
+        }
+        if self
+            .variables
+            .get(&path.name)
+            .is_none_or(|v| !v.declared || v.substitution_path_binding)
+        {
+            self.restore_binding(path.name, path.previous);
+        }
     }
 
     pub(crate) fn exchange_prefix(&mut self, saved: &mut Bindings) {

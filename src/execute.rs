@@ -290,7 +290,7 @@ fn plain_here_parts(mut text: &str, mut part: impl FnMut(&str, Option<&str>) -> 
 
 // Expanding a pathname or here input establishes the command's bound IFS
 // for read. A quoted here-document and a literal fd operation expand no word.
-fn expands_read_redirect(redirects: &[Redirect<Word>]) -> bool {
+pub(crate) fn expands_read_redirect(redirects: &[Redirect<Word>]) -> bool {
     redirects.iter().any(|r| match r.target {
         Target::HereDoc { expand } => expand && r.word.as_literal() != Some(""),
         Target::Duplicate | Target::MoveWord => r.spelling.is_some(),

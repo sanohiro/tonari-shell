@@ -702,6 +702,7 @@ fn capture_simple(
 ) -> Option<Result<(String, u8), &'static str>> {
     use crate::word::Word;
     if body.is_empty()
+        || body.len() > 1 && session.pending_path.is_some()
         || session.traps.catches(libc::SIGCHLD)
         || session.xtrace
         || session.functrace && session.traps.debug_handler()

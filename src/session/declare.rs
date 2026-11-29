@@ -305,10 +305,12 @@ impl Options {
                 diagnostic!("{command}: -a: invalid option");
                 return Err(());
             }
-            if attribute {
-                flags.associative = false;
-            } else {
+            if initializing {
                 flags.array = false;
+            } else if !operands.is_empty() {
+                // Attribute builtins prefer indexed arrays when assigning an operand.
+                // Without operands both requested filters apply to the listing.
+                flags.associative = false;
             }
         }
         Ok((flags, operands))
@@ -595,6 +597,9 @@ impl Session {
             remaining
         };
         if flags.functions {
+            if attribute && operands.is_empty() && (flags.array || flags.associative) {
+                return crate::Flow::Continue(0);
+            }
             return declare_functions(self, command, operands, &flags, readonly);
         }
         if operands.is_empty() || flags.print && !attribute {
@@ -1016,7 +1021,12 @@ impl Session {
                 self.store_variable(name, var, flags.global);
             }
             if (flags.readonly == Some(true) || flags.exported == Some(true))
-                && (attribute || scope_index.is_none())
+                && (attribute
+                    || scope_index.is_none()
+                    || bindings
+                        .variables
+                        .get(name)
+                        .is_some_and(|saved| saved.as_ref().is_some_and(|caller| caller.readonly)))
             {
                 match self.promote_prefix_attribute(name, bindings, !attribute) {
                     Ok(false) if value.is_some() => status = 1,
@@ -1077,24 +1087,55 @@ impl Session {
         else {
             return Ok(true);
         };
-        let value = prefix.value.as_deref().unwrap_or("");
-        if declaration && outer.integer {
-            // declare binds outside the temporary environment; its arithmetic
-            // can read the caller's other elements.
-            self.variables.insert(name.into(), outer.clone());
-        }
-        if let Err(error) = assign_value(self, &mut outer, name, None, value, false, false) {
-            // The conversion did not commit. Leave the saved array and its
-            // attributes visible to error handling and the next command.
+        let mut promoted = outer.clone();
+        let integer = outer.integer || prefix.integer;
+        let raw = prefix.value.as_deref().unwrap_or("");
+        let converted;
+        let value = if integer {
+            if declaration {
+                // declare evaluates against the caller's array. export/readonly
+                // still see the temporary scalar until promotion is complete.
+                self.variables.insert(name.into(), outer.clone());
+            } else if let Some(temp) = self.variables.get_mut(name) {
+                temp.readonly = false;
+            }
+            converted = match self.integer_value(None, raw, false) {
+                Ok(number) => number,
+                Err(error) => {
+                    self.store_variable(name, outer, false);
+                    return Err(crate::expansion::Error::discard(error).in_expression(raw));
+                }
+            };
+            let active = self.variables.get(name).and_then(|v| v.elements.as_ref());
+            if declaration {
+                promoted.elements = active.cloned();
+            } else if let Some(writes) = active {
+                // Arithmetic can turn the temporary scalar into an indexed
+                // array. Keep its sibling writes alongside untouched caller keys.
+                let elements = promoted.make_array();
+                for (index, value) in writes.iter() {
+                    if index != 0 {
+                        elements.insert(index, value.to_owned());
+                    }
+                }
+            }
+            converted.as_str()
+        } else {
+            raw
+        };
+        // The integer operand has already run; the final store still applies
+        // case conversion and the normal element-zero behavior of live arrays.
+        promoted.integer = false;
+        promoted.letter_case = outer.letter_case.max(prefix.letter_case);
+        if let Err(error) = assign_value(self, &mut promoted, name, None, value, false, false) {
             self.store_variable(name, outer, false);
             return Err(error);
         }
-        outer.exported |= prefix.exported;
-        outer.readonly |= prefix.readonly;
-        outer.integer |= prefix.integer;
-        outer.traced |= prefix.traced;
-        outer.letter_case = prefix.letter_case.or(outer.letter_case);
-        self.store_declaration(name, outer, false);
+        promoted.exported |= prefix.exported;
+        promoted.readonly |= prefix.readonly;
+        promoted.integer = integer;
+        promoted.traced |= prefix.traced;
+        self.store_declaration(name, promoted, false);
         Ok(true)
     }
 

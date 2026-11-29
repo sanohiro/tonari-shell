@@ -363,6 +363,7 @@ pub(super) fn eval_builtin(
                 last_status,
                 replace,
                 &mut bindings,
+                cmd.read_redirect_word,
             )
         }
         Builtin::Trap => Flow::Continue(session.traps.builtin(
@@ -915,11 +916,13 @@ pub(super) fn run_builtin(
         && cmd.assignments.is_empty()
         && session.substitutions.scope() == 0
     {
-        return Ok(crate::call_function(
+        return Ok(crate::eval::call_with_bindings(
             session,
             std::mem::take(&mut cmd.words),
             last_status,
             true,
+            &mut Default::default(),
+            cmd.read_redirect_word,
         ));
     }
     if cmd.redirects.is_empty() {
