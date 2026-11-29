@@ -674,7 +674,11 @@ pub fn at(
                 .flatten()
         });
         if matches.is_some() || !generated.fallback || generated.filenames_fallback {
-            let (common, choices) = matches?;
+            let (mut common, choices) = matches?;
+            if common.unique && generated.unmarked.as_slice() == [0] {
+                common.text.push('/');
+                common.unmark_dirs = true;
+            }
             let mut completion = context.completion(
                 callback.start,
                 common,
@@ -1065,12 +1069,13 @@ impl Context<'_> {
             existing_slash: suffix[existing_quote..].starts_with('/'),
         };
         let mut unmarked = Vec::new();
-        let mut replacement =
-            quoting.spell(&common.text, common.unique, append_space && common.unique);
+        let (replacement, consumed) = quoting.spell(
+            &common.text,
+            common.unique,
+            append_space && common.unique,
+            common.unique && common.unmark_dirs && common.text.ends_with('/'),
+        );
         if common.unmark_dirs {
-            if common.unique && replacement.ends_with('/') {
-                replacement.pop();
-            }
             // Keep the directory bit for picker insertion after removing its display mark.
             for (i, name) in choices.iter_mut().enumerate() {
                 if name.ends_with('/') {
@@ -1079,15 +1084,9 @@ impl Context<'_> {
                 }
             }
         }
-        let end = self.cursor
-            + if common.unique && common.text.ends_with('/') {
-                existing_quote
-            } else {
-                0
-            };
         Completion {
             start,
-            end,
+            end: self.cursor + consumed,
             replacement,
             choices,
             quoting,
@@ -1099,19 +1098,11 @@ impl Context<'_> {
 
 impl Completion {
     pub fn select(&self, index: usize, cursor: usize) -> (String, usize) {
-        let consumed = if self.choices[index].ends_with('/') {
-            self.quoting.existing_quote
-        } else {
-            0
-        };
-        (
-            self.quoting.spell(
-                &self.choices[index],
-                true,
-                self.append_space && self.unmarked.binary_search(&index).is_err(),
-            ),
-            cursor + consumed,
-        )
+        let unmarked = self.unmarked.binary_search(&index).is_ok();
+        let (word, consumed) =
+            self.quoting
+                .spell(&self.choices[index], true, self.append_space, unmarked);
+        (word, cursor + consumed)
     }
 }
 
@@ -1126,7 +1117,14 @@ struct ChoiceQuoting {
 }
 
 impl ChoiceQuoting {
-    fn spell(&self, common: &str, unique: bool, append_space: bool) -> String {
+    fn spell(
+        &self,
+        common: &str,
+        unique: bool,
+        append_space: bool,
+        unmarked: bool,
+    ) -> (String, usize) {
+        let directory = unmarked || unique && common.ends_with('/');
         // Keep the suffix in its original quote context when inserting at point.
         if let Some(q) = self.continued {
             let (source, literal) = common.split_at(self.source_prefix);
@@ -1138,10 +1136,8 @@ impl ChoiceQuoting {
                 replacement.push_str(source);
                 replacement.push(q);
             }
-            let directory = unique && literal.ends_with('/');
-            let close = unique && (self.close_quote || directory);
             let literal = if directory {
-                &literal[..literal.len() - 1]
+                literal.strip_suffix('/').unwrap_or(literal)
             } else {
                 literal
             };
@@ -1155,17 +1151,32 @@ impl ChoiceQuoting {
                     replacement.push(c);
                 }
             }
+            // Readline closes a directory's quote only when it had to quote the name.
+            let close = unique
+                && if directory {
+                    !self.noquote
+                        && literal
+                            .bytes()
+                            .any(|b| b" \t\n\\\"'@<>=;|&()#$`?*[!:{~".contains(&b))
+                } else {
+                    self.close_quote
+                };
             if close {
                 replacement.push(q);
             }
+            let consumed = if directory && close {
+                self.existing_quote
+            } else {
+                0
+            };
             if directory {
-                if !self.existing_slash {
+                if !unmarked && (!self.existing_slash || self.existing_quote > consumed) {
                     replacement.push('/');
                 }
             } else if append_space && !common.ends_with('/') {
                 replacement.push(' ');
             }
-            return replacement;
+            return (replacement, consumed);
         }
         // Re-quote the complete word. A unique file followed by Enter must remain
         // a single literal argument even when it contains shell metacharacters.
@@ -1188,12 +1199,12 @@ impl ChoiceQuoting {
             }
             replacement.push(c);
         }
-        if unique && self.existing_slash && common.ends_with('/') {
+        if (unmarked || unique && self.existing_slash) && common.ends_with('/') {
             replacement.pop();
-        } else if append_space && !common.ends_with('/') {
+        } else if append_space && !directory && !common.ends_with('/') {
             replacement.push(' ');
         }
-        replacement
+        (replacement, 0)
     }
 }
 

@@ -233,6 +233,21 @@ def main():
             if args.ignored_fallback:
                 (bindir / "pass.tmp").touch()
                 (bindir / "pass.valid").touch()
+                late = {}
+                stem = "report-shared-customer-data-" + "shared-summary-" * 3
+                for folder in ("folded", "mixed"):
+                    directory = home / folder
+                    directory.mkdir()
+                    for i in range(args.files):
+                        prefix = stem.capitalize() if folder == "mixed" and i % 2 else stem
+                        (directory / f"{prefix}{i:05d}.bak").touch()
+                    # Choose a late preferred entry in the filesystem's own order.
+                    for i in range(32):
+                        (directory / f"report-zzzz-{i:02d}.keep").touch()
+                    eligible = [p for p in directory.iterdir() if p.suffix == ".keep"]
+                    late[folder] = eligible.pop().name
+                    for other in eligible:
+                        other.unlink()
             else:
                 (bindir / "zzneedleResolved").touch(mode=0o755)
             rc = home / "rc"
@@ -354,6 +369,12 @@ def main():
                     with terminal(shell, home, bindir, rc, prompt=PROMPT) as fd:
                         settled(fd, metrics, "all ignored", b": files/par", (b": files/part-0" if args.files == 10000 else b": files/part-"))
                         settled(fd, metrics, "one preferred", b": files/pas", b": files/pass.valid ")
+                        for folder, name in late.items():
+                            settled(fd, metrics, f"late preferred after {folder} ignored names",
+                                    f": {folder}/report".encode(), f": {folder}/{name} ".encode())
+                        common = stem + ("0" if args.files == 10000 else "")
+                        settled(fd, metrics, "all ignored mixed spellings", b": mixed/report-sh",
+                                f": mixed/{common}".encode())
                     continue
                 if args.review_completion:
                     review_completion(shell, home, bindir, rc, metrics)
