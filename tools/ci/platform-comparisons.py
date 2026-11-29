@@ -34,7 +34,8 @@ def replace(file, old, new):
 
 def build(label, change=lambda: None, **flags):
     subprocess.run(["git", "restore", "."], cwd=TREE, check=True)
-    shutil.copy2(ROOT / "tools/build-release.sh", TREE / "tools/build-release.sh")
+    for script in ("build-release.sh", "pgo-workload.sh"):
+        shutil.copy2(ROOT / "tools" / script, TREE / "tools" / script)
     change()
     # The historical manifest has its own release level. Hold it at the O2 control.
     env = dict(os.environ, CARGO_TARGET_DIR=str(TEMP / "build"), CARGO_PROFILE_RELEASE_OPT_LEVEL="2")

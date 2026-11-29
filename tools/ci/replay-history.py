@@ -36,7 +36,8 @@ for commit in revisions[shard::len(shards)]:
     folder = OUT / commit[:10]
     folder.mkdir()
     # Hold compiler, ISA and optimization flags constant across source revisions.
-    shutil.copy2(ROOT / "tools/build-release.sh", tree / "tools/build-release.sh")
+    for script in ("build-release.sh", "pgo-workload.sh"):
+        shutil.copy2(ROOT / "tools" / script, tree / "tools" / script)
     print("::group::" + commit, flush=True)
     with (folder / "build.log").open("w") as log:
         build = subprocess.run(["sh", "tools/build-release.sh"], cwd=tree, env=env,

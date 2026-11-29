@@ -33,6 +33,9 @@ build() {
   git -C "$source_dir" checkout --detach --force -q "$commit"
   if [[ $label == historical ]]; then
     git show "$baseline:tools/build-release.sh" > "$source_dir/tools/build-release.sh"
+    if git cat-file -e "$baseline:tools/pgo-workload.sh" 2>/dev/null; then
+      git show "$baseline:tools/pgo-workload.sh" > "$source_dir/tools/pgo-workload.sh"
+    fi
   fi
   rm -f "$TONARI_SIZE_MAP"
   # Separate target directories prevent Cargo from reusing a previous binary
