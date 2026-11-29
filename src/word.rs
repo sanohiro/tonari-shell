@@ -614,7 +614,9 @@ impl Word {
                     && (env.session.referenced_array_len(base) == Some(0)
                         || env.session.referenced_array_len(base).is_none()
                             && env.lookup(base).is_none()
-                            && env.lookup(&array_indexes_key(base)).is_none())
+                            && env
+                                .lookup(&array_indexes_key(base))
+                                .is_none_or(|indexes| indexes.is_empty()))
                 {
                     *part = Part::Elements {
                         values: Vec::new(),
@@ -712,7 +714,7 @@ impl Word {
                     );
                 }
                 Part::Substitution { body, quoted } => {
-                    *part = literal(env.capture(&body.resolve(env.session)?)?, *quoted);
+                    *part = literal(env.capture_substitution(body)?, *quoted);
                 }
                 Part::Alternative {
                     name,
@@ -996,7 +998,7 @@ impl Word {
         self.expand_pattern(PatternKind::Replacement, lookup, positional)
     }
     pub fn regex(self, lookup: &dyn Fn(&str) -> Option<String>, positional: &[String]) -> String {
-        self.expand_pattern(PatternKind::Regex, lookup, positional)
+        self.expand_pattern(PatternKind::Regex { scan_from: 0 }, lookup, positional)
     }
 
     fn expand_pattern(
@@ -1163,7 +1165,7 @@ enum PatternKind {
     Replacement,
     Glob,
     Extended,
-    Regex,
+    Regex { scan_from: usize },
 }
 
 enum Output<'out, 'fields> {
@@ -1218,8 +1220,8 @@ impl Output<'_, '_> {
                 crate::pattern::quote_pattern(buffer, text, true)
             }
             Self::Pattern(buffer, PatternKind::Glob) => quote_into(buffer, text),
-            Self::Pattern(buffer, PatternKind::Regex) => {
-                crate::test_expression::quote_regex(buffer, text)
+            Self::Pattern(buffer, PatternKind::Regex { scan_from }) => {
+                crate::test_expression::quote_regex(buffer, scan_from, text)
             }
             Self::Fields(fields) => fields.expansion(text, quoted, ifs),
         }

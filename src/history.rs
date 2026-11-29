@@ -382,10 +382,60 @@ impl<T: Default> HistoryWindow<T> {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone)]
+struct JournalPosition {
+    identity: (u64, u64),
+    end: u64,
+}
+
+impl JournalPosition {
+    fn snapshot(session: &Session) -> Option<std::rc::Rc<Self>> {
+        if !session.interactive {
+            return None;
+        }
+        let (file, meta) = open_journal(&recall_file(session)?).ok()?;
+        Some(std::rc::Rc::new(Self {
+            identity: (meta.dev(), meta.ino()),
+            end: complete_journal_end(&file, meta.len(), || false).ok()?,
+        }))
+    }
+}
+
+// Writers publish complete newline-terminated records. Ignore an unfinished
+// tail when positioning a memory-only import between journal records.
+fn complete_journal_end(
+    file: &fs::File,
+    mut end: u64,
+    waiting: impl Fn() -> bool,
+) -> std::io::Result<u64> {
+    if end == 0 {
+        return Ok(0);
+    }
+    let mut last = [0];
+    file.read_exact_at(&mut last, end - 1)?;
+    if last == [b'\n'] {
+        return Ok(end);
+    }
+    let mut block = [0; 4096];
+    while end > 0 {
+        if waiting() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        let count = end.min(block.len() as u64) as usize;
+        end -= count as u64;
+        file.read_exact_at(&mut block[..count], end)?;
+        if let Some(i) = memchr::memrchr(b'\n', &block[..count]) {
+            return Ok(end + i as u64 + 1);
+        }
+    }
+    Ok(0)
+}
+
+#[derive(Clone, Default)]
 struct RecordState {
     pending: bool,
     memory_only: bool,
+    after: Option<std::rc::Rc<JournalPosition>>,
 }
 
 #[derive(Clone, Default)]
@@ -649,7 +699,7 @@ impl Session {
             let h = self.history.as_deref().unwrap();
             let line = &h.lines[i];
             if (i != index || self.accept_history(line, h.lines[..i].last()))
-                && History::append(
+                && let Some(position) = History::append(
                     self,
                     line,
                     cwd,
@@ -658,7 +708,10 @@ impl Session {
                     Some(&mut history.window),
                 )
             {
-                self.history_mut().mark_journaled(i);
+                self.history_mut().mark_journaled(i, position);
+            } else {
+                let after = JournalPosition::snapshot(self);
+                self.history_mut().state[i].after = after;
             }
         }
     }
@@ -672,7 +725,9 @@ impl Session {
         if limit != 0
             && let Some(policy) = self.history_insertion(text, self.history_lines().last())
         {
+            let after = JournalPosition::snapshot(self);
             self.push_history_limited(text, false, limit, &policy);
+            self.history_mut().state.last_mut().unwrap().after = after;
             return true;
         }
         false
@@ -730,7 +785,18 @@ impl Entries {
             && fs::metadata(path).is_ok_and(|m| self.incomplete_files.contains(&(m.dev(), m.ino())))
     }
 
-    fn mark_journaled(&mut self, i: usize) {
+    fn mark_journaled(&mut self, i: usize, position: JournalPosition) {
+        self.state[i].after = None;
+        // A builtin can import records after its command was entered but
+        // before its journal append. Its imports follow it in recall order.
+        if self.memory_only > 1 && i + 1 < self.state.len() {
+            let after = Some(std::rc::Rc::new(position));
+            for state in &mut self.state[i + 1..] {
+                if state.memory_only {
+                    state.after.clone_from(&after);
+                }
+            }
+        }
         if std::mem::take(&mut self.state[i].memory_only) {
             self.memory_only -= 1;
         }
@@ -772,6 +838,7 @@ impl Entries {
         self.state.push(RecordState {
             pending,
             memory_only,
+            after: None,
         });
         self.memory_only += usize::from(memory_only);
         self.lines.push(line);
@@ -907,6 +974,63 @@ fn journal_matcher<'a>(
     }
 }
 
+struct JournalSearch<'a> {
+    file: &'a fs::File,
+    window: Option<&'a window::Window>,
+    buffer: &'a mut Vec<u8>,
+    waiting: &'a dyn Fn() -> bool,
+}
+
+impl JournalSearch<'_> {
+    fn find(
+        &mut self,
+        range: std::ops::Range<u64>,
+        needle: &str,
+        prefix: bool,
+        skip: &mut usize,
+    ) -> Result<Option<String>, ()> {
+        const BLOCK: usize = 240 * 1024;
+        let encoded = encoded_fragment(needle);
+        let unicode = !encoded.is_ascii();
+        let matches = journal_matcher(needle, prefix, &encoded);
+        let mut end = range.end;
+        let block = &mut self.buffer;
+        let mut width = BLOCK as u64;
+        while end > range.start {
+            if (self.waiting)() {
+                return Err(());
+            }
+            let start = end.saturating_sub(width).max(range.start);
+            let size = (end - start) as usize;
+            let (buf, possible) = if let Some((bytes, pages)) =
+                self.window.and_then(|window| window.range(start, size))
+            {
+                (bytes, !unicode || pages.contains(&true))
+            } else {
+                block.resize(size, 0);
+                self.file.read_exact_at(block, start).map_err(|_| ())?;
+                (&block[..], true)
+            };
+            let boundary = if start == range.start {
+                0
+            } else {
+                memchr::memchr(b'\n', buf).map_or(buf.len(), |index| index + 1)
+            };
+            if boundary == buf.len() {
+                width = width.saturating_mul(2);
+                continue;
+            }
+            width = BLOCK as u64;
+            let rows = &buf[boundary..];
+            if possible && let Some(hit) = matches(rows, skip) {
+                return Ok(Some(hit));
+            }
+            end = start + boundary as u64;
+        }
+        Ok(None)
+    }
+}
+
 impl History {
     pub fn persist(session: &mut Session, source: &str, cwd: Option<&str>, status: u8) {
         let stamp = session
@@ -915,9 +1039,9 @@ impl History {
             .and_then(|h| h.timestamps.last())
             .copied()
             .unwrap_or(UNKNOWN_TIME);
-        if Self::append(session, source, cwd, status, stamp, None) {
+        if let Some(position) = Self::append(session, source, cwd, status, stamp, None) {
             let h = session.history_mut();
-            h.mark_journaled(h.lines.len() - 1);
+            h.mark_journaled(h.lines.len() - 1, position);
         }
     }
 
@@ -939,11 +1063,9 @@ impl History {
         status: u8,
         timestamp: i64,
         window: Option<&mut window::Window>,
-    ) -> bool {
+    ) -> Option<JournalPosition> {
         let text = source.strip_suffix('\n').unwrap_or(source);
-        let Some(path) = file(session) else {
-            return false;
-        };
+        let path = file(session)?;
         let dir = path.parent().unwrap();
         if !dir.is_dir()
             && fs::DirBuilder::new()
@@ -952,7 +1074,7 @@ impl History {
                 .create(dir)
                 .is_err()
         {
-            return false;
+            return None;
         }
         let Ok(mut journal) = OpenOptions::new()
             .append(true)
@@ -962,16 +1084,16 @@ impl History {
             .mode(0o600)
             .open(path)
         else {
-            return false;
+            return None;
         };
         if lock_exclusive(&journal).is_err() {
-            return false;
+            return None;
         }
         let Ok(meta) = journal.metadata() else {
-            return false;
+            return None;
         };
         if !meta.is_file() {
-            return false;
+            return None;
         }
         // One line per entry, including pastes with embedded tabs and newlines.
         let mut entry = if session.get("HISTTIMEFORMAT").is_some() {
@@ -994,38 +1116,25 @@ impl History {
         // A matching copy already contains the committed final newline. Its
         // stamp is checked against the metadata obtained under the writer lock.
         let tracked = window.filter(|cache| cache.committed_tail(&meta));
-        if len != 0 && tracked.is_none() {
-            let mut last = [0];
-            if journal.read_exact_at(&mut last, len - 1).is_err() {
-                return false;
-            }
-            if last != [b'\n'] {
-                let mut buf = [0u8; 4096];
-                while len > 0 {
-                    let count = len.min(buf.len() as u64) as usize;
-                    len -= count as u64;
-                    if journal.read_exact_at(&mut buf[..count], len).is_err() {
-                        return false;
-                    }
-                    if let Some(i) = memchr::memrchr(b'\n', &buf[..count]) {
-                        len += i as u64 + 1;
-                        break;
-                    }
-                }
-                if journal.set_len(len).is_err() {
-                    return false;
-                }
+        if tracked.is_none() {
+            let complete = complete_journal_end(&journal, len, || false).ok()?;
+            if complete < len {
+                journal.set_len(complete).ok()?;
+                len = complete;
             }
         }
         if journal.write_all(entry.as_bytes()).is_err() {
             // Keep the next writer from joining its record to a partial write.
             let _ = journal.set_len(len);
-            return false;
+            return None;
         }
         if let Some(cache) = tracked {
             cache.appended(&journal, entry.as_bytes());
         }
-        true
+        Some(JournalPosition {
+            identity: (meta.dev(), meta.ino()),
+            end: len + entry.len() as u64,
+        })
     }
 
     // Return false when input is waiting. The offset always points to the end
@@ -1169,50 +1278,18 @@ impl History {
         mut skip: usize,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
-        const BLOCK: usize = 240 * 1024;
         let path = recall_file(session).ok_or(())?;
         let (journal, m) = open_journal(&path).map_err(|_| ())?;
         if Some((m.dev(), m.ino())) != self.journal || m.len() < self.offset {
             return Err(());
         }
-        let encoded = encoded_fragment(needle);
-        let unicode = !encoded.is_ascii();
-        let matches = journal_matcher(needle, prefix, &encoded);
-        let mut end = self.tail_start;
-        let cached = self.window.matching(&m);
-        let block = &mut self.search_buffer;
-        let mut width = BLOCK as u64;
-        while end != 0 {
-            if waiting() {
-                return Err(());
-            }
-            let start = end.saturating_sub(width);
-            let size = (end - start) as usize;
-            let (buf, possible) =
-                if let Some((bytes, pages)) = cached.and_then(|window| window.range(start, size)) {
-                    (bytes, !unicode || pages.contains(&true))
-                } else {
-                    block.resize(size, 0);
-                    journal.read_exact_at(block, start).map_err(|_| ())?;
-                    (&block[..], true)
-                };
-            let boundary = if start == 0 {
-                0
-            } else {
-                memchr::memchr(b'\n', buf).map_or(buf.len(), |index| index + 1)
-            };
-            if boundary == buf.len() {
-                width = width.saturating_mul(2);
-                continue;
-            }
-            width = BLOCK as u64;
-            let rows = &buf[boundary..];
-            if possible && let Some(hit) = matches(rows, &mut skip) {
-                return Ok(Some(hit));
-            }
-            end = start + boundary as u64;
+        JournalSearch {
+            file: &journal,
+            window: self.window.matching(&m),
+            buffer: &mut self.search_buffer,
+            waiting,
         }
-        Ok(None)
+        .find(0..self.tail_start, needle, prefix, &mut skip)
     }
 
     pub fn older_suggestion<'a>(
@@ -1276,33 +1353,53 @@ impl History {
         queries: &[SearchQuery],
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
-        // Entries explicitly read from a plain file or replayed by fc may
-        // never have reached this journal. Search those without counting a
-        // successfully journaled local command twice on repeated Ctrl-R.
-        let memory = |needle: &str, skip: &mut usize| -> Result<Option<String>, ()> {
-            let Some(h) = session.history.as_deref().filter(|h| h.memory_only > 0) else {
-                return Ok(None);
+        if let Some(entries) = session.history.as_deref().filter(|h| h.memory_only > 0)
+            && let Some((file, meta)) =
+                recall_file(session).and_then(|path| open_journal(&path).ok())
+        {
+            let end = complete_journal_end(&file, meta.len(), waiting).map_err(|_| ())?;
+            let identity = (meta.dev(), meta.ino());
+            let mut journal = JournalSearch {
+                file: &file,
+                window: self.window.matching(&meta),
+                buffer: &mut self.search_buffer,
+                waiting,
             };
-            for (lines, states) in h.lines.rchunks(1024).zip(h.state.rchunks(1024)) {
-                if waiting() {
-                    return Err(());
-                }
-                for (line, state) in lines.iter().zip(states).rev() {
-                    if state.memory_only && line.contains(needle) {
-                        if *skip == 0 {
+            return Self::best_match(queries, |needle, mut skip| {
+                let mut end = end;
+                for (lines, states) in entries.lines.rchunks(1024).zip(entries.state.rchunks(1024))
+                {
+                    if waiting() {
+                        return Err(());
+                    }
+                    for (line, state) in lines.iter().zip(states).rev() {
+                        // Only a matching import can split a journal search.
+                        // Skip other imports so their journal ranges stay contiguous.
+                        if !state.memory_only || !line.contains(needle) {
+                            continue;
+                        }
+                        let pos = state
+                            .after
+                            .as_ref()
+                            .filter(|p| p.identity == identity && p.end <= end)
+                            .map_or(0, |p| p.end);
+                        if pos < end
+                            && let Some(hit) = journal.find(pos..end, needle, false, &mut skip)?
+                        {
+                            return Ok(Some(hit));
+                        }
+                        end = pos;
+                        if skip == 0 {
                             return Ok(Some(line.clone()));
                         }
-                        *skip -= 1;
+                        skip -= 1;
                     }
                 }
-            }
-            Ok(None)
-        };
+                journal.find(0..end, needle, false, &mut skip)
+            });
+        }
         if let Some((bytes, pages)) = self.window.complete(session) {
             let result = Self::best_match(queries, |needle, mut skip| {
-                if let Some(hit) = memory(needle, &mut skip)? {
-                    return Ok(Some(hit));
-                }
                 let encoded = encoded_fragment(needle);
                 let matches = journal_matcher(needle, false, &encoded);
                 let unicode = !encoded.is_ascii();
@@ -1337,9 +1434,6 @@ impl History {
                 // Refinements can all miss. Keep the raw reverse search available
                 // for their shorter prefixes instead of decoding the entire journal.
                 let result = Self::best_match(queries, |query, mut skip| {
-                    if let Some(hit) = memory(query, &mut skip)? {
-                        return Ok(Some(hit));
-                    }
                     if let Some(hit) = self.search_query(&[], query, &mut skip, waiting)? {
                         return Ok(Some(hit.to_owned()));
                     }
@@ -1354,11 +1448,6 @@ impl History {
             }
         }
         Self::best_match(queries, |query, mut skip| {
-            if !self.shared.ends.is_empty()
-                && let Some(hit) = memory(query, &mut skip)?
-            {
-                return Ok(Some(hit));
-            }
             Ok(self
                 .search_query(session.history_lines(), query, &mut skip, waiting)?
                 .map(str::to_owned))

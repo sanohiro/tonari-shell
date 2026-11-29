@@ -1050,6 +1050,7 @@ pub fn line(
             action,
             Action::Up
                 | Action::Down
+                | Action::ViFetch
                 | Action::FirstHistory
                 | Action::LastHistory
                 | Action::PrefixUp
@@ -1232,10 +1233,19 @@ pub fn line(
                 }
             }
         }
+        let mut vi_argument = None;
+        if session.bindings.map == Keymap::Command
+            && (action == Action::ViReplaceChar
+                || action == Action::ViFind && !matches!(first, b';' | b','))
+            && let Some(key) = read_key!(keys.get())
+            && !matches!(key, 3 | 7 | 27)
+        {
+            vi_argument = read_key!(keys.character(key));
+        }
         if session.bindings.map == Keymap::Command
             && let Some(moved) = vi.apply(
-                action,
-                first,
+                (action, first),
+                vi_argument,
                 &mut text,
                 &mut cursor,
                 session,
@@ -1511,10 +1521,27 @@ pub fn line(
             | Action::PrefixDown
             | Action::Up
             | Action::Down
+            | Action::ViFetch
             | Action::FirstHistory
             | Action::LastHistory => {
+                let count = vi.take_count();
+                let (action, steps) = if action == Action::ViFetch {
+                    if count == 0 {
+                        (Action::FirstHistory, 1)
+                    } else {
+                        let end = session.history_lines().len();
+                        let base = session.history_command_number().saturating_sub(end) + 1;
+                        if count >= base + recall.position() {
+                            continue;
+                        }
+                        (Action::Up, recall.position() - count.saturating_sub(base))
+                    }
+                } else {
+                    (action, count.max(1))
+                };
                 recall.navigate(
                     action,
+                    steps,
                     session.history_lines(),
                     &mut text,
                     &mut cursor,
@@ -1522,7 +1549,9 @@ pub fn line(
                 );
                 if recall.position() != history_position {
                     edit.undo = Undo::default();
-                    if session.bindings.map == Keymap::Command && matches!(first, b'j' | b'k') {
+                    if session.bindings.map == Keymap::Command
+                        && matches!(first, b'j' | b'k' | b'G')
+                    {
                         cursor = 0;
                     }
                 }

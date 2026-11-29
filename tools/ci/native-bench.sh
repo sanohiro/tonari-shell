@@ -34,6 +34,8 @@ if [[ $SUITE == third-review ]]; then
   python3 tests/review_r3_state.py "$current" "$ref" --before "$bin/baseline" > "$out/state.txt"
   python3 tests/review_r3_language.py "$current" "$ref" --bench --baseline "$bin/baseline" > "$out/language.txt"
   python3 tests/review_r3_editor.py "$current" "$ref" --previous "$bin/baseline" --timing 21 > "$out/editor.txt"
+  python3 tools/bench_editing.py --size 16384 --runs 15 --case Home --case 'Delete near head' \
+    --case 'insert near head' "$bin/baseline" "$current" "$ref" > "$out/viewport.txt"
   python3 tests/review_r3_runtime.py "$current" -q
   for shell in "$current" "$bin/baseline" "$ref"; do
     python3 tests/review_r3_runtime.py "$shell" --bench > "$out/runtime-$(basename "$shell").txt"

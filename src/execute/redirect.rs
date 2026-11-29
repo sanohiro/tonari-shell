@@ -246,7 +246,12 @@ pub(crate) fn open_null_device(flags: i32) -> Option<std::fs::File> {
     Some(file)
 }
 
-pub(super) fn open_redirect(path: &str, flags: i32, session: &mut Session, status: u8) -> Result<Option<OwnedFd>, Flow> {
+pub(super) fn open_redirect(
+    path: &str,
+    flags: i32,
+    session: &mut Session,
+    status: u8,
+) -> Result<Option<OwnedFd>, Flow> {
     loop {
         let mut interrupted = false;
         let opened = open_redirect_once(path, flags, &mut interrupted);
@@ -422,7 +427,9 @@ pub(super) fn apply_protected(
                 }
             }
             Action::Open(dest, path, flags) => {
-                let Some(fd) = open_redirect(path, *flags, session, status).map_err(ApplyFailure::Trap)? else {
+                let Some(fd) =
+                    open_redirect(path, *flags, session, status).map_err(ApplyFailure::Trap)?
+                else {
                     return Err(ApplyFailure::At(index));
                 };
                 if fd.as_raw_fd() == *dest {

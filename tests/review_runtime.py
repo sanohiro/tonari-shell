@@ -106,7 +106,10 @@ false; echo skip; echo "status=$?"
             got = check(args.tonari.resolve(), script, candidate)
             if label in wait_results:
                 latest, previous = wait_results[label]
-                assert got == (0, latest), (label, got)
+                # Tonari delivers each wait -n event once. Ordinary wait can
+                # still retrieve that child's final status afterward.
+                expected = previous if label == "wait -n saved process" else latest
+                assert got == (0, expected), (label, got)
                 assert ref in ((0, latest), (0, previous)), (label, ref)
             elif got != ref:
                 raise AssertionError(f"{label}: expected {ref!r}, got {got!r}")

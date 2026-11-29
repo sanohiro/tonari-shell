@@ -118,6 +118,12 @@ Fixed = 修正、partial = 一部修正、retained = 既存仕様、refuted = �
 | Z-BUG-02 | Refuted | Native Bash 5.3.20 with a controlling PTY and -i -c reports himBHc for its defaults, +m, and +o monitor. Tonari returns the same flags in all three runs. |
 | Z-BUG-10 | Fixed | Extdebug inherited through BASHOPTS, -O or startup files enters the existing debugger startup path. When bashdb is absent, Bash and Tonari disable the option and trace hooks and issue a diagnostic. |
 
+### Ctrl-R after importing plain history / 通常ファイルを読み込んだ後の履歴検索
+
+A plain `history -r` import records its position between complete shared-journal records. Ctrl-R merges matching imported rows, locally persisted commands and peer commands in reverse chronological order. Repeated Ctrl-R consumes each matching occurrence once. The PTY test checks two imported commands, the importing command itself, and commands typed on either side of the import. A second Tonari session appends a matching command before the newest local command. [Regression](../tests/review_r3_editor.py)
+
+`history -r` で通常ファイルを読み込むと、その時点で共有ジャーナルに確定していた位置を記録する。Ctrl-R は取り込んだ行、この端末の入力、他端末の追記を新しい順に検索する。PTY 試験では Ctrl-R を繰り返し、読み込み元の 2 行、読み込み操作自体、その前後に入力した行、別端末の追記の順序と件数を確認する。[回帰試験](../tests/review_r3_editor.py)
+
 ## Native measurements / 実機計測
 
 Apple M1, macOS, native arm64 release programs, temporary home and filesystem. The command workloads use a readiness handshake, 3 discarded warmups and 21 rotated samples. The PTY measurements use 3 warmups and 31 alternating samples. Times below are median / p95 in milliseconds.

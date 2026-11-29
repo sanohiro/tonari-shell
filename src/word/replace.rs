@@ -168,25 +168,44 @@ pub(crate) fn substitute(
         && !(extglob && crate::pattern::extended::has_group(pattern))
     {
         let needle = crate::pattern::unescape(pattern);
+        if mode == Suffix {
+            if let Some(prefix) = crate::pattern::strip_folded_suffix(&text, &needle, locale) {
+                let cut = prefix.len();
+                let replacement = literal_replacement(template, &text[cut..], expand_amp);
+                let replacement = replacement.into_owned();
+                text.replace_range(cut.., &replacement);
+            }
+            return text;
+        }
         let mut out = String::new();
         let mut copied = 0;
-        for (start, _) in text.char_indices() {
+        let mut replace_at = |start| {
             if start < copied {
-                continue;
+                return false;
             }
-            if mode == Prefix && start != 0 {
-                break;
-            }
-            if let Some(n) = crate::pattern::folded_prefix(&text[start..], &needle, locale)
-                && (mode != Suffix || start + n == text.len())
-            {
+            if let Some(n) = crate::pattern::folded_prefix(&text[start..], &needle, locale) {
                 out.push_str(&text[copied..start]);
                 copied = start + n;
                 write_replacement(&mut out, template, &text[start..copied], expand_amp);
-                if mode != All {
-                    break;
-                }
+                return mode != All;
             }
+            false
+        };
+        if mode == Prefix {
+            replace_at(0);
+        } else if locale != crate::session::CharacterLocale::Turkic
+            && text.is_ascii()
+            && needle.is_ascii()
+        {
+            let first = needle.as_bytes()[0];
+            memchr::memchr2_iter(
+                first.to_ascii_lowercase(),
+                first.to_ascii_uppercase(),
+                text.as_bytes(),
+            )
+            .any(&mut replace_at);
+        } else {
+            text.char_indices().any(|(start, _)| replace_at(start));
         }
         if copied == 0 {
             return text;

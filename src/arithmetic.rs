@@ -798,7 +798,8 @@ fn element_name<'a>(
     expanded: bool,
 ) -> Evaluation<Target<'a>> {
     if index.is_empty() {
-        return Err("empty array subscript".into());
+        diagnostic!("{base}[]: bad array subscript");
+        return Ok(Target::Unavailable);
     }
     if variables.is_associative(base) {
         let key = data_key_at(index, variables, depth + 1)?;

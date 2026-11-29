@@ -29,26 +29,45 @@ impl LocalSearch {
         mut skip: usize,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<usize>, ()> {
+        // Build the substring finder once for the whole history query.
+        // Poll between chunks, outside the per-record match.
+        let finder = memchr::memmem::Finder::new(needle.as_bytes());
         let start = self.start.min(lines.len());
-        let end = if self.forward {
-            lines.len() - start
+        let rows = if self.forward {
+            &lines[start..]
         } else {
-            start
+            &lines[..start]
         };
-        for offset in 0..end {
-            if offset.is_multiple_of(256) && waiting() {
-                return Err(());
+        let mut offset = start;
+        let mut matches = |row: &String| {
+            if finder.find(row.as_bytes()).is_none() {
+                return false;
             }
-            let i = if self.forward {
-                start + offset
-            } else {
-                start - offset - 1
-            };
-            if lines[i].contains(needle) {
-                if skip == 0 {
-                    return Ok(Some(i));
+            if skip == 0 {
+                return true;
+            }
+            skip -= 1;
+            false
+        };
+        if self.forward {
+            for chunk in rows.chunks(256) {
+                if waiting() {
+                    return Err(());
                 }
-                skip -= 1;
+                if let Some(i) = chunk.iter().position(&mut matches) {
+                    return Ok(Some(offset + i));
+                }
+                offset += chunk.len();
+            }
+        } else {
+            for chunk in rows.rchunks(256) {
+                if waiting() {
+                    return Err(());
+                }
+                offset -= chunk.len();
+                if let Some(i) = chunk.iter().rposition(&mut matches) {
+                    return Ok(Some(offset + i));
+                }
             }
         }
         Ok(None)
@@ -75,6 +94,19 @@ impl ReverseSearch {
             .local
             .as_ref()
             .and_then(|search| search.selected)
+            .or_else(|| {
+                if displayed.is_empty() || self.query.is_empty() {
+                    return None;
+                }
+                // Identical command text may occupy several history positions.
+                let (i, line) = lines
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(|(_, line)| line.contains(&self.query))
+                    .nth(self.index)?;
+                (line == displayed).then_some(i)
+            })
             .or_else(|| {
                 (!displayed.is_empty())
                     .then(|| lines.iter().rposition(|line| line == displayed))

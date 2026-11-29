@@ -1,5 +1,6 @@
 """Bounded runtime contract checks. Pass a Tonari or GNU Bash 5.3 executable."""
 import argparse
+import errno
 import os
 from pathlib import Path
 import select
@@ -163,6 +164,65 @@ R3Y=s /usr/bin/env | grep '^R3X='; R3X=c; echo "$(R3Y=s /usr/bin/env | grep '^R3
         self.assertIn(b"$fd: Bad file descriptor", err)
         self.assertIn(b"$f: ambiguous redirect", err)
         self.assertIn(b"w: ambiguous redirect", err)
+
+    def test_async_function_definition_redirect(self):
+        self.env["SHLVL"] = "3"
+        for target in ["file", '"$target"']:
+            source = 'target=file; f(){ :; printenv SHLVL; } >' + target + '; f & wait; cat file; f; cat file'
+            self.assertEqual(self.run_shell(source), (0, b"3\n4\n", b""))
+
+    def test_completed_stopped_job_markers(self):
+        helper = self.cwd / "pause.py"
+        helper.write_text("import os, signal\nprint('ready', flush=True)\nos.kill(os.getpid(), signal.SIGSTOP)\n")
+        source = ('set -m; "$1" pause.py & p=$!; sleep .15 & q=$!; sleep .08; jobs >initial; '
+                  'kill -CONT "$p"; sleep .20; jobs; wait')
+        code, out, err = self.run_shell(source, sys.executable)
+        self.assertEqual((code, err), (0, b""))
+        rows = [line for line in out.splitlines() if line.startswith(b"[")]
+        self.assertEqual([r[:4] for r in rows], [b"[1] ", b"[2] "])
+
+    def test_multiline_trap_state(self):
+        source = "trap 'echo started\necho $LINENO\necho finished' USR1; kill -USR1 $$; kill -USR1 $$"
+        code, out, err = self.run_shell(source)
+        self.assertEqual((code, err), (0, b""))
+        self.assertEqual(out.splitlines()[::3], [b"started", b"started"])
+        self.assertEqual(out.splitlines()[2::3], [b"finished", b"finished"])
+        source = "f(){ shopt -s expand_aliases; alias note='echo alias'; }; trap 'f\nnote' USR1; kill -USR1 $$"
+        self.assertEqual(self.run_shell(source), (0, b"alias\n", b""))
+
+    def test_blocking_redirect_trap(self):
+        gate = self.cwd / "gate"
+        os.mkfifo(gate)
+        for mode in ["resume", "exit"]:
+            action = "echo handled" if mode == "resume" else "echo handled; exit 9"
+            source = f"trap '{action}' USR1; echo ready; read -r value <gate; echo read=$value"
+            with subprocess.Popen([SHELL, "--noprofile", "--norc", "-c", source], cwd=self.cwd,
+                                  env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                try:
+                    self.assertTrue(select.select([proc.stdout], [], [], 3)[0])
+                    self.assertEqual(proc.stdout.readline(), b"ready\n")
+                    time.sleep(.06)
+                    proc.send_signal(signal.SIGUSR1)
+                    self.assertTrue(select.select([proc.stdout], [], [], 2)[0])
+                    self.assertEqual(proc.stdout.readline(), b"handled\n")
+                    if mode == "resume":
+                        deadline = time.monotonic() + 2
+                        while True:
+                            try:
+                                writer = os.open(gate, os.O_WRONLY | os.O_NONBLOCK)
+                                break
+                            except OSError as error:
+                                if error.errno != errno.ENXIO or time.monotonic() >= deadline:
+                                    raise
+                                time.sleep(.01)
+                        with os.fdopen(writer, "wb") as stream:
+                            stream.write(b"value\n")
+                    out, err = proc.communicate(timeout=2)
+                    self.assertEqual((proc.returncode, out, err), (0, b"read=value\n", b"") if mode == "resume" else (9, b"", b""))
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=2)
 
     def test_wait_once(self):
         # The child outlives registration. An ordinary wait may still retrieve its code.

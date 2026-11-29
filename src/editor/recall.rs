@@ -76,6 +76,7 @@ impl Recall {
     pub(super) fn navigate(
         &mut self,
         action: Action,
+        steps: usize,
         lines: &[String],
         text: &mut String,
         cursor: &mut usize,
@@ -130,8 +131,8 @@ impl Recall {
             }
             _ if action == FirstHistory => 0,
             _ if action == LastHistory => end,
-            _ if older => self.index.saturating_sub(1),
-            _ => (self.index + 1).min(end),
+            _ if older => self.index.saturating_sub(steps),
+            _ => self.index.saturating_add(steps).min(end),
         };
         if self.index != next {
             self.index = next;

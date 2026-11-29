@@ -251,13 +251,8 @@ fn dollar_word(
             }
             // Arithmetic lookahead may already have advanced the cursor.
             *chars = rest[1..].chars();
-            let raw = chars.as_str();
-            let parsed = nested_program(chars)?;
-            let source = &raw[..raw.len() - chars.as_str().len() - 1];
-            word.part(Part::Substitution {
-                body: super::SubstitutionBody::new(parsed, source, super::source_line(source)),
-                quoted,
-            });
+            let body = command_substitution(chars)?;
+            word.part(Part::Substitution { body, quoted });
             return Ok(());
         }
         Some('\'') if !quoted => {
@@ -426,14 +421,13 @@ fn braced_parameter<'a>(
             }
             let (pattern, separator) = parameter_word(
                 chars,
-                false,
-                true,
-                false,
-                mode == crate::word::ReplaceMode::All,
+                OperandMode::Pattern {
+                    global: mode == crate::word::ReplaceMode::All,
+                },
                 quoted_name,
             )?;
             let replacement = if separator == '/' {
-                parameter_word(chars, false, false, false, false, quoted_name)?.0
+                parameter_word(chars, OperandMode::Plain, quoted_name)?.0
             } else {
                 Word::Literal(String::new())
             };
@@ -513,7 +507,7 @@ fn braced_parameter<'a>(
             if all {
                 chars.next();
             }
-            let pattern = parameter_word(chars, false, false, false, false, quoted_name)?.0;
+            let pattern = parameter_word(chars, OperandMode::Plain, quoted_name)?.0;
             word.part(Part::Modify {
                 name: parameter_name(name),
                 operation: Box::new(crate::word::Modification::Case {
@@ -535,7 +529,7 @@ fn braced_parameter<'a>(
             if longest {
                 chars.next();
             }
-            let pattern = parameter_word(chars, false, false, false, false, quoted_name)?.0;
+            let pattern = parameter_word(chars, OperandMode::Plain, quoted_name)?.0;
             word.part(Part::Trim {
                 name: parameter_name(name),
                 pattern: Box::new(pattern),
@@ -575,8 +569,11 @@ fn braced_parameter<'a>(
             _ => return bad_substitution(content, chars, word, quoted),
         };
         let supplied = !chars.as_str().starts_with('}');
-        let (alternative, _) =
-            parameter_word(chars, quoted, false, assignment, false, quoted_name)?;
+        let (alternative, _) = parameter_word(
+            chars,
+            OperandMode::Alternative { quoted, assignment },
+            quoted_name,
+        )?;
         word.part(Part::Alternative {
             name: parameter_name(name),
             check_empty,
@@ -661,17 +658,38 @@ pub(super) fn backquote(
 }
 
 fn alternative_word(chars: &mut Chars<'_>, outer_quoted: bool) -> Result<Word, Error> {
-    Ok(parameter_word(chars, outer_quoted, false, false, false, outer_quoted)?.0)
+    Ok(parameter_word(
+        chars,
+        OperandMode::Alternative {
+            quoted: outer_quoted,
+            assignment: false,
+        },
+        outer_quoted,
+    )?
+    .0)
+}
+
+enum OperandMode {
+    Plain,
+    Pattern { global: bool },
+    Alternative { quoted: bool, assignment: bool },
 }
 
 fn parameter_word(
     chars: &mut Chars<'_>,
-    outer_quoted: bool,
-    stop_slash: bool,
-    assignment: bool,
-    initial_slash_is_literal: bool,
+    mode: OperandMode,
     quoted_name: bool,
 ) -> Result<(Word, char), Error> {
+    let outer_quoted = matches!(mode, OperandMode::Alternative { quoted: true, .. });
+    let assignment = matches!(
+        mode,
+        OperandMode::Alternative {
+            assignment: true,
+            ..
+        }
+    );
+    let stop_slash = matches!(mode, OperandMode::Pattern { .. });
+    let initial_slash_is_literal = matches!(mode, OperandMode::Pattern { global: true });
     let mut word = WordBuilder::default();
     let mut empty = true;
     let mut after_colon = false;
@@ -868,6 +886,32 @@ fn substitution_body(nested: &str, brace: bool) -> Result<(Vec<super::Statement>
     let source = &nested[..nested.len() - after.len() - 1];
     let body = Reader::new(tokens, spans, source).list(&[])?;
     Ok((body, after))
+}
+
+fn command_substitution(chars: &mut Chars<'_>) -> Result<super::SubstitutionBody, Error> {
+    super::check_expansion_stack()?;
+    let nested = chars.as_str();
+    let (tokens, spans, after) = lex_words(nested, true, false, None, false)?;
+    let source = &nested[..nested.len() - after.len() - 1];
+    let parse = || {
+        let parsed = Reader::new(tokens, spans, source).list(&[])?;
+        Ok(super::SubstitutionBody::new(
+            parsed,
+            source,
+            super::source_line(source),
+        ))
+    };
+    // Outside POSIX mode, aliases active at execution can change the inner
+    // grammar, but cannot change which parenthesis ends the physical word.
+    let body = if super::aliases::dynamic_substitution(source)
+        && super::aliases::current().may_occur(source)
+    {
+        super::aliases::with(Default::default(), parse)?
+    } else {
+        parse()?
+    };
+    *chars = after.chars();
+    Ok(body)
 }
 
 fn nested_program(chars: &mut Chars<'_>) -> Result<Vec<super::Statement>, Error> {
@@ -2134,7 +2178,11 @@ fn scan(
         {
             saw_case |= name == "case";
             if let Some(replacement) = sub_aliases.get(name) {
-                saw_case |= replacement.trim() == "case";
+                saw_case |= command_position(&tokens)
+                    && replacement
+                        .trim_start_matches([' ', '\t', '\n'])
+                        .strip_prefix("case")
+                        .is_some_and(|tail| tail.chars().next().is_none_or(separator));
                 alias_opens_group |= (replacement.contains('(')
                     || brace_substitution && replacement.contains('{'))
                     && command_position(&tokens);

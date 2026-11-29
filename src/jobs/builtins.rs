@@ -448,10 +448,19 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
     result
 }
 
-pub(super) fn marked_jobs<'a>(jobs: impl Iterator<Item = &'a Job>) -> (Option<u32>, Option<u32>) {
+pub(super) fn marked_jobs<'a>(
+    jobs: impl Iterator<Item = &'a Job> + Clone,
+) -> (Option<u32>, Option<u32>) {
+    // Completing a previously stopped job resets the current and previous
+    // selections to the remaining live jobs, including when none remain.
+    let reset = jobs
+        .clone()
+        .any(|job| job.was_stopped && !job.active() && !job.stopped());
     let mut current = None;
     let mut previous = None;
-    for job in jobs.filter(|job| !job.foreground_notice) {
+    for job in
+        jobs.filter(|job| !job.foreground_notice && (!reset || job.active() || job.stopped()))
+    {
         let rank = Some((job.stopped_at, job.id));
         if rank > current {
             previous = current;

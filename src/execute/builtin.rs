@@ -298,7 +298,14 @@ pub(super) fn eval_builtin(
                 body.as_ref(),
                 crate::parser::Command::Test(_) | crate::parser::Command::Arithmetic(_)
             );
-            let flow = crate::eval::compound(session, body, last_status, in_stage_child);
+            let flow = if cmd.environment == external::ChildEnvironment::AsyncCommand
+                && session.function_depth != 0
+                && let crate::parser::Command::Group(statements) = body.as_ref()
+            {
+                crate::eval::borrowed_program(session, statements, last_status, true)
+            } else {
+                crate::eval::compound(session, body, last_status, in_stage_child)
+            };
             if leaf
                 && let Flow::Continue(code) = flow
                 && code != 0
@@ -327,6 +334,18 @@ pub(super) fn eval_builtin(
                     .get(&cmd.words[0])
                     .is_some_and(|function| {
                         let body = function.definition.body.statements();
+                        // Definition-time redirects wrap the original brace group.
+                        let body = match body {
+                            [one]
+                                if let Some(stage) = one.single_stage()
+                                    && !stage.redirects.is_empty()
+                                    && let Some(crate::parser::Command::Group(inner)) =
+                                        stage.compound.as_deref() =>
+                            {
+                                inner.as_slice()
+                            }
+                            original => original,
+                        };
                         (body.len() > 1 || session.command_string)
                             && body.last().is_some_and(|s| {
                                 !s.negated
@@ -1085,7 +1104,12 @@ fn run_redirected_builtin(
             }
         }
     }
-    let redirection = apply_protected(actions, here_pipe_limit(Some(builtin), cmd), session, last_status);
+    let redirection = apply_protected(
+        actions,
+        here_pipe_limit(Some(builtin), cmd),
+        session,
+        last_status,
+    );
     let applied = redirection.is_ok();
     let old_input = session.stdin_redirected;
     if applied && actions.iter().any(|a| a.destination() == 0) {

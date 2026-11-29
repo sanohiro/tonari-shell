@@ -42,11 +42,14 @@ fn escapes(source: &str, braced_hex: bool) -> Result<String, Error> {
     let mut bytes = Vec::with_capacity(source.len());
     let mut chars = source.chars();
     let mut buffer = [0u8; 4];
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            bytes.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
-            continue;
-        }
+    loop {
+        let rest = chars.as_str();
+        let Some(at) = memchr::memchr(b'\\', rest.as_bytes()) else {
+            bytes.extend_from_slice(rest.as_bytes());
+            break;
+        };
+        bytes.extend_from_slice(&rest.as_bytes()[..at]);
+        chars = rest[at + 1..].chars();
         let Some(escape) = chars.next() else {
             bytes.push(b'\\');
             break;

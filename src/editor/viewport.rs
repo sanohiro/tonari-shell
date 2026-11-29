@@ -18,7 +18,32 @@ impl Viewport {
     }
 }
 
-fn extent<'a>(
+fn extent(text: &str, budget: usize, width: usize, backwards: bool) -> (usize, usize) {
+    let bytes = text.as_bytes();
+    let n = budget.min(bytes.len());
+    let start = if backwards { bytes.len() - n } else { 0 };
+    // A non-ASCII neighbor can combine with the last ASCII cell (or prefix
+    // the first). Only take this shortcut at an unambiguous cluster boundary.
+    let neighbor = if backwards {
+        start.checked_sub(1).and_then(|i| bytes.get(i))
+    } else {
+        bytes.get(n)
+    };
+    if neighbor.is_none_or(u8::is_ascii)
+        && bytes[start..start + n]
+            .iter()
+            .all(|b| (b' '..=b'~').contains(b))
+    {
+        return (n, budget - n);
+    }
+    if backwards {
+        cluster_extent(text.graphemes(true).rev(), budget, width)
+    } else {
+        cluster_extent(text.graphemes(true), budget, width)
+    }
+}
+
+fn cluster_extent<'a>(
     clusters: impl Iterator<Item = &'a str>,
     mut budget: usize,
     width: usize,
@@ -127,7 +152,7 @@ impl Screen {
         while !text.is_char_boundary(start) {
             start -= 1;
         }
-        let (span, mut spare) = extent(text[start..].graphemes(true), budget, width);
+        let (span, mut spare) = extent(&text[start..], budget, width, false);
         let mut end = start + span;
         if (cursor <= start && start != 0) || cursor > end || cursor == end && end < text.len() {
             let before = if cursor == text.len() {
@@ -137,13 +162,9 @@ impl Screen {
             };
             // Bindings expose character offsets, including positions inside a
             // grapheme. Measure both halves from the same caret used for drawing.
-            let (prefix, unused) = extent(text[..cursor].graphemes(true).rev(), before, width);
+            let (prefix, unused) = extent(&text[..cursor], before, width, true);
             start = cursor - prefix;
-            let (span, left) = extent(
-                text[cursor..].graphemes(true),
-                budget - before + unused,
-                width,
-            );
+            let (span, left) = extent(&text[cursor..], budget - before + unused, width, false);
             end = cursor + span;
             spare = left;
         }
@@ -157,7 +178,7 @@ impl Screen {
         if end < text.len() {
             draw_text("…", width, &mut self.output, &mut pos);
         } else if !hint.is_empty() {
-            let n = extent(hint.graphemes(true), spare, width).0;
+            let n = extent(hint, spare, width, false).0;
             self.output.push_str("\x1b[2m");
             draw_text(&hint[..n], width, &mut self.output, &mut pos);
             if n < hint.len() {
@@ -191,6 +212,28 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_ascii_geometry_agrees_with_grapheme_segmentation() {
+        for line in [
+            "printable only",
+            "a\u{301}bc",
+            "ab\u{600}c",
+            "123\u{fe0f}\u{20e3}45",
+            "a\t\n雪🧑‍💻z",
+        ] {
+            for budget in 0..=line.len() + 1 {
+                assert_eq!(
+                    extent(line, budget, 8, false),
+                    cluster_extent(line.graphemes(true), budget, 8)
+                );
+                assert_eq!(
+                    extent(line, budget, 8, true),
+                    cluster_extent(line.graphemes(true).rev(), budget, 8)
+                );
+            }
+        }
+    }
 
     #[test]
     fn binding_carets_render_both_halves_of_a_grapheme() {

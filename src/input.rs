@@ -139,7 +139,9 @@ pub fn file_script(
         let flow = if check {
             Flow::Continue(0)
         } else {
-            match execute_program(session, program, status, false) {
+            let result = execute_program(session, program, status, false);
+            session.command_number += usize::from(session.source_depth == 0);
+            match result {
                 Flow::Unwind(code) if session.source_depth == 0 => Flow::Continue(code),
                 Flow::Discard(code) => Flow::Continue(code),
                 flow => flow,
@@ -844,7 +846,9 @@ pub fn text(
         return if check {
             Flow::Continue(0)
         } else {
-            match execute_program(session, program, status, tail) {
+            let result = execute_program(session, program, status, tail);
+            session.command_number += usize::from(tail && !session.interactive);
+            match result {
                 Flow::Discard(code) => Flow::Continue(code),
                 flow => flow,
             }

@@ -264,6 +264,7 @@ struct Job {
     id: u32,
     foreground_notice: bool,
     stopped_at: u64,
+    was_stopped: bool,
     group: Option<pid_t>,
     children: Vec<Process>,
     name: String,
@@ -387,6 +388,7 @@ impl Job {
         crate::traps::job_changed();
         if let Some(p) = self.children.iter_mut().find(|p| p.pid == pid) {
             self.listed = false;
+            self.was_stopped |= matches!(event, ChildEvent::Stopped(_));
             p.state = match event {
                 ChildEvent::Stopped(signal) => State::Stopped(signal_status(signal)),
                 ChildEvent::Continued => State::Running,
@@ -713,6 +715,7 @@ impl Jobs {
             id: 0,
             foreground_notice: false,
             stopped_at: 0,
+            was_stopped: false,
             group: launch.group.filter(|g| *g != 0),
             children,
             name,

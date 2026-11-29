@@ -423,6 +423,7 @@ use case::mapped_char;
 pub(crate) use case::printable_utf8;
 pub(crate) use case::{
     CaseDirection, capitalize, case_chars, convert_chars, folded_prefix, same_letter,
+    strip_folded_suffix,
 };
 
 pub(crate) struct ParameterPattern<'a> {
@@ -941,7 +942,7 @@ fn paths(
         // Bash matches a wildcard directory component against directory entries.
         // A final backslash in that component denotes a literal backslash.
         let quoted_component;
-        let part = if !rest.is_empty() && trailing_escape(part) {
+        let part = if trailing_escape(part) && (!rest.is_empty() || !unfinished_star_escape(part)) {
             quoted_component = [part, "\\"].concat();
             quoted_component.as_str()
         } else {

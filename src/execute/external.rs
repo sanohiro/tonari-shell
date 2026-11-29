@@ -270,27 +270,42 @@ impl External {
             CString::new(std::env::current_exe()?.as_os_str().as_bytes())?
         };
         #[cfg(not(target_os = "linux"))]
-        let shell = CString::new(std::env::current_exe()?.as_os_str().as_bytes())?;
+        let shell = match std::env::current_exe() {
+            Ok(path) => CString::new(path.as_os_str().as_bytes())?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => CString::default(),
+            Err(error) => return Err(error),
+        };
         let mut args = Vec::with_capacity(self.argv.len() + 2);
         args.extend([shell.as_ptr(), c"--".as_ptr(), path.as_ptr()]);
         args.extend_from_slice(&self.argv[1..]);
         launch(&shell, &args)
     }
 
-    fn script_fallback(&self, path: &CStr, session: Option<&Session>) -> i32 {
+    fn script_fallback(
+        &self,
+        path: &CStr,
+        session: &Session,
+        ordinary_reentry: bool,
+        forked: bool,
+    ) -> i32 {
         self.with_script(path, |shell, args| {
             let env = self.env.as_ref().map_or_else(
                 || inherited_env().cast::<*const libc::c_char>(),
                 |e| e.pointers.as_ptr(),
             );
-            if let Some(session) = session {
+            let orphaned = forked && spawn::missing_image(shell);
+            if ordinary_reentry || orphaned {
                 self.start_script(
                     session,
                     path,
                     shell,
                     args,
                     env,
-                    spawn::ScriptProcess::Replace,
+                    if orphaned {
+                        spawn::ScriptProcess::OrphanedChild
+                    } else {
+                        spawn::ScriptProcess::Replace
+                    },
                 );
             }
             unsafe { libc::execve(shell.as_ptr(), args.as_ptr(), env) };
@@ -302,6 +317,14 @@ impl External {
     }
 
     pub(super) fn exec(&self, session: &Session, fallback_in_session: bool) -> u8 {
+        self.exec_mode(session, fallback_in_session, false)
+    }
+
+    pub(super) fn exec_in_child(&self, session: &Session) -> u8 {
+        self.exec_mode(session, false, true)
+    }
+
+    fn exec_mode(&self, session: &Session, fallback_in_session: bool, forked: bool) -> u8 {
         let program = &self.program;
         if program.as_bytes().is_empty() {
             write_error(b"", b": command not found");
@@ -339,7 +362,7 @@ impl External {
                 }
                 libc::ENOEXEC => {
                     failed_path = path;
-                    error = self.script_fallback(path, fallback_in_session.then_some(session));
+                    error = self.script_fallback(path, session, fallback_in_session, forked);
                     break;
                 }
                 libc::EACCES | libc::EISDIR => {

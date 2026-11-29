@@ -402,8 +402,16 @@ fn imported_prefix(
     Ok(seen.len)
 }
 
-fn import_entry(h: &mut Entries, value: String, time: i64, limit: usize, private: bool) {
+fn import_entry(
+    h: &mut Entries,
+    value: String,
+    time: i64,
+    limit: usize,
+    private: bool,
+    after: &Option<std::rc::Rc<super::JournalPosition>>,
+) {
     h.append_line(value, false, false, !private);
+    h.state.last_mut().unwrap().after.clone_from(after);
     h.timestamps.push(time);
     // Trim bounded batches while the intermediate window is unobservable.
     if h.lines.len().saturating_sub(limit) >= 1024 {
@@ -609,6 +617,9 @@ fn read_history_file(
         reader.seek(SeekFrom::Start(skip))?;
     }
     let owner = session.shell_pid();
+    let after = (!private)
+        .then(|| super::JournalPosition::snapshot(session))
+        .flatten();
     let h = session.history_mut();
     let mut pending: Option<(String, i64)> = None;
     let mut previous = if skip > 0 {
@@ -623,7 +634,7 @@ fn read_history_file(
             let i = local.partition_point(|span| span.end <= start);
             if local.get(i).is_some_and(|span| span.contains(&start)) {
                 if let Some((value, time)) = pending.take() {
-                    import_entry(h, value, time, limit, private);
+                    import_entry(h, value, time, limit, private, &after);
                 }
                 previous = None;
                 timestamp = None;
@@ -656,7 +667,7 @@ fn read_history_file(
             }
             if recognize && let Some(ts) = bash_timestamp(line) {
                 if let Some((value, time)) = pending.take() {
-                    import_entry(h, value, time, limit, private);
+                    import_entry(h, value, time, limit, private, &after);
                 }
                 previous = None;
                 timestamp = Some(ts);
@@ -696,12 +707,12 @@ fn read_history_file(
             if multiline && !private {
                 pending = Some((value, seconds));
             } else {
-                import_entry(h, value, seconds, limit, private);
+                import_entry(h, value, seconds, limit, private, &after);
             }
         }
     });
     if let Some((value, time)) = pending {
-        import_entry(h, value, time, limit, private);
+        import_entry(h, value, time, limit, private, &after);
     }
     h.trim_to(limit);
     if result.is_err() {

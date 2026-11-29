@@ -372,9 +372,12 @@ fn open_list(pattern: &str) -> Option<usize> {
     None
 }
 
-pub(crate) fn quote_regex(buffer: &mut String, mut text: &str) {
-    if let Some(start) = open_list(buffer) {
-        let before = buffer.len();
+pub(crate) fn quote_regex(buffer: &mut String, scan_from: &mut usize, mut text: &str) {
+    let before = buffer.len();
+    let mut pending_escape = None;
+    if let Some(at) = open_list(&buffer[*scan_from..]) {
+        let start = *scan_from + at;
+        *scan_from = start;
         buffer.push_str(text);
         let Some(close) = ere_list_end(&buffer.as_bytes()[start + 1..]) else {
             return;
@@ -382,6 +385,18 @@ pub(crate) fn quote_regex(buffer: &mut String, mut text: &str) {
         let end = start + close + 2;
         buffer.truncate(end);
         text = &text[end - before..];
+    } else if buffer
+        .as_bytes()
+        .iter()
+        .rev()
+        .take_while(|&&b| b == b'\\')
+        .count()
+        % 2
+        != 0
+    {
+        // A raw trailing escape can change whether the next quoted byte
+        // opens a bracket list. Revisit just that delimiter next time.
+        pending_escape = before.checked_sub(1);
     }
     for c in text.chars() {
         if "\\.[]{}()*+?^$|".contains(c) {
@@ -389,6 +404,7 @@ pub(crate) fn quote_regex(buffer: &mut String, mut text: &str) {
         }
         buffer.push(c);
     }
+    *scan_from = pending_escape.unwrap_or(buffer.len());
 }
 
 // Some POSIX regex implementations reject even the single-character

@@ -729,7 +729,7 @@ fn fork_stage(
             1
         } else if let Some(external) = external.as_ref() {
             session.traps.export_child_dispositions();
-            external.exec(session, false)
+            external.exec_in_child(session)
         } else {
             coprocess::after_fork(session);
             let flow = if scoped {
@@ -1164,6 +1164,13 @@ fn run_prepared(
 ) -> io::Result<Flow> {
     if !replace {
         cmd.environment = external::ChildEnvironment::Inherit;
+    } else if session.function_depth != 0
+        && matches!(
+            cmd.compound.as_deref(),
+            Some(crate::parser::Command::Group(_))
+        )
+    {
+        cmd.environment = external::ChildEnvironment::AsyncCommand;
     }
     if cmd.search == lookup::Search::JobSpec {
         let flow = crate::jobs::dispatch(&cmd.words, session, last_status);

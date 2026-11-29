@@ -207,7 +207,8 @@ fn one_character_in_range<const PATHNAME: bool>(
     }
     if let Atom::Class(class, cache) = atom {
         let (known, matched) = cache.get();
-        let bit = if c.is_ascii() && cache_ascii {
+        let local_class = matches!(class, Matcher::Bracket(b, _) if b.needs_locale);
+        let bit = if c.is_ascii() && cache_ascii && !local_class {
             1u128 << (c as u32)
         } else {
             0

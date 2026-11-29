@@ -15,8 +15,7 @@ pub(crate) fn match_ends(
         || !pattern.text.contains(['*', '+'])
         || text.as_bytes().contains(&0)
         || pattern.text.ends_with('\\')
-        || pattern.text.contains("[.")
-        || pattern.text.contains("[=")
+        || !single_character_symbols(pattern.text)
     {
         return None;
     }
@@ -140,9 +139,42 @@ pub(crate) fn match_ends(
     Some(ends)
 }
 
+// The bulk matcher advances one scalar per list. Single-character
+// collating symbols and equivalence members preserve that invariant.
+fn single_character_symbols(pattern: &str) -> bool {
+    let mut rest = pattern.as_bytes();
+    while let Some(i) = memchr::memchr(b'[', rest) {
+        rest = &rest[i..];
+        if matches!(rest.get(1), Some(b'.' | b'=')) {
+            let Some((n, _)) = crate::pattern::posix_list_item(rest) else {
+                return false;
+            };
+            let member = &rest[2..n - 2];
+            if std::str::from_utf8(member)
+                .ok()
+                .is_none_or(|name| name.chars().count() != 1)
+                && !(rest[1] == b'.' && crate::pattern::bracket::portable_symbol(member).is_some())
+            {
+                return false;
+            }
+            rest = &rest[n..];
+        } else {
+            rest = &rest[1..];
+        }
+    }
+    true
+}
+
 // A required literal outside every group must occur in the match. Rejecting it
 // here avoids allocating a row when the subject cannot contain the pattern.
 fn possible_tail(atom: &Atom, text: &str, ascii: bool, anchored: bool) -> bool {
+    if let Atom::Group(b'+' | b'@', alternatives) = atom {
+        return alternatives.iter().any(|sequence| {
+            sequence
+                .last()
+                .is_none_or(|last| possible_tail(last, text, ascii, anchored))
+        });
+    }
     if anchored {
         return !matches!(super::literal_edge(atom, text, false), Ok(None));
     }

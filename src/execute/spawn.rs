@@ -71,6 +71,14 @@ impl Drop for FileActions {
 pub(super) enum ScriptProcess {
     Child,
     Replace,
+    OrphanedChild,
+}
+
+pub(super) fn missing_image(shell: &std::ffi::CStr) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    shell.to_bytes().is_empty()
+        || std::fs::metadata(std::ffi::OsStr::from_bytes(shell.to_bytes()))
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 impl External {
@@ -142,6 +150,11 @@ impl External {
             match spawn(path, &self.argv) {
                 Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) => {
                     self.with_script(path, |shell, args| {
+                        if missing_image(shell) {
+                            // Fork through ordinary stage setup to install the exact
+                            // descriptor and process-group state before reentry.
+                            return Err(io::Error::from_raw_os_error(libc::ENOEXEC));
+                        }
                         if let Some(session) = session
                             && let Some(pid) = self.start_script(
                                 session,
@@ -204,10 +217,10 @@ impl External {
         if REENTERED.get() {
             return None;
         }
-        if session.interactive
-            || session.traps.active()
-            || session.traps.in_action()
-            || crate::editor::preview::active()
+        let orphaned = process == ScriptProcess::OrphanedChild;
+        if crate::editor::preview::active()
+            || !orphaned
+                && (session.interactive || session.traps.active() || session.traps.in_action())
         {
             return None;
         }
@@ -217,10 +230,13 @@ impl External {
             .env
             .as_ref()
             .map_or(&[][..], |env| env.changes.as_slice());
-        if changes
-            .iter()
-            .any(|(name, _)| !matches!(name.as_str(), "SHLVL" | "PATH" | "PWD" | "OLDPWD"))
-        {
+        if changes.iter().any(|(name, _)| {
+            if orphaned {
+                name.starts_with("DYLD_") || name.starts_with("LD_")
+            } else {
+                !matches!(name.as_str(), "SHLVL" | "PATH" | "PWD" | "OLDPWD")
+            }
+        }) {
             return None;
         }
         let _ = std::io::stdout().flush();
@@ -231,7 +247,23 @@ impl External {
             }
             super::fd::close_in_script_child();
         }
-        if has_close_on_exec_fds() {
+        if orphaned {
+            // This dedicated child will never return to the old interpreter.
+            // Drop its private handles and honor the close-on-exec flags on
+            // any other inherited handles before the fresh interpreter runs.
+            super::fd::close_in_script_child();
+            if close_on_exec_fds(true) {
+                return None;
+            }
+            for (_, sig) in crate::traps::signals().filter(|(_, n)| *n > 0) {
+                crate::traps::reset_caught_signals(&[sig]);
+            }
+            if session.traps.child_ignores_chld() {
+                unsafe {
+                    libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+                }
+            }
+        } else if close_on_exec_fds(false) {
             if process == ScriptProcess::Replace {
                 return None;
             }
@@ -266,7 +298,7 @@ impl External {
     }
 }
 
-fn has_close_on_exec_fds() -> bool {
+fn close_on_exec_fds(close: bool) -> bool {
     // Drop the directory iterator before inspecting the numbers: it creates
     // a close-on-exec fd of its own. No descriptors open between the two steps.
     let Ok(entries) = std::fs::read_dir("/dev/fd") else {
@@ -289,7 +321,7 @@ fn has_close_on_exec_fds() -> bool {
         if flags < 0 {
             io::Error::last_os_error().raw_os_error() != Some(libc::EBADF)
         } else {
-            flags & libc::FD_CLOEXEC != 0
+            flags & libc::FD_CLOEXEC != 0 && (!close || unsafe { libc::close(fd) } < 0)
         }
     })
 }

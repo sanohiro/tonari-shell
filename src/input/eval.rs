@@ -47,6 +47,7 @@ pub(crate) fn builtin(session: &mut Session, args: &[String], status: u8) -> Flo
 pub(crate) struct EvalCache {
     seen: Vec<Rc<str>>,
     parsed: Vec<Rc<Entry>>,
+    trap_lines: Option<Rc<TrapLines>>,
 }
 
 pub(super) struct Entry {
@@ -154,9 +155,112 @@ fn cached(session: &Session, source: &str, eof: bool, line: usize) -> Option<Pro
         .map(Program::Cached)
 }
 
+struct TrapLines {
+    source: Rc<str>,
+    options: parser::ReadOptions,
+    lines: Vec<(usize, Vec<Statement>)>,
+}
+
+impl TrapLines {
+    fn prepare(session: &mut Session, source: &str) -> Option<Rc<Self>> {
+        let options = parser::ReadOptions::from(&*session);
+        if let Some(cached) = &session.eval_cache.trap_lines
+            && cached.options == options
+            && &*cached.source == source
+        {
+            return Some(cached.clone());
+        }
+        // Only complete word-only physical lines can be parsed ahead without
+        // suppressing a parser diagnostic or consuming a continuation. General
+        // actions use the reader and its per-command cache.
+        if source.len() > 16 * 1024
+            || !source.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b' ' | b'\t'
+                            | b'\n'
+                            | b'_'
+                            | b'='
+                            | b':'
+                            | b'$'
+                            | b'+'
+                            | b'-'
+                            | b'%'
+                            | b'?'
+                            | b'/'
+                            | b'.'
+                    )
+            })
+        {
+            return None;
+        }
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for (index, line) in source.split_inclusive('\n').enumerate() {
+            if line
+                .split_ascii_whitespace()
+                .next()
+                .is_some_and(parser::reserved)
+            {
+                return None;
+            }
+            let end = start + line.len();
+            let ast =
+                parser::session_source_at(line, end == source.len(), session, index + 1).ok()?;
+            lines.push((start, ast));
+            start = end;
+        }
+        let prepared = Rc::new(Self {
+            source: source.into(),
+            options,
+            lines,
+        });
+        session.eval_cache.trap_lines = Some(prepared.clone());
+        Some(prepared)
+    }
+
+    fn run(&self, session: &mut Session, mut status: u8) -> Flow {
+        let mut ran = false;
+        for (index, (start, ast)) in self.lines.iter().enumerate() {
+            if index != 0
+                && (!trap_cache_allowed(session)
+                    || parser::ReadOptions::from(&*session) != self.options)
+            {
+                return super::text(
+                    session,
+                    &self.source[*start..],
+                    status,
+                    false,
+                    false,
+                    Some(index + 1),
+                );
+            }
+            if !ast.is_empty() {
+                ran = true;
+                match crate::eval::borrowed_program(session, ast, status, false) {
+                    Flow::Discard(code) | Flow::Continue(code) => status = code,
+                    other => return other,
+                }
+            }
+        }
+        Flow::Continue(if ran { status } else { 0 })
+    }
+}
+
+fn trap_cache_allowed(session: &Session) -> bool {
+    !session.verbose && !session.reads_aliases() && !session.history_enabled && !session.histexpand
+}
+
 // A previously parsed single-line trap can execute its cached program directly.
 // Changes to aliases, parser options or verbose input use the normal reader.
 pub(crate) fn trap_text(session: &mut Session, source: &str, status: u8) -> Flow {
+    if source.contains('\n')
+        && trap_cache_allowed(session)
+        && let Some(prepared) = TrapLines::prepare(session, source)
+    {
+        return prepared.run(session, status);
+    }
     if !session.verbose
         && !source.contains('\n')
         && !session.reads_aliases()

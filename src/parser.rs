@@ -1926,6 +1926,16 @@ mod tests {
     }
 
     #[test]
+    fn unset_distinguishes_source_array_words_from_stored_references() {
+        let ast = parse(r#"command unset -v map[blue] "map[blue]" "$target""#).unwrap();
+        let pipeline = ast[0].clone().pipeline();
+        let words = &pipeline[0].words;
+        assert!(words[3].array_reference_argument());
+        assert!(!words[4].array_reference_argument());
+        assert!(!words[5].array_reference_argument());
+    }
+
+    #[test]
     fn joined_alias_keeps_preceding_document_in_its_redirect() {
         let mut session = crate::Session::default();
         session.shopt.expand_aliases = true;
@@ -1936,7 +1946,11 @@ mod tests {
             panic!("expected group")
         };
         assert_eq!(body.len(), 2);
-        assert_eq!(literals(&body[0].clone().pipeline()[0]), [":"]);
+        let first = body[0].clone().pipeline();
+        assert_eq!(literals(&first[0]), [":"]);
+        let redirect = &first[0].redirects[0];
+        assert_eq!(redirect.target, Target::HereDoc { expand: false });
+        assert_eq!(redirect.word.as_literal(), Some("ordinary document data\n"));
         assert_eq!(literals(&body[1].clone().pipeline()[0]), [":"]);
     }
 

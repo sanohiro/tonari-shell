@@ -127,7 +127,8 @@ bind -x '"\C-t":snapshot'
 
 def vi_checks(shell, home):
     rc = home / "vi-rc"
-    rc.write_text(r"""PS1='tonari$ '
+    locale = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+    rc.write_text(f"export LC_ALL={locale}\n" + r"""PS1='tonari$ '
 set -o vi
 unset HISTFILE
 history -s 'echo apple'
@@ -139,11 +140,30 @@ bind -m vi-command -x '"\C-t":snap'
     for keys, expected in [(b"/apple\r", b"echo apple|0"), (b"k", b"echo banana|0"),
                            (b"kk?banana\r", b"echo banana|0"),
                            (b"/^echo\rn", b"echo apple|0"),
-                           (b"kkk?echo\rn", b"echo apple|0")]:
+                           (b"kkk?echo\rn", b"echo apple|0"), (b"3k2j", b"echo banana|0"),
+                           (b"2G", b": echo middle|0"), (b"100G", b"|0")]:
         with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
             os.write(fd, b"\x1b" + keys + b"\x14")
             out = read_until(fd, b"</vi>")
             assert out.split(b"<vi>")[-1].split(b"</vi>")[0] == expected, (keys, out)
+
+
+def vi_motion_checks(shell, home):
+    rc = home / "vi-rc"
+    line = "ab 雪b Z"
+    for keys, expected, point in [
+        ("0fb", line, 1), ("0fb;", line, 4), ("0fb;,", line, 1),
+        ("0tb", line, 0), ("0tb;", line, 0), ("Fb", line, 4),
+        ("Tb", line, 5), ("0f雪", line, 3), ("0dfb", " 雪b Z", 0),
+        ("0dtb", "b 雪b Z", 0), ("dFb", "ab 雪Z", 4),
+        ("02rX", "XX 雪b Z", 1), ("03~", "AB 雪b Z", 3),
+        ("0dx", line, 0), ("0dD", line, 0), ("0cwnew\x1bu", line, 2),
+    ]:
+        with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+            os.write(fd, line.encode() + b"\x1b" + keys.encode() + b"\x14")
+            out = read_until(fd, b"</vi>")
+            result = out.split(b"<vi>")[-1].split(b"</vi>")[0]
+            assert result == f"{expected}|{point}".encode(), (keys, result)
 
 
 def forward_search_checks(shell, home):
@@ -172,13 +192,46 @@ bind -x '"\C-t":snap'
             assert out.split(b"<found>")[-1].split(b"</found>")[0] == expected, (keys, out)
 
 
-def journal_search_check(shell, home):
-    (home / "plain-rows").write_text("echo local-needle\n")
-    rc = home / "search-rc"
-    rc.write_text("PS1='tonari$ '\n")
+    rc.write_text(rc.read_text().replace("history -s 'echo old apple'", """history -s ': aa-dup'
+history -s ': aa-middle'
+history -s ': aa-dup'
+history -s ': aa-last'
+history -s 'echo old apple'"""))
     with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
-        for line in (b"echo persisted", b"history -r plain-rows"):
-            os.write(fd, line + b"\n")
+        os.write(fd, b"\x12aa" + b"\x12" * 3 + forward * 2 + b"\x05\x14")
+        out = read_until(fd, b"</found>")
+        assert b"<found>: aa-middle|11</found>" in out, out
+
+
+def journal_search_check(shell, home, shared=False):
+    (home / "order-rows").write_text("echo local-needle\n: order-import-one\n: order-import-two\n")
+    rc = home / "search-rc"
+    rc.write_text(r"""PS1='tonari$ '
+snapshot() { printf '\n<recall>%s</recall>\n' "$READLINE_LINE"; READLINE_LINE=; READLINE_POINT=0; }
+bind -x '"\C-t":snapshot'
+""")
+    with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+        def enter(tty, command):
+            os.write(tty, command + b"\r")
+            read_until(tty, PROMPT)
+
+        enter(fd, b": order-first")
+        enter(fd, b"history -r order-rows")
+        if shared:
+            with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as peer:
+                enter(peer, b": order-peer")
+        enter(fd, b": order-last")
+        expected = [b": order-last"]
+        if shared:
+            expected.append(b": order-peer")
+        expected.extend([b": order-import-two", b": order-import-one", b"history -r order-rows", b": order-first"])
+        for skip, value in enumerate(expected):
+            os.write(fd, b"\x12order-" + b"\x12" * skip + b"\x05\x14")
+            output = read_until(fd, b"</recall>")
+            capture, tail = output.split(b"<recall>")[-1].split(b"</recall>", 1)
+            assert capture == value, (skip, capture, value)
+            read_until(fd, PROMPT, initial=tail)
+            os.write(fd, b"\x03")
             read_until(fd, PROMPT)
         os.write(fd, b"\x12local-needle\x05\r")
         out = read_until(fd, b"local-needle\r\n")
@@ -195,7 +248,56 @@ def journal_search_check(shell, home):
         read_until(fd, b"kept\r\n")
 
 
+def journal_order_timing(shell, home):
+    (home / "rows").write_text(": imported-other\n")
+    rc = home / "rc"
+    rc.write_text(r"""PS1='tonari$ '
+snapshot() { printf '\n<recall>%s</recall>\n' "$READLINE_LINE"; }
+bind -x '"\C-t":snapshot'
+""")
+    with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+        os.write(fd, b": oldest-match\r")
+        read_until(fd, PROMPT)
+        for i in range(128):
+            os.write(fd, f": journal-{i}\r".encode())
+            read_until(fd, PROMPT)
+            os.write(fd, b"history -r rows\r")
+            read_until(fd, PROMPT)
+        start = time.perf_counter_ns()
+        os.write(fd, b"\x12oldest-match\x05\x14")
+        read_until(fd, b"<recall>: oldest-match</recall>")
+        return (time.perf_counter_ns() - start) / 1e6
+
+
+def forward_search_timings(shells, home, samples):
+    rows = home / "forward-rows"
+    rc = home / "forward-timing-rc"
+    rc.write_text(r"""PS1='tonari$ '
+unset HISTFILE
+HISTSIZE=20000
+history -r forward-rows
+bind '"\C-xf":forward-search-history'
+""")
+    for count in (1000, 2000, 4000):
+        rows.write_text(": origin-event\n" + ": regular-event\n" * count + ": wanted-finish\n")
+        for shell in shells:
+            values = []
+            for i in range(samples + 1):
+                with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+                    os.write(fd, b"\x1b<")
+                    read_until(fd, b"origin-event")
+                    start = time.perf_counter_ns()
+                    os.write(fd, b"\x18fwanted")
+                    read_until(fd, b"-finish")
+                    if i:
+                        values.append((time.perf_counter_ns() - start) / 1e6)
+            print(f"forward search {count} {shell} median {statistics.median(values):.3f} ms")
+
+
 def timed_operation(shell, home, case):
+    if case == "journal-search-order":
+        with tempfile.TemporaryDirectory(dir=home) as scratch:
+            return journal_order_timing(shell, Path(scratch))
     if case == "history-insert":
         setup = "HISTSIZE=1000"
         operation = "for ((i=0;i<1000;i++)); do history -s entry-$i; done; history | wc -l"
@@ -224,7 +326,7 @@ def timed_operation(shell, home, case):
 
 def timings(shells, home, samples):
     (home / "stamp").write_text("".join(f"#1700000000\nentry-{i}\n" for i in range(1000)))
-    for case in ("history-insert", "history-time", "completion-export"):
+    for case in ("history-insert", "history-time", "completion-export", "journal-search-order"):
         durations = {shell: [] for shell in shells}
         for i in range(samples + 3):
             start = i % len(shells)
@@ -312,11 +414,13 @@ def main():
             history_checks(shell.resolve(), home)
             editor_checks(shell.resolve(), home, shell == args.tonari)
             vi_checks(shell.resolve(), home)
+            vi_motion_checks(shell.resolve(), home)
             forward_search_checks(shell.resolve(), home)
-            journal_search_check(shell.resolve(), home)
+            journal_search_check(shell.resolve(), home, shell == args.tonari)
             print(f"startup/history/editor {shell}: passed")
     if args.timing:
         with tempfile.TemporaryDirectory() as temp:
+            forward_search_timings([args.tonari.resolve(), args.bash.resolve()], Path(temp), args.timing)
             timings([s.resolve() for s in [args.bash, args.tonari, args.previous] if s],
                     Path(temp), args.timing)
             if args.previous:

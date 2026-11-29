@@ -42,7 +42,9 @@ impl Undo {
             last.inserted.end += added;
             return;
         }
-        self.typing = append;
+        // A vi change removes the old span and groups the following typed
+        // replacement into the same undo record.
+        self.typing = append || (typing && added == 0 && !range.is_empty());
         let removed = &line[range.clone()];
         while !self.entries.is_empty()
             && (self.entries.len() >= MAX_UNDO_ENTRIES

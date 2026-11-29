@@ -17,7 +17,12 @@ pub(crate) fn format<'a>(source: &'a str, session: &crate::Session) -> Result<Co
         }
         let tokens = reader.tokens.make_contiguous();
         let spans = &reader.spans;
-        if tokens.iter().any(Token::preserve_layout) {
+        // A compact brace group can contain a function header and several
+        // nested lists on the same physical line. Preserve that complete
+        // line rather than indenting only the inner then/do body.
+        let compact_braces = !source.trim_end_matches('\n').contains('\n')
+            && tokens.iter().any(|t| matches!(t, Token::Reserved("{")));
+        if compact_braces || tokens.iter().any(Token::preserve_layout) {
             reader.list(&[])?;
             return Ok(Cow::Borrowed(source));
         }

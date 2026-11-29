@@ -50,14 +50,17 @@ struct LiveSource {
     line: usize,
     aliases: Option<WeakTable>,
 }
+pub(super) fn dynamic_substitution(source: &str) -> bool {
+    !super::READ_OPTIONS.get().posix
+        && !super::SUBSCRIPT_READ.get()
+        && !super::PROMPT_READING.get()
+        && !REPLACEMENT.get()
+        && !source.contains("<<")
+}
+
 impl SubstitutionBody {
     pub(super) fn new(parsed: Vec<super::Statement>, source: &str, line: usize) -> Self {
-        let live = (!super::READ_OPTIONS.get().posix
-            && !super::SUBSCRIPT_READ.get()
-            && !super::PROMPT_READING.get()
-            && !REPLACEMENT.get()
-            && !source.contains("<<"))
-        .then(|| {
+        let live = dynamic_substitution(source).then(|| {
             // The normal statement location already owns precisely this source.
             let text = parsed
                 .first()

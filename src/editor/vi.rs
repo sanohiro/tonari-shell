@@ -4,6 +4,7 @@ use super::{Action, Keymap, Session, Undo, next, previous};
 pub(super) struct State {
     count: usize,
     operator: Option<(Action, usize)>,
+    last_find: Option<(u8, char)>,
 }
 
 fn class(cluster: &str, big: bool) -> u8 {
@@ -65,10 +66,14 @@ fn word(text: &str, at: usize, action: Action, big: bool) -> usize {
 }
 
 impl State {
+    pub(super) fn take_count(&mut self) -> usize {
+        std::mem::take(&mut self.count)
+    }
+
     pub(super) fn apply(
         &mut self,
-        action: Action,
-        first: u8,
+        (action, first): (Action, u8),
+        argument: Option<char>,
         text: &mut String,
         cursor: &mut usize,
         session: &mut Session,
@@ -84,7 +89,10 @@ impl State {
             }
             return Some(false);
         }
-        let count = std::mem::take(&mut self.count).max(1);
+        if self.operator.is_none() && matches!(action, Up | Down | ViFetch) {
+            return None;
+        }
+        let count = self.take_count().max(1);
         let pending = self.operator.take();
         let operator_key = matches!(action, ViChange | ViDelete | ViYank);
         if operator_key && pending.is_none() && !first.is_ascii_uppercase() {
@@ -97,7 +105,82 @@ impl State {
         let repeat = pending.map_or(count, |p| count.saturating_mul(p.1));
         let mut start = *cursor;
         let mut end = start;
-        if action == ViSubstitute {
+        if pending.is_some()
+            && (matches!(action, Delete | Rubout) || operator_key && first.is_ascii_uppercase())
+        {
+            return Some(false);
+        }
+        if matches!(action, ViReplaceChar | ViToggleCase) && pending.is_none() {
+            let span = &text[start..];
+            let mut count = 0;
+            for c in span.chars().take(repeat) {
+                end += c.len_utf8();
+                count += 1;
+            }
+            if end > start {
+                let replacement = if action == ViToggleCase {
+                    crate::pattern::convert_chars(
+                        text[start..end].into(),
+                        crate::pattern::CaseDirection::Toggle,
+                        true,
+                        None,
+                        session.character_locale(),
+                    )
+                } else {
+                    argument?.encode_utf8(&mut [0; 4]).repeat(count)
+                };
+                undo.replace(text, start..end, &replacement, end);
+                let after = start + replacement.len();
+                *cursor = if action == ViReplaceChar || after == text.len() {
+                    previous(text, after)
+                } else {
+                    after
+                };
+            }
+            return Some(false);
+        }
+        if action == ViFind {
+            let seek = if matches!(first, b';' | b',') {
+                self.last_find
+            } else {
+                self.last_find = argument.map(|c| (first, c));
+                self.last_find
+            };
+            let Some((key, c)) = seek else {
+                return Some(false);
+            };
+            let forward = key.is_ascii_lowercase() != (first == b',');
+            let till = key.eq_ignore_ascii_case(&b't');
+            let found = if forward {
+                let from = start + text[start..].chars().next().map_or(0, char::len_utf8);
+                text[from..]
+                    .match_indices(c)
+                    .nth(repeat - 1)
+                    .map(|(i, _)| from + i)
+            } else {
+                text[..start]
+                    .rmatch_indices(c)
+                    .nth(repeat - 1)
+                    .map(|(i, _)| i)
+            };
+            let Some(found) = found else {
+                return Some(false);
+            };
+            end = if till && forward {
+                previous(text, found)
+            } else if till {
+                next(text, found)
+            } else {
+                found
+            };
+            if operator.is_none() {
+                *cursor = end;
+                return Some(true);
+            }
+            if forward {
+                end = next(text, end);
+            }
+        } else if action == ViSubstitute {
             operator = Some(ViChange);
             if first == b'S' {
                 start = 0;
@@ -158,7 +241,13 @@ impl State {
                 .entry(false)
                 .push_str(&text[range.clone()]);
             if operator != Some(ViYank) {
-                undo.record(text, range.clone(), 0, *cursor, false);
+                undo.record(
+                    text,
+                    range.clone(),
+                    0,
+                    range.end,
+                    operator == Some(ViChange),
+                );
                 *cursor = range.start;
                 text.replace_range(range, "");
             }
