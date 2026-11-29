@@ -192,6 +192,57 @@ thread_local! {
     static ANCESTORS: std::cell::RefCell<Vec<Pending>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+fn warn(message: std::fmt::Arguments<'_>) {
+    if HOLD_WARNINGS.get() {
+        WARNINGS.with_borrow_mut(|warnings| warnings.push(message.to_string()));
+    } else {
+        diagnostic!("warning: {message}");
+    }
+}
+
+thread_local! {
+    static WARNINGS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static HOLD_WARNINGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// An incomplete read or a discarded lookahead can encounter the same physical
+// here-document again. Only the selected read publishes its warnings.
+pub(crate) struct ReadWarnings {
+    outer: bool,
+    start: usize,
+}
+
+impl ReadWarnings {
+    pub(crate) fn begin() -> Self {
+        Self {
+            outer: HOLD_WARNINGS.replace(true),
+            start: WARNINGS.with_borrow(Vec::len),
+        }
+    }
+
+    pub(crate) fn reset(&self) {
+        WARNINGS.with_borrow_mut(|warnings| warnings.truncate(self.start));
+    }
+
+    pub(crate) fn accept(mut self) {
+        WARNINGS.with_borrow_mut(|warnings| {
+            if !self.outer {
+                for warning in warnings.drain(self.start..) {
+                    diagnostic!("warning: {warning}");
+                }
+            }
+            self.start = warnings.len();
+        });
+    }
+}
+
+impl Drop for ReadWarnings {
+    fn drop(&mut self) {
+        self.reset();
+        HOLD_WARNINGS.set(self.outer);
+    }
+}
+
 pub(super) struct Scan {
     previous: Option<(usize, usize, bool)>,
     ranges: Option<Vec<(usize, usize)>>,
@@ -261,6 +312,12 @@ pub(super) fn skip(chars: &mut Chars<'_>) {
     });
 }
 
+fn ends_at_eof(source: &str) -> bool {
+    INPUT.get().is_some_and(|(_, end, final_input)| {
+        final_input && end == source.as_ptr().addr() + source.len()
+    })
+}
+
 pub(super) fn after_closer(
     source: &str,
     after: &str,
@@ -270,9 +327,7 @@ pub(super) fn after_closer(
     if pending.is_empty() {
         return Ok(());
     }
-    let final_input = INPUT.get().is_some_and(|(_, end, final_input)| {
-        final_input && end == source.as_ptr().addr() + source.len()
-    });
+    let final_input = ends_at_eof(source);
     let tail = after.split_once('\n').map_or("", |(_, tail)| tail);
     let mut cursor = tail.chars();
     ANCESTORS.with_borrow(|earlier| -> Result<(), Error> {
@@ -285,6 +340,9 @@ pub(super) fn after_closer(
     skip(&mut cursor);
     let start = cursor.as_str();
     let count = pending.len();
+    warn(format_args!(
+        "command substitution: {count} unterminated here-document(s)"
+    ));
     collect(
         source.len(),
         &mut cursor,
@@ -293,7 +351,6 @@ pub(super) fn after_closer(
         final_input,
         false,
     )?;
-    diagnostic!("warning: command substitution: {count} unterminated here-document(s)");
     let consumed = start.len() - cursor.as_str().len();
     if consumed > 0 {
         preserve(&start[..consumed]);
@@ -345,10 +402,12 @@ fn body(
                     substitution,
                 }));
             }
-            diagnostic!(
-                "warning: here-document reached end of input (wanted '{}')",
-                doc.delimiter
-            );
+            if capture {
+                warn(format_args!(
+                    "here-document reached end of input (wanted '{}')",
+                    doc.delimiter
+                ));
+            }
             if !continued.is_empty() {
                 body.push_str(&continued);
                 body.push('\n');
@@ -379,10 +438,10 @@ fn body(
         // containing the delimiter prefix plus ordinary text remains data.
         if substitution && continued.is_empty() && line.strip_prefix(&doc.delimiter) == Some(")") {
             *chars = remaining[physical.len() - 1..].chars();
-            diagnostic!(
-                "warning: here-document ended at command substitution (wanted '{}')",
+            warn(format_args!(
+                "here-document ended at command substitution (wanted '{}')",
                 doc.delimiter
-            );
+            ));
             break;
         }
         if line == doc.delimiter {
@@ -405,6 +464,10 @@ pub(super) fn collect(
     final_input: bool,
     substitution: bool,
 ) -> Result<(), Error> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let final_input = final_input || ends_at_eof(chars.as_str());
     let count = pending.len();
     for (i, doc) in pending.drain(..).enumerate() {
         skip(chars);

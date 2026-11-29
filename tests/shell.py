@@ -4847,6 +4847,49 @@ printf '%s:%s' "$s" "$x" """
                                       cwd=self.cwd, env=self.env, capture_output=True, timeout=5)
                 self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"23:" + data, b"err"))
 
+    def test_here_document_warnings_follow_the_selected_read(self):
+        pair = ': "$(: <<A)" "$(: <<B)"\nfirst\nA\nsecond\nB\n'
+        early = b"unterminated here-document"
+        wanted = b"wanted"
+        shells = (TONARI, BASH) if bash_version() >= (5, 2) else (TONARI,)
+        cases = [
+            ("function", "f(){\n" + pair + "}\nf\necho read\n", 0, [early, early]),
+            ("syntax error", "if :; then\n" + pair + ")\nfi\n", 2, [early, early]),
+            ("incomplete compound", "if :; then\n" + pair + ": <<END\n", 2, [early, early, wanted]),
+            ("missing body", "x=$(: <<END)\n", 0, [early, wanted]),
+            ("missing closer", "x=$(: <<END\nbody\n", 2, [wanted]),
+            ("nested delimiter", "if :; then\n" + pair + "x=$(: <<END\nbody\nEND)\nfi\necho read\n",
+             0, [early, early, wanted]),
+        ]
+        for label, source, status, warnings in cases:
+            script = self.cwd / "script"
+            script.write_text(source)
+            for shell in shells:
+                for mode in ("command", "file", "pipe", "syntax"):
+                    with self.subTest(case=label, shell=shell, mode=mode):
+                        args = {"command": ["-c", source], "file": [script],
+                                "pipe": ["-s"], "syntax": ["-n", script]}[mode]
+                        result = subprocess.run([shell, *args], cwd=self.cwd, env=self.env,
+                                                input=source.encode() if mode == "pipe" else b"",
+                                                capture_output=True, timeout=5)
+                        output = b"read\n" if mode != "syntax" and source.endswith("echo read\n") else b""
+                        self.assertEqual((result.returncode, result.stdout), (status, output), result.stderr)
+                        lines = result.stderr.splitlines()
+                        self.assertEqual(sum(b"warning:" in line for line in lines), len(warnings), lines)
+                        for line, expected in zip(lines, warnings):
+                            self.assertIn(expected, line)
+                            if expected == wanted:
+                                self.assertIn(b"END", line)
+                        if status:
+                            self.assertGreater(len(lines), len(warnings))
+                        else:
+                            self.assertEqual(len(lines), len(warnings))
+
+        # A fresh eval gets a fresh read even when both reuse the same source.
+        for shell in shells:
+            result = self.command(shell, f"code={shlex.quote(pair)}\neval \"$code\"\neval \"$code\"\n")
+            self.assertEqual((result.returncode, result.stdout, result.stderr.count(early)), (0, b"", 4))
+
     def test_heredoc_and_file_substitution(self):
         self.compare("v='two words'; cat <<EOF\n$v $(printf three)\nEOF\n"
                      "cat <<-'END'\n\t$v and `false`\n\tEND\n"

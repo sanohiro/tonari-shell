@@ -1866,6 +1866,7 @@ fn closes_case_pattern(tokens: &[Token], unparenthesized: bool) -> bool {
 }
 
 fn probe_list(tokens: &[Token], spans: &[(usize, usize)], source: &str) -> Result<(), Error> {
+    let _warnings = super::ReadWarnings::begin();
     Reader::new(tokens.to_vec(), spans.to_vec(), source)
         .list(&[])
         .map(drop)
