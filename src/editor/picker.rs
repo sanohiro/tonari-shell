@@ -33,10 +33,10 @@ fn label_width(cluster: &str) -> usize {
     }
 }
 
-fn draw<'a>(
+fn draw(
     screen: &mut Screen,
     heading: &str,
-    page: &mut dyn Iterator<Item = &'a str>,
+    page: &mut dyn Iterator<Item = &str>,
     selected_row: usize,
     query: &str,
     empty: &str,
