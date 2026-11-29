@@ -677,13 +677,13 @@ impl Session {
         let Ok(resolved) = self.reference_name(name) else {
             return false;
         };
-        let name = resolved.as_ref();
+        resolved != "PIPESTATUS" && self.append_resolved_fields(&resolved, keys, fields)
+    }
+
+    fn append_resolved_fields(&self, name: &str, keys: bool, fields: &mut Vec<String>) -> bool {
         if !keys && self.active_groups(name) && !self.variables.contains_key(name) {
             fields.extend_from_slice(self.group_ids());
             return true;
-        }
-        if name == "PIPESTATUS" {
-            return false;
         }
         let snapshot;
         let elements = if self.live_table(name) {
@@ -722,21 +722,9 @@ impl Session {
             return Vec::new();
         };
         let name = resolved.as_ref();
-        if self.active_groups(name) && !self.variables.contains_key(name) {
-            return self.group_ids().to_vec();
-        }
-        if self.live_table(name) {
-            return self
-                .table_snapshot(name)
-                .ordered()
-                .map(|(_, v)| v.to_owned())
-                .collect();
-        }
-        if let Some(map) = self.variables.get(name).and_then(Variable::associative) {
-            return map.ordered().map(|(_, v)| v.to_owned()).collect();
-        }
-        if let Some(elements) = self.variables.get(name).and_then(|v| v.elements.as_deref()) {
-            return elements.iter().map(|(_, value)| value.to_owned()).collect();
+        let mut values = Vec::new();
+        if self.append_resolved_fields(name, false, &mut values) {
+            return values;
         }
         if !self.variables.contains_key(name) {
             match name {
