@@ -1015,7 +1015,7 @@ impl<'a> Expansion<'a> {
                 && !crate::stack_budget_exceeded()
                 && !self.shadows(base)
                 && (!self.has_pending_assignments() || !self.session.is_nameref(base))
-                && let Some(joined) = self.session.join_array(base, " ")
+                && let Some(joined) = self.session.join_array(base, || " ".into())
             {
                 return Ok(joined);
             }

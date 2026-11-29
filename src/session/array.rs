@@ -151,6 +151,30 @@ pub(super) enum Elements {
 }
 
 impl Elements {
+    fn join(&self, separator: &str) -> String {
+        let join = |values: &mut dyn Iterator<Item = &str>, capacity| {
+            let mut result = String::with_capacity(capacity);
+            if let Some(first) = values.next() {
+                result.push_str(first);
+                for value in values {
+                    result.push_str(separator);
+                    result.push_str(value);
+                }
+            }
+            result
+        };
+        match self {
+            Self::Dense(values) => values.join(separator),
+            Self::Records(records) if separator.is_empty() => records.text.clone(),
+            Self::Records(records) => join(
+                &mut records.values(),
+                records.text.len() + records.ends.len().saturating_sub(1) * separator.len(),
+            ),
+            Self::Sparse(values) => join(&mut values.values().map(String::as_str), 0),
+            Self::Associative(map) => join(&mut map.ordered_values(), 0),
+        }
+    }
+
     pub(super) fn get(&self, index: &i64) -> Option<&str> {
         match self {
             Self::Records(r) => r.get(usize::try_from(*index).ok()?),
@@ -714,34 +738,17 @@ impl Session {
         }
     }
 
-    pub(crate) fn join_array(&self, name: &str, separator: &str) -> Option<String> {
+    pub(crate) fn join_array<'a>(
+        &self,
+        name: &str,
+        separator: impl FnOnce() -> std::borrow::Cow<'a, str>,
+    ) -> Option<String> {
         let name = self.reference_name(name).ok()?;
         if self.live_pipeline_status(&name) || self.live_table(&name) {
             return None;
         }
-        let join = |values: &mut dyn Iterator<Item = &str>, capacity| {
-            let mut result = String::with_capacity(capacity);
-            if let Some(first) = values.next() {
-                result.push_str(first);
-                for value in values {
-                    result.push_str(separator);
-                    result.push_str(value);
-                }
-            }
-            result
-        };
-        Some(
-            match self.variables.get(name.as_ref())?.elements.as_deref()? {
-                Elements::Dense(values) => values.join(separator),
-                Elements::Records(records) if separator.is_empty() => records.text.clone(),
-                Elements::Records(records) => join(
-                    &mut records.values(),
-                    records.text.len() + records.ends.len().saturating_sub(1) * separator.len(),
-                ),
-                Elements::Sparse(values) => join(&mut values.values().map(String::as_str), 0),
-                Elements::Associative(map) => join(&mut map.ordered_values(), 0),
-            },
-        )
+        let elements = self.variables.get(name.as_ref())?.elements.as_deref()?;
+        Some(elements.join(&separator()))
     }
 
     pub fn append_array_fields(&self, name: &str, keys: bool, fields: &mut Vec<String>) -> bool {

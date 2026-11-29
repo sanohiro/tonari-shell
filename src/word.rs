@@ -608,7 +608,7 @@ impl Word {
                 if *quoted
                     && !at
                     && !keys
-                    && let Some(joined) = env.session.join_array(base, &env.ifs_separator())
+                    && let Some(joined) = env.session.join_array(base, || env.ifs_separator())
                 {
                     *part = Part::Text(joined);
                     continue;
