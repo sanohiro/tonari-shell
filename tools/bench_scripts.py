@@ -94,6 +94,12 @@ CASES = {
     "size-changing-env": eval_loop(
         'V=$i /usr/bin/true || exit 1', 'echo "$i"', "18", count=18,
     ),
+    "size-arithmetic-keys": eval_loop(
+        'key=${keys[i%2]}; ((sum+=a[m[$key]]+ref))', 'echo "$sum"', "60000",
+        setup="declare -A m=([left]=1 [right]=2); a=([1]=13 [2]=17); "
+              "keys=(left right); declare -n ref='a[m[$key]]'",
+        count=2000,
+    ),
     "size-xtrace": trace_dispatch(),
     "size-eval-alias": eval_loop(
         "eval 'pick'", 'echo "$x"', "ok",
