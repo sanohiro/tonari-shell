@@ -7150,6 +7150,52 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
         os.write(fd, b"\x05\x14")
         self.read_until(fd, b"DRAFT<: abc-first>\r\n")
 
+    def test_history_trap_preserves_an_explicit_reverse_search_occurrence(self):
+        for handler, next_key, expected in [
+            (b"history -s ': unrelated'", b"", b": abc-first"),
+            (b"history -s ': abc-new'", b"", b": abc-first"),
+            (b"history -s ': abc-new'", b"\x12", b": abc-oldest"),
+            (b"history -d 2", b"", b": abc-second"),
+        ]:
+            with self.subTest(handler=handler, next_key=next_key):
+                pid, fd = self.terminal_session(editing=True, with_pid=True)
+                os.write(fd, b"""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }; """
+                         + b"""bind -x '"\\C-t":snap'; unset HISTFILE; change_history(){ """
+                         + handler + b"; echo chan''ged; }; trap change_history USR1; history -c; "
+                         + b"history -s ': abc-oldest'; history -s ': abc-first'; "
+                         + b"history -s ': abc-second'; echo rea''dy\r")
+                self.read_until(fd, b"ready\r\n\x1b[?2004h")
+                os.write(fd, b"\x12abc")
+                self.read_until(fd, b"abc': : abc-second")
+                os.write(fd, b"\x12")
+                self.read_until(fd, b"abc': : abc-first")
+                os.kill(pid, signal.SIGUSR1)
+                self.read_until(fd, b"changed\r\n\x1b[?2004h")
+                os.write(fd, next_key + b"\x05\x14")
+                self.read_until(fd, b"DRAFT<" + expected + b">\r\n")
+
+    def test_explicit_journal_search_survives_loading_and_appending_history(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        # The first history builtin materializes the rows already searched in the journal.
+        journal.write_text("".join(f"1\t1\t0\t/tmp\t: abc-{row}\n" for row in ("oldest", "first", "second")))
+        (self.cwd / "setup").write_text("""snap(){ printf 'DRAFT<%s>\\n' "$READLINE_LINE"; }
+bind -x '"\\C-t":snap'
+change_history(){ history -s ': abc-new'; echo changed; }
+trap change_history USR1
+""")
+        pid, fd = self.terminal_session(editing=True, with_pid=True)
+        os.write(fd, b". ./setup; echo rea''dy\r")
+        self.read_until(fd, b"ready\r\n\x1b[?2004h")
+        os.write(fd, b"\x12abc")
+        self.read_until(fd, b"abc': : abc-second")
+        os.write(fd, b"\x12")
+        self.read_until(fd, b"abc': : abc-first")
+        os.kill(pid, signal.SIGUSR1)
+        self.read_until(fd, b"changed\r\n\x1b[?2004h")
+        os.write(fd, b"\x12\x05\x14")
+        self.read_until(fd, b"DRAFT<: abc-oldest>\r\n")
+
     def test_unsuccessful_reverse_search_keeps_the_original_draft(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         for shell in self.shells_for(5):

@@ -496,7 +496,28 @@ struct RecordState {
 struct LocalLines {
     rows: HistoryWindow<String>,
     revision: u64,
+    changed_rows: u64,
+    loaded_journal: u64,
     hint: std::cell::RefCell<PrefixHint>,
+}
+
+impl LocalLines {
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.hint.get_mut().query.clear();
+    }
+
+    fn push(&mut self, line: String) {
+        self.changed();
+        self.rows.push(line);
+    }
+
+    fn prepend_journal(&mut self, older: Vec<String>) {
+        self.changed();
+        // These commands were already searchable in the journal.
+        self.loaded_journal = self.revision;
+        self.rows.prepend(older);
+    }
 }
 
 impl std::ops::Deref for LocalLines {
@@ -509,8 +530,8 @@ impl std::ops::Deref for LocalLines {
 
 impl std::ops::DerefMut for LocalLines {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.revision = self.revision.wrapping_add(1);
-        self.hint.get_mut().query.clear();
+        self.changed();
+        self.changed_rows = self.revision;
         &mut self.rows
     }
 }
@@ -601,7 +622,7 @@ impl InitialJournal {
         let h = session.history_mut();
         let n = older.len();
         h.erase_counts = None;
-        h.lines.prepend(older);
+        h.lines.prepend_journal(older);
         h.current = h.current.map(|index| index + n);
         h.timestamps.prepend(timestamps);
         h.state.prepend(vec![RecordState::default(); n]);
@@ -640,6 +661,15 @@ impl Session {
     }
     pub(crate) fn history_revision(&self) -> u64 {
         self.history.as_deref().map_or(0, |h| h.lines.revision)
+    }
+
+    pub(crate) fn history_appends_since(&self, revision: u64, local: bool) -> Option<usize> {
+        let lines = &self.history.as_deref()?.lines;
+        let loaded = lines.loaded_journal > revision;
+        if lines.changed_rows > revision || loaded && local {
+            return None;
+        }
+        usize::try_from(lines.revision.checked_sub(revision)? - u64::from(loaded)).ok()
     }
 
     fn history_mut(&mut self) -> &mut Entries {
