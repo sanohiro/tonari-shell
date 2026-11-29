@@ -401,6 +401,8 @@ def main():
                             settled(fd, metrics, f"late preferred after {folder} ignored names",
                                     f": {folder}/report".encode(), f": {folder}/{name} ".encode())
                         common = stem + ("0" if args.files == 10000 else "")
+                        settled(fd, metrics, "all ignored long exact prefix", b": folded/report-sh",
+                                f": folded/{common}".encode())
                         settled(fd, metrics, "all ignored mixed spellings", b": mixed/report-sh",
                                 f": mixed/{common}".encode())
                     continue
