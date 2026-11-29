@@ -160,7 +160,8 @@ pub fn capture_substitution(
 ) -> Result<(String, u8), &'static str> {
     #[cfg(target_os = "linux")]
     let mut child_input = None;
-    let input = input_only(body);
+    let single = sole_command(body);
+    let input = single.and_then(input_only);
     // A literal read of an ordinary file has no substitutions to isolate.
     // Keep streams, virtual files, error reporting and trap execution in the child.
     if !session.traps.observes_commands()
@@ -202,7 +203,7 @@ pub fn capture_substitution(
             return captured_output(output, 0);
         }
     }
-    if let Some(result) = capture_simple(session, body, last) {
+    if let Some(result) = capture_simple(session, body, single, last) {
         return result;
     }
     session.jobs.refresh_snapshot();
@@ -340,8 +341,8 @@ fn wrapped_capture(
     {
         return None;
     }
-    let Some(cmd) = sole_command(function.definition.body.statements()) else {
-        let definition = function.definition.clone();
+    let definition = function.definition.clone();
+    let Some(cmd) = sole_command(definition.body.statements()) else {
         return helper::capture(session, definition.body.statements(), arguments, last);
     };
     let (program, operands) = cmd.words.split_first()?;
@@ -395,7 +396,6 @@ fn wrapped_capture(
     {
         return None;
     }
-    let definition = function.definition.clone();
     let captured = std::cell::Cell::new(None);
     let mut env = crate::expansion::Expansion::new(session, last, &captured);
     let mut fields = Vec::with_capacity(arguments.len());
@@ -403,7 +403,7 @@ fn wrapped_capture(
         env.append_fields(argument.clone(), &mut fields).ok()?;
     }
     let outer = std::mem::replace(&mut session.positional, fields.into_iter());
-    let result = capture_simple(session, definition.body.statements(), last);
+    let result = capture_simple(session, definition.body.statements(), Some(cmd), last);
     session.positional = outer;
     result
 }
@@ -697,6 +697,7 @@ fn printf_target_needs_child(mut words: &[String], session: &Session) -> bool {
 fn capture_simple(
     session: &mut Session,
     body: &[parser::Statement],
+    single: Option<&parser::SimpleCommand<parser::Word>>,
     last: u8,
 ) -> Option<Result<(String, u8), &'static str>> {
     use crate::word::Word;
@@ -710,7 +711,7 @@ fn capture_simple(
     {
         return None;
     }
-    let plain = sole_plain_command(body);
+    let plain = single.filter(|cmd| cmd.redirects.is_empty());
     if let Some(cmd) = plain
         && (!session.keyword || cmd.keyword_args.is_empty())
         && let [name, flag, names @ ..] = cmd.words.as_slice()
@@ -941,20 +942,11 @@ fn capture_simple(
     Some(captured_output(output, code))
 }
 
-fn input_only(body: &[parser::Statement]) -> Option<&parser::Word> {
-    let [statement] = body else {
-        return None;
-    };
-    let cmd = statement.single_stage()?;
+fn input_only(cmd: &parser::SimpleCommand<parser::Word>) -> Option<&parser::Word> {
     let [redirect] = cmd.redirects.as_slice() else {
         return None;
     };
-    (redirect.fd == 0
-        && redirect.target == parser::Target::Read
-        && cmd.compound.is_none()
-        && cmd.words.is_empty()
-        && cmd.assignments.is_empty()
-        && !statement.negated)
+    (redirect.fd == 0 && redirect.target == parser::Target::Read && cmd.words.is_empty())
         .then_some(&redirect.word)
 }
 
@@ -984,20 +976,22 @@ fn foreground_builtin(
             status = 0;
             continue;
         }
-        if let Some(cmd) = statement.single_stage()
-            && cmd.compound.is_none()
-            && cmd.words.is_empty()
-            && cmd.redirects.is_empty()
-            && !cmd.assignments.is_empty()
-            && cmd.assignments.iter().all(|(k, v)| {
-                session.capture_local(k)
-                    && matches!(v, parser::Assignment::Scalar(w) if w.as_literal().is_some())
-            })
-        {
-            status = 0;
-            continue;
+        let cmd = statement.single_stage()?;
+        if cmd.compound.is_some() || !cmd.redirects.is_empty() {
+            return None;
         }
-        let cmd = sole_plain_command(std::slice::from_ref(statement))?;
+        if !cmd.assignments.is_empty() {
+            if cmd.words.is_empty()
+                && cmd.assignments.iter().all(|(k, v)| {
+                    session.capture_local(k)
+                        && matches!(v, parser::Assignment::Scalar(w) if w.as_literal().is_some())
+                })
+            {
+                status = 0;
+                continue;
+            }
+            return None;
+        }
         let (program, operands) = cmd.words.split_first()?;
         let name = program.as_literal()?;
         if session.functions.contains_key(name)
