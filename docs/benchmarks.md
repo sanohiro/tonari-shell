@@ -19,6 +19,20 @@ The listing includes one executable per four regular filenames. Filtering checks
 
 最初の実装は4,096件すべての実行属性を調べてから一覧を表示した。最初の8件だけ確認し、次に表示した行を追加で調べると、一覧待ちの中央値は 12.508 ms から 1.729 ms に短縮した。全件を出す Alt-? は表示する全件の属性を確認するため、印のない旧版より時間がかかる。コマンド訂正では、一つの照会に 100 ms かかる条件で次の入力の p95 を 110.515 ms から 1.546 ms に短縮した。通常の失敗は短く、GNU Bash との差はサブミリ秒である。
 
+The “First working” column used a local development binary saved before the first commit. To reproduce the base, reviewed candidate and Bash columns from a checkout, put GNU Bash 5.3.20 on `PATH` and run the commands below. On macOS, add `--delay-stat` to include the injected-delay trial. 初回版の列は初コミット前に手元に保存した実行ファイルの記録。基準版・レビュー済み候補・Bash の比較は次の手順で再計測できる。
+
+```sh
+work=$(mktemp -d)
+git worktree add --detach "$work/base" a7181b05
+git worktree add --detach "$work/candidate" 710db65
+cargo build --release --locked --manifest-path "$work/base/Cargo.toml" --target-dir "$work/base-target"
+cargo build --release --locked --manifest-path "$work/candidate/Cargo.toml" --target-dir "$work/candidate-target"
+python3 "$work/candidate/tools/bench_completion_display.py" "$work/candidate-target/release/tonari" \
+  --base "$work/base-target/release/tonari" --bash "$(command -v bash)" --runs 31
+```
+
+The original measurements used the following commands with the local snapshot and distribution binaries.
+
 ```sh
 python3 tools/bench_completion_display.py "$first" "$candidate" --base "$base" --bash "$bash53" --runs 31 --delay-stat
 python3 tools/bench_completion_display.py "$shipping_candidate" --base "$shipping_base" --bash "$bash53" --runs 21
