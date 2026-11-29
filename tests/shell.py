@@ -6190,6 +6190,11 @@ printf '%s\n' "$marker"
             for keys, expected in cases:
                 with self.subTest(shell=shell, keys=keys):
                     run(keys, expected)
+            for quote in (b"'", b'"'):
+                # Keep the separator already present after the closing quote.
+                # GNU Readline also inserts a second slash before the quote.
+                keys = b"record " + quote + b"rea" + quote + b"/tail" + b"\x02" * 6 + b"\t\x05"
+                run(keys, b"realdir/tail" if shell == TONARI else b"realdir//tail")
             if shell == TONARI:
                 # Keep a literal dollar in a double-quoted filename.
                 run(b'record "d\tend', b"d$var/end")

@@ -1197,7 +1197,7 @@ impl ChoiceQuoting {
                 0
             };
             if directory {
-                if !unmarked && (!self.existing_slash || self.existing_quote > consumed) {
+                if !unmarked && !self.existing_slash {
                     replacement.push('/');
                 }
             } else if append_space {
