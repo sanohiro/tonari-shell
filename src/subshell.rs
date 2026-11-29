@@ -734,7 +734,7 @@ fn capture_simple(
                 false
             }
             "jobs" => return None,
-            "printf" => {
+            "printf" if body.len() > 1 => {
                 // A dynamic format, -v or a %n conversion can assign a variable
                 // used by the next command. Keep such lists in a real subshell.
                 let fmt = args.first()?.as_literal()?;
@@ -743,7 +743,7 @@ fn capture_simple(
                 }
                 false
             }
-            "echo" | ":" | "true" | "false" => false,
+            "printf" | "echo" | ":" | "true" | "false" => false,
             // A child drops monitor mode and normally clears errexit. An exported
             // SHELLOPTS lets even a literal external command observe those changes.
             _ if body.len() == 1
