@@ -94,6 +94,15 @@ CASES = {
     "size-changing-env": eval_loop(
         'V=$i /usr/bin/true || exit 1', 'echo "$i"', "18", count=18,
     ),
+    "size-assoc-keyed-read": eval_loop(
+        'value=${options[$key]}', 'echo "$value"', "511",
+        setup='declare -A options; for ((j=0; j<1024; ++j)); do options[k$j]=$j; done; key=k511',
+        count=12000,
+    ),
+    "size-assoc-small-edits": eval_loop(
+        "options=([a]=1 [b]=2 [c]=3 [d]=4); unset 'options[b]'; options[b]=9",
+        'echo "${#options[@]}/${options[b]}"', "4/9", setup='declare -A options', count=1200,
+    ),
     "size-arithmetic-keys": eval_loop(
         'key=${keys[i%2]}; ((sum+=m[$key]+ref))', 'echo "$sum"', "33000",
         setup="declare -A m=([left]=1 [right]=2); a=([1]=13 [2]=17); "
