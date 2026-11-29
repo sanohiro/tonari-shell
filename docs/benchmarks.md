@@ -2,7 +2,9 @@
 
 ## Distribution builds after PR 62 / PR 62 以降の配布ビルド
 
-The paired native measurements include the complete file and text sizes, time through visible edits, first prompt, history and completion, and already-started workloads. Each row compares against the previous shipping Tonari. [English](distribution-size.md#second-size-pass-against-9ffe929) · [日本語](distribution-size.ja.md)
+The signed M1 distribution shrank from 2,162,816 to 1,982,048 bytes. The static Linux x86-64 release shrank from 2,856,888 to 2,648,056 bytes on AMD EPYC. Reusing the saved M1 profile reproduced the measured binary byte for byte. The report includes all section sizes, visible-input controls, first prompt, short and long pathname prefixes and the numeric-array regression. [Size and latency](distribution-size.md#shipping-build-measured-against-pr-62)
+
+署名済み M1 版は 2,162,816 → 1,982,048 バイト、AMD EPYC で測った静的リンクの Linux x86-64 版は 2,856,888 → 2,648,056 バイト。M1 は保存した学習結果から同一のファイルを再ビルドできた。入力の画面反映、初回プロンプト、短いパスと長いパスの glob、数値配列で残った差も記録した。[サイズと速度の実測](distribution-size.ja.md#pr-62-と採用版の比較)
 
 ## Export through an array-element nameref
 
