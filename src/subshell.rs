@@ -334,9 +334,10 @@ fn wrapped_capture(
     {
         return None;
     }
-    let Some(cmd) = sole_command(function.definition.body.statements()) else {
-        let definition = function.definition.clone();
-        return helper::capture(session, definition.body.statements(), arguments, last);
+    let definition = function.definition.clone();
+    let body = definition.body.statements();
+    let Some(cmd) = sole_command(body) else {
+        return helper::capture(session, body, arguments, last);
     };
     let (program, operands) = cmd.words.split_first()?;
     let path = program.as_literal()?;
@@ -389,7 +390,6 @@ fn wrapped_capture(
     {
         return None;
     }
-    let definition = function.definition.clone();
     let captured = std::cell::Cell::new(None);
     let mut env = crate::expansion::Expansion::new(session, last, &captured);
     let mut fields = Vec::with_capacity(arguments.len());
@@ -397,7 +397,10 @@ fn wrapped_capture(
         env.append_fields(argument.clone(), &mut fields).ok()?;
     }
     let outer = std::mem::replace(&mut session.positional, fields.into_iter());
-    let result = capture_simple(session, definition.body.statements(), last);
+    let line = std::cell::Cell::new(None);
+    let result = classify_capture(cmd, session, body, &line).and_then(|command| {
+        run_captures(session, std::slice::from_ref(&command), line.get(), last)
+    });
     session.positional = outer;
     result
 }
@@ -858,23 +861,51 @@ fn capture_simple(
     {
         return crate::execute::capture_with_writer(writer, reader, session, last);
     }
-    let mut commands = body.iter().map(|s| {
-        if s.negated || s.condition != parser::Condition::Always {
+    fn stage(statement: &parser::Statement) -> Option<&parser::SimpleCommand<parser::Word>> {
+        if statement.negated || statement.condition != parser::Condition::Always {
             return None;
         }
-        classify_capture(s.single_stage()?, session, body, &capture_line)
-    });
-    // Validate the full list before the first expansion or diagnostic. Keep
-    // the usual single command on the stack and save only the remaining plans.
-    let Some(first) = commands.next()? else {
+        statement.single_stage()
+    }
+    let (first, rest) = body.split_first()?;
+    let Some(first) =
+        stage(first).and_then(|cmd| classify_capture(cmd, session, body, &capture_line))
+    else {
         return wrapped_capture(session, plain?, last);
     };
-    let rest: Option<Vec<_>> = commands.collect();
+    // Validate the full list before the first expansion or diagnostic. A
+    // single accepted command can execute directly from the stack.
+    if rest.is_empty() {
+        return run_captures(
+            session,
+            std::slice::from_ref(&first),
+            capture_line.get(),
+            last,
+        );
+    }
+    let mut commands = vec![first];
+    for statement in rest {
+        commands.push(classify_capture(
+            stage(statement)?,
+            session,
+            body,
+            &capture_line,
+        )?);
+    }
+    run_captures(session, &commands, capture_line.get(), last)
+}
+
+fn run_captures(
+    session: &mut Session,
+    commands: &[Capture<'_>],
+    line: Option<usize>,
+    last: u8,
+) -> Option<Result<(String, u8), &'static str>> {
     let mut output = Vec::new();
     let mut code = last;
     let mut fields = Vec::new();
-    for command in std::iter::once(first).chain(rest?) {
-        let (builtin, operands, redirect) = match command {
+    for command in commands {
+        let (builtin, operands, redirect) = match *command {
             Capture::Empty => return Some(Ok((String::new(), 0))),
             Capture::External(cmd) => {
                 return Some(crate::execute::capture_external(
@@ -888,7 +919,7 @@ fn capture_simple(
         };
         let captured = std::cell::Cell::new(None);
         let original = session.signal_line;
-        if let Some(line) = capture_line.get() {
+        if let Some(line) = line {
             session.signal_line = Some(line);
         }
         let mut env = crate::expansion::Expansion::new(session, code, &captured);
