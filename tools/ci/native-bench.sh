@@ -34,6 +34,9 @@ if [[ $SUITE == release-size ]]; then
           "$RUNNER_TEMP/size-env/bin/python" tools/ci/whole-editor.py --shell "before=$bin/baseline" --shell "after=$bin/$label" \
             --require before --require after --runs "$runs" --case picker-query --case picker-miss --case picker-match \
             --case picker-cancel --output "$out/size/$label-page.jsonl" > "$out/size/$label-page.txt" ;;
+        pty-mutation)
+          python3 tools/bench_history_fields.py "$bin/baseline" "$bin/$label" --runs "$runs" \
+            --entries 100000 --changed-selection > "$out/size/$label-mutation.txt" ;;
         pty-picker)
           python3 tools/bench_history_fields.py "$bin/baseline" "$bin/$label" --runs "$runs" \
             --entries 100000 > "$out/size/$label-picker.txt" ;;
