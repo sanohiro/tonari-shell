@@ -97,6 +97,9 @@ impl Associative {
         // A long-lived map may keep just a few entries after a bulk deletion.
         // Repack its remaining value slots at geometric intervals.
         if self.values.capacity() >= 128 && self.len() < self.values.capacity() / 4 {
+            // Iterating the hash table visits empty buckets too. Reduce its
+            // capacity at the same intervals so each later scan gets smaller.
+            self.entries.shrink_to_fit();
             let mut values = Vec::with_capacity(self.len());
             for index in self.entries.values_mut() {
                 values.push(std::mem::take(&mut self.values[*index]));
@@ -307,6 +310,27 @@ impl Session {
         {
             map.remove(key);
             self.refresh_binding_setting(name);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Associative;
+
+    #[test]
+    fn bulk_removal_releases_the_key_table_alongside_value_slots() {
+        let mut map = Associative::default();
+        for i in 0..4096 {
+            map.insert(i.to_string(), i.to_string());
+        }
+        for i in 8..4096 {
+            map.remove(&i.to_string());
+        }
+        assert_eq!(map.len(), 8);
+        assert!(map.entries.capacity() <= 128);
+        for (key, value) in map.ordered() {
+            assert_eq!(key, value);
         }
     }
 }
