@@ -78,6 +78,9 @@ impl EditorState {
         magic_space: bool,
     ) {
         let Ok(result) = crate::history::expand::expand(session, text) else {
+            if magic_space {
+                self.undo.insert(text, cursor, " ");
+            }
             return;
         };
         let at_start = *cursor == 0;
@@ -137,9 +140,9 @@ impl EditorState {
             Action::KillWord => (cursor, word_end(text, cursor)),
             Action::RubWord => (
                 text[..cursor]
-                    .trim_end()
-                    .rfind(char::is_whitespace)
-                    .map_or(0, |i| next(text, i)),
+                    .trim_end_matches([' ', '\t'])
+                    .trim_end_matches(|c| !matches!(c, ' ' | '\t'))
+                    .len(),
                 cursor,
             ),
             Action::KillBackWord => (word_start(text, cursor), cursor),
@@ -297,7 +300,7 @@ impl EditorState {
             *cursor = char_offset(text, n);
         }
         if let Some(n) = offset("READLINE_MARK") {
-            *mark = n;
+            *mark = n.min(text.chars().count());
         }
         session.restore(vars);
         flow

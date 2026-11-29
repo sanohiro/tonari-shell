@@ -19,6 +19,70 @@ extern "C" fn terminate(sig: i32) {
     let _ = TERMINATING.compare_exchange(0, sig, Relaxed, Relaxed);
 }
 
+// A noninteractive Bash-mode shell shares its foreground child's process group.
+// Ctrl-C ends the script only when the child was itself terminated by SIGINT.
+static WAIT_INT: AtomicBool = AtomicBool::new(false);
+static CHILD_INT: AtomicBool = AtomicBool::new(false);
+extern "C" fn foreground_interrupt(_: i32) {
+    WAIT_INT.store(true, Relaxed);
+}
+extern "C" fn shell_quit(_: i32) {}
+
+pub(crate) fn shell_quit_mode(posix: bool) {
+    let Ok(old) = disposition(libc::SIGQUIT) else {
+        return;
+    };
+    let handler = shell_quit as *const () as usize;
+    if !posix && old.sa_sigaction == libc::SIG_DFL {
+        let _ = set_disposition(libc::SIGQUIT, &action(handler));
+    } else if posix && old.sa_sigaction == handler {
+        let _ = set_disposition(libc::SIGQUIT, &action(libc::SIG_DFL));
+    }
+}
+
+pub(crate) struct ForegroundInterrupt(Option<libc::sigaction>);
+impl ForegroundInterrupt {
+    pub(crate) fn new(session: &Session, foreground: bool) -> Self {
+        if !foreground || session.interactive || session.posix || session.jobs.monitor {
+            return Self(None);
+        }
+        let Ok(old) = disposition(libc::SIGINT) else {
+            return Self(None);
+        };
+        if old.sa_sigaction != libc::SIG_DFL && old.sa_sigaction != terminate as *const () as usize
+        {
+            return Self(None);
+        }
+        WAIT_INT.store(false, Relaxed);
+        CHILD_INT.store(false, Relaxed);
+        Self(
+            set_disposition(
+                libc::SIGINT,
+                &action(foreground_interrupt as *const () as usize),
+            )
+            .ok()
+            .map(|()| old),
+        )
+    }
+    pub(crate) fn child_signaled(signal: i32) {
+        if signal == libc::SIGINT {
+            CHILD_INT.store(true, Relaxed);
+        }
+    }
+}
+impl Drop for ForegroundInterrupt {
+    fn drop(&mut self) {
+        if let Some(old) = &self.0 {
+            let _ = set_disposition(libc::SIGINT, old);
+            if WAIT_INT.swap(false, Relaxed) && CHILD_INT.swap(false, Relaxed) {
+                unsafe {
+                    libc::raise(libc::SIGINT);
+                }
+            }
+        }
+    }
+}
+
 // The highest user signal on Linux is 64. EXIT is synthetic and never
 // enters these masks, leaving exactly one bit for each real signal.
 const fn signal_bit(sig: i32) -> u64 {
@@ -27,16 +91,19 @@ const fn signal_bit(sig: i32) -> u64 {
 
 static PENDING: AtomicU64 = AtomicU64::new(0);
 extern "C" fn record(sig: i32) {
+    if sig == libc::SIGCHLD {
+        job_changed();
+    }
     PENDING.fetch_or(signal_bit(sig), Relaxed);
 }
 
 // A single kernel SIGCHLD can cover several waitable children. Count the
 // statuses consumed by the interpreter, including when wait blocks on a
 // different PID. A bare signal wakes the interpreter to check for statuses.
-static JOB_CHANGED: AtomicBool = AtomicBool::new(false);
+static CHILD_GENERATION: AtomicUsize = AtomicUsize::new(1);
 
 pub(crate) fn job_changed() {
-    JOB_CHANGED.store(true, Relaxed);
+    CHILD_GENERATION.fetch_add(1, Relaxed);
 }
 
 extern "C" fn note_child(_: i32) {
@@ -106,6 +173,23 @@ pub(crate) fn child_event(pid: libc::pid_t, flags: i32) -> io::Result<Option<Chi
 const DEBUG: i32 = i32::MAX - 2;
 const ERR: i32 = i32::MAX - 1;
 const RETURN: i32 = i32::MAX;
+pub(crate) const PSEUDO_SIGNALS: [&str; 3] = ["DEBUG", "ERR", "RETURN"];
+pub(crate) fn listed_number(name: &str) -> Option<i32> {
+    let signal = trap_number(name)?;
+    Some(exposed_number(signal))
+}
+fn exposed_number(sig: i32) -> i32 {
+    #[cfg(target_os = "macos")]
+    const NSIG: i32 = 32;
+    #[cfg(target_os = "linux")]
+    const NSIG: i32 = 65;
+    match sig {
+        DEBUG => NSIG,
+        ERR => NSIG + 1,
+        RETURN => NSIG + 2,
+        other => other,
+    }
+}
 fn trap_number(name: &str) -> Option<i32> {
     if name.eq_ignore_ascii_case("DEBUG") {
         Some(DEBUG)
@@ -121,7 +205,7 @@ fn trap_number(name: &str) -> Option<i32> {
 #[derive(Clone)]
 pub(crate) struct Entry {
     command: std::rc::Rc<str>,
-    original: libc::sigaction,
+    original: Option<std::rc::Rc<libc::sigaction>>,
 }
 
 #[derive(Default, Clone)]
@@ -129,6 +213,7 @@ pub struct Traps {
     entries: BTreeMap<i32, Entry>,
     inherited_listing: Option<std::rc::Rc<BTreeMap<i32, Entry>>>,
     notification_watch: Option<bool>,
+    notification_generation: usize,
     command_observer: bool,
     running: u64,
     handling_debug: bool,
@@ -160,8 +245,10 @@ fn action(handler: usize) -> libc::sigaction {
     a
 }
 
-pub(crate) fn terminating_pipe() -> bool {
-    TERMINATING.load(Relaxed) == libc::SIGPIPE
+pub(crate) fn terminating_pipe() -> bool { TERMINATING.load(Relaxed) == libc::SIGPIPE }
+pub(crate) fn terminating_signal() -> Option<i32> {
+    let signal = TERMINATING.load(Relaxed);
+    (signal != 0).then_some(signal)
 }
 
 pub(crate) fn disposition(sig: i32) -> io::Result<libc::sigaction> {
@@ -186,12 +273,13 @@ pub(crate) fn stop_for_terminal() -> io::Result<()> {
     set_disposition(libc::SIGTTIN, &action(libc::SIG_DFL))?;
     // Only this shell needs to wait for its controlling shell's handoff.
     let result = unsafe { libc::raise(libc::SIGTTIN) };
-    set_disposition(libc::SIGTTIN, &previous)?;
-    if result == 0 {
+    let result = if result == 0 {
         Ok(())
     } else {
-        Err(io::Error::from_raw_os_error(result))
-    }
+        Err(io::Error::last_os_error())
+    };
+    set_disposition(libc::SIGTTIN, &previous)?;
+    result
 }
 
 pub(crate) fn listen_for_interrupts() -> io::Result<()> {
@@ -294,6 +382,9 @@ impl Traps {
         TERMINATING.load(Relaxed) != 0 || PENDING.load(Relaxed) & !self.running != 0
     }
 
+    pub(crate) fn watches_termination(&self) -> bool {
+        !self.implicit.is_empty() || self.interactive_hup
+    }
     pub fn has_explicit_traps(&self) -> bool {
         !self.entries.is_empty()
     }
@@ -350,21 +441,21 @@ impl Traps {
             .is_some_and(|e| e.command.is_empty())
     }
 
-    pub(crate) fn notification_pending(&mut self) -> bool {
+    pub(crate) fn child_generation(&mut self) -> Option<usize> {
         let watched = *self.notification_watch.get_or_insert_with(|| {
             // Leave explicit handlers and blocked or inherited ignores alone.
             let mut mask = unsafe { std::mem::zeroed() };
             if unsafe { libc::sigprocmask(libc::SIG_BLOCK, std::ptr::null(), &mut mask) } != 0
                 || unsafe { libc::sigismember(&mask, libc::SIGCHLD) } != 0
-                || INHERITED_CHLD_IGNORED.load(Relaxed)
-                || self.entries.contains_key(&libc::SIGCHLD)
             {
                 return false;
             }
             let Ok(old) = disposition(libc::SIGCHLD) else {
                 return false;
             };
-            if old.sa_sigaction == note_child as *const () as usize {
+            if old.sa_sigaction == note_child as *const () as usize
+                || old.sa_sigaction == record as *const () as usize
+            {
                 return true;
             }
             if old.sa_sigaction != libc::SIG_DFL {
@@ -376,7 +467,14 @@ impl Traps {
             job_changed(); // Reap a child that finished before installation.
             installed
         });
-        !watched || JOB_CHANGED.swap(false, Relaxed)
+        watched.then(|| CHILD_GENERATION.load(Relaxed))
+    }
+
+    pub(crate) fn notification_pending(&mut self) -> bool {
+        let Some(generation) = self.child_generation() else {
+            return true;
+        };
+        generation != std::mem::replace(&mut self.notification_generation, generation)
     }
 
     pub(crate) fn child_ignores_chld(&self) -> bool {
@@ -419,7 +517,7 @@ impl Traps {
             ] {
                 let entry = self.entries.get(&sig);
                 let old = match entry {
-                    Some(entry) => entry.original,
+                    Some(entry) => **entry.original.as_ref().unwrap(),
                     None => disposition(sig)?,
                 };
                 if old.sa_sigaction != libc::SIG_DFL {
@@ -450,7 +548,11 @@ impl Traps {
         let real = is_os_signal(sig) && sig != libc::SIGSTOP && sig != libc::SIGKILL;
         let mut original;
         if let Some(old) = self.entries.get(&sig) {
-            original = old.original;
+            original = old
+                .original
+                .as_deref()
+                .copied()
+                .unwrap_or_else(|| action(libc::SIG_DFL));
         } else if let Some(old) = self.implicit_action(sig) {
             original = *old;
         } else if real {
@@ -505,7 +607,7 @@ impl Traps {
                 sig,
                 Entry {
                     command: command.into(),
-                    original,
+                    original: real.then(|| std::rc::Rc::new(original)),
                 },
             );
         }
@@ -572,6 +674,11 @@ impl Traps {
     }
 
     pub fn after_fork(&mut self, errtrace: bool, functrace: bool) {
+        if disposition(libc::SIGINT)
+            .is_ok_and(|a| a.sa_sigaction == foreground_interrupt as *const () as usize)
+        {
+            let _ = set_disposition(libc::SIGINT, &action(libc::SIG_DFL));
+        }
         self.queried_dispositions.set(0);
         self.handling_exit = false;
         self.notification_watch = None;
@@ -607,8 +714,13 @@ impl Traps {
         for (&sig, e) in &old {
             if Self::keep_after_fork(sig, e, errtrace, functrace) {
                 let mut child = e.clone();
-                if is_os_signal(sig) && child.original.sa_sigaction != libc::SIG_IGN {
-                    child.original = action(libc::SIG_DFL);
+                if is_os_signal(sig)
+                    && child
+                        .original
+                        .as_ref()
+                        .is_some_and(|a| a.sa_sigaction != libc::SIG_IGN)
+                {
+                    child.original = Some(std::rc::Rc::new(action(libc::SIG_DFL)));
                 }
                 self.entries.insert(sig, child);
             } else if is_os_signal(sig) && !matches!(sig, libc::SIGKILL | libc::SIGSTOP) {
@@ -753,7 +865,11 @@ impl Traps {
             }
         }
         if actions && (list || args.is_empty()) {
-            diagnostic!("trap: -P requires signal names and cannot be combined with -p");
+            if list {
+                diagnostic!("trap: cannot specify both -p and -P");
+            } else {
+                diagnostic!("trap: -P requires at least one signal name");
+            }
             return 2;
         }
         if signals {
@@ -828,7 +944,10 @@ pub fn debug(session: &mut Session, status: u8) -> Option<Flow> {
     let result = action_text(session, DEBUG, status);
     session.traps.handling_debug = false;
     match result {
-        Flow::Continue(2) if session.shopt.extdebug && session.function_depth > 0 => {
+        Flow::Continue(2)
+            if session.shopt.extdebug
+                && (session.function_depth > 0 || session.source_depth > 0) =>
+        {
             Some(Flow::Return(2))
         }
         Flow::Continue(n) if session.shopt.extdebug && n != 0 => Some(Flow::Continue(0)),
@@ -875,22 +994,18 @@ fn with_trapsig(
     status: u8,
     run: impl FnOnce(&mut Session) -> Flow,
 ) -> Flow {
-    #[cfg(target_os = "macos")]
-    const NSIG: i32 = 32;
-    #[cfg(target_os = "linux")]
-    const NSIG: i32 = 65;
-    let number = match sig {
-        DEBUG => NSIG,
-        ERR => NSIG + 1,
-        RETURN => NSIG + 2,
-        other => other,
-    };
+    let number = exposed_number(sig);
     let previous = session.traps.current_action.replace(ActionStatus {
         signal: sig,
         scope_depth: session.function_depth + session.source_depth,
         status,
     });
+    let tested = std::mem::take(&mut session.tested_depth);
+    let trace = u32::from(sig != 0);
+    session.trace_depth += trace;
     let flow = session.with_trap_signal(number, run);
+    session.trace_depth -= trace;
+    session.tested_depth = tested;
     session.traps.current_action = previous;
     flow
 }
@@ -909,18 +1024,25 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
     if TERMINATING.load(Relaxed) != 0 {
         return Flow::Exit(status);
     }
-    let mut pending = PENDING.load(Relaxed) & !session.traps.running;
-    while pending != 0 {
+    if session.traps.running != 0 {
+        return Flow::Continue(status);
+    }
+    loop {
+        let pending = PENDING.load(Relaxed);
+        if pending == 0 {
+            break;
+        }
         let sig = 1 + pending.trailing_zeros() as i32;
         let bit = signal_bit(sig);
-        pending &= !bit;
         if PENDING.fetch_and(!bit, Relaxed) & bit == 0 {
             continue;
         }
         if let Some(command) = session.traps.entries.get(&sig).map(|e| e.command.clone()) {
             let count = if sig == libc::SIGCHLD {
                 session.jobs.poll();
-                session.substitutions.finish(session.substitutions.scope());
+                session
+                    .substitutions
+                    .finish(session.substitutions.scope(), &mut session.traps);
                 let n = CHILD_EVENTS.swap(0, Relaxed);
                 if n == 0 {
                     continue;
@@ -982,7 +1104,7 @@ pub(crate) fn exit_action(session: &mut Session, code: u8) -> u8 {
     let outcome = with_trapsig(session, 0, code, |session| {
         crate::eval_text(session, &exit.command, code)
     });
-    if terminating != 0 {
+    if terminating != 0 && !matches!(outcome, Flow::Exit(_)) {
         let _ = TERMINATING.compare_exchange(0, terminating, Relaxed, Relaxed);
     }
     session.traps.handling_exit = false;

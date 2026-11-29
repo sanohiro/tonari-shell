@@ -11,7 +11,7 @@ fn check(code: libc::c_int) -> io::Result<()> {
     }
 }
 
-fn dup_source(r: &Redirect) -> Option<RawFd> {
+pub(super) fn dup_source(r: &Redirect) -> Option<RawFd> {
     if r.target != Target::Duplicate || !(0..=2).contains(&r.fd) {
         return None;
     }
@@ -95,14 +95,15 @@ impl External {
                 dup(fd.as_raw_fd(), dest)?;
             }
         }
-        if let Some((dest, fd)) = opened {
+        let copies = if let Some((dest, fd)) = opened {
             dup(fd.as_raw_fd(), dest)?;
+            &redirects[1..]
         } else {
-            for r in redirects {
-                let from =
-                    dup_source(r).ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-                dup(from, r.fd)?;
-            }
+            redirects
+        };
+        for r in copies {
+            let from = dup_source(r).ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+            dup(from, r.fd)?;
         }
         self.spawn_resolved(Some(&actions.0), None, Default::default())
     }

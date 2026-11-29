@@ -289,12 +289,11 @@ pub(super) fn run_parsed(
     {
         let signals = watch.then_some(&session.traps);
         let result = if options.origin.is_some() {
-            let mut var = if letter_case.is_none() {
-                session.variables.remove(options.name)
-            } else {
-                session.declared_variable(options.name, false)
-            }
-            .unwrap_or_default();
+            let mut var = session
+                .variables
+                .remove(options.name)
+                .or_else(|| session.declared_variable(options.name, false))
+                .unwrap_or_default();
             var.declared = true;
             var.array_assigned = true;
             let elements = var.make_array();
@@ -335,6 +334,11 @@ pub(super) fn run_parsed(
     if options.origin.is_none() {
         session.replace_array(options.name, Vec::new());
     } else {
+        if !session.variables.contains_key(options.name)
+            && let Some(inherited) = session.declared_variable(options.name, false)
+        {
+            session.variables.insert(options.name.into(), inherited);
+        }
         let var = session.variables.entry(options.name.into()).or_default();
         if var.elements.is_none() {
             var.make_array();
@@ -345,6 +349,7 @@ pub(super) fn run_parsed(
     let mut skip = options.skip;
     let mut count = 0u64;
     let mut callback_command = String::new();
+    let mut target = std::borrow::Cow::Borrowed(options.name);
     let mut bytes = Vec::new();
     while options.limit == 0 || count < u64::from(options.limit) {
         bytes.clear();
@@ -448,14 +453,17 @@ pub(super) fn run_parsed(
                 Flow::Continue(code) => last = code,
                 flow => return flow,
             }
-            if session.readonly(options.name) {
-                diagnostic!("{command}: {}: readonly variable", options.name);
-                return Flow::Continue(1);
-            }
+            target = match session.indexed_receiver(options.name, false) {
+                Ok(name) => name,
+                Err(error) => {
+                    diagnostic!("{command}: {}: {error}", options.name);
+                    return Flow::Continue(1);
+                }
+            };
             input = Input::new(fd);
             watch = session.interactive || session.traps.active();
         }
-        if let Err(error) = session.assign_input_element(options.name, index, line) {
+        if let Err(error) = session.assign_input_element(&target, index, line) {
             diagnostic!("{command}: {error}");
             return Flow::Discard(1);
         }

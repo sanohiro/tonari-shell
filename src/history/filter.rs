@@ -1,4 +1,4 @@
-use super::{command_field, decode, encoded_fragment, file};
+use super::{command_field, decode, encoded_fragment, recall_file};
 use crate::Session;
 use foldhash::HashSet;
 use memchr::{memchr, memmem, memrchr};
@@ -86,7 +86,7 @@ pub(crate) struct Filter<'a> {
 
 impl<'a> Filter<'a> {
     pub fn new(session: &Session, history: &'a super::History) -> Self {
-        let journal = file(session).and_then(|p| {
+        let journal = recall_file(session).and_then(|p| {
             let (f, m) = super::open_journal(&p).ok()?;
             Some((f, m.len(), history.window.matching(&m)))
         });

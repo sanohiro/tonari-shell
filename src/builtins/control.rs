@@ -3,18 +3,18 @@ use std::io::Write;
 
 const SPECIAL: &[&str] = &[
     ":", ".", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return", "set",
-    "shift", "times", "trap", "unset",
+    "shift", "source", "times", "trap", "unset",
 ];
 
 pub fn caller(session: &Session, args: &[String]) -> u8 {
+    let Some(first) = session.call_lines.last() else {
+        return 1;
+    };
     let mut args = args;
     if let Some(flag) = crate::builtins::flags::next(&mut args) {
         diagnostic!("caller: {flag}: invalid option");
         return 2;
     }
-    let Some(first) = session.call_lines.last() else {
-        return 1;
-    };
     let mut sources = session.source_names.iter().rev().skip(1);
     let mut out = crate::builtins::stdout_for("caller");
     let line = if let Some(arg) = args.first() {

@@ -338,7 +338,7 @@ impl Request {
                     }
                 };
                 match flag {
-                    'D' | 'E' | 'I' if builtin != CompBuiltin::Compgen => {
+                    'D' | 'E' | 'I' if builtin != CompBuiltin::Compgen && !plus => {
                         // Bash gives -D precedence over -E, and -E over -I.
                         let target = match flag {
                             'D' => Target::Default,
@@ -501,7 +501,11 @@ impl Spec {
         last: u8,
         context: Option<&complete::Context<'_>>,
     ) -> Result<(Vec<String>, bool), crate::expansion::Error> {
-        let callback_prefix = prefix;
+        let callback_prefix = if context.is_some() {
+            complete::callback_word(prefix)
+        } else {
+            prefix
+        };
         let dequoted;
         let prefix = if context.is_some() {
             dequoted = complete::dequote(prefix);
@@ -600,15 +604,19 @@ impl Spec {
                 CompAction::Export => {
                     let mut names: BTreeSet<_> = std::env::vars_os()
                         .filter_map(|(n, _)| n.into_string().ok())
+                        .filter(|n| n.starts_with(prefix))
                         .collect();
                     for (key, value) in session.environment_changes(&[]) {
+                        if !key.starts_with(prefix) {
+                            continue;
+                        }
                         if value.is_some() {
                             names.insert(key.to_owned());
                         } else {
                             names.remove(key);
                         }
                     }
-                    words.extend(names.into_iter().filter(|n| n.starts_with(prefix)));
+                    words.extend(names);
                 }
             }
         }
@@ -835,7 +843,10 @@ fn set_options(
                 opt.name()
             )?;
         }
-        writeln!(out, " {target}")?;
+        if !target.is_empty() {
+            write!(out, " {target}")?;
+        }
+        writeln!(out)?;
     } else {
         for (enable, opt) in changes {
             options.set(*opt, *enable);
@@ -1072,6 +1083,7 @@ pub fn for_tab(
     prefix: &str,
     context: Option<&complete::Context<'_>>,
     list: bool,
+    status: u8,
 ) -> Option<Generated> {
     if !session.shopt.progcomp || session.completions.specs.is_empty() {
         return None;
@@ -1099,12 +1111,19 @@ pub fn for_tab(
             if session.completions.lookup(Some(&name), prefix).is_some() {
                 let expanded =
                     expanded.programmable(&session.completion_breaks(), session.shopt.hostcomplete);
-                return generate_for_tab(session, Some(&name), prefix, Some(&expanded), list);
+                return generate_for_tab(
+                    session,
+                    Some(&name),
+                    prefix,
+                    Some(&expanded),
+                    list,
+                    status,
+                );
             }
         }
         return None;
     }
-    generate_for_tab(session, command, prefix, context, list)
+    generate_for_tab(session, command, prefix, context, list, status)
 }
 
 fn generate_for_tab(
@@ -1113,6 +1132,7 @@ fn generate_for_tab(
     prefix: &str,
     context: Option<&complete::Context<'_>>,
     list: bool,
+    status: u8,
 ) -> Option<Generated> {
     let initial = session.completions.lookup(command, prefix)?;
     if let Some(generated) = initial.native_generator() {
@@ -1127,7 +1147,7 @@ fn generate_for_tab(
             || spec.words.as_ref().is_some_and(|w| !w.literal);
         let (words, reload) = crate::editor::preview::with_input(
             !scripted || spec.options.contains(CompOption::Typeahead),
-            || spec.candidates(session, prefix, 0, context),
+            || spec.candidates(session, prefix, status, context),
         )
         .unwrap_or_else(|error| {
             diagnostic!("completion: {error}");
@@ -1268,23 +1288,23 @@ mod tests {
         invoke(&mut session, "complete", &["-W", words, "demo"]);
         session.assign("IFS", "😀");
         let line = "demo se";
-        let first = complete::at(line, line.len(), &mut session, false, false).unwrap();
+        let first = complete::at(line, line.len(), &mut session, false, false, 0).unwrap();
         assert_eq!(first.replacement, "sea");
         assert!(first.choices.is_empty());
-        let list = complete::at(line, line.len(), &mut session, true, false).unwrap();
+        let list = complete::at(line, line.len(), &mut session, true, false, 0).unwrap();
         assert_eq!(list.choices, ["sea", "seat"]);
         invoke(&mut session, "compopt", &["-o", "nosort", "demo"]);
-        let list = complete::at(line, line.len(), &mut session, true, false).unwrap();
+        let list = complete::at(line, line.len(), &mut session, true, false, 0).unwrap();
         assert_eq!(list.choices, ["seat", "sea"]);
         invoke(&mut session, "compopt", &["+o", "nosort", "demo"]);
         session.assign("IFS", "");
-        let list = complete::at(line, line.len(), &mut session, true, false).unwrap();
+        let list = complete::at(line, line.len(), &mut session, true, false, 0).unwrap();
         assert_eq!(list.choices, [words]);
         session.assign("IFS", " ");
         invoke(&mut session, "complete", &["-W", "same same", "demo"]);
         let line = "demo sa";
         assert_eq!(
-            complete::at(line, line.len(), &mut session, false, false)
+            complete::at(line, line.len(), &mut session, false, false, 0)
                 .unwrap()
                 .replacement,
             "same "
@@ -1304,12 +1324,12 @@ mod tests {
             &["-W", "'two words' test", "demo"],
         );
         let line = "printf x | demo tw";
-        let c = complete::at(line, line.len(), &mut session, false, false).unwrap();
+        let c = complete::at(line, line.len(), &mut session, false, false, 0).unwrap();
         assert_eq!(&line[c.start..], "tw");
         assert_eq!(c.replacement, "two\\ words ");
         invoke(&mut session, "compopt", &["-o", "nospace", "demo"]);
         assert_eq!(
-            complete::at(line, line.len(), &mut session, false, false)
+            complete::at(line, line.len(), &mut session, false, false, 0)
                 .unwrap()
                 .replacement,
             "two\\ words"
@@ -1320,7 +1340,7 @@ mod tests {
                 .contains(" -o nospace ")
         );
         invoke(&mut session, "complete", &["-r", "demo"]);
-        assert!(for_tab(&mut session, Some("demo"), "tw", None, true).is_none());
+        assert!(for_tab(&mut session, Some("demo"), "tw", None, true, 0).is_none());
     }
 
     #[test]
@@ -1337,7 +1357,7 @@ mod tests {
         invoke(&mut session, "complete", &["-F", "choose", "demo"]);
         let line = "demo α be later";
         let cursor = line.find(" later").unwrap();
-        let result = complete::at(line, cursor, &mut session, true, false).unwrap();
+        let result = complete::at(line, cursor, &mut session, true, false, 0).unwrap();
         assert_eq!(result.choices, ["demo:α:be:α:later:2:9"]);
         assert!(!result.replacement.ends_with(' '));
         assert_eq!(session.get("COMP_LINE").as_deref(), Some("saved"));
@@ -1358,7 +1378,7 @@ mod tests {
                 "complete",
                 &["-o", "nosort", "-F", "choose", "demo"],
             );
-            let result = complete::at("demo ", 5, &mut session, true, false).unwrap();
+            let result = complete::at("demo ", 5, &mut session, true, false, 0).unwrap();
             assert_eq!(result.choices, ["zeta", "alpha", "amber"]);
             assert_eq!(session.array_values("COMPREPLY"), ["saved"]);
         }
@@ -1376,10 +1396,10 @@ mod tests {
         );
         invoke(&mut session, "complete", &["-D", "-F", "load"]);
         let line = "demo sta";
-        let completion = complete::at(line, line.len(), &mut session, false, false).unwrap();
+        let completion = complete::at(line, line.len(), &mut session, false, false, 0).unwrap();
         assert_eq!(completion.replacement, "start ");
         session.shopt.progcomp = false;
-        assert!(for_tab(&mut session, Some("demo"), "sta", None, true).is_none());
+        assert!(for_tab(&mut session, Some("demo"), "sta", None, true, 0).is_none());
     }
 
     #[test]
@@ -1391,7 +1411,7 @@ mod tests {
             &["-W", "\"$items\" $items ab;cd #hi /x*", "demo"],
         );
         session.assign("items", "two words");
-        let complete::Source::Words(known) = for_tab(&mut session, Some("demo"), "", None, true)
+        let complete::Source::Words(known) = for_tab(&mut session, Some("demo"), "", None, true, 0)
             .unwrap()
             .source
         else {
@@ -1399,7 +1419,7 @@ mod tests {
         };
         assert_eq!(known, ["#hi", "/x*", "ab;cd", "two", "two words", "words"]);
         assert!(
-            matches!(for_tab(&mut session, Some("demo"), "$(echo two)", None, true).unwrap().source,
+            matches!(for_tab(&mut session, Some("demo"), "$(echo two)", None, true, 0).unwrap().source,
                          complete::Source::Words(words) if words.is_empty())
         );
         assert_eq!(

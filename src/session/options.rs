@@ -340,6 +340,10 @@ impl Session {
     }
 
     pub(crate) fn apply_posix_mode(&mut self, enabled: bool) {
+        if !self.interactive {
+            crate::traps::shell_quit_mode(enabled);
+        }
+
         self.posix = enabled;
         self.shopt.shift_verbose = enabled;
         self.jobs.quiet = enabled && !self.interactive;
@@ -488,6 +492,8 @@ impl Session {
                         if set {
                             self.option_changed(name, true);
                         }
+                    } else if set && !name.is_empty() {
+                        diagnostic!("{name}: invalid option name");
                     }
                 }
                 let var = self.declared_variable(variable, false).unwrap();

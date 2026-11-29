@@ -201,8 +201,17 @@ impl Session {
         name == "GROUPS" && !self.groups_unset
     }
 
+    pub(super) fn call_stack_array(name: &str) -> bool {
+        matches!(
+            name,
+            "BASH_SOURCE" | "BASH_LINENO" | "BASH_ARGC" | "BASH_ARGV"
+        )
+    }
+
     pub(super) fn protected_array(&self, name: &str) -> bool {
-        self.active_groups(name) || name == "FUNCNAME" && !self.funcname_unset
+        self.active_groups(name)
+            || name == "FUNCNAME" && !self.funcname_unset
+            || Self::call_stack_array(name)
     }
 
     pub(super) fn builtin_array_parameter(name: &str) -> bool {
@@ -305,7 +314,7 @@ impl Session {
         if self.readonly(base) {
             return Err(crate::session::READONLY);
         }
-        if self.is_nameref(base) && !Self::valid_reference_target(value) {
+        if self.is_nameref(base) && (element.is_some() || !Self::valid_reference_target(value)) {
             return Err("invalid name reference");
         }
         let number;
@@ -831,6 +840,9 @@ impl Session {
         if !super::is_identifier(&target) {
             return Err("array destination must be a variable name");
         }
+        if self.protected_array(&target) {
+            return Err("variable may not be assigned a value");
+        }
         if Self::builtin_readonly(&target) {
             return Err(crate::session::READONLY);
         }
@@ -1056,7 +1068,17 @@ impl Session {
             }
             return Ok(());
         }
-        if !var.dynamic && !var.integer && var.letter_case.is_none() {
+        // Indexed arithmetic exposes the in-progress map through initializer_number.
+        // Associative arithmetic can consult the previous table for nonliteral expressions.
+        if !var.dynamic
+            && (!var.integer
+                || match items {
+                    ArrayItems::Indexed(_) => true,
+                    ArrayItems::Associative(items, _) => items
+                        .iter()
+                        .all(|(_, value, concat)| !concat && Self::plain_decimal(value).is_some()),
+                })
+        {
             self.detach_array(name, global, var);
         }
         let items = match items {

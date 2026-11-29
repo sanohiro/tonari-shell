@@ -109,7 +109,7 @@ impl Environment {
         for function in functions {
             session.import_function(function, posix);
         }
-        session.initialize_directory(pwd);
+        session.initialize_directory(pwd, invocation.interactive && invocation.login);
         settings.ignore_eof = settings.ignore_eof.or(lower_eof);
         settings
     }
@@ -194,7 +194,6 @@ fn sourced(
     session.function_names.push("source".into());
     let saved_debug = session.traps.enter_source(session.functrace);
     let result = input::file_script(session, script.file, Some(script.metadata), status, false);
-    let result = crate::traps::leaving_scope(session, result);
     session.signal_line = caller_signal_line;
     session.function_names.pop();
     session.source_names.pop();
@@ -228,17 +227,29 @@ pub fn source_file(session: &mut Session, words: &[String], status: u8, fatal: b
     while let Some(option) = crate::builtins::flags::next(&mut args) {
         let Some(path) = option.strip_prefix("-p") else {
             diagnostic!("{command}: {option}: invalid option");
-            return Flow::Continue(2);
+            return if fatal {
+                Flow::Exit(2)
+            } else {
+                Flow::Continue(2)
+            };
         };
         let Some(path) = crate::builtins::flags::value(path, &mut args) else {
             diagnostic!("{command}: -p requires a path");
-            return Flow::Continue(2);
+            return if fatal {
+                Flow::Exit(2)
+            } else {
+                Flow::Continue(2)
+            };
         };
         search = Some(path);
     }
     let Some(name) = args.first() else {
         diagnostic!("{command}: filename required");
-        return Flow::Continue(2);
+        return if fatal {
+            Flow::Exit(2)
+        } else {
+            Flow::Continue(2)
+        };
     };
     let direct = name.contains('/');
     let inherited = (search.is_none() && !direct && session.shopt.sourcepath)
@@ -281,23 +292,31 @@ pub(crate) fn debugger(session: &mut Session) -> Flow {
     let path = Path::new(
         option_env!("DEBUGGER_START_FILE").unwrap_or("/usr/share/bashdb/bashdb-main.inc"),
     );
-    let script = open_script(path).ok();
-    let enabled = script.is_some();
+    let script = open_script(path);
+    let enabled = script.is_ok();
     session.shopt.extdebug = enabled;
-    let result = if let Some(script) = script {
-        session
-            .debug_base
-            .get_or_init(|| session.positional.as_slice().to_vec());
-        let errexit = std::mem::replace(&mut session.errexit, false);
-        let result = sourced(session, script, path, &[], 0);
-        session.errexit = errexit;
-        match result {
-            Flow::Return(n) => Flow::Continue(n),
-            other => other,
+    let result = match script {
+        Ok(script) => {
+            session
+                .debug_base
+                .get_or_init(|| session.positional.as_slice().to_vec());
+            let errexit = std::mem::replace(&mut session.errexit, false);
+            let result = sourced(session, script, path, &[], 0);
+            session.errexit = errexit;
+            match result {
+                Flow::Return(n) => Flow::Continue(n),
+                other => other,
+            }
         }
-    } else {
-        diagnostic!("{}: cannot start debugger", path.display());
-        Flow::Continue(0)
+        Err(error) => {
+            diagnostic!(
+                "{}: {}",
+                path.display(),
+                crate::builtins::os_message(&error)
+            );
+            diagnostic!("warning: cannot start debugger; debugging mode disabled");
+            Flow::Continue(0)
+        }
     };
     session.functrace = enabled;
     session.errtrace = enabled;
@@ -305,6 +324,19 @@ pub(crate) fn debugger(session: &mut Session) -> Flow {
 }
 
 fn optional(session: &mut Session, path: &Path, status: u8) -> Option<Flow> {
+    let expanded;
+    let path = if let Some(name) = path.to_str().and_then(|s| s.strip_prefix('~')) {
+        let (user, suffix) = name.split_once('/').unwrap_or((name, ""));
+        let home = if user.is_empty() {
+            session.tilde_home().map(|h| h.into_owned())
+        } else {
+            crate::word::named_home(user)
+        };
+        expanded = home.map(|home| Path::new(&home).join(suffix.trim_start_matches('/')));
+        expanded.as_deref().unwrap_or(path)
+    } else {
+        path
+    };
     match open_script(path) {
         Ok(file) if file.metadata.is_file() && file.metadata.len() == 0 => {
             Some(Flow::Continue(status))
@@ -336,6 +368,9 @@ pub fn defer_interactive_exit(session: &mut Session) -> bool {
 }
 
 pub fn logout(session: &mut Session, code: u8, previous: u8) -> u8 {
+    if session.interactive && session.subshell_depth == 0 && !session.logout_started {
+        stderr_line!("{}", if session.login { "logout" } else { "exit" });
+    }
     if !session.login || session.shell_pid() != std::process::id() || session.logout_started {
         return code;
     }
@@ -389,13 +424,14 @@ pub fn initialize(session: &mut Session, invocation: &Invocation, env: &Environm
         && !session.privileged
         && !invocation.interactive
         && session.command_string
-        && env.shell_level <= 0
+        && !session.posix
+        && (env.shell_level <= 0 || env.shell_level >= 999)
         && (env.ssh || remote_stdin())
     {
         return bashrc(session, invocation);
     }
     let mut status = 0;
-    if invocation.login && !invocation.noprofile && (invocation.as_sh || !session.posix) {
+    if invocation.login && !invocation.noprofile && !session.posix {
         if let Some(flow) = optional(session, Path::new("/etc/profile"), status) {
             match flow {
                 Flow::Continue(n) => status = n,

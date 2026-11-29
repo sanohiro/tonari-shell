@@ -170,7 +170,7 @@ fn dollar_word(
     // Only the structural prefix needs joining. Quotes, expansions and here-doc
     // bodies in the suffix are read in their own lexical context.
     if rest.starts_with('{') {
-        let structural = |b: u8| b.is_ascii_alphanumeric() || b"_#{!:+-=?%".contains(&b);
+        let structural = |b: u8| b.is_ascii_alphanumeric() || b"_#{!:+-=?%/^,~@*".contains(&b);
         let mut end = rest.bytes().take_while(|&b| structural(b)).count();
         if rest[end..].starts_with("\\\n") {
             while let Some(after) = rest[end..].strip_prefix("\\\n") {
@@ -317,10 +317,6 @@ fn braced_parameter<'a>(
         }
         _ => return bad_substitution(content, chars, word, quoted),
     };
-    if !super::READ_OPTIONS.get().posix && content.starts_with("!#") && !content.starts_with("!#}")
-    {
-        return bad_substitution(content, chars, word, quoted);
-    }
     let prefixed = content.starts_with(['#', '!'])
         && content
             .as_bytes()
@@ -338,7 +334,8 @@ fn braced_parameter<'a>(
                     && matches!(content.as_bytes().get(1), Some(b'?' | b'#'))))
         && (content.as_bytes().get(2) == Some(&b'}')
             || content.starts_with("!*")
-            || content.starts_with("!@"))
+            || content.starts_with("!@")
+            || !super::READ_OPTIONS.get().posix && content.starts_with("!#"))
         && matches!(
             content.as_bytes().get(1),
             Some(b'@' | b'*' | b'-' | b'#' | b'?' | b'$' | b'!')
@@ -876,7 +873,9 @@ fn process_start(source: &str) -> bool {
 
 // These bytes never introduce quoting, expansion, assignment or a shell operator.
 pub(super) fn plain_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'/' | b'.' | b':')
+    !byte.is_ascii()
+        || byte.is_ascii_alphanumeric()
+        || matches!(byte, b'_' | b'-' | b'/' | b'.' | b':')
 }
 
 pub(super) fn plain_prefix(source: &str) -> usize {
@@ -1092,6 +1091,14 @@ fn arithmetic_source(chars: &mut Chars<'_>) -> Result<String, Error> {
     let mut depth = 0usize;
     while let Some(c) = chars.next() {
         match c {
+            '\'' | '"' => quoted(chars, c, &mut WordBuilder::default())?,
+            '\\' => {
+                chars.next();
+            }
+            '$' if chars.as_str().starts_with(['(', '{']) => {
+                dollar(chars, &mut WordBuilder::default(), false)?
+            }
+            '`' => backquote(chars, &mut WordBuilder::default(), false)?,
             '(' => depth += 1,
             ')' if depth > 0 => depth -= 1,
             ')' if joined(chars.as_str()).starts_with(')') => {
@@ -1295,6 +1302,11 @@ fn indexed_assignment_position(
         {
             tokens = prefix;
             continue;
+        }
+        if (matches!(last.keyword(), Some("!" | "time")) || matches!(last, Token::TimeUtility))
+            && command_position(before)
+        {
+            return if operands { Arguments } else { Prefix };
         }
         if matches!(last, Token::Word(w) if w.assignment.is_some())
             || matches!(last, Token::DescriptorName(_))
@@ -1691,7 +1703,11 @@ fn scan_word(
             }
             '~' if !started
                 || assignment.is_some_and(|length| {
-                    follows_colon || start.len() - rest.len() == length.get() + 1
+                    follows_colon
+                        || start.len() - rest.len() == length.get() + 1
+                        || start[..start.len() - rest.len()].ends_with('=')
+                            && start[..start.len() - rest.len()].replace("\\\n", "").len()
+                                == length.get() + 1
                 }) =>
             {
                 let length = chars
@@ -1714,10 +1730,11 @@ fn scan_word(
             _ if pattern_context => {
                 pattern_chunk(chars, &mut word, rest, extended, assignment.is_some())
             }
-            _ if c.is_ascii() && plain_byte(c as u8) => {
+            _ if !c.is_ascii() || plain_byte(c as u8) => {
                 let len = plain_prefix(chars.as_str());
-                after_colon = rest.as_bytes()[len] == b':';
-                word.literal(&rest[..1 + len]);
+                let end = c.len_utf8() + len;
+                after_colon = rest.as_bytes()[end - 1] == b':';
+                word.literal(&rest[..end]);
                 *chars = chars.as_str()[len..].chars();
             }
             _ => word.push(c),
@@ -1845,8 +1862,19 @@ fn scan(
             chars = rest.chars();
             continue;
         }
-        if brace_substitution && c == '}' && command_position(&tokens) {
-            if brace_groups > 0 && chars.as_str()[1..].chars().next().is_none_or(separator) {
+        if brace_substitution
+            && c == '}'
+            && (command_position(&tokens)
+                || tokens
+                    .last()
+                    .and_then(Token::keyword)
+                    .is_some_and(|s| matches!(s, "}" | "fi" | "esac" | "done"))
+                    && probe_list(&tokens, &spans, &source[..offset]).is_ok())
+        {
+            if brace_groups > 0
+                && chars.as_str()[1..].chars().next().is_none_or(separator)
+                && probe_list(&tokens, &spans, &source[..offset]).is_err()
+            {
                 brace_groups -= 1;
             } else if !saw_case
                 && !alias_opens_group
@@ -2013,7 +2041,6 @@ fn scan(
         else {
             if brace_substitution
                 && matches!(token, Token::Reserved("{"))
-                && command_position(&tokens)
                 && !chars
                     .as_str()
                     .trim_start_matches([' ', '\t'])

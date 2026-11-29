@@ -25,10 +25,23 @@ fn sequence<const PATHNAME: bool>(
     extended: bool,
 ) -> Option<Vec<Atom>> {
     let mut atoms = Vec::new();
+    let mut literal_parens = 0usize;
     let last_close = std::cell::OnceCell::new();
     while !source.is_empty() {
         let rest = *source;
         let bytes = rest.as_bytes();
+        if depth != 0 && (bytes[0] == b'(' || literal_parens > 0 && matches!(bytes[0], b')' | b'|'))
+        {
+            if bytes[0] == b'(' {
+                literal_parens += 1;
+            }
+            if bytes[0] == b')' {
+                literal_parens -= 1;
+            }
+            atoms.push(Atom::Text(rest[..1].into()));
+            *source = &rest[1..];
+            continue;
+        }
         if depth != 0 && matches!(bytes[0], b'|' | b')') {
             break;
         }
@@ -135,7 +148,7 @@ fn sequence<const PATHNAME: bool>(
                     .skip(1)
                     .find(|&(i, c)| {
                         matches!(c, '*' | '?' | '[' | '\\')
-                            || depth != 0 && matches!(c, ')' | '|')
+                            || depth != 0 && matches!(c, '(' | ')' | '|')
                             || matches!(c, '@' | '+' | '!') && rest[i + 1..].starts_with('(')
                     })
                     .map_or(rest.len(), |(i, _)| i);
@@ -217,6 +230,14 @@ fn one_character_in_range<const PATHNAME: bool>(
     Some(end)
 }
 
+// Different paths through nested repetitions revisit the same branch and
+// starting offset. Keep results for one match only and bound their total size.
+#[derive(Default)]
+struct BranchCache {
+    ends: std::collections::HashMap<(usize, usize), Vec<usize>>,
+    units: usize,
+}
+
 // Repetition from several starting offsets is one reachability problem. A
 // boundary can be both an original start and the result of a nonempty path.
 fn repeat_ends<const PATHNAME: bool>(
@@ -226,6 +247,7 @@ fn repeat_ends<const PATHNAME: bool>(
     period: bool,
     empty: bool,
     out: &mut Vec<usize>,
+    cache: &std::cell::RefCell<BranchCache>,
 ) {
     let mut visited = vec![0u8; value.len() - starts[0] + 1];
     let mut pending = starts.to_vec();
@@ -268,9 +290,20 @@ fn repeat_ends<const PATHNAME: bool>(
                         reach(end);
                     }
                 }
-                _ => endings::<PATHNAME>(branch, value, i, period)
-                    .into_iter()
-                    .for_each(&mut reach),
+                _ => {
+                    let key = (branch.as_ptr() as usize, i);
+                    if let Some(ends) = cache.borrow().ends.get(&key) {
+                        ends.iter().copied().for_each(&mut reach);
+                        continue;
+                    }
+                    let ends = endings_with_cache::<PATHNAME>(branch, value, i, period, cache);
+                    ends.iter().copied().for_each(&mut reach);
+                    let mut memo = cache.borrow_mut();
+                    if memo.units + ends.len() < 64 * 1024 {
+                        memo.units += ends.len() + 1;
+                        memo.ends.insert(key, ends);
+                    }
+                }
             }
         }
     }
@@ -287,6 +320,16 @@ fn endings<const PATHNAME: bool>(
     value: &str,
     start: usize,
     period: bool,
+) -> Vec<usize> {
+    endings_with_cache::<PATHNAME>(atoms, value, start, period, &Default::default())
+}
+
+fn endings_with_cache<const PATHNAME: bool>(
+    atoms: &[Atom],
+    value: &str,
+    start: usize,
+    period: bool,
+    cache: &std::cell::RefCell<BranchCache>,
 ) -> Vec<usize> {
     let mut points = vec![start];
     let mut next = Vec::new();
@@ -375,9 +418,9 @@ fn endings<const PATHNAME: bool>(
                         continue;
                     }
                     let options = |from| {
-                        alternatives
-                            .iter()
-                            .flat_map(move |seq| endings::<PATHNAME>(seq, value, from, period))
+                        alternatives.iter().flat_map(move |seq| {
+                            endings_with_cache::<PATHNAME>(seq, value, from, period, cache)
+                        })
                     };
                     if *op == b'!' {
                         // The first start reaches every boundary except its
@@ -418,6 +461,7 @@ fn endings<const PATHNAME: bool>(
                                 period,
                                 *op == b'*',
                                 &mut next,
+                                cache,
                             );
                             break;
                         }
@@ -576,7 +620,7 @@ impl Pattern {
                 .count();
             if closing == wrappers
                 && 3 * wrappers <= text.len()
-                && !text[2 * wrappers..text.len() - wrappers].contains(['(', ')', '\\'])
+                && !text[2 * wrappers..text.len() - wrappers].contains(['(', ')', '[', '\\'])
             {
                 // One outermost @ group suffices even when the inner text has alternatives.
                 text = &text[2 * (wrappers - 1)..text.len() - (wrappers - 1)];
@@ -820,9 +864,15 @@ pub(crate) fn has_group(text: &str) -> bool {
     if !text.contains('(') {
         return false;
     }
-    text.as_bytes()
-        .windows(2)
-        .any(|pair| matches!(pair, [b'@' | b'!' | b'?' | b'*' | b'+', b'(']))
+    let mut bytes = text.as_bytes().iter().copied().peekable();
+    while let Some(byte) = bytes.next() {
+        if byte == b'\\' {
+            bytes.next();
+        } else if matches!(byte, b'@' | b'!' | b'?' | b'*' | b'+') && bytes.peek() == Some(&b'(') {
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn matches(value: &str, pattern: &str) -> bool {

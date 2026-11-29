@@ -78,7 +78,7 @@ pub(crate) fn executable_header(bytes: &[u8]) -> bool {
 
 pub fn file_script(
     session: &mut Session,
-    file: File,
+    mut file: File,
     metadata: Option<std::fs::Metadata>,
     status: u8,
     check: bool,
@@ -90,7 +90,10 @@ pub fn file_script(
             if session.source_depth == 0 { 126 } else { 1 },
         );
     }
-    let metadata = metadata.filter(|_| !session.verbose);
+    // A sourced /dev/fd on Darwin can share a seek position with its caller.
+    // Pread shortcuts start at zero; let the stream reader use any other offset.
+    let metadata =
+        metadata.filter(|_| !session.verbose && file.stream_position().is_ok_and(|pos| pos == 0));
     if let Some(meta) = &metadata
         && meta.is_file()
         && (session.source_depth > 0 && meta.len() < 128 * 1024
@@ -114,7 +117,9 @@ pub fn file_script(
             if executable_header(&bytes[..n]) {
                 return error("cannot execute binary file", 126);
             }
-            if let Ok(source) = std::str::from_utf8(&bytes[..n]) {
+            if let Ok(source) = std::str::from_utf8(&bytes[..n])
+                && file.seek(io::SeekFrom::Start(n as u64)).is_ok()
+            {
                 drop(file);
                 return text(session, source, status, false, check, None);
             }
@@ -128,6 +133,9 @@ pub fn file_script(
             Ok(file) => file,
             Err(e) => return error(e, 1),
         };
+        if let Err(e) = file.seek(io::SeekFrom::Start(meta.len())) {
+            return error(e, 1);
+        }
         let flow = if check {
             Flow::Continue(0)
         } else {
@@ -280,7 +288,10 @@ pub(crate) fn still_open(
     session: &Session,
 ) -> bool {
     use parser::Incomplete::*;
-    if !matches!(reason, Some(SingleQuote | DoubleQuote)) && session.reads_aliases() {
+    if !matches!(reason, Some(SingleQuote | DoubleQuote))
+        && session.reads_aliases()
+        && session.aliases.names().any(|name| text.contains(name))
+    {
         return false;
     }
     let line = text.as_bytes();
@@ -289,24 +300,15 @@ pub(crate) fn still_open(
         Some(CompoundEnd(close)) => {
             // A complete, independent command with no outer terminator can only
             // extend the pending body. Never defer quotes, here-docs or syntax errors.
-            (!text.contains(close)
-                || text
-                    .trim_ascii_start()
-                    .split_ascii_whitespace()
-                    .next()
-                    .is_some_and(|keyword| {
-                        matches!(
-                            (keyword, close),
-                            ("if", "fi")
-                                | ("case", "esac")
-                                | ("while" | "until" | "select" | "for", "done")
-                        )
-                    }))
-                && !text.contains("<<")
-                && (parser::validate_tail(text, session, 1)
-                    || close == "esac"
-                        && text.trim_end().ends_with(";;")
-                        && parser::validate_tail(&format!("case x in\n{text}\nesac"), session, 1))
+            if close == "esac" {
+                // A case pattern is a different grammar from a command. Require
+                // a complete arm, so the real esac stays with the outer parser.
+                !text.contains("esac")
+                    && (text.trim_end().ends_with(";;") || text.trim_end().ends_with(";&"))
+                    && parser::validate_tail(&format!("case x in\n{text}\nesac"), session, 1)
+            } else {
+                parser::validate_tail(text, session, 1)
+            }
         }
         Some(SingleQuote) => memchr::memchr2(b'\'', 0, line).is_none(),
         Some(DoubleQuote) => {
@@ -341,7 +343,93 @@ pub(crate) fn still_open(
                     Some(b"then" | b"else" | b"elif" | b"fi" | b"do" | b"done" | b"esac" | b"in")
                 )
         }
+        Some(Message("expected a command after operator")) => {
+            let tail = text.trim_end_matches([' ', '\t', '\n']);
+            (tail.ends_with("&&") || tail.ends_with("||"))
+                && parser::validate_tail(&format!("{text}:"), session, 1)
+        }
         _ => false,
+    }
+}
+
+// Once the outer parser requests a compound terminator, complete independent
+// body fragments cannot finish that command. Retain just an unfinished inner
+// fragment for validation on the following line. The parser validates the
+// original physical input before executing it.
+#[derive(Default)]
+struct BodyFragment {
+    text: String,
+    here: Option<parser::HereDocHint>,
+}
+impl BodyFragment {
+    fn continues(
+        &mut self,
+        reason: Option<parser::Incomplete>,
+        line: &str,
+        session: &Session,
+    ) -> bool {
+        let Some(parser::Incomplete::CompoundEnd(close)) = reason else {
+            return still_open(reason, line, session);
+        };
+        if self.text.is_empty() && still_open(reason, line, session) {
+            return true;
+        }
+        if line.contains('\0')
+            || session.reads_aliases() && session.aliases.names().any(|name| line.contains(name))
+        {
+            self.text.clear();
+            self.here = None;
+            return false;
+        }
+        if self.text.is_empty() {
+            let first = line.trim_start_matches([' ', '\t']);
+            let word = first.split([' ', '\t', '\n', ';']).next();
+            if !matches!(
+                word,
+                Some("if" | "for" | "while" | "until" | "case" | "select" | "{")
+            ) && !first.contains("<<")
+                && close != "esac"
+            {
+                return false;
+            }
+            if close == "esac" {
+                self.text.push_str("case x in\n");
+            }
+        }
+        self.text.push_str(line);
+        if self
+            .here
+            .as_mut()
+            .is_some_and(|hint| !hint.may_finish(line))
+        {
+            return true;
+        }
+        self.here = None;
+        if close == "esac" && line.contains("esac") {
+            self.text.clear();
+            return false;
+        }
+        let mut candidate = self.text.as_str();
+        let arm;
+        if close == "esac" && (line.trim_end().ends_with(";;") || line.trim_end().ends_with(";&")) {
+            arm = format!("{candidate}\nesac");
+            candidate = &arm;
+        }
+        match parser::session_source_at(candidate, false, session, 1) {
+            Ok(_) => {
+                self.text.clear();
+                true
+            }
+            Err(parser::Error::HereDoc(hint)) => {
+                self.here = Some(hint);
+                true
+            }
+            Err(parser::Error::Incomplete(_)) => true,
+            Err(_) => {
+                self.text.clear();
+                false
+            }
+        }
     }
 }
 
@@ -418,7 +506,7 @@ impl ScriptState {
                 Parsed::ReadMore
             }
             Err(parser::Error::Incomplete(_)) if more => Parsed::ReadMore,
-            Err(e @ parser::Error::ArrayToken(status))
+            Err(e @ parser::Error::ArrayToken(status @ 1))
                 if !check && !session.posix && !session.errexit && !session.noexec =>
             {
                 syntax_error(session, e, line);
@@ -444,6 +532,7 @@ fn run(
     let (status, mut base_line) = start;
     let mut input = Vec::new();
     let mut state = ScriptState::new(status);
+    let mut fragment = BodyFragment::default();
     if base_line > 1 {
         state.record(status);
     }
@@ -487,7 +576,7 @@ fn run(
             let Ok(line) = std::str::from_utf8(&input[line_start..]) else {
                 return error("expected UTF-8 command text", 2);
             };
-            if still_open(Some(incomplete), line, session)
+            if fragment.continues(Some(incomplete), line, session)
                 || matches!(incomplete, parser::Incomplete::Subshell)
                     && line.contains(')')
                     && !session.reads_aliases()
@@ -534,12 +623,16 @@ fn run(
             && session.jobs.is_empty()
             && let Some(command) = text.strip_suffix('\n')
             && (assign_buffered_scalar(session, command, &mut assignment_value)
-                || matches!(command.trim_ascii(), ":" | "true")
+                || matches!(command.trim_matches([' ', '\t']), ":" | "true")
                     && !session.reads_aliases()
-                    && !session.functions.contains_key(command.trim_ascii())
-                    && !session.disabled_builtins.contains(command.trim_ascii()))
+                    && !session
+                        .functions
+                        .contains_key(command.trim_matches([' ', '\t']))
+                    && !session
+                        .disabled_builtins
+                        .contains(command.trim_matches([' ', '\t'])))
         {
-            let command_name = command.trim_ascii();
+            let command_name = command.trim_matches([' ', '\t']);
             session.remember_argument(if matches!(command_name, ":" | "true") {
                 command_name
             } else {
@@ -548,7 +641,9 @@ fn run(
             session.current_command = Some(parser::Location::label(command.into(), base_line));
             session.pipe_status.single(0);
             session.command_number += usize::from(session.source_depth == 0);
-            session.substitutions.finish(session.substitutions.scope());
+            session
+                .substitutions
+                .finish(session.substitutions.scope(), &mut session.traps);
             state.record(0);
             base_line += 1;
             input.clear();
@@ -684,6 +779,8 @@ pub fn text(
 ) -> Flow {
     let first_line = eval_line.unwrap_or(1);
     if !session.verbose
+        && !session.history_enabled
+        && !session.histexpand
         && let Some(program) = whole_group(session, source, first_line)
     {
         if tail && session.command_string {
@@ -709,6 +806,7 @@ pub fn text(
     let mut scan_budget = source.len();
     let mut check_tail = check && !session.verbose && source.len() <= 1024 * 1024;
     let mut edited: Option<String> = None;
+    let mut fragment = BodyFragment::default();
     let mut lines = source.split_inclusive('\n');
     while let Some(line) = lines.next() {
         line_number += 1;
@@ -740,7 +838,7 @@ pub fn text(
         } else if let Some(edited) = &mut edited {
             edited.push_str(line);
         }
-        if !last && !expand_history && still_open(state.incomplete, line, session) {
+        if !last && !expand_history && fragment.continues(state.incomplete, line, session) {
             continue;
         }
         if !last

@@ -114,9 +114,8 @@ fn options<'a>(session: &Session, args: &'a [String]) -> Result<Options<'a>, (u8
                     opts.exact = flag == 'N';
                 }
                 'u' => {
-                    opts.fd = value
-                        .parse()
-                        .map_err(|_| (1, format!("{value}: invalid file descriptor")))?;
+                    opts.fd = crate::builtins::integer_in_range::<i32>(value)
+                        .ok_or_else(|| (1, format!("{value}: invalid file descriptor")))?;
                     if opts.fd < 0 {
                         return Err((1, format!("{value}: invalid file descriptor")));
                     }
@@ -300,22 +299,29 @@ impl Drop for Input {
     }
 }
 
-struct EchoGuard(i32, libc::termios);
+struct TerminalGuard(i32, libc::termios);
 
-impl EchoGuard {
-    fn disable(fd: i32) -> Option<Self> {
+impl TerminalGuard {
+    fn configure(fd: i32, silent: bool, single: bool) -> Option<Self> {
         let mut original = std::mem::MaybeUninit::uninit();
         if unsafe { libc::tcgetattr(fd, original.as_mut_ptr()) } != 0 {
             return None;
         }
         let original = unsafe { original.assume_init() };
         let mut modes = original;
-        modes.c_lflag &= !(libc::ECHO | libc::ECHONL);
+        if silent {
+            modes.c_lflag &= !(libc::ECHO | libc::ECHONL);
+        }
+        if single {
+            modes.c_lflag &= !libc::ICANON;
+            modes.c_cc[libc::VMIN] = 1;
+            modes.c_cc[libc::VTIME] = 0;
+        }
         (unsafe { libc::tcsetattr(fd, libc::TCSANOW, &modes) } == 0).then_some(Self(fd, original))
     }
 }
 
-impl Drop for EchoGuard {
+impl Drop for TerminalGuard {
     fn drop(&mut self) {
         unsafe {
             libc::tcsetattr(self.0, libc::TCSANOW, &self.1);
@@ -411,14 +417,6 @@ pub(super) fn run(
         );
         return Flow::Continue(1);
     }
-    if let Some(invalid) = opts
-        .names
-        .iter()
-        .find(|s| opts.array.is_none() && !session.valid_builtin_target(s))
-    {
-        diagnostic!("read: {invalid}: invalid identifier");
-        return Flow::Continue(1);
-    }
     if opts.timeout == Some(Duration::ZERO) {
         return match crate::traps::wait_readable(opts.fd, Some(Duration::ZERO), None) {
             Ok(readable) => Flow::Continue(u8::from(!readable)),
@@ -436,11 +434,6 @@ pub(super) fn run(
     {
         return assign_fields(session, &opts, line, &[], status);
     }
-    let _echo = if opts.silent {
-        EchoGuard::disable(opts.fd)
-    } else {
-        None
-    };
     let mut edited = None;
     let edit = opts.edit.filter(|_| {
         opts.fd == 0
@@ -449,6 +442,12 @@ pub(super) fn run(
             && opts.delimiter.bytes() == b"\n"
             && unsafe { libc::isatty(0) } == 1
     });
+    let single = opts.max_chars.is_some_and(|n| n > 0) || opts.delimiter.bytes() != b"\n";
+    let _terminal = if edit.is_none() && (opts.silent || single) {
+        TerminalGuard::configure(opts.fd, opts.silent, single)
+    } else {
+        None
+    };
     if let Some(files_only) = edit {
         let mut history = crate::history::History::default();
         let deadline = crate::input_deadline(opts.timeout);
@@ -716,6 +715,10 @@ pub(super) fn assign_fields(
         } else {
             line.trim_matches(|c: char| ifs.contains(c))
         };
+        if !session.valid_builtin_target(name) {
+            diagnostic!("read: {name}: invalid identifier");
+            return Flow::Continue(1);
+        }
         if let Err(e) = session.assign_builtin_target(name, value) {
             return input_assignment_error(session, name, e, 1);
         }
@@ -776,6 +779,10 @@ pub(super) fn assign_fields(
             };
             &line[start..finish]
         });
+        if !session.valid_builtin_target(name) {
+            diagnostic!("read: {name}: invalid identifier");
+            return Flow::Continue(1);
+        }
         if let Err(e) = session.assign_builtin_target(name, value) {
             return input_assignment_error(session, name, e, if i + 1 < count { 2 } else { 1 });
         }
@@ -790,17 +797,7 @@ fn input_assignment_error(
     readonly_status: u8,
 ) -> Flow {
     diagnostic!("read: {name}: {error}");
-    if error == crate::session::READONLY {
-        return Flow::Continue(readonly_status);
-    }
-    if session.reference_name(name).is_ok_and(|target| {
-        let base = super::array::subscript(&target).map_or(target.as_ref(), |(base, _)| base);
-        session.integer(base)
-    }) {
-        Flow::Discard(1)
-    } else {
-        Flow::Continue(1)
-    }
+    session.assignment_failure(name, error, readonly_status)
 }
 
 // Store spans into the original line so the last named variable can retain

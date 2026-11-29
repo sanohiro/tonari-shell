@@ -239,7 +239,9 @@ impl Screen {
         io::stderr().write_all(self.output.as_bytes())
     }
     fn can_append(&self, suffix: &str) -> bool {
-        suffix.len() <= self.width && !suffix.contains('\n') && self.row + 2 < self.height
+        suffix.len() <= self.width
+            && !suffix.chars().any(char::is_control)
+            && self.row + 2 < self.height
     }
 
     fn move_short(&mut self, prompt: &str, text: &str, cursor: usize) -> io::Result<()> {
@@ -418,7 +420,7 @@ fn draw_prompt(prompt: &str, width: usize, out: &mut String, pos: &mut Position)
                 (1, ']' | 'P' | 'X' | '^' | '_') => 3,
                 (1 | 5, ' '..='/') => 5,
                 (2, '@'..='~') | (3, '\x07') | (4, '\\') => 0,
-                (3, '\x1b') => 4,
+                (3 | 4, '\x1b') => 4,
                 (2, _) => 2,
                 (3 | 4, _) => 3,
                 _ => 0,
@@ -447,6 +449,13 @@ fn draw_text(mut text: &str, width: usize, out: &mut String, pos: &mut Position)
                 }
             } else {
                 let cells = cluster.width();
+                if cells > width {
+                    for c in cluster.chars() {
+                        draw_char(c, width, out, pos, false);
+                    }
+                    text = &text[cluster.len()..];
+                    continue;
+                }
                 if pos.col + cells > width {
                     out.push_str("\r\n");
                     pos.row += 1;
@@ -484,6 +493,12 @@ fn draw_char(c: char, width: usize, out: &mut String, pos: &mut Position, truste
     if c == '\r' && trusted {
         out.push('\r');
         pos.col = 0;
+        return;
+    }
+    if trusted && c == '\t' {
+        for _ in 0..(8 - pos.col % 8) {
+            draw_char(' ', width, out, pos, true);
+        }
         return;
     }
     if c.is_control() {
@@ -939,7 +954,15 @@ pub fn line(
             last_tab = false;
             continue;
         }
-        let (binding, right_arrow) = read_key!(keys.binding(first, session));
+        let (binding, right_arrow) = if search.is_some()
+            && session.bindings.map == Keymap::Command
+            && first >= b' '
+            && first != 127
+        {
+            (Binding::Edit(Action::Insert), false)
+        } else {
+            read_key!(keys.binding(first, session))
+        };
         let action = match binding {
             Binding::Removed if first == 27 && search.is_some() => Action::End,
             Binding::Removed => {
@@ -1240,7 +1263,7 @@ pub fn line(
             | Action::Copy => {
                 cursor = edit.kill(action, &mut text, cursor, mark, &mut session.editor_kill);
             }
-            Action::Undo => {
+            Action::Undo | Action::ViUndo => {
                 edit.undo.apply(&mut text, &mut cursor);
                 screen.view.invalidate();
             }
@@ -1251,6 +1274,20 @@ pub fn line(
                 &mut cursor,
                 &mut mark,
             ),
+            Action::ViEof => {
+                if text.is_empty() {
+                    return Ok(Input::End);
+                }
+            }
+            Action::ViPut => {
+                if let Some(value) = session.editor_kill.entries.front() {
+                    if first == b'p' {
+                        cursor = next(&text, cursor);
+                    }
+                    edit.undo.insert(&mut text, &mut cursor, value);
+                    cursor = previous(&text, cursor);
+                }
+            }
             Action::Yank => {
                 if let Some(value) = session.editor_kill.entries.front() {
                     edit.yank = Some((cursor, 0));
@@ -1330,9 +1367,19 @@ pub fn line(
                     &mut keys,
                     bindings,
                     edit.overwrite,
-                    || complete::at(&text, cursor, session, was_tab, read.unwrap_or(false)),
+                    || {
+                        complete::at(
+                            &text,
+                            cursor,
+                            session,
+                            was_tab,
+                            read.unwrap_or(false),
+                            status,
+                        )
+                    },
                 );
                 replaying = !keys.queued.is_empty();
+                screen.had_hint = false;
                 screen.tail = None;
                 screen.view.invalidate();
                 if let Some(result) = result {

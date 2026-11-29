@@ -98,10 +98,25 @@ pub(crate) fn character_count(text: &str) -> usize {
 }
 
 pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String>, Error> {
-    if let Some((base, _, _)) = name.strip_prefix('#').and_then(array_elements_name)
-        && let Some(count) = env.session.referenced_array_len(base)
+    if let Some(reference) = name.strip_prefix('!')
+        && env.session.is_nameref(reference)
     {
-        return Ok(Some(itoa::Buffer::new().format(count).to_owned()));
+        return Ok(env
+            .session
+            .reference_name(reference)
+            .ok()
+            .map(|n| n.into_owned()));
+    }
+    if let Some((base, _, _)) = name.strip_prefix('#').and_then(array_elements_name)
+        && !env.shadows(base)
+    {
+        if env.session.nounset && !env.session.initialized_array(base) && env.lookup(base).is_none()
+        {
+            return Err(env.missing(base, "unbound variable"));
+        }
+        if let Some(count) = env.session.referenced_array_len(base) {
+            return Ok(Some(itoa::Buffer::new().format(count).to_owned()));
+        }
     }
     if let Some(operand) = name.strip_prefix('#')
         && let Some((base, index)) = crate::session::array::subscript(operand)
@@ -141,17 +156,52 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
                 return Ok(Some(count.to_string()));
             }
         } else if crate::session::array::subscript(&target).is_some() {
-            return Ok(value(reference, env)?.map(|s| s.chars().count().to_string()));
+            let initialized = crate::session::array::subscript(&target)
+                .is_some_and(|(base, _)| env.session.initialized_array(base));
+            return Ok(value(reference, env)?
+                .map(|s| character_count(&s).to_string())
+                .or_else(|| initialized.then(|| "0".to_owned())));
         }
     }
-    if env.session.is_nameref(name)
-        && !env.shadows(name)
-        && let Some(element) = env.assignment_element(name)?
-    {
-        return Ok(element.value(env.session));
+    if env.session.is_nameref(name) && !env.shadows(name) {
+        let Some(target) = env.session.read_reference_name(name) else {
+            return Ok(None);
+        };
+        if env.shadows(&target) {
+            return Ok(env.lookup(&target));
+        }
+        if let Some((base, _, keys)) = array_elements_name(&target) {
+            let mut fields = Vec::new();
+            if env.session.append_array_fields(base, keys, &mut fields) {
+                return Ok((!fields.is_empty()).then(|| fields.join(&env.ifs_separator())));
+            }
+        }
+        if let Some((base, expr)) = crate::session::array::subscript(&target)
+            && !matches!(expr, "@" | "*")
+        {
+            let (base, expr) = (base.to_owned(), expr.to_owned());
+            if env.shadows(&base) && expr == "0" {
+                return Ok(env.lookup(&base));
+            }
+            if env.session.is_associative(&base) {
+                let key = crate::arithmetic::data_key(&expr, env)
+                    .map_err(|e| Error::from(e).in_expression(&expr))?;
+                return Ok(env.session.assoc_value(&base, &key).map(str::to_owned));
+            }
+            let n = crate::arithmetic::stored_index(&expr, env)
+                .map_err(|e| e.error(&expr, env.session, true))?;
+            let Ok(index) = env.session.relative_index(&base, n) else {
+                diagnostic!("{base}: bad array subscript");
+                return Ok(None);
+            };
+            return Ok(env.session.element(&base, index));
+        }
     }
     let expanded;
     let name = if let Some((base, index)) = crate::session::array::subscript(name) {
+        if env.shadows(base) && index == "0" {
+            return Ok(env.lookup(base));
+        }
         if !matches!(index, "@" | "*") && env.session.is_associative(base.trim_start_matches('#')) {
             let key = env.key(index)?;
             let value = env.session.assoc_value(base.trim_start_matches('#'), &key);
@@ -161,7 +211,7 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
                 value.map(str::to_owned)
             });
         }
-        if !matches!(index, "@" | "*") && !index.bytes().all(|b| b.is_ascii_digit()) {
+        if !matches!(index, "@" | "*") && crate::Session::plain_decimal(index).is_none() {
             let i = env.arithmetic(index)?;
             if !env.shadows(base)
                 && crate::word::is_identifier(base)
@@ -487,6 +537,49 @@ impl Modification {
                 }))
             }
             Self::Slice { offset, length } => {
+                // A constant or stored decimal variable cannot modify the subject.
+                // Its cached character count also establishes a byte offset for ASCII.
+                let bound = |w: &Word| {
+                    let raw = w.as_literal()?.trim_matches([' ', '\t', '\n', '\r']);
+                    crate::Session::plain_decimal(raw).or_else(|| {
+                        super::is_identifier(raw)
+                            .then(|| {
+                                env.borrowed_scalar(raw)
+                                    .and_then(crate::Session::plain_decimal)
+                            })
+                            .flatten()
+                    })
+                };
+                if let (Some(start), Some(len)) = (
+                    bound(offset),
+                    length.as_ref().map_or(Some(None), |w| bound(w).map(Some)),
+                ) && let Some(text) = env.borrowed_scalar(name)
+                {
+                    let ascii = text.len() >= 256
+                        && !env.shadows(name)
+                        && env.session.stored_char_count(name, false) == Some(text.len());
+                    if ascii {
+                        let end = text.len() as i64;
+                        let from = if start < 0 { end + start } else { start };
+                        if from < 0 || from > end {
+                            return Ok(scalar(String::new()));
+                        }
+                        let to = match len {
+                            None => end,
+                            Some(n) if n < 0 && end + n < from => {
+                                return Err(Error::discard_line("negative substring length"));
+                            }
+                            Some(n) if n < 0 => end + n,
+                            Some(n) => from.saturating_add(n).min(end),
+                        };
+                        return Ok(scalar(
+                            text.get(from as usize..to as usize)
+                                .unwrap_or("")
+                                .to_owned(),
+                        ));
+                    }
+                    return Ok(scalar(substring(text, start, len)?.to_owned()));
+                }
                 // Nonconstant bounds can assign to the parameter being sliced.
                 // Snapshot ordinary scalars before either arithmetic expression.
                 let constant = |word: &Word| {

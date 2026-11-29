@@ -146,6 +146,7 @@ pub fn parse(
     let mut rcfile = None;
     let mut pretty = false;
     let mut debugger = false;
+    let mut long_options = true;
     while args
         .peek()
         .and_then(|a| a.to_str())
@@ -153,24 +154,30 @@ pub fn parse(
     {
         let option = args.next().unwrap();
         let arg = option.to_str().unwrap();
-        match arg {
-            "--" | "-" => break,
-            "--help" => return Ok(Action::Help),
-            "--version" => return Ok(Action::Version),
-            "--pretty-print" => pretty = true,
-            "--debugger" => debugger = true,
-            "--verbose" => options.verbose = true,
-            "--posix" => options.posix = Some(true),
-            "--login" => login = true,
-            "--norc" => norc = true,
-            "--noediting" => noediting = true,
-            "--noprofile" => noprofile = true,
-            "--rcfile" | "--init-file" => {
-                rcfile = Some(PathBuf::from(
-                    args.next().ok_or("--rcfile requires a file")?,
-                ));
+        let long = if long_options {
+            arg.strip_prefix("--").or_else(|| arg.strip_prefix('-'))
+        } else {
+            None
+        };
+        match long {
+            Some("help") => return Ok(Action::Help),
+            Some("version") => return Ok(Action::Version),
+            Some("pretty-print") => pretty = true,
+            Some("debugger") => debugger = true,
+            Some("verbose") => options.verbose = true,
+            Some("posix") => options.posix = Some(true),
+            Some("login") => login = true,
+            Some("norc") => norc = true,
+            Some("noediting") => noediting = true,
+            Some("noprofile") => noprofile = true,
+            Some("rcfile") | Some("init-file") => {
+                rcfile = Some(PathBuf::from(args.next().ok_or_else(|| {
+                    format!("{}: option requires an argument", long.unwrap())
+                })?));
             }
+            _ if matches!(arg, "-" | "--") => break,
             _ => {
+                long_options = false;
                 let enabled = arg.starts_with('-');
                 for flag in arg[1..].chars() {
                     match flag {

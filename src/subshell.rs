@@ -230,7 +230,6 @@ pub fn capture_substitution(
         crate::execute::coprocess::after_fork(session);
         session.jobs.forked(true);
         session.interactive = false;
-        session.command_string = false;
         session.errexit &= session.shopt.inherit_errexit;
         if let Some(path) = input_only(body) {
             let code = (|| {
@@ -985,7 +984,7 @@ fn foreground_builtin(
                 if name == "echo" {
                     crate::builtins::echo(&args, session)
                 } else {
-                    session.printf(&args)
+                    crate::session::printf::run(session, &args, None)
                 }
             }
             _ => return None,
@@ -1052,12 +1051,13 @@ pub(crate) fn launch_borrowed(
     })
 }
 
-fn launch_list(
+pub(crate) fn launch_list(
     session: &mut Session,
     background: bool,
     parenthesized: bool,
     run: impl FnOnce(&mut Session) -> Flow,
 ) -> Flow {
+    let _interrupt = crate::traps::ForegroundInterrupt::new(session, !background);
     let mut launch = session.jobs.launch(background, false);
     let pid = match session.fork_shell() {
         Ok(pid) => pid,
@@ -1084,13 +1084,12 @@ fn launch_list(
         session.pipeline_subshell = false;
         crate::execute::coprocess::after_fork(session);
         session.jobs.forked(false);
-        session.command_string = false;
         let code = run(session).child_status();
         crate::subshell::exit_child(session, code)
     }
     launch.parent(pid);
     if launch.group.is_none() && !background {
-        return Flow::Continue(crate::execute::wait(pid).unwrap_or(1));
+        return Flow::Continue(crate::execute::wait_foreground(pid, session).unwrap_or(1));
     }
     match session.jobs.finish(
         launch,

@@ -310,9 +310,6 @@ fn enter_stage(
     // becoming a pipeline stage.
     session.pipeline_subshell = !explicit && !launch.single && piped;
     session.jobs.forked(!explicit && !launch.background);
-    if explicit {
-        session.command_string = false;
-    }
 }
 
 // Expansions that can read stdin or observe the stage PID must run after pipe
@@ -552,10 +549,7 @@ fn start(
             || output.is_some())
         && (cached || cmd.words[0].contains('/'))
     {
-        let copies = cmd
-            .redirects
-            .first()
-            .is_none_or(|r| r.target == Target::Duplicate && (0..=2).contains(&r.fd));
+        let copies = cmd.redirects.iter().all(|r| spawn::dup_source(r).is_some());
         let null = open_null_redirect(&cmd.redirects);
         let opened = null.as_ref().map(|(dest, fd)| (*dest, fd));
         if copies || opened.is_some() {
@@ -665,6 +659,7 @@ fn fork_stage(
     let scoped = !cmd.redirects.is_empty() && builtin.is_some_and(|b| can_install_trap(b, cmd));
     if let Some((dest, fd)) = opened {
         setup.push(Action::Dup(fd.as_raw_fd(), dest));
+        setup.extend(cmd.redirects.iter().skip(1).map(action));
     } else if !scoped {
         setup.extend(actions(cmd));
     }
@@ -819,14 +814,33 @@ fn wait_child(pid: libc::pid_t, signaled: impl FnOnce(i32)) -> io::Result<u8> {
     }
 }
 
-fn wait_foreground(pid: libc::pid_t, session: &Session) -> io::Result<u8> {
-    wait_child(pid, |signal| {
+pub(crate) fn wait_foreground(pid: libc::pid_t, session: &Session) -> io::Result<u8> {
+    let report = |signal| {
+        crate::traps::ForegroundInterrupt::child_signaled(signal);
         let command = session
             .current_command
             .as_ref()
             .map_or("", |c| job_command(c.text()));
         session.jobs.report_signal(signal, command);
-    })
+    };
+    if session.traps.watches_termination() {
+        let mask = crate::traps::WaitMask::watch_children(&session.traps)?;
+        loop {
+            if let Some(signal) = crate::traps::terminating_signal() {
+                return Ok(crate::traps::signal_status(signal));
+            }
+            if let Some(event) = crate::traps::child_event(pid, libc::WNOHANG)?
+                && let Some(code) = event.exit_status()
+            {
+                if let crate::traps::ChildEvent::Signaled(signal) = event {
+                    report(signal);
+                }
+                return Ok(code);
+            }
+            mask.suspend();
+        }
+    }
+    wait_child(pid, report)
 }
 
 pub(crate) fn parameter(session: &Session, last_status: u8, name: &str) -> Option<String> {
@@ -921,9 +935,7 @@ fn job_label(
     if !background && !session.jobs.monitor {
         return None;
     }
-    if pipeline.iter().any(|cmd| cmd.compound.is_some())
-        && let Some(location) = &session.current_command
-    {
+    if let Some(location) = &session.current_command {
         return Some(job_command(location.text()).to_owned());
     }
     if !background
@@ -1027,13 +1039,44 @@ fn run_ordered(
         .iter()
         .any(|r| r.word.as_literal().is_none() || redirection_observable(r, session))
         && {
-            let (skip, search, _) = lookup::scan_prefix(&words, lookup::Search::Normal, session);
             builtin_words(&words[skip..], search, 0, status, session, || {
                 session.search_path(&[])
             })
             .is_none()
         };
-    named_fd::with_redirects(
+    if child_redirects {
+        let mut launch = session.jobs.launch(false, true);
+        let hash_name = &words[skip];
+        if raw.assignments.iter().any(|(key, _)| key == "PATH") {
+            session.hashes.clear();
+        } else if !hash_name.contains('/') {
+            let _ = hash::resolve(session, hash_name);
+        }
+        let _interrupt = crate::traps::ForegroundInterrupt::new(session, !replace);
+        let pid = session.fork_shell()?;
+        if pid != 0 {
+            launch.parent(pid);
+            session.last_argument = words.last().cloned();
+            return if launch.group.is_some() {
+                session
+                    .jobs
+                    .finish(
+                        launch,
+                        vec![Ok(pid)],
+                        name.unwrap_or_else(|| words.join(" ")),
+                        false,
+                        &mut session.pipe_status,
+                    )
+                    .map(|(code, _)| Flow::Continue(code))
+            } else {
+                wait_foreground(pid, session).map(Flow::Continue)
+            };
+        }
+        launch.pipeline_child(&mut session.traps);
+        session.jobs.forked(false);
+        coprocess::after_fork(session);
+    }
+    let result = named_fd::with_redirects(
         redirects,
         session,
         status,
@@ -1056,11 +1099,21 @@ fn run_ordered(
                 }
             };
             let exec = matches!(builtin(&cmd, status, session), Some(Builtin::Exec));
-            let flow = run_prepared(cmd, name, status, replace, session)?;
+            let flow = run_prepared(cmd, name, status, replace || child_redirects, session)?;
             let commit = exec && matches!(flow, Flow::Continue(0));
             Ok((flow, commit))
         },
-    )
+    );
+    if child_redirects {
+        let code = result
+            .unwrap_or_else(|e| {
+                diagnostic!("{}", crate::builtins::os_message(&e));
+                Flow::Continue(1)
+            })
+            .child_status();
+        crate::subshell::exit_child(session, code);
+    }
+    result
 }
 
 fn run_prepared(
@@ -1113,14 +1166,16 @@ fn run_external(
 ) -> io::Result<Flow> {
     // A foreground builtin runs in this shell. Snapshot terminal modes
     // only when preparing to hand the terminal to a child process.
+    let _interrupt = crate::traps::ForegroundInterrupt::new(session, !replace);
     let mut launch = session.jobs.launch(false, true);
     if !replace {
         match hash::resolve_command(session, cmd) {
             Ok(path) => cmd.resolved = path,
             Err(hash::Absent)
-                if session
-                    .functions
-                    .contains_key(PreparedCommand::MISSING_HOOK) =>
+                if !lookup::path_unset(lookup::path(cmd, session), cmd, session)
+                    && session
+                        .functions
+                        .contains_key(PreparedCommand::MISSING_HOOK) =>
             {
                 cmd.select_missing_hook();
             }
@@ -1258,9 +1313,13 @@ fn lastpipe(
     duplicate(incoming.as_raw_fd(), 0)?;
     drop(incoming);
     let was_redirected = std::mem::replace(&mut session.stdin_redirected, true);
+    let was_replaced = std::mem::take(&mut session.stdin_replaced);
     let result = foreground(std::borrow::Cow::Owned(raw), last_status, false, session);
-    session.stdin_redirected = was_redirected;
-    saved.restore(0)?;
+    if !session.stdin_replaced {
+        session.stdin_redirected = was_redirected;
+        saved.restore(0)?;
+    }
+    session.stdin_replaced |= was_replaced;
     result
 }
 
@@ -1391,6 +1450,7 @@ pub fn run_pipeline(
             session,
         );
     }
+    let _interrupt = crate::traps::ForegroundInterrupt::new(session, !background);
     // Only an unquoted percent at the start of the original command word can
     // resume an existing job in the parent for an asynchronous command.
     if background

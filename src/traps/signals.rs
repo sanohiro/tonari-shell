@@ -101,6 +101,9 @@ pub(crate) fn print_signal_table(out: &mut dyn Write) -> io::Result<()> {
 }
 
 pub(crate) fn number(s: &str) -> Option<i32> {
+    if s.eq_ignore_ascii_case("SIGEXIT") {
+        return None;
+    }
     let number = crate::builtins::integer_in_range::<i32>(s);
     let s = s
         .get(..3)

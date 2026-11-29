@@ -514,7 +514,7 @@ pub fn append_fields(
                     resolve_tilde(&mut parts);
                     let before = result.len();
                     env.append_resolved_fields(
-                        Word::Expanded(parameter_names(parts)),
+                        Word::Expanded(parameter_names(parts).into()),
                         glob,
                         result,
                     )?;

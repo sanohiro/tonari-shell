@@ -51,6 +51,12 @@ impl Timer {
         if format.is_empty() {
             return;
         }
+        let decimal = session
+            .locale_category("LC_NUMERIC")
+            .as_deref()
+            .map(tonari_time_locales::numeric::find)
+            .unwrap_or(tonari_time_locales::numeric::C)
+            .decimal;
         let mut out = String::new();
         let mut chars = format.chars();
         while let Some(c) = chars.next() {
@@ -73,12 +79,12 @@ impl Timer {
                     let twice = 2 * (scaled % elapsed);
                     whole + u128::from(twice > elapsed || twice == elapsed && whole % 2 == 1)
                 });
-                let _ = write!(out, "{}.{:02}", hundredths / 100, hundredths % 100);
+                let _ = write!(out, "{}{decimal}{:02}", hundredths / 100, hundredths % 100);
                 continue;
             }
             let mut precision = 3;
             if let Some(n) = code.to_digit(10) {
-                precision = n.min(3) as usize;
+                precision = n.min(6) as usize;
                 code = chars.next().unwrap_or('\0');
             }
             let long = code == 'l';
@@ -90,21 +96,21 @@ impl Timer {
                 'U' => user,
                 'S' => system,
                 _ => {
-                    diagnostic!("TIMEFORMAT: invalid format character '{code}'");
+                    diagnostic!("TIMEFORMAT: `{code}': invalid format character");
                     return;
                 }
             };
             // Round to the precision of the reference clock before truncating digits.
-            let millis = (duration.as_micros() + 500) / 1000;
-            let seconds = millis / 1000;
+            let micros = duration.as_micros();
+            let seconds = micros / 1_000_000;
             if long {
                 let _ = write!(out, "{}m{}", seconds / 60, seconds % 60);
             } else {
                 let _ = write!(out, "{seconds}");
             }
             if precision != 0 {
-                let fraction = millis % 1000 / 10_u128.pow(3 - precision as u32);
-                let _ = write!(out, ".{fraction:0precision$}");
+                let fraction = micros % 1_000_000 / 10_u128.pow(6 - precision as u32);
+                let _ = write!(out, "{decimal}{fraction:0precision$}");
             }
             if long {
                 out.push('s');

@@ -331,7 +331,11 @@ impl Session {
                     } else {
                         diagnostic!(
                             "{command}: {}: directory stack index out of range",
-                            &text[1..]
+                            if op == StackOp::List {
+                                &text[1..]
+                            } else {
+                                text
+                            }
                         );
                     }
                     return 1;
@@ -425,21 +429,40 @@ impl Session {
 }
 
 impl Session {
-    pub(crate) fn initialize_directory(&mut self, inherited: Option<&Path>) {
+    pub(crate) fn initialize_directory(
+        &mut self,
+        inherited: Option<&Path>,
+        interactive_login: bool,
+    ) {
         if let Some(path) = inherited
             && path.is_absolute()
-            && !path
-                .as_os_str()
-                .as_bytes()
-                .split(|&b| b == b'/')
-                .any(|part| matches!(part, b"." | b".."))
             && same_directory(path, Path::new("."))
         {
-            // PWD already reaches children through the original environment.
-            self.logical_cwd = std::cell::OnceCell::from(path.to_owned());
-            return;
+            let bytes = path.as_os_str().as_bytes();
+            let normalized = bytes.len() > 1
+                && (bytes.ends_with(b"/")
+                    || bytes[1..]
+                        .split(|&b| b == b'/')
+                        .any(|s| matches!(s, b"" | b"." | b"..")));
+            if !normalized {
+                self.logical_cwd = std::cell::OnceCell::from(path.to_owned());
+                return;
+            }
+            if let Ok(cwd) = normalize_directory(path)
+                && same_directory(&cwd, Path::new("."))
+            {
+                self.logical_cwd = std::cell::OnceCell::from(cwd);
+                return;
+            }
         }
-        let cwd = physical_path().ok();
+        let home = if interactive_login {
+            self.personal_home()
+                .map(|s| PathBuf::from(s.as_ref()))
+                .filter(|p| p.is_absolute() && same_directory(p, Path::new(".")))
+        } else {
+            None
+        };
+        let cwd = home.or_else(|| physical_path().ok());
         let value = cwd.as_deref().and_then(Path::to_str).map(str::to_owned);
         if let Some(cwd) = cwd {
             self.logical_cwd = std::cell::OnceCell::from(cwd);
@@ -522,7 +545,7 @@ impl Session {
         } else {
             if args.len() > 1 {
                 diagnostic!("cd: too many arguments");
-                return 1;
+                return 2;
             }
             let arg = args.first().map(String::as_str);
             let (target, previous) = match arg {
@@ -551,11 +574,7 @@ impl Session {
                 }
                 Err(DirectoryError::Other(e)) => {
                     diagnostic!("cd: {e}");
-                    return if physical && self.posix && require_pwd {
-                        2
-                    } else {
-                        1
-                    };
+                    return 1;
                 }
             }
         };

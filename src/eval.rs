@@ -34,7 +34,8 @@ fn run_statements<'a>(
         if session.noexec {
             return Flow::Continue(0);
         }
-        if session.jobs.notify
+        if session.interactive
+            && session.jobs.notify
             && session.jobs.monitor
             && !session.jobs.is_empty()
             && session.traps.notification_pending()
@@ -83,7 +84,13 @@ fn run_statements<'a>(
             command => command,
         };
         let reports_failure = match subject {
-            Command::Pipeline(stages) => stages.len() != 1 || stages[0].compound.is_none(),
+            Command::Pipeline(stages) => {
+                stages.len() != 1
+                    || matches!(
+                        stages[0].compound.as_deref(),
+                        None | Some(Command::Subshell(_))
+                    )
+            }
             Command::LiteralAssignment(..)
             | Command::Scalar(_)
             | Command::Subshell(_)
@@ -112,7 +119,10 @@ fn run_statements<'a>(
             )
         };
         session.tested_depth -= u32::from(tested);
-        if session.traps.active() && crate::traps::terminating_pipe() {
+        if session.traps.active()
+            && crate::traps::terminating_signal().is_some()
+            && !matches!(flow, Flow::Exit(_))
+        {
             // The interrupted write never completed. EXIT sees the status
             // that was current before the producer's command began.
             return Flow::Exit(status);
@@ -208,6 +218,7 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
         return flow;
     }
     let scope = session.substitutions.scope();
+    let outer_scope = std::mem::replace(&mut session.substitutions.current_scope, scope);
     let single = match command.as_ref() {
         Command::Pipeline(stages) => stages.len() == 1,
         Command::LiteralAssignment(..)
@@ -307,13 +318,14 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
     if single {
         single_status(session, &result);
     }
-    session.substitutions.finish(scope);
+    session.substitutions.current_scope = outer_scope;
+    session.substitutions.finish(scope, &mut session.traps);
     result
 }
 
 #[cold]
 fn execution_error(error: std::io::Error) -> Flow {
-    diagnostic!("{error}");
+    diagnostic!("{}", crate::builtins::os_message(&error));
     Flow::Continue(1)
 }
 
@@ -708,7 +720,7 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
         }
         Command::Coprocess { name, body } => {
             crate::execute::coprocess::launch(session, name, *body, status).unwrap_or_else(|e| {
-                diagnostic!("coproc: {e}");
+                diagnostic!("coproc: {}", crate::builtins::os_message(&e));
                 Flow::Continue(1)
             })
         }

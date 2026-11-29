@@ -122,7 +122,16 @@ impl Session {
                 return Flow::Discard(1);
             }
         } else {
-            self.unset_variable("OPTARG");
+            if let Ok(target) = self.reference_name("OPTARG") {
+                if let std::borrow::Cow::Owned(name) = target {
+                    // Bash preserves the reference and clears its target value.
+                    if let Some(var) = self.variables.get_mut(&name) {
+                        *var.scalar_mut() = None;
+                    }
+                } else {
+                    self.unset_variable("OPTARG");
+                }
+            }
         }
         if !is_identifier(name) {
             diagnostic!("getopts: {name}: not a valid identifier");

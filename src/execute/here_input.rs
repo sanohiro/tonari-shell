@@ -21,6 +21,15 @@ pub(super) fn open(
     // For a larger document, check whether the complete write fits.
     if data.len() <= libc::PIPE_BUF {
         let (reader, mut writer) = io::pipe()?;
+        // Opening nonblocking avoids blocking on a substituted FIFO before the
+        // identity check. Deliver a normal, blocking regular file to the command.
+        let flags = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0
+            || unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) }
+                < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
         writer.write_all(data)?;
         return Ok(reader.into());
     }
@@ -28,13 +37,8 @@ pub(super) fn open(
         && let Ok((reader, mut writer)) = io::pipe()
         && unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == 0
     {
-        loop {
-            match writer.write(data) {
-                Ok(n) if n == data.len() => return Ok(reader.into()),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                // A partial pipe stays private and is dropped in its entirety.
-                _ => break,
-            }
+        if writer.write_all(data).is_ok() {
+            return Ok(reader.into());
         }
     }
     if let Some(directory) = session
@@ -105,6 +109,14 @@ fn temporary(data: &[u8], directory: &std::path::Path) -> io::Result<OwnedFd> {
     let reopened = reader.metadata()?;
     if (created.dev(), created.ino()) != (reopened.dev(), reopened.ino()) {
         return Err(io::Error::other("here-document file was replaced"));
+    }
+    // Opening nonblocking avoids blocking on a substituted FIFO before the
+    // identity check. Deliver a normal, blocking regular file to the command.
+    let flags = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0
+        || unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0
+    {
+        return Err(io::Error::last_os_error());
     }
     writer.write_all(data)?;
     Ok(reader.into())

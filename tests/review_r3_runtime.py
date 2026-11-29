@@ -1,0 +1,153 @@
+"""Bounded runtime contract checks. Pass a Tonari or GNU Bash 5.3 executable."""
+import argparse
+import os
+from pathlib import Path
+import select
+import signal
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument("shell", type=Path)
+parser.add_argument("--bench", action="store_true")
+options, remainder = parser.parse_known_args()
+SHELL = options.shell.resolve()
+
+
+class Runtime(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.cwd = Path(self.temp.name)
+        self.env = {"HOME": self.temp.name, "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+
+    def run_shell(self, source, *args, posix=False):
+        proc = subprocess.run(
+            [SHELL, "--noprofile", "--norc", *(["--posix"] if posix else []),
+             "-c", source, "shell", *args],
+            cwd=self.cwd, env=self.env, capture_output=True, timeout=5,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def test_redirected_failure(self):
+        for command in ["((0))", "[[ a = b ]]", "(false)"]:
+            with self.subTest(command=command):
+                code, out, _ = self.run_shell("set -e; trap 'echo ERR' ERR; " + command + " >out; echo continued")
+                redirected = (self.cwd / "out").read_bytes()
+                self.assertEqual((code, out, redirected), (1, b"ERR\n", b"") if command == "(false)" else (1, b"", b"ERR\n"))
+
+    def test_redirection_scope(self):
+        code, out, err = self.run_shell('x=0; (echo inside) >"f$((x+=1))"; echo "$x"; cat f1; '
+                                        '/usr/bin/true >"${ cd /; printf /dev/null; }"; pwd')
+        self.assertEqual((code, out.decode().splitlines(), err), (0, ["0", "inside", str(self.cwd.resolve())], b""))
+
+    def test_word_lifetime(self):
+        value = "ok"
+        for _ in range(12):
+            value = "${missing:-" + value + "}"
+        self.assertEqual(self.run_shell("f(){ echo " + value + "; }; g(){ f; unset -f f; }; g"), (0, b"ok\n", b""))
+
+    def test_here_flags(self):
+        (self.cwd / "flags.py").write_text("import fcntl, os\nprint(bool(fcntl.fcntl(0, fcntl.F_GETFL) & os.O_NONBLOCK))\n")
+        source = '"$1" flags.py <<\'END\'\n' + "x" * 65537 + "\nEND\n"
+        self.assertEqual(self.run_shell(source, sys.executable), (0, b"False\n", b""))
+
+    def test_hash_and_loop_options(self):
+        code, out, _ = self.run_shell(
+            "hash ls; PATH=/bin /usr/bin/true; hash -t ls; hash -r ls; hash -t ls; "
+            "for i in a; do break --; echo continued; done; declare -i x=2; x+=3 eval 'echo \"$x\"'; echo $x"
+        )
+        self.assertEqual((code, out), (0, b"/bin/ls\n5\n2\n"))
+
+    def test_missing_hook_and_flags(self):
+        code, out, _ = self.run_shell(
+            'case "$(case $- in *c*) echo c;; esac)" in c) echo substitution;; esac; '
+            '(case $- in *c*) echo subshell;; esac); unset PATH; '
+            'command_not_found_handle(){ echo wrong; }; round3_missing; echo $?'
+        )
+        self.assertEqual((code, out), (0, b"substitution\nsubshell\n127\n"))
+
+    def test_wait_once(self):
+        # The child outlives registration. An ordinary wait may still retrieve its code.
+        code, out, _ = self.run_shell('(sleep 0.05; exit 17) & p=$!; wait -n "$p"; echo $?; '
+                                       'wait -n "$p"; echo $?; wait "$p"; echo $?')
+        expected = b"17\n17\n17\n" if "bash" in SHELL.name else b"17\n127\n17\n"
+        self.assertEqual((code, out), (0, expected))
+
+    def test_timing_and_signal_names(self):
+        code, out, err = self.run_shell('kill -l DEBUG ERR RETURN; trap -p SIGEXIT; TIMEFORMAT=%6R; time :')
+        self.assertEqual(code, 0)
+        sigs = 32 if sys.platform == "darwin" else 65
+        self.assertEqual(out.decode().splitlines(), list(map(str, range(sigs, sigs + 3))))
+        self.assertIn(b"invalid signal", err)
+        self.assertRegex(err, rb"\d+\.\d{6}\n$")
+
+    def test_nested_substitution_endpoint(self):
+        self.assertEqual(self.run_shell('f(){ cat <(cat "$1"); }; f <(echo ok)'), (0, b"ok\n", b""))
+
+    def test_cooperative_interrupt(self):
+        helper = self.cwd / "child.py"
+        helper.write_text(
+            "import os, signal, sys, time\n"
+            "signal.signal(signal.SIGINT, (lambda *args: sys.exit(0)) if sys.argv[1] == 'catch' else signal.SIG_DFL)\n"
+            "print(os.getpid(), flush=True)\n"
+            "time.sleep(0.8)\n"
+        )
+        # Signal only the two positive PIDs belonging to this test. The child
+        # finishes on its own even if the interpreter exits before waiting.
+        for mode, posix in [("catch", False), ("default", False), ("catch", True)]:
+            with self.subTest(mode=mode, posix=posix):
+                argv = [SHELL, "--noprofile", "--norc", *(["--posix"] if posix else []), "-c",
+                        '"$1" child.py "$2"; echo after:$?', "shell", sys.executable, mode]
+                with subprocess.Popen(argv, cwd=self.cwd, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+                    self.assertTrue(select.select([p.stdout], [], [], 3)[0])
+                    child = int(p.stdout.readline())
+                    self.assertGreater(child, 1)
+                    p.send_signal(signal.SIGINT)
+                    os.kill(child, signal.SIGINT)
+                    out, _ = p.communicate(timeout=3)
+                if mode == "catch" and (not posix or "bash" in SHELL.name):
+                    self.assertEqual((p.returncode, out), (0, b"after:0\n"))
+                else:
+                    self.assertIn(p.returncode, (-signal.SIGINT, 128 + signal.SIGINT))
+                    self.assertEqual(out, b"")
+
+    def test_quit_mode(self):
+        # A helper inspects the shell after SIGQUIT and records its own normal
+        # completion. The shell under test is the helper's immediate parent.
+        (self.cwd / "quit.py").write_text("import os, signal\nos.kill(os.getppid(), signal.SIGQUIT)\n")
+        for posix in [True, False]:
+            code, out, _ = self.run_shell('"$1" quit.py; echo after', sys.executable, posix=posix)
+            if posix and "bash" not in SHELL.name:
+                self.assertIn(code, (-signal.SIGQUIT, 128 + signal.SIGQUIT))
+            else:
+                self.assertEqual((code, out), (0, b"after\n"))
+
+
+if __name__ == "__main__":
+    if options.bench:
+        test = Runtime()
+        test.setUp()
+        try:
+            for name, source in {
+                "word": 'f(){ : "${x:-${y:-${z:-value}}}"; }; for ((i=0;i<4000;i++)); do f; done',
+                "jobs": 'coproc C { read -r line; }; for ((i=0;i<6000;i++)); do :; done; echo done >&"${C[1]}"; wait',
+                "redirect": 'for ((i=0;i<1500;i++)); do printf -v v$i %d "$i"; done; for ((i=0;i<20;i++)); do /usr/bin/true >"f$((x+=1))"; done; test "${x-}" = ""',
+            }.items():
+                samples = []
+                for _ in range(5):
+                    start = time.perf_counter()
+                    code, _, err = test.run_shell(source)
+                    if code or err:
+                        raise RuntimeError((code, err))
+                    samples.append(1000 * (time.perf_counter() - start))
+                print(f"{name} {statistics.median(samples):.3f} ms")
+        finally:
+            test.doCleanups()
+    else:
+        unittest.main(argv=[sys.argv[0], *remainder])

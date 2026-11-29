@@ -425,21 +425,24 @@ impl Job {
             if let Some(code) = mask.and_then(crate::traps::WaitMask::interrupt_status) {
                 return Ok(Some(code));
             }
-            let pid = group.map(|g| -g).unwrap_or_else(|| {
+            let Some(pid) = group.map(|g| -g).or_else(|| {
                 self.children
                     .iter()
                     .find(|p| {
                         p.state == State::Running || (force && matches!(p.state, State::Stopped(_)))
                     })
-                    .unwrap()
-                    .pid
-            });
+                    .map(|p| p.pid)
+            }) else {
+                break;
+            };
             let mut status = 0;
             let flags =
                 libc::WUNTRACED | libc::WCONTINUED | if mask.is_some() { libc::WNOHANG } else { 0 };
             let got = crate::traps::waitpid(pid, &mut status, flags);
-            if got == 0 {
-                mask.unwrap().suspend();
+            if got == 0
+                && let Some(mask) = mask
+            {
+                mask.suspend();
                 continue;
             }
             if got < 0 {
@@ -482,6 +485,7 @@ pub struct Jobs {
     pub(crate) posix_interactive: bool,
     pub(crate) running_prompt_hook: bool,
     exit_warning: Option<usize>,
+    last_poll: Option<usize>,
     pub(crate) foreground_interrupted: bool,
     pub(crate) quiet: bool,
     tty: Option<Terminal>,
@@ -570,11 +574,11 @@ impl Jobs {
         // A caught disposition becomes default on exec. Preserve a signal
         // explicitly ignored by our parent across child process creation.
         extern "C" fn stay_running(_: i32) {}
-        if crate::traps::disposition(libc::SIGTSTP)
-            .is_ok_and(|old| old.sa_sigaction != libc::SIG_IGN)
-        {
-            unsafe {
-                libc::signal(libc::SIGTSTP, stay_running as *const () as usize);
+        for sig in [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU] {
+            if crate::traps::disposition(sig).is_ok_and(|old| old.sa_sigaction != libc::SIG_IGN) {
+                unsafe {
+                    libc::signal(sig, stay_running as *const () as usize);
+                }
             }
         }
         self.tty = Some(Terminal {
@@ -617,7 +621,7 @@ impl Jobs {
             self.inherited.clear();
         }
         if self.tty.is_some() {
-            crate::traps::reset_caught_signals(&[libc::SIGTSTP]);
+            crate::traps::reset_caught_signals(&[libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU]);
         }
         self.tty = None;
         self.running_prompt_hook = false;
@@ -828,6 +832,7 @@ impl Jobs {
         let id = self.all_jobs().next_back().map_or(1, |last| last.id + 1);
         job.id = id;
         self.table.push(job);
+        self.last_poll = None;
         crate::traps::job_changed();
         id
     }
@@ -988,6 +993,18 @@ impl Jobs {
         self.remove_reported();
     }
 
+    pub(crate) fn poll_changes(&mut self, traps: &mut crate::traps::Traps) -> bool {
+        if self.table.is_empty() && self.detached.is_empty() {
+            return false;
+        }
+        let generation = traps.child_generation();
+        if generation.is_some() && generation == self.last_poll {
+            return false;
+        }
+        self.last_poll = generation;
+        self.poll();
+        true
+    }
     pub fn poll(&mut self) {
         self.detached.retain(|pid| {
             let result = crate::traps::waitpid(*pid, &mut 0, libc::WNOHANG);
@@ -1025,9 +1042,13 @@ impl Jobs {
     }
     fn select(&self, spec: &str, pid: Option<pid_t>) -> Option<usize> {
         match spec {
-            "%" | "%+" | "%%" | "%-" => {
+            s if s == "%" || matches!(s.as_bytes(), [b'%', b'+' | b'%' | b'-', ..]) => {
                 let (current, previous) = marked_jobs(self.table.iter());
-                let id = if spec == "%-" { previous } else { current }?;
+                let id = if spec.starts_with("%-") {
+                    previous
+                } else {
+                    current
+                }?;
                 self.table.iter().position(|job| job.id == id)
             }
             s if s.starts_with('%') => {

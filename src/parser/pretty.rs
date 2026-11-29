@@ -21,7 +21,7 @@ pub(crate) fn format<'a>(source: &'a str, session: &crate::Session) -> Result<Co
             reader.list(&[])?;
             return Ok(Cow::Borrowed(source));
         }
-        let mut result = String::new();
+        let mut result = String::with_capacity(source.len());
         let mut copied = 0;
         let mut depth: usize = 0;
         let mut after_body_start = false;
@@ -54,7 +54,7 @@ pub(crate) fn format<'a>(source: &'a str, session: &crate::Session) -> Result<Co
                     .find(|&index| !matches!(tokens[index], Token::Newline));
                 if let Some(last) = last {
                     result.push_str(&source[copied..spans[last].1]);
-                    if matches!(tokens[last], Token::End) {
+                    if matches!(tokens[last], Token::End | Token::Background) {
                         result.push(' ');
                     } else {
                         result.push_str("; ");

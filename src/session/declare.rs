@@ -67,16 +67,20 @@ fn declare_functions(
     if operands.is_empty() {
         let mut out = crate::builtins::listing_stdout(command);
         for name in session.functions.names("") {
-            if !flags.function_names && !readonly {
+            let attr = session.function_attributes(name);
+            if flags.listing_attributes != 0
+                && !attr
+                    .bytes()
+                    .any(|c| flags.listing_attributes & ListingFilter::bit(c) != 0)
+            {
+                continue;
+            }
+            if !flags.function_names {
                 if session.print_function(&mut out, name, true).is_err() {
                     return crate::Flow::Continue(1);
                 }
                 continue;
             }
-            if flags.readonly == Some(true) && !session.readonly_functions.contains(name) {
-                continue;
-            }
-            let attr = session.function_attributes(name);
             if writeln!(out, "declare -{attr} {name}").is_err() {
                 return crate::execute::Flow::Continue(1);
             }
@@ -99,15 +103,11 @@ fn declare_functions(
             } else {
                 session.traced_functions.remove(name);
             }
-            if flags.exported.is_none() && flags.readonly.is_none() {
-                continue;
-            }
         }
         if let Some(on) = flags.exported {
             if session.export_function(name, on).is_err() {
                 status = 1;
             }
-            continue;
         }
         if let Some(on) = flags.readonly {
             if on {
@@ -116,6 +116,8 @@ fn declare_functions(
                 diagnostic!("{command}: {name}: readonly function");
                 status = 1;
             }
+        }
+        if flags.traced.is_some() || flags.exported.is_some() || flags.readonly.is_some() {
             continue;
         }
         if flags.function_names && !flags.print && session.shopt.extdebug {
@@ -318,10 +320,19 @@ fn print_variables(
             .find(|scope| !scope.temporary)
             .expect("function scope")
     });
+    let visible_local = |name: &str| {
+        local_scope.is_none_or(|scope| {
+            scope.variables.contains_key(name)
+                && !session
+                    .variables
+                    .get(name)
+                    .is_some_and(|v| v.origin == super::BindingOrigin::CommandPrefix)
+        })
+    };
     const INLINE_OUTPUT: usize = 256;
     if let [name] = operands
         && name != "-"
-        && local_scope.is_none_or(|s| s.variables.contains_key(name))
+        && visible_local(name)
         && !matches!(name.as_str(), "BASHOPTS" | "SHELLOPTS")
         && let Some(var) = session.variables.get(name)
         && var.declared
@@ -361,7 +372,12 @@ fn print_variables(
     let names = if !operands.is_empty() {
         Vec::new()
     } else if let Some(scope) = local_scope {
-        let mut names: Vec<_> = scope.variables.keys().map(String::as_str).collect();
+        let mut names: Vec<_> = scope
+            .variables
+            .keys()
+            .map(String::as_str)
+            .filter(|name| visible_local(name))
+            .collect();
         names.sort_unstable();
         names
     } else if filter.attributes == ListingFilter::bit(b'r') {
@@ -395,7 +411,7 @@ fn print_variables(
             }
             continue;
         }
-        let listed = local_scope.is_none_or(|scope| scope.variables.contains_key(name));
+        let listed = visible_local(name);
         let variable = listed
             .then(|| session.declaration(name, false, all))
             .flatten();
@@ -465,8 +481,10 @@ fn assign_value(
         match session.declaration_index(name, expr, global, var) {
             Ok(i) => i,
             Err(crate::session::SUBSCRIPT_RANGE) => {
-                var.make_array();
-                var.array_assigned = true;
+                if var.elements.is_none() {
+                    var.make_array();
+                    var.array_assigned = true;
+                }
                 return Err(crate::expansion::Error::from("bad array subscript")
                     .in_expression(&format!("{name}[{expr}]")));
             }
@@ -705,13 +723,19 @@ impl Session {
                 && (fresh_local && !outer_local
                     || value.is_some()
                     || array.is_some()
-                    || flags.array && (var.elements.is_none() || var.associative().is_some())
-                    || flags.associative && var.associative().is_none()
+                    || flags.integer.is_some()
+                    || flags.lower.is_some()
+                    || flags.upper.is_some()
+                    || flags.capitalize.is_some()
+                    || flags.remove_array
+                    || flags.remove_associative
+                    || flags.array
+                    || flags.associative
                     || flags.readonly == Some(false)
                     || flags.nameref.is_some())
             {
                 diagnostic!("{command}: {name}: readonly variable");
-                if array.is_some() {
+                if array.is_some() && !fresh_local {
                     return crate::execute::Flow::Discard(1);
                 }
                 status = 1;
@@ -790,12 +814,27 @@ impl Session {
                 diagnostic!("{command}: {name}: reference variable cannot be an array");
                 status = 1;
             }
+            if scope_index.is_some()
+                && !flags.global
+                && !attribute
+                && (flags.array || flags.associative)
+                && var.elements.is_none()
+                && var.value.is_some()
+                && !flags.inherit
+                && !self.shopt.localvar_inherit
+            {
+                *var.scalar_mut() = None;
+                var.array_assigned = true;
+            }
             if let Err(e) = flags.apply_value_attributes(
                 &mut var,
                 target.is_some(),
                 !attribute || value.is_some() || array.is_some(),
             ) {
                 diagnostic!("{command}: {name}: {e}");
+                if array.is_some() {
+                    return crate::Flow::Discard(1);
+                }
                 status = 1;
                 continue;
             }
@@ -898,11 +937,16 @@ impl Session {
             if let Some(on) = flags.readonly {
                 var.readonly = on;
             }
-            if matches!(name, "IGNOREEOF" | "ignoreeof") && (!flags.global || scope_index.is_none())
-            {
+            let visible = !flags.global
+                || !self
+                    .locals
+                    .iter()
+                    .any(|scope| scope.variables.contains_key(name));
+            if matches!(name, "IGNOREEOF" | "ignoreeof") && visible {
                 self.set_eof_variable(var.value.as_deref());
             }
             if name == "BASH_ARGV0"
+                && !self.argv0_unset
                 && value.is_some()
                 && (flags.global
                     || !self
@@ -913,21 +957,20 @@ impl Session {
             {
                 self.arg0 = text.to_owned();
             }
-            if name == "GLOBIGNORE" && value.is_some() {
+            if visible && name == "GLOBIGNORE" && (value.is_some() || fresh_local) {
                 self.shopt.glob.set_ignore(var.value.as_deref());
             }
-            if value.is_some()
+            if visible
+                && value.is_some()
                 && matches!(name, "HISTSIZE" | "HISTFILESIZE")
                 && let Some(value) = var.value.as_deref()
             {
                 self.apply_history_limit(name, value);
             }
-            if name == "BASH_COMPAT" && (!flags.global || self.declaration_scope(name).is_none()) {
+            if name == "BASH_COMPAT" && visible {
                 self.apply_compat(var.value.as_deref().unwrap_or(""));
             }
-            if name == "POSIXLY_CORRECT"
-                && (!flags.global || self.declaration_scope(name).is_none())
-            {
+            if name == "POSIXLY_CORRECT" && visible {
                 self.apply_posix_mode(var.value.is_some());
             }
             if flags.readonly == Some(true)

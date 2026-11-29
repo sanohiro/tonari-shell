@@ -39,7 +39,8 @@ pub(super) struct Frame {
 pub(super) struct Expanded {
     text: String,
     spans: Vec<(usize, usize)>,
-    newlines: Vec<usize>,
+    // End offsets of replaced physical tokens and their rewritten ends.
+    edits: Vec<(usize, usize)>,
     original_byte: usize,
     original_token: usize,
 }
@@ -57,12 +58,11 @@ impl Expanded {
         original: &str,
         tokens: &[(usize, usize)],
     ) {
-        let rescan;
         if index >= self.spans.len() {
             let token = self.original_token + (index - self.spans.len());
             let (start, end) = tokens[token];
             let prefix = self.text.len();
-            rescan = prefix;
+
             self.spans
                 .extend(tokens[self.original_token..token].iter().map(|&(a, b)| {
                     (
@@ -75,15 +75,14 @@ impl Expanded {
             self.text.push_str(value);
             self.spans
                 .extend(replacement.into_iter().map(|(a, b)| (at + a, at + b)));
+            self.edits.push((end, self.text.len()));
             self.original_byte = end;
             self.original_token = token + 1;
         } else {
             // A nested alias rewrites a token in the replacement just inserted.
             let (start, end) = self.spans[index];
             self.text.replace_range(start..end, value);
-            self.newlines
-                .truncate(self.newlines.partition_point(|&n| n < start));
-            rescan = start;
+            self.edits.last_mut().unwrap().1 = self.text.len();
             if value.len() != end - start {
                 for (a, b) in &mut self.spans[index + 1..] {
                     *a = *a - (end - start) + value.len();
@@ -95,9 +94,31 @@ impl Expanded {
                 replacement.into_iter().map(|(a, b)| (start + a, start + b)),
             );
         }
-        self.newlines.extend(
-            memchr::memchr_iter(b'\n', &self.text.as_bytes()[rescan..]).map(|i| rescan + i),
-        );
+    }
+
+    // Bytes outside replacement words retain their distance from the preceding
+    // edit. Here-document bodies always occupy such physical source ranges.
+    fn rewritten_offset(&self, physical: usize) -> usize {
+        let i = self.edits.partition_point(|&(end, _)| end <= physical);
+        if i == 0 {
+            physical
+        } else {
+            let (from, to) = self.edits[i - 1];
+            to + (physical - from)
+        }
+    }
+
+    fn physical_offset(&self, rewritten: usize) -> usize {
+        let i = self.edits.partition_point(|&(_, end)| end <= rewritten);
+        let (from, to) = if i == 0 { (0, 0) } else { self.edits[i - 1] };
+        let offset = from + (rewritten - to);
+        self.edits
+            .get(i)
+            .map_or(offset, |&(next, _)| offset.min(next))
+    }
+
+    pub(super) fn physical_end(&self, index: usize, reader: &Reader) -> usize {
+        self.physical_offset(self.span(index, reader).1)
     }
 
     pub(super) fn span(&self, index: usize, reader: &Reader) -> (usize, usize) {
@@ -140,12 +161,8 @@ impl Expanded {
             command.push_str(&reader.source[self.original_byte..original_at(end)]);
             command.into()
         };
-        let lines = if start <= boundary {
-            self.newlines.partition_point(|&n| n < start)
-        } else {
-            let a = reader.newlines.partition_point(|&n| n < self.original_byte);
-            self.newlines.len() + (reader.newlines.partition_point(|&n| n < original_at(start)) - a)
-        };
+        let physical_start = self.physical_offset(start);
+        let lines = reader.newlines.partition_point(|&n| n < physical_start);
         super::Location {
             start: 0,
             end: text.len(),
@@ -262,7 +279,8 @@ impl Reader {
         source.push_str(value);
         // A trailing blank permits alias substitution on the delimiter word
         // before the lexer starts collecting its here-document.
-        if value.ends_with([' ', '\t']) && value.trim_end_matches([' ', '\t']).ends_with("<<") {
+        let trimmed = value.trim_end_matches([' ', '\t']);
+        if trimmed.len() < value.len() && (trimmed.ends_with("<<") || trimmed.ends_with("<<-")) {
             let rest = suffix.trim_start_matches([' ', '\t']);
             let n = rest.find(super::lexer::separator).unwrap_or(rest.len());
             if n != 0
@@ -276,6 +294,31 @@ impl Reader {
         let boundary = source.len();
         let old_boundary = physical.len() - suffix.len();
         source.push_str(suffix);
+        // Delimiters already consumed by this Reader precede the replacement.
+        // Their bodies can still follow it on a later physical line. Preserve
+        // those ranges for the lexer and for subsequent function rendering.
+        let map = |p| {
+            let p = self
+                .alias_source
+                .as_ref()
+                .map_or(p, |s| s.rewritten_offset(p));
+            if p >= old_boundary {
+                boundary + (p - old_boundary)
+            } else {
+                p
+            }
+        };
+        let extents: Vec<_> = self
+            .here_extents
+            .iter()
+            .map(|&(a, b)| (map(a), map(b)))
+            .collect();
+        let _here_scan = super::here_doc::Scan::enter(&source[start..], self.final_input);
+        for &(a, b) in &extents {
+            if a >= start && a < b {
+                super::here_doc::preserve(&source[a..b]);
+            }
+        }
         let (mut tokens, offsets, _) = with(nested, || {
             super::lexer::lex_joined(
                 &source[start..],
@@ -300,6 +343,7 @@ impl Reader {
             remaining: remaining(boundary),
             next_word: value.ends_with([' ', '\t']),
         });
+        self.here_extents = extents;
         self.spans = spans;
         for token in &mut tokens {
             if let Token::HereBody(_, (begin, end)) = token {

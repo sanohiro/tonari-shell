@@ -211,6 +211,14 @@ fn status_value(args: &[String], previous: u8) -> Option<u8> {
     })
 }
 
+fn discard_arguments(session: &Session) -> Flow {
+    if session.command_string && !session.interactive {
+        Flow::Exit(1)
+    } else {
+        Flow::Discard(1)
+    }
+}
+
 fn exit_builtin(args: &[String], last_status: u8) -> Builtin {
     let args = status_operands(args);
     let Some(status) = status_value(args, last_status) else {
@@ -230,7 +238,15 @@ pub(super) fn eval_builtin(
     last_status: u8,
     in_stage_child: bool,
 ) -> Flow {
-    let persistent = !cmd.assignments.is_empty() && posix_special(cmd, session);
+    let _status = crate::ScopedCell::enter(&crate::arithmetic::DATA_STATUS, last_status);
+    let persistent = !cmd.assignments.is_empty()
+        && (posix_special(cmd, session)
+            || cmd
+                .assignments
+                .iter()
+                .any(|(key, _)| key == "POSIXLY_CORRECT")
+                && cmd.search == lookup::Search::Normal
+                && cmd.words.first().is_some_and(|w| special_builtin(w)));
     let mut bindings = if persistent {
         session.persist_prefix(
             &mut cmd.assignments,
@@ -241,6 +257,12 @@ pub(super) fn eval_builtin(
         session.bind(&cmd.assignments)
     };
     let args = cmd.words.get(1..).unwrap_or_default();
+    let scope_prefix = !persistent
+        && !cmd.assignments.is_empty()
+        && matches!(builtin, Builtin::Eval | Builtin::Source | Builtin::Unset);
+    if scope_prefix {
+        session.enter_scope(&mut bindings, true);
+    }
     let result = match builtin {
         Builtin::History => crate::history::commands::run(session, &cmd.words, last_status),
         Builtin::Control => Flow::Continue(match cmd.words[0].as_str() {
@@ -254,12 +276,28 @@ pub(super) fn eval_builtin(
             write_error(b"logout", b": not login shell: use `exit'");
             Flow::Continue(1)
         }
-        Builtin::Compound => crate::eval::compound(
-            session,
-            cmd.compound.take().unwrap(),
-            last_status,
-            in_stage_child,
-        ),
+        Builtin::Compound => {
+            let body = cmd.compound.take().unwrap();
+            let leaf = matches!(
+                body.as_ref(),
+                crate::parser::Command::Test(_) | crate::parser::Command::Arithmetic(_)
+            );
+            let flow = crate::eval::compound(session, body, last_status, in_stage_child);
+            if leaf
+                && let Flow::Continue(code) = flow
+                && code != 0
+                && session.tested_depth == 0
+            {
+                let handled = crate::traps::error(session, code);
+                if session.errexit && matches!(handled, Flow::Continue(_)) {
+                    Flow::Exit(code)
+                } else {
+                    handled
+                }
+            } else {
+                flow
+            }
+        }
         Builtin::Exec => exec_builtin(cmd, session, args),
         Builtin::Function => {
             // Bash only marks a final simple command in an asynchronous
@@ -306,7 +344,7 @@ pub(super) fn eval_builtin(
             write_error(cmd.words[0].as_bytes(), b": not a shell builtin");
             Flow::Continue(1)
         }
-        Builtin::Printf => Flow::Continue(session.printf(args)),
+        Builtin::Printf => crate::session::printf::execute(session, args, None),
         Builtin::Jobs => crate::jobs::dispatch(&cmd.words, session, last_status),
         Builtin::Times => Flow::Continue(crate::builtins::times(args)),
         Builtin::Ulimit => Flow::Continue(crate::builtins::limits::run(
@@ -346,14 +384,14 @@ pub(super) fn eval_builtin(
         Builtin::Echo => Flow::Continue(crate::builtins::echo(args, session)),
         Builtin::Test => Flow::Continue(crate::builtins::test(&cmd.words, session)),
         Builtin::LoopControl => {
-            if session.loop_depth == 0 && session.parent_loop_in_subshell {
-                write_error(
-                    cmd.words[0].as_bytes(),
-                    b": loop control cannot cross a subshell boundary",
-                );
-                Flow::Exit(1)
+            let args = status_operands(args);
+            if session.loop_depth == 0
+                && session.parent_loop_in_subshell
+                && session.substitution_shell
+            {
+                Flow::Exit(0)
             } else if session.loop_depth == 0 {
-                if !session.posix {
+                if !session.posix && !(in_stage_child && session.pipeline_subshell) {
                     write_error(
                         cmd.words[0].as_bytes(),
                         b": only meaningful in a `for', `while', or `until' loop",
@@ -362,13 +400,7 @@ pub(super) fn eval_builtin(
                 Flow::Continue(0)
             } else if args.len() > 1 {
                 write_error(cmd.words[0].as_bytes(), b": too many arguments");
-                // Bash abandons the current input on a usage error. File and
-                // stdin readers can then resume at the next complete command.
-                if session.command_string && !session.interactive {
-                    Flow::Exit(1)
-                } else {
-                    Flow::Discard(1)
-                }
+                discard_arguments(session)
             } else {
                 let depth = args
                     .first()
@@ -407,8 +439,12 @@ pub(super) fn eval_builtin(
                     &mut bindings,
                 )
             } else {
-                let status = session.export(args, &mut bindings);
-                Flow::Continue(apply_array_declarations(cmd, status, session))
+                match session.export(args, &mut bindings) {
+                    Flow::Continue(status) => {
+                        Flow::Continue(apply_array_declarations(cmd, status, session))
+                    }
+                    flow => flow,
+                }
             }
         }
         Builtin::Unset => session.unset(args),
@@ -431,21 +467,15 @@ pub(super) fn eval_builtin(
             last_status,
             !session.interactive && posix_special(cmd, session),
         ),
-        Builtin::Eval if !cmd.assignments.is_empty() => {
-            session.enter_scope(&mut bindings, true);
-            let flow = crate::input::eval_builtin(session, args, last_status);
-            session.leave_scope();
-            flow
-        }
         Builtin::Eval => crate::input::eval_builtin(session, args, last_status),
         Builtin::Return(status) => {
             if status.is_some() && status_operands(args).len() > 1 {
                 write_error(b"return", b": too many arguments");
-                Flow::Continue(1)
+                discard_arguments(session)
             } else if session.source_depth == 0 && session.function_depth == 0 {
                 write_error(
                     b"return",
-                    b": can only return from a function or sourced script",
+                    b": can only `return' from a function or sourced script",
                 );
                 Flow::Continue(2)
             } else if let Some(code) = status {
@@ -489,12 +519,15 @@ pub(super) fn eval_builtin(
         }
         Builtin::ExtraExitArgs => {
             write_error(b"exit", b": too many arguments");
-            Flow::Continue(1)
+            discard_arguments(session)
         }
     };
+    if scope_prefix {
+        session.leave_scope();
+    }
     // Bash exits a function in its dynamic execution environment, including
     // the function's redirections and positional parameters.
-    let result = if session.function_depth != 0 || session.source_depth != 0 {
+    let result = if session.function_depth != 0 && session.source_depth == 0 {
         crate::traps::leaving_scope(session, result)
     } else {
         result
@@ -526,14 +559,20 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
                 'l' => login = true,
                 'a' => {
                     let Some(v) = crate::builtins::flags::value(flags.as_str(), &mut args) else {
-                        diagnostic!("exec: -a requires a name");
+                        diagnostic!("exec: -a: option requires an argument");
+                        stderr_line!(
+                            "exec: usage: exec [-cl] [-a name] [command [argument ...]] [redirection ...]"
+                        );
                         return Flow::Continue(2);
                     };
                     arg0 = Some(v.to_owned());
                     break;
                 }
                 _ => {
-                    diagnostic!("exec: invalid option {opt}");
+                    diagnostic!("exec: -{flag}: invalid option");
+                    stderr_line!(
+                        "exec: usage: exec [-cl] [-a name] [command [argument ...]] [redirection ...]"
+                    );
                     return Flow::Continue(2);
                 }
             }
@@ -555,7 +594,20 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
     let status = match External::for_words(cmd, session, args, arg0, environment) {
         Ok(external) => {
             let released = session.jobs.restore_initial_group();
+            let previous = session
+                .traps
+                .child_ignores_chld()
+                .then(|| crate::traps::disposition(libc::SIGCHLD).ok())
+                .flatten();
+            if previous.is_some() {
+                session.traps.export_child_dispositions();
+            }
             let status = external.exec(session, false);
+            if let Some(previous) = previous {
+                unsafe {
+                    libc::sigaction(libc::SIGCHLD, &previous, std::ptr::null_mut());
+                }
+            }
             if released {
                 session.jobs.resume_after_failed_exec();
             }

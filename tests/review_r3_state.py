@@ -1,0 +1,124 @@
+"""Exercise variable scopes, builtin output and terminal reads in an isolated shell."""
+import argparse
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import statistics
+import subprocess
+import tempfile
+import termios
+import time
+
+
+CASES = {
+    "prefix-source": 'v=outer; f(){ v=prefix . ./local.sh; echo "$v"; }; f; declare -p v',
+    "prefix-unset": 'v=outer; f(){ local v=inner; v=prefix unset v; echo "$v"; }; f; declare -p v',
+    "local-exported-array": 'export X=outer; f(){ local X=(a b); printenv X; echo "$?"; }; f; echo "$X"',
+    "mapfile-import": 'mapfile -t -O 1 IMPORTED < rows; declare -p IMPORTED',
+    "mapfile-limit-import": 'mapfile -t -O 1 -n 1 IMPORTED < rows; declare -p IMPORTED',
+    "mapfile-callback": 'cb(){ unset dest; declare -gn dest=other; }; mapfile -t -c 1 -C cb dest < rows; declare -p dest other',
+    "readonly": 'readonly v=OK; declare -u v 2>/dev/null; echo "$?"; declare -p v',
+    "function-attributes": 'f(){ :; }; g(){ :; }; declare -fxr f; declare -Fx; declare -Fr; declare -pF f g',
+    "local-arrays": 'f(){ local x=old; local -a x; local y=old; local -A y; declare -p x y; };f',
+    "export-tombstone": 'unset v; export -n v; declare -p v 2>/dev/null; echo "$?"',
+    "global-posix": 'f(){ declare -g POSIXLY_CORRECT=1; }; f; shopt -po posix',
+    "posix-array-prefix": 'set -o posix; declare -a a; a=value :; declare -p a',
+    "read-invalid-name": 'exec 3< rows; read -u3 a 1invalid 2>/dev/null; echo "$?:$a"; read -u3 b; echo "$b"',
+    "read-fd": 'exec 3< rows; read -u " 3 " a; echo "$?:$a"',
+    "printf-escape": r"""printf '\%s|%s\n' one two""",
+    "printf-precision": r"""printf '%.2147483648s|%.2147483648c\n' one x""",
+    "localized-error": r"""LC_NUMERIC=de_DE.UTF-8 printf "first\nvalue=%'.1f\n" invalid 2>/dev/null; echo "rc:$?" """,
+    "getopts-reference": 'declare -n OPTARG=dest; getopts a:b opt -a word -b; getopts a:b opt -a word -b; declare -p OPTARG dest',
+    "clock-assignment": 'BASHPID=4242; [[ $BASHPID == $$ ]]; echo "$?"; unset BASHPID; BASHPID=word; echo "$BASHPID"',
+    "argv0-unset": 'unset BASH_ARGV0; BASH_ARGV0=word; echo "$0:$BASH_ARGV0"',
+}
+
+
+def bounded_input(shell, env, cwd, flag):
+    delim = " -d :" if flag == "-d" else " " + flag + " 1"
+    pid, master = pty.fork()
+    if pid == 0:
+        os.chdir(cwd)
+        os.execve(shell, [str(shell), "--norc", "-c",
+                  f'read -p READY{delim} v; printf "<%s>" "$v"'], env)
+    reaped = False
+    try:
+        output = bytearray()
+        deadline = time.monotonic() + 4
+        def receive(marker):
+            while marker not in output:
+                if not select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
+                    raise TimeoutError((shell, flag, bytes(output)))
+                data = os.read(master, 4096)
+                if not data:
+                    raise EOFError((shell, flag, bytes(output)))
+                output.extend(data)
+        old = termios.tcgetattr(master)
+        receive(b"READY")
+        # GNU Bash may print its prompt before changing ICANON.
+        while termios.tcgetattr(master)[3] & termios.ICANON:
+            if time.monotonic() >= deadline:
+                raise TimeoutError((shell, flag, "canonical mode"))
+            time.sleep(.001)
+        os.write(master, b"a:" if flag == "-d" else b"a")
+        receive(b"<a>")
+        _, status = os.waitpid(pid, 0)
+        reaped = True
+        assert os.waitstatus_to_exitcode(status) == 0
+        restored = termios.tcgetattr(master)
+        # Darwin sets PENDIN when canonical mode is restored.
+        mask = ~getattr(termios, "PENDIN", 0)
+        assert (old[3] & mask, old[6]) == (restored[3] & mask, restored[6]), (shell, flag)
+    finally:
+        if not reaped:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        os.close(master)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("shell", type=Path)
+    parser.add_argument("bash", type=Path)
+    parser.add_argument("--before", type=Path)
+    parser.add_argument("--runs", type=int, default=5)
+    args = parser.parse_args()
+    current, bash = (p.resolve() for p in (args.shell, args.bash))
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / "local.sh").write_text("local v=inside\n")
+        (root / "rows").write_text("one two\nnext\n")
+        env = dict(HOME=folder, TMPDIR=folder, HISTFILE="/dev/null", PATH="/usr/bin:/bin",
+                   TERM="dumb", LC_CTYPE="C", LC_COLLATE="C", LC_MESSAGES="C", LANG="C", IMPORTED="base")
+        def execute(shell, source):
+            return subprocess.run([shell, "--noprofile", "--norc", "-c", source, "shell"],
+                                  env=env, cwd=root, capture_output=True, timeout=10)
+        for name, source in CASES.items():
+            reference, result = (execute(s, source) for s in (bash, current))
+            assert (result.returncode, result.stdout) == (reference.returncode, reference.stdout), (
+                name, reference.stdout, result.stdout, result.stderr)
+        for shell in (current, bash):
+            for flag in ("-n", "-N", "-d"):
+                bounded_input(shell, env, root, flag)
+        print(f"{len(CASES)} state cases and three PTY reads passed")
+        if args.before:
+            shells = (args.before.resolve(), current, bash)
+            for flag, body in (("-ai", 'a+=($i)'), ("-al", 'a+=(AbC)'), ("-Ai", 'a+=([k$i]=$i)')):
+                for n in (500, 1000, 2000):
+                    source = f'declare {flag} a; for ((i=0;i<{n};i++)); do {body}; done; echo "${{#a[@]}}"'
+                    times = {shell: [] for shell in shells}
+                    for run in range(args.runs + 1):
+                        for shell in shells[run % 3:] + shells[:run % 3]:
+                            start = time.perf_counter_ns()
+                            result = execute(shell, source)
+                            elapsed = (time.perf_counter_ns() - start) / 1e6
+                            assert result.returncode == 0 and result.stdout == f"{n}\n".encode()
+                            if run:
+                                times[shell].append(elapsed)
+                    print(flag, n, *(f"{statistics.median(times[s]):.3f}" for s in shells), flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -11,7 +11,7 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
     if args.first().is_some_and(|s| s == "-l" || s == "-L") {
         let mut out = crate::builtins::stdout_for("kill");
         let mut status = 0;
-        if args.len() == 1 {
+        if args.len() == 1 || args.get(1).is_some_and(|a| a == "-1") {
             if posix {
                 static NAMES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
                     let mut text = String::new();
@@ -36,7 +36,7 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
                         .find(|s| i64::from(s.1) == number)
                         .map(|(name, _)| writeln!(out, "{name}"))
                 } else {
-                    number(arg).map(|n| writeln!(out, "{n}"))
+                    crate::traps::listed_number(arg).map(|n| writeln!(out, "{n}"))
                 };
                 let Some(result) = result else {
                     // stderr is unbuffered. Submit the whole diagnostic in one write.
@@ -207,10 +207,6 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
         let pid = crate::builtins::integer_in_range::<pid_t>(spec);
         if let Some(index) = jobs.select(spec, pid) {
             selected.push(jobs.table[index].id);
-        } else if let Some(pid) = pid
-            && let Some(&(_, code)) = jobs.finished.iter().rev().find(|(p, _)| *p == pid)
-        {
-            return (code, Some(pid));
         } else if let Some(pid) = pid
             && session.substitutions.knows(pid)
         {
@@ -475,10 +471,10 @@ pub(super) fn list_position(
     }
     let mut all = jobs.all_jobs();
     let spec = spec.strip_prefix('%').unwrap_or(spec);
-    let id = match spec {
-        "" | "+" | "%" => markers.0,
-        "-" => markers.1,
-        s => s.parse::<u32>().ok(),
+    let id = match spec.as_bytes().first() {
+        None | Some(b'+' | b'%') => markers.0,
+        Some(b'-') => markers.1,
+        _ => spec.parse::<u32>().ok(),
     };
     if let Some(id) = id {
         return all.position(|j| j.id == id);
@@ -609,7 +605,7 @@ pub fn dispatch(words: &[String], session: &mut Session, last: u8) -> crate::Flo
         if words.clone().next().is_some_and(|s| s == "--") {
             words.next();
         }
-        session.jobs.poll();
+        session.jobs.poll_changes(&mut session.traps);
         let all = || session.jobs.all_jobs();
         let markers = marked_jobs(all());
         let command = crate::parser::SimpleCommand {
@@ -647,7 +643,7 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
         return wait_builtin(&words[1..], session);
     }
     let jobs = &mut session.jobs;
-    jobs.poll();
+    jobs.poll_changes(&mut session.traps);
     match words[0].as_str() {
         "kill" => kill(jobs, &words[1..], session.posix),
         "jobs" => list(jobs, &words[1..], session.posix),

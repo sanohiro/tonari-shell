@@ -124,9 +124,6 @@ fn using_clock<T>(
     format: &str,
     run: impl FnOnce(&dyn Fn(i64) -> Option<String>) -> T,
 ) -> T {
-    if format == "%s" {
-        return run(&|seconds| Some(seconds.to_string()));
-    }
     let padding = if format.as_bytes().iter().any(u8::is_ascii_digit) {
         let Some(padding) = total_padding(format) else {
             return run(&|_| None);
@@ -137,16 +134,19 @@ fn using_clock<T>(
     };
     let name = session
         .is_exported("TZ")
-        .then(|| session.get("TZ"))
+        .then(|| session.scalar_setting("TZ"))
         .flatten();
     let locale = session.locale_category("LC_TIME").unwrap_or("C".into());
     thread_local! { static CLOCK: RefCell<Option<Clock>> = const { RefCell::new(None) }; }
     CLOCK.with_borrow_mut(|slot| {
         if slot
             .as_ref()
-            .is_none_or(|c| c.name != name || c.locale_name != locale)
+            .is_none_or(|c| c.name.as_deref() != name.as_deref() || c.locale_name != locale)
         {
-            *slot = Some(Clock::new(name, locale.into_owned()));
+            *slot = Some(Clock::new(
+                name.map(|s| s.into_owned()),
+                locale.into_owned(),
+            ));
         }
         let clock = slot.as_ref().unwrap();
         run(&|seconds| format_in_zone(clock, format, seconds, padding))

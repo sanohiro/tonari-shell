@@ -84,6 +84,9 @@ fn custom_history(session: &Session) -> Option<String> {
 }
 
 pub(crate) fn load_script_history(session: &mut Session) {
+    if session.get("HISTSIZE").is_none() && session.history_capacity.is_none() {
+        session.assign("HISTSIZE", "500");
+    }
     if let Some(path) = custom_history(session)
         && fs::metadata(&path).is_ok_and(|m| m.is_file())
     {
@@ -120,21 +123,27 @@ pub(crate) fn finish_interactive(session: &mut Session) {
         return;
     }
     if let Some(path) = custom_history(session) {
-        let limit = session.get("HISTFILESIZE").and_then(|s| s.parse().ok());
+        let limit = session
+            .scalar_setting("HISTFILESIZE")
+            .and_then(|s| history_size(&s));
         let timestamped = session.get("HISTTIMEFORMAT").is_some();
         let incomplete = session
             .history
             .as_ref()
             .is_some_and(|h| h.incomplete(std::path::Path::new(&path)));
-        let limit = limit.filter(|_| !incomplete);
+        let limit = limit.filter(|&n| !incomplete && n != usize::MAX);
         // Startup code can add history and exit before this file is loaded.
         // Preserve existing entries when saving to a different or unread file.
         let imported = session.history.as_ref().and_then(|h| h.imported.as_ref());
         let unread = imported.is_none_or(|h| h.path != std::path::Path::new(&path));
-        let op = if session.shopt.histappend || incomplete || unread {
+        let op = if session.shopt.histappend
+            || incomplete
+            || unread
+            || !session.history.as_ref().unwrap().lost_pending
+        {
             'a'
         } else {
-            'w'
+            'S' // Replace only if the file still matches the imported snapshot.
         };
         if let Err(e) =
             commands::history_file(session, op, std::slice::from_ref(&path)).and_then(|()| {
@@ -171,6 +180,20 @@ fn open_journal(path: &std::path::Path) -> std::io::Result<(fs::File, fs::Metada
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     Ok((file, metadata))
+}
+
+// An explicit clear/delete edits the shell's recall list. Older shared records
+// remain durable and can still be imported explicitly with history -r/-n.
+fn recall_file(session: &Session) -> Option<PathBuf> {
+    if session
+        .history
+        .as_deref()
+        .is_some_and(|h| h.edited_in_memory)
+    {
+        None
+    } else {
+        file(session)
+    }
 }
 
 fn file(session: &Session) -> Option<PathBuf> {
@@ -370,6 +393,8 @@ pub(crate) struct Entries {
     // A later history -r/-n can interleave imported entries with local edits.
     pending: HistoryWindow<bool>,
     written: usize,
+    lost_pending: bool,
+    edited_in_memory: bool,
     incomplete_files: Vec<(u64, u64)>,
     imported: Option<InitialJournal>,
     // Local appends beyond an unread prefix must be skipped by history -n.
@@ -410,7 +435,7 @@ impl InitialJournal {
             return Ok(());
         }
         let available = session
-            .history_limit("HISTSIZE", DEFAULT_HISTSIZE)
+            .history_limit()
             .saturating_sub(session.history_lines().len());
         let pos = tail_lines_offset(&journal, self.len, available)?;
         journal.seek(SeekFrom::Start(pos))?;
@@ -453,6 +478,14 @@ impl InitialJournal {
     }
 }
 
+fn history_size(value: &str) -> Option<usize> {
+    if value.is_empty() {
+        return Some(usize::MAX);
+    }
+    let n = crate::builtins::integer_operand(value)?;
+    Some(usize::try_from(n).unwrap_or(usize::MAX))
+}
+
 struct HistoryInsertion {
     erase_duplicates: bool,
 }
@@ -473,16 +506,18 @@ impl Session {
         std::rc::Rc::make_mut(self.history.get_or_insert_with(Default::default))
     }
     pub(crate) fn apply_history_limit(&mut self, name: &str, value: &str) {
-        let Ok(limit) = value.parse::<usize>() else {
+        let Some(limit) = history_size(value) else {
             return;
         };
         if name == "HISTSIZE" {
+            self.history_capacity = Some(limit);
             if let Some(history) = self.history.as_mut() {
                 std::rc::Rc::make_mut(history).trim_to(limit);
             }
-        } else if let Some(path) = self
-            .get("HISTFILE")
-            .filter(|s| !s.is_empty() && s != "/dev/null")
+        } else if limit != usize::MAX
+            && let Some(path) = self
+                .get("HISTFILE")
+                .filter(|s| !s.is_empty() && s != "/dev/null")
         {
             let path = std::path::Path::new(&path);
             // The default history is Tonari's shared journal. The user's Bash
@@ -498,21 +533,23 @@ impl Session {
             if let Err(e) = commands::limit_plain_file(path, limit, timed, history)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
-                diagnostic!("{}: {e}", path.display());
+                diagnostic!("{}: {}", path.display(), crate::builtins::os_message(&e));
             }
         }
     }
 
-    fn history_limit(&self, key: &str, default: usize) -> usize {
-        self.scalar_setting(key)
-            .and_then(|s| s.parse::<i64>().ok())
-            .map_or(default, |n| usize::try_from(n).unwrap_or(usize::MAX))
+    fn history_limit(&self) -> usize {
+        self.history_capacity.unwrap_or_else(|| {
+            self.scalar_setting("HISTSIZE")
+                .and_then(|s| history_size(&s))
+                .unwrap_or(DEFAULT_HISTSIZE)
+        })
     }
     pub(crate) fn begin_history_line(&mut self, text: &str) -> bool {
         if !self.history_enabled {
             return false;
         }
-        let limit = self.history_limit("HISTSIZE", DEFAULT_HISTSIZE);
+        let limit = self.history_limit();
         if limit == 0 {
             return false;
         }
@@ -541,7 +578,7 @@ impl Session {
     }
     #[cfg(test)]
     fn push_history(&mut self, text: &str, current: bool) {
-        let limit = self.history_limit("HISTSIZE", DEFAULT_HISTSIZE);
+        let limit = self.history_limit();
         self.push_history_limited(
             text,
             current,
@@ -588,23 +625,36 @@ impl Session {
         let Some(index) = h.current else { return };
         let start = (index + 1).saturating_sub(h.current_lines.max(1));
         if self.history_enabled {
-            for line in &h.lines[start..index] {
-                History::append(self, line, cwd, status, Some(&mut history.window));
+            for i in start..index {
+                History::append(
+                    self,
+                    &h.lines[i],
+                    cwd,
+                    status,
+                    h.timestamps[i],
+                    Some(&mut history.window),
+                );
             }
         }
         let line = &h.lines[index];
         if self.history_enabled && self.accept_history(line, h.lines[..index].last()) {
-            History::append(self, line, cwd, status, Some(&mut history.window));
+            History::append(
+                self,
+                line,
+                cwd,
+                status,
+                h.timestamps[index],
+                Some(&mut history.window),
+            );
         }
     }
 
     fn accept_history(&self, source: &str, previous: Option<&String>) -> bool {
-        self.history_limit("HISTSIZE", DEFAULT_HISTSIZE) > 0
-            && self.history_insertion(source, previous).is_some()
+        self.history_limit() > 0 && self.history_insertion(source, previous).is_some()
     }
 
     fn record_replay(&mut self, text: &str) -> bool {
-        let limit = self.history_limit("HISTSIZE", DEFAULT_HISTSIZE);
+        let limit = self.history_limit();
         if limit != 0
             && let Some(policy) = self.history_insertion(text, self.history_lines().last())
         {
@@ -692,8 +742,9 @@ impl Entries {
                 }
             }
             *self.erase_counts.as_mut().unwrap().entry(hash).or_default() += 1;
-        } else {
-            self.erase_counts = None;
+        } else if let Some(counts) = &mut self.erase_counts {
+            let hash = counts.hasher().hash_one(&line);
+            *counts.entry(hash).or_default() += 1;
         }
         if !pending && self.written == self.lines.len() {
             self.written += 1;
@@ -723,6 +774,7 @@ impl Entries {
             }
             self.lines.discard(count);
             self.timestamps.discard(count);
+            self.lost_pending |= self.pending[..count].contains(&true);
             self.pending.discard(count);
             self.base += count;
             self.written = self.written.saturating_sub(count);
@@ -828,10 +880,23 @@ fn journal_matcher<'a>(
 
 impl History {
     pub fn persist(session: &Session, source: &str, cwd: Option<&str>, status: u8) {
-        Self::append(session, source, cwd, status, None);
+        let stamp = session
+            .history
+            .as_ref()
+            .and_then(|h| h.timestamps.last())
+            .copied()
+            .unwrap_or(UNKNOWN_TIME);
+        Self::append(session, source, cwd, status, stamp, None);
     }
 
     pub fn prepare_search(&mut self, session: &Session, waiting: &dyn Fn() -> bool) {
+        if session
+            .history
+            .as_deref()
+            .is_some_and(|h| h.edited_in_memory)
+        {
+            self.reset_journal(None);
+        }
         self.window.prepare(session, waiting);
     }
 
@@ -840,6 +905,7 @@ impl History {
         source: &str,
         cwd: Option<&str>,
         status: u8,
+        timestamp: i64,
         window: Option<&mut window::Window>,
     ) {
         let text = source.strip_suffix('\n').unwrap_or(source);
@@ -875,11 +941,11 @@ impl History {
         }
         // One line per entry, including pastes with embedded tabs and newlines.
         let mut entry = if session.get("HISTTIMEFORMAT").is_some() {
-            let timestamp = session
-                .history
-                .as_ref()
-                .and_then(|h| h.timestamps.last().copied())
-                .unwrap_or_else(|| unsafe { libc::time(std::ptr::null_mut()) });
+            let timestamp = if timestamp == UNKNOWN_TIME {
+                unsafe { libc::time(std::ptr::null_mut()) }
+            } else {
+                timestamp
+            };
             format!("2\t{timestamp}\t{}\t{status}\t", std::process::id())
         } else {
             format!("1\t{}\t{status}\t", std::process::id())
@@ -970,7 +1036,7 @@ impl History {
         if input_ready() {
             return false;
         }
-        let journal = file(session).and_then(|path| open_journal(&path).ok());
+        let journal = recall_file(session).and_then(|path| open_journal(&path).ok());
         let Some((mut journal, metadata)) = journal else {
             self.reset_journal(None);
             return true;
@@ -1067,7 +1133,7 @@ impl History {
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
         const BLOCK: usize = 240 * 1024;
-        let path = file(session).ok_or(())?;
+        let path = recall_file(session).ok_or(())?;
         let (journal, m) = open_journal(&path).map_err(|_| ())?;
         if Some((m.dev(), m.ino())) != self.journal || m.len() < self.offset {
             return Err(());
@@ -1515,7 +1581,14 @@ mod tests {
             lookup(&mut history, "needle", 1).as_deref(),
             Some("first needle")
         );
-        History::append(&session, "new 🌱", None, 0, Some(&mut history.window));
+        History::append(
+            &session,
+            "new 🌱",
+            None,
+            0,
+            UNKNOWN_TIME,
+            Some(&mut history.window),
+        );
         assert!(history.window.complete(&session).is_some());
         assert_eq!(lookup(&mut history, "🌱", 0).as_deref(), Some("new 🌱"));
         let next = path.with_extension("next");

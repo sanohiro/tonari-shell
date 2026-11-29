@@ -82,9 +82,9 @@ pub(crate) fn hit(index: u8) {
 """
 
 EDITOR_SITES = """
-editor binding | Check custom prefixes and the constant single-byte action table before building a sequence.
-editor insert_burst | Collect adjacent committed UTF-8 text without reading beyond the first command delimiter.
-editor motion_burst | Apply completed unmodified motions together up to a bounded repaint interval.
+editor/input binding | Check custom prefixes and the constant single-byte action table before building a sequence.
+editor/input append_burst | Collect adjacent committed UTF-8 text without reading beyond the first command delimiter.
+editor/input motion_burst | Apply completed unmodified motions together up to a bounded repaint interval.
 editor/recall navigate | Use the history position and unchanged search prefix for adjacent navigation.
 history find_command | Reuse history search state and yield to pending terminal input.
 complete at | Identify the token, consult programmable completion and enumerate eligible candidates.

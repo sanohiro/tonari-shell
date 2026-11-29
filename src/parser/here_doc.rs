@@ -108,10 +108,8 @@ fn delimiter(chars: &mut Chars<'_>) -> Result<(String, bool), Error> {
     let mut quoted = false;
     let mut started = false;
     let mut quote = None;
-    let mut depth = 0usize;
     while let Some(c) = chars.clone().next() {
         if quote.is_none()
-            && depth == 0
             && (separator(c) || !started && c == '#' && super::READ_OPTIONS.get().comments)
         {
             break;
@@ -144,18 +142,13 @@ fn delimiter(chars: &mut Chars<'_>) -> Result<(String, bool), Error> {
             '$' if quote.is_none() && chars.as_str().starts_with('"') => {
                 // The following quote delimits the localized string.
             }
-            '$' if quote.is_none() && chars.as_str().starts_with('(') => {
-                chars.next();
-                text.push_str("$(");
-                depth += 1;
-            }
-            '(' if quote.is_none() && depth > 0 => {
-                depth += 1;
-                text.push(c);
-            }
-            ')' if quote.is_none() && depth > 0 => {
-                depth -= 1;
-                text.push(c);
+            '$' if quote.is_none() && chars.as_str().starts_with(['(', '{']) => {
+                let start = chars.as_str();
+                // The substitution is part of the literal delimiter spelling.
+                // Quotes inside it neither unquote the body nor disappear.
+                super::lexer::dollar(chars, &mut WordBuilder::default(), false)?;
+                text.push('$');
+                text.push_str(&start[..start.len() - chars.as_str().len()]);
             }
             '`' if quote.is_none() => {
                 text.push(c);
@@ -178,7 +171,7 @@ fn delimiter(chars: &mut Chars<'_>) -> Result<(String, bool), Error> {
         }
         started = true;
     }
-    if quote.is_some() || depth != 0 {
+    if quote.is_some() {
         return Err(Error::incomplete_message(
             "unterminated here-document delimiter",
         ));
@@ -236,6 +229,10 @@ impl Drop for Ancestors {
     fn drop(&mut self) {
         ANCESTORS.with_borrow_mut(|v| v.truncate(self.0));
     }
+}
+
+pub(super) fn preserve(body: &str) {
+    RANGES.with_borrow_mut(|ranges| ranges.insert(body.as_ptr().addr(), body.len()));
 }
 
 pub(super) fn skip(chars: &mut Chars<'_>) {
@@ -370,7 +367,7 @@ pub(crate) fn expansion_string(source: &str) -> Result<Word, Error> {
         chars = rest[idx..].chars();
         match chars.next().unwrap() {
             '$' => dollar(&mut chars, &mut result, true)?,
-            '`' => backquote(&mut chars, &mut result, true)?,
+            '`' => backquote(&mut chars, &mut result, false)?,
             '\\' => match chars.clone().next() {
                 Some('$' | '`' | '\\') => result.push(chars.next().unwrap()),
                 Some('\n') => {

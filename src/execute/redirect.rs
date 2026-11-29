@@ -78,7 +78,7 @@ fn connect_address(
     while unsafe { libc::poll(&mut event, 1, -1) } < 0 {
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted
-            || crate::traps::hanging_up()
+            || crate::traps::input_interrupted()
             || crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
         {
             return Err(error);
@@ -198,7 +198,10 @@ fn network_redirect(path: &CStr, address: &[u8], kind: i32) -> Option<OwnedFd> {
 // or truncate, and inspect the descriptor before committing to the fast path.
 // An installation with a missing or regular /dev/null uses normal redirection.
 pub(super) fn open_null_redirect(redirects: &[Redirect]) -> Option<(RawFd, OwnedFd)> {
-    let [r] = redirects else { return None };
+    let (r, rest) = redirects.split_first()?;
+    if !rest.iter().all(|r| super::spawn::dup_source(r).is_some()) {
+        return None;
+    }
     if !(0..=2).contains(&r.fd) || r.word != "/dev/null" {
         return None;
     }
@@ -263,7 +266,7 @@ pub(super) fn open_redirect(path: &str, flags: i32) -> Option<OwnedFd> {
         if fd >= 0
             || errno() != libc::EINTR
             || crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
-            || crate::traps::hanging_up()
+            || crate::traps::input_interrupted()
         {
             break fd;
         }
@@ -280,9 +283,15 @@ pub(super) fn open_redirect(path: &str, flags: i32) -> Option<OwnedFd> {
             }
             write_error(path.to_bytes(), b": cannot overwrite existing file");
             return None;
+        } else if matches!(errno(), libc::ENOENT | libc::EACCES) {
+            write_error(path.to_bytes(), b": cannot overwrite existing file");
+            return None;
         }
     }
     if fd < 0 {
+        if errno() == libc::EINTR && crate::traps::input_interrupted() {
+            return None;
+        }
         let error = errno();
         let mut buffer = [0 as libc::c_char; 128];
         let reason = if unsafe { libc::strerror_r(error, buffer.as_mut_ptr(), buffer.len()) } == 0 {
@@ -378,7 +387,7 @@ pub(super) fn apply_protected(
                     Ok(())
                 });
                 if let Err(error) = redirected {
-                    diagnostic!("here-document: {error}");
+                    diagnostic!("here-document: {}", crate::builtins::os_message(&error));
                     return Err(index);
                 }
             }
@@ -388,8 +397,8 @@ pub(super) fn apply_protected(
                 };
                 if fd.as_raw_fd() == *dest {
                     let _ = fd.into_raw_fd();
-                } else if duplicate(fd.as_raw_fd(), *dest).is_err() {
-                    write_error(path.as_bytes(), b": cannot redirect");
+                } else if let Err(error) = duplicate(fd.as_raw_fd(), *dest) {
+                    diagnostic!("{dest}: {}", crate::builtins::os_message(&error));
                     return Err(index);
                 }
             }
@@ -497,9 +506,10 @@ impl SavedFd {
         actions: &[Action<'_>],
     ) -> io::Result<Option<std::fs::File>> {
         let fd = action.destination();
-        match fd::duplicate_except(fd, fd::FIRST_NONSTANDARD, |n| {
-            actions.iter().any(|a| a.references(n))
-        }) {
+        let reserved = |n| actions.iter().any(|a| a.references(n));
+        match fd::duplicate_except(fd, fd::SHELL_FD_MIN, reserved)
+            .or_else(|_| fd::duplicate_except(fd, fd::FIRST_NONSTANDARD, reserved))
+        {
             Ok(file) => Ok(Some(file)),
             Err(e) if e.raw_os_error() == Some(libc::EBADF) => Ok(None),
             Err(e) => {

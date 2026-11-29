@@ -8,6 +8,7 @@ struct Scope {
     restore: Vec<(RawFd, SavedFd)>,
     changed: Vec<RawFd>,
     isolated: bool,
+    permanent: bool,
 }
 
 impl Scope {
@@ -34,7 +35,7 @@ impl Scope {
                         None => session.get(name),
                     };
                     r.fd = value
-                        .and_then(|s| s.parse::<i32>().ok())
+                        .and_then(|s| s.trim().parse::<i32>().ok())
                         .filter(|&fd| fd >= 0)
                         .ok_or_else(|| io::Error::other(format!("{name}: ambiguous redirect")))?;
                 } else {
@@ -96,7 +97,10 @@ impl Scope {
             }
             let actions = std::slice::from_ref(&action);
             protect_fds(actions)?;
-            if (name.is_none() || close) && !self.restore.iter().any(|(n, _)| *n == r.fd) {
+            if !self.permanent
+                && (name.is_none() || close)
+                && !self.restore.iter().any(|(n, _)| *n == r.fd)
+            {
                 self.restore
                     .push((r.fd, SavedFd::capture(&action, actions)?));
             }
@@ -170,16 +174,7 @@ pub(super) fn with_redirects(
         isolated: child_redirects,
         ..Scope::default()
     };
-    let saved_substitutions = session.substitutions.scope();
-    let mut child = child_redirects.then(|| session.clone());
-    let env = child.as_mut().unwrap_or(session);
-    let applied = scope.install(redirects, env, status, child_redirects, captured);
-    if let Some(child) = child {
-        session.stdin_redirected = child.stdin_redirected;
-        session
-            .substitutions
-            .adopt(child.substitutions, saved_substitutions);
-    }
+    let applied = scope.install(redirects, session, status, child_redirects, captured);
     if let Some((flow, line)) = applied {
         session.stdin_redirected = old_input;
         scope.finish(session, false)?;
@@ -245,6 +240,30 @@ pub(super) fn run(
     replace: bool,
     mut launch: crate::jobs::Launch,
 ) -> io::Result<Flow> {
+    if matches!(
+        cmd.compound.as_deref(),
+        Some(crate::parser::Command::Subshell(_))
+    ) {
+        let body = cmd.compound.take().unwrap();
+        return Ok(crate::subshell::launch_list(
+            session,
+            false,
+            true,
+            |session| {
+                let captured = Cell::new(None);
+                let mut scope = Scope {
+                    permanent: true,
+                    ..Scope::default()
+                };
+                if let Some((flow, _)) =
+                    scope.install(cmd.deferred_redirects, session, status, true, &captured)
+                {
+                    return flow;
+                }
+                crate::eval::compound(session, body, status, true)
+            },
+        ));
+    }
     let isolated_null = cmd.words.is_empty()
         && cmd.compound.is_none()
         && isolated_null_redirects(&cmd.deferred_redirects);
@@ -259,6 +278,7 @@ pub(super) fn run(
     if local || replace && launch.group.is_none() && !session.traps.child_ignores_chld() {
         return command(cmd, session, status);
     }
+    let _interrupt = crate::traps::ForegroundInterrupt::new(session, true);
     let pid = session.fork_shell()?;
     if pid == 0 {
         launch.pipeline_child(&mut session.traps);
@@ -275,7 +295,7 @@ pub(super) fn run(
     }
     launch.parent(pid);
     if launch.group.is_none() {
-        return wait(pid).map(Flow::Continue);
+        return wait_foreground(pid, session).map(Flow::Continue);
     }
     let (code, _) = session.jobs.finish(
         launch,

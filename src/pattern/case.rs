@@ -199,7 +199,8 @@ fn convert(
     let mut chars = text.chars();
     for c in chars.by_ref() {
         let mut buf = [0; 4];
-        let eligible = pattern.is_none_or(|p| p.accepts(c.encode_utf8(&mut buf)));
+        let eligible = (c.is_lowercase() || c.is_uppercase())
+            && pattern.is_none_or(|p| p.accepts(c.encode_utf8(&mut buf)));
         let upper = match direction {
             CaseDirection::Upper => true,
             CaseDirection::Lower => false,

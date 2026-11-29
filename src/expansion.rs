@@ -182,12 +182,7 @@ impl<'a> Expansion<'a> {
     }
 
     pub(crate) fn ifs_separator(&self) -> std::borrow::Cow<'_, str> {
-        let ifs = self
-            .assignments
-            .iter()
-            .rev()
-            .find(|(key, _)| key == "IFS")
-            .map_or_else(|| self.session.ifs(), |(_, value)| value.as_str().into());
+        let ifs = self.session.ifs();
         let end = ifs.chars().next().map_or(0, char::len_utf8);
         match ifs {
             std::borrow::Cow::Borrowed(value) => (&value[..end]).into(),
@@ -571,7 +566,12 @@ impl<'a> Expansion<'a> {
             })
             && let Word::Expanded(parts) = word
         {
-            return crate::word::brace::append_fields(parts, self, glob, fields);
+            return crate::word::brace::append_fields(
+                parts.into_iter().collect(),
+                self,
+                glob,
+                fields,
+            );
         }
         self.append_resolved_fields(word, glob, fields)
     }
@@ -653,6 +653,9 @@ impl<'a> Expansion<'a> {
 }
 
 impl Variables for Expansion<'_> {
+    fn parameter_status(&self) -> u8 {
+        self.status()
+    }
     fn session(&self) -> &Session {
         self.session
     }

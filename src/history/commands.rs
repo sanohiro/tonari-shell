@@ -46,11 +46,14 @@ fn error(message: &str) -> io::Error {
 
 fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
     let mut operation = None;
+    let mut position_arg = None;
     while let Some(flag) = crate::builtins::flags::next(&mut args) {
-        for c in flag[1..].chars() {
+        let mut flags = flag[1..].chars();
+        while let Some(c) = flags.next() {
             if c == 'c' {
                 let h = session.history_mut();
                 *h = Entries {
+                    edited_in_memory: true,
                     imported: h.imported.take(),
                     local_writes: std::mem::take(&mut h.local_writes),
                     incomplete_files: std::mem::take(&mut h.incomplete_files),
@@ -58,6 +61,10 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                 };
             } else if "dspawrn".contains(c) && operation.is_none() {
                 operation = Some(c);
+                if c == 'd' {
+                    position_arg = crate::builtins::flags::value(flags.as_str(), &mut args);
+                    break;
+                }
             } else if !"dspawrn".contains(c) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -67,10 +74,10 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                 return Err(error("invalid option combination"));
             }
         }
-        if operation.is_some() {
+        if position_arg.is_some() {
             break;
         }
-        if args.is_empty() {
+        if operation.is_none() && args.is_empty() {
             return Ok(0);
         }
     }
@@ -85,23 +92,21 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
             }
         }
         Some('d') => {
-            let arg = args
-                .first()
+            let arg = position_arg
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "position required"))?;
             let h = session.history_mut();
             let (a, b) = arg
                 .char_indices()
                 .skip(1)
                 .find(|&(_, c)| c == '-')
-                .map_or((arg.as_str(), arg.as_str()), |(i, _)| {
-                    (&arg[..i], &arg[i + 1..])
-                });
+                .map_or((arg, arg), |(i, _)| (&arg[..i], &arg[i + 1..]));
             let first = position(h, a, h.lines.len())?;
             let last = position(h, b, h.lines.len())?;
             if first > last {
                 return Err(error("history position out of range"));
             }
             h.remove_range(first, last + 1);
+            h.edited_in_memory = true;
         }
         Some('p') => {
             if args.is_empty() {
@@ -114,7 +119,11 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                 match super::expand::expand(session, arg) {
                     Ok(result) => writeln!(out, "{}", result.text)?,
                     Err(e) => {
-                        diagnostic!("history: {arg}: {e}");
+                        if e.to_string().ends_with(": event not found") {
+                            diagnostic!("history: {e}");
+                        } else {
+                            diagnostic!("history: {arg}: {e}");
+                        }
                         status = 1;
                     }
                 }
@@ -148,13 +157,18 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                 let format = session.get("HISTTIMEFORMAT").filter(|s| !s.is_empty());
                 let mut out = io::BufWriter::new(crate::builtins::StdoutFd(None));
                 let mut list = |stamp: &dyn Fn(i64) -> String| -> io::Result<()> {
+                    let mut last_time = None;
+                    let mut timestamp = String::new();
                     for i in h.lines.len().saturating_sub(count)..h.lines.len() {
-                        let timestamp =
-                            if format.is_some() && h.timestamps[i] == super::UNKNOWN_TIME {
+                        let time = h.timestamps[i];
+                        if format.is_some() && last_time != Some(time) {
+                            timestamp = if time == super::UNKNOWN_TIME {
                                 "??".into()
                             } else {
-                                stamp(h.timestamps[i])
+                                stamp(time)
                             };
+                            last_time = Some(time);
+                        }
                         writeln!(out, "{:5}  {timestamp}{}", h.base + i + 1, h.lines[i])?;
                     }
                     out.flush()
@@ -531,7 +545,7 @@ fn read_history_file(
     {
         return Ok(());
     }
-    let limit = session.history_limit("HISTSIZE", super::DEFAULT_HISTSIZE);
+    let limit = session.history_limit();
     let skip = if op == 'r' && private && meta.is_file() {
         let retained = bounded_journal(&mut file, meta.len(), limit).ok().flatten();
         file.seek(SeekFrom::Start(0))?;
@@ -714,11 +728,24 @@ fn write_history_file(
         OpenOptions::new()
             .write(true)
             .create(true)
-            .append(op == 'a')
+            .append(matches!(op, 'a' | 'S'))
             .mode(0o600),
     )?;
     let meta = file.metadata()?;
     let h = session.history_mut();
+    let op = if op == 'S' {
+        if !meta.is_file()
+            || h.imported.as_ref().is_none_or(|seen| {
+                seen.identity != (meta.dev(), meta.ino()) || seen.len != meta.len()
+            })
+        {
+            'a'
+        } else {
+            'w'
+        }
+    } else {
+        op
+    };
     if op == 'w' && h.incomplete_files.contains(&(meta.dev(), meta.ino())) {
         return Err(error("refusing to overwrite incompletely read history"));
     }
@@ -791,6 +818,7 @@ fn write_history_file(
     }
     h.pending[first..].fill(false);
     h.written = h.lines.len();
+    h.lost_pending = false;
     Ok(())
 }
 
@@ -886,6 +914,9 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
                     Ok(end - 1)
                 };
             }
+            if n == i64::MAX {
+                return Ok(end - 1);
+            }
             let index = (n as usize).checked_sub(h.base + 1);
             Ok(index
                 .filter(|i| *i < end)
@@ -916,7 +947,7 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
     for step in 0..=last - first {
         let i = if reverse { last - step } else { first + step };
         if list && numbers {
-            source.push_str(&(h.base + i + 1).to_string());
+            source.push_str(itoa::Buffer::new().format(h.base + i + 1));
         }
         if list {
             source.push_str(if session.posix { "\t" } else { "\t " });

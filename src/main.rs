@@ -247,7 +247,7 @@ fn update_stack_budget(soft: libc::rlim_t) {
     #[cfg(not(all(target_os = "linux", target_env = "musl")))]
     let bounds = thread_stack_bounds();
     let limit = if soft == libc::RLIM_INFINITY {
-        8 * 1024 * 1024
+        usize::MAX
     } else {
         soft as usize
     };
@@ -389,15 +389,19 @@ fn apply_invocation_options(
     session.allexport = invocation.options.allexport;
     session.jobs.notify = invocation.options.notify;
     session.noexec = invocation.options.check;
-    if let Some(enabled) = invocation.options.ignoreeof {
+    if let Some(value) = env.ignore_eof.as_deref() {
+        if invocation.interactive {
+            session.set_eof_variable(Some(value));
+        } else {
+            session.ignoreeof = invocation.options.ignoreeof.unwrap_or(false);
+        }
+    } else if let Some(enabled) = invocation.options.ignoreeof {
         if enabled {
             session.assign("IGNOREEOF", "10");
         } else {
             session.unset_variable("ignoreeof");
             session.unset_variable("IGNOREEOF");
         }
-    } else if let Some(value) = env.ignore_eof.as_deref() {
-        session.set_eof_variable(Some(value));
     }
     session.onecmd = invocation.options.onecmd;
     session.xtrace = invocation.options.xtrace;
@@ -537,10 +541,10 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
     let initial = match startup::initialize(session, &invocation, &env) {
         Flow::Unwind(status) | Flow::Discard(status) | Flow::Continue(status) => status,
         Flow::Return(status) | Flow::Exit(status) => {
-            return traps::finish_shell(session, status, invocation.interactive);
+            return traps::finish_shell(session, status, true);
         }
         Flow::Break(..) | Flow::LoopContinue(_) => {
-            return traps::finish_shell(session, 1, invocation.interactive);
+            return traps::finish_shell(session, 1, true);
         }
     };
     if invocation.debugger
@@ -548,7 +552,7 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
         && (!session.interactive || !matches!(invocation.input, Input::Stdin))
         && let Flow::Exit(code) = startup::debugger(session)
     {
-        return traps::finish_shell(session, code, invocation.interactive);
+        return traps::finish_shell(session, code, true);
     }
     if invocation.interactive
         && !matches!(invocation.input, Input::Command(_))
@@ -607,5 +611,5 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
         | Flow::Return(s) => s,
         Flow::Break(..) | Flow::LoopContinue(_) => 1,
     };
-    traps::finish_shell(session, code, invocation.interactive)
+    traps::finish_shell(session, code, true)
 }

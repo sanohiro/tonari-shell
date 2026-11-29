@@ -69,7 +69,7 @@ pub(super) fn parse(source: &str) -> Option<Statement> {
         }
         None
     } else {
-        Some(words(text)?)
+        Some(super::with_source_lines(source, || words(text))?)
     };
     let source_text: Rc<str> = source.into();
     let location = |start, end, line| Location {

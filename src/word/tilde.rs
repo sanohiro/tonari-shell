@@ -9,7 +9,9 @@ pub(super) fn tilde(s: &str, env: &crate::expansion::Expansion<'_>) -> String {
         "~-" => env.lookup("OLDPWD"),
         _ if suffix
             .trim_start_matches(['+', '-'])
-            .starts_with(|c: char| c.is_ascii_digit()) =>
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            && suffix.bytes().any(|b| b.is_ascii_digit()) =>
         {
             env.session.stack_index(suffix).and_then(|i| {
                 if i == 0 {

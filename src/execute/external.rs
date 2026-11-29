@@ -239,7 +239,11 @@ impl External {
         let mut sample = [0u8; 128];
         let length = file.read(&mut sample)?;
         if !file.metadata()?.is_file()
-            || sample[..length].contains(&0)
+            || sample[..length]
+                .split(|&byte| byte == b'\n')
+                .next()
+                .unwrap_or_default()
+                .contains(&0)
             || crate::input::executable_header(&sample[..length])
         {
             return Err(io::Error::from_raw_os_error(libc::ENOEXEC));

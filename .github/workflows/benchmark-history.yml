@@ -23,6 +23,7 @@ jobs:
     env:
       NATIVE_RUNNER: ${{ matrix.runner }}
       SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ toJSON(fromJSON(inputs.matrix).shard) }}
       REVISIONS: ${{ inputs.revisions }}
       SUITE: historical
     steps:

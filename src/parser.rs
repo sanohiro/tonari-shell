@@ -1192,7 +1192,7 @@ impl Reader {
                 match self.operand() {
                     Some(Token::Word(word)) => patterns.push(CasePattern::new(word.word)),
                     None => {
-                        return Err(Error::incomplete_message("unfinished case command"));
+                        return Err(Error::Incomplete(Incomplete::CompoundEnd("esac")));
                     }
                     _ => return Err(Error::Invalid("expected a case pattern")),
                 }
@@ -1305,7 +1305,11 @@ impl Reader {
             "expected a loop variable",
             "expected a loop variable",
         )?;
-        self.alias_newlines(false, &["in", "do"])?;
+        let header_newline = matches!(self.peek(), Some(Token::Newline));
+        self.alias_newlines(false, &["in", "do", "{"])?;
+        if header_newline && matches!(self.peek(), Some(Token::End)) {
+            return Err(Error::Invalid("unexpected semicolon in loop header"));
+        }
         let words = if self.keyword() == Some("in") {
             self.tokens.pop_front();
             let mut words = Vec::new();
@@ -1329,10 +1333,16 @@ impl Reader {
         if matches!(self.peek(), Some(Token::End)) {
             self.tokens.pop_front();
         }
-        self.alias_newlines(true, &["do"])?;
-        self.expect("do")?;
-        let body = self.list(&["done"])?;
-        self.expect("done")?;
+        self.alias_newlines(true, &["do", "{"])?;
+        let close = if self.keyword() == Some("{") {
+            self.tokens.pop_front();
+            "}"
+        } else {
+            self.expect("do")?;
+            "done"
+        };
+        let body = self.list(&[close])?;
+        self.expect(close)?;
         Ok(Command::For(Box::new(ForClause {
             select,
             header,
@@ -1384,7 +1394,13 @@ impl Reader {
                 _ => return Err(Error::Invalid("expected empty function parentheses")),
             }
         }
-        self.alias_newlines(true, &["{", "if", "while", "until", "for", "case"])?;
+        self.alias_newlines(
+            true,
+            &["{", "if", "while", "until", "for", "select", "case", "[["],
+        )?;
+        if self.keyword() == Some("coproc") {
+            return Err(Error::Invalid("expected a compound function body"));
+        }
         let start = self.position();
         let compound = self.nested(Self::compound)?.ok_or_else(|| {
             if self.peek().is_none() {
@@ -1422,9 +1438,12 @@ impl Reader {
             self.location(start_name).line
         };
         let mut location = location;
+        let physical_end = self.alias_source.as_ref().map_or(location.end, |expanded| {
+            expanded.physical_end(self.position() - 1, self)
+        });
         let mut rendered = None;
         for &(start, end) in &self.here_extents[first_here..] {
-            if start >= location.end
+            if start >= physical_end
                 && let Some(raw) = self.source.get(start..end)
             {
                 let text = rendered.get_or_insert_with(|| {
@@ -1514,6 +1533,9 @@ impl Reader {
                                     Part::Text(text) | Part::Pattern(text) | Part::Tilde(text),
                                 ) => {
                                     text.pop();
+                                }
+                                Some(part @ Part::BraceTilde("~-")) => {
+                                    *part = Part::Text("~".into())
                                 }
                                 Some(part @ Part::Parameter { .. }) => {
                                     *part = Part::Text("$".into())

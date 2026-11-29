@@ -152,6 +152,7 @@ pub(super) fn scan(
         if let Some(i) = slot {
             let (_, old, listing) = &cache.directories[i];
             let Ok(meta) = path.metadata() else {
+                cache.directories.swap_remove(i);
                 return ControlFlow::Continue(());
             };
             if *old == Stamp::new(&meta) {

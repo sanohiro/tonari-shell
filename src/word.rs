@@ -19,8 +19,91 @@ fn array_indexes_key(base: &str) -> String {
 #[derive(Clone, Debug)]
 pub enum Word {
     Literal(String),
-    Expanded(Vec<Part>),
-    Declaration(Vec<Part>),
+    Expanded(WordParts),
+    Declaration(WordParts),
+}
+
+// Cloning a parsed word may happen far below the stack on which it was read.
+// Share the parts until expansion mutates them. Iteratively release the last
+// reference so removing a stored function also uses bounded native stack.
+#[derive(Clone, Debug)]
+pub struct WordParts(std::rc::Rc<PartList>);
+
+#[derive(Clone, Debug)]
+struct PartList(Vec<Part>);
+
+impl Drop for PartList {
+    fn drop(&mut self) {
+        if !self.0.iter().any(|p| {
+            matches!(
+                p,
+                Part::Nested(_)
+                    | Part::Alternative { .. }
+                    | Part::Trim { .. }
+                    | Part::Modify { .. }
+                    | Part::Substitution { .. }
+                    | Part::CurrentSubstitution { .. }
+                    | Part::Process { .. }
+            )
+        }) {
+            return;
+        }
+        thread_local! {
+            static PENDING: std::cell::RefCell<Option<Vec<Vec<Part>>>> = const {
+                std::cell::RefCell::new(None)
+            };
+        }
+        let mut parts = std::mem::take(&mut self.0);
+        let nested = PENDING.with_borrow_mut(|pending| match pending {
+            Some(queue) => {
+                queue.push(std::mem::take(&mut parts));
+                true
+            }
+            None => {
+                *pending = Some(Vec::new());
+                false
+            }
+        });
+        if !nested {
+            loop {
+                drop(parts);
+                match PENDING.with_borrow_mut(|pending| {
+                    let next = pending.as_mut()?.pop();
+                    if next.is_none() {
+                        *pending = None;
+                    }
+                    next
+                }) {
+                    Some(next) => parts = next,
+                    None => break,
+                }
+            }
+        }
+    }
+}
+
+impl From<Vec<Part>> for WordParts {
+    fn from(parts: Vec<Part>) -> Self {
+        Self(std::rc::Rc::new(PartList(parts)))
+    }
+}
+impl std::ops::Deref for WordParts {
+    type Target = Vec<Part>;
+    fn deref(&self) -> &Self::Target {
+        &self.0.0
+    }
+}
+impl std::ops::DerefMut for WordParts {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut std::rc::Rc::make_mut(&mut self.0).0
+    }
+}
+impl IntoIterator for WordParts {
+    type Item = Part;
+    type IntoIter = std::vec::IntoIter<Part>;
+    fn into_iter(self) -> Self::IntoIter {
+        std::mem::take(&mut std::rc::Rc::unwrap_or_clone(self.0).0).into_iter()
+    }
 }
 
 fn indirect_target(
@@ -382,15 +465,14 @@ impl Word {
                 *part = literal(target.unwrap_or_default().into_owned(), *quoted);
                 continue;
             }
-            if let Part::Parameter { name, .. } = part
+            if let Part::Parameter { name, quoted } = part
                 && env.session.is_nameref(name)
             {
                 let Some(target) = env.session.read_reference_name(name) else {
                     if env.session.nounset {
                         return Err(env.missing(name, "unbound variable"));
                     }
-                    let quoted = matches!(part, Part::Parameter { quoted: true, .. });
-                    *part = literal(String::new(), quoted);
+                    *part = literal(String::new(), *quoted);
                     continue;
                 };
                 if array_elements_name(&target).is_some() {
@@ -424,7 +506,9 @@ impl Word {
                     *name = "".into();
                 }
                 if let Some(reference) = name.strip_prefix('!').filter(|s| {
-                    !s.is_empty() && (plain_quote.is_none() || array_elements_name(name).is_none())
+                    !s.is_empty()
+                        && !env.session.is_nameref(s)
+                        && (plain_quote.is_none() || array_elements_name(name).is_none())
                 }) {
                     let Some(target) = modifier::value(reference, env)? else {
                         if let Some(quoted) = plain_quote
@@ -456,6 +540,41 @@ impl Word {
             {
                 *part = value;
                 continue;
+            }
+            if let Part::Trim { name, quoted, .. }
+            | Part::Modify {
+                name,
+                operation: _,
+                quoted,
+            } = part
+                && !env.session.nounset
+                && !env.session.is_nameref(name)
+            {
+                // Parameter operators on an absent subject do not expand their
+                // pattern or arithmetic bounds. Keep empty array field cardinality.
+                if let Some((base, at, false)) = array_elements_name(name)
+                    && !env.shadows(base)
+                    && env.session.referenced_array_len(base) == Some(0)
+                {
+                    *part = Part::Elements {
+                        values: Vec::new(),
+                        at,
+                        quoted: *quoted,
+                    };
+                    continue;
+                }
+                if is_identifier(name)
+                    && env.borrowed_scalar(name).is_none()
+                    && env.lookup(name).is_none()
+                    && !matches!(part, Part::Modify { operation, .. } if matches!(operation.as_ref(), Modification::InvalidTransform(_) | Modification::Attributes | Modification::Assignment))
+                {
+                    let quoted = matches!(
+                        part,
+                        Part::Trim { quoted: true, .. } | Part::Modify { quoted: true, .. }
+                    );
+                    *part = literal(String::new(), quoted);
+                    continue;
+                }
             }
             match part {
                 Part::Tilde(s) => *part = Part::Text(tilde(s, env)),
@@ -1251,7 +1370,7 @@ impl WordBuilder {
             Word::Literal(self.text)
         } else {
             self.flush();
-            Word::Expanded(self.parts)
+            Word::Expanded(self.parts.into())
         }
     }
 }

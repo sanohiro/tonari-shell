@@ -223,6 +223,7 @@ fn escape(session: &Session, c: char, chars: &mut std::str::Chars, output: &mut 
                 let path = pwd.strip_prefix("~/").unwrap_or(pwd);
                 if let Some((i, _)) = path.rmatch_indices('/').nth(limit - 1)
                     && i > 3
+                    && path[..i].chars().take(4).count() == 4
                 {
                     let short = format!("{prefix}.../{}", &path[i + 1..]);
                     output.truncate(start);

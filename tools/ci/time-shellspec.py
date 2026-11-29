@@ -50,7 +50,7 @@ def main():
     source = Path(sys.argv[1]).resolve()
     names = ["tonari", "bash-ref"]
     names += [name for name in ("previous", "opt3") if (source / "bin" / name).exists()]
-    orders = [names, names[::-1]] if len(names) > 2 else [names]
+    orders = [names, names[::-1]]
     env = dict(HOME=str(source / "home"), LC_ALL="C", PATH=str(source / "bin") + os.pathsep + os.environ["PATH"])
     with tempfile.TemporaryDirectory() as directory:
         for order in orders:

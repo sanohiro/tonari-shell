@@ -41,7 +41,11 @@ pub(crate) fn history_command(text: &str) -> std::borrow::Cow<'_, str> {
             }
             let previous = &tokens[i - 1];
             if matches!(previous, Token::RightParen)
-                || tokens.get(i + 1).and_then(Token::keyword) == Some("in")
+                || tokens[i + 1..]
+                    .iter()
+                    .find(|t| !matches!(t, Token::Newline))
+                    .and_then(Token::keyword)
+                    == Some("in")
             {
                 continue;
             }
@@ -68,7 +72,7 @@ pub(crate) fn history_word_spans(s: &str) -> Vec<(usize, usize)> {
     let mut quote = None;
     let mut escaped = false;
     for (i, c) in s.char_indices() {
-        if !escaped && quote.is_none() && c.is_whitespace() {
+        if !escaped && quote.is_none() && matches!(c, ' ' | '\t' | '\n') {
             if let Some(a) = start.take() {
                 words.push((a, i));
             }

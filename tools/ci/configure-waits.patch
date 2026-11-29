@@ -1,12 +1,12 @@
 --- a/src/execute.rs
 +++ b/src/execute.rs
-@@ -659,6 +659,15 @@
-     }
-     eprintln!("tonari: {name}: {error}");
-     Ok(Stage::Status(exec_status(code)))
+@@ -797,6 +797,15 @@
+         Stage::Status(code) => return Ok((String::new(), code)),
+     };
+     crate::subshell::read_output(std::fs::File::from(reader), pid)
 +}
 +
-+// Benchmark build only. Use a shared clock across shell processes.
++// Benchmark builds compare timestamps across shell processes.
 +fn configure_clock_ns() -> u64 {
 +    unsafe {
 +        let mut t = std::mem::zeroed();
@@ -16,7 +16,7 @@
  }
 
  pub(super) fn wait(pid: libc::pid_t) -> io::Result<u8> {
-@@ -971,6 +980,7 @@
+@@ -1164,6 +1173,7 @@
              },
          ));
      }
@@ -24,14 +24,14 @@
      let stage = start(cmd, None, None, None, last_status, session, launch)?;
      let status = match stage {
          Stage::Child(pid) | Stage::GroupedChild(pid) if launch.group.is_some() => {
-@@ -986,7 +996,18 @@
+@@ -1179,7 +1189,18 @@
                  )?
                  .0
          }
--        Stage::Child(pid) | Stage::GroupedChild(pid) => wait(pid)?,
+-        Stage::Child(pid) | Stage::GroupedChild(pid) => wait_foreground(pid, session)?,
 +        Stage::Child(pid) | Stage::GroupedChild(pid) => {
 +            let launched_ns = configure_clock_ns();
-+            let code = wait(pid)?;
++            let code = wait_foreground(pid, session)?;
 +            let done_ns = configure_clock_ns();
 +            if let Some(path) = std::env::var_os("TONARI_CONFIGURE_WAITS") {
 +                use std::io::Write;

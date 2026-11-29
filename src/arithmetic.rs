@@ -69,7 +69,14 @@ fn shell_error(
     error.into().error(expression, session, false)
 }
 
+// Builtins evaluating a stored variable name need the status visible to
+// their caller. Nested builtin execution restores the surrounding context.
+thread_local! { pub(crate) static DATA_STATUS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
+
 pub(crate) trait Variables {
+    fn parameter_status(&self) -> u8 {
+        DATA_STATUS.get()
+    }
     fn session(&self) -> &Session;
     fn visible_nameref(&self, name: &str) -> bool {
         self.session().is_nameref(name)
@@ -177,8 +184,18 @@ impl Variables for ReadOnly<'_> {
     }
 }
 
+pub(crate) fn stored_index(source: &str, vars: &mut dyn Variables) -> Evaluation<i64> {
+    data_index_at(source, vars, 0)
+}
+
 pub(crate) fn with_variables(source: &str, vars: &mut dyn Variables) -> Evaluation<i64> {
-    calculate(source, vars, 0)
+    if source.contains('[') && source.contains('$') {
+        let mut parser = Parser::new(source);
+        parser.expanded = true;
+        parser.evaluate(vars, 0)
+    } else {
+        calculate(source, vars, 0)
+    }
 }
 
 pub(crate) fn numeric_subscript(source: &str) -> &str {
@@ -240,15 +257,15 @@ impl<'a> Repeated<'a> {
     pub(crate) fn new(source: &'a str) -> Self {
         let generic = Self::Other(source, Default::default());
         if source.contains(['$', '`', '"', '\\']) {
-            let text = source.trim();
+            let text = source.trim_matches([' ', '\t', '\n', '\r']);
             let (name, rest) = text.split_at(crate::word::name_chars_len(text));
             if crate::word::is_identifier(name) {
-                let rest = rest.trim_start();
+                let rest = rest.trim_start_matches([' ', '\t', '\n', '\r']);
                 if let Some(op) = ["<=", ">=", "==", "!=", "<", ">"]
                     .into_iter()
                     .find(|op| rest.starts_with(op))
                 {
-                    let rhs = rest[op.len()..].trim_start();
+                    let rhs = rest[op.len()..].trim_start_matches([' ', '\t', '\n', '\r']);
                     if let Some(param) = rhs.strip_prefix('$') {
                         let param = param
                             .strip_prefix('{')
@@ -381,7 +398,7 @@ pub fn let_builtin(args: &[String], session: &mut Session) -> Flow {
     }
     let mut last = 0;
     for expr in args {
-        match with_variables(expr, session) {
+        match calculate(expr, session, 0) {
             Ok(value) => last = value,
             Err(message) => {
                 let context = if matches!(message, Failure::Unbound(_) | Failure::Readonly(_)) {
@@ -507,6 +524,7 @@ pub(crate) fn command(
         && let Some(tokens) = expr.tokens.get_or_init(|| expr.lexemes())
     {
         Parser {
+            expanded: false,
             source,
             tokens: Some(tokens),
             token: Token::End,
@@ -534,6 +552,7 @@ enum Token<'a> {
 }
 
 struct Parser<'a> {
+    expanded: bool,
     tokens: Option<&'a [Lexeme]>,
     source: &'a str,
     token: Token<'a>,
@@ -543,6 +562,7 @@ impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Self {
         Self {
             source,
+            expanded: false,
             tokens: None,
             token: Token::End,
         }
@@ -665,7 +685,7 @@ impl<'a> Parser<'a> {
                     Value::Variable(name) => name,
                     Value::AssignmentTarget(source) => {
                         let (base, index) = source;
-                        element_name(base, index, variables, depth)?
+                        element_name(base, index, variables, depth, self.expanded)?
                     }
                     Value::Number(_) => {
                         return Err("attempted assignment to non-variable".into());
@@ -701,7 +721,7 @@ impl<'a> Parser<'a> {
                     if self.token == Token::Op("=") {
                         Value::AssignmentTarget((base, index))
                     } else {
-                        Value::Variable(element_name(base, index, variables, depth)?)
+                        Value::Variable(element_name(base, index, variables, depth, self.expanded)?)
                     }
                 } else {
                     Value::Variable(Target::Name(n))
@@ -757,6 +777,7 @@ fn element_name<'a>(
     index: &str,
     variables: &mut dyn Variables,
     depth: u16,
+    expanded: bool,
 ) -> Evaluation<Target<'a>> {
     if index.is_empty() {
         return Err("empty array subscript".into());
@@ -771,7 +792,14 @@ fn element_name<'a>(
     }
     Ok(Target::Indexed(
         base,
-        data_index_at(numeric_subscript(index), variables, depth + 1)?,
+        if expanded {
+            if index.contains('$') {
+                return Err("invalid arithmetic token".into());
+            }
+            calculate(numeric_subscript(index), variables, depth + 1)?
+        } else {
+            data_index_at(numeric_subscript(index), variables, depth + 1)?
+        },
     ))
 }
 
@@ -841,10 +869,15 @@ impl Value<'_> {
                 match text {
                     Some(s) if s.is_empty() => Ok(0),
                     Some(s) => calculate(&s, variables, depth + 1),
+                    None if matches!(target, Target::Indexed(name, _) | Target::Key(name, _)
+                        if variables.session().initialized_array(name)) =>
+                    {
+                        Ok(0)
+                    }
                     None if variables.nounset() => Err(Failure::Unbound(match target {
-                        Target::Indexed(name, index) => format!("{name}[{index}]"),
-                        Target::Name(name) => name.to_string(),
-                        Target::Key(name, key) => format!("{name}[{key}]"),
+                        Target::Indexed(name, _) | Target::Name(name) | Target::Key(name, _) => {
+                            name.to_string()
+                        }
                         Target::Unavailable => unreachable!(),
                     })),
                     None => Ok(0),

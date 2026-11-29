@@ -31,30 +31,34 @@ impl Variables<'_> {
     }
 }
 
-pub(crate) fn run(
+pub(crate) fn run(session: &mut Session, words: &[String], capture: Option<&mut Vec<u8>>) -> u8 {
+    execute(session, words, capture).child_status()
+}
+
+pub(crate) fn execute(
     session: &mut Session,
     mut words: &[String],
     mut capture: Option<&mut Vec<u8>>,
-) -> u8 {
+) -> crate::Flow {
     let mut target = None;
     while let Some(option) = crate::builtins::flags::next(&mut words) {
         let Some(attached) = option.strip_prefix("-v") else {
             diagnostic!("printf: invalid option");
-            return 2;
+            return crate::Flow::Continue(2);
         };
         let Some(name) = crate::builtins::flags::value(attached, &mut words) else {
             diagnostic!("printf: -v requires a variable");
-            return 2;
+            return crate::Flow::Continue(2);
         };
         if !session.valid_builtin_target(name) {
             diagnostic!("printf: {name}: invalid identifier");
-            return 2;
+            return crate::Flow::Continue(2);
         }
         target = Some(name);
     }
     let Some((format, values)) = words.split_first() else {
         diagnostic!("printf: format required");
-        return 2;
+        return crate::Flow::Continue(2);
     };
     if target.is_none()
         && let Some(out) = capture.as_deref_mut()
@@ -64,15 +68,15 @@ pub(crate) fn run(
                 for value in values {
                     out.extend_from_slice(value.as_bytes());
                 }
-                return 0;
+                return crate::Flow::Continue(0);
             }
             "%s\n" | "%s\\n" => {
                 string_lines(out, values);
-                return 0;
+                return crate::Flow::Continue(0);
             }
             text if !text.contains(['%', '\\']) => {
                 out.extend_from_slice(text.as_bytes());
-                return 0;
+                return crate::Flow::Continue(0);
             }
             _ => {}
         }
@@ -84,7 +88,10 @@ pub(crate) fn run(
             if text.len() < line.len() {
                 line[..text.len()].copy_from_slice(text.as_bytes());
                 line[text.len()] = b'\n';
-                return crate::builtins::write_stdout_for("printf", &line[..=text.len()]);
+                return crate::Flow::Continue(crate::builtins::write_stdout_for(
+                    "printf",
+                    &line[..=text.len()],
+                ));
             }
         }
         let borrowed = if format == "%s" && values.len() <= 1 {
@@ -95,7 +102,10 @@ pub(crate) fn run(
             None
         };
         if let Some(text) = borrowed {
-            return crate::builtins::write_stdout_for("printf", text.as_bytes());
+            return crate::Flow::Continue(crate::builtins::write_stdout_for(
+                "printf",
+                text.as_bytes(),
+            ));
         }
     }
     let mut variables = Variables {
@@ -136,14 +146,14 @@ pub(crate) fn run(
         let bytes = output.split(|&v| v == 0).next().unwrap_or_default();
         let Ok(value) = std::str::from_utf8(bytes) else {
             diagnostic!("printf: expected UTF-8 variable value");
-            return 1;
+            return crate::Flow::Continue(1);
         };
         if variables.capture && variables.read().capture_local(name) {
-            return args.status;
+            return crate::Flow::Continue(args.status);
         }
         if let Err(e) = variables.write().assign_builtin_target(name, value) {
-            diagnostic!("printf: {e}");
-            return 1;
+            diagnostic!("printf: {name}: {e}");
+            return variables.read().assignment_failure(name, e, 1);
         }
     } else if let Some(capture) = capture {
         if capture.is_empty() {
@@ -156,9 +166,9 @@ pub(crate) fn run(
         &output[args.stdout.as_ref().map_or(0, |s| s.written)..],
     ) != 0
     {
-        return 1;
+        return crate::Flow::Continue(1);
     }
-    args.status
+    crate::Flow::Continue(args.status)
 }
 
 fn string_lines(out: &mut Vec<u8>, values: &[String]) {
@@ -384,6 +394,13 @@ fn flag_bit(flag: u8) -> u8 {
     }
 }
 
+// Parse the operand against the committed output before formatting it. Locale
+// formatting uses a scratch buffer which has no stdout progress of its own.
+enum Number {
+    Integer(u64),
+    Float(f64),
+}
+
 struct Spec {
     flags: u8,
     width: i32,
@@ -441,7 +458,10 @@ impl Spec {
         // Bash's %Q applies precision before quoting. An overflowing literal
         // leaves its input intact. The other shell string conversions use zero.
         let precision = precision
-            .map(|p| field(p, if conversion == b'Q' { -1 } else { 0 }))
+            .map(|p| match p {
+                Err(_) if matches!(conversion, b's' | b'c') => Ok(-1),
+                p => field(p, if conversion == b'Q' { -1 } else { 0 }),
+            })
             .transpose()?
             .filter(|&p| p >= 0);
         Ok((
@@ -506,7 +526,7 @@ impl Spec {
         conversion: u8,
         locale: Numeric,
         grouped: bool,
-        args: &mut Arguments<'_>,
+        number: Number,
         out: &mut Vec<u8>,
     ) -> Result<(), &'static str> {
         let width = std::mem::take(&mut self.width) as usize;
@@ -519,7 +539,7 @@ impl Spec {
         }
         self.flags &= !(flag_bit(b'\'') | flag_bit(b'-') | flag_bit(b'0'));
         let mut raw = Vec::new();
-        self.numeric(conversion, locale.decimal, args, &mut raw)?;
+        self.numeric(conversion, number, &mut raw)?;
         let sign = usize::from(raw.first().is_some_and(|c| matches!(c, b'-' | b'+' | b' ')));
         let mut prefix = sign;
         if raw[sign..].starts_with(b"0x") || raw[sign..].starts_with(b"0X") {
@@ -579,22 +599,22 @@ impl Spec {
     fn numeric(
         &self,
         conversion: u8,
-        decimal: &str,
-        args: &mut Arguments<'_>,
+        number: Number,
         output: &mut Vec<u8>,
     ) -> Result<(), &'static str> {
         if self.flags == 0 && self.width == 0 && self.precision.is_none() {
             // The default integer conversions have no padding, grouping or
             // alternate prefixes. Write directly into the existing byte buffer.
-            match conversion {
-                b'd' | b'i' => write!(output, "{}", args.signed(output)),
-                b'u' => write!(output, "{}", args.unsigned(output)),
-                b'x' => write!(output, "{:x}", args.unsigned(output)),
-                b'X' => write!(output, "{:X}", args.unsigned(output)),
-                b'o' => write!(output, "{:o}", args.unsigned(output)),
-                _ => {
+            match number {
+                Number::Integer(n) => match conversion {
+                    b'd' | b'i' => write!(output, "{}", n as i64),
+                    b'x' => write!(output, "{n:x}"),
+                    b'X' => write!(output, "{n:X}"),
+                    b'o' => write!(output, "{n:o}"),
+                    _ => write!(output, "{n}"),
+                },
+                Number::Float(n) => {
                     let fmt = [b'%', conversion, 0];
-                    let n = args.float(decimal, output);
                     return append_number(output, |dst, cap| unsafe {
                         libc::snprintf(dst, cap, fmt.as_ptr().cast(), n)
                     });
@@ -607,11 +627,11 @@ impl Spec {
             && self.precision.is_none()
             && self.has(b'0')
             && self.flags & !(flag_bit(b'0') | flag_bit(b'+')) == 0
-            && b"diuxXo".contains(&conversion)
+            && let Number::Integer(n) = number
         {
             let signed = matches!(conversion, b'd' | b'i');
             let (value, sign) = if signed {
-                let value = args.signed(output);
+                let value = n as i64;
                 (
                     value.unsigned_abs(),
                     if value < 0 {
@@ -623,7 +643,7 @@ impl Spec {
                     },
                 )
             } else {
-                (args.unsigned(output), None)
+                (n, None)
             };
             let mut decimal = itoa::Buffer::new();
             let mut digits = [0; 22]; // ceil(64/3) octal digits
@@ -684,25 +704,18 @@ impl Spec {
         }
         fmt[0] = conversion;
         let fmt = format.as_ptr().cast::<libc::c_char>();
-        match conversion {
-            b'd' | b'i' => {
-                let n = args.signed(output);
+        match number {
+            Number::Integer(n) if matches!(conversion, b'd' | b'i') => {
                 append_number(output, |dst, cap| unsafe {
-                    libc::snprintf(dst, cap, fmt, n)
+                    libc::snprintf(dst, cap, fmt, n as i64)
                 })
             }
-            b'o' | b'u' | b'x' | b'X' => {
-                let n = args.unsigned(output);
-                append_number(output, |dst, cap| unsafe {
-                    libc::snprintf(dst, cap, fmt, n)
-                })
-            }
-            _ => {
-                let n = args.float(decimal, output);
-                append_number(output, |dst, cap| unsafe {
-                    libc::snprintf(dst, cap, fmt, n)
-                })
-            }
+            Number::Integer(n) => append_number(output, |dst, cap| unsafe {
+                libc::snprintf(dst, cap, fmt, n)
+            }),
+            Number::Float(n) => append_number(output, |dst, cap| unsafe {
+                libc::snprintf(dst, cap, fmt, n)
+            }),
         }
     }
 }
@@ -771,6 +784,7 @@ fn render(
     while let Some((&byte, rest)) = input.split_first() {
         input = rest;
         match byte {
+            b'\\' if input.first() == Some(&b'%') => out.push(b'\\'),
             b'\\' => {
                 escapes::one(&mut input, out, Mode::Format, |output| {
                     args.flush_lines(output)
@@ -901,10 +915,15 @@ fn render(
                             && !locale.groups.is_empty()
                             && !locale.separator.is_empty()
                             && b"diufFgG".contains(&k);
+                        let number = match k {
+                            b'd' | b'i' => Number::Integer(args.signed(out) as u64),
+                            _ if float => Number::Float(args.float(locale.decimal, out)),
+                            _ => Number::Integer(args.unsigned(out)),
+                        };
                         if (float && locale.decimal != ".") || grouped {
-                            spec.localized(k, locale, grouped, args, out)?;
+                            spec.localized(k, locale, grouped, number, out)?;
                         } else {
-                            spec.numeric(k, ".", args, out)?;
+                            spec.numeric(k, number, out)?;
                         }
                     }
                     _ => {

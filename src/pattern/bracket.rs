@@ -6,8 +6,12 @@ pub(crate) fn posix_list_item(input: &[u8]) -> Option<(usize, u8)> {
     let [b'[', mark @ (b':' | b'=' | b'.'), rest @ ..] = input else {
         return None;
     };
-    let end = rest.windows(2).position(|p| p == [*mark, b']'])?;
-    Some((end + 4, *mark))
+    if *mark == b'.' && rest.starts_with(b"].]") {
+        return Some((5, *mark));
+    }
+    // A new list delimiter cannot be part of a character-class name.
+    let end = memchr::memchr2(b'[', b']', rest)?;
+    (end > 0 && rest[end] == b']' && rest[end - 1] == *mark).then_some((end + 3, *mark))
 }
 
 fn posix_item_len(input: &[u8]) -> Option<usize> {
@@ -72,6 +76,7 @@ pub(super) fn needs_parser(source: &[u8]) -> bool {
                     || body[..end].split(|&b| b == b'[').skip(1).any(|item| {
                         matches!(item.first(), Some(b'.' | b'='))
                             || item.starts_with(b":ascii:]")
+                            || item.starts_with(b":word:]")
                             || (item.starts_with(b":") && !item.ends_with(b":]"))
                     })
                 {
@@ -193,6 +198,7 @@ enum Member {
     Range([u8; 4], [u8; 4]),
     Native(CString),
     Ascii,
+    Word,
     Never,
 }
 
@@ -203,6 +209,7 @@ impl Member {
             let item = &input[..len];
             match item[1] {
                 b'.' if item.contains(&b'\\') => return (Self::Never, &input[len..]),
+                b':' if &item[2..len - 2] == b"word" => return (Self::Word, &input[len..]),
                 b':' if &item[2..len - 2] == b"ascii" => return (Self::Ascii, &input[len..]),
                 b'.' if let Some(byte) = portable_symbol(&item[2..len - 2]) => {
                     return (Self::Literal(packed(&[byte])), &input[len..]);
@@ -235,6 +242,10 @@ impl Member {
             Self::Range(lo, hi) => super::glob_locale::in_range(lo, value, hi),
             Self::Never => false,
             Self::Ascii => value[0].is_ascii(),
+            Self::Word => std::str::from_utf8(value)
+                .ok()
+                .and_then(|s| s.chars().next())
+                .is_some_and(|c| c == '_' || c.is_alphanumeric()),
             Self::Native(pattern) => {
                 let mut name = [0u8; 5];
                 name[..value.len()].copy_from_slice(value);

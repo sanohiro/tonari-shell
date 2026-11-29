@@ -263,7 +263,7 @@ pub(super) fn interactive_loop(
         drop(deadline);
         let more = match result {
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
-                diagnostic!("timed out waiting for input");
+                stderr_line!("\x07timed out waiting for input: auto-logout");
                 if startup::defer_interactive_exit(session) {
                     continue;
                 }
@@ -442,6 +442,9 @@ pub(super) fn interactive_loop(
                         | Flow::Exit(s) => s,
                         _ => 1,
                     };
+                    if status == 128 + libc::SIGINT as u8 {
+                        paste_offset = paste.len();
+                    }
                     if record {
                         session.persist_current_history(cwd.as_deref(), status, &mut history);
                         session.finish_history_line();
@@ -461,8 +464,9 @@ pub(super) fn interactive_loop(
                 }
                 Err(e) => {
                     diagnostic!("{}", e.message());
+                    paste_offset = paste.len();
                     status = 2;
-                    if !more && !paste_recorded && session.begin_history_line(text) {
+                    if !paste_recorded && session.begin_history_line(text) {
                         session.persist_current_history(
                             session.get("PWD").as_deref(),
                             status,

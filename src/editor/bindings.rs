@@ -67,6 +67,9 @@ actions! {
     ViSubstitute => "vi-subst" [],
     ViDelete => "vi-delete-to" [],
     ViYank => "vi-yank-to" [],
+    ViUndo => "vi-undo" [],
+    ViEof => "vi-eof-maybe" [],
+    ViPut => "vi-put" [],
     Down => "next-history" [b"\x0e"],
     PrefixDown => "history-search-forward" [b"\x1bOB", b"\x1b[B"],
     List => "possible-completions" [b"\x1b=", b"\x1b?"],
@@ -175,7 +178,7 @@ impl Keymap {
             Self::Insert => match action {
                 ViCommand => &[b"\x1b"],
                 Accept | Rubout | Delete | Complete | Clear | Paste | Quote | RubWord | Discard
-                | Yank | Overwrite | Undo => emacs,
+                | Yank | Overwrite | Undo | Search | Transpose => emacs,
                 Home => &[b"\x1bOH", b"\x1b[H"],
                 End => &[b"\x1bOF", b"\x1b[F"],
                 Back => &[b"\x1bOD", b"\x1b[D"],
@@ -186,7 +189,9 @@ impl Keymap {
                 _ => &[],
             },
             Self::Command => match action {
-                Undo => &[b"u", b"\x1f"],
+                ViUndo => &[b"u", b"\x1f"],
+                ViEof => &[b"\x04"],
+                ViPut => &[b"p", b"P"],
                 ViEditAndExecute => &[b"v"],
                 ViInsert => &[b"i"],
                 ViAppend => &[b"a"],
@@ -209,7 +214,7 @@ impl Keymap {
                 Rubout => &[b"X"],
                 Up => &[b"k", b"-", b"\x10"],
                 Down => &[b"j", b"+", b"\x0e"],
-                Yank => &[b"P"],
+                Yank | Discard | RubWord | Kill | Transpose => emacs,
                 Search => &[b"/", b"\x12"],
                 Accept | Clear | Paste | PrefixUp | PrefixDown => emacs,
                 PreviousDirectory => &[b"\x1b[1;3D"],
@@ -655,8 +660,12 @@ fn configure(bindings: &mut Bindings, spec: &str, shell: bool) -> Result<(), Str
     bindings.set(key, binding);
     Ok(())
 }
-fn load_file(session: &mut Session, path: &Path, depth: usize) -> Result<(), String> {
-    if depth > 16 {
+fn load_file(
+    session: &mut Session,
+    path: &Path,
+    ancestors: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    if ancestors.len() > 16 {
         return Err("inputrc include nesting limit".into());
     }
     let text = std::fs::read_to_string(path).map_err(|e| {
@@ -666,6 +675,11 @@ fn load_file(session: &mut Session, path: &Path, depth: usize) -> Result<(), Str
             crate::builtins::os_message(&e)
         )
     })?;
+    let absolute = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    if ancestors.contains(&absolute) {
+        return Err("recursive inputrc include".into());
+    }
+    ancestors.push(absolute);
     let mut levels = Vec::new();
     let mut active = true;
     let mut error = None;
@@ -696,7 +710,7 @@ fn load_file(session: &mut Session, path: &Path, depth: usize) -> Result<(), Str
                 } else {
                     path.parent().unwrap_or(Path::new(".")).join(name)
                 };
-                load_file(session, &file, depth + 1)
+                load_file(session, &file, ancestors)
             } else {
                 configure(&mut session.bindings, line, false)
             };
@@ -706,6 +720,7 @@ fn load_file(session: &mut Session, path: &Path, depth: usize) -> Result<(), Str
             }
         }
     }
+    ancestors.pop();
     error.map_or(Ok(()), Err)
 }
 pub(crate) fn initialize(session: &mut Session) {
@@ -727,7 +742,7 @@ pub(super) fn reload(session: &mut Session) {
                 .filter(|p| p.is_file())
         })
         .unwrap_or_else(|| PathBuf::from("/etc/inputrc"));
-    let _ = load_file(session, &path, 0);
+    let _ = load_file(session, &path, &mut Vec::new());
     if let Some(vi) = session.bindings.prefer_vi.take() {
         session.vi = vi;
         session.emacs = !vi;
@@ -810,7 +825,7 @@ fn run(session: &mut Session, args: &[String], temporary_map: &mut bool) -> Resu
                     writeln!(out, "{name}").map_err(ioerr)?;
                 }
             }
-            'f' => load_file(session, Path::new(value), 0)?,
+            'f' => load_file(session, Path::new(value), &mut Vec::new())?,
             'x' => configure(&mut session.bindings, value, true)?,
             'r' => {
                 session.bindings.set(decode(value)?, Binding::Removed);
@@ -897,7 +912,7 @@ fn run(session: &mut Session, args: &[String], temporary_map: &mut bool) -> Resu
                 {
                     match value {
                         Binding::Shell(v) if flag == 'X' => {
-                            writeln!(out, "{}: {}", encode(key), encode(v.as_bytes()))
+                            writeln!(out, "{} {}", encode(key), encode(v.as_bytes()))
                                 .map_err(ioerr)?
                         }
                         Binding::Macro(v) if flag == 's' => {

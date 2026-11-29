@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 impl Session {
-    pub fn export(&mut self, args: &[String], bindings: &mut Bindings) -> u8 {
+    pub fn export(&mut self, args: &[String], bindings: &mut Bindings) -> crate::Flow {
         let mut functions = false;
         let mut remove = false;
         let mut args = args;
@@ -14,7 +14,7 @@ impl Session {
                     'p' => {}
                     _ => {
                         diagnostic!("export: unsupported option {opt}");
-                        return 2;
+                        return crate::Flow::Continue(2);
                     }
                 }
             }
@@ -29,11 +29,11 @@ impl Session {
                             .print(&mut out, name, self.function_attributes(name))
                             .is_err()
                     {
-                        return 1;
+                        return crate::Flow::Continue(1);
                     }
                 }
                 if out.flush().is_err() {
-                    return 1;
+                    return crate::Flow::Continue(1);
                 }
             } else {
                 for name in args {
@@ -48,10 +48,10 @@ impl Session {
                     }
                 }
             }
-            return status;
+            return crate::Flow::Continue(status);
         }
         if args.is_empty() {
-            return self.list_exported().map_or(1, |()| 0);
+            return crate::Flow::Continue(self.list_exported().map_or(1, |()| 0));
         }
         let mut status = 0;
         for arg in args {
@@ -92,7 +92,16 @@ impl Session {
             }
             let value = if element.is_some() {
                 if let Some(value) = value {
-                    let value = if append {
+                    let value = if append && self.integer(name) {
+                        match self.integer_value(self.get(target).as_deref(), value, true) {
+                            Ok(number) => Cow::Owned(number),
+                            Err(error) => {
+                                diagnostic!("export: {target}: {error}");
+                                status = 1;
+                                continue;
+                            }
+                        }
+                    } else if append {
                         Cow::Owned(self.get(target).unwrap_or_default() + value)
                     } else {
                         Cow::Borrowed(value)
@@ -117,9 +126,8 @@ impl Session {
                         (Some(normalized.as_str()), false)
                     }
                     Err(e) => {
-                        diagnostic!("export: {e}");
-                        status = 1;
-                        continue;
+                        diagnostic!("export: {name}: {e}");
+                        return crate::Flow::Discard(1);
                     }
                 }
             } else {
@@ -145,7 +153,7 @@ impl Session {
                     *var.scalar_mut() = Some(number.to_string());
                 }
                 var.exported = !remove;
-                var.declared = true;
+                var.declared |= !remove;
             } else {
                 let mut var = match self.declared_variable(name, false) {
                     Some(var) => var,
@@ -162,7 +170,7 @@ impl Session {
                 bindings.variables.remove(name);
             }
         }
-        status
+        crate::Flow::Continue(status)
     }
 
     fn list_exported(&self) -> io::Result<()> {
@@ -210,6 +218,9 @@ impl Session {
         if Self::builtin_readonly(name) || self.variables.get(name).is_some_and(|v| v.readonly) {
             return;
         }
+        if name == "HISTSIZE" {
+            self.history_capacity = Some(usize::MAX);
+        }
         if name == "BASH_COMPAT" {
             self.apply_compat("");
         }
@@ -221,6 +232,9 @@ impl Session {
         }
         if name == "GROUPS" {
             self.groups_unset = true;
+        }
+        if name == "BASH_ARGV0" {
+            self.argv0_unset = true;
         }
         if name == "FUNCNAME" {
             self.funcname_unset = true;
@@ -257,6 +271,9 @@ impl Session {
                 && let Some(offset) = scope.opt_offset.take()
             {
                 self.opt_offset = offset;
+            }
+            if name == "POSIXLY_CORRECT" {
+                self.apply_posix_mode(self.get(name).is_some());
             }
             if matches!(name, "IGNOREEOF" | "ignoreeof") {
                 self.set_eof_variable(self.get(name).as_deref());
@@ -355,6 +372,11 @@ impl Session {
                 continue;
             }
             let base = subscript.map_or(name, |(base, _)| base);
+            if !functions_only && Self::call_stack_array(base) {
+                diagnostic!("unset: {base}: cannot unset");
+                status = 1;
+                continue;
+            }
             if !functions_only
                 && (Self::builtin_readonly(base)
                     || self.variables.get(base).is_some_and(|v| v.readonly))
@@ -408,6 +430,9 @@ impl Session {
                     self.variables.insert(base.into(), var);
                 }
                 let variable = self.variables.get(base);
+                if variable.is_some_and(|v| v.nameref && v.value.is_none()) {
+                    continue;
+                }
                 let array = variable.is_some_and(|v| v.elements.is_some());
                 if !array
                     && !variable
@@ -419,6 +444,10 @@ impl Session {
                     Ok(i) => i,
                     Err(e) => {
                         diagnostic!("unset: {e}");
+                        if e == "invalid indirect array subscript" {
+                            status = 1;
+                            continue;
+                        }
                         return crate::Flow::Discard(1);
                     }
                 };

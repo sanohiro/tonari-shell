@@ -195,7 +195,9 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
     }
     if clear {
         session.hashes.clear();
-        return 0;
+        if args.is_empty() {
+            return 0;
+        }
     }
     let print_entry = |out: &mut dyn Write, name: &str, path: &Path| -> io::Result<()> {
         let path = path.to_string_lossy();
@@ -205,7 +207,11 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
     if args.is_empty() {
         let mut out = crate::builtins::listing_stdout("hash");
         if remove || print || supplied.is_some() {
-            diagnostic!("hash: command name required");
+            if print {
+                diagnostic!("hash: -t: option requires an argument");
+            } else {
+                diagnostic!("hash: command name required");
+            }
             return 1;
         }
         if !session.posix
@@ -285,7 +291,8 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
             })
         } else {
             if name.contains('/')
-                || super::named_builtin(name, &[], 0).is_some()
+                || !session.disabled_builtins.contains(name)
+                    && super::named_builtin(name, &[], 0).is_some()
                 || session.functions.contains_key(name)
             {
                 continue;

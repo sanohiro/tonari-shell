@@ -113,12 +113,13 @@ impl PreparedCommand {
         let selected = builtin(self, status, session);
         if selected.is_none() && self.words[0].starts_with('/') && self.redirects.is_empty() {
             let scope = session.substitutions.scope();
+            let _interrupt = crate::traps::ForegroundInterrupt::new(session, true);
             let result = start(self, None, None, None, status, session, Default::default())
                 .and_then(|stage| match stage {
-                    Stage::Child(pid) | Stage::GroupedChild(pid) => wait(pid),
+                    Stage::Child(pid) | Stage::GroupedChild(pid) => wait_foreground(pid, session),
                     Stage::Status(code) => Ok(code),
                 });
-            session.substitutions.finish(scope);
+            session.substitutions.finish(scope, &mut session.traps);
             session.remember_literal_argument(&self.words);
             return Some(Flow::Continue(result.unwrap_or_else(|e| {
                 diagnostic!("{e}");
@@ -149,7 +150,7 @@ impl PreparedCommand {
             diagnostic!("{e}");
             Flow::Continue(1)
         });
-        session.substitutions.finish(scope);
+        session.substitutions.finish(scope, &mut session.traps);
         session.remember_literal_argument(&self.words);
         Some(flow)
     }
@@ -171,7 +172,8 @@ impl PreparedCommand {
         let Some(name) = self.words.first() else {
             return false;
         };
-        if !session.functions.contains_key(Self::MISSING_HOOK)
+        if lookup::path_unset(lookup::path(self, session), self, session)
+            || !session.functions.contains_key(Self::MISSING_HOOK)
             || name.contains('/')
             || self.cached_path(session, name).is_some()
         {
@@ -317,7 +319,7 @@ pub(super) fn expand_command_words(
             if raw.keyword_args.key(index, word).is_some()
                 && let Word::Expanded(parts) = word
             {
-                for part in parts {
+                for part in parts.iter_mut() {
                     if let crate::word::Part::Tilde(tilde) = part {
                         *part = crate::word::Part::Text(std::mem::take(tilde));
                     }
@@ -419,7 +421,7 @@ pub(super) fn prepare_expanded(
                         // This command environment entry is a scalar. Preserve
                         // tildes, braces and globs while expanding substitutions.
                         if let Word::Expanded(parts) = &mut word {
-                            for part in parts {
+                            for part in parts.iter_mut() {
                                 if let crate::word::Part::Tilde(s) = part {
                                     *part = crate::word::Part::Text(std::mem::take(s));
                                 }
@@ -431,17 +433,12 @@ pub(super) fn prepare_expanded(
                     assignments.push((key, text));
                     continue;
                 }
-                let declared_assoc = operand.is_some()
-                    && words
-                        .iter()
-                        .skip(1)
-                        .take_while(|arg| crate::builtins::flags::cluster(arg))
-                        .any(|arg| arg.contains('A'));
-                let items = exp.array_items(
-                    parts,
-                    declared_assoc || exp.session.is_associative(&key),
-                    operand.is_some(),
-                )?;
+                let assoc = if operand.is_some() {
+                    exp.session.declaration_inherits_type(&key, &words)
+                } else {
+                    exp.session.is_associative(&key)
+                };
+                let items = exp.array_items(parts, assoc, operand.is_some())?;
                 if words.is_empty() {
                     if standalone {
                         let error = items.initializer_error();
@@ -547,7 +544,7 @@ pub(super) fn prepare_expanded(
                         let old = append
                             .then(|| exp.session.assoc_value(base, &key).map(str::to_owned))
                             .flatten();
-                        let value = if typed_assignment && exp.session.integer(base) {
+                        let value = if (typed_assignment || append) && exp.session.integer(base) {
                             exp.session.integer_value(old.as_deref(), &value, append)?
                         } else if append {
                             old.unwrap_or_default() + &value
@@ -579,7 +576,7 @@ pub(super) fn prepare_expanded(
                     Some(i) => exp.session.element(base, i),
                     None => exp.lookup(&key),
                 };
-                let value = if typed_assignment && exp.session.integer(base) {
+                let value = if (typed_assignment || append) && exp.session.integer(base) {
                     let old = if append {
                         let old = old(&exp).unwrap_or_default();
                         exp.arithmetic_value(&old)?
@@ -616,6 +613,11 @@ pub(super) fn prepare_expanded(
                     // substitutions in subsequent operands.
                     session.assign_value(&key, value.into());
                 } else {
+                    let value = if append {
+                        session.prefix_append_case(base, value)
+                    } else {
+                        value
+                    };
                     assignments.push((key, value));
                 }
             }
@@ -697,7 +699,13 @@ fn expand_prepared_redirects(
     assignment_only: bool,
     standalone: bool,
 ) -> Result<(), crate::expansion::Error> {
-    if super::deferred_redirects(&redirects, session) {
+    let explicit_subshell = matches!(
+        cmd.compound.as_deref(),
+        Some(crate::parser::Command::Subshell(_))
+    );
+    if !redirects.is_empty()
+        && (explicit_subshell || super::deferred_redirects(&redirects, session))
+    {
         cmd.deferred_redirects = redirects;
     } else if !redirects.is_empty() {
         // A standalone null command expands ordinary output redirects in the shell.
@@ -708,11 +716,12 @@ fn expand_prepared_redirects(
         } else {
             builtin(cmd, last_status, session).is_none()
         };
-        let process_scope = session.substitutions.scope();
-        let mut isolated = (child && redirects.iter().any(|r| redirection_observable(r, session)))
-            .then(|| session.clone());
+        if child && redirects.iter().any(|r| redirection_observable(r, session)) {
+            cmd.deferred_redirects = redirects;
+            return Ok(());
+        }
         let mut exp = Expansion::with_assignments(
-            isolated.as_mut().unwrap_or(session),
+            session,
             last_status,
             captured,
             if assignment_only {
@@ -723,11 +732,6 @@ fn expand_prepared_redirects(
             standalone && assignment_only,
         );
         let result = prepare_redirects(redirects, &mut exp);
-        if let Some(isolated) = isolated {
-            session
-                .substitutions
-                .adopt(isolated.substitutions, process_scope);
-        }
         cmd.redirects = result.map_err(|mut e| {
             if child {
                 e.child_failure();
