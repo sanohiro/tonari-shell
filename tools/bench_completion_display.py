@@ -126,17 +126,25 @@ def main():
             f.touch()
             if i % 4 == 0:
                 f.chmod(0o755)
-        library = delay_library(home) if args.delay_stat else None
         samples = defaultdict(list)
         for i in range(args.runs + 3):
             offset = i % len(binaries)
             for shell, mode in binaries[offset:] + binaries[:offset]:
                 results = measure(shell, home, mode)
-                if library and mode == "candidate":
-                    results["key during slow stat"] = slow_probe(shell, home, library)
                 for case, ms in results.items():
                     if i >= 3:
                         samples[shell, case].append(ms)
+        if args.delay_stat:
+            # The injected delay and quiet interval can change the scheduling
+            # of the next shell. Keep them out of the ordinary latency series.
+            library = delay_library(home)
+            candidates = [shell for shell, mode in binaries if mode == "candidate"]
+            for i in range(args.runs + 3):
+                offset = i % len(candidates)
+                for shell in candidates[offset:] + candidates[:offset]:
+                    ms = slow_probe(shell, home, library)
+                    if i >= 3:
+                        samples[shell, "key during slow stat"].append(ms)
         for (shell, case), values in samples.items():
             print(f"{shell}  {case:20}  {statistics.median(values):.3f}  "
                   f"{sorted(values)[math.ceil(len(values) * .95) - 1]:.3f}")

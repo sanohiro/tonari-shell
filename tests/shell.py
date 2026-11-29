@@ -7576,6 +7576,11 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         configure(b"TERM=vte")
         data = listing(b": p-", b"p-run*\x1b[0m")
         self.assertIn(b"\x1b[35mp-dir/", data)
+        configure(b"unset LS_COLORS LSCOLORS")
+        data = listing(b": p-", b"p-run*\x1b[0m")
+        directory, executable = (b"34", b"31") if sys.platform == "darwin" else (b"01;34", b"01;32")
+        self.assertIn(b"\x1b[" + directory + b"mp-dir/", data)
+        self.assertIn(b"\x1b[" + executable + b"mp-run*", data)
 
     def test_completion_display_for_learned_paths(self):
         folder = self.cwd / "project"

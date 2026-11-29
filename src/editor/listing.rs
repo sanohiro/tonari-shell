@@ -57,8 +57,13 @@ impl Styles {
         {
             return styles;
         }
-        styles.directory = "\x1b[34m".into();
-        styles.command = "\x1b[32m".into();
+        let (directory, command) = if cfg!(target_os = "macos") {
+            ("\x1b[34m", "\x1b[31m")
+        } else {
+            ("\x1b[01;34m", "\x1b[01;32m")
+        };
+        styles.directory = directory.into();
+        styles.command = command.into();
         if let Some(value) = session.scalar_setting("LS_COLORS") {
             for part in value.split(':') {
                 let Some((key, value)) = part.split_once('=') else {
