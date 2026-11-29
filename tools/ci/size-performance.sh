@@ -39,6 +39,11 @@ export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
   --reuse-words > "$out/words-ordered.txt"
 "$python" tools/bench_completion.py "$before" "$after" --bash "$reference" --runs "$runs" \
   --reuse-words --shuffled > "$out/words-shuffled.txt"
+"$python" tools/bench_completion.py "$before" "$after" --bash "$reference" --runs "$runs" \
+  --ignored-fallback > "$out/ignored-files.txt"
+# The previous release closes the quote too early in plain directory names.
+"$python" tools/bench_completion.py "$after" --bash "$reference" --runs "$runs" \
+  --quoted-directories > "$out/quoted-directories.txt"
 "$python" tools/bench_history_fields.py "$before" "$after" --runs "$runs" --entries 100000 \
   > "$out/history-picker.txt"
 "$python" tools/ci/whole-startup.py "$before" "$after" "$reference" --runs "$runs" \
