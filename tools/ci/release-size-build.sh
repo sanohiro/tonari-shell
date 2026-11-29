@@ -39,6 +39,9 @@ build() {
   # when switching between revisions in a single checkout.
   artifact=$(cd "$source_dir" && CARGO_TARGET_DIR="$RUNNER_TEMP/size-build-$label" tools/build-release.sh)
   cp "$artifact" "$RUNNER_TEMP/bin/$label"
+  if [[ -d "$RUNNER_TEMP/size-build-$label/release-profiles" ]]; then
+    cp -R "$RUNNER_TEMP/size-build-$label/release-profiles" "$out/$label-profiles"
+  fi
   cp "$TONARI_SIZE_MAP" "$out/$label.map"
   printf '%s\t%s\n' "$label" "$commit" >> "$out/revisions.tsv"
   python3 "$root/tools/ci/release-size.py" capture "$artifact" "$out/$label.map" > "$out/$label.json"

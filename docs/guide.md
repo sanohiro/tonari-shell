@@ -41,9 +41,21 @@ case "$(uname -s)" in
   Linux) target="$(uname -m)-unknown-linux-musl" ;;
 esac
 rustup toolchain install nightly-2026-11-20 --profile minimal --component rust-src --target "$target"
+case "$target" in
+  aarch64-apple-darwin|x86_64-unknown-linux-musl)
+    rustup component add --toolchain nightly-2026-11-20 llvm-tools-preview ;;
+esac
 binary=$(tools/build-release.sh)
 "$binary" --noprofile --norc
 ```
+
+On macOS arm64 and Linux x86-64, the distribution build runs a small shell workload in an instrumented Tonari build, then uses its execution counts to compile the release. The build prints the merged profile path to stderr and saves the profile by SHA-256 under `$CARGO_TARGET_DIR/release-profiles/<target>/` (default `target`). The release-size CI artifacts include these profiles. To rebuild with the same compiler input, use the original revision, pinned toolchain, flags and saved profile. Two live training runs can produce different counts as the shell's hash tables choose new random seeds.
+
+```sh
+TONARI_PGO_PROFILE=/path/to/saved.profdata tools/build-release.sh --offline
+```
+
+The offline command uses locally installed toolchain components and cached Cargo dependencies. `tools/build-release.sh --host-toolchain` uses the installed compiler and prebuilt standard library.
 
 For development, use `cargo build --locked` and `cargo test --locked`. The shell and terminal regression suite compares against GNU Bash 5.2 or 5.3. Build the release executable first. [Source build instructions](../README.md#install-and-try-it)
 

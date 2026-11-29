@@ -1114,6 +1114,12 @@ On macOS 27.2.1, the libc pathname glob and fnmatch interfaces disagreed on POSI
 
 macOS 27.2.1 では、libc の glob と fnmatch で POSIX 文字クラスの照合結果に差がありました。Tonari はディレクトリごとに fnmatch で判定し、パス名と case 文のどちらでも `[[:alpha:]]ord.rs` が `word.rs` に一致するようにしました。ワイルドカードと隣り合う引用部分はリテラルとして扱います。
 
+## November 29 · Replaying a distribution profile / 配布ビルドのプロファイル再利用
+
+Native profile-guided optimization uses a separate instrumented Tonari to collect branch counts. Two runs of the same workload on one Apple M1 changed the observed probe counts of the shell variable hash table. On revision `287920d` both releases occupied 2,080,720 bytes, but the code sections differed by 64 bytes in length. Reusing the first run’s merged profile with the pinned compiler reproduced its whole signed Mach-O in a fresh Cargo target directory. Save the profile with release evidence when comparing byte sizes or rebuilding an exact artifact. [Build and replay](guide.md#build)
+
+Apple M1 上で同じ入力を実行しても、変数を調べるハッシュ表の初期値によって分岐回数が変わる。各ビルドで生成したプロファイルを対象別の SHA-256 名で保存する。配布物の再現時は、同じリビジョンとコンパイラで保存済みのプロファイルを指定する。別の Cargo ターゲットディレクトリでも署名を含めてバイト単位で一致した。[ビルドと再現手順](guide.ja.md#build)
+
 ## 2026-11-22 · Choosing Rust’s release optimization level / Rust リリースビルドの最適化
 
 On the M1 macOS integration build, changing `opt-level` from `3` to `s` saved 82,416 executable bytes. Going to `z` saved another 81,136 bytes but increased elapsed time for 1,000 iterations of `for ((i=0;i<1000;i++)); do :; done` by 24%. Empty-shell timings alone missed this cost. The default release profile now uses `s`. Rebuild with `CARGO_PROFILE_RELEASE_OPT_LEVEL` set to `3`, `s` or `z` and rotate the results with `tools/bench.py --case loop --compare-shell`. [Build conditions and measurements](benchmarks.md#selecting-release-optimization-on-macos--macos-の最適化レベル)
