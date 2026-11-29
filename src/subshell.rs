@@ -160,13 +160,12 @@ pub fn capture_substitution(
 ) -> Result<(String, u8), &'static str> {
     #[cfg(target_os = "linux")]
     let mut child_input = None;
-    let input = input_only(body);
     // A literal read of an ordinary file has no substitutions to isolate.
     // Keep streams, virtual files, error reporting and trap execution in the child.
     if !session.traps.observes_commands()
         && !session.xtrace
-        && let Some(path) =
-            input.and_then(|word| stored_path(word, session, session.posix && !session.interactive))
+        && let Some(path) = input_only(body)
+            .and_then(|word| stored_path(word, session, session.posix && !session.interactive))
         && let Ok(before) = std::fs::metadata(path)
         && before.is_file()
     {
@@ -232,7 +231,7 @@ pub fn capture_substitution(
         session.interactive = false;
         session.command_string = false;
         session.errexit &= session.shopt.inherit_errexit;
-        if let Some(path) = input {
+        if let Some(path) = input_only(body) {
             let code = (|| {
                 let captured = std::cell::Cell::new(None);
                 let filename = crate::expansion::Expansion::new(session, last, &captured)
@@ -327,9 +326,10 @@ fn sole_command(body: &[parser::Statement]) -> Option<&parser::SimpleCommand<par
 // operands nor its output can observe the omitted function and subshell frames.
 fn wrapped_capture(
     session: &mut Session,
-    call: &parser::SimpleCommand<parser::Word>,
+    body: &[parser::Statement],
     last: u8,
 ) -> Option<Result<(String, u8), &'static str>> {
+    let call = sole_plain_command(body)?;
     let (name, arguments) = call.words.split_first()?;
     let name = name.as_literal()?;
     let function = session.functions.get(name)?;
@@ -557,7 +557,7 @@ fn safe_capture_word(
     word: &crate::word::Word,
     session: &Session,
     external: bool,
-    plain_line: Option<usize>,
+    body: &[parser::Statement],
     capture_line: &std::cell::Cell<Option<usize>>,
 ) -> bool {
     use crate::word::{Part, Word, is_identifier};
@@ -575,9 +575,9 @@ fn safe_capture_word(
                 && !session.is_nameref(name)
                 && !external
                 && can_elide_child(session)
-                && let Some(line) = plain_line
+                && sole_plain_command(body).is_some()
             {
-                capture_line.set(Some(line));
+                capture_line.set(Some(body[0].location.line));
                 return true;
             }
             inert_parameter(name, session)
@@ -668,8 +668,7 @@ fn capture_simple(
     {
         return None;
     }
-    let plain = sole_plain_command(body);
-    if let Some(cmd) = plain
+    if let Some(cmd) = sole_plain_command(body)
         && (!session.keyword || cmd.keyword_args.is_empty())
         && let [name, flag, names @ ..] = cmd.words.as_slice()
         && name.as_literal() == Some("trap")
@@ -690,12 +689,11 @@ fn capture_simple(
         );
         return Some(captured_output(out, status));
     }
-    if let Some(cmd) = plain
+    if let Some(cmd) = sole_plain_command(body)
         && let Some(result) = capture_query(session, cmd, last)
     {
         return Some(result);
     }
-    let plain_line = plain.map(|_| body[0].location.line);
     let capture_line = std::cell::Cell::new(None);
     let command = |cmd: &parser::SimpleCommand<Word>| {
         if session.keyword && !cmd.keyword_args.is_empty() {
@@ -756,7 +754,7 @@ fn capture_simple(
             _ => return None,
         };
         if !args.iter().all(|arg| {
-            safe_capture_word(arg, session, external, plain_line, &capture_line)
+            safe_capture_word(arg, session, external, body, &capture_line)
                 || can_elide_child(session) && nested_output(arg, session, 0)
         }) {
             return None;
@@ -782,13 +780,13 @@ fn capture_simple(
                 (2, parser::Target::Write) => r.word.as_literal() == Some("/dev/null"),
                 (0, parser::Target::HereString) => {
                     can_elide_child(session)
-                        && safe_capture_word(&r.word, session, external, plain_line, &capture_line)
+                        && safe_capture_word(&r.word, session, external, body, &capture_line)
                 }
                 (0, parser::Target::HereDoc { expand }) if can_elide_child(session) => {
                     let text = r.word.as_literal()?;
                     !expand
                         || parser::expansion_string(text).is_ok_and(|word| {
-                            safe_capture_word(&word, session, external, plain_line, &capture_line)
+                            safe_capture_word(&word, session, external, body, &capture_line)
                         })
                 }
                 _ => false,
@@ -824,7 +822,7 @@ fn capture_simple(
         !s.negated && s.condition == parser::Condition::Always
             && matches!(&s.command, parser::Command::Pipeline(stages) if matches!(stages.as_slice(), [cmd] if command(cmd).is_some()))
     }) {
-        return wrapped_capture(session, plain?, last);
+        return wrapped_capture(session, body, last);
     }
     let mut output = Vec::new();
     let mut code = last;

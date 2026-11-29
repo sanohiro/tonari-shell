@@ -27,7 +27,7 @@ PROMPT = "ED> "
 RIGHT = "TAIL"
 CASES = ("ascii", "ime", "multiline", "cancel", "split-home", "tab", "recall", "search-cancel")
 KEY_CASES = ("single-key", "single-emoji", "mid-insert", "mid-delete", "mid-backspace", "mid-left")
-PICKER_CASES = ("picker-miss", "picker-cancel", "picker-match")
+PICKER_CASES = ("picker-miss", "picker-cancel", "picker-match", "picker-query")
 
 
 @contextmanager
@@ -140,7 +140,7 @@ def rc_file(home, extra=""):
 
 def sample(path, home, case):
     marker = "EDITDONE"
-    dims = (6, 36) if case == "split-home" else (24, 80)
+    dims = (6, 36) if case in ("split-home", "picker-query") else (24, 80)
     with terminal(path, home, *dims) as d:
         d.observe(b"", lambda: d.adjacent(PROMPT))
         if case in KEY_CASES:
@@ -164,7 +164,17 @@ def sample(path, home, case):
             if case == "picker-cancel":
                 result = d.observe(b"ZZZZZ\x07", lambda: d.adjacent(PROMPT + value))
             else:
-                if case == "picker-miss":
+                if case == "picker-query":
+                    # With 35 drawing cells, the heading leaves 27 for the
+                    # tail of a query containing alternating one- and two-cell text.
+                    packet = b"\x1b[200~" + ("a東" * 80 + "X").encode() + b"\x1b[201~"
+                    expected = "filter> 東" + "a東" * 8 + "X"
+                    def query_visible():
+                        lines = [line.rstrip() for line in d.lines]
+                        return (lines == [expected, "(no matches)", "", "", "", ""]
+                                and (d.screen.cursor.x, d.screen.cursor.y) == (35, 0))
+                    result = d.observe(packet, query_visible)
+                elif case == "picker-miss":
                     result = d.observe(b"ZZZZZ", lambda: "(no matches)" in d.lines[1])
                 else:
                     result = d.observe(b"unit0001", lambda: "> unit0001-" in d.lines[1])
@@ -234,7 +244,9 @@ def main():
         home = Path(root)
         for case in cases:
             setup = ""
-            if case in PICKER_CASES:
+            if case == "picker-query":
+                setup = "complete -W 'unit1 unit2 unit3' pick\n"
+            elif case in PICKER_CASES:
                 words = " ".join(f"unit{i:04d}-" + "alpha-beta-" * 5 for i in range(2048))
                 setup = f"bind 'set completion-ignore-case on'\ncomplete -W '{words}' pick\n"
             if case == "tab":
