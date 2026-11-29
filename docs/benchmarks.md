@@ -19,7 +19,7 @@ Scripts used 25 interleaved trials after shell readiness and checked the full ou
 
 M1 で配布用プロファイルを新旧それぞれ作り直した。ファイル全体は 66,080 バイト、機械語は 61,704 バイト減った。スクリプトは起動済みシェルで25回、最初のプロンプトは35回測定した。単語展開・エイリアスの速度はケースごとに確認でき、補完登録が短縮した。
 
-An editor experiment flushed a frame after the first Unicode scalar. On M1 over 73 interleaved trials, inserting one emoji inside the line changed the median from 65.8 to 57.9 µs, but committing a whole 👩‍💻 changed it from 61.2 to 69.1 µs. A 16-scalar IME commit also took longer (95.1 to 100.2 µs). The shipping editor retains burst handling. The PTY regression checks the suffix after overwriting one grapheme. [Editor measurements](../tools/ci/whole-editor.py) · [Regression tests](../tests/shell.py)
+An editor experiment flushed a frame after the first Unicode scalar. On M1 over 73 interleaved trials, inserting one emoji inside the line changed the median from 65.8 to 57.9 µs, but committing a whole 👩‍💻 changed it from 61.2 to 69.1 µs. A 16-scalar IME commit also took longer (95.1 to 100.2 µs). The prototype probe inserted each packet between `abc` and `TAIL` and sent `日本語🌱` four times in a single write for the IME case. Its grapheme-aware screen observer waited for the entire line and the expected caret. The shipping editor retains burst handling. The PTY regression checks the suffix after overwriting one grapheme. [Underlying PTY helper](../tools/ci/whole-editor.py) · [Regression tests](../tests/shell.py)
 
 最初の Unicode スカラー値で表示を更新する試作は、単独の絵文字では中央値が短くなる一方、👩‍💻 全体や日本語 IME の確定が遅くなったため見送った。上書き後に後続の文字列が保存されることを PTY 試験に追加した。
 
