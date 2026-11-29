@@ -4,7 +4,7 @@ use super::*;
 use std::os::fd::RawFd;
 
 #[derive(Default)]
-struct Scope {
+pub(super) struct Scope {
     restore: Vec<(RawFd, SavedFd)>,
     changed: Vec<RawFd>,
     isolated: bool,
@@ -12,6 +12,13 @@ struct Scope {
 }
 
 impl Scope {
+    pub(super) fn command(isolated: bool) -> Self {
+        Self {
+            isolated,
+            ..Self::default()
+        }
+    }
+
     fn redirect(
         &mut self,
         session: &mut Session,
@@ -95,7 +102,7 @@ impl Scope {
                             "{name}: cannot assign fd to variable"
                         )));
                     }
-                    if self.isolated || session.shopt.varredir_close {
+                    if !self.permanent && (self.isolated || session.shopt.varredir_close) {
                         self.restore.push((allocated, SavedFd::Closed));
                     }
                     continue;
@@ -173,48 +180,71 @@ impl Scope {
         }
         Ok(())
     }
+
+    pub(super) fn with_redirects(
+        mut self,
+        redirects: Vec<Redirect<Word>>,
+        session: &mut Session,
+        status: u8,
+        captured: &Cell<Option<u8>>,
+        on_failure: impl FnOnce(&mut Session, Flow, usize) -> Flow,
+        run: impl FnOnce(&mut Session) -> io::Result<(Flow, bool)>,
+    ) -> io::Result<Flow> {
+        let old_input = session.stdin_redirected;
+        // A terminating GNU stage can list an EXIT action inherited from word
+        // expansion. Only an action installed in this stage runs on its exit.
+        let inherited_exit = if self.permanent {
+            session.traps.exit_command().cloned()
+        } else {
+            None
+        };
+        let applied = self.install(redirects, session, status, self.isolated, captured);
+        if let Some((flow, line)) = applied {
+            if self.permanent && matches!(flow, Flow::Continue(_)) {
+                // GNU ends this stage on a failed open or dup before executing
+                // the command or its EXIT action. Explicit exits retain it.
+                session.traps.discard_exit();
+            } else {
+                session
+                    .traps
+                    .discard_inherited_exit(inherited_exit.as_ref());
+            }
+            session.stdin_redirected = old_input;
+            self.finish(session, false)?;
+            return Ok(on_failure(session, flow, line));
+        }
+        let result = run(session);
+        session
+            .traps
+            .discard_inherited_exit(inherited_exit.as_ref());
+        let committed = matches!(result, Ok((_, true)));
+        if !committed {
+            session.stdin_redirected = old_input;
+        }
+        self.finish(session, committed)?;
+        result.map(|(flow, _)| flow)
+    }
 }
 
-pub(super) fn with_redirects(
-    redirects: Vec<Redirect<Word>>,
+fn command(
+    mut cmd: PreparedCommand,
     session: &mut Session,
     status: u8,
-    child_redirects: bool,
-    captured: &Cell<Option<u8>>,
-    on_failure: impl FnOnce(&mut Session, Flow, usize) -> Flow,
-    run: impl FnOnce(&mut Session) -> io::Result<(Flow, bool)>,
+    final_command: bool,
 ) -> io::Result<Flow> {
-    let old_input = session.stdin_redirected;
-    let mut scope = Scope {
-        isolated: child_redirects,
-        ..Scope::default()
-    };
-    let applied = scope.install(redirects, session, status, child_redirects, captured);
-    if let Some((flow, line)) = applied {
-        session.stdin_redirected = old_input;
-        scope.finish(session, false)?;
-        return Ok(on_failure(session, flow, line));
-    }
-    let result = run(session);
-    let committed = matches!(result, Ok((_, true)));
-    if !committed {
-        session.stdin_redirected = old_input;
-    }
-    scope.finish(session, committed)?;
-    result.map(|(flow, _)| flow)
-}
-
-fn command(mut cmd: PreparedCommand, session: &mut Session, status: u8) -> io::Result<Flow> {
     let captured = Cell::new(None);
     let fatal = matches!(builtin::redirect_failure(&cmd, session), Flow::Exit(_));
     let compound = cmd.compound.is_some();
     let isolated_null =
         cmd.words.is_empty() && !compound && isolated_null_redirects(&cmd.deferred_redirects);
-    with_redirects(
+    Scope {
+        permanent: stage_owns_redirects(&cmd, session, final_command),
+        ..Scope::default()
+    }
+    .with_redirects(
         std::mem::take(&mut cmd.deferred_redirects),
         session,
         status,
-        false,
         &captured,
         |session, flow, line| match flow {
             Flow::Continue(code) if fatal => Flow::Exit(code),
@@ -264,11 +294,10 @@ pub(super) fn compound_stage(
             None => run_body(session),
         };
     }
-    with_redirects(
+    Scope::default().with_redirects(
         redirects,
         session,
         status,
-        false,
         &Cell::new(None),
         |_, flow, _| flow,
         |session| run_body(session).map(|flow| (flow, false)),
@@ -326,7 +355,7 @@ pub(super) fn run(
         }
     }
     if local || replace && launch.group.is_none() && !session.traps.child_ignores_chld() {
-        return command(cmd, session, status);
+        return command(cmd, session, status, replace);
     }
     let _interrupt = crate::traps::ForegroundInterrupt::new(session, true);
     let pid = session.fork_shell()?;
@@ -334,7 +363,7 @@ pub(super) fn run(
         launch.pipeline_child(&mut session.traps);
         session.jobs.forked(false);
         coprocess::after_fork(session);
-        let code = match command(cmd, session, status) {
+        let code = match command(cmd, session, status, replace) {
             Ok(flow) => flow.child_status(),
             Err(e) => {
                 diagnostic!("{e}");

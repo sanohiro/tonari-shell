@@ -858,7 +858,11 @@ pub(super) fn redirect_failure(cmd: &PreparedCommand, session: &Session) -> Flow
     }
 }
 
-pub(super) fn can_install_trap(builtin: Builtin, cmd: &PreparedCommand) -> bool {
+pub(super) fn can_install_trap(builtin: Builtin, cmd: &PreparedCommand, session: &Session) -> bool {
+    if matches!(builtin, Builtin::Mapfile) {
+        return !cmd.assignments.is_empty()
+            || crate::session::mapfile::can_install_trap(session, &cmd.words[1..]);
+    }
     matches!(
         builtin,
         Builtin::Trap | Builtin::Function | Builtin::Eval | Builtin::Source
@@ -1086,12 +1090,8 @@ fn run_redirected_builtin(
     }
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();
-    let stage_exit = final_command
-        && !session.posix
-        && !session.parenthesized_subshell
-        && (session.pipeline_subshell
-            || cmd.environment == external::ChildEnvironment::AsyncCommand);
-    if !stage_exit && (!final_command || can_install_trap(builtin, cmd) || session.traps.catches(0))
+    if !stage_owns_redirects(cmd, session, final_command)
+        && (!final_command || can_install_trap(builtin, cmd, session) || session.traps.catches(0))
     {
         for action in actions {
             if action.same_fd() {

@@ -1,5 +1,23 @@
 # Engineering notes / 開発知見
 
+## Live mapfile destinations / mapfile の代入先
+
+An inert final `mapfile` can read through its existing input descriptor. Keep command-local descriptors available for restoration when the operation can reenter the evaluator, including a callback installing an EXIT trap. Check one spare descriptor, a failing second redirect and a successful final pipeline stage separately. [Runtime regressions](../tests/review_r3_runtime.py)
+
+最後の `mapfile` がシェルを再び呼び出さずに一括読み込みできる場合、元の入力 FD をそのまま使える。コールバックが終了トラップを登録する場合にはリダイレクトの復元先も必要になる。空き FD が1個の起動、2番目のリダイレクトでの失敗、正常に終わるパイプをそれぞれ確認する。
+
+In a terminating GNU pipeline stage with named redirections, an EXIT action installed while expanding command arguments can still appear in `trap -p`. On normal completion or a fatal parameter-expansion error, only a fresh installation during redirection or command execution runs on exit. Reinstalling identical text counts. Check both the exit marker and the file reached through the allocated descriptor, on those two paths. A separate explicit `exit 33` inside the redirect operand can still run the earlier action in Tonari; GNU Bash 5.3.20 skips it. This difference was also present at `10f464f`. [Runtime witness](../tests/review_r3_runtime.py)
+
+GNU モードで終了するパイプ段では、引数展開中に登録した EXIT トラップが `trap -p` に表示されても、正常終了時とパラメーター展開エラーによる終了時に動くのは、名前付き FD のリダイレクトやコマンド実行中に登録したものだけ。同じ条件で展開中に明示的に `exit 33` した場合は、Tonari で以前のトラップが動き、GNU Bash 5.3.20 では動かない。この差は修正前の `10f464f` でも見られた。同じ本文の再登録も区別する。正常終了とリダイレクト先の展開エラーの両方で、トラップの実行記録と FD が指すファイルの内容を確認する。
+
+November 29, 2026. GNU Bash 5.3.20 looks up the original array operand again after a callback. With `declare -n r=a`, a callback that runs `declare -gn r=b` sends that record to `b`. Records written before the callback stay in `a`. For `DIRSTACK`, each writable index refers to an existing directory saved by `pushd`. Check both the variable and `dirs -p`, including after a bounded read and after unsetting the special binding. The bulk reader validates all records and retains only paths with existing slots. A partial input error still commits those paths. [State regressions](../tests/review_r3_state.py) · [Native measurements](benchmarks.md#mapfile-destinations)
+
+2026年11月29日。コールバックが名前参照を書き換えた場合は、元の引数名から代入先を引き直す。すでに書いた要素は以前の配列に残る。`DIRSTACK` の変更は変数の表示と `dirs -p` の両方で確認する。一括読み込みでは、スタックに存在する位置の入力だけを保持する。範囲外の行も検証し、不正な UTF-8 で終了した場合は、それまでに読み込んだ有効な位置を更新する。
+
+Input builtins commit changes to the visible binding. A bulk replacement or promotion to an indexed array must refresh settings derived from it. Clearing the old array before the first callback matters when the callback itself expands filenames. The test starts with an active `GLOBIGNORE` and observes the matches both inside the callback and after the next record. [State regressions](../tests/review_r3_state.py)
+
+変数から決まるシェルの設定は、入力組み込みが配列を置き換えたときやスカラーを配列に変えたときにも更新する。コールバックの中でファイル名展開を行うと、以前のパターンがいつ消え、新しい添字0がいつ有効になったかを確認できる。
+
 ## Reducing generated code / 生成される機械語を減らす
 
 When comparing Darwin pathnames, pass the active locale to each sort worker. A directory prefix shared by all matches can be expensive to collate repeatedly. Sorting suffixes gives an initial permutation. Checking adjacent **full** paths under the original locale comparator preserves argument order even in locales with contractions. Only an inversion requires a second sort. Compare the complete NUL-delimited output against Bash with bare filenames, single and multiple directories, and accented, Japanese and emoji names. [Release measurements](distribution-size.md)
@@ -31,6 +49,14 @@ A captured `printf -v` can execute shell code when it expands an explicit associ
 コマンド置換内の `printf -v` は、連想配列の添字に書いたシェルコードを実行できる。セッションを複製すれば変数・履歴・コマンド検索表は分離できるが、添字から呼んだ関数が変更した作業ディレクトリ、umask、FD、シグナル設定は呼び出し元プロセスにも残る。この場合は実際の子プロセスで処理する。名前参照に保存された添字は従来どおりデータとして評価する。ヒアドキュメントを含む添字は、通常の子プロセスと診断の回数も比較する。
 
 ## Recurring findings across audit rounds / 複数回の監査で残った原因
+
+For a trapped signal in the completion picker, split the opening escape sequence as well as the paste payload and closing marker. The terminal can deliver the opener in fragments. Losing `ESC [` made the remaining `200~` searchable text. The PTY witness selects the filtered item and checks the resulting draft. [Interrupted picker input](../tests/shell.py)
+
+補完候補の絞り込み中にシグナルが届く試験では、ペーストの開始記号も途中で区切る。`ESC [` を読み捨てると、続く `200~` が検索文字列に入った。候補を選んだ後のコマンド行まで確認すると判別できる。
+
+Two blind reviews of the same historical code reached the same score but found different defects outside the answer key. A callback that creates a nameref under a destination's old name and one that retargets an existing nameref reach different writes. Replay both histories and inspect both arrays. Use the same principle for shell redirections by checking the output of a callback and the output of the EXIT trap it installs independently. [Review trial](review-evaluation.md#historical-comparison)
+
+同じ修正前コードの抜き打ち試験では、旧版と更新版の得点は同じでも、採点外で見つけた不具合が異なった。コールバックが元の名前に参照を作る場合と、すでにある参照の向き先を変える場合では、戻ってから書き込む配列が異なる。両方の配列を調べる。リダイレクトも、コールバックの出力と、そこから登録した終了トラップの出力を別々に確かめる。[比較結果](review-evaluation.md#historical-comparison)
 
 R1 JOB-01/JOB-02, R2 BOOT-01 and R3 EXEC-16/JOB-05 describe successive stages of the same limitation. Earlier guards stopped evaluation before the OS stack ran out. Reducing a Rust frame bought more calls, but every nested program still pinned all of its callers on the original thread stack. Follow the complete path from the input reader through the cached or parsed evaluator to the next reader. The shared program executor can now switch to a guarded mapping on the same thread. A small sourced file holds a buffer sized for its bytes during execution. Shell variables, process identity, signal state and Rust destructors follow ordinary function returns. The tests also verify the work performed after each nested call returns. [Nesting contract and measurements](../tests/review_nesting.py)
 

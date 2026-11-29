@@ -431,7 +431,6 @@ impl Session {
                     }
                     if !self.is_associative(base) {
                         self.replace_array(base, Vec::new());
-                        self.refresh_binding_setting(base);
                         continue;
                     }
                 }

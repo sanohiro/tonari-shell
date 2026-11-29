@@ -1,5 +1,19 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="mapfile-callback-types"></a>
+
+## Mapfile callbacks and the directory stack / mapfile のコールバックとディレクトリスタック
+
+With `declare -n r=a`, a `mapfile -t -c1 -C callback r` callback can run `declare -gn r=b`. The first record goes to `b[0]` and the cleared `a` stays empty. If the callback instead runs `unset a; declare -gA a=([key]=keep)` during `mapfile -t -c1 -C callback a <<< row`, Tonari returns 1, reports an indexed-array type error and preserves `a[key]=keep`. GNU Bash 5.3.20 returns 0 and replaces the keyed array with an indexed array containing `row`. Tonari applies the same destination type check on entry and after a callback to protect the newly declared data.
+
+`cd /; pushd -n saved >/dev/null; mapfile -t -O1 DIRSTACK <<< row` updates the directory displayed by `dirs +1` to `row`. An immediate `set` in GNU Bash 5.3.20 still lists `saved` at index 1. Tonari lists the current stack entry `row`. In both shells index zero denotes the current directory and writes beyond existing stack entries have no effect. [Regression witnesses](../tests/review_r3_state.py)
+
+名前参照はコールバックの後に再解決する。コールバックが代入先を連想配列として作り直した場合は、元のキーを保持してステータス 1 を返す。GNU Bash 5.3.20 はこの場合に添字配列へ変換する。`DIRSTACK` 書き込み直後の `set` は Tonari では `dirs` と同じ値を表示する。
+
+An input array can itself control a shell setting. In a directory containing `apple` and `banana`, run `unset GLOBIGNORE; mapfile -t GLOBIGNORE <<< apple; echo *`. Tonari prints `banana`. GNU Bash 5.3.20 stores `apple` at index zero but prints `apple banana`. Clearing the array with `mapfile -t GLOBIGNORE </dev/null` makes Tonari drop its previous filter. The same binding rules apply to bounded input, `read -a` and the presence of the `POSIXLY_CORRECT` and `IGNOREEOF` arrays. Reading an array into `BASH_COMPAT` clears its scalar compatibility level. [State regressions](../tests/review_r3_state.py)
+
+入力で `GLOBIGNORE` の添字0を書き換えた直後から、新しいパターンをファイル名展開に使う。一括・件数指定・`read -a` のいずれでも、空の配列になれば以前のフィルターを解除する。`-O` を明示して空入力を渡すと既存要素は残る。
+
 ## Nested evaluation and active shell settings / 入れ子実行と特殊変数
 
 The operating system's stack limit governs the native stack. Tonari can allocate additional evaluator stacks on the same thread, in guarded 2 MiB segments up to 128 MiB of extra writable address space per active call chain. Physical memory is committed as pages are touched. The shell reports an evaluation error if it reaches this budget or cannot allocate a segment. Actual supported depth depends on the work in each frame. An explicit positive `FUNCNEST` still limits function nesting. Grammar, arithmetic and native regex work retain their own guards.

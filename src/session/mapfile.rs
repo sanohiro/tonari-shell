@@ -3,7 +3,7 @@ use super::read::Input;
 use super::{Session, is_identifier};
 use crate::Flow;
 use std::io::{self, BufRead, Read};
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::RawFd;
 
 pub(crate) struct Options<'a> {
     name: &'a str,
@@ -91,19 +91,25 @@ impl<'a> Options<'a> {
 // Full-array reads can keep their block buffer when only an interrupt or
 // termination can stop the builtin. Both are handled after storing the prefix.
 struct BulkInput<'a> {
-    file: std::fs::File,
+    fd: RawFd,
     signals: Option<&'a crate::traps::Traps>,
 }
 
 impl Read for BulkInput<'_> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        loop {
-            let result = if let Some(traps) = self.signals {
-                crate::traps::wait_readable(self.file.as_raw_fd(), None, Some(traps))
-                    .and_then(|_| self.file.read(out))
+        let mut read = || {
+            if let Some(traps) = self.signals {
+                crate::traps::wait_readable(self.fd, None, Some(traps))?;
+            }
+            let len = unsafe { libc::read(self.fd, out.as_mut_ptr().cast(), out.len()) };
+            if len < 0 {
+                Err(io::Error::last_os_error())
             } else {
-                self.file.read(out)
-            };
+                Ok(len as usize)
+            }
+        };
+        loop {
+            let result = read();
             if let Err(e) = &result
                 && e.kind() == io::ErrorKind::Interrupted
                 && !self.signals.is_some_and(|t| {
@@ -129,11 +135,12 @@ fn read_all(
     if let Some(mut bytes) = here {
         return records(&mut bytes, options, store);
     }
-    let fd = unsafe { BorrowedFd::borrow_raw(options.fd) }.try_clone_to_owned()?;
+    // Bulk reads cannot call back into the shell. The enclosing command owns
+    // the descriptor until this reader returns, including on interruption.
     let mut reader = io::BufReader::with_capacity(
         64 * 1024,
         BulkInput {
-            file: fd.into(),
+            fd: options.fd,
             signals,
         },
     );
@@ -221,6 +228,12 @@ fn records(
     Ok(())
 }
 
+pub(crate) fn can_install_trap(session: &Session, args: &[String]) -> bool {
+    session.traps.observes_commands()
+        || Options::parse(args)
+            .is_ok_and(|opts| opts.callback.is_some() || !session.memory_array_target(opts.name))
+}
+
 #[inline(never)]
 pub(super) fn prepare_memory<'a>(
     session: &Session,
@@ -264,7 +277,7 @@ pub(super) fn run_parsed(
         diagnostic!("{command}: {fd}: invalid file descriptor");
         return Flow::Continue(1);
     }
-    let destination = match session.indexed_receiver(options.name, false) {
+    let mut target = match session.indexed_receiver(options.name, false) {
         Ok(target) => target,
         Err(e) => {
             diagnostic!("{command}: {}: {e}", options.name);
@@ -272,37 +285,55 @@ pub(super) fn run_parsed(
         }
     };
     let here = here
-        .filter(|&(source, _)| source == fd && destination == options.name)
+        .filter(|&(source, _)| source == fd && target == options.name)
         .map(|(_, bytes)| bytes);
-    let options = Options {
-        name: &destination,
-        ..options
-    };
+    let name = target.as_ref();
     let origin = i64::from(options.origin.unwrap_or(0));
-    let integer = session.integer(options.name);
-    let letter_case = session
-        .variables
-        .get(options.name)
-        .and_then(|v| v.letter_case);
+    let live_dirs = session.live_dirstack(name);
+    if live_dirs {
+        session.dynamic.observe_dirstack();
+    }
+    let integer = session.integer(name);
+    let letter_case = session.variables.get(name).and_then(|v| v.letter_case);
     let mut watch = session.interactive || session.traps.active();
     if options.limit == 0 && options.callback.is_none() && !integer && !session.traps.read_handler()
     {
         let signals = watch.then_some(&session.traps);
-        let result = if options.origin.is_some() {
+        let result = if live_dirs {
+            // Only existing saved directories accept an assignment. Consume and
+            // validate every record, including index zero and the unused suffix.
+            let last_slot = session.dir_stack.len() as i64;
+            let mut index = origin;
+            let mut paths = Vec::new();
+            let result = read_all(&options, here, signals, &mut |line| {
+                if (1..=last_slot).contains(&index) {
+                    paths.push(line.to_owned());
+                }
+                index += 1;
+            });
+            for (index, path) in (origin.max(1)..).zip(paths) {
+                session.assign_element(name, index, path);
+            }
+            result
+        } else if options.origin.is_some() {
             let mut var = session
                 .variables
-                .remove(options.name)
-                .or_else(|| session.declared_variable(options.name, false))
+                .remove(name)
+                .or_else(|| session.declared_variable(name, false))
                 .unwrap_or_default();
             var.declared = true;
             var.array_assigned = true;
+            let promoted = var.elements.is_none();
             let elements = var.make_array();
             let mut index = origin;
             let result = read_all(&options, here, signals, &mut |line| {
                 elements.insert(index, session.convert_case(line.to_owned(), letter_case));
                 index += 1;
             });
-            session.variables.insert(options.name.into(), var);
+            session.variables.insert(name.into(), var);
+            if promoted || index != origin {
+                session.refresh_binding_setting(name);
+            }
             result
         } else {
             let mut lines = Records::default();
@@ -313,7 +344,7 @@ pub(super) fn run_parsed(
                     lines.push(line);
                 }
             });
-            session.store_elements(options.name, Elements::Records(lines), false);
+            session.replace_input_elements(name, Elements::Records(lines));
             result
         };
         if watch && session.traps.read_pending() {
@@ -331,25 +362,27 @@ pub(super) fn run_parsed(
         };
     }
     let mut input = Input::new(fd);
-    if options.origin.is_none() {
-        session.replace_array(options.name, Vec::new());
-    } else {
-        if !session.variables.contains_key(options.name)
-            && let Some(inherited) = session.declared_variable(options.name, false)
-        {
-            session.variables.insert(options.name.into(), inherited);
+    if !live_dirs {
+        if options.origin.is_none() {
+            session.replace_array(name, Vec::new());
+        } else {
+            if !session.variables.contains_key(name)
+                && let Some(inherited) = session.declared_variable(name, false)
+            {
+                session.variables.insert(name.into(), inherited);
+            }
+            let var = session.variables.entry(name.into()).or_default();
+            var.declared = true;
+            var.array_assigned = true;
+            if var.elements.is_none() {
+                var.make_array();
+                session.refresh_binding_setting(name);
+            }
         }
-        let var = session.variables.entry(options.name.into()).or_default();
-        if var.elements.is_none() {
-            var.make_array();
-        }
-        var.declared = true;
-        var.array_assigned = true;
     }
     let mut skip = options.skip;
     let mut count = 0u64;
     let mut callback_command = String::new();
-    let mut target = std::borrow::Cow::Borrowed(options.name);
     let mut bytes = Vec::new();
     while options.limit == 0 || count < u64::from(options.limit) {
         bytes.clear();

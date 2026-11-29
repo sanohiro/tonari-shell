@@ -330,6 +330,14 @@ fn deferred_redirects(redirects: &[Redirect<Word>], session: &Session) -> bool {
     })
 }
 
+fn stage_owns_redirects(cmd: &PreparedCommand, session: &Session, final_command: bool) -> bool {
+    final_command
+        && !session.posix
+        && !session.parenthesized_subshell
+        && (session.pipeline_subshell
+            || cmd.environment == external::ChildEnvironment::AsyncCommand)
+}
+
 // A parenthesized pipeline stage is already the subshell Bash exposes.
 fn enter_stage(
     session: &mut Session,
@@ -701,7 +709,7 @@ fn fork_stage(
     // GNU pipeline and asynchronous stages keep them for the terminating action.
     let scoped = (session.posix || !launch.background && input.is_none() && output.is_none())
         && !cmd.redirects.is_empty()
-        && builtin.is_some_and(|b| can_install_trap(b, cmd));
+        && builtin.is_some_and(|b| can_install_trap(b, cmd, session));
     if let Some((dest, fd)) = opened {
         setup.push(Action::Dup(fd.as_raw_fd(), dest, None));
         setup.extend(cmd.redirects.iter().skip(1).map(action));
@@ -1134,11 +1142,10 @@ fn run_ordered(
         session.jobs.forked(false);
         coprocess::after_fork(session);
     }
-    let result = named_fd::with_redirects(
+    let result = named_fd::Scope::command(child_redirects).with_redirects(
         redirects,
         session,
         status,
-        child_redirects,
         &captured,
         |_, flow, _| flow,
         |session| {
