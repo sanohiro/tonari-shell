@@ -77,6 +77,20 @@ impl Table {
         });
     }
 
+    // The editor verifies both paths off the input thread. A relative PATH
+    // component can make the current directory take precedence over a cached hit.
+    pub(crate) fn correction_paths(&self, name: &str) -> Option<Vec<PathBuf>> {
+        let entry = self.enabled.then(|| self.entries.get(name)).flatten()?;
+        Some(
+            entry
+                .current_candidate
+                .iter()
+                .chain(std::iter::once(&entry.path))
+                .cloned()
+                .collect(),
+        )
+    }
+
     pub(super) fn get(&self, name: &str) -> Option<&Path> {
         self.enabled
             .then(|| self.entries.get(name))

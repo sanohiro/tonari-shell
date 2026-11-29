@@ -1,4 +1,6 @@
 mod command_cache;
+mod display;
+pub(crate) use display::{Kind, Origin, Origins};
 
 use crate::pattern::directory::scan;
 use std::fs;
@@ -12,6 +14,8 @@ pub struct Completion {
     pub replacement: String,
     pub end: usize,
     pub choices: Vec<String>,
+    origins: Origins,
+    display_parent: Option<(usize, PathBuf)>,
     quoting: ChoiceQuoting,
     append_space: bool,
     unmarked: Vec<usize>,
@@ -432,6 +436,7 @@ pub(crate) fn dequote(raw: &str) -> std::borrow::Cow<'_, str> {
 }
 
 struct Common {
+    origins: Origins,
     text: String,
     unique: bool,
     unmark_dirs: bool,
@@ -442,6 +447,7 @@ impl Common {
     fn new(text: String) -> Self {
         Self {
             text,
+            origins: Origins::Words,
             unique: true,
             unmark_dirs: false,
             literal_slash: false,
@@ -509,6 +515,13 @@ pub enum Source {
 
 impl Source {
     fn matches(self, prefix: &str, session: &Session, list: bool) -> Option<(Common, Vec<String>)> {
+        let origin = match &self {
+            Self::Directories => Origin::Directory,
+            Self::Files => Origin::Path,
+            Self::Commands => Origin::Command,
+            _ => Origin::Word,
+        };
+        let mut bare_directory = false;
         let words = match self {
             Self::Words(words) => {
                 return Some((
@@ -560,7 +573,8 @@ impl Source {
                 if !list {
                     return Some((common_command(prefix, session)?, Vec::new()));
                 }
-                let mut names = command_names(prefix, session, false);
+                let (mut names, directory) = command_names(prefix, session, false);
+                bare_directory = directory;
                 names.sort_unstable();
                 names.dedup();
                 names
@@ -631,12 +645,18 @@ impl Source {
                 {
                     common.text.pop();
                 }
+                common.origins = Origins::Uniform(origin);
                 return Some((common, choices));
             }
         };
         // These generators return sorted choices. The first and last determine
         // the common prefix of the whole list, including multibyte boundaries.
-        let common = Common::endpoints(words.first()?, words.last()?, words.len() > 1, prefix);
+        let mut common = Common::endpoints(words.first()?, words.last()?, words.len() > 1, prefix);
+        common.origins = if bare_directory {
+            Origins::CommandsWithDirectory(prefix.to_owned())
+        } else {
+            Origins::Uniform(origin)
+        };
         Some((common, words))
     }
 }
@@ -719,6 +739,9 @@ pub fn at(
                 common.unmark_dirs = true;
             } else if common.unique && common.text.ends_with('/') {
                 common.literal_slash = generated.literal_slashes.contains(0);
+            }
+            if let Some(origins) = generated.origins.take() {
+                common.origins = origins;
             }
             let mut completion = context.completion(
                 callback.start,
@@ -814,7 +837,8 @@ fn user_completion(context: &Context<'_>, raw: &str, start: usize) -> Option<Com
             .into_iter()
             .map(|s| format!("~{s}/"))
             .collect();
-        let common = Common::from_names(choices.iter().map(String::as_str), raw)?;
+        let mut common = Common::from_names(choices.iter().map(String::as_str), raw)?;
+        common.origins = Origins::Uniform(Origin::Directory);
         return Some(context.completion(start, common, choices, false, false, 1));
     }
     None
@@ -833,16 +857,28 @@ fn ordinary(
         return None;
     }
     let dirs = matches!(command, Some("cd" | "pushd")) && !files_only;
+    let history = || {
+        let mut kinds = Vec::new();
+        let names = crate::history::arguments::candidates(
+            session,
+            &context.words,
+            context.current,
+            dirs,
+            list.then_some(&mut kinds),
+        );
+        let (mut common, names) = alternatives(names, prefix)?;
+        if list {
+            common.origins = Origins::Ranked(kinds);
+        }
+        Some((common, names))
+    };
     if prefix.is_empty()
         && !files_only
         && context.current > 1
         && context.words[context.current - 1].starts_with('-')
+        && let Some(result) = history()
     {
-        let names =
-            crate::history::arguments::candidates(session, &context.words, context.current, dirs);
-        if !names.is_empty() {
-            return alternatives(names, prefix);
-        }
+        return Some(result);
     }
     let default_source = if files_only {
         Source::Files
@@ -896,15 +932,7 @@ fn ordinary(
             if files_only || first || prefix.is_empty() {
                 return None;
             }
-            alternatives(
-                crate::history::arguments::candidates(
-                    session,
-                    &context.words,
-                    context.current,
-                    dirs,
-                ),
-                prefix,
-            )
+            history()
         })
 }
 
@@ -1001,14 +1029,12 @@ fn expanded_path(
                         }
                     }
                 }
-                return Some(context.completion(
-                    start,
-                    common,
-                    choices,
-                    false,
-                    cursor == line.len(),
-                    offset,
-                ));
+                let mut result =
+                    context.completion(start, common, choices, false, cursor == line.len(), offset);
+                if offset > 0 && list {
+                    result.display_parent = Some((head.len() + 1, parent.into()));
+                }
+                return Some(result);
             }
         }
     }
@@ -1132,6 +1158,8 @@ impl Context<'_> {
             end: self.cursor + consumed,
             replacement,
             choices,
+            origins: common.origins,
+            display_parent: None,
             quoting,
             append_space,
             unmarked,
@@ -1255,7 +1283,7 @@ impl ChoiceQuoting {
     }
 }
 
-type CommandVisitor<'a> = dyn FnMut(&str, Option<(&Path, u8)>) -> ControlFlow<()> + 'a;
+type CommandVisitor<'a> = dyn FnMut(&str, Option<(&Path, u8)>, bool) -> ControlFlow<()> + 'a;
 
 fn visit_commands(
     prefix: &str,
@@ -1299,16 +1327,16 @@ fn visit_commands(
                 .filter(|n| matches(n)),
         )
     {
-        visit(name, None)?;
+        visit(name, None, false)?;
     }
     for &name in builtins
         .iter()
         .filter(|n| matches(n) && !session.disabled_builtins.contains(**n))
     {
-        visit(name, None)?;
+        visit(name, None, false)?;
     }
     if !prefix.is_empty() && Path::new(prefix).is_dir() {
-        visit(prefix, None)?;
+        visit(prefix, None, true)?;
     }
     let editing = crate::editor::preview::active();
     let mut entries = 0usize;
@@ -1340,7 +1368,7 @@ fn visit_commands(
                 && (fold.is_none() || matches(name))
                 && (!ignored.active() || !ignored.contains(&path.join(name)))
             {
-                return visit(name, Some((path, kind)));
+                return visit(name, Some((path, kind)), false);
             }
             ControlFlow::Continue(())
         };
@@ -1380,7 +1408,7 @@ fn executable(
 fn common_command(prefix: &str, session: &Session) -> Option<Common> {
     let mut common: Option<Common> = None;
     let mut candidate = crate::execute::Candidate::new();
-    let _ = visit_commands(prefix, session, true, false, &mut |name, entry| {
+    let _ = visit_commands(prefix, session, true, false, &mut |name, entry, _| {
         if let Some(known) = &mut common {
             // Only a name that could shorten the prefix or change uniqueness
             // needs a filesystem permission check.
@@ -1537,29 +1565,37 @@ pub(crate) fn host_names(prefix: &str, session: &Session) -> Vec<String> {
         .collect()
 }
 
-pub fn command_names(prefix: &str, session: &Session, preserve_duplicates: bool) -> Vec<String> {
+pub fn command_names(
+    prefix: &str,
+    session: &Session,
+    preserve_duplicates: bool,
+) -> (Vec<String>, bool) {
     let mut names = Vec::new();
     if prefix.contains('/') {
         if let Some(dir) = Directory::open(prefix, session) {
             let filter = FileFilter::Commands(crate::execute::IgnoredExecutables::new(session));
             dir.collect(&filter, false, true, &mut names);
         }
-        return names;
+        return (names, false);
     }
     let mut candidate = crate::execute::Candidate::new();
+    let mut exact_directory = false;
+    let mut exact_command = false;
     let _ = visit_commands(
         prefix,
         session,
         false,
         preserve_duplicates,
-        &mut |name, entry| {
+        &mut |name, entry, directory| {
             if executable(&mut candidate, name, entry) {
+                exact_directory |= directory;
+                exact_command |= !directory && name == prefix;
                 names.push(name.to_owned());
             }
             ControlFlow::Continue(())
         },
     );
-    names
+    (names, exact_directory && !exact_command)
 }
 
 // Prefer a transposition over a single inserted, deleted or substituted scalar.
@@ -1977,6 +2013,13 @@ fn abbreviated(
     matches.sort_unstable();
     matches.dedup();
     let (mut common, matches) = alternatives(matches, prefix)?;
+    common.origins = Origins::Uniform(if dirs {
+        Origin::Directory
+    } else if command_path {
+        Origin::Command
+    } else {
+        Origin::Path
+    });
     common.unmark_dirs = session.bindings.unmarked_dirs;
     Some((common, matches))
 }

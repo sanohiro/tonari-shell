@@ -37,13 +37,13 @@ cargo build --release --locked
 sudo ./tools/stage.sh target/release/tonari /usr/local
 ```
 
-実体は `/usr/local/libexec/tonari/bash` に入り、`/usr/local/bin/tonari` はそこへのシンボリックリンクになります。`/etc/shells` に `/usr/local/libexec/tonari/bash` を1行追加してから、ログインシェルを変更します。
+実体は `/usr/local/libexec/tonari/bash` に入り、`/usr/local/bin/tonari` はそこへのシンボリックリンクになります。管理者権限で `/etc/shells` に `/usr/local/libexec/tonari/bash` を1行追加し、自分のアカウントで次を実行します。
 
 ```sh
 /usr/local/libexec/tonari/bash --noprofile --norc -c : && chsh -s /usr/local/libexec/tonari/bash
 ```
 
-ログインし直すと、`$SHELL` の末尾で判定するツールには `bash` と見えます。スクリプトは `BASH_VERSION` も参照できます。いつもの Bash 設定から `nvm.sh` を読み込めば `nvm use` が使えます。GitHub CLI の Bash 用補完を読み込むと、`gh iss` で Tab を押して `gh issue` を補完できます。先頭が `#!/bin/bash` のスクリプトは従来どおりシステムの Bash が実行します。別のシェルで `tonari` と打って起動した場合、`$SHELL` は親の設定を引き継ぎます。ログインシェルを元に戻すには、元のパスを `chsh -s` に指定してログインし直してください。[ツール連携の検証結果](docs/benchmarks.md#tool-hooks)
+ログインし直すと、`$SHELL` の末尾で判定するツールには `bash` と見えます。スクリプトは `BASH_VERSION` も参照できます。いつもの Bash 設定から `nvm.sh` を読み込めば `nvm use` が使えます。GitHub CLI の Bash 用補完を読み込むと、`gh iss` で Tab を押して `gh issue` を補完できます。別のシェルで `tonari` と打って起動した場合、`$SHELL` は親の設定を引き継ぎます。ログインシェルを元に戻すには、元のパスを `chsh -s` に指定してログインし直してください。[ツール連携の検証結果](docs/benchmarks.md#tool-hooks)
 
 ### Bash の設定を引き継ぐ
 
@@ -54,6 +54,40 @@ if [ -n "${BASH_VERSION-}" ] && [ -r "$HOME/.bashrc" ]; then
     . "$HOME/.bashrc"
 fi
 ```
+
+## 自分のユーザーで `#!/usr/bin/env bash` に Tonari を使う
+
+`#!/usr/bin/env bash` は、そのスクリプトが受け取った `PATH` から最初に見つかる `bash` を起動します。ログインシェルを変えずに自分のアカウントで使うには、まず Tonari をホームディレクトリにインストールします。
+
+```sh
+./tools/stage.sh target/release/tonari "$HOME/.local"
+```
+
+次の1行を自分のログイン設定ファイルの末尾に追加します。zsh は `~/.zprofile`、Bash と Tonari は `~/.bash_profile`、`~/.bash_login`、`~/.profile` のうち最初に読み込まれるファイルです。Bash 用の3つがどれもなければ `~/.bash_profile` を作成します。
+
+```sh
+export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"
+```
+
+すでに上の手順で `/usr/local` にインストールした場合は、同じ設定ファイルに `export PATH="/usr/local/libexec/tonari:$PATH"` と書けば使えます。新しいログインセッションで `command -v bash` を実行し、末尾が `/libexec/tonari/bash` なら設定完了です。このセッションとその子プロセスでは、名前で呼び出す `bash` も Tonari になります。`#!/bin/bash` は絶対パスでシステムの Bash を指定します。
+
+ホームディレクトリにインストールした Tonari を CI のビルド1回だけで使う場合は、ジョブに `PATH="$HOME/.local/libexec/tonari:$PATH" ./build.sh` と書けます。
+
+## スクリプトを直接実行する
+
+既存のスクリプトを1回だけ Tonari で動かすには、先頭行を編集せずに次を実行します。ソースからビルドした直後なら `./target/release/tonari ./build.sh` でも試せます。
+
+```sh
+tonari ./build.sh
+```
+
+先頭行に `-e` などのオプションがあれば、`tonari -e ./build.sh` のように渡します。自分のスクリプトを `./build.sh` で毎回 Tonari から起動したい場合は、`tonari` を `PATH` に置き、先頭行を次のように書きます。
+
+```sh
+#!/usr/bin/env tonari
+```
+
+`chmod +x ./build.sh` で実行権限を付けたら、`./build.sh` で起動できます。CI に採用するときは、同じ入力で終了ステータスと成果物が一致することを確かめ、ジョブ全体の所要時間を比べてください。
 
 ## 速度と互換性
 

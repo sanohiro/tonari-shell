@@ -495,6 +495,10 @@ Both distributions gained `run-nquote1`, which exercises quoted and unquoted con
 
 ## Intentional differences / Tonari が採用する動作
 
+In an interactive PTY with a `sample` command and no failure handler, entering `sapmle -- "two words"` yields the original lookup error and status 127 in GNU Bash 5.3.20 and Tonari. Tonari additionally offers `sample -- "two words"` in the next empty editor buffer. Right accepts it for editing, and Enter alone dismisses it. This extension preserves the submitted arguments, history and script behavior. With GNU Readline’s `visible-stats on`, Bash marks executable filenames with `*`; Tonari enables display marks by default and also labels command-name candidates from functions and builtins. Registered literal words retain their original spelling. [PTY witnesses](../tests/shell.py) · [Timing](benchmarks.md#completion-display-correction)
+
+対話入力の `sapmle -- "two words"` に対し、GNU Bash 5.3.20 と Tonari は元の診断と終了値 127 を返す。Tonari は次の空のプロンプトから → で実行可能な `sample` への訂正を取り込める。GNU Readline の `visible-stats on` で実行ファイルに付く `*` を Tonari の一覧では既定で表示し、関数や組み込みのコマンド名にも付ける。どちらの拡張でも実行には利用者の確定操作が必要。
+
 Bash defines the expected syntax and tool-facing behavior for supported scripts. Tonari defines its UTF-8 text contract and can support inputs beyond Bash's capabilities. Record a concrete input, the reference outputs and the reason for a deliberate difference. Test extensions against Tonari's promised result. The matrix marks a verified intentional difference with ◎ and a violated Tonari contract with !. A new reference result is flagged for review. The release gate checks the Tonari result and keeps parity and speed counts specific to comparable behavior. [Shell tests](../tests/shell.py)
 
 Bash 互換の基準は、対応するスクリプトとツールが期待する構文・動作です。Tonari の仕様を壊す Bash の不具合は再現せず、Bash が扱えない入力でも Tonari の仕様で正しく扱えるものはサポートします。意図した差には再現例と採用理由を残します。機能の未実装やバージョン間の仕様差は別途記録します。一覧の ◎ は Tonari の期待値を実測して確認した差、! は Tonari 自身の仕様違反です。参照先が未知の結果を返した場合も再確認できるように記録します。

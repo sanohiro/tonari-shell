@@ -507,6 +507,7 @@ impl Spec {
             _ => return None,
         };
         Some(Generated {
+            origins: None,
             literal_slashes: if matches!(source, complete::Source::LiteralWords { .. }) {
                 complete::LiteralSlashes::All
             } else {
@@ -576,6 +577,7 @@ impl Spec {
         last: u8,
         context: Option<&complete::Context<'_>>,
         callback_target: Option<String>,
+        mut origins: Option<&mut foldhash::HashMap<String, complete::Origin>>,
     ) -> Result<(Vec<String>, bool), crate::expansion::Error> {
         let callback_prefix = if context.is_some() {
             complete::callback_word(prefix)
@@ -592,6 +594,7 @@ impl Spec {
         let mut reload = false;
         let mut words = Vec::new();
         for action in self.actions.iter() {
+            let begin = words.len();
             match action {
                 CompAction::Alias => words.extend(
                     session
@@ -628,7 +631,23 @@ impl Spec {
                 CompAction::Service => words.extend(complete::service_names(prefix)),
                 CompAction::Signal => words.extend(complete::signal_names(prefix)),
                 CompAction::Hostname => words.extend(complete::host_names(prefix, session)),
-                CompAction::Command => words.extend(complete::command_names(prefix, session, true)),
+                CompAction::Command => {
+                    let (names, directory) = complete::command_names(prefix, session, true);
+                    if let Some(map) = origins.as_deref_mut() {
+                        for name in &names {
+                            let kind = if directory && name == prefix {
+                                complete::Origin::Directory
+                            } else if prefix.contains('/') {
+                                complete::Origin::Path
+                            } else {
+                                complete::Origin::Command
+                            };
+                            map.insert(name.clone(), kind);
+                        }
+                    }
+                    words.extend(names);
+                    continue;
+                }
                 CompAction::Directory | CompAction::File => {
                     let files = complete::generated_files(
                         prefix,
@@ -695,13 +714,35 @@ impl Spec {
                     words.extend(names);
                 }
             }
+            if let Some(map) = origins.as_deref_mut() {
+                let kind = match action {
+                    CompAction::Alias
+                    | CompAction::Builtin
+                    | CompAction::Enabled
+                    | CompAction::Function
+                    | CompAction::Command => complete::Origin::Command,
+                    CompAction::File => complete::Origin::Path,
+                    CompAction::Directory => complete::Origin::Directory,
+                    _ => continue,
+                };
+                map.extend(words[begin..].iter().cloned().map(|w| (w, kind)));
+            }
         }
+        let begin = words.len();
         if let Some(glob) = &self.glob {
             words.extend(pattern::pathnames(
                 glob,
                 &session.shopt.glob.for_completion(),
                 &|k| session.get(k),
             ));
+        }
+        if let Some(map) = origins {
+            map.extend(
+                words[begin..]
+                    .iter()
+                    .cloned()
+                    .map(|w| (w, complete::Origin::Path)),
+            );
         }
         if let Some(list) = &self.words {
             list.append_matches(&mut words, prefix, last, session)?;
@@ -953,7 +994,10 @@ fn apply(
 ) -> io::Result<u8> {
     if builtin == CompBuiltin::Compgen {
         let prefix = request.operands.first().map_or("", String::as_str);
-        let mut words = match request.spec.candidates(session, prefix, last, None, None) {
+        let mut words = match request
+            .spec
+            .candidates(session, prefix, last, None, None, None)
+        {
             Ok((words, _)) => words,
             Err(error) => {
                 diagnostic!("compgen: {error}");
@@ -1132,6 +1176,7 @@ pub fn run(name: &str, args: &[String], last: u8, session: &mut Session) -> u8 {
 }
 
 pub struct Generated {
+    pub(crate) origins: Option<complete::Origins>,
     pub unmarked: Vec<usize>,
     pub(crate) literal_slashes: complete::LiteralSlashes,
     pub source: complete::Source,
@@ -1246,14 +1291,26 @@ fn generate_for_tab(
     let mut callback_target = initial.function.is_some().then(|| target.argument());
     let mut original = initial.clone();
     let mut seen = Vec::new();
+    let mut types = foldhash::HashMap::default();
     let (spec, mut words) = loop {
+        types.clear();
         let mut spec = original.clone();
         let scripted = spec.function.is_some()
             || spec.command.is_some()
             || spec.words.as_ref().is_some_and(|w| !w.literal);
         let (words, reload) = crate::editor::preview::with_input(
             !scripted || spec.options.contains(CompOption::Typeahead),
-            || spec.candidates(session, prefix, status, context, callback_target.take()),
+            || {
+                let collect = list && spec.prefix.is_none() && spec.suffix.is_none();
+                spec.candidates(
+                    session,
+                    prefix,
+                    status,
+                    context,
+                    callback_target.take(),
+                    collect.then_some(&mut types),
+                )
+            },
         )
         .unwrap_or_else(|error| {
             diagnostic!("completion: {error}");
@@ -1293,6 +1350,14 @@ fn generate_for_tab(
         if session.bindings.unmarked_dirs || !filenames {
             extra_directories.extend(extra.iter().cloned());
         }
+        if list {
+            types.extend(
+                extra
+                    .iter()
+                    .cloned()
+                    .map(|w| (w, complete::Origin::Directory)),
+            );
+        }
         words.extend(extra);
     }
     if words.is_empty() && allows_default {
@@ -1300,6 +1365,7 @@ fn generate_for_tab(
             return None;
         }
         return Some(Generated {
+            origins: None,
             source: complete::Source::Files,
             unmarked: Vec::new(),
             literal_slashes: complete::LiteralSlashes::Indices(Vec::new()),
@@ -1379,6 +1445,13 @@ fn generate_for_tab(
     let nospace =
         spec.options.contains(CompOption::Nospace) || words.len() == 1 && !unmarked.is_empty();
     Some(Generated {
+        origins: Some(if spec.options.contains(CompOption::Filenames) {
+            complete::Origins::Uniform(complete::Origin::Path)
+        } else if types.is_empty() {
+            complete::Origins::Words
+        } else {
+            complete::Origins::Mixed(Box::new(types))
+        }),
         unmarked,
         literal_slashes: if filenames || !extra_directories.is_empty() {
             complete::LiteralSlashes::Indices(literal_slashes)

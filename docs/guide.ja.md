@@ -17,6 +17,12 @@
 | Ctrl-Space, Alt-W, Ctrl-Y | 範囲の始点を置き、選択範囲をコピーして貼り付けます。Insert で上書きモードを切り替えます。ブラケットペースト対応端末では複数行を貼り付けた後も Enter まで編集できます。 |
 | Alt-← / Alt-→ | 空のプロンプトで、このシェルで訪れたディレクトリを前後に移動します。 |
 
+一覧ではディレクトリに `/`、実行ファイル・組み込みコマンド・関数・エイリアスに `*` が付きます。通常のファイルや Git のブランチなどの候補は元の名前で表示します。表示用の `*` と色は入力行に入りません。ディレクトリ選択時の末尾の `/` は従来どおり `mark-directories` の設定に従います。カラー端末の既定色は macOS の `ls -G`、Linux の GNU `ls --color` に合わせています。配色を変えている場合は `LS_COLORS` の `di`・`ex`・`fi`、または BSD の `LSCOLORS` のディレクトリ色・実行色を使います。`NO_COLOR=1` や `bind 'set colored-stats off'` で色を、`bind 'set visible-stats off'` で追加の印を消せます。
+
+対話中に `gti log -- "a b"` のような単純なコマンドを入力して名前が見つからず、隣り合う2文字の入れ替えで `git` だけが見つかると、次のプロンプトに訂正後の行が薄く表示されます。→ で編集行に取り込み、Enter で実行します。候補が見えているだけなら Enter は空行です。文字入力や履歴操作で候補を消せます。`TONARI_COMMAND_CORRECTION=0` で無効にできます。
+
+`command_not_found_handle` を定義しているときは、その関数が処理します。Pay Respects の標準設定でも同様です。Tonari の候補と Pay Respects の手動コマンド `f` を併用する場合は、`~/.bashrc` で `eval "$(pay-respects bash --alias --nocnf)"` を使えます。標準設定から切り替えるときは既存の初期化行を置き換えて、新しいシェルを開きます。[Pay Respects の設定](https://github.com/iffse/pay-respects#how-to-pay-respects)
+
 既定では、`$XDG_STATE_HOME/tonari` または `~/.local/state/tonari` に保存した履歴をセッション間で共有します。`HISTFILE` に別のファイル名を指定すると、独立したプレーンテキストの履歴を使います。
 
 ### Starship

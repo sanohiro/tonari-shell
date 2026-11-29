@@ -425,7 +425,7 @@ impl IgnoredExecutables {
     }
 }
 
-pub(super) fn executable(path: &Path) -> bool {
+pub(crate) fn executable(path: &Path) -> bool {
     check_executable(path).unwrap_or(false)
 }
 
@@ -493,7 +493,7 @@ fn executable_mode(path: &CStr, mode: libc::mode_t) -> bool {
             == 0
 }
 
-fn check_executable(path: &Path) -> std::io::Result<bool> {
+pub(crate) fn check_executable(path: &Path) -> std::io::Result<bool> {
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
         return Ok(false);
     };

@@ -516,6 +516,7 @@ pub struct Session {
     pub loop_depth: u32,
     pub parent_loop_in_subshell: bool,
     pub editor_kill: crate::editor::KillRing,
+    pub(crate) command_watch: Option<crate::editor::correction::Watch>,
     pub editor_queue: std::collections::VecDeque<u8>,
     pub editor_discard_paste: Option<u8>,
     pub bindings: crate::editor::bindings::Bindings,

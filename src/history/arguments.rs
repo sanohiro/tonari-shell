@@ -68,6 +68,7 @@ pub(crate) fn candidates(
     words: &[String],
     current: usize,
     dirs: bool,
+    mut origins: Option<&mut Vec<crate::complete::Origin>>,
 ) -> Vec<String> {
     let prefix = &words[current];
     let command = &words[0];
@@ -193,8 +194,17 @@ pub(crate) fn candidates(
                         value.push('/');
                     }
                     let order = scores.len();
-                    let (count, _, last_row) =
-                        scores.entry(value).or_insert((0usize, order, usize::MAX));
+                    let origin = if is_dir == Some(true) {
+                        crate::complete::Origin::Directory
+                    } else if rank < 4 {
+                        crate::complete::Origin::Path
+                    } else {
+                        crate::complete::Origin::Word
+                    };
+                    let (count, _, last_row, _) =
+                        scores
+                            .entry(value)
+                            .or_insert((0usize, order, usize::MAX, origin));
                     if *last_row != i {
                         *count += occurrences;
                         *last_row = i;
@@ -204,6 +214,14 @@ pub(crate) fn candidates(
         }
     }
     let mut ranked: Vec<_> = scores.into_iter().collect();
-    ranked.sort_unstable_by_key(|(_, (count, order, _))| (std::cmp::Reverse(*count), *order));
-    ranked.into_iter().map(|(word, _)| word).collect()
+    ranked.sort_unstable_by_key(|(_, (count, order, _, _))| (std::cmp::Reverse(*count), *order));
+    ranked
+        .into_iter()
+        .map(|(word, (_, _, _, origin))| {
+            if let Some(rows) = &mut origins {
+                rows.push(origin);
+            }
+            word
+        })
+        .collect()
 }

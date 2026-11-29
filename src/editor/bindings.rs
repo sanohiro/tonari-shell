@@ -268,6 +268,8 @@ pub(crate) struct Bindings {
     prefer_vi: Option<bool>,
     pub(super) blink_matching_paren: bool,
     pub(super) disable_completion: bool,
+    pub(super) hide_stats: bool,
+    pub(super) no_colored_stats: bool,
     pub(crate) ignore_case: bool,
     pub(crate) map_case: bool,
     pub(crate) hide_dotfiles: bool,
@@ -520,7 +522,6 @@ fn readline_setting(name: &str) -> bool {
         "bind-tty-special-chars"
             | "byte-oriented"
             | "colored-completion-prefix"
-            | "colored-stats"
             | "convert-meta"
             | "echo-control-characters"
             | "enable-active-region"
@@ -545,7 +546,6 @@ fn readline_setting(name: &str) -> bool {
             | "show-all-if-unmodified"
             | "show-mode-in-prompt"
             | "skip-completed-text"
-            | "visible-stats"
             | "bell-style"
             | "completion-display-width"
             | "completion-prefix-display-length"
@@ -583,6 +583,8 @@ boolean_settings! {
     "match-hidden-files" => hide_dotfiles, true;
     "mark-directories" => unmarked_dirs, true;
     "mark-symlinked-directories" => mark_symlinked_dirs, false;
+    "visible-stats" => hide_stats, true;
+    "colored-stats" => no_colored_stats, true;
     "disable-completion" => disable_completion, false;
     "blink-matching-paren" => blink_matching_paren, false;
 }

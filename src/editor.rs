@@ -2,6 +2,8 @@ pub(crate) mod bindings;
 mod editing;
 mod input;
 pub(crate) use input::RESIZED;
+pub(crate) mod correction;
+mod listing;
 mod picker;
 pub(crate) mod preview;
 mod recall;
@@ -174,14 +176,23 @@ impl PromptFrame {
 }
 
 impl Screen {
-    fn list_choices(&mut self, prompt: &str, text: &str, choices: &[String]) -> io::Result<()> {
+    fn list_choices(
+        &mut self,
+        prompt: &str,
+        text: &str,
+        result: &complete::Completion,
+        session: &Session,
+    ) -> io::Result<()> {
         self.frame(prompt, text, text.len(), "");
         self.output.push_str("\r\n");
-        for (i, choice) in choices.iter().enumerate() {
+        let styles = listing::Styles::new(session);
+        for i in 0..result.choices.len() {
             if i != 0 {
                 self.output.push_str("  ");
             }
-            push_visible(&mut self.output, choice);
+            styles
+                .row(result, i, || result.kind(i, session))
+                .draw(&mut self.output, usize::MAX);
         }
         self.output.push_str("\r\n");
         io::stderr().write_all(self.output.as_bytes())?;
@@ -603,7 +614,7 @@ impl KillRing {
 }
 
 pub enum Start<'a> {
-    Command(String),
+    Command(String, Option<correction::Watch>),
     Read { initial: &'a str, files_only: bool },
 }
 
@@ -818,12 +829,12 @@ pub fn line(
     let mut edit = EditorState::default();
     let mut mark = 0usize;
     let mut screen = Screen::new(terminal_size);
-    let (mut text, read) = match start {
-        Start::Command(initial) => (initial, None),
+    let (mut text, read, mut watch) = match start {
+        Start::Command(initial, watch) => (initial, None, watch),
         Start::Read {
             initial,
             files_only,
-        } => (initial.to_owned(), Some(files_only)),
+        } => (initial.to_owned(), Some(files_only), None),
     };
     let mut cursor = text.len();
     let mut vi = vi::State::default();
@@ -831,6 +842,7 @@ pub fn line(
     let mut search: Option<ReverseSearch> = None;
     let mut search_prompt = String::new();
     let mut last_tab = false;
+    let mut correction = None::<String>;
     let mut blink = false;
     let mut replaying = false;
     let mut view = View::Unread;
@@ -838,11 +850,14 @@ pub fn line(
         history.prepare_search(session, &|| poll_readable(0, 0));
     }
     'editing: loop {
-        if session.traps.read_pending()
-            && let Some(outcome) = read_trap(&mut term, session, status, &mut screen, &mut recall)?
-        {
-            session.editor_queue = std::mem::take(&mut keys.queued);
-            return Ok(outcome);
+        if session.traps.read_pending() {
+            correction = None;
+            watch = None;
+            if let Some(outcome) = read_trap(&mut term, session, status, &mut screen, &mut recall)?
+            {
+                session.editor_queue = std::mem::take(&mut keys.queued);
+                return Ok(outcome);
+            }
         }
         if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
             screen.resize();
@@ -861,7 +876,9 @@ pub fn line(
             && search.is_none()
             && cursor == text.len()
             && !text.is_empty();
-        let hint = if show_hint {
+        let hint = if let Some(ref line) = correction {
+            line.as_str()
+        } else if show_hint {
             history
                 .suggestion(
                     session.history.as_deref(),
@@ -896,6 +913,10 @@ pub fn line(
                                     text: &text,
                                     cursor,
                                 };
+                                if session.traps.read_pending() {
+                                    correction = None;
+                                    watch = None;
+                                }
                                 match read_interrupted(
                                     &mut term,
                                     session,
@@ -950,6 +971,19 @@ pub fn line(
             cursor = text.len();
             screen.draw(visible_prompt, &text, cursor, "")?;
         }
+        if let Some(probe) = watch.take()
+            && text.is_empty()
+            && !keys.input_pending()
+            && session
+                .scalar_setting("TONARI_COMMAND_CORRECTION")
+                .as_deref()
+                != Some("0")
+        {
+            correction = probe.suggestion(session, || keys.input_pending());
+            if correction.is_some() {
+                continue;
+            }
+        }
         if show_hint {
             let input_ready = || keys.input_pending();
             // After showing a recalled command, let the terminal paint it or send
@@ -978,7 +1012,12 @@ pub fn line(
             crate::wait_for_job_notice(&mut session.jobs, |jobs| {
                 screen.draw("", "", 0, "")?;
                 jobs.report_changes(session.posix);
-                screen.draw(visible_prompt, &text, cursor, "")
+                screen.draw(
+                    visible_prompt,
+                    &text,
+                    cursor,
+                    correction.as_deref().unwrap_or(""),
+                )
             })?;
         }
         if session.editor_discard_paste.is_some() {
@@ -997,6 +1036,7 @@ pub fn line(
         };
         // Ordinary committed text can bypass key-sequence and editing-action dispatch.
         if search.is_none() && unbound_text(first, session) {
+            correction = None;
             edit.killing = false;
             edit.yank = None;
             edit.last_argument = None;
@@ -1024,6 +1064,13 @@ pub fn line(
                 continue;
             })
         };
+        if let Some(line) = correction.take()
+            && right_arrow
+            && matches!(binding, Binding::Edit(Action::Forward))
+        {
+            edit.undo.insert(&mut text, &mut cursor, &line);
+            continue;
+        }
         let action = match binding {
             Binding::Removed if first == 27 && search.is_some() => Action::End,
             Binding::Removed => {
@@ -1467,7 +1514,7 @@ pub fn line(
                 cursor = p;
             }
             Action::BackWord => cursor = word_start(&text, cursor),
-            Action::ForwardWord if cursor == text.len() && screen.had_hint => {
+            Action::ForwardWord if !text.is_empty() && cursor == text.len() && screen.had_hint => {
                 if let Some(line) = history.displayed(session.history_lines())
                     && line.starts_with(&text)
                 {
@@ -1544,7 +1591,7 @@ pub fn line(
                         let mut filter = String::new();
                         let mut selected_row = 0;
                         let selected = read_key!(picker::choose(
-                            &result.choices,
+                            &result,
                             &mut keys,
                             &mut screen,
                             session,
@@ -1559,7 +1606,7 @@ pub fn line(
                             cursor = result.start + word.len();
                         }
                     } else if was_tab && result.choices.len() > 1 {
-                        screen.list_choices(prompt, &text, &result.choices)?;
+                        screen.list_choices(prompt, &text, &result, session)?;
                     } else {
                         edit.undo.replace(
                             &mut text,
