@@ -13,12 +13,11 @@ struct Variables<'a> {
     shell: &'a mut Session,
     capture: bool,
     has_target: bool,
-    private: Option<Box<Session>>,
 }
 
 impl Variables<'_> {
     fn read(&self) -> &Session {
-        self.private.as_deref().unwrap_or(self.shell)
+        self.shell
     }
 
     fn assign_output(
@@ -47,12 +46,7 @@ impl Variables<'_> {
     }
 
     fn write(&mut self) -> &mut Session {
-        if self.capture {
-            self.private
-                .get_or_insert_with(|| Box::new(self.shell.clone()))
-        } else {
-            self.shell
-        }
+        self.shell
     }
 }
 
@@ -138,7 +132,6 @@ pub(crate) fn execute(
         shell: session,
         capture: capture.is_some(),
         has_target: target.is_some(),
-        private: None,
     };
     if let Some(name) = target
         && format == "%s"
