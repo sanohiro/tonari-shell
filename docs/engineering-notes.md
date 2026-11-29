@@ -2,7 +2,7 @@
 
 ## Recurring findings across audit rounds / 複数回の監査で残った原因
 
-Earlier guards stopped evaluation before the OS stack ran out. Reducing a Rust frame bought more calls, but every nested program still pinned all of its callers on the original thread stack. Follow the complete path from the input reader through the cached or parsed evaluator to the next reader. The shared program executor can now switch to a guarded mapping on the same thread. A small sourced file holds a buffer sized for its bytes during execution. Shell variables, process identity, signal state and Rust destructors follow ordinary function returns. The tests also verify the work performed after each nested call returns. [Nesting contract and measurements](../tests/review_nesting.py)
+R1 JOB-01/JOB-02, R2 BOOT-01 and R3 EXEC-16/JOB-05 describe successive stages of the same limitation. Earlier guards stopped evaluation before the OS stack ran out. Reducing a Rust frame bought more calls, but every nested program still pinned all of its callers on the original thread stack. Follow the complete path from the input reader through the cached or parsed evaluator to the next reader. The shared program executor can now switch to a guarded mapping on the same thread. A small sourced file holds a buffer sized for its bytes during execution. Shell variables, process identity, signal state and Rust destructors follow ordinary function returns. The tests also verify the work performed after each nested call returns. [Nesting contract and measurements](../tests/review_nesting.py)
 
 これまでのガードは異常終了を防いだが、関数のフレームを小さくしても、すべての呼び出しを元の OS スタックに積む構造は残っていた。今回、解析済みの関数・文字列の eval・ファイル入力が合流する実行器で、必要時だけ同じスレッドの別のスタック領域を使う。戻る途中の加算、ローカル変数、位置引数、子シェルの PID、外部コマンドの終了までを検査する。
 

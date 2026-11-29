@@ -6,6 +6,8 @@ The operating system's stack limit governs the native stack. Tonari can allocate
 
 OS のスタック上限は元のスタックに適用される。深いシェル実行には、同じスレッド上で必要な分だけ保護ページ付きの領域を追加する。追加領域は最大 128 MiB で、確保できない場合は評価エラーを返す。`FUNCNEST` に指定した上限は引き続き有効。関数、eval、source の混在と、各呼び出しから戻った後の結果は回帰試験で検証する。[Nesting checks](../tests/review_nesting.py)
 
+When `GLOBIGNORE` is a nameref, the next glob uses its current target text. An unchanged value preserves an explicit `dotglob` selection. With `pat=src; declare -n GLOBIGNORE=pat; pat=lib`, GNU Bash 5.3.20 continues filtering `src`. Tonari filters `lib`. Adding only the readonly or export attribute preserves the user's option selection. 名前参照の参照先を直接書き換えてもファイル展開に反映する。属性だけを変更したときは手動で選んだ `dotglob` を維持する。
+
 When the last `GLOBIGNORE` element is removed through a nameref, Tonari stops filtering the matching filenames and restores the normal dotfile rule. GNU Bash 5.3.20 can report that the element is absent while still hiding the previously ignored file. 同じ変数を名前参照から更新しても、実際のファイル名展開には現在の有効値を反映する。[State tests](../tests/review_r3_state.py)
 
 If redefining a readonly function triggers an ERR trap, Tonari reports the failing definition in `BASH_COMMAND` and its physical source line in `LINENO`. GNU Bash 5.3.20 can report the command from the preceding pipeline. ERR トラップで障害を起こした定義とその行を確認できるようにする。[Definition regression](../tests/shell.py)

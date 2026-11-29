@@ -100,10 +100,17 @@ rc=$?; IFS= read -ru7 next; printf '%s %s %s\\n' "$rc" "$?" "$next" """
             ("mixed", MIXED, [16, 32, 64]), ("shallow source", REPEATED, [1000]),
             ("shallow local", LOCAL, [2000]),
         ]
+        repeated = {}
+        for name, script in (("eval", EVAL), ("function", FUNCTION), ("source", SOURCE)):
+            loop = 'for ((trial=0;trial<32;++trial)); do\n' + script + '\ndone'
+            repeated[loop] = script
+            jobs.append((name + " x32", loop, [64]))
         for name, script, sizes in jobs:
             for n in sizes:
                 samples = [[] for _ in shells]
-                expected = "" if script == ":" else expectation(script, n)
+                expected = "" if script == ":" else expectation(repeated.get(script, script), n)
+                if script in repeated:
+                    expected *= 32
                 for r in range(1 + args.runs):
                     for offset in range(len(shells)):
                         index = (r + offset) % len(shells)

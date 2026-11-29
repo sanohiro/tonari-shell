@@ -221,11 +221,14 @@ def main():
             b".config main.h main.o", b".config main.c main.h", b"main.c main.h main.o",
             b"shopt -u dotglob", b".config main.c main.h main.o",
         ]), live_filter
-        for shell in (current, bash):
-            sample = "RANDOM=42; declare -n GLOBIGNORE=RANDOM; "
-            direct = execute(shell, sample + 'echo "$RANDOM"')
-            extra = execute(shell, sample + 'x=plain; printf %s "$x" >/dev/null; echo "$RANDOM"')
-            assert (extra.returncode, extra.stdout) == (0, direct.stdout) and direct.stdout.strip().isdigit()
+        for target in ("RANDOM", "a[RANDOM%2]", "a[i%2]", "a[r%2]", "nested"):
+            sample = ("RANDOM=42; a=(foo bar); i=RANDOM; declare -n r=i; "
+                      f"declare -n nested='a[r%2]'; declare -n GLOBIGNORE='{target}'; ")
+            for shell in (current, bash):
+                direct = execute(shell, sample + 'echo "$RANDOM $RANDOM"')
+                extra = execute(shell, sample + 'x=plain; :; :; printf %s * >/dev/null; echo "$RANDOM $RANDOM"')
+                assert direct.returncode == extra.returncode == 0, (target, direct, extra)
+                assert extra.stdout == direct.stdout and direct.stdout.split()[0].isdigit(), (target, direct, extra)
         for shell in (current, bash):
             for fd in (0, 7):
                 probe = execute(shell, f"read -u{fd} bad-name {fd}<&-")

@@ -11,8 +11,17 @@ struct Random {
     initialized: bool,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Observation {
+    #[default]
+    Normal,
+    Passive,
+    Volatile,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Dynamic {
+    observation: Cell<Observation>,
     seconds: Cell<Option<i64>>,
     pub(super) seconds_read: Cell<bool>,
     random: Cell<Random>,
@@ -23,6 +32,30 @@ pub(super) struct Dynamic {
     text: std::cell::RefCell<Vec<(&'static str, String)>>,
     pub(super) groups_read: Cell<bool>,
     pub(super) stack_read: Cell<bool>,
+}
+
+impl Dynamic {
+    // A derived setting can follow ordinary bindings without performing an
+    // extra script-visible read of a random value, clock or listing snapshot.
+    pub(super) fn passive_lookup<T>(&self, read: impl FnOnce() -> T) -> Option<T> {
+        let prior = self.observation.replace(Observation::Passive);
+        let value = read();
+        (self.observation.replace(prior) == Observation::Passive).then_some(value)
+    }
+
+    pub(super) fn withhold_volatile(&self) -> bool {
+        if self.observation.get() == Observation::Normal {
+            return false;
+        }
+        self.observation.set(Observation::Volatile);
+        true
+    }
+
+    pub(super) fn observe_dirstack(&self) {
+        if !self.withhold_volatile() {
+            self.stack_read.set(true);
+        }
+    }
 }
 
 fn number_slot(name: &str) -> Option<usize> {
@@ -135,6 +168,9 @@ impl Session {
     }
 
     pub(super) fn dynamic_number(&self, name: &str) -> Option<i64> {
+        if self.dynamic.withhold_volatile() {
+            return None;
+        }
         let value = match name {
             "SECONDS" => {
                 self.dynamic.seconds_read.set(true);

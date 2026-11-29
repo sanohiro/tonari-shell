@@ -87,7 +87,6 @@ enum BindingSetting {
 #[derive(Clone)]
 struct ReferencedGlobIgnore {
     value: Option<String>,
-    sampled: Option<String>,
 }
 
 impl BindingSetting {
@@ -124,8 +123,7 @@ impl BindingSetting {
         if let Self::GlobIgnore = self
             && session.is_nameref(name)
         {
-            let sampled = session.sampled_globignore_target();
-            session.referenced_globignore = Some(Box::new(ReferencedGlobIgnore { value, sampled }));
+            session.referenced_globignore = Some(Box::new(ReferencedGlobIgnore { value }));
         }
     }
 
@@ -1116,6 +1114,9 @@ impl Session {
     }
 
     fn inherited_value(&self, name: &str) -> Option<String> {
+        if Self::listed_dynamic_text(name) && self.dynamic.withhold_volatile() {
+            return None;
+        }
         match name {
             "BASH_EXECUTION_STRING" if self.execution_string.is_some() => {
                 self.execution_string.as_deref().cloned()
@@ -1374,28 +1375,14 @@ impl Session {
 
     #[cold]
     fn observe_globignore_reference(&mut self, previous: &mut ReferencedGlobIgnore) {
-        let sampled = self.sampled_globignore_target();
-        // Reading RANDOM advances its generator. Keep the sample taken on
-        // binding rather than consuming a value for each shell word.
-        if sampled.is_some() && previous.sampled == sampled {
-            return;
-        }
-        let value = self.get("GLOBIGNORE");
-        if value != previous.value {
+        // Subscripts can reach a dynamic value through other arithmetic
+        // variables or a nameref. Preserve the last explicit sample in that case.
+        if let Some(value) = self.dynamic.passive_lookup(|| self.get("GLOBIGNORE"))
+            && value != previous.value
+        {
             self.shopt.glob.set_ignore(value.as_deref());
             previous.value = value;
         }
-        previous.sampled = sampled;
-    }
-
-    fn sampled_globignore_target(&self) -> Option<String> {
-        let target = self.reference_name("GLOBIGNORE").ok()?;
-        (dynamic::is_dynamic(&target)
-            && self
-                .variables
-                .get(target.as_ref())
-                .is_none_or(|v| v.dynamic))
-        .then(|| target.into_owned())
     }
 
     pub(crate) fn assign_value(&mut self, name: &str, mut value: Cow<'_, str>) {

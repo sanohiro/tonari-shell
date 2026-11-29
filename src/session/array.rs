@@ -242,6 +242,9 @@ impl Session {
     }
 
     fn group_ids(&self) -> &'static [String] {
+        if self.dynamic.withhold_volatile() {
+            return &[];
+        }
         self.dynamic.groups_read.set(true);
         static GROUPS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
         GROUPS.get_or_init(|| {
@@ -371,7 +374,7 @@ impl Session {
     }
 
     fn debug_frames(&self) -> impl DoubleEndedIterator<Item = &Vec<String>> {
-        if self.function_depth == 0 {
+        if !self.dynamic.withhold_volatile() && self.function_depth == 0 {
             self.debug_base
                 .get_or_init(|| self.positional.as_slice().to_vec());
         }
@@ -384,7 +387,7 @@ impl Session {
             return (0..len as i64).collect();
         }
         if self.live_dirstack(name) {
-            self.dynamic.stack_read.set(true);
+            self.dynamic.observe_dirstack();
             return (0..=self.dir_stack.len() as i64).collect();
         }
         if let Some(v) = self.variables.get(name) {
@@ -423,7 +426,7 @@ impl Session {
                 .map(u8::to_string);
         }
         if self.live_dirstack(name) {
-            self.dynamic.stack_read.set(true);
+            self.dynamic.observe_dirstack();
             return self.stack_entry(index.try_into().ok()?);
         }
         if let Some(v) = self.variables.get(name) {
@@ -550,7 +553,7 @@ impl Session {
 
     pub(crate) fn stored_array_len(&self, name: &str) -> Option<usize> {
         if self.live_dirstack(name) {
-            self.dynamic.stack_read.set(true);
+            self.dynamic.observe_dirstack();
             return Some(self.dir_stack.len() + 1);
         }
         if self.active_groups(name) && !self.variables.contains_key(name) {
