@@ -1,5 +1,28 @@
 # Startup and execution / 起動と実行性能
 
+<a id="shared-expansion-and-input"></a>
+
+## Shared expansion and interactive input / 展開処理の共有と対話入力
+
+November 30, 2026. Native Apple M1. The merge base was `bf35be6` (PR #65). Both executables were built with `tools/build-release.sh`, including fresh profile training for each source tree. The whole file went from 2,031,712 to 1,965,632 bytes; Mach-O `__TEXT,__text` went from 1,831,008 to 1,769,304. Earlier builds from another training run can differ in text and padding.
+
+| Operation, median ms | #65 | Candidate | GNU Bash 5.3.20 |
+|---|---:|---:|---:|
+| Register seven distinct completion actions with one repeat, 2,000 times | 1.504 | 1.252 | 6.847 |
+| Join scalar parts in a function, 10,000 times | 9.435 | 9.410 | 32.785 |
+| Join array, positional and default expansions, 10,000 times | 16.949 | 17.260 | 58.504 |
+| Evaluate a defined alias, 10,000 times | 8.662 | 8.600 | 31.232 |
+| Clean exec to first interactive prompt | 3.436 | 3.333 | 8.573 |
+| Configured exec to first interactive prompt | 3.633 | 3.518 | 8.959 |
+
+Scripts used 25 interleaved trials after shell readiness and checked the full output. Prompt measurements used 35 fresh launches. In a separate 35-trial parser comparison, 600 nested commands without aliases took 5.865 and 5.796 ms before and after sharing the alias loop, and the corresponding alias workload took 5.261 and 5.270 ms. The standing native distribution benchmark includes the scalar, array and completion fixtures. [Script cases](../tools/bench_scripts.py) · [Distribution benchmark](../tools/ci/size-performance.sh)
+
+M1 で配布用プロファイルを新旧それぞれ作り直した。ファイル全体は 66,080 バイト、機械語は 61,704 バイト減った。スクリプトは起動済みシェルで25回、最初のプロンプトは35回測定した。単語展開・エイリアスの速度はケースごとに確認でき、補完登録が短縮した。
+
+An editor experiment flushed a frame after the first Unicode scalar. On M1 over 73 interleaved trials, inserting one emoji inside the line changed the median from 65.8 to 57.9 µs, but committing a whole 👩‍💻 changed it from 61.2 to 69.1 µs. A 16-scalar IME commit also took longer (95.1 to 100.2 µs). The shipping editor retains burst handling. The PTY regression checks the suffix after overwriting one grapheme. [Editor measurements](../tools/ci/whole-editor.py) · [Regression tests](../tests/shell.py)
+
+最初の Unicode スカラー値で表示を更新する試作は、単独の絵文字では中央値が短くなる一方、👩‍💻 全体や日本語 IME の確定が遅くなったため見送った。上書き後に後続の文字列が保存されることを PTY 試験に追加した。
+
 ## Post-64 history, prefix expansion and editor measurements / 履歴・一時代入・編集の計測
 
 November 30, 2026. Native Apple M1, arm64 Darwin, shipping release builds and GNU Bash 5.3.20. Each shell opened the same script, signalled readiness, then read a start byte. The driver checks stdout, stderr, exit status and the history entry or caller state for each sample. It rotates the shell order, discards one warmup and reports elapsed milliseconds. Reproduce with `python3 tools/ci/post64.py BASE CANDIDATE BASH --runs 11`. [Driver](../tools/ci/post64.py)

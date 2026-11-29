@@ -1,5 +1,15 @@
 # Engineering notes / 開発知見
 
+## Sharing alias and word expansion / エイリアスと単語展開のコード共有
+
+A native arm64 link map and the disassembly of `Reader::compound` showed the alias token replacement loop at several parser positions. Keeping the empty-alias check at each entry and sharing the loop preserves the cheap miss. For word expansion, inspect both the rendering loop and the copy-on-write clone generated for shared parts. For completions, Bash uses different orders for generating candidates and for printing `complete -p`. Check both orders, including repeated flags. [Native measurements](benchmarks.md#shared-expansion-and-input)
+
+arm64 のリンクマップと `Reader::compound` の逆アセンブルで、同じエイリアス展開ループが複数箇所に生成されていた。各入口にはエイリアスが空のときの判定を残し、展開本体を共有した。単語展開では、描画・連結のループに加え、共有中の単語部品を書き換えるときの複製処理も機械語で確認する。補完アクションには候補を生成する順序と `complete -p` の表示順序がある。重複指定を含む入力で両方を検証する。
+
+In overwrite mode a terminal can deliver one grapheme as several Unicode scalars in one write. Overwriting `A` in `ABCD` with 👩‍💻 or decomposed が must retain `BCD`. An early frame after the first scalar can hide a second replacement or make a completed IME commit take longer. Check the final buffer and caret as well as the first visible frame. [PTY regression](../tests/shell.py)
+
+上書きモードでは、端末から一度に届いた複数の Unicode スカラー値が一つの書記素を表すことがある。`ABCD` の先頭に 👩‍💻 や分解形の「が」を入力しても、後ろの `BCD` は残る。最初の文字を早く表示できても、確定文字列の表示が遅れたり、後続の文字を余計に上書きしたりする場合がある。画面の最初の変化に加え、確定後のバッファとカーソルも検証する。
+
 ## Post-64 source audit / PR #64 後の全ソース監査
 
 The ledger identifies each tracked path at `3bc070c`, the source or data that was examined, and the limits of the evidence. For the editor fixes, a PTY test submits the next command and checks its actual output. For job display, each PID now obtains its command label from the parsed stage, preserving a quoted pipe and an escaped final ampersand. For prefix arithmetic, subsequent RHS operands and shell functions see the same indexed value. Check its absence in an actual child environment, then check the caller's value and attributes after success or an expansion error. [File ledger](source-audit-64.tsv) · [Regression tests](../tests/shell.py)
