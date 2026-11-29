@@ -95,6 +95,8 @@ Both counted calendar conversions in the historical process. At 16/32/64 rows th
 
 **Findings outside the key.** The previous-skill reviewer also found `mapfile -O` updating a detached directory stack. The revised-skill reviewer found a final redirected callback sending its new EXIT trap's output to the builtin's file. The coordinator confirmed both and the pre-existing nameref case against `38b7192` and Bash. A callback changing the target to an associative array is a separate compatibility decision. The current shell protects that array from an indexed write. Reopening a shared descriptor after callbacks can reread bytes in both shells. Those counts alone do not establish a safe optimization. The closed-stdin/here-string and negative history count controls agreed with Bash.
 
+The independent follow-up checked two sibling routes. With a named descriptor in a terminating GNU-mode pipeline stage, the stage owns stdout until its EXIT trap completes. With a final foreground builtin, the callback writes through the command's redirection and its EXIT trap writes to the restored stdout. The regression checks both output streams and the files. A separate control filled `GLOBIGNORE[0]` via full and bounded reads and inspected the next glob. Tonari now applies its effective-binding rule to both. Bash 5.3.20 can still filter a filename after `mapfile` has emptied the filter array. In the separate blocked-read control both shells kept the original receiver after a signal trap retargeted a nameref. [Redirection tests](../tests/review_r3_runtime.py) · [Array state tests](../tests/review_r3_state.py)
+
 | Reviewer | Elapsed | Input tokens (cached included) | Cached input | Output tokens |
 | --- | ---: | ---: | ---: | ---: |
 | Previous skill | 253 s | 1,119,488 | 1,071,872 | 7,033 |
@@ -103,3 +105,5 @@ Both counted calendar conversions in the historical process. At 16/32/64 rows th
 Both scored **2 full, 1 partial**. No promoted historical correctness finding was refuted on its witness. Each reviewer found an additional current defect the other missed. A single pair cannot establish a higher discovery rate or lower cost. The totals cover the two reviewers. Billing amounts were unavailable.
 
 **日本語の結果**　同じ修正前コードを使った比較で、旧版・更新版ともに完全一致2件、部分一致1件でした。両者が見逃したのは、コールバックが書き込み先の名前をいったん削除し、その名前に新しい参照を作る場合です。一方、すでにある名前参照の向き先を変える別の入力から、現行版の書き込み先の誤りを見つけました。採点外では、旧版がディレクトリスタックの不整合、更新版が終了トラップの出力先の誤りを発見しました。この1組では検出率向上は判定できません。[日本語の運用手順](review.ja.md)
+
+追加レビューでは、名前付き FD を伴うパイプで終了トラップが書き込む先と、一括読み込み後の `GLOBIGNORE` が実際のファイル名展開に反映されるかも調べました。どちらも直後の終了値だけでは見えなかった不整合です。
