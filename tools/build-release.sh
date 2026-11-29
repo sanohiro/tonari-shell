@@ -21,17 +21,21 @@ if [ "${CARGO_ENCODED_RUSTFLAGS+x}" = x ]; then
     unset RUSTFLAGS
 fi
 run_cargo() {
-    if [ "${CARGO_ENCODED_RUSTFLAGS+x}" = x ]; then
+    if [ "${CARGO_ENCODED_RUSTFLAGS+x}" = x ] || [ -n "${profile:-}" ]; then
         separator=$(printf '\037')
         for flag in $RUSTFLAGS; do
             CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$separator}$flag"
         done
+        if [ -n "${profile:-}" ]; then
+            CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$separator}-Cprofile-use=$profile"
+        fi
         export CARGO_ENCODED_RUSTFLAGS
     fi
     cargo "$@"
 }
 
 distribution=yes
+profile=
 training=no
 use_pgo=no
 if [ "${1-}" = --host-toolchain ]; then
@@ -101,7 +105,7 @@ fi
 # Use the same native flags and Cargo options for the trainer and release.
 # Each trainer and its counters are private to this invocation.
 if [ "$use_pgo" = yes ] && [ "$training" = no ]; then
-    profile_work=$(mktemp -d /tmp/tonari-pgo.XXXXXXXX)
+    profile_work=$(mktemp -d "${TMPDIR:-/tmp}/tonari-pgo.XXXXXXXX")
     trap 'rm -rf "$profile_work"' EXIT
     trap 'exit 1' HUP INT TERM
     merged=$profile_work/workload.profdata
@@ -113,9 +117,8 @@ if [ "$use_pgo" = yes ] && [ "$training" = no ]; then
             echo "Install the distribution build components: $install" >&2
             exit 1
         fi
-        trainer=$(CARGO_TARGET_DIR="$profile_work/build" \
-            sh tools/build-release.sh --pgo-trainer "$@")
-        sh tools/pgo-workload.sh "$trainer" "$profile_work"
+        CARGO_TARGET_DIR="$profile_work/build" sh tools/build-release.sh --pgo-trainer "$@" >&2
+        sh tools/pgo-workload.sh "$profile_work/build/$target/release/tonari" "$profile_work"
         "$profiler" merge -o "$merged" "$profile_work"/*.profraw
     fi
     # Preserve exactly the profile used for this binary. A new training run
@@ -134,10 +137,6 @@ if [ "$use_pgo" = yes ] && [ "$training" = no ]; then
         mv -f "$temp_profile" "$profile"
     fi
     echo "Using release profile $profile" >&2
-    # Cargo splits RUSTFLAGS at spaces. Use the identical private copy for
-    # this invocation if the target directory contains whitespace.
-    case "$profile" in *[[:space:]]*) profile=$merged ;; esac
-    RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Cprofile-use=$profile"
 fi
 case "$host" in
     aarch64-apple-darwin)
