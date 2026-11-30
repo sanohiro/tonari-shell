@@ -18,6 +18,8 @@ The arrow and newline series used 11 sessions per program after two warmups. At 
 
 A follow-up marks the inserted region using its byte offset and converts it to a character index for a shell binding. Pasting 32 bytes at the end of a 1 MiB line measured 0.169 → 0.137 ms median in 15 rotated trials. The pre-fix executable that left a stale mark took 0.133 ms and Bash took 12.588 ms. Consecutive puts across separate vi commands reuse an adjacent undo range. An 11-run repeat of the 2,048-put test measured 2.079 → 0.135 ms before a 64 KiB suffix (Bash 57.012 ms).
 
+The full suite exposed a test synchronization error after a bound shell command. The driver now waits for the replacement edit buffer to be drawn before sending control keys, and for the next prompt after submission.
+
 **Controls.** Comparing the feature baseline `4057ac9` and the merged interactive changes `0202752` on this M1 gave the following medians. Native release build flags and workloads differ from the packaged-size CI.
 
 | Route reached by the PTY | Baseline | Merged | Bash |

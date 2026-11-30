@@ -8406,6 +8406,11 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 self.read_until(fd, b"\x1b[?2004h")
                 self.assertEqual((self.cwd / "result").read_text(), "abcbc")
 
+    def read_edit_prompt(self, fd, marker):
+        output = self.read_until(fd, marker)
+        if PROMPT not in output.partition(marker)[2]:
+            self.read_until(fd, PROMPT)
+
     def test_paste_yank_region_and_ring_selection(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         copy = b"\x1bw"
@@ -8414,7 +8419,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         for shell in self.shells_for(5):
             fd = self.terminal_session(editing=True, shell=shell)
             os.write(fd, b"""save(){ printf '<%s>' "$@" > result; echo edit''OK; }; bind '"\\ew": copy-region-as-kill'; echo rea''dy\r""")
-            self.read_until(fd, b"ready\r\n")
+            self.read_edit_prompt(fd, b"ready\r\n")
             for keys, expected in [
                 (b"save " + b"\x1b[200~" + "日本".encode() + b"\x1b[201~" + copy + b"\x05 " + yank, "<日本><日本>"),
                 (b"save alpha\x17" + yank + copy + b"\x05 " + yank, "<alpha><alpha>"),
@@ -8425,14 +8430,14 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             ]:
                 with self.subTest(shell=shell, keys=keys):
                     os.write(fd, keys + b"\r")
-                    self.read_until(fd, b"editOK\r\n")
+                    self.read_edit_prompt(fd, b"editOK\r\n")
                     self.assertEqual((self.cwd / "result").read_text(), expected)
-            os.write(fd, b"""cap(){ printf '%s' "$READLINE_MARK" >mark; echo mark''OK; }; bind -x '"\\C-x!":cap'; echo rea''dy\r""")
-            self.read_until(fd, b"ready\r\n")
+            os.write(fd, b"""cap(){ printf '%s' "$READLINE_MARK" >mark; READLINE_LINE=': set''tled'; READLINE_POINT=9; READLINE_MARK=9; }; bind -x '"\\C-x!":cap'; echo rea''dy\r""")
+            self.read_edit_prompt(fd, b"ready\r\n")
             os.write(fd, b"""bind '"\\em": set-mark'; echo rea''dy\r""")
-            self.read_until(fd, b"ready\r\n")
+            self.read_edit_prompt(fd, b"ready\r\n")
             os.write(fd, "foo 雪a".encode() + b"\x1bm\x01" + "本".encode() + b"\x18!")
-            self.read_until(fd, b"markOK\r\n")
+            self.read_until(fd, b": settled")
             self.assertEqual((self.cwd / "mark").read_text(), "6")
             os.write(fd, b"\x05\x15")
             for typed in ((b"WXYZ",), (b"W", b"X", b"Y", b"Z")):
@@ -8441,11 +8446,11 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                     os.write(fd, packet)
                     self.read_until(fd, packet[-1:])
                 os.write(fd, b"\x18\x18@\r")
-                self.read_until(fd, b"editOK\r\n")
+                self.read_edit_prompt(fd, b"editOK\r\n")
                 self.assertEqual((self.cwd / "result").read_text(), "<WXYZ@A雪b>")
             for edit, expected in [(b"\x1b[200~\x1b[201~", "6"), (b"\x0b", "6"), (b"\x17", "5")]:
                 os.write(fd, "save 雪".encode() + edit + b"\x18!")
-                self.read_until(fd, b"markOK\r\n")
+                self.read_until(fd, b": settled")
                 self.assertEqual((self.cwd / "mark").read_text(), expected)
                 os.write(fd, b"\x15")
 
@@ -8453,7 +8458,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         for shell in self.shells_for(5):
             fd = self.terminal_session(editing=True, shell=shell)
             os.write(fd, b"""set -o vi; bind 'set keyseq-timeout 20'; save(){ printf '<%s>' "$@" >result; echo edit''OK; }; echo rea''dy\r""")
-            self.read_until(fd, b"ready\r\n")
+            self.read_edit_prompt(fd, b"ready\r\n")
             for word, op, expected in [
                 (b"alpha", b"2p", b"<alphaalphaalpha>"), (b"alpha", b"2P", b"<alphalphaalphaa>"),
                 (b"alpha", b"2pu", b"<alphaalpha>"), (b"A", b"2pu", b"<A>"),
@@ -8465,38 +8470,38 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                     os.write(fd, b"save " + word + b"\x1b")
                     time.sleep(.06)
                     os.write(fd, b"0wy$$" + op + b"\r")
-                    self.read_until(fd, b"editOK\r\n")
+                    self.read_edit_prompt(fd, b"editOK\r\n")
                     self.assertEqual((self.cwd / "result").read_bytes(), expected)
 
             for initial in (b"\x1b[200~hello\x1b[201~", b"\x19"):
                 os.write(fd, b"save A\x1b")
                 time.sleep(.06)
                 os.write(fd, b"0wy$$\r")
-                self.read_until(fd, b"editOK\r\n")
+                self.read_edit_prompt(fd, b"editOK\r\n")
                 os.write(fd, b"save " + initial + b"\x1b")
                 time.sleep(.06)
                 os.write(fd, b"pu\r")
-                self.read_until(fd, b"editOK\r\n")
+                self.read_edit_prompt(fd, b"editOK\r\n")
                 self.assertEqual((self.cwd / "result").read_bytes(), b"<A>" if initial == b"\x19" else b"<hello>")
 
             for keys, expected in [(b"xx", b"<b>"), (b"dwdw", b"<de>")]:
                 fresh = self.terminal_session(editing=True, shell=shell)
                 os.write(fresh, b"""set -o vi; bind 'set keyseq-timeout 20'; save(){ printf '<%s>' "$@" >result; echo edit''OK; }; echo rea''dy\r""")
-                self.read_until(fresh, b"ready\r\n")
+                self.read_edit_prompt(fresh, b"ready\r\n")
                 os.write(fresh, b"save abc de ghi\x1b")
                 time.sleep(.06)
                 os.write(fresh, b"0w" + keys + b"\r")
-                self.read_until(fresh, b"editOK\r\n")
+                self.read_edit_prompt(fresh, b"editOK\r\n")
                 os.write(fresh, b"set -o emacs; echo mod''eOK\r")
-                self.read_until(fresh, b"modeOK\r\n")
+                self.read_edit_prompt(fresh, b"modeOK\r\n")
                 os.write(fresh, b"save \x19\x1by\r")
-                self.read_until(fresh, b"editOK\r\n")
+                self.read_edit_prompt(fresh, b"editOK\r\n")
                 self.assertEqual((self.cwd / "result").read_bytes(), expected)
             for motion in (b"l", b"w"):
                 os.write(fd, b"save aa bb cc\x1b")
                 time.sleep(.06)
                 os.write(fd, b"0wd1000001" + motion + b"\r")
-                self.read_until(fd, b"editOK\r\n")
+                self.read_edit_prompt(fd, b"editOK\r\n")
                 expected = (b"<a><bb><cc>" if shell == BASH and bash_version() >= (5, 3) and motion == b"w"
                             else b"<aa><bb><cc>")
                 self.assertEqual((self.cwd / "result").read_bytes(), expected)
