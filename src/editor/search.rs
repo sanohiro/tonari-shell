@@ -149,9 +149,9 @@ impl ReverseSearch {
     pub(super) fn change_direction(&mut self, forward: bool, session: &Session, displayed: &str) {
         if self.local.is_none() {
             let anchor = forward.then_some((self.query.as_str(), self.index, displayed));
-            if let Some((start, rows)) = History::directional_rows(session, anchor) {
-                self.journal_start = start;
-                self.journal_rows = Some(rows);
+            if let Some(snapshot) = History::directional_rows(session, anchor, 0) {
+                self.journal_start = snapshot.start;
+                self.journal_rows = Some(snapshot.rows);
             }
         } else if self.journal_start != 0 && !forward {
             self.expand_journal(session);
@@ -160,7 +160,7 @@ impl ReverseSearch {
             .journal_rows
             .as_deref()
             .unwrap_or_else(|| session.history_lines());
-        let lines = &lines[..lines.len() - self.appended];
+        let lines = &lines[..lines.len().saturating_sub(self.appended)];
         self.appended = 0;
         let position = self
             .local
@@ -200,16 +200,20 @@ impl ReverseSearch {
     }
 
     fn expand_journal(&mut self, session: &Session) {
-        let rows = History::directional_rows(session, None).map(|(_, rows)| rows);
+        let snapshot = History::directional_rows(session, None, self.journal_start);
         if self.journal_start != 0
             && let (Some(old), Some(full), Some(search)) =
-                (&self.journal_rows, &rows, &mut self.local)
+                (&self.journal_rows, &snapshot, &mut self.local)
         {
             // The same selected occurrence is now indexed from the beginning.
             // Locate the old tail using its byte length/order when newer rows
             // may have arrived during the search.
-            let prefix = full.len().saturating_sub(old.len());
-            if full.get(prefix..) == Some(old.as_slice()) {
+            let prefix = full.preceding;
+            if full
+                .rows
+                .get(prefix..)
+                .is_some_and(|rows| rows.starts_with(old))
+            {
                 search.start += prefix;
                 search.selected = search.selected.map(|i| i + prefix);
             } else {
@@ -217,7 +221,7 @@ impl ReverseSearch {
             }
         }
         self.journal_start = 0;
-        self.journal_rows = rows;
+        self.journal_rows = snapshot.map(|s| s.rows);
     }
 
     fn find(

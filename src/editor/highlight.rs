@@ -2,7 +2,7 @@
 // must never expand a word, run a callback, or read from the filesystem.
 use super::{Position, draw_text};
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::GraphemeCursor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Style {
@@ -91,17 +91,20 @@ impl Highlight {
         }
         // Changing SGR in the middle of a grapheme can split the terminal cell.
         if !self.spans.is_empty() && !text.is_ascii() {
-            let mut edges = text
-                .grapheme_indices(true)
-                .map(|(i, _)| i)
-                .chain([text.len()])
-                .peekable();
+            let mut aligned = 0;
             for (range, _) in &mut self.spans {
                 for edge in [&mut range.start, &mut range.end] {
-                    while edges.peek().is_some_and(|i| i < edge) {
-                        edges.next();
+                    if *edge > aligned {
+                        let mut cursor = GraphemeCursor::new(*edge, text.len(), true);
+                        // The complete draft is available for lookbehind. Long
+                        // runs of plain text between style changes need no visit.
+                        aligned = if cursor.is_boundary(text, 0).unwrap() {
+                            *edge
+                        } else {
+                            cursor.next_boundary(text, 0).unwrap().unwrap_or(text.len())
+                        };
                     }
-                    *edge = *edges.peek().unwrap();
+                    *edge = aligned;
                 }
             }
         }

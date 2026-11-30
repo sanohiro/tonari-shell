@@ -35,7 +35,7 @@ def sample(shell, case, n, home):
         if case == "nosort Tab":
             rc += f"complete -o nosort -W '{' '.join(names)}' save\n"
         else:
-            rc += f"pool=({' '.join(names)}); g() {{ COMPREPLY=(\"\u0024{{pool[@]}}\"); }}; complete -o filenames -F g save\n"
+            rc += f"pool=({' '.join(names)}); g() {{ COMPREPLY=(\"${{pool[@]}}\"); }}; complete -o filenames -F g save\n"
     elif case.startswith("filter"):
         word, query = ("東京旅行の資料", "京都") if case == "filter Japanese" else ("資料" * 28, "資料" * 14 + "葉")
         names = [f"q{i:06d}{word}" for i in range(n)] + ["entry-" + query]

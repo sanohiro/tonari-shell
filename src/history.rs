@@ -94,6 +94,12 @@ impl PrefixHint {
     }
 }
 
+pub(crate) struct DirectionalRows {
+    pub start: u64,
+    pub preceding: usize,
+    pub rows: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct History {
     journal_cursor: Option<(window::Stamp, String, usize, usize)>,
@@ -1492,7 +1498,8 @@ impl History {
     pub(crate) fn directional_rows(
         session: &Session,
         anchor: Option<(&str, usize, &str)>,
-    ) -> Option<(u64, Vec<String>)> {
+        prior_start: u64,
+    ) -> Option<DirectionalRows> {
         let (mut file, meta) = open_journal(&recall_file(session)?).ok()?;
         let length = complete_journal_end(&file, meta.len(), || false).ok()?;
         let id = (meta.dev(), meta.ino());
@@ -1533,11 +1540,15 @@ impl History {
         let start = position;
         file.seek(SeekFrom::Start(start)).ok()?;
         let mut rows = Vec::new();
+        let mut preceding = 0;
         let mut record = Vec::new();
         let mut input = BufReader::new(file.take(length - start));
         loop {
             while imports.last().is_some_and(|(i, _)| *i <= position) {
                 rows.push(imports.pop().unwrap().1.clone());
+            }
+            if position == prior_start {
+                preceding = rows.len();
             }
             record.clear();
             let n = input.read_until(b'\n', &mut record).ok()?;
@@ -1554,7 +1565,11 @@ impl History {
                 rows.push(line);
             }
         }
-        Some((start, rows))
+        Some(DirectionalRows {
+            start,
+            preceding,
+            rows,
+        })
     }
 
     pub fn find_command(
