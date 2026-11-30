@@ -1,5 +1,15 @@
 # Engineering notes / 開発知見
 
+## 2026-11-30 · Package installation and editable completions / パッケージ配布と補完の確定
+
+The Homebrew tarball and Debian packages stage the same layout as the user install: one executable at `libexec/tonari/bash` and a `bin/tonari` symlink. The Debian amd64 build uses generic x86-64 for machines without AVX2. The package CI compares the installed executable to its build input, runs shell arithmetic and exercises an older x86 CPU model. A Debian 13 arm64 fixture installed 0.1.0 and upgraded to 0.1.1 from a signed multi-version archive. Pages deploys the signed index for the latest publication using the artifact from its producing run attempt. [Release workflow](../.github/workflows/packages.yml) · [Maintainer instructions](publishing.md)
+
+Homebrew と apt はソースから導入した場合と同じ配置で実行ファイルを1個だけ入れる。amd64 の Debian パッケージでは AVX2 を要求しない。署名済み apt リポジトリからの更新は Debian 13 arm64 のテスト用2版で確認した。CI ではインストール後のバイト列と動作を確かめ、公開済みの版を使って tap と apt の索引を作る。
+
+The first Tab page stays visible during background jobs. Right respects the shell's argument boundaries, including a literal ideographic space in a filename; for a programmable completion that requests shell syntax via `-o noquote`, explicit Tab handles that syntax. Verify with `python3 tests/shell.py target/release/tonari -k first_tab_page_is_visible -k inline_noquote -k lookup_completes_each -k unicode_spaces`. [Symlink and quoted-input measurements](benchmarks.md#first-release-completion)
+
+バックグラウンドジョブの通知待ちでも最初の Tab 候補を表示する。全角スペースを含むファイル名は1引数のまま扱う。`complete -o noquote` がシェル構文を挿入する場合は明示的な Tab で確定する。`command -v` と `command -V` では2個目以降の名前もコマンドとして補完する。
+
 ## 2026-11-30 · Selecting visible completions and recalling arguments / 表示済みの候補と履歴の引数
 
 A Bash callback can return different candidates for the first Tab and the second. Down selects the first visible candidate from the existing result. If the native generator kept only the first page, additional names must retain the displayed variable prefix and the visible rows must keep their positions. On a macOS arm64 PTY, creating `d/file00` after the first Tab still let Enter select the previously visible `$LONG_DIRECTORY/file01`. Token recall uses the whole word at the cursor inside the current substitution and retains its shell spelling. Right accepts ordinary static and filename suggestions with their separator. For a variable suggestion the editor checks the directory value on acceptance; displaying the name alone requires no value lookup. Verify with `python3 tests/shell.py target/release/tonari -k test_down_ -k history_token_search -k token_recall_inside -k accepted_completion_uses -k inline_variable_and_registered`. [Native PTY measurements](benchmarks.md#completion-navigation)

@@ -1,5 +1,26 @@
 # Startup and execution / 起動と実行性能
 
+<a id="first-release-completion"></a>
+
+## 2026-11-30 · First release completion checks / 初回リリースの補完検証
+
+Apple M1, macOS 27.2.1, host `cargo build --release --locked`, warm APFS. Values are median / p95 milliseconds from input through the visible result, with 3 warmups and 15 interleaved trials per executable. Each trial checked the final argument. Bash 5.3.20 used Readline's show-all-if-ambiguous setting.
+
+| Input and visible result | Before review (`6a4ef06`) | After review (`f2dc01d`) | Bash 5.3.20 |
+|---|---:|---:|---:|
+| First Tab to eighth visible filename, 6,000 symlinks | 19.513 / 19.727 | 2.809 / 2.875 | 55.991 / 56.459 |
+| Paste to inline hint after 1,200 literal hashes | 20.264 / 21.553 | 0.540 / 0.569 | — |
+| Paste to inline hint after a quoted parenthesis and 1,200 quoted hashes | 26.668 / 27.512 | 0.563 / 0.607 | — |
+
+A bounded first page only needs the type of symlinks that can reach that page, unless the generator filters by type. The idle hint checks command and quote boundaries in one traversal of the command scopes. Bash has no idle filename suggestion in this configuration. The host executable grew from 2,660,416 to 2,660,448 bytes and links libSystem and libiconv. Native CI measures shipping binaries separately.
+
+```sh
+python3 tools/bench_picker.py --first-page --symlinks --files 6000 --runs 15 --bash /path/to/bash53 /path/to/before/tonari /path/to/after/tonari
+python3 tools/bench_completion_keys.py --hashes 1200 --runs 15 /path/to/before/tonari /path/to/after/tonari
+```
+
+同じ M1 上で修正前後と Bash を交互に起動し、最初の8候補が描画されるまで、または貼り付け後に薄い候補が見えるまでを計った。各試行で確定後の引数も確認した。型で絞らない一覧では表示圏外のリンク先の照会を省き、コメント判定は引用やコマンド置換の範囲を使って同じ入力の読み直しを避ける。
+
 <a id="completion-navigation"></a>
 
 ## 2026-11-30 · Selecting a candidate and recalling an argument / 候補の選択と履歴の引数
