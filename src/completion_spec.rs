@@ -215,29 +215,29 @@ impl WordList {
         ifs: &str,
         keep_order: bool,
         waiting: &impl Fn() -> bool,
-    ) -> Option<String> {
+    ) -> Result<Option<String>, ()> {
         // A single field can exceed the entire interactive budget before the
         // iterator yields it. Explicit Tab can still handle arbitrary lists.
         if self.source.len() > 256 * 1024 {
-            return None;
+            return Err(());
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(4);
         let mut best = None;
         for (i, word) in self.literal_matches("", ifs).enumerate() {
             if i.is_multiple_of(128) && (waiting() || std::time::Instant::now() >= deadline) {
-                return None;
+                return Err(());
             }
             if word.len() <= 4096 && word.starts_with(prefix) && !word.chars().any(char::is_control)
             {
                 if keep_order || word == prefix {
-                    return Some(word.to_owned());
+                    return Ok(Some(word.to_owned()));
                 }
                 if best.is_none_or(|old| word < old) {
                     best = Some(word);
                 }
             }
         }
-        best.map(str::to_owned)
+        Ok(best.map(str::to_owned))
     }
 
     // Search selective prefixes directly in declaration order. A hit is a
@@ -666,7 +666,8 @@ impl Spec {
                 CompAction::Signal => words.extend(complete::signal_names(prefix)),
                 CompAction::Hostname => words.extend(complete::host_names(prefix, session)),
                 CompAction::Command => {
-                    let (names, directory) = complete::command_names(prefix, session, true, false);
+                    let (names, directory) =
+                        complete::command_names(prefix, session, true, Default::default());
                     if let Some(map) = origins.as_deref_mut() {
                         for name in &names {
                             let kind = if directory && name == prefix {
@@ -1226,8 +1227,35 @@ impl Registry {
         &self,
         command: Option<&str>,
         prefix: &str,
+        session: &Session,
     ) -> Result<Option<Generated>, ()> {
-        let Some((_, spec)) = self.lookup(command, prefix) else {
+        if self.specs.is_empty() {
+            return Ok(None);
+        }
+        let mut entry = self.lookup(command, prefix);
+        if entry.is_none()
+            && session.shopt.progcomp_alias
+            && let Some(mut name) = command
+        {
+            let mut seen = BTreeSet::new();
+            while let Some(alias) = session.aliases.get(name) {
+                if seen.len() >= 32 || !seen.insert(name) {
+                    return Err(());
+                }
+                name = alias.split_whitespace().next().ok_or(())?;
+                if !name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "/._-+".contains(c))
+                {
+                    return Err(());
+                }
+                entry = self.lookup(Some(name), prefix);
+                if entry.is_some() {
+                    break;
+                }
+            }
+        }
+        let Some((_, spec)) = entry else {
             return Ok(None);
         };
         if let Some(native) = spec.native_generator() {

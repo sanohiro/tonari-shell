@@ -1,5 +1,6 @@
 pub(crate) mod bindings;
 mod editing;
+mod history_hint;
 mod input;
 pub(crate) use input::RESIZED;
 pub(crate) mod correction;
@@ -631,7 +632,7 @@ struct LineView<'a> {
 #[derive(Default)]
 struct EditorState {
     undo: Undo,
-    history_check: editing::HistoryCheck,
+    history_check: history_hint::HistoryCheck,
     scratch: String,
     overwrite: bool,
     killing: bool,
@@ -1004,24 +1005,11 @@ pub fn line(
                 && !(recall.on_match(session.history_lines().len())
                     && (!keys.queued.is_empty() || poll_readable(0, 1)))
                 && history.ensure(session, &mut view, false, &input_ready)
+                && let Some(hint) =
+                    edit.history_check
+                        .select(history, session, &mut view, &text, &input_ready)
             {
-                let hint = match history
-                    .suggestion(session.history.as_deref(), &text, true, || !input_ready())
-                {
-                    Some(hint) => Some(hint),
-                    None => history.older_suggestion(session, &mut view, &text, &input_ready),
-                };
-                if let Some(hint) = hint
-                    && edit.history_check.allows(
-                        &text,
-                        hint,
-                        session,
-                        missing.as_deref(),
-                        &input_ready,
-                    )
-                {
-                    screen.draw(visible_prompt, &text, cursor, hint)?;
-                }
+                screen.draw(visible_prompt, &text, cursor, hint)?;
             }
         }
         let continuation = remaining_inline.take();
@@ -1167,6 +1155,7 @@ pub fn line(
                 edit.killing = false;
                 edit.yank = None;
                 recall = recall::Recall::new(session.history_lines().len());
+                edit.history_check = Default::default();
                 if let crate::Flow::Exit(_) = flow {
                     session.editor_queue = std::mem::take(&mut keys.queued);
                     return Ok(Input::Control(flow));
@@ -1201,7 +1190,6 @@ pub fn line(
         if action != Action::Insert {
             edit.undo.boundary();
         }
-        let history_position = recall.position();
         let history_navigation = matches!(
             action,
             Action::Up
@@ -1255,6 +1243,7 @@ pub fn line(
             session.load_initial_history();
             recall = recall::Recall::new(session.history_lines().len());
         }
+        let history_position = recall.position();
         if action == Action::ViRepeatSearch {
             recall.search(
                 session.history_lines(),
@@ -1748,6 +1737,13 @@ pub fn line(
             Action::Forward if cursor == text.len() => {
                 if let Some(suffix) = &inline_hint {
                     if screen.had_hint {
+                        edit.undo.insert(&mut text, &mut cursor, suffix);
+                    }
+                } else if screen.had_hint && read.is_none() && search.is_none() {
+                    if let Some(suffix) = history
+                        .displayed(session.history_lines())
+                        .and_then(|line| line.strip_prefix(&text))
+                    {
                         edit.undo.insert(&mut text, &mut cursor, suffix);
                     }
                 } else if read.is_none() && search.is_none() {

@@ -6,7 +6,14 @@ use super::{
 pub(super) fn vertical_cursor(text: &str, cursor: usize, up: bool) -> Option<usize> {
     use unicode_width::UnicodeWidthStr;
     let line = text[..cursor].rfind('\n').map_or(0, |i| i + 1);
-    let col = text[line..cursor].width();
+    let width = |s: &str| {
+        if s.starts_with(char::is_control) {
+            2
+        } else {
+            s.width()
+        }
+    };
+    let col: usize = text[line..cursor].graphemes(true).map(width).sum();
     let (start, end) = if up {
         let end = line.checked_sub(1)?;
         (text[..end].rfind('\n').map_or(0, |i| i + 1), end)
@@ -21,7 +28,7 @@ pub(super) fn vertical_cursor(text: &str, cursor: usize, up: bool) -> Option<usi
     let mut cells = 0;
     use unicode_segmentation::UnicodeSegmentation;
     for grapheme in text[start..end].graphemes(true) {
-        cells += grapheme.width();
+        cells += width(grapheme);
         if cells > col {
             break;
         }
@@ -66,112 +73,6 @@ pub(super) fn edit_and_execute(
             diagnostic!("{editor}: {e}");
             Input::Cancel
         }
-    }
-}
-
-#[derive(Default)]
-pub(super) struct HistoryCheck {
-    last: Option<(String, bool)>,
-}
-
-impl HistoryCheck {
-    // Most history rows are free text. Only a known failed lookup or a simple
-    // file-consuming command needs verification before it is painted.
-    pub(super) fn cached(&self, text: &str, suffix: &str, missing: Option<&str>) -> Option<bool> {
-        if suffix.is_empty() {
-            return Some(true);
-        }
-        let split = text.find([' ', '\t']);
-        let possible = |cmd: &str| {
-            split.map_or_else(
-                || {
-                    cmd.strip_prefix(text).is_some_and(|end| {
-                        suffix
-                            .strip_prefix(end)
-                            .is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', '\t']))
-                    })
-                },
-                |i| &text[..i] == cmd,
-            )
-        };
-        if !["cd", "pushd", "cat", "ls", "less"]
-            .into_iter()
-            .any(possible)
-            && !missing.is_some_and(possible)
-        {
-            return Some(true);
-        }
-        self.last
-            .as_ref()
-            .and_then(|(line, ok)| (line.strip_prefix(text) == Some(suffix)).then_some(*ok))
-    }
-
-    pub(super) fn allows(
-        &mut self,
-        text: &str,
-        suffix: &str,
-        session: &Session,
-        missing: Option<&str>,
-        waiting: &impl Fn() -> bool,
-    ) -> bool {
-        if let Some(ok) = self.cached(text, suffix, missing) {
-            return ok;
-        }
-        if text.len().saturating_add(suffix.len()) > 4096 {
-            return true;
-        }
-        let line = format!("{text}{suffix}");
-        let command = line.split([' ', '\t']).next().unwrap_or("");
-        let retry = Some(command) == missing
-            && !(session.functions.contains_key(command)
-                || session.reads_aliases() && session.aliases.get(command).is_some()
-                || crate::execute::builtin_names().contains(&command)
-                    && !session.disabled_builtins.contains(command));
-        let Some((operand, search)) = session.passive_lookup(|| {
-            (
-                crate::complete::inline::required_path(&line, session),
-                retry.then(|| session.search_path(&[]).into_owned()),
-            )
-        }) else {
-            return false;
-        };
-        let checked = if operand.is_none() && search.is_none() {
-            Some(true)
-        } else {
-            let command = command.to_owned();
-            thread_local! { static WORKER: super::probe::Worker = Default::default(); }
-            WORKER.with(|worker| {
-                worker.run(
-                    std::time::Instant::now() + std::time::Duration::from_millis(20),
-                    waiting,
-                    move |stop| {
-                        if let Some(path) = search {
-                            for dir in crate::execute::search_directories(&path) {
-                                if stop() {
-                                    return None;
-                                }
-                                if crate::execute::executable(&dir.join(&command)) {
-                                    return Some(true);
-                                }
-                            }
-                            return Some(false);
-                        }
-                        let (path, directory) = operand?;
-                        Some(match path.metadata() {
-                            Ok(meta) => !directory || meta.is_dir(),
-                            Err(error) => !matches!(
-                                error.kind(),
-                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                            ),
-                        })
-                    },
-                )
-            })
-        };
-        if let Some(ok) = checked {
-            self.last = Some((line, ok));
-        }
-        checked.unwrap_or(false)
     }
 }
 
@@ -247,16 +148,10 @@ impl EditorState {
         if text.is_empty() {
             return;
         }
-        let missing = history.last_missing.clone();
         history.ensure(session, view, false, &|| false);
-        let suffix = match history.suggestion(session.history.as_deref(), text, true, || true) {
-            Some(s) => Some(s),
-            None => history.older_suggestion(session, view, text, &|| false),
-        };
-        if let Some(suffix) = suffix
-            && self
-                .history_check
-                .allows(text, suffix, session, missing.as_deref(), &|| false)
+        if let Some(suffix) = self
+            .history_check
+            .select(history, session, view, text, &|| false)
         {
             self.undo.insert(text, cursor, suffix);
         }

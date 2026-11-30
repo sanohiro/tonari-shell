@@ -1688,6 +1688,50 @@ impl History {
         }
     }
 
+    // A recent matching command may refer to a deleted input. Look behind it
+    // in the in-memory local and shared history before falling back to a filename.
+    pub(crate) fn earlier_usable_hint(
+        &mut self,
+        local: &[String],
+        prefix: &str,
+        mut eligible: impl FnMut(&str) -> bool,
+        waiting: &impl Fn() -> bool,
+    ) {
+        let (end, shared_end) = match self.displayed {
+            Some(Hint::Local(i)) => (i.min(local.len()), self.shared.ends.len()),
+            Some(Hint::Shared(i)) => (0, i),
+            _ => {
+                self.displayed = None;
+                return;
+            }
+        };
+        let rejected = self.displayed(local).unwrap_or_default();
+        let locals = (0..end).rev().map(|i| (Hint::Local(i), local[i].as_str()));
+        let shared = (0..shared_end)
+            .rev()
+            .map(|i| (Hint::Shared(i), self.shared.get(i)));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(20);
+        let mut selected = None;
+        for (i, (id, line)) in locals.chain(shared).enumerate() {
+            if i.is_multiple_of(128) && (waiting() || std::time::Instant::now() >= deadline) {
+                break;
+            }
+            if line != rejected
+                && let Some(suffix) = line.strip_prefix(prefix)
+                && !suffix.is_empty()
+            {
+                if waiting() || std::time::Instant::now() >= deadline {
+                    break;
+                }
+                if eligible(suffix) {
+                    selected = Some(id);
+                    break;
+                }
+            }
+        }
+        self.displayed = selected;
+    }
+
     pub(crate) fn suggestion<'a>(
         &'a mut self,
         entries: Option<&'a Entries>,

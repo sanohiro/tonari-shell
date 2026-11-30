@@ -8263,7 +8263,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                      b"choices(){ echo ran >>calls; COMPREPLY=(status); }; complete -F choices pick\r")
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"pick sta")
-        self.read_until(fd, PROMPT + b"pick sta")
+        self.read_until(fd, b"pick sta")
         time.sleep(.1)
         os.write(fd, b"\x1b[C\r")
         self.read_until(fd, b"\x1b[?2004h")
@@ -8362,12 +8362,12 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             os.write(fd, prefix)
             self.read_until(fd, b"\x1b[2mdme.txt\x1b[0m")
             os.write(fd, b"\x15")
-        for key in [b"\x1b[C", b"\t"]:
-            os.write(fd, b"command qraf")
+        for key, option in [(b"\x1b[C", b""), (b"\t", b"-- ")]:
+            os.write(fd, b"command " + option + b"qraf")
             self.read_until(fd, b"\x1b[2mt-alpha\x1b[0m")
             os.write(fd, key + b"\x01printf '%s|' \x05 >result\r")
             self.read_until(fd, b"\x1b[?2004h")
-            self.assertEqual((self.cwd / "result").read_bytes(), b"command|qraft-alpha|")
+            self.assertEqual((self.cwd / "result").read_bytes(), b"command|" + (b"--|" if option else b"") + b"qraft-alpha|")
             (self.cwd / "result").unlink()
 
     def test_separated_redirect_tab_owns_the_filename(self):
@@ -8375,10 +8375,34 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         for shell in self.shells_for(5):
             with self.subTest(shell=shell):
                 fd = self.terminal_session(editing=True, shell=shell)
-                os.write(fd, b"printf checked > rec\t\r")
-                self.read_until(fd, PROMPT)
+                os.write(fd, b"printf checked > rec\t; echo done''OK\r")
+                self.read_until(fd, b"doneOK\r\n")
                 self.assertEqual((self.cwd / "record-out").read_bytes(), b"checked")
                 (self.cwd / "record-out").write_bytes(b"")
+
+    def test_inline_completion_wordbreaks_aliases_and_shell_context(self):
+        fd = self.terminal_session(editing=True)
+        (self.cwd / "thingold").touch()
+        os.write(fd, b"complete -d -o default pick; complete -W 'blue bronze' color; "
+                     b"shopt -s progcomp_alias; alias q=color\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        for prefix, suffix in [(b"pick thing", b"old"), (b"q --flag=blu", b"e"),
+                               (b"printf hi >& thi", b"ngold"), (b"printf hi >&thi", b"ngold")]:
+            os.write(fd, prefix)
+            self.read_until(fd, b"\x1b[2m" + suffix + b"\x1b[0m")
+            os.write(fd, b"\x15")
+
+    def test_inline_completion_prefers_older_usable_history(self):
+        (self.cwd / "item-good").touch()
+        (self.cwd / "item-aaa").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"history -s 'cat item-good'; history -s 'cat item-old'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"cat item-")
+        self.read_until(fd, b"\x1b[2mgood\x1b[0m")
+        os.write(fd, b"\x1b[C\x01printf '%s|' \x05 >result\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"cat|item-good|")
 
     def test_navigation_reopens_history_and_moves_in_a_multiline_draft(self):
         first = self.terminal_session(editing=True)

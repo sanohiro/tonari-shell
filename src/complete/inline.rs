@@ -13,25 +13,79 @@ enum Mode {
 }
 
 pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool) -> Option<String> {
-    if line.len() > 4096 || line.contains('\n') || waiting() {
+    probe(
+        line,
+        session,
+        waiting,
+        None,
+        Instant::now() + Duration::from_millis(80),
+    )
+}
+
+fn probe(
+    line: &str,
+    session: &Session,
+    waiting: &impl Fn() -> bool,
+    fallback: Option<bool>,
+    deadline: Instant,
+) -> Option<String> {
+    if line.len() > 4096 || line.contains('\n') || waiting() || Instant::now() >= deadline {
         return None;
     }
     let mut ctx = Context::scan(line, line.len())?;
     if session.shopt.interactive_comments && line.contains('#') {
-        let mut syntax = WordSyntax::default();
-        let mut boundary = true;
-        for c in line[command_span(line, line.len()).0].chars() {
-            let plain = syntax.consume(c, true) == WordChar::Unquoted;
-            if boundary && plain && c == '#' {
+        // Check the quoting context at the hash itself. A later opening
+        // substitution inside a comment cannot make it live shell input.
+        for (hash, _) in line.match_indices('#') {
+            // Pathological runs of hashes need not hold up a new keystroke.
+            if waiting() || Instant::now() >= deadline {
                 return None;
             }
-            boundary = plain && (c.is_whitespace() || ";|&()<>".contains(c));
+            let span = command_span(line, hash).0;
+            let mut syntax = WordSyntax::default();
+            let mut boundary = true;
+            for c in line[span.start..hash].chars() {
+                let plain = syntax.consume(c, true) == WordChar::Unquoted;
+                boundary = plain && (c.is_whitespace() || ";|&()<>".contains(c));
+            }
+            if boundary && syntax.consume('#', true) == WordChar::Unquoted {
+                return None;
+            }
         }
     }
     let redirect = ctx.redirect_filename();
     if let Some(start) = redirect {
         ctx.start = start;
         ctx.words[ctx.current] = dequote(&line[start..]).into_owned();
+    }
+    let command_position = ctx.current == 0;
+    let command = ctx.words.first()?.clone();
+    let generator = if fallback.is_none() && redirect.is_none() && session.shopt.progcomp {
+        let prefix = ctx.words.get(ctx.current)?;
+        session
+            .completions
+            .inline_generator((!command_position).then_some(&command), prefix, session)
+            .ok()?
+    } else {
+        None
+    };
+    let mut file_fallback = None;
+    if let Some(g) = &generator {
+        if g.fallback {
+            file_fallback = Some(g.filenames_fallback);
+        }
+        let breaks = session.completion_breaks();
+        let raw = &line[ctx.start..];
+        if raw
+            .chars()
+            .any(|c| breaks.contains(c) && !matches!(c, '\'' | '"'))
+        {
+            let programmable = ctx.programmable(&breaks, session.shopt.hostcomplete);
+            if programmable.start > ctx.start {
+                ctx.start = programmable.start;
+                ctx.words[ctx.current] = dequote(&line[ctx.start..]).into_owned();
+            }
+        }
     }
     let prefix = ctx.words.get(ctx.current)?;
     let raw = &line[ctx.start..];
@@ -50,7 +104,9 @@ pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool)
         })
         .flatten();
     // Only read a variable's name. Even looking up its value can advance RANDOM.
-    if let Some(tail) = raw.strip_prefix('$').or_else(|| raw.strip_prefix("\"$")) {
+    if generator.is_none()
+        && let Some(tail) = raw.strip_prefix('$').or_else(|| raw.strip_prefix("\"$"))
+    {
         let quoted = raw.starts_with('"');
         let (braced, prefix) = tail.strip_prefix('{').map_or((false, tail), |p| (true, p));
         if !crate::parser::is_identifier(prefix) {
@@ -64,22 +120,12 @@ pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool)
         if quoted {
             suffix.push('"');
         }
-        if event.is_some_and(|c| suffix.contains(c)) {
+        if event.is_some_and(|c| raw.contains(c) || suffix.contains(c)) {
             return None;
         }
         return (!suffix.is_empty()).then_some(suffix);
     }
     let quote = literal_quote(raw, event)?;
-    let command = ctx.words.first()?.as_str();
-    let command_position = ctx.current == 0;
-    let generator = if redirect.is_none() && session.shopt.progcomp {
-        session
-            .completions
-            .inline_generator((!command_position).then_some(command), prefix)
-            .ok()?
-    } else {
-        None
-    };
     let mut source = generator.map(|g| (g.source, g.fallback, g.filenames_fallback));
     if let Some((
         Source::LiteralWords {
@@ -90,7 +136,10 @@ pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool)
         files,
     )) = &source
     {
-        if let Some(word) = words.inline_first(prefix, &session.ifs(), *keep_order, waiting) {
+        if let Some(word) = words
+            .inline_first(prefix, &session.ifs(), *keep_order, waiting)
+            .ok()?
+        {
             return spelling(&ctx, word, 0, quote, event);
         }
         if !fallback {
@@ -98,20 +147,25 @@ pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool)
         }
         source = files.then_some((Source::Files, false, false));
     }
-    let wrapped = ctx.command_operand(session);
+    let command_search = ctx.command_operand(session);
+    let wrapped = command_search.is_some_and(|s| s.operand);
     let mode = match source.map(|s| s.0) {
-        _ if redirect.is_some() => Mode::File,
+        _ if redirect.is_some() || fallback == Some(true) => Mode::File,
         Some(Source::Directories) => Mode::Directory,
         Some(Source::Files) => Mode::File,
         _ if raw.starts_with('-') => return None,
-        source if wrapped || command_position || matches!(source, Some(Source::Commands)) => {
+        source
+            if command_search.is_some()
+                || command_position
+                || matches!(source, Some(Source::Commands)) =>
+        {
             if prefix.contains('/') {
                 Mode::Executable
             } else {
                 Mode::Command
             }
         }
-        _ if matches!(command, "cd" | "pushd") => Mode::Directory,
+        _ if matches!(command.as_str(), "cd" | "pushd") => Mode::Directory,
         _ => Mode::File,
     };
     let (parent, leaf) = prefix
@@ -143,7 +197,7 @@ pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool)
         return None;
     }
     let search = if mode == Mode::Command {
-        let value = session.search_path(&[]);
+        let value = command_search.unwrap_or_default().path(session);
         (!value.is_empty() || session.scalar_setting("PATH").is_some()).then(|| value.into_owned())
     } else {
         None
@@ -168,10 +222,13 @@ pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool)
         force: session.shopt.force_fignore,
         exec_filter,
     };
-    let deadline = Instant::now() + Duration::from_millis(80);
     thread_local! { static WORKER: crate::editor::probe::Worker = Default::default(); }
-    let found =
-        WORKER.with(|worker| worker.run(deadline, waiting, move |stop| lookup.first(stop)))?;
+    let found = WORKER.with(|worker| worker.run(deadline, waiting, move |stop| lookup.first(stop)));
+    let Some(found) = found else {
+        return file_fallback
+            .filter(|files| !(mode == Mode::File && *files))
+            .and_then(|files| probe(line, session, waiting, Some(files), deadline));
+    };
     if waiting() {
         return None;
     }

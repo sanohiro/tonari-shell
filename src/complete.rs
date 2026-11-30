@@ -303,12 +303,37 @@ impl<'a> Context<'a> {
         }
     }
 
-    fn command_operand(&self, session: &Session) -> bool {
-        self.current == 1
-            && self.words.first().is_some_and(|w| w == "command")
-            && !session.functions.contains_key("command")
-            && !session.disabled_builtins.contains("command")
-            && !(session.reads_aliases() && session.aliases.get("command").is_some())
+    fn command_operand(&self, session: &Session) -> Option<CommandSearch> {
+        if self.current == 0
+            || self.words.first()?.as_str() != "command"
+            || session.functions.contains_key("command")
+            || session.disabled_builtins.contains("command")
+            || session.reads_aliases() && session.aliases.get("command").is_some()
+        {
+            return None;
+        }
+        let mut search = CommandSearch {
+            operand: true,
+            standard: false,
+        };
+        let options = &self.words[1..self.current];
+        for (i, option) in options.iter().enumerate() {
+            if option == "--" && i + 1 == options.len() {
+                break;
+            }
+            let flags = option.strip_prefix('-')?;
+            if flags.is_empty() {
+                return None;
+            }
+            for c in flags.chars() {
+                match c {
+                    'p' => search.standard = true,
+                    'v' | 'V' => search.operand = false,
+                    _ => return None,
+                }
+            }
+        }
+        Some(search)
     }
 
     // A redirect owns its filename whether the shell word touches the operator
@@ -319,7 +344,7 @@ impl<'a> Context<'a> {
         if !raw.contains(['<', '>'])
             && !before
                 .trim_end_matches([' ', '\t'])
-                .ends_with(['<', '>', '|'])
+                .ends_with(['<', '>', '|', '&'])
         {
             return None;
         }
@@ -327,20 +352,26 @@ impl<'a> Context<'a> {
         let mut target = None;
         let mut op_start = 0;
         let mut op_end = 0;
-        for (off, c) in self.line[self.command_start..self.cursor].char_indices() {
-            let i = self.command_start + off;
+        let span = command_span(self.line, self.cursor).0;
+        for (off, c) in self.line[span.start..self.cursor].char_indices() {
+            let i = span.start + off;
             let plain = syntax.consume(c, true) == WordChar::Unquoted;
-            if plain && matches!(c, '<' | '>') || i == op_end && target.is_some() && c == '|' {
+            if plain && matches!(c, '<' | '>')
+                || i == op_end && target.is_some() && matches!(c, '|' | '&')
+            {
                 if i != op_end {
                     op_start = i;
                 }
                 op_end = i + 1;
-                target = matches!(&self.line[op_start..op_end], ">" | "<" | ">>" | "<>" | ">|")
-                    .then_some(op_end);
+                target = matches!(
+                    &self.line[op_start..op_end],
+                    ">" | "<" | ">>" | "<>" | ">|" | ">&"
+                )
+                .then_some(op_end);
             } else if let Some(start) = target {
                 if plain && matches!(c, ' ' | '\t') {
                     target = (i == start).then_some(i + 1);
-                } else if i == op_end && matches!(c, '(' | '&') {
+                } else if (i == op_end && c == '(') || plain && ";|&".contains(c) {
                     target = None;
                 }
             }
@@ -596,6 +627,22 @@ impl Common {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CommandSearch {
+    operand: bool,
+    standard: bool,
+}
+
+impl CommandSearch {
+    fn path<'a>(self, session: &'a Session) -> std::borrow::Cow<'a, std::ffi::OsStr> {
+        if self.standard {
+            crate::execute::default_system_path().into()
+        } else {
+            session.search_path(&[])
+        }
+    }
+}
+
 pub enum Source {
     Words(Vec<String>),
     LiteralWords {
@@ -605,15 +652,20 @@ pub enum Source {
     Files,
     Directories,
     Commands,
-    CommandOperand,
+    CommandOperand(CommandSearch),
 }
 
 impl Source {
     fn matches(self, prefix: &str, session: &Session, list: bool) -> Option<(Common, Vec<String>)> {
+        let command_search = if let Self::CommandOperand(search) = self {
+            search
+        } else {
+            CommandSearch::default()
+        };
         let origin = match &self {
             Self::Directories => Origin::Directory,
             Self::Files => Origin::Path,
-            Self::Commands | Self::CommandOperand => Origin::Command,
+            Self::Commands | Self::CommandOperand(_) => Origin::Command,
             _ => Origin::Word,
         };
         let mut bare_directory = false;
@@ -664,24 +716,20 @@ impl Source {
                 choices.dedup();
                 choices
             }
-            Self::Commands | Self::CommandOperand if !prefix.contains('/') => {
+            Self::Commands | Self::CommandOperand(_) if !prefix.contains('/') => {
                 if !list {
-                    return Some((
-                        common_command(prefix, session, matches!(self, Self::CommandOperand))?,
-                        Vec::new(),
-                    ));
+                    return Some((common_command(prefix, session, command_search)?, Vec::new()));
                 }
-                let (mut names, directory) =
-                    command_names(prefix, session, false, matches!(self, Self::CommandOperand));
+                let (mut names, directory) = command_names(prefix, session, false, command_search);
                 bare_directory = directory;
                 names.sort_unstable();
                 names.dedup();
                 names
             }
-            Self::Files | Self::Directories | Self::Commands | Self::CommandOperand => {
+            Self::Files | Self::Directories | Self::Commands | Self::CommandOperand(_) => {
                 let filter = match self {
                     Self::Directories => FileFilter::Directories,
-                    Self::Commands | Self::CommandOperand => {
+                    Self::Commands | Self::CommandOperand(_) => {
                         FileFilter::Commands(crate::execute::IgnoredExecutables::new(session))
                     }
                     _ => FileFilter::Any,
@@ -1035,8 +1083,8 @@ fn ordinary(
         } else {
             Source::Words(names)
         }
-    } else if context.command_operand(session) {
-        Source::CommandOperand
+    } else if let Some(search) = context.command_operand(session) {
+        Source::CommandOperand(search)
     } else if first {
         Source::Commands
     } else {
@@ -1049,7 +1097,7 @@ fn ordinary(
         default_source
     };
     let command_path =
-        matches!(source, Source::Commands | Source::CommandOperand) && prefix.contains('/');
+        matches!(source, Source::Commands | Source::CommandOperand(_)) && prefix.contains('/');
     source
         .matches(prefix, session, list)
         .or_else(|| {
@@ -1433,7 +1481,7 @@ fn visit_commands(
     session: &Session,
     common_only: bool,
     preserve_duplicates: bool,
-    operand: bool,
+    scope: CommandSearch,
     visit: &mut CommandVisitor<'_>,
 ) -> ControlFlow<()> {
     static SORTED_BUILTINS: std::sync::OnceLock<Vec<&str>> = std::sync::OnceLock::new();
@@ -1452,7 +1500,7 @@ fn visit_commands(
             || fold
                 .is_some_and(|locale| crate::pattern::folded_prefix(name, prefix, locale).is_some())
     };
-    if !operand {
+    if !scope.operand {
         for name in session
             .aliases
             .names()
@@ -1481,14 +1529,14 @@ fn visit_commands(
     {
         visit(name, None, false)?;
     }
-    if !operand && !prefix.is_empty() && Path::new(prefix).is_dir() {
+    if !scope.operand && !prefix.is_empty() && Path::new(prefix).is_dir() {
         visit(prefix, None, true)?;
     }
     let editing = crate::editor::preview::active();
     let mut entries = 0usize;
     let mut checked_fd = false;
     let ignored = crate::execute::IgnoredExecutables::new(session);
-    let search = session.search_path(&[]);
+    let search = scope.path(session);
     if search.is_empty() && session.get("PATH").is_none() {
         return ControlFlow::Continue(());
     }
@@ -1551,7 +1599,7 @@ fn executable(
     })
 }
 
-fn common_command(prefix: &str, session: &Session, operand: bool) -> Option<Common> {
+fn common_command(prefix: &str, session: &Session, scope: CommandSearch) -> Option<Common> {
     let mut common: Option<Common> = None;
     let mut candidate = crate::execute::Candidate::new();
     let mut directory_only = false;
@@ -1560,7 +1608,7 @@ fn common_command(prefix: &str, session: &Session, operand: bool) -> Option<Comm
         session,
         true,
         false,
-        operand,
+        scope,
         &mut |name, entry, directory| {
             if let Some(known) = &mut common {
                 if known.could_change(name) {
@@ -1735,11 +1783,11 @@ pub(crate) fn host_names(prefix: &str, session: &Session) -> Vec<String> {
         .collect()
 }
 
-pub fn command_names(
+pub(crate) fn command_names(
     prefix: &str,
     session: &Session,
     preserve_duplicates: bool,
-    operand: bool,
+    scope: CommandSearch,
 ) -> (Vec<String>, bool) {
     let mut names = Vec::new();
     if prefix.contains('/') {
@@ -1757,7 +1805,7 @@ pub fn command_names(
         session,
         false,
         preserve_duplicates,
-        operand,
+        scope,
         &mut |name, entry, directory| {
             if executable(&mut candidate, name, entry) {
                 exact_directory |= directory;

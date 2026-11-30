@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 mod here_input;
 mod lookup;
 pub(crate) use lookup::{Candidate, IgnoredExecutables, check_candidate, describe_words};
-pub(crate) use lookup::{check_executable, executable, search_directories};
+pub(crate) use lookup::{check_executable, default_system_path, executable, search_directories};
 mod spawn;
 pub(crate) use spawn::inherited_env;
 
