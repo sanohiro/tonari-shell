@@ -17,7 +17,7 @@ Noninteractive scripts and `-c` commands inherit exported settings from their pa
 | → / Alt-F | At the end of the line, accept the full suggestion or its next shell argument, including quoting. Inside the line, Alt-F moves forward a word. |
 | ↑ / ↓ | Recall commands with the prefix before the cursor, including history saved when this shell opened. On an empty line, browse chronologically. Moving past the newest match restores the draft and cursor. |
 | Ctrl-R | Search shared history. Type two fragments in either order to open the list, or press Tab for a single fragment. Enter in the list returns a command to the editor. Enter during single-fragment inline search executes it. |
-| Tab / Alt-? | Tab completes paths and programmable matches. A second Tab opens a filterable list. Alt-? prints all matches. Try abbreviated directories such as `s/b/c/ker` for `src/backend/cuda/kernel.cu`. |
+| Tab / Alt-? | Tab completes the common prefix and shows the first matching paths or programmable completions. Keep typing on the command line, or press Tab again to filter. Alt-? prints all matches. Try abbreviated directories such as `s/b/c/ker` for `src/backend/cuda/kernel.cu`. |
 | Alt-. | Insert the preceding command’s last argument with its quoting. Press again for an older argument. After `less 'research notes.txt'`, type `rg ERROR ` and press Alt-. to reuse the filename. |
 | Ctrl-_ / Ctrl-X Ctrl-U | Undo one edit in the default Emacs keymap. An accepted suggestion, completion, or bracketed paste is one edit. |
 | Ctrl-Space, Alt-W, Ctrl-Y | Set a mark, copy the region, then paste it. Insert toggles overwrite mode. Bracketed paste leaves multiline input editable until Enter. |

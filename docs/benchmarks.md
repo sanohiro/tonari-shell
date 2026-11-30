@@ -1,5 +1,22 @@
 # Startup and execution / 起動と実行性能
 
+<a id="first-tab-page"></a>
+
+## 2026-11-30 · First Tab to visible candidates / 最初の Tab から候補表示まで
+
+Apple M1, macOS 27.2.1, Rust 1.96.1 release, warm local filesystem. A fresh PTY typed `save files/item-` in a directory with 20,000 numbered names and one additional name to prevent any common extension. The timer runs from Tab to receiving the eighth filename. The next key was `Z`; Enter had to pass exactly `files/item-Z`. Values are median / p95 in milliseconds after three warmups and 31 interleaved samples per executable.
+
+| Operation | First working page | Partial sort (`db8de7a`) | Bounded page (`79b781e`) | Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| Tab to eighth filename | 9.154 / 9.445 | 8.695 / 9.297 | 8.211 / 8.559 | 198.588 / 202.292 |
+| Next letter to visible edit | 0.200 / 0.232 | 0.200 / 0.222 | 0.020 / 0.030 | — |
+
+Bash used `show-all-if-ambiguous on` with paging and the query prompt disabled so a single Tab displayed filenames. Readline printed the entire list. Its argument was verified after the list completed. Tonari's final first page scans matching directory entries once and retains up to eight rows plus a possible exact directory. Taking the next key no longer drops thousands of owned pathnames. The full picker still regenerates candidates, including Bash callbacks with the list-specific `COMP_TYPE`. The three macOS executables occupy 2,627,344, 2,643,872 and 2,643,856 bytes respectively. Their `__text` sections occupy 2,343,112, 2,348,536 and 2,348,468 bytes. The final executable links libSystem and libiconv.
+
+`python3 tools/bench_picker.py --first-page --files 20000 --runs 31 --bash /path/to/bash53 /path/to/partial-sort /path/to/final`
+
+2万件の番号付きファイルと共通部分を伸ばさないための1件を用意し、Tab で8件目の名前が出るまでと、続けて打った `Z` が入力行に出るまでを測った。最初の試作は全件を保持し、8件だけ並べ替える版でも次のキーを受け取った後に全件を解放していた。最終版は通常のファイル補完で先頭ページだけを保持する。Enter で渡った引数も各回で確認した。Bash は全一覧を出力する設定で測った。
+
 <a id="inline-completion"></a>
 
 ## 2026-11-30 · Typing before Tab / Tab 前の補完候補

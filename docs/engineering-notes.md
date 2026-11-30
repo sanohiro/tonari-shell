@@ -1,5 +1,21 @@
 # Engineering notes / 開発知見
 
+## 2026-11-30 · Keep typing after the first Tab / 最初の Tab のあとも入力行を編集する
+
+With a Bash completion function returning `stash` and `status`, the first Tab after `pick s` produces `pick sta` and shows both names. Typing `t` and pressing Enter passes `stat`. Two consecutive Tabs send `COMP_TYPE=9` then `63` to the function. Searching the second page and accepting an item returns it to the draft. GNU Bash 5.3.20 also preserves the original quoted word when the function returns alternatives with no common prefix. Tonari now preserves it on both the idle and queued Tab paths. Verify with `python3 tests/shell.py target/release/tonari -k first_tab -k disjoint_callback -k picker_filters_selects`. [Native PTY timings](benchmarks.md#first-tab-page)
+
+以前は共通部分が伸びないと、最初の Tab が効いたか見分けにくかった。通常の入力はコマンド行が受け取り、2回目の Tab から絞り込みが受け取る。絞り込みが0件のときは Enter で戻り方を表示する。4行×17列の端末、カーソルの後ろに引数がある行、`complete -o filenames` がディレクトリ名と存在しない `ghost/` を同時に返す場合を端末で確認した。入力行の末尾の `/` は完全一致で選ぶ行に影響するため、最初の一覧でも絞り込み一覧と同じ綴りを使う。
+
+A separate check against the preceding revision found that a macro such as `bind '"\C-g": "\C-ix"'` can leave a callback's external terminal reader with `VMIN=0`. An external `read(0, 1)` can then observe EOF before a physical key arrives. Direct Tab and Bash 5.3.20 wait for that key. 独立した既存の差として、マクロ経由の Tab では、補完関数内の外部プログラムが次のキーを待つ前に EOF を受け取る場合がある。通常の Tab とマクロに割り当てた Tab で、次に押したキーが補完関数と入力行のどちらへ届くかを比較できる。
+
+## 2026-11-30 · Typing a completion versus searching its list / 入力行の補完と一覧の検索
+
+On macOS arm64 with fresh histories and default key bindings, fish 4.8.0 and Tonari `ad767a6` accepted a single exact search result with Enter and executed it only on the next Enter. The difference appeared with several matches. In fish, typing `pick cat` and pressing Tab produced `cat` and `catalog`. Opening the list at `pick ` and then searching for `cat` kept the initial order of matching rows, so Enter selected `acat`. Tonari's filter moved the exact `cat` ahead of `catalog` and the suffix matches. A comparison of the two shells needs to record where the query was typed. [fish completion ranking](https://github.com/fish-shell/fish-shell/blob/4.8.0/src/complete.rs#L518-L545) · [fish list filtering](https://github.com/fish-shell/fish-shell/blob/4.8.0/src/pager.rs#L1035-L1043) · [Tonari picker](../src/editor/picker.rs)
+
+To reproduce, register the same words with `complete -f -c pick -a 'acat cat catalog item2 item10 tomcat'` in fish and `complete -W 'acat cat catalog item2 item10 tomcat' pick` in Tonari. After `pick `, press Tab and Ctrl-S in fish or Tab twice in Tonari. Try `cat`, `ctg`, `item2` and `absent` in fresh lists. For the execution witness, use a `pick` function that writes its arguments to a file and inspect the file after each Enter. The Tonari regression is `python3 tests/shell.py target/release/tonari -k picker_filters_selects_and_preserves_the_draft -k picker_exact_prefix_and_substring_order`.
+
+同じ候補でも、fish は Tab を押す前の入力に対して一致度の高い候補を残し、開いた一覧の検索では元の順番を保つ。Tonari は一覧で検索するたびに、通常の候補を完全一致・前方一致・末尾一致・その他の部分一致の順に並べる。fish では一覧を表示した直後も文字入力でコマンド行を書き足せる。Tonari は一覧を開くとすぐに検索できる。検索を `item2` に絞ると両方とも最初の Enter で入力行に戻り、2回目で `item2` が引数として渡った。0件の `absent` で Enter を押すと、fish は検索語を入力行に取り込み、Tonari は一覧を開いたまま次の編集を待った。 [fish の Enter 処理](https://github.com/fish-shell/fish-shell/blob/4.8.0/src/reader/reader.rs#L4473-L4504)
+
 ## 2026-11-30 · Idle completion and everyday history / 入力中の補完と普段の履歴操作
 
 Compare the whole edit on real terminals. With fresh, separate HOME directories on macOS arm64, fish 4.8.0 showed `ojects/` after `cd Pr` and switched to `ctures/` after Backspace and `i`. Tonari at `c71be44` only offered a history match or a post-failure correction. The redirect case previously recorded below is also fixed for both `cd > sing` and `cd >sing`. A separate comparison found that Right and Ctrl-R could recall an earlier session's command while Up on a fresh prompt could not. Navigation now imports the session's startup snapshot on demand. Prefix recall retains the draft and the original caret. A literal path check for a simple file-consuming command distinguishes an obsolete `cat file` from a perfectly good `echo file`.
