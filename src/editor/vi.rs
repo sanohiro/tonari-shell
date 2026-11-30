@@ -1,4 +1,4 @@
-use super::{Action, Keymap, Session, Undo, next, previous};
+use super::{Action, EditorState, Keymap, Session, Undo, next, previous};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -170,20 +170,28 @@ impl State {
         text: &mut String,
         cursor: &mut usize,
         session: &mut Session,
-        undo: &mut Undo,
+        editor: &mut EditorState,
     ) -> Option<bool> {
         use Action::*;
+        let continuing_kill = std::mem::take(&mut editor.killing);
         if self.is_count_key(action, first) {
             if first.is_ascii_digit() {
                 self.count = self.count * 10 + (first - b'0') as usize;
                 if self.count > 1_000_000 {
                     self.count = 0;
+                    // An invalid inner count cancels the pending operator.
+                    self.operator = None;
+                    return Some(false);
                 }
             }
+            editor.killing = continuing_kill;
             return Some(false);
         }
         if self.operator.is_none()
-            && matches!(action, Up | Down | PrefixUp | PrefixDown | ViFetch | ViPut)
+            && matches!(
+                action,
+                Up | Down | PrefixUp | PrefixDown | ViFetch | ViPut | ViUndo
+            )
         {
             return None;
         }
@@ -192,6 +200,7 @@ impl State {
         let operator_key = matches!(action, ViChange | ViDelete | ViYank);
         if operator_key && pending.is_none() && !first.is_ascii_uppercase() {
             self.operator = Some((action, count));
+            editor.killing = continuing_kill;
             return Some(false);
         }
         let mut operator = pending
@@ -206,7 +215,15 @@ impl State {
             return Some(false);
         }
         if matches!(action, ViReplaceChar | ViToggleCase) && pending.is_none() {
-            replace_chars(text, cursor, repeat, action, argument, session, undo);
+            replace_chars(
+                text,
+                cursor,
+                repeat,
+                action,
+                argument,
+                session,
+                &mut editor.undo,
+            );
             return Some(false);
         }
         if action == ViFind {
@@ -275,12 +292,12 @@ impl State {
         }
         let range = start.min(end)..end.max(start);
         if !range.is_empty() {
-            session
-                .editor_kill
-                .entry(false)
-                .push_str(&text[range.clone()]);
+            let register = session.editor_kill.entry(continuing_kill);
+            register.clear();
+            register.push_str(&text[range.clone()]);
+            editor.killing = true;
             if operator != Some(ViYank) {
-                undo.record(
+                editor.undo.record(
                     text,
                     range.clone(),
                     0,

@@ -378,6 +378,10 @@ Insert は通常入力と上書きの切り替え、Alt-W は選択範囲のコ�
 
 <a id="interactive-tab"></a>
 
+The mark after a bracketed paste or a yank starts at the inserted text. With Alt-W bound to `copy-region-as-kill`, pasting `alpha` after `save `, copying, adding a space and pressing Ctrl-Y submits two `alpha` arguments in both shells. A counted vi put supports per-insertion undo. An oversized inner vi count cancels the pending operator in Tonari. In `save aa bb cc` at the first `a`, `d1000001w` keeps all three arguments. GNU Bash 5.3.20 submits `a bb cc`. Canceling a malformed count prevents deletion without a valid motion count. Tonari keeps marks on UTF-8 scalar boundaries when an edit changes the bytes underneath them. [Editing witnesses](../tests/shell.py)
+
+貼り付け直後の Alt-W は、貼り付けた範囲をコピーする。vi の回数付き貼り付けは取り消しにも対応する。削除の途中で上限を超えた回数を入力すると、Tonari は保留中の削除を解除する。GNU Bash 5.3.20 の `d1000001w` は1文字を削除するが、Tonari では元の引数を保つ。
+
 ## Editing a multiline draft and syntax feedback
 
 In the command editor Alt-Enter inserts a literal newline at the cursor, as a single undoable edit. With GNU Bash 5.3.20 in Emacs mode, Ctrl-V Ctrl-J inserts the same newline. Type `echo one >first`, insert the newline, then type `echo two >second`. Both files appear on submission. Tonari can also move back to the previous physical line with ↑. An explicit inputrc binding for the key takes priority. The bindable action is `tonari-insert-newline`. In `read -e` the action leaves the data buffer alone.

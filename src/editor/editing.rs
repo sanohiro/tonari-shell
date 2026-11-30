@@ -1,5 +1,5 @@
 use super::{
-    Action, EditorState, Input, Session, char_count, char_offset, next, previous, word_end,
+    Action, EditorState, Input, Session, char_offset, mark_offset, next, previous, word_end,
     word_start,
 };
 
@@ -108,7 +108,7 @@ impl EditorState {
             .and_then(|i| history.get(i))
             .and_then(|line| crate::parser::last_history_argument(line));
         if let Some(argument) = argument {
-            *mark = char_count(&text[..*cursor]);
+            *mark = *cursor;
             self.appended = (!replace && *cursor == text.len()).then_some(*cursor);
             self.undo.insert(text, cursor, argument);
         }
@@ -193,27 +193,19 @@ impl EditorState {
             ),
             Action::KillBackWord => (word_start(text, cursor), cursor),
             Action::Cut | Action::Copy => {
-                let point = char_offset(text, *mark);
+                let point = mark_offset(text, *mark);
                 (point.min(cursor), point.max(cursor))
             }
             _ => (0, cursor),
         };
         let sets_mark = match action {
             Action::WholeLine => true,
-            Action::Cut | Action::Copy => {
-                let removed = if action == Action::Cut { hi - lo } else { 0 };
-                // Four UTF-8 bytes still guarantee at least one scalar.
-                if *mark > (text.len() - removed) / 4 {
-                    let count = char_count(text) - char_count(&text[lo..lo + removed]);
-                    *mark = (*mark).min(count);
-                }
-                false
-            }
+            Action::Cut | Action::Copy => false,
             Action::Kill | Action::KillWord | Action::KillBackWord => !session.vi,
             _ => !session.vi && cursor != 0,
         };
         if sets_mark {
-            *mark = char_count(&text[..lo]);
+            *mark = lo;
         }
         if lo == hi {
             self.killing = matches!(action, Action::Copy | Action::Cut | Action::WholeLine);
@@ -339,7 +331,10 @@ impl EditorState {
                 "READLINE_POINT".into(),
                 text[..*cursor].chars().count().to_string(),
             ),
-            ("READLINE_MARK".into(), mark.to_string()),
+            (
+                "READLINE_MARK".into(),
+                text[..mark_offset(text, *mark)].chars().count().to_string(),
+            ),
         ]);
         let flow = crate::eval_text(session, command, status);
         self.undo.boundary();
@@ -364,7 +359,7 @@ impl EditorState {
             *cursor = char_offset(text, n);
         }
         if let Some(n) = offset("READLINE_MARK") {
-            *mark = n.min(text.chars().count());
+            *mark = char_offset(text, n);
         }
         session.restore(vars);
         flow

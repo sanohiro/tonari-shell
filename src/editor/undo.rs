@@ -4,6 +4,7 @@ const MAX_UNDO_ENTRIES: usize = 128;
 const MAX_UNDO_BYTES: usize = 4 * 1024 * 1024;
 
 struct Change {
+    standalone_insert: bool,
     inserted: Range<usize>,
     removed: String,
     cursor: usize,
@@ -54,6 +55,7 @@ impl Undo {
         }
         self.bytes += removed.len();
         self.entries.push_back(Change {
+            standalone_insert: range.is_empty() && !typing,
             inserted: range.start..range.start + added,
             removed: removed.to_owned(),
             cursor,
@@ -67,25 +69,35 @@ impl Undo {
         value: &str,
         count: usize,
     ) -> bool {
-        if count == 1 {
-            self.insert(line, cursor, value);
-            return true;
-        }
         let Some(bytes) = value.len().checked_mul(count) else {
             return false;
         };
-        if line.try_reserve(bytes).is_err() {
-            return false;
+        if count == 1 {
+            line.insert_str(*cursor, value);
+        } else {
+            if line.try_reserve(bytes).is_err() {
+                return false;
+            }
+            let tail = line.split_off(*cursor);
+            for _ in 0..count {
+                line.push_str(value);
+            }
+            line.push_str(&tail);
         }
-        let tail = line.split_off(*cursor);
-        for _ in 0..count {
-            line.push_str(value);
-        }
-        line.push_str(&tail);
-        // Readline coalesces adjacent one-byte insertions in groups of 20.
-        // A multibyte or multi-character register has one undo per put.
+        // Readline can extend the last adjacent insertion to 20 bytes, even
+        // when it came from a previous put. Typed vi insertions form a group.
+        let mut joined = 0;
         let group = if value.len() == 1 { 20 } else { 1 };
-        let first = count.div_ceil(group).saturating_sub(MAX_UNDO_ENTRIES) * group;
+        if group == 20
+            && let Some(last) = self.entries.back_mut()
+            && last.standalone_insert
+            && last.inserted.end == *cursor
+        {
+            joined = count.min(20usize.saturating_sub(last.inserted.len()));
+            last.inserted.end += joined;
+        }
+        let groups = (count - joined).div_ceil(group);
+        let first = joined + groups.saturating_sub(MAX_UNDO_ENTRIES) * group;
         for i in (first..count).step_by(group) {
             let start = *cursor + i * value.len();
             self.record(
@@ -138,13 +150,13 @@ impl Undo {
         line.replace_range(changed, replacement);
     }
 
-    pub(super) fn apply(&mut self, line: &mut String, cursor: &mut usize) {
+    pub(super) fn apply(&mut self, line: &mut String, cursor: &mut usize) -> bool {
         self.boundary();
         if let Some(change) = self.entries.pop_back() {
             if line.get(change.inserted.clone()).is_none() {
                 // Older deltas depend on this change too.
                 *self = Self::default();
-                return;
+                return false;
             }
             self.bytes -= change.removed.len();
             line.replace_range(change.inserted, &change.removed);
@@ -154,7 +166,9 @@ impl Undo {
                 *cursor = line.len();
                 *self = Self::default();
             }
+            return true;
         }
+        false
     }
 }
 

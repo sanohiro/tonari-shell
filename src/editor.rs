@@ -552,12 +552,13 @@ fn draw_char(c: char, width: usize, out: &mut String, pos: &mut Position, truste
     pos.col += cells;
 }
 
-fn char_count(s: &str) -> usize {
-    if s.is_ascii() {
-        s.len()
-    } else {
-        s.chars().count()
+// Keep the mark at a valid byte boundary after an edit. Bindings expose scalar indices.
+fn mark_offset(text: &str, mark: usize) -> usize {
+    let mut point = mark.min(text.len());
+    while !text.is_char_boundary(point) {
+        point += 1;
     }
+    point
 }
 
 fn char_offset(s: &str, n: usize) -> usize {
@@ -920,6 +921,7 @@ pub fn line(
         if let Some(state) = &mut search {
             state.refresh_history(session, &mut view, &mut text, &mut cursor);
         }
+        mark = mark_offset(&text, mark);
         if session.bindings.map == Keymap::Command && !text.is_empty() {
             cursor = cursor.min(previous(&text, text.len()));
         }
@@ -1293,6 +1295,7 @@ pub fn line(
         if action != Action::LastArg {
             edit.last_argument = None;
         }
+        let continuing_kill = edit.killing;
         if !matches!(
             action,
             Action::Kill
@@ -1523,19 +1526,21 @@ pub fn line(
         {
             vi_argument = read_key!(keys.character(key));
         }
-        if session.bindings.map == Keymap::Command
-            && let Some(moved) = vi.apply(
+        if session.bindings.map == Keymap::Command {
+            let normal_kill = std::mem::replace(&mut edit.killing, continuing_kill);
+            if let Some(moved) = vi.apply(
                 (action, first),
                 vi_argument,
                 &mut text,
                 &mut cursor,
                 session,
-                &mut edit.undo,
-            )
-        {
-            edit.motion = moved;
-            last_tab = false;
-            continue;
+                &mut edit,
+            ) {
+                edit.motion = moved;
+                last_tab = false;
+                continue;
+            }
+            edit.killing = normal_kill;
         }
         edit.motion = matches!(
             action,
@@ -1656,7 +1661,17 @@ pub fn line(
                 cursor = edit.kill(action, &mut text, cursor, &mut mark, session);
             }
             Action::Undo | Action::ViUndo => {
-                edit.undo.apply(&mut text, &mut cursor);
+                let count = if action == Action::ViUndo {
+                    vi.take_count().max(1)
+                } else {
+                    1
+                };
+                for _ in 0..count {
+                    if !edit.undo.apply(&mut text, &mut cursor) {
+                        break;
+                    }
+                    mark = mark_offset(&text, mark);
+                }
                 screen.view.invalidate();
             }
             Action::PreviousToken | Action::NextToken => {
@@ -1696,7 +1711,7 @@ pub fn line(
                         cursor = next(&text, cursor);
                     }
                     if edit.undo.vi_put(&mut text, &mut cursor, value, count) {
-                        mark = char_count(&text[..cursor - value.len()]);
+                        mark = cursor - value.len();
                         cursor = previous(&text, cursor);
                     } else {
                         cursor = start;
@@ -1706,7 +1721,7 @@ pub fn line(
             Action::Yank => {
                 if let Some(value) = session.editor_kill.selected() {
                     edit.yank = Some(cursor);
-                    mark = char_count(&text[..cursor]);
+                    mark = cursor;
                     edit.undo.insert(&mut text, &mut cursor, value);
                 }
             }
@@ -1722,10 +1737,10 @@ pub fn line(
                     cursor = start + value.len();
                 }
             }
-            Action::Mark => mark = char_count(&text[..cursor]),
+            Action::Mark => mark = cursor,
             Action::SwapMark => {
-                let p = char_offset(&text, mark);
-                mark = char_count(&text[..cursor]);
+                let p = mark_offset(&text, mark);
+                mark = cursor;
                 cursor = p;
             }
             Action::BackWord => cursor = word_start(&text, cursor),
@@ -1939,7 +1954,7 @@ pub fn line(
                 }));
                 edit.undo
                     .record(&text, cursor..cursor, pasted.len(), cursor, false);
-                mark = char_count(&text[..cursor]);
+                mark = cursor;
                 let end = cursor + pasted.len();
                 if text.is_empty() {
                     text = pasted;
