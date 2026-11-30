@@ -8211,6 +8211,64 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         enter(fd, 'echo 猫雪'.encode() + b'\x1b[D\x7f' + '犬'.encode() + b'\x1b[F > unicode')
         self.assertEqual((self.cwd / "unicode").read_text(), "犬雪\n")
 
+    def test_inline_completion_without_history(self):
+        for name in ["Pictures", "Projects", "Photo Archive"]:
+            (self.cwd / name).mkdir()
+        (self.cwd / "Printfile").touch()
+        fd = self.terminal_session(editing=True)
+        def send(packet, marker):
+            os.write(fd, packet)
+            return self.read_until(fd, marker)
+        def hint(packet, suffix):
+            return send(packet, b"\x1b[2m" + suffix + b"\x1b[0m")
+        hint(b"cd Pr", b"ojects/")
+        hint(b"\x7fi", b"ctures/")
+        send(b"\x1b[C\r", b"\x1b[?2004h")
+        send(b"pwd > ../chosen\r", b"\x1b[?2004h")
+        self.assertEqual(Path((self.cwd / "chosen").read_text().strip()).resolve(),
+                         (self.cwd / "Pictures").resolve())
+        send(b"cd ..\r", b"\x1b[?2004h")
+        hint(b"printf %s Pri", b"ntfile")
+        send(b" >bare\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "bare").read_bytes(), b"Pri")
+        hint(b"printf %s ./Pho", b"to\\ Archive/")
+        send(b"\x1bf >path\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "path").read_bytes(), b"./Photo Archive/")
+
+    def test_inline_completion_commands_and_literal_arguments(self):
+        bindir = self.cwd / "bin"
+        bindir.mkdir()
+        self.env["PATH"] = str(bindir)
+        (bindir / "qraft-aaa").touch()
+        for name in ["qraft-beta", "qraft-alpha"]:
+            (bindir / name).touch(mode=0o755)
+        (self.cwd / "proof $(bad) 'quoted'").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"qraf")
+        self.read_until(fd, b"\x1b[2mt-alpha\x1b[0m")
+        os.write(fd, b'\x15probe(){ printf %s "$1" >result; }; '
+                     b"cb(){ echo called >callback; COMPREPLY=(choice); }; complete -F cb probe\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"probe proo")
+        self.read_until(fd, b"\x1b[2mf")
+        os.write(fd, b"\x1b[C\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_text(), "proof $(bad) 'quoted'")
+        self.assertFalse((self.cwd / "callback").exists())
+
+    def test_inline_completion_yields_to_history_and_read_input(self):
+        (self.cwd / "Projects").mkdir()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"history -s 'cd Private'; history -s 'proof-private'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"cd Pr")
+        self.read_until(fd, b"\x1b[2mivate\x1b[0m")
+        os.write(fd, b'\x15read -e -i proof -p INPUT: answer; printf %s "$answer" >result\r')
+        self.read_until(fd, b"INPUT:proof")
+        os.write(fd, b"\x1b[C\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"proof")
+
     def test_glob_uses_current_shell_locale_and_invalidates_sort_order(self):
         files = self.cwd / "names"
         files.mkdir()

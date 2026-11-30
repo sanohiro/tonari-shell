@@ -1131,6 +1131,12 @@ impl Session {
             .unwrap_or(false)
     }
 
+    pub(crate) fn passive_setting(&self, name: &str) -> Option<Cow<'_, str>> {
+        self.dynamic
+            .passive_lookup(|| self.scalar_setting(name))
+            .flatten()
+    }
+
     pub(crate) fn arithmetic_get(&self, name: &str) -> Result<Option<String>, &'static str> {
         if self.is_nameref(name)
             && let Cow::Owned(target) = self.reference_name(name)?

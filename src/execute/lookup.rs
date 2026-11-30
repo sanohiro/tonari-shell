@@ -370,9 +370,6 @@ struct IgnoreCache {
 
 impl IgnoredExecutables {
     pub(crate) fn new(session: &Session) -> Self {
-        thread_local! {
-            static CACHE: std::cell::RefCell<Option<IgnoreCache>> = const { std::cell::RefCell::new(None) };
-        }
         let owned;
         let value = match session.stored_scalar("EXECIGNORE") {
             Some(value) => value,
@@ -384,8 +381,24 @@ impl IgnoredExecutables {
         if value.is_empty() {
             return Self::default();
         }
-        let extended = session.shopt.glob.extglob;
-        let locale = session.character_locale();
+        Self::for_value(
+            value,
+            session.shopt.glob.extglob,
+            session.character_locale(),
+        )
+    }
+
+    pub(crate) fn for_value(
+        value: &str,
+        extended: bool,
+        locale: crate::session::CharacterLocale,
+    ) -> Self {
+        if value.is_empty() {
+            return Self::default();
+        }
+        thread_local! {
+            static CACHE: std::cell::RefCell<Option<IgnoreCache>> = const { std::cell::RefCell::new(None) };
+        }
         CACHE.with_borrow_mut(|cache| {
             if let Some(prev) = cache
                 && prev.extended == extended

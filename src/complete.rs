@@ -1,5 +1,6 @@
 mod command_cache;
 mod display;
+pub(crate) mod inline;
 pub(crate) use display::{Kind, Origin, Origins};
 
 use crate::pattern::directory::scan;

@@ -6,6 +6,7 @@ pub(crate) mod correction;
 mod listing;
 mod picker;
 pub(crate) mod preview;
+pub(crate) mod probe;
 mod recall;
 mod search;
 mod undo;
@@ -1006,20 +1007,44 @@ pub fn line(
                 }
             }
         }
+        let inline_hint = if show_hint
+            && primary_prompt
+            && !screen.had_hint
+            && !last_tab
+            && !session.bindings.disable_completion
+        {
+            complete::inline::suffix(&text, session, &|| {
+                keys.input_pending()
+                    || crate::traps::input_interrupted()
+                    || RESIZED.load(std::sync::atomic::Ordering::Relaxed)
+            })
+        } else {
+            None
+        };
+        if let Some(suffix) = &inline_hint {
+            screen.draw(visible_prompt, &text, cursor, suffix)?;
+        }
         if crate::interrupted() {
             screen.cancel(prompt, &text)?;
             return Ok(Input::Cancel);
         }
-        if session.jobs.notify && keys.queued.is_empty() {
+        if session.jobs.notify && session.jobs.awaiting_notification() && keys.queued.is_empty() {
+            let visible = correction
+                .as_deref()
+                .or(inline_hint.as_deref())
+                .or_else(|| {
+                    screen
+                        .had_hint
+                        .then(|| history.displayed(session.history_lines()))
+                        .flatten()?
+                        .strip_prefix(&text)
+                })
+                .unwrap_or("")
+                .to_owned();
             crate::wait_for_job_notice(&mut session.jobs, |jobs| {
                 screen.draw("", "", 0, "")?;
                 jobs.report_changes(session.posix);
-                screen.draw(
-                    visible_prompt,
-                    &text,
-                    cursor,
-                    correction.as_deref().unwrap_or(""),
-                )
+                screen.draw(visible_prompt, &text, cursor, &visible)
             })?;
         }
         if session.editor_discard_paste.is_some() {
@@ -1517,7 +1542,9 @@ pub fn line(
             }
             Action::BackWord => cursor = word_start(&text, cursor),
             Action::ForwardWord if !text.is_empty() && cursor == text.len() && screen.had_hint => {
-                if let Some(line) = history.displayed(session.history_lines())
+                if let Some(suffix) = &inline_hint {
+                    edit.undo.insert(&mut text, &mut cursor, suffix);
+                } else if let Some(line) = history.displayed(session.history_lines())
                     && line.starts_with(&text)
                 {
                     let end = crate::parser::suggestion_end(line, cursor);
@@ -1668,7 +1695,11 @@ pub fn line(
             }
             Action::PreviousDirectory | Action::NextDirectory => unreachable!(),
             Action::Forward if cursor == text.len() => {
-                edit.accept_suggestion(history, session, &mut view, &mut text, &mut cursor);
+                if let Some(suffix) = &inline_hint {
+                    edit.undo.insert(&mut text, &mut cursor, suffix);
+                } else if read.is_none() && search.is_none() {
+                    edit.accept_suggestion(history, session, &mut view, &mut text, &mut cursor);
+                }
             }
             Action::Forward => cursor = next(&text, cursor),
             Action::Paste => {
