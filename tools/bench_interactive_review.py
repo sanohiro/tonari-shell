@@ -40,6 +40,13 @@ def sample(shell, case, n, home):
         word, query = ("東京旅行の資料", "京都") if case == "filter Japanese" else ("資料" * 28, "資料" * 14 + "葉")
         names = [f"q{i:06d}{word}" for i in range(n)] + ["entry-" + query]
         rc += f"bind 'set completion-ignore-case on'\ncomplete -W '{' '.join(names)}' save\n"
+    elif case == "file ghost repeat":
+        directory = home / f"files-{n}"
+        if not directory.exists():
+            directory.mkdir()
+            for i in range(n):
+                (directory / f"other-{i}").touch()
+            (directory / "item-final").touch()
     elif case == "Ctrl-R":
         rows = [f"v=tag{i:05d}" for i in range(10000)]
     elif case == "Alt-Up":
@@ -60,6 +67,14 @@ def sample(shell, case, n, home):
             key(fd, b"\x03", READY)
             key(fd, b"save intact\r", READY)
             want = b"intact"
+        elif case == "file ghost repeat":
+            draft = f"save files-{n}/it".encode()
+            marker = b"\x1b[2mem-final\x1b[0m"
+            key(fd, draft, marker)
+            key(fd, b"\x15", PROMPT)
+            elapsed = key(fd, draft, marker)
+            key(fd, b"\x1b[C\r", READY)
+            want = f"files-{n}/item-final".encode()
         elif case == "Ctrl-R":
             key(fd, b"\x12tag", b"v=tag09999")
             start = time.perf_counter_ns()
@@ -100,7 +115,7 @@ def main():
     shells = [("previous", args.previous.resolve()), ("current", args.current.resolve())]
     with tempfile.TemporaryDirectory() as tmp:
         for case in ("callback Down", "callback Tab", "nosort Tab", "filter Japanese",
-                     "filter overlap", "Alt-Up", "Ctrl-R", "nested case"):
+                     "filter overlap", "file ghost repeat", "Alt-Up", "Ctrl-R", "nested case"):
             sizes = (256, 512, 1024) if case in ("Ctrl-R", "nested case") else (32, 1024, 4096)
             for n in sizes:
                 values = defaultdict(list)
