@@ -363,13 +363,24 @@ fn exact_choice(
     (0..choices.len())
         .find(|&i| {
             let name = completion.match_name(i);
-            if folded_exact.is_none()
+            if choices[i] == typed.as_ref() {
+                return true;
+            }
+            let exact = name == typed.as_ref();
+            let folded = folded_exact.is_none()
                 && session.bindings.ignore_case
-                && crate::pattern::folded_prefix(name, &typed, locale) == Some(name.len())
+                && crate::pattern::folded_prefix(name, &typed, locale) == Some(name.len());
+            if (exact || folded)
+                && completion.unchecked_marks()
+                && name != choices[i]
+                && completion.kind(i, session) != crate::complete::Kind::Directory
             {
+                return false;
+            }
+            if folded {
                 folded_exact = Some(i);
             }
-            name == typed.as_ref() || choices[i] == typed.as_ref()
+            exact
         })
         .or(folded_exact)
 }
@@ -386,11 +397,19 @@ fn ordered_index(row: usize, exact: Option<usize>) -> usize {
 // rendered draft, including its wrapped suffix and any visible history hint.
 pub(super) fn read_with_choices(
     completion: &crate::complete::Completion,
-    before_cursor: &str,
+    line: super::LineView,
     session: &Session,
     screen: &mut Screen,
     keys: &mut Keys,
 ) -> io::Result<Option<u8>> {
+    if screen.height > 1 && screen.end_row + 1 >= screen.height {
+        // Make room for a candidate even when the draft fills a small terminal.
+        screen.height -= 1;
+        screen.window_frame(line.prompt, line.text, line.cursor, "");
+        screen.height += 1;
+        screen.tail = None;
+        io::stderr().write_all(screen.output.as_bytes())?;
+    }
     let available = screen.height.saturating_sub(screen.end_row + 1);
     if available == 0 {
         return keys.get();
@@ -400,7 +419,11 @@ pub(super) fn read_with_choices(
         .len()
         .min(available.saturating_sub(1).max(1))
         .min(crate::complete::PREVIEW_ROWS);
-    let exact = exact_choice(completion, &before_cursor[completion.start..], session);
+    let exact = exact_choice(
+        completion,
+        &line.text[completion.start..line.cursor],
+        session,
+    );
     let styles = Styles::new(session);
     let caret = Position {
         row: screen.row,
@@ -594,7 +617,15 @@ pub(super) fn choose(
             let mut empty = "(no matches)";
             match pending_move.take() {
                 Some(Key::Accept) if *selected < count => return Ok(Some(index(*selected))),
-                Some(Key::Accept) => empty = "(no matches) Backspace to edit, Esc to return",
+                Some(Key::Accept) => {
+                    empty = if screen.width >= 45 {
+                        "(no matches) Backspace to edit, Esc to return"
+                    } else if screen.width >= 13 {
+                        "Esc to return"
+                    } else {
+                        "Esc"
+                    };
+                }
                 Some(Key::Down) if selected.saturating_add(1) < count => *selected += 1,
                 Some(Key::Up) => *selected = selected.saturating_sub(1),
                 _ => {}

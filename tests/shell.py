@@ -7700,6 +7700,51 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.assertEqual((self.cwd / "chosen").read_bytes(), b"<status>")
         self.assertEqual((self.cwd / "calls").read_text().splitlines(), ["9", "9", "63"])
 
+    def test_first_tab_page_prefers_exact_directory_after_punctuation(self):
+        self.env["NO_COLOR"] = "1"
+        (self.cwd / "alpha").mkdir()
+        for n in range(16):
+            (self.cwd / f"alpha!{n:02d}").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'pick() { printf %s "$1" > chosen; }\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick al\t")
+        frame = self.read_until(fd, b"Tab to filter").replace(b"\r", b"")
+        self.assertIn(b"\nalpha/\nalpha!00\n", frame)
+        self.assertIn(b"\nalpha!06\nTab to filter", frame)
+        self.assertNotIn(b"alpha!07", frame)
+        os.write(fd, b"\t!15\r\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"alpha!15")
+
+    def test_first_tab_in_short_terminal_and_filter_guidance(self):
+        self.env["NO_COLOR"] = "1"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"complete -W 'start stop' pick\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        termios.tcsetwinsize(fd, (4, 17))
+        os.write(fd, b"pick " + b"q" * 36 + b" s\t")
+        self.read_until(fd, b"\nstart")
+        os.write(fd, b"\tZZ")
+        self.read_until(fd, b"(no matches)")
+        os.write(fd, b"\r")
+        self.read_until(fd, b"Esc to return")
+        os.write(fd, b"\x07")
+
+    def test_first_tab_colors_callback_paths_and_empty_macro_dismisses_page(self):
+        self.env["LS_COLORS"] = "di=35:fi=36"
+        (self.cwd / "real").mkdir()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"""words() { COMPREPLY=(ghost/ real); }; complete -o filenames -F words pick; """
+                     rb"""bind '"\C-t":""'""" + b"\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick x\t")
+        frame = self.read_until(fd, b"Tab to filter")
+        self.assertIn(b"\x1b[36mghost/\x1b[0m", frame)
+        self.assertIn(b"\x1b[35mreal/\x1b[0m", frame)
+        os.write(fd, b"\x14\t")
+        self.read_until(fd, b"Tab to filter")
+
     def test_disjoint_callback_choices_preserve_the_typed_word(self):
         for shell in self.shells_for(5):
             with self.subTest(shell=shell):

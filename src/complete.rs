@@ -27,6 +27,8 @@ pub struct Completion {
 // Registered words may contain their own trailing slash as argument data.
 pub(crate) enum LiteralSlashes {
     All,
+    // Callback filename rows are probed only when the passive page needs their type.
+    UncheckedPaths,
     Indices(Vec<usize>),
 }
 
@@ -34,6 +36,7 @@ impl LiteralSlashes {
     fn contains(&self, index: usize) -> bool {
         match self {
             Self::All => true,
+            Self::UncheckedPaths => false,
             Self::Indices(rows) => rows.binary_search(&index).is_ok(),
         }
     }
@@ -702,7 +705,12 @@ impl Source {
                         prefix,
                     );
                     let choices = if list {
-                        matches.iter().map(|&r| source.word(r).to_owned()).collect()
+                        let visible = if tab == Tab::Preview {
+                            &matches[..matches.len().min(PREVIEW_ROWS)]
+                        } else {
+                            matches
+                        };
+                        visible.iter().map(|&r| source.word(r).to_owned()).collect()
                     } else {
                         Vec::new()
                     };
@@ -740,7 +748,12 @@ impl Source {
                     .then(|| session.get("FIGNORE"))
                     .flatten()
                     .filter(|s| !s.is_empty());
-                let (mut common, choices) = if list {
+                let (mut common, choices) = if tab == Tab::Preview
+                    && directory.fold.is_none()
+                    && ignored.is_none()
+                {
+                    directory.first_page(&filter)?
+                } else if list {
                     let mut choices = Vec::new();
                     directory.collect(&filter, true, true, &mut choices);
                     filter_ignored(
@@ -748,21 +761,8 @@ impl Source {
                         ignored.as_deref(),
                         session.shopt.force_fignore,
                     );
-                    // A passive page needs eight sorted rows. Keep the tail available
-                    // for an exact directory name that the trailing slash sorts later.
-                    let partial = tab == Tab::Preview
-                        && directory.fold.is_none()
-                        && choices.len() > PREVIEW_ROWS;
-                    let choices = if partial {
-                        let (page, _, _) = choices.select_nth_unstable(PREVIEW_ROWS);
-                        page.sort_unstable();
-                        choices
-                    } else {
-                        crate::pattern::sorted_names(choices)
-                    };
-                    let common = if partial {
-                        Common::from_names(choices.iter().map(String::as_str), prefix)?
-                    } else if let Some(locale) = directory.fold {
+                    let choices = crate::pattern::sorted_names(choices);
+                    let common = if let Some(locale) = directory.fold {
                         let mut common = Common::new(choices.first()?.clone());
                         for name in &choices[1..] {
                             if common
@@ -2083,6 +2083,24 @@ impl<'a> Directory<'a> {
         });
     }
 
+    fn visit_filtered(
+        &self,
+        filter: &FileFilter,
+        mark_directories: bool,
+        dot_entries: bool,
+        mut visit: impl FnMut(&str, bool),
+    ) {
+        let mut candidate = crate::execute::Candidate::new();
+        self.visit(dot_entries, |name, kind| {
+            let is_dir = (mark_directories || !matches!(filter, FileFilter::Any))
+                && self.is_directory(name, kind);
+            if filter.accepts(self, name, kind, is_dir, &mut candidate) {
+                visit(name, is_dir);
+            }
+            ControlFlow::Continue(())
+        });
+    }
+
     fn collect(
         &self,
         filter: &FileFilter,
@@ -2090,23 +2108,57 @@ impl<'a> Directory<'a> {
         dot_entries: bool,
         choices: &mut Vec<String>,
     ) {
-        let dir = self.dir.as_ref();
-        let mut candidate = crate::execute::Candidate::new();
-        self.visit(dot_entries, |name, kind| {
-            let is_dir = (mark_directories || !matches!(filter, FileFilter::Any))
-                && self.is_directory(name, kind);
-            if !filter.accepts(self, name, kind, is_dir, &mut candidate) {
-                return ControlFlow::Continue(());
-            }
-            let mut path = String::with_capacity(dir.len() + name.len() + 1);
-            path.push_str(dir);
+        self.visit_filtered(filter, mark_directories, dot_entries, |name, is_dir| {
+            let mut path = String::with_capacity(self.dir.len() + name.len() + 1);
+            path.push_str(&self.dir);
             path.push_str(name);
             if mark_directories && is_dir {
                 path.push('/');
             }
             choices.push(path);
-            ControlFlow::Continue(())
         });
+    }
+
+    fn first_page(&self, filter: &FileFilter) -> Option<(Common, Vec<String>)> {
+        let mut page = Vec::<String>::with_capacity(PREVIEW_ROWS + 1);
+        let mut common = None::<Common>;
+        let mut shortest = usize::MAX;
+        self.visit_filtered(filter, true, true, |name, is_dir| {
+            shortest = shortest.min(name.len());
+            if let Some(prefix) = &mut common {
+                if prefix.unique || !name.starts_with(&prefix.text) {
+                    let _ = prefix.narrow(name, self.base);
+                }
+            } else {
+                common = Some(Common::new(name.to_owned()));
+            }
+            if page.len() == PREVIEW_ROWS && name >= page[PREVIEW_ROWS - 1].as_str() {
+                return;
+            }
+            let mut word = name.to_owned();
+            if is_dir {
+                word.push('/');
+            }
+            let at = page.partition_point(|other| other < &word);
+            page.insert(at, word);
+            page.truncate(PREVIEW_ROWS);
+        });
+        let mut common = common?;
+        if common.unique {
+            common.text.clone_from(&page[0]);
+        } else if shortest == common.text.len()
+            && !page
+                .iter()
+                .any(|word| word.trim_end_matches('/') == common.text)
+        {
+            // The exact basename must exist. Only a directory's appended slash
+            // can place it after eight longer names (e.g. "a!" before "a/").
+            page.push(format!("{}/", common.text));
+        }
+        for name in std::iter::once(&mut common.text).chain(&mut page) {
+            name.insert_str(0, &self.dir);
+        }
+        Some((common, page))
     }
 
     fn is_directory(&self, name: &str, kind: u8) -> bool {

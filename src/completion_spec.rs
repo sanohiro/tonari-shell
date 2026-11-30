@@ -1534,6 +1534,7 @@ fn generate_for_tab(
             }
         }
     }
+    let deferred_marks = filenames && list && !mark_all && words.len() > 1;
     let nospace =
         spec.options.contains(CompOption::Nospace) || words.len() == 1 && !unmarked.is_empty();
     Some(Generated {
@@ -1545,7 +1546,9 @@ fn generate_for_tab(
             complete::Origins::Mixed(Box::new(types))
         }),
         unmarked,
-        literal_slashes: if filenames || !extra_directories.is_empty() {
+        literal_slashes: if deferred_marks {
+            complete::LiteralSlashes::UncheckedPaths
+        } else if filenames || !extra_directories.is_empty() {
             complete::LiteralSlashes::Indices(literal_slashes)
         } else {
             complete::LiteralSlashes::All

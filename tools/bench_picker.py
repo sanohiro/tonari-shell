@@ -56,6 +56,7 @@ def sample(shell, home, kind, filename, matched):
 
 
 def first_page(shell, home, bash):
+    (home / "selection").unlink(missing_ok=True)
     line = b"save files/item-"
     with terminal(shell, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT) as fd:
         os.write(fd, line)
@@ -83,6 +84,8 @@ def main():
     args = parser.parse_args()
     if not 2 <= args.files <= 99999 or args.runs < 1:
         parser.error("use 2..99999 files and a positive number of trials")
+    if args.first_page and args.files < 8:
+        parser.error("--first-page requires at least eight files")
     shells = [p.resolve() for p in args.shell]
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)

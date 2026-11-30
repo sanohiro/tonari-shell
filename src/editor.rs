@@ -932,8 +932,6 @@ pub fn line(
                                     cursor,
                                 };
                                 if session.traps.read_pending() {
-                                    tab_preview = None;
-                                    last_tab = false;
                                     correction = None;
                                     edit.history_check = Default::default();
                                     watch = None;
@@ -1080,10 +1078,24 @@ pub fn line(
         let next_key = if let Some(result) = &tab_preview
             && !keys.input_pending()
         {
-            picker::read_with_choices(result, &text[..cursor], session, &mut screen, &mut keys)
+            picker::read_with_choices(
+                result,
+                LineView {
+                    prompt: visible_prompt,
+                    text: &text,
+                    cursor,
+                },
+                session,
+                &mut screen,
+                &mut keys,
+            )
         } else {
             keys.get()
         };
+        if next_key.is_err() && session.traps.read_pending() {
+            tab_preview = None;
+            last_tab = false;
+        }
         let Some(first) = read_key!(next_key, continue 'editing) else {
             session.editor_queue = std::mem::take(&mut keys.queued);
             return Ok(Input::End);
@@ -1144,6 +1156,9 @@ pub fn line(
                 continue;
             }
             Binding::Macro(seq) => {
+                if seq.is_empty() {
+                    last_tab = false;
+                }
                 keys.expand_macro(&seq)?;
                 continue;
             }
