@@ -33,6 +33,8 @@ impl Style {
 pub(super) struct Highlight {
     pub(super) enabled: bool,
     pub(super) comments: bool,
+    source: String,
+    previous: Vec<(Range<usize>, Style)>,
     spans: Vec<(Range<usize>, Style)>,
     command: Option<(String, Style)>,
     path: Option<String>,
@@ -42,10 +44,18 @@ const LIMIT: usize = 8192;
 
 impl Highlight {
     pub(super) fn prepare(&mut self, text: &str) {
-        self.spans.clear();
         if !self.enabled || text.len() > LIMIT {
+            self.spans.clear();
+            self.source.clear();
             return;
         }
+        if self.source == text && !text.is_empty() {
+            return;
+        }
+        self.source.clear();
+        self.source.push_str(text);
+        std::mem::swap(&mut self.previous, &mut self.spans);
+        self.spans.clear();
         scan(text, self.comments, &mut self.spans);
         if let Some((word, style)) = &self.command
             && first_word(text) == Some(word)
@@ -76,6 +86,26 @@ impl Highlight {
                 }
             }
         }
+    }
+
+    pub(super) fn can_append(&mut self, text: &str, start: usize) -> bool {
+        if !self.enabled || start > LIMIT {
+            return true;
+        }
+        let same = self.source == text[..start];
+        self.prepare(text);
+        // Appending a name to '$' changes an already displayed cell. Repaint
+        // whenever the token styles before the insertion point have changed.
+        same && text.len() <= LIMIT
+            && self
+                .previous
+                .iter()
+                .map(|(r, s)| (r.start, r.end, s))
+                .eq(self
+                    .spans
+                    .iter()
+                    .take_while(|(r, _)| r.start < start)
+                    .map(|(r, s)| (r.start, r.end.min(start), s)))
     }
 
     pub(super) fn draw(
@@ -118,12 +148,7 @@ impl Highlight {
             return false;
         };
         let mut changed = false;
-        if !self
-            .command
-            .as_ref()
-            .is_some_and(|(prior, _)| prior == word)
-            && !waiting()
-        {
+        if self.command.as_ref().is_none_or(|(prior, _)| prior != word) && !waiting() {
             let known = crate::completion_spec::KEYWORDS.contains(&word)
                 || session.functions.contains_key(word)
                 || session.reads_aliases() && session.aliases.get(word).is_some()
@@ -166,6 +191,9 @@ impl Highlight {
         {
             self.path = Some(text.into());
             changed = true;
+        }
+        if changed {
+            self.source.clear();
         }
         changed
     }
@@ -216,12 +244,12 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) {
         if stack.last().is_some_and(|&(close, _)| close == c) && !quoted {
             quote = stack.pop().unwrap().1;
             style = Some(Style::Operator);
-        } else if c == b'\\' && (quote != b'\'' || quote == 1) {
+        } else if c == b'\\' && quote != b'\'' {
             if next.is_some() {
                 i += text[i..].chars().next().unwrap().len_utf8();
             }
             style = Some(Style::Quote);
-        } else if c == quote || quote == 1 && c == b'\'' {
+        } else if quoted && (c == quote || quote == 1 && c == b'\'') {
             quote = 0;
         } else if !quoted && matches!(c, b'\'' | b'"') {
             quote = c;
@@ -235,6 +263,16 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) {
                 Some(b'(' | b'{') => {
                     let open = next.unwrap();
                     i += 1;
+                    if open == b'{' {
+                        let n = crate::word::name_chars_len(&text[i..]);
+                        if n != 0 && b.get(i + n) == Some(&b'}') {
+                            i += n + 1;
+                            spans.push((start..i, Style::Variable));
+                            boundary = false;
+                            continue;
+                        }
+                        i += n;
+                    }
                     stack.push((if open == b'(' { b')' } else { b'}' }, quote));
                     quote = 0;
                     next_boundary = open == b'(';

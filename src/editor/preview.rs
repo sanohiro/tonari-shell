@@ -268,8 +268,9 @@ impl Preview {
                 && !erased
                 && self.screen.can_append(&self.line[start..])
                 && let Some(pos) = self.screen.tail
+                && self.screen.syntax.can_append(&self.line, start)
             {
-                self.screen.append(&self.line[start..], pos)
+                self.screen.append(&self.line, start, pos)
             } else {
                 self.screen.draw(&self.prompt, &self.line, self.cursor, "")
             };

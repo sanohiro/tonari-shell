@@ -262,7 +262,7 @@ impl Screen {
     }
     fn can_append(&self, suffix: &str) -> bool {
         suffix.len() <= self.width
-            && !suffix.chars().any(char::is_control)
+            && (suffix == "\n" || !suffix.chars().any(char::is_control))
             && self.row + 2 < self.height
     }
 
@@ -300,10 +300,17 @@ impl Screen {
         io::stderr().write_all(self.output.as_bytes())
     }
 
-    fn append(&mut self, suffix: &str, mut pos: Position) -> io::Result<()> {
+    fn append(&mut self, text: &str, start: usize, mut pos: Position) -> io::Result<()> {
         self.view.invalidate();
         self.output.clear();
-        draw_text(suffix, self.width, &mut self.output, &mut pos);
+        self.syntax.draw(
+            text,
+            start..text.len(),
+            self.width,
+            &mut self.output,
+            &mut pos,
+        );
+        self.end_row = pos.row;
         self.row = pos.row;
         self.column = pos.col;
         self.had_hint = false;
@@ -710,7 +717,6 @@ impl EditorState {
         } else if let Some(start) = self.appended.take()
             && cursor == text.len()
             && !searching
-            && !screen.syntax.enabled
             && screen.can_append(&text[start..])
             && (start == 0
                 || text[start..].is_ascii()
@@ -718,6 +724,7 @@ impl EditorState {
             && (!screen.had_hint
                 || !screen.windowed && text.len().saturating_add(hint.len()) < VIEWPORT_THRESHOLD)
             && (screen.had_hint || screen.tail.is_some() && hint.is_empty())
+            && screen.syntax.can_append(text, start)
         {
             if screen.had_hint {
                 screen.output.clear();
@@ -726,7 +733,13 @@ impl EditorState {
                     row: screen.row,
                     col: screen.column,
                 };
-                draw_text(&text[start..], screen.width, &mut screen.output, &mut caret);
+                screen.syntax.draw(
+                    text,
+                    start..text.len(),
+                    screen.width,
+                    &mut screen.output,
+                    &mut caret,
+                );
                 if !hint.is_empty() {
                     screen.output.push_str("\x1b[2m");
                     let mut end = caret;
@@ -744,7 +757,7 @@ impl EditorState {
                 screen.view.invalidate();
                 io::stderr().write_all(screen.output.as_bytes())?;
             } else if let Some(pos) = screen.tail {
-                screen.append(&text[start..], pos)?;
+                screen.append(text, start, pos)?;
             }
         } else if let Some(cells) = self.erased.take()
             && let Some(mut pos) = screen.tail
@@ -1705,6 +1718,7 @@ pub fn line(
             Action::ForwardWord => cursor = word_end(&text, cursor),
             Action::Reload => bindings::reload(session),
             Action::Newline => {
+                edit.appended = (cursor == text.len()).then_some(cursor);
                 edit.undo.insert(&mut text, &mut cursor, "\n");
             }
             Action::TabInsert => {
