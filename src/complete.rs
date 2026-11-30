@@ -27,8 +27,6 @@ pub struct Completion {
 // Registered words may contain their own trailing slash as argument data.
 pub(crate) enum LiteralSlashes {
     All,
-    // Callback filename rows are probed only when the passive page needs their type.
-    UncheckedPaths,
     Indices(Vec<usize>),
 }
 
@@ -36,7 +34,6 @@ impl LiteralSlashes {
     fn contains(&self, index: usize) -> bool {
         match self {
             Self::All => true,
-            Self::UncheckedPaths => false,
             Self::Indices(rows) => rows.binary_search(&index).is_ok(),
         }
     }
@@ -516,6 +513,18 @@ pub(crate) fn dequote(raw: &str) -> std::borrow::Cow<'_, str> {
     word.into()
 }
 
+pub(crate) fn shared_prefix<'a>(first: &'a str, other: &str) -> &'a str {
+    let mut end = first
+        .bytes()
+        .zip(other.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !first.is_char_boundary(end) {
+        end -= 1;
+    }
+    &first[..end]
+}
+
 struct Common {
     origins: Origins,
     text: String,
@@ -547,15 +556,7 @@ impl Common {
     // candidates cannot change the common prefix or make it unique again.
     fn narrow(&mut self, name: &str, lower_bound: &str) -> ControlFlow<()> {
         self.unique = false;
-        let mut end = self
-            .text
-            .bytes()
-            .zip(name.bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
-        while !self.text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = shared_prefix(&self.text, name).len();
         self.text.truncate(end);
         if self.text == lower_bound {
             ControlFlow::Break(())

@@ -1500,7 +1500,23 @@ fn generate_for_tab(
         None
     };
     let check_files = filenames && (mark_all || words.len() == 1);
-    if check_files || directory_prefix.is_some() || !extra_directories.is_empty() {
+    let preview = filenames && list && !mark_all && words.len() > 1;
+    // A directory slash can change the spelling displayed even in monochrome.
+    // Resolve the first page and any candidate the picker could move ahead of it.
+    let preview_word = if preview && !spec.options.contains(CompOption::Nosort) {
+        let common = complete::shared_prefix(words.first()?, words.last()?);
+        let typed = if common.is_empty() {
+            complete::dequote(prefix)
+        } else {
+            common.into()
+        };
+        Some(typed.trim_end_matches('/').to_owned())
+    } else {
+        None
+    };
+    let fold = (preview_word.is_some() && session.bindings.ignore_case)
+        .then(|| session.character_locale());
+    if check_files || preview || directory_prefix.is_some() || !extra_directories.is_empty() {
         for (index, word) in words.iter_mut().enumerate() {
             if extra_directories.contains(word) {
                 if session.bindings.unmarked_dirs {
@@ -1508,7 +1524,17 @@ fn generate_for_tab(
                 }
                 continue;
             }
-            if !check_files && Some(index) != directory_prefix {
+            let on_page = preview
+                && (index < complete::PREVIEW_ROWS
+                    || preview_word.as_ref().is_some_and(|typed| {
+                        let name = word.trim_end_matches('/');
+                        name == typed
+                            || fold.is_some_and(|locale| {
+                                crate::pattern::folded_prefix(name, typed, locale)
+                                    == Some(name.len())
+                            })
+                    }));
+            if !check_files && !on_page && Some(index) != directory_prefix {
                 if word.ends_with('/') {
                     literal_slashes.push(index);
                 }
@@ -1534,7 +1560,6 @@ fn generate_for_tab(
             }
         }
     }
-    let deferred_marks = filenames && list && !mark_all && words.len() > 1;
     let nospace =
         spec.options.contains(CompOption::Nospace) || words.len() == 1 && !unmarked.is_empty();
     Some(Generated {
@@ -1546,9 +1571,7 @@ fn generate_for_tab(
             complete::Origins::Mixed(Box::new(types))
         }),
         unmarked,
-        literal_slashes: if deferred_marks {
-            complete::LiteralSlashes::UncheckedPaths
-        } else if filenames || !extra_directories.is_empty() {
+        literal_slashes: if filenames || !extra_directories.is_empty() {
             complete::LiteralSlashes::Indices(literal_slashes)
         } else {
             complete::LiteralSlashes::All

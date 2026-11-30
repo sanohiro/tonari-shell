@@ -370,13 +370,6 @@ fn exact_choice(
             let folded = folded_exact.is_none()
                 && session.bindings.ignore_case
                 && crate::pattern::folded_prefix(name, &typed, locale) == Some(name.len());
-            if (exact || folded)
-                && completion.unchecked_marks()
-                && name != choices[i]
-                && completion.kind(i, session) != crate::complete::Kind::Directory
-            {
-                return false;
-            }
             if folded {
                 folded_exact = Some(i);
             }

@@ -64,10 +64,6 @@ impl Completion {
         first.rsplit('/').next()?.get(..len)
     }
 
-    pub(crate) fn unchecked_marks(&self) -> bool {
-        matches!(self.literal_slashes, LiteralSlashes::UncheckedPaths)
-    }
-
     pub(crate) fn match_name(&self, index: usize) -> &str {
         let word = &self.choices[index];
         if matches!(self.origins, Origins::VariableNames { .. }) {
@@ -102,9 +98,7 @@ impl Completion {
                 Kind::Command
             }
             _ if self.unmarked.binary_search(&index).is_ok()
-                || word.ends_with('/')
-                    && !self.unchecked_marks()
-                    && !self.literal_slashes.contains(index) =>
+                || word.ends_with('/') && !self.literal_slashes.contains(index) =>
             {
                 Kind::Directory
             }

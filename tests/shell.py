@@ -7745,6 +7745,21 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\x14\t")
         self.read_until(fd, b"Tab to filter")
 
+    def test_first_tab_and_picker_agree_on_callback_directory_spelling(self):
+        self.env["NO_COLOR"] = "1"
+        (self.cwd / "real").mkdir()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"""words() { COMPREPLY=(alpha ghost/ real); }; complete -o filenames -F words pick; """
+                     b"""bind 'set completion-ignore-case on'; bind 'set visible-stats off'\r""")
+        self.read_until(fd, b"\x1b[?2004h")
+        for typed, first in [(b"real/", b"real/"), (b"GHOST/", b"ghost/")]:
+            os.write(fd, b"pick " + typed + b"\t")
+            page = self.read_until(fd, b"Tab to filter").replace(b"\r", b"")
+            self.assertIn(b"\n" + first + b"\nalpha\n", page)
+            os.write(fd, b"\t")
+            self.read_until(fd, b"> " + first)
+            os.write(fd, b"\x07\x15")
+
     def test_disjoint_callback_choices_preserve_the_typed_word(self):
         for shell in self.shells_for(5):
             with self.subTest(shell=shell):
