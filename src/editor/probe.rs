@@ -30,7 +30,7 @@ impl Worker {
             if waiting() || Instant::now() >= deadline {
                 return None;
             }
-            std::thread::sleep(Duration::from_millis(1));
+            super::input::poll_readable(0, 1);
         }
         let (send, recv) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -53,7 +53,11 @@ impl Worker {
         }
         while !waiting() && Instant::now() < deadline {
             match recv.recv_timeout(Duration::from_millis(1)) {
-                Ok(result) => return result,
+                Ok(result) => {
+                    // The lookup is done even if its thread is still exiting.
+                    slot.take();
+                    return result;
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }

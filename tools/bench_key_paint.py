@@ -131,7 +131,7 @@ def sample(shell, variant, home, prefix, keys, color, close, expected):
             if time.monotonic() >= settle_limit:
                 raise TimeoutError("prepared input continued redrawing")
             os.read(fd, 65536)
-        has_color = color and variant in ("Tonari", "fish")
+        has_color = color and variant in ("Tonari", "Previous", "fish")
         points = [paint(fd, char.encode(), color if has_color else None) for char in keys]
         os.write(fd, close + b"\r")
         read_until(fd, b"\x1e")
@@ -143,6 +143,7 @@ def sample(shell, variant, home, prefix, keys, color, close, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tonari", type=Path)
+    parser.add_argument("--previous", type=Path, help="previous highlighting-enabled release")
     parser.add_argument("--fish", type=Path)
     parser.add_argument("--bash", type=Path)
     parser.add_argument("--runs", type=int, default=51)
@@ -150,6 +151,8 @@ def main():
     if args.runs < 1:
         parser.error("expected positive runs")
     variants = [("Tonari", args.tonari.resolve()), ("Tonari-off", args.tonari.resolve())]
+    if args.previous:
+        variants.append(("Previous", args.previous.resolve()))
     if args.fish:
         variants.append(("fish", args.fish.resolve()))
     if args.bash:
@@ -182,7 +185,7 @@ def main():
                 for axis in zip(*points):
                     ordered = sorted(axis)
                     metrics.append(f"{statistics.median(ordered):.3f}/{ordered[math.ceil(.95*len(ordered))-1]:.3f}/{max(ordered):.3f}")
-                if not color or variant not in ("Tonari", "fish"):
+                if not color or variant not in ("Tonari", "Previous", "fish"):
                     metrics[1] = "—"
                 print(name, variant, len(points), *metrics, sep=" | ", flush=True)
 

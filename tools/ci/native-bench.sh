@@ -511,7 +511,7 @@ case "$SUITE" in
   syntax-editing)
     run edits python3 tools/bench_syntax.py "$bin/baseline" "$current" --bash "$ref" --runs 31 ;;
   key-paint)
-    controls=(--bash "$ref")
+    controls=(--bash "$ref" --previous "$bin/baseline")
     if command -v fish >/dev/null; then controls+=(--fish "$(command -v fish)"); fi
     run keys python3 tools/bench_key_paint.py "$current" "${controls[@]}" --runs 51 ;;
   completion-navigation)
