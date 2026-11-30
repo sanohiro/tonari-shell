@@ -12,6 +12,8 @@ Noninteractive scripts and `-c` commands inherit exported settings from their pa
 
 ## Editing and history
 
+On a color terminal, try typing `echo 'a | b' | cat`. The quoted string and the pipe have different colors. Variables, redirects and comments also have their own colors. While the draft is idle, Tonari checks the first literal command and underlines an existing simple operand of `cd`, `pushd`, `cat`, `ls` or `less`. A missing command appears in red. To turn off syntax colors alone, put `TONARI_SYNTAX_HIGHLIGHT=0` in your Tonari rc. A nonempty `NO_COLOR` disables syntax and completion colors together. Drafts larger than 8 KiB use plain text to keep large pastes responsive.
+
 | Keys | Action |
 |---|---|
 | → / Alt-F | At the end of the line, accept the full suggestion or its next shell argument, including quoting. Inside the line, Alt-F moves forward a word. |
@@ -20,6 +22,7 @@ Noninteractive scripts and `-c` commands inherit exported settings from their pa
 | Tab / Alt-? | Tab completes the common prefix and shows the first matching paths or programmable completions. Keep typing, press ↓ to select the first candidate, or press Tab again to filter. Enter accepts the selected candidate into the draft. The next Enter runs it. Alt-? prints all matches. Try abbreviated directories such as `s/b/c/ker` for `src/backend/cuda/kernel.cu`. |
 | Alt-↑ / Alt-↓ | Search history for a word containing the token at the cursor. After using `build/config.toml` in one command, type `conf` in another and press Alt-↑ to reuse it. Lowercase queries also match uppercase letters. A query containing uppercase letters matches case-sensitively. Alt-↓ can restore the original word and cursor. |
 | Alt-. | Insert the preceding command’s last argument with its quoting. Press again for an older argument. After `less 'research notes.txt'`, type `rg ERROR ` and press Alt-. to reuse the filename. |
+| Alt-Enter | Insert a newline at the cursor and keep editing. Use ↑/↓ to edit the other lines, Ctrl-_ to undo the newline, and Enter to submit the draft. |
 | Ctrl-_ / Ctrl-X Ctrl-U | Undo one edit in the default Emacs keymap. An accepted suggestion, completion, or bracketed paste is one edit. |
 | Ctrl-Space, Alt-W, Ctrl-Y | Set a mark, copy the region, then paste it. Insert toggles overwrite mode. Bracketed paste leaves multiline input editable until Enter. |
 | Alt-← / Alt-→ | At an empty prompt, move back or forward through directories visited in this shell. |
