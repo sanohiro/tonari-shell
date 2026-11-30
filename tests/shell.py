@@ -7715,8 +7715,8 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\t\t")
         self.read_until(fd, b"filter> ")
         os.write(fd, b"cat")
-        page = self.read_until(fd, b"  a4-cat*").replace(b"\r", b"")
-        self.assertIn(b"filter> cat\n> cat*\n  catalog*\n  AssetCacheLocatorUtil*\n  a0-cat*", page)
+        page = self.read_until(fd, b"  a5-cat*").replace(b"\r", b"")
+        self.assertIn(b"filter> cat\n> cat*\n  catalog*\n  a0-cat*\n  a1-cat*", page)
         self.assertIn(b"[1/15] cat ", page)
         os.write(fd, b"\r")
         self.read_until(fd, PROMPT + b"cat ")
@@ -7742,10 +7742,25 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.assertIn(b"/cat \nfilter> cat", frame)
         self.assertIn(b"/cat\n", frame)
         self.assertIn(b"/catalog\n", frame)
-        self.assertIn("> …".encode(), frame)
+        self.assertIn("…".encode(), frame)
         os.write(fd, b"\r>chosen\r")
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "chosen").read_text(), parent + "/cat")
+
+    def test_picker_clips_both_ends_of_long_names(self):
+        fd = self.terminal_session(editing=True)
+        import struct
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 21, 0, 0))
+        os.write(fd, b"complete -W 'alpha-this-is-the-common-end beta-this-is-the-common-end' pick\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick \t\t")
+        frame = self.read_until(fd, b"  beta")
+        self.assertIn(b"[1/2] alpha", frame)
+        self.assertIn(b"> alpha", frame)
+        self.assertIn(b"-end", frame)
+        os.write(fd, b"\x1b[B")
+        frame = self.read_until(fd, b"> beta")
+        self.assertIn(b"[2/2] beta", frame)
 
     def test_picker_selected_directory_variable_continues_the_path(self):
         self.env["NO_COLOR"] = "1"

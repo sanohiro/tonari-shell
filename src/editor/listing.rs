@@ -172,7 +172,7 @@ impl<'a> Row<'a> {
         if cells == usize::MAX {
             super::push_visible(out, self.name);
         } else if picker {
-            super::picker::end_label(out, self.name, cells.saturating_sub(self.suffix.len()));
+            super::picker::compact_label(out, self.name, cells.saturating_sub(self.suffix.len()));
         } else {
             super::picker::label(out, self.name, cells.saturating_sub(self.suffix.len()));
         }

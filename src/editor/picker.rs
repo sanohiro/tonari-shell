@@ -55,7 +55,7 @@ fn fitting_suffix(text: &str, mut cells: usize) -> usize {
 }
 
 // When a completion would run offscreen, keep its distinguishing end visible.
-pub(super) fn end_label(out: &mut String, text: &str, cells: usize) -> usize {
+fn end_label(out: &mut String, text: &str, cells: usize) -> usize {
     let (end, used) = fitting_prefix(text, cells);
     if end == text.len() || cells == 0 {
         super::push_visible(out, &text[..end]);
@@ -66,10 +66,33 @@ pub(super) fn end_label(out: &mut String, text: &str, cells: usize) -> usize {
     1 + label(out, &text[start..], cells - 1)
 }
 
+// Show both ends of a long name. When the basename fits, reserve enough
+// cells for the entire final component, including a directory or quote mark.
+pub(super) fn compact_label(out: &mut String, text: &str, cells: usize) {
+    let (end, _) = fitting_prefix(text, cells);
+    if end == text.len() || cells == 0 {
+        super::push_visible(out, &text[..end]);
+        return;
+    }
+    let budget = cells - 1;
+    let mut tail = budget.div_ceil(2);
+    let pathname = text.trim_end_matches(['/', ' ']);
+    if let Some(slash) = pathname.rfind('/') {
+        let (end, width) = fitting_prefix(&text[slash..], budget);
+        if end == text.len() - slash {
+            tail = tail.max(width);
+        }
+    }
+    let (head, used) = fitting_prefix(text, budget - tail);
+    super::push_visible(out, &text[..head]);
+    out.push('…');
+    super::push_visible(out, &text[fitting_suffix(text, budget - used)..]);
+}
+
 fn preview(out: &mut String, [before, word, after]: [&str; 3], cells: usize) {
     let (end, word_width) = fitting_prefix(word, cells);
     if end < word.len() {
-        end_label(out, word, cells);
+        compact_label(out, word, cells);
         return;
     }
     let left = end_label(out, before, cells - word_width);
@@ -343,8 +366,8 @@ pub(super) fn choose(
     } else {
         Vec::new()
     };
-    // Exact spelling, folded exact, prefix, folded prefix, then substring.
-    let mut hits: [Vec<usize>; 5] = Default::default();
+    // Exact spelling, folded exact, prefix, folded prefix, suffix, then interior substring.
+    let mut hits: [Vec<usize>; 6] = Default::default();
     // Store the last completed search in generator order. An appended query
     // can only drop matches. Widening or interrupting a scan starts it afresh.
     let mut previous_query = String::new();
@@ -436,6 +459,14 @@ pub(super) fn choose(
                         && completion.origin(i) != crate::complete::Origin::Word
                     {
                         best = best.min(prefix_rank(leaf).unwrap_or(4));
+                    }
+                    if best == 4
+                        && !name_part.ends_with(query.as_str())
+                        && !(session.bindings.ignore_case
+                            && crate::pattern::strip_folded_suffix(name_part, query, locale)
+                                .is_some())
+                    {
+                        best = 5;
                     }
                     best
                 };
