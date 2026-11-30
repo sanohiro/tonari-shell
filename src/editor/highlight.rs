@@ -328,8 +328,8 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
     let mut boundary = true;
     let mut heredocs = Vec::new();
     let mut subjects = crate::complete::CaseSubjects::default();
-    let mut segment = 0;
-    let mut argument_segment = None;
+    // Start of this simple command and whether its command word is known.
+    let mut segment = (0, false);
     let mut i = 0;
     while i < b.len() {
         let start = i;
@@ -364,16 +364,20 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
             && boundary
             && !stack.is_empty()
             && c == b'c'
-            && argument_segment != Some(segment)
+            && !segment.1
             && subjects.header(text, start)
             && {
-                let prefix = &text[segment..start + 4];
-                let command = crate::complete::Context::scan(prefix, prefix.len())
-                    .is_none_or(|ctx| ctx.current == 0);
-                if !command {
-                    argument_segment = Some(segment);
+                let prefix = &text[segment.0..start + 4];
+                let argument = first_word(prefix).is_some_and(|first| {
+                    !crate::completion_spec::KEYWORDS.contains(&first)
+                        && crate::complete::Context::scan(prefix, prefix.len()).is_some_and(|ctx| {
+                            ctx.current != 0 && ctx.words.first().is_some_and(|word| word == first)
+                        })
+                });
+                if argument {
+                    segment.1 = true;
                 }
-                command
+                !argument
             }
         {
             return None;
@@ -404,7 +408,7 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
                         arithmetic,
                         segment,
                     ));
-                    segment = i;
+                    segment = (i, false);
                     quote = 0;
                     next_boundary = open == b'(';
                     style = Some(Style::Variable);
@@ -427,7 +431,7 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
             }
         } else if quote != b'\'' && quote != 1 && c == b'`' {
             stack.push((b'`', quote, false, false, segment));
-            segment = i;
+            segment = (i, false);
             quote = 0;
             next_boundary = true;
             style = Some(Style::Operator);
@@ -454,10 +458,10 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
                     && !b[..start].ends_with(b"<")
                     && !b[..start].ends_with(b">");
                 stack.push((b')', 0, group, arithmetic, segment));
-                segment = i;
+                segment = (i, false);
             }
             if matches!(c, b';' | b'|' | b'&') {
-                segment = i;
+                segment = (i, false);
             }
             if c == b'<' && next == Some(b'<') {
                 let here_string = b.get(i + 1) == Some(&b'<');
@@ -487,7 +491,7 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
             style = Some(Style::Operator);
         } else if !quoted && matches!(c, b' ' | b'\t' | b'\n') {
             if c == b'\n' {
-                segment = i;
+                segment = (i, false);
             }
             if c == b'\n'
                 && let Some(first) = heredocs.iter().position(|(level, _)| *level >= stack.len())
@@ -552,6 +556,17 @@ mod tests {
                 .iter()
                 .all(|(r, _)| r.end <= text.find("case").unwrap())
         );
+        for line in [
+            r#": "$(time -p case x in x) printf FOO;; esac)""#,
+            r#": "$(coproc WHO case x in x) printf FOO;; esac)""#,
+        ] {
+            h.prepare(line);
+            assert!(
+                h.spans
+                    .iter()
+                    .all(|(r, _)| r.end <= line.find("case").unwrap())
+            );
+        }
         let text = r#"echo "$(printf %s case "$HOME")""#;
         h.prepare(text);
         assert!(

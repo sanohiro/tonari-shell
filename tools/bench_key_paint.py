@@ -80,6 +80,10 @@ def session(shell, variant, home):
             for query, reply in [(b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[0c", b"\x1b[?1;2c")]:
                 if query in seen[max(0, previous - len(query) + 1):]:
                     os.write(fd, reply)
+        while termios.tcgetattr(fd)[3] & termios.ICANON:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("editor did not enter character-at-a-time input mode")
+            time.sleep(.001)
         yield fd
     finally:
         os.kill(pid, signal.SIGKILL)
@@ -135,8 +139,11 @@ def sample(shell, variant, home, prefix, keys, color, close, expected):
         points = [paint(fd, char.encode(), color if has_color else None) for char in keys]
         os.write(fd, close + b"\r")
         read_until(fd, b"\x1e")
-        if result.read_bytes() != b"1\0" + expected + b"\0":
-            raise AssertionError(f"{variant} submitted an unexpected argument")
+        actual = result.read_bytes()
+        wanted = b"1\0" + expected + b"\0"
+        if actual != wanted:
+            mismatch = next((i for i, (a, b) in enumerate(zip(actual, wanted)) if a != b), min(len(actual), len(wanted)))
+            raise AssertionError(f"{variant} submitted {len(actual)} bytes, expected {len(wanted)}, first difference at {mismatch}")
         return points
 
 

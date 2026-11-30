@@ -471,6 +471,7 @@ struct FileMatch {
     stamp: command_cache::Stamp,
     prefix: String,
     name: String,
+    kind: u8,
 }
 
 fn visible_name(name: &str, leaf: &str) -> bool {
@@ -499,11 +500,12 @@ impl Lookup {
             prior
         } else {
             let mut name = String::new();
+            let mut kind = libc::DT_UNKNOWN;
             let mut visited = 0usize;
             let scanned = crate::pattern::directory::scan_checked(
                 dir,
                 self.leaf.as_bytes(),
-                &mut |raw, _| {
+                &mut |raw, entry_kind| {
                     visited += 1;
                     if visited.is_multiple_of(128) && stop() {
                         return ControlFlow::Break(());
@@ -514,6 +516,7 @@ impl Lookup {
                     {
                         name.clear();
                         name.push_str(value);
+                        kind = entry_kind;
                         if name == self.leaf {
                             return ControlFlow::Break(());
                         }
@@ -528,11 +531,13 @@ impl Lookup {
                 stamp,
                 prefix: self.leaf.clone(),
                 name,
+                kind,
             }
         };
         let mut name = cached.name.clone();
         let path = self.path.join(&name);
-        let dir = path.is_dir();
+        let dir = cached.kind == libc::DT_DIR
+            || matches!(cached.kind, libc::DT_LNK | libc::DT_UNKNOWN) && path.is_dir();
         let unmark =
             dir && (self.unmark_dirs || !self.mark_links && name != self.leaf && path.is_symlink());
         if dir {
