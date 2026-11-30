@@ -96,6 +96,7 @@ impl PrefixHint {
 
 #[derive(Default)]
 pub struct History {
+    pub(crate) last_missing: Option<std::rc::Rc<str>>,
     pub(crate) last_search: String,
     displayed: Option<Hint>,
     shared: JournalEntries,

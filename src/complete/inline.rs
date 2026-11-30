@@ -16,10 +16,11 @@ pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool)
     if line.len() > 4096 || line.contains('\n') || waiting() {
         return None;
     }
+    let mut ctx = Context::scan(line, line.len())?;
     if session.shopt.interactive_comments && line.contains('#') {
         let mut syntax = WordSyntax::default();
         let mut boundary = true;
-        for c in line.chars() {
+        for c in line[command_span(line, line.len()).0].chars() {
             let plain = syntax.consume(c, true) == WordChar::Unquoted;
             if boundary && plain && c == '#' {
                 return None;
@@ -27,7 +28,11 @@ pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool)
             boundary = plain && (c.is_whitespace() || ";|&()<>".contains(c));
         }
     }
-    let ctx = Context::scan(line, line.len())?;
+    let redirect = ctx.redirect_filename();
+    if let Some(start) = redirect {
+        ctx.start = start;
+        ctx.words[ctx.current] = dequote(&line[start..]).into_owned();
+    }
     let prefix = ctx.words.get(ctx.current)?;
     let raw = &line[ctx.start..];
     if prefix.is_empty() {
@@ -44,27 +49,62 @@ pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool)
                 .next()
         })
         .flatten();
+    // Only read a variable's name. Even looking up its value can advance RANDOM.
+    if let Some(tail) = raw.strip_prefix('$').or_else(|| raw.strip_prefix("\"$")) {
+        let quoted = raw.starts_with('"');
+        let (braced, prefix) = tail.strip_prefix('{').map_or((false, tail), |p| (true, p));
+        if !crate::parser::is_identifier(prefix) {
+            return None;
+        }
+        let name = session.first_variable_hint(prefix, waiting)?;
+        let mut suffix = name[prefix.len()..].to_owned();
+        if braced {
+            suffix.push('}');
+        }
+        if quoted {
+            suffix.push('"');
+        }
+        if event.is_some_and(|c| suffix.contains(c)) {
+            return None;
+        }
+        return (!suffix.is_empty()).then_some(suffix);
+    }
     let quote = literal_quote(raw, event)?;
     let command = ctx.words.first()?.as_str();
     let command_position = ctx.current == 0;
-    let generated = session
-        .shopt
-        .progcomp
-        .then(|| {
-            session
-                .completions
-                .inline_generator((!command_position).then_some(command), prefix)
-        })
-        .flatten();
-    let mode = match generated.map(|g| g.source) {
-        Some(Source::LiteralWords { source, keep_order }) => {
-            let word = source.inline_first(prefix, &session.ifs(), keep_order, waiting)?;
+    let generator = if redirect.is_none() && session.shopt.progcomp {
+        session
+            .completions
+            .inline_generator((!command_position).then_some(command), prefix)
+            .ok()?
+    } else {
+        None
+    };
+    let mut source = generator.map(|g| (g.source, g.fallback, g.filenames_fallback));
+    if let Some((
+        Source::LiteralWords {
+            source: words,
+            keep_order,
+        },
+        fallback,
+        files,
+    )) = &source
+    {
+        if let Some(word) = words.inline_first(prefix, &session.ifs(), *keep_order, waiting) {
             return spelling(&ctx, word, 0, quote, event);
         }
+        if !fallback {
+            return None;
+        }
+        source = files.then_some((Source::Files, false, false));
+    }
+    let wrapped = ctx.command_operand(session);
+    let mode = match source.map(|s| s.0) {
+        _ if redirect.is_some() => Mode::File,
         Some(Source::Directories) => Mode::Directory,
         Some(Source::Files) => Mode::File,
         _ if raw.starts_with('-') => return None,
-        source if command_position || matches!(source, Some(Source::Commands)) => {
+        source if wrapped || command_position || matches!(source, Some(Source::Commands)) => {
             if prefix.contains('/') {
                 Mode::Executable
             } else {
@@ -89,7 +129,13 @@ pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool)
         Path::new(if parent.is_empty() { "." } else { parent }).to_owned()
     };
     let best = if mode == Mode::Command {
-        local_command(session, prefix, prefix == raw, waiting)
+        local_command(
+            session,
+            prefix,
+            !wrapped && prefix == raw,
+            !wrapped,
+            waiting,
+        )
     } else {
         None
     };
@@ -129,6 +175,21 @@ pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool)
     if waiting() {
         return None;
     }
+    if mode == Mode::Command
+        && !wrapped
+        && prefix == raw
+        && session.reads_aliases()
+        && session.aliases.get(&found).is_some()
+    {
+        // Quoting suppresses alias expansion. Insert its literal name only if
+        // the parser can see the same unquoted command after acceptance.
+        return (found
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._-+:,%^@".contains(c))
+            && !event.is_some_and(|c| found.contains(c)))
+        .then(|| found[prefix.len()..].to_owned())
+        .filter(|s| !s.is_empty());
+    }
     spelling(
         &ctx,
         format!("{parent}{found}"),
@@ -136,6 +197,38 @@ pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool)
         quote,
         event,
     )
+}
+
+// A recorded input operand is only useful if it still exists in this cwd.
+// Only inspect simple literal operands of commands with known path semantics.
+pub(crate) fn required_path(line: &str, session: &Session) -> Option<(PathBuf, bool)> {
+    let (command, raw) = line.split_once([' ', '\t'])?;
+    let directory = matches!(command, "cd" | "pushd");
+    if !directory && !matches!(command, "cat" | "ls" | "less")
+        || session.functions.contains_key(command)
+        || session.reads_aliases() && session.aliases.get(command).is_some()
+        || directory
+            && (session.disabled_builtins.contains(command)
+                || session
+                    .scalar_setting("CDPATH")
+                    .is_some_and(|p| !p.is_empty())
+                || session.shopt.cdable_vars)
+    {
+        return None;
+    }
+    let raw = raw.trim_start_matches([' ', '\t']);
+    let quote = literal_quote(raw, None)?;
+    if !matches!(quote, Quoting::Unquoted) || raw.starts_with(['-', '~', '#']) {
+        return None;
+    }
+    let mut syntax = Quoting::default();
+    if raw.chars().any(|c| {
+        syntax.consume(c) == WordChar::Unquoted && (c.is_whitespace() || ";|&".contains(c))
+    }) {
+        return None;
+    }
+    let path = dequote(raw);
+    (!path.is_empty()).then(|| (PathBuf::from(path.as_ref()), directory))
 }
 
 fn literal_quote(raw: &str, event: Option<char>) -> Option<Quoting> {
@@ -159,6 +252,7 @@ fn local_command(
     session: &Session,
     prefix: &str,
     unquoted: bool,
+    functions: bool,
     waiting: &impl Fn() -> bool,
 ) -> Option<String> {
     let alias = if session.reads_aliases() && unquoted {
@@ -168,7 +262,11 @@ fn local_command(
     };
     alias
         .into_iter()
-        .chain(session.functions.first_hint(prefix, waiting))
+        .chain(
+            functions
+                .then(|| session.functions.first_hint(prefix, waiting))
+                .flatten(),
+        )
         .chain(
             crate::completion_spec::KEYWORDS
                 .iter()

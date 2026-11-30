@@ -49,6 +49,10 @@ impl Watch {
         })
     }
 
+    pub(crate) fn name(&self) -> &str {
+        &self.source[self.name.clone()]
+    }
+
     pub(crate) fn matches(&self, session: &Session, name: &str) -> bool {
         self.source[self.name.clone()] == *name
             && !session.traps.in_action()

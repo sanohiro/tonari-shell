@@ -12,6 +12,7 @@ pub(super) struct Recall {
 struct Matches {
     // Source indices, newest first. Inspect each skipped history row at most once.
     rows: Vec<usize>,
+    seen: foldhash::HashSet<String>,
     position: usize,
     exhausted: bool,
 }
@@ -112,7 +113,12 @@ impl Recall {
                         let start = matches.rows.last().copied().unwrap_or(end);
                         for (i, line) in lines[..start].iter().enumerate().rev() {
                             if line.starts_with(prefix)
-                                && matches.rows.last().is_none_or(|&last| lines[last] != *line)
+                                && if anchor {
+                                    matches.rows.last().is_none_or(|&last| lines[last] != *line)
+                                } else {
+                                    !matches.seen.contains(line)
+                                        && matches.seen.insert(line.clone())
+                                }
                             {
                                 matches.rows.push(i);
                                 if matches.rows.len() == target {

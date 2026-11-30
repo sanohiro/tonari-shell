@@ -462,6 +462,9 @@ pub(super) fn interactive_loop(
                         .command_watch
                         .take()
                         .filter(|w| w.missed && status == 127);
+                    if let Some(miss) = &correction {
+                        history.last_missing = Some(miss.name().into());
+                    }
                     if status == 128 + libc::SIGINT as u8 {
                         paste_offset = paste.len();
                     }

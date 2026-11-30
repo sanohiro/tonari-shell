@@ -216,13 +216,19 @@ impl WordList {
         keep_order: bool,
         waiting: &impl Fn() -> bool,
     ) -> Option<String> {
+        // A single field can exceed the entire interactive budget before the
+        // iterator yields it. Explicit Tab can still handle arbitrary lists.
+        if self.source.len() > 256 * 1024 {
+            return None;
+        }
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(4);
         let mut best = None;
         for (i, word) in self.literal_matches("", ifs).enumerate() {
             if i.is_multiple_of(128) && (waiting() || std::time::Instant::now() >= deadline) {
                 return None;
             }
-            if word.starts_with(prefix) && !word.chars().any(char::is_control) {
+            if word.len() <= 4096 && word.starts_with(prefix) && !word.chars().any(char::is_control)
+            {
                 if keep_order || word == prefix {
                     return Some(word.to_owned());
                 }
@@ -660,7 +666,7 @@ impl Spec {
                 CompAction::Signal => words.extend(complete::signal_names(prefix)),
                 CompAction::Hostname => words.extend(complete::host_names(prefix, session)),
                 CompAction::Command => {
-                    let (names, directory) = complete::command_names(prefix, session, true);
+                    let (names, directory) = complete::command_names(prefix, session, true, false);
                     if let Some(map) = origins.as_deref_mut() {
                         for name in &names {
                             let kind = if directory && name == prefix {
@@ -1220,8 +1226,22 @@ impl Registry {
         &self,
         command: Option<&str>,
         prefix: &str,
-    ) -> Option<Generated> {
-        self.lookup(command, prefix)?.1.native_generator()
+    ) -> Result<Option<Generated>, ()> {
+        let Some((_, spec)) = self.lookup(command, prefix) else {
+            return Ok(None);
+        };
+        if let Some(native) = spec.native_generator() {
+            return Ok(Some(native));
+        }
+        // An opaque tool callback owns its argument position. Only explicit
+        // fallback permits a speculative ordinary path if it has not run.
+        if spec.options.contains(CompOption::Default)
+            || spec.options.contains(CompOption::Bashdefault)
+        {
+            Ok(None)
+        } else {
+            Err(())
+        }
     }
 
     pub(crate) fn configured(

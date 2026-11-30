@@ -303,6 +303,51 @@ impl<'a> Context<'a> {
         }
     }
 
+    fn command_operand(&self, session: &Session) -> bool {
+        self.current == 1
+            && self.words.first().is_some_and(|w| w == "command")
+            && !session.functions.contains_key("command")
+            && !session.disabled_builtins.contains("command")
+            && !(session.reads_aliases() && session.aliases.get("command").is_some())
+    }
+
+    // A redirect owns its filename whether the shell word touches the operator
+    // or follows it after blanks. An escaped or quoted operator is ordinary data.
+    fn redirect_filename(&self) -> Option<usize> {
+        let before = &self.line[..self.start];
+        let raw = &self.line[self.start..self.cursor];
+        if !raw.contains(['<', '>'])
+            && !before
+                .trim_end_matches([' ', '\t'])
+                .ends_with(['<', '>', '|'])
+        {
+            return None;
+        }
+        let mut syntax = WordSyntax::default();
+        let mut target = None;
+        let mut op_start = 0;
+        let mut op_end = 0;
+        for (off, c) in self.line[self.command_start..self.cursor].char_indices() {
+            let i = self.command_start + off;
+            let plain = syntax.consume(c, true) == WordChar::Unquoted;
+            if plain && matches!(c, '<' | '>') || i == op_end && target.is_some() && c == '|' {
+                if i != op_end {
+                    op_start = i;
+                }
+                op_end = i + 1;
+                target = matches!(&self.line[op_start..op_end], ">" | "<" | ">>" | "<>" | ">|")
+                    .then_some(op_end);
+            } else if let Some(start) = target {
+                if plain && matches!(c, ' ' | '\t') {
+                    target = (i == start).then_some(i + 1);
+                } else if i == op_end && matches!(c, '(' | '&') {
+                    target = None;
+                }
+            }
+        }
+        target
+    }
+
     /// Tokenize the current simple command for completion without evaluating it.
     pub(crate) fn scan(line: &'a str, cursor: usize) -> Option<Self> {
         line.get(..cursor)?;
@@ -560,6 +605,7 @@ pub enum Source {
     Files,
     Directories,
     Commands,
+    CommandOperand,
 }
 
 impl Source {
@@ -567,7 +613,7 @@ impl Source {
         let origin = match &self {
             Self::Directories => Origin::Directory,
             Self::Files => Origin::Path,
-            Self::Commands => Origin::Command,
+            Self::Commands | Self::CommandOperand => Origin::Command,
             _ => Origin::Word,
         };
         let mut bare_directory = false;
@@ -618,20 +664,24 @@ impl Source {
                 choices.dedup();
                 choices
             }
-            Self::Commands if !prefix.contains('/') => {
+            Self::Commands | Self::CommandOperand if !prefix.contains('/') => {
                 if !list {
-                    return Some((common_command(prefix, session)?, Vec::new()));
+                    return Some((
+                        common_command(prefix, session, matches!(self, Self::CommandOperand))?,
+                        Vec::new(),
+                    ));
                 }
-                let (mut names, directory) = command_names(prefix, session, false);
+                let (mut names, directory) =
+                    command_names(prefix, session, false, matches!(self, Self::CommandOperand));
                 bare_directory = directory;
                 names.sort_unstable();
                 names.dedup();
                 names
             }
-            Self::Files | Self::Directories | Self::Commands => {
+            Self::Files | Self::Directories | Self::Commands | Self::CommandOperand => {
                 let filter = match self {
                     Self::Directories => FileFilter::Directories,
-                    Self::Commands => {
+                    Self::Commands | Self::CommandOperand => {
                         FileFilter::Commands(crate::execute::IgnoredExecutables::new(session))
                     }
                     _ => FileFilter::Any,
@@ -745,11 +795,17 @@ pub fn at(
     let mut context = Context::scan(line, cursor)?;
     context.key = key;
     context.list = list;
+    let redirect = !files_only
+        && context.redirect_filename().is_some_and(|start| {
+            context.start = start;
+            true
+        });
+    let files_only = files_only || redirect;
     let first = context.current == 0;
     let start = context.start;
     // COMP_WORDS includes the untouched suffix, but Tab replaces only up to point.
     let partial;
-    let prefix = if cursor == line.len() {
+    let prefix = if cursor == line.len() && !redirect {
         context.words.get(context.current)?.as_str()
     } else {
         partial = dequote(&line[start..cursor]);
@@ -894,7 +950,9 @@ pub fn at(
     if let Some(result) = expanded_path(&context, prefix, session, command, list, files_only) {
         return Some(result);
     }
-    if !files_only && let Some(variable) = variable_completion(&context, session, list) {
+    if (!files_only || redirect)
+        && let Some(variable) = variable_completion(&context, session, list)
+    {
         return Some(variable);
     }
     let (common, choices) = ordinary(&context, prefix, session, command, list, files_only)?;
@@ -977,6 +1035,8 @@ fn ordinary(
         } else {
             Source::Words(names)
         }
+    } else if context.command_operand(session) {
+        Source::CommandOperand
     } else if first {
         Source::Commands
     } else {
@@ -988,7 +1048,8 @@ fn ordinary(
     } else {
         default_source
     };
-    let command_path = matches!(source, Source::Commands) && prefix.contains('/');
+    let command_path =
+        matches!(source, Source::Commands | Source::CommandOperand) && prefix.contains('/');
     source
         .matches(prefix, session, list)
         .or_else(|| {
@@ -1372,6 +1433,7 @@ fn visit_commands(
     session: &Session,
     common_only: bool,
     preserve_duplicates: bool,
+    operand: bool,
     visit: &mut CommandVisitor<'_>,
 ) -> ControlFlow<()> {
     static SORTED_BUILTINS: std::sync::OnceLock<Vec<&str>> = std::sync::OnceLock::new();
@@ -1390,26 +1452,28 @@ fn visit_commands(
             || fold
                 .is_some_and(|locale| crate::pattern::folded_prefix(name, prefix, locale).is_some())
     };
-    for name in session
-        .aliases
-        .names()
-        .map(String::as_str)
-        .filter(|n| matches(n))
-        .chain(
-            crate::completion_spec::KEYWORDS
-                .iter()
-                .copied()
-                .filter(|n| n.starts_with(prefix)),
-        )
-        .chain(
-            session
-                .functions
-                .names(scan_prefix)
-                .map(String::as_str)
-                .filter(|n| matches(n)),
-        )
-    {
-        visit(name, None, false)?;
+    if !operand {
+        for name in session
+            .aliases
+            .names()
+            .map(String::as_str)
+            .filter(|n| matches(n))
+            .chain(
+                crate::completion_spec::KEYWORDS
+                    .iter()
+                    .copied()
+                    .filter(|n| n.starts_with(prefix)),
+            )
+            .chain(
+                session
+                    .functions
+                    .names(scan_prefix)
+                    .map(String::as_str)
+                    .filter(|n| matches(n)),
+            )
+        {
+            visit(name, None, false)?;
+        }
     }
     for &name in builtins
         .iter()
@@ -1417,7 +1481,7 @@ fn visit_commands(
     {
         visit(name, None, false)?;
     }
-    if !prefix.is_empty() && Path::new(prefix).is_dir() {
+    if !operand && !prefix.is_empty() && Path::new(prefix).is_dir() {
         visit(prefix, None, true)?;
     }
     let editing = crate::editor::preview::active();
@@ -1487,7 +1551,7 @@ fn executable(
     })
 }
 
-fn common_command(prefix: &str, session: &Session) -> Option<Common> {
+fn common_command(prefix: &str, session: &Session, operand: bool) -> Option<Common> {
     let mut common: Option<Common> = None;
     let mut candidate = crate::execute::Candidate::new();
     let mut directory_only = false;
@@ -1496,6 +1560,7 @@ fn common_command(prefix: &str, session: &Session) -> Option<Common> {
         session,
         true,
         false,
+        operand,
         &mut |name, entry, directory| {
             if let Some(known) = &mut common {
                 if known.could_change(name) {
@@ -1674,6 +1739,7 @@ pub fn command_names(
     prefix: &str,
     session: &Session,
     preserve_duplicates: bool,
+    operand: bool,
 ) -> (Vec<String>, bool) {
     let mut names = Vec::new();
     if prefix.contains('/') {
@@ -1691,6 +1757,7 @@ pub fn command_names(
         session,
         false,
         preserve_duplicates,
+        operand,
         &mut |name, entry, directory| {
             if executable(&mut candidate, name, entry) {
                 exact_directory |= directory;

@@ -8247,7 +8247,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"qraf")
         self.read_until(fd, b"\x1b[2mt-alpha\x1b[0m")
         os.write(fd, b'\x15probe(){ printf %s "$1" >result; }; '
-                     b"cb(){ echo called >callback; COMPREPLY=(choice); }; complete -F cb probe\r")
+                     b"cb(){ echo called >callback; COMPREPLY=(choice); }; complete -o default -F cb probe\r")
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"probe proo")
         self.read_until(fd, b"\x1b[2mf")
@@ -8256,9 +8256,28 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.assertEqual((self.cwd / "result").read_text(), "proof $(bad) 'quoted'")
         self.assertFalse((self.cwd / "callback").exists())
 
+    def test_inline_completion_honors_callback_candidate_ownership(self):
+        (self.cwd / "status.txt").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"pick(){ printf %s \"$1\" >result; }; "
+                     b"choices(){ echo ran >>calls; COMPREPLY=(status); }; complete -F choices pick\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick sta")
+        self.read_until(fd, PROMPT + b"pick sta")
+        time.sleep(.1)
+        os.write(fd, b"\x1b[C\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_text(), "sta")
+        self.assertFalse((self.cwd / "calls").exists())
+        os.write(fd, b"pick sta\t\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_text(), "status")
+        self.assertEqual((self.cwd / "calls").read_text(), "ran\n")
+
     def test_inline_completion_yields_to_history_and_read_input(self):
         (self.cwd / "Projects").mkdir()
         fd = self.terminal_session(editing=True)
+        (self.cwd / "Private").mkdir()
         os.write(fd, b"history -s 'cd Private'; history -s 'proof-private'\r")
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"cd Pr")
@@ -8299,7 +8318,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\x1b[")
         time.sleep(0.025)
         os.kill(pid, signal.SIGUSR1)
-        self.read_until(fd, b"changed\r\n")
+        self.read_until(fd, PROMPT + b"printf %s thing")
         os.write(fd, b"C >result\r")
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "result").read_bytes(), b"thing")
@@ -8317,6 +8336,81 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b'\x15[[ $RANDOM == "$expected" ]] && echo yes >same\r')
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "same").read_bytes(), b"yes\n")
+
+    def test_inline_completion_everyday_operands(self):
+        (self.cwd / "readme.txt").touch()
+        bin_dir = self.cwd / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "qraft-alpha").touch(mode=0o755)
+        self.env.update(PATH=str(bin_dir), TNR_VALUE="expected")
+        fd = self.terminal_session(editing=True)
+        def check(prefix, suffix, tail, expected):
+            os.write(fd, prefix)
+            self.read_until(fd, b"\x1b[2m" + suffix + b"\x1b[0m")
+            os.write(fd, b"\x1b[C" + tail + b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            result = self.cwd / "result"
+            self.assertEqual(result.read_text(), expected)
+            result.unlink()
+        check(b'printf %s "${TNR_V', b'ALUE}"', b" >result", "expected")
+        os.write(fd, b"complete -o default -W 'blue bronze' pick; "
+                     b"pick(){ printf %s \"$1\" >result; }; alias qQ:qq='echo yes >result'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        check(b"pick rea", b"dme.txt", b"", "readme.txt")
+        check(b"qQ", b":qq", b"", "yes\n")
+        for prefix in [b"cd > rea", b"cd >rea"]:
+            os.write(fd, prefix)
+            self.read_until(fd, b"\x1b[2mdme.txt\x1b[0m")
+            os.write(fd, b"\x15")
+        for key in [b"\x1b[C", b"\t"]:
+            os.write(fd, b"command qraf")
+            self.read_until(fd, b"\x1b[2mt-alpha\x1b[0m")
+            os.write(fd, key + b"\x01printf '%s|' \x05 >result\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "result").read_bytes(), b"command|qraft-alpha|")
+            (self.cwd / "result").unlink()
+
+    def test_separated_redirect_tab_owns_the_filename(self):
+        (self.cwd / "record-out").touch()
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"printf checked > rec\t\r")
+                self.read_until(fd, PROMPT)
+                self.assertEqual((self.cwd / "record-out").read_bytes(), b"checked")
+                (self.cwd / "record-out").write_bytes(b"")
+
+    def test_navigation_reopens_history_and_moves_in_a_multiline_draft(self):
+        first = self.terminal_session(editing=True)
+        os.write(first, b"echo persisted >>called\r")
+        self.read_until(first, b"\x1b[?2004h")
+        second = self.terminal_session(editing=True)
+        os.write(second, b"\x1b[A\r")
+        self.read_until(second, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "called").read_text(), "persisted\npersisted\n")
+        os.write(second, b"\x1b[200~a=foo\nb=bar\x1b[201~\x1b[AX\x1b[BY\r")
+        self.read_until(second, b"\x1b[?2004h")
+        os.write(second, b'printf "%s|%s" "$a" "$b" >vars\r')
+        self.read_until(second, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "vars").read_text(), "fooX|barY")
+
+    def test_inline_completion_skips_obsolete_history_operands(self):
+        (self.cwd / "vault-good").mkdir()
+        (self.cwd / "item-good").write_text("found")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"history -s 'cd vault-gone'; history -s 'cat item-gone'; "
+                     b"history -s 'echo words-gone'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        for prefix, suffix in [(b"cd vault", b"-good/"), (b"cat item", b"-good"),
+                               (b"echo words", b"-gone")]:
+            os.write(fd, prefix)
+            self.read_until(fd, b"\x1b[2m" + suffix + b"\x1b[0m")
+            os.write(fd, b"\x15")
+        os.write(fd, b"qzx-missing-utility important\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"qzx-missing\x1b[C\x01printf '%s|' \x05 >result\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"qzx-missing|")
 
     def test_glob_uses_current_shell_locale_and_invalidates_sort_order(self):
         files = self.cwd / "names"

@@ -631,6 +631,7 @@ struct LineView<'a> {
 #[derive(Default)]
 struct EditorState {
     undo: Undo,
+    history_check: editing::HistoryCheck,
     scratch: String,
     overwrite: bool,
     killing: bool,
@@ -856,6 +857,7 @@ pub fn line(
     'editing: loop {
         if session.traps.read_pending() {
             correction = None;
+            edit.history_check = Default::default();
             remaining_inline = None;
             watch = None;
             if let Some(outcome) = read_trap(&mut term, session, status, &mut screen, &mut recall)?
@@ -881,6 +883,7 @@ pub fn line(
             && search.is_none()
             && cursor == text.len()
             && !text.is_empty();
+        let missing = history.last_missing.clone();
         let hint = if let Some(ref line) = correction {
             line.as_str()
         } else if show_hint {
@@ -891,6 +894,9 @@ pub fn line(
                     view != View::Unread,
                     || false,
                 )
+                .filter(|suffix| {
+                    edit.history_check.cached(&text, suffix, missing.as_deref()) == Some(true)
+                })
                 .unwrap_or_default()
         } else {
             ""
@@ -920,6 +926,7 @@ pub fn line(
                                 };
                                 if session.traps.read_pending() {
                                     correction = None;
+                                    edit.history_check = Default::default();
                                     watch = None;
                                 }
                                 match read_interrupted(
@@ -998,12 +1005,20 @@ pub fn line(
                     && (!keys.queued.is_empty() || poll_readable(0, 1)))
                 && history.ensure(session, &mut view, false, &input_ready)
             {
-                if let Some(hint) =
-                    history.suggestion(session.history.as_deref(), &text, true, || !input_ready())
+                let hint = match history
+                    .suggestion(session.history.as_deref(), &text, true, || !input_ready())
                 {
-                    screen.draw(visible_prompt, &text, cursor, hint)?;
-                } else if let Some(hint) =
-                    history.older_suggestion(session, &mut view, &text, &input_ready)
+                    Some(hint) => Some(hint),
+                    None => history.older_suggestion(session, &mut view, &text, &input_ready),
+                };
+                if let Some(hint) = hint
+                    && edit.history_check.allows(
+                        &text,
+                        hint,
+                        session,
+                        missing.as_deref(),
+                        &input_ready,
+                    )
                 {
                     screen.draw(visible_prompt, &text, cursor, hint)?;
                 }
@@ -1202,6 +1217,21 @@ pub fn line(
             recall.edited(session.history_lines().len());
         }
         let action = match action {
+            Action::PrefixUp | Action::PrefixDown
+                if read.is_none()
+                    && search.is_none()
+                    && !recall.on_match(session.history_lines().len())
+                    && text.contains('\n')
+                    && !keys.anchor_history =>
+            {
+                if let Some(point) =
+                    editing::vertical_cursor(&text, cursor, action == Action::PrefixUp)
+                {
+                    cursor = point;
+                    continue;
+                }
+                action
+            }
             Action::PreviousDirectory | Action::NextDirectory
                 if primary_prompt && text.is_empty() && search.is_none() =>
             {
@@ -1217,7 +1247,9 @@ pub fn line(
             Action::NextDirectory => Action::ForwardWord,
             action => action,
         };
-        if matches!(action, Action::ViSearch | Action::ViRepeatSearch)
+        if (history_navigation || matches!(action, Action::ViSearch | Action::ViRepeatSearch))
+            && read.is_none()
+            && search.is_none()
             && session.initial_history.is_some()
         {
             session.load_initial_history();
