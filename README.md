@@ -19,7 +19,25 @@ These features work with the default settings. Tab also uses existing Bash compl
 
 ## Install and try it
 
-Build from source with a current stable Rust toolchain and a native linker. Packages for **Homebrew** on macOS, **APT** on Debian/Ubuntu, and installation from crates.io with `cargo install` are planned.
+On Apple Silicon Macs, install from the Tonari Homebrew tap.
+
+```sh
+brew tap sanohiro/tonari
+brew trust --formula sanohiro/tonari/tonari
+brew install sanohiro/tonari/tonari
+```
+
+On Debian 12+, Ubuntu 22.04+ and their amd64 or arm64 WSL2 installations, add the Tonari APT source once. The source file includes its archive signing key.
+
+```sh
+curl -fsSLo tonari.sources https://sanohiro.github.io/tonari-shell/tonari.sources &&
+  sudo install -m 0644 tonari.sources /etc/apt/sources.list.d/tonari.sources &&
+  sudo apt update && sudo apt install tonari
+```
+
+Run `tonari` to try it and `exit` to return to your shell. Future releases arrive through `brew upgrade` or `apt upgrade`.
+
+To build from source, use a stable Rust toolchain and a native linker.
 
 ```sh
 git clone https://github.com/sanohiro/tonari-shell.git
@@ -28,20 +46,24 @@ cargo build --release --locked
 ./target/release/tonari
 ```
 
-Type `exit` to return to your previous shell. Tonari targets Apple Silicon Macs and Linux on x86-64 and arm64. WSL2 is an intended target. The optimized Linux distribution build is a single static executable and targets x86-64-v3 on x86-64. [Distribution build instructions](docs/guide.md#build)
+The amd64 Debian package targets baseline x86-64. The optimized x86-64 distribution build defaults to x86-64-v3. [Distribution build instructions](docs/guide.md#build)
 
 ## Use Tonari as your login shell
 
-From the checkout above, install the binary under a stable prefix.
+Set the login shell path for your installation.
+
+| Installation | Shell path |
+|---|---|
+| Homebrew | `login_shell="$(brew --prefix tonari)/libexec/tonari/bash"` |
+| apt | `login_shell=/usr/libexec/tonari/bash` |
+| `sudo ./tools/stage.sh target/release/tonari /usr/local` | `login_shell=/usr/local/libexec/tonari/bash` |
+
+Check that the executable starts, add the printed path to `/etc/shells` as an administrator, then run `chsh` as your own user.
 
 ```sh
-sudo ./tools/stage.sh target/release/tonari /usr/local
-```
-
-This installs one executable at `/usr/local/libexec/tonari/bash` and a `/usr/local/bin/tonari` symlink to it. As an administrator, add `/usr/local/libexec/tonari/bash` on its own line in `/etc/shells`. Then run the following command as your own user.
-
-```sh
-/usr/local/libexec/tonari/bash --noprofile --norc -c : && chsh -s /usr/local/libexec/tonari/bash
+"$login_shell" --noprofile --norc -c : && printf '%s\n' "$login_shell"
+# After adding the path above to /etc/shells
+chsh -s "$login_shell"
 ```
 
 Log out and back in. Tools that check the basename of `$SHELL` now see `bash`, and scripts can use `BASH_VERSION` to select their Bash integration. You can load `nvm.sh` in your usual Bash rc and run `nvm use`. With GitHub CLI’s Bash completion loaded, Tab after `gh iss` completes `gh issue`. Starting `tonari` inside another shell inherits that session’s `$SHELL`. To switch your login shell back, pass its original path to `chsh -s` and log in again. [Tested tool integrations](docs/benchmarks.md#tool-hooks)
@@ -63,6 +85,8 @@ fi
 ```sh
 ./tools/stage.sh target/release/tonari "$HOME/.local"
 ```
+
+With a package install, use `$(brew --prefix tonari)/libexec/tonari` for Homebrew or `/usr/libexec/tonari` for APT in place of `$HOME/.local/libexec/tonari` below.
 
 **To apply this setting only in Tonari terminals**, create `~/.config/tonari/rc` and add the line below. If `XDG_CONFIG_HOME` is an absolute path, use `$XDG_CONFIG_HOME/tonari/rc`. Interactive Tonari sources this file once as a shell script after the usual Bash startup files.
 

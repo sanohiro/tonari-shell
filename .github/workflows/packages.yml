@@ -1,0 +1,186 @@
+name: Distribution packages
+
+on:
+  pull_request:
+    types: [opened, ready_for_review]
+    paths:
+      - '.github/workflows/packages.yml'
+      - 'tools/packaging/**'
+      - 'tools/build-release.sh'
+      - 'tools/stage.sh'
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: packages-${{ github.event.pull_request.number || 'release' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, target: aarch64-apple-darwin}
+          - {runner: ubuntu-24.04, target: x86_64-unknown-linux-musl}
+          - {runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl}
+    env:
+      TARGET: ${{ matrix.target }}
+      TONARI_AMD64_BASELINE: generic
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check the package version
+        run: |
+          version=$(sed -n '/^\[package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            test "$GITHUB_REF" = "refs/tags/v$version"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install Linux build and packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools lld dpkg-dev apt-utils gnupg
+      - name: Build and stage the native distribution
+        run: |
+          toolchain=$(sed -n 's/^ *toolchain=//p' tools/build-release.sh)
+          rustup toolchain install "$toolchain" --profile minimal --component rust-src --component llvm-tools-preview --target "$TARGET"
+          binary=$(tools/build-release.sh)
+          tools/packaging/package.sh "$binary" "$VERSION" release
+          echo "BINARY=$binary" >> "$GITHUB_ENV"
+      - name: Install and test the Homebrew formula
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          tap=tonari/package-test
+          brew tap-new --no-git "$tap"
+          python3 tools/packaging/formula.py --local release/*.tar.gz > "$(brew --repository "$tap")/Formula/tonari.rb"
+          brew trust --formula "$tap/tonari"
+          brew install --formula "$tap/tonari"
+          brew test "$tap/tonari"
+          cmp "$BINARY" "$(brew --prefix tonari)/libexec/tonari/bash"
+      - name: Install from a signed APT index
+        if: runner.os == 'Linux'
+        run: |
+          archive=$(mktemp -d /tmp/tonari-apt.XXXXXXXX)
+          chmod 755 "$archive"
+          mkdir "$archive/pool"
+          cp release/*.deb "$archive/pool/"
+          export GNUPGHOME=$(mktemp -d)
+          gpg --batch --passphrase '' --quick-generate-key 'Tonari package test' ed25519 sign 1d
+          tools/packaging/apt-repository.sh "$archive" "file:$archive"
+          sudo install -m 644 "$archive/tonari.sources" /etc/apt/sources.list.d/tonari.sources
+          sudo apt-get update
+          sudo apt-get install -y "tonari=$VERSION"
+          test "$(tonari --version)" = "tonari $VERSION"
+          test "$(tonari --noprofile --norc -c 'a=(6 7); echo $((a[0]*a[1]))')" = 42
+          cmp "$BINARY" /usr/libexec/tonari/bash
+      - name: Exercise the baseline amd64 package on an older CPU model
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          sudo apt-get install -y qemu-user
+          test "$(qemu-x86_64 -cpu Nehalem /usr/bin/tonari -c 'echo $((6*7))')" = 42
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: package-${{ matrix.target }}
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: release
+      - name: Publish tested release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          latest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | sort -Vr | head -1)
+          if [[ -n "$latest" ]]; then dpkg --compare-versions "${tag#v}" ge "${latest#v}"; fi
+          cd release
+          sha256sum -- *.tar.gz *.deb > SHA256SUMS
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Tonari ${tag#v}" --generate-notes
+          fi
+          if [[ $(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft) == true ]]; then
+            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber *.tar.gz *.deb SHA256SUMS
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi
+      - name: Assemble the signed archive from published packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils
+          export GNUPGHOME=$(mktemp -d)
+          trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          unset APT_GPG_PRIVATE_KEY
+          test "$(gpg --with-colons --fingerprint | awk -F: '$1=="fpr"{print $10; exit}')" = '881B45BE336695A013FDD0EB23591936B9939E18'
+          mkdir -p apt/pool published
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RUNNER_TEMP/versions"
+          while read -r tag; do
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            for arch in amd64 arm64; do
+              gh release download "$tag" -p "tonari_${tag#v}_${arch}.deb" -D apt/pool
+            done
+          done < "$RUNNER_TEMP/versions"
+          tools/packaging/apt-repository.sh apt https://sanohiro.github.io/tonari-shell
+          gh release download "$GITHUB_REF_NAME" -p '*.tar.gz' -D published
+          python3 tools/packaging/formula.py published/*.tar.gz > published/tonari.rb
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
+        with:
+          path: apt
+      - name: Check out the Homebrew tap
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: sanohiro/homebrew-tonari
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+      - name: Update the Homebrew formula
+        run: |
+          mkdir -p tap/Formula
+          cp published/tonari.rb tap/Formula/
+          cd tap
+          git add Formula/tonari.rb
+          if ! git diff --cached --quiet; then
+            git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Publish Tonari $GITHUB_REF_NAME"
+            git push origin HEAD:main
+          fi
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy the signed APT archive
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
