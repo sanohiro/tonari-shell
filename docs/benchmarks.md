@@ -1,5 +1,62 @@
 # Startup and execution / 起動と実行性能
 
+<a id="draft-review"></a>
+
+## 2026-12-01 · Editing, clipboard and startup follow-up / 行編集・コピペ・起動の追加計測
+
+Apple M1, macOS 27.2.1, warm APFS, native locked Cargo release, Homebrew Bash 5.3.20. Programs alternate in private PTYs. Editing times end when the terminal emits the visible marker. Checks read the entire editing buffer or the submitted arguments. A physical display's refresh interval is outside these measurements. The earlier picker, correction, history-ghost and syntax-color measurements are [in the interactive audit](#interactive-review).
+
+| Operation | Earlier | Updated | Bash | Unit |
+|---|---:|---:|---:|---|
+| Up + visible character, 32 / 64 / 128 KiB per row | 1.508 / 2.938 / 5.610 | 0.184 / 0.235 / 0.275 | — | median ms |
+| Down + visible character, same rows | 1.481 / 2.854 / 5.610 | 0.124 / 0.174 / 0.239 | — | median ms |
+| 32 Alt-Enter then one character, 4 KiB | 0.763 | 0.761 | 2.074 | median ms |
+| 32 Alt-Enter, 64 KiB past the syntax-color limit | 0.234 | 0.230 | 19.530 | median ms |
+| vi 2,048 puts before a 16 / 64 KiB suffix | 1.891 / 2.778 | 0.305 / 0.212 | 25.253 / 62.323 | median ms |
+
+The arrow and newline series used 11 sessions per program after two warmups. At 128 KiB the p95 for Up was 5.885 → 0.370 ms. Bash uses quoted-insert for literal newline. Its default Up recalls history. The nine-sample counted-put comparison uses the first correct repeating implementation as its baseline. It moved the suffix on every insert. The revised implementation appends the repetitions together and records the undo ranges. Earlier Tonari applied a count of one. A five-byte vi register is separately undoable per put and consecutive single bytes group in twenties. All sizes round-trip through a real command.
+
+A follow-up marks the inserted region using its byte offset and converts it to a character index for a shell binding. Pasting 32 bytes at the end of a 1 MiB line measured 0.169 → 0.137 ms median in 15 rotated trials. The pre-fix executable that left a stale mark took 0.133 ms and Bash took 12.588 ms. Consecutive puts across separate vi commands reuse an adjacent undo range. An 11-run repeat of the 2,048-put test measured 2.079 → 0.135 ms before a 64 KiB suffix (Bash 57.012 ms).
+
+The full suite exposed a test synchronization error after a bound shell command. The driver now waits for the replacement edit buffer to be drawn before sending control keys, and for the next prompt after submission.
+
+**Controls.** Comparing the feature baseline `4057ac9` and the merged interactive changes `0202752` on this M1 gave the following medians. Native release build flags and workloads differ from the packaged-size CI.
+
+| Route reached by the PTY | Baseline | Merged | Bash |
+|---|---:|---:|---:|
+| Append / insert near head / Delete, 180-byte fixture | 0.024 / 0.039 / 0.044 | 0.023 / 0.035 / 0.042 | 0.033 / 0.065 / 0.068 |
+| Backspace / character motion / word-left | 0.042 / 0.032 / 0.034 | 0.043 / 0.029 / 0.034 | 0.069 / 0.054 / 0.042 |
+| Home / End / overwrite | 0.033 / 0.035 / 0.053 | 0.030 / 0.034 / 0.051 | 0.046 / 0.056 / 0.067 |
+| Copy-yank / kill-yank / multiline paste into a 16 KiB line | 0.207 / 0.091 / 0.129 | 0.202 / 0.091 / 0.132 | 1.585 / 1.046 / 0.688 |
+| Bracketed paste, 16 KiB / 1 MiB arriving over the PTY | 2.362 / 141.381 | 2.365 / 140.350 | 17.077 / 1,108.618 |
+| Undo then type in a 1 MiB draft | 0.036 | 0.032 | 24.264 |
+| Recent / old selected history row, 100k entries | 0.111 / 0.507 | 0.107 / 0.498 | — |
+| First prompt / first echo, clean environment | 3.263 / 0.032 | 3.138 / 0.033 | 7.848 / 0.032 |
+| First prompt, 4 / 8 MiB private journal | 4.124 / 4.186 | 4.201 / 4.208 | — |
+| First login prompt | 4.819 | 4.737 | 10.410 |
+| Real Starship 1.27.0, first plain / project prompt | 47.067 / 59.587 | 45.742 / 59.238 | 56.133 / 71.662 |
+
+Input decoding, undo and viewport painting are shared by insertion, deletion, motion, word transforms, IME-style committed text and paste. Bulk paste reads bounded chunks so the next foreground reader can consume input after the closing marker. The history picker repaints up to eight visible entries. With 8, 2,048 and 8,192 cached entries the same-page move wrote 238 terminal bytes and took about 0.03–0.05 ms. A seven-session deep-navigation series had a 17.558 ms tail sample. A 31-session repeat measured 0.718/0.952 → 0.750/0.894 ms median/p95. The XDG rc and login checks execute the first command. The unmodified fzf 0.74.0 hook took 16.85 ms to its first prompt and 24.04 ms to accept its first Ctrl-T match (Bash 24.30 / 24.36 ms, nine sessions). A custom plaintext history file with 40,000 rows and HISTSIZE=500 still reads all records and took 5.09 ms to first prompt. The private journal has a different bounded reader.
+
+The first hosted macOS startup attempt stopped before measurement because the host Bash rejected an empty options array under `set -u`. The runner now passes the common arguments on both systems and adds syscall tracing on Linux.
+
+**Startup experiment.** Compare `load_file` with canonicalization limited to nested inputrc or root files containing an include. Two rotating 51-sample series compared the existing reader and the trial on the same M1. For a small user inputrc, medians were 3.240 → 3.241 and 3.541 → 3.574 ms. For a redirected XDG rc they were 3.383 → 3.359 and 3.597 → 3.668 ms. The existing implementation remains. Earlier prefetch deferral shifted work to the first history search. [Startup and history prefetch trial](#startup-review-0ec497f)
+
+複数行の上下移動は、行幅をバイト数で求められる場合の走査を軽くした。32 回連続の改行は各改行を含めた引数で検証した。大容量の貼り付け本体と、すでに長い行への短い貼り付けは別々に計った。起動では最初のプロンプトに加え、最初の文字、ログイン、XDG rc、外部フックの初回操作も確認した。
+
+```sh
+python3 tools/bench_draft_editing.py "$previous" "$current" --bash "$bash" --runs 11
+python3 tools/bench_draft_editing.py "$current" --bash "$bash" --counted-put --runs 9
+python3 tools/bench_editing.py "$previous" "$current" "$bash" --size 180 --runs 9
+python3 tools/bench_editing.py "$previous" "$current" "$bash" --size 16384 --runs 7
+python3 tools/bench_editor_input.py "$previous" "$current" "$bash" --case paste --large --runs 7
+python3 tools/bench_edit_actions.py "$previous" "$current" "$bash" --runs 15
+python3 tools/bench_history_fields.py "$previous" "$current" --entries 100000 --deep-page --runs 31
+python3 tools/bench_startup.py "$previous" "$current" --bash "$bash" --runs 51
+python3 tools/bench_login.py "$current" --previous "$previous" --bash "$bash" --prompt --runs 19
+python3 tools/bench_starship.py "$previous" "$current" "$bash" --starship "$(command -v starship)" --runs 7
+```
+
 <a id="interactive-review"></a>
 
 ## 2026-12-01 · Completion, history and key latency after reviewing the interactive PRs / 補完・履歴・打鍵の再点検

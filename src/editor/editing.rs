@@ -1,5 +1,6 @@
 use super::{
-    Action, EditorState, Input, Session, char_offset, next, previous, word_end, word_start,
+    Action, EditorState, Input, Session, char_offset, mark_offset, next, previous, word_end,
+    word_start,
 };
 
 // Arrows move between logical lines of a pasted draft before recalling history.
@@ -13,7 +14,6 @@ pub(super) fn vertical_cursor(text: &str, cursor: usize, up: bool) -> Option<usi
             s.width()
         }
     };
-    let col: usize = text[line..cursor].graphemes(true).map(width).sum();
     let (start, end) = if up {
         let end = line.checked_sub(1)?;
         (text[..end].rfind('\n').map_or(0, |i| i + 1), end)
@@ -24,6 +24,20 @@ pub(super) fn vertical_cursor(text: &str, cursor: usize, up: bool) -> Option<usi
             text[start..].find('\n').map_or(text.len(), |i| start + i),
         )
     };
+    // In a printable ASCII row, byte offsets are display columns. Inspect the
+    // next byte too: a combining character can attach to the last ASCII byte.
+    let printable = |bytes: &[u8]| bytes.iter().all(|b| (b' '..=b'~').contains(b));
+    let prefix = &text[line..cursor];
+    let col = if printable(prefix.as_bytes()) {
+        prefix.len()
+    } else {
+        prefix.graphemes(true).map(width).sum()
+    };
+    let target = &text.as_bytes()[start..end];
+    let offset = col.min(target.len());
+    if target.get(offset).is_none_or(u8::is_ascii) && printable(&target[..offset]) {
+        return Some(start + offset);
+    }
     let mut point = start;
     let mut cells = 0;
     use unicode_segmentation::UnicodeSegmentation;
@@ -94,11 +108,7 @@ impl EditorState {
             .and_then(|i| history.get(i))
             .and_then(|line| crate::parser::last_history_argument(line));
         if let Some(argument) = argument {
-            *mark = if text[..*cursor].is_ascii() {
-                *cursor
-            } else {
-                text[..*cursor].chars().count()
-            };
+            *mark = *cursor;
             self.appended = (!replace && *cursor == text.len()).then_some(*cursor);
             self.undo.insert(text, cursor, argument);
         }
@@ -162,8 +172,8 @@ impl EditorState {
         action: Action,
         text: &mut String,
         mut cursor: usize,
-        mark: usize,
-        ring: &mut super::KillRing,
+        mark: &mut usize,
+        session: &mut Session,
     ) -> usize {
         let (lo, hi) = match action {
             Action::Kill => (cursor, text.len()),
@@ -183,15 +193,25 @@ impl EditorState {
             ),
             Action::KillBackWord => (word_start(text, cursor), cursor),
             Action::Cut | Action::Copy => {
-                let point = char_offset(text, mark);
+                let point = mark_offset(text, *mark);
                 (point.min(cursor), point.max(cursor))
             }
             _ => (0, cursor),
         };
+        let sets_mark = match action {
+            Action::WholeLine => true,
+            Action::Cut | Action::Copy => false,
+            Action::Kill | Action::KillWord | Action::KillBackWord => !session.vi,
+            _ => !session.vi && cursor != 0,
+        };
+        if sets_mark {
+            *mark = lo;
+        }
         if lo == hi {
+            self.killing = matches!(action, Action::Copy | Action::Cut | Action::WholeLine);
             return cursor;
         }
-        let killed = ring.entry(self.killing);
+        let killed = session.editor_kill.entry(self.killing);
         if action != Action::Copy {
             self.undo.record(text, lo..hi, 0, cursor, false);
         }
@@ -199,11 +219,11 @@ impl EditorState {
             std::mem::swap(killed, text);
             text.clear();
             cursor = 0;
-        } else if lo != hi {
-            if !self.killing {
+        } else {
+            if !self.killing || session.vi {
                 killed.clear();
             }
-            if self.killing && lo < cursor {
+            if self.killing && lo < cursor && action != Action::WholeLine {
                 killed.insert_str(0, &text[lo..hi]);
             } else {
                 killed.push_str(&text[lo..hi]);
@@ -213,7 +233,7 @@ impl EditorState {
                 cursor = lo;
             }
         }
-        self.killing = action != Action::Copy;
+        self.killing = true;
         cursor
     }
 
@@ -311,7 +331,10 @@ impl EditorState {
                 "READLINE_POINT".into(),
                 text[..*cursor].chars().count().to_string(),
             ),
-            ("READLINE_MARK".into(), mark.to_string()),
+            (
+                "READLINE_MARK".into(),
+                text[..mark_offset(text, *mark)].chars().count().to_string(),
+            ),
         ]);
         let flow = crate::eval_text(session, command, status);
         self.undo.boundary();
@@ -336,9 +359,38 @@ impl EditorState {
             *cursor = char_offset(text, n);
         }
         if let Some(n) = offset("READLINE_MARK") {
-            *mark = n.min(text.chars().count());
+            *mark = char_offset(text, n);
         }
         session.restore(vars);
         flow
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::vertical_cursor;
+
+    #[test]
+    fn arrows_preserve_display_columns_at_grapheme_boundaries() {
+        for (target, source, expected) in [
+            ("abc", "0123", 3),
+            ("a\u{301}b", "x", "a\u{301}".len()),
+            ("a\u{301}b", "xx", "a\u{301}b".len()),
+            ("a日本", "xx", 1),
+            ("東京ab", "東京a", "東京a".len()),
+            ("12345", "a\tb", 4),
+            ("\tABC", "x", 0),
+            ("", "longer", 0),
+        ] {
+            let text = format!("{target}\n{source}");
+            assert_eq!(vertical_cursor(&text, text.len(), true), Some(expected));
+            let text = format!("{source}\n{target}");
+            assert_eq!(
+                vertical_cursor(&text, source.len(), false),
+                Some(source.len() + 1 + expected)
+            );
+        }
+        assert_eq!(vertical_cursor("only", 3, false), None);
+        assert_eq!(vertical_cursor("only", 3, true), None);
     }
 }

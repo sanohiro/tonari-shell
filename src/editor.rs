@@ -552,6 +552,15 @@ fn draw_char(c: char, width: usize, out: &mut String, pos: &mut Position, truste
     pos.col += cells;
 }
 
+// Keep the mark at a valid byte boundary after an edit. Bindings expose scalar indices.
+fn mark_offset(text: &str, mark: usize) -> usize {
+    let mut point = mark.min(text.len());
+    while !text.is_char_boundary(point) {
+        point += 1;
+    }
+    point
+}
+
 fn char_offset(s: &str, n: usize) -> usize {
     if n >= s.len() {
         return s.len();
@@ -616,10 +625,16 @@ fn word_end(s: &str, mut i: usize) -> usize {
 }
 #[derive(Clone, Default)]
 pub(crate) struct KillRing {
+    selected: usize,
     entries: std::collections::VecDeque<String>,
 }
 impl KillRing {
+    fn selected(&self) -> Option<&String> {
+        self.entries.get(self.selected)
+    }
+
     fn entry(&mut self, continuing: bool) -> &mut String {
+        self.selected = 0;
         if self.entries.is_empty() || !continuing {
             const MAX_ENTRIES: usize = 16;
             const MAX_RETAINED_BYTES: usize = 4 * 1024 * 1024;
@@ -652,7 +667,7 @@ struct EditorState {
     scratch: String,
     overwrite: bool,
     killing: bool,
-    yank: Option<(usize, usize)>,
+    yank: Option<usize>,
     motion: bool,
     appended: Option<usize>,
     erased: Option<usize>,
@@ -906,6 +921,8 @@ pub fn line(
         if let Some(state) = &mut search {
             state.refresh_history(session, &mut view, &mut text, &mut cursor);
         }
+        // Preserve the raw anchor across packets; round only when accessing text.
+        mark = mark.min(text.len());
         if session.bindings.map == Keymap::Command && !text.is_empty() {
             cursor = cursor.min(previous(&text, text.len()));
         }
@@ -1279,6 +1296,7 @@ pub fn line(
         if action != Action::LastArg {
             edit.last_argument = None;
         }
+        let continuing_kill = edit.killing;
         if !matches!(
             action,
             Action::Kill
@@ -1289,6 +1307,7 @@ pub fn line(
                 | Action::KillBackWord
                 | Action::RubFilename
                 | Action::Cut
+                | Action::Copy
                 | Action::Discard
         ) {
             edit.killing = false;
@@ -1508,19 +1527,21 @@ pub fn line(
         {
             vi_argument = read_key!(keys.character(key));
         }
-        if session.bindings.map == Keymap::Command
-            && let Some(moved) = vi.apply(
+        if session.bindings.map == Keymap::Command {
+            let normal_kill = std::mem::replace(&mut edit.killing, continuing_kill);
+            if let Some(moved) = vi.apply(
                 (action, first),
                 vi_argument,
                 &mut text,
                 &mut cursor,
                 session,
-                &mut edit.undo,
-            )
-        {
-            edit.motion = moved;
-            last_tab = false;
-            continue;
+                &mut edit,
+            ) {
+                edit.motion = moved;
+                last_tab = false;
+                continue;
+            }
+            edit.killing = normal_kill;
         }
         edit.motion = matches!(
             action,
@@ -1638,10 +1659,20 @@ pub fn line(
             | Action::KillWord
             | Action::Cut
             | Action::Copy => {
-                cursor = edit.kill(action, &mut text, cursor, mark, &mut session.editor_kill);
+                cursor = edit.kill(action, &mut text, cursor, &mut mark, session);
             }
             Action::Undo | Action::ViUndo => {
-                edit.undo.apply(&mut text, &mut cursor);
+                let count = if action == Action::ViUndo {
+                    vi.take_count().max(1)
+                } else {
+                    1
+                };
+                for _ in 0..count {
+                    if !edit.undo.apply(&mut text, &mut cursor) {
+                        break;
+                    }
+                    mark = mark.min(text.len());
+                }
                 screen.view.invalidate();
             }
             Action::PreviousToken | Action::NextToken => {
@@ -1674,35 +1705,43 @@ pub fn line(
                 }
             }
             Action::ViPut => {
-                if let Some(value) = session.editor_kill.entries.front() {
+                let count = vi.take_count().max(1);
+                if let Some(value) = session.editor_kill.selected() {
+                    let start = cursor;
                     if first == b'p' {
                         cursor = next(&text, cursor);
                     }
-                    edit.undo.insert(&mut text, &mut cursor, value);
-                    cursor = previous(&text, cursor);
+                    if edit.undo.vi_put(&mut text, &mut cursor, value, count) {
+                        mark = cursor - value.len();
+                        cursor = previous(&text, cursor);
+                    } else {
+                        cursor = start;
+                    }
                 }
             }
             Action::Yank => {
-                if let Some(value) = session.editor_kill.entries.front() {
-                    edit.yank = Some((cursor, 0));
+                if let Some(value) = session.editor_kill.selected() {
+                    edit.yank = Some(cursor);
+                    mark = cursor;
                     edit.undo.insert(&mut text, &mut cursor, value);
                 }
             }
             Action::YankPop => {
-                if let Some((start, index)) = edit.yank
+                if let Some(start) = edit.yank
                     && !session.editor_kill.entries.is_empty()
                 {
-                    let next = (index + 1) % session.editor_kill.entries.len();
+                    let next =
+                        (session.editor_kill.selected + 1) % session.editor_kill.entries.len();
+                    session.editor_kill.selected = next;
                     let value = &session.editor_kill.entries[next];
                     edit.undo.replace(&mut text, start..cursor, value, cursor);
                     cursor = start + value.len();
-                    edit.yank = Some((start, next));
                 }
             }
-            Action::Mark => mark = text[..cursor].chars().count(),
+            Action::Mark => mark = cursor,
             Action::SwapMark => {
-                let p = char_offset(&text, mark);
-                mark = text[..cursor].chars().count();
+                let p = mark_offset(&text, mark);
+                mark = cursor;
                 cursor = p;
             }
             Action::BackWord => cursor = word_start(&text, cursor),
@@ -1916,6 +1955,7 @@ pub fn line(
                 }));
                 edit.undo
                     .record(&text, cursor..cursor, pasted.len(), cursor, false);
+                mark = cursor;
                 let end = cursor + pasted.len();
                 if text.is_empty() {
                     text = pasted;
