@@ -56,49 +56,54 @@ pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool)
     )
 }
 
+// A nested command starts with fresh shell quoting. Resume the containing word
+// at the closing delimiter, even when the nested command had unfinished quotes.
+fn has_comment(line: &str) -> bool {
+    let mut groups = Vec::new();
+    visit_command_groups(line, |start, end, _| {
+        if start < end {
+            groups.push((start, end));
+        }
+    });
+    groups.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    let mut parents = Vec::new();
+    let mut end = line.len();
+    let mut syntax = WordSyntax::default();
+    let mut boundary = true;
+    for (i, c) in line.char_indices() {
+        if i == end {
+            (end, syntax, boundary) = parents.pop().unwrap();
+        }
+        if groups.last().is_some_and(|group| group.0 == i) {
+            parents.push((end, std::mem::take(&mut syntax), boundary));
+            end = groups.pop().unwrap().1;
+            boundary = true;
+        }
+        let plain = syntax.consume(c, true) == WordChar::Unquoted;
+        if plain && c == '#' && boundary {
+            return true;
+        }
+        boundary = plain && " \t\n;|&()<>".contains(c);
+    }
+    false
+}
+
 fn probe(
     line: &str,
     session: &Session,
     waiting: &impl Fn() -> bool,
-    fallback: Option<(bool, usize, bool)>,
+    fallback: Option<(bool, usize, bool, bool)>,
     deadline: Instant,
 ) -> Option<Hint> {
     if line.len() > 4096 || line.contains('\n') || waiting() || Instant::now() >= deadline {
         return None;
     }
     let mut ctx = Context::scan(line, line.len())?;
-    if session.shopt.interactive_comments && line.contains('#') {
-        // Check the quoting context at the hash itself. A later opening
-        // substitution inside a comment cannot make it live shell input.
-        let nested = line.contains(['(', '`']);
-        let mut syntax = WordSyntax::default();
-        let mut boundary = true;
-        let mut position = 0;
-        for (hash, _) in line.match_indices('#') {
-            if hash > 0 && !b" \t\n;|&()<>`".contains(&line.as_bytes()[hash - 1]) {
-                continue;
-            }
-            if waiting() || Instant::now() >= deadline {
-                return None;
-            }
-            if nested {
-                position = command_span(line, hash).0.start;
-                syntax = WordSyntax::default();
-                boundary = true;
-            }
-            for c in line[position..hash].chars() {
-                let plain = syntax.consume(c, true) == WordChar::Unquoted;
-                boundary = plain && " \t\n;|&()<>".contains(c);
-            }
-            if syntax.consume('#', true) == WordChar::Unquoted && boundary {
-                return None;
-            }
-            boundary = false;
-            position = hash + 1;
-        }
+    if session.shopt.interactive_comments && line.contains('#') && has_comment(line) {
+        return None;
     }
     let redirect = ctx.redirect_filename();
-    if let Some(start) = redirect.or(fallback.map(|(_, start, _)| start)) {
+    if let Some(start) = redirect.or(fallback.map(|(_, start, _, _)| start)) {
         ctx.start = start;
         ctx.words[ctx.current] = dequote(&line[start..]).into_owned();
     }
@@ -113,9 +118,10 @@ fn probe(
     } else {
         None
     };
-    let noquote = generator.as_ref().is_some_and(|g| g.noquote);
+    let mut noquote = generator.as_ref().is_some_and(|g| g.noquote)
+        || fallback.is_some_and(|(_, _, _, noquote)| noquote);
     let mut append_space = !generator.as_ref().is_some_and(|g| g.nospace)
-        && !fallback.is_some_and(|(_, _, nospace)| nospace);
+        && !fallback.is_some_and(|(_, _, nospace, _)| nospace);
     let mut file_fallback = None;
     if let Some(g) = &generator {
         if g.fallback {
@@ -206,6 +212,7 @@ fn probe(
             return None;
         }
         if !files {
+            noquote = false;
             append_space = true;
         }
         source = files.then_some((Source::Files, false, false));
@@ -213,7 +220,7 @@ fn probe(
     let command_search = ctx.command_operand(session);
     let wrapped = command_search.is_some_and(|s| s.operand);
     let mode = match source.map(|s| s.0) {
-        _ if redirect.is_some() || fallback.is_some_and(|(files, _, _)| files) => Mode::File,
+        _ if redirect.is_some() || fallback.is_some_and(|(files, _, _, _)| files) => Mode::File,
         Some(Source::Directories) => Mode::Directory,
         Some(Source::Files) => Mode::File,
         _ if raw.starts_with('-') => return None,
@@ -297,7 +304,7 @@ fn probe(
                     line,
                     session,
                     waiting,
-                    Some((files, ctx.start, files && !append_space)),
+                    Some((files, ctx.start, files && !append_space, files && noquote)),
                     deadline,
                 )
             });
@@ -598,6 +605,9 @@ fn spelling(
     };
     // Protect the appended text even when the user picked a custom history
     // event character. Inside double quotes, escape the event outside the quote.
+    if noquote {
+        return None;
+    }
     let mut protected = String::new();
     for c in literal.chars() {
         if c == event {

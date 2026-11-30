@@ -8440,11 +8440,14 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
 
     def test_first_tab_page_is_visible_before_a_job_notification(self):
         fd = self.terminal_session(editing=True)
-        os.write(fd, b"set -bm; complete -W 'stash status' pick; sleep 0.8 &\r")
+        os.mkfifo(self.cwd / "finish-job")
+        os.write(fd, b"set -bm; complete -W 'stash status' pick; cat finish-job >/dev/null &\r")
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"pick s\t")
         frame = self.read_until(fd, b"Tab to filter")
         self.assertNotIn(b"Done", frame)
+        with (self.cwd / "finish-job").open("wb") as wake:
+            wake.write(b"done")
         frame = self.read_until(fd, b"Tab to filter")
         self.assertIn(b"Done", frame)
         os.write(fd, b"\x1b[B")
@@ -8453,17 +8456,29 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
     def test_inline_noquote_requires_tab_for_shell_syntax(self):
         (self.cwd / "hello world").touch()
         fd = self.terminal_session(editing=True)
-        os.write(fd, b'''pick(){ printf '<%s>' "$@" >out; }; complete -o noquote -f pick\r''')
+        os.write(fd, b'''HISTIGNORE='*'; pick(){ printf '<%s>' "$@" >out; }\r''')
         self.read_until(fd, b"\x1b[?2004h")
-        os.write(fd, b"pick hel")
-        self.read_until(fd, PROMPT + b"pick hel")
+        for source in [b"-f", b"-d -o default"]:
+            os.write(fd, b"complete -o noquote " + source + b" pick\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            os.write(fd, b"pick hel")
+            self.read_until(fd, b"pick hel")
+            time.sleep(.1)
+            os.write(fd, b"\x1b[C\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "out").read_bytes(), b"<hel>")
+            os.write(fd, b"pick hel\tX\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "out").read_bytes(), b"<hello><world><X>")
+        (self.cwd / "event@nosuchname").touch()
+        os.write(fd, b"histchars='@^#'; set -H; complete -o noquote -f pick\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick eve")
+        self.read_until(fd, b"pick eve")
         time.sleep(.1)
         os.write(fd, b"\x1b[C\r")
         self.read_until(fd, b"\x1b[?2004h")
-        self.assertEqual((self.cwd / "out").read_bytes(), b"<hel>")
-        os.write(fd, b"pick hel\tX\r")
-        self.read_until(fd, b"\x1b[?2004h")
-        self.assertEqual((self.cwd / "out").read_bytes(), b"<hello><world><X>")
+        self.assertEqual((self.cwd / "out").read_bytes(), b"<eve>")
 
     def test_command_lookup_completes_each_name_operand(self):
         bindir = self.cwd / "bin"

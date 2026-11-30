@@ -184,8 +184,18 @@ impl WordSyntax {
 fn command_span(line: &str, cursor: usize) -> (std::ops::Range<usize>, bool) {
     let mut span = 0..line.len();
     let mut quoted = false;
+    visit_command_groups(line, |start, end, in_quote| {
+        if start <= cursor && cursor <= end && start > span.start {
+            span = start..end;
+            quoted = in_quote;
+        }
+    });
+    (span, quoted)
+}
+
+fn visit_command_groups(line: &str, mut visit: impl FnMut(usize, usize, bool)) {
     if memchr::memchr2(b'(', b'`', line.as_bytes()).is_none() {
-        return (span, quoted);
+        return;
     }
     struct Group {
         start: usize,
@@ -205,9 +215,8 @@ fn command_span(line: &str, cursor: usize) -> (std::ops::Range<usize>, bool) {
         let close = groups.last().is_some_and(|g| g.close == c);
         if close && (unquoted || c == '`' && expandable) {
             let group = groups.pop().unwrap();
-            if group.command && group.start <= cursor && cursor <= i && group.start > span.start {
-                span = group.start..i;
-                quoted = group.quoted;
+            if group.command {
+                visit(group.start, i, group.quoted);
             }
             quoting = group.outer;
         } else if c == '`' && expandable || c == '(' && (unquoted || dollar) {
@@ -230,12 +239,10 @@ fn command_span(line: &str, cursor: usize) -> (std::ops::Range<usize>, bool) {
         redirect = matches!(c, '<' | '>') && unquoted;
     }
     for group in groups {
-        if group.command && group.start <= cursor && group.start > span.start {
-            span = group.start..line.len();
-            quoted = group.quoted;
+        if group.command {
+            visit(group.start, line.len(), group.quoted);
         }
     }
-    (span, quoted)
 }
 
 // History recall needs the entire shell word, including text to the right of
