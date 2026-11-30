@@ -1,5 +1,19 @@
 # Engineering notes / 開発知見
 
+## 2026-12-01 · Typing, completion lists and history after the fish-inspired changes / 打鍵・補完一覧・履歴の再点検
+
+PRs #67–#70 introduced type marks, correction hints, completion ranking and filtering, an editable first Tab page, token recall, inline completions and syntax colors. The previous key-to-paint audit observed a 1.1 ms Linux tail with color on and off. A native interleaved comparison against 4057ac9 isolated the speculative lookup worker. A lookup can deliver its answer while its thread is still exiting. Waiting for thread exit on the next key incurred a millisecond sleep. Release the slot upon delivery and poll keyboard readiness while an abandoned lookup finishes. In a separate workload with a 100 ms blocked stat, a subsequent key still appeared in around 1.3 ms on the M1. [Native timings and commands](benchmarks.md#interactive-review)
+
+PR #67〜#70 の変更を遡った。Linux で連続打鍵に約 1.1 ms かかる現象は、補完用の探索が結果を返した直後にもスレッドの終了を待っていた経路で再現した。結果受領時に次の探索へ進めるようにし、中断した探索の終了待ちではキー到着を監視する。Mac ではファイルの属性取得を 100 ms 遅らせても、途中で打った文字は約 1.3 ms で表示された。[実機の測定結果と再現コマンド](benchmarks.md#interactive-review)
+
+The first page of an ordered word list can stop once eight distinct display rows, a ninth choice and the final common prefix are known. A callback returning filenames can defer directory marks until a choice becomes visible or a slash-sensitive filter needs its spelling. Mixed action/callback results can have different ranking semantics. Settle those spellings before filtering. The picker folds each Unicode candidate once per query. Verify repeated filtering, erasing the query, explicitly ordered duplicates, marked and literal slashes, directory mutations and the argv after Enter. For a repeated plain-file ghost, reopen and stamp the directory, reuse a still-winning name, and check the current target kind of a symlink.
+
+宣言順を指定した単語補完では、最初の8件と9件目の存在、共通部分が決まれば最初の Tab の走査を終えられる。ファイル名を返す補完関数では、画面に出る行や末尾のスラッシュが検索に関わる行で種別を確認する。複数の生成方法を混ぜた候補では、種別によってスラッシュの順位付けが違う。日本語の絞り込みは候補ごとに大小文字を一度変換する。同一ディレクトリでのファイル候補再表示はディレクトリの更新を確認し、シンボリックリンクの宛先は再検査する。
+
+Repeated reverse search can resume from a previously matched record in an unchanged complete journal window. Direction changes must retain a selected occurrence even outside HISTSIZE. Alt-Up keeps the token spans of the current history row and copies a new distinct word when requested. History path checks must follow the current directory after completion callbacks and apply to leading whitespace. A quoted option still has its original argv semantics. For highlighting, retain balanced group ends across overlapping case subjects and align style changes at grapheme boundaries. The PTY tests exercise accepted arguments and cancellation as well as what was painted. [Regression suite](../tests/shell.py)
+
+Ctrl-R は同じ履歴を再検索するときに直前の一致位置から再開できる。検索方向の反転では HISTSIZE の外側にある選択行も維持する。Alt-↑ は履歴行のトークン境界を保持し、次に選ぶ単語だけをコピーする。履歴候補のファイル検証には、Tab の補完関数が変更した作業ディレクトリ、コマンド先頭の空白、引用したオプションも影響する。構文色では入れ子の case の対象語が重なる範囲の走査結果を再利用し、色が変わる位置で書記素境界を確認する。[端末での回帰テスト](../tests/shell.py)
+
 ## 2026-12-01 · Timing a key, its color and the next idle result / 打鍵・色・候補の計測
 
 On the Apple M1, an ordinary quoted letter and its expected color had the same median and p95 arrival time. The last letter of a command can appear before its validated command color. For a same-machine comparison prepare the draft by ordinary typing. Bash 5.3 Readline leaves a bracketed paste selected and the next key can repaint thousands of selection bytes. Reproduce with `python3 tools/bench_key_paint.py target/release/tonari --bash /path/to/bash --fish /path/to/fish --runs 51`. Each trial checks the submitted argv. [Samples, workloads and terminal limits](benchmarks.md#key-to-paint)
