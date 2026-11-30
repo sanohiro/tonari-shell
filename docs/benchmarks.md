@@ -1,5 +1,75 @@
 # Startup and execution / 起動と実行性能
 
+<a id="key-to-paint"></a>
+
+## 2026-12-01 · Individual keystrokes with highlighting enabled / ハイライト有効時の打鍵から表示まで
+
+Apple M1, macOS 27.2.1, warm APFS, `6a2b9fa`, host `cargo build --release --locked` with Rust 1.96.1, 2,693,520 bytes. Tonari on/off uses the same binary with only `TONARI_SYNTAX_HIGHLIGHT=0` changed. fish 4.8.0 uses its editor and explicit quote/variable/command colors. Homebrew Bash 5.3.20 uses its normal uncolored Readline. All use private startup settings, fresh 24×120 xterm-256color PTYs and the same UTF-8 inputs. Timing begins just before the key write and stops at receipt of the glyph at the PTY master. For a styled glyph the driver also waits for that glyph under the expected syntax SGR. Each trial executes the finished buffer and verifies the count and bytes of all arguments. The consecutive case sends four distinct keys one at a time as soon as the preceding response is observed. No think time is added. Japanese input measures the already committed UTF-8 character.
+
+The table gives first-glyph p50 / p95 in milliseconds across 51 rotated trials after three warmups, or 204 individual keys for the consecutive case.
+
+| Input | Tonari on | Tonari off | fish | Bash |
+|---|---:|---:|---:|---:|
+| plain ASCII | 0.117 / 0.174 | 0.116 / 0.162 | 0.128 / 0.263 | 0.049 / 0.104 |
+| quoted ASCII | 0.115 / 0.168 | 0.110 / 0.204 | 0.141 / 0.272 | 0.051 / 0.153 |
+| variable start | 0.055 / 0.155 | 0.113 / 0.171 | 0.123 / 0.219 | 0.049 / 0.101 |
+| command becomes valid | 0.100 / 0.166 | 0.109 / 0.161 | 0.139 / 0.242 | 0.061 / 0.139 |
+| Japanese commit | 0.100 / 0.202 | 0.139 / 0.193 | 0.136 / 0.278 | 0.060 / 0.148 |
+| consecutive quoted keys | 0.055 / 0.149 | 0.049 / 0.141 | 0.056 / 0.155 | 0.023 / 0.072 |
+| 1541B Japanese prefix | 0.089 / 0.158 | 0.060 / 0.116 | 0.143 / 0.225 | 0.096 / 0.125 |
+| 3077B Japanese prefix | 0.086 / 0.114 | 0.055 / 0.092 | 0.144 / 0.208 | 0.109 / 0.159 |
+| 6149B Japanese prefix | 0.105 / 0.140 | 0.061 / 0.105 | 0.275 / 0.359 | 0.163 / 0.183 |
+
+First-glyph and styled-glyph p50/p95 matched for Tonari's measured quote, variable and Japanese edits. A semantic change (the last character completing the shell function `base_j`) took **0.172 / 0.284 ms** through the green glyph, including lookup and repaint. fish took 0.175 / 0.288 ms for the green command and 0.165 / 0.304 ms through the variable color. The highest observed first-glyph time among Tonari's short plain, quoted, variable, Japanese and consecutive edits was 0.566 ms. Long Japanese drafts cost more with coloring enabled. Measurements are shell output at the PTY, before the emulator renders its pixels or the monitor scans out a frame.
+
+### Completion, history and screen redraw on the same revision
+
+| M1 operation (31 trials unless indicated) | Tonari p50 / p95 ms | Control or next action |
+|---|---:|---|
+| First Tab to eighth filename, 20,001 entries | 7.933 / 8.257 | Pre-highlighting release 7.864 / 8.023. Bash 195.298 / 197.301 with paging disabled. Tonari next typed character 0.023 / 0.029. |
+| Second Tab, then filter 20,000 names to one | 8.680 / 10.065 to open | 1.852 / 2.224 to narrow, 0.037 / 0.050 to extend the unique match |
+| Idle ghost from 20,000 files | 7.932 / 9.729 | Typing the next character in the ghost 0.090 / 0.108. Before highlighting 7.838 / 8.265 and 0.036 / 0.047. |
+| Static ghost, 8,001 words | 0.133 / 0.155 | Right to accept 0.038 / 0.050. Before highlighting 0.106 / 0.127 and 0.016 / 0.023. |
+| Type while a file check is held for 100 ms (21 trials) | 1.187 / 1.271 | Confirmed that Right did not accept the stale result |
+| First key to newest history ghost, 1k / 10k / 100k rows | 0.205 / 0.390 · 0.151 / 0.187 · 0.162 / 0.221 | At 100k, first key of a separate prefix echoed in 0.029 / 0.044 |
+| Ctrl-R to oldest Japanese result in 100k saved rows | 0.238 / 0.260 | Bash 0.658 / 0.775. Saved token recall with Alt-Up in 8,001 rows took 0.121 / 0.130. |
+| First pair of Up keys in a session with 100k saved rows | 8.938 / 9.287 | Bash 0.062 / 0.081. Launch to first prompt was 5.765 / 6.226 vs 23.896 / 24.491. |
+| Queue about 520 characters / bracketed paste about 16 KiB, 100k saved rows | 0.283 / 0.338 · 2.168 / 2.299 | Timer ends at the final character and the submitted length is checked |
+| Screen cells **and caret** after a single key / emoji | 0.074 / 0.141 · 0.068 / 0.157 | Bash 0.035 / 0.096 · 0.047 / 0.105 |
+| Mid-line Backspace to correct cells and caret | 0.201 / 0.262 | Bash 0.072 / 0.103. Tonari mid-line insertion was 0.081 / 0.110. |
+
+File completion samples show run-to-run variation. An independent run with the same 20,001-entry fixture returned 8.614 / 16.113 ms for first Tab. The interleaved pre-highlighting comparison used the 2,660,448-byte host build of `12bb529`. The GNU Readline control prints its whole filename list with the configured one-Tab listing and paging disabled. The 100k arrow/search fixture sets `HISTSIZE=100000`. The cold Up result includes deferred history materialization on the key path. Keep its cost visible separately from startup. For sub-millisecond common operations, the timing spread matters: e.g. some ASCII keys are faster in Bash, and the measured mid-line Backspace and cold Up exceed the Bash-time target. File-ghost refinements and Right increased by tens of microseconds versus the earlier release.
+
+On native Linux x86-64 (Ubuntu 24.04 static musl), 6,000 symlinks took 1.287 / 1.352 ms through the first eight filenames, Ctrl-R in 100k took 0.140 / 0.149 ms (Bash 0.857 / 0.919), opening the full 20k picker took 7.040 / 7.356 ms and filtering to the last row took 0.245 / 0.303 ms. In the history picker, the old-match query echo was 0.059 / 0.252 ms while the selected row appeared at 5.342 / 11.734 ms. [Shipping runner and artifacts](https://github.com/sanohiro/tonari-shell/actions/runs/46465403537) · [Key-paint drivers, review and final native CI](https://github.com/sanohiro/tonari-shell/pull/70)
+
+
+The native Ubuntu 24.04 key-paint run used a 2,794,808-byte x86-64 static executable, an Intel Xeon Platinum 8573C and Bash 5.2.21. Among 204 consecutive key events the long tail persisted with syntax coloring off. Its source has not been isolated. This runner provided the Bash control. The direct fish comparison used the local M1.
+
+| Linux, p50 / p95 ms | Tonari on | Tonari off | Bash |
+|---|---:|---:|---:|
+| Single quoted ASCII key | 0.059 / 0.075 | 0.055 / 0.078 | 0.057 / 0.075 |
+| Japanese commit | 0.064 / 0.083 | 0.057 / 0.072 | 0.059 / 0.078 |
+| Four consecutive quoted keys, per key | 0.069 / 1.103 | 0.097 / 1.112 | 0.052 / 0.074 |
+| Append a Japanese character after 6,149 bytes | 0.133 / 0.157 | 0.056 / 0.074 | 0.146 / 0.260 |
+
+On the M1, a separate 31-trial control put 512, 1,024 and 2,048 copies of `$Q,` inside double quotes, followed by `base_`. Appending `猫` under its quote color took 0.084 / 0.125, 0.111 / 0.120 and 0.176 / 0.187 ms respectively. Each submitted argument contained the correct number of expanded `value,` fields. A side-by-side ghost check on the same Mac seeded one recent history command or one matching filename among 19,999 unrelated files. The history suffix appeared in 0.025 / 0.030 ms in Tonari and 0.131 / 0.168 ms in fish. The filename suffix took 7.214 / 7.302 ms and 29.695 / 29.862 ms respectively. Right then Enter had to pass the saved argument or open the matching file. In a directory where all 20,000 filenames matched, the shells could suggest different first names; the single-match fixture checks an identical answer. [Native key-paint results](https://github.com/sanohiro/tonari-shell/actions/runs/46468181949)
+
+```sh
+python3 tools/bench_key_paint.py target/release/tonari --fish "$(command -v fish)" --bash "$(command -v bash)" --runs 51
+python3 tools/bench_picker.py /path/to/previous/tonari target/release/tonari --first-page --files 20000 --runs 31 --bash /path/to/bash53
+python3 tools/bench_picker.py target/release/tonari --files 20000 --runs 31
+python3 tools/bench_inline_completion.py /path/to/previous/tonari target/release/tonari --files 20000 --runs 31
+python3 tools/bench_inline_completion.py target/release/tonari --slow-stat --runs 21
+python3 tools/bench_completion_keys.py /path/to/previous/tonari target/release/tonari --runs 31
+python3 tools/bench_history.py target/release/tonari --runs 31 --entries 1000 10000 100000
+python3 tools/bench_history.py target/release/tonari --runs 31 --bursts --entries 100000
+python3 tools/bench_editor_input.py target/release/tonari /path/to/bash53 --entries 100000 --case Up --case Ctrl-R --prompt-time --runs 31
+# Use the Python venv with pyte==0.8.2 described in tools/ci/whole-editor.py.
+python tools/ci/whole-editor.py --shell Tonari=target/release/tonari --shell Bash=/path/to/bash53 --require Tonari --require Bash --case single-key --case single-emoji --case mid-insert --case mid-backspace --runs 31 --output /tmp/tonari-caret.jsonl
+```
+
+引用符・変数・日本語の入力では、端末が受け取る最初の文字とその色を別々に確認した。入力の準備にも通常の打鍵を使い、Bash の貼り付け選択状態が次のキーに持ち越されるのを避けた。構文色の有無は同一バイナリで切り替え、連打・長い入力・入力途中の削除も比較した。大きなフォルダーでは一覧と薄い候補の初回表示、履歴10万件では初回の ↑ にまとまった時間がかかる。履歴読み込みや候補検索を待つ時間と、打った文字そのものが出る時間を区別する。端末アプリと物理ディスプレイの描画、および日本語入力の変換中は計測に含まない。
+
 <a id="syntax-editing"></a>
 
 ## 2026-11-30 · Syntax highlighting and editable newlines / 構文の色分けと改行挿入
