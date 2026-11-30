@@ -179,6 +179,34 @@ impl WordSyntax {
     }
 }
 
+// The pattern-closing ')' in a nested case needs the shell grammar. Recognize
+// its header without evaluating the subject or treating quoted blanks as separators.
+pub(crate) fn case_header(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("case") else {
+        return false;
+    };
+    let subject = rest.trim_start_matches([' ', '\t', '\n']);
+    if subject.len() == rest.len() {
+        return false;
+    }
+    let mut syntax = WordSyntax::default();
+    for (i, c) in subject.char_indices() {
+        if syntax.consume(c, true) != WordChar::Unquoted {
+            continue;
+        }
+        if " \t\n".contains(c) {
+            let rest = subject[i..].trim_start_matches([' ', '\t', '\n']);
+            return rest
+                .strip_prefix("in")
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', '\t', '\n', '(']));
+        }
+        if ";|&<>()".contains(c) {
+            break;
+        }
+    }
+    false
+}
+
 // A Tab inside a group or command substitution completes its own command.
 // Keep closed substitutions outside the caret in their surrounding command.
 fn command_span(line: &str, cursor: usize) -> (std::ops::Range<usize>, bool) {

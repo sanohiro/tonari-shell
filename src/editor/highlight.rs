@@ -357,14 +357,7 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
             && boundary
             && !stack.is_empty()
             && c == b'c'
-            && text[..start]
-                .trim_end_matches([' ', '\t'])
-                .as_bytes()
-                .last()
-                .is_some_and(|c| b"(;|&\n`".contains(c))
-            && text[start..].starts_with("case")
-            && b.get(start + 4)
-                .is_some_and(|v| matches!(v, b' ' | b'\t' | b'\n'))
+            && crate::complete::case_header(&text[start..])
         {
             return None;
         } else if !quoted && c == b'$' && next == Some(b'\'') {
@@ -518,6 +511,25 @@ mod tests {
             comments: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn case_pattern_after_then_does_not_close_the_substitution() {
+        let mut h = enabled();
+        let text = r#"echo "$(if true; then case 'x x' in x) printf 'Hi';; esac; fi)""#;
+        h.prepare(text);
+        assert!(
+            h.spans
+                .iter()
+                .all(|(r, _)| r.end <= text.find("case").unwrap())
+        );
+        let text = r#"echo "$(printf %s case "$HOME")""#;
+        h.prepare(text);
+        assert!(
+            h.spans
+                .iter()
+                .any(|(r, role)| *role == Style::Variable && &text[r.clone()] == "$HOME")
+        );
     }
 
     #[test]
