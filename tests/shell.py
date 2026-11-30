@@ -7699,27 +7699,27 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
 
     def test_token_recall_inside_unfinished_substitutions(self):
         fd = self.terminal_session(editing=True)
-        os.write(fd, b'''peek(){ printf %s "$READLINE_LINE" >snapshot; echo saved''OK; }; bind -x '"\\C-]":peek'; history -s 'echo build/config.toml END'\r''')
-        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b'''peek(){ printf %s "$READLINE_LINE" >snapshot; echo saved''OK; }; bind -x '"\\C-]":peek'; history -s 'echo build/config.toml END'; echo rea''dy\r''')
+        self.read_edit_prompt(fd, b"ready\r\n")
         for line, point in [(b"echo $(echo conf)", 16), (b"echo $(echo conf", 16),
                             (b"echo conf $(pwd", 9)]:
             os.write(fd, line + b"\x1b[D" * (len(line) - point) + b"\x1b[1;3A\x1d")
-            self.read_until(fd, b"savedOK\r\n")
+            self.read_edit_prompt(fd, b"savedOK\r\n")
             self.assertEqual((self.cwd / "snapshot").read_bytes(), line.replace(b"conf", b"build/config.toml"))
             os.write(fd, b"\x03")
-            self.read_until(fd, b"\x1b[?2004h")
+            self.read_edit_prompt(fd, b"\x1b[?2004h")
 
         token = br"$'a\'b tail'"
-        os.write(fd, b"history -s " + shlex.quote("echo " + token.decode() + "Z").encode() + b"\r")
-        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"history -s " + shlex.quote("echo " + token.decode() + "Z").encode() + b"; echo rea''dy\r")
+        self.read_edit_prompt(fd, b"ready\r\n")
         for tail in (b"", b" $(pwd"):
             line = b"pick " + token + tail
             point = line.index(b"b tail") + 1
             os.write(fd, line + b"\x1b[D" * (len(line) - point) + b"\x1b[1;3A\x1d")
-            self.read_until(fd, b"savedOK\r\n")
+            self.read_edit_prompt(fd, b"savedOK\r\n")
             self.assertEqual((self.cwd / "snapshot").read_bytes(), b"pick " + token + b"Z" + tail)
             os.write(fd, b"\x03")
-            self.read_until(fd, b"\x1b[?2004h")
+            self.read_edit_prompt(fd, b"\x1b[?2004h")
 
     def test_inline_variable_and_registered_fallback_match_tab_boundaries(self):
         (self.cwd / "d").mkdir()

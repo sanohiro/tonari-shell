@@ -1,5 +1,11 @@
 # Engineering notes / 開発知見
 
+## 2026-12-01 · Synchronizing a PTY after a bound command / キー割り当てコマンド後の端末試験
+
+A `bind -x` callback can print its result before Tonari restores the editing prompt. Sending Ctrl-C at that point allowed the token-recall test to mistake the callback's prompt for the next one. In a Linux amd64 container on an Apple M1, the original test failed 21 of 25 runs on both the previous and release-candidate binaries. Wait for the prompt after the callback output, then cancel and wait for the fresh prompt before typing the next case. Repeat with `python3 tests/shell.py target/release/tonari -k token_recall_inside_unfinished_substitutions`.
+
+`bind -x` の出力を読んだ時点では、Tonari がまだ編集用プロンプトに戻っていないことがある。そこで Ctrl-C を送ると、履歴の単語呼び出し試験がコールバックから戻る際のプロンプトを次の入力待ちと取り違えた。Apple M1 上の Linux amd64 コンテナでは、変更前とリリース候補の両方で25回中21回失敗した。試験では結果とプロンプトを順に確認してから Ctrl-C を送り、新しいプロンプトを待って次のキー列を送る。
+
 ## 2026-12-01 · Multiline arrows, clipboard state and startup / 複数行の上下移動・コピー・起動
 
 Vertical arrows preserve a display column between logical lines of the same draft. A printable ASCII prefix needs only a byte count. Check its neighbor before using the same shortcut in the destination row, since a combining character can extend the preceding ASCII grapheme. The fallback still handles controls, Japanese and emoji. A PTY test inserts a visible marker after each motion, then submits and verifies the entire argument. [Timings and controls](benchmarks.md#draft-review)

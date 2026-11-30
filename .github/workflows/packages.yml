@@ -4,6 +4,7 @@ on:
   pull_request:
     types: [opened, ready_for_review]
     paths:
+      - 'Cargo.toml'
       - '.github/workflows/packages.yml'
       - 'tools/packaging/**'
       - 'tools/build-release.sh'
