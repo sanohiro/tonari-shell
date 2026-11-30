@@ -1,7 +1,7 @@
 // The picker owns only its query. The draft and its cursor stay in the editor
 // until the user accepts a single, normally quoted completion.
 use super::listing::{Row, Styles};
-use super::{Keys, Screen};
+use super::{Keys, Position, Screen, viewport::move_to};
 use crate::Session;
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
@@ -348,6 +348,106 @@ fn query_matcher(
     }
 }
 
+fn exact_choice(
+    completion: &crate::complete::Completion,
+    typed: &str,
+    session: &Session,
+) -> Option<usize> {
+    if completion.nosort || typed.is_empty() {
+        return None;
+    }
+    let choices = &completion.choices;
+    let typed = crate::complete::dequote(typed);
+    let locale = session.character_locale();
+    let mut folded_exact = None;
+    (0..choices.len())
+        .find(|&i| {
+            let name = completion.match_name(i);
+            if folded_exact.is_none()
+                && session.bindings.ignore_case
+                && crate::pattern::folded_prefix(name, &typed, locale) == Some(name.len())
+            {
+                folded_exact = Some(i);
+            }
+            name == typed.as_ref() || choices[i] == typed.as_ref()
+        })
+        .or(folded_exact)
+}
+
+fn ordered_index(row: usize, exact: Option<usize>) -> usize {
+    match exact {
+        Some(first) if row == 0 => first,
+        Some(first) if row <= first => row - 1,
+        _ => row,
+    }
+}
+
+// The ordinary editor owns the next key. Reserve only the space below the
+// rendered draft, including its wrapped suffix and any visible history hint.
+pub(super) fn read_with_choices(
+    completion: &crate::complete::Completion,
+    before_cursor: &str,
+    session: &Session,
+    screen: &mut Screen,
+    keys: &mut Keys,
+) -> io::Result<Option<u8>> {
+    let available = screen.height.saturating_sub(screen.end_row + 1);
+    if available == 0 {
+        return keys.get();
+    }
+    let count = completion
+        .choices
+        .len()
+        .min(available.saturating_sub(1).max(1))
+        .min(crate::complete::PREVIEW_ROWS);
+    let exact = exact_choice(completion, &before_cursor[completion.start..], session);
+    let styles = Styles::new(session);
+    let caret = Position {
+        row: screen.row,
+        col: screen.column,
+    };
+    let end = Position {
+        row: screen.end_row,
+        col: 0,
+    };
+    let out = &mut screen.output;
+    out.clear();
+    move_to(out, caret, end);
+    for row in 0..count {
+        let i = ordered_index(row, exact);
+        out.push_str("\r\n");
+        styles
+            .row(completion, i, || completion.kind(i, session))
+            .draw(out, screen.width, true);
+    }
+    let mut bottom = screen.end_row + count;
+    if available > count {
+        out.push_str("\r\n");
+        label(out, "Tab to filter", screen.width);
+        bottom += 1;
+    }
+    move_to(
+        out,
+        Position {
+            row: bottom,
+            col: 0,
+        },
+        caret,
+    );
+    io::stderr().write_all(out.as_bytes())?;
+    let key = keys.get();
+    out.clear();
+    let first = Position {
+        row: screen.end_row + 1,
+        col: 0,
+    };
+    move_to(out, caret, first);
+    out.push_str("\x1b[J");
+    move_to(out, first, caret);
+    io::stderr().write_all(out.as_bytes())?;
+    key
+}
+
 pub(super) fn choose(
     completion: &crate::complete::Completion,
     line: super::LineView,
@@ -374,25 +474,12 @@ pub(super) fn choose(
     let mut matched = Vec::new();
     let mut dirty = true;
     let mut pending_move = None;
-    let typed = crate::complete::dequote(&line.text[completion.start..line.cursor]);
+    let exact = exact_choice(
+        completion,
+        &line.text[completion.start..line.cursor],
+        session,
+    );
     let locale = session.character_locale();
-    let mut folded_exact = None;
-    let exact = if !completion.nosort && !typed.is_empty() {
-        (0..choices.len())
-            .find(|&i| {
-                let name = completion.match_name(i);
-                if folded_exact.is_none()
-                    && session.bindings.ignore_case
-                    && crate::pattern::folded_prefix(name, &typed, locale) == Some(name.len())
-                {
-                    folded_exact = Some(i);
-                }
-                name == typed.as_ref() || choices[i] == typed.as_ref()
-            })
-            .or(folded_exact)
-    } else {
-        None
-    };
     let shared_leaf = completion.shared_leaf_prefix();
     let mut all = true;
     let rows = page_rows(screen, if screen.height >= 3 { 2 } else { 1 });
@@ -494,17 +581,7 @@ pub(super) fn choose(
             *selected = (*selected).min(count.saturating_sub(1));
             let index = |mut row: usize| {
                 if all {
-                    if query.is_empty()
-                        && let Some(first) = exact
-                    {
-                        if row == 0 {
-                            return first;
-                        }
-                        if row <= first {
-                            return row - 1;
-                        }
-                    }
-                    return row;
+                    return ordered_index(row, exact.filter(|_| query.is_empty()));
                 }
                 for group in &hits {
                     if row < group.len() {
@@ -514,8 +591,10 @@ pub(super) fn choose(
                 }
                 unreachable!("row outside filtered candidates")
             };
+            let mut empty = "(no matches)";
             match pending_move.take() {
                 Some(Key::Accept) if *selected < count => return Ok(Some(index(*selected))),
+                Some(Key::Accept) => empty = "(no matches) Backspace to edit, Esc to return",
                 Some(Key::Down) if selected.saturating_add(1) < count => *selected += 1,
                 Some(Key::Up) => *selected = selected.saturating_sub(1),
                 _ => {}
@@ -543,7 +622,7 @@ pub(super) fn choose(
                 &mut page,
                 *selected - offset,
                 query,
-                "(no matches)",
+                empty,
             );
             io::stderr().write_all(screen.output.as_bytes())?;
         }

@@ -7676,6 +7676,41 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"demo mark-\x1b?")
         self.read_until(fd, b"mark-run  mark-dir  mark-data/")
 
+    def test_first_tab_shows_choices_and_keeps_typing_on_the_command_line(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'pick() { printf "<%s>" "$@" > chosen; }; '
+                     b'words() { echo "$COMP_TYPE" >> calls; COMPREPLY=(stash status); }; '
+                     b'complete -F words pick\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick s\t")
+        frame = self.read_until(fd, b"Tab to filter")
+        self.assertIn(PROMPT + b"pick sta", frame)
+        self.assertIn(b"stash\nstatus", frame.replace(b"\r", b""))
+        self.assertNotIn(b"filter>", frame)
+        os.write(fd, b"t\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"<stat>")
+        self.assertEqual((self.cwd / "calls").read_text().splitlines(), ["9"])
+        os.write(fd, b"pick sta\t")
+        self.read_until(fd, b"Tab to filter")
+        os.write(fd, b"\t")
+        self.read_until(fd, b"filter> ")
+        os.write(fd, b"tus\r\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"<status>")
+        self.assertEqual((self.cwd / "calls").read_text().splitlines(), ["9", "9", "63"])
+
+    def test_disjoint_callback_choices_preserve_the_typed_word(self):
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b'pick() { printf "<%s>" "$@" > chosen; }; '
+                             b'words() { COMPREPLY=(alpha beta); }; complete -F words pick\r')
+                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, b'pick "a z" tail' + b"\x02" * 6 + b"\tX\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "chosen").read_bytes(), b"<a zX><tail>")
+
     def test_picker_filters_selects_and_preserves_the_draft(self):
         for name in ["pick-apple", "pick-red apple🐟", "pick-red pear🐟", "pick-dollar$(bad)"]:
             (self.cwd / name).touch()
@@ -7685,7 +7720,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             return self.read_until(fd, marker)
         send(b"printf '%s' pick-\t\t", b"> pick-apple")
         send(b"ZZZ", b"(no matches)")
-        send(b"\r", b"(no matches)")
+        send(b"\r", b"Backspace to edit, Esc to return")
         send(b"\x7f\x7f\x7f" + "🐟".encode(), "> pick-red apple🐟".encode())
         send(b"\x1b[B", "> pick-red pear🐟".encode())
         send(b"\r", "pick-red\\ pear🐟 ".encode())

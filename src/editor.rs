@@ -141,6 +141,7 @@ struct Screen {
     tail: Option<Position>,
     height: usize,
     column: usize,
+    end_row: usize,
     had_hint: bool,
     windowed: bool,
     view: viewport::Viewport,
@@ -217,6 +218,7 @@ impl Screen {
             view: Default::default(),
             prompt: Default::default(),
             column: 0,
+            end_row: 0,
             had_hint: false,
             windowed: false,
             width: if columns < 4 {
@@ -357,6 +359,7 @@ impl Screen {
         self.tail = (cursor == text.len() && suggestion.is_empty()).then_some(caret);
         self.row = caret.row;
         self.column = caret.col;
+        self.end_row = pos.row;
         self.had_hint = !suggestion.is_empty();
     }
 }
@@ -847,6 +850,7 @@ pub fn line(
     let mut search: Option<ReverseSearch> = None;
     let mut search_prompt = String::new();
     let mut last_tab = false;
+    let mut tab_preview = None;
     let mut correction = None::<String>;
     let mut remaining_inline = None;
     let mut blink = false;
@@ -860,6 +864,8 @@ pub fn line(
             correction = None;
             edit.history_check = Default::default();
             remaining_inline = None;
+            tab_preview = None;
+            last_tab = false;
             watch = None;
             if let Some(outcome) = read_trap(&mut term, session, status, &mut screen, &mut recall)?
             {
@@ -926,6 +932,8 @@ pub fn line(
                                     cursor,
                                 };
                                 if session.traps.read_pending() {
+                                    tab_preview = None;
+                                    last_tab = false;
                                     correction = None;
                                     edit.history_check = Default::default();
                                     watch = None;
@@ -1069,10 +1077,18 @@ pub fn line(
         }
         // No key has been consumed here. Redraw a search against the history
         // left by the trap, even if the terminal stays idle afterwards.
-        let Some(first) = read_key!(keys.get(), continue 'editing) else {
+        let next_key = if let Some(result) = &tab_preview
+            && !keys.input_pending()
+        {
+            picker::read_with_choices(result, &text[..cursor], session, &mut screen, &mut keys)
+        } else {
+            keys.get()
+        };
+        let Some(first) = read_key!(next_key, continue 'editing) else {
             session.editor_queue = std::mem::take(&mut keys.queued);
             return Ok(Input::End);
         };
+        tab_preview = None;
         // Ordinary committed text can bypass key-sequence and editing-action dispatch.
         if search.is_none() && unbound_text(first, session) {
             correction = None;
@@ -1123,6 +1139,7 @@ pub fn line(
         let action = match binding {
             Binding::Removed if first == 27 && search.is_some() => Action::End,
             Binding::Removed => {
+                last_tab = false;
                 vi = vi::State::default();
                 continue;
             }
@@ -1131,6 +1148,7 @@ pub fn line(
                 continue;
             }
             Binding::Shell(command) => {
+                last_tab = false;
                 if let Some(state) = search.take() {
                     state.accept(
                         &mut text,
@@ -1167,6 +1185,7 @@ pub fn line(
             }
             Binding::Edit(a) => a,
         };
+        let was_tab = std::mem::take(&mut last_tab);
         if !matches!(action, Action::Yank | Action::YankPop) {
             edit.yank = None;
         }
@@ -1422,7 +1441,6 @@ pub fn line(
                 | Action::End
                 | Action::SwapMark
         ) || action == Action::Forward && (cursor < text.len() || !right_arrow);
-        let was_tab = last_tab;
         last_tab = action == Action::Complete;
         match action {
             Action::Redraw => {
@@ -1627,6 +1645,13 @@ pub fn line(
             }
             Action::Complete | Action::List if !session.bindings.disable_completion => {
                 let was_tab = was_tab || action == Action::List;
+                let tab = if was_tab {
+                    complete::Tab::List
+                } else if keys.input_pending() {
+                    complete::Tab::Insert
+                } else {
+                    complete::Tab::Preview
+                };
                 let completion_key = keys.binding_key;
                 let bindings = session.bindings.clone();
                 let result = preview::during(
@@ -1644,7 +1669,7 @@ pub fn line(
                             &text,
                             cursor,
                             session,
-                            (was_tab, completion_key),
+                            (tab, completion_key),
                             read.unwrap_or(false),
                             status,
                         )
@@ -1691,6 +1716,9 @@ pub fn line(
                             cursor,
                         );
                         cursor = result.start + result.replacement.len();
+                        if tab == complete::Tab::Preview && result.choices.len() > 1 {
+                            tab_preview = Some(result);
+                        }
                     }
                 }
             }

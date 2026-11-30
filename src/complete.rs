@@ -656,7 +656,8 @@ pub enum Source {
 }
 
 impl Source {
-    fn matches(self, prefix: &str, session: &Session, list: bool) -> Option<(Common, Vec<String>)> {
+    fn matches(self, prefix: &str, session: &Session, tab: Tab) -> Option<(Common, Vec<String>)> {
+        let list = tab != Tab::Insert;
         let command_search = if let Self::CommandOperand(search) = self {
             search
         } else {
@@ -747,8 +748,21 @@ impl Source {
                         ignored.as_deref(),
                         session.shopt.force_fignore,
                     );
-                    let choices = crate::pattern::sorted_names(choices);
-                    let common = if let Some(locale) = directory.fold {
+                    // A passive page needs eight sorted rows. Keep the tail available
+                    // for an exact directory name that the trailing slash sorts later.
+                    let partial = tab == Tab::Preview
+                        && directory.fold.is_none()
+                        && choices.len() > PREVIEW_ROWS;
+                    let choices = if partial {
+                        let (page, _, _) = choices.select_nth_unstable(PREVIEW_ROWS);
+                        page.sort_unstable();
+                        choices
+                    } else {
+                        crate::pattern::sorted_names(choices)
+                    };
+                    let common = if partial {
+                        Common::from_names(choices.iter().map(String::as_str), prefix)?
+                    } else if let Some(locale) = directory.fold {
                         let mut common = Common::new(choices.first()?.clone());
                         for name in &choices[1..] {
                             if common
@@ -822,6 +836,9 @@ impl Source {
         } else {
             Common::endpoints(words.first()?, words.last()?, words.len() > 1, prefix)
         };
+        if bare_directory && common.unique {
+            common.text.push('/');
+        }
         common.origins = if bare_directory {
             Origins::CommandsWithDirectory(prefix.to_owned())
         } else {
@@ -831,18 +848,28 @@ impl Source {
     }
 }
 
+pub(crate) const PREVIEW_ROWS: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Insert,
+    Preview,
+    List,
+}
+
 pub fn at(
     line: &str,
     cursor: usize,
     session: &mut Session,
-    request: (bool, u8),
+    request: (Tab, u8),
     files_only: bool,
     last_status: u8,
 ) -> Option<Completion> {
-    let (list, key) = request;
+    let (tab, key) = request;
+    let list = tab != Tab::Insert;
     let mut context = Context::scan(line, cursor)?;
     context.key = key;
-    context.list = list;
+    context.list = tab == Tab::List;
     let redirect = !files_only
         && context.redirect_filename().is_some_and(|start| {
             context.start = start;
@@ -895,7 +922,7 @@ pub fn at(
         let dirs = matches!(generated.source, Source::Directories);
         let matches = generated
             .source
-            .matches(&match_prefix, session, list)
+            .matches(&match_prefix, session, tab)
             .or_else(|| {
                 paths
                     .then(|| abbreviated(&match_prefix, dirs, false, session))
@@ -906,7 +933,7 @@ pub fn at(
                 return None;
             }
             generated.literal_slashes = LiteralSlashes::Indices(Vec::new());
-            Source::Files.matches(&match_prefix, session, list)
+            Source::Files.matches(&match_prefix, session, tab)
         });
         if matches.is_some() || !generated.fallback || generated.filenames_fallback {
             let (mut common, choices) = matches?;
@@ -970,13 +997,13 @@ pub fn at(
                 start: start + skip,
                 ..context
             };
-            if let Some(result) = expanded_path(&suffix_context, &prefix, session, None, list, true)
+            if let Some(result) = expanded_path(&suffix_context, &prefix, session, None, tab, true)
                 .or_else(|| variable_completion(&suffix_context, session, list))
                 .or_else(|| user_completion(&suffix_context, &raw[skip..], start + skip))
             {
                 return Some(result);
             }
-            let (common, choices) = Source::Files.matches(&prefix, session, list)?;
+            let (common, choices) = Source::Files.matches(&prefix, session, tab)?;
             return Some(suffix_context.completion(
                 start + skip,
                 common,
@@ -992,10 +1019,10 @@ pub fn at(
     }
     if line[start..cursor].starts_with("\\~/") {
         let relative = format!("./{prefix}");
-        let (common, choices) = Source::Files.matches(&relative, session, list)?;
+        let (common, choices) = Source::Files.matches(&relative, session, tab)?;
         return Some(context.completion(start, common, choices, false, cursor == line.len(), 0));
     }
-    if let Some(result) = expanded_path(&context, prefix, session, command, list, files_only) {
+    if let Some(result) = expanded_path(&context, prefix, session, command, tab, files_only) {
         return Some(result);
     }
     if (!files_only || redirect)
@@ -1003,7 +1030,7 @@ pub fn at(
     {
         return Some(variable);
     }
-    let (common, choices) = ordinary(&context, prefix, session, command, list, files_only)?;
+    let (common, choices) = ordinary(&context, prefix, session, command, tab, files_only)?;
     Some(context.completion(start, common, choices, false, cursor == line.len(), 0))
 }
 
@@ -1028,9 +1055,10 @@ fn ordinary(
     prefix: &str,
     session: &Session,
     command: Option<&str>,
-    list: bool,
+    tab: Tab,
     files_only: bool,
 ) -> Option<(Common, Vec<String>)> {
+    let list = tab != Tab::Insert;
     let first = context.current == 0;
     if first && prefix.is_empty() && !files_only && session.shopt.no_empty_cmd_completion {
         return None;
@@ -1099,10 +1127,10 @@ fn ordinary(
     let command_path =
         matches!(source, Source::Commands | Source::CommandOperand(_)) && prefix.contains('/');
     source
-        .matches(prefix, session, list)
+        .matches(prefix, session, tab)
         .or_else(|| {
             (first && !files_only)
-                .then(|| Source::Directories.matches(prefix, session, list))
+                .then(|| Source::Directories.matches(prefix, session, tab))
                 .flatten()
         })
         .or_else(|| {
@@ -1123,7 +1151,7 @@ fn expanded_path(
     prefix: &str,
     session: &Session,
     command: Option<&str>,
-    list: bool,
+    tab: Tab,
     files_only: bool,
 ) -> Option<Completion> {
     let Context {
@@ -1183,7 +1211,7 @@ fn expanded_path(
             } else {
                 Source::Files
             };
-            if let Some((mut common, mut choices)) = source.matches(&expanded, session, list) {
+            if let Some((mut common, mut choices)) = source.matches(&expanded, session, tab) {
                 let mut offset = 0;
                 if head.starts_with('$')
                     && !session.shopt.direxpand
@@ -1213,7 +1241,7 @@ fn expanded_path(
                 }
                 let mut result =
                     context.completion(start, common, choices, false, cursor == line.len(), offset);
-                if offset > 0 && list {
+                if offset > 0 && tab != Tab::Insert {
                     result.display_parent = Some((head.len() + 1, parent.into()));
                 }
                 return Some(result);
@@ -1320,13 +1348,19 @@ impl Context<'_> {
             existing_slash: suffix[existing_quote..].starts_with('/'),
         };
         let mut unmarked = Vec::new();
-        let (replacement, consumed) = quoting.spell(
-            &common.text,
-            common.unique,
-            append_space && common.unique,
-            common.unique && common.unmark_dirs && common.text.ends_with('/'),
-            common.literal_slash,
-        );
+        // A callback may offer alternatives unrelated to the current word.
+        // With no common bytes, Readline preserves the user's original spelling.
+        let (replacement, consumed) = if !common.unique && common.text.is_empty() {
+            (typed.to_owned(), 0)
+        } else {
+            quoting.spell(
+                &common.text,
+                common.unique,
+                append_space && common.unique,
+                common.unique && common.unmark_dirs && common.text.ends_with('/'),
+                common.literal_slash,
+            )
+        };
         if common.unmark_dirs {
             // Keep the directory bit for picker insertion after removing its display mark.
             for (i, name) in choices.iter_mut().enumerate() {
