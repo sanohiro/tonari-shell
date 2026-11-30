@@ -8435,6 +8435,14 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             self.read_until(fd, b"markOK\r\n")
             self.assertEqual((self.cwd / "mark").read_text(), "6")
             os.write(fd, b"\x05\x15")
+            for typed in ((b"WXYZ",), (b"W", b"X", b"Y", b"Z")):
+                os.write(fd, "save A雪b".encode() + b"\x02\x1bm\x01" + b"\x06"*5)
+                for packet in typed:
+                    os.write(fd, packet)
+                    self.read_until(fd, packet[-1:])
+                os.write(fd, b"\x18\x18@\r")
+                self.read_until(fd, b"editOK\r\n")
+                self.assertEqual((self.cwd / "result").read_text(), "<WXYZ@A雪b>")
             for edit, expected in [(b"\x1b[200~\x1b[201~", "6"), (b"\x0b", "6"), (b"\x17", "5")]:
                 os.write(fd, "save 雪".encode() + edit + b"\x18!")
                 self.read_until(fd, b"markOK\r\n")
@@ -8459,6 +8467,17 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                     os.write(fd, b"0wy$$" + op + b"\r")
                     self.read_until(fd, b"editOK\r\n")
                     self.assertEqual((self.cwd / "result").read_bytes(), expected)
+
+            for initial in (b"\x1b[200~hello\x1b[201~", b"\x19"):
+                os.write(fd, b"save A\x1b")
+                time.sleep(.06)
+                os.write(fd, b"0wy$$\r")
+                self.read_until(fd, b"editOK\r\n")
+                os.write(fd, b"save " + initial + b"\x1b")
+                time.sleep(.06)
+                os.write(fd, b"pu\r")
+                self.read_until(fd, b"editOK\r\n")
+                self.assertEqual((self.cwd / "result").read_bytes(), b"<A>" if initial == b"\x19" else b"<hello>")
 
             for keys, expected in [(b"xx", b"<b>"), (b"dwdw", b"<de>")]:
                 fresh = self.terminal_session(editing=True, shell=shell)

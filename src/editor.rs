@@ -921,7 +921,8 @@ pub fn line(
         if let Some(state) = &mut search {
             state.refresh_history(session, &mut view, &mut text, &mut cursor);
         }
-        mark = mark_offset(&text, mark);
+        // Preserve the raw anchor across packets; round only when accessing text.
+        mark = mark.min(text.len());
         if session.bindings.map == Keymap::Command && !text.is_empty() {
             cursor = cursor.min(previous(&text, text.len()));
         }
@@ -1670,7 +1671,7 @@ pub fn line(
                     if !edit.undo.apply(&mut text, &mut cursor) {
                         break;
                     }
-                    mark = mark_offset(&text, mark);
+                    mark = mark.min(text.len());
                 }
                 screen.view.invalidate();
             }

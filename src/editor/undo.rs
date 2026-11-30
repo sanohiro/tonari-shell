@@ -4,7 +4,7 @@ const MAX_UNDO_ENTRIES: usize = 128;
 const MAX_UNDO_BYTES: usize = 4 * 1024 * 1024;
 
 struct Change {
-    standalone_insert: bool,
+    vi_put: bool,
     inserted: Range<usize>,
     removed: String,
     cursor: usize,
@@ -55,7 +55,7 @@ impl Undo {
         }
         self.bytes += removed.len();
         self.entries.push_back(Change {
-            standalone_insert: range.is_empty() && !typing,
+            vi_put: false,
             inserted: range.start..range.start + added,
             removed: removed.to_owned(),
             cursor,
@@ -69,6 +69,9 @@ impl Undo {
         value: &str,
         count: usize,
     ) -> bool {
+        if value.is_empty() {
+            return true;
+        }
         let Some(bytes) = value.len().checked_mul(count) else {
             return false;
         };
@@ -90,7 +93,7 @@ impl Undo {
         let group = if value.len() == 1 { 20 } else { 1 };
         if group == 20
             && let Some(last) = self.entries.back_mut()
-            && last.standalone_insert
+            && last.vi_put
             && last.inserted.end == *cursor
         {
             joined = count.min(20usize.saturating_sub(last.inserted.len()));
@@ -107,6 +110,7 @@ impl Undo {
                 start,
                 false,
             );
+            self.entries.back_mut().unwrap().vi_put = true;
         }
         *cursor += bytes;
         true
