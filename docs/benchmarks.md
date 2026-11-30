@@ -34,7 +34,7 @@ First-glyph and styled-glyph p50/p95 matched for Tonari's measured quote, variab
 | First key to newest history ghost, 1k / 10k / 100k rows | 0.205 / 0.390 · 0.151 / 0.187 · 0.162 / 0.221 | At 100k, first key of a separate prefix echoed in 0.029 / 0.044 |
 | Ctrl-R to oldest Japanese result in 100k saved rows | 0.238 / 0.260 | Bash 0.658 / 0.775. Saved token recall with Alt-Up in 8,001 rows took 0.121 / 0.130. |
 | First pair of Up keys in a session with 100k saved rows | 8.938 / 9.287 | Bash 0.062 / 0.081. Launch to first prompt was 5.765 / 6.226 vs 23.896 / 24.491. |
-| Queue about 520 characters / bracketed paste about 16 KiB, 100k saved rows | 0.283 / 0.338 · 2.168 / 2.299 | Timer ends at the final character and the submitted value is checked |
+| Queue about 520 characters / bracketed paste about 16 KiB, 100k saved rows | 0.283 / 0.338 · 2.168 / 2.299 | Timer ends at the final character and the submitted length is checked |
 | Screen cells **and caret** after a single key / emoji | 0.074 / 0.141 · 0.068 / 0.157 | Bash 0.035 / 0.096 · 0.047 / 0.105 |
 | Mid-line Backspace to correct cells and caret | 0.201 / 0.262 | Bash 0.072 / 0.103. Tonari mid-line insertion was 0.081 / 0.110. |
 
