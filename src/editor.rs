@@ -847,10 +847,12 @@ pub fn line(
     let mut cursor = text.len();
     let mut vi = vi::State::default();
     let mut recall = recall::Recall::new(session.history_lines().len());
+    let mut token_recall = None;
     let mut search: Option<ReverseSearch> = None;
     let mut search_prompt = String::new();
     let mut last_tab = false;
     let mut tab_preview = None;
+    let mut ambiguous_tab = false;
     let mut correction = None::<String>;
     let mut remaining_inline = None;
     let mut blink = false;
@@ -863,6 +865,7 @@ pub fn line(
         if session.traps.read_pending() {
             correction = None;
             edit.history_check = Default::default();
+            token_recall = None;
             remaining_inline = None;
             tab_preview = None;
             last_tab = false;
@@ -934,6 +937,7 @@ pub fn line(
                                 if session.traps.read_pending() {
                                     correction = None;
                                     edit.history_check = Default::default();
+                                    token_recall = None;
                                     watch = None;
                                 }
                                 match read_interrupted(
@@ -1040,7 +1044,7 @@ pub fn line(
             None
         };
         if let Some(suffix) = &inline_hint {
-            screen.draw(visible_prompt, &text, cursor, suffix)?;
+            screen.draw(visible_prompt, &text, cursor, suffix.visible())?;
         }
         if crate::interrupted() {
             screen.cancel(prompt, &text)?;
@@ -1049,7 +1053,7 @@ pub fn line(
         if session.jobs.notify && session.jobs.awaiting_notification() && keys.queued.is_empty() {
             let visible = correction
                 .as_deref()
-                .or(inline_hint.as_deref())
+                .or_else(|| inline_hint.as_ref().map(complete::inline::Hint::visible))
                 .or_else(|| {
                     screen
                         .had_hint
@@ -1100,9 +1104,11 @@ pub fn line(
             session.editor_queue = std::mem::take(&mut keys.queued);
             return Ok(Input::End);
         };
-        tab_preview = None;
+        let page = tab_preview.take();
+        let after_ambiguous_tab = std::mem::take(&mut ambiguous_tab);
         // Ordinary committed text can bypass key-sequence and editing-action dispatch.
         if search.is_none() && unbound_text(first, session) {
+            token_recall = None;
             correction = None;
             edit.killing = false;
             edit.yank = None;
@@ -1111,15 +1117,12 @@ pub fn line(
             let start = cursor;
             edit.appended =
                 read_key!(edit.insert(&mut keys, first, session, &mut text, &mut cursor));
-            if let Some(suffix) = &inline_hint
+            if let Some(suffix) = inline_hint
                 && screen.had_hint
                 && edit.appended == Some(start)
             {
                 // Typing along the displayed literal cannot change the winner.
-                remaining_inline = suffix
-                    .strip_prefix(&text[start..])
-                    .filter(|rest| !rest.is_empty())
-                    .map(str::to_owned);
+                remaining_inline = suffix.after_typing(&text[start..]);
             }
             blink = session.bindings.blink_matching_paren
                 && matches!(&text.as_bytes()[start..cursor], b")" | b"]" | b"}");
@@ -1141,6 +1144,12 @@ pub fn line(
                 continue;
             })
         };
+        if !matches!(
+            binding,
+            Binding::Edit(Action::PreviousToken | Action::NextToken)
+        ) {
+            token_recall = None;
+        }
         if let Some(line) = correction.take()
             && right_arrow
             && matches!(binding, Binding::Edit(Action::Forward))
@@ -1201,6 +1210,13 @@ pub fn line(
             Binding::Edit(a) => a,
         };
         let was_tab = std::mem::take(&mut last_tab);
+        let select_page =
+            was_tab && after_ambiguous_tab && action == Action::PrefixDown && !keys.anchor_history;
+        let action = if select_page {
+            Action::Complete
+        } else {
+            action
+        };
         if !matches!(action, Action::Yank | Action::YankPop) {
             edit.yank = None;
         }
@@ -1224,7 +1240,7 @@ pub fn line(
         if action != Action::Insert {
             edit.undo.boundary();
         }
-        let history_position = recall.position();
+        let mut history_position = recall.position();
         let history_navigation = matches!(
             action,
             Action::Up
@@ -1270,13 +1286,22 @@ pub fn line(
             Action::NextDirectory => Action::ForwardWord,
             action => action,
         };
-        if (history_navigation || matches!(action, Action::ViSearch | Action::ViRepeatSearch))
+        if (history_navigation
+            || matches!(
+                action,
+                Action::ViSearch
+                    | Action::ViRepeatSearch
+                    | Action::LastArg
+                    | Action::PreviousToken
+                    | Action::NextToken
+            ))
             && read.is_none()
             && search.is_none()
             && session.initial_history.is_some()
         {
             session.load_initial_history();
             recall = recall::Recall::new(session.history_lines().len());
+            history_position = recall.position();
         }
         if action == Action::ViRepeatSearch {
             recall.search(
@@ -1569,6 +1594,23 @@ pub fn line(
                 edit.undo.apply(&mut text, &mut cursor);
                 screen.view.invalidate();
             }
+            Action::PreviousToken | Action::NextToken => {
+                if read.is_none() && search.is_none() {
+                    if token_recall.is_none() && action == Action::PreviousToken {
+                        token_recall =
+                            recall::Tokens::at(&text, cursor, session.history_lines().len());
+                    }
+                    if let Some(tokens) = &mut token_recall {
+                        tokens.navigate(
+                            action == Action::PreviousToken,
+                            session,
+                            &mut text,
+                            &mut cursor,
+                            &mut edit.undo,
+                        );
+                    }
+                }
+            }
             Action::LastArg => edit.insert_last_argument(
                 session.history_lines(),
                 history_position,
@@ -1616,7 +1658,7 @@ pub fn line(
             Action::BackWord => cursor = word_start(&text, cursor),
             Action::ForwardWord if !text.is_empty() && cursor == text.len() && screen.had_hint => {
                 if let Some(suffix) = &inline_hint {
-                    edit.undo.insert(&mut text, &mut cursor, suffix);
+                    edit.undo.insert(&mut text, &mut cursor, suffix.insertion());
                 } else if let Some(line) = history.displayed(session.history_lines())
                     && line.starts_with(&text)
                 {
@@ -1667,35 +1709,43 @@ pub fn line(
                 } else {
                     complete::Tab::Preview
                 };
-                let completion_key = keys.binding_key;
+                let completion_key = if select_page { b'\t' } else { keys.binding_key };
                 let bindings = session.bindings.clone();
-                let result = preview::during(
-                    LineView {
-                        prompt,
-                        text: &text,
-                        cursor,
-                    },
-                    &mut screen,
-                    &mut keys,
-                    bindings,
-                    edit.overwrite,
-                    || {
-                        complete::at(
-                            &text,
+                let result = if let Some(mut result) = page.filter(|_| select_page) {
+                    result.expand_preview(session);
+                    Some(result)
+                } else {
+                    preview::during(
+                        LineView {
+                            prompt,
+                            text: &text,
                             cursor,
-                            session,
-                            (tab, completion_key),
-                            read.unwrap_or(false),
-                            status,
-                        )
-                    },
-                );
+                        },
+                        &mut screen,
+                        &mut keys,
+                        bindings,
+                        edit.overwrite,
+                        || {
+                            complete::at(
+                                &text,
+                                cursor,
+                                session,
+                                (tab, completion_key),
+                                read.unwrap_or(false),
+                                status,
+                            )
+                        },
+                    )
+                };
                 replaying = !keys.queued.is_empty();
                 screen.had_hint = false;
                 screen.tail = None;
                 screen.view.invalidate();
                 if let Some(result) = result {
-                    if was_tab && result.choices.len() > 1 && action == Action::Complete {
+                    if was_tab
+                        && (result.choices.len() > 1 || select_page && !result.choices.is_empty())
+                        && action == Action::Complete
+                    {
                         last_tab = false;
                         let mut filter = String::new();
                         let mut selected_row = 0;
@@ -1731,6 +1781,7 @@ pub fn line(
                             cursor,
                         );
                         cursor = result.start + result.replacement.len();
+                        ambiguous_tab = result.ambiguous;
                         if tab == complete::Tab::Preview && result.choices.len() > 1 {
                             tab_preview = Some(result);
                         }
@@ -1781,7 +1832,7 @@ pub fn line(
             Action::Forward if cursor == text.len() => {
                 if let Some(suffix) = &inline_hint {
                     if screen.had_hint {
-                        edit.undo.insert(&mut text, &mut cursor, suffix);
+                        edit.undo.insert(&mut text, &mut cursor, suffix.insertion());
                     }
                 } else if screen.had_hint && read.is_none() && search.is_none() {
                     if let Some(suffix) = history

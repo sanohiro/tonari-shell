@@ -98,6 +98,23 @@ pub(crate) fn history_word_spans(s: &str) -> Vec<(usize, usize)> {
     words
 }
 
+// Source ranges only: substitutions and quotes can be recalled without evaluating them.
+pub(crate) fn recall_tokens(line: &str) -> Option<Vec<(usize, usize)>> {
+    with_tokens(line, |tokens, spans| {
+        tokens
+            .iter()
+            .zip(spans)
+            .filter_map(|(token, &span)| {
+                matches!(
+                    token,
+                    Token::Word(_) | Token::Reserved(_) | Token::TimeUtility
+                )
+                .then_some(span)
+            })
+            .collect()
+    })
+}
+
 // Readline groups an adjacent decimal descriptor and one optional move/close
 // marker with <& or >&. Any remaining text starts a separate history word.
 fn history_fd_end(

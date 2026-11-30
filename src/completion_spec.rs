@@ -545,6 +545,7 @@ impl Spec {
             _ => return None,
         };
         Some(Generated {
+            deferred_files: Vec::new(),
             origins: None,
             literal_slashes: if matches!(source, complete::Source::LiteralWords { .. }) {
                 complete::LiteralSlashes::All
@@ -1216,6 +1217,7 @@ pub fn run(name: &str, args: &[String], last: u8, session: &mut Session) -> u8 {
 }
 
 pub struct Generated {
+    pub(crate) deferred_files: Vec<usize>,
     pub(crate) origins: Option<complete::Origins>,
     pub unmarked: Vec<usize>,
     pub(crate) literal_slashes: complete::LiteralSlashes,
@@ -1455,6 +1457,7 @@ fn generate_for_tab(
             return None;
         }
         return Some(Generated {
+            deferred_files: Vec::new(),
             origins: None,
             source: complete::Source::Files,
             unmarked: Vec::new(),
@@ -1484,6 +1487,7 @@ fn generate_for_tab(
     }
     let mut unmarked = Vec::new();
     let mut literal_slashes = Vec::new();
+    let mut deferred_files = Vec::new();
     // On the first Tab, adding a slash can extend the common prefix only
     // when the shortest candidate is the parent of every other candidate.
     let mark_all = list && context.is_none_or(|ctx| ctx.list);
@@ -1535,34 +1539,20 @@ fn generate_for_tab(
                             })
                     }));
             if !check_files && !on_page && Some(index) != directory_prefix {
-                if word.ends_with('/') {
+                if preview {
+                    deferred_files.push(index);
+                } else if word.ends_with('/') {
                     literal_slashes.push(index);
                 }
                 continue;
             }
-            let directory = word
-                .strip_prefix("~/")
-                .and_then(|rest| session.tilde_path(rest));
-            let is_directory = directory
-                .as_deref()
-                .unwrap_or_else(|| Path::new(word))
-                .is_dir();
-            if word.ends_with('/') {
-                if !is_directory {
-                    literal_slashes.push(index);
-                }
-            } else if is_directory {
-                if session.bindings.unmarked_dirs {
-                    unmarked.push(index);
-                } else {
-                    word.push('/');
-                }
-            }
+            mark_filename(session, word, index, &mut unmarked, &mut literal_slashes);
         }
     }
     let nospace =
         spec.options.contains(CompOption::Nospace) || words.len() == 1 && !unmarked.is_empty();
     Some(Generated {
+        deferred_files,
         origins: Some(if spec.options.contains(CompOption::Filenames) {
             complete::Origins::Uniform(complete::Origin::Path)
         } else if types.is_empty() {
@@ -1585,6 +1575,33 @@ fn generate_for_tab(
             || (!filenames && (spec.function.is_some() || spec.command.is_some())),
         nospace,
     })
+}
+
+pub(crate) fn mark_filename(
+    session: &Session,
+    word: &mut String,
+    index: usize,
+    unmarked: &mut Vec<usize>,
+    literal_slashes: &mut Vec<usize>,
+) {
+    let directory = word
+        .strip_prefix("~/")
+        .and_then(|rest| session.tilde_path(rest));
+    let is_directory = directory
+        .as_deref()
+        .unwrap_or_else(|| Path::new(word))
+        .is_dir();
+    if word.ends_with('/') {
+        if !is_directory {
+            literal_slashes.push(index);
+        }
+    } else if is_directory {
+        if session.bindings.unmarked_dirs {
+            unmarked.push(index);
+        } else {
+            word.push('/');
+        }
+    }
 }
 
 #[cfg(test)]

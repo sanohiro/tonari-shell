@@ -158,3 +158,94 @@ impl Recall {
         }
     }
 }
+
+pub(super) struct Tokens {
+    start: usize,
+    original_point: usize,
+    position: usize,
+    older_rows: usize,
+    words: Vec<std::rc::Rc<str>>,
+    seen: foldhash::HashSet<std::rc::Rc<str>>,
+}
+
+impl Tokens {
+    pub(super) fn at(text: &str, cursor: usize, rows: usize) -> Option<Self> {
+        // An unfinished quote is common while typing. Let the shell lexer identify
+        // its start, but keep only bytes that are actually present in the draft.
+        let spans = crate::parser::recall_tokens(text).or_else(|| {
+            ['\'', '"'].into_iter().find_map(|quote| {
+                let mut closed = text.to_owned();
+                closed.push(quote);
+                crate::parser::recall_tokens(&closed)
+            })
+        })?;
+        let (start, end) = spans
+            .into_iter()
+            .find(|&(a, b)| a <= cursor && cursor <= b)
+            .unwrap_or((cursor, cursor));
+        let word = std::rc::Rc::<str>::from(&text[start..end.min(text.len())]);
+        let mut seen = foldhash::HashSet::default();
+        seen.insert(word.clone());
+        Some(Self {
+            start,
+            original_point: cursor,
+            position: 0,
+            older_rows: rows,
+            words: vec![word],
+            seen,
+        })
+    }
+
+    pub(super) fn navigate(
+        &mut self,
+        older: bool,
+        session: &crate::Session,
+        text: &mut String,
+        cursor: &mut usize,
+        undo: &mut super::Undo,
+    ) {
+        let next = if older {
+            self.position + 1
+        } else {
+            self.position.saturating_sub(1)
+        };
+        if next == self.position {
+            return;
+        }
+        if next == self.words.len() {
+            let query = self.words[0].clone();
+            let matches = super::picker::query_matcher(
+                &query,
+                !query.chars().any(char::is_uppercase),
+                session.character_locale(),
+            );
+            while self.older_rows > 0 {
+                self.older_rows -= 1;
+                let line = &session.history_lines()[self.older_rows];
+                if let Some(spans) = crate::parser::recall_tokens(line) {
+                    for (start, end) in spans.into_iter().rev() {
+                        let word = &line[start..end];
+                        if matches(word) && !self.seen.contains(word) {
+                            let word = std::rc::Rc::<str>::from(word);
+                            self.seen.insert(word.clone());
+                            self.words.push(word);
+                        }
+                    }
+                    if next < self.words.len() {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(word) = self.words.get(next) {
+            let end = self.start + self.words[self.position].len();
+            undo.replace(text, self.start..end, word, *cursor);
+            self.position = next;
+            *cursor = if next == 0 {
+                self.original_point
+            } else {
+                self.start + word.len()
+            };
+        }
+    }
+}

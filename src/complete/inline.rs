@@ -12,7 +12,31 @@ enum Mode {
     Command,
 }
 
-pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool) -> Option<String> {
+pub(crate) struct Hint {
+    insertion: String,
+    separator: bool,
+}
+
+impl Hint {
+    pub(crate) fn visible(&self) -> &str {
+        &self.insertion[..self.insertion.len() - usize::from(self.separator)]
+    }
+
+    pub(crate) fn insertion(&self) -> &str {
+        &self.insertion
+    }
+
+    pub(crate) fn after_typing(mut self, typed: &str) -> Option<Self> {
+        let rest = self.visible().strip_prefix(typed)?;
+        if rest.is_empty() {
+            return None;
+        }
+        self.insertion.drain(..typed.len());
+        Some(self)
+    }
+}
+
+pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool) -> Option<Hint> {
     probe(
         line,
         session,
@@ -26,9 +50,9 @@ fn probe(
     line: &str,
     session: &Session,
     waiting: &impl Fn() -> bool,
-    fallback: Option<(bool, usize)>,
+    fallback: Option<(bool, usize, bool)>,
     deadline: Instant,
-) -> Option<String> {
+) -> Option<Hint> {
     if line.len() > 4096 || line.contains('\n') || waiting() || Instant::now() >= deadline {
         return None;
     }
@@ -54,7 +78,7 @@ fn probe(
         }
     }
     let redirect = ctx.redirect_filename();
-    if let Some(start) = redirect.or(fallback.map(|(_, start)| start)) {
+    if let Some(start) = redirect.or(fallback.map(|(_, start, _)| start)) {
         ctx.start = start;
         ctx.words[ctx.current] = dequote(&line[start..]).into_owned();
     }
@@ -69,6 +93,8 @@ fn probe(
     } else {
         None
     };
+    let append_space = !generator.as_ref().is_some_and(|g| g.nospace)
+        && !fallback.is_some_and(|(_, _, nospace)| nospace);
     let mut file_fallback = None;
     if let Some(g) = &generator {
         if g.fallback {
@@ -123,7 +149,10 @@ fn probe(
         if event.is_some_and(|c| raw.contains(c) || suffix.contains(c)) {
             return None;
         }
-        return (!suffix.is_empty()).then_some(suffix);
+        return (!suffix.is_empty()).then_some(Hint {
+            insertion: suffix,
+            separator: false,
+        });
     }
     let quote = literal_quote(raw, event)?;
     let mut source = generator.map(|g| (g.source, g.fallback, g.filenames_fallback));
@@ -140,7 +169,9 @@ fn probe(
             .inline_first(prefix, &session.ifs(), *keep_order, waiting)
             .ok()?
         {
-            return spelling(&ctx, word, 0, quote, event);
+            let mut common = Common::new(word);
+            common.literal_slash = true;
+            return spelling(&ctx, common, 0, quote, event, append_space);
         }
         if !fallback {
             return None;
@@ -150,7 +181,7 @@ fn probe(
     let command_search = ctx.command_operand(session);
     let wrapped = command_search.is_some_and(|s| s.operand);
     let mode = match source.map(|s| s.0) {
-        _ if redirect.is_some() || fallback.is_some_and(|(files, _)| files) => Mode::File,
+        _ if redirect.is_some() || fallback.is_some_and(|(files, _, _)| files) => Mode::File,
         Some(Source::Directories) => Mode::Directory,
         Some(Source::Files) => Mode::File,
         _ if raw.starts_with('-') => return None,
@@ -221,13 +252,23 @@ fn probe(
         display_parent: parent.to_owned(),
         force: session.shopt.force_fignore,
         exec_filter,
+        unmark_dirs: session.bindings.unmarked_dirs,
+        mark_links: session.bindings.mark_symlinked_dirs,
     };
     thread_local! { static WORKER: crate::editor::probe::Worker = Default::default(); }
     let found = WORKER.with(|worker| worker.run(deadline, waiting, move |stop| lookup.first(stop)));
-    let Some(found) = found else {
+    let Some((found, unmark)) = found else {
         return file_fallback
             .filter(|files| !(mode == Mode::File && *files))
-            .and_then(|files| probe(line, session, waiting, Some((files, ctx.start)), deadline));
+            .and_then(|files| {
+                probe(
+                    line,
+                    session,
+                    waiting,
+                    Some((files, ctx.start, files && !append_space)),
+                    deadline,
+                )
+            });
     };
     if waiting() {
         return None;
@@ -244,15 +285,27 @@ fn probe(
             .chars()
             .all(|c| c.is_alphanumeric() || "._-+:,%^@".contains(c))
             && !event.is_some_and(|c| found.contains(c)))
-        .then(|| found[prefix.len()..].to_owned())
-        .filter(|s| !s.is_empty());
+        .then(|| {
+            let mut insertion = found[prefix.len()..].to_owned();
+            let separator = append_space && ctx.space_allowed(ctx.start);
+            if separator {
+                insertion.push(' ');
+            }
+            Hint {
+                insertion,
+                separator,
+            }
+        });
     }
+    let mut common = Common::new(format!("{parent}{found}"));
+    common.unmark_dirs = unmark;
     spelling(
         &ctx,
-        format!("{parent}{found}"),
+        common,
         if tilde { 2 } else { 0 },
         quote,
         event,
+        append_space,
     )
 }
 
@@ -350,11 +403,13 @@ struct Lookup {
     leaf: String,
     display_parent: String,
     force: bool,
+    unmark_dirs: bool,
+    mark_links: bool,
     exec_filter: Option<(bool, crate::session::CharacterLocale)>,
 }
 
 impl Lookup {
-    fn first(self, stop: &dyn Fn() -> bool) -> Option<String> {
+    fn first(self, stop: &dyn Fn() -> bool) -> Option<(String, bool)> {
         let Self {
             mode,
             path,
@@ -365,6 +420,8 @@ impl Lookup {
             display_parent,
             force,
             exec_filter,
+            unmark_dirs,
+            mark_links,
         } = self;
         let execignore = if let Some((extglob, locale)) = exec_filter {
             IgnoredExecutables::for_value(&ignore, extglob, locale)
@@ -448,30 +505,36 @@ impl Lookup {
         } else if inspect(&path).is_break() {
             return None;
         }
-        best.or(ignored)
+        let found = best.or(ignored)?;
+        let unmark = found.strip_suffix('/').is_some_and(|name| {
+            unmark_dirs || (!mark_links && name != leaf && path.join(name).is_symlink())
+        });
+        Some((found, unmark))
     }
 }
 
 fn spelling(
     ctx: &Context<'_>,
-    word: String,
+    common: Common,
     source_prefix: usize,
     mut quote: Quoting,
     event: Option<char>,
-) -> Option<String> {
+    append_space: bool,
+) -> Option<Hint> {
     let raw = &ctx.line[ctx.start..];
     // The editor can only append the new suffix. A quoted or escaped prefix
     // must retain its exact spelling. Close an open quote before acceptance.
-    let mut spelling = ctx
-        .completion(
-            ctx.start,
-            Common::new(word),
-            Vec::new(),
-            false,
-            false,
-            source_prefix,
-        )
-        .replacement;
+    let directory = common.text.ends_with('/') && !common.literal_slash;
+    let completion = ctx.completion(
+        ctx.start,
+        common,
+        Vec::new(),
+        false,
+        append_space,
+        source_prefix,
+    );
+    let separator = completion.append_space && !directory;
+    let mut spelling = completion.replacement;
     let mut rest = Quoting::default();
     for c in spelling.chars() {
         rest.consume(c);
@@ -482,11 +545,14 @@ fn spelling(
         _ => {}
     }
     let suffix = spelling.strip_prefix(raw)?;
-    if suffix.is_empty() {
+    if suffix.len() <= usize::from(separator) {
         return None;
     }
     let Some(event) = event.filter(|&c| suffix.contains(c)) else {
-        return Some(suffix.to_owned());
+        return Some(Hint {
+            insertion: suffix.to_owned(),
+            separator,
+        });
     };
     // Protect the appended text even when the user picked a custom history
     // event character. Inside double quotes, escape the event outside the quote.
@@ -510,5 +576,8 @@ fn spelling(
         quote.consume(c);
         protected.push(c);
     }
-    Some(protected)
+    Some(Hint {
+        insertion: protected,
+        separator,
+    })
 }

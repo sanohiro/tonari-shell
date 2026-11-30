@@ -2,7 +2,7 @@ mod ast;
 pub use ast::*;
 mod history;
 pub(crate) use history::{
-    history_command, history_designator_spans, last_history_argument, suggestion_end,
+    history_command, history_designator_spans, last_history_argument, recall_tokens, suggestion_end,
 };
 mod aliases;
 pub(crate) use aliases::SubstitutionBody;

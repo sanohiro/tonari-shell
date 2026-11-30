@@ -280,7 +280,7 @@ fn read_key(
     })
 }
 
-fn query_matcher(
+pub(super) fn query_matcher(
     needle: &str,
     ignore_case: bool,
     locale: crate::session::CharacterLocale,
@@ -439,7 +439,7 @@ pub(super) fn read_with_choices(
     let mut bottom = screen.end_row + count;
     if available > count {
         out.push_str("\r\n");
-        label(out, "Tab to filter", screen.width);
+        label(out, "Tab to filter, ↓ to select", screen.width);
         bottom += 1;
     }
     move_to(

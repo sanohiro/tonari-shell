@@ -7676,6 +7676,76 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"demo mark-\x1b?")
         self.read_until(fd, b"mark-run  mark-dir  mark-data/")
 
+    def test_down_selects_displayed_candidate_then_enter_returns_to_edit(self):
+        fd = self.terminal_session(editing=True)
+        def send(packet, marker):
+            os.write(fd, packet)
+            return self.read_until(fd, marker)
+        send(b"pick(){ printf '%s|' \"$@\" >result; }; choices(){ echo \"$COMP_TYPE:$COMP_KEY\" >>calls; "
+             b"if [[ $COMP_TYPE == 9 ]]; then COMPREPLY=(stash status); else COMPREPLY=(other unexpected); fi; }; "
+             b"complete -F choices pick\r", b"\x1b[?2004h")
+        send(b"pick s\t", b"Tab to filter")
+        send(b"\x1b[B", b"> stash")
+        send(b"\x1b[B", b"> status")
+        send(b"\r", PROMPT + b"pick status")
+        self.assertFalse((self.cwd / "result").exists())
+        send(b" X\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"status|X|")
+        self.assertEqual((self.cwd / "calls").read_text(), "9:9\n")
+        for i in range(16):
+            (self.cwd / f"item-{i:02}").touch()
+        send(b"complete -r pick\r", b"\x1b[?2004h")
+        send(b"pick item-\t", b"Tab to filter")
+        send(b"\x1b[B15", b"> item-15")
+        send(b"\r\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"item-15|")
+
+    def test_history_token_search_reuses_arguments_and_restores_point(self):
+        fd = self.terminal_session(editing=True)
+        def enter(packet):
+            os.write(fd, packet + b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+        enter(b"pick(){ printf '%s|' \"$@\" >result; }")
+        enter(b"history -s \"echo 'Build Config.toml' TAIL\"; history -s 'echo local/config.ini TAIL'")
+        up, down = b"\x1b[1;3A", b"\x1b[1;3B"
+        enter(b"pick conf after" + b"\x1b[D" * 7 + up + up)
+        self.assertEqual((self.cwd / "result").read_bytes(), b"Build Config.toml|after|")
+        enter(b"pick conf after" + b"\x1b[D" * 7 + up + down + b"X")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"conXf|after|")
+        enter(b"pick CONF" + up)
+        self.assertEqual((self.cwd / "result").read_bytes(), b"CONF|")
+        # The new session has only the persisted history. Quotes and separators survive.
+        fd = self.terminal_session(editing=True)
+        enter(b"printf '%s' Build" + up + b" >fresh")
+        self.assertEqual((self.cwd / "fresh").read_bytes(), b"Build Config.toml")
+
+    def test_accepted_completion_uses_argument_separator(self):
+        (self.cwd / "unique file").touch()
+        (self.cwd / "folder").mkdir()
+        (self.cwd / "symlink").symlink_to("folder")
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                def enter(packet):
+                    os.write(fd, packet + b"\r")
+                    self.read_until(fd, b"\x1b[?2004h")
+                enter(b"pick(){ printf '%s|' \"$@\" >result; }; alias ppick=pick; "
+                      b"complete -W 'status' word; complete -o nospace -W status tight; "
+                      b"complete -W 'unique/' trail; word(){ pick \"$@\"; }; tight(){ pick \"$@\"; }; trail(){ pick \"$@\"; }")
+                for prefix, ghost, expected in [
+                        (b"word statu", b"s", b"status|X|"),
+                        (b"tight statu", b"s", b"statusX|"),
+                        (b"trail uniq", b"ue/", b"unique/|X|"),
+                        (b'pick "uniq', b'ue file"', b"unique file|X|"),
+                        (b"pick fold", b"er/", b"folder/X|"),
+                        (b"pick syml", b"ink", b"symlinkX|"),
+                        (b"ppic", b"k", b"X|")]:
+                    os.write(fd, prefix)
+                    if shell == TONARI:
+                        self.read_until(fd, b"\x1b[2m" + ghost + b"\x1b[0m")
+                    enter((b"\x1b[C" if shell == TONARI else b"\t") + b"X")
+                    self.assertEqual((self.cwd / "result").read_bytes(), expected)
+
     def test_first_tab_shows_choices_and_keeps_typing_on_the_command_line(self):
         fd = self.terminal_session(editing=True)
         os.write(fd, b'pick() { printf "<%s>" "$@" > chosen; }; '

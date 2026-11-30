@@ -15,6 +15,9 @@ pub struct Completion {
     pub replacement: String,
     pub end: usize,
     pub choices: Vec<String>,
+    pub(crate) ambiguous: bool,
+    remaining: Option<(Source, String)>,
+    deferred_files: Vec<usize>,
     pub(crate) nosort: bool,
     origins: Origins,
     display_parent: Option<(usize, PathBuf)>,
@@ -526,6 +529,7 @@ pub(crate) fn shared_prefix<'a>(first: &'a str, other: &str) -> &'a str {
 }
 
 struct Common {
+    remaining: Option<(Source, String)>,
     origins: Origins,
     text: String,
     unique: bool,
@@ -538,6 +542,7 @@ impl Common {
         Self {
             text,
             origins: Origins::Words,
+            remaining: None,
             unique: true,
             unmark_dirs: false,
             literal_slash: false,
@@ -699,7 +704,7 @@ impl Source {
                     ));
                 }
                 if let Some(matches) = source.indexed(prefix, &ifs) {
-                    let common = Common::endpoints(
+                    let mut common = Common::endpoints(
                         source.word(*matches.first()?),
                         source.word(*matches.last()?),
                         matches.len() > 1,
@@ -711,6 +716,15 @@ impl Source {
                         } else {
                             matches
                         };
+                        if visible.len() < matches.len() {
+                            common.remaining = Some((
+                                Source::LiteralWords {
+                                    source: source.clone(),
+                                    keep_order,
+                                },
+                                prefix.to_owned(),
+                            ));
+                        }
                         visible.iter().map(|&r| source.word(r).to_owned()).collect()
                     } else {
                         Vec::new()
@@ -753,7 +767,11 @@ impl Source {
                     && directory.fold.is_none()
                     && ignored.is_none()
                 {
-                    directory.first_page(&filter)?
+                    let (mut common, choices) = directory.first_page(&filter)?;
+                    if choices.len() >= PREVIEW_ROWS {
+                        common.remaining = Some((self, prefix.to_owned()));
+                    }
+                    (common, choices)
                 } else if list {
                     let mut choices = Vec::new();
                     directory.collect(&filter, true, true, &mut choices);
@@ -958,6 +976,7 @@ pub fn at(
             if !generated.unmarked.is_empty() {
                 completion.unmarked = generated.unmarked;
             }
+            completion.deferred_files = generated.deferred_files;
             completion.nosort = generated.nosort;
             completion.literal_slashes = generated.literal_slashes;
             return Some(completion);
@@ -1311,6 +1330,10 @@ fn variable_completion(context: &Context<'_>, session: &Session, list: bool) -> 
 }
 
 impl Context<'_> {
+    fn space_allowed(&self, start: usize) -> bool {
+        !self.quoted_command && !(self.current == 0 && self.line[..start].ends_with('`'))
+    }
+
     fn completion(
         &self,
         start: usize,
@@ -1320,8 +1343,7 @@ impl Context<'_> {
         append_space: bool,
         source_prefix: usize,
     ) -> Completion {
-        let backtick_name = self.current == 0 && self.line[..start].ends_with('`');
-        let append_space = append_space && !self.quoted_command && !backtick_name;
+        let append_space = append_space && self.space_allowed(start);
         let mut continued = None;
         let typed = &self.line[start..self.cursor];
         if typed.contains(['\'', '"']) {
@@ -1375,6 +1397,9 @@ impl Context<'_> {
             start,
             end: self.cursor + consumed,
             replacement,
+            ambiguous: !common.unique,
+            remaining: common.remaining,
+            deferred_files: Vec::new(),
             choices,
             origins: common.origins,
             nosort: false,
@@ -1388,6 +1413,37 @@ impl Context<'_> {
 }
 
 impl Completion {
+    pub(crate) fn expand_preview(&mut self, session: &Session) {
+        if let Some((source, prefix)) = self.remaining.take()
+            && let Some((common, choices)) = source.matches(&prefix, session, Tab::List)
+        {
+            self.origins = common.origins;
+            self.choices = choices;
+            if common.unmark_dirs {
+                self.unmarked.clear();
+                for (i, name) in self.choices.iter_mut().enumerate() {
+                    if name.ends_with('/') {
+                        name.pop();
+                        self.unmarked.push(i);
+                    }
+                }
+            }
+        }
+        if let LiteralSlashes::Indices(literal) = &mut self.literal_slashes {
+            for index in self.deferred_files.drain(..) {
+                crate::completion_spec::mark_filename(
+                    session,
+                    &mut self.choices[index],
+                    index,
+                    &mut self.unmarked,
+                    literal,
+                );
+            }
+            self.unmarked.sort_unstable();
+            literal.sort_unstable();
+        }
+    }
+
     pub fn select(&self, index: usize, cursor: usize, session: &Session) -> (String, usize) {
         let unmarked = self.unmarked.binary_search(&index).is_ok();
         let word = &self.choices[index];
