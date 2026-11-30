@@ -1,10 +1,16 @@
 """Read bounded benchmark markers and clean up private sample processes."""
 from contextlib import contextmanager
 import os
+import re
 import select
 import signal
 import subprocess
 import time
+
+
+# Benchmarks wait for visible command text as well as raw terminal protocol
+# markers. Only strip the editor's syntax SGR, preserving the hint and cursor.
+_SYNTAX = re.compile(rb"\x1b\[(?:0;(?:3[12356]|90|4)|39;24)m")
 
 
 def read_until(fd, marker, initial=b"", *, timeout=10):
@@ -20,6 +26,13 @@ def read_until(fd, marker, initial=b"", *, timeout=10):
             raise EOFError(marker)
         search_from = max(0, len(output) - len(marker) + 1)
         output.extend(data)
+        # Check the boundary of this read, including a split SGR. The normalized
+        # copy of the entire transcript is only needed once, on a visible match.
+        if output.find(marker, search_from) >= 0:
+            return output
+        start = max(0, search_from - 20 * len(marker) - 32)
+        if output.find(b"\x1b[39;24m", start) >= 0 and marker in _SYNTAX.sub(b"", output[start:]):
+            return _SYNTAX.sub(b"", output)
     return output
 
 

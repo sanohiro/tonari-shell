@@ -234,8 +234,7 @@ impl Screen {
 
     fn preview(&self) -> Self {
         let mut screen = Self::new(Some((self.height as u16, (self.width + 1) as u16)));
-        screen.syntax.enabled = self.syntax.enabled;
-        screen.syntax.comments = self.syntax.comments;
+        screen.syntax = self.syntax.clone();
         screen.row = self.row;
         screen.column = self.column;
         screen.tail = self.tail;
@@ -761,11 +760,11 @@ impl EditorState {
             }
         } else if let Some(cells) = self.erased.take()
             && let Some(mut pos) = screen.tail
-            && !screen.syntax.enabled
             && cells < pos.col
             && cursor == text.len()
             && hint.is_empty()
             && !searching
+            && screen.syntax.can_erase(text)
         {
             pos.col -= cells;
             screen.tail = Some(pos);
@@ -800,6 +799,7 @@ fn read_trap(
     if !matches!(flow, crate::Flow::Continue(_)) {
         return Ok(Some(Input::Control(flow)));
     }
+    screen.syntax.refresh(session);
     // A handler may clear or replace the history table while editing.
     *recall = recall::Recall::new(session.history_lines().len());
     *term = Some(Terminal::enter(session.bindings.paste())?);
@@ -866,13 +866,8 @@ pub fn line(
             files_only,
         } => (initial.to_owned(), Some(files_only), None),
     };
-    screen.syntax.enabled = read.is_none()
-        && primary_prompt
-        && session.passive_lookup(|| {
-            listing::supports_color(session)
-                && session.scalar_setting("TONARI_SYNTAX_HIGHLIGHT").as_deref() != Some("0")
-        }) == Some(true);
-    screen.syntax.comments = session.shopt.interactive_comments;
+    screen.syntax.command_prompt = read.is_none() && primary_prompt;
+    screen.syntax.refresh(session);
     let mut cursor = text.len();
     let mut vi = vi::State::default();
     let mut recall = recall::Recall::new(session.history_lines().len());
@@ -1081,8 +1076,20 @@ pub fn line(
             });
         if let Some(suffix) = &inline_hint {
             screen.draw(visible_prompt, &text, cursor, suffix.visible())?;
-        } else if recolor && !screen.had_hint {
-            screen.draw(visible_prompt, &text, cursor, "")?;
+        } else if recolor {
+            let suffix = if screen.had_hint {
+                correction
+                    .as_deref()
+                    .or_else(|| {
+                        history
+                            .displayed(session.history_lines())
+                            .and_then(|line| line.strip_prefix(&text))
+                    })
+                    .unwrap_or("")
+            } else {
+                ""
+            };
+            screen.draw(visible_prompt, &text, cursor, suffix)?;
         }
         if crate::interrupted() {
             screen.cancel(prompt, &text)?;
@@ -1242,6 +1249,7 @@ pub fn line(
                     &mut cursor,
                     &mut mark,
                 );
+                screen.syntax.refresh(session);
                 edit.last_argument = None;
                 edit.killing = false;
                 edit.yank = None;
@@ -1717,7 +1725,7 @@ pub fn line(
             }
             Action::ForwardWord => cursor = word_end(&text, cursor),
             Action::Reload => bindings::reload(session),
-            Action::Newline => {
+            Action::Newline if read.is_none() => {
                 edit.appended = (cursor == text.len()).then_some(cursor);
                 edit.undo.insert(&mut text, &mut cursor, "\n");
             }
@@ -1787,6 +1795,7 @@ pub fn line(
                         },
                     )
                 };
+                screen.syntax.refresh(session);
                 replaying = !keys.queued.is_empty();
                 screen.had_hint = false;
                 screen.tail = None;

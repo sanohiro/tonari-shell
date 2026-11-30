@@ -84,7 +84,7 @@ pub(super) fn redirect(
         ));
     }
     let origin = chars.as_str().as_ptr().addr();
-    let (delimiter, quoted) = delimiter(chars)?;
+    let (delimiter, quoted) = delimiter(chars, super::READ_OPTIONS.get().comments, true)?;
     tokens.push(Token::Redirect(fd, Target::HereDoc { expand: !quoted }));
     pending.push(Pending {
         origin,
@@ -97,6 +97,33 @@ pub(super) fn redirect(
     Ok(())
 }
 
+// Display-only use of quote removal and body boundaries. An elaborate delimiter
+// can invoke the nested shell parser; leave that unfinished draft undecorated.
+pub(crate) struct DraftHereDoc(Pending);
+
+impl DraftHereDoc {
+    pub(crate) fn parse(source: &str, strip_tabs: bool, comments: bool) -> Option<(Self, usize)> {
+        let mut chars = source.chars();
+        let (delimiter, quoted) = delimiter(&mut chars, comments, false).ok()?;
+        Some((
+            Self(Pending {
+                origin: 0,
+                index: 0,
+                quoted,
+                delimiter,
+                strip_tabs,
+            }),
+            source.len() - chars.as_str().len(),
+        ))
+    }
+
+    pub(crate) fn skip_body(&self, source: &str) -> Option<usize> {
+        let mut chars = source.chars();
+        body(&mut chars, &self.0, false, false).ok()?;
+        Some(source.len() - chars.as_str().len())
+    }
+}
+
 fn body_token(body: String) -> Token {
     Token::Word(LexWord {
         word: Word::Literal(body),
@@ -107,15 +134,13 @@ fn body_token(body: String) -> Token {
 
 // A here-document delimiter undergoes quote removal, but no expansion. Nested
 // command syntax can contain separators that still belong to the same word.
-fn delimiter(chars: &mut Chars<'_>) -> Result<(String, bool), Error> {
+fn delimiter(chars: &mut Chars<'_>, comments: bool, nested: bool) -> Result<(String, bool), Error> {
     let mut text = String::new();
     let mut quoted = false;
     let mut started = false;
     let mut quote = None;
     while let Some(c) = chars.clone().next() {
-        if quote.is_none()
-            && (separator(c) || !started && c == '#' && super::READ_OPTIONS.get().comments)
-        {
+        if quote.is_none() && (separator(c) || !started && c == '#' && comments) {
             break;
         }
         chars.next();
@@ -148,6 +173,9 @@ fn delimiter(chars: &mut Chars<'_>) -> Result<(String, bool), Error> {
             }
             '$' if quote.is_none() && chars.as_str().starts_with(['(', '{']) => {
                 let start = chars.as_str();
+                if !nested {
+                    return Err(Error::Invalid("nested delimiter"));
+                }
                 // The substitution is part of the literal delimiter spelling.
                 // Quotes inside it neither unquote the body nor disappear.
                 super::lexer::dollar(chars, &mut WordBuilder::default(), false)?;

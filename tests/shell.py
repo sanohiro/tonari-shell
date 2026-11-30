@@ -8446,18 +8446,18 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         (self.cwd / "文書").touch()
         fd = self.terminal_session(editing=True)
         os.write(fd, b"cat " + "文書".encode())
-        self.read_until(fd, b"\x1b[4m" + "文書".encode())
+        self.read_until(fd, b"\x1b[0;4m" + "文書".encode())
         os.write(fd, b"\x03")
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"zz_absent_xyz ")
-        self.read_until(fd, b"\x1b[31mzz_absent_xyz")
+        self.read_until(fd, b"\x1b[0;31mzz_absent_xyz")
         os.write(fd, b"\x03")
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"""printf '%s' 'a | b' | cat >result # end""")
-        frame = self.read_until(fd, b"\x1b[90m# end")
-        self.assertIn(b"\x1b[33m'a | b'", frame)
-        self.assertIn(b"\x1b[35m|", frame)
-        self.assertIn(b"\x1b[35m>", frame)
+        frame = self.read_until(fd, b"\x1b[0;90m# end")
+        self.assertIn(b"\x1b[0;33m'a | b'", frame)
+        self.assertIn(b"\x1b[0;35m|", frame)
+        self.assertIn(b"\x1b[0;35m>", frame)
         self.assertFalse((self.cwd / "result").exists())
         os.write(fd, b"\r")
         self.read_until(fd, b"\x1b[?2004h")
@@ -8491,6 +8491,53 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"printf %s a\x1b\rb >result\r")
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "result").read_bytes(), b"aXb")
+
+    def test_syntax_mutation_and_history_hint_repaint(self):
+        self.env.pop("TONARI_SYNTAX_HIGHLIGHT", None)
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"""bind -x '"\\C-g":freshword(){ :; }'; history -s 'echo VERYLONG'\r""")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"echo ")
+        both = b"\x1b[0;32mecho\x1b[39;24m \x1b[2mVERYLONG"
+        self.read_until(fd, both)
+        os.write(fd, b"\x03")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"freshword ")
+        self.read_until(fd, b"\x1b[0;31mfreshword")
+        os.write(fd, b"\x07")
+        self.read_until(fd, b"\x1b[0;32mfreshword")
+
+    def test_syntax_multiline_quotes_heredoc_and_comment_boundaries(self):
+        self.env.pop("TONARI_SYNTAX_HIGHLIGHT", None)
+        fd = self.terminal_session(editing=True)
+        for source, colored in [
+            (b"(true)#comment", b"\x1b[0;90m#comment"),
+            (b": \\\n#comment", b"\x1b[0;90m#comment"),
+            (b"echo $((4 << 1))\nprintf '%s' \"$HOME\"", b"\x1b[0;36m$HOME"),
+            (b"cat <<-'TAG'\n\t$body\n\tTAG\nprintf '%s' \"${HOME}\"", b"\x1b[0;36m${HOME}"),
+        ]:
+            os.write(fd, b"\x1b[200~" + source + b"\x1b[201~")
+            image = self.read_until(fd, colored)
+            self.assertNotIn(b"\x1b[0;36m$body", image)
+            os.write(fd, b"\x03")
+            self.read_until(fd, b"\x1b[?2004h")
+
+    def test_alt_enter_read_data_and_vi_insertion(self):
+        self.env.pop("TONARI_SYNTAX_HIGHLIGHT", None)
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"IFS= read -erp 'data> ' answer; printf %s \"$answer\" >answer\r")
+        self.read_until(fd, b"\x1b[Jdata> ")
+        os.write(fd, b"one\x1b\rtwo\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "answer").read_bytes(), b"onetwo")
+        os.write(fd, b"set -o vi\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"echo one >a\x1b[27;3;13~echo two >b")
+        self.read_until(fd, b"two")
+        self.assertFalse((self.cwd / "a").exists())
+        os.write(fd, b"\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual(((self.cwd / "a").read_text(), (self.cwd / "b").read_text()), ("one\n", "two\n"))
 
     def test_first_tab_page_is_visible_before_a_job_notification(self):
         fd = self.terminal_session(editing=True)

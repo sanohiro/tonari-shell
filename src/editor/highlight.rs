@@ -18,31 +18,46 @@ enum Style {
 impl Style {
     fn sgr(self) -> &'static str {
         match self {
-            Self::Quote => "\x1b[33m",
-            Self::Variable => "\x1b[36m",
-            Self::Operator => "\x1b[35m",
-            Self::Comment => "\x1b[90m",
-            Self::Command => "\x1b[32m",
-            Self::Missing => "\x1b[31m",
-            Self::Path => "\x1b[4m",
+            Self::Quote => "\x1b[0;33m",
+            Self::Variable => "\x1b[0;36m",
+            Self::Operator => "\x1b[0;35m",
+            Self::Comment => "\x1b[0;90m",
+            Self::Command => "\x1b[0;32m",
+            Self::Missing => "\x1b[0;31m",
+            Self::Path => "\x1b[0;4m",
         }
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Highlight {
+    pub(super) command_prompt: bool,
     pub(super) enabled: bool,
     pub(super) comments: bool,
     source: String,
     previous: Vec<(Range<usize>, Style)>,
+    word_tail: Option<Style>,
     spans: Vec<(Range<usize>, Style)>,
     command: Option<(String, Style)>,
-    path: Option<String>,
+    path: Option<(String, bool)>,
 }
 
 const LIMIT: usize = 8192;
 
 impl Highlight {
+    pub(super) fn refresh(&mut self, session: &crate::Session) {
+        self.enabled = self.command_prompt
+            && session.passive_lookup(|| {
+                super::listing::supports_color(session)
+                    && session.scalar_setting("TONARI_SYNTAX_HIGHLIGHT").as_deref() != Some("0")
+            }) == Some(true);
+        self.comments = session.shopt.interactive_comments;
+        self.command = None;
+        self.path = None;
+        self.source.clear();
+        self.spans.clear();
+    }
+
     pub(super) fn prepare(&mut self, text: &str) {
         if !self.enabled || text.len() > LIMIT {
             self.spans.clear();
@@ -56,14 +71,18 @@ impl Highlight {
         self.source.push_str(text);
         std::mem::swap(&mut self.previous, &mut self.spans);
         self.spans.clear();
-        scan(text, self.comments, &mut self.spans);
+        self.word_tail = scan(text, self.comments, &mut self.spans);
         if let Some((word, style)) = &self.command
             && first_word(text) == Some(word)
         {
             let start = text.len() - text.trim_start_matches([' ', '\t']).len();
             self.spans.insert(0, (start..start + word.len(), *style));
         }
-        if self.path.as_deref() == Some(text) {
+        if self
+            .path
+            .as_ref()
+            .is_some_and(|(line, found)| *found && line == text)
+        {
             let raw = text.trim_start_matches([' ', '\t']);
             let start = raw.find([' ', '\t']).unwrap();
             let operand = raw[start..].trim_start_matches([' ', '\t']);
@@ -93,19 +112,87 @@ impl Highlight {
             return true;
         }
         let same = self.source == text[..start];
-        self.prepare(text);
-        // Appending a name to '$' changes an already displayed cell. Repaint
-        // whenever the token styles before the insertion point have changed.
-        same && text.len() <= LIMIT
+        let suffix = &text[start..];
+        if same
+            && self.path.as_ref().is_none_or(|(line, _)| line != text)
+            && text.len() <= LIMIT
+            && self.simple_tail(start)
+            && (suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || suffix == "\n" && self.word_tail.is_none())
             && self
-                .previous
+                .command
+                .as_ref()
+                .is_none_or(|(word, _)| word != text.trim_start_matches([' ', '\t']))
+        {
+            self.source.push_str(suffix);
+            if let Some(style) = self.word_tail {
+                if let Some((last, role)) = self.spans.last_mut()
+                    && *role == style
+                    && last.end == start
+                {
+                    last.end = text.len();
+                } else {
+                    self.spans.push((start..text.len(), style));
+                }
+            }
+            return true;
+        }
+        self.prepare(text);
+        same && text.len() <= LIMIT && self.same_prefix(start)
+    }
+
+    // A simple ASCII continuation cannot change the spelling to its left.
+    // Semantic styles apply to the entire word and must be looked up again.
+    fn simple_tail(&self, end: usize) -> bool {
+        end != 0
+            && self.source.as_bytes()[end - 1].is_ascii_alphanumeric()
+            && self.spans.last().is_none_or(|(range, role)| {
+                range.end != self.source.len()
+                    || !matches!(role, Style::Command | Style::Missing | Style::Path)
+            })
+    }
+
+    pub(super) fn can_erase(&mut self, text: &str) -> bool {
+        if !self.enabled || text.len() > LIMIT {
+            return true;
+        }
+        let end = text.len();
+        let same = self.source.len() == end + 1 && self.source.starts_with(text);
+        if same
+            && self.simple_tail(end)
+            && self.source.as_bytes()[end].is_ascii_alphanumeric()
+            && self
+                .command
+                .as_ref()
+                .is_none_or(|(word, _)| word != text.trim_start_matches([' ', '\t']))
+            && self.path.as_ref().is_none_or(|(line, _)| line != text)
+        {
+            self.source.truncate(end);
+            if let Some((range, _)) = self.spans.last_mut() {
+                range.end = range.end.min(end);
+                if range.start == range.end {
+                    self.spans.pop();
+                }
+            }
+            return true;
+        }
+        self.prepare(text);
+        same && self.same_prefix(end)
+    }
+
+    fn same_prefix(&self, end: usize) -> bool {
+        fn prefix(
+            spans: &[(Range<usize>, Style)],
+            end: usize,
+        ) -> impl Iterator<Item = (usize, usize, Style)> + '_ {
+            spans
                 .iter()
-                .map(|(r, s)| (r.start, r.end, s))
-                .eq(self
-                    .spans
-                    .iter()
-                    .take_while(|(r, _)| r.start < start)
-                    .map(|(r, s)| (r.start, r.end.min(start), s)))
+                .take_while(move |(r, _)| r.start < end)
+                .map(move |(r, s)| (r.start, r.end.min(end), *s))
+        }
+        prefix(&self.previous, end).eq(prefix(&self.spans, end))
     }
 
     pub(super) fn draw(
@@ -117,7 +204,10 @@ impl Highlight {
         pos: &mut Position,
     ) {
         let mut offset = view.start;
-        for (range, style) in &self.spans {
+        let first = self
+            .spans
+            .partition_point(|(range, _)| range.end <= view.start);
+        for (range, style) in &self.spans[first..] {
             if range.start >= view.end {
                 break;
             }
@@ -129,7 +219,7 @@ impl Highlight {
             draw_text(&text[offset..start], width, out, pos);
             out.push_str(style.sgr());
             draw_text(&text[start..end], width, out, pos);
-            out.push_str("\x1b[0m");
+            out.push_str("\x1b[39;24m");
             offset = end;
         }
         draw_text(&text[offset..view.end], width, out, pos);
@@ -156,6 +246,9 @@ impl Highlight {
                     && !session.disabled_builtins.contains(word);
             let found = if known {
                 Some(true)
+            } else if session.shopt.autocd {
+                // A directory can be a command. Leave ambiguous names neutral.
+                None
             } else if word.contains('/') {
                 let path = word.to_owned();
                 check_path(waiting, move || crate::execute::executable(path.as_ref()))
@@ -175,7 +268,7 @@ impl Highlight {
             }
         }
         let line = text.trim_start_matches([' ', '\t']);
-        if self.path.as_deref() != Some(text)
+        if self.path.as_ref().is_none_or(|(line, _)| line != text)
             && !waiting()
             && let Some((file, directory)) = session
                 .passive_lookup(|| crate::complete::inline::required_path(line, session))
@@ -185,12 +278,12 @@ impl Highlight {
                     .chars()
                     .all(|c| c.is_alphanumeric() || "/._-+".contains(c))
             })
-            && check_path(waiting, move || {
+            && let Some(found) = check_path(waiting, move || {
                 file.metadata().is_ok_and(|m| !directory || m.is_dir())
-            }) == Some(true)
+            })
         {
-            self.path = Some(text.into());
-            changed = true;
+            self.path = Some((text.into(), found));
+            changed |= found;
         }
         if changed {
             self.source.clear();
@@ -213,25 +306,24 @@ fn check_path(
     })
 }
 
-// Only diagnose an unquoted command after a word separator. Other command
+// Only diagnose a simple, literal first command. Other command
 // positions and computed names still receive lexical highlighting.
 fn first_word(text: &str) -> Option<&str> {
-    let (word, _) = text
-        .trim_start_matches([' ', '\t'])
-        .split_once([' ', '\t', '\n'])?;
+    let text = text.trim_start_matches([' ', '\t']);
+    let word = text.split([' ', '\t', '\n']).next()?;
     (!word.is_empty()
         && word
             .chars()
-            .all(|c| c.is_alphanumeric() || "/._+-".contains(c)))
+            .all(|c| c.is_alphanumeric() || "/._+-:".contains(c)))
     .then_some(word)
 }
 
-fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) {
+fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> Option<Style> {
     let b = text.as_bytes();
     let mut quote = 0;
     let mut stack = Vec::new();
     let mut boundary = true;
-    let mut heredoc = false;
+    let mut heredocs = Vec::new();
     let mut i = 0;
     while i < b.len() {
         let start = i;
@@ -241,19 +333,35 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) {
         let quoted = quote != 0;
         let mut style = quoted.then_some(Style::Quote);
         let mut next_boundary = false;
-        if stack.last().is_some_and(|&(close, _)| close == c) && !quoted {
-            quote = stack.pop().unwrap().1;
-            style = Some(Style::Operator);
+        if stack.last().is_some_and(|&(close, _, _, _)| close == c) && !quoted {
+            let (_, outer, starts_word, _) = stack.pop().unwrap();
+            quote = outer;
+            next_boundary = starts_word;
+            style = Some(if c == b'}' {
+                Style::Variable
+            } else {
+                Style::Operator
+            });
         } else if c == b'\\' && quote != b'\'' {
-            if next.is_some() {
+            if let Some(after) = next {
+                next_boundary = after == b'\n' && boundary;
                 i += text[i..].chars().next().unwrap().len_utf8();
             }
             style = Some(Style::Quote);
-        } else if quoted && (c == quote || quote == 1 && c == b'\'') {
+        } else if quoted && (quote != 1 && c == quote || quote == 1 && c == b'\'') {
             quote = 0;
         } else if !quoted && matches!(c, b'\'' | b'"') {
             quote = c;
             style = Some(Style::Quote);
+        } else if !quoted
+            && boundary
+            && !stack.is_empty()
+            && c == b'c'
+            && text[start..].starts_with("case")
+            && b.get(start + 4)
+                .is_some_and(|v| matches!(v, b' ' | b'\t' | b'\n'))
+        {
+            return None;
         } else if !quoted && c == b'$' && next == Some(b'\'') {
             quote = 1; // ANSI-C quoted string
             i += 1;
@@ -273,7 +381,13 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) {
                         }
                         i += n;
                     }
-                    stack.push((if open == b'(' { b')' } else { b'}' }, quote));
+                    let arithmetic = open == b'(' && b.get(i) == Some(&b'(');
+                    stack.push((
+                        if open == b'(' { b')' } else { b'}' },
+                        quote,
+                        false,
+                        arithmetic,
+                    ));
                     quote = 0;
                     next_boundary = open == b'(';
                     style = Some(Style::Variable);
@@ -295,7 +409,7 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) {
                 _ => {}
             }
         } else if quote != b'\'' && quote != 1 && c == b'`' {
-            stack.push((b'`', quote));
+            stack.push((b'`', quote, false, false));
             quote = 0;
             next_boundary = true;
             style = Some(Style::Operator);
@@ -303,24 +417,53 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) {
             && c == b'#'
             && comments
             && boundary
-            && stack.last().is_none_or(|&(close, _)| close != b'}')
+            && stack
+                .last()
+                .is_none_or(|&(close, _, _, arithmetic)| close != b'}' && !arithmetic)
         {
             i = text[i..].find('\n').map_or(b.len(), |n| i + n);
             style = Some(Style::Comment);
-        } else if !quoted && b"|&;()<>".contains(&c) {
+        } else if !quoted
+            && b"|&;()<>".contains(&c)
+            && stack.last().is_none_or(|&(close, _, _, _)| close != b'}')
+        {
             if c == b'(' {
-                stack.push((b')', 0));
+                let arithmetic = next == Some(b'(') || stack.last().is_some_and(|s| s.3);
+                let group = !arithmetic
+                    && (boundary || start == 0)
+                    && !b[..start].ends_with(b"<")
+                    && !b[..start].ends_with(b">");
+                stack.push((b')', 0, group, arithmetic));
             }
             if c == b'<' && next == Some(b'<') {
                 let here_string = b.get(i + 1) == Some(&b'<');
-                heredoc |= !here_string;
                 i += if here_string { 2 } else { 1 };
+                if !here_string && !stack.last().is_some_and(|s| s.3) {
+                    let strip = b.get(i) == Some(&b'-');
+                    i += usize::from(strip);
+                    let tail = text[i..].trim_start_matches([' ', '\t']);
+                    if let Some((doc, size)) =
+                        crate::parser::DraftHereDoc::parse(tail, strip, comments)
+                    {
+                        heredocs.push(Some(doc));
+                        spans.push((start..i, Style::Operator));
+                        let label = text.len() - tail.len();
+                        i = label + size;
+                        spans.push((label..i, Style::Quote));
+                        boundary = false;
+                        continue;
+                    }
+                    heredocs.push(None);
+                }
             }
             next_boundary = true;
             style = Some(Style::Operator);
         } else if !quoted && matches!(c, b' ' | b'\t' | b'\n') {
-            if c == b'\n' && heredoc {
-                break;
+            if c == b'\n' {
+                for doc in heredocs.drain(..) {
+                    let n = doc.and_then(|d| d.skip_body(&text[i..]))?;
+                    i += n;
+                }
             }
             next_boundary = true;
         }
@@ -337,6 +480,64 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) {
                 spans.push((start..i, style));
             }
         }
+        if i == b.len() {
+            let token = &b[start..i];
+            if style == Some(Style::Comment)
+                || style == Some(Style::Variable)
+                    && (token.get(1).is_some_and(|&c| crate::word::is_name_start(c))
+                        || token.starts_with(b"${")
+                            && token.last().is_some_and(u8::is_ascii_alphanumeric))
+            {
+                return style;
+            }
+        }
         boundary = next_boundary;
+    }
+    (quote != 0).then_some(Style::Quote)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enabled() -> Highlight {
+        Highlight {
+            enabled: true,
+            comments: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn incremental_typing_and_rubout_match_a_fresh_paint() {
+        let mut cached = enabled();
+        let mut fresh = enabled();
+        for input in [
+            r#"echo 'one | two' "$v/$xyz" $other3"#,
+            "echo '$abc' a\\bc $a$1abc ${foo}x ${bar:-abc}",
+            "echo a#word # abcdef",
+            "echo (word)\nnext",
+            "cat <<'EOF'\n$here\nEOF\necho $variable",
+            "echo 日本語 $var",
+        ] {
+            let mut line = String::new();
+            cached.prepare("");
+            for ch in input.chars() {
+                let old = line.len();
+                line.push(ch);
+                cached.can_append(&line, old);
+                cached.prepare(&line);
+                fresh.source.clear();
+                fresh.prepare(&line);
+                assert!(cached.spans == fresh.spans, "append {line:?}");
+            }
+            while line.pop().is_some() {
+                cached.can_erase(&line);
+                cached.prepare(&line);
+                fresh.source.clear();
+                fresh.prepare(&line);
+                assert!(cached.spans == fresh.spans, "erase {line:?}");
+            }
+        }
     }
 }
