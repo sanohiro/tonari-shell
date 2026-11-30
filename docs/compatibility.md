@@ -1,5 +1,11 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## Interactive Tonari rc / 対話時の専用 rc
+
+With `order=bash` in `~/.bashrc` and `order+=:tonari` in `~/.config/tonari/rc`, an interactive `-ic 'echo "$order"'` prints `bash:tonari` in Tonari and `bash` in GNU Bash 5.3.20. The extra startup file lets users scope settings such as their Bash lookup path to a Tonari session. A child script inherits the exported path and runs without another automatic rc load. [Startup regression](../tests/shell.py)
+
+同じ設定で GNU Bash の出力は `bash`、Tonari は `bash:tonari`。Tonari の端末内に限って `PATH` などを変え、その設定を子に引き継ぐための拡張である。
+
 <a id="mapfile-callback-types"></a>
 
 ## Mapfile callbacks and the directory stack / mapfile のコールバックとディレクトリスタック
@@ -372,11 +378,29 @@ Insert は通常入力と上書きの切り替え、Alt-W は選択範囲のコ�
 
 <a id="interactive-tab"></a>
 
+<a id="interactive-completion"></a>
+
 ## Interactive Tab and terminal ownership / 対話補完と端末入力
 
-The first Tab inserts the common prefix. A second Tab with multiple candidates opens a case-sensitive substring filter. Typing or pasting edits the filter. ↑/↓ and Shift-Tab/Tab move through its results, Enter inserts the selected word using the completion's quoting and spacing rules, and Esc or Ctrl-G restores the draft and cursor. Alt-? still prints all possible completions. The picker keeps the order supplied by an explicit Bash completion, including `complete -o nosort`.
+Bash supplies the completion definitions, quoting and script behavior. Fish supplies a reference for the ordinary interactive sequence from typing a prefix through accepting, changing or dismissing it. The editor keeps the user's spelling and the cursor in place when displaying a suffix. On a native PTY with empty history, fish 4.8.0 and Tonari both show `Projects/` for `cd Pr`, `readme.txt` for `cat rea`, and `"$PATH"` for `echo "$PA`. GNU Bash 5.3.20 completes names on Tab and leaves an idle draft at its typed length.
 
-最初の Tab は共通部分を補います。候補が複数あれば次の Tab で一覧を開き、日本語入力や貼り付けでも部分一致で絞れます。↑↓ または Shift-Tab と Tab で移動し、Enter で候補を入力行に挿入します。Esc・Ctrl-G で編集中の行とカーソルに戻り、Alt-? で全候補を出力できます。
+| Everyday interaction | Tonari regression |
+|---|---|
+| Type, refine or erase a prefix before Tab, accept the displayed suffix, or submit the typed text | `-k inline_completion_without_history` |
+| Complete a variable, a command after `command`, a regular file after a redirect, or a registered word with its declared fallback | `-k inline_completion_everyday_operands`, `-k separated_redirect` |
+| Select the displayed first row with Down, then press Enter to edit. Filter beyond the initial page with a variable in the path | `-k down_selects_displayed`, `-k down_keeps_visible` |
+| Recall a matching history token at point, including inside a substitution, then reverse the search | `-k history_token_search`, `-k token_recall_inside` |
+| Type the next argument immediately after accepting a file, static word or variable. Check the actual argv against Tab | `-k accepted_completion_uses`, `-k inline_variable_and_registered` |
+| Press Tab for an installed callback, even when a local filename shares the prefix | `-k inline_completion_honors_callback_candidate_ownership` |
+| Recall the prior session's last command on an empty line. Move the caret in a pasted multiline draft | `-k navigation_reopens` |
+| Keep a literal `echo` argument. Skip a simple `cd` or `cat` suggestion whose target has disappeared | `-k inline_completion_skips_obsolete` |
+| Search, select and cancel after editing the middle of a line | `-k navigation_prefix_restores`, `-k reverse_search` |
+
+Bash の補完定義と引数の扱いを土台に、入力・候補表示・確定・取り消しの流れを fish と比較します。端末試験では候補の描画、カーソル位置、Enter で実際に渡した引数を確認します。通常の ↑↓ は入力済みの接頭辞で履歴を絞り、Ctrl-R では行の途中の語も検索できます。入力済みの大文字・小文字を置き換える操作は明示的な Tab 補完が扱います。
+
+The first Tab inserts the common prefix and, when several names match, shows up to eight candidates below the draft. Typing continues at the command-line cursor. A second consecutive Tab opens Tonari's picker. Enter on an empty result keeps the filter open and shows the Backspace and Esc shortcuts. Type or paste to filter. Exact names come first, followed by prefix matches, suffix matches and finally interior matches. Paths also match by basename. With `completion-ignore-case` enabled, exact names of either case precede prefixes, with the typed spelling first within each group. Ties retain the generator's order. A completion that requests `-o nosort` retains its order throughout. ↑/↓ and Shift-Tab/Tab select a row. The preview shows the command that Enter will insert into the editor. Esc or Ctrl-G restores the draft and cursor. Alt-? prints all candidates, including a single match, and leaves the draft in place.
+
+最初の Tab で共通部分を補い、入力行の下に最大8件の候補を表示します。そのまま入力するとコマンドの続きになり、続けて Tab を押すと絞り込みに移ります。0件で Enter を押すと、絞り直す Backspace と入力行へ戻る Esc を案内します。入力や貼り付けで絞ると、完全一致、前方一致、末尾一致、それ以外の部分一致の順に並びます。パスは末尾の名前でも同じ順に探せます。大小文字を無視する設定では、完全一致と前方一致のそれぞれで入力と同じ綴りを優先します。同順位では元の順番を保ち、`complete -o nosort` の候補は絞り込み時も指定順です。↑↓・Shift-Tab・Tab で選ぶと、上段に挿入後のコマンドが表示されます。Enter で入力行に挿入し、Esc・Ctrl-G で元の行とカーソルに戻ります。Alt-? は候補が1件でも一覧だけを表示します。
 
 Tonari enables Bash’s `progcomp_alias` in interactive shells. With `alias g='real sub'`, the completion for `real` sees `COMP_LINE='real sub ma'` when the user types `g ma<Tab>`. The editor keeps `g` on screen. A definition for `g` wins. Use `shopt -u progcomp_alias` to disable alias lookup. Bash 5.2 produces the same callback arguments with the option enabled.
 

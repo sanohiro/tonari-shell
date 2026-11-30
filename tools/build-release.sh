@@ -174,7 +174,12 @@ case "$host" in
         tuning='-C target-cpu=generic'
         ;;
     x86_64-*-linux-gnu|x86_64-*-linux-musl)
-        tuning='-C target-cpu=x86-64-v3'
+        # Debian's amd64 package must also start on pre-AVX2 machines.
+        case ${TONARI_AMD64_BASELINE:-v3} in
+            v3) tuning='-C target-cpu=x86-64-v3' ;;
+            generic) tuning='-C target-cpu=x86-64' ;;
+            *) echo "Expected TONARI_AMD64_BASELINE=v3 or generic" >&2; exit 2 ;;
+        esac
         ;;
     *)
         printf '%s\n' "No measured release profile for $host" >&2

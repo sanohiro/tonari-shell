@@ -49,6 +49,10 @@ impl Watch {
         })
     }
 
+    pub(crate) fn name(&self) -> &str {
+        &self.source[self.name.clone()]
+    }
+
     pub(crate) fn matches(&self, session: &Session, name: &str) -> bool {
         self.source[self.name.clone()] == *name
             && !session.traps.in_action()
@@ -131,48 +135,23 @@ fn probe_files(
     deadline: Instant,
     waiting: &impl Fn() -> bool,
 ) -> Option<String> {
-    use std::cell::RefCell;
-    use std::sync::mpsc;
-    thread_local! {
-        static WORKER: RefCell<Option<std::thread::JoinHandle<()>>> = const { RefCell::new(None) };
-    }
-    let (send, recv) = mpsc::channel();
-    WORKER.with_borrow_mut(|slot| {
-        if slot.as_ref().is_some_and(|w| !w.is_finished()) {
-            return None;
-        }
-        // The editor thread handles shell signals, including trapped signals.
-        let mut all = unsafe { std::mem::zeroed() };
-        unsafe { libc::sigfillset(&mut all) };
-        let _mask = crate::traps::SignalMask::block(&all).ok()?;
-        *slot = Some(
-            std::thread::Builder::new()
-                .spawn(move || {
-                    for (name, paths) in lookups {
-                        for path in paths {
-                            if Instant::now() >= deadline {
-                                return;
-                            }
-                            if crate::execute::executable(&path) {
-                                if best.replace(name).is_some() {
-                                    return;
-                                }
-                                break;
-                            }
-                        }
+    thread_local! { static WORKER: super::probe::Worker = Default::default(); }
+    WORKER.with(|worker| {
+        worker.run(deadline, waiting, move |stop| {
+            for (name, paths) in lookups {
+                for path in paths {
+                    if stop() {
+                        return None;
                     }
-                    let _ = send.send(best);
-                })
-                .ok()?,
-        );
-        Some(())
-    })?;
-    while !waiting() && Instant::now() < deadline {
-        match recv.recv_timeout(Duration::from_millis(1)) {
-            Ok(result) => return result,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-    }
-    None
+                    if crate::execute::executable(&path) {
+                        if best.replace(name).is_some() {
+                            return None;
+                        }
+                        break;
+                    }
+                }
+            }
+            best
+        })
+    })
 }

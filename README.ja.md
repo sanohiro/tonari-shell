@@ -10,15 +10,34 @@ Bash 構文は Rust 製のインタープリターで実行します。今のシ
 
 | 操作 | できること |
 |---|---|
-| `git sw` と入力する | 履歴候補が出たら → で候補全体、Alt-F で次の引数だけを取り込めます。↑↓ では、このセッションで `git sw` から始まるコマンドをたどれます。 |
-| Tab を2回押す | 補完候補が複数あるときは、2回目の Tab で一覧が開きます。そのまま入力して絞り込み、↑↓ で選び、Enter で編集中の行に挿入できます。 |
+| `Projects/` のある場所で `cd Pr` と入力する | 履歴が空でも続きの `ojects/` が薄く出ます。→ で取り込みます。そのまま Enter を押すと、入力済みの `cd Pr` を実行します。 |
+| `git sw` と入力する | 履歴候補が出たら → で候補全体、Alt-F で次の引数だけを取り込めます。↑↓ では、保存済みの `git sw` から始まるコマンドをたどれます。 |
+| Tab を押す | 候補が複数あると入力行の下に表示され、そのままコマンドの続きを打てます。もう一度 Tab を押すと絞り込みに移ります。完全一致・前方一致を優先し、↑↓ で選んだ候補を Enter で入力行に挿入します。 |
 | Ctrl-R を押して `ssh 15432` と入力する | どのセッションで実行したかにかかわらず、両方の語を含むコマンドを探せます。語順は自由です。選んだコマンドを編集でき、Ctrl-G で書きかけの行に戻れます。 |
 
 どれも標準設定で使えます。Git や GitHub CLI などの Bash 用補完定義を読み込むと、その候補も Tab で選べます。[編集キーとプロンプトの設定](docs/guide.ja.md#editing)
 
 ## インストールして試す
 
-現在はソースからビルドできます。安定版の Rust とネイティブリンカーを用意してください。macOS 向けの **Homebrew**、Debian・Ubuntu 向けの **APT**、crates.io からの `cargo install` による導入も予定しています。
+Apple Silicon の Mac では Homebrew からインストールできます。
+
+```sh
+brew tap sanohiro/tonari
+brew trust --formula sanohiro/tonari/tonari
+brew install sanohiro/tonari/tonari
+```
+
+Debian 12 以降・Ubuntu 22.04 以降の amd64／arm64 では、署名鍵を含む Tonari の apt ソースを一度登録します。
+
+```sh
+curl -fsSLo tonari.sources https://sanohiro.github.io/tonari-shell/tonari.sources &&
+  sudo install -m 0644 tonari.sources /etc/apt/sources.list.d/tonari.sources &&
+  sudo apt update && sudo apt install tonari
+```
+
+インストール後は `tonari` と打って起動し、`exit` で元のシェルに戻れます。更新は普段の `brew upgrade` や `apt upgrade` で受け取れます。
+
+ソースからビルドするには、安定版の Rust とネイティブリンカーを用意して次を実行します。
 
 ```sh
 git clone https://github.com/sanohiro/tonari-shell.git
@@ -27,20 +46,24 @@ cargo build --release --locked
 ./target/release/tonari
 ```
 
-`exit` で元のシェルに戻れます。対象は Apple Silicon の Mac と、x86-64・arm64 の Linux です。WSL2 での利用も想定しています。Linux の配布用ビルドは静的リンクした実行ファイル1本で、x86-64 版は x86-64-v3 向けです。[配布用ビルドの手順](docs/guide.ja.md#build)
+apt の amd64 版は汎用 x86-64、手元で作る最適化版は既定で x86-64-v3 を対象にします。[配布用ビルドの手順](docs/guide.ja.md#build)
 
 ## ログインシェルにする
 
-上の手順でビルドしたら、ソースディレクトリで次を実行します。
+インストール方法に合わせて、使うシェルのパスを選びます。
+
+| インストール方法 | 設定する値 |
+|---|---|
+| Homebrew | `login_shell="$(brew --prefix tonari)/libexec/tonari/bash"` |
+| apt | `login_shell=/usr/libexec/tonari/bash` |
+| `sudo ./tools/stage.sh target/release/tonari /usr/local` | `login_shell=/usr/local/libexec/tonari/bash` |
+
+下の確認が通ったら、管理者権限で表示されたパスを `/etc/shells` に1行追加し、自分のアカウントで `chsh` を実行します。
 
 ```sh
-sudo ./tools/stage.sh target/release/tonari /usr/local
-```
-
-実体は `/usr/local/libexec/tonari/bash` に入り、`/usr/local/bin/tonari` はそこへのシンボリックリンクになります。管理者権限で `/etc/shells` に `/usr/local/libexec/tonari/bash` を1行追加し、自分のアカウントで次を実行します。
-
-```sh
-/usr/local/libexec/tonari/bash --noprofile --norc -c : && chsh -s /usr/local/libexec/tonari/bash
+"$login_shell" --noprofile --norc -c : && printf '%s\n' "$login_shell"
+# 上のパスを /etc/shells に登録してから実行
+chsh -s "$login_shell"
 ```
 
 ログインし直すと、`$SHELL` の末尾で判定するツールには `bash` と見えます。スクリプトは `BASH_VERSION` も参照できます。いつもの Bash 設定から `nvm.sh` を読み込めば `nvm use` が使えます。GitHub CLI の Bash 用補完を読み込むと、`gh iss` で Tab を押して `gh issue` を補完できます。別のシェルで `tonari` と打って起動した場合、`$SHELL` は親の設定を引き継ぎます。ログインシェルを元に戻すには、元のパスを `chsh -s` に指定してログインし直してください。[ツール連携の検証結果](docs/benchmarks.md#tool-hooks)
@@ -57,19 +80,23 @@ fi
 
 ## 自分のユーザーで `#!/usr/bin/env bash` に Tonari を使う
 
-`#!/usr/bin/env bash` は、そのスクリプトが受け取った `PATH` から最初に見つかる `bash` を起動します。ログインシェルを変えずに自分のアカウントで使うには、まず Tonari をホームディレクトリにインストールします。
+`#!/usr/bin/env bash` は、そのスクリプトが受け取った `PATH` から最初に見つかる `bash` を起動します。ソースからビルドした場合は、次のコマンドでホームディレクトリにインストールできます。Homebrew・apt 版には専用の `bash` が同梱されています。
 
 ```sh
 ./tools/stage.sh target/release/tonari "$HOME/.local"
 ```
 
-次の1行を自分のログイン設定ファイルの末尾に追加します。zsh は `~/.zprofile`、Bash と Tonari は `~/.bash_profile`、`~/.bash_login`、`~/.profile` のうち最初に読み込まれるファイルです。Bash 用の3つがどれもなければ `~/.bash_profile` を作成します。
+Homebrew 版なら `$(brew --prefix tonari)/libexec/tonari`、apt 版なら `/usr/libexec/tonari` が `bash` のあるディレクトリです。下の PATH 例では、そのパスを `$HOME/.local/libexec/tonari` の代わりに使えます。
+
+**Tonari の端末でだけこの設定を使う場合**は、`~/.config/tonari/rc` を作り、次の1行を書きます。`XDG_CONFIG_HOME` に絶対パスを設定している場合の保存先は `$XDG_CONFIG_HOME/tonari/rc` です。Tonari は対話起動時に通常の Bash 用設定を読んだあと、このファイルをシェルスクリプトとして1回読みます。
 
 ```sh
 export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"
 ```
 
-すでに上の手順で `/usr/local` にインストールした場合は、同じ設定ファイルに `export PATH="/usr/local/libexec/tonari:$PATH"` と書けば使えます。新しいログインセッションで `command -v bash` を実行し、末尾が `/libexec/tonari/bash` なら設定完了です。このセッションとその子プロセスでは、名前で呼び出す `bash` も Tonari になります。`#!/bin/bash` は絶対パスでシステムの Bash を指定します。
+`tonari`（ホームにインストールした場合は `~/.local/bin/tonari`）を起動して `command -v bash` を実行し、末尾が `/libexec/tonari/bash` なら設定完了です。その端末から起動する `#!/usr/bin/env bash` や `bash` はこの `PATH` を引き継ぎます。別に開いた zsh や Bash の端末では、それぞれの設定が使われます。`#!/bin/bash` は絶対パスでシステムの Bash を指定します。
+
+自分の zsh や Bash のログインセッションにも適用するなら、同じ行を zsh の `~/.zprofile`、または Bash が読むログインプロファイルに書けます。`/usr/local` にインストールした場合の設定行は `export PATH="/usr/local/libexec/tonari:$PATH"` です。
 
 ホームディレクトリにインストールした Tonari を CI のビルド1回だけで使う場合は、ジョブに `PATH="$HOME/.local/libexec/tonari:$PATH" ./build.sh` と書けます。
 

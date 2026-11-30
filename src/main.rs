@@ -138,19 +138,19 @@ fn nested_deadlines_restore_on_early_return() {
 // Block child notifications before reaping to close the exit-before-sleep race.
 // A key, signal or prompt deadline wakes the same wait.
 fn wait_for_job_notice(
-    jobs: &mut jobs::Jobs,
-    mut display: impl FnMut(&mut jobs::Jobs) -> io::Result<()>,
+    session: &mut Session,
+    mut display: impl FnMut(&mut Session) -> io::Result<()>,
 ) -> io::Result<()> {
-    if !jobs.awaiting_notification() || editor::poll_readable(0, 0) {
+    if !session.jobs.awaiting_notification() || editor::poll_readable(0, 0) {
         return Ok(());
     }
     let mask = traps::WaitMask::for_children(0)?;
     loop {
-        jobs.poll();
-        if jobs.has_notification() {
-            display(jobs)?;
+        session.jobs.poll();
+        if session.jobs.has_notification() {
+            display(session)?;
         }
-        if !jobs.awaiting_notification()
+        if !session.jobs.awaiting_notification()
             || INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
             || traps::input_interrupted()
             || mask.input_or_child(input_timeout().as_ref())?

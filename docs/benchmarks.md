@@ -1,5 +1,125 @@
 # Startup and execution / 起動と実行性能
 
+<a id="first-release-completion"></a>
+
+## 2026-11-30 · First release completion checks / 初回リリースの補完検証
+
+Apple M1, macOS 27.2.1, host `cargo build --release --locked`, warm APFS. Values are median / p95 milliseconds from input through the visible result, with 3 warmups and 15 interleaved trials per executable. Each trial checked the final argument. Bash 5.3.20 used Readline's show-all-if-ambiguous setting.
+
+| Input and visible result | Before review (`6a4ef06`) | After review (`f2dc01d`) | Bash 5.3.20 |
+|---|---:|---:|---:|
+| First Tab to eighth visible filename, 6,000 symlinks | 19.513 / 19.727 | 2.809 / 2.875 | 55.991 / 56.459 |
+| Paste to inline hint after 1,200 literal hashes | 20.264 / 21.553 | 0.540 / 0.569 | — |
+| Paste to inline hint after a quoted parenthesis and 1,200 quoted hashes | 26.668 / 27.512 | 0.563 / 0.607 | — |
+
+A bounded first page only needs the type of symlinks that can reach that page, unless the generator filters by type. The idle hint checks command and quote boundaries in one traversal of the command scopes. Bash has no idle filename suggestion in this configuration. The host executable grew from 2,660,416 to 2,660,448 bytes and links libSystem and libiconv. Native CI measures shipping binaries separately.
+
+```sh
+python3 tools/bench_picker.py --first-page --symlinks --files 6000 --runs 15 --bash /path/to/bash53 /path/to/before/tonari /path/to/after/tonari
+python3 tools/bench_completion_keys.py --hashes 1200 --runs 15 /path/to/before/tonari /path/to/after/tonari
+```
+
+同じ M1 上で修正前後と Bash を交互に起動し、最初の8候補が描画されるまで、または貼り付け後に薄い候補が見えるまでを計った。各試行で確定後の引数も確認した。型で絞らない一覧では表示圏外のリンク先の照会を省き、コメント判定は引用やコマンド置換の範囲を使って同じ入力の読み直しを避ける。
+
+<a id="completion-navigation"></a>
+
+## 2026-11-30 · Selecting a candidate and recalling an argument / 候補の選択と履歴の引数
+
+Apple M1, macOS 27.2.1, Rust 1.96.1 host release, warm local filesystem. The driver opens a fresh PTY for each sample. Values are median / p95 milliseconds after three warmups and 31 interleaved samples per executable. Every trial runs the selected command and checks its arguments.
+
+| Input and visible result | First working version (`fc24247`) | Reviewed version (`9b68247`) | Bash 5.3.20 |
+|---|---:|---:|---:|
+| Down to the first selected filename, 8 matches among 8,008 entries | 2.765 / 2.855 | 0.035 / 0.045 | — |
+| Alt-Up to an argument in the oldest of 8,001 history lines | 2.419 / 2.512 | 0.113 / 0.119 | — |
+| Type `pick zebra` to the dim suffix from 8,001 static words | 0.689 / 0.765 | 0.103 / 0.110 | — |
+| Right to the committed `pick zebrablue ` on the input line | 0.023 / 0.026 | 0.016 / 0.017 | — |
+| Tab in Bash to the same committed word and separator | — | — | 11.790 / 11.906 |
+
+The first version rescanned a directory when exactly eight names matched. The revised scan records whether a ninth match exists. Token recall checks the query against a history line before lexing it. A sufficiently long, selective prefix can use the word list’s existing field-boundary search. Both ways of completing `zebrablue` passed it and the immediately typed `X` as separate arguments. Bash's default keys provide no first-page selector, token search or idle ghost in these trials.
+
+`python3 tools/bench_completion_keys.py --runs 31 --bash /path/to/bash53 /path/to/first/tonari /path/to/reviewed/tonari`
+
+macOS arm64 executable bytes / `__text` bytes were 2,643,856 / 2,348,468 before this change, 2,660,416 / 2,365,232 for the first version and 2,660,416 / 2,368,904 after review. The additional code retains the displayed page, locates historical shell tokens and inserts the appropriate argument separator. The final binary links libSystem and libiconv. This run covered the host release.
+
+8件すべてが最初の一覧に収まる場合の ↓、8,001行前の引数を探す Alt-↑、静的な単語の薄い候補が見えるまでと → で確定するまでを測った。候補がすべて揃う場合はディレクトリを読み直さず、履歴は該当しそうな行だけをシェルの字句解析に渡す。表示後は Enter で渡った実引数まで確認した。Bash の Tab は同じ単語と区切りの空白を挿入する。
+
+<a id="first-tab-page"></a>
+
+## 2026-11-30 · First Tab to visible candidates / 最初の Tab から候補表示まで
+
+Apple M1, macOS 27.2.1, Rust 1.96.1 release, warm local filesystem. A fresh PTY typed `save files/item-` in a directory with 20,000 numbered names and one additional name to prevent any common extension. The timer runs from Tab to receiving the eighth filename. The next key was `Z`; Enter had to pass exactly `files/item-Z`. Values are median / p95 in milliseconds after three warmups and 31 interleaved samples per executable.
+
+| Operation | First working page | Partial sort (`db8de7a`) | Bounded page (`79b781e`) | Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| Tab to eighth filename | 9.154 / 9.445 | 8.695 / 9.297 | 8.211 / 8.559 | 198.588 / 202.292 |
+| Next letter to visible edit | 0.200 / 0.232 | 0.200 / 0.222 | 0.020 / 0.030 | — |
+
+Bash used `show-all-if-ambiguous on` with paging and the query prompt disabled so a single Tab displayed filenames. Readline printed the entire list. Its argument was verified after the list completed. Tonari's final first page scans matching directory entries once and retains up to eight rows plus a possible exact directory. Taking the next key no longer drops thousands of owned pathnames. The full picker still regenerates candidates, including Bash callbacks with the list-specific `COMP_TYPE`. The three macOS executables occupy 2,627,344, 2,643,872 and 2,643,856 bytes respectively. Their `__text` sections occupy 2,343,112, 2,348,536 and 2,348,468 bytes. The final executable links libSystem and libiconv.
+
+`python3 tools/bench_picker.py --first-page --files 20000 --runs 31 --bash /path/to/bash53 /path/to/partial-sort /path/to/final`
+
+2万件の番号付きファイルと共通部分を伸ばさないための1件を用意し、Tab で8件目の名前が出るまでと、続けて打った `Z` が入力行に出るまでを測った。最初の試作は全件を保持し、8件だけ並べ替える版でも次のキーを受け取った後に全件を解放していた。最終版は通常のファイル補完で先頭ページだけを保持する。Enter で渡った引数も各回で確認した。Bash は全一覧を出力する設定で測った。
+
+<a id="inline-completion"></a>
+
+## 2026-11-30 · Typing before Tab / Tab 前の補完候補
+
+Apple M1, macOS 27.2.1, Rust 1.96.1 host release, warm local filesystem. A fresh PTY types a prefix, waits for the exact dim suffix, types one more matching character, then presses Right and verifies the resulting arguments. Three warmups preceded 31 interleaved samples per executable. Values are median / p95 milliseconds. Fish 4.8.0 was the interaction reference for the empty-history cases. GNU Bash 5.3.20 leaves the input unchanged until an editing key such as Tab is pressed.
+
+| Input | First visible suffix, initial → final | Next character to updated suffix, initial → final |
+|---|---|---|
+| `cd Pr` | 0.151 / 0.167 → 0.161 / 0.174 | 0.096 / 0.107 → 0.027 / 0.032 |
+| `qra` (executable in PATH) | 0.162 / 0.182 → 0.170 / 0.189 | 0.106 / 0.123 → 0.027 / 0.029 |
+| `cat files/it` (20,000 files) | 9.255 / 9.405 → 7.502 / 7.749 | 8.990 / 9.170 → 0.032 / 0.046 |
+| `cat files/ta` (newest history operand deleted, previous one exists) | 7.230 / 8.608 → 0.177 / 0.200 | 0.015 / 0.017 → 0.039 / 0.044 |
+
+The first three rows compare the first working version at `27d117b` with `640ebf0`. Select one eligible directory entry without copying the full population, and reuse the remaining displayed suffix when the user types along it. In the fourth row, the first context-aware version at `5fa2188` scanned the directory after rejecting the newest history match. The final version found the older usable history row directly. In a separate 21-sample macOS test, typing another character during an injected 100 ms directory stat took 1.473 / 1.531 ms to echo, and Right subsequently left the new draft intact. Host-release sizes were 2,561,152 bytes before the feature, 2,577,696 bytes at `27d117b` and 2,627,344 bytes at `640ebf0`. The final binary links libSystem and libiconv.
+
+```sh
+python3 tools/bench_inline_completion.py --runs 31 --files 20000 /path/to/27d117b /path/to/640ebf0
+python3 tools/bench_inline_completion.py --saved --runs 31 --files 20000 /path/to/5fa2188 /path/to/640ebf0
+python3 tools/bench_inline_completion.py --slow-stat --runs 21 /path/to/640ebf0
+```
+
+2万ファイルの中で候補に沿ってもう1文字打つ場合、実機での再描画の中央値は 8.990 ms から 0.032 ms に下がった。履歴中の最新のファイルを削除した場合は、同じ接頭辞の古い有効な履歴を先に探すことで、ディレクトリの全件走査を省けた。いずれも確定後の引数まで照合した。ファイル情報の取得を遅延させる別試験では、調査中に打ち足した文字が表示され、古い候補が確定されないことも確認した。
+
+<a id="picker-order"></a>
+
+## 2026-11-30 · Ranking the visible completion list / 補完候補の表示順
+
+Apple M1, macOS 27.2.1, Rust 1.96.1 host release, warm local filesystem. Each cell gives median / p95 milliseconds from a real PTY keystroke to the expected candidate row or no-match message. Three warmups and 31 samples per executable, interleaved, with builds and the test suite finished. The fixture opens 20,000 files, narrows to `files/item-19999-report`, then checks the argument written by the accepted command. Bash 5.3.20 supplies the reference for Tab insertion and Alt-? listing. The typed picker filter and its selection preview are Tonari editor features.
+
+| Operation | Original list (`d2e8270`) | First ranked prototype | Ranked list with preview (`e9a2a7c`) |
+|---|---:|---:|---:|
+| Second Tab to first file page | 8.393 / 8.566 | 8.388 / 8.598 | 8.427 / 8.868 |
+| Type `item`, all names match | 0.027 / 0.039 | 2.198 / 2.346 | 0.030 / 0.042 |
+| Append `-19999`, one name matches | 1.714 / 1.810 | 2.129 / 2.225 | 1.682 / 1.901 |
+| Extend the unique match with `-report` | 0.023 / 0.026 | 2.076 / 2.210 | 0.034 / 0.040 |
+| Append another character after a miss | 0.013 / 0.018 | 2.259 / 2.351 | 0.014 / 0.029 |
+
+The first ranked prototype scanned and stably sorted matches on every filter edit. The final implementation groups matches by quality as it scans. When a longer basename prefix is already verified for every file, it can display the existing order immediately. Extending a completed query visits only its previous matches in generator order. Backspacing to a broader query can revisit the full list. Reproduce with `python3 tools/bench_picker.py --files 20000 --runs 31 /path/to/before /path/to/after`. The original and final macOS host executables both occupy 2,561,152 bytes. Machine code grew by 6,876 bytes. Both link libSystem and libiconv.
+
+2万ファイルからの選択を端末への入力から表示まで計測した。全件が前方一致する場合は生成時に確認した共通部分を利用する。入力を足して候補がさらに絞られる場合は前回の一致分を使い、0件になった後の追加入力で全件を再検索しない。古い版は `cat` で部分一致の別のコマンドを選ぶため、元の版の速度は表示順も正しい版との単純な優劣を表さない。
+
+<a id="tonari-interactive-rc"></a>
+
+## 2026-11-30 · Interactive rc startup / 対話用 rc の起動時間
+
+Apple M1, macOS 27.2.1, Rust 1.96.1 host release, warm local filesystem. Times below are median / p95 milliseconds from exec to the first verified PTY prompt. The default-path file either did not exist or exported the user's Bash lookup path before setting the prompt marker. GNU Bash 5.3.20 sourced the same file explicitly from its Bash rc. Five warm-ups per shell preceded each rotating series.
+
+| Default config | First implementation (`518073d`, 61 samples) | GNU Bash |
+|---|---:|---:|
+| Missing | 3.139 / 3.617 | 7.834 / 8.692 |
+| Present, exports PATH | 3.166 / 3.468 | 7.904 / 8.273 |
+
+Two trials removed the intermediate directory copy by joining the complete suffix to a borrowed base. One used two join sites, the other a single site. With the rc present, the single-site trial measured 3.239 vs 3.287 ms for the original in 151 samples. Reversing the binary order gave 3.297 vs 3.240 ms. The two-site trial also changed rank with order (3.287 vs 3.336, then 3.298 vs 3.253 ms). All host executables were 2,561,152 bytes. Both trials added machine code (+340 and +352 bytes, respectively). We kept the original implementation.
+
+```sh
+python3 tools/bench_login.py target/release/tonari --bash /path/to/bash-5.3.20 --tonari-rc --runs 61
+```
+
+専用 rc で PATH を設定した場合、最初のプロンプトまでの中央値は Tonari で 3.166 ms、同じファイルを明示的に読み込む GNU Bash で 7.904 ms だった。中間パスのコピーを省く2案は実行順を逆にすると優劣が入れ替わった。速度差を再現できず機械語も増えたため、最初の実装を採用した。
+
 <a id="completion-display-correction"></a>
 
 ## 2026-11-30 · Completion lists and command correction / 補完一覧とコマンド名訂正

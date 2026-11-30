@@ -2,6 +2,41 @@ use super::{
     Action, EditorState, Input, Session, char_offset, next, previous, word_end, word_start,
 };
 
+// Arrows move between logical lines of a pasted draft before recalling history.
+pub(super) fn vertical_cursor(text: &str, cursor: usize, up: bool) -> Option<usize> {
+    use unicode_width::UnicodeWidthStr;
+    let line = text[..cursor].rfind('\n').map_or(0, |i| i + 1);
+    let width = |s: &str| {
+        if s.starts_with(char::is_control) {
+            2
+        } else {
+            s.width()
+        }
+    };
+    let col: usize = text[line..cursor].graphemes(true).map(width).sum();
+    let (start, end) = if up {
+        let end = line.checked_sub(1)?;
+        (text[..end].rfind('\n').map_or(0, |i| i + 1), end)
+    } else {
+        let start = cursor + text[cursor..].find('\n')? + 1;
+        (
+            start,
+            text[start..].find('\n').map_or(text.len(), |i| start + i),
+        )
+    };
+    let mut point = start;
+    let mut cells = 0;
+    use unicode_segmentation::UnicodeSegmentation;
+    for grapheme in text[start..end].graphemes(true) {
+        cells += width(grapheme);
+        if cells > col {
+            break;
+        }
+        point += grapheme.len();
+    }
+    Some(point)
+}
+
 pub(super) fn edit_and_execute(
     session: &mut Session,
     mut text: String,
@@ -114,9 +149,10 @@ impl EditorState {
             return;
         }
         history.ensure(session, view, false, &|| false);
-        if let Some(suffix) = history.suggestion(session.history.as_deref(), text, true, || true) {
-            self.undo.insert(text, cursor, suffix);
-        } else if let Some(suffix) = history.older_suggestion(session, view, text, &|| false) {
+        if let Some(suffix) = self
+            .history_check
+            .select(history, session, view, text, &|| false)
+        {
             self.undo.insert(text, cursor, suffix);
         }
     }

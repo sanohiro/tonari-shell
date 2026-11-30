@@ -12,6 +12,7 @@ pub(super) struct Recall {
 struct Matches {
     // Source indices, newest first. Inspect each skipped history row at most once.
     rows: Vec<usize>,
+    seen: foldhash::HashSet<String>,
     position: usize,
     exhausted: bool,
 }
@@ -112,7 +113,12 @@ impl Recall {
                         let start = matches.rows.last().copied().unwrap_or(end);
                         for (i, line) in lines[..start].iter().enumerate().rev() {
                             if line.starts_with(prefix)
-                                && matches.rows.last().is_none_or(|&last| lines[last] != *line)
+                                && if anchor {
+                                    matches.rows.last().is_none_or(|&last| lines[last] != *line)
+                                } else {
+                                    !matches.seen.contains(line)
+                                        && matches.seen.insert(line.clone())
+                                }
                             {
                                 matches.rows.push(i);
                                 if matches.rows.len() == target {
@@ -149,6 +155,88 @@ impl Recall {
                 text.clone_from(&self.draft);
                 *cursor = self.cursor;
             }
+        }
+    }
+}
+
+pub(super) struct Tokens {
+    start: usize,
+    original_point: usize,
+    position: usize,
+    older_rows: usize,
+    words: Vec<std::rc::Rc<str>>,
+    seen: foldhash::HashSet<std::rc::Rc<str>>,
+}
+
+impl Tokens {
+    pub(super) fn at(text: &str, cursor: usize, rows: usize) -> Option<Self> {
+        let range = crate::complete::token_at_cursor(text, cursor)?;
+        let start = range.start;
+        let word = std::rc::Rc::<str>::from(&text[range]);
+        let mut seen = foldhash::HashSet::default();
+        seen.insert(word.clone());
+        Some(Self {
+            start,
+            original_point: cursor,
+            position: 0,
+            older_rows: rows,
+            words: vec![word],
+            seen,
+        })
+    }
+
+    pub(super) fn navigate(
+        &mut self,
+        older: bool,
+        session: &crate::Session,
+        text: &mut String,
+        cursor: &mut usize,
+        undo: &mut super::Undo,
+    ) {
+        let next = if older {
+            self.position + 1
+        } else {
+            self.position.saturating_sub(1)
+        };
+        if next == self.position {
+            return;
+        }
+        if next == self.words.len() {
+            let query = self.words[0].clone();
+            let matches = super::picker::query_matcher(
+                &query,
+                !query.chars().any(char::is_uppercase),
+                session.character_locale(),
+            );
+            while self.older_rows > 0 {
+                self.older_rows -= 1;
+                let line = &session.history_lines()[self.older_rows];
+                if (query.is_empty() || matches(line))
+                    && let Some(spans) = crate::parser::recall_tokens(line)
+                {
+                    for (start, end) in spans.into_iter().rev() {
+                        let word = &line[start..end];
+                        if matches(word) && !self.seen.contains(word) {
+                            let word = std::rc::Rc::<str>::from(word);
+                            self.seen.insert(word.clone());
+                            self.words.push(word);
+                        }
+                    }
+                    if next < self.words.len() {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(word) = self.words.get(next) {
+            let end = self.start + self.words[self.position].len();
+            undo.replace(text, self.start..end, word, *cursor);
+            self.position = next;
+            *cursor = if next == 0 {
+                self.original_point
+            } else {
+                self.start + word.len()
+            };
         }
     }
 }

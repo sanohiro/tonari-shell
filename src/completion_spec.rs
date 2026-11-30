@@ -207,6 +207,58 @@ impl WordList {
         .filter(move |word| word.starts_with(prefix))
     }
 
+    // Read immutable words without building an index, expanding shell code or
+    // keeping the editor busy when a new key arrives.
+    pub(crate) fn inline_first(
+        &self,
+        prefix: &str,
+        ifs: &str,
+        keep_order: bool,
+        waiting: &impl Fn() -> bool,
+    ) -> Result<Option<String>, ()> {
+        // A single field can exceed the entire interactive budget before the
+        // iterator yields it. Explicit Tab can still handle arbitrary lists.
+        if self.source.len() > 256 * 1024 {
+            return Err(());
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(4);
+        let mut best = None;
+        // For long lists, search a selective literal directly. Keep checking the
+        // time budget per field when the generator must visit every field.
+        let query = if self.search_field_starts(prefix, ifs) {
+            prefix
+        } else {
+            ""
+        };
+        for (i, word) in self.ordered_matches(query, ifs).enumerate() {
+            if i.is_multiple_of(128) && (waiting() || std::time::Instant::now() >= deadline) {
+                return Err(());
+            }
+            if !word.starts_with(prefix) {
+                continue;
+            }
+            if word.len() > 4096 {
+                return Err(());
+            }
+            if !word.chars().any(char::is_control) {
+                if keep_order || word == prefix {
+                    return Ok(Some(word.to_owned()));
+                }
+                if best.is_none_or(|old| word < old) {
+                    best = Some(word);
+                }
+            }
+        }
+        Ok(best.map(str::to_owned))
+    }
+
+    fn search_field_starts(&self, prefix: &str, ifs: &str) -> bool {
+        ifs == crate::word::DEFAULT_IFS
+            && prefix.len() >= 4
+            && self.source.len() >= 8192
+            && !prefix.bytes().any(|b| matches!(b, b' ' | b'\t' | b'\n'))
+    }
+
     // Search selective prefixes directly in declaration order. A hit is a
     // candidate only at a field boundary. A separator-free needle cannot
     // overlap a valid match in the following field.
@@ -216,11 +268,9 @@ impl WordList {
         ifs: &'a str,
     ) -> impl Iterator<Item = &'a str> {
         let separator = |b| matches!(b, b' ' | b'\t' | b'\n');
-        let mut hits = (ifs == crate::word::DEFAULT_IFS
-            && prefix.len() >= 4
-            && self.source.len() >= 8192
-            && !prefix.bytes().any(separator))
-        .then(|| memchr::memmem::find_iter(self.source.as_bytes(), prefix.as_bytes()));
+        let mut hits = self
+            .search_field_starts(prefix, ifs)
+            .then(|| memchr::memmem::find_iter(self.source.as_bytes(), prefix.as_bytes()));
         let mut fields = self.literal_matches(prefix, ifs);
         std::iter::from_fn(move || {
             let Some(hits) = &mut hits else {
@@ -507,6 +557,7 @@ impl Spec {
             _ => return None,
         };
         Some(Generated {
+            deferred_files: Vec::new(),
             origins: None,
             literal_slashes: if matches!(source, complete::Source::LiteralWords { .. }) {
                 complete::LiteralSlashes::All
@@ -515,6 +566,7 @@ impl Spec {
             },
             unmarked: Vec::new(),
             source,
+            nosort: self.options.contains(CompOption::Nosort),
             noquote: self.options.contains(CompOption::Noquote),
             nospace: self.options.contains(CompOption::Nospace),
             filenames_fallback: self.options.contains(CompOption::Default)
@@ -632,7 +684,8 @@ impl Spec {
                 CompAction::Signal => words.extend(complete::signal_names(prefix)),
                 CompAction::Hostname => words.extend(complete::host_names(prefix, session)),
                 CompAction::Command => {
-                    let (names, directory) = complete::command_names(prefix, session, true);
+                    let (names, directory) =
+                        complete::command_names(prefix, session, true, Default::default());
                     if let Some(map) = origins.as_deref_mut() {
                         for name in &names {
                             let kind = if directory && name == prefix {
@@ -1176,6 +1229,7 @@ pub fn run(name: &str, args: &[String], last: u8, session: &mut Session) -> u8 {
 }
 
 pub struct Generated {
+    pub(crate) deferred_files: Vec<usize>,
     pub(crate) origins: Option<complete::Origins>,
     pub unmarked: Vec<usize>,
     pub(crate) literal_slashes: complete::LiteralSlashes,
@@ -1184,9 +1238,59 @@ pub struct Generated {
     pub filenames_fallback: bool,
     pub noquote: bool,
     pub nospace: bool,
+    pub nosort: bool,
 }
 
 impl Registry {
+    pub(crate) fn inline_generator(
+        &self,
+        command: Option<&str>,
+        prefix: &str,
+        session: &Session,
+    ) -> Result<Option<Generated>, ()> {
+        if self.specs.is_empty() {
+            return Ok(None);
+        }
+        let mut entry = self.lookup(command, prefix);
+        if entry.is_none()
+            && session.shopt.progcomp_alias
+            && let Some(mut name) = command
+        {
+            let mut seen = BTreeSet::new();
+            while let Some(alias) = session.aliases.get(name) {
+                if seen.len() >= 32 || !seen.insert(name) {
+                    return Err(());
+                }
+                name = alias.split_whitespace().next().ok_or(())?;
+                if !name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "/._-+".contains(c))
+                {
+                    return Err(());
+                }
+                entry = self.lookup(Some(name), prefix);
+                if entry.is_some() {
+                    break;
+                }
+            }
+        }
+        let Some((_, spec)) = entry else {
+            return Ok(None);
+        };
+        if let Some(native) = spec.native_generator() {
+            return Ok(Some(native));
+        }
+        // An opaque tool callback owns its argument position. Only explicit
+        // fallback permits a speculative ordinary path if it has not run.
+        if spec.options.contains(CompOption::Default)
+            || spec.options.contains(CompOption::Bashdefault)
+        {
+            Ok(None)
+        } else {
+            Err(())
+        }
+    }
+
     pub(crate) fn configured(
         &self,
         command: Option<&str>,
@@ -1365,6 +1469,7 @@ fn generate_for_tab(
             return None;
         }
         return Some(Generated {
+            deferred_files: Vec::new(),
             origins: None,
             source: complete::Source::Files,
             unmarked: Vec::new(),
@@ -1373,6 +1478,7 @@ fn generate_for_tab(
             filenames_fallback: false,
             noquote: false,
             nospace: false,
+            nosort: spec.options.contains(CompOption::Nosort),
         });
     }
     if spec.options.contains(CompOption::Nosort) {
@@ -1393,9 +1499,11 @@ fn generate_for_tab(
     }
     let mut unmarked = Vec::new();
     let mut literal_slashes = Vec::new();
+    let mut deferred_files = Vec::new();
     // On the first Tab, adding a slash can extend the common prefix only
     // when the shortest candidate is the parent of every other candidate.
-    let directory_prefix = if filenames && !list && words.len() > 1 {
+    let mark_all = list && context.is_none_or(|ctx| ctx.list);
+    let directory_prefix = if filenames && !mark_all && words.len() > 1 {
         let (index, shortest) = words.iter().enumerate().min_by_key(|(_, w)| w.len())?;
         (!shortest.ends_with('/')
             && words.iter().all(|w| {
@@ -1407,8 +1515,24 @@ fn generate_for_tab(
     } else {
         None
     };
-    let check_files = filenames && (list || words.len() == 1);
-    if check_files || directory_prefix.is_some() || !extra_directories.is_empty() {
+    let check_files = filenames && (mark_all || words.len() == 1);
+    let preview = filenames && list && !mark_all && words.len() > 1;
+    // A directory slash can change the spelling displayed even in monochrome.
+    // Resolve the first page and any candidate the picker could move ahead of it.
+    let preview_word = if preview && !spec.options.contains(CompOption::Nosort) {
+        let common = complete::shared_prefix(words.first()?, words.last()?);
+        let typed = if common.is_empty() {
+            complete::dequote(prefix)
+        } else {
+            common.into()
+        };
+        Some(typed.trim_end_matches('/').to_owned())
+    } else {
+        None
+    };
+    let fold = (preview_word.is_some() && session.bindings.ignore_case)
+        .then(|| session.character_locale());
+    if check_files || preview || directory_prefix.is_some() || !extra_directories.is_empty() {
         for (index, word) in words.iter_mut().enumerate() {
             if extra_directories.contains(word) {
                 if session.bindings.unmarked_dirs {
@@ -1416,35 +1540,31 @@ fn generate_for_tab(
                 }
                 continue;
             }
-            if !check_files && Some(index) != directory_prefix {
-                if word.ends_with('/') {
+            let on_page = preview
+                && (index < complete::PREVIEW_ROWS
+                    || preview_word.as_ref().is_some_and(|typed| {
+                        let name = word.trim_end_matches('/');
+                        name == typed
+                            || fold.is_some_and(|locale| {
+                                crate::pattern::folded_prefix(name, typed, locale)
+                                    == Some(name.len())
+                            })
+                    }));
+            if !check_files && !on_page && Some(index) != directory_prefix {
+                if preview {
+                    deferred_files.push(index);
+                } else if word.ends_with('/') {
                     literal_slashes.push(index);
                 }
                 continue;
             }
-            let directory = word
-                .strip_prefix("~/")
-                .and_then(|rest| session.tilde_path(rest));
-            let is_directory = directory
-                .as_deref()
-                .unwrap_or_else(|| Path::new(word))
-                .is_dir();
-            if word.ends_with('/') {
-                if !is_directory {
-                    literal_slashes.push(index);
-                }
-            } else if is_directory {
-                if session.bindings.unmarked_dirs {
-                    unmarked.push(index);
-                } else {
-                    word.push('/');
-                }
-            }
+            mark_filename(session, word, index, &mut unmarked, &mut literal_slashes);
         }
     }
     let nospace =
         spec.options.contains(CompOption::Nospace) || words.len() == 1 && !unmarked.is_empty();
     Some(Generated {
+        deferred_files,
         origins: Some(if spec.options.contains(CompOption::Filenames) {
             complete::Origins::Uniform(complete::Origin::Path)
         } else if types.is_empty() {
@@ -1459,6 +1579,7 @@ fn generate_for_tab(
             complete::LiteralSlashes::All
         },
         source: complete::Source::Words(words),
+        nosort: spec.options.contains(CompOption::Nosort),
         fallback: false,
         filenames_fallback: false,
         // Bash callbacks may supply shell syntax, including their own trailing separator.
@@ -1468,9 +1589,37 @@ fn generate_for_tab(
     })
 }
 
+pub(crate) fn mark_filename(
+    session: &Session,
+    word: &mut String,
+    index: usize,
+    unmarked: &mut Vec<usize>,
+    literal_slashes: &mut Vec<usize>,
+) {
+    let directory = word
+        .strip_prefix("~/")
+        .and_then(|rest| session.tilde_path(rest));
+    let is_directory = directory
+        .as_deref()
+        .unwrap_or_else(|| Path::new(word))
+        .is_dir();
+    if word.ends_with('/') {
+        if !is_directory {
+            literal_slashes.push(index);
+        }
+    } else if is_directory {
+        if session.bindings.unmarked_dirs {
+            unmarked.push(index);
+        } else {
+            word.push('/');
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use complete::Tab::{Insert, List};
 
     fn invoke(session: &mut Session, name: &str, args: &[&str]) -> (u8, String) {
         let args = args
@@ -1506,23 +1655,23 @@ mod tests {
         invoke(&mut session, "complete", &["-W", words, "demo"]);
         session.assign("IFS", "😀");
         let line = "demo se";
-        let first = complete::at(line, line.len(), &mut session, (false, 9), false, 0).unwrap();
+        let first = complete::at(line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
         assert_eq!(first.replacement, "sea");
         assert!(first.choices.is_empty());
-        let list = complete::at(line, line.len(), &mut session, (true, 9), false, 0).unwrap();
+        let list = complete::at(line, line.len(), &mut session, (List, 9), false, 0).unwrap();
         assert_eq!(list.choices, ["sea", "seat"]);
         invoke(&mut session, "compopt", &["-o", "nosort", "demo"]);
-        let list = complete::at(line, line.len(), &mut session, (true, 9), false, 0).unwrap();
+        let list = complete::at(line, line.len(), &mut session, (List, 9), false, 0).unwrap();
         assert_eq!(list.choices, ["seat", "sea"]);
         invoke(&mut session, "compopt", &["+o", "nosort", "demo"]);
         session.assign("IFS", "");
-        let list = complete::at(line, line.len(), &mut session, (true, 9), false, 0).unwrap();
+        let list = complete::at(line, line.len(), &mut session, (List, 9), false, 0).unwrap();
         assert_eq!(list.choices, [words]);
         session.assign("IFS", " ");
         invoke(&mut session, "complete", &["-W", "same same", "demo"]);
         let line = "demo sa";
         assert_eq!(
-            complete::at(line, line.len(), &mut session, (false, 9), false, 0)
+            complete::at(line, line.len(), &mut session, (Insert, 9), false, 0)
                 .unwrap()
                 .replacement,
             "same "
@@ -1542,12 +1691,12 @@ mod tests {
             &["-W", "'two words' test", "demo"],
         );
         let line = "printf x | demo tw";
-        let c = complete::at(line, line.len(), &mut session, (false, 9), false, 0).unwrap();
+        let c = complete::at(line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
         assert_eq!(&line[c.start..], "tw");
         assert_eq!(c.replacement, "two\\ words ");
         invoke(&mut session, "compopt", &["-o", "nospace", "demo"]);
         assert_eq!(
-            complete::at(line, line.len(), &mut session, (false, 9), false, 0)
+            complete::at(line, line.len(), &mut session, (Insert, 9), false, 0)
                 .unwrap()
                 .replacement,
             "two\\ words"
@@ -1575,7 +1724,7 @@ mod tests {
         invoke(&mut session, "complete", &["-F", "choose", "demo"]);
         let line = "demo α be later";
         let cursor = line.find(" later").unwrap();
-        let result = complete::at(line, cursor, &mut session, (true, 9), false, 0).unwrap();
+        let result = complete::at(line, cursor, &mut session, (List, 9), false, 0).unwrap();
         assert_eq!(result.choices, ["demo:α:be:α:later:2:9"]);
         assert!(!result.replacement.ends_with(' '));
         assert_eq!(session.get("COMP_LINE").as_deref(), Some("saved"));
@@ -1596,7 +1745,7 @@ mod tests {
                 "complete",
                 &["-o", "nosort", "-F", "choose", "demo"],
             );
-            let result = complete::at("demo ", 5, &mut session, (true, 9), false, 0).unwrap();
+            let result = complete::at("demo ", 5, &mut session, (List, 9), false, 0).unwrap();
             assert_eq!(result.choices, ["zeta", "alpha", "amber"]);
             assert_eq!(session.array_values("COMPREPLY"), ["saved"]);
         }
@@ -1615,7 +1764,7 @@ mod tests {
         invoke(&mut session, "complete", &["-D", "-F", "load"]);
         let line = "demo sta";
         let completion =
-            complete::at(line, line.len(), &mut session, (false, 9), false, 0).unwrap();
+            complete::at(line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
         assert_eq!(completion.replacement, "start ");
         session.shopt.progcomp = false;
         assert!(for_tab(&mut session, Some("demo"), "sta", None, true, 0).is_none());

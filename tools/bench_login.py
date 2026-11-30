@@ -30,6 +30,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prompt", action="store_true", help="also time exec to the first login PTY prompt")
     mode.add_argument("--rcfile", type=Path, help="only time interactive startup with this .bashrc")
+    mode.add_argument("--tonari-rc", action="store_true", help="time the first prompt with a missing and a configured Tonari rc")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
@@ -53,6 +54,20 @@ def main():
 
         tty_env = dict(env, TERM="xterm-256color")
         marker = "\nPS1='tonari-login-ready$ '\n"
+        if args.tonari_rc:
+            config = home / ".config/tonari/rc"
+            # Bash needs an explicit source to perform the equivalent work.
+            bash_source = ('case "$BASH_VERSION" in *-tonari) ;; *) '
+                           '[ ! -r "$HOME/.config/tonari/rc" ] || . "$HOME/.config/tonari/rc";; esac\n')
+            (home / ".bashrc").write_text(marker + bash_source)
+            print("exec to prompt with missing Tonari rc")
+            measure_prompt(shells, ["-i"], tty_env, args.runs)
+            (home / ".bashrc").write_text(bash_source)
+            config.parent.mkdir(parents=True)
+            config.write_text('export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"\n' + marker)
+            print("exec to prompt after applying the Tonari rc PATH")
+            measure_prompt(shells, ["-i"], tty_env, args.runs)
+            return
         if args.rcfile:
             shutil.copyfile(args.rcfile, home / ".bashrc")
             with (home / ".bashrc").open("a") as rc:

@@ -777,14 +777,18 @@ impl Session {
         }
     }
 
-    fn visible_names(&self, prefix: &str, listing: NameList) -> Vec<&str> {
+    fn visible_inherited_names<'a, 'p>(
+        &'a self,
+        prefix: &'p str,
+        listing: NameList,
+    ) -> impl Iterator<Item = &'a str> + use<'a, 'p> {
         let base = self.inherited_variable_names();
         let start = base.partition_point(|key| key.as_str() < prefix);
-        let mut names: Vec<_> = base[start..]
+        base[start..]
             .iter()
-            .take_while(|key| key.starts_with(prefix))
+            .take_while(move |key| key.starts_with(prefix))
             .map(String::as_str)
-            .filter(|key| {
+            .filter(move |key| {
                 !(self.variables.contains_key(*key)
                     || *key == "FUNCNAME"
                         && (self.funcname_unset
@@ -796,15 +800,43 @@ impl Session {
                         && listing != NameList::Declared
                         && self.pipe_status.first.is_none())
             })
-            .collect();
-        for (key, active) in [
-            ("COMP_WORDBREAKS", !self.word_breaks_unset),
-            ("BASH_EXECUTION_STRING", self.execution_string.is_some()),
-        ] {
-            if active && key.starts_with(prefix) && !self.variables.contains_key(key) {
-                names.push(key);
+            .chain(
+                [
+                    ("COMP_WORDBREAKS", !self.word_breaks_unset),
+                    ("BASH_EXECUTION_STRING", self.execution_string.is_some()),
+                ]
+                .into_iter()
+                .filter_map(move |(key, active)| {
+                    (active && key.starts_with(prefix) && !self.variables.contains_key(key))
+                        .then_some(key)
+                }),
+            )
+    }
+
+    pub(crate) fn first_variable_hint(
+        &self,
+        prefix: &str,
+        waiting: &impl Fn() -> bool,
+    ) -> Option<String> {
+        let listing = NameList::Assigned;
+        let mut best = self.visible_inherited_names(prefix, listing).min();
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(4);
+        for (i, (name, var)) in self.variables.iter().enumerate() {
+            if i.is_multiple_of(128) && (waiting() || std::time::Instant::now() >= until) {
+                return None;
+            }
+            if name.starts_with(prefix)
+                && var.visible_in(listing)
+                && best.is_none_or(|old| name.as_str() < old)
+            {
+                best = Some(name);
             }
         }
+        best.filter(|s| s.len() <= 4096).map(str::to_owned)
+    }
+
+    fn visible_names<'a>(&'a self, prefix: &str, listing: NameList) -> Vec<&'a str> {
+        let mut names: Vec<_> = self.visible_inherited_names(prefix, listing).collect();
         self.variables.append_visible(prefix, listing, &mut names);
         names.sort_unstable();
         names.dedup();
@@ -1118,6 +1150,21 @@ impl Session {
             Some(_) => {}
         }
         self.get(name).map(Cow::Owned)
+    }
+
+    // Listing or previewing a variable must not consume RANDOM, even through
+    // a nameref subscript. Ordinary scalar paths can be borrowed for the stat.
+    pub(crate) fn variable_is_directory(&self, name: &str) -> bool {
+        self.dynamic
+            .passive_lookup(|| {
+                self.scalar_setting(name)
+                    .is_some_and(|value| std::path::Path::new(value.as_ref()).is_dir())
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn passive_lookup<T>(&self, read: impl FnOnce() -> T) -> Option<T> {
+        self.dynamic.passive_lookup(read)
     }
 
     pub(crate) fn arithmetic_get(&self, name: &str) -> Result<Option<String>, &'static str> {

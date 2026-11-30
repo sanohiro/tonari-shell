@@ -210,6 +210,7 @@ impl Screen {
         }
         self.row = caret.row;
         self.column = caret.col;
+        self.end_row = pos.row;
         self.had_hint = !hint.is_empty();
         self.tail = (cursor == text.len() && hint.is_empty()).then_some(caret);
     }

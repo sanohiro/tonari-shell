@@ -31,6 +31,11 @@ def sample(shell, home, kind, filename, matched):
             timings["Open file choices"] = timed(fd, b"\t", b"> files/item-00000")
             timings["Filter, many matches"] = timed(fd, b"item", b"> files/item-00000")
             timings["Filter, late match"] = timed(fd, b"-" + filename, b"> " + matched)
+            timings["Extend a single match"] = timed(fd, b"-report", b"> " + matched)
+            timed(fd, b"Z", b"(no matches)")
+            timings["Extend a miss"] = timed(fd, b"Q", b"(no matches)")
+            os.write(fd, b"\x7f\x7f")
+            read_until(fd, b"> " + matched)
             expected = matched
         else:
             line = b"save --model "
@@ -50,21 +55,51 @@ def sample(shell, home, kind, filename, matched):
     return timings
 
 
+def first_page(shell, home, bash):
+    (home / "selection").unlink(missing_ok=True)
+    line = b"save files/item-"
+    with terminal(shell, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT) as fd:
+        os.write(fd, line)
+        read_until(fd, line, initial=PROMPT)
+        times = {"First Tab to eighth visible filename":
+                 timed(fd, b"\t", b"item-00007-report")}
+        if not bash:
+            times["Type on the command line"] = timed(fd, b"Z", b"Z")
+        else:
+            os.write(fd, b"Z")
+        os.write(fd, b"\r")
+        read_until(fd, b"\x1b[?2004h")
+        if (home / "selection").read_bytes() != b"files/item-Z":
+            raise ValueError("Typing after the first Tab changed the argument")
+        return times
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shell", nargs="+", type=Path)
     parser.add_argument("--runs", type=int, default=31)
     parser.add_argument("--files", type=int, default=20000)
+    parser.add_argument("--first-page", action="store_true", help="measure the first Tab and continued typing")
+    parser.add_argument("--symlinks", action="store_true", help="create symlinks to a regular file for each match")
+    parser.add_argument("--bash", type=Path, help="Readline show-all-if-ambiguous control for --first-page")
     args = parser.parse_args()
     if not 2 <= args.files <= 99999 or args.runs < 1:
         parser.error("use 2..99999 files and a positive number of trials")
+    if args.first_page and args.files < 8:
+        parser.error("--first-page requires at least eight files")
     shells = [p.resolve() for p in args.shell]
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
         directory = home / "files"
         directory.mkdir()
+        target = home / "target"
+        target.touch()
         for i in range(args.files):
-            (directory / f"item-{i:05}-report").touch()
+            entry = directory / f"item-{i:05}-report"
+            if args.symlinks:
+                entry.symlink_to(target)
+            else:
+                entry.touch()
         (home / "rc").write_text(f"PS1='{PROMPT.decode()}'\n"
                                  'save() { if [[ $1 == --model ]]; then shift; fi; printf %s "$1" > selection; }\n')
         journal = home / ".local/state/tonari/history"
@@ -79,19 +114,32 @@ def main():
         }
         filename = f"{args.files - 1:05}".encode()
         matched = b"files/item-" + filename + b"-report"
+        if args.first_page:
+            (directory / "item-zz").touch()
+            journals = {"First page": ""}
+            if args.bash:
+                shells.append(args.bash.resolve())
+            with (home / "rc").open("a") as rc:
+                rc.write('bind "set show-all-if-ambiguous on"; bind "set page-completions off"; '
+                         'bind "set completion-query-items 0"\n')
         for kind, contents in journals.items():
             times = defaultdict(lambda: defaultdict(list))
             for i in range(args.runs + 3):
                 rotated = shells[i % len(shells):] + shells[:i % len(shells)]
                 for shell in rotated:
                     journal.write_text(contents)
-                    observed = sample(shell, home, kind, filename, matched)
+                    if args.first_page:
+                        observed = first_page(shell, home, args.bash and shell == args.bash.resolve())
+                    else:
+                        observed = sample(shell, home, kind, filename, matched)
                     if i >= 3:
                         for key, value in observed.items():
                             times[key][shell].append(value)
             for metric, by_shell in times.items():
                 values = []
                 for shell in shells:
+                    if shell not in by_shell:
+                        continue
                     points = sorted(by_shell[shell])
                     values.append(f"{statistics.median(points):.3f}/{points[math.ceil(.95*len(points))-1]:.3f}")
                 print(metric, *values, sep=" | ", flush=True)

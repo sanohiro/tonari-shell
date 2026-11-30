@@ -6939,6 +6939,56 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
             self.assertEqual((proc.stdout, proc.returncode), (b"1\n", 0))
             self.assertFalse(ends.exists())
 
+    def test_interactive_tonari_rc(self):
+        config = self.cwd / ".config/tonari/rc"
+        config.parent.mkdir(parents=True)
+        config.write_text('order+=:tonari\nexport PATH="$HOME/bin:$PATH"\n')
+        bindir = self.cwd / "bin"
+        bindir.mkdir()
+        (bindir / "bash").symlink_to(TONARI)
+        child = self.cwd / "child"
+        child.write_text('#!/usr/bin/env bash\nprintf "%s/%s" "${BASH_VERSION##*-}" "${order-unset}"\n')
+        child.chmod(0o755)
+        (self.cwd / ".bashrc").write_text("order+=:bashrc\n")
+        (self.cwd / ".bash_profile").write_text('order=login\n. "$HOME/.bashrc"\n')
+        (self.cwd / "custom").write_text("order=custom\n")
+        query = 'printf "%s" "$order"'
+
+        def run(shell, *args, **overrides):
+            proc = subprocess.run([shell, *args], cwd=self.cwd, env=self.env | overrides,
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return proc.stdout
+
+        self.assertEqual(run(TONARI, "-ic", query + '; printf "|"; ./child'), b":bashrc:tonari|tonari/unset")
+        self.assertEqual(run(TONARI, "--login", "-ic", query), b"login:bashrc:tonari")
+        self.assertEqual(run(BASH, "-ic", query), b":bashrc")
+        self.assertEqual(run(BASH, "--login", "-ic", query), b"login:bashrc")
+        for args, expected in ((["-c"], b""), (["--login", "-c"], b"login:bashrc"),
+                               (["--norc", "-ic"], b""), (["--login", "--norc", "-ic"], b"login:bashrc"),
+                               (["--rcfile", "custom", "-ic"], b"custom"), (["--posix", "-ic"], b"")):
+            with self.subTest(args=args):
+                self.assertEqual(run(TONARI, *args, query), expected)
+        self.assertEqual(run(TONARI, child), b"tonari/unset")
+        self.assertEqual(run(TONARI, "-c", query, SSH_CLIENT="test", SHLVL="0"), b":bashrc")
+        sh = self.cwd / "sh"
+        sh.symlink_to(TONARI)
+        self.assertEqual(run(sh, "-ic", query), b"")
+
+        xdg = self.cwd / "custom config"
+        (xdg / "tonari").mkdir(parents=True)
+        (xdg / "tonari/rc").write_text('order+=:xdg\n')
+        for value in ("", "relative", str(xdg), str(self.cwd / "missing")):
+            expected = {str(xdg): b":bashrc:xdg", str(self.cwd / "missing"): b":bashrc"}
+            self.assertEqual(run(TONARI, "-ic", query, XDG_CONFIG_HOME=value),
+                             expected.get(value, b":bashrc:tonari"))
+        (self.cwd / ".bashrc").write_text('XDG_CONFIG_HOME="$HOME/custom config"\n')
+        self.assertEqual(run(TONARI, "-ic", query), b":xdg")
+        (self.cwd / ".bashrc").write_text("exit 31\n")
+        proc = subprocess.run([TONARI, "-ic", query], cwd=self.cwd, env=self.env,
+                              capture_output=True, timeout=5)
+        self.assertEqual((proc.returncode, proc.stdout), (31, b""))
+
     def test_distribution_login_profile(self):
         skel = Path("/etc/skel")
         if not Path("/etc/debian_version").exists() or not all(
@@ -7626,6 +7676,233 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"demo mark-\x1b?")
         self.read_until(fd, b"mark-run  mark-dir  mark-data/")
 
+    def test_down_keeps_visible_variable_paths_when_directory_changes(self):
+        directory = self.cwd / "d"
+        directory.mkdir()
+        for i in range(1, 13):
+            (directory / f"file{i:02}").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"LONG_DIRECTORY=d; pick(){ printf '%s' \"$1\" >selected; }\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        for word, query, expected in [(b"$LONG_DIRECTORY/fi", b"", b"d/file01"),
+                                      (b'"$LONG_DIRECTORY/fi', b"12", b"d/file12")]:
+            os.write(fd, b"pick " + word + b"\t")
+            self.read_until(fd, b"Tab to filter")
+            (directory / "file00").touch()
+            os.write(fd, b"\x1b[B")
+            self.read_until(fd, b"filter>")
+            os.write(fd, query + b"\r\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "selected").read_bytes(), expected)
+
+    def test_token_recall_inside_unfinished_substitutions(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'''peek(){ printf %s "$READLINE_LINE" >snapshot; echo saved''OK; }; bind -x '"\\C-]":peek'; history -s 'echo build/config.toml END'\r''')
+        self.read_until(fd, b"\x1b[?2004h")
+        for line, point in [(b"echo $(echo conf)", 16), (b"echo $(echo conf", 16),
+                            (b"echo conf $(pwd", 9)]:
+            os.write(fd, line + b"\x1b[D" * (len(line) - point) + b"\x1b[1;3A\x1d")
+            self.read_until(fd, b"savedOK\r\n")
+            self.assertEqual((self.cwd / "snapshot").read_bytes(), line.replace(b"conf", b"build/config.toml"))
+            os.write(fd, b"\x03")
+            self.read_until(fd, b"\x1b[?2004h")
+
+        token = br"$'a\'b tail'"
+        os.write(fd, b"history -s " + shlex.quote("echo " + token.decode() + "Z").encode() + b"\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        for tail in (b"", b" $(pwd"):
+            line = b"pick " + token + tail
+            point = line.index(b"b tail") + 1
+            os.write(fd, line + b"\x1b[D" * (len(line) - point) + b"\x1b[1;3A\x1d")
+            self.read_until(fd, b"savedOK\r\n")
+            self.assertEqual((self.cwd / "snapshot").read_bytes(), b"pick " + token + b"Z" + tail)
+            os.write(fd, b"\x03")
+            self.read_until(fd, b"\x1b[?2004h")
+
+    def test_inline_variable_and_registered_fallback_match_tab_boundaries(self):
+        (self.cwd / "d").mkdir()
+        (self.cwd / "file-one").touch()
+        self.env["HISTFILE"] = "/dev/null"
+        for key in (b"\t", b"\x1b[C"):
+            fd = self.terminal_session(editing=True)
+            os.write(fd, b'''pick(){ printf '%s|' "$@" >result; }; ZEBRA_SPECIAL=OK; MY_DIRECTORY=d; complete -o bashdefault -o nospace -W nomatch ordinary; ordinary(){ pick "$@"; }; complete -o default -o nospace -W nomatch tight; tight(){ pick "$@"; }\r''')
+            self.read_until(fd, b"\x1b[?2004h")
+            for word, ghost, expected in [(b"pick $ZEBRA_SPEC", b"IAL", b"OK|X|"),
+                                          (b'pick "${ZEBRA_SPEC', b'IAL}"', b"OK|X|"),
+                                          (b"pick $MY_DIREC", b"TORY", b"d/X|"),
+                                          (b"ordinary file-o", b"ne", b"file-one|X|"),
+                                          (b"tight file-o", b"ne", b"file-oneX|")]:
+                os.write(fd, word)
+                self.read_until(fd, b"\x1b[2m" + ghost + b"\x1b[0m")
+                os.write(fd, key + b"X\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "result").read_bytes(), expected)
+
+    def test_down_selects_displayed_candidate_then_enter_returns_to_edit(self):
+        fd = self.terminal_session(editing=True)
+        def send(packet, marker):
+            os.write(fd, packet)
+            return self.read_until(fd, marker)
+        send(b"pick(){ printf '%s|' \"$@\" >result; }; choices(){ echo \"$COMP_TYPE:$COMP_KEY\" >>calls; "
+             b"if [[ $COMP_TYPE == 9 ]]; then COMPREPLY=(stash status); else COMPREPLY=(other unexpected); fi; }; "
+             b"complete -F choices pick\r", b"\x1b[?2004h")
+        send(b"pick s\t", b"Tab to filter")
+        send(b"\x1b[B", b"> stash")
+        send(b"\x1b[B", b"> status")
+        send(b"\r", PROMPT + b"pick status")
+        self.assertFalse((self.cwd / "result").exists())
+        send(b" X\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"status|X|")
+        self.assertEqual((self.cwd / "calls").read_text(), "9:9\n")
+        for i in range(16):
+            (self.cwd / f"item-{i:02}").touch()
+        send(b"complete -r pick\r", b"\x1b[?2004h")
+        send(b"pick item-\t", b"Tab to filter")
+        send(b"\x1b[B15", b"> item-15")
+        send(b"\r\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"item-15|")
+
+    def test_history_token_search_reuses_arguments_and_restores_point(self):
+        fd = self.terminal_session(editing=True)
+        def enter(packet):
+            os.write(fd, packet + b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+        enter(b"pick(){ printf '%s|' \"$@\" >result; }")
+        enter(b"history -s \"echo 'Build Config.toml' TAIL\"; history -s 'echo local/config.ini TAIL'")
+        up, down = b"\x1b[1;3A", b"\x1b[1;3B"
+        enter(b"pick conf after" + b"\x1b[D" * 7 + up + up)
+        self.assertEqual((self.cwd / "result").read_bytes(), b"Build Config.toml|after|")
+        enter(b"pick conf after" + b"\x1b[D" * 7 + up + down + b"X")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"conXf|after|")
+        enter(b"pick CONF" + up)
+        self.assertEqual((self.cwd / "result").read_bytes(), b"CONF|")
+        # The new session has only the persisted history. Quotes and separators survive.
+        fd = self.terminal_session(editing=True)
+        enter(b"printf '%s' Build" + up + b" >fresh")
+        self.assertEqual((self.cwd / "fresh").read_bytes(), b"Build Config.toml")
+
+    def test_accepted_completion_uses_argument_separator(self):
+        (self.cwd / "unique file").touch()
+        (self.cwd / "folder").mkdir()
+        (self.cwd / "symlink").symlink_to("folder")
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                def enter(packet):
+                    os.write(fd, packet + b"\r")
+                    self.read_until(fd, b"\x1b[?2004h")
+                enter(b"pick(){ printf '%s|' \"$@\" >result; }; alias ppick=pick; "
+                      b"complete -W 'status' word; complete -o nospace -W status tight; "
+                      b"complete -W 'unique/' trail; word(){ pick \"$@\"; }; tight(){ pick \"$@\"; }; trail(){ pick \"$@\"; }")
+                for prefix, ghost, expected in [
+                        (b"word statu", b"s", b"status|X|"),
+                        (b"tight statu", b"s", b"statusX|"),
+                        (b"trail uniq", b"ue/", b"unique/|X|"),
+                        (b'pick "uniq', b'ue file"', b"unique file|X|"),
+                        (b"pick fold", b"er/", b"folder/X|"),
+                        (b"pick syml", b"ink", b"symlinkX|"),
+                        (b"ppic", b"k", b"X|")]:
+                    os.write(fd, prefix)
+                    if shell == TONARI:
+                        self.read_until(fd, b"\x1b[2m" + ghost + b"\x1b[0m")
+                    enter((b"\x1b[C" if shell == TONARI else b"\t") + b"X")
+                    self.assertEqual((self.cwd / "result").read_bytes(), expected)
+
+    def test_first_tab_shows_choices_and_keeps_typing_on_the_command_line(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'pick() { printf "<%s>" "$@" > chosen; }; '
+                     b'words() { echo "$COMP_TYPE" >> calls; COMPREPLY=(stash status); }; '
+                     b'complete -F words pick\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick s\t")
+        frame = self.read_until(fd, b"Tab to filter")
+        self.assertIn(PROMPT + b"pick sta", frame)
+        self.assertIn(b"stash\nstatus", frame.replace(b"\r", b""))
+        self.assertNotIn(b"filter>", frame)
+        os.write(fd, b"t\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"<stat>")
+        self.assertEqual((self.cwd / "calls").read_text().splitlines(), ["9"])
+        os.write(fd, b"pick sta\t")
+        self.read_until(fd, b"Tab to filter")
+        os.write(fd, b"\t")
+        self.read_until(fd, b"filter> ")
+        os.write(fd, b"tus\r\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"<status>")
+        self.assertEqual((self.cwd / "calls").read_text().splitlines(), ["9", "9", "63"])
+
+    def test_first_tab_page_prefers_exact_directory_after_punctuation(self):
+        self.env["NO_COLOR"] = "1"
+        (self.cwd / "alpha").mkdir()
+        for n in range(16):
+            (self.cwd / f"alpha!{n:02d}").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'pick() { printf %s "$1" > chosen; }\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick al\t")
+        frame = self.read_until(fd, b"Tab to filter").replace(b"\r", b"")
+        self.assertIn(b"\nalpha/\nalpha!00\n", frame)
+        self.assertIn(b"\nalpha!06\nTab to filter", frame)
+        self.assertNotIn(b"alpha!07", frame)
+        os.write(fd, b"\t!15\r\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"alpha!15")
+
+    def test_first_tab_in_short_terminal_and_filter_guidance(self):
+        self.env["NO_COLOR"] = "1"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"complete -W 'start stop' pick\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        termios.tcsetwinsize(fd, (4, 17))
+        os.write(fd, b"pick " + b"q" * 36 + b" s\t")
+        self.read_until(fd, b"\nstart")
+        os.write(fd, b"\tZZ")
+        self.read_until(fd, b"(no matches)")
+        os.write(fd, b"\r")
+        self.read_until(fd, b"Esc to return")
+        os.write(fd, b"\x07")
+
+    def test_first_tab_colors_callback_paths_and_empty_macro_dismisses_page(self):
+        self.env["LS_COLORS"] = "di=35:fi=36"
+        (self.cwd / "real").mkdir()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"""words() { COMPREPLY=(ghost/ real); }; complete -o filenames -F words pick; """
+                     rb"""bind '"\C-t":""'""" + b"\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick x\t")
+        frame = self.read_until(fd, b"Tab to filter")
+        self.assertIn(b"\x1b[36mghost/\x1b[0m", frame)
+        self.assertIn(b"\x1b[35mreal/\x1b[0m", frame)
+        os.write(fd, b"\x14\t")
+        self.read_until(fd, b"Tab to filter")
+
+    def test_first_tab_and_picker_agree_on_callback_directory_spelling(self):
+        self.env["NO_COLOR"] = "1"
+        (self.cwd / "real").mkdir()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"""words() { COMPREPLY=(alpha ghost/ real); }; complete -o filenames -F words pick; """
+                     b"""bind 'set completion-ignore-case on'; bind 'set visible-stats off'\r""")
+        self.read_until(fd, b"\x1b[?2004h")
+        for typed, first in [(b"real/", b"real/"), (b"GHOST/", b"ghost/")]:
+            os.write(fd, b"pick " + typed + b"\t")
+            page = self.read_until(fd, b"Tab to filter").replace(b"\r", b"")
+            self.assertIn(b"\n" + first + b"\nalpha\n", page)
+            os.write(fd, b"\t")
+            self.read_until(fd, b"> " + first)
+            os.write(fd, b"\x07\x15")
+
+    def test_disjoint_callback_choices_preserve_the_typed_word(self):
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b'pick() { printf "<%s>" "$@" > chosen; }; '
+                             b'words() { COMPREPLY=(alpha beta); }; complete -F words pick\r')
+                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, b'pick "a z" tail' + b"\x02" * 6 + b"\tX\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "chosen").read_bytes(), b"<a zX><tail>")
+
     def test_picker_filters_selects_and_preserves_the_draft(self):
         for name in ["pick-apple", "pick-red apple🐟", "pick-red pear🐟", "pick-dollar$(bad)"]:
             (self.cwd / name).touch()
@@ -7635,7 +7912,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             return self.read_until(fd, marker)
         send(b"printf '%s' pick-\t\t", b"> pick-apple")
         send(b"ZZZ", b"(no matches)")
-        send(b"\r", b"(no matches)")
+        send(b"\r", b"Backspace to edit, Esc to return")
         send(b"\x7f\x7f\x7f" + "🐟".encode(), "> pick-red apple🐟".encode())
         send(b"\x1b[B", "> pick-red pear🐟".encode())
         send(b"\r", "pick-red\\ pear🐟 ".encode())
@@ -7651,6 +7928,150 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         send(b"dollar\r", b"pick-dollar\\$\\(bad\\) ")
         send(b">literal\r", b"\x1b[?2004h")
         self.assertEqual((self.cwd / "literal").read_text(), "pick-dollar$(bad)")
+
+    def test_picker_exact_prefix_and_substring_order(self):
+        self.env["NO_COLOR"] = "1"
+        bindir = self.cwd / "bin"
+        bindir.mkdir()
+        for name in ["AssetCacheLocatorUtil", "cat", "catalog", "bzcat", "zcat",
+                     *(f"a{i}-cat" for i in range(10))]:
+            path = bindir / name
+            path.touch(mode=0o755)
+        self.env["PATH"] = str(bindir)
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"\t\t")
+        self.read_until(fd, b"filter> ")
+        os.write(fd, b"cat")
+        page = self.read_until(fd, b"  a5-cat*").replace(b"\r", b"")
+        self.assertIn(b"filter> cat\n> cat*\n  catalog*\n  a0-cat*\n  a1-cat*", page)
+        self.assertIn(b"[1/15] cat ", page)
+        os.write(fd, b"\r")
+        self.read_until(fd, PROMPT + b"cat ")
+        os.write(fd, b"\x15complete -o nosort -W 'tomcat catalog cat' pick\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick \t\tcat\r")
+        self.read_until(fd, PROMPT + b"pick tomcat ")
+
+    def test_picker_shows_and_inserts_the_distinguishing_filename(self):
+        parent = "a-shared-directory-with-a-long-parent-name"
+        root = self.cwd / parent
+        root.mkdir()
+        for name in ["a-cat", "cat", "catalog"]:
+            (root / name).touch()
+        fd = self.terminal_session(editing=True)
+        import struct
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 28, 0, 0))
+        line = b"printf %s " + parent.encode() + b"/"
+        os.write(fd, line + b"\t\t")
+        self.read_until(fd, b"/catalog")
+        os.write(fd, b"cat")
+        frame = self.read_until(fd, b"/a-cat").replace(b"\r", b"")
+        self.assertIn(b"/cat \nfilter> cat", frame)
+        self.assertIn(b"/cat\n", frame)
+        self.assertIn(b"/catalog\n", frame)
+        self.assertIn("…".encode(), frame)
+        os.write(fd, b"\r>chosen\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_text(), parent + "/cat")
+
+    def test_picker_clips_both_ends_of_long_names(self):
+        fd = self.terminal_session(editing=True)
+        import struct
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 21, 0, 0))
+        os.write(fd, b"complete -W 'alpha-this-is-the-common-end beta-this-is-the-common-end' pick\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick \t\t")
+        frame = self.read_until(fd, b"  beta")
+        self.assertIn(b"[1/2] alpha", frame)
+        self.assertIn(b"> alpha", frame)
+        self.assertIn(b"-end", frame)
+        os.write(fd, b"\x1b[B")
+        frame = self.read_until(fd, b"> beta")
+        self.assertIn(b"[2/2] beta", frame)
+
+    def test_picker_selected_directory_variable_continues_the_path(self):
+        self.env["NO_COLOR"] = "1"
+        self.env["PICKVAR_DIR"] = self.cwd.as_posix()
+        self.env["PICKVAR_FILE"] = "missing"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b': "${PICKVAR_\t\t')
+        self.read_until(fd, b'PICKVAR_FILE}"')
+        os.write(fd, b"DIR")
+        self.read_until(fd, b'> PICKVAR_DIR}"/')
+        os.write(fd, b"\rchild\x01printf %s \x05 >draft\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "draft").read_text(), ":" + str(self.cwd / "child"))
+
+    def test_picker_ranks_names_without_generated_punctuation(self):
+        self.env.update(NO_COLOR="1", PICK_Cat="one", PICK_cat_more="two")
+        (self.cwd / "cat").mkdir()
+        (self.cwd / "cat-dog").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b": cat\t\t")
+        self.read_until(fd, b"> cat/")
+        os.write(fd, b"\x07\x15bind 'set completion-ignore-case on'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        for tail in [b"", b" tail"]:
+            os.write(fd, b": ${PICK_" + tail + b"\x02" * len(tail) + b"\t\t")
+            self.read_until(fd, b"filter> ")
+            os.write(fd, b"PICK_cat")
+            frame = self.read_until(fd, b"  PICK_cat_more}").replace(b"\r", b"")
+            self.assertIn(b"filter> PICK_cat\n> PICK_Cat}", frame)
+            os.write(fd, b"\x07\x05\x15")
+            self.read_until(fd, PROMPT)
+
+    def test_viewing_variable_completions_preserves_random(self):
+        self.env["NO_COLOR"] = "1"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"RANDOM_A=more; declare -n RANDOM_REF='items[RANDOM]'; "
+                     b"RANDOM=42; expected=$RANDOM; RANDOM=42\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b": $RAND\t\t")
+        self.read_until(fd, b"  RANDOM_REF")
+        os.write(fd, b"\x07\x15: $RAND\x1b?")
+        self.read_until(fd, b"RANDOM_A  RANDOM_REF")
+        os.write(fd, b'\x15[[ $RANDOM == "$expected" ]] && echo yes >same\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "same").read_bytes(), b"yes\n")
+
+    def test_command_tab_preserves_case_and_callable_names(self):
+        (self.cwd / "zzcollision").mkdir()
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"bind 'set completion-ignore-case on'; Zfooalpha(){ :; }; "
+                             b"zfoobeta(){ :; }; zzcollision(){ echo called >collision; }\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, b"zfoo\t\x01printf %s \x05 >folded\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "folded").read_bytes(), b"zfoo")
+                os.write(fd, b"zzcollision\t\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "collision").read_bytes(), b"called\n")
+                (self.cwd / "collision").unlink()
+
+    def test_tab_explicit_dot_directory_entries(self):
+        (self.cwd / ".dot-test").touch()
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"printf %s ./..\t >parent\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "parent").read_bytes(), b"./../")
+                os.write(fd, b"printf %s ./.\t >dot\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "dot").read_bytes(), b"./.")
+
+    def test_possible_completions_lists_a_single_match_without_editing(self):
+        (self.cwd / "lonely-match").touch()
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b": lonely-\x1b?")
+                self.read_until(fd, b"lonely-match")
+                os.write(fd, b"\x01printf %s \x05 >draft\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "draft").read_bytes(), b":lonely-")
 
     def test_large_file_completion_keeps_names_and_byte_order(self):
         folder = self.cwd / "files"
@@ -8016,6 +8437,303 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         # Remove a complete UTF-8 character and insert a replacement at the caret.
         enter(fd, 'echo 猫雪'.encode() + b'\x1b[D\x7f' + '犬'.encode() + b'\x1b[F > unicode')
         self.assertEqual((self.cwd / "unicode").read_text(), "犬雪\n")
+
+    def test_first_tab_page_is_visible_before_a_job_notification(self):
+        fd = self.terminal_session(editing=True)
+        os.mkfifo(self.cwd / "finish-job")
+        os.write(fd, b"set -bm; complete -W 'stash status' pick; cat finish-job >/dev/null &\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick s\t")
+        frame = self.read_until(fd, b"Tab to filter")
+        self.assertNotIn(b"Done", frame)
+        with (self.cwd / "finish-job").open("wb") as wake:
+            wake.write(b"done")
+        frame = self.read_until(fd, b"Tab to filter")
+        self.assertIn(b"Done", frame)
+        os.write(fd, b"\x1b[B")
+        self.read_until(fd, b"> stash")
+
+    def test_inline_noquote_requires_tab_for_shell_syntax(self):
+        (self.cwd / "hello world").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'''HISTIGNORE='*'; pick(){ printf '<%s>' "$@" >out; }\r''')
+        self.read_until(fd, b"\x1b[?2004h")
+        for source in [b"-f", b"-d -o default"]:
+            os.write(fd, b"complete -o noquote " + source + b" pick\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            os.write(fd, b"pick hel")
+            self.read_until(fd, b"pick hel")
+            time.sleep(.1)
+            os.write(fd, b"\x1b[C\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "out").read_bytes(), b"<hel>")
+            os.write(fd, b"pick hel\tX\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "out").read_bytes(), b"<hello><world><X>")
+        (self.cwd / "event@nosuchname").touch()
+        os.write(fd, b"histchars='@^#'; set -H; complete -o noquote -f pick\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick eve")
+        self.read_until(fd, b"pick eve")
+        time.sleep(.1)
+        os.write(fd, b"\x1b[C\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "out").read_bytes(), b"<eve>")
+
+    def test_command_lookup_completes_each_name_operand(self):
+        bindir = self.cwd / "bin"
+        bindir.mkdir()
+        exe = bindir / "zztool"
+        exe.touch(mode=0o755)
+        (self.cwd / "zzwrongfile").touch()
+        self.env["PATH"] = str(bindir)
+        fd = self.terminal_session(editing=True)
+        for option in [b"-v echo", b"-V -- echo"]:
+            os.write(fd, b"command " + option + b" zz")
+            self.read_until(fd, b"\x1b[2mtool\x1b[0m")
+            os.write(fd, b"\t >out\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertIn(str(exe), (self.cwd / "out").read_text())
+
+    def test_completion_keeps_unicode_spaces_in_the_filename(self):
+        names = ["今日　天気", "天井"]
+        for name in names:
+            (self.cwd / name).touch()
+        self.env["HISTFILE"] = "/dev/null"
+        for shell in self.shells_for(5):
+            for select_key in ([b"\t", b"\x1b[C"] if shell == TONARI else [b"\t"]):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, "printf %s 今日　天".encode())
+                if select_key != b"\t":
+                    self.read_until(fd, b"\x1b[2m" + "気".encode())
+                os.write(fd, select_key + b" >actual\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "actual").read_text(), names[0])
+
+    def test_inline_completion_without_history(self):
+        for name in ["Pictures", "Projects", "Photo Archive"]:
+            (self.cwd / name).mkdir()
+        (self.cwd / "Printfile").touch()
+        fd = self.terminal_session(editing=True)
+        def send(packet, marker):
+            os.write(fd, packet)
+            return self.read_until(fd, marker)
+        def hint(packet, suffix):
+            return send(packet, b"\x1b[2m" + suffix + b"\x1b[0m")
+        hint(b"cd Pr", b"ojects/")
+        hint(b"\x7fi", b"ctures/")
+        send(b"\x1b[C\r", b"\x1b[?2004h")
+        send(b"pwd > ../chosen\r", b"\x1b[?2004h")
+        self.assertEqual(Path((self.cwd / "chosen").read_text().strip()).resolve(),
+                         (self.cwd / "Pictures").resolve())
+        send(b"cd ..\r", b"\x1b[?2004h")
+        hint(b"printf %s Pri", b"ntfile")
+        send(b" >bare\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "bare").read_bytes(), b"Pri")
+        hint(b"printf %s ./Pho", b"to\\ Archive/")
+        send(b"\x1bf >path\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "path").read_bytes(), b"./Photo Archive/")
+
+    def test_inline_completion_commands_and_literal_arguments(self):
+        bindir = self.cwd / "bin"
+        bindir.mkdir()
+        self.env["PATH"] = str(bindir)
+        (bindir / "qraft-aaa").touch()
+        for name in ["qraft-beta", "qraft-alpha"]:
+            (bindir / name).touch(mode=0o755)
+        (self.cwd / "proof $(bad) 'quoted'").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"qraf")
+        self.read_until(fd, b"\x1b[2mt-alpha\x1b[0m")
+        os.write(fd, b'\x15probe(){ printf %s "$1" >result; }; '
+                     b"cb(){ echo called >callback; COMPREPLY=(choice); }; complete -o default -F cb probe\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"probe proo")
+        self.read_until(fd, b"\x1b[2mf")
+        os.write(fd, b"\x1b[C\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_text(), "proof $(bad) 'quoted'")
+        self.assertFalse((self.cwd / "callback").exists())
+
+    def test_inline_completion_honors_callback_candidate_ownership(self):
+        (self.cwd / "status.txt").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"pick(){ printf %s \"$1\" >result; }; "
+                     b"choices(){ echo ran >>calls; COMPREPLY=(status); }; complete -F choices pick\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick sta")
+        self.read_until(fd, b"pick sta")
+        time.sleep(.1)
+        os.write(fd, b"\x1b[C\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_text(), "sta")
+        self.assertFalse((self.cwd / "calls").exists())
+        os.write(fd, b"pick sta\t\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_text(), "status")
+        self.assertEqual((self.cwd / "calls").read_text(), "ran\n")
+
+    def test_inline_completion_yields_to_history_and_read_input(self):
+        (self.cwd / "Projects").mkdir()
+        fd = self.terminal_session(editing=True)
+        (self.cwd / "Private").mkdir()
+        os.write(fd, b"history -s 'cd Private'; history -s 'proof-private'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"cd Pr")
+        self.read_until(fd, b"\x1b[2mivate\x1b[0m")
+        os.write(fd, b'\x15read -e -i proof -p INPUT: answer; printf %s "$answer" >result\r')
+        self.read_until(fd, b"INPUT:proof")
+        os.write(fd, b"\x1b[C\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"proof")
+
+    def test_inline_completion_uses_static_words_and_preserves_history_markers(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"complete -o nosort -W '--violet --viridian' pick; "
+                     b"histchars='@^#'; set -H\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick --vi")
+        self.read_until(fd, b"\x1b[2molet\x1b[0m")
+        for prefix in [b"mark", b'"mark']:
+            (self.cwd / "mark@noevent").touch()
+            os.write(fd, b"\x15printf %s " + prefix)
+            self.read_until(fd, b"noevent")
+            os.write(fd, b"\x1b[C >value\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "value").read_bytes(), b"mark@noevent")
+            (self.cwd / "value").unlink()
+
+    def test_inline_completion_notification_and_split_accept(self):
+        (self.cwd / "thing_old").touch()
+        pid, fd = self.terminal_session(editing=True, with_pid=True)
+        os.write(fd, b"bind 'set keyseq-timeout 4000'; set -bm; "
+                     b"trap '/bin/mv thing_old thing_new; echo changed' USR1; /bin/sleep 0.4 &\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"printf %s thing")
+        self.read_until(fd, b"\x1b[2m_old\x1b[0m")
+        frame = self.read_until(fd, b"Done").split(b"Done", 1)[1]
+        if b"\x1b[2m_old" not in frame:
+            self.read_until(fd, b"\x1b[2m_old")
+        os.write(fd, b"\x1b[")
+        time.sleep(0.025)
+        os.kill(pid, signal.SIGUSR1)
+        self.read_until(fd, PROMPT + b"printf %s thing")
+        os.write(fd, b"C >result\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"thing")
+
+    def test_inline_completion_never_reads_dynamic_locale(self):
+        (self.cwd / "unseen-file").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"unset LC_ALL; declare -n LC_CTYPE=RANDOM; RANDOM=42; "
+                     b"expected=$RANDOM; RANDOM=42\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b": unseen")
+        self.read_until(fd, PROMPT + b": unseen")
+        # Give the idle lookup time to inspect the prefix before the next key.
+        time.sleep(0.12)
+        os.write(fd, b'\x15[[ $RANDOM == "$expected" ]] && echo yes >same\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "same").read_bytes(), b"yes\n")
+
+    def test_inline_completion_everyday_operands(self):
+        (self.cwd / "readme.txt").touch()
+        bin_dir = self.cwd / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "qraft-alpha").touch(mode=0o755)
+        self.env.update(PATH=str(bin_dir), TNR_VALUE="expected")
+        fd = self.terminal_session(editing=True)
+        def check(prefix, suffix, tail, expected):
+            os.write(fd, prefix)
+            self.read_until(fd, b"\x1b[2m" + suffix + b"\x1b[0m")
+            os.write(fd, b"\x1b[C" + tail + b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            result = self.cwd / "result"
+            self.assertEqual(result.read_text(), expected)
+            result.unlink()
+        check(b'printf %s "${TNR_V', b'ALUE}"', b" >result", "expected")
+        os.write(fd, b"complete -o default -W 'blue bronze' pick; "
+                     b"pick(){ printf %s \"$1\" >result; }; alias qQ:qq='echo yes >result'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        check(b"pick rea", b"dme.txt", b"", "readme.txt")
+        check(b"qQ", b":qq", b"", "yes\n")
+        for prefix in [b"cd > rea", b"cd >rea"]:
+            os.write(fd, prefix)
+            self.read_until(fd, b"\x1b[2mdme.txt\x1b[0m")
+            os.write(fd, b"\x15")
+        for key, option in [(b"\x1b[C", b""), (b"\t", b"-- ")]:
+            os.write(fd, b"command " + option + b"qraf")
+            self.read_until(fd, b"\x1b[2mt-alpha\x1b[0m")
+            os.write(fd, key + b"\x01printf '%s|' \x05 >result\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "result").read_bytes(), b"command|" + (b"--|" if option else b"") + b"qraft-alpha|")
+            (self.cwd / "result").unlink()
+
+    def test_separated_redirect_tab_owns_the_filename(self):
+        (self.cwd / "record-out").touch()
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"printf checked > rec\t; echo done''OK\r")
+                self.read_until(fd, b"doneOK\r\n")
+                self.assertEqual((self.cwd / "record-out").read_bytes(), b"checked")
+                (self.cwd / "record-out").write_bytes(b"")
+
+    def test_inline_completion_wordbreaks_aliases_and_shell_context(self):
+        fd = self.terminal_session(editing=True)
+        (self.cwd / "thingold").touch()
+        os.write(fd, b"complete -d -o default pick; complete -W 'blue bronze' color; "
+                     b"shopt -s progcomp_alias; alias q=color\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        for prefix, suffix in [(b"pick thing", b"old"), (b"pick --flag=thi", b"ngold"), (b"q --flag=blu", b"e"),
+                               (b"printf hi >& thi", b"ngold"), (b"printf hi >&thi", b"ngold")]:
+            os.write(fd, prefix)
+            self.read_until(fd, b"\x1b[2m" + suffix + b"\x1b[0m")
+            os.write(fd, b"\x15")
+
+    def test_inline_completion_prefers_older_usable_history(self):
+        (self.cwd / "item-good").touch()
+        (self.cwd / "item-aaa").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"history -s 'cat item-good'; history -s 'cat item-old'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"cat item-")
+        self.read_until(fd, b"\x1b[2mgood\x1b[0m")
+        os.write(fd, b"\x1b[C\x01printf '%s|' \x05 >result\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"cat|item-good|")
+
+    def test_navigation_reopens_history_and_moves_in_a_multiline_draft(self):
+        first = self.terminal_session(editing=True)
+        os.write(first, b"echo persisted >>called\r")
+        self.read_until(first, b"\x1b[?2004h")
+        second = self.terminal_session(editing=True)
+        os.write(second, b"\x1b[A\r")
+        self.read_until(second, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "called").read_text(), "persisted\npersisted\n")
+        os.write(second, b"\x1b[200~a=foo\nb=bar\x1b[201~\x1b[AX\x1b[BY\r")
+        self.read_until(second, b"\x1b[?2004h")
+        os.write(second, b'printf "%s|%s" "$a" "$b" >vars\r')
+        self.read_until(second, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "vars").read_text(), "fooX|barY")
+
+    def test_inline_completion_skips_obsolete_history_operands(self):
+        (self.cwd / "vault-good").mkdir()
+        (self.cwd / "item-good").write_text("found")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"history -s 'cd vault-gone'; history -s 'cat item-gone'; "
+                     b"history -s 'echo words-gone'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        for prefix, suffix in [(b"cd vault", b"-good/"), (b"cat item", b"-good"),
+                               (b"echo words", b"-gone")]:
+            os.write(fd, prefix)
+            self.read_until(fd, b"\x1b[2m" + suffix + b"\x1b[0m")
+            os.write(fd, b"\x15")
+        os.write(fd, b"qzx-missing-utility important\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"qzx-missing\x1b[C\x01printf '%s|' \x05 >result\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"qzx-missing|")
 
     def test_glob_uses_current_shell_locale_and_invalidates_sort_order(self):
         files = self.cwd / "names"

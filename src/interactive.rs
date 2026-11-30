@@ -247,10 +247,10 @@ pub(super) fn interactive_loop(
             stderr.flush()?;
             drop(stderr);
             let ready = if session.jobs.notify && terminal_input {
-                wait_for_job_notice(&mut session.jobs, |jobs| {
+                wait_for_job_notice(session, |session| {
                     let mut out = io::stderr().lock();
                     writeln!(out)?;
-                    jobs.report_changes(session.posix);
+                    session.jobs.report_changes(session.posix);
                     out.write_all(prompt.as_bytes())?;
                     out.flush()
                 })
@@ -462,6 +462,9 @@ pub(super) fn interactive_loop(
                         .command_watch
                         .take()
                         .filter(|w| w.missed && status == 127);
+                    if let Some(miss) = &correction {
+                        history.last_missing = Some(miss.name().into());
+                    }
                     if status == 128 + libc::SIGINT as u8 {
                         paste_offset = paste.len();
                     }

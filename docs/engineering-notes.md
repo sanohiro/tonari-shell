@@ -1,5 +1,71 @@
 # Engineering notes / 開発知見
 
+## 2026-11-30 · Package installation and editable completions / パッケージ配布と補完の確定
+
+The Homebrew tarball and Debian packages stage the same layout as the user install: one executable at `libexec/tonari/bash` and a `bin/tonari` symlink. The Debian amd64 build uses generic x86-64 for machines without AVX2. The package CI compares the installed executable to its build input, runs shell arithmetic and exercises an older x86 CPU model. A Debian 13 arm64 fixture installed 0.1.0 and upgraded to 0.1.1 from a signed multi-version archive. Pages deploys the signed index for the latest publication using the artifact from its producing run attempt. [Release workflow](../.github/workflows/packages.yml) · [Maintainer instructions](publishing.md)
+
+Homebrew と apt はソースから導入した場合と同じ配置で実行ファイルを1個だけ入れる。amd64 の Debian パッケージでは AVX2 を要求しない。署名済み apt リポジトリからの更新は Debian 13 arm64 のテスト用2版で確認した。CI ではインストール後のバイト列と動作を確かめ、公開済みの版を使って tap と apt の索引を作る。
+
+The first Tab page stays visible during background jobs. Right respects the shell's argument boundaries, including a literal ideographic space in a filename; for a programmable completion that requests shell syntax via `-o noquote`, explicit Tab handles that syntax. Verify with `python3 tests/shell.py target/release/tonari -k first_tab_page_is_visible -k inline_noquote -k lookup_completes_each -k unicode_spaces`. [Symlink and quoted-input measurements](benchmarks.md#first-release-completion)
+
+バックグラウンドジョブの通知待ちでも最初の Tab 候補を表示する。全角スペースを含むファイル名は1引数のまま扱う。`complete -o noquote` がシェル構文を挿入する場合は明示的な Tab で確定する。`command -v` と `command -V` では2個目以降の名前もコマンドとして補完する。
+
+## 2026-11-30 · Selecting visible completions and recalling arguments / 表示済みの候補と履歴の引数
+
+A Bash callback can return different candidates for the first Tab and the second. Down selects the first visible candidate from the existing result. If the native generator kept only the first page, additional names must retain the displayed variable prefix and the visible rows must keep their positions. On a macOS arm64 PTY, creating `d/file00` after the first Tab still let Enter select the previously visible `$LONG_DIRECTORY/file01`. Token recall uses the whole word at the cursor inside the current substitution and retains its shell spelling. Right accepts ordinary static and filename suggestions with their separator. For a variable suggestion the editor checks the directory value on acceptance; displaying the name alone requires no value lookup. Verify with `python3 tests/shell.py target/release/tonari -k test_down_ -k history_token_search -k token_recall_inside -k accepted_completion_uses -k inline_variable_and_registered`. [Native PTY measurements](benchmarks.md#completion-navigation)
+
+同じ補完関数でも1回目と2回目の Tab で返す候補は変わりうる。最初の一覧で ↓ を押すと、実際に表示した候補が選ばれる。`$LONG_DIRECTORY/fi` を補ってから別のプロセスが先頭に並ぶファイルを作っても、表示した行と変数の綴りを保つ。Alt-↑ で引用符付きの引数を呼び戻し、Alt-↓ で元の語とカーソル位置に戻る操作を端末で確認した。→ で通常のファイルや単語を採用した後の引数境界は Tab と照合した。ディレクトリを指す変数の判定は採用時に行う。[fish との比較](compatibility/fish-interactive.ja.md) · [操作ガイド](guide.ja.md#editing)
+
+Independent review verified the corrected path-page expansion, variable and fallback separators, and nested token selection. The final token check at `9b68247` places the caret inside an ANSI-C quoted word containing an escaped apostrophe and restores its complete spelling, including when an unfinished substitution follows it. The regression is part of `test_token_recall_inside_unfinished_substitutions`.
+
+独立レビューの最終確認は `9b68247`。ANSI-C 引用の `$'a\'b tail'` の途中にカーソルを置いて履歴から呼び戻す場合も、語の右半分や後続の引数を二重に挿入しないことを確認した。
+
+## 2026-11-30 · History and completion in fish and Tonari
+
+Compare the key after the first Tab and the argument delivered after Enter. In clean macOS arm64 terminals, fish 4.9.3, fish 4.8.0 and Tonari `274d5c4` all inserted `sta` and displayed `stash` and `status` after `pick s<Tab>`. Typing `t` then Enter passed `stat` in all three. Down instead selected `stash` in fish and gave the key back to ordinary history navigation in Tonari. A second difference involved the separator after accepting an inline static word. After `pick statu`, Right, `X`, Enter passed two arguments in fish and one in Tonari. The comparison includes a shared fixture and separate checks for Ctrl-R, token recall, and reopened history. [Reference behavior and reproduction steps](compatibility/fish-interactive.ja.md)
+
+履歴は「どんな文字列が一致するか」と「Enter で編集に戻るか、実行するか」を別々に確認した。履歴に `pick deployment-id-2048` がある場合、fish は `2048` と打って ↑ で呼び戻せる。Tonari は Ctrl-R で探せ、1語の逆検索で Enter を押すと実行する。リスト内の `cat` で完全一致を先に選ぶ挙動と、`blue red` で逆順の断片も見つける履歴検索は Tonari 側の特徴。再起動直後の Alt-. が保存済みの最後の引数を見つけないケースは、↑↓ を先に押す対照試験と Bash 5.3.20 でも切り分けた。[操作別の比較と検証条件](compatibility/fish-interactive.ja.md)
+
+## 2026-11-30 · Keep typing after the first Tab / 最初の Tab のあとも入力行を編集する
+
+With a Bash completion function returning `stash` and `status`, the first Tab after `pick s` produces `pick sta` and shows both names. Typing `t` and pressing Enter passes `stat`. Two consecutive Tabs send `COMP_TYPE=9` then `63` to the function. Searching the second page and accepting an item returns it to the draft. GNU Bash 5.3.20 also preserves the original quoted word when the function returns alternatives with no common prefix. Tonari now preserves it on both the idle and queued Tab paths. Verify with `python3 tests/shell.py target/release/tonari -k first_tab -k disjoint_callback -k picker_filters_selects`. [Native PTY timings](benchmarks.md#first-tab-page)
+
+以前は共通部分が伸びないと、最初の Tab が効いたか見分けにくかった。通常の入力はコマンド行が受け取り、2回目の Tab から絞り込みが受け取る。絞り込みが0件のときは Enter で戻り方を表示する。4行×17列の端末、カーソルの後ろに引数がある行、`complete -o filenames` がディレクトリ名と存在しない `ghost/` を同時に返す場合を端末で確認した。入力行の末尾の `/` は完全一致で選ぶ行に影響するため、最初の一覧でも絞り込み一覧と同じ綴りを使う。
+
+A separate check against the preceding revision found that a macro such as `bind '"\C-g": "\C-ix"'` can leave a callback's external terminal reader with `VMIN=0`. An external `read(0, 1)` can then observe EOF before a physical key arrives. Direct Tab and Bash 5.3.20 wait for that key. 独立した既存の差として、マクロ経由の Tab では、補完関数内の外部プログラムが次のキーを待つ前に EOF を受け取る場合がある。通常の Tab とマクロに割り当てた Tab で、次に押したキーが補完関数と入力行のどちらへ届くかを比較できる。
+
+## 2026-11-30 · Typing a completion versus searching its list / 入力行の補完と一覧の検索
+
+On macOS arm64 with fresh histories and default key bindings, fish 4.8.0 and Tonari `ad767a6` accepted a single exact search result with Enter and executed it only on the next Enter. The difference appeared with several matches. In fish, typing `pick cat` and pressing Tab produced `cat` and `catalog`. Opening the list at `pick ` and then searching for `cat` kept the initial order of matching rows, so Enter selected `acat`. Tonari's filter moved the exact `cat` ahead of `catalog` and the suffix matches. A comparison of the two shells needs to record where the query was typed. [fish completion ranking](https://github.com/fish-shell/fish-shell/blob/4.8.0/src/complete.rs#L518-L545) · [fish list filtering](https://github.com/fish-shell/fish-shell/blob/4.8.0/src/pager.rs#L1035-L1043) · [Tonari picker](../src/editor/picker.rs)
+
+To reproduce, register the same words with `complete -f -c pick -a 'acat cat catalog item2 item10 tomcat'` in fish and `complete -W 'acat cat catalog item2 item10 tomcat' pick` in Tonari. After `pick `, press Tab and Ctrl-S in fish or Tab twice in Tonari. Try `cat`, `ctg`, `item2` and `absent` in fresh lists. For the execution witness, use a `pick` function that writes its arguments to a file and inspect the file after each Enter. The Tonari regression is `python3 tests/shell.py target/release/tonari -k picker_filters_selects_and_preserves_the_draft -k picker_exact_prefix_and_substring_order`.
+
+同じ候補でも、fish は Tab を押す前の入力に対して一致度の高い候補を残し、開いた一覧の検索では元の順番を保つ。Tonari は一覧で検索するたびに、通常の候補を完全一致・前方一致・末尾一致・その他の部分一致の順に並べる。fish では一覧を表示した直後も文字入力でコマンド行を書き足せる。Tonari は一覧を開くとすぐに検索できる。検索を `item2` に絞ると両方とも最初の Enter で入力行に戻り、2回目で `item2` が引数として渡った。0件の `absent` で Enter を押すと、fish は検索語を入力行に取り込み、Tonari は一覧を開いたまま次の編集を待った。 [fish の Enter 処理](https://github.com/fish-shell/fish-shell/blob/4.8.0/src/reader/reader.rs#L4473-L4504)
+
+## 2026-11-30 · Idle completion and everyday history / 入力中の補完と普段の履歴操作
+
+Compare the whole edit on real terminals. With fresh, separate HOME directories on macOS arm64, fish 4.8.0 showed `ojects/` after `cd Pr` and switched to `ctures/` after Backspace and `i`. Tonari at `c71be44` only offered a history match or a post-failure correction. The redirect case previously recorded below is also fixed for both `cd > sing` and `cd >sing`. A separate comparison found that Right and Ctrl-R could recall an earlier session's command while Up on a fresh prompt could not. Navigation now imports the session's startup snapshot on demand. Prefix recall retains the draft and the original caret. A literal path check for a simple file-consuming command distinguishes an obsolete `cat file` from a perfectly good `echo file`.
+
+Typing must leave shell state alone. Idle file and executable probes use owned inputs and yield when a key arrives. Static words and variable names can be read without invoking Bash callbacks or expanding variable values. Only an ordinary append along an already visible completion can reuse its remaining suffix. Test with a quoted path, a changed prefix, a notification and a signal between the bytes of Right. Independent PTY replays at `640ebf0` covered valid older history after deletion, startup recall plus undo, explicitly bound prefix Up followed by Alt-., and filename fallback after a programmable word break. Reproduce with `python3 tests/shell.py target/release/tonari -k inline_completion -k navigation`. [Everyday interaction cases](compatibility.md#interactive-completion) · [Native PTY measurements](benchmarks.md#inline-completion)
+
+macOS arm64 の空の履歴で試すと、fish は Tab を押す前に `cd Pr` と `cd Pi` の両方で実在する移動先を表示した。Tonari は履歴だけではその操作を助けられなかった。下段に記録した `cd > sing` と `cd >sing` も、どちらも通常ファイルを補完するようになった。一方、新しい端末で ↑ だけが過去のコマンドを呼び出せない問題は、履歴を読み込むタイミングにあった。入力位置ごとの候補、実際に渡る引数、元の行とカーソルへの復帰を端末で検証する。例として、`cd` のリダイレクト先には通常ファイルも入り、入力中の変数名を調べるために `RANDOM` の値を消費してはいけない。補完関数の実行は Tab に任せる。
+
+## 2026-11-30 · Choosing from the Tab list / Tab 一覧からの選択
+
+On macOS, opening the command list and filtering with `cat` selected `AssetCacheLocatorUtil` on revision `d2e8270`. Enter inserted that name. The old search took the first eight substring matches in generator order, so an exact match could be on another page. Rank all eligible names before committing a selection. Keep ties stable so learned argument frequency and native path ordering remain useful. Check command position, `cd `, explicit paths, and programmable words separately. Directory metadata and shell quoting belong to the candidate's source. The visible insertion preview and Enter both use the same quoting function. Verify with `python3 tests/shell.py target/release/tonari -k picker`. [Native PTY measurements](benchmarks.md#picker-order)
+
+macOS の修正前の実機では、空の行から Tab を2回押して `cat` と絞ると、Enter で実際に `AssetCacheLocatorUtil` が入力された。先頭ページの外にも完全一致があるため、表示件数で優先順位を打ち切れない。ファイルは同じ親ディレクトリを持つ場合が多く、末尾の名前で探す操作と横幅の狭い端末での表示を合わせて検証する。履歴由来の引数は同順位で利用頻度順を保つ。明示的な `-o nosort` は候補を絞った後も尊重する。
+
+Two observations concern how the shell generates the candidate set before the picker opens. With a file `single-file`, `cd > sing<Tab>` still misses the file while `cd >sing<Tab>` finds it. GNU Bash 5.3.20 completes both spellings. A programmable `complete -o filenames -F` callback also checks each returned pathname for a directory mark before the first page opens. Both behaviors predate the picker change.
+
+一覧を開く前の候補生成には別の課題がある。`single-file` がある場所で `cd > sing<Tab>` とすると通常ファイルが候補から漏れる。空白のない `cd >sing<Tab>` では候補になり、GNU Bash 5.3.20 はどちらでも補完する。また、`complete -o filenames -F` のコールバックは最初のページを表示する前に、返された各パスがディレクトリか調べる。
+
+## 2026-11-30 · Interactive configuration / 対話用設定
+
+Resolve the Tonari rc path after the ordinary login profile or Bash rc finishes. A profile can choose an XDG directory with a shell assignment. An explicit shell exit or interrupted foreground read in the earlier file must propagate before another file runs. Keeping the automatic load in the interactive startup path lets an `env bash` child inherit the parent's exported PATH without sourcing the rc again. Verify with `python3 tests/shell.py target/release/tonari -k interactive_tonari_rc`. [Prompt timings](benchmarks.md#tonari-interactive-rc)
+
+ログインプロファイルや Bash の rc がシェル変数として設定した XDG の保存先も反映する。先に実行したファイルの終了や入力の中断を伝播させる。対話時だけ読み込むことで、`env bash` の子は親の PATH を引き継ぎ、設定ファイルのコマンドを繰り返さずに済む。
+
 ## 2026-11-30 · Completion display and command lookup failures / 補完一覧とコマンド名の訂正
 
 A status of 127 alone cannot identify a typo. The foreground lookup records a definitive miss for the submitted literal command. A user handler owns that failure, including when it returns 127. The editor offers a one-shot correction after the next prompt is visible. A blocked stat on one swapped name must not make the user wait for a different command they have already started typing. A PTY fixture delays one such stat by 100 ms. The correction worker owns only candidate paths and its result expires. No filesystem scan or persistent index is needed. [Native PTY measurements and Pay Respects witness](benchmarks.md#completion-display-correction)

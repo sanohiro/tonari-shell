@@ -1,11 +1,13 @@
 pub(crate) mod bindings;
 mod editing;
+mod history_hint;
 mod input;
 pub(crate) use input::RESIZED;
 pub(crate) mod correction;
 mod listing;
 mod picker;
 pub(crate) mod preview;
+pub(crate) mod probe;
 mod recall;
 mod search;
 mod undo;
@@ -139,6 +141,7 @@ struct Screen {
     tail: Option<Position>,
     height: usize,
     column: usize,
+    end_row: usize,
     had_hint: bool,
     windowed: bool,
     view: viewport::Viewport,
@@ -190,9 +193,11 @@ impl Screen {
             if i != 0 {
                 self.output.push_str("  ");
             }
-            styles
-                .row(result, i, || result.kind(i, session))
-                .draw(&mut self.output, usize::MAX);
+            styles.row(result, i, || result.kind(i, session)).draw(
+                &mut self.output,
+                usize::MAX,
+                false,
+            );
         }
         self.output.push_str("\r\n");
         io::stderr().write_all(self.output.as_bytes())?;
@@ -213,6 +218,7 @@ impl Screen {
             view: Default::default(),
             prompt: Default::default(),
             column: 0,
+            end_row: 0,
             had_hint: false,
             windowed: false,
             width: if columns < 4 {
@@ -353,6 +359,7 @@ impl Screen {
         self.tail = (cursor == text.len() && suggestion.is_empty()).then_some(caret);
         self.row = caret.row;
         self.column = caret.col;
+        self.end_row = pos.row;
         self.had_hint = !suggestion.is_empty();
     }
 }
@@ -628,6 +635,7 @@ struct LineView<'a> {
 #[derive(Default)]
 struct EditorState {
     undo: Undo,
+    history_check: history_hint::HistoryCheck,
     scratch: String,
     overwrite: bool,
     killing: bool,
@@ -839,10 +847,14 @@ pub fn line(
     let mut cursor = text.len();
     let mut vi = vi::State::default();
     let mut recall = recall::Recall::new(session.history_lines().len());
+    let mut token_recall = None;
     let mut search: Option<ReverseSearch> = None;
     let mut search_prompt = String::new();
     let mut last_tab = false;
+    let mut tab_preview = None;
+    let mut ambiguous_tab = false;
     let mut correction = None::<String>;
+    let mut remaining_inline = None;
     let mut blink = false;
     let mut replaying = false;
     let mut view = View::Unread;
@@ -852,6 +864,11 @@ pub fn line(
     'editing: loop {
         if session.traps.read_pending() {
             correction = None;
+            edit.history_check = Default::default();
+            token_recall = None;
+            remaining_inline = None;
+            tab_preview = None;
+            last_tab = false;
             watch = None;
             if let Some(outcome) = read_trap(&mut term, session, status, &mut screen, &mut recall)?
             {
@@ -876,6 +893,7 @@ pub fn line(
             && search.is_none()
             && cursor == text.len()
             && !text.is_empty();
+        let missing = history.last_missing.clone();
         let hint = if let Some(ref line) = correction {
             line.as_str()
         } else if show_hint {
@@ -886,6 +904,9 @@ pub fn line(
                     view != View::Unread,
                     || false,
                 )
+                .filter(|suffix| {
+                    edit.history_check.cached(&text, suffix, missing.as_deref()) == Some(true)
+                })
                 .unwrap_or_default()
         } else {
             ""
@@ -915,6 +936,8 @@ pub fn line(
                                 };
                                 if session.traps.read_pending() {
                                     correction = None;
+                                    edit.history_check = Default::default();
+                                    token_recall = None;
                                     watch = None;
                                 }
                                 match read_interrupted(
@@ -992,33 +1015,40 @@ pub fn line(
                 && !(recall.on_match(session.history_lines().len())
                     && (!keys.queued.is_empty() || poll_readable(0, 1)))
                 && history.ensure(session, &mut view, false, &input_ready)
+                && let Some(hint) =
+                    edit.history_check
+                        .select(history, session, &mut view, &text, &input_ready)
             {
-                if let Some(hint) =
-                    history.suggestion(session.history.as_deref(), &text, true, || !input_ready())
-                {
-                    screen.draw(visible_prompt, &text, cursor, hint)?;
-                } else if let Some(hint) =
-                    history.older_suggestion(session, &mut view, &text, &input_ready)
-                {
-                    screen.draw(visible_prompt, &text, cursor, hint)?;
-                }
+                screen.draw(visible_prompt, &text, cursor, hint)?;
             }
+        }
+        let continuation = remaining_inline.take();
+        let inline_hint = if show_hint
+            && primary_prompt
+            && !screen.had_hint
+            && !last_tab
+            && !session.bindings.disable_completion
+        {
+            continuation.or_else(|| {
+                session
+                    .passive_lookup(|| {
+                        complete::inline::suffix(&text, session, &|| {
+                            keys.input_pending()
+                                || crate::traps::input_interrupted()
+                                || RESIZED.load(std::sync::atomic::Ordering::Relaxed)
+                        })
+                    })
+                    .flatten()
+            })
+        } else {
+            None
+        };
+        if let Some(suffix) = &inline_hint {
+            screen.draw(visible_prompt, &text, cursor, suffix.visible())?;
         }
         if crate::interrupted() {
             screen.cancel(prompt, &text)?;
             return Ok(Input::Cancel);
-        }
-        if session.jobs.notify && keys.queued.is_empty() {
-            crate::wait_for_job_notice(&mut session.jobs, |jobs| {
-                screen.draw("", "", 0, "")?;
-                jobs.report_changes(session.posix);
-                screen.draw(
-                    visible_prompt,
-                    &text,
-                    cursor,
-                    correction.as_deref().unwrap_or(""),
-                )
-            })?;
         }
         if session.editor_discard_paste.is_some() {
             io::stderr().write_all(
@@ -1028,14 +1058,59 @@ pub fn line(
             read_key!(keys.discard_paste());
             screen.draw(visible_prompt, &text, cursor, "")?;
         }
-        // No key has been consumed here. Redraw a search against the history
-        // left by the trap, even if the terminal stays idle afterwards.
-        let Some(first) = read_key!(keys.get(), continue 'editing) else {
+        let page = tab_preview.as_ref().filter(|_| !keys.input_pending());
+        let draw_page = |screen: &mut Screen, session: &Session| match page {
+            Some(result) => picker::draw_choices(
+                result,
+                LineView {
+                    prompt: visible_prompt,
+                    text: &text,
+                    cursor,
+                },
+                session,
+                screen,
+            ),
+            None => Ok(false),
+        };
+        let mut page_drawn = draw_page(&mut screen, session)?;
+        if session.jobs.notify && session.jobs.awaiting_notification() && keys.queued.is_empty() {
+            let visible = correction
+                .as_deref()
+                .or_else(|| inline_hint.as_ref().map(complete::inline::Hint::visible))
+                .or_else(|| {
+                    screen
+                        .had_hint
+                        .then(|| history.displayed(session.history_lines()))
+                        .flatten()?
+                        .strip_prefix(&text)
+                })
+                .unwrap_or("")
+                .to_owned();
+            crate::wait_for_job_notice(session, |session| {
+                screen.draw("", "", 0, "")?;
+                session.jobs.report_changes(session.posix);
+                screen.draw(visible_prompt, &text, cursor, &visible)?;
+                page_drawn = draw_page(&mut screen, session)?;
+                Ok(())
+            })?;
+        }
+        let next_key = keys.get();
+        if page_drawn {
+            picker::clear_choices(&mut screen)?;
+        }
+        if next_key.is_err() && session.traps.read_pending() {
+            tab_preview = None;
+            last_tab = false;
+        }
+        let Some(first) = read_key!(next_key, continue 'editing) else {
             session.editor_queue = std::mem::take(&mut keys.queued);
             return Ok(Input::End);
         };
+        let page = tab_preview.take();
+        let after_ambiguous_tab = std::mem::take(&mut ambiguous_tab);
         // Ordinary committed text can bypass key-sequence and editing-action dispatch.
         if search.is_none() && unbound_text(first, session) {
+            token_recall = None;
             correction = None;
             edit.killing = false;
             edit.yank = None;
@@ -1044,6 +1119,13 @@ pub fn line(
             let start = cursor;
             edit.appended =
                 read_key!(edit.insert(&mut keys, first, session, &mut text, &mut cursor));
+            if let Some(suffix) = inline_hint
+                && screen.had_hint
+                && edit.appended == Some(start)
+            {
+                // Typing along the displayed literal cannot change the winner.
+                remaining_inline = suffix.after_typing(&text[start..]);
+            }
             blink = session.bindings.blink_matching_paren
                 && matches!(&text.as_bytes()[start..cursor], b")" | b"]" | b"}");
             last_tab = false;
@@ -1056,14 +1138,29 @@ pub fn line(
         {
             (Binding::Edit(Action::Insert), false)
         } else {
-            read_key!(keys.binding(first, session), {
-                // A trap may have run in the middle of a multibyte binding.
-                if let Some(state) = &mut search {
-                    state.refresh_history(session, &mut view, &mut text, &mut cursor);
+            read_key!(
+                {
+                    let decoded = keys.binding(first, session);
+                    if decoded.is_err() && session.traps.read_pending() {
+                        last_tab = false;
+                    }
+                    decoded
+                },
+                {
+                    // A trap may have run in the middle of a multibyte binding.
+                    if let Some(state) = &mut search {
+                        state.refresh_history(session, &mut view, &mut text, &mut cursor);
+                    }
+                    continue;
                 }
-                continue;
-            })
+            )
         };
+        if !matches!(
+            binding,
+            Binding::Edit(Action::PreviousToken | Action::NextToken)
+        ) {
+            token_recall = None;
+        }
         if let Some(line) = correction.take()
             && right_arrow
             && matches!(binding, Binding::Edit(Action::Forward))
@@ -1074,14 +1171,19 @@ pub fn line(
         let action = match binding {
             Binding::Removed if first == 27 && search.is_some() => Action::End,
             Binding::Removed => {
+                last_tab = false;
                 vi = vi::State::default();
                 continue;
             }
             Binding::Macro(seq) => {
+                if seq.is_empty() {
+                    last_tab = false;
+                }
                 keys.expand_macro(&seq)?;
                 continue;
             }
             Binding::Shell(command) => {
+                last_tab = false;
                 if let Some(state) = search.take() {
                     state.accept(
                         &mut text,
@@ -1106,6 +1208,7 @@ pub fn line(
                 edit.killing = false;
                 edit.yank = None;
                 recall = recall::Recall::new(session.history_lines().len());
+                edit.history_check = Default::default();
                 if let crate::Flow::Exit(_) = flow {
                     session.editor_queue = std::mem::take(&mut keys.queued);
                     return Ok(Input::Control(flow));
@@ -1116,6 +1219,14 @@ pub fn line(
                 continue;
             }
             Binding::Edit(a) => a,
+        };
+        let was_tab = std::mem::take(&mut last_tab);
+        let select_page =
+            was_tab && after_ambiguous_tab && action == Action::PrefixDown && !keys.anchor_history;
+        let action = if select_page {
+            Action::Complete
+        } else {
+            action
         };
         if !matches!(action, Action::Yank | Action::YankPop) {
             edit.yank = None;
@@ -1156,6 +1267,21 @@ pub fn line(
             recall.edited(session.history_lines().len());
         }
         let action = match action {
+            Action::PrefixUp | Action::PrefixDown
+                if read.is_none()
+                    && search.is_none()
+                    && !recall.on_match(session.history_lines().len())
+                    && text.contains('\n')
+                    && !keys.anchor_history =>
+            {
+                if let Some(point) =
+                    editing::vertical_cursor(&text, cursor, action == Action::PrefixUp)
+                {
+                    cursor = point;
+                    continue;
+                }
+                action
+            }
             Action::PreviousDirectory | Action::NextDirectory
                 if primary_prompt && text.is_empty() && search.is_none() =>
             {
@@ -1171,7 +1297,16 @@ pub fn line(
             Action::NextDirectory => Action::ForwardWord,
             action => action,
         };
-        if matches!(action, Action::ViSearch | Action::ViRepeatSearch)
+        if (history_navigation
+            || matches!(
+                action,
+                Action::ViSearch
+                    | Action::ViRepeatSearch
+                    | Action::PreviousToken
+                    | Action::NextToken
+            ))
+            && read.is_none()
+            && search.is_none()
             && session.initial_history.is_some()
         {
             session.load_initial_history();
@@ -1355,7 +1490,6 @@ pub fn line(
                 | Action::End
                 | Action::SwapMark
         ) || action == Action::Forward && (cursor < text.len() || !right_arrow);
-        let was_tab = last_tab;
         last_tab = action == Action::Complete;
         match action {
             Action::Redraw => {
@@ -1469,6 +1603,23 @@ pub fn line(
                 edit.undo.apply(&mut text, &mut cursor);
                 screen.view.invalidate();
             }
+            Action::PreviousToken | Action::NextToken => {
+                if read.is_none() && search.is_none() {
+                    if token_recall.is_none() && action == Action::PreviousToken {
+                        token_recall =
+                            recall::Tokens::at(&text, cursor, session.history_lines().len());
+                    }
+                    if let Some(tokens) = &mut token_recall {
+                        tokens.navigate(
+                            action == Action::PreviousToken,
+                            session,
+                            &mut text,
+                            &mut cursor,
+                            &mut edit.undo,
+                        );
+                    }
+                }
+            }
             Action::LastArg => edit.insert_last_argument(
                 session.history_lines(),
                 history_position,
@@ -1515,7 +1666,10 @@ pub fn line(
             }
             Action::BackWord => cursor = word_start(&text, cursor),
             Action::ForwardWord if !text.is_empty() && cursor == text.len() && screen.had_hint => {
-                if let Some(line) = history.displayed(session.history_lines())
+                if let Some(suffix) = inline_hint {
+                    edit.undo
+                        .insert(&mut text, &mut cursor, &suffix.accept(session));
+                } else if let Some(line) = history.displayed(session.history_lines())
                     && line.starts_with(&text)
                 {
                     let end = crate::parser::suggestion_end(line, cursor);
@@ -1558,40 +1712,61 @@ pub fn line(
             }
             Action::Complete | Action::List if !session.bindings.disable_completion => {
                 let was_tab = was_tab || action == Action::List;
-                let completion_key = keys.binding_key;
-                let bindings = session.bindings.clone();
-                let result = preview::during(
-                    LineView {
-                        prompt,
-                        text: &text,
-                        cursor,
-                    },
-                    &mut screen,
-                    &mut keys,
-                    bindings,
-                    edit.overwrite,
-                    || {
-                        complete::at(
-                            &text,
+                let tab = if was_tab {
+                    complete::Tab::List
+                } else if keys.input_pending() {
+                    complete::Tab::Insert
+                } else {
+                    complete::Tab::Preview
+                };
+                let completion_key = if select_page { b'\t' } else { keys.binding_key };
+                let result = if let Some(result) = page.filter(|_| select_page) {
+                    Some(result)
+                } else {
+                    preview::during(
+                        LineView {
+                            prompt,
+                            text: &text,
                             cursor,
-                            session,
-                            (was_tab, completion_key),
-                            read.unwrap_or(false),
-                            status,
-                        )
-                    },
-                );
+                        },
+                        &mut screen,
+                        &mut keys,
+                        session.bindings.clone(),
+                        edit.overwrite,
+                        || {
+                            complete::at(
+                                &text,
+                                cursor,
+                                session,
+                                (tab, completion_key),
+                                read.unwrap_or(false),
+                                status,
+                            )
+                        },
+                    )
+                };
                 replaying = !keys.queued.is_empty();
                 screen.had_hint = false;
                 screen.tail = None;
                 screen.view.invalidate();
-                if let Some(result) = result {
-                    if was_tab && result.choices.len() > 1 && action == Action::Complete {
+                if let Some(mut result) = result {
+                    if was_tab
+                        && (result.choices.len() > 1 || select_page && !result.choices.is_empty())
+                        && action == Action::Complete
+                    {
                         last_tab = false;
                         let mut filter = String::new();
                         let mut selected_row = 0;
+                        let first =
+                            picker::exact_choice(&result, &text[result.start..cursor], session);
+                        result.expand_preview(session);
                         let selected = read_key!(picker::choose(
-                            &result,
+                            (&result, first),
+                            LineView {
+                                prompt,
+                                text: &text,
+                                cursor
+                            },
                             &mut keys,
                             &mut screen,
                             session,
@@ -1600,13 +1775,15 @@ pub fn line(
                         ));
                         replaying = false;
                         if let Some(index) = selected {
-                            let (word, end) = result.select(index, cursor);
+                            let (word, end) = result.select(index, cursor, session);
                             edit.undo
                                 .replace(&mut text, result.start..end, &word, cursor);
                             cursor = result.start + word.len();
                         }
-                    } else if was_tab && result.choices.len() > 1 {
-                        screen.list_choices(prompt, &text, &result, session)?;
+                    } else if action == Action::List {
+                        if !result.choices.is_empty() {
+                            screen.list_choices(prompt, &text, &result, session)?;
+                        }
                     } else {
                         edit.undo.replace(
                             &mut text,
@@ -1615,6 +1792,10 @@ pub fn line(
                             cursor,
                         );
                         cursor = result.start + result.replacement.len();
+                        ambiguous_tab = result.ambiguous;
+                        if tab == complete::Tab::Preview && result.choices.len() > 1 {
+                            tab_preview = Some(result);
+                        }
                     }
                 }
             }
@@ -1640,6 +1821,7 @@ pub fn line(
                 } else {
                     (action, count.max(1))
                 };
+                let previous_row = recall.position();
                 recall.navigate(
                     action,
                     steps,
@@ -1648,7 +1830,7 @@ pub fn line(
                     &mut cursor,
                     keys.anchor_history,
                 );
-                if recall.position() != history_position {
+                if recall.position() != previous_row {
                     edit.undo = Undo::default();
                     if session.bindings.map == Keymap::Command
                         && matches!(first, b'j' | b'k' | b'G')
@@ -1659,7 +1841,21 @@ pub fn line(
             }
             Action::PreviousDirectory | Action::NextDirectory => unreachable!(),
             Action::Forward if cursor == text.len() => {
-                edit.accept_suggestion(history, session, &mut view, &mut text, &mut cursor);
+                if let Some(suffix) = inline_hint {
+                    if screen.had_hint {
+                        edit.undo
+                            .insert(&mut text, &mut cursor, &suffix.accept(session));
+                    }
+                } else if screen.had_hint && read.is_none() && search.is_none() {
+                    if let Some(suffix) = history
+                        .displayed(session.history_lines())
+                        .and_then(|line| line.strip_prefix(&text))
+                    {
+                        edit.undo.insert(&mut text, &mut cursor, suffix);
+                    }
+                } else if read.is_none() && search.is_none() {
+                    edit.accept_suggestion(history, session, &mut view, &mut text, &mut cursor);
+                }
             }
             Action::Forward => cursor = next(&text, cursor),
             Action::Paste => {

@@ -2,6 +2,12 @@
 
 [日本語](guide.ja.md)
 
+## Tonari settings
+
+Put interactive settings such as `TONARI_COMMAND_CORRECTION=0` in `~/.config/tonari/rc`. Tonari sources it after the login profile or `~/.bashrc`. An absolute `XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/tonari/rc`. An empty or relative value selects the default under your home directory.
+
+Noninteractive scripts and `-c` commands inherit exported settings from their parent. The automatic rc load applies to ordinary interactive startup. `--norc`, an explicit `--rcfile` or `--init-file`, and the `sh`, POSIX and privileged modes skip it.
+
 <a id="editing"></a>
 
 ## Editing and history
@@ -9,13 +15,18 @@
 | Keys | Action |
 |---|---|
 | → / Alt-F | At the end of the line, accept the full suggestion or its next shell argument, including quoting. Inside the line, Alt-F moves forward a word. |
-| ↑ / ↓ | Recall commands from this session using the text before the cursor. On an empty line, browse chronologically. Moving past the newest match restores the draft and cursor. |
+| ↑ / ↓ | Recall commands with the prefix before the cursor, including history saved when this shell opened. On an empty line, browse chronologically. Moving past the newest match restores the draft and cursor. |
 | Ctrl-R | Search shared history. Type two fragments in either order to open the list, or press Tab for a single fragment. Enter in the list returns a command to the editor. Enter during single-fragment inline search executes it. |
-| Tab / Alt-? | Tab completes paths and programmable matches. A second Tab opens a filterable list. Alt-? prints all matches. Try abbreviated directories such as `s/b/c/ker` for `src/backend/cuda/kernel.cu`. |
+| Tab / Alt-? | Tab completes the common prefix and shows the first matching paths or programmable completions. Keep typing, press ↓ to select the first candidate, or press Tab again to filter. Enter accepts the selected candidate into the draft. The next Enter runs it. Alt-? prints all matches. Try abbreviated directories such as `s/b/c/ker` for `src/backend/cuda/kernel.cu`. |
+| Alt-↑ / Alt-↓ | Search history for a word containing the token at the cursor. After using `build/config.toml` in one command, type `conf` in another and press Alt-↑ to reuse it. Lowercase queries also match uppercase letters. A query containing uppercase letters matches case-sensitively. Alt-↓ can restore the original word and cursor. |
 | Alt-. | Insert the preceding command’s last argument with its quoting. Press again for an older argument. After `less 'research notes.txt'`, type `rg ERROR ` and press Alt-. to reuse the filename. |
 | Ctrl-_ / Ctrl-X Ctrl-U | Undo one edit in the default Emacs keymap. An accepted suggestion, completion, or bracketed paste is one edit. |
 | Ctrl-Space, Alt-W, Ctrl-Y | Set a mark, copy the region, then paste it. Insert toggles overwrite mode. Bracketed paste leaves multiline input editable until Enter. |
 | Alt-← / Alt-→ | At an empty prompt, move back or forward through directories visited in this shell. |
+
+At the end of a line, Tonari first looks for a matching command in history. When typing a new command, the dim suffix can come from the current directory, an executable on PATH, a shell name such as `$PATH`, or a literal word list registered with Bash’s `complete -W`. Try `cd Pr` in a directory containing `Projects/`, then change `Pr` to `Pi` to see `Pictures/` if it exists. After accepting an ordinary file or registered word with Right, start typing the next argument. A directory or a `complete -o nospace` candidate lets you continue the same argument. Enter submits the edited line, including only the suggestions you have accepted. Programmable completion functions run when you press Tab.
+
+A simple `cd` or `cat` history hint can become obsolete when its operand disappears. Tonari checks the operand in the current directory before offering that line. You can still retrieve it with history search. In a multiline draft, ↑ and ↓ move between lines before reaching history. Ctrl-P and Ctrl-N browse commands chronologically.
 
 Completion lists mark directories with `/` and executables, shell builtins, functions and aliases with `*`. Regular files and opaque values such as Git branch names keep their original spelling. The displayed `*` and colors never enter the edited line. Directory insertion continues to honor `mark-directories`. On color terminals the defaults follow macOS `ls -G` and GNU `ls --color` on Linux. The list honors the `di`, `ex` and `fi` fields of `LS_COLORS`, or the directory and executable colors of BSD `LSCOLORS`. Use `NO_COLOR=1` or `bind 'set colored-stats off'` to disable color. Use `bind 'set visible-stats off'` to disable extra marks.
 
