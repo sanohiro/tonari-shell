@@ -552,6 +552,14 @@ fn draw_char(c: char, width: usize, out: &mut String, pos: &mut Position, truste
     pos.col += cells;
 }
 
+fn char_count(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.chars().count()
+    }
+}
+
 fn char_offset(s: &str, n: usize) -> usize {
     if n >= s.len() {
         return s.len();
@@ -616,10 +624,16 @@ fn word_end(s: &str, mut i: usize) -> usize {
 }
 #[derive(Clone, Default)]
 pub(crate) struct KillRing {
+    selected: usize,
     entries: std::collections::VecDeque<String>,
 }
 impl KillRing {
+    fn selected(&self) -> Option<&String> {
+        self.entries.get(self.selected)
+    }
+
     fn entry(&mut self, continuing: bool) -> &mut String {
+        self.selected = 0;
         if self.entries.is_empty() || !continuing {
             const MAX_ENTRIES: usize = 16;
             const MAX_RETAINED_BYTES: usize = 4 * 1024 * 1024;
@@ -652,7 +666,7 @@ struct EditorState {
     scratch: String,
     overwrite: bool,
     killing: bool,
-    yank: Option<(usize, usize)>,
+    yank: Option<usize>,
     motion: bool,
     appended: Option<usize>,
     erased: Option<usize>,
@@ -1289,6 +1303,7 @@ pub fn line(
                 | Action::KillBackWord
                 | Action::RubFilename
                 | Action::Cut
+                | Action::Copy
                 | Action::Discard
         ) {
             edit.killing = false;
@@ -1638,7 +1653,7 @@ pub fn line(
             | Action::KillWord
             | Action::Cut
             | Action::Copy => {
-                cursor = edit.kill(action, &mut text, cursor, mark, &mut session.editor_kill);
+                cursor = edit.kill(action, &mut text, cursor, &mut mark, session);
             }
             Action::Undo | Action::ViUndo => {
                 edit.undo.apply(&mut text, &mut cursor);
@@ -1674,35 +1689,43 @@ pub fn line(
                 }
             }
             Action::ViPut => {
-                if let Some(value) = session.editor_kill.entries.front() {
+                let count = vi.take_count().max(1);
+                if let Some(value) = session.editor_kill.selected() {
+                    let start = cursor;
                     if first == b'p' {
                         cursor = next(&text, cursor);
                     }
-                    edit.undo.insert(&mut text, &mut cursor, value);
-                    cursor = previous(&text, cursor);
+                    if edit.undo.vi_put(&mut text, &mut cursor, value, count) {
+                        mark = char_count(&text[..cursor - value.len()]);
+                        cursor = previous(&text, cursor);
+                    } else {
+                        cursor = start;
+                    }
                 }
             }
             Action::Yank => {
-                if let Some(value) = session.editor_kill.entries.front() {
-                    edit.yank = Some((cursor, 0));
+                if let Some(value) = session.editor_kill.selected() {
+                    edit.yank = Some(cursor);
+                    mark = char_count(&text[..cursor]);
                     edit.undo.insert(&mut text, &mut cursor, value);
                 }
             }
             Action::YankPop => {
-                if let Some((start, index)) = edit.yank
+                if let Some(start) = edit.yank
                     && !session.editor_kill.entries.is_empty()
                 {
-                    let next = (index + 1) % session.editor_kill.entries.len();
+                    let next =
+                        (session.editor_kill.selected + 1) % session.editor_kill.entries.len();
+                    session.editor_kill.selected = next;
                     let value = &session.editor_kill.entries[next];
                     edit.undo.replace(&mut text, start..cursor, value, cursor);
                     cursor = start + value.len();
-                    edit.yank = Some((start, next));
                 }
             }
-            Action::Mark => mark = text[..cursor].chars().count(),
+            Action::Mark => mark = char_count(&text[..cursor]),
             Action::SwapMark => {
                 let p = char_offset(&text, mark);
-                mark = text[..cursor].chars().count();
+                mark = char_count(&text[..cursor]);
                 cursor = p;
             }
             Action::BackWord => cursor = word_start(&text, cursor),
@@ -1916,6 +1939,7 @@ pub fn line(
                 }));
                 edit.undo
                     .record(&text, cursor..cursor, pasted.len(), cursor, false);
+                mark = char_count(&text[..cursor]);
                 let end = cursor + pasted.len();
                 if text.is_empty() {
                     text = pasted;

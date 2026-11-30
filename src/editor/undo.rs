@@ -60,6 +60,46 @@ impl Undo {
         });
     }
 
+    pub(super) fn vi_put(
+        &mut self,
+        line: &mut String,
+        cursor: &mut usize,
+        value: &str,
+        count: usize,
+    ) -> bool {
+        if count == 1 {
+            self.insert(line, cursor, value);
+            return true;
+        }
+        let Some(bytes) = value.len().checked_mul(count) else {
+            return false;
+        };
+        if line.try_reserve(bytes).is_err() {
+            return false;
+        }
+        let tail = line.split_off(*cursor);
+        for _ in 0..count {
+            line.push_str(value);
+        }
+        line.push_str(&tail);
+        // Readline coalesces adjacent one-byte insertions in groups of 20.
+        // A multibyte or multi-character register has one undo per put.
+        let group = if value.len() == 1 { 20 } else { 1 };
+        let first = count.div_ceil(group).saturating_sub(MAX_UNDO_ENTRIES) * group;
+        for i in (first..count).step_by(group) {
+            let start = *cursor + i * value.len();
+            self.record(
+                line,
+                start..start,
+                (count - i).min(group) * value.len(),
+                start,
+                false,
+            );
+        }
+        *cursor += bytes;
+        true
+    }
+
     pub(super) fn insert(&mut self, line: &mut String, cursor: &mut usize, value: &str) {
         self.record(line, *cursor..*cursor, value.len(), *cursor, false);
         line.insert_str(*cursor, value);

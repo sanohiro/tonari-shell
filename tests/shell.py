@@ -8406,6 +8406,51 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 self.read_until(fd, b"\x1b[?2004h")
                 self.assertEqual((self.cwd / "result").read_text(), "abcbc")
 
+    def test_paste_yank_region_and_ring_selection(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        copy = b"\x1bw"
+        yank = b"\x19"
+        seed = b"save alpha\x17\x01\x05beta\x17\x01\x05"
+        for shell in self.shells_for(5):
+            fd = self.terminal_session(editing=True, shell=shell)
+            os.write(fd, b"""save(){ printf '<%s>' "$@" > result; echo edit''OK; }; bind '"\\ew": copy-region-as-kill'; echo rea''dy\r""")
+            self.read_until(fd, b"ready\r\n")
+            for keys, expected in [
+                (b"save " + b"\x1b[200~" + "日本".encode() + b"\x1b[201~" + copy + b"\x05 " + yank, "<日本><日本>"),
+                (b"save alpha\x17" + yank + copy + b"\x05 " + yank, "<alpha><alpha>"),
+                (b"save abc" + b"\x02"*3 + b"\0\x05" + copy*2 + b"\x05 " + yank, "<abc><abcabc>"),
+                (seed + yank + b"\x1by " + yank, "<alpha><alpha>"),
+                (b"save " + yank, "<alpha>"),
+            ]:
+                with self.subTest(shell=shell, keys=keys):
+                    os.write(fd, keys + b"\r")
+                    self.read_until(fd, b"editOK\r\n")
+                    self.assertEqual((self.cwd / "result").read_text(), expected)
+            os.write(fd, b"""cap(){ printf '%s' "$READLINE_MARK" >mark; echo mark''OK; }; bind -x '"\\C-x!":cap'; echo rea''dy\r""")
+            self.read_until(fd, b"ready\r\n")
+            for edit, expected in [(b"\x1b[200~\x1b[201~", "6"), (b"\x0b", "6"), (b"\x17", "5")]:
+                os.write(fd, "save 雪".encode() + edit + b"\x18!")
+                self.read_until(fd, b"markOK\r\n")
+                self.assertEqual((self.cwd / "mark").read_text(), expected)
+                os.write(fd, b"\x15")
+
+    def test_counted_vi_put_and_undo(self):
+        for shell in self.shells_for(5):
+            fd = self.terminal_session(editing=True, shell=shell)
+            os.write(fd, b"""set -o vi; bind 'set keyseq-timeout 20'; save(){ printf '<%s>' "$@" >result; echo edit''OK; }; echo rea''dy\r""")
+            self.read_until(fd, b"ready\r\n")
+            for word, op, expected in [
+                (b"alpha", b"2p", b"<alphaalphaalpha>"), (b"alpha", b"2P", b"<alphalphaalphaa>"),
+                (b"alpha", b"2pu", b"<alphaalpha>"), (b"A", b"2pu", b"<A>"),
+                (b"A", b"1000001p", b"<AA>"), (b"A", b"999999999p", b"<"+b"A"*100+b">"),
+            ]:
+                with self.subTest(shell=shell, word=word, op=op):
+                    os.write(fd, b"save " + word + b"\x1b")
+                    time.sleep(.06)
+                    os.write(fd, b"0wy$$" + op + b"\r")
+                    self.read_until(fd, b"editOK\r\n")
+                    self.assertEqual((self.cwd / "result").read_bytes(), expected)
+
     def test_editor_paste_suggestions_completion_and_shared_history(self):
         self.env["HISTCONTROL"] = "ignoreboth"
         fd = self.terminal_session(editing=True)

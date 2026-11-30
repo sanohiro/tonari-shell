@@ -175,14 +175,15 @@ impl State {
         use Action::*;
         if self.is_count_key(action, first) {
             if first.is_ascii_digit() {
-                self.count = self
-                    .count
-                    .saturating_mul(10)
-                    .saturating_add((first - b'0') as usize);
+                self.count = self.count * 10 + (first - b'0') as usize;
+                if self.count > 1_000_000 {
+                    self.count = 0;
+                }
             }
             return Some(false);
         }
-        if self.operator.is_none() && matches!(action, Up | Down | PrefixUp | PrefixDown | ViFetch)
+        if self.operator.is_none()
+            && matches!(action, Up | Down | PrefixUp | PrefixDown | ViFetch | ViPut)
         {
             return None;
         }

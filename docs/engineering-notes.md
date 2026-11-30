@@ -1,5 +1,19 @@
 # Engineering notes / 開発知見
 
+## 2026-12-01 · Multiline arrows, clipboard state and startup / 複数行の上下移動・コピー・起動
+
+Vertical arrows preserve a display column between logical lines of the same draft. A printable ASCII prefix needs only a byte count. Check its neighbor before using the same shortcut in the destination row, since a combining character can extend the preceding ASCII grapheme. The fallback still handles controls, Japanese and emoji. A PTY test inserts a visible marker after each motion, then submits and verifies the entire argument. [Timings and controls](benchmarks.md#draft-review)
+
+複数行の上下移動では、前の行と同じ表示列を探す。印字可能な ASCII だけの区間はバイト数で列を求められる。移動先では直後に結合文字が続く場合も調べ、必要に応じて書記素の幅を計算する。長い行は実際に上下移動したあとに文字を挿入し、実行時の引数で位置を確認した。
+
+A bracketed paste sets the mark at the start of the inserted text after the closing delimiter arrives. A yank sets the same mark. Emacs consecutive region copies accumulate, vi kills replace the current entry, and Meta-Y selects the kill-ring entry that the next Ctrl-Y will use, including at the next prompt. Verify with a paste after `save `, Meta-W bound to `copy-region-as-kill`, a space and Ctrl-Y. The command must receive the pasted argument twice. Counted vi put and undo have a separate GNU Readline witness. [PTY regressions](../tests/shell.py)
+
+貼り付けや Ctrl-Y の直後にコピーすると、直前に挿入した部分が対象になる。Meta-Y で選んだ内容は次のプロンプトの Ctrl-Y でも使える。Emacs モードでは連続コピーを連結し、vi モードでは連続した切り取りで同じ項目を更新する。vi の回数付き貼り付けは、1バイトの文字と単語の両方で取り消しも確認した。
+
+An inputrc trial skipped canonical path lookup for root files without includes. A second 51-sample series reversed the difference for XDG startup. Keep the existing reader and the bounded private-history prefetch. The latter also serves immediate Ctrl-R. [Startup comparison](benchmarks.md#draft-review)
+
+包含のない inputrc でパスの正規化を省く案を2回測った。XDG rc を読む場合は改善が再現せず、採用を見送った。履歴の先読みは起動直後の Ctrl-R にも効くため維持した。
+
 ## 2026-12-01 · Typing, completion lists and history after the fish-inspired changes / 打鍵・補完一覧・履歴の再点検
 
 PRs #67–#70 introduced type marks, correction hints, completion ranking and filtering, an editable first Tab page, token recall, inline completions and syntax colors. The previous key-to-paint audit observed a 1.1 ms Linux tail with color on and off. A native interleaved comparison against 4057ac9 isolated the speculative lookup worker. A lookup can deliver its answer while its thread is still exiting. Waiting for thread exit on the next key incurred a millisecond sleep. Release the slot upon delivery and poll keyboard readiness while an abandoned lookup finishes. In a separate workload with a 100 ms blocked stat, a subsequent key still appeared in around 1.3 ms on the M1. [Native timings and commands](benchmarks.md#interactive-review)
