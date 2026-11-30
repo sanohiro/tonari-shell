@@ -301,6 +301,18 @@ pub(super) fn query_matcher(
             bytes[at].to_ascii_uppercase(),
         )
     });
+    // Fold each scalar once. A long repeated Unicode prefix otherwise gets
+    // compared from every possible start in the same candidate.
+    let unicode = (ignore_case && !needle.is_ascii()).then(|| {
+        let folded: String = needle
+            .chars()
+            .map(|c| crate::pattern::lower_char(c, locale))
+            .collect();
+        (
+            memchr::memmem::Finder::new(folded.as_bytes()).into_owned(),
+            std::cell::RefCell::new(String::new()),
+        )
+    });
     move |value| {
         if let Some(finder) = &exact {
             return finder.find(value.as_bytes()).is_some();
@@ -341,6 +353,27 @@ pub(super) fn query_matcher(
                 let i = next + offset;
                 value[i + at] == lower && matches_tail(i)
             });
+        }
+        if let Some((finder, buffer)) = &unicode {
+            let mut buf = buffer.borrow_mut();
+            buf.clear();
+            for (i, c) in value.char_indices() {
+                let lower = crate::pattern::lower_char(c, locale);
+                if buf.is_empty() {
+                    if lower == c {
+                        continue;
+                    }
+                    buf.push_str(&value[..i]);
+                }
+                buf.push(lower);
+            }
+            return finder
+                .find(if buf.is_empty() {
+                    value.as_bytes()
+                } else {
+                    buf.as_bytes()
+                })
+                .is_some();
         }
         value
             .char_indices()
@@ -471,7 +504,7 @@ pub(super) fn clear_choices(screen: &mut Screen) -> io::Result<()> {
 }
 
 pub(super) fn choose(
-    (completion, exact): (&crate::complete::Completion, Option<usize>),
+    (completion, exact): (&mut crate::complete::Completion, Option<usize>),
     line: super::LineView,
     keys: &mut Keys,
     screen: &mut Screen,
@@ -479,12 +512,12 @@ pub(super) fn choose(
     query: &mut String,
     selected: &mut usize,
 ) -> io::Result<Option<usize>> {
-    let choices = &completion.choices;
+    let total = completion.choices.len();
     let styles = Styles::new(session);
     // The first page has at most eight rows, even in a directory with thousands
     // of files. Query execute permission only when a row first becomes visible.
     let mut kinds = if styles.decorated() {
-        vec![None; choices.len()]
+        vec![None; total]
     } else {
         Vec::new()
     };
@@ -497,7 +530,7 @@ pub(super) fn choose(
     let mut dirty = true;
     let mut pending_move = None;
     let locale = session.character_locale();
-    let shared_leaf = completion.shared_leaf_prefix();
+    let shared_leaf = completion.shared_leaf_prefix().map(str::to_owned);
     let mut all = true;
     let rows = page_rows(screen, if screen.height >= 3 { 2 } else { 1 });
     loop {
@@ -515,7 +548,9 @@ pub(super) fn choose(
             // If every basename begins with a longer, verified prefix, no exact
             // or lower-ranked match exists. Page the generator's order directly.
             all = query.is_empty()
-                || shared_leaf.is_some_and(|leaf| matches!(prefix_rank(leaf), Some(2 | 3)));
+                || shared_leaf
+                    .as_deref()
+                    .is_some_and(|leaf| matches!(prefix_rank(leaf), Some(2 | 3)));
         }
         if dirty && !all {
             for group in &mut hits {
@@ -529,7 +564,7 @@ pub(super) fn choose(
                 matched.len()
             } else {
                 matched.clear();
-                choices.len()
+                total
             };
             let mut kept = 0;
             for pos in 0..limit {
@@ -546,7 +581,12 @@ pub(super) fn choose(
                     }
                 }
                 let i = if refine { matched[pos] } else { pos };
-                let name = &choices[i];
+                // A synthesized directory mark can introduce a match only at the
+                // end of a slash-terminated query. Other filters rank the raw basename.
+                if query.ends_with('/') {
+                    completion.resolve_filename(i, session);
+                }
+                let name = &completion.choices[i];
                 if !contains(name) {
                     continue;
                 }
@@ -591,7 +631,7 @@ pub(super) fn choose(
         if all || !dirty {
             dirty = false;
             let count = if all {
-                choices.len()
+                total
             } else {
                 hits.iter().map(Vec::len).sum()
             };
@@ -610,7 +650,11 @@ pub(super) fn choose(
             };
             let mut empty = "(no matches)";
             match pending_move.take() {
-                Some(Key::Accept) if *selected < count => return Ok(Some(index(*selected))),
+                Some(Key::Accept) if *selected < count => {
+                    let i = index(*selected);
+                    completion.resolve_filename(i, session);
+                    return Ok(Some(i));
+                }
                 Some(Key::Accept) => {
                     empty = if screen.width >= 45 {
                         "(no matches) Backspace to edit, Esc to return"
@@ -625,7 +669,11 @@ pub(super) fn choose(
                 _ => {}
             }
             let offset = *selected / rows * rows;
-            let mut page = (offset..(offset + rows).min(count)).map(|row| {
+            let visible = offset..(offset + rows).min(count);
+            for row in visible.clone() {
+                completion.resolve_filename(index(row), session);
+            }
+            let mut page = visible.map(|row| {
                 let i = index(row);
                 styles.row(completion, i, || {
                     *kinds[i].get_or_insert_with(|| completion.kind(i, session))

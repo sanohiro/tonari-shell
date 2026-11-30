@@ -17,7 +17,7 @@ pub struct Completion {
     pub choices: Vec<String>,
     pub(crate) ambiguous: bool,
     remaining: Option<(Source, String)>,
-    deferred_files: Vec<usize>,
+    deferred_files: Vec<bool>,
     pub(crate) nosort: bool,
     origins: Origins,
     display_parent: Option<(usize, PathBuf)>,
@@ -60,7 +60,7 @@ pub struct Context<'a> {
     pub command_end: usize,
     quoted_command: bool,
     pub key: u8,
-    pub list: bool,
+    pub tab: Tab,
 }
 
 #[derive(Default)]
@@ -181,7 +181,7 @@ impl WordSyntax {
 
 // The pattern-closing ')' in a nested case needs the shell grammar. Recognize
 // its header without evaluating the subject or treating quoted blanks as separators.
-pub(crate) fn case_header(text: &str) -> bool {
+pub(crate) fn case_header(text: &str, budget: &mut usize) -> bool {
     let Some(rest) = text.strip_prefix("case") else {
         return false;
     };
@@ -191,6 +191,12 @@ pub(crate) fn case_header(text: &str) -> bool {
     }
     let mut syntax = WordSyntax::default();
     for (i, c) in subject.char_indices() {
+        // Several unfinished nested subjects can overlap. Stop decorating the
+        // ambiguous tail once lookahead has inspected one draft worth of bytes.
+        let Some(left) = budget.checked_sub(c.len_utf8()) else {
+            return true;
+        };
+        *budget = left;
         if syntax.consume(c, true) != WordChar::Unquoted {
             continue;
         }
@@ -373,7 +379,7 @@ impl<'a> Context<'a> {
             command_end: end,
             quoted_command: self.quoted_command,
             key: self.key,
-            list: self.list,
+            tab: self.tab,
         }
     }
 
@@ -541,7 +547,7 @@ impl<'a> Context<'a> {
             command_end,
             quoted_command,
             key: 9,
-            list: false,
+            tab: Tab::Insert,
         })
     }
 }
@@ -766,6 +772,38 @@ impl Source {
                     if !list {
                         return Some((Common::from_names(names, prefix)?, Vec::new()));
                     }
+                    if tab == Tab::Preview {
+                        let mut first = Vec::new();
+                        let mut common = None;
+                        let mut more = false;
+                        for name in names {
+                            let entry = common.get_or_insert_with(|| Common::new(name.to_owned()));
+                            if entry.could_change(name) {
+                                let _ = entry.narrow(name, prefix);
+                            }
+                            if !more && !first.contains(&name) {
+                                if first.len() < PREVIEW_ROWS {
+                                    first.push(name);
+                                } else {
+                                    more = true;
+                                }
+                            }
+                            if more && entry.text == prefix {
+                                break;
+                            }
+                        }
+                        let mut common = common?;
+                        if more {
+                            common.remaining = Some((
+                                Source::LiteralWords {
+                                    source: source.clone(),
+                                    keep_order,
+                                },
+                                prefix.to_owned(),
+                            ));
+                        }
+                        return Some((common, first.into_iter().map(str::to_owned).collect()));
+                    }
                     let mut seen = foldhash::HashSet::default();
                     let words: Vec<_> = names
                         .filter(|name| seen.insert(*name))
@@ -942,6 +980,7 @@ pub(crate) const PREVIEW_ROWS: usize = 8;
 pub enum Tab {
     Insert,
     Preview,
+    Picker,
     List,
 }
 
@@ -957,7 +996,7 @@ pub fn at(
     let list = tab != Tab::Insert;
     let mut context = Context::scan(line, cursor)?;
     context.key = key;
-    context.list = tab == Tab::List;
+    context.tab = tab;
     let redirect = !files_only
         && context.redirect_filename().is_some_and(|start| {
             context.start = start;
@@ -1517,20 +1556,22 @@ impl Completion {
             });
             self.choices.append(&mut choices);
         }
-        if !self.deferred_files.is_empty()
+    }
+
+    pub(crate) fn resolve_filename(&mut self, index: usize, session: &Session) {
+        if self
+            .deferred_files
+            .get_mut(index)
+            .is_some_and(std::mem::take)
             && let LiteralSlashes::Indices(literal) = &mut self.literal_slashes
         {
-            for index in self.deferred_files.drain(..) {
-                crate::completion_spec::mark_filename(
-                    session,
-                    &mut self.choices[index],
-                    index,
-                    &mut self.unmarked,
-                    literal,
-                );
-            }
-            self.unmarked.sort_unstable();
-            literal.sort_unstable();
+            crate::completion_spec::mark_filename(
+                session,
+                &mut self.choices[index],
+                index,
+                &mut self.unmarked,
+                literal,
+            );
         }
     }
 

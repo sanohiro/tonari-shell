@@ -380,7 +380,7 @@ pub(crate) fn required_path(line: &str, session: &Session) -> Option<(PathBuf, b
         return None;
     }
     let path = dequote(raw);
-    (!path.is_empty()).then(|| (PathBuf::from(path.as_ref()), directory))
+    (!path.is_empty() && !path.starts_with('-')).then(|| (PathBuf::from(path.as_ref()), directory))
 }
 
 fn literal_quote(raw: &str, event: Option<char>) -> Option<Quoting> {

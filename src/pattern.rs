@@ -442,11 +442,11 @@ pub(crate) fn cache_character_filter(
 
 mod case;
 use case::mapped_char;
-pub(crate) use case::printable_utf8;
 pub(crate) use case::{
     CaseDirection, capitalize, case_chars, convert_chars, folded_prefix, same_letter,
     strip_folded_suffix,
 };
+pub(crate) use case::{lower_char, printable_utf8};
 
 pub(crate) struct ParameterPattern<'a> {
     pub(crate) text: &'a str,

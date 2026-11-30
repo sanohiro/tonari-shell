@@ -5,7 +5,7 @@ use std::io::{Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 
 #[derive(Clone, Copy, PartialEq)]
-struct Stamp {
+pub(super) struct Stamp {
     identity: (u64, u64),
     len: u64,
     modified: (i64, i64),
@@ -88,6 +88,10 @@ impl Window {
             }
             self.stamp = Some(stamp);
         }
+    }
+
+    pub(super) fn stamp(&self) -> Option<Stamp> {
+        self.stamp
     }
 
     pub(super) fn complete(&self, session: &crate::Session) -> Option<(&[u8], &[bool])> {

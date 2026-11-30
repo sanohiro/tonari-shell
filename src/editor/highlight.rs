@@ -324,6 +324,7 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
     let mut stack = Vec::new();
     let mut boundary = true;
     let mut heredocs = Vec::new();
+    let mut case_budget = text.len();
     let mut i = 0;
     while i < b.len() {
         let start = i;
@@ -357,7 +358,7 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
             && boundary
             && !stack.is_empty()
             && c == b'c'
-            && crate::complete::case_header(&text[start..])
+            && crate::complete::case_header(&text[start..], &mut case_budget)
         {
             return None;
         } else if !quoted && c == b'$' && next == Some(b'\'') {
