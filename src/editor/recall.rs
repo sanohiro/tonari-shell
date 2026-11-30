@@ -222,7 +222,9 @@ impl Tokens {
             while self.older_rows > 0 {
                 self.older_rows -= 1;
                 let line = &session.history_lines()[self.older_rows];
-                if let Some(spans) = crate::parser::recall_tokens(line) {
+                if (query.is_empty() || matches(line))
+                    && let Some(spans) = crate::parser::recall_tokens(line)
+                {
                     for (start, end) in spans.into_iter().rev() {
                         let word = &line[start..end];
                         if matches(word) && !self.seen.contains(word) {

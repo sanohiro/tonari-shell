@@ -767,11 +767,7 @@ impl Source {
                     && directory.fold.is_none()
                     && ignored.is_none()
                 {
-                    let (mut common, choices) = directory.first_page(&filter)?;
-                    if choices.len() >= PREVIEW_ROWS {
-                        common.remaining = Some((self, prefix.to_owned()));
-                    }
-                    (common, choices)
+                    directory.first_page(&filter, self, prefix)?
                 } else if list {
                     let mut choices = Vec::new();
                     directory.collect(&filter, true, true, &mut choices);
@@ -1429,7 +1425,9 @@ impl Completion {
                 }
             }
         }
-        if let LiteralSlashes::Indices(literal) = &mut self.literal_slashes {
+        if !self.deferred_files.is_empty()
+            && let LiteralSlashes::Indices(literal) = &mut self.literal_slashes
+        {
             for index in self.deferred_files.drain(..) {
                 crate::completion_spec::mark_filename(
                     session,
@@ -2176,11 +2174,18 @@ impl<'a> Directory<'a> {
         });
     }
 
-    fn first_page(&self, filter: &FileFilter) -> Option<(Common, Vec<String>)> {
+    fn first_page(
+        &self,
+        filter: &FileFilter,
+        source: Source,
+        prefix: &str,
+    ) -> Option<(Common, Vec<String>)> {
         let mut page = Vec::<String>::with_capacity(PREVIEW_ROWS + 1);
         let mut common = None::<Common>;
         let mut shortest = usize::MAX;
+        let mut truncated = false;
         self.visit_filtered(filter, true, true, |name, is_dir| {
+            truncated |= page.len() == PREVIEW_ROWS;
             shortest = shortest.min(name.len());
             if let Some(prefix) = &mut common {
                 if prefix.unique || !name.starts_with(&prefix.text) {
@@ -2201,6 +2206,9 @@ impl<'a> Directory<'a> {
             page.truncate(PREVIEW_ROWS);
         });
         let mut common = common?;
+        if truncated {
+            common.remaining = Some((source, prefix.to_owned()));
+        }
         if common.unique {
             common.text.clone_from(&page[0]);
         } else if shortest == common.text.len()

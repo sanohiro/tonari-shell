@@ -938,6 +938,7 @@ pub fn line(
                                     correction = None;
                                     edit.history_check = Default::default();
                                     token_recall = None;
+                                    last_tab = false;
                                     watch = None;
                                 }
                                 match read_interrupted(
@@ -1240,7 +1241,7 @@ pub fn line(
         if action != Action::Insert {
             edit.undo.boundary();
         }
-        let mut history_position = recall.position();
+        let history_position = recall.position();
         let history_navigation = matches!(
             action,
             Action::Up
@@ -1291,7 +1292,6 @@ pub fn line(
                 action,
                 Action::ViSearch
                     | Action::ViRepeatSearch
-                    | Action::LastArg
                     | Action::PreviousToken
                     | Action::NextToken
             ))
@@ -1301,7 +1301,6 @@ pub fn line(
         {
             session.load_initial_history();
             recall = recall::Recall::new(session.history_lines().len());
-            history_position = recall.position();
         }
         if action == Action::ViRepeatSearch {
             recall.search(

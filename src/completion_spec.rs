@@ -223,7 +223,14 @@ impl WordList {
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(4);
         let mut best = None;
-        for (i, word) in self.literal_matches("", ifs).enumerate() {
+        // For long lists, search a selective literal directly. Keep checking the
+        // time budget per field when the generator must visit every field.
+        let query = if self.search_field_starts(prefix, ifs) {
+            prefix
+        } else {
+            ""
+        };
+        for (i, word) in self.ordered_matches(query, ifs).enumerate() {
             if i.is_multiple_of(128) && (waiting() || std::time::Instant::now() >= deadline) {
                 return Err(());
             }
@@ -245,6 +252,13 @@ impl WordList {
         Ok(best.map(str::to_owned))
     }
 
+    fn search_field_starts(&self, prefix: &str, ifs: &str) -> bool {
+        ifs == crate::word::DEFAULT_IFS
+            && prefix.len() >= 4
+            && self.source.len() >= 8192
+            && !prefix.bytes().any(|b| matches!(b, b' ' | b'\t' | b'\n'))
+    }
+
     // Search selective prefixes directly in declaration order. A hit is a
     // candidate only at a field boundary. A separator-free needle cannot
     // overlap a valid match in the following field.
@@ -254,11 +268,9 @@ impl WordList {
         ifs: &'a str,
     ) -> impl Iterator<Item = &'a str> {
         let separator = |b| matches!(b, b' ' | b'\t' | b'\n');
-        let mut hits = (ifs == crate::word::DEFAULT_IFS
-            && prefix.len() >= 4
-            && self.source.len() >= 8192
-            && !prefix.bytes().any(separator))
-        .then(|| memchr::memmem::find_iter(self.source.as_bytes(), prefix.as_bytes()));
+        let mut hits = self
+            .search_field_starts(prefix, ifs)
+            .then(|| memchr::memmem::find_iter(self.source.as_bytes(), prefix.as_bytes()));
         let mut fields = self.literal_matches(prefix, ifs);
         std::iter::from_fn(move || {
             let Some(hits) = &mut hits else {
