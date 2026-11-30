@@ -1,5 +1,11 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## Interactive Tonari rc / 対話時の専用 rc
+
+With `order=bash` in `~/.bashrc` and `order+=:tonari` in `~/.config/tonari/rc`, an interactive `-ic 'echo "$order"'` prints `bash:tonari` in Tonari and `bash` in GNU Bash 5.3.20. The extra startup file lets users scope settings such as their Bash lookup path to a Tonari session. A child script inherits the exported path and runs without another automatic rc load. [Startup regression](../tests/shell.py)
+
+同じ設定で GNU Bash の出力は `bash`、Tonari は `bash:tonari`。Tonari の端末内に限って `PATH` などを変え、その設定を子に引き継ぐための拡張である。
+
 <a id="mapfile-callback-types"></a>
 
 ## Mapfile callbacks and the directory stack / mapfile のコールバックとディレクトリスタック

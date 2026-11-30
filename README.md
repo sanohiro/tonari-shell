@@ -63,13 +63,15 @@ fi
 ./tools/stage.sh target/release/tonari "$HOME/.local"
 ```
 
-Add the following line at the end of your login profile. For zsh, use `~/.zprofile`. Bash and Tonari read the first available file among `~/.bash_profile`, `~/.bash_login`, and `~/.profile`, in that order. If none exists, create `~/.bash_profile`.
+**To apply this setting only in Tonari terminals**, create `~/.config/tonari/rc` and add the line below. If `XDG_CONFIG_HOME` is an absolute path, use `$XDG_CONFIG_HOME/tonari/rc`. Interactive Tonari sources this file once as a shell script after the usual Bash startup files.
 
 ```sh
 export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"
 ```
 
-If you already installed Tonari under `/usr/local` as shown above, use `export PATH="/usr/local/libexec/tonari:$PATH"` in the same profile. In a fresh login session, run `command -v bash` and check that the path ends in `/libexec/tonari/bash`. Calls to `bash` by name in that session and its children also use Tonari. A script with `#!/bin/bash` selects the system Bash by absolute path.
+Start `~/.local/bin/tonari` and run `command -v bash`. The path should end in `/libexec/tonari/bash`. Scripts using `#!/usr/bin/env bash` and programs invoking `bash` by name inherit this `PATH` when launched from that terminal. Independently opened zsh or Bash terminals use their own settings. A script with `#!/bin/bash` selects the system Bash by absolute path.
+
+To apply the same setting to your zsh or Bash login sessions, put the line in `~/.zprofile` for zsh or the login profile Bash reads. For an installation under `/usr/local`, use `export PATH="/usr/local/libexec/tonari:$PATH"`.
 
 For a single CI build with the home-directory install, use `PATH="$HOME/.local/libexec/tonari:$PATH" ./build.sh` in the job.
 

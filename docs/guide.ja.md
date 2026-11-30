@@ -2,6 +2,12 @@
 
 [English](guide.md)
 
+## Tonari 専用の設定
+
+`TONARI_COMMAND_CORRECTION=0` などの対話用設定は `~/.config/tonari/rc` に書けます。Tonari はログインプロファイルまたは `~/.bashrc` のあとにこのファイルを読みます。`XDG_CONFIG_HOME` が絶対パスなら `$XDG_CONFIG_HOME/tonari/rc` を使い、空や相対パスならホームディレクトリの既定の場所を使います。
+
+非対話のスクリプトや `-c` コマンドには、親で export した設定が引き継がれます。rc の自動読み込みは通常の対話起動が対象です。`--norc`、`--rcfile`・`--init-file` によるファイル指定、`sh`・POSIX・特権モードでは省略します。
+
 <a id="editing"></a>
 
 ## 入力と履歴

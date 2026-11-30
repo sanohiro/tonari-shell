@@ -1,5 +1,24 @@
 # Startup and execution / 起動と実行性能
 
+<a id="tonari-interactive-rc"></a>
+
+## 2026-11-30 · Interactive rc startup / 対話用 rc の起動時間
+
+Apple M1, macOS 27.2.1, Rust 1.96.1 host release, warm local filesystem. Times below are median / p95 milliseconds from exec to the first verified PTY prompt. The default-path file either did not exist or exported the user's Bash lookup path before setting the prompt marker. GNU Bash 5.3.20 sourced the same file explicitly from its Bash rc. Five warm-ups per shell preceded each rotating series.
+
+| Default config | First implementation (`518073d`, 61 samples) | GNU Bash |
+|---|---:|---:|
+| Missing | 3.139 / 3.617 | 7.834 / 8.692 |
+| Present, exports PATH | 3.166 / 3.468 | 7.904 / 8.273 |
+
+Two trials removed the intermediate directory copy by joining the complete suffix to a borrowed base. One used two join sites, the other a single site. With the rc present, the single-site trial measured 3.239 vs 3.287 ms for the original in 151 samples. Reversing the binary order gave 3.297 vs 3.240 ms. The two-site trial also changed rank with order (3.287 vs 3.336, then 3.298 vs 3.253 ms). All host executables were 2,561,152 bytes. Both trials added machine code (+340 and +352 bytes, respectively). We kept the original implementation.
+
+```sh
+python3 tools/bench_login.py target/release/tonari --bash /path/to/bash-5.3.20 --tonari-rc --runs 61
+```
+
+専用 rc で PATH を設定した場合、最初のプロンプトまでの中央値は Tonari で 3.166 ms、同じファイルを明示的に読み込む GNU Bash で 7.904 ms だった。中間パスのコピーを省く2案は実行順を逆にすると優劣が入れ替わった。速度差を再現できず機械語も増えたため、最初の実装を採用した。
+
 <a id="completion-display-correction"></a>
 
 ## 2026-11-30 · Completion lists and command correction / 補完一覧とコマンド名訂正

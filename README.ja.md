@@ -63,13 +63,15 @@ fi
 ./tools/stage.sh target/release/tonari "$HOME/.local"
 ```
 
-次の1行を自分のログイン設定ファイルの末尾に追加します。zsh は `~/.zprofile`、Bash と Tonari は `~/.bash_profile`、`~/.bash_login`、`~/.profile` のうち最初に読み込まれるファイルです。Bash 用の3つがどれもなければ `~/.bash_profile` を作成します。
+**Tonari の端末でだけこの設定を使う場合**は、`~/.config/tonari/rc` を作り、次の1行を書きます。`XDG_CONFIG_HOME` に絶対パスを設定している場合の保存先は `$XDG_CONFIG_HOME/tonari/rc` です。Tonari は対話起動時に通常の Bash 用設定を読んだあと、このファイルをシェルスクリプトとして1回読みます。
 
 ```sh
 export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"
 ```
 
-すでに上の手順で `/usr/local` にインストールした場合は、同じ設定ファイルに `export PATH="/usr/local/libexec/tonari:$PATH"` と書けば使えます。新しいログインセッションで `command -v bash` を実行し、末尾が `/libexec/tonari/bash` なら設定完了です。このセッションとその子プロセスでは、名前で呼び出す `bash` も Tonari になります。`#!/bin/bash` は絶対パスでシステムの Bash を指定します。
+`~/.local/bin/tonari` を起動して `command -v bash` を実行し、末尾が `/libexec/tonari/bash` なら設定完了です。その端末から起動する `#!/usr/bin/env bash` や `bash` はこの `PATH` を引き継ぎます。別に開いた zsh や Bash の端末では、それぞれの設定が使われます。`#!/bin/bash` は絶対パスでシステムの Bash を指定します。
+
+自分の zsh や Bash のログインセッションにも適用するなら、同じ行を zsh の `~/.zprofile`、または Bash が読むログインプロファイルに書けます。`/usr/local` にインストールした場合の設定行は `export PATH="/usr/local/libexec/tonari:$PATH"` です。
 
 ホームディレクトリにインストールした Tonari を CI のビルド1回だけで使う場合は、ジョブに `PATH="$HOME/.local/libexec/tonari:$PATH" ./build.sh` と書けます。
 

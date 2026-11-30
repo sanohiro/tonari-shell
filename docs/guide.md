@@ -2,6 +2,12 @@
 
 [日本語](guide.ja.md)
 
+## Tonari settings
+
+Put interactive settings such as `TONARI_COMMAND_CORRECTION=0` in `~/.config/tonari/rc`. Tonari sources it after the login profile or `~/.bashrc`. An absolute `XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/tonari/rc`. An empty or relative value selects the default under your home directory.
+
+Noninteractive scripts and `-c` commands inherit exported settings from their parent. The automatic rc load applies to ordinary interactive startup. `--norc`, an explicit `--rcfile` or `--init-file`, and the `sh`, POSIX and privileged modes skip it.
+
 <a id="editing"></a>
 
 ## Editing and history

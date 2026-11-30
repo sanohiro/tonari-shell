@@ -1,5 +1,11 @@
 # Engineering notes / 開発知見
 
+## 2026-11-30 · Interactive configuration / 対話用設定
+
+Resolve the Tonari rc path after the ordinary login profile or Bash rc finishes. A profile can choose an XDG directory with a shell assignment. An explicit shell exit or interrupted foreground read in the earlier file must propagate before another file runs. Keeping the automatic load in the interactive startup path lets an `env bash` child inherit the parent's exported PATH without sourcing the rc again. Verify with `python3 tests/shell.py target/release/tonari -k interactive_tonari_rc`. [Prompt timings](benchmarks.md#tonari-interactive-rc)
+
+ログインプロファイルや Bash の rc がシェル変数として設定した XDG の保存先も反映する。先に実行したファイルの終了や入力の中断を伝播させる。対話時だけ読み込むことで、`env bash` の子は親の PATH を引き継ぎ、設定ファイルのコマンドを繰り返さずに済む。
+
 ## 2026-11-30 · Completion display and command lookup failures / 補完一覧とコマンド名の訂正
 
 A status of 127 alone cannot identify a typo. The foreground lookup records a definitive miss for the submitted literal command. A user handler owns that failure, including when it returns 127. The editor offers a one-shot correction after the next prompt is visible. A blocked stat on one swapped name must not make the user wait for a different command they have already started typing. A PTY fixture delays one such stat by 100 ms. The correction worker owns only candidate paths and its result expires. No filesystem scan or persistent index is needed. [Native PTY measurements and Pay Respects witness](benchmarks.md#completion-display-correction)
