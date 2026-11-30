@@ -420,6 +420,22 @@ fn remote_stdin() -> bool {
     unsafe { libc::getpeername(0, address.as_mut_ptr().cast(), &mut size) == 0 }
 }
 
+fn tonari_rc(session: &mut Session, status: u8) -> Flow {
+    let directory = session
+        .get("XDG_CONFIG_HOME")
+        .filter(|dir| Path::new(dir).is_absolute())
+        .map(PathBuf::from)
+        .or_else(|| {
+            session
+                .personal_home()
+                .filter(|home| Path::new(home.as_ref()).is_absolute())
+                .map(|home| Path::new(home.as_ref()).join(".config"))
+        });
+    directory
+        .and_then(|dir| optional(session, &dir.join("tonari/rc"), status))
+        .unwrap_or(Flow::Continue(status))
+}
+
 pub fn initialize(session: &mut Session, invocation: &Invocation, env: &Environment) -> Flow {
     if invocation.options.check || env.skip_startup_files {
         return Flow::Continue(0);
@@ -461,8 +477,16 @@ pub fn initialize(session: &mut Session, invocation: &Invocation, env: &Environm
         }
     }
     if invocation.interactive && !invocation.as_sh && !session.posix {
-        if !invocation.login && !invocation.norc {
-            return bashrc(session, invocation);
+        if !invocation.norc {
+            if !invocation.login {
+                match bashrc(session, invocation) {
+                    Flow::Continue(n) => status = n,
+                    other => return other,
+                }
+            }
+            if invocation.rcfile.is_none() && !session.privileged && !session.posix {
+                return tonari_rc(session, status);
+            }
         }
     } else {
         let var = if invocation.interactive {

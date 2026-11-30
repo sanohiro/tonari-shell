@@ -6939,6 +6939,56 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
             self.assertEqual((proc.stdout, proc.returncode), (b"1\n", 0))
             self.assertFalse(ends.exists())
 
+    def test_interactive_tonari_rc(self):
+        config = self.cwd / ".config/tonari/rc"
+        config.parent.mkdir(parents=True)
+        config.write_text('order+=:tonari\nexport PATH="$HOME/bin:$PATH"\n')
+        bindir = self.cwd / "bin"
+        bindir.mkdir()
+        (bindir / "bash").symlink_to(TONARI)
+        child = self.cwd / "child"
+        child.write_text('#!/usr/bin/env bash\nprintf "%s/%s" "${BASH_VERSION##*-}" "${order-unset}"\n')
+        child.chmod(0o755)
+        (self.cwd / ".bashrc").write_text("order+=:bashrc\n")
+        (self.cwd / ".bash_profile").write_text('order=login\n. "$HOME/.bashrc"\n')
+        (self.cwd / "custom").write_text("order=custom\n")
+        query = 'printf "%s" "$order"'
+
+        def run(shell, *args, **overrides):
+            proc = subprocess.run([shell, *args], cwd=self.cwd, env=self.env | overrides,
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return proc.stdout
+
+        self.assertEqual(run(TONARI, "-ic", query + '; printf "|"; ./child'), b":bashrc:tonari|tonari/unset")
+        self.assertEqual(run(TONARI, "--login", "-ic", query), b"login:bashrc:tonari")
+        self.assertEqual(run(BASH, "-ic", query), b":bashrc")
+        self.assertEqual(run(BASH, "--login", "-ic", query), b"login:bashrc")
+        for args, expected in ((["-c"], b""), (["--login", "-c"], b"login:bashrc"),
+                               (["--norc", "-ic"], b""), (["--login", "--norc", "-ic"], b"login:bashrc"),
+                               (["--rcfile", "custom", "-ic"], b"custom"), (["--posix", "-ic"], b"")):
+            with self.subTest(args=args):
+                self.assertEqual(run(TONARI, *args, query), expected)
+        self.assertEqual(run(TONARI, child), b"tonari/unset")
+        self.assertEqual(run(TONARI, "-c", query, SSH_CLIENT="test", SHLVL="0"), b":bashrc")
+        sh = self.cwd / "sh"
+        sh.symlink_to(TONARI)
+        self.assertEqual(run(sh, "-ic", query), b"")
+
+        xdg = self.cwd / "custom config"
+        (xdg / "tonari").mkdir(parents=True)
+        (xdg / "tonari/rc").write_text('order+=:xdg\n')
+        for value in ("", "relative", str(xdg), str(self.cwd / "missing")):
+            expected = {str(xdg): b":bashrc:xdg", str(self.cwd / "missing"): b":bashrc"}
+            self.assertEqual(run(TONARI, "-ic", query, XDG_CONFIG_HOME=value),
+                             expected.get(value, b":bashrc:tonari"))
+        (self.cwd / ".bashrc").write_text('XDG_CONFIG_HOME="$HOME/custom config"\n')
+        self.assertEqual(run(TONARI, "-ic", query), b":xdg")
+        (self.cwd / ".bashrc").write_text("exit 31\n")
+        proc = subprocess.run([TONARI, "-ic", query], cwd=self.cwd, env=self.env,
+                              capture_output=True, timeout=5)
+        self.assertEqual((proc.returncode, proc.stdout), (31, b""))
+
     def test_distribution_login_profile(self):
         skel = Path("/etc/skel")
         if not Path("/etc/debian_version").exists() or not all(
