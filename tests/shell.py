@@ -8478,7 +8478,8 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 time.sleep(.06)
                 os.write(fd, b"0wd1000001" + motion + b"\r")
                 self.read_until(fd, b"editOK\r\n")
-                expected = b"<a><bb><cc>" if shell != TONARI and motion == b"w" else b"<aa><bb><cc>"
+                expected = (b"<a><bb><cc>" if shell == BASH and bash_version() >= (5, 3) and motion == b"w"
+                            else b"<aa><bb><cc>")
                 self.assertEqual((self.cwd / "result").read_bytes(), expected)
 
     def test_editor_paste_suggestions_completion_and_shared_history(self):

@@ -378,9 +378,9 @@ Insert は通常入力と上書きの切り替え、Alt-W は選択範囲のコ�
 
 <a id="interactive-tab"></a>
 
-The mark after a bracketed paste or a yank starts at the inserted text. With Alt-W bound to `copy-region-as-kill`, pasting `alpha` after `save `, copying, adding a space and pressing Ctrl-Y submits two `alpha` arguments in both shells. A counted vi put supports per-insertion undo. An oversized inner vi count cancels the pending operator in Tonari. In `save aa bb cc` at the first `a`, `d1000001w` keeps all three arguments. GNU Bash 5.3.20 submits `a bb cc`. Canceling a malformed count prevents deletion without a valid motion count. Tonari keeps marks on UTF-8 scalar boundaries when an edit changes the bytes underneath them. [Editing witnesses](../tests/shell.py)
+The mark after a bracketed paste or a yank starts at the inserted text. With Alt-W bound to `copy-region-as-kill`, pasting `alpha` after `save `, copying, adding a space and pressing Ctrl-Y submits two `alpha` arguments in both shells. A counted vi put supports per-insertion undo. An oversized inner vi count cancels the pending operator in Tonari. In `save aa bb cc` at the first `a`, `d1000001w` keeps all three arguments. Debian GNU Bash 5.2 preserves `aa bb cc`. GNU Bash 5.3.20 submits `a bb cc`. Canceling a malformed count prevents deletion without a valid motion count. Tonari keeps marks on UTF-8 scalar boundaries when an edit changes the bytes underneath them. [Editing witnesses](../tests/shell.py)
 
-貼り付け直後の Alt-W は、貼り付けた範囲をコピーする。vi の回数付き貼り付けは取り消しにも対応する。削除の途中で上限を超えた回数を入力すると、Tonari は保留中の削除を解除する。GNU Bash 5.3.20 の `d1000001w` は1文字を削除するが、Tonari では元の引数を保つ。
+貼り付け直後の Alt-W は、貼り付けた範囲をコピーする。vi の回数付き貼り付けは取り消しにも対応する。削除の途中で上限を超えた回数を入力すると、Tonari は保留中の削除を解除する。GNU Bash 5.3.20 の `d1000001w` は1文字を削除する。Tonari と Debian の GNU Bash 5.2 は元の引数を保つ。
 
 ## Editing a multiline draft and syntax feedback
 
