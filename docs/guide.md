@@ -15,13 +15,17 @@ Noninteractive scripts and `-c` commands inherit exported settings from their pa
 | Keys | Action |
 |---|---|
 | → / Alt-F | At the end of the line, accept the full suggestion or its next shell argument, including quoting. Inside the line, Alt-F moves forward a word. |
-| ↑ / ↓ | Recall commands from this session using the text before the cursor. On an empty line, browse chronologically. Moving past the newest match restores the draft and cursor. |
+| ↑ / ↓ | Recall commands with the prefix before the cursor, including history saved when this shell opened. On an empty line, browse chronologically. Moving past the newest match restores the draft and cursor. |
 | Ctrl-R | Search shared history. Type two fragments in either order to open the list, or press Tab for a single fragment. Enter in the list returns a command to the editor. Enter during single-fragment inline search executes it. |
 | Tab / Alt-? | Tab completes paths and programmable matches. A second Tab opens a filterable list. Alt-? prints all matches. Try abbreviated directories such as `s/b/c/ker` for `src/backend/cuda/kernel.cu`. |
 | Alt-. | Insert the preceding command’s last argument with its quoting. Press again for an older argument. After `less 'research notes.txt'`, type `rg ERROR ` and press Alt-. to reuse the filename. |
 | Ctrl-_ / Ctrl-X Ctrl-U | Undo one edit in the default Emacs keymap. An accepted suggestion, completion, or bracketed paste is one edit. |
 | Ctrl-Space, Alt-W, Ctrl-Y | Set a mark, copy the region, then paste it. Insert toggles overwrite mode. Bracketed paste leaves multiline input editable until Enter. |
 | Alt-← / Alt-→ | At an empty prompt, move back or forward through directories visited in this shell. |
+
+At the end of a line, Tonari first looks for a matching command in history. When typing a new command, the dim suffix can come from the current directory, an executable on PATH, a shell name such as `$PATH`, or a literal word list registered with Bash’s `complete -W`. Try `cd Pr` in a directory containing `Projects/`, then change `Pr` to `Pi` to see `Pictures/` if it exists. Right inserts the visible suggestion. Enter submits the edited line, including only the suggestions you have accepted. Programmable completion functions run when you press Tab.
+
+A simple `cd` or `cat` history hint can become obsolete when its operand disappears. Tonari checks the operand in the current directory before offering that line. You can still retrieve it with history search. In a multiline draft, ↑ and ↓ move between lines before reaching history. Ctrl-P and Ctrl-N browse commands chronologically.
 
 Completion lists mark directories with `/` and executables, shell builtins, functions and aliases with `*`. Regular files and opaque values such as Git branch names keep their original spelling. The displayed `*` and colors never enter the edited line. Directory insertion continues to honor `mark-directories`. On color terminals the defaults follow macOS `ls -G` and GNU `ls --color` on Linux. The list honors the `di`, `ex` and `fi` fields of `LS_COLORS`, or the directory and executable colors of BSD `LSCOLORS`. Use `NO_COLOR=1` or `bind 'set colored-stats off'` to disable color. Use `bind 'set visible-stats off'` to disable extra marks.
 

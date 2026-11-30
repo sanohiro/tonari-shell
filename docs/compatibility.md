@@ -378,7 +378,22 @@ Insert は通常入力と上書きの切り替え、Alt-W は選択範囲のコ�
 
 <a id="interactive-tab"></a>
 
+<a id="interactive-completion"></a>
+
 ## Interactive Tab and terminal ownership / 対話補完と端末入力
+
+Bash supplies the completion definitions, quoting and script behavior. Fish supplies a reference for the ordinary interactive sequence from typing a prefix through accepting, changing or dismissing it. The editor keeps the user's spelling and the cursor in place when displaying a suffix. On a native PTY with empty history, fish 4.8.0 and Tonari both show `Projects/` for `cd Pr`, `readme.txt` for `cat rea`, and `"$PATH"` for `echo "$PA`. GNU Bash 5.3.20 completes names on Tab and leaves an idle draft at its typed length.
+
+| Everyday interaction | Tonari regression |
+|---|---|
+| Type, refine or erase a prefix before Tab, accept the displayed suffix, or submit the typed text | `-k inline_completion_without_history` |
+| Complete a variable, a command after `command`, a regular file after a redirect, or a registered word with its declared fallback | `-k inline_completion_everyday_operands`, `-k separated_redirect` |
+| Press Tab for an installed callback, even when a local filename shares the prefix | `-k inline_completion_honors_callback_candidate_ownership` |
+| Recall the prior session's last command on an empty line. Move the caret in a pasted multiline draft | `-k navigation_reopens` |
+| Keep a literal `echo` argument. Skip a simple `cd` or `cat` suggestion whose target has disappeared | `-k inline_completion_skips_obsolete` |
+| Search, select and cancel after editing the middle of a line | `-k navigation_prefix_restores`, `-k reverse_search` |
+
+Bash の補完定義と引数の扱いを土台に、入力・候補表示・確定・取り消しの流れを fish と比較します。端末試験では候補の描画、カーソル位置、Enter で実際に渡した引数を確認します。通常の ↑↓ は入力済みの接頭辞で履歴を絞り、Ctrl-R では行の途中の語も検索できます。入力済みの大文字・小文字を置き換える操作は明示的な Tab 補完が扱います。
 
 The first Tab inserts the common prefix. With multiple candidates, a second Tab opens Tonari's picker. Type or paste to filter. Exact names come first, followed by prefix matches, suffix matches and finally interior matches. Paths also match by basename. With `completion-ignore-case` enabled, exact names of either case precede prefixes, with the typed spelling first within each group. Ties retain the generator's order. A completion that requests `-o nosort` retains its order throughout. ↑/↓ and Shift-Tab/Tab select a row. The preview shows the command that Enter will insert into the editor. Esc or Ctrl-G restores the draft and cursor. Alt-? prints all candidates, including a single match, and leaves the draft in place.
 

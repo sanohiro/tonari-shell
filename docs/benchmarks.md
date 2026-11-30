@@ -1,5 +1,28 @@
 # Startup and execution / 起動と実行性能
 
+<a id="inline-completion"></a>
+
+## 2026-11-30 · Typing before Tab / Tab 前の補完候補
+
+Apple M1, macOS 27.2.1, Rust 1.96.1 host release, warm local filesystem. A fresh PTY types a prefix, waits for the exact dim suffix, types one more matching character, then presses Right and verifies the resulting arguments. Three warmups preceded 31 interleaved samples per executable. Values are median / p95 milliseconds. Fish 4.8.0 was the interaction reference for the empty-history cases. GNU Bash 5.3.20 leaves the input unchanged until an editing key such as Tab is pressed.
+
+| Input | First visible suffix, initial → final | Next character to updated suffix, initial → final |
+|---|---|---|
+| `cd Pr` | 0.151 / 0.167 → 0.161 / 0.174 | 0.096 / 0.107 → 0.027 / 0.032 |
+| `qra` (executable in PATH) | 0.162 / 0.182 → 0.170 / 0.189 | 0.106 / 0.123 → 0.027 / 0.029 |
+| `cat files/it` (20,000 files) | 9.255 / 9.405 → 7.502 / 7.749 | 8.990 / 9.170 → 0.032 / 0.046 |
+| `cat files/ta` (newest history operand deleted, previous one exists) | 7.230 / 8.608 → 0.177 / 0.200 | 0.015 / 0.017 → 0.039 / 0.044 |
+
+The first three rows compare the first working version at `27d117b` with `640ebf0`. Select one eligible directory entry without copying the full population, and reuse the remaining displayed suffix when the user types along it. In the fourth row, the first context-aware version at `5fa2188` scanned the directory after rejecting the newest history match. The final version found the older usable history row directly. In a separate 21-sample macOS test, typing another character during an injected 100 ms directory stat took 1.473 / 1.531 ms to echo, and Right subsequently left the new draft intact. Host-release sizes were 2,561,152 bytes before the feature, 2,577,696 bytes at `27d117b` and 2,627,344 bytes at `640ebf0`. The final binary links libSystem and libiconv.
+
+```sh
+python3 tools/bench_inline_completion.py --runs 31 --files 20000 /path/to/27d117b /path/to/640ebf0
+python3 tools/bench_inline_completion.py --saved --runs 31 --files 20000 /path/to/5fa2188 /path/to/640ebf0
+python3 tools/bench_inline_completion.py --slow-stat --runs 21 /path/to/640ebf0
+```
+
+2万ファイルの中で候補に沿ってもう1文字打つ場合、実機での再描画の中央値は 8.990 ms から 0.032 ms に下がった。履歴中の最新のファイルを削除した場合は、同じ接頭辞の古い有効な履歴を先に探すことで、ディレクトリの全件走査を省けた。いずれも確定後の引数まで照合した。ファイル情報の取得を遅延させる別試験では、調査中に打ち足した文字が表示され、古い候補が確定されないことも確認した。
+
 <a id="picker-order"></a>
 
 ## 2026-11-30 · Ranking the visible completion list / 補完候補の表示順
