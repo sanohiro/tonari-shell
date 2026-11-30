@@ -207,6 +207,33 @@ impl WordList {
         .filter(move |word| word.starts_with(prefix))
     }
 
+    // Read immutable words without building an index, expanding shell code or
+    // keeping the editor busy when a new key arrives.
+    pub(crate) fn inline_first(
+        &self,
+        prefix: &str,
+        ifs: &str,
+        keep_order: bool,
+        waiting: &impl Fn() -> bool,
+    ) -> Option<String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(4);
+        let mut best = None;
+        for (i, word) in self.literal_matches("", ifs).enumerate() {
+            if i.is_multiple_of(128) && (waiting() || std::time::Instant::now() >= deadline) {
+                return None;
+            }
+            if word.starts_with(prefix) && !word.chars().any(char::is_control) {
+                if keep_order || word == prefix {
+                    return Some(word.to_owned());
+                }
+                if best.is_none_or(|old| word < old) {
+                    best = Some(word);
+                }
+            }
+        }
+        best.map(str::to_owned)
+    }
+
     // Search selective prefixes directly in declaration order. A hit is a
     // candidate only at a field boundary. A separator-free needle cannot
     // overlap a valid match in the following field.
@@ -1189,6 +1216,14 @@ pub struct Generated {
 }
 
 impl Registry {
+    pub(crate) fn inline_generator(
+        &self,
+        command: Option<&str>,
+        prefix: &str,
+    ) -> Option<Generated> {
+        self.lookup(command, prefix)?.1.native_generator()
+    }
+
     pub(crate) fn configured(
         &self,
         command: Option<&str>,

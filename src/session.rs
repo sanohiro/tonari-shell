@@ -1131,10 +1131,8 @@ impl Session {
             .unwrap_or(false)
     }
 
-    pub(crate) fn passive_setting(&self, name: &str) -> Option<Cow<'_, str>> {
-        self.dynamic
-            .passive_lookup(|| self.scalar_setting(name))
-            .flatten()
+    pub(crate) fn passive_lookup<T>(&self, read: impl FnOnce() -> T) -> Option<T> {
+        self.dynamic.passive_lookup(read)
     }
 
     pub(crate) fn arithmetic_get(&self, name: &str) -> Result<Option<String>, &'static str> {

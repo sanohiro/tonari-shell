@@ -8269,6 +8269,55 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "result").read_bytes(), b"proof")
 
+    def test_inline_completion_uses_static_words_and_preserves_history_markers(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"complete -o nosort -W '--violet --viridian' pick; "
+                     b"histchars='@^#'; set -H\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick --vi")
+        self.read_until(fd, b"\x1b[2molet\x1b[0m")
+        for prefix in [b"mark", b'"mark']:
+            (self.cwd / "mark@noevent").touch()
+            os.write(fd, b"\x15printf %s " + prefix)
+            self.read_until(fd, b"noevent")
+            os.write(fd, b"\x1b[C >value\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "value").read_bytes(), b"mark@noevent")
+            (self.cwd / "value").unlink()
+
+    def test_inline_completion_notification_and_split_accept(self):
+        (self.cwd / "thing_old").touch()
+        pid, fd = self.terminal_session(editing=True, with_pid=True)
+        os.write(fd, b"bind 'set keyseq-timeout 4000'; set -bm; "
+                     b"trap '/bin/mv thing_old thing_new; echo changed' USR1; /bin/sleep 0.4 &\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"printf %s thing")
+        self.read_until(fd, b"\x1b[2m_old\x1b[0m")
+        frame = self.read_until(fd, b"Done").split(b"Done", 1)[1]
+        if b"\x1b[2m_old" not in frame:
+            self.read_until(fd, b"\x1b[2m_old")
+        os.write(fd, b"\x1b[")
+        time.sleep(0.025)
+        os.kill(pid, signal.SIGUSR1)
+        self.read_until(fd, b"changed\r\n")
+        os.write(fd, b"C >result\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"thing")
+
+    def test_inline_completion_never_reads_dynamic_locale(self):
+        (self.cwd / "unseen-file").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"unset LC_ALL; declare -n LC_CTYPE=RANDOM; RANDOM=42; "
+                     b"expected=$RANDOM; RANDOM=42\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b": unseen")
+        self.read_until(fd, PROMPT + b": unseen")
+        # Give the idle lookup time to inspect the prefix before the next key.
+        time.sleep(0.12)
+        os.write(fd, b'\x15[[ $RANDOM == "$expected" ]] && echo yes >same\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "same").read_bytes(), b"yes\n")
+
     def test_glob_uses_current_shell_locale_and_invalidates_sort_order(self):
         files = self.cwd / "names"
         files.mkdir()

@@ -846,6 +846,7 @@ pub fn line(
     let mut search_prompt = String::new();
     let mut last_tab = false;
     let mut correction = None::<String>;
+    let mut remaining_inline = None;
     let mut blink = false;
     let mut replaying = false;
     let mut view = View::Unread;
@@ -855,6 +856,7 @@ pub fn line(
     'editing: loop {
         if session.traps.read_pending() {
             correction = None;
+            remaining_inline = None;
             watch = None;
             if let Some(outcome) = read_trap(&mut term, session, status, &mut screen, &mut recall)?
             {
@@ -1007,16 +1009,23 @@ pub fn line(
                 }
             }
         }
+        let continuation = remaining_inline.take();
         let inline_hint = if show_hint
             && primary_prompt
             && !screen.had_hint
             && !last_tab
             && !session.bindings.disable_completion
         {
-            complete::inline::suffix(&text, session, &|| {
-                keys.input_pending()
-                    || crate::traps::input_interrupted()
-                    || RESIZED.load(std::sync::atomic::Ordering::Relaxed)
+            continuation.or_else(|| {
+                session
+                    .passive_lookup(|| {
+                        complete::inline::suffix(&text, session, &|| {
+                            keys.input_pending()
+                                || crate::traps::input_interrupted()
+                                || RESIZED.load(std::sync::atomic::Ordering::Relaxed)
+                        })
+                    })
+                    .flatten()
             })
         } else {
             None
@@ -1071,6 +1080,16 @@ pub fn line(
             let start = cursor;
             edit.appended =
                 read_key!(edit.insert(&mut keys, first, session, &mut text, &mut cursor));
+            if let Some(suffix) = &inline_hint
+                && screen.had_hint
+                && edit.appended == Some(start)
+            {
+                // Typing along the displayed literal cannot change the winner.
+                remaining_inline = suffix
+                    .strip_prefix(&text[start..])
+                    .filter(|rest| !rest.is_empty())
+                    .map(str::to_owned);
+            }
             blink = session.bindings.blink_matching_paren
                 && matches!(&text.as_bytes()[start..cursor], b")" | b"]" | b"}");
             last_tab = false;
@@ -1696,7 +1715,9 @@ pub fn line(
             Action::PreviousDirectory | Action::NextDirectory => unreachable!(),
             Action::Forward if cursor == text.len() => {
                 if let Some(suffix) = &inline_hint {
-                    edit.undo.insert(&mut text, &mut cursor, suffix);
+                    if screen.had_hint {
+                        edit.undo.insert(&mut text, &mut cursor, suffix);
+                    }
                 } else if read.is_none() && search.is_none() {
                     edit.accept_suggestion(history, session, &mut view, &mut text, &mut cursor);
                 }

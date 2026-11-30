@@ -32,6 +32,28 @@ impl FunctionTable {
         }
     }
 
+    pub(crate) fn first_hint(&self, prefix: &str, waiting: &impl Fn() -> bool) -> Option<&str> {
+        if self.names.get().is_some() {
+            return self.names(prefix).next().map(String::as_str);
+        }
+        // An idle hint needn't build Tab's full name index. Probe the exact
+        // name first, then inspect the cold table only while input stays idle.
+        if let Some((key, _)) = self.entries.get_key_value(prefix) {
+            return Some(key);
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(4);
+        let mut best = None;
+        for (i, name) in self.entries.keys().enumerate() {
+            if i.is_multiple_of(128) && (waiting() || std::time::Instant::now() >= until) {
+                return None;
+            }
+            if name.starts_with(prefix) && best.is_none_or(|old| name.as_str() < old) {
+                best = Some(name.as_str());
+            }
+        }
+        best
+    }
+
     pub(crate) fn names(&self, prefix: &str) -> impl Iterator<Item = &String> {
         let names = self.names.get_or_init(|| {
             let mut names: Vec<_> = self.entries.keys().cloned().collect();

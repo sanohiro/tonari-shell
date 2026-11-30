@@ -131,20 +131,23 @@ fn probe_files(
     deadline: Instant,
     waiting: &impl Fn() -> bool,
 ) -> Option<String> {
-    super::probe::run(deadline, waiting, move || {
-        for (name, paths) in lookups {
-            for path in paths {
-                if Instant::now() >= deadline {
-                    return None;
-                }
-                if crate::execute::executable(&path) {
-                    if best.replace(name).is_some() {
+    thread_local! { static WORKER: super::probe::Worker = Default::default(); }
+    WORKER.with(|worker| {
+        worker.run(deadline, waiting, move |stop| {
+            for (name, paths) in lookups {
+                for path in paths {
+                    if stop() {
                         return None;
                     }
-                    break;
+                    if crate::execute::executable(&path) {
+                        if best.replace(name).is_some() {
+                            return None;
+                        }
+                        break;
+                    }
                 }
             }
-        }
-        best
+            best
+        })
     })
 }

@@ -57,6 +57,16 @@ impl Aliases {
                 .any(|word| !word.is_empty() && table.contains_key(word))
     }
 
+    pub(crate) fn first_with_prefix(&self, prefix: &str) -> Option<&str> {
+        use std::ops::Bound::{Included, Unbounded};
+        let (name, _) = self
+            .0
+            .as_ref()?
+            .range::<str, _>((Included(prefix), Unbounded))
+            .next()?;
+        name.starts_with(prefix).then_some(name)
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &String> {
         self.0.iter().flat_map(|map| map.keys())
     }
