@@ -649,17 +649,11 @@ impl Source {
                         session.shopt.force_fignore,
                     );
                     let choices = crate::pattern::sorted_names(choices);
-                    let common = if directory.fold.is_some() {
+                    let common = if let Some(locale) = directory.fold {
                         let mut common = Common::new(choices.first()?.clone());
                         for name in &choices[1..] {
                             if common
-                                .narrow_folded(
-                                    name,
-                                    prefix,
-                                    directory.fold.unwrap(),
-                                    directory.map_case,
-                                    None,
-                                )
+                                .narrow_folded(name, prefix, locale, directory.map_case, None)
                                 .is_break()
                             {
                                 break;
@@ -1134,11 +1128,7 @@ fn variable_completion(context: &Context<'_>, session: &Session, list: bool) -> 
     }
     let names = session.variable_names(prefix);
     let mut common = Common::endpoints(names.first()?, names.last()?, names.len() > 1, prefix);
-    let directory = common.unique
-        && cursor == end
-        && session
-            .get(&common.text)
-            .is_some_and(|value| Path::new(&value).is_dir());
+    let directory = common.unique && cursor == end && session.variable_is_directory(&common.text);
     let close = |name: &mut String| {
         if braced && !context.line[cursor..].starts_with('}') {
             name.push('}');
@@ -1155,8 +1145,10 @@ fn variable_completion(context: &Context<'_>, session: &Session, list: bool) -> 
     if common.unique {
         close(&mut common.text);
     }
-    if list && !common.unique && cursor == end {
-        common.origins = Origins::VariableValues;
+    if list && !common.unique {
+        common.origins = Origins::VariableNames {
+            at_end: cursor == end,
+        };
     }
     let choices = if list {
         names
@@ -1406,7 +1398,7 @@ fn visit_commands(
             crate::completion_spec::KEYWORDS
                 .iter()
                 .copied()
-                .filter(|n| matches(n)),
+                .filter(|n| n.starts_with(prefix)),
         )
         .chain(
             session
@@ -2206,11 +2198,11 @@ fn common_file(
             name
         };
         if let Some((known, _)) = slot {
-            let narrowed = if directory.fold.is_some() {
+            let narrowed = if let Some(locale) = directory.fold {
                 known.narrow_folded(
                     name,
                     directory.base,
-                    directory.fold.unwrap(),
+                    locale,
                     directory.map_case,
                     skip.then_some(&mut deferred_fallback),
                 )

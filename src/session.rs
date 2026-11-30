@@ -1120,6 +1120,17 @@ impl Session {
         self.get(name).map(Cow::Owned)
     }
 
+    // Listing or previewing a variable must not consume RANDOM, even through
+    // a nameref subscript. Ordinary scalar paths can be borrowed for the stat.
+    pub(crate) fn variable_is_directory(&self, name: &str) -> bool {
+        self.dynamic
+            .passive_lookup(|| {
+                self.scalar_setting(name)
+                    .is_some_and(|value| std::path::Path::new(value.as_ref()).is_dir())
+            })
+            .unwrap_or(false)
+    }
+
     pub(crate) fn arithmetic_get(&self, name: &str) -> Result<Option<String>, &'static str> {
         if self.is_nameref(name)
             && let Cow::Owned(target) = self.reference_name(name)?

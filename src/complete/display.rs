@@ -17,7 +17,9 @@ pub(crate) enum Origins {
     Words,
     Uniform(Origin),
     SiblingPaths(Origin, usize),
-    VariableValues,
+    VariableNames {
+        at_end: bool,
+    },
     CommandsWithDirectory(String),
     Ranked(Vec<Origin>),
     Mixed(Box<foldhash::HashMap<String, Origin>>),
@@ -35,7 +37,7 @@ impl Completion {
     pub(crate) fn origin(&self, index: usize) -> Origin {
         let word = &self.choices[index];
         match &self.origins {
-            Origins::Words | Origins::VariableValues => Origin::Word,
+            Origins::Words | Origins::VariableNames { .. } => Origin::Word,
             Origins::Ranked(kinds) => kinds[index],
             Origins::CommandsWithDirectory(dir) => {
                 if word == dir {
@@ -62,11 +64,23 @@ impl Completion {
         first.rsplit('/').next()?.get(..len)
     }
 
+    pub(crate) fn match_name(&self, index: usize) -> &str {
+        let word = &self.choices[index];
+        if matches!(self.origins, Origins::VariableNames { .. }) {
+            word.trim_end_matches(['}', '\'', '"'])
+        } else if let Some(path) = word.strip_suffix('/')
+            && !self.literal_slashes.contains(index)
+            && self.origin(index) != Origin::Word
+        {
+            path
+        } else {
+            word
+        }
+    }
+
     pub(crate) fn variable_directory(&self, word: &str, session: &Session) -> bool {
-        matches!(self.origins, Origins::VariableValues)
-            && session
-                .get(word.trim_end_matches(['}', '\'', '"']))
-                .is_some_and(|value| Path::new(&value).is_dir())
+        matches!(self.origins, Origins::VariableNames { at_end: true })
+            && session.variable_is_directory(word.trim_end_matches(['}', '\'', '"']))
     }
 
     pub(crate) fn kind(&self, index: usize, session: &Session) -> Kind {

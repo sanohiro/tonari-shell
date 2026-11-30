@@ -41,25 +41,40 @@ fn label_width(cluster: &str) -> usize {
     }
 }
 
-// Keep the distinctive end of a path when a shared parent fills the row.
-pub(super) fn path_label(out: &mut String, name: &str, cells: usize) {
-    let (end, _) = fitting_prefix(name, cells);
-    if end == name.len() || cells == 0 || !name.contains('/') {
-        super::push_visible(out, &name[..end]);
-    } else {
-        out.push('…');
-        let mut remaining = cells - 1;
-        let mut start = name.len();
-        for (i, cluster) in name.grapheme_indices(true).rev() {
-            let width = label_width(cluster);
-            if width > remaining {
-                break;
-            }
-            remaining -= width;
-            start = i;
+fn fitting_suffix(text: &str, mut cells: usize) -> usize {
+    let mut start = text.len();
+    for (i, cluster) in text.grapheme_indices(true).rev() {
+        let w = label_width(cluster);
+        if w > cells {
+            break;
         }
-        super::push_visible(out, &name[start..]);
+        cells -= w;
+        start = i;
     }
+    start
+}
+
+// When a completion would run offscreen, keep its distinguishing end visible.
+pub(super) fn end_label(out: &mut String, text: &str, cells: usize) -> usize {
+    let (end, used) = fitting_prefix(text, cells);
+    if end == text.len() || cells == 0 {
+        super::push_visible(out, &text[..end]);
+        return used;
+    }
+    out.push('…');
+    let start = fitting_suffix(text, cells - 1);
+    1 + label(out, &text[start..], cells - 1)
+}
+
+fn preview(out: &mut String, [before, word, after]: [&str; 3], cells: usize) {
+    let (end, word_width) = fitting_prefix(word, cells);
+    if end < word.len() {
+        end_label(out, word, cells);
+        return;
+    }
+    let left = end_label(out, before, cells - word_width);
+    super::push_visible(out, word);
+    label(out, after, cells - left - word_width);
 }
 
 enum Heading<'a> {
@@ -91,18 +106,8 @@ fn draw<'a>(
         && context
     {
         let counter = format!("[{position}/{total}] ");
-        let mut available = screen.width - label(out, &counter, screen.width);
-        for part in line {
-            if available == 0 {
-                break;
-            }
-            let (end, used) = fitting_prefix(part, available);
-            super::push_visible(out, &part[..end]);
-            if end < part.len() {
-                break;
-            }
-            available -= used;
-        }
+        let available = screen.width - label(out, &counter, screen.width);
+        preview(out, line, available);
         out.push_str("\r\n");
     }
     let prefix = label(
@@ -338,18 +343,35 @@ pub(super) fn choose(
     } else {
         Vec::new()
     };
+    // Exact spelling, folded exact, prefix, folded prefix, then substring.
     let mut hits: [Vec<usize>; 5] = Default::default();
+    // Store the last completed search in generator order. An appended query
+    // can only drop matches. Widening or interrupting a scan starts it afresh.
+    let mut previous_query = String::new();
+    let mut matched = Vec::new();
     let mut dirty = true;
     let mut pending_move = None;
     let typed = crate::complete::dequote(&line.text[completion.start..line.cursor]);
+    let locale = session.character_locale();
+    let mut folded_exact = None;
     let exact = if !completion.nosort && !typed.is_empty() {
-        choices.iter().position(|name| name == typed.as_ref())
+        (0..choices.len())
+            .find(|&i| {
+                let name = completion.match_name(i);
+                if folded_exact.is_none()
+                    && session.bindings.ignore_case
+                    && crate::pattern::folded_prefix(name, &typed, locale) == Some(name.len())
+                {
+                    folded_exact = Some(i);
+                }
+                name == typed.as_ref() || choices[i] == typed.as_ref()
+            })
+            .or(folded_exact)
     } else {
         None
     };
     let shared_leaf = completion.shared_leaf_prefix();
     let mut all = true;
-    let locale = session.character_locale();
     let rows = page_rows(screen, if screen.height >= 3 { 2 } else { 1 });
     loop {
         let prefix_rank = |name: &str| {
@@ -375,8 +397,16 @@ pub(super) fn choose(
             let contains = query_matcher(query, session.bindings.ignore_case, locale);
             let rank_leaf = !query.contains('/');
             dirty = false;
-            for (i, name) in choices.iter().enumerate() {
-                if i.is_multiple_of(128) {
+            let refine = !previous_query.is_empty() && query.starts_with(&previous_query);
+            let limit = if refine {
+                matched.len()
+            } else {
+                matched.clear();
+                choices.len()
+            };
+            let mut kept = 0;
+            for pos in 0..limit {
+                if pos.is_multiple_of(128) {
                     if crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
                         || crate::traps::input_interrupted()
                         || super::RESIZED.load(std::sync::atomic::Ordering::Relaxed)
@@ -388,29 +418,39 @@ pub(super) fn choose(
                         break;
                     }
                 }
+                let i = if refine { matched[pos] } else { pos };
+                let name = &choices[i];
                 if !contains(name) {
                     continue;
                 }
                 let rank = if completion.nosort {
                     0
                 } else {
-                    let full = prefix_rank(name);
-                    if name.as_bytes().contains(&b'/')
+                    let name_part = completion.match_name(i);
+                    let mut best = prefix_rank(name).unwrap_or(4);
+                    if name_part.len() != name.len() {
+                        best = best.min(prefix_rank(name_part).unwrap_or(4));
+                    }
+                    if rank_leaf
+                        && let Some((_, leaf)) = name_part.rsplit_once('/')
                         && completion.origin(i) != crate::complete::Origin::Word
                     {
-                        let path = name.trim_end_matches('/');
-                        let part = if rank_leaf {
-                            path.rsplit('/').next().unwrap_or(path)
-                        } else {
-                            path
-                        };
-                        full.into_iter().chain(prefix_rank(part)).min()
-                    } else {
-                        full
+                        best = best.min(prefix_rank(leaf).unwrap_or(4));
                     }
-                    .unwrap_or(4)
+                    best
                 };
                 hits[rank].push(i);
+                if refine {
+                    matched[kept] = i;
+                } else {
+                    matched.push(i);
+                }
+                kept += 1;
+            }
+            previous_query.clear();
+            if !dirty {
+                matched.truncate(kept);
+                previous_query.push_str(query);
             }
         }
         if all || !dirty {
@@ -460,7 +500,7 @@ pub(super) fn choose(
                 .then(|| completion.select(index(*selected), line.cursor, session));
             let preview = match &insertion {
                 Some((word, end)) => [&line.text[..completion.start], word, &line.text[*end..]],
-                None => [line.text, "", ""],
+                None => [&line.text[..line.cursor], "", &line.text[line.cursor..]],
             };
             draw(
                 screen,

@@ -7706,7 +7706,8 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.env["NO_COLOR"] = "1"
         bindir = self.cwd / "bin"
         bindir.mkdir()
-        for name in ["AssetCacheLocatorUtil", "cat", "catalog", "bzcat", "zcat"]:
+        for name in ["AssetCacheLocatorUtil", "cat", "catalog", "bzcat", "zcat",
+                     *(f"a{i}-cat" for i in range(10))]:
             path = bindir / name
             path.touch(mode=0o755)
         self.env["PATH"] = str(bindir)
@@ -7714,9 +7715,9 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\t\t")
         self.read_until(fd, b"filter> ")
         os.write(fd, b"cat")
-        page = self.read_until(fd, b"  zcat*").replace(b"\r", b"")
-        self.assertIn(b"filter> cat\n> cat*\n  catalog*\n  AssetCacheLocatorUtil*\n  bzcat*", page)
-        self.assertIn(b"[1/5] cat ", page)
+        page = self.read_until(fd, b"  a4-cat*").replace(b"\r", b"")
+        self.assertIn(b"filter> cat\n> cat*\n  catalog*\n  AssetCacheLocatorUtil*\n  a0-cat*", page)
+        self.assertIn(b"[1/15] cat ", page)
         os.write(fd, b"\r")
         self.read_until(fd, PROMPT + b"cat ")
         os.write(fd, b"\x15complete -o nosort -W 'tomcat catalog cat' pick\r")
@@ -7735,9 +7736,10 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 28, 0, 0))
         line = b"printf %s " + parent.encode() + b"/"
         os.write(fd, line + b"\t\t")
-        self.read_until(fd, b"filter> ")
+        self.read_until(fd, b"/catalog")
         os.write(fd, b"cat")
         frame = self.read_until(fd, b"/a-cat").replace(b"\r", b"")
+        self.assertIn(b"/cat \nfilter> cat", frame)
         self.assertIn(b"/cat\n", frame)
         self.assertIn(b"/catalog\n", frame)
         self.assertIn("> …".encode(), frame)
@@ -7757,6 +7759,38 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\rchild\x01printf %s \x05 >draft\r")
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "draft").read_text(), ":" + str(self.cwd / "child"))
+
+    def test_picker_ranks_names_without_generated_punctuation(self):
+        self.env.update(NO_COLOR="1", PICK_Cat="one", PICK_cat_more="two")
+        (self.cwd / "cat").mkdir()
+        (self.cwd / "cat-dog").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b": cat\t\t")
+        self.read_until(fd, b"> cat/")
+        os.write(fd, b"\x07\x15bind 'set completion-ignore-case on'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        for tail in [b"", b" tail"]:
+            os.write(fd, b": ${PICK_" + tail + b"\x02" * len(tail) + b"\t\t")
+            self.read_until(fd, b"filter> ")
+            os.write(fd, b"PICK_cat")
+            frame = self.read_until(fd, b"  PICK_cat_more}").replace(b"\r", b"")
+            self.assertIn(b"filter> PICK_cat\n> PICK_Cat}", frame)
+            os.write(fd, b"\x07\x05\x15")
+            self.read_until(fd, PROMPT)
+
+    def test_viewing_variable_completions_preserves_random(self):
+        self.env["NO_COLOR"] = "1"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"RANDOM_A=more; declare -n RANDOM_REF='items[RANDOM]'; "
+                     b"RANDOM=42; expected=$RANDOM; RANDOM=42\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b": $RAND\t\t")
+        self.read_until(fd, b"  RANDOM_REF")
+        os.write(fd, b"\x07\x15: $RAND\x1b?")
+        self.read_until(fd, b"RANDOM_A  RANDOM_REF")
+        os.write(fd, b'\x15[[ $RANDOM == "$expected" ]] && echo yes >same\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "same").read_bytes(), b"yes\n")
 
     def test_command_tab_preserves_case_and_callable_names(self):
         (self.cwd / "zzcollision").mkdir()

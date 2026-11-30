@@ -31,6 +31,11 @@ def sample(shell, home, kind, filename, matched):
             timings["Open file choices"] = timed(fd, b"\t", b"> files/item-00000")
             timings["Filter, many matches"] = timed(fd, b"item", b"> files/item-00000")
             timings["Filter, late match"] = timed(fd, b"-" + filename, b"> " + matched)
+            timings["Extend a single match"] = timed(fd, b"-report", b"> " + matched)
+            timed(fd, b"Z", b"(no matches)")
+            timings["Extend a miss"] = timed(fd, b"Q", b"(no matches)")
+            os.write(fd, b"\x7f\x7f")
+            read_until(fd, b"> " + matched)
             expected = matched
         else:
             line = b"save --model "
