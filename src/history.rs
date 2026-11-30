@@ -1499,14 +1499,24 @@ impl History {
         session: &Session,
         anchor: Option<(&str, usize, &str)>,
         prior_start: u64,
+        waiting: &dyn Fn() -> bool,
     ) -> Option<DirectionalRows> {
         let (mut file, meta) = open_journal(&recall_file(session)?).ok()?;
-        let length = complete_journal_end(&file, meta.len(), || false).ok()?;
+        let length = complete_journal_end(&file, meta.len(), waiting).ok()?;
         let id = (meta.dev(), meta.ino());
         let mut end = length;
         let mut imports = Vec::new();
         if let Some(entries) = session.history.as_deref().filter(|h| h.memory_only > 0) {
-            for (line, state) in entries.lines.iter().zip(entries.state.iter()).rev() {
+            for (i, (line, state)) in entries
+                .lines
+                .iter()
+                .zip(entries.state.iter())
+                .rev()
+                .enumerate()
+            {
+                if i.is_multiple_of(256) && waiting() {
+                    return None;
+                }
                 if state.memory_only {
                     end = state
                         .after
@@ -1527,7 +1537,7 @@ impl History {
                 file: &file,
                 window: None,
                 buffer: &mut block,
-                waiting: &|| false,
+                waiting,
             };
             if let Some((matched, start)) = search
                 .locate(0..length, needle, false, &mut Occurrence::Nth(rank))
@@ -1543,7 +1553,12 @@ impl History {
         let mut preceding = 0;
         let mut record = Vec::new();
         let mut input = BufReader::new(file.take(length - start));
+        let mut records = 0usize;
         loop {
+            if records.is_multiple_of(256) && waiting() {
+                return None;
+            }
+            records += 1;
             while imports.last().is_some_and(|(i, _)| *i <= position) {
                 rows.push(imports.pop().unwrap().1.clone());
             }

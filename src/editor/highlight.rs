@@ -368,12 +368,10 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
             && subjects.header(text, start)
             && {
                 let prefix = &text[segment.0..start + 4];
-                let argument = first_word(prefix).is_some_and(|first| {
-                    !crate::completion_spec::KEYWORDS.contains(&first)
-                        && crate::complete::Context::scan(prefix, prefix.len()).is_some_and(|ctx| {
-                            ctx.current != 0 && ctx.words.first().is_some_and(|word| word == first)
-                        })
-                });
+                // A keyword still needs its subject and branches. A complete
+                // command ending here has already consumed "case" as a word,
+                // including after assignments, time options and coproc names.
+                let argument = crate::parser::parse(prefix).is_ok();
                 if argument {
                     segment.1 = true;
                 }
@@ -567,13 +565,18 @@ mod tests {
                     .all(|(r, _)| r.end <= line.find("case").unwrap())
             );
         }
-        let text = r#"echo "$(printf %s case "$HOME")""#;
-        h.prepare(text);
-        assert!(
-            h.spans
-                .iter()
-                .any(|(r, role)| *role == Style::Variable && &text[r.clone()] == "$HOME")
-        );
+        for text in [
+            r#"echo "$(printf %s case "$HOME")""#,
+            r#"echo "$(X=1 printf %s case x in "$HOME")""#,
+            r#"echo "$(time -p printf %s case x in "$HOME")""#,
+        ] {
+            h.prepare(text);
+            assert!(
+                h.spans
+                    .iter()
+                    .any(|(r, role)| *role == Style::Variable && &text[r.clone()] == "$HOME")
+            );
+        }
     }
 
     #[test]
