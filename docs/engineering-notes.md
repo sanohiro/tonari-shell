@@ -1,5 +1,15 @@
 # Engineering notes / 開発知見
 
+## 2026-11-30 · Choosing from the Tab list / Tab 一覧からの選択
+
+On macOS, opening the command list and filtering with `cat` selected `AssetCacheLocatorUtil` on revision `d2e8270`. Enter inserted that name. The old search took the first eight substring matches in generator order, so an exact match could be on another page. Rank all eligible names before committing a selection. Keep ties stable so learned argument frequency and native path ordering remain useful. Check command position, `cd `, explicit paths, and programmable words separately. Directory metadata and shell quoting belong to the candidate's source. The visible insertion preview and Enter both use the same quoting function. Verify with `python3 tests/shell.py target/release/tonari -k picker`. [Native PTY measurements](benchmarks.md#picker-order)
+
+macOS の修正前の実機では、空の行から Tab を2回押して `cat` と絞ると、Enter で実際に `AssetCacheLocatorUtil` が入力された。先頭ページの外にも完全一致があるため、表示件数で優先順位を打ち切れない。ファイルは同じ親ディレクトリを持つ場合が多く、末尾の名前で探す操作と横幅の狭い端末での表示を合わせて検証する。履歴由来の引数は同順位で利用頻度順を保つ。明示的な `-o nosort` は候補を絞った後も尊重する。
+
+Two observations concern how the shell generates the candidate set before the picker opens. With a file `single-file`, `cd > sing<Tab>` still misses the file while `cd >sing<Tab>` finds it. GNU Bash 5.3.20 completes both spellings. A programmable `complete -o filenames -F` callback also checks each returned pathname for a directory mark before the first page opens. Both behaviors predate the picker change.
+
+一覧を開く前の候補生成には別の課題がある。`single-file` がある場所で `cd > sing<Tab>` とすると通常ファイルが候補から漏れる。空白のない `cd >sing<Tab>` では候補になり、GNU Bash 5.3.20 はどちらでも補完する。また、`complete -o filenames -F` のコールバックは最初のページを表示する前に、返された各パスがディレクトリか調べる。
+
 ## 2026-11-30 · Interactive configuration / 対話用設定
 
 Resolve the Tonari rc path after the ordinary login profile or Bash rc finishes. A profile can choose an XDG directory with a shell assignment. An explicit shell exit or interrupted foreground read in the earlier file must propagate before another file runs. Keeping the automatic load in the interactive startup path lets an `env bash` child inherit the parent's exported PATH without sourcing the rc again. Verify with `python3 tests/shell.py target/release/tonari -k interactive_tonari_rc`. [Prompt timings](benchmarks.md#tonari-interactive-rc)

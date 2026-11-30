@@ -11,7 +11,7 @@ Tonari runs Bash syntax in its own Rust interpreter. You can try it from your cu
 | Try this | What happens |
 |---|---|
 | Type `git sw` | When a history suggestion appears, press → to accept it or Alt-F to take just the next argument. ↑ and ↓ browse commands from this session that start with `git sw`. |
-| Press Tab twice | When several completions match, the second Tab opens a list. Type to filter it, use ↑ or ↓ to choose, and press Enter to insert your choice. |
+| Press Tab twice | When several completions match, the second Tab opens a list. Type to filter, with exact names and prefixes first. Use ↑ or ↓ to preview the command and Enter to insert your choice. |
 | Press Ctrl-R and type `ssh 15432` | Find commands across sessions containing both fragments, in either order. Select a command to edit, or press Ctrl-G to return to your draft. |
 
 These features work with the default settings. Tab also uses existing Bash completion definitions from tools such as Git and GitHub CLI. [Editing shortcuts and prompt setup](docs/guide.md#editing)

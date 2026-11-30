@@ -380,9 +380,9 @@ Insert は通常入力と上書きの切り替え、Alt-W は選択範囲のコ�
 
 ## Interactive Tab and terminal ownership / 対話補完と端末入力
 
-The first Tab inserts the common prefix. A second Tab with multiple candidates opens a case-sensitive substring filter. Typing or pasting edits the filter. ↑/↓ and Shift-Tab/Tab move through its results, Enter inserts the selected word using the completion's quoting and spacing rules, and Esc or Ctrl-G restores the draft and cursor. Alt-? still prints all possible completions. The picker keeps the order supplied by an explicit Bash completion, including `complete -o nosort`.
+The first Tab inserts the common prefix. With multiple candidates, a second Tab opens Tonari's picker. Type or paste to filter. Exact names come first, followed by prefix matches, suffix matches and finally interior matches. Paths also match by basename. With `completion-ignore-case` enabled, exact names of either case precede prefixes, with the typed spelling first within each group. Ties retain the generator's order. A completion that requests `-o nosort` retains its order throughout. ↑/↓ and Shift-Tab/Tab select a row. The preview shows the command that Enter will insert into the editor. Esc or Ctrl-G restores the draft and cursor. Alt-? prints all candidates, including a single match, and leaves the draft in place.
 
-最初の Tab は共通部分を補います。候補が複数あれば次の Tab で一覧を開き、日本語入力や貼り付けでも部分一致で絞れます。↑↓ または Shift-Tab と Tab で移動し、Enter で候補を入力行に挿入します。Esc・Ctrl-G で編集中の行とカーソルに戻り、Alt-? で全候補を出力できます。
+最初の Tab で共通部分を補い、候補が複数あるときは次の Tab で一覧を開きます。入力や貼り付けで絞ると、完全一致、前方一致、末尾一致、それ以外の部分一致の順に並びます。パスは末尾の名前でも同じ順に探せます。大小文字を無視する設定では、完全一致と前方一致のそれぞれで入力と同じ綴りを優先します。同順位では元の順番を保ち、`complete -o nosort` の候補は絞り込み時も指定順です。↑↓・Shift-Tab・Tab で選ぶと、上段に挿入後のコマンドが表示されます。Enter で入力行に挿入し、Esc・Ctrl-G で元の行とカーソルに戻ります。Alt-? は候補が1件でも一覧だけを表示します。
 
 Tonari enables Bash’s `progcomp_alias` in interactive shells. With `alias g='real sub'`, the completion for `real` sees `COMP_LINE='real sub ma'` when the user types `g ma<Tab>`. The editor keeps `g` on screen. A definition for `g` wins. Use `shopt -u progcomp_alias` to disable alias lookup. Bash 5.2 produces the same callback arguments with the option enabled.
 

@@ -1,5 +1,23 @@
 # Startup and execution / 起動と実行性能
 
+<a id="picker-order"></a>
+
+## 2026-11-30 · Ranking the visible completion list / 補完候補の表示順
+
+Apple M1, macOS 27.2.1, Rust 1.96.1 host release, warm local filesystem. Each cell gives median / p95 milliseconds from a real PTY keystroke to the expected candidate row or no-match message. Three warmups and 31 samples per executable, interleaved, with builds and the test suite finished. The fixture opens 20,000 files, narrows to `files/item-19999-report`, then checks the argument written by the accepted command. Bash 5.3.20 supplies the reference for Tab insertion and Alt-? listing. The typed picker filter and its selection preview are Tonari editor features.
+
+| Operation | Original list (`d2e8270`) | First ranked prototype | Ranked list with preview (`e9a2a7c`) |
+|---|---:|---:|---:|
+| Second Tab to first file page | 8.393 / 8.566 | 8.388 / 8.598 | 8.427 / 8.868 |
+| Type `item`, all names match | 0.027 / 0.039 | 2.198 / 2.346 | 0.030 / 0.042 |
+| Append `-19999`, one name matches | 1.714 / 1.810 | 2.129 / 2.225 | 1.682 / 1.901 |
+| Extend the unique match with `-report` | 0.023 / 0.026 | 2.076 / 2.210 | 0.034 / 0.040 |
+| Append another character after a miss | 0.013 / 0.018 | 2.259 / 2.351 | 0.014 / 0.029 |
+
+The first ranked prototype scanned and stably sorted matches on every filter edit. The final implementation groups matches by quality as it scans. When a longer basename prefix is already verified for every file, it can display the existing order immediately. Extending a completed query visits only its previous matches in generator order. Backspacing to a broader query can revisit the full list. Reproduce with `python3 tools/bench_picker.py --files 20000 --runs 31 /path/to/before /path/to/after`. The original and final macOS host executables both occupy 2,561,152 bytes. Machine code grew by 6,876 bytes. Both link libSystem and libiconv.
+
+2万ファイルからの選択を端末への入力から表示まで計測した。全件が前方一致する場合は生成時に確認した共通部分を利用する。入力を足して候補がさらに絞られる場合は前回の一致分を使い、0件になった後の追加入力で全件を再検索しない。古い版は `cat` で部分一致の別のコマンドを選ぶため、元の版の速度は表示順も正しい版との単純な優劣を表さない。
+
 <a id="tonari-interactive-rc"></a>
 
 ## 2026-11-30 · Interactive rc startup / 対話用 rc の起動時間
