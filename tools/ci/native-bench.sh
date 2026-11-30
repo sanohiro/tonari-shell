@@ -508,6 +508,10 @@ case "$SUITE" in
       cpu=$(python3 -c 'import os;print(min(os.sched_getaffinity(0)))')
       run actions-one-cpu taskset -c "$cpu" python3 tools/bench_edit_actions.py "$bin/baseline" "$current" "$ref" --runs 15
     fi ;;
+  completion-navigation)
+    run selection python3 tools/bench_completion_keys.py "$bin/baseline" "$current" --bash "$ref" --runs 15
+    run hashes python3 tools/bench_completion_keys.py "$bin/baseline" "$current" --hashes 1200 --runs 15
+    run symlinks python3 tools/bench_picker.py "$bin/baseline" "$current" --first-page --symlinks --files 6000 --bash "$ref" --runs 15 ;;
   navigation)
     REFERENCE_BASH="$ref" python3 tests/shell.py "$current" -q -k navigation
     run navigation python3 tools/bench_navigation.py "$bin/baseline" "$current" --bash "$ref" --runs 21

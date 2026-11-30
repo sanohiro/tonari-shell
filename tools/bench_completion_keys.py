@@ -11,7 +11,7 @@ from bench_io import read_until
 from bench_picker import timed
 
 
-def sample(shell, home, case, bash):
+def sample(shell, home, case, bash, hashes):
     times = {}
     result = home / "selection"
     result.unlink(missing_ok=True)
@@ -28,6 +28,14 @@ def sample(shell, home, case, bash):
             times[case] = timed(fd, b"\x1b[1;3A", b"save build/config.toml")
             os.write(fd, b"\r")
             expected = b"build/config.toml|"
+        elif case in ("Literal hashes", "Quoted hashes"):
+            argument = b"a#" * hashes if case == "Literal hashes" else b"(" + b" #" * hashes
+            word = argument if case == "Literal hashes" else b"'" + argument + b"'"
+            line = b"save " + word + b" x"
+            times[case] = timed(fd, b"\x1b[200~" + line + b"\x1b[201~",
+                                b"\x1b[2mUNIQUEWITNESS\x1b[0m")
+            os.write(fd, b"\x1b[C\r")
+            expected = argument + b"|xUNIQUEWITNESS|"
         else:
             if bash:
                 os.write(fd, b"pick zebra")
@@ -49,6 +57,7 @@ def main():
     parser.add_argument("shell", type=Path, nargs="+")
     parser.add_argument("--bash", type=Path)
     parser.add_argument("--runs", type=int, default=31)
+    parser.add_argument("--hashes", type=int, help="measure an idle hint after pasting this many literal hashes")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("use a positive number of trials")
@@ -68,13 +77,15 @@ def main():
             f"complete -W '{words} zebrablue' pick\n")
         history = "echo build/config.toml MARKER\n" + "".join(
             f"echo other-{i} 'field {i}'\n" for i in range(8000))
-        for case in ("Down", "Alt-Up", "Ghost"):
+        (home / "xUNIQUEWITNESS").touch()
+        cases = ("Literal hashes", "Quoted hashes") if args.hashes else ("Down", "Alt-Up", "Ghost")
+        for case in cases:
             candidates = shells + ([args.bash.resolve()] if case == "Ghost" and args.bash else [])
             samples = defaultdict(list)
             for run in range(3 + args.runs):
                 for shell in candidates[run % len(candidates):] + candidates[:run % len(candidates)]:
                     (home / "replay").write_text(history if case == "Alt-Up" else "")
-                    times = sample(shell, home, case, args.bash and shell == args.bash.resolve())
+                    times = sample(shell, home, case, args.bash and shell == args.bash.resolve(), args.hashes)
                     if run >= 3:
                         for action, elapsed in times.items():
                             samples[action, shell].append(elapsed)

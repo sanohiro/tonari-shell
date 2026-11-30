@@ -65,7 +65,7 @@ fn has_comment(line: &str) -> bool {
             groups.push((start, end));
         }
     });
-    groups.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    groups.sort_unstable_by_key(|group| std::cmp::Reverse(group.0));
     let mut parents = Vec::new();
     let mut end = line.len();
     let mut syntax = WordSyntax::default();
@@ -74,9 +74,9 @@ fn has_comment(line: &str) -> bool {
         if i == end {
             (end, syntax, boundary) = parents.pop().unwrap();
         }
-        if groups.last().is_some_and(|group| group.0 == i) {
+        if let Some((_, close)) = groups.pop_if(|group| group.0 == i) {
             parents.push((end, std::mem::take(&mut syntax), boundary));
-            end = groups.pop().unwrap().1;
+            end = close;
             boundary = true;
         }
         let plain = syntax.consume(c, true) == WordChar::Unquoted;

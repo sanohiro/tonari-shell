@@ -80,6 +80,7 @@ def main():
     parser.add_argument("--runs", type=int, default=31)
     parser.add_argument("--files", type=int, default=20000)
     parser.add_argument("--first-page", action="store_true", help="measure the first Tab and continued typing")
+    parser.add_argument("--symlinks", action="store_true", help="create symlinks to a regular file for each match")
     parser.add_argument("--bash", type=Path, help="Readline show-all-if-ambiguous control for --first-page")
     args = parser.parse_args()
     if not 2 <= args.files <= 99999 or args.runs < 1:
@@ -91,8 +92,14 @@ def main():
         home = Path(temp)
         directory = home / "files"
         directory.mkdir()
+        target = home / "target"
+        target.touch()
         for i in range(args.files):
-            (directory / f"item-{i:05}-report").touch()
+            entry = directory / f"item-{i:05}-report"
+            if args.symlinks:
+                entry.symlink_to(target)
+            else:
+                entry.touch()
         (home / "rc").write_text(f"PS1='{PROMPT.decode()}'\n"
                                  'save() { if [[ $1 == --model ]]; then shift; fi; printf %s "$1" > selection; }\n')
         journal = home / ".local/state/tonari/history"
