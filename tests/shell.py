@@ -8538,6 +8538,17 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "chosen").read_bytes(), b"zebraMID")
 
+    def test_history_quoted_option_remains_eligible(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        journal.write_text("1\t1\t0\t/tmp\tls '-l'\n")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"ls ")
+        self.read_until(fd, b"\x1b[2m'-l'")
+        os.write(fd, b"\x1b[C\x01printf '%s|' \x05 >chosen\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"ls|-l|")
+
     def test_file_ghost_rechecks_directory_and_symlink_target(self):
         self.env["HISTFILE"] = "/dev/null"
         folder = self.cwd / "folder"
@@ -8545,6 +8556,9 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         target = self.cwd / "target"
         target.mkdir()
         (folder / "item-b").symlink_to(target)
+        inputrc = self.cwd / "inputrc"
+        inputrc.write_text("set mark-symlinked-directories on\n")
+        self.env["INPUTRC"] = str(inputrc)
         fd = self.terminal_session(editing=True)
         for i, suffix in enumerate((b"b/", b"b", b"a")):
             if i == 1:
