@@ -8408,8 +8408,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
 
     def read_edit_prompt(self, fd, marker):
         output = self.read_until(fd, marker)
-        if PROMPT not in output.partition(marker)[2]:
-            self.read_until(fd, PROMPT)
+        self.read_until(fd, PROMPT, initial=output.partition(marker)[2])
 
     def test_paste_yank_region_and_ring_selection(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
@@ -9848,9 +9847,9 @@ trap change_history USR1
                 os.waitpid(pid, 0)
             os.close(fd)
 
-    def read_until(self, fd, marker):
+    def read_until(self, fd, marker, *, initial=b""):
         deadline = time.monotonic() + 5
-        data = b""
+        data = initial
         while marker is None or marker not in data:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
