@@ -30,6 +30,7 @@ def main():
 
   def install
     libexec.install "libexec/tonari"
+    pkgshare.install "notices"
     bin.install_symlink libexec/"tonari/bash" => "tonari"
   end
 

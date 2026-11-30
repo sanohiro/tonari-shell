@@ -80,7 +80,7 @@ fi
 
 ## 自分のユーザーで `#!/usr/bin/env bash` に Tonari を使う
 
-`#!/usr/bin/env bash` は、そのスクリプトが受け取った `PATH` から最初に見つかる `bash` を起動します。ログインシェルを変えずに自分のアカウントで使うには、まず Tonari をホームディレクトリにインストールします。
+`#!/usr/bin/env bash` は、そのスクリプトが受け取った `PATH` から最初に見つかる `bash` を起動します。ソースからビルドした場合は、次のコマンドでホームディレクトリにインストールできます。Homebrew・apt 版には専用の `bash` が同梱されています。
 
 ```sh
 ./tools/stage.sh target/release/tonari "$HOME/.local"
@@ -94,7 +94,7 @@ Homebrew 版なら `$(brew --prefix tonari)/libexec/tonari`、apt 版なら `/us
 export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"
 ```
 
-`~/.local/bin/tonari` を起動して `command -v bash` を実行し、末尾が `/libexec/tonari/bash` なら設定完了です。その端末から起動する `#!/usr/bin/env bash` や `bash` はこの `PATH` を引き継ぎます。別に開いた zsh や Bash の端末では、それぞれの設定が使われます。`#!/bin/bash` は絶対パスでシステムの Bash を指定します。
+`tonari`（ホームにインストールした場合は `~/.local/bin/tonari`）を起動して `command -v bash` を実行し、末尾が `/libexec/tonari/bash` なら設定完了です。その端末から起動する `#!/usr/bin/env bash` や `bash` はこの `PATH` を引き継ぎます。別に開いた zsh や Bash の端末では、それぞれの設定が使われます。`#!/bin/bash` は絶対パスでシステムの Bash を指定します。
 
 自分の zsh や Bash のログインセッションにも適用するなら、同じ行を zsh の `~/.zprofile`、または Bash が読むログインプロファイルに書けます。`/usr/local` にインストールした場合の設定行は `export PATH="/usr/local/libexec/tonari:$PATH"` です。
 

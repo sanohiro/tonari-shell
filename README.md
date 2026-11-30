@@ -80,7 +80,7 @@ fi
 
 ## Use Tonari for `#!/usr/bin/env bash` in your account
 
-`#!/usr/bin/env bash` runs the first `bash` on the script’s inherited `PATH`. To select Tonari for your account with your current login shell, first install it under your home directory.
+`#!/usr/bin/env bash` runs the first `bash` on the script’s inherited `PATH`. For a source build, stage Tonari in your home directory. Homebrew and apt installations already include the private `bash` executable.
 
 ```sh
 ./tools/stage.sh target/release/tonari "$HOME/.local"
@@ -94,7 +94,7 @@ With a package install, use `$(brew --prefix tonari)/libexec/tonari` for Homebre
 export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"
 ```
 
-Start `~/.local/bin/tonari` and run `command -v bash`. The path should end in `/libexec/tonari/bash`. Scripts using `#!/usr/bin/env bash` and programs invoking `bash` by name inherit this `PATH` when launched from that terminal. Independently opened zsh or Bash terminals use their own settings. A script with `#!/bin/bash` selects the system Bash by absolute path.
+Start `tonari` (or `~/.local/bin/tonari` for the source install) and run `command -v bash`. The path should end in `/libexec/tonari/bash`. Scripts using `#!/usr/bin/env bash` and programs invoking `bash` by name inherit this `PATH` when launched from that terminal. Independently opened zsh or Bash terminals use their own settings. A script with `#!/bin/bash` selects the system Bash by absolute path.
 
 To apply the same setting to your zsh or Bash login sessions, put the line in `~/.zprofile` for zsh or the login profile Bash reads. For an installation under `/usr/local`, use `export PATH="/usr/local/libexec/tonari:$PATH"`.
 

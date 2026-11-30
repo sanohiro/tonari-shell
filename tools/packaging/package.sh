@@ -8,12 +8,14 @@ test "$("$binary" --version)" = "tonari $version"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$output"
+toolchain=$(sed -n 's/^ *toolchain=//p' tools/build-release.sh)
 case $(uname -s) in
     Darwin)
         test "$(lipo -archs "$binary")" = arm64
         root="$work/tonari-$version"
         sh tools/stage.sh "$binary" "$root"
         cp LICENSE "$root/LICENSE"
+        python3 tools/packaging/notices.py "$root/notices" aarch64-apple-darwin "$toolchain"
         COPYFILE_DISABLE=1 tar -C "$work" -czf "$output/tonari-$version-macos-arm64.tar.gz" "tonari-$version"
         ;;
     Linux)
@@ -21,6 +23,7 @@ case $(uname -s) in
         case "$arch:$(uname -m)" in amd64:x86_64|arm64:aarch64) ;; *) exit 1 ;; esac
         root="$work/deb"
         sh tools/stage.sh "$binary" "$root/usr"
+        python3 tools/packaging/notices.py "$root/usr/share/doc/tonari/notices" "$(uname -m)-unknown-linux-musl" "$toolchain"
         install -Dm644 LICENSE "$root/usr/share/doc/tonari/copyright"
         mkdir -p "$root/DEBIAN"
         cat > "$root/DEBIAN/control" <<EOF
