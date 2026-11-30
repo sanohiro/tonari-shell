@@ -6,6 +6,10 @@ An SGR boundary inside a Unicode grapheme can change its displayed width. Keep t
 
 結合文字や絵文字の途中に色の制御列を置くと、端末が数える桁幅まで変わり得る。入力は元の UTF-8 のまま保持し、表示時だけ書記素の境界に色を付ける。履歴候補の薄い表示は独立して描画する。`bind -x` やトラップが関数・ディレクトリ・オプションを変えた場合は、同じ入力行でも色を調べ直す。ヒアドキュメントはシェル側の終端判定を使い、本文の後から再び構文を表示する。Alt-Enter はコマンドの編集中に改行を1回の操作として取り消せる。
 
+On Ubuntu 24.04 the terminal stream for `demo a\:b` contains style changes around the escaped colon. When checking visible words, the PTY probe strips SGR and retains cursor motion. It separately checks the completion callback's arguments and the submitted command. Verify with `python3 tests/compat/source_review.py /path/to/bash target/release/tonari --runs 0 --case programmable-boundaries`.
+
+Ubuntu 24.04 では `demo a\:b` のエスケープ部分に色の制御列が入る。端末試験は表示文字を照合するときだけ色指定を除き、カーソル移動は保持する。補完関数と実行したコマンドに渡った引数は別に比較する。
+
 ## 2026-11-30 · Package installation and editable completions / パッケージ配布と補完の確定
 
 The Homebrew tarball and Debian packages stage the same layout as the user install: one executable at `libexec/tonari/bash` and a `bin/tonari` symlink. The Debian amd64 build uses generic x86-64 for machines without AVX2. The package CI compares the installed executable to its build input, runs shell arithmetic and exercises an older x86 CPU model. A Debian 13 arm64 fixture installed 0.1.0 and upgraded to 0.1.1 from a signed multi-version archive. Pages deploys the signed index for the latest publication using the artifact from its producing run attempt. [Release workflow](../.github/workflows/packages.yml) · [Maintainer instructions](publishing.md)

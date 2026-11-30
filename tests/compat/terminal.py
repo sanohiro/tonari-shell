@@ -94,7 +94,7 @@ class Terminal:
                                      preexec_fn=attach)
         os.close(slave)
 
-    def read(self, marker, timeout=1.2):
+    def read(self, marker, timeout=1.2, *, strip_sgr=False):
         data = b""
         deadline = time.monotonic() + timeout
         while marker not in data:
@@ -105,6 +105,10 @@ class Terminal:
                 data += os.read(self.master, 16384)
             except OSError:
                 break
+            if strip_sgr:
+                # A style sequence may straddle two reads. Keep cursor motion
+                # intact so a match cannot join text from different redraws.
+                data = re.sub(rb"\x1b\[[0-9;]*m", b"", data)
         return data
 
     def send(self, text):
