@@ -42,6 +42,18 @@ File completion samples show run-to-run variation. An independent run with the s
 
 On native Linux x86-64 (Ubuntu 24.04 static musl), 6,000 symlinks took 1.287 / 1.352 ms through the first eight filenames, Ctrl-R in 100k took 0.140 / 0.149 ms (Bash 0.857 / 0.919), opening the full 20k picker took 7.040 / 7.356 ms and filtering to the last row took 0.245 / 0.303 ms. In the history picker, the old-match query echo was 0.059 / 0.252 ms while the selected row appeared at 5.342 / 11.734 ms. [Shipping runner and artifacts](https://github.com/sanohiro/tonari-shell/actions/runs/46465403537) · [Key-paint drivers, review and final native CI](https://github.com/sanohiro/tonari-shell/pull/70)
 
+
+The native Ubuntu 24.04 key-paint run used a 2,794,808-byte x86-64 static executable, an Intel Xeon Platinum 8573C and Bash 5.2.21. Among 204 consecutive key events the long tail persisted with syntax coloring off. Its source has not been isolated. This runner provided the Bash control. The direct fish comparison used the local M1.
+
+| Linux, p50 / p95 ms | Tonari on | Tonari off | Bash |
+|---|---:|---:|---:|
+| Single quoted ASCII key | 0.059 / 0.075 | 0.055 / 0.078 | 0.057 / 0.075 |
+| Japanese commit | 0.064 / 0.083 | 0.057 / 0.072 | 0.059 / 0.078 |
+| Four consecutive quoted keys, per key | 0.069 / 1.103 | 0.097 / 1.112 | 0.052 / 0.074 |
+| Append a Japanese character after 6,149 bytes | 0.133 / 0.157 | 0.056 / 0.074 | 0.146 / 0.260 |
+
+On the M1, a separate 31-trial control put 512, 1,024 and 2,048 copies of `$Q,` inside double quotes, followed by `base_`. Appending `猫` under its quote color took 0.084 / 0.125, 0.111 / 0.120 and 0.176 / 0.187 ms respectively. Each submitted argument contained the correct number of expanded `value,` fields. A side-by-side ghost check on the same Mac seeded one recent history command or one matching filename among 19,999 unrelated files. The history suffix appeared in 0.025 / 0.030 ms in Tonari and 0.131 / 0.168 ms in fish. The filename suffix took 7.214 / 7.302 ms and 29.695 / 29.862 ms respectively. Right then Enter had to pass the saved argument or open the matching file. In a directory where all 20,000 filenames matched, the shells could suggest different first names; the single-match fixture checks an identical answer. [Native key-paint results](https://github.com/sanohiro/tonari-shell/actions/runs/46468181949)
+
 ```sh
 python3 tools/bench_key_paint.py target/release/tonari --fish "$(command -v fish)" --bash "$(command -v bash)" --runs 51
 python3 tools/bench_picker.py /path/to/previous/tonari target/release/tonari --first-page --files 20000 --runs 31 --bash /path/to/bash53

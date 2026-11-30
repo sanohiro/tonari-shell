@@ -10,6 +10,11 @@ The measured paths have different costs. `Keys::append_burst` groups queued char
 
 通常の ASCII 末尾入力は変更部分だけを描ける。色付きの長い日本語の行では、構文と書記素境界の再走査が測定に入る。候補2万件の最初の Tab は表示する名前を選ぶためにディレクトリを走査する。履歴10万件の試験では、Ctrl-R と最初の ↑ が別の読み込み経路を通る。打鍵、履歴の薄い候補、検索結果、カーソル移動を個別に測ると、このコストの違いを確認できる。
 
+
+On Ubuntu x86-64, back-to-back quoted keystrokes had a roughly 1.1 ms p95 in both color modes; the isolated key p95 stayed below 0.1 ms. Preserve a separate consecutive-key witness, and compare both modes on the same binary before attributing a delay to highlighting. The worker checks input between timed waits; these samples alone do not establish which wait accounts for the tail.
+
+Linux 実機では引用符内の連打の p95 が、構文色の有効・無効の両方で約1.1 ms だった。単発キーの p95 は0.1 ms 未満で、Mac の連打とも異なる。色を無効にしても残る遅延として記録し、原因の特定は別途必要となる。
+
 An independent check on `6a2b9fa` also found an existing history-hint validity issue. In a private directory with a local file `zzwitness-file` and an empty subdirectory `elsewhere`, define `cb() { cd "$HOME/elsewhere"; COMPREPLY=(); }`, register `complete -F cb cat` and seed `history -s 'cat zzwitness-file'`. Type `cat zz`, wait for the dim suffix, press Tab, then Right. The hint from the previous directory can still be accepted. This is an open correctness issue in the history-validation cache after a programmable completion changes directory.
 
 別件として、補完関数がディレクトリを移動した直後、移動前に確認したファイル名が履歴の薄い候補に残り、→ で確定できる場合を再現した。補完関数から戻った際の候補の再確認は未対応。
