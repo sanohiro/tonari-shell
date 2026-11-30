@@ -243,24 +243,29 @@ fn command_span(line: &str, cursor: usize) -> (std::ops::Range<usize>, bool) {
 // point. Unfinished syntax in a later argument must not hide this word.
 pub(crate) fn token_at_cursor(line: &str, cursor: usize) -> Option<std::ops::Range<usize>> {
     let (command, _) = command_span(line, cursor);
-    let mut syntax = WordSyntax::default();
-    let end = line[command.clone()]
-        .char_indices()
-        .find_map(|(offset, c)| {
-            let plain = syntax.consume(c, true) == WordChar::Unquoted;
-            let i = command.start + offset;
-            (i >= cursor && plain && matches!(c, ' ' | '\t' | '\n' | ';' | '|' | '&')).then_some(i)
-        })
-        .unwrap_or(command.end);
-    let source = &line[command.start..end];
-    let spans = crate::parser::recall_tokens(source).or_else(|| {
-        ['\'', '"'].into_iter().find_map(|quote| {
-            let mut closed = source.to_owned();
-            closed.push(quote);
-            crate::parser::recall_tokens(&closed)
-        })
-    })?;
+    let source = &line[command.clone()];
     let local = cursor - command.start;
+    let spans = crate::parser::recall_tokens(source)
+        .or_else(|| {
+            // Close a single unfinished construct without altering the text in the editor.
+            let mut closed = source.to_owned();
+            ['\'', '"', ')', '}'].into_iter().find_map(|delimiter| {
+                closed.truncate(source.len());
+                closed.push(delimiter);
+                crate::parser::recall_tokens(&closed)
+            })
+        })
+        .or_else(|| {
+            // If later syntax is still unfinished, accept a shorter prefix only
+            // when the shell lexer confirms a complete word at this boundary.
+            let mut syntax = WordSyntax::default();
+            let end = source.char_indices().find_map(|(i, c)| {
+                let plain = syntax.consume(c, true) == WordChar::Unquoted;
+                (i >= local && plain && matches!(c, ' ' | '\t' | '\n' | ';' | '|' | '&'))
+                    .then_some(i)
+            })?;
+            crate::parser::recall_tokens(&source[..end])
+        })?;
     Some(
         spans
             .into_iter()
@@ -1359,7 +1364,7 @@ fn variable_completion(context: &Context<'_>, session: &Session, list: bool) -> 
 
 impl Context<'_> {
     fn space_allowed(&self, start: usize) -> bool {
-        !self.quoted_command && !(self.current == 0 && self.line[..start].ends_with('`'))
+        !(self.quoted_command || self.current == 0 && self.line[..start].ends_with('`'))
     }
 
     fn completion(
