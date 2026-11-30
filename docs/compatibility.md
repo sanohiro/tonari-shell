@@ -388,6 +388,9 @@ Bash supplies the completion definitions, quoting and script behavior. Fish supp
 |---|---|
 | Type, refine or erase a prefix before Tab, accept the displayed suffix, or submit the typed text | `-k inline_completion_without_history` |
 | Complete a variable, a command after `command`, a regular file after a redirect, or a registered word with its declared fallback | `-k inline_completion_everyday_operands`, `-k separated_redirect` |
+| Select the displayed first row with Down, then press Enter to edit. Filter beyond the initial page with a variable in the path | `-k down_selects_displayed`, `-k down_keeps_visible` |
+| Recall a matching history token at point, including inside a substitution, then reverse the search | `-k history_token_search`, `-k token_recall_inside` |
+| Type the next argument immediately after accepting a file, static word or variable. Check the actual argv against Tab | `-k accepted_completion_uses`, `-k inline_variable_and_registered` |
 | Press Tab for an installed callback, even when a local filename shares the prefix | `-k inline_completion_honors_callback_candidate_ownership` |
 | Recall the prior session's last command on an empty line. Move the caret in a pasted multiline draft | `-k navigation_reopens` |
 | Keep a literal `echo` argument. Skip a simple `cd` or `cat` suggestion whose target has disappeared | `-k inline_completion_skips_obsolete` |

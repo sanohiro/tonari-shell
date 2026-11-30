@@ -1,5 +1,21 @@
 # Engineering notes / 開発知見
 
+## 2026-11-30 · Selecting visible completions and recalling arguments / 表示済みの候補と履歴の引数
+
+A Bash callback can return different candidates for the first Tab and the second. Down selects the first visible candidate from the existing result. If the native generator kept only the first page, additional names must retain the displayed variable prefix and the visible rows must keep their positions. On a macOS arm64 PTY, creating `d/file00` after the first Tab still let Enter select the previously visible `$LONG_DIRECTORY/file01`. Token recall uses the whole word at the cursor inside the current substitution and retains its shell spelling. Right accepts ordinary static and filename suggestions with their separator. For a variable suggestion the editor checks the directory value on acceptance; displaying the name alone requires no value lookup. Verify with `python3 tests/shell.py target/release/tonari -k test_down_ -k history_token_search -k token_recall_inside -k accepted_completion_uses -k inline_variable_and_registered`. [Native PTY measurements](benchmarks.md#completion-navigation)
+
+同じ補完関数でも1回目と2回目の Tab で返す候補は変わりうる。最初の一覧で ↓ を押すと、実際に表示した候補が選ばれる。`$LONG_DIRECTORY/fi` を補ってから別のプロセスが先頭に並ぶファイルを作っても、表示した行と変数の綴りを保つ。Alt-↑ で引用符付きの引数を呼び戻し、Alt-↓ で元の語とカーソル位置に戻る操作を端末で確認した。→ で通常のファイルや単語を採用した後の引数境界は Tab と照合した。ディレクトリを指す変数の判定は採用時に行う。[fish との比較](compatibility/fish-interactive.ja.md) · [操作ガイド](guide.ja.md#editing)
+
+Independent review verified the corrected path-page expansion, variable and fallback separators, and nested token selection. The final token check at `9b68247` places the caret inside an ANSI-C quoted word containing an escaped apostrophe and restores its complete spelling, including when an unfinished substitution follows it. The regression is part of `test_token_recall_inside_unfinished_substitutions`.
+
+独立レビューの最終確認は `9b68247`。ANSI-C 引用の `$'a\'b tail'` の途中にカーソルを置いて履歴から呼び戻す場合も、語の右半分や後続の引数を二重に挿入しないことを確認した。
+
+## 2026-11-30 · History and completion in fish and Tonari
+
+Compare the key after the first Tab and the argument delivered after Enter. In clean macOS arm64 terminals, fish 4.9.3, fish 4.8.0 and Tonari `274d5c4` all inserted `sta` and displayed `stash` and `status` after `pick s<Tab>`. Typing `t` then Enter passed `stat` in all three. Down instead selected `stash` in fish and gave the key back to ordinary history navigation in Tonari. A second difference involved the separator after accepting an inline static word. After `pick statu`, Right, `X`, Enter passed two arguments in fish and one in Tonari. The comparison includes a shared fixture and separate checks for Ctrl-R, token recall, and reopened history. [Reference behavior and reproduction steps](compatibility/fish-interactive.ja.md)
+
+履歴は「どんな文字列が一致するか」と「Enter で編集に戻るか、実行するか」を別々に確認した。履歴に `pick deployment-id-2048` がある場合、fish は `2048` と打って ↑ で呼び戻せる。Tonari は Ctrl-R で探せ、1語の逆検索で Enter を押すと実行する。リスト内の `cat` で完全一致を先に選ぶ挙動と、`blue red` で逆順の断片も見つける履歴検索は Tonari 側の特徴。再起動直後の Alt-. が保存済みの最後の引数を見つけないケースは、↑↓ を先に押す対照試験と Bash 5.3.20 でも切り分けた。[操作別の比較と検証条件](compatibility/fish-interactive.ja.md)
+
 ## 2026-11-30 · Keep typing after the first Tab / 最初の Tab のあとも入力行を編集する
 
 With a Bash completion function returning `stash` and `status`, the first Tab after `pick s` produces `pick sta` and shows both names. Typing `t` and pressing Enter passes `stat`. Two consecutive Tabs send `COMP_TYPE=9` then `63` to the function. Searching the second page and accepting an item returns it to the draft. GNU Bash 5.3.20 also preserves the original quoted word when the function returns alternatives with no common prefix. Tonari now preserves it on both the idle and queued Tab paths. Verify with `python3 tests/shell.py target/release/tonari -k first_tab -k disjoint_callback -k picker_filters_selects`. [Native PTY timings](benchmarks.md#first-tab-page)

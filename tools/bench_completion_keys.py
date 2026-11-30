@@ -12,35 +12,36 @@ from bench_picker import timed
 
 
 def sample(shell, home, case, bash):
+    times = {}
     result = home / "selection"
     result.unlink(missing_ok=True)
     with terminal(shell, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT) as fd:
         if case == "Down":
             os.write(fd, b"save files/choice\t")
             read_until(fd, b"Tab to filter")
-            elapsed = timed(fd, b"\x1b[B", b"> files/choice0")
+            times[case] = timed(fd, b"\x1b[B", b"> files/choice0")
             os.write(fd, b"\r\r")
             expected = b"files/choice0|"
         elif case == "Alt-Up":
             os.write(fd, b"save config")
             read_until(fd, b"save config")
-            elapsed = timed(fd, b"\x1b[1;3A", b"save build/config.toml")
+            times[case] = timed(fd, b"\x1b[1;3A", b"save build/config.toml")
             os.write(fd, b"\r")
             expected = b"build/config.toml|"
         else:
             if bash:
                 os.write(fd, b"pick zebra")
                 read_until(fd, b"pick zebra")
-                elapsed = timed(fd, b"\t", b"blue ")
+                times["Tab"] = timed(fd, b"\t", b"blue ")
             else:
-                elapsed = timed(fd, b"pick zebra", b"\x1b[2mblue\x1b[0m")
-                os.write(fd, b"\x1b[C")
+                times[case] = timed(fd, b"pick zebra", b"\x1b[2mblue\x1b[0m")
+                times["Right"] = timed(fd, b"\x1b[C", b"pick zebrablue ")
             os.write(fd, b"X\r")
             expected = b"zebrablue|X|"
         read_until(fd, b"\x1b[?2004h")
         if result.read_bytes() != expected:
             raise ValueError(f"{case}: expected {expected!r}, read {result.read_bytes()!r}")
-        return elapsed
+        return times
 
 
 def main():
@@ -49,6 +50,8 @@ def main():
     parser.add_argument("--bash", type=Path)
     parser.add_argument("--runs", type=int, default=31)
     args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("use a positive number of trials")
     shells = [p.resolve() for p in args.shell]
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
@@ -71,12 +74,13 @@ def main():
             for run in range(3 + args.runs):
                 for shell in candidates[run % len(candidates):] + candidates[:run % len(candidates)]:
                     (home / "replay").write_text(history if case == "Alt-Up" else "")
-                    elapsed = sample(shell, home, case, args.bash and shell == args.bash.resolve())
+                    times = sample(shell, home, case, args.bash and shell == args.bash.resolve())
                     if run >= 3:
-                        samples[shell].append(elapsed)
-            for shell, values in samples.items():
+                        for action, elapsed in times.items():
+                            samples[action, shell].append(elapsed)
+            for (action, shell), values in samples.items():
                 p95 = sorted(values)[(len(values) * 95 - 1) // 100]
-                print(f"{case} {shell} {statistics.median(values):.3f} / {p95:.3f} ms", flush=True)
+                print(f"{action} {shell} {statistics.median(values):.3f} / {p95:.3f} ms", flush=True)
 
 
 if __name__ == "__main__":

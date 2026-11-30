@@ -1,5 +1,27 @@
 # Startup and execution / 起動と実行性能
 
+<a id="completion-navigation"></a>
+
+## 2026-11-30 · Selecting a candidate and recalling an argument / 候補の選択と履歴の引数
+
+Apple M1, macOS 27.2.1, Rust 1.96.1 host release, warm local filesystem. The driver opens a fresh PTY for each sample. Values are median / p95 milliseconds after three warmups and 31 interleaved samples per executable. Every trial runs the selected command and checks its arguments.
+
+| Input and visible result | First working version (`fc24247`) | Reviewed version (`9b68247`) | Bash 5.3.20 |
+|---|---:|---:|---:|
+| Down to the first selected filename, 8 matches among 8,008 entries | 2.765 / 2.855 | 0.035 / 0.045 | — |
+| Alt-Up to an argument in the oldest of 8,001 history lines | 2.419 / 2.512 | 0.113 / 0.119 | — |
+| Type `pick zebra` to the dim suffix from 8,001 static words | 0.689 / 0.765 | 0.103 / 0.110 | — |
+| Right to the committed `pick zebrablue ` on the input line | 0.023 / 0.026 | 0.016 / 0.017 | — |
+| Tab in Bash to the same committed word and separator | — | — | 11.790 / 11.906 |
+
+The first version rescanned a directory when exactly eight names matched. The revised scan records whether a ninth match exists. Token recall checks the query against a history line before lexing it. A sufficiently long, selective prefix can use the word list’s existing field-boundary search. Both ways of completing `zebrablue` passed it and the immediately typed `X` as separate arguments. Bash's default keys provide no first-page selector, token search or idle ghost in these trials.
+
+`python3 tools/bench_completion_keys.py --runs 31 --bash /path/to/bash53 /path/to/first/tonari /path/to/reviewed/tonari`
+
+macOS arm64 executable bytes / `__text` bytes were 2,643,856 / 2,348,468 before this change, 2,660,416 / 2,365,232 for the first version and 2,660,416 / 2,368,904 after review. The additional code retains the displayed page, locates historical shell tokens and inserts the appropriate argument separator. The final binary links libSystem and libiconv. This run covered the host release.
+
+8件すべてが最初の一覧に収まる場合の ↓、8,001行前の引数を探す Alt-↑、静的な単語の薄い候補が見えるまでと → で確定するまでを測った。候補がすべて揃う場合はディレクトリを読み直さず、履歴は該当しそうな行だけをシェルの字句解析に渡す。表示後は Enter で渡った実引数まで確認した。Bash の Tab は同じ単語と区切りの空白を挿入する。
+
 <a id="first-tab-page"></a>
 
 ## 2026-11-30 · First Tab to visible candidates / 最初の Tab から候補表示まで
