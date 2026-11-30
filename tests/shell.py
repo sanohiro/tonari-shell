@@ -7676,6 +7676,56 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"demo mark-\x1b?")
         self.read_until(fd, b"mark-run  mark-dir  mark-data/")
 
+    def test_down_keeps_visible_variable_paths_when_directory_changes(self):
+        directory = self.cwd / "d"
+        directory.mkdir()
+        for i in range(1, 13):
+            (directory / f"file{i:02}").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"LONG_DIRECTORY=d; pick(){ printf '%s' \"$1\" >selected; }\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        for word, query, expected in [(b"$LONG_DIRECTORY/fi", b"", b"d/file01"),
+                                      (b'"$LONG_DIRECTORY/fi', b"12", b"d/file12")]:
+            os.write(fd, b"pick " + word + b"\t")
+            self.read_until(fd, b"Tab to filter")
+            (directory / "file00").touch()
+            os.write(fd, b"\x1b[B")
+            self.read_until(fd, b"filter>")
+            os.write(fd, query + b"\r\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "selected").read_bytes(), expected)
+
+    def test_token_recall_inside_unfinished_substitutions(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'''peek(){ printf %s "$READLINE_LINE" >snapshot; echo saved''OK; }; bind -x '"\\C-]":peek'; history -s 'echo build/config.toml END'\r''')
+        self.read_until(fd, b"\x1b[?2004h")
+        for line, point in [(b"echo $(echo conf)", 16), (b"echo $(echo conf", 16),
+                            (b"echo conf $(pwd", 9)]:
+            os.write(fd, line + b"\x1b[D" * (len(line) - point) + b"\x1b[1;3A\x1d")
+            self.read_until(fd, b"savedOK\r\n")
+            self.assertEqual((self.cwd / "snapshot").read_bytes(), line.replace(b"conf", b"build/config.toml"))
+            os.write(fd, b"\x03")
+            self.read_until(fd, b"\x1b[?2004h")
+
+    def test_inline_variable_and_registered_fallback_match_tab_boundaries(self):
+        (self.cwd / "d").mkdir()
+        (self.cwd / "file-one").touch()
+        self.env["HISTFILE"] = "/dev/null"
+        for key in (b"\t", b"\x1b[C"):
+            fd = self.terminal_session(editing=True)
+            os.write(fd, b'''pick(){ printf '%s|' "$@" >result; }; ZEBRA_SPECIAL=OK; MY_DIRECTORY=d; complete -o bashdefault -o nospace -W nomatch ordinary; ordinary(){ pick "$@"; }; complete -o default -o nospace -W nomatch tight; tight(){ pick "$@"; }\r''')
+            self.read_until(fd, b"\x1b[?2004h")
+            for word, ghost, expected in [(b"pick $ZEBRA_SPEC", b"IAL", b"OK|X|"),
+                                          (b'pick "${ZEBRA_SPEC', b'IAL}"', b"OK|X|"),
+                                          (b"pick $MY_DIREC", b"TORY", b"d/X|"),
+                                          (b"ordinary file-o", b"ne", b"file-one|X|"),
+                                          (b"tight file-o", b"ne", b"file-oneX|")]:
+                os.write(fd, word)
+                self.read_until(fd, b"\x1b[2m" + ghost + b"\x1b[0m")
+                os.write(fd, key + b"X\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "result").read_bytes(), expected)
+
     def test_down_selects_displayed_candidate_then_enter_returns_to_edit(self):
         fd = self.terminal_session(editing=True)
         def send(packet, marker):

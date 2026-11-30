@@ -15,6 +15,7 @@ enum Mode {
 pub(crate) struct Hint {
     insertion: String,
     separator: bool,
+    variable: Option<String>,
 }
 
 impl Hint {
@@ -22,8 +23,17 @@ impl Hint {
         &self.insertion[..self.insertion.len() - usize::from(self.separator)]
     }
 
-    pub(crate) fn insertion(&self) -> &str {
-        &self.insertion
+    pub(crate) fn accept(mut self, session: &Session) -> String {
+        if self
+            .variable
+            .is_some_and(|name| session.variable_is_directory(&name))
+        {
+            if self.separator {
+                self.insertion.pop();
+            }
+            self.insertion.push('/');
+        }
+        self.insertion
     }
 
     pub(crate) fn after_typing(mut self, typed: &str) -> Option<Self> {
@@ -93,7 +103,7 @@ fn probe(
     } else {
         None
     };
-    let append_space = !generator.as_ref().is_some_and(|g| g.nospace)
+    let mut append_space = !generator.as_ref().is_some_and(|g| g.nospace)
         && !fallback.is_some_and(|(_, _, nospace)| nospace);
     let mut file_fallback = None;
     if let Some(g) = &generator {
@@ -149,9 +159,17 @@ fn probe(
         if event.is_some_and(|c| raw.contains(c) || suffix.contains(c)) {
             return None;
         }
-        return (!suffix.is_empty()).then_some(Hint {
+        if suffix.is_empty() {
+            return None;
+        }
+        let separator = ctx.space_allowed(ctx.start);
+        if separator {
+            suffix.push(' ');
+        }
+        return Some(Hint {
             insertion: suffix,
-            separator: false,
+            separator,
+            variable: Some(name),
         });
     }
     let quote = literal_quote(raw, event)?;
@@ -175,6 +193,9 @@ fn probe(
         }
         if !fallback {
             return None;
+        }
+        if !files {
+            append_space = true;
         }
         source = files.then_some((Source::Files, false, false));
     }
@@ -294,6 +315,7 @@ fn probe(
             Hint {
                 insertion,
                 separator,
+                variable: None,
             }
         });
     }
@@ -548,16 +570,18 @@ fn spelling(
     if suffix.len() <= usize::from(separator) {
         return None;
     }
-    let Some(event) = event.filter(|&c| suffix.contains(c)) else {
+    let literal = &suffix[..suffix.len() - usize::from(separator)];
+    let Some(event) = event.filter(|&c| literal.contains(c)) else {
         return Some(Hint {
             insertion: suffix.to_owned(),
             separator,
+            variable: None,
         });
     };
     // Protect the appended text even when the user picked a custom history
     // event character. Inside double quotes, escape the event outside the quote.
     let mut protected = String::new();
-    for c in suffix.chars() {
+    for c in literal.chars() {
         if c == event {
             if matches!(c, '\'' | '"' | '\\') {
                 return None;
@@ -576,8 +600,12 @@ fn spelling(
         quote.consume(c);
         protected.push(c);
     }
+    if separator {
+        protected.push(' ');
+    }
     Some(Hint {
         insertion: protected,
         separator,
+        variable: None,
     })
 }

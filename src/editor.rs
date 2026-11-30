@@ -938,7 +938,6 @@ pub fn line(
                                     correction = None;
                                     edit.history_check = Default::default();
                                     token_recall = None;
-                                    last_tab = false;
                                     watch = None;
                                 }
                                 match read_interrupted(
@@ -1137,13 +1136,22 @@ pub fn line(
         {
             (Binding::Edit(Action::Insert), false)
         } else {
-            read_key!(keys.binding(first, session), {
-                // A trap may have run in the middle of a multibyte binding.
-                if let Some(state) = &mut search {
-                    state.refresh_history(session, &mut view, &mut text, &mut cursor);
+            read_key!(
+                {
+                    let decoded = keys.binding(first, session);
+                    if decoded.is_err() && session.traps.read_pending() {
+                        last_tab = false;
+                    }
+                    decoded
+                },
+                {
+                    // A trap may have run in the middle of a multibyte binding.
+                    if let Some(state) = &mut search {
+                        state.refresh_history(session, &mut view, &mut text, &mut cursor);
+                    }
+                    continue;
                 }
-                continue;
-            })
+            )
         };
         if !matches!(
             binding,
@@ -1656,8 +1664,9 @@ pub fn line(
             }
             Action::BackWord => cursor = word_start(&text, cursor),
             Action::ForwardWord if !text.is_empty() && cursor == text.len() && screen.had_hint => {
-                if let Some(suffix) = &inline_hint {
-                    edit.undo.insert(&mut text, &mut cursor, suffix.insertion());
+                if let Some(suffix) = inline_hint {
+                    edit.undo
+                        .insert(&mut text, &mut cursor, &suffix.accept(session));
                 } else if let Some(line) = history.displayed(session.history_lines())
                     && line.starts_with(&text)
                 {
@@ -1709,9 +1718,7 @@ pub fn line(
                     complete::Tab::Preview
                 };
                 let completion_key = if select_page { b'\t' } else { keys.binding_key };
-                let bindings = session.bindings.clone();
-                let result = if let Some(mut result) = page.filter(|_| select_page) {
-                    result.expand_preview(session);
+                let result = if let Some(result) = page.filter(|_| select_page) {
                     Some(result)
                 } else {
                     preview::during(
@@ -1722,7 +1729,7 @@ pub fn line(
                         },
                         &mut screen,
                         &mut keys,
-                        bindings,
+                        session.bindings.clone(),
                         edit.overwrite,
                         || {
                             complete::at(
@@ -1740,7 +1747,7 @@ pub fn line(
                 screen.had_hint = false;
                 screen.tail = None;
                 screen.view.invalidate();
-                if let Some(result) = result {
+                if let Some(mut result) = result {
                     if was_tab
                         && (result.choices.len() > 1 || select_page && !result.choices.is_empty())
                         && action == Action::Complete
@@ -1748,8 +1755,11 @@ pub fn line(
                         last_tab = false;
                         let mut filter = String::new();
                         let mut selected_row = 0;
+                        let first =
+                            picker::exact_choice(&result, &text[result.start..cursor], session);
+                        result.expand_preview(session);
                         let selected = read_key!(picker::choose(
-                            &result,
+                            (&result, first),
                             LineView {
                                 prompt,
                                 text: &text,
@@ -1829,9 +1839,10 @@ pub fn line(
             }
             Action::PreviousDirectory | Action::NextDirectory => unreachable!(),
             Action::Forward if cursor == text.len() => {
-                if let Some(suffix) = &inline_hint {
+                if let Some(suffix) = inline_hint {
                     if screen.had_hint {
-                        edit.undo.insert(&mut text, &mut cursor, suffix.insertion());
+                        edit.undo
+                            .insert(&mut text, &mut cursor, &suffix.accept(session));
                     }
                 } else if screen.had_hint && read.is_none() && search.is_none() {
                     if let Some(suffix) = history

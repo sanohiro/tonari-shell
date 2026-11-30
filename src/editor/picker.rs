@@ -348,7 +348,7 @@ pub(super) fn query_matcher(
     }
 }
 
-fn exact_choice(
+pub(super) fn exact_choice(
     completion: &crate::complete::Completion,
     typed: &str,
     session: &Session,
@@ -465,7 +465,7 @@ pub(super) fn read_with_choices(
 }
 
 pub(super) fn choose(
-    completion: &crate::complete::Completion,
+    (completion, exact): (&crate::complete::Completion, Option<usize>),
     line: super::LineView,
     keys: &mut Keys,
     screen: &mut Screen,
@@ -490,11 +490,6 @@ pub(super) fn choose(
     let mut matched = Vec::new();
     let mut dirty = true;
     let mut pending_move = None;
-    let exact = exact_choice(
-        completion,
-        &line.text[completion.start..line.cursor],
-        session,
-    );
     let locale = session.character_locale();
     let shared_leaf = completion.shared_leaf_prefix();
     let mut all = true;

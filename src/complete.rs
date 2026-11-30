@@ -239,6 +239,38 @@ fn command_span(line: &str, cursor: usize) -> (std::ops::Range<usize>, bool) {
     (span, quoted)
 }
 
+// History recall needs the entire shell word, including text to the right of
+// point. Unfinished syntax in a later argument must not hide this word.
+pub(crate) fn token_at_cursor(line: &str, cursor: usize) -> Option<std::ops::Range<usize>> {
+    let (command, _) = command_span(line, cursor);
+    let mut syntax = WordSyntax::default();
+    let end = line[command.clone()]
+        .char_indices()
+        .find_map(|(offset, c)| {
+            let plain = syntax.consume(c, true) == WordChar::Unquoted;
+            let i = command.start + offset;
+            (i >= cursor && plain && matches!(c, ' ' | '\t' | '\n' | ';' | '|' | '&')).then_some(i)
+        })
+        .unwrap_or(command.end);
+    let source = &line[command.start..end];
+    let spans = crate::parser::recall_tokens(source).or_else(|| {
+        ['\'', '"'].into_iter().find_map(|quote| {
+            let mut closed = source.to_owned();
+            closed.push(quote);
+            crate::parser::recall_tokens(&closed)
+        })
+    })?;
+    let local = cursor - command.start;
+    Some(
+        spans
+            .into_iter()
+            .find(|&(a, b)| a <= local && local <= b)
+            .map_or(cursor..cursor, |(a, b)| {
+                command.start + a..command.start + b.min(source.len())
+            }),
+    )
+}
+
 impl<'a> Context<'a> {
     // The callback receives source spelling, including quotes and backslashes.
     // Readline keeps a run of punctuation as one COMP_WORDS entry, while the
@@ -1411,19 +1443,38 @@ impl Context<'_> {
 impl Completion {
     pub(crate) fn expand_preview(&mut self, session: &Session) {
         if let Some((source, prefix)) = self.remaining.take()
-            && let Some((common, choices)) = source.matches(&prefix, session, Tab::List)
+            && let Some((common, mut choices)) = source.matches(&prefix, session, Tab::List)
         {
-            self.origins = common.origins;
-            self.choices = choices;
-            if common.unmark_dirs {
-                self.unmarked.clear();
-                for (i, name) in self.choices.iter_mut().enumerate() {
-                    if name.ends_with('/') {
-                        name.pop();
-                        self.unmarked.push(i);
+            // Preserve the displayed rows even if the directory changes while the
+            // user reads them. The generator returns filesystem paths; restore a
+            // typed variable prefix before comparing or passing them to the editor.
+            let displayed: foldhash::HashSet<_> = self.choices.iter().map(String::as_str).collect();
+            let parent = self.display_parent.as_ref().and_then(|(len, path)| {
+                path.to_str()
+                    .map(|expanded| (&self.choices[0][..*len], expanded))
+            });
+            let mut next = self.choices.len();
+            choices.retain_mut(|word| {
+                if let Some((display, expanded)) = parent {
+                    if !word.starts_with(expanded) {
+                        return false;
                     }
+                    word.replace_range(..expanded.len(), display);
                 }
-            }
+                let unmarked = common.unmark_dirs && word.ends_with('/');
+                if unmarked {
+                    word.pop();
+                }
+                if displayed.contains(word.as_str()) {
+                    return false;
+                }
+                if unmarked {
+                    self.unmarked.push(next);
+                }
+                next += 1;
+                true
+            });
+            self.choices.append(&mut choices);
         }
         if !self.deferred_files.is_empty()
             && let LiteralSlashes::Indices(literal) = &mut self.literal_slashes

@@ -170,20 +170,9 @@ pub(super) struct Tokens {
 
 impl Tokens {
     pub(super) fn at(text: &str, cursor: usize, rows: usize) -> Option<Self> {
-        // An unfinished quote is common while typing. Let the shell lexer identify
-        // its start, but keep only bytes that are actually present in the draft.
-        let spans = crate::parser::recall_tokens(text).or_else(|| {
-            ['\'', '"'].into_iter().find_map(|quote| {
-                let mut closed = text.to_owned();
-                closed.push(quote);
-                crate::parser::recall_tokens(&closed)
-            })
-        })?;
-        let (start, end) = spans
-            .into_iter()
-            .find(|&(a, b)| a <= cursor && cursor <= b)
-            .unwrap_or((cursor, cursor));
-        let word = std::rc::Rc::<str>::from(&text[start..end.min(text.len())]);
+        let range = crate::complete::token_at_cursor(text, cursor)?;
+        let start = range.start;
+        let word = std::rc::Rc::<str>::from(&text[range]);
         let mut seen = foldhash::HashSet::default();
         seen.insert(word.clone());
         Some(Self {
