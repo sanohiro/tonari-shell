@@ -1,5 +1,19 @@
 # Engineering notes / 開発知見
 
+## 2026-12-01 · Timing a key, its color and the next idle result / 打鍵・色・候補の計測
+
+On the Apple M1, an ordinary quoted letter and its expected color had the same median and p95 arrival time. The last letter of a command can appear before its validated command color. For a same-machine comparison prepare the draft by ordinary typing. Bash 5.3 Readline leaves a bracketed paste selected and the next key can repaint thousands of selection bytes. Reproduce with `python3 tools/bench_key_paint.py target/release/tonari --bash /path/to/bash --fish /path/to/fish --runs 51`. Each trial checks the submitted argv. [Samples, workloads and terminal limits](benchmarks.md#key-to-paint)
+
+M1 では、引用符内の1文字が届くまでと正しい色が届くまでの中央値・p95 が一致した。一方、有効なコマンド名の最後の文字は先に見え、名前を確認したあとで色が変わる。貼り付けた直後は Bash が選択範囲を描き直すため、各シェルの通常の打鍵を比較するときは、準備する文字列も通常入力で送る。
+
+The measured paths have different costs. `Keys::append_burst` groups queued characters. `Highlight::can_append` and `Screen::append` can draw an ASCII suffix directly. A non-ASCII edit in a colored draft can go through `Highlight::prepare`, which scans syntax and aligns the ranges to grapheme boundaries up to 8 KiB. In `editor::line`, history suggestions, inline completion and `Highlight::verify` have separate opportunities to repaint. Slow path validation uses a worker that yields to input. `Directory::first_page` scans matching filenames with bounded storage for the initial screen. The full picker retains choices and narrows the previous match set. Journal-backed search can read a bounded window, while the first Up navigation calls `Session::load_initial_history`. Verify both prompt and post-key timing with the 100k-entry workload in the benchmark record.
+
+通常の ASCII 末尾入力は変更部分だけを描ける。色付きの長い日本語の行では、構文と書記素境界の再走査が測定に入る。候補2万件の最初の Tab は表示する名前を選ぶためにディレクトリを走査する。履歴10万件の試験では、Ctrl-R と最初の ↑ が別の読み込み経路を通る。打鍵、履歴の薄い候補、検索結果、カーソル移動を個別に測ると、このコストの違いを確認できる。
+
+An independent check on `6a2b9fa` also found an existing history-hint validity issue. In a private directory with a local file `zzwitness-file` and an empty subdirectory `elsewhere`, define `cb() { cd "$HOME/elsewhere"; COMPREPLY=(); }`, register `complete -F cb cat` and seed `history -s 'cat zzwitness-file'`. Type `cat zz`, wait for the dim suffix, press Tab, then Right. The hint from the previous directory can still be accepted. This is an open correctness issue in the history-validation cache after a programmable completion changes directory.
+
+別件として、補完関数がディレクトリを移動した直後、移動前に確認したファイル名が履歴の薄い候補に残り、→ で確定できる場合を再現した。補完関数から戻った際の候補の再確認は未対応。
+
 ## 2026-11-30 · Syntax feedback and editable newlines / 入力行の色と改行
 
 An SGR boundary inside a Unicode grapheme can change its displayed width. Keep the draft as literal UTF-8, align style ranges to grapheme boundaries, and draw the ghost separately. A shell callback can change cwd, functions or the interpretation of a comment while the draft stays byte-for-byte identical. Updating the syntax cache at that boundary lets a missing command become valid after a `bind -x` function definition. Bash's heredoc delimiter and body logic can skip a closed document without treating its contents as commands. Ordinary `read -e` consumes only the first delimited input, so Alt-Enter belongs in the command editor. Verify with `python3 tests/shell.py target/release/tonari -k test_syntax_ -k alt_enter` and `cargo test incremental_typing_and_rubout_match_a_fresh_paint`. [Native measurements](benchmarks.md#syntax-editing)
