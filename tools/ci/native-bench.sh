@@ -291,9 +291,13 @@ if [[ $SUITE == priority-review ]]; then
   exit
 fi
 if [[ $SUITE == startup-review ]]; then
-  opts=()
+  if [[ $RUNNER_OS == macOS ]]; then
+    ref=/opt/homebrew/bin/bash
+    [[ -x $ref ]] || brew install bash
+  fi
+  opts=("$bin/baseline" "$current" --bash "$ref")
   if [[ $RUNNER_OS == Linux ]]; then opts+=(--traces "$out/traces"); fi
-  python3 tools/bench_startup.py "$bin/baseline" "$current" --bash "$ref" "${opts[@]}" > "$out/startup.txt"
+  python3 tools/bench_startup.py "${opts[@]}" > "$out/startup.txt"
   python3 tools/bench_editor_input.py "$bin/baseline" "$current" "$ref" --case Ctrl-R --case Miss --runs 31 > "$out/unicode.txt"
   python3 tools/bench_history.py "$bin/baseline" "$current" --escaped --entries 100000 --runs 31 > "$out/history.txt"
   python3 tools/bench_editor_input.py "$bin/baseline" "$current" --entries 260000 --case Ctrl-R --case Miss --runs 31 > "$out/older.txt"
