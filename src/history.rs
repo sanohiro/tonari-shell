@@ -1118,6 +1118,17 @@ impl JournalSearch<'_> {
         prefix: bool,
         occurrence: &mut Occurrence<'_>,
     ) -> Result<Option<String>, ()> {
+        self.locate(range, needle, prefix, occurrence)
+            .map(|hit| hit.map(|(word, _)| word))
+    }
+
+    fn locate(
+        &mut self,
+        range: std::ops::Range<u64>,
+        needle: &str,
+        prefix: bool,
+        occurrence: &mut Occurrence<'_>,
+    ) -> Result<Option<(String, u64)>, ()> {
         const BLOCK: usize = 240 * 1024;
         let encoded = encoded_fragment(needle);
         let unicode = !encoded.is_ascii();
@@ -1151,8 +1162,8 @@ impl JournalSearch<'_> {
             }
             width = BLOCK as u64;
             let rows = &buf[boundary..];
-            if possible && let Some((hit, _)) = matches(rows, occurrence) {
-                return Ok(Some(hit));
+            if possible && let Some((hit, i)) = matches(rows, occurrence) {
+                return Ok(Some((hit, start + boundary as u64 + i as u64)));
             }
             end = start + boundary as u64;
         }
@@ -1474,6 +1485,76 @@ impl History {
         }
         self.displayed = Some(Hint::Older);
         self.older_match.as_deref().map(|s| &s[prefix.len()..])
+    }
+
+    // Direction changes need row positions, including journal entries outside
+    // HISTSIZE and imports inserted between two persisted commands.
+    pub(crate) fn directional_rows(
+        session: &Session,
+        anchor: Option<(&str, usize, &str)>,
+    ) -> Option<(u64, Vec<String>)> {
+        let (mut file, meta) = open_journal(&recall_file(session)?).ok()?;
+        let length = complete_journal_end(&file, meta.len(), || false).ok()?;
+        let id = (meta.dev(), meta.ino());
+        let mut end = length;
+        let mut imports = Vec::new();
+        if let Some(entries) = session.history.as_deref().filter(|h| h.memory_only > 0) {
+            for (line, state) in entries.lines.iter().zip(entries.state.iter()).rev() {
+                if state.memory_only {
+                    end = state
+                        .after
+                        .as_ref()
+                        .filter(|p| p.identity == id && p.end <= end)
+                        .map_or(0, |p| p.end);
+                    imports.push((end, line));
+                }
+            }
+        }
+        let mut position = 0;
+        if imports.is_empty()
+            && let Some((needle, rank, word)) = anchor
+            && !needle.is_empty()
+        {
+            let mut block = Vec::new();
+            let mut search = JournalSearch {
+                file: &file,
+                window: None,
+                buffer: &mut block,
+                waiting: &|| false,
+            };
+            if let Some((matched, start)) = search
+                .locate(0..length, needle, false, &mut Occurrence::Nth(rank))
+                .ok()?
+                && matched == word
+            {
+                position = start;
+            }
+        }
+        let start = position;
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut rows = Vec::new();
+        let mut record = Vec::new();
+        let mut input = BufReader::new(file.take(length - start));
+        loop {
+            while imports.last().is_some_and(|(i, _)| *i <= position) {
+                rows.push(imports.pop().unwrap().1.clone());
+            }
+            record.clear();
+            let n = input.read_until(b'\n', &mut record).ok()?;
+            if n == 0 {
+                break;
+            }
+            position += n as u64;
+            if let Some(line) = record
+                .strip_suffix(b"\n")
+                .and_then(|r| std::str::from_utf8(r).ok())
+                .and_then(command_field)
+                .and_then(decode)
+            {
+                rows.push(line);
+            }
+        }
+        Some((start, rows))
     }
 
     pub fn find_command(

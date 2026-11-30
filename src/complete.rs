@@ -181,36 +181,61 @@ impl WordSyntax {
 
 // The pattern-closing ')' in a nested case needs the shell grammar. Recognize
 // its header without evaluating the subject or treating quoted blanks as separators.
-pub(crate) fn case_header(text: &str, budget: &mut usize) -> bool {
-    let Some(rest) = text.strip_prefix("case") else {
-        return false;
-    };
-    let subject = rest.trim_start_matches([' ', '\t', '\n']);
-    if subject.len() == rest.len() {
-        return false;
-    }
-    let mut syntax = WordSyntax::default();
-    for (i, c) in subject.char_indices() {
-        // Several unfinished nested subjects can overlap. Stop decorating the
-        // ambiguous tail once lookahead has inspected one draft worth of bytes.
-        let Some(left) = budget.checked_sub(c.len_utf8()) else {
-            return true;
+#[derive(Default)]
+pub(crate) struct CaseSubjects {
+    // Absolute byte after a balanced group, or text.len() + 1 for an open one.
+    ends: Vec<usize>,
+}
+
+impl CaseSubjects {
+    pub(crate) fn header(&mut self, text: &str, start: usize) -> bool {
+        let Some(rest) = text[start..].strip_prefix("case") else {
+            return false;
         };
-        *budget = left;
-        if syntax.consume(c, true) != WordChar::Unquoted {
-            continue;
+        let subject = rest.trim_start_matches([' ', '\t', '\n']);
+        if subject.len() == rest.len() {
+            return false;
         }
-        if " \t\n".contains(c) {
-            let rest = subject[i..].trim_start_matches([' ', '\t', '\n']);
-            return rest
-                .strip_prefix("in")
-                .is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', '\t', '\n', '(']));
+        let mut syntax = WordSyntax::default();
+        let mut open = Vec::new();
+        let mut i = text.len() - subject.len();
+        while i < text.len() {
+            let pos = i;
+            let c = text[i..].chars().next().unwrap();
+            i += c.len_utf8();
+            let depth = syntax.groups.len();
+            let kind = syntax.consume(c, true);
+            if syntax.groups.len() > depth {
+                self.ends.resize(text.len(), 0);
+                let end = self.ends[pos];
+                if end > text.len() {
+                    break;
+                }
+                if end != 0 {
+                    syntax.quote = syntax.groups.pop().unwrap().1;
+                    i = end;
+                } else {
+                    open.push(pos);
+                }
+            } else if syntax.groups.len() < depth {
+                self.ends[open.pop().unwrap()] = i;
+            } else if kind == WordChar::Unquoted {
+                if " \t\n".contains(c) {
+                    let rest = text[pos..].trim_start_matches([' ', '\t', '\n']);
+                    return rest.strip_prefix("in").is_some_and(|tail| {
+                        tail.is_empty() || tail.starts_with([' ', '\t', '\n', '('])
+                    });
+                }
+                if ";|&<>()".contains(c) {
+                    return false;
+                }
+            }
         }
-        if ";|&<>()".contains(c) {
-            break;
+        for pos in open {
+            self.ends[pos] = text.len() + 1;
         }
+        false
     }
-    false
 }
 
 // A Tab inside a group or command substitution completes its own command.
@@ -1556,6 +1581,17 @@ impl Completion {
             });
             self.choices.append(&mut choices);
         }
+        // Mixed callbacks can give a directory a word origin. Its appended slash
+        // participates in suffix ranking. Settle those spellings before filtering.
+        if !matches!(self.origins, Origins::Uniform(Origin::Path)) {
+            for i in 0..self.deferred_files.len() {
+                self.resolve_filename(i, session);
+            }
+        }
+    }
+
+    pub(crate) fn filename_pending(&self, index: usize) -> bool {
+        self.deferred_files.get(index) == Some(&true)
     }
 
     pub(crate) fn resolve_filename(&mut self, index: usize, session: &Session) {

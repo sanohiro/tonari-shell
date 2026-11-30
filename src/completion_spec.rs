@@ -1566,8 +1566,7 @@ fn generate_for_tab(
                 continue;
             }
             let on_page = preview
-                && (word.ends_with('/')
-                    || index < complete::PREVIEW_ROWS
+                && (index < complete::PREVIEW_ROWS
                     || preview_word.as_ref().is_some_and(|typed| {
                         let name = word.trim_end_matches('/');
                         name == typed

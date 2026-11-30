@@ -583,7 +583,16 @@ pub(super) fn choose(
                 let i = if refine { matched[pos] } else { pos };
                 // A synthesized directory mark can introduce a match only at the
                 // end of a slash-terminated query. Other filters rank the raw basename.
-                if query.ends_with('/') {
+                let raw = &completion.choices[i];
+                if completion.filename_pending(i)
+                    && (raw.ends_with('/') && contains(raw)
+                        || query.strip_suffix('/').is_some_and(|prefix| {
+                            raw.ends_with(prefix)
+                                || session.bindings.ignore_case
+                                    && crate::pattern::strip_folded_suffix(raw, prefix, locale)
+                                        .is_some()
+                        }))
+                {
                     completion.resolve_filename(i, session);
                 }
                 let name = &completion.choices[i];

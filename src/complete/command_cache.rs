@@ -11,20 +11,26 @@ pub(super) const MAX_DIRECTORIES: usize = 32;
 const LISTING_BUDGET: usize = 256 * 1024 + 8192 * size_of::<Entry>();
 
 #[derive(PartialEq)]
-struct Stamp {
+pub(super) struct Stamp {
     identity: (u64, u64),
     modified: (i64, i64),
     changed: (i64, i64),
 }
 
 impl Stamp {
+    pub(super) fn can_cache(&self) -> bool {
+        self.modified.1 != 0
+            || self.changed.1 != 0
+            || !self.recent_coarse_time(unsafe { libc::time(std::ptr::null_mut()) })
+    }
+
     fn recent_coarse_time(&self, now: i64) -> bool {
         self.modified.1 == 0
             && self.changed.1 == 0
             && now.saturating_sub(self.modified.0.max(self.changed.0)) < 2
     }
 
-    fn new(meta: &Metadata) -> Self {
+    pub(super) fn new(meta: &Metadata) -> Self {
         Self {
             identity: (meta.dev(), meta.ino()),
             modified: (meta.mtime(), meta.mtime_nsec()),
@@ -198,10 +204,7 @@ pub(super) fn scan(
         // A second directory edit can share these whole-second timestamps.
         // Stream it until the current (possibly two-second) clock tick ends
         // so that no ambiguous listing is ever inserted in the cache.
-        if stamp.modified.1 == 0
-            && stamp.changed.1 == 0
-            && stamp.recent_coarse_time(unsafe { libc::time(std::ptr::null_mut()) })
-        {
+        if !stamp.can_cache() {
             return directory::scan_checked(dir, prefix, visit)
                 .unwrap_or(ControlFlow::Continue(()));
         }

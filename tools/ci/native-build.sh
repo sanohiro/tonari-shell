@@ -89,7 +89,7 @@ case "$SUITE" in
   core-engine|compound-listings|listings-expansion|priority-review|startup-review|\
   audit-hot-paths|source-review|spec-hot|external-yash-*|external-review-*|\
   external-gnu-profile|parity*|probe|locale-storage|functions|throughput|history|\
-  history-fields|navigation|completion-navigation|key-paint|syntax-editing|edit-actions|starship|rcfiles|tool-hooks|picker|budget*|inventory*)
+  history-fields|navigation|completion-navigation|interactive-review|key-paint|syntax-editing|edit-actions|starship|rcfiles|tool-hooks|picker|budget*|inventory*)
     previous=$(git rev-parse --verify --end-of-options "${PREVIOUS_REVISION:-HEAD^}^{commit}")
     git worktree add -q --detach "$RUNNER_TEMP/base" "$previous"
     (cd "$RUNNER_TEMP/base"; cp "$(CARGO_TARGET_DIR="$RUNNER_TEMP/build-baseline" tools/build-release.sh)" "$RUNNER_TEMP/bin/baseline")

@@ -1439,16 +1439,7 @@ pub fn line(
                             text = found;
                             cursor = text.len();
                         }
-                        // Directional navigation uses row positions in the local table.
-                        if session.initial_history.is_some() && read.is_none() {
-                            session.load_initial_history();
-                            recall = recall::Recall::new(session.history_lines().len());
-                        }
-                        state.change_direction(
-                            action == Action::ForwardSearch,
-                            session.history_lines(),
-                            &text,
-                        );
+                        state.change_direction(action == Action::ForwardSearch, session, &text);
                         state.queue(None);
                         continue;
                     }
