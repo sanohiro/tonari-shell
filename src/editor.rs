@@ -1,5 +1,6 @@
 pub(crate) mod bindings;
 mod editing;
+mod highlight;
 mod history_hint;
 mod input;
 pub(crate) use input::RESIZED;
@@ -145,6 +146,7 @@ struct Screen {
     had_hint: bool,
     windowed: bool,
     view: viewport::Viewport,
+    syntax: highlight::Highlight,
     prompt: PromptFrame,
 }
 
@@ -216,6 +218,7 @@ impl Screen {
             tail: None,
             height: if rows == 0 { 24 } else { usize::from(rows) },
             view: Default::default(),
+            syntax: Default::default(),
             prompt: Default::default(),
             column: 0,
             end_row: 0,
@@ -231,6 +234,8 @@ impl Screen {
 
     fn preview(&self) -> Self {
         let mut screen = Self::new(Some((self.height as u16, (self.width + 1) as u16)));
+        screen.syntax.enabled = self.syntax.enabled;
+        screen.syntax.comments = self.syntax.comments;
         screen.row = self.row;
         screen.column = self.column;
         screen.tail = self.tail;
@@ -318,6 +323,7 @@ impl Screen {
     }
 
     fn frame(&mut self, prompt: &str, text: &str, cursor: usize, suggestion: &str) {
+        self.syntax.prepare(text);
         if text.len().saturating_add(suggestion.len()) >= VIEWPORT_THRESHOLD
             || text.len() >= self.height
                 && memchr::memchr_iter(b'\n', text.as_bytes())
@@ -333,9 +339,10 @@ impl Screen {
         let out = &mut self.output;
         begin_redraw(out, self.row);
         let mut pos = self.prompt.draw(prompt, self.width, out);
-        draw_text(&text[..cursor], self.width, out, &mut pos);
+        self.syntax.draw(text, 0..cursor, self.width, out, &mut pos);
         let caret = pos;
-        draw_text(&text[cursor..], self.width, out, &mut pos);
+        self.syntax
+            .draw(text, cursor..text.len(), self.width, out, &mut pos);
         if !suggestion.is_empty() {
             out.push_str("\x1b[2m");
             draw_text(suggestion, self.width, out, &mut pos);
@@ -703,6 +710,7 @@ impl EditorState {
         } else if let Some(start) = self.appended.take()
             && cursor == text.len()
             && !searching
+            && !screen.syntax.enabled
             && screen.can_append(&text[start..])
             && (start == 0
                 || text[start..].is_ascii()
@@ -740,6 +748,7 @@ impl EditorState {
             }
         } else if let Some(cells) = self.erased.take()
             && let Some(mut pos) = screen.tail
+            && !screen.syntax.enabled
             && cells < pos.col
             && cursor == text.len()
             && hint.is_empty()
@@ -844,6 +853,13 @@ pub fn line(
             files_only,
         } => (initial.to_owned(), Some(files_only), None),
     };
+    screen.syntax.enabled = read.is_none()
+        && primary_prompt
+        && session.passive_lookup(|| {
+            listing::supports_color(session)
+                && session.scalar_setting("TONARI_SYNTAX_HIGHLIGHT").as_deref() != Some("0")
+        }) == Some(true);
+    screen.syntax.comments = session.shopt.interactive_comments;
     let mut cursor = text.len();
     let mut vi = vi::State::default();
     let mut recall = recall::Recall::new(session.history_lines().len());
@@ -1043,8 +1059,17 @@ pub fn line(
         } else {
             None
         };
+        let recolor = search.is_none()
+            && !replaying
+            && !last_tab
+            && !text.is_empty()
+            && screen.syntax.verify(&text, session, &|| {
+                keys.input_pending() || crate::traps::input_interrupted()
+            });
         if let Some(suffix) = &inline_hint {
             screen.draw(visible_prompt, &text, cursor, suffix.visible())?;
+        } else if recolor && !screen.had_hint {
+            screen.draw(visible_prompt, &text, cursor, "")?;
         }
         if crate::interrupted() {
             screen.cancel(prompt, &text)?;
@@ -1679,6 +1704,9 @@ pub fn line(
             }
             Action::ForwardWord => cursor = word_end(&text, cursor),
             Action::Reload => bindings::reload(session),
+            Action::Newline => {
+                edit.undo.insert(&mut text, &mut cursor, "\n");
+            }
             Action::TabInsert => {
                 edit.undo.insert(&mut text, &mut cursor, "\t");
             }

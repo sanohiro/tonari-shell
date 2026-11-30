@@ -40,7 +40,9 @@ class ShellTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.cwd = Path(directory.name)
-        self.env = {"HOME": directory.name, "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+        self.env = {"HOME": directory.name, "PATH": "/usr/bin:/bin", "LC_ALL": "C",
+                    # Legacy terminal transcripts assert literal draft bytes across redraws.
+                    "TONARI_SYNTAX_HIGHLIGHT": "0"}
 
     def command(self, shell, source, *args):
         return subprocess.run(
@@ -8437,6 +8439,58 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         # Remove a complete UTF-8 character and insert a replacement at the caret.
         enter(fd, 'echo 猫雪'.encode() + b'\x1b[D\x7f' + '犬'.encode() + b'\x1b[F > unicode')
         self.assertEqual((self.cwd / "unicode").read_text(), "犬雪\n")
+
+    def test_syntax_colors_are_display_only_and_idle_lookups(self):
+        self.env.pop("TONARI_SYNTAX_HIGHLIGHT", None)
+        self.env["HISTFILE"] = "/dev/null"
+        (self.cwd / "文書").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"cat " + "文書".encode())
+        self.read_until(fd, b"\x1b[4m" + "文書".encode())
+        os.write(fd, b"\x03")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"zz_absent_xyz ")
+        self.read_until(fd, b"\x1b[31mzz_absent_xyz")
+        os.write(fd, b"\x03")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"""printf '%s' 'a | b' | cat >result # end""")
+        frame = self.read_until(fd, b"\x1b[90m# end")
+        self.assertIn(b"\x1b[33m'a | b'", frame)
+        self.assertIn(b"\x1b[35m|", frame)
+        self.assertIn(b"\x1b[35m>", frame)
+        self.assertFalse((self.cwd / "result").exists())
+        os.write(fd, b"\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"a | b")
+
+    def test_alt_enter_edits_multiline_as_one_draft(self):
+        for shell in self.shells_for(5):
+            fd = self.terminal_session(editing=True, shell=shell)
+            newline = b"\x1b\r" if shell == TONARI else b"\x16\n"  # Bash quoted-insert
+            os.write(fd, b"echo one >first" + newline + b"echo two >second")
+            self.read_until(fd, b"second")
+            self.assertFalse((self.cwd / "first").exists())
+            if shell == TONARI:
+                os.write(fd, b"\x1b[A")
+                os.write(fd, b"X")
+            os.write(fd, b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            first = self.cwd / ("firstX" if shell == TONARI else "first")
+            self.assertEqual(first.read_text(), "one\n")
+            self.assertEqual((self.cwd / "second").read_text(), "two\n")
+            first.unlink()
+            (self.cwd / "second").unlink()
+
+    def test_alt_enter_undo_and_inputrc_override(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"printf %s a\x1b[13;3u\x1fb >result\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"ab")
+        os.write(fd, b"""bind '"\\e\\C-m": "X"'\r""")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"printf %s a\x1b\rb >result\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"aXb")
 
     def test_first_tab_page_is_visible_before_a_job_notification(self):
         fd = self.terminal_session(editing=True)
