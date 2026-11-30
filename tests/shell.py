@@ -8386,7 +8386,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"complete -d -o default pick; complete -W 'blue bronze' color; "
                      b"shopt -s progcomp_alias; alias q=color\r")
         self.read_until(fd, b"\x1b[?2004h")
-        for prefix, suffix in [(b"pick thing", b"old"), (b"q --flag=blu", b"e"),
+        for prefix, suffix in [(b"pick thing", b"old"), (b"pick --flag=thi", b"ngold"), (b"q --flag=blu", b"e"),
                                (b"printf hi >& thi", b"ngold"), (b"printf hi >&thi", b"ngold")]:
             os.write(fd, prefix)
             self.read_until(fd, b"\x1b[2m" + suffix + b"\x1b[0m")

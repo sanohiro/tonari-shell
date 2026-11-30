@@ -227,8 +227,13 @@ impl WordList {
             if i.is_multiple_of(128) && (waiting() || std::time::Instant::now() >= deadline) {
                 return Err(());
             }
-            if word.len() <= 4096 && word.starts_with(prefix) && !word.chars().any(char::is_control)
-            {
+            if !word.starts_with(prefix) {
+                continue;
+            }
+            if word.len() > 4096 {
+                return Err(());
+            }
+            if !word.chars().any(char::is_control) {
                 if keep_order || word == prefix {
                     return Ok(Some(word.to_owned()));
                 }

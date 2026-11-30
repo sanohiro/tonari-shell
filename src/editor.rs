@@ -1190,6 +1190,7 @@ pub fn line(
         if action != Action::Insert {
             edit.undo.boundary();
         }
+        let history_position = recall.position();
         let history_navigation = matches!(
             action,
             Action::Up
@@ -1243,7 +1244,6 @@ pub fn line(
             session.load_initial_history();
             recall = recall::Recall::new(session.history_lines().len());
         }
-        let history_position = recall.position();
         if action == Action::ViRepeatSearch {
             recall.search(
                 session.history_lines(),
@@ -1716,6 +1716,7 @@ pub fn line(
                 } else {
                     (action, count.max(1))
                 };
+                let previous_row = recall.position();
                 recall.navigate(
                     action,
                     steps,
@@ -1724,7 +1725,7 @@ pub fn line(
                     &mut cursor,
                     keys.anchor_history,
                 );
-                if recall.position() != history_position {
+                if recall.position() != previous_row {
                     edit.undo = Undo::default();
                     if session.bindings.map == Keymap::Command
                         && matches!(first, b'j' | b'k' | b'G')

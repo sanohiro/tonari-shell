@@ -26,7 +26,7 @@ fn probe(
     line: &str,
     session: &Session,
     waiting: &impl Fn() -> bool,
-    fallback: Option<bool>,
+    fallback: Option<(bool, usize)>,
     deadline: Instant,
 ) -> Option<String> {
     if line.len() > 4096 || line.contains('\n') || waiting() || Instant::now() >= deadline {
@@ -54,7 +54,7 @@ fn probe(
         }
     }
     let redirect = ctx.redirect_filename();
-    if let Some(start) = redirect {
+    if let Some(start) = redirect.or(fallback.map(|(_, start)| start)) {
         ctx.start = start;
         ctx.words[ctx.current] = dequote(&line[start..]).into_owned();
     }
@@ -150,7 +150,7 @@ fn probe(
     let command_search = ctx.command_operand(session);
     let wrapped = command_search.is_some_and(|s| s.operand);
     let mode = match source.map(|s| s.0) {
-        _ if redirect.is_some() || fallback == Some(true) => Mode::File,
+        _ if redirect.is_some() || fallback.is_some_and(|(files, _)| files) => Mode::File,
         Some(Source::Directories) => Mode::Directory,
         Some(Source::Files) => Mode::File,
         _ if raw.starts_with('-') => return None,
@@ -227,7 +227,7 @@ fn probe(
     let Some(found) = found else {
         return file_fallback
             .filter(|files| !(mode == Mode::File && *files))
-            .and_then(|files| probe(line, session, waiting, Some(files), deadline));
+            .and_then(|files| probe(line, session, waiting, Some((files, ctx.start)), deadline));
     };
     if waiting() {
         return None;
