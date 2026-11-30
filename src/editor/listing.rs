@@ -167,10 +167,12 @@ impl<'a> Row<'a> {
         }
     }
 
-    pub(super) fn draw(&self, out: &mut String, cells: usize) {
+    pub(super) fn draw(&self, out: &mut String, cells: usize, picker: bool) {
         out.push_str(self.color);
         if cells == usize::MAX {
             super::push_visible(out, self.name);
+        } else if picker {
+            super::picker::path_label(out, self.name, cells.saturating_sub(self.suffix.len()));
         } else {
             super::picker::label(out, self.name, cells.saturating_sub(self.suffix.len()));
         }

@@ -16,6 +16,8 @@ pub(crate) enum Origins {
     #[default]
     Words,
     Uniform(Origin),
+    SiblingPaths(Origin, usize),
+    VariableValues,
     CommandsWithDirectory(String),
     Ranked(Vec<Origin>),
     Mixed(Box<foldhash::HashMap<String, Origin>>),
@@ -30,10 +32,10 @@ pub(crate) enum Kind {
 }
 
 impl Completion {
-    pub(crate) fn kind(&self, index: usize, session: &Session) -> Kind {
+    pub(crate) fn origin(&self, index: usize) -> Origin {
         let word = &self.choices[index];
-        let origin = match &self.origins {
-            Origins::Words => Origin::Word,
+        match &self.origins {
+            Origins::Words | Origins::VariableValues => Origin::Word,
             Origins::Ranked(kinds) => kinds[index],
             Origins::CommandsWithDirectory(dir) => {
                 if word == dir {
@@ -42,14 +44,35 @@ impl Completion {
                     Origin::Command
                 }
             }
-            Origins::Uniform(origin) => *origin,
+            Origins::Uniform(origin) | Origins::SiblingPaths(origin, _) => *origin,
             Origins::Mixed(map) => map
                 .get(word.as_str())
                 .or_else(|| word.strip_suffix('/').and_then(|name| map.get(name)))
                 .copied()
                 .unwrap_or_default(),
+        }
+    }
+
+    // The generator verified these bytes in every basename before quoting.
+    pub(crate) fn shared_leaf_prefix(&self) -> Option<&str> {
+        let Origins::SiblingPaths(_, len) = self.origins else {
+            return None;
         };
-        match origin {
+        let first = self.choices.first()?.trim_end_matches('/');
+        first.rsplit('/').next()?.get(..len)
+    }
+
+    pub(crate) fn variable_directory(&self, word: &str, session: &Session) -> bool {
+        matches!(self.origins, Origins::VariableValues)
+            && session
+                .get(word.trim_end_matches(['}', '\'', '"']))
+                .is_some_and(|value| Path::new(&value).is_dir())
+    }
+
+    pub(crate) fn kind(&self, index: usize, session: &Session) -> Kind {
+        let word = &self.choices[index];
+        match self.origin(index) {
+            Origin::Word if self.variable_directory(word, session) => Kind::Directory,
             Origin::Word => Kind::Plain,
             Origin::Directory => Kind::Directory,
             Origin::Command if crate::completion_spec::KEYWORDS.contains(&word.as_str()) => {

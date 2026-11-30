@@ -171,13 +171,16 @@ def sample(path, home, case):
                     expected = "filter> 東" + "a東" * 8 + "X"
                     def query_visible():
                         lines = [line.rstrip() for line in d.lines]
-                        return (lines == [expected, "(no matches)", "", "", "", ""]
-                                and (d.screen.cursor.x, d.screen.cursor.y) == (35, 0))
+                        # Older comparison binaries draw the filter on the first row.
+                        context = ["[0/0] pick unit"] if lines[0].startswith("[0/0]") else []
+                        frame = context + [expected, "(no matches)"]
+                        return (lines == frame + [""] * (6 - len(frame))
+                                and (d.screen.cursor.x, d.screen.cursor.y) == (35, len(context)))
                     result = d.observe(packet, query_visible)
                 elif case == "picker-miss":
-                    result = d.observe(b"ZZZZZ", lambda: "(no matches)" in d.lines[1])
+                    result = d.observe(b"ZZZZZ", lambda: any(row.startswith("(no matches)") for row in d.lines[:3]))
                 else:
-                    result = d.observe(b"unit0001", lambda: "> unit0001-" in d.lines[1])
+                    result = d.observe(b"unit0001", lambda: any(row.startswith("> unit0001-") for row in d.lines[:3]))
                 d.observe(b"\x07", lambda: d.adjacent(PROMPT + value))
         elif case == "tab":
             value = "zzuniquecmd "

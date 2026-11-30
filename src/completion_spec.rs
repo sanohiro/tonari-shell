@@ -515,6 +515,7 @@ impl Spec {
             },
             unmarked: Vec::new(),
             source,
+            nosort: self.options.contains(CompOption::Nosort),
             noquote: self.options.contains(CompOption::Noquote),
             nospace: self.options.contains(CompOption::Nospace),
             filenames_fallback: self.options.contains(CompOption::Default)
@@ -1184,6 +1185,7 @@ pub struct Generated {
     pub filenames_fallback: bool,
     pub noquote: bool,
     pub nospace: bool,
+    pub nosort: bool,
 }
 
 impl Registry {
@@ -1373,6 +1375,7 @@ fn generate_for_tab(
             filenames_fallback: false,
             noquote: false,
             nospace: false,
+            nosort: spec.options.contains(CompOption::Nosort),
         });
     }
     if spec.options.contains(CompOption::Nosort) {
@@ -1459,6 +1462,7 @@ fn generate_for_tab(
             complete::LiteralSlashes::All
         },
         source: complete::Source::Words(words),
+        nosort: spec.options.contains(CompOption::Nosort),
         fallback: false,
         filenames_fallback: false,
         // Bash callbacks may supply shell syntax, including their own trailing separator.

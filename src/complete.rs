@@ -14,6 +14,7 @@ pub struct Completion {
     pub replacement: String,
     pub end: usize,
     pub choices: Vec<String>,
+    pub(crate) nosort: bool,
     origins: Origins,
     display_parent: Option<(usize, PathBuf)>,
     quoting: ChoiceQuoting,
@@ -483,6 +484,53 @@ impl Common {
         }
     }
 
+    // Match the spelling that the sorted list would choose: prefer an exact
+    // typed prefix, then byte order. Different folded scalars may have different widths.
+    fn narrow_folded(
+        &mut self,
+        name: &str,
+        prefix: &str,
+        locale: crate::session::CharacterLocale,
+        map_case: bool,
+        defer_fallback: Option<&mut bool>,
+    ) -> ControlFlow<()> {
+        let mut old_len = 0;
+        let mut new_len = 0;
+        for (a, b) in self.text.chars().zip(name.chars()) {
+            if a != b {
+                if !(crate::pattern::same_letter(a, b, locale)
+                    || map_case && matches!((a, b), ('-', '_') | ('_', '-')))
+                {
+                    break;
+                }
+                // Choosing a spelling among folded alternatives can require
+                // comparing every ignored name, even when a preferred one wins.
+                if let Some(defer) = defer_fallback {
+                    *defer = true;
+                    return ControlFlow::Break(());
+                }
+            }
+            old_len += a.len_utf8();
+            new_len += b.len_utf8();
+        }
+        let old = &self.text[..old_len];
+        let new = &name[..new_len];
+        let new_exact = new.starts_with(prefix);
+        let old_exact = old.starts_with(prefix);
+        if new_exact && !old_exact || new_exact == old_exact && new < old {
+            self.text.clear();
+            self.text.push_str(new);
+        } else {
+            self.text.truncate(old_len);
+        }
+        self.unique = false;
+        if self.text == prefix {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+
     fn endpoints(first: &str, last: &str, multiple: bool, lower_bound: &str) -> Self {
         let mut common = Self::new(first.to_owned());
         if multiple {
@@ -594,7 +642,7 @@ impl Source {
                     .filter(|s| !s.is_empty());
                 let (mut common, choices) = if list {
                     let mut choices = Vec::new();
-                    directory.collect(&filter, true, false, &mut choices);
+                    directory.collect(&filter, true, true, &mut choices);
                     filter_ignored(
                         &mut choices,
                         ignored.as_deref(),
@@ -604,8 +652,14 @@ impl Source {
                     let common = if directory.fold.is_some() {
                         let mut common = Common::new(choices.first()?.clone());
                         for name in &choices[1..] {
-                            if directory
-                                .narrow_folded(&mut common, name, prefix, None)
+                            if common
+                                .narrow_folded(
+                                    name,
+                                    prefix,
+                                    directory.fold.unwrap(),
+                                    directory.map_case,
+                                    None,
+                                )
                                 .is_break()
                             {
                                 break;
@@ -645,13 +699,36 @@ impl Source {
                 {
                     common.text.pop();
                 }
-                common.origins = Origins::Uniform(origin);
+                common.origins = if list
+                    && !directory.base.is_empty()
+                    && (directory.fold.is_none()
+                        || choices
+                            .iter()
+                            .all(|name| name[directory.dir.len()..].starts_with(directory.base)))
+                {
+                    Origins::SiblingPaths(origin, directory.base.len())
+                } else {
+                    Origins::Uniform(origin)
+                };
                 return Some((common, choices));
             }
         };
         // These generators return sorted choices. The first and last determine
         // the common prefix of the whole list, including multibyte boundaries.
-        let mut common = Common::endpoints(words.first()?, words.last()?, words.len() > 1, prefix);
+        let mut common = if origin == Origin::Command && session.bindings.ignore_case {
+            let mut common = Common::new(words.first()?.clone());
+            for name in &words[1..] {
+                if common
+                    .narrow_folded(name, prefix, session.character_locale(), false, None)
+                    .is_break()
+                {
+                    break;
+                }
+            }
+            common
+        } else {
+            Common::endpoints(words.first()?, words.last()?, words.len() > 1, prefix)
+        };
         common.origins = if bare_directory {
             Origins::CommandsWithDirectory(prefix.to_owned())
         } else {
@@ -754,6 +831,7 @@ pub fn at(
             if !generated.unmarked.is_empty() {
                 completion.unmarked = generated.unmarked;
             }
+            completion.nosort = generated.nosort;
             completion.literal_slashes = generated.literal_slashes;
             return Some(completion);
         }
@@ -1077,6 +1155,9 @@ fn variable_completion(context: &Context<'_>, session: &Session, list: bool) -> 
     if common.unique {
         close(&mut common.text);
     }
+    if list && !common.unique && cursor == end {
+        common.origins = Origins::VariableValues;
+    }
     let choices = if list {
         names
             .into_iter()
@@ -1159,6 +1240,7 @@ impl Context<'_> {
             replacement,
             choices,
             origins: common.origins,
+            nosort: false,
             display_parent: None,
             quoting,
             append_space,
@@ -1169,9 +1251,16 @@ impl Context<'_> {
 }
 
 impl Completion {
-    pub fn select(&self, index: usize, cursor: usize) -> (String, usize) {
+    pub fn select(&self, index: usize, cursor: usize, session: &Session) -> (String, usize) {
         let unmarked = self.unmarked.binary_search(&index).is_ok();
         let word = &self.choices[index];
+        let marked;
+        let word = if self.variable_directory(word, session) {
+            marked = format!("{word}/");
+            &marked
+        } else {
+            word
+        };
         let literal_slash = word.ends_with('/') && self.literal_slashes.contains(index);
         let (word, consumed) =
             self.quoting
@@ -1317,7 +1406,7 @@ fn visit_commands(
             crate::completion_spec::KEYWORDS
                 .iter()
                 .copied()
-                .filter(|n| n.starts_with(prefix)),
+                .filter(|n| matches(n)),
         )
         .chain(
             session
@@ -1408,22 +1497,45 @@ fn executable(
 fn common_command(prefix: &str, session: &Session) -> Option<Common> {
     let mut common: Option<Common> = None;
     let mut candidate = crate::execute::Candidate::new();
-    let _ = visit_commands(prefix, session, true, false, &mut |name, entry, _| {
-        if let Some(known) = &mut common {
-            // Only a name that could shorten the prefix or change uniqueness
-            // needs a filesystem permission check.
-            if known.could_change(name) && executable(&mut candidate, name, entry) {
-                return known.narrow(name, prefix);
+    let mut directory_only = false;
+    let _ = visit_commands(
+        prefix,
+        session,
+        true,
+        false,
+        &mut |name, entry, directory| {
+            if let Some(known) = &mut common {
+                if known.could_change(name) {
+                    if executable(&mut candidate, name, entry) {
+                        return if session.bindings.ignore_case {
+                            known.narrow_folded(
+                                name,
+                                prefix,
+                                session.character_locale(),
+                                false,
+                                None,
+                            )
+                        } else {
+                            known.narrow(name, prefix)
+                        };
+                    }
+                } else if directory_only
+                    && !directory
+                    && name == prefix
+                    && executable(&mut candidate, name, entry)
+                {
+                    directory_only = false;
+                }
+            } else if executable(&mut candidate, name, entry) {
+                directory_only = directory;
+                common = Some(Common::new(name.to_owned()));
             }
-        } else if executable(&mut candidate, name, entry) {
-            common = Some(Common::new(name.to_owned()));
-        }
-        ControlFlow::Continue(())
-    });
+            ControlFlow::Continue(())
+        },
+    );
     if let Some(value) = &mut common
         && value.unique
-        && value.text == prefix
-        && Path::new(prefix).is_dir()
+        && directory_only
     {
         value.text.push('/');
     }
@@ -1829,53 +1941,6 @@ impl<'a> Directory<'a> {
         });
     }
 
-    // Match the spelling that the sorted list would choose: prefer an exact
-    // typed prefix, then byte order. Different folded scalars may have different widths.
-    fn narrow_folded(
-        &self,
-        common: &mut Common,
-        name: &str,
-        prefix: &str,
-        defer_fallback: Option<&mut bool>,
-    ) -> ControlFlow<()> {
-        let locale = self.fold.unwrap();
-        let mut old_len = 0;
-        let mut new_len = 0;
-        for (a, b) in common.text.chars().zip(name.chars()) {
-            if a != b {
-                if !(crate::pattern::same_letter(a, b, locale)
-                    || self.map_case && matches!((a, b), ('-', '_') | ('_', '-')))
-                {
-                    break;
-                }
-                // Choosing a spelling among folded alternatives can require
-                // comparing every ignored name, even when a preferred one wins.
-                if let Some(defer) = defer_fallback {
-                    *defer = true;
-                    return ControlFlow::Break(());
-                }
-            }
-            old_len += a.len_utf8();
-            new_len += b.len_utf8();
-        }
-        let old = &common.text[..old_len];
-        let new = &name[..new_len];
-        let new_exact = new.starts_with(prefix);
-        let old_exact = old.starts_with(prefix);
-        if new_exact && !old_exact || new_exact == old_exact && new < old {
-            common.text.clear();
-            common.text.push_str(new);
-        } else {
-            common.text.truncate(old_len);
-        }
-        common.unique = false;
-        if common.text == prefix {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    }
-
     fn collect(
         &self,
         filter: &FileFilter,
@@ -2104,7 +2169,7 @@ fn common_file(
     let mut deferred_fallback = false;
     let mut candidate = crate::execute::Candidate::new();
     let mut marked = String::new();
-    directory.visit(false, |name, kind| {
+    directory.visit(true, |name, kind| {
         // Accumulate ignored matches while the prefix is cheap to compare.
         // Once a preferred match appears it alone determines the result.
         let skip = ignored
@@ -2142,10 +2207,11 @@ fn common_file(
         };
         if let Some((known, _)) = slot {
             let narrowed = if directory.fold.is_some() {
-                directory.narrow_folded(
-                    known,
+                known.narrow_folded(
                     name,
                     directory.base,
+                    directory.fold.unwrap(),
+                    directory.map_case,
                     skip.then_some(&mut deferred_fallback),
                 )
             } else {

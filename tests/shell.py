@@ -7702,6 +7702,101 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         send(b">literal\r", b"\x1b[?2004h")
         self.assertEqual((self.cwd / "literal").read_text(), "pick-dollar$(bad)")
 
+    def test_picker_exact_prefix_and_substring_order(self):
+        self.env["NO_COLOR"] = "1"
+        bindir = self.cwd / "bin"
+        bindir.mkdir()
+        for name in ["AssetCacheLocatorUtil", "cat", "catalog", "bzcat", "zcat"]:
+            path = bindir / name
+            path.touch(mode=0o755)
+        self.env["PATH"] = str(bindir)
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"\t\t")
+        self.read_until(fd, b"filter> ")
+        os.write(fd, b"cat")
+        page = self.read_until(fd, b"  zcat*").replace(b"\r", b"")
+        self.assertIn(b"filter> cat\n> cat*\n  catalog*\n  AssetCacheLocatorUtil*\n  bzcat*", page)
+        self.assertIn(b"[1/5] cat ", page)
+        os.write(fd, b"\r")
+        self.read_until(fd, PROMPT + b"cat ")
+        os.write(fd, b"\x15complete -o nosort -W 'tomcat catalog cat' pick\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick \t\tcat\r")
+        self.read_until(fd, PROMPT + b"pick tomcat ")
+
+    def test_picker_shows_and_inserts_the_distinguishing_filename(self):
+        parent = "a-shared-directory-with-a-long-parent-name"
+        root = self.cwd / parent
+        root.mkdir()
+        for name in ["a-cat", "cat", "catalog"]:
+            (root / name).touch()
+        fd = self.terminal_session(editing=True)
+        import struct
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 28, 0, 0))
+        line = b"printf %s " + parent.encode() + b"/"
+        os.write(fd, line + b"\t\t")
+        self.read_until(fd, b"filter> ")
+        os.write(fd, b"cat")
+        frame = self.read_until(fd, b"/a-cat").replace(b"\r", b"")
+        self.assertIn(b"/cat\n", frame)
+        self.assertIn(b"/catalog\n", frame)
+        self.assertIn("> …".encode(), frame)
+        os.write(fd, b"\r>chosen\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_text(), parent + "/cat")
+
+    def test_picker_selected_directory_variable_continues_the_path(self):
+        self.env["NO_COLOR"] = "1"
+        self.env["PICKVAR_DIR"] = self.cwd.as_posix()
+        self.env["PICKVAR_FILE"] = "missing"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b': "${PICKVAR_\t\t')
+        self.read_until(fd, b'PICKVAR_FILE}"')
+        os.write(fd, b"DIR")
+        self.read_until(fd, b'> PICKVAR_DIR}"/')
+        os.write(fd, b"\rchild\x01printf %s \x05 >draft\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "draft").read_text(), ":" + str(self.cwd / "child"))
+
+    def test_command_tab_preserves_case_and_callable_names(self):
+        (self.cwd / "zzcollision").mkdir()
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"bind 'set completion-ignore-case on'; Zfooalpha(){ :; }; "
+                             b"zfoobeta(){ :; }; zzcollision(){ echo called >collision; }\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, b"zfoo\t\x01printf %s \x05 >folded\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "folded").read_bytes(), b"zfoo")
+                os.write(fd, b"zzcollision\t\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "collision").read_bytes(), b"called\n")
+                (self.cwd / "collision").unlink()
+
+    def test_tab_explicit_dot_directory_entries(self):
+        (self.cwd / ".dot-test").touch()
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"printf %s ./..\t >parent\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "parent").read_bytes(), b"./../")
+                os.write(fd, b"printf %s ./.\t >dot\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "dot").read_bytes(), b"./.")
+
+    def test_possible_completions_lists_a_single_match_without_editing(self):
+        (self.cwd / "lonely-match").touch()
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b": lonely-\x1b?")
+                self.read_until(fd, b"lonely-match")
+                os.write(fd, b"\x01printf %s \x05 >draft\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "draft").read_bytes(), b":lonely-")
+
     def test_large_file_completion_keeps_names_and_byte_order(self):
         folder = self.cwd / "files"
         folder.mkdir()

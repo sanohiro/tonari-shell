@@ -190,9 +190,11 @@ impl Screen {
             if i != 0 {
                 self.output.push_str("  ");
             }
-            styles
-                .row(result, i, || result.kind(i, session))
-                .draw(&mut self.output, usize::MAX);
+            styles.row(result, i, || result.kind(i, session)).draw(
+                &mut self.output,
+                usize::MAX,
+                false,
+            );
         }
         self.output.push_str("\r\n");
         io::stderr().write_all(self.output.as_bytes())?;
@@ -1592,6 +1594,11 @@ pub fn line(
                         let mut selected_row = 0;
                         let selected = read_key!(picker::choose(
                             &result,
+                            LineView {
+                                prompt,
+                                text: &text,
+                                cursor
+                            },
                             &mut keys,
                             &mut screen,
                             session,
@@ -1600,13 +1607,15 @@ pub fn line(
                         ));
                         replaying = false;
                         if let Some(index) = selected {
-                            let (word, end) = result.select(index, cursor);
+                            let (word, end) = result.select(index, cursor, session);
                             edit.undo
                                 .replace(&mut text, result.start..end, &word, cursor);
                             cursor = result.start + word.len();
                         }
-                    } else if was_tab && result.choices.len() > 1 {
-                        screen.list_choices(prompt, &text, &result, session)?;
+                    } else if action == Action::List {
+                        if !result.choices.is_empty() {
+                            screen.list_choices(prompt, &text, &result, session)?;
+                        }
                     } else {
                         edit.undo.replace(
                             &mut text,

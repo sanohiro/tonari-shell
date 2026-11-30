@@ -8,22 +8,29 @@ use std::io::{self, Write as _};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-fn page_rows(screen: &Screen) -> usize {
+fn page_rows(screen: &Screen, headings: usize) -> usize {
     const MAX_ROWS: usize = 8;
-    screen.height.saturating_sub(1).clamp(1, MAX_ROWS)
+    screen.height.saturating_sub(headings).clamp(1, MAX_ROWS)
 }
 
-pub(super) fn label(out: &mut String, text: &str, mut cells: usize) -> usize {
-    let start = cells;
+fn fitting_prefix(text: &str, mut cells: usize) -> (usize, usize) {
+    let available = cells;
+    let mut end = 0;
     for cluster in text.graphemes(true) {
         let w = label_width(cluster);
         if w > cells {
             break;
         }
         cells -= w;
-        super::push_visible(out, cluster);
+        end += cluster.len();
     }
-    start - cells
+    (end, available - cells)
+}
+
+pub(super) fn label(out: &mut String, text: &str, cells: usize) -> usize {
+    let (end, used) = fitting_prefix(text, cells);
+    super::push_visible(out, &text[..end]);
+    used
 }
 
 fn label_width(cluster: &str) -> usize {
@@ -34,9 +41,39 @@ fn label_width(cluster: &str) -> usize {
     }
 }
 
+// Keep the distinctive end of a path when a shared parent fills the row.
+pub(super) fn path_label(out: &mut String, name: &str, cells: usize) {
+    let (end, _) = fitting_prefix(name, cells);
+    if end == name.len() || cells == 0 || !name.contains('/') {
+        super::push_visible(out, &name[..end]);
+    } else {
+        out.push('…');
+        let mut remaining = cells - 1;
+        let mut start = name.len();
+        for (i, cluster) in name.grapheme_indices(true).rev() {
+            let width = label_width(cluster);
+            if width > remaining {
+                break;
+            }
+            remaining -= width;
+            start = i;
+        }
+        super::push_visible(out, &name[start..]);
+    }
+}
+
+enum Heading<'a> {
+    History,
+    Completion {
+        position: usize,
+        total: usize,
+        line: [&'a str; 3],
+    },
+}
+
 fn draw<'a>(
     screen: &mut Screen,
-    heading: &str,
+    heading: Heading,
     page: &mut dyn Iterator<Item = Row<'a>>,
     selected_row: usize,
     query: &str,
@@ -44,7 +81,39 @@ fn draw<'a>(
 ) {
     let out = &mut screen.output;
     super::begin_redraw(out, screen.row);
-    let prefix = label(out, heading, screen.width);
+    let context = matches!(heading, Heading::Completion { .. }) && screen.height >= 3;
+    let is_completion = matches!(heading, Heading::Completion { .. });
+    if let Heading::Completion {
+        position,
+        total,
+        line,
+    } = heading
+        && context
+    {
+        let counter = format!("[{position}/{total}] ");
+        let mut available = screen.width - label(out, &counter, screen.width);
+        for part in line {
+            if available == 0 {
+                break;
+            }
+            let (end, used) = fitting_prefix(part, available);
+            super::push_visible(out, &part[..end]);
+            if end < part.len() {
+                break;
+            }
+            available -= used;
+        }
+        out.push_str("\r\n");
+    }
+    let prefix = label(
+        out,
+        if is_completion {
+            "filter> "
+        } else {
+            "history> "
+        },
+        screen.width,
+    );
     let available = screen.width - prefix;
     let mut remaining = available;
     let mut start = query.len();
@@ -66,7 +135,7 @@ fn draw<'a>(
             if row == selected_row { "> " } else { "  " },
             screen.width,
         );
-        choice.draw(out, screen.width - prefix);
+        choice.draw(out, screen.width - prefix, is_completion);
         shown += 1;
     }
     if shown == 0 {
@@ -78,7 +147,7 @@ fn draw<'a>(
     if caret != 0 {
         let _ = write!(out, "\x1b[{caret}C");
     }
-    screen.row = 0;
+    screen.row = usize::from(context);
     screen.tail = None;
     screen.view.invalidate();
 }
@@ -253,6 +322,7 @@ fn query_matcher(
 
 pub(super) fn choose(
     completion: &crate::complete::Completion,
+    line: super::LineView,
     keys: &mut Keys,
     screen: &mut Screen,
     session: &Session,
@@ -268,101 +338,152 @@ pub(super) fn choose(
     } else {
         Vec::new()
     };
-    let mut hits = Vec::new();
-    let mut scanned = 0;
-    let mut refine = false;
-    let mut accepting = false;
+    let mut hits: [Vec<usize>; 5] = Default::default();
+    let mut dirty = true;
+    let mut pending_move = None;
+    let typed = crate::complete::dequote(&line.text[completion.start..line.cursor]);
+    let exact = if !completion.nosort && !typed.is_empty() {
+        choices.iter().position(|name| name == typed.as_ref())
+    } else {
+        None
+    };
+    let shared_leaf = completion.shared_leaf_prefix();
+    let mut all = true;
     let locale = session.character_locale();
-    let rows = page_rows(screen);
+    let rows = page_rows(screen, if screen.height >= 3 { 2 } else { 1 });
     loop {
-        // Preserve source order, and resume scanning only when the user
-        // navigates past the matches already found for this query.
-        let wanted = (*selected / rows + 1) * rows;
-        if refine || hits.len() < wanted && scanned < choices.len() {
-            if query.is_empty() {
-                let end = wanted.min(choices.len());
-                hits.extend(scanned..end);
-                scanned = end;
-            } else {
-                let matches = query_matcher(query, session.bindings.ignore_case, locale);
-                if std::mem::take(&mut refine) {
-                    hits.retain(|&i| matches(&choices[i]));
-                }
-                while scanned < choices.len() && hits.len() < wanted {
-                    if scanned.is_multiple_of(128) {
-                        if crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
-                            || crate::traps::input_interrupted()
-                            || super::RESIZED.load(std::sync::atomic::Ordering::Relaxed)
-                        {
-                            return Err(io::ErrorKind::Interrupted.into());
-                        }
-                        if !accepting && keys.input_pending() {
-                            break;
-                        }
+        let prefix_rank = |name: &str| {
+            if let Some(rest) = name.strip_prefix(query.as_str()) {
+                return Some(if rest.is_empty() { 0 } else { 2 });
+            }
+            if !session.bindings.ignore_case {
+                return None;
+            }
+            let end = crate::pattern::folded_prefix(name, query, locale)?;
+            Some(if end == name.len() { 1 } else { 3 })
+        };
+        if dirty {
+            // If every basename begins with a longer, verified prefix, no exact
+            // or lower-ranked match exists. Page the generator's order directly.
+            all = query.is_empty()
+                || shared_leaf.is_some_and(|leaf| matches!(prefix_rank(leaf), Some(2 | 3)));
+        }
+        if dirty && !all {
+            for group in &mut hits {
+                group.clear();
+            }
+            let contains = query_matcher(query, session.bindings.ignore_case, locale);
+            let rank_leaf = !query.contains('/');
+            dirty = false;
+            for (i, name) in choices.iter().enumerate() {
+                if i.is_multiple_of(128) {
+                    if crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
+                        || crate::traps::input_interrupted()
+                        || super::RESIZED.load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        return Err(io::ErrorKind::Interrupted.into());
                     }
-                    let index = scanned;
-                    scanned += 1;
-                    if matches(&choices[index]) {
-                        hits.push(index);
+                    if pending_move.is_none() && keys.input_pending() {
+                        dirty = true;
+                        break;
                     }
                 }
+                if !contains(name) {
+                    continue;
+                }
+                let rank = if completion.nosort {
+                    0
+                } else {
+                    let full = prefix_rank(name);
+                    if name.as_bytes().contains(&b'/')
+                        && completion.origin(i) != crate::complete::Origin::Word
+                    {
+                        let path = name.trim_end_matches('/');
+                        let part = if rank_leaf {
+                            path.rsplit('/').next().unwrap_or(path)
+                        } else {
+                            path
+                        };
+                        full.into_iter().chain(prefix_rank(part)).min()
+                    } else {
+                        full
+                    }
+                    .unwrap_or(4)
+                };
+                hits[rank].push(i);
             }
         }
-        if scanned == choices.len() {
-            *selected = (*selected).min(hits.len().saturating_sub(1));
-        }
-        if std::mem::take(&mut accepting)
-            && let Some(&index) = hits.get(*selected)
-        {
-            return Ok(Some(index));
-        }
-        let offset = *selected / rows * rows;
-        let mut page = hits.iter().skip(offset).take(rows).map(|&i| {
-            styles.row(completion, i, || {
-                *kinds[i].get_or_insert_with(|| completion.kind(i, session))
-            })
-        });
-        draw(
-            screen,
-            "filter> ",
-            &mut page,
-            *selected - offset,
-            query,
-            if scanned == choices.len() {
-                "(no matches)"
+        if all || !dirty {
+            dirty = false;
+            let count = if all {
+                choices.len()
             } else {
-                "(searching)"
-            },
-        );
-        io::stderr().write_all(screen.output.as_bytes())?;
-        let old_len = query.len();
+                hits.iter().map(Vec::len).sum()
+            };
+            *selected = (*selected).min(count.saturating_sub(1));
+            let index = |mut row: usize| {
+                if all {
+                    if query.is_empty()
+                        && let Some(first) = exact
+                    {
+                        if row == 0 {
+                            return first;
+                        }
+                        if row <= first {
+                            return row - 1;
+                        }
+                    }
+                    return row;
+                }
+                for group in &hits {
+                    if row < group.len() {
+                        return group[row];
+                    }
+                    row -= group.len();
+                }
+                unreachable!("row outside filtered candidates")
+            };
+            match pending_move.take() {
+                Some(Key::Accept) if *selected < count => return Ok(Some(index(*selected))),
+                Some(Key::Down) if selected.saturating_add(1) < count => *selected += 1,
+                Some(Key::Up) => *selected = selected.saturating_sub(1),
+                _ => {}
+            }
+            let offset = *selected / rows * rows;
+            let mut page = (offset..(offset + rows).min(count)).map(|row| {
+                let i = index(row);
+                styles.row(completion, i, || {
+                    *kinds[i].get_or_insert_with(|| completion.kind(i, session))
+                })
+            });
+            let insertion = (*selected < count && screen.height >= 3)
+                .then(|| completion.select(index(*selected), line.cursor, session));
+            let preview = match &insertion {
+                Some((word, end)) => [&line.text[..completion.start], word, &line.text[*end..]],
+                None => [line.text, "", ""],
+            };
+            draw(
+                screen,
+                Heading::Completion {
+                    position: if count == 0 { 0 } else { *selected + 1 },
+                    total: count,
+                    line: preview,
+                },
+                &mut page,
+                *selected - offset,
+                query,
+                "(no matches)",
+            );
+            io::stderr().write_all(screen.output.as_bytes())?;
+        }
         match read_key(keys, session, query, false)? {
-            Key::Changed => {}
+            Key::Changed => {
+                *selected = 0;
+                dirty = true;
+            }
             Key::Cancel => return Ok(None),
-            Key::Accept => {
-                if let Some(&index) = hits.get(*selected) {
-                    return Ok(Some(index));
-                }
-                accepting = scanned < choices.len();
-                continue;
-            }
-            Key::Down => {
-                if *selected + 1 < hits.len() || scanned < choices.len() {
-                    *selected += 1;
-                }
-                continue;
-            }
-            Key::Up => {
-                *selected = selected.saturating_sub(1);
-                continue;
-            }
-            Key::Ignore => continue,
-        }
-        *selected = 0;
-        refine = query.len() > old_len;
-        if !refine {
-            scanned = 0;
-            hits.clear();
+            key @ (Key::Accept | Key::Up | Key::Down) => pending_move = Some(key),
+            Key::Ignore => {}
         }
     }
 }
@@ -375,7 +496,7 @@ pub(super) fn history(
     screen: &mut Screen,
     selected: &mut usize,
 ) -> io::Result<Option<String>> {
-    let rows = page_rows(screen);
+    let rows = page_rows(screen, 1);
     let mut snapshot = None;
     let mut refresh = true;
     loop {
@@ -384,7 +505,7 @@ pub(super) fn history(
         if refresh {
             draw(
                 screen,
-                "history> ",
+                Heading::History,
                 &mut std::iter::empty(),
                 0,
                 query,
@@ -400,7 +521,7 @@ pub(super) fn history(
             if let Some(first) = filter.hits.first() {
                 draw(
                     screen,
-                    "history> ",
+                    Heading::History,
                     &mut std::iter::once(Row::plain(first.as_ref())),
                     0,
                     query,
@@ -422,7 +543,7 @@ pub(super) fn history(
             .map(|s| Row::plain(s.as_ref()));
         draw(
             screen,
-            "history> ",
+            Heading::History,
             &mut page,
             *selected - offset,
             query,
