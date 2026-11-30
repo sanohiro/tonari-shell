@@ -11,6 +11,8 @@ Apple M1, macOS 27.2.1, host `cargo build --release --locked`. Warm local filesy
 | Type Z inside an open single quote | 0.068 / 0.107 | 0.056 / 0.110 | 0.112 / 0.157 |
 | Insert a newline after a complete command | 0.076 / 0.118 | 0.062 / 0.111 | 0.138 / 0.166 |
 
+A second 31-trial run on the final runtime (`3de846b`) measured 0.044 / 0.102 → 0.035 / 0.088 ms for the quoted edit and 0.051 / 0.142 → 0.048 / 0.157 ms for the newline. Bash medians were 0.091 and 0.114 ms. The small newline difference varied between runs. A separate 800-byte variable-rich draft reduced one end-of-line rubout from 3,239 output bytes to 7.
+
 The first implementation repainted the full draft after each edit. The retained version emits only the suffix or erased cells when the old text keeps its styles. It reuses validated literal words and paths until a shell callback changes the environment. The host executable was 2,660,448 bytes on main, 2,676,992 bytes in the first version and 2,693,520 bytes in the reviewed build. The host binary links libSystem and libiconv.
 
 `python3 tools/bench_syntax.py /path/to/first/tonari /path/to/after/tonari --bash /path/to/bash53 --runs 31`
