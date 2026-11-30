@@ -164,6 +164,7 @@ pub(super) struct Tokens {
     original_point: usize,
     position: usize,
     older_rows: usize,
+    pending: Vec<(usize, usize)>,
     words: Vec<std::rc::Rc<str>>,
     seen: foldhash::HashSet<std::rc::Rc<str>>,
 }
@@ -180,6 +181,7 @@ impl Tokens {
             original_point: cursor,
             position: 0,
             older_rows: rows,
+            pending: Vec::new(),
             words: vec![word],
             seen,
         })
@@ -208,23 +210,25 @@ impl Tokens {
                 !query.chars().any(char::is_uppercase),
                 session.character_locale(),
             );
-            while self.older_rows > 0 {
-                self.older_rows -= 1;
-                let line = &session.history_lines()[self.older_rows];
-                if (query.is_empty() || matches(line))
-                    && let Some(spans) = crate::parser::recall_tokens(line)
-                {
-                    for (start, end) in spans.into_iter().rev() {
-                        let word = &line[start..end];
-                        if matches(word) && !self.seen.contains(word) {
-                            let word = std::rc::Rc::<str>::from(word);
-                            self.seen.insert(word.clone());
-                            self.words.push(word);
-                        }
-                    }
-                    if next < self.words.len() {
+            loop {
+                if let Some((start, end)) = self.pending.pop() {
+                    let word = &session.history_lines()[self.older_rows][start..end];
+                    if matches(word) && !self.seen.contains(word) {
+                        let word = std::rc::Rc::<str>::from(word);
+                        self.seen.insert(word.clone());
+                        self.words.push(word);
                         break;
                     }
+                } else if self.older_rows > 0 {
+                    self.older_rows -= 1;
+                    let line = &session.history_lines()[self.older_rows];
+                    if (query.is_empty() || matches(line))
+                        && let Some(spans) = crate::parser::recall_tokens(line)
+                    {
+                        self.pending = spans;
+                    }
+                } else {
+                    break;
                 }
             }
         }

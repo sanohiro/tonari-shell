@@ -12,17 +12,22 @@ impl HistoryCheck {
         if suffix.is_empty() {
             return Some(true);
         }
-        let split = text.find([' ', '\t']);
+        let command_text = text.trim_start_matches([' ', '\t']);
+        let tail = if command_text.is_empty() {
+            suffix.trim_start_matches([' ', '\t'])
+        } else {
+            suffix
+        };
+        let split = command_text.find([' ', '\t']);
         let possible = |cmd: &str| {
             split.map_or_else(
                 || {
-                    cmd.strip_prefix(text).is_some_and(|end| {
-                        suffix
-                            .strip_prefix(end)
+                    cmd.strip_prefix(command_text).is_some_and(|end| {
+                        tail.strip_prefix(end)
                             .is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', '\t']))
                     })
                 },
-                |i| &text[..i] == cmd,
+                |i| &command_text[..i] == cmd,
             )
         };
         if !["cd", "pushd", "cat", "ls", "less"]
@@ -53,7 +58,7 @@ impl HistoryCheck {
         };
         let mut acceptable = |s: &str| self.allows(text, s, session, missing.as_deref(), waiting);
         if !acceptable(hint) {
-            history.earlier_usable_hint(session.history_lines(), text, acceptable, waiting);
+            history.earlier_usable_hint(session, *view, text, acceptable, waiting);
         }
         history
             .displayed(session.history_lines())?
@@ -92,6 +97,7 @@ pub(super) fn verify_literal(
     session: &Session,
     waiting: &impl Fn() -> bool,
 ) -> Option<bool> {
+    let line = line.trim_start_matches([' ', '\t']);
     let command = line.split([' ', '\t']).next().unwrap_or("");
     let retry = Some(command) == missing
         && !(session.functions.contains_key(command)

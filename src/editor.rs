@@ -1439,11 +1439,7 @@ pub fn line(
                             text = found;
                             cursor = text.len();
                         }
-                        state.change_direction(
-                            action == Action::ForwardSearch,
-                            session.history_lines(),
-                            &text,
-                        );
+                        state.change_direction(action == Action::ForwardSearch, session, &text);
                         state.queue(None);
                         continue;
                     }
@@ -1761,7 +1757,9 @@ pub fn line(
             }
             Action::Complete | Action::List if !session.bindings.disable_completion => {
                 let was_tab = was_tab || action == Action::List;
-                let tab = if was_tab {
+                let tab = if was_tab && action == Action::Complete {
+                    complete::Tab::Picker
+                } else if was_tab {
                     complete::Tab::List
                 } else if keys.input_pending() {
                     complete::Tab::Insert
@@ -1795,6 +1793,7 @@ pub fn line(
                     )
                 };
                 screen.syntax.refresh(session);
+                edit.history_check = Default::default();
                 replaying = !keys.queued.is_empty();
                 screen.had_hint = false;
                 screen.tail = None;
@@ -1811,7 +1810,7 @@ pub fn line(
                             picker::exact_choice(&result, &text[result.start..cursor], session);
                         result.expand_preview(session);
                         let selected = read_key!(picker::choose(
-                            (&result, first),
+                            (&mut result, first),
                             LineView {
                                 prompt,
                                 text: &text,

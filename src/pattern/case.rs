@@ -65,6 +65,10 @@ fn mapped_in(c: char, upper: bool, locale: CharacterLocale, utf8: libc::locale_t
     }
 }
 
+pub(crate) fn lower_char(c: char, locale: CharacterLocale) -> char {
+    mapped_char(c, false, locale)
+}
+
 pub(crate) fn same_letter(left: char, right: char, locale: CharacterLocale) -> bool {
     if left == right {
         return true;

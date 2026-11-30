@@ -17,7 +17,7 @@ pub struct Completion {
     pub choices: Vec<String>,
     pub(crate) ambiguous: bool,
     remaining: Option<(Source, String)>,
-    deferred_files: Vec<usize>,
+    deferred_files: Vec<bool>,
     pub(crate) nosort: bool,
     origins: Origins,
     display_parent: Option<(usize, PathBuf)>,
@@ -60,7 +60,7 @@ pub struct Context<'a> {
     pub command_end: usize,
     quoted_command: bool,
     pub key: u8,
-    pub list: bool,
+    pub tab: Tab,
 }
 
 #[derive(Default)]
@@ -181,30 +181,61 @@ impl WordSyntax {
 
 // The pattern-closing ')' in a nested case needs the shell grammar. Recognize
 // its header without evaluating the subject or treating quoted blanks as separators.
-pub(crate) fn case_header(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix("case") else {
-        return false;
-    };
-    let subject = rest.trim_start_matches([' ', '\t', '\n']);
-    if subject.len() == rest.len() {
-        return false;
+#[derive(Default)]
+pub(crate) struct CaseSubjects {
+    // Absolute byte after a balanced group, or text.len() + 1 for an open one.
+    ends: Vec<usize>,
+}
+
+impl CaseSubjects {
+    pub(crate) fn header(&mut self, text: &str, start: usize) -> bool {
+        let Some(rest) = text[start..].strip_prefix("case") else {
+            return false;
+        };
+        let subject = rest.trim_start_matches([' ', '\t', '\n']);
+        if subject.len() == rest.len() {
+            return false;
+        }
+        let mut syntax = WordSyntax::default();
+        let mut open = Vec::new();
+        let mut i = text.len() - subject.len();
+        while i < text.len() {
+            let pos = i;
+            let c = text[i..].chars().next().unwrap();
+            i += c.len_utf8();
+            let depth = syntax.groups.len();
+            let kind = syntax.consume(c, true);
+            if syntax.groups.len() > depth {
+                self.ends.resize(text.len(), 0);
+                let end = self.ends[pos];
+                if end > text.len() {
+                    break;
+                }
+                if end != 0 {
+                    syntax.quote = syntax.groups.pop().unwrap().1;
+                    i = end;
+                } else {
+                    open.push(pos);
+                }
+            } else if syntax.groups.len() < depth {
+                self.ends[open.pop().unwrap()] = i;
+            } else if kind == WordChar::Unquoted {
+                if " \t\n".contains(c) {
+                    let rest = text[pos..].trim_start_matches([' ', '\t', '\n']);
+                    return rest.strip_prefix("in").is_some_and(|tail| {
+                        tail.is_empty() || tail.starts_with([' ', '\t', '\n', '('])
+                    });
+                }
+                if ";|&<>()".contains(c) {
+                    return false;
+                }
+            }
+        }
+        for pos in open {
+            self.ends[pos] = text.len() + 1;
+        }
+        false
     }
-    let mut syntax = WordSyntax::default();
-    for (i, c) in subject.char_indices() {
-        if syntax.consume(c, true) != WordChar::Unquoted {
-            continue;
-        }
-        if " \t\n".contains(c) {
-            let rest = subject[i..].trim_start_matches([' ', '\t', '\n']);
-            return rest
-                .strip_prefix("in")
-                .is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', '\t', '\n', '(']));
-        }
-        if ";|&<>()".contains(c) {
-            break;
-        }
-    }
-    false
 }
 
 // A Tab inside a group or command substitution completes its own command.
@@ -373,7 +404,7 @@ impl<'a> Context<'a> {
             command_end: end,
             quoted_command: self.quoted_command,
             key: self.key,
-            list: self.list,
+            tab: self.tab,
         }
     }
 
@@ -541,7 +572,7 @@ impl<'a> Context<'a> {
             command_end,
             quoted_command,
             key: 9,
-            list: false,
+            tab: Tab::Insert,
         })
     }
 }
@@ -766,6 +797,38 @@ impl Source {
                     if !list {
                         return Some((Common::from_names(names, prefix)?, Vec::new()));
                     }
+                    if tab == Tab::Preview {
+                        let mut first = Vec::new();
+                        let mut common = None;
+                        let mut more = false;
+                        for name in names {
+                            let entry = common.get_or_insert_with(|| Common::new(name.to_owned()));
+                            if entry.could_change(name) {
+                                let _ = entry.narrow(name, prefix);
+                            }
+                            if !more && !first.contains(&name) {
+                                if first.len() < PREVIEW_ROWS {
+                                    first.push(name);
+                                } else {
+                                    more = true;
+                                }
+                            }
+                            if more && entry.text == prefix {
+                                break;
+                            }
+                        }
+                        let mut common = common?;
+                        if more {
+                            common.remaining = Some((
+                                Source::LiteralWords {
+                                    source: source.clone(),
+                                    keep_order,
+                                },
+                                prefix.to_owned(),
+                            ));
+                        }
+                        return Some((common, first.into_iter().map(str::to_owned).collect()));
+                    }
                     let mut seen = foldhash::HashSet::default();
                     let words: Vec<_> = names
                         .filter(|name| seen.insert(*name))
@@ -942,6 +1005,7 @@ pub(crate) const PREVIEW_ROWS: usize = 8;
 pub enum Tab {
     Insert,
     Preview,
+    Picker,
     List,
 }
 
@@ -957,7 +1021,7 @@ pub fn at(
     let list = tab != Tab::Insert;
     let mut context = Context::scan(line, cursor)?;
     context.key = key;
-    context.list = tab == Tab::List;
+    context.tab = tab;
     let redirect = !files_only
         && context.redirect_filename().is_some_and(|start| {
             context.start = start;
@@ -1517,20 +1581,33 @@ impl Completion {
             });
             self.choices.append(&mut choices);
         }
-        if !self.deferred_files.is_empty()
+        // Mixed callbacks can give a directory a word origin. Its appended slash
+        // participates in suffix ranking. Settle those spellings before filtering.
+        if !matches!(self.origins, Origins::Uniform(Origin::Path)) {
+            for i in 0..self.deferred_files.len() {
+                self.resolve_filename(i, session);
+            }
+        }
+    }
+
+    pub(crate) fn filename_pending(&self, index: usize) -> bool {
+        self.deferred_files.get(index) == Some(&true)
+    }
+
+    pub(crate) fn resolve_filename(&mut self, index: usize, session: &Session) {
+        if self
+            .deferred_files
+            .get_mut(index)
+            .is_some_and(std::mem::take)
             && let LiteralSlashes::Indices(literal) = &mut self.literal_slashes
         {
-            for index in self.deferred_files.drain(..) {
-                crate::completion_spec::mark_filename(
-                    session,
-                    &mut self.choices[index],
-                    index,
-                    &mut self.unmarked,
-                    literal,
-                );
-            }
-            self.unmarked.sort_unstable();
-            literal.sort_unstable();
+            crate::completion_spec::mark_filename(
+                session,
+                &mut self.choices[index],
+                index,
+                &mut self.unmarked,
+                literal,
+            );
         }
     }
 

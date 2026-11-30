@@ -8492,6 +8492,108 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "result").read_bytes(), b"aXb")
 
+    def test_picker_callback_marks_and_rank_survive_widening(self):
+        self.env["NO_COLOR"] = "1"
+        (self.cwd / "zzzcat").mkdir()
+        fd = self.terminal_session(editing=True)
+        setup = (b"pick(){ printf '%s|' \"$@\" >chosen; }; "
+                 b"gen(){ COMPREPLY=(aacatmid b01 b02 b03 b04 b05 b06 b07 b08 b09 zzzcat); }; "
+                 b"complete -d -F gen pick; bind 'set visible-stats off'\r")
+        os.write(fd, setup)
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick X\t\t")
+        self.read_until(fd, b"filter> ")
+        for packet in (b"cat", b"Z\x7f"):
+            os.write(fd, packet)
+            self.read_until(fd, b"> aacatmid")
+        os.write(fd, b"\r\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"aacatmid|")
+        os.write(fd, b"gen(){ COMPREPLY=(zzzcat zzzcat/); }; complete -o filenames -F gen pick\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick \t")
+        self.read_until(fd, b"zzzcat/")
+        os.write(fd, b"child\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"zzzcat/child|")
+
+    def test_journal_search_reverses_beyond_histsize(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        rows = ["v=zebraOLD", "v=zebraMID", "v=zebraNEW"] + [": padding"] * 20
+        journal.write_text("".join(f"1\t1\t0\t/tmp\t{r}\n" for r in rows))
+        self.env["HISTSIZE"] = "7"
+        inputrc = self.cwd / "inputrc"
+        inputrc.write_text('"\\C-xf": forward-search-history\n')
+        self.env["INPUTRC"] = str(inputrc)
+        fd = self.terminal_session(editing=True)
+        for key, marker in [(b"\x12zebra", b"v=zebraNEW"), (b"\x12", b"v=zebraMID"),
+                            (b"\x18f", b"v=zebraMID"), (b"\x18f", b"v=zebraNEW"),
+                            (b"\x12", b"v=zebraNEW"), (b"\x12", b"v=zebraMID")]:
+            os.write(fd, key)
+            self.read_until(fd, marker)
+        os.write(fd, b'\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b'printf %s "$v" >chosen\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"zebraMID")
+
+    def test_history_quoted_option_remains_eligible(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        journal.write_text("1\t1\t0\t/tmp\tls '-l'\n")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"ls ")
+        self.read_until(fd, b"\x1b[2m'-l'")
+        os.write(fd, b"\x1b[C\x01printf '%s|' \x05 >chosen\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"ls|-l|")
+
+    def test_file_ghost_rechecks_directory_and_symlink_target(self):
+        self.env["HISTFILE"] = "/dev/null"
+        folder = self.cwd / "folder"
+        folder.mkdir()
+        target = self.cwd / "target"
+        target.mkdir()
+        (folder / "item-b").symlink_to(target)
+        inputrc = self.cwd / "inputrc"
+        inputrc.write_text("set mark-symlinked-directories on\n")
+        self.env["INPUTRC"] = str(inputrc)
+        fd = self.terminal_session(editing=True)
+        for i, suffix in enumerate((b"b/", b"b", b"a")):
+            if i == 1:
+                target.rmdir()
+                target.touch()
+            elif i == 2:
+                (folder / "item-a").touch()
+            os.write(fd, b"echo folder/item-")
+            self.read_until(fd, b"\x1b[2m" + suffix + b"\x1b[0m")
+            if i < 2:
+                os.write(fd, b"\x15")
+                self.read_until(fd, PROMPT)
+        os.write(fd, b"\x1b[C >chosen\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_text(), "folder/item-a\n")
+
+    def test_history_checks_indented_and_older_operands_after_tab(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        rows = [" cat zz-valid", " cat zz-stale"] + [": unrelated"] * 2000
+        journal.write_text("".join(f"1\t1\t0\t/tmp\t{r}\n" for r in rows))
+        (self.cwd / "zz-valid").write_text("first")
+        (self.cwd / "other").mkdir()
+        (self.cwd / "other/zz-stale").write_text("second")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"cb(){ cd other; COMPREPLY=(); }; complete -F cb cat\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b" cat zz")
+        self.read_until(fd, b"\x1b[2m-valid")
+        os.write(fd, b"\t")
+        self.read_until(fd, b"\x1b[2m-stale")
+        os.write(fd, b"\x1b[C >chosen\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "other/chosen").read_bytes(), b"second")
+
     def test_syntax_mutation_and_history_hint_repaint(self):
         self.env.pop("TONARI_SYNTAX_HIGHLIGHT", None)
         fd = self.terminal_session(editing=True)
@@ -8511,6 +8613,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.env.pop("TONARI_SYNTAX_HIGHLIGHT", None)
         fd = self.terminal_session(editing=True)
         for source, colored in [
+            (b"""echo "$(printf %s case x in "$HOME")" """, b"\x1b[0;36m$HOME"),
             (b"""echo "$(printf %s case "$HOME")" """, b"\x1b[0;36m$HOME"),
             (b"""cat <<'OUT' "$(cat <<'IN'\nOUT\nIN\n)"\n$body\nOUT\nprintf '%s' "$HOME" """, b"\x1b[0;36m$HOME"),
             (b"(true)#comment", b"\x1b[0;90m#comment"),

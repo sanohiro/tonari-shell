@@ -9,6 +9,11 @@ pub(super) struct ReverseSearch {
     pub(super) vi_direction: Option<bool>,
     index: usize,
     local: Option<LocalSearch>,
+    journal_rows: Option<Vec<String>>,
+    journal_start: u64,
+    outside: Option<(String, usize)>,
+    forward_anchor: Option<(String, usize, String)>,
+    from_prompt: bool,
     pub(super) original: String,
     pub(super) original_cursor: usize,
     pub(super) pending: Vec<SearchQuery>,
@@ -144,15 +149,54 @@ impl ReverseSearch {
 
     // A change of direction first visits the current match. Subsequent
     // searches in that direction visit later or earlier history entries.
-    pub(super) fn change_direction(&mut self, forward: bool, lines: &[String], displayed: &str) {
-        let lines = &lines[..lines.len() - self.appended];
+    pub(super) fn change_direction(&mut self, forward: bool, session: &Session, displayed: &str) {
+        let was_prompt = self.from_prompt;
+        self.from_prompt = false;
+        self.forward_anchor = None;
+        if forward && (self.local.is_none() || self.outside.is_some()) {
+            let (needle, rank) = self
+                .outside
+                .take()
+                .unwrap_or_else(|| (self.query.clone(), self.index));
+            self.from_prompt = needle.is_empty()
+                || displayed.is_empty()
+                || self.matched.is_none() && displayed == self.original;
+            if !self.from_prompt {
+                self.forward_anchor = Some((needle, rank, displayed.to_owned()));
+            }
+            self.journal_rows = None;
+            self.journal_start = 0;
+            self.set_origin(session.history_lines().len(), true);
+        } else if was_prompt && !forward {
+            self.local = None;
+        } else {
+            let position = self.direction_position(session, &self.query, self.index, displayed);
+            self.set_origin(position.saturating_add(usize::from(!forward)), forward);
+        }
         self.appended = 0;
-        let position = self
-            .local
+        self.index = 0;
+        self.matched = None;
+        self.reselect = None;
+        self.pending.clear();
+    }
+
+    fn direction_position(
+        &self,
+        session: &Session,
+        needle: &str,
+        rank: usize,
+        displayed: &str,
+    ) -> usize {
+        let lines = self
+            .journal_rows
+            .as_deref()
+            .unwrap_or_else(|| session.history_lines());
+        let lines = &lines[..lines.len().saturating_sub(self.appended)];
+        self.local
             .as_ref()
             .and_then(|search| search.selected)
             .or_else(|| {
-                if displayed.is_empty() || self.query.is_empty() {
+                if displayed.is_empty() || needle.is_empty() {
                     return None;
                 }
                 // Identical command text may occupy several history positions.
@@ -160,8 +204,8 @@ impl ReverseSearch {
                     .iter()
                     .enumerate()
                     .rev()
-                    .filter(|(_, line)| line.contains(&self.query))
-                    .nth(self.index)?;
+                    .filter(|(_, line)| line.contains(needle))
+                    .nth(rank)?;
                 (line == displayed).then_some(i)
             })
             .or_else(|| {
@@ -169,19 +213,32 @@ impl ReverseSearch {
                     .then(|| lines.iter().rposition(|line| line == displayed))
                     .flatten()
             })
-            .unwrap_or(lines.len());
-        self.set_origin(
-            if forward {
-                position
+            .unwrap_or(lines.len())
+    }
+
+    fn expand_journal(&mut self, session: &Session) {
+        let snapshot = History::directional_rows(session, None, self.journal_start, &|| false);
+        if self.journal_start != 0
+            && let (Some(old), Some(full), Some(search)) =
+                (&self.journal_rows, &snapshot, &mut self.local)
+        {
+            // The same selected occurrence is now indexed from the beginning.
+            // Locate the old tail using its byte length/order when newer rows
+            // may have arrived during the search.
+            let prefix = full.preceding;
+            if full
+                .rows
+                .get(prefix..)
+                .is_some_and(|rows| rows.starts_with(old))
+            {
+                search.start += prefix;
+                search.selected = search.selected.map(|i| i + prefix);
             } else {
-                position.saturating_add(1)
-            },
-            forward,
-        );
-        self.index = 0;
-        self.matched = None;
-        self.reselect = None;
-        self.pending.clear();
+                search.selected = None;
+            }
+        }
+        self.journal_start = 0;
+        self.journal_rows = snapshot.map(|s| s.rows);
     }
 
     fn find(
@@ -191,6 +248,23 @@ impl ReverseSearch {
         view: &mut View,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
+        if let Some((needle, rank, displayed)) = &self.forward_anchor {
+            if waiting() {
+                return Err(());
+            }
+            let snapshot =
+                History::directional_rows(session, Some((needle, *rank, displayed)), 0, waiting);
+            if waiting() {
+                return Err(());
+            }
+            if let Some(snapshot) = snapshot {
+                self.journal_start = snapshot.start;
+                self.journal_rows = Some(snapshot.rows);
+            }
+            let position = self.direction_position(session, needle, *rank, displayed);
+            self.set_origin(position, true);
+            self.forward_anchor = None;
+        }
         if self.appended != 0 {
             // The displayed occurrence survived. Account for newer matching rows
             // only when navigation asks for its rank in the combined history.
@@ -211,7 +285,13 @@ impl ReverseSearch {
         if let Some((selected, preferred)) = &self.reselect {
             let rank = if let Some(search) = &mut self.local {
                 search
-                    .reselect(session.history_lines(), selected, waiting)?
+                    .reselect(
+                        self.journal_rows
+                            .as_deref()
+                            .unwrap_or_else(|| session.history_lines()),
+                        selected,
+                        waiting,
+                    )?
                     .then_some(0)
             } else {
                 let mut rank = 0;
@@ -240,11 +320,41 @@ impl ReverseSearch {
         let Some(search) = &mut self.local else {
             return history.find_command(session, view, &self.pending, None, waiting);
         };
-        let lines = session.history_lines();
-        let found = History::best_match(&self.pending, &mut |text, skip| {
-            search.find(lines, text, skip, waiting)
-        })?;
-        Ok(found.map(|i| lines[i].clone()))
+        let lines = self
+            .journal_rows
+            .as_deref()
+            .unwrap_or_else(|| session.history_lines());
+        History::best_match(&self.pending, &mut |needle, skip| {
+            if let Some(i) = search.find(lines, needle, skip, waiting)? {
+                self.outside = None;
+                return Ok(Some(lines[i].clone()));
+            }
+            if search.forward || self.journal_start == 0 {
+                return Ok(None);
+            }
+            // This window contains every newer row. When the requested match
+            // lies before it, translate the anchor to the journal's reverse
+            // rank and let the indexed/cancellable search visit older blocks.
+            let mut rank = skip;
+            for page in lines[search.start.min(lines.len())..].chunks(256) {
+                if waiting() {
+                    return Err(());
+                }
+                rank += page.iter().filter(|line| line.contains(needle)).count();
+            }
+            let request = SearchQuery {
+                text: needle.to_owned(),
+                shortest: needle.len(),
+                skip: rank,
+                atomic: Vec::new(),
+            };
+            let found = history.find_command(session, view, &[request], None, waiting)?;
+            if found.is_some() {
+                self.outside = Some((needle.to_owned(), rank));
+                search.selected = None;
+            }
+            Ok(found)
+        })
     }
 
     pub(super) fn new(original: &str, original_cursor: usize, session: &Session) -> Self {
@@ -272,6 +382,10 @@ impl ReverseSearch {
             return;
         }
         *view = View::Unread;
+        self.outside = None;
+        if self.journal_rows.is_some() {
+            self.expand_journal(session);
+        }
         if self.reselect.is_none()
             && let Some((needle, Some(rank))) = &self.matched
             && needle == &self.query

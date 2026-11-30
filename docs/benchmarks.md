@@ -1,5 +1,41 @@
 # Startup and execution / 起動と実行性能
 
+<a id="interactive-review"></a>
+
+## 2026-12-01 · Completion, history and key latency after reviewing the interactive PRs / 補完・履歴・打鍵の再点検
+
+Reviewed the interactive changes in PRs #67–#70 and their callers back through #60–#66. Compare the released feature set at `4057ac9` with this branch using two release executables on the same host. The PTY checks the selected argument, saved variable or canceled draft. The timer covers key write to visible terminal bytes. It excludes emulator painting and physical display refresh. Each row below is the median of nine interleaved samples after one warmup. The full report also gives sample maxima and smaller populations. The 1,024-step Ctrl-R row is the **total** for separately observed redraws.
+
+| Operation | Input that reaches the implementation | Native Linux x86-64 before → after, ms |
+|---|---|---:|
+| ↓ from displayed first page | `Completion::resolve_filename` resolves visible directory marks among 4,096 filename callback replies | 2.463 → 0.055 |
+| Second Tab | Re-run the callback, rank its 4,096 replies and draw the selected row | 2.857 → 0.541 |
+| First Tab with `-o nosort` | `Source::LiteralWords` needs only the first eight distinct rows, proof of more and a settled common prefix | 0.448 → 0.069 |
+| Japanese picker filter | `picker::query_matcher` folds each of 4,096 labels once and searches the folded text | 0.923 → 0.379 |
+| Overlapping Japanese substring | 28 repetitions of 資料 per label, query ending in 葉 | 8.590 → 2.062 |
+| Alt-Up | `Tokens::navigate` parses a 4,096-word history row and copies the next distinct match | 0.843 → 0.486 |
+| Ctrl-R × 1,024 | `History::find_command` resumes from a record boundary in a validated 10,000-row journal window | 83.461 → 35.277 |
+| Punctuation in an unfinished nested substitution | `Highlight::scan` and `CaseSubjects::header` reuse the ends of nested subjects at depth 1,024 | 37.039 → 0.242 |
+
+Ubuntu 24.04 x86-64, native static musl release, `7ead645` and the same runner's build of `4057ac9`. The overlapping substring and incomplete nested command deliberately exercise scaling. Ordinary small-list timings, the 1,024-item controls and all sample maxima are in the run artifacts. [Native comparison](https://github.com/sanohiro/tonari-shell/actions/runs/46519990810)
+
+**Typing.** The isolated worker change on Ubuntu reduced the p95 across 204 consecutive colored glyphs from 1.116 to 0.083 ms (Bash 0.067 ms); a separate run with the picker/history changes measured 1.154 to 0.168 ms (Bash 0.079 ms). On the M1, macOS 27.2.1, 21 rotated trials with Homebrew Bash 5.3.20 and fish 4.8.0, one committed character after a 6,149-byte Japanese prefix reached its expected quote color in 0.117 / 0.141 ms median/p95 before and 0.070 / 0.092 ms after aligning syntax span endpoints. Fish measured 0.309 / 0.397 ms and Bash's glyph 0.169 / 0.193 ms. An earlier M1 sample failed its fish argv check during preparation; the driver waits for the PTY to enter noncanonical mode before writing the draft. The repeat verified all shell results. [Worker-only measurement](https://github.com/sanohiro/tonari-shell/actions/runs/46516142827) · [Picker and navigation controls](https://github.com/sanohiro/tonari-shell/actions/runs/46518713148)
+
+**Other routes.** `Directory::first_page` still has to establish the first page in filesystem order. With 6,000 symlinks, first Tab to eight visible names measured 2.913 → 2.908 ms on Ubuntu (Bash 6.279 ms). With 20,000 filenames, opening the full picker measured 10.792 → 10.806 ms. Widening a filter starts from all rows, narrowing reuses matching indices. Byte-order tie breaks, exact/prefix/suffix/substring priorities and explicit generator order are checked via accepted arguments. The first ghost for a new directory prefix also still scans the directory. Repeating an identical prefix with 4,096 decoys took 2.406 → 0.172 ms median on the M1 in this run. The symlink test changes its target without touching the parent directory and then creates an earlier filename. Both changes must affect the next acceptance. Plain Up still materializes the initial Bash history table; the previous 100,000-entry measurement remains applicable to that path. [Cold navigation controls](#key-to-paint)
+
+For corrections and list marks, `editor::correction` verifies a transposed command and `listing::Styles::row` classifies visible choices. `bench_completion_display.py` checks the miss, the prompt, Right and queued typing separately. `bench_navigation.py` also covers recent and distant matches, forward/backward revisits and directory navigation. The M1 distant-match medians were 0.311 → 0.306 ms (Bash 0.987 ms). `bench_syntax.py` checks literal multiline editing, and `bench_inline_completion.py --slow-stat` checks that typing remains responsive during blocked metadata lookup. No ranking change was needed for ordinary exact, prefix and substring examples.
+
+```sh
+python3 tools/bench_interactive_review.py /path/to/before /path/to/current --runs 9
+python3 tools/bench_key_paint.py /path/to/current --previous /path/to/before --bash /path/to/bash --fish /path/to/fish --runs 51
+python3 tools/bench_picker.py /path/to/before /path/to/current --files 20000 --runs 31
+python3 tools/bench_completion_keys.py /path/to/before /path/to/current --bash /path/to/bash --runs 15
+python3 tools/bench_completion_display.py /path/to/before /path/to/current --bash /path/to/bash --runs 9
+python3 tools/bench_navigation.py /path/to/before /path/to/current --bash /path/to/bash --entries 100000 --runs 7
+```
+
+上の表は同じ Linux 実機で旧版・変更後を交互に動かした中央値。↓ と2回目の Tab は8行が表示されるまでを測り、確定した引数も検証した。日本語の検索は通常の語と、同じ文字列が長く重なる条件を分けた。Ctrl-R は1打鍵ごとに表示を待つ1,024回の合計である。ディレクトリの初回全走査、全件一覧、初回の通常の ↑ には別のコストがある。
+
 <a id="key-to-paint"></a>
 
 ## 2026-12-01 · Individual keystrokes with highlighting enabled / ハイライト有効時の打鍵から表示まで

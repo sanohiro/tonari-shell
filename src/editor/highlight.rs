@@ -2,7 +2,7 @@
 // must never expand a word, run a callback, or read from the filesystem.
 use super::{Position, draw_text};
 use std::ops::Range;
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::GraphemeCursor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Style {
@@ -91,17 +91,20 @@ impl Highlight {
         }
         // Changing SGR in the middle of a grapheme can split the terminal cell.
         if !self.spans.is_empty() && !text.is_ascii() {
-            let mut edges = text
-                .grapheme_indices(true)
-                .map(|(i, _)| i)
-                .chain([text.len()])
-                .peekable();
+            let mut aligned = 0;
             for (range, _) in &mut self.spans {
                 for edge in [&mut range.start, &mut range.end] {
-                    while edges.peek().is_some_and(|i| i < edge) {
-                        edges.next();
+                    if *edge > aligned {
+                        let mut cursor = GraphemeCursor::new(*edge, text.len(), true);
+                        // The complete draft is available for lookbehind. Long
+                        // runs of plain text between style changes need no visit.
+                        aligned = if cursor.is_boundary(text, 0).unwrap() {
+                            *edge
+                        } else {
+                            cursor.next_boundary(text, 0).unwrap().unwrap_or(text.len())
+                        };
                     }
-                    *edge = *edges.peek().unwrap();
+                    *edge = aligned;
                 }
             }
         }
@@ -324,6 +327,9 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
     let mut stack = Vec::new();
     let mut boundary = true;
     let mut heredocs = Vec::new();
+    let mut subjects = crate::complete::CaseSubjects::default();
+    // Start of this simple command and whether its command word is known.
+    let mut segment = (0, false);
     let mut i = 0;
     while i < b.len() {
         let start = i;
@@ -333,8 +339,9 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
         let quoted = quote != 0;
         let mut style = quoted.then_some(Style::Quote);
         let mut next_boundary = false;
-        if stack.last().is_some_and(|&(close, _, _, _)| close == c) && !quoted {
-            let (_, outer, starts_word, _) = stack.pop().unwrap();
+        if stack.last().is_some_and(|&(close, _, _, _, _)| close == c) && !quoted {
+            let (_, outer, starts_word, _, parent) = stack.pop().unwrap();
+            segment = parent;
             quote = outer;
             next_boundary = starts_word;
             style = Some(if c == b'}' {
@@ -357,7 +364,19 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
             && boundary
             && !stack.is_empty()
             && c == b'c'
-            && crate::complete::case_header(&text[start..])
+            && !segment.1
+            && subjects.header(text, start)
+            && {
+                let prefix = &text[segment.0..start + 4];
+                // A keyword still needs its subject and branches. A complete
+                // command ending here has already consumed "case" as a word,
+                // including after assignments, time options and coproc names.
+                let argument = crate::parser::parse(prefix).is_ok();
+                if argument {
+                    segment.1 = true;
+                }
+                !argument
+            }
         {
             return None;
         } else if !quoted && c == b'$' && next == Some(b'\'') {
@@ -385,7 +404,9 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
                         quote,
                         false,
                         arithmetic,
+                        segment,
                     ));
+                    segment = (i, false);
                     quote = 0;
                     next_boundary = open == b'(';
                     style = Some(Style::Variable);
@@ -407,7 +428,8 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
                 _ => {}
             }
         } else if quote != b'\'' && quote != 1 && c == b'`' {
-            stack.push((b'`', quote, false, false));
+            stack.push((b'`', quote, false, false, segment));
+            segment = (i, false);
             quote = 0;
             next_boundary = true;
             style = Some(Style::Operator);
@@ -417,13 +439,15 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
             && boundary
             && stack
                 .last()
-                .is_none_or(|&(close, _, _, arithmetic)| close != b'}' && !arithmetic)
+                .is_none_or(|&(close, _, _, arithmetic, _)| close != b'}' && !arithmetic)
         {
             i = text[i..].find('\n').map_or(b.len(), |n| i + n);
             style = Some(Style::Comment);
         } else if !quoted
             && b"|&;()<>".contains(&c)
-            && stack.last().is_none_or(|&(close, _, _, _)| close != b'}')
+            && stack
+                .last()
+                .is_none_or(|&(close, _, _, _, _)| close != b'}')
         {
             if c == b'(' {
                 let arithmetic = next == Some(b'(') || stack.last().is_some_and(|s| s.3);
@@ -431,7 +455,11 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
                     && (boundary || start == 0)
                     && !b[..start].ends_with(b"<")
                     && !b[..start].ends_with(b">");
-                stack.push((b')', 0, group, arithmetic));
+                stack.push((b')', 0, group, arithmetic, segment));
+                segment = (i, false);
+            }
+            if matches!(c, b';' | b'|' | b'&') {
+                segment = (i, false);
             }
             if c == b'<' && next == Some(b'<') {
                 let here_string = b.get(i + 1) == Some(&b'<');
@@ -460,6 +488,9 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
             next_boundary = true;
             style = Some(Style::Operator);
         } else if !quoted && matches!(c, b' ' | b'\t' | b'\n') {
+            if c == b'\n' {
+                segment = (i, false);
+            }
             if c == b'\n'
                 && let Some(first) = heredocs.iter().position(|(level, _)| *level >= stack.len())
             {
@@ -523,13 +554,29 @@ mod tests {
                 .iter()
                 .all(|(r, _)| r.end <= text.find("case").unwrap())
         );
-        let text = r#"echo "$(printf %s case "$HOME")""#;
-        h.prepare(text);
-        assert!(
-            h.spans
-                .iter()
-                .any(|(r, role)| *role == Style::Variable && &text[r.clone()] == "$HOME")
-        );
+        for line in [
+            r#": "$(time -p case x in x) printf FOO;; esac)""#,
+            r#": "$(coproc WHO case x in x) printf FOO;; esac)""#,
+        ] {
+            h.prepare(line);
+            assert!(
+                h.spans
+                    .iter()
+                    .all(|(r, _)| r.end <= line.find("case").unwrap())
+            );
+        }
+        for text in [
+            r#"echo "$(printf %s case "$HOME")""#,
+            r#"echo "$(X=1 printf %s case x in "$HOME")""#,
+            r#"echo "$(time -p printf %s case x in "$HOME")""#,
+        ] {
+            h.prepare(text);
+            assert!(
+                h.spans
+                    .iter()
+                    .any(|(r, role)| *role == Style::Variable && &text[r.clone()] == "$HOME")
+            );
+        }
     }
 
     #[test]

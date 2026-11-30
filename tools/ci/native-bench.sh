@@ -510,8 +510,11 @@ case "$SUITE" in
     fi ;;
   syntax-editing)
     run edits python3 tools/bench_syntax.py "$bin/baseline" "$current" --bash "$ref" --runs 31 ;;
+  interactive-review)
+    run review python3 tools/bench_interactive_review.py "$bin/baseline" "$current" --runs 9
+    run file-ghost python3 tools/bench_inline_completion.py "$bin/baseline" "$current" --files 20000 --runs 11 ;;
   key-paint)
-    controls=(--bash "$ref")
+    controls=(--bash "$ref" --previous "$bin/baseline")
     if command -v fish >/dev/null; then controls+=(--fish "$(command -v fish)"); fi
     run keys python3 tools/bench_key_paint.py "$current" "${controls[@]}" --runs 51 ;;
   completion-navigation)

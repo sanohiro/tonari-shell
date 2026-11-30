@@ -295,7 +295,24 @@ fn probe(
         mark_links: session.bindings.mark_symlinked_dirs,
     };
     thread_local! { static WORKER: crate::editor::probe::Worker = Default::default(); }
-    let found = WORKER.with(|worker| worker.run(deadline, waiting, move |stop| lookup.first(stop)));
+    let found = if mode == Mode::File && lookup.ignore.is_empty() {
+        // Transfer ownership to the cancellable worker. No cache lock or live
+        // directory descriptor survives a completed lookup in the editor.
+        thread_local! { static FILE: std::cell::Cell<Option<FileMatch>> = const { std::cell::Cell::new(None) }; }
+        let prior = FILE.take();
+        WORKER
+            .with(|w| {
+                w.run(deadline, waiting, move |stop| {
+                    lookup.first_file(prior, stop)
+                })
+            })
+            .map(|(word, unmark, cached)| {
+                FILE.set(cached);
+                (word, unmark)
+            })
+    } else {
+        WORKER.with(|worker| worker.run(deadline, waiting, move |stop| lookup.first(stop)))
+    };
     let Some((found, unmark)) = found else {
         return file_fallback
             .filter(|files| !(mode == Mode::File && *files))
@@ -380,7 +397,7 @@ pub(crate) fn required_path(line: &str, session: &Session) -> Option<(PathBuf, b
         return None;
     }
     let path = dequote(raw);
-    (!path.is_empty()).then(|| (PathBuf::from(path.as_ref()), directory))
+    (!path.is_empty() && !path.starts_with('-')).then(|| (PathBuf::from(path.as_ref()), directory))
 }
 
 fn literal_quote(raw: &str, event: Option<char>) -> Option<Quoting> {
@@ -450,7 +467,86 @@ struct Lookup {
     exec_filter: Option<(bool, crate::session::CharacterLocale)>,
 }
 
+struct FileMatch {
+    stamp: command_cache::Stamp,
+    prefix: String,
+    name: String,
+    kind: u8,
+}
+
+fn visible_name(name: &str, leaf: &str) -> bool {
+    (!name.starts_with('.') || leaf.starts_with('.'))
+        && (!matches!(name, "." | "..") || name == leaf)
+        && !name.chars().any(char::is_control)
+}
+
 impl Lookup {
+    fn first_file(
+        self,
+        prior: Option<FileMatch>,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<(String, bool, Option<FileMatch>)> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(&self.path)
+            .ok()?;
+        let stamp = command_cache::Stamp::new(&dir.metadata().ok()?);
+        let prior = prior.filter(|p| {
+            p.stamp == stamp && self.leaf.starts_with(&p.prefix) && p.name.starts_with(&self.leaf)
+        });
+        let cached = if let Some(prior) = prior {
+            prior
+        } else {
+            let mut name = String::new();
+            let mut kind = libc::DT_UNKNOWN;
+            let mut visited = 0usize;
+            let scanned = crate::pattern::directory::scan_checked(
+                dir,
+                self.leaf.as_bytes(),
+                &mut |raw, entry_kind| {
+                    visited += 1;
+                    if visited.is_multiple_of(128) && stop() {
+                        return ControlFlow::Break(());
+                    }
+                    if let Some(value) = raw.and_then(|s| s.to_str().ok())
+                        && (name.is_empty() || value < name.as_str())
+                        && visible_name(value, &self.leaf)
+                    {
+                        name.clear();
+                        name.push_str(value);
+                        kind = entry_kind;
+                        if name == self.leaf {
+                            return ControlFlow::Break(());
+                        }
+                    }
+                    ControlFlow::Continue(())
+                },
+            )?;
+            if name.is_empty() || scanned.is_break() && name != self.leaf {
+                return None;
+            }
+            FileMatch {
+                stamp,
+                prefix: self.leaf.clone(),
+                name,
+                kind,
+            }
+        };
+        let mut name = cached.name.clone();
+        let path = self.path.join(&name);
+        let dir = cached.kind == libc::DT_DIR
+            || matches!(cached.kind, libc::DT_LNK | libc::DT_UNKNOWN) && path.is_dir();
+        let unmark =
+            dir && (self.unmark_dirs || !self.mark_links && name != self.leaf && path.is_symlink());
+        if dir {
+            name.push('/');
+        }
+        let cacheable = cached.stamp.can_cache();
+        Some((name, unmark, cacheable.then_some(cached)))
+    }
+
     fn first(self, stop: &dyn Fn() -> bool) -> Option<(String, bool)> {
         let Self {
             mode,
@@ -487,10 +583,7 @@ impl Lookup {
                 let Some(name) = raw.and_then(|n| n.to_str().ok()) else {
                     return ControlFlow::Continue(());
                 };
-                if name.starts_with('.') && !leaf.starts_with('.')
-                    || matches!(name, "." | "..") && name != leaf
-                    || name.chars().any(char::is_control)
-                {
+                if !visible_name(name, &leaf) {
                     return ControlFlow::Continue(());
                 }
                 let slot = if suffixes

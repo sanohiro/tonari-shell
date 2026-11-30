@@ -895,7 +895,11 @@ impl<'a> CallbackContext<'a> {
                 line: &c.line[c.command_start..c.command_end],
                 point: c.line[c.command_start..c.cursor].chars().count(),
                 key: c.key,
-                kind: if c.list { b'?' } else { b'\t' },
+                kind: if matches!(c.tab, complete::Tab::List | complete::Tab::Picker) {
+                    b'?'
+                } else {
+                    b'\t'
+                },
             },
             None => Self {
                 name: "compgen",
@@ -1229,7 +1233,7 @@ pub fn run(name: &str, args: &[String], last: u8, session: &mut Session) -> u8 {
 }
 
 pub struct Generated {
-    pub(crate) deferred_files: Vec<usize>,
+    pub(crate) deferred_files: Vec<bool>,
     pub(crate) origins: Option<complete::Origins>,
     pub unmarked: Vec<usize>,
     pub(crate) literal_slashes: complete::LiteralSlashes,
@@ -1359,7 +1363,7 @@ pub fn for_tab(
             cursor = cursor - name.len() + alias.len();
             let mut expanded = complete::Context::scan(&line, cursor)?;
             expanded.key = ctx.key;
-            expanded.list = ctx.list;
+            expanded.tab = ctx.tab;
             name = expanded.words.first()?.clone();
             at = expanded.command_start;
             if session.completions.lookup(Some(&name), prefix).is_some() {
@@ -1497,12 +1501,32 @@ fn generate_for_tab(
         words.sort_unstable();
         words.dedup();
     }
+    // Only an actual directory can make two distinct callback spellings
+    // produce the same marked insertion. Keep its first generator position.
+    if filenames && !session.bindings.unmarked_dirs && words.iter().any(|w| w.ends_with('/')) {
+        let marked: foldhash::HashSet<_> =
+            words.iter().filter_map(|w| w.strip_suffix('/')).collect();
+        let duplicates: foldhash::HashSet<_> = words
+            .iter()
+            .filter(|w| {
+                !w.ends_with('/') && marked.contains(w.as_str()) && filename_is_dir(session, w)
+            })
+            .cloned()
+            .collect();
+        if !duplicates.is_empty() {
+            let mut kept = foldhash::HashSet::default();
+            words.retain(|word| {
+                let base = word.strip_suffix('/').unwrap_or(word);
+                !duplicates.contains(base) || kept.insert(base.to_owned())
+            });
+        }
+    }
     let mut unmarked = Vec::new();
     let mut literal_slashes = Vec::new();
     let mut deferred_files = Vec::new();
     // On the first Tab, adding a slash can extend the common prefix only
     // when the shortest candidate is the parent of every other candidate.
-    let mark_all = list && context.is_none_or(|ctx| ctx.list);
+    let mark_all = list && context.is_none_or(|ctx| ctx.tab == complete::Tab::List);
     let directory_prefix = if filenames && !mark_all && words.len() > 1 {
         let (index, shortest) = words.iter().enumerate().min_by_key(|(_, w)| w.len())?;
         (!shortest.ends_with('/')
@@ -1533,6 +1557,7 @@ fn generate_for_tab(
     let fold = (preview_word.is_some() && session.bindings.ignore_case)
         .then(|| session.character_locale());
     if check_files || preview || directory_prefix.is_some() || !extra_directories.is_empty() {
+        let words_len = words.len();
         for (index, word) in words.iter_mut().enumerate() {
             if extra_directories.contains(word) {
                 if session.bindings.unmarked_dirs {
@@ -1552,7 +1577,8 @@ fn generate_for_tab(
                     }));
             if !check_files && !on_page && Some(index) != directory_prefix {
                 if preview {
-                    deferred_files.push(index);
+                    deferred_files.resize(words_len, false);
+                    deferred_files[index] = true;
                 } else if word.ends_with('/') {
                     literal_slashes.push(index);
                 }
@@ -1589,6 +1615,16 @@ fn generate_for_tab(
     })
 }
 
+fn filename_is_dir(session: &Session, word: &str) -> bool {
+    let directory = word
+        .strip_prefix("~/")
+        .and_then(|rest| session.tilde_path(rest));
+    directory
+        .as_deref()
+        .unwrap_or_else(|| Path::new(word))
+        .is_dir()
+}
+
 pub(crate) fn mark_filename(
     session: &Session,
     word: &mut String,
@@ -1596,20 +1632,14 @@ pub(crate) fn mark_filename(
     unmarked: &mut Vec<usize>,
     literal_slashes: &mut Vec<usize>,
 ) {
-    let directory = word
-        .strip_prefix("~/")
-        .and_then(|rest| session.tilde_path(rest));
-    let is_directory = directory
-        .as_deref()
-        .unwrap_or_else(|| Path::new(word))
-        .is_dir();
+    let is_directory = filename_is_dir(session, word);
     if word.ends_with('/') {
         if !is_directory {
-            literal_slashes.push(index);
+            literal_slashes.insert(literal_slashes.partition_point(|&i| i < index), index);
         }
     } else if is_directory {
         if session.bindings.unmarked_dirs {
-            unmarked.push(index);
+            unmarked.insert(unmarked.partition_point(|&i| i < index), index);
         } else {
             word.push('/');
         }
