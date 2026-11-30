@@ -378,6 +378,12 @@ Insert は通常入力と上書きの切り替え、Alt-W は選択範囲のコ�
 
 <a id="interactive-tab"></a>
 
+## Editing a multiline draft and syntax feedback
+
+In the command editor Alt-Enter inserts a literal newline at the cursor, as a single undoable edit. With GNU Bash 5.3.20 in Emacs mode, Ctrl-V Ctrl-J inserts the same newline. Type `echo one >first`, insert the newline, then type `echo two >second`. Both files appear on submission. Tonari can also move back to the previous physical line with ↑. An explicit inputrc binding for the key takes priority. The bindable action is `tonari-insert-newline`. In `read -e` the action leaves the data buffer alone.
+
+Syntax colors are a command-editor extension. Script execution, captured output and the text submitted to the parser use the original bytes. Secondary prompts and large drafts retain plain rendering. The lexical display handles incomplete quotes, simple parameters, comments, pipes and redirects. When a nested case pattern or a complex heredoc delimiter would require a full shell parse, the uncertain portion remains plain. Reproduce with `python3 tests/shell.py target/release/tonari -k test_syntax_ -k alt_enter`. [Native PTY measurements](benchmarks.md#syntax-editing)
+
 <a id="interactive-completion"></a>
 
 ## Interactive Tab and terminal ownership / 対話補完と端末入力

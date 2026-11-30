@@ -10,6 +10,44 @@ pub(super) struct Styles {
     marks: bool,
 }
 
+pub(super) fn supports_color(session: &Session) -> bool {
+    let term = session.scalar_setting("TERM").unwrap_or_default();
+    let term = term.trim_start_matches("screen.");
+    !(session
+        .scalar_setting("NO_COLOR")
+        .is_some_and(|s| !s.is_empty())
+        || session.scalar_setting("CLICOLOR").as_deref() == Some("0")
+        || matches!(term, "" | "dumb" | "xterm-r6" | "vt100" | "vt220")
+        || term.ends_with("-mono")
+        || term.ends_with("-m")
+        || !(term.contains("color")
+            || term.ends_with("-direct")
+            || matches!(
+                term,
+                "xterm"
+                    | "xterm-kitty"
+                    | "screen"
+                    | "tmux"
+                    | "rxvt"
+                    | "rxvt-unicode"
+                    | "linux"
+                    | "ansi"
+                    | "alacritty"
+                    | "foot"
+                    | "kitty"
+                    | "wezterm"
+                    | "st"
+                    | "konsole"
+                    | "cygwin"
+                    | "putty"
+                    | "vte"
+                    | "Eterm"
+            )
+            || session
+                .scalar_setting("COLORTERM")
+                .is_some_and(|s| !s.is_empty())))
+}
+
 impl Styles {
     pub(super) fn new(session: &Session) -> Self {
         let mut styles = Self {
@@ -18,43 +56,7 @@ impl Styles {
             file: String::new(),
             marks: !session.bindings.hide_stats,
         };
-        let term = session.scalar_setting("TERM").unwrap_or_default();
-        let term = term.trim_start_matches("screen.");
-        if session.bindings.no_colored_stats
-            || session
-                .scalar_setting("NO_COLOR")
-                .is_some_and(|s| !s.is_empty())
-            || session.scalar_setting("CLICOLOR").as_deref() == Some("0")
-            || matches!(term, "" | "dumb" | "xterm-r6" | "vt100" | "vt220")
-            || term.ends_with("-mono")
-            || term.ends_with("-m")
-            || !(term.contains("color")
-                || term.ends_with("-direct")
-                || matches!(
-                    term,
-                    "xterm"
-                        | "xterm-kitty"
-                        | "screen"
-                        | "tmux"
-                        | "rxvt"
-                        | "rxvt-unicode"
-                        | "linux"
-                        | "ansi"
-                        | "alacritty"
-                        | "foot"
-                        | "kitty"
-                        | "wezterm"
-                        | "st"
-                        | "konsole"
-                        | "cygwin"
-                        | "putty"
-                        | "vte"
-                        | "Eterm"
-                )
-                || session
-                    .scalar_setting("COLORTERM")
-                    .is_some_and(|s| !s.is_empty()))
-        {
+        if session.bindings.no_colored_stats || !supports_color(session) {
             return styles;
         }
         let (directory, command) = if cfg!(target_os = "macos") {

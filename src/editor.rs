@@ -1,5 +1,6 @@
 pub(crate) mod bindings;
 mod editing;
+mod highlight;
 mod history_hint;
 mod input;
 pub(crate) use input::RESIZED;
@@ -145,6 +146,7 @@ struct Screen {
     had_hint: bool,
     windowed: bool,
     view: viewport::Viewport,
+    syntax: highlight::Highlight,
     prompt: PromptFrame,
 }
 
@@ -216,6 +218,7 @@ impl Screen {
             tail: None,
             height: if rows == 0 { 24 } else { usize::from(rows) },
             view: Default::default(),
+            syntax: Default::default(),
             prompt: Default::default(),
             column: 0,
             end_row: 0,
@@ -231,6 +234,7 @@ impl Screen {
 
     fn preview(&self) -> Self {
         let mut screen = Self::new(Some((self.height as u16, (self.width + 1) as u16)));
+        screen.syntax = self.syntax.clone();
         screen.row = self.row;
         screen.column = self.column;
         screen.tail = self.tail;
@@ -257,7 +261,7 @@ impl Screen {
     }
     fn can_append(&self, suffix: &str) -> bool {
         suffix.len() <= self.width
-            && !suffix.chars().any(char::is_control)
+            && (suffix == "\n" || !suffix.chars().any(char::is_control))
             && self.row + 2 < self.height
     }
 
@@ -295,10 +299,17 @@ impl Screen {
         io::stderr().write_all(self.output.as_bytes())
     }
 
-    fn append(&mut self, suffix: &str, mut pos: Position) -> io::Result<()> {
+    fn append(&mut self, text: &str, start: usize, mut pos: Position) -> io::Result<()> {
         self.view.invalidate();
         self.output.clear();
-        draw_text(suffix, self.width, &mut self.output, &mut pos);
+        self.syntax.draw(
+            text,
+            start..text.len(),
+            self.width,
+            &mut self.output,
+            &mut pos,
+        );
+        self.end_row = pos.row;
         self.row = pos.row;
         self.column = pos.col;
         self.had_hint = false;
@@ -318,6 +329,7 @@ impl Screen {
     }
 
     fn frame(&mut self, prompt: &str, text: &str, cursor: usize, suggestion: &str) {
+        self.syntax.prepare(text);
         if text.len().saturating_add(suggestion.len()) >= VIEWPORT_THRESHOLD
             || text.len() >= self.height
                 && memchr::memchr_iter(b'\n', text.as_bytes())
@@ -333,9 +345,10 @@ impl Screen {
         let out = &mut self.output;
         begin_redraw(out, self.row);
         let mut pos = self.prompt.draw(prompt, self.width, out);
-        draw_text(&text[..cursor], self.width, out, &mut pos);
+        self.syntax.draw(text, 0..cursor, self.width, out, &mut pos);
         let caret = pos;
-        draw_text(&text[cursor..], self.width, out, &mut pos);
+        self.syntax
+            .draw(text, cursor..text.len(), self.width, out, &mut pos);
         if !suggestion.is_empty() {
             out.push_str("\x1b[2m");
             draw_text(suggestion, self.width, out, &mut pos);
@@ -710,6 +723,7 @@ impl EditorState {
             && (!screen.had_hint
                 || !screen.windowed && text.len().saturating_add(hint.len()) < VIEWPORT_THRESHOLD)
             && (screen.had_hint || screen.tail.is_some() && hint.is_empty())
+            && screen.syntax.can_append(text, start)
         {
             if screen.had_hint {
                 screen.output.clear();
@@ -718,7 +732,13 @@ impl EditorState {
                     row: screen.row,
                     col: screen.column,
                 };
-                draw_text(&text[start..], screen.width, &mut screen.output, &mut caret);
+                screen.syntax.draw(
+                    text,
+                    start..text.len(),
+                    screen.width,
+                    &mut screen.output,
+                    &mut caret,
+                );
                 if !hint.is_empty() {
                     screen.output.push_str("\x1b[2m");
                     let mut end = caret;
@@ -736,7 +756,7 @@ impl EditorState {
                 screen.view.invalidate();
                 io::stderr().write_all(screen.output.as_bytes())?;
             } else if let Some(pos) = screen.tail {
-                screen.append(&text[start..], pos)?;
+                screen.append(text, start, pos)?;
             }
         } else if let Some(cells) = self.erased.take()
             && let Some(mut pos) = screen.tail
@@ -744,6 +764,7 @@ impl EditorState {
             && cursor == text.len()
             && hint.is_empty()
             && !searching
+            && screen.syntax.can_erase(text)
         {
             pos.col -= cells;
             screen.tail = Some(pos);
@@ -778,6 +799,7 @@ fn read_trap(
     if !matches!(flow, crate::Flow::Continue(_)) {
         return Ok(Some(Input::Control(flow)));
     }
+    screen.syntax.refresh(session);
     // A handler may clear or replace the history table while editing.
     *recall = recall::Recall::new(session.history_lines().len());
     *term = Some(Terminal::enter(session.bindings.paste())?);
@@ -844,6 +866,8 @@ pub fn line(
             files_only,
         } => (initial.to_owned(), Some(files_only), None),
     };
+    screen.syntax.command_prompt = read.is_none() && primary_prompt;
+    screen.syntax.refresh(session);
     let mut cursor = text.len();
     let mut vi = vi::State::default();
     let mut recall = recall::Recall::new(session.history_lines().len());
@@ -1043,8 +1067,28 @@ pub fn line(
         } else {
             None
         };
+        let recolor = search.is_none()
+            && !replaying
+            && !text.is_empty()
+            && screen.syntax.verify(&text, session, &|| {
+                keys.input_pending() || crate::traps::input_interrupted()
+            });
         if let Some(suffix) = &inline_hint {
             screen.draw(visible_prompt, &text, cursor, suffix.visible())?;
+        } else if recolor {
+            let suffix = if screen.had_hint {
+                correction
+                    .as_deref()
+                    .or_else(|| {
+                        history
+                            .displayed(session.history_lines())
+                            .and_then(|line| line.strip_prefix(&text))
+                    })
+                    .unwrap_or("")
+            } else {
+                ""
+            };
+            screen.draw(visible_prompt, &text, cursor, suffix)?;
         }
         if crate::interrupted() {
             screen.cancel(prompt, &text)?;
@@ -1204,6 +1248,7 @@ pub fn line(
                     &mut cursor,
                     &mut mark,
                 );
+                screen.syntax.refresh(session);
                 edit.last_argument = None;
                 edit.killing = false;
                 edit.yank = None;
@@ -1679,6 +1724,10 @@ pub fn line(
             }
             Action::ForwardWord => cursor = word_end(&text, cursor),
             Action::Reload => bindings::reload(session),
+            Action::Newline if read.is_none() => {
+                edit.appended = (cursor == text.len()).then_some(cursor);
+                edit.undo.insert(&mut text, &mut cursor, "\n");
+            }
             Action::TabInsert => {
                 edit.undo.insert(&mut text, &mut cursor, "\t");
             }
@@ -1745,6 +1794,7 @@ pub fn line(
                         },
                     )
                 };
+                screen.syntax.refresh(session);
                 replaying = !keys.queued.is_empty();
                 screen.had_hint = false;
                 screen.tail = None;

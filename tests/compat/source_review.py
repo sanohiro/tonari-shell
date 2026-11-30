@@ -537,7 +537,7 @@ def history_reedit(shell, root):
         assert b"!!" in term.read(b"!!")
         start = time.perf_counter_ns()
         term.send(b"\n")
-        visible = term.read(b"READY>record seed")
+        visible = term.read(b"READY>record seed", strip_sgr=True)
         assert b"READY>record seed" in visible, (shell, visible)
         elapsed = (time.perf_counter_ns() - start) / 1e6
         assert result.read_bytes() == b"<one><seed>"
@@ -614,7 +614,9 @@ def callback_tab(shell, root, line, setup=""):
         t.send((declaration + setup + r"""printf '\036'""" + "\n").encode())
         assert b"\x1e" in t.read(b"\x1e")
         t.send(line.encode())
-        assert line.split()[-1].encode() in t.read(line.split()[-1].encode())
+        word = line.split()[-1].encode()
+        response = t.read(word, strip_sgr=True)
+        assert word in response, (shell, line, response)
         start = time.perf_counter_ns()
         t.send(b"\t")
         assert b"CHOSEN" in t.read(b"CHOSEN")

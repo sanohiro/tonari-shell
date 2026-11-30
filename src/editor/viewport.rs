@@ -178,9 +178,11 @@ impl Screen {
         if start != 0 {
             draw_text("…", width, &mut self.output, &mut pos);
         }
-        draw_text(&text[start..cursor], width, &mut self.output, &mut pos);
+        self.syntax
+            .draw(text, start..cursor, width, &mut self.output, &mut pos);
         let caret = pos;
-        draw_text(&text[cursor..end], width, &mut self.output, &mut pos);
+        self.syntax
+            .draw(text, cursor..end, width, &mut self.output, &mut pos);
         if end < text.len() {
             draw_text("…", width, &mut self.output, &mut pos);
         } else if !hint.is_empty() {

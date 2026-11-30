@@ -42,6 +42,7 @@ actions! {
     TransposeWords => "transpose-words" [b"\x1bt"],
     WholeLine => "kill-whole-line" [],
     RubFilename => "unix-filename-rubout" [],
+    Newline => "tonari-insert-newline" [b"\x1b\r", b"\x1b\n", b"\x1b[13;3u", b"\x1b[27;3;13~"],
     TabInsert => "tab-insert" [],
     Reload => "re-read-init-file" [b"\x18\x12"],
     HistoryExpand => "history-expand-line" [b"\x1b^"],
@@ -186,8 +187,8 @@ impl Keymap {
             Self::Emacs => emacs,
             Self::Insert => match action {
                 ViCommand => &[b"\x1b"],
-                Accept | Rubout | Delete | Complete | Clear | Paste | Quote | RubWord | Discard
-                | Yank | Overwrite | Undo | Search | ForwardSearch | Transpose => emacs,
+                Accept | Newline | Rubout | Delete | Complete | Clear | Paste | Quote | RubWord
+                | Discard | Yank | Overwrite | Undo | Search | ForwardSearch | Transpose => emacs,
                 Home => &[b"\x1bOH", b"\x1b[H"],
                 End => &[b"\x1bOF", b"\x1b[F"],
                 Back => &[b"\x1bOD", b"\x1b[D"],

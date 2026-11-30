@@ -508,6 +508,8 @@ case "$SUITE" in
       cpu=$(python3 -c 'import os;print(min(os.sched_getaffinity(0)))')
       run actions-one-cpu taskset -c "$cpu" python3 tools/bench_edit_actions.py "$bin/baseline" "$current" "$ref" --runs 15
     fi ;;
+  syntax-editing)
+    run edits python3 tools/bench_syntax.py "$bin/baseline" "$current" --bash "$ref" --runs 31 ;;
   completion-navigation)
     run selection python3 tools/bench_completion_keys.py "$bin/baseline" "$current" --bash "$ref" --runs 15
     run hashes python3 tools/bench_completion_keys.py "$bin/baseline" "$current" --hashes 1200 --runs 15
