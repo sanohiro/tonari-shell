@@ -8511,6 +8511,8 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.env.pop("TONARI_SYNTAX_HIGHLIGHT", None)
         fd = self.terminal_session(editing=True)
         for source, colored in [
+            (b"""echo "$(printf %s case "$HOME")" """, b"\x1b[0;36m$HOME"),
+            (b"""cat <<'OUT' "$(cat <<'IN'\nOUT\nIN\n)"\n$body\nOUT\nprintf '%s' "$HOME" """, b"\x1b[0;36m$HOME"),
             (b"(true)#comment", b"\x1b[0;90m#comment"),
             (b": \\\n#comment", b"\x1b[0;90m#comment"),
             (b"echo $((4 << 1))\nprintf '%s' \"$HOME\"", b"\x1b[0;36m$HOME"),

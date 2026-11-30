@@ -357,6 +357,11 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
             && boundary
             && !stack.is_empty()
             && c == b'c'
+            && text[..start]
+                .trim_end_matches([' ', '\t'])
+                .as_bytes()
+                .last()
+                .is_some_and(|c| b"(;|&\n`".contains(c))
             && text[start..].starts_with("case")
             && b.get(start + 4)
                 .is_some_and(|v| matches!(v, b' ' | b'\t' | b'\n'))
@@ -445,24 +450,31 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
                     if let Some((doc, size)) =
                         crate::parser::DraftHereDoc::parse(tail, strip, comments)
                     {
-                        heredocs.push(Some(doc));
+                        heredocs.push((stack.len(), Some(doc)));
                         spans.push((start..i, Style::Operator));
                         let label = text.len() - tail.len();
                         i = label + size;
                         spans.push((label..i, Style::Quote));
+                        if i == b.len() {
+                            return Some(Style::Quote);
+                        }
                         boundary = false;
                         continue;
                     }
-                    heredocs.push(None);
+                    heredocs.push((stack.len(), None));
                 }
             }
             next_boundary = true;
             style = Some(Style::Operator);
         } else if !quoted && matches!(c, b' ' | b'\t' | b'\n') {
-            if c == b'\n' {
-                for doc in heredocs.drain(..) {
-                    let n = doc.and_then(|d| d.skip_body(&text[i..]))?;
-                    i += n;
+            if c == b'\n'
+                && let Some(first) = heredocs.iter().position(|(level, _)| *level >= stack.len())
+            {
+                for (level, doc) in heredocs.drain(first..) {
+                    if level != stack.len() {
+                        return None;
+                    }
+                    i += doc?.skip_body(&text[i..])?;
                 }
             }
             next_boundary = true;
@@ -518,6 +530,7 @@ mod tests {
             "echo a#word # abcdef",
             "echo (word)\nnext",
             "cat <<'EOF'\n$here\nEOF\necho $variable",
+            "cat <<EOF_END\n$here\nEOF_END",
             "echo 日本語 $var",
         ] {
             let mut line = String::new();

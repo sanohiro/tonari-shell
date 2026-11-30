@@ -1069,7 +1069,6 @@ pub fn line(
         };
         let recolor = search.is_none()
             && !replaying
-            && !last_tab
             && !text.is_empty()
             && screen.syntax.verify(&text, session, &|| {
                 keys.input_pending() || crate::traps::input_interrupted()
