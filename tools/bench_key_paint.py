@@ -16,14 +16,16 @@ import tempfile
 import termios
 import time
 
+from bench_editor_input import visible
 from bench_io import read_until
 
 PROMPT = b"READY> "
 BASH_RC = """PS1='READY> '
 HISTFILE=/dev/null
 Q=value
-basej() { save command; }
-save() { printf %s "$1" >result; printf '\\036'; }
+base_a() { :; }
+base_j() { save command "$@"; }
+save() { printf '%s\\0' "$#" "$@" >result; printf '\\036'; }
 """
 FISH_RC = """function fish_prompt; printf 'READY> '; end
 function fish_right_prompt; end
@@ -33,8 +35,9 @@ set -g fish_color_command green
 set -g fish_color_error red
 set -g fish_color_quote yellow
 set -g fish_color_operator cyan
-function basej; save command; end
-function save; printf %s "$argv[1]" >result; printf '\\036'; end
+function base_a; end
+function base_j; save command $argv; end
+function save; printf '%s\\0' (count $argv) $argv >result; printf '\\036'; end
 """
 
 
@@ -84,6 +87,12 @@ def session(shell, variant, home):
         os.waitpid(pid, 0)
 
 
+# A title, device-control string or CSI parameter isn't a printed glyph.
+# Match unterminated control strings too: the next read may finish the string.
+CONTROL_STRING = re.compile(rb"\x1b(?:\]|P).*?(?:\x07|\x1b\\|\Z)", re.S)
+CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
 def paint(fd, key, color):
     # These printable sentinels occur in neither the prefix nor terminal controls.
     # A repaint may echo a glyph before applying its final lexical color.
@@ -100,9 +109,12 @@ def paint(fd, key, color):
             raise TimeoutError(f"key {key!r}, color {color!r}, tail {bytes(output[-180:])!r}") from exc
         elapsed = (time.perf_counter_ns() - start) / 1e6
         output.extend(data)
-        if first is None and key in output:
+        if key not in output:
+            continue
+        printable = CONTROL_STRING.sub(b"", output)
+        if first is None and key in CSI.sub(b"", printable):
             first = elapsed
-        if first is not None and (styled is None or styled.search(output)):
+        if first is not None and (styled is None or styled.search(printable)):
             return first, elapsed
 
 
@@ -110,9 +122,10 @@ def sample(shell, variant, home, prefix, keys, color, close, expected):
     result = home / "result"
     result.unlink(missing_ok=True)
     with session(shell, variant, home) as fd:
-        os.write(fd, b"\x1b[200~" + prefix + b"\x1b[201~")
-        # Use the distinct end of the prepared input, even for a wrapped paste.
-        read_until(fd, prefix[-1:] if prefix.endswith(b"$") else b"base")
+        # Ordinary typing leaves no active paste selection in Bash Readline.
+        # The final "_" or "$" is unique in the prepared input. Drain output
+        # while writing long UTF-8 drafts so neither end can block on the PTY.
+        visible(fd, prefix, marker=prefix[-1:])
         settle_limit = time.monotonic() + 3
         while select.select([fd], [], [], .015)[0]:
             if time.monotonic() >= settle_limit:
@@ -122,7 +135,7 @@ def sample(shell, variant, home, prefix, keys, color, close, expected):
         points = [paint(fd, char.encode(), color if has_color else None) for char in keys]
         os.write(fd, close + b"\r")
         read_until(fd, b"\x1e")
-        if result.read_bytes() != expected:
+        if result.read_bytes() != b"1\0" + expected + b"\0":
             raise AssertionError(f"{variant} submitted an unexpected argument")
         return points
 
@@ -142,15 +155,15 @@ def main():
     if args.bash:
         variants.append(("Bash", args.bash.resolve()))
     cases = [
-        ("plain ASCII", b"save base", "j", None, b"", b"basej"),
-        ("quoted ASCII", b"save 'base", "j", b"33", b"'", b"basej"),
-        ("command becomes valid", b"base", "j", b"32", b"", b"command"),
+        ("plain ASCII", b"save base_", "j", None, b"", b"base_j"),
+        ("quoted ASCII", b"save 'base_", "j", b"33", b"'", b"base_j"),
+        ("command becomes valid", b"base_", "j", b"32", b"", b"command"),
         ("variable start", b'save "$', "Q", b"36", b'"', b"value"),
-        ("Japanese commit", b"save 'base", "猫", b"33", b"'", "base猫".encode()),
-        ("consecutive quoted keys", b"save 'base", "jkwz", b"33", b"'", b"basejkwz"),
+        ("Japanese commit", b"save 'base_", "猫", b"33", b"'", "base_猫".encode()),
+        ("consecutive quoted keys", b"save 'base_", "jkwz", b"33", b"'", b"base_jkwz"),
     ]
     for count in (256, 512, 1024):
-        prefix = "日本".encode() * count + b"base"
+        prefix = "日本".encode() * count + b"base_"
         cases.append((f"{len(prefix)}B Japanese prefix", b"save '" + prefix, "猫", b"33", b"'", prefix + "猫".encode()))
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory)
