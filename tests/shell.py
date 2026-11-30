@@ -8438,6 +8438,63 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         enter(fd, 'echo 猫雪'.encode() + b'\x1b[D\x7f' + '犬'.encode() + b'\x1b[F > unicode')
         self.assertEqual((self.cwd / "unicode").read_text(), "犬雪\n")
 
+    def test_first_tab_page_is_visible_before_a_job_notification(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"set -bm; complete -W 'stash status' pick; sleep 0.8 &\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick s\t")
+        frame = self.read_until(fd, b"Tab to filter")
+        self.assertNotIn(b"Done", frame)
+        frame = self.read_until(fd, b"Tab to filter")
+        self.assertIn(b"Done", frame)
+        os.write(fd, b"\x1b[B")
+        self.read_until(fd, b"> stash")
+
+    def test_inline_noquote_requires_tab_for_shell_syntax(self):
+        (self.cwd / "hello world").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'''pick(){ printf '<%s>' "$@" >out; }; complete -o noquote -f pick\r''')
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick hel")
+        self.read_until(fd, PROMPT + b"pick hel")
+        time.sleep(.1)
+        os.write(fd, b"\x1b[C\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "out").read_bytes(), b"<hel>")
+        os.write(fd, b"pick hel\tX\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "out").read_bytes(), b"<hello><world><X>")
+
+    def test_command_lookup_completes_each_name_operand(self):
+        bindir = self.cwd / "bin"
+        bindir.mkdir()
+        exe = bindir / "zztool"
+        exe.touch(mode=0o755)
+        (self.cwd / "zzwrongfile").touch()
+        self.env["PATH"] = str(bindir)
+        fd = self.terminal_session(editing=True)
+        for option in [b"-v echo", b"-V -- echo"]:
+            os.write(fd, b"command " + option + b" zz")
+            self.read_until(fd, b"\x1b[2mtool\x1b[0m")
+            os.write(fd, b"\t >out\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertIn(str(exe), (self.cwd / "out").read_text())
+
+    def test_completion_keeps_unicode_spaces_in_the_filename(self):
+        names = ["今日　天気", "天井"]
+        for name in names:
+            (self.cwd / name).touch()
+        self.env["HISTFILE"] = "/dev/null"
+        for shell in self.shells_for(5):
+            for select_key in ([b"\t", b"\x1b[C"] if shell == TONARI else [b"\t"]):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, "printf %s 今日　天".encode())
+                if select_key != b"\t":
+                    self.read_until(fd, b"\x1b[2m" + "気".encode())
+                os.write(fd, select_key + b" >actual\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "actual").read_text(), names[0])
+
     def test_inline_completion_without_history(self):
         for name in ["Pictures", "Projects", "Photo Archive"]:
             (self.cwd / name).mkdir()

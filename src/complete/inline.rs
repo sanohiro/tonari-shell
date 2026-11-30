@@ -70,21 +70,31 @@ fn probe(
     if session.shopt.interactive_comments && line.contains('#') {
         // Check the quoting context at the hash itself. A later opening
         // substitution inside a comment cannot make it live shell input.
+        let nested = line.contains(['(', '`']);
+        let mut syntax = WordSyntax::default();
+        let mut boundary = true;
+        let mut position = 0;
         for (hash, _) in line.match_indices('#') {
-            // Pathological runs of hashes need not hold up a new keystroke.
+            if hash > 0 && !b" \t\n;|&()<>`".contains(&line.as_bytes()[hash - 1]) {
+                continue;
+            }
             if waiting() || Instant::now() >= deadline {
                 return None;
             }
-            let span = command_span(line, hash).0;
-            let mut syntax = WordSyntax::default();
-            let mut boundary = true;
-            for c in line[span.start..hash].chars() {
-                let plain = syntax.consume(c, true) == WordChar::Unquoted;
-                boundary = plain && (c.is_whitespace() || ";|&()<>".contains(c));
+            if nested {
+                position = command_span(line, hash).0.start;
+                syntax = WordSyntax::default();
+                boundary = true;
             }
-            if boundary && syntax.consume('#', true) == WordChar::Unquoted {
+            for c in line[position..hash].chars() {
+                let plain = syntax.consume(c, true) == WordChar::Unquoted;
+                boundary = plain && " \t\n;|&()<>".contains(c);
+            }
+            if syntax.consume('#', true) == WordChar::Unquoted && boundary {
                 return None;
             }
+            boundary = false;
+            position = hash + 1;
         }
     }
     let redirect = ctx.redirect_filename();
@@ -103,6 +113,7 @@ fn probe(
     } else {
         None
     };
+    let noquote = generator.as_ref().is_some_and(|g| g.noquote);
     let mut append_space = !generator.as_ref().is_some_and(|g| g.nospace)
         && !fallback.is_some_and(|(_, _, nospace)| nospace);
     let mut file_fallback = None;
@@ -189,7 +200,7 @@ fn probe(
         {
             let mut common = Common::new(word);
             common.literal_slash = true;
-            return spelling(&ctx, common, 0, quote, event, append_space);
+            return spelling(&ctx, common, 0, quote, event, append_space, noquote);
         }
         if !fallback {
             return None;
@@ -328,6 +339,7 @@ fn probe(
         quote,
         event,
         append_space,
+        noquote,
     )
 }
 
@@ -354,9 +366,10 @@ pub(crate) fn required_path(line: &str, session: &Session) -> Option<(PathBuf, b
         return None;
     }
     let mut syntax = Quoting::default();
-    if raw.chars().any(|c| {
-        syntax.consume(c) == WordChar::Unquoted && (c.is_whitespace() || ";|&".contains(c))
-    }) {
+    if raw
+        .chars()
+        .any(|c| syntax.consume(c) == WordChar::Unquoted && (" \t\n;|&".contains(c)))
+    {
         return None;
     }
     let path = dequote(raw);
@@ -542,7 +555,12 @@ fn spelling(
     mut quote: Quoting,
     event: Option<char>,
     append_space: bool,
+    noquote: bool,
 ) -> Option<Hint> {
+    // Explicit Tab may insert shell syntax. The passive hint promises literal argv.
+    if noquote && !common.text.chars().all(literal_completion_char) {
+        return None;
+    }
     let raw = &ctx.line[ctx.start..];
     // The editor can only append the new suffix. A quoted or escaped prefix
     // must retain its exact spelling. Close an open quote before acceptance.

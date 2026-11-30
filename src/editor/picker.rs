@@ -388,13 +388,12 @@ fn ordered_index(row: usize, exact: Option<usize>) -> usize {
 
 // The ordinary editor owns the next key. Reserve only the space below the
 // rendered draft, including its wrapped suffix and any visible history hint.
-pub(super) fn read_with_choices(
+pub(super) fn draw_choices(
     completion: &crate::complete::Completion,
     line: super::LineView,
     session: &Session,
     screen: &mut Screen,
-    keys: &mut Keys,
-) -> io::Result<Option<u8>> {
+) -> io::Result<bool> {
     if screen.height > 1 && screen.end_row + 1 >= screen.height {
         // Make room for a candidate even when the draft fills a small terminal.
         screen.height -= 1;
@@ -405,7 +404,7 @@ pub(super) fn read_with_choices(
     }
     let available = screen.height.saturating_sub(screen.end_row + 1);
     if available == 0 {
-        return keys.get();
+        return Ok(false);
     }
     let count = completion
         .choices
@@ -451,7 +450,15 @@ pub(super) fn read_with_choices(
         caret,
     );
     io::stderr().write_all(out.as_bytes())?;
-    let key = keys.get();
+    Ok(true)
+}
+
+pub(super) fn clear_choices(screen: &mut Screen) -> io::Result<()> {
+    let caret = Position {
+        row: screen.row,
+        col: screen.column,
+    };
+    let out = &mut screen.output;
     out.clear();
     let first = Position {
         row: screen.end_row + 1,
@@ -460,8 +467,7 @@ pub(super) fn read_with_choices(
     move_to(out, caret, first);
     out.push_str("\x1b[J");
     move_to(out, first, caret);
-    io::stderr().write_all(out.as_bytes())?;
-    key
+    io::stderr().write_all(out.as_bytes())
 }
 
 pub(super) fn choose(

@@ -1050,6 +1050,29 @@ pub fn line(
             screen.cancel(prompt, &text)?;
             return Ok(Input::Cancel);
         }
+        if session.editor_discard_paste.is_some() {
+            io::stderr().write_all(
+                b"\r\nPaste canceled. Press Ctrl-C again if the paste has stopped.\r\n",
+            )?;
+            keys.discard_end = session.editor_discard_paste.take();
+            read_key!(keys.discard_paste());
+            screen.draw(visible_prompt, &text, cursor, "")?;
+        }
+        let page = tab_preview.as_ref().filter(|_| !keys.input_pending());
+        let draw_page = |screen: &mut Screen, session: &Session| match page {
+            Some(result) => picker::draw_choices(
+                result,
+                LineView {
+                    prompt: visible_prompt,
+                    text: &text,
+                    cursor,
+                },
+                session,
+                screen,
+            ),
+            None => Ok(false),
+        };
+        let mut page_drawn = draw_page(&mut screen, session)?;
         if session.jobs.notify && session.jobs.awaiting_notification() && keys.queued.is_empty() {
             let visible = correction
                 .as_deref()
@@ -1063,39 +1086,18 @@ pub fn line(
                 })
                 .unwrap_or("")
                 .to_owned();
-            crate::wait_for_job_notice(&mut session.jobs, |jobs| {
+            crate::wait_for_job_notice(session, |session| {
                 screen.draw("", "", 0, "")?;
-                jobs.report_changes(session.posix);
-                screen.draw(visible_prompt, &text, cursor, &visible)
+                session.jobs.report_changes(session.posix);
+                screen.draw(visible_prompt, &text, cursor, &visible)?;
+                page_drawn = draw_page(&mut screen, session)?;
+                Ok(())
             })?;
         }
-        if session.editor_discard_paste.is_some() {
-            io::stderr().write_all(
-                b"\r\nPaste canceled. Press Ctrl-C again if the paste has stopped.\r\n",
-            )?;
-            keys.discard_end = session.editor_discard_paste.take();
-            read_key!(keys.discard_paste());
-            screen.draw(visible_prompt, &text, cursor, "")?;
+        let next_key = keys.get();
+        if page_drawn {
+            picker::clear_choices(&mut screen)?;
         }
-        // No key has been consumed here. Redraw a search against the history
-        // left by the trap, even if the terminal stays idle afterwards.
-        let next_key = if let Some(result) = &tab_preview
-            && !keys.input_pending()
-        {
-            picker::read_with_choices(
-                result,
-                LineView {
-                    prompt: visible_prompt,
-                    text: &text,
-                    cursor,
-                },
-                session,
-                &mut screen,
-                &mut keys,
-            )
-        } else {
-            keys.get()
-        };
         if next_key.is_err() && session.traps.read_pending() {
             tab_preview = None;
             last_tab = false;

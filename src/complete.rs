@@ -212,8 +212,7 @@ fn command_span(line: &str, cursor: usize) -> (std::ops::Range<usize>, bool) {
             quoting = group.outer;
         } else if c == '`' && expandable || c == '(' && (unquoted || dollar) {
             let previous = i.checked_sub(1).map(|p| line.as_bytes()[p]);
-            let at_boundary =
-                previous.is_none_or(|b| b.is_ascii_whitespace() || b";|&".contains(&b));
+            let at_boundary = previous.is_none_or(|b| b" \t\n;|&".contains(&b));
             let command = c == '`'
                 || redirect
                 || line.as_bytes().get(i + 1) != Some(&b'(') && (dollar || at_boundary);
@@ -358,12 +357,14 @@ impl<'a> Context<'a> {
         };
         let options = &self.words[1..self.current];
         for (i, option) in options.iter().enumerate() {
-            if option == "--" && i + 1 == options.len() {
-                break;
+            if option == "--" {
+                return (!search.operand || i + 1 == options.len()).then_some(search);
             }
-            let flags = option.strip_prefix('-')?;
+            let Some(flags) = option.strip_prefix('-') else {
+                return (!search.operand).then_some(search);
+            };
             if flags.is_empty() {
-                return None;
+                return (!search.operand).then_some(search);
             }
             for c in flags.chars() {
                 match c {
@@ -434,7 +435,7 @@ impl<'a> Context<'a> {
         for (offset, c) in line[span.clone()].char_indices() {
             let i = span.start + offset;
             let kind = quoting.consume(c, true);
-            let separator = kind == WordChar::Unquoted && (c.is_whitespace() || "|;&".contains(c));
+            let separator = kind == WordChar::Unquoted && (" \t\n|;&".contains(c));
             if i == cursor {
                 current = Some(words.len());
                 if !in_word && separator {
@@ -1526,6 +1527,10 @@ struct ChoiceQuoting {
     existing_slash: bool,
 }
 
+fn literal_completion_char(c: char) -> bool {
+    c.is_alphanumeric() || "/._-+,%^]}@".contains(c) || !c.is_ascii() && !c.is_control()
+}
+
 impl ChoiceQuoting {
     fn spell(
         &self,
@@ -1602,9 +1607,7 @@ impl ChoiceQuoting {
                 continue;
             }
             let leading_tilde = i == 0 && c == '~' && common.contains('/');
-            let ordinary = c.is_alphanumeric()
-                || "/._-+,%^]}@".contains(c)
-                || !c.is_ascii() && !c.is_whitespace() && !c.is_control();
+            let ordinary = literal_completion_char(c);
             if !leading_tilde && !ordinary {
                 replacement.push('\\');
             }
@@ -2199,14 +2202,14 @@ impl<'a> Directory<'a> {
         filter: &FileFilter,
         mark_directories: bool,
         dot_entries: bool,
-        mut visit: impl FnMut(&str, bool),
+        mut visit: impl FnMut(&str, u8, bool),
     ) {
         let mut candidate = crate::execute::Candidate::new();
         self.visit(dot_entries, |name, kind| {
             let is_dir = (mark_directories || !matches!(filter, FileFilter::Any))
                 && self.is_directory(name, kind);
             if filter.accepts(self, name, kind, is_dir, &mut candidate) {
-                visit(name, is_dir);
+                visit(name, kind, is_dir);
             }
             ControlFlow::Continue(())
         });
@@ -2219,7 +2222,7 @@ impl<'a> Directory<'a> {
         dot_entries: bool,
         choices: &mut Vec<String>,
     ) {
-        self.visit_filtered(filter, mark_directories, dot_entries, |name, is_dir| {
+        self.visit_filtered(filter, mark_directories, dot_entries, |name, _, is_dir| {
             let mut path = String::with_capacity(self.dir.len() + name.len() + 1);
             path.push_str(&self.dir);
             path.push_str(name);
@@ -2240,7 +2243,7 @@ impl<'a> Directory<'a> {
         let mut common = None::<Common>;
         let mut shortest = usize::MAX;
         let mut truncated = false;
-        self.visit_filtered(filter, true, true, |name, is_dir| {
+        self.visit_filtered(filter, false, true, |name, kind, is_dir| {
             truncated |= page.len() == PREVIEW_ROWS;
             shortest = shortest.min(name.len());
             if let Some(prefix) = &mut common {
@@ -2254,7 +2257,7 @@ impl<'a> Directory<'a> {
                 return;
             }
             let mut word = name.to_owned();
-            if is_dir {
+            if is_dir || matches!(filter, FileFilter::Any) && self.is_directory(name, kind) {
                 word.push('/');
             }
             let at = page.partition_point(|other| other < &word);
