@@ -3139,6 +3139,74 @@ HISTFILE=entries; HISTFILESIZE=2; cat entries""")
         result = self.command(TONARI, "history -r; history 1")
         self.assertIn((fields[1] + " echo record-epoch >marker\n").encode(), result.stdout)
 
+    def test_clock_crosses_skipped_date_and_half_hour_fold(self):
+        for zone, stamp, expected in (
+            ("Pacific/Apia", 1325239200, b"2011-12-29 23:59:59 -1000\n2011-12-31 00:00:00 +1400\n"),
+            ("Australia/Lord_Howe", 1712415600, b"2024-04-07 01:59:59 +1100\n2024-04-07 01:30:00 +1030\n"),
+            ("Asia/Kathmandu", 504901800, b"1985-12-31 23:59:59 +0530\n1986-01-01 00:15:00 +0545\n"),
+        ):
+            with self.subTest(zone=zone):
+                self.env["TZ"] = zone
+                for shell in self.shells_for(5):
+                    result = self.command(shell, r"""printf '%(%F %T %z)T\n' "$@" """,
+                                          "_", str(stamp - 1), str(stamp))
+                    if shell == BASH and sys.platform == "darwin":
+                        # Darwin can report a modern offset for a historical instant.
+                        self.assertEqual([row[:19] for row in result.stdout.splitlines()],
+                                         [row[:19] for row in expected.splitlines()])
+                    else:
+                        self.assertEqual(result.stdout, expected)
+                    self.assertEqual((result.returncode, result.stderr), (0, b""))
+
+    def test_clock_prefix_history_and_prompt(self):
+        (self.cwd / "rows").write_text("#1704067200\nwinter\n#1719792000\nsummer\n")
+        self.env["TZ"] = "CET-1CEST"
+        self.compare(r"""export HISTTIMEFORMAT='%F %Z %z '
+history -r rows; history
+TZ=ABCDEFGH8 printf '%(%Z %z)T\n' 0
+p='\D{literal %% end'; printf '%s\n' "${p@P}"
+TZ=UTC0 printf '%(%Z)T\n' 0
+printf '%(%Z)T\n' 1719792000""",
+                     0, b"    1  2024-01-01 CET +0100 winter\n    2  2024-07-01 CEST +0200 summer\n"
+                        b"ABCDEFGH -0800\nliteral % end\nUTC\nCEST\n", minimum=5)
+
+    def test_clock_uses_exported_zone_directory_and_restores_it(self):
+        for sub, zone in (("east", "Asia/Tokyo"), ("west", "Pacific/Honolulu")):
+            folder = self.cwd / sub
+            folder.mkdir()
+            (folder / "LocalTest").write_bytes((Path("/usr/share/zoneinfo") / zone).read_bytes())
+        script = r"""export TZ=LocalTest TZDIR=$PWD/east
+printf '%(%F %T %z)T\n' 0
+TZDIR=$PWD/west printf '%(%F %T %z)T\n' 0
+printf '%(%F %T %z)T\n' 0"""
+        result = self.command(TONARI, script)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, b"1970-01-01 09:00:00 +0900\n1969-12-31 14:00:00 -1000\n"
+                             b"1970-01-01 09:00:00 +0900\n", b""))
+
+    def test_clock_explicit_leap_table(self):
+        if not Path("/usr/share/zoneinfo/right/UTC").exists():
+            self.skipTest("requires leap-aware UTC tzfile")
+        self.compare(r"""TZ=right/UTC printf '%(%F %T %s)T\n' 1483228825 1483228826 1483228827""",
+                     0, b"2016-12-31 23:59:59 1483228825\n2016-12-31 23:59:60 1483228826\n"
+                        b"2017-01-01 00:00:00 1483228827\n", minimum=5)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "GNU alternate time fields")
+    def test_clock_alternate_fields_and_signed_epoch(self):
+        self.compare(r"""TZ=UTC0 printf '%(%OC|%Oj|%Og|%OG|%OT|%Ep|%Eu|%O%%E%)T' 0""",
+                     0, b"19|001|70|1970|00:00:00|AM|4|%%", minimum=5)
+        result = self.command(TONARI, r"""TZ=UTC0 printf '[%(%-8z|%05s)T]' -3""")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"[      +0|-0003]", b""))
+
+    def test_array_nested_error_consumes_current_outer_command(self):
+        (self.cwd / "bad").write_text("test -v 'a[1/0]'; echo wrong\necho wrong-inner\n")
+        for command in (". ./bad", '''eval "test -v 'a[1/0]'"; echo wrong-eval'''):
+            (self.cwd / "outer").write_text("a=(one)\n" + command + "; echo wrong-outer\necho next\n")
+            for shell in self.shells_for(5):
+                result = subprocess.run([shell, "outer"], env=self.env, cwd=self.cwd, capture_output=True)
+                self.assertEqual((result.returncode, result.stdout), (0, b"next\n"))
+                self.assertTrue(result.stderr)
+
     def test_printf_time_locale_zone_and_arguments(self):
         self.compare(r"""export TZ=UTC0
 printf '[%*.*(%Y-%m-%d)T] %()T %((%Y))T\n' 7 4 0 0 0

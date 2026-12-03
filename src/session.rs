@@ -486,7 +486,7 @@ pub struct Session {
     inherited_names: std::cell::OnceCell<Rc<Vec<String>>>,
     listed_environment: std::cell::OnceCell<Rc<HashMap<OsString, OsString>>>,
     inherited_path: std::cell::OnceCell<OsString>,
-    inherited_scalars: std::cell::OnceCell<Box<[std::cell::OnceCell<Option<String>>; 12]>>,
+    inherited_scalars: std::cell::OnceCell<Box<[std::cell::OnceCell<Option<String>>; 13]>>,
     inherited_characters: std::cell::OnceCell<CharacterLocale>,
     effective_time_locale: Option<Rc<str>>,
     inherited_funcnest: std::cell::OnceCell<u32>,
@@ -1276,6 +1276,7 @@ impl Session {
                     "LC_ALL" => Some(9),
                     "LANG" => Some(10),
                     "LC_NUMERIC" => Some(11),
+                    "TZDIR" => Some(12),
                     "IFS" => return Some(Cow::Borrowed(crate::word::DEFAULT_IFS)),
                     _ => None,
                 };
