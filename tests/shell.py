@@ -6938,6 +6938,91 @@ set -- before; x=outer; outer "two words"; printf ':%s:%s:%s' "$?" "$1" "$x" """
                      0, b"inner:two words:17:before:outer")
         self.compare("shopt -s expand_aliases\nalias a='b'; alias b='printf ok'\na", 0, b"ok")
 
+    def test_kill_option_boundaries_and_partial_delivery(self):
+        self.compare("""trap 'echo wrong' USR1; trap 'echo delivered' USR2
+kill -s USR1 -sUSR2 -- "$BASHPID"; echo "send=$?"
+kill -0 bad "$BASHPID" 2>/dev/null; echo "partial=$?"
+kill -0 "$BASHPID" %nosuchjob 2>/dev/null; echo "partial=$?"
+kill -0 bad 2>/dev/null; echo "none=$?"
+kill -l -- TERM; kill -L -s HUP INT
+set -o posix; kill -l SIGTERM 2>/dev/null; echo "prefix=$?" """,
+                     0, b"delivered\nsend=0\npartial=0\npartial=0\nnone=1\n15\n2\nprefix=1\n", minimum=5)
+        # In POSIX mode an invalid target is a failure even if another PID exists.
+        p = self.command(TONARI, 'set -o posix; kill -0 "$BASHPID" bad')
+        self.assertEqual((p.returncode, p.stdout), (1, b""))
+        self.assertIn(b"bad", p.stderr)
+
+    def test_exit_cleanup_keeps_the_terminating_signal_in_a_function(self):
+        for shell in self.shells_for(5):
+            for sig in (signal.SIGTERM, signal.SIGVTALRM, signal.SIGXCPU, signal.SIGXFSZ):
+                with self.subTest(shell=shell, sig=sig):
+                    script = """trap 'echo "cleanup:$v"; exit 17' EXIT
+f(){ local v=local; kill -s "$1" "$BASHPID"; echo bad; }; f "$1"; echo bad"""
+                    p = self.command(shell, script, "sh", sig.name[3:])
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), (-sig, b"cleanup:local\n", b""))
+        self.compare("trap 'exit 17' EXIT; f(){ exit 3; }; f", 17)
+
+    def test_chld_action_drains_the_reaped_pipeline(self):
+        self.compare("""trap 'echo "$?:${PIPESTATUS[*]}"; trap - CHLD; false' CHLD
+(exit 8) | (exit 3) | (exit 7)
+echo "after:$?:${PIPESTATUS[*]}"; (exit 9); echo next:$?""", 0,
+                     b"7:8 3 7\n1:1\n1:1\nafter:7:8 3 7\nnext:9\n", minimum=5)
+
+    def test_separate_same_signal_deliveries_inside_a_trap(self):
+        self.compare("""n=0
+trap '((++n)); echo "enter:$n"; if ((n==1)); then kill -USR1 "$BASHPID"; kill -USR1 "$BASHPID"; fi; echo "leave:$n"' USR1
+kill -USR1 "$BASHPID"; echo "after:$n" """, 0,
+                     b"enter:1\nenter:2\nleave:2\nenter:3\nleave:3\nleave:3\nafter:3\n", minimum=5)
+
+    def test_command_substitution_distinguishes_sigint_from_exit_130(self):
+        self.compare('printf "[%s]" "$(printf p; exit 130)"; echo tail', 0, b"[p]tail\n")
+        for form in ('$(printf p; kill -INT "$BASHPID")', '`printf p; kill -INT "$BASHPID"`'):
+            for shell in self.shells_for(5):
+                with self.subTest(shell=shell, form=form):
+                    p = self.command(shell, f'printf "[%s]" "{form}"; echo tail')
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), (-signal.SIGINT, b"", b""))
+            self.compare(f"""trap 'echo trap:$?' INT; v={form}; echo "after:$?:$v" """,
+                         0, b"trap:130\nafter:130:p\n", minimum=5)
+        self.compare('set -o posix; v=$(kill -INT "$BASHPID"); echo "after:$?"',
+                     0, b"after:130\n", minimum=5)
+
+    def test_terminal_interrupt_while_expanding_a_command_or_waiting_without_monitor(self):
+        child = "/bin/sh -c 'echo run\"\"READY >&2; exec sleep 3'"
+        for shell in self.shells_for(5):
+            fd = self.terminal_session(shell=shell)
+            for command, value in (
+                ("v=old; printf 'badOUTPUT' \"$(printf prefix; " + child + ")\" >side", b"old"),
+                ("v=old; v=$(printf prefix; " + child + ")", b"prefix"),
+                ("set +m; " + child, b"prefix"),
+            ):
+                with self.subTest(shell=shell, command=command):
+                    os.write(fd, (command + "; printf 'badTAIL' >tail\n").encode())
+                    self.read_until(fd, b"runREADY\r\n")
+                    os.write(fd, b"\x03")
+                    self.read_until(fd, PROMPT)
+                    os.write(fd, b'echo "next:$?:${PIPESTATUS[*]}:$v"\n')
+                    self.assertIn(b"next:130:130:" + value + b"\r\n", self.read_until(fd, PROMPT))
+                    self.assertFalse((self.cwd / "side").exists())
+                    self.assertFalse((self.cwd / "tail").exists())
+            os.write(fd, b"""set +m; /bin/sh -c 'trap "exit 0" INT; echo run""READY; sleep 3'; echo read''READY; read v; echo "value=$v"\n""")
+            self.read_until(fd, b"runREADY\r\n")
+            os.write(fd, b"\x03")
+            self.read_until(fd, b"readREADY\r\n")
+            os.write(fd, b"next input\n")
+            self.assertIn(b"value=next input\r\n", self.read_until(fd, PROMPT))
+
+    def test_terminal_sigpipe_does_not_hide_an_interrupted_pipeline_stage(self):
+        # The last stage announces readiness after EOF from the first stage.
+        # Explicit SIG_DFL also models a terminal launched by a process ignoring PIPE.
+        first = """python3 -c 'import os,signal; signal.signal(13,signal.SIG_DFL); os.kill(os.getpid(),13)'"""
+        fd = self.terminal_session()
+        os.write(fd, (first + " | { cat; echo run''READY >&2; exec sleep 3; }; echo bad''TAIL\n").encode())
+        self.read_until(fd, b"runREADY\r\n")
+        os.write(fd, b"\x03")
+        self.assertNotIn(b"badTAIL", self.read_until(fd, PROMPT))
+        os.write(fd, b'echo "next:$?:${PIPESTATUS[*]}"\n')
+        self.assertIn(b"next:130:130\r\n", self.read_until(fd, PROMPT))
+
     def test_exit_and_signal_traps(self):
         self.compare("""trap 'printf "exit:%s" "$?"' EXIT; /bin/sh -c 'exit 17'""", 17, b"exit:17")
         self.compare("trap 'exit 42' EXIT; exit 17", 42)
