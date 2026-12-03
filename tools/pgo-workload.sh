@@ -50,6 +50,14 @@ for entry in "${rows[@]}"; do
     path=${path//\//_}
     package=${package//+([0-9])/n}
 done
+# Normalize a batch of package identifiers and combine the current keyed values.
+declare -A packages=()
+for ((i=0;i<256;i++)); do packages["pkg-$i"]="version-$i"; done
+for ((pass=0;pass<24;pass++)); do
+    normalized=("${rows[@]//+([0-9])/n}")
+    combined="${packages[*]}"
+    [[ ${normalized[0]} == item-n:n && ${#combined} -gt 2000 ]] || exit 1
+done
 compgen -W 'help history hostname hash head' h >/dev/null
 export -p >/dev/null
 printf '%s\n' "${#rows[@]}/${rows[0]}/${rows[383]}/$x/$out"
