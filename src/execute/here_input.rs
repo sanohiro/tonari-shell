@@ -122,6 +122,8 @@ mod tests {
         ] {
             let data = (0..len).map(|i| i as u8).collect::<Vec<_>>();
             let mut file = File::from(open(&data, PIPE_LIMIT, &crate::Session::default()).unwrap());
+            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+            assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
             assert!(file.write(b"!").is_err());
             let mut copy = Vec::new();
             file.read_to_end(&mut copy).unwrap();

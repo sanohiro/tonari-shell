@@ -78,7 +78,7 @@ impl PrivateFile {
         let file = if fd < SHELL_FD_MIN {
             match duplicate_except(fd, SHELL_FD_MIN, |_| false) {
                 Ok(copy) => copy,
-                Err(_) if fd >= 3 => file,
+                Err(_) if fd >= FIRST_NONSTANDARD => file,
                 Err(_) => duplicate_except(fd, FIRST_NONSTANDARD, |_| false)?,
             }
         } else {
@@ -142,7 +142,7 @@ pub(super) fn protect(reserved: impl Fn(RawFd) -> bool) -> io::Result<()> {
 }
 
 pub(crate) fn is_private(fd: RawFd) -> bool {
-    fd >= 3
+    fd >= FIRST_NONSTANDARD
         && PRIVATE.with_borrow(|entries| {
             entries
                 .iter()

@@ -653,11 +653,11 @@ fn stream_line(
 ) -> io::Result<usize> {
     let start = input.len();
     let fd = reader.get_ref().as_raw_fd();
-    let _wake = crate::traps::StreamChildWake::new(&mut session.traps);
+    let wake = crate::traps::StreamChildWake::new(&mut session.traps);
     let mut queued = 0;
-    let mut generation = session.traps.child_generation();
+    let mut generation = wake.generation();
     while session.has_pending_children() {
-        let current = session.traps.child_generation();
+        let current = wake.generation();
         if current != generation {
             session.jobs.poll_changes(&mut session.traps);
             session.substitutions.reap(&mut session.traps);

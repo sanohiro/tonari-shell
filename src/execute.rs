@@ -129,7 +129,7 @@ fn exec_status(error: i32) -> u8 {
 // Pipe setup uses standard streams as destinations. Reserve distinct source
 // numbers even when Tonari starts with a standard stream already closed.
 pub(crate) fn private_fd(fd: OwnedFd) -> io::Result<OwnedFd> {
-    if fd.as_raw_fd() > 2 {
+    if fd.as_raw_fd() >= fd::FIRST_NONSTANDARD {
         return Ok(fd);
     }
     let copy = unsafe {

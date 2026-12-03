@@ -2675,9 +2675,11 @@ show "$@"; show "${v:-$@}"; show "${v:-${a[@]}}"
 v=yes; show "${v:+$@}"; unset v
 set -- 'a:b' 'c d'; a=("$@"); IFS=:
 show ${v:-$@}; show ${v:-${a[@]}}; show ${v:-"$@"}; show p${v:-$@}s
-IFS=; set -- '' ''; show x${v:-$*}y; show x$*y'''
+IFS=; set -- '' ''; show x${v:-$*}y; show x$*y
+set -- '' x; show ${v:-p$*}
+IFS=': '; set -- 'a:b' 'a b'; show ${v:-${@:1:2}}'''
         self.compare(source, 0, b"0\n1<>\n1<>\n1<>\n1<a:b c d>\n1<a:b c d>\n"
-                     b"2<a:b><c d>\n1<pa:b c ds>\n1<xy>\n2<x><y>\n", minimum=5)
+                     b"2<a:b><c d>\n1<pa:b c ds>\n1<xy>\n2<x><y>\n2<p><x>\n4<a><b><a><b>\n", minimum=5)
 
     def test_case_pattern_uses_first_field_after_resolving_the_whole_word(self):
         self.compare(r'''set -- 'a*' bb; a=("$@"); unset later
@@ -2686,8 +2688,11 @@ case 'pa*' in p"${a[@]}"s) echo array;; esac
 case 'abc' in "$@") echo bad;; *) echo literal;; esac
 case 'a* bb' in "$*") echo star;; esac
 set -- '' bb; case '' in "$@") echo empty;; esac
-set --; case xy in x"$@"y) echo zero;; esac''',
-                     0, b"pos:ok\narray\nliteral\nstar\nempty\nzero\n", minimum=5)
+set --; case xy in x"$@"y) echo zero;; esac
+IFS=; set -- aa bb; case "paa bbs" in p"$@"s) echo joined;; esac
+IFS=; case ':aa:bb' in "${IFS:=:}""$@") echo before;; esac
+IFS=; case 'aa bb:' in "$@""${IFS:=:}") echo after;; esac''',
+                     0, b"pos:ok\narray\nliteral\nstar\nempty\nzero\njoined\nbefore\nafter\n", minimum=5)
 
     def test_status_from_case_and_conditional_substitutions(self):
         source = r'''false
@@ -2710,6 +2715,14 @@ f() { if false; then :; elif (( x )); then echo arithmetic; fi
       if false; then :; elif [[ x -eq 1 ]]; then echo numeric; fi
       if true; then (( x )); echo "reset:$?"; fi; }
 f; f''', 0, b"arithmetic\nnumeric\nreset:1\narithmetic\nnumeric\nreset:1\n")
+
+        source = r'''a=(0); a[7]=1; x='a[$?]'; (exit 3)
+(( $(printf 0; exit 7) + x )); echo "arith:$?"
+(exit 7); [[ -v 'a[$?]' ]]; echo "set:$?"
+(exit 3); [[ $(printf ok; exit 7) && -v 'a[$?]' ]]; echo "and:$?"'''
+        self.compare(source, 0, b"arith:0\nset:0\nand:0\n", minimum=5)
+        if bash_version() >= (5, 3):
+            self.compare("set -o posix\n" + source, 0, b"arith:1\nset:0\nand:1\n", minimum=5)
 
     def test_default_assignment_evaluates_the_selected_element_once(self):
         source = """i=0; declare -ia a; declare -A m

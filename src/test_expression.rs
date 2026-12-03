@@ -169,6 +169,7 @@ fn condition(expr: &Expr, session: &mut Session, status: &mut u8) -> Result<bool
             let value = operand(session, word, status)?;
             trace(session, *status, &[op, &value]);
             if op == "-v" {
+                let _status = crate::ScopedCell::enter(&arithmetic::DATA_STATUS, *status);
                 return builtins::variable_set(session, &value, word.as_literal().is_none())
                     .map_err(error);
             }

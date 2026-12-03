@@ -52,3 +52,28 @@ pub(crate) fn named(template: &Path) -> io::Result<(File, CString)> {
         CString::from_vec_with_nul_unchecked(path)
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn named_temporaries_are_distinct_private_and_close_on_exec() {
+        let template = std::env::temp_dir().join("tonari-test-XXXXXX");
+        let make = || {
+            let (file, name) = named(&template).unwrap();
+            std::fs::remove_file(std::ffi::OsStr::from_bytes(name.to_bytes())).unwrap();
+            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+            assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
+            let meta = file.metadata().unwrap();
+            assert_eq!(meta.mode() & 0o077, 0);
+            assert_eq!(meta.nlink(), 0);
+            (file, meta.ino())
+        };
+        let (_first, a) = make();
+        let (_second, b) = make();
+        assert_ne!(a, b);
+    }
+}

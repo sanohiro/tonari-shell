@@ -269,27 +269,62 @@ static CHILD_GENERATION: AtomicUsize = AtomicUsize::new(1);
 // A sibling may consume input between a readiness check and the script read.
 // Let SIGCHLD interrupt that read. Restore syscall restart before executing
 // any script, callback or other code that shares the signal disposition.
-pub(crate) struct StreamChildWake(Option<libc::sigaction>);
+#[derive(Default)]
+pub(crate) struct StreamChildWake {
+    previous: Option<libc::sigaction>,
+    mask: Option<wait_mask::SignalMask>,
+    watched: bool,
+}
 
 impl StreamChildWake {
     pub(crate) fn new(traps: &mut Traps) -> Self {
-        let old = traps.child_generation().and_then(|_| {
-            let old = disposition(libc::SIGCHLD).ok()?;
-            if old.sa_flags & libc::SA_RESTART == 0 {
-                return None;
+        let ordinary = traps.child_generation().is_some();
+        let mut guard = Self::default();
+        let Ok(old) = disposition(libc::SIGCHLD) else {
+            return guard;
+        };
+        let mut handler = old;
+        if old.sa_sigaction == libc::SIG_DFL {
+            handler = action(note_child as *const () as usize);
+        } else if old.sa_sigaction != note_child as *const () as usize
+            && old.sa_sigaction != record as *const () as usize
+        {
+            return guard;
+        }
+        if old.sa_flags & libc::SA_RESTART != 0 || old.sa_sigaction != handler.sa_sigaction {
+            handler.sa_flags &= !libc::SA_RESTART;
+            if set_disposition(libc::SIGCHLD, &handler).is_err() {
+                return guard;
             }
-            let mut action = old;
-            action.sa_flags &= !libc::SA_RESTART;
-            set_disposition(libc::SIGCHLD, &action).ok()?;
-            Some(old)
-        });
-        Self(old)
+            guard.previous = Some(old);
+        }
+        if !ordinary {
+            // As in an explicit wait, permit CHLD only inside this I/O
+            // operation. Restore the caller's mask before any shell code runs.
+            let mut child = unsafe { std::mem::zeroed() };
+            let mut previous = unsafe { std::mem::zeroed() };
+            unsafe {
+                libc::sigemptyset(&mut child);
+                libc::sigaddset(&mut child, libc::SIGCHLD);
+                if libc::sigprocmask(libc::SIG_UNBLOCK, &child, &mut previous) != 0 {
+                    return guard;
+                }
+            }
+            guard.mask = Some(wait_mask::SignalMask(previous));
+        }
+        guard.watched = true;
+        guard
+    }
+
+    pub(crate) fn generation(&self) -> Option<usize> {
+        self.watched.then(|| CHILD_GENERATION.load(Relaxed))
     }
 }
 
 impl Drop for StreamChildWake {
     fn drop(&mut self) {
-        if let Some(old) = &self.0 {
+        drop(self.mask.take());
+        if let Some(old) = &self.previous {
             let _ = set_disposition(libc::SIGCHLD, old);
         }
     }

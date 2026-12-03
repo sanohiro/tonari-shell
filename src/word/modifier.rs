@@ -68,13 +68,7 @@ impl Values {
     }
     pub(super) fn map(self, quoted: bool, mut f: impl FnMut(String) -> String) -> Part {
         match self {
-            Self::Scalar(s) => {
-                if quoted {
-                    Part::Text(f(s))
-                } else {
-                    Part::Unquoted(f(s))
-                }
-            }
+            Self::Scalar(s) => scalar_part(f(s), quoted),
             Self::Elements(elements, at) => Part::Elements {
                 values: elements.into_iter().map(f).collect(),
                 at,

@@ -305,9 +305,9 @@ fn expanded_operand(source: &str, session: &mut Session, status: u8) -> ShellRes
         return with_variables(source, session).map_err(|e| shell_error(e, source, session));
     }
     let captured = std::cell::Cell::new(None);
-    crate::expansion::Expansion::new(session, status, &captured)
-        .arithmetic_text(source)
-        .and_then(|text| with_variables(&text, session).map_err(|e| shell_error(e, &text, session)))
+    let mut env = crate::expansion::Expansion::new(session, status, &captured);
+    let text = env.arithmetic_text(source)?;
+    with_variables(&text, &mut env).map_err(|e| shell_error(e, &text, env.session))
 }
 
 // Loop headers are immutable, but their operands can be reassigned on every

@@ -878,11 +878,18 @@ pub(crate) fn expand_case(
     let captured = std::cell::Cell::new(None);
     let mut env = crate::expansion::Expansion::new(session, *status, &captured);
     let result = if pattern {
-        word.resolve(&mut env).map(|()| {
+        let first_field = !env.session.ifs().is_empty();
+        let context = if first_field {
+            crate::word::WordContext::Ordinary
+        } else {
+            crate::word::WordContext::JoinedCasePattern
+        };
+        word.resolve_parts(&mut env, context).map(|()| {
             word.case_pattern(
                 &|name| env.lookup(name),
                 env.session.positional.as_slice(),
                 env.session.shopt.glob.extglob,
+                first_field,
             )
         })
     } else {
