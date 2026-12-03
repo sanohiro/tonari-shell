@@ -291,13 +291,14 @@ pub(crate) fn capture_input(
     // A writer can fill the pipe before it exits. Drain first, then reap even
     // when reading fails. The parent must drop its own writer to observe EOF.
     drop(write);
-    read_output(read, pid, session)
+    read_output(read, pid, session, true)
 }
 
 pub(super) fn read_output(
     mut read: impl Read + std::os::fd::AsRawFd,
     pid: libc::pid_t,
     session: &mut Session,
+    substitution_process: bool,
 ) -> Result<(String, u8), &'static str> {
     let mut output = Vec::new();
     let result = if crate::editor::preview::can_wait() {
@@ -327,7 +328,13 @@ pub(super) fn read_output(
     drop(read);
     let (code, signal) = crate::execute::wait_with_session(pid, session, false)
         .map_err(|_| "cannot wait for command substitution")?;
-    if signal == Some(libc::SIGINT) && !session.posix {
+    if session.interactive
+        && !session.jobs.controlling()
+        && crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        session.jobs.foreground_interrupted = true;
+    }
+    if substitution_process && signal == Some(libc::SIGINT) && !session.posix {
         // A substitution killed by SIGINT interrupts its caller too. An
         // ordinary exit 130 has the same numeric status but leaves it running.
         unsafe { libc::raise(libc::SIGINT) };

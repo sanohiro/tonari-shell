@@ -982,7 +982,8 @@ impl Traps {
             if !watch {
                 CHILD_EVENTS.store(0, Relaxed);
             }
-            WATCH_CHILDREN.store(watch && self.running & signal_bit(sig) == 0, Relaxed);
+            // Explicit reinstallation opts subsequent child events into the next batch.
+            WATCH_CHILDREN.store(watch, Relaxed);
         }
         if command == "-" {
             self.entries.remove(sig);
@@ -1455,7 +1456,7 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
             // command boundary, even when it has the same number. CHLD
             // callbacks instead drain the statuses already reaped as a batch.
             let previous_running = session.traps.running;
-            session.traps.running |= if sig == libc::SIGCHLD {
+            session.traps.running |= if matches!(sig, libc::SIGCHLD | libc::SIGWINCH) {
                 pending
             } else {
                 pending & !bit

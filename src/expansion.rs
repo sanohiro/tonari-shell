@@ -692,6 +692,10 @@ impl<'a> Expansion<'a> {
         &mut self,
         body: &crate::parser::SubstitutionBody,
     ) -> Result<String, Error> {
+        let interrupted = crate::traps::signal_status(libc::SIGINT);
+        if self.session.jobs.foreground_interrupted {
+            return Err(Error::control(crate::Flow::Unwind(interrupted)));
+        }
         let _prompt = body.prompt_scope();
         let script = body.backquote_script(self.session);
         let program = if script.is_some() {
@@ -721,13 +725,14 @@ impl<'a> Expansion<'a> {
             self.session.restore(bindings);
         }
         let (value, status) = result?;
+        if crate::traps::terminating_signal() == Some(libc::SIGINT) {
+            return Err(Error::control(crate::Flow::Exit(interrupted)));
+        }
         if self.session.interactive && crate::interrupted() {
             // A standalone assignment retains the bytes already captured.
             // An interrupted command word must never be passed to its utility.
-            if !self.persistent {
-                return Err(Error::control(crate::Flow::Unwind(
-                    crate::traps::signal_status(libc::SIGINT),
-                )));
+            if !self.persistent || self.session.jobs.foreground_interrupted {
+                return Err(Error::control(crate::Flow::Unwind(interrupted)));
             }
             self.session.jobs.foreground_interrupted = true;
         }

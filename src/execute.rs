@@ -844,6 +844,7 @@ pub(super) fn capture_external(
     last: u8,
     input: Option<OwnedFd>,
 ) -> Result<(String, u8), &'static str> {
+    let raw_redirections_absent = raw.redirects.is_empty();
     let mut cmd = match prepare(raw, session, last, CommandContext::Child) {
         Ok(cmd) => cmd,
         Err(error) => {
@@ -863,7 +864,8 @@ pub(super) fn capture_external(
     }
     // The sole command can replace its substitution shell. A pipeline reader
     // or a command with its own redirections keeps the ordinary child level.
-    if input.is_none() && cmd.redirects.is_empty() && !session.pipeline_subshell {
+    let replaces_shell = input.is_none() && raw_redirections_absent && !session.pipeline_subshell;
+    if replaces_shell {
         cmd.environment = external::ChildEnvironment::ReplaceShell;
     }
     let (reader, writer) = pipe().map_err(|_| "cannot open command substitution pipe")?;
@@ -884,7 +886,7 @@ pub(super) fn capture_external(
         Stage::Child(pid) | Stage::GroupedChild(pid) => pid,
         Stage::Status(code) => return Ok((String::new(), code)),
     };
-    crate::subshell::read_output(std::fs::File::from(reader), pid, session)
+    crate::subshell::read_output(std::fs::File::from(reader), pid, session, replaces_shell)
 }
 
 #[cfg(test)]
@@ -1415,6 +1417,9 @@ fn prepared_foreground(
     replace: bool,
     session: &mut Session,
 ) -> io::Result<Flow> {
+    // A redirected command in a substitution has its own process. Its
+    // signal status is returned normally by the enclosing substitution.
+    let replace = replace && !(session.substitution_shell && !raw.redirects.is_empty());
     let name = job_label(std::slice::from_ref(raw.as_ref()), false, session);
     if needs_ordered_redirects(&raw, session) {
         return run_ordered(raw.into_owned(), name, last_status, replace, session, false);
