@@ -420,11 +420,24 @@ static WATCH_CHILDREN: AtomicBool = AtomicBool::new(false);
 static CHILD_EVENTS: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn waitpid(pid: libc::pid_t, status: &mut i32, flags: i32) -> libc::pid_t {
-    let got = unsafe { libc::waitpid(pid, status, flags) };
-    if got > 0 && WATCH_CHILDREN.load(Relaxed) && CHILD_EVENTS.fetch_add(1, Relaxed) == 0 {
-        record(libc::SIGCHLD);
+    ChildWatch::current().waitpid(pid, status, flags)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ChildWatch(bool);
+
+impl ChildWatch {
+    pub(crate) fn current() -> Self {
+        Self(WATCH_CHILDREN.load(Relaxed))
     }
-    got
+
+    pub(crate) fn waitpid(self, pid: libc::pid_t, status: &mut i32, flags: i32) -> libc::pid_t {
+        let got = unsafe { libc::waitpid(pid, status, flags) };
+        if got > 0 && self.0 && CHILD_EVENTS.fetch_add(1, Relaxed) == 0 {
+            record(libc::SIGCHLD);
+        }
+        got
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -460,17 +473,23 @@ impl ChildEvent {
 
 /// Retry interrupted waits while accounting for trapped SIGCHLD.
 pub(crate) fn child_event(pid: libc::pid_t, flags: i32) -> io::Result<Option<ChildEvent>> {
-    let mut status = 0;
-    loop {
-        match waitpid(pid, &mut status, flags) {
-            0 => return Ok(None),
-            -1 => {
-                let err = io::Error::last_os_error();
-                if err.kind() != io::ErrorKind::Interrupted {
-                    return Err(err);
+    ChildWatch::current().event(pid, flags)
+}
+
+impl ChildWatch {
+    pub(crate) fn event(self, pid: libc::pid_t, flags: i32) -> io::Result<Option<ChildEvent>> {
+        let mut status = 0;
+        loop {
+            match self.waitpid(pid, &mut status, flags) {
+                0 => return Ok(None),
+                -1 => {
+                    let err = io::Error::last_os_error();
+                    if err.kind() != io::ErrorKind::Interrupted {
+                        return Err(err);
+                    }
                 }
+                _ => return Ok(Some(ChildEvent::decode(status))),
             }
-            _ => return Ok(Some(ChildEvent::decode(status))),
         }
     }
 }
@@ -845,6 +864,14 @@ impl Traps {
             // would let the kernel discard statuses from other live children.
             unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
         }
+    }
+
+    // Passive polling can reap an independent child during a CHLD action.
+    // Foreground waits performed by the action itself use the suppressed watch.
+    pub(crate) fn background_child_watch(&self) -> ChildWatch {
+        ChildWatch(
+            WATCH_CHILDREN.load(Relaxed) || self.in_child_trap() && self.catches(libc::SIGCHLD),
+        )
     }
 
     pub(crate) fn in_child_trap(&self) -> bool {

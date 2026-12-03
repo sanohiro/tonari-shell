@@ -70,7 +70,11 @@ impl FinishedStatuses {
 }
 
 fn status(pid: libc::pid_t, options: i32) -> Option<u8> {
-    crate::traps::child_event(pid, options).map_or(Some(127), |event| {
+    observed_status(crate::traps::ChildWatch::current(), pid, options)
+}
+
+fn observed_status(watch: crate::traps::ChildWatch, pid: libc::pid_t, options: i32) -> Option<u8> {
+    watch.event(pid, options).map_or(Some(127), |event| {
         event.and_then(crate::traps::ChildEvent::exit_status)
     })
 }
@@ -100,11 +104,15 @@ impl Substitutions {
             return;
         }
         self.last_poll = generation;
-        self.reap_pending();
+        self.reap_with_watch(traps.background_child_watch());
     }
     pub(crate) fn reap_pending(&mut self) {
+        self.reap_with_watch(crate::traps::ChildWatch::current());
+    }
+
+    pub(super) fn reap_with_watch(&mut self, watch: crate::traps::ChildWatch) {
         self.pending.retain(|&pid| {
-            if let Some(code) = status(pid, libc::WNOHANG) {
+            if let Some(code) = observed_status(watch, pid, libc::WNOHANG) {
                 self.finished.insert(pid, code, false);
                 false
             } else {

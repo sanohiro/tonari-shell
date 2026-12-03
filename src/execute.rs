@@ -916,8 +916,9 @@ pub(super) fn wait_with_session(
     let flags = if watch { libc::WNOHANG } else { 0 };
     loop {
         if watch {
-            session.jobs.poll();
-            session.substitutions.reap_pending();
+            let background = session.traps.background_child_watch();
+            session.jobs.poll_with_watch(background);
+            session.substitutions.reap_with_watch(background);
             if foreground && let Some(signal) = crate::traps::terminating_signal() {
                 return Ok((crate::traps::signal_status(signal), None));
             }

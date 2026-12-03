@@ -48,7 +48,9 @@ fn run_statements<'a>(
             && !session.jobs.is_empty()
             && session.traps.notification_pending()
         {
-            session.jobs.poll();
+            session
+                .jobs
+                .poll_with_watch(session.traps.background_child_watch());
             session.jobs.report_changes(session.posix);
         }
         session.refresh_referenced_globignore();

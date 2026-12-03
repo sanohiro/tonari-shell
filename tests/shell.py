@@ -1183,6 +1183,7 @@ history | /usr/bin/grep keep-this-entry"""
     def test_post64_job_process_labels(self):
         import re
         os.mkfifo(self.cwd / 'gate')
+        os.mkfifo(self.cwd / 'cat-gate')
         command = "/bin/sh -c 'read x <gate'"
         cases = [
             (" 'left | literal'|cat", [" 'left | literal'", "cat &"]),
@@ -1197,7 +1198,14 @@ history | /usr/bin/grep keep-this-entry"""
         for shell in self.shells_for(5):
             for suffix, stages in cases:
                 with self.subTest(shell=shell, suffix=suffix):
-                    script = command + suffix + ' & p=$!; jobs -l; echo go >gate; wait "$p"; echo wait:$?'
+                    setup = release_cat = ""
+                    if suffix == " &> log|cat":
+                        # This redirect disconnects the pipe. Keep the second
+                        # member alive until jobs has printed both labels.
+                        setup = "cat() { IFS= read -r token <cat-gate; command cat; }; "
+                        release_cat = "echo go >cat-gate; "
+                    script = (setup + command + suffix + ' & p=$!; jobs -l; ' + release_cat
+                              + 'echo go >gate; wait "$p"; echo wait:$?')
                     result = self.command(shell, script)
                     lines = result.stdout.decode().splitlines()
                     self.assertEqual((result.returncode, result.stderr), (0, b''))
@@ -7375,6 +7383,20 @@ f(){ local v=local; kill -s "$1" "$BASHPID"; echo bad; }; f "$1"; echo bad"""
                     p = self.command(shell, script, "sh", sig.name[3:])
                     self.assertEqual((p.returncode, p.stdout, p.stderr), (-sig, b"cleanup:local\n", b""))
         self.compare("trap 'exit 17' EXIT; f(){ exit 3; }; f", 17)
+
+    def test_chld_keeps_passively_reaped_siblings(self):
+        os.mkfifo(self.cwd / 'gate')
+        for launch in ('(IFS= read -r x <gate; exit 19) &', ': <(IFS= read -r x <gate; exit 19);'):
+            with self.subTest(launch=launch):
+                # The sibling becomes waitable only after the first callback
+                # starts. Its saved status must outlive passive collection.
+                source = launch + r''' p=$!
+n=0
+trap 'if (( ++n == 1 )); then printf "go\n" >gate; while kill -0 "$p" 2>/dev/null; do :; done; /usr/bin/true; fi' CHLD
+/usr/bin/true
+wait "$p"; printf '%s/%s\n' "$n" "$?"'''
+                result = self.command(TONARI, source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"2/19\n", b""))
 
     def test_chld_action_drains_the_reaped_pipeline(self):
         self.compare("""trap 'echo "$?:${PIPESTATUS[*]}"; trap - CHLD; false' CHLD
