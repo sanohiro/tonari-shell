@@ -173,10 +173,10 @@ impl TestError {
             }
             Self::Index(msg) => {
                 diagnostic!("{command}: {msg}");
-                if session.command_string && session.source_depth == 0 && !session.interactive {
+                if session.command_string && !session.interactive {
                     crate::Flow::Exit(1)
                 } else {
-                    crate::Flow::Discard(1)
+                    crate::Flow::Unwind(1)
                 }
             }
         }
