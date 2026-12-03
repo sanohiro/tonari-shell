@@ -730,67 +730,12 @@ impl<'a> Expansion<'a> {
     ) -> Result<crate::session::array::ArrayItems, Error> {
         use crate::session::array::{ArrayItems, Index};
         if associative {
-            let pairs = parts
-                .words
-                .first()
-                .is_some_and(|(index, _)| index.is_none());
-            if pairs {
-                let mut sources = parts.pair_sources.into_iter().peekable();
-                let mut words = parts.words.into_iter().enumerate().map(|(i, (_, word))| {
-                    let source = sources
-                        .next_if(|(position, _)| *position == i)
-                        .map(|(_, s)| s);
-                    (word, source)
-                });
-                let mut expand = |(word, source): (Word, Option<std::rc::Rc<str>>),
-                                  assignment_value| {
-                    let word = if let Some(source) = source {
-                        crate::parser::with_subscript_aliases(self.session, &source, || {
-                            crate::parser::associative_pair_word(&source, assignment_value)
-                        })
-                        .map_err(|e| e.message())?
-                    } else {
-                        word
-                    };
-                    self.scalar(word)
-                };
-                let mut items = Vec::with_capacity(words.len().div_ceil(2));
-                while let Some(key) = words.next() {
-                    let key = expand(key, false)?;
-                    let next = words.next();
-                    // A declaration expands its operands before the builtin runs.
-                    // A direct assignment expands a value only after a valid key.
-                    if key.is_empty() && !declaration_operand {
-                        diagnostic!("bad array subscript");
-                        continue;
-                    }
-                    let value = next
-                        .map(|word| expand(word, !declaration_operand))
-                        .transpose()?
-                        .unwrap_or_default();
-                    if key.is_empty() {
-                        diagnostic!("bad array subscript");
-                    } else {
-                        items.push((key, value, false));
-                    }
-                }
-                return Ok(ArrayItems::Associative(items, None));
-            }
-            let mut items = Vec::with_capacity(parts.words.len());
-            let mut error = None;
-            for (index, word) in parts.words {
-                let Some(index) = index else {
-                    error = Some("missing associative array subscript");
-                    break;
-                };
-                let key = self.expanded_key(&index.index)?;
-                let value = self.scalar(word)?;
-                if key.is_empty() {
-                    error = Some("bad array subscript");
-                    break;
-                }
-                items.push((key, value, index.append));
-            }
+            let mut items = Vec::new();
+            let error =
+                self.associative_items(parts, declaration_operand, |_, key, value, append| {
+                    items.push((key, value, append));
+                    Ok(())
+                })?;
             return Ok(ArrayItems::Associative(items, error));
         }
         let mut items = Vec::with_capacity(parts.words.len());
@@ -818,6 +763,76 @@ impl<'a> Expansion<'a> {
             }
         }
         Ok(ArrayItems::Indexed(items))
+    }
+
+    pub(crate) fn associative_items(
+        &mut self,
+        parts: crate::parser::ArrayItems<Word>,
+        declaration_operand: bool,
+        mut put: impl FnMut(&mut Self, String, String, bool) -> Result<(), Error>,
+    ) -> Result<Option<&'static str>, Error> {
+        let pairs = parts
+            .words
+            .first()
+            .is_some_and(|(index, _)| index.is_none());
+        if pairs {
+            let mut sources = parts.pair_sources.into_iter().peekable();
+            let mut words = parts.words.into_iter().enumerate().map(|(i, (_, word))| {
+                let source = sources
+                    .next_if(|(position, _)| *position == i)
+                    .map(|(_, s)| s);
+                (word, source)
+            });
+            let expand = |env: &mut Self,
+                          (word, source): (Word, Option<std::rc::Rc<str>>),
+                          assignment_value| {
+                let word = if let Some(source) = source {
+                    crate::parser::with_subscript_aliases(env.session, &source, || {
+                        crate::parser::associative_pair_word(&source, assignment_value)
+                    })
+                    .map_err(|e| e.message())?
+                } else {
+                    word
+                };
+                env.scalar(word)
+            };
+
+            while let Some(key) = words.next() {
+                let key = expand(self, key, false)?;
+                let next = words.next();
+                // A declaration expands its operands before the builtin runs.
+                // A direct assignment expands a value only after a valid key.
+                if key.is_empty() && !declaration_operand {
+                    diagnostic!("bad array subscript");
+                    continue;
+                }
+                let value = next
+                    .map(|word| expand(self, word, !declaration_operand))
+                    .transpose()?
+                    .unwrap_or_default();
+                if key.is_empty() {
+                    diagnostic!("bad array subscript");
+                } else {
+                    put(self, key, value, false)?;
+                }
+            }
+            return Ok(None);
+        }
+        let mut error = None;
+        for (index, word) in parts.words {
+            let Some(index) = index else {
+                error = Some("missing associative array subscript");
+                break;
+            };
+            let key = self.expanded_key(&index.index)?;
+            let value = self.scalar(word)?;
+            if key.is_empty() {
+                error = Some("bad array subscript");
+                break;
+            }
+            put(self, key, value, index.append)?;
+        }
+        Ok(error)
     }
 
     pub(crate) fn expanded_key(&mut self, source: &str) -> Result<String, Error> {

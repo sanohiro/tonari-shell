@@ -526,7 +526,34 @@ fn assign_value(
             .and_then(|a| a.get(&index))
             .or(var.value.as_deref())
     };
-    let text = if var.integer {
+    let text = if var.integer
+        && (var.elements.is_some() || subscript.is_some())
+        && (Session::plain_decimal(text).is_none()
+            || append && old.is_some_and(|s| Session::plain_decimal(s).is_none()))
+    {
+        let lhs = append.then(|| old.unwrap_or("0").to_owned());
+        if var.elements.is_none() {
+            var.make_array();
+        }
+        let mut map = Rc::unwrap_or_clone(var.elements.take().unwrap());
+        let visible = !global
+            || !session
+                .locals
+                .iter()
+                .any(|s| s.variables.contains_key(name));
+        let mut number = |s: &str| {
+            session.initializer_number(name, var, &mut map, visible, s, crate::arithmetic::run)
+        };
+        let result = lhs
+            .as_deref()
+            .map(&mut number)
+            .transpose()
+            .and_then(|lhs| number(text).map(|rhs| lhs.unwrap_or(0).wrapping_add(rhs)));
+        var.elements = Some(Rc::new(map));
+        result
+            .map_err(|e| crate::expansion::Error::discard(e).in_expression(text))?
+            .to_string()
+    } else if var.integer {
         session
             .integer_value(old, text, append)
             .map_err(|error| crate::expansion::Error::discard(error).in_expression(text))?
@@ -647,7 +674,15 @@ impl Session {
             let (base_scope, creates_local) = scope_for(self, base);
             let mut remove_reference = None;
             let resolved;
-            let name = if !creates_local
+            let explicit_ref_element = !attribute
+                && value.is_some()
+                && base != name
+                && flags.nameref.is_none()
+                && self
+                    .scoped_variable(base, flags.global)
+                    .is_some_and(|v| v.nameref);
+            let name = if !explicit_ref_element
+                && !creates_local
                 && (flags.nameref.is_none()
                     || flags.nameref == Some(false)
                         && (flags.global || base_scope.is_none())
@@ -815,6 +850,11 @@ impl Session {
                 } else if fresh_local {
                     var.origin = super::BindingOrigin::Ordinary;
                 }
+            }
+            if explicit_ref_element && var.nameref {
+                diagnostic!("warning: {name}: removing nameref attribute");
+                var.nameref = false;
+                *var.scalar_mut() = None;
             }
             let making_array = flags.array || flags.associative || array.is_some();
             if making_array

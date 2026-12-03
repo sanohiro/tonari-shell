@@ -270,6 +270,12 @@ impl Elements {
     }
 
     pub(super) fn insert(&mut self, index: i64, value: String) {
+        if let Self::Records(rows) = self
+            && index == rows.ends.len() as i64
+        {
+            rows.push(&value, None);
+            return;
+        }
         self.make_writable();
         if let Self::Associative(map) = self {
             map.insert(index.to_string(), value);
@@ -291,6 +297,19 @@ impl Elements {
     }
 
     fn remove(&mut self, index: i64) {
+        if let Self::Records(rows) = self {
+            let Ok(i) = usize::try_from(index) else {
+                return;
+            };
+            if i >= rows.ends.len() {
+                return;
+            }
+            if i + 1 == rows.ends.len() {
+                rows.ends.pop();
+                rows.text.truncate(rows.ends.last().copied().unwrap_or(0));
+                return;
+            }
+        }
         self.make_writable();
         if let Self::Dense(values) = self {
             if index < 0 || index as usize >= values.len() {
@@ -724,7 +743,10 @@ impl Session {
         let map = self.variables.get(name.as_ref())?.associative()?;
         let len = map.len();
         let start = if offset < 0 {
-            usize::try_from((len as i64).saturating_add(offset)).unwrap_or(len)
+            match (len as i64).saturating_add(offset) {
+                -1 => 0,
+                n => usize::try_from(n).unwrap_or(len),
+            }
         } else {
             offset.saturating_sub(1).max(0) as usize
         }
@@ -1131,7 +1153,7 @@ impl Session {
 
     // Arithmetic can read or modify earlier entries, including through a nameref.
     // Temporarily expose the in-progress value to the ordinary arithmetic evaluator.
-    fn initializer_number(
+    pub(super) fn initializer_number(
         &mut self,
         name: &str,
         var: &Variable,
@@ -1148,6 +1170,7 @@ impl Session {
         }
         if let Some((base, index)) = subscript(expression)
             && base == name
+            && !matches!(map, Elements::Associative(_))
             && let Some(index) = Self::plain_decimal(index)
             && let Some(value) = map.get(&index).and_then(Self::plain_decimal)
         {
@@ -1236,11 +1259,9 @@ impl Session {
                 let integer = var.integer;
                 let letter_case = var.letter_case;
                 let map = var.make_associative()?;
-                if !append {
-                    *map = Default::default();
-                }
+                let prior = (!append).then(|| std::mem::take(map));
                 for (key, value, concat) in items {
-                    let old = map.get(key).map(String::as_str);
+                    let old = prior.as_ref().unwrap_or(map).get(key).map(String::as_str);
                     let value = if integer {
                         self.integer_value(old, value, *concat)?
                     } else if *concat {

@@ -170,6 +170,17 @@ fn condition(expr: &Expr, session: &mut Session, status: &mut u8) -> Result<bool
             trace(session, *status, &[op, &value]);
             if op == "-v" {
                 let _status = crate::ScopedCell::enter(&arithmetic::DATA_STATUS, *status);
+                // A variable holding the entire reference supplies its key expression.
+                // A key interpolated into a syntactic subscript already has its value.
+                if word.single_parameter().is_some()
+                    && let Some((name, expr)) = crate::session::array::subscript(&value)
+                    && session.is_associative(name)
+                    && let Some(key_name) = crate::arithmetic::single_data_parameter(expr)
+                {
+                    return Ok(session.get(key_name).is_some_and(|key| {
+                        !key.is_empty() && session.assoc_value(name, &key).is_some()
+                    }));
+                }
                 return builtins::variable_set(session, &value, word.as_literal().is_none())
                     .map_err(error);
             }

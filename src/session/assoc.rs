@@ -200,6 +200,16 @@ impl Session {
             && self.variables.get(name).is_none_or(|v| v.dynamic)
     }
 
+    pub(crate) fn table_len(&self, name: &str) -> usize {
+        if name == "BASH_ALIASES" {
+            self.aliases.0.as_ref().map_or(0, |m| m.len())
+        } else if name == "BASH_CMDS" {
+            self.hashes.items().count()
+        } else {
+            0
+        }
+    }
+
     pub(super) fn table_snapshot(&self, name: &str) -> Associative {
         let mut map = Associative::default();
         if name == "BASH_ALIASES" {
@@ -244,6 +254,25 @@ impl Session {
             .associative()?
             .get(key)
             .map(String::as_str)
+    }
+
+    pub(crate) fn append_assoc_item(
+        &mut self,
+        name: &str,
+        key: String,
+        value: String,
+        concat: bool,
+    ) -> Result<(), &'static str> {
+        let old = concat.then(|| self.assoc_value(name, &key)).flatten();
+        let value = if self.integer(name) {
+            let old = old.map(str::to_owned);
+            self.integer_value(old.as_deref(), &value, concat)?
+        } else if let Some(old) = old {
+            old.to_owned() + &value
+        } else {
+            value
+        };
+        self.assign_key(name, key, value)
     }
 
     pub fn assign_key(

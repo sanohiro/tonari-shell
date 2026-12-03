@@ -450,7 +450,10 @@ impl Session {
                         continue;
                     }
                     if !self.is_associative(base) {
-                        self.replace_array(base, Vec::new());
+                        if let Some(var) = self.variables.get_mut(base) {
+                            var.elements = Some(Rc::new(array::Elements::Dense(Vec::new())));
+                        }
+                        self.refresh_binding_setting(base);
                         continue;
                     }
                 }
@@ -483,6 +486,11 @@ impl Session {
                 {
                     continue;
                 }
+                if !array && matches!(index, "*" | "@") {
+                    diagnostic!("unset: {base}: not an array variable");
+                    status = 1;
+                    continue;
+                }
                 let i = if expanded {
                     // One shell expansion already produced this numeric expression.
                     match crate::arithmetic::with_variables(index, self) {
@@ -512,6 +520,8 @@ impl Session {
                 if !array && i != 0 {
                     diagnostic!("unset: {base}: not an array variable");
                     status = 1;
+                } else if !array {
+                    self.unset_variable(base);
                 } else if let Ok(element) = self.relative_index(base, i) {
                     self.unset_element(base, element);
                 } else {

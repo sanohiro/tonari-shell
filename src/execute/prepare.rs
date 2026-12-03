@@ -543,6 +543,23 @@ pub(super) fn prepare_expanded(
                     continue;
                 }
                 let associative = exp.session.is_associative(&key);
+                if standalone && associative && append {
+                    let target = target.into_owned();
+                    // A direct associative append exposes each completed entry to the
+                    // following key and value expansions.
+                    let error =
+                        exp.with_staged_bindings(&mut prefix_arrays, &mut prefix_ifs, |view| {
+                            view.associative_items(parts, false, |env, key, value, concat| {
+                                env.session
+                                    .append_assoc_item(&target, key, value, concat)
+                                    .map_err(crate::expansion::Error::discard_line)
+                            })
+                        })?;
+                    if let Some(error) = error {
+                        return Err(crate::expansion::Error::discard(error));
+                    }
+                    continue;
+                }
                 let items =
                     exp.with_staged_bindings(&mut prefix_arrays, &mut prefix_ifs, |view| {
                         view.array_items(parts, associative, false)

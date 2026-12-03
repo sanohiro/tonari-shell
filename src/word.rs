@@ -715,13 +715,14 @@ impl Word {
                 ),
                 _ => false,
             };
+            let slice = matches!(part, Part::Modify { operation, .. } if matches!(operation.as_ref(), Modification::Slice { .. }));
             if let Part::Trim { name, quoted, .. }
             | Part::Modify {
                 name,
                 operation: _,
                 quoted,
             } = part
-                && !env.session.nounset
+                && (!env.session.nounset || slice)
                 && !env.session.is_nameref(name)
             {
                 // Parameter operators on an absent subject do not expand their
@@ -751,6 +752,9 @@ impl Word {
                     // A dynamic parameter such as RANDOM changes on each read.
                     // Its presence and the operand value must come from the same lookup.
                     let Some(text) = modifier::value(name, env)? else {
+                        if env.session.nounset {
+                            return Err(env.missing(name, "unbound variable"));
+                        }
                         *part = literal(String::new(), *quoted);
                         continue;
                     };
