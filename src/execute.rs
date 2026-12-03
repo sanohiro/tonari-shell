@@ -881,15 +881,17 @@ fn wait_child(pid: libc::pid_t, signaled: impl FnOnce(i32)) -> io::Result<u8> {
     }
 }
 
-pub(crate) fn wait_foreground(pid: libc::pid_t, session: &Session) -> io::Result<u8> {
-    let report = |signal| {
+pub(crate) fn wait_foreground(pid: libc::pid_t, session: &mut Session) -> io::Result<u8> {
+    let report = |session: &Session, signal| {
         crate::traps::ForegroundInterrupt::child_signaled(signal);
         let command = session.current_command.as_ref().map_or("", |c| c.text());
         session.jobs.report_signal(signal, command);
     };
-    if session.traps.watches_termination() {
+    if session.traps.watches_termination() || session.has_input_children() {
         let mask = crate::traps::WaitMask::watch_children(&session.traps)?;
         loop {
+            session.jobs.poll();
+            session.substitutions.reap_pending();
             if let Some(signal) = crate::traps::terminating_signal() {
                 return Ok(crate::traps::signal_status(signal));
             }
@@ -897,14 +899,14 @@ pub(crate) fn wait_foreground(pid: libc::pid_t, session: &Session) -> io::Result
                 && let Some(code) = event.exit_status()
             {
                 if let crate::traps::ChildEvent::Signaled(signal) = event {
-                    report(signal);
+                    report(session, signal);
                 }
                 return Ok(code);
             }
             mask.suspend();
         }
     }
-    wait_child(pid, report)
+    wait_child(pid, |signal| report(session, signal))
 }
 
 pub(crate) fn parameter(session: &Session, last_status: u8, name: &str) -> Option<String> {

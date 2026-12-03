@@ -277,7 +277,8 @@ impl Session {
         timeout: Option<std::time::Duration>,
         watch_traps: bool,
     ) -> io::Result<bool> {
-        let generation = if self.has_input_children() {
+        let has_children = self.has_input_children();
+        let generation = if has_children {
             // Snapshot before collecting statuses. pselect rechecks this value
             // under the signal mask so a child cannot exit in the sleep window.
             let generation = self.traps.child_generation();
@@ -287,7 +288,32 @@ impl Session {
         } else {
             None
         };
-        wait_mask::wait_readable_after(fd, timeout, watch_traps.then_some(&self.traps), generation)
+        // A child watch alone must not turn the caller's nonblocking
+        // descriptor into a blocking one. A read deadline requests a wait.
+        if has_children
+            && timeout.is_none()
+            && (!watch_traps || !self.interactive && !self.traps.active())
+        {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags >= 0 && flags & libc::O_NONBLOCK != 0 {
+                return Ok(true);
+            }
+        }
+        // An inherited blocked SIGCHLD cannot wake pselect. Recheck only
+        // while a child is outstanding, preserving the calling signal mask.
+        let quantum = std::time::Duration::from_millis(50);
+        let retry = has_children && generation.is_none() && timeout.is_none_or(|t| t > quantum);
+        let ready = wait_mask::wait_readable_after(
+            fd,
+            if retry { Some(quantum) } else { timeout },
+            watch_traps.then_some(&self.traps),
+            generation,
+        )?;
+        if !ready && retry {
+            Err(io::ErrorKind::Interrupted.into())
+        } else {
+            Ok(ready)
+        }
     }
 }
 

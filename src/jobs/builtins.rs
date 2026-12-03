@@ -303,9 +303,44 @@ fn report_waited(job: &Job, pid: Option<pid_t>, interactive: bool, posix: bool, 
     }
 }
 
+// While waiting on one job, keep the other owned children waitable by PID
+// without leaving their completed processes in the kernel.
+fn wait_job(
+    jobs: &mut Jobs,
+    index: usize,
+    substitutions: &mut crate::execute::process_substitution::Substitutions,
+    mask: Option<&crate::traps::WaitMask>,
+    force: bool,
+    siblings: bool,
+) -> std::io::Result<Option<u8>> {
+    if let Some(mask) = mask.filter(|_| siblings) {
+        loop {
+            if let Some(code) = mask.interrupt_status() {
+                return Ok(Some(code));
+            }
+            jobs.poll();
+            substitutions.reap_pending();
+            let job = &jobs.table[index];
+            if job.complete() || !force && !job.active() {
+                return Ok(None);
+            }
+            mask.suspend();
+        }
+    }
+    jobs.table[index].wait(mask, force, false)
+}
+
 fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<pid_t>) {
     let force = force || !session.jobs.controlling();
-    let Ok(mask) = crate::traps::WaitMask::new(&session.traps) else {
+    let siblings = session.jobs.table.len() > 1
+        || !session.jobs.detached.is_empty()
+        || session.substitutions.has_pending();
+    let mask = if siblings {
+        crate::traps::WaitMask::watch_children(&session.traps).map(Some)
+    } else {
+        crate::traps::WaitMask::new(&session.traps)
+    };
+    let Ok(mask) = mask else {
         return (1, None);
     };
     let jobs = &mut session.jobs;
@@ -329,9 +364,18 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
         } else {
             (None, None)
         };
-        for job in &mut jobs.table {
-            let done_at_entry = job.complete();
-            match job.wait(mask.as_ref(), force, false) {
+        for i in 0..jobs.table.len() {
+            let done_at_entry = jobs.table[i].complete();
+            let waited = wait_job(
+                jobs,
+                i,
+                &mut session.substitutions,
+                mask.as_ref(),
+                force,
+                siblings,
+            );
+            let job = &jobs.table[i];
+            match waited {
                 Ok(Some(code)) => return (code, None),
                 Ok(None) if job.stopped() => {
                     diagnostic!(
@@ -355,7 +399,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
         jobs.finished.clear();
         jobs.finished.extend(completed);
         if let Some(pid) = session.last_background {
-            let _ = session.substitutions.wait(pid, mask.as_ref());
+            let _ = session.substitutions.wait(pid, mask.as_ref(), jobs);
             if let Some(code) = mask
                 .as_ref()
                 .and_then(crate::traps::WaitMask::interrupt_status)
@@ -378,7 +422,16 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             if job.stopped() && !force {
                 diagnostic!("warning: wait_for_job: job {} is stopped", job.id);
             }
-            result = match job.wait(mask.as_ref(), force, false) {
+            let waited = wait_job(
+                jobs,
+                i,
+                &mut session.substitutions,
+                mask.as_ref(),
+                force,
+                siblings,
+            );
+            let job = &jobs.table[i];
+            result = match waited {
                 Ok(Some(code)) => return (code, None),
                 Ok(None) => (job.status(), number.or_else(|| job.last_pid())),
                 Err(_) => {
@@ -404,7 +457,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 if session.posix {
                     jobs.finished.remove(i);
                 }
-            } else if let Some(code) = session.substitutions.wait(pid, mask.as_ref()) {
+            } else if let Some(code) = session.substitutions.wait(pid, mask.as_ref(), jobs) {
                 if let Some(interrupted) = mask
                     .as_ref()
                     .and_then(crate::traps::WaitMask::interrupt_status)

@@ -96,6 +96,9 @@ impl Substitutions {
             return;
         }
         self.last_poll = generation;
+        self.reap_pending();
+    }
+    pub(crate) fn reap_pending(&mut self) {
         self.pending.retain(|&pid| {
             if let Some(code) = status(pid, libc::WNOHANG) {
                 self.finished.insert(pid, code, false);
@@ -140,6 +143,7 @@ impl Substitutions {
         &mut self,
         pid: libc::pid_t,
         mask: Option<&crate::traps::WaitMask>,
+        jobs: &mut crate::jobs::Jobs,
     ) -> Option<u8> {
         if let Some(code) = self.finished.take(pid) {
             return Some(code);
@@ -150,8 +154,9 @@ impl Substitutions {
                 if let Some(code) = mask.interrupt_status() {
                     return Some(code);
                 }
-                if let Some(code) = status(pid, libc::WNOHANG) {
-                    self.pending.swap_remove(i);
+                jobs.poll();
+                self.reap_pending();
+                if let Some(code) = self.finished.take(pid) {
                     return Some(code);
                 }
                 mask.suspend();
