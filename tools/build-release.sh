@@ -128,7 +128,7 @@ METADATA
 fi
 # Use the measured release optimization level in both native PGO stages.
 if [ "$use_pgo" = yes ]; then
-    export CARGO_PROFILE_RELEASE_OPT_LEVEL=${CARGO_PROFILE_RELEASE_OPT_LEVEL:-s}
+    export CARGO_PROFILE_RELEASE_OPT_LEVEL=${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}
 fi
 # Use the same native flags and Cargo options for the trainer and release.
 # Each trainer and its counters are private to this invocation.
@@ -168,7 +168,7 @@ if [ "$use_pgo" = yes ] && [ "$training" = no ]; then
 fi
 case "$host" in
     aarch64-apple-darwin)
-        tuning='-C link-arg=-Wl,-dead_strip_dylibs -C target-cpu=apple-m1 -C llvm-args=--enable-machine-outliner=always -C llvm-args=--outliner-benefit-threshold=128'
+        tuning='-C link-arg=-Wl,-dead_strip_dylibs -C target-cpu=apple-m1 -C llvm-args=--enable-machine-outliner=always -C llvm-args=--outliner-benefit-threshold=384'
         ;;
     aarch64-*-linux-gnu|aarch64-*-linux-musl)
         tuning='-C target-cpu=generic'
@@ -192,7 +192,7 @@ if [ "$distribution" = yes ]; then
     # derived Debug formatting and std's backtrace support are development aids.
     tuning="$tuning -Zon-broken-pipe=inherit --cfg tonari_inherit_sigpipe -Zlocation-detail=none -Zfmt-debug=none"
     if [ "$use_pgo" = yes ]; then
-        tuning="$tuning -C llvm-args=--inlinehint-threshold=110"
+        tuning="$tuning -C llvm-args=--inlinehint-threshold=210 -C llvm-args=--inline-threshold=80"
         if [ "$target" = x86_64-unknown-linux-musl ]; then
             tuning="$tuning -C llvm-args=--enable-machine-outliner=conservative-pgo -C llvm-args=--outliner-benefit-threshold=64"
         fi
