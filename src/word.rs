@@ -1198,14 +1198,37 @@ impl Word {
                     separator,
                 } => {
                     if matches!(output, Output::Fields(_))
-                        || quoted && matches!(output, Output::Pattern(_, PatternKind::Case { .. }))
+                        || quoted
+                            && matches!(
+                                output,
+                                Output::Pattern(
+                                    _,
+                                    PatternKind::Case {
+                                        first_field: true,
+                                        ..
+                                    }
+                                )
+                            )
                     {
                         if output.elements(&values, quoted, ifs) {
                             return;
                         }
                     } else {
                         let mut buf = [0; 4];
-                        let sep = separator.map_or("", |c| c.encode_utf8(&mut buf));
+                        let joined_case = quoted
+                            && matches!(
+                                output,
+                                Output::Pattern(
+                                    _,
+                                    PatternKind::Case {
+                                        first_field: false,
+                                        ..
+                                    }
+                                )
+                            );
+                        let sep = separator.map_or(if joined_case { " " } else { "" }, |c| {
+                            c.encode_utf8(&mut buf)
+                        });
                         for (i, value) in values.iter().enumerate() {
                             if i > 0 {
                                 output.append(sep, quoted, ifs);

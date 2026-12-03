@@ -2691,8 +2691,9 @@ set -- '' bb; case '' in "$@") echo empty;; esac
 set --; case xy in x"$@"y) echo zero;; esac
 IFS=; set -- aa bb; case "paa bbs" in p"$@"s) echo joined;; esac
 IFS=; case ':aa:bb' in "${IFS:=:}""$@") echo before;; esac
-IFS=; case 'aa bb:' in "$@""${IFS:=:}") echo after;; esac''',
-                     0, b"pos:ok\narray\nliteral\nstar\nempty\nzero\njoined\nbefore\nafter\n", minimum=5)
+IFS=; case 'aa bb:' in "$@""${IFS:=:}") echo after;; esac
+IFS=; set -- xaa xbb; case ':aa:bb' in ${IFS:=:}"${@#x}") echo trim;; esac''',
+                     0, b"pos:ok\narray\nliteral\nstar\nempty\nzero\njoined\nbefore\nafter\ntrim\n", minimum=5)
 
     def test_status_from_case_and_conditional_substitutions(self):
         source = r'''false
