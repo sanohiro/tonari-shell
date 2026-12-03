@@ -119,11 +119,7 @@ fn write_diagnostic(prefix: &[u8], name: &[u8], message: &[u8], detail: &[u8]) {
 }
 
 fn exec_status(error: i32) -> u8 {
-    if matches!(error, libc::ENOENT | libc::ENOTDIR) {
-        127
-    } else {
-        126
-    }
+    if error == libc::ENOENT { 127 } else { 126 }
 }
 
 // Pipe setup uses standard streams as destinations. Reserve distinct source

@@ -422,7 +422,11 @@ impl External {
             }
             match failure {
                 libc::ENOENT | libc::ENOTDIR => {
-                    if self.searching_path && failure == libc::ENOENT {
+                    if !self.searching_path {
+                        error = failure;
+                        break;
+                    }
+                    if failure == libc::ENOENT {
                         let candidate =
                             std::path::Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
                         if candidate.is_file() {

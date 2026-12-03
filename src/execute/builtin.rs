@@ -634,7 +634,7 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
                     Flow::Continue(127)
                 };
             }
-            Err(hash::Absent) => None,
+            Err(hash::Absent) => Some(std::path::PathBuf::from(program)),
         }
     } else {
         None
@@ -642,8 +642,8 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
     let selected = cmd
         .cached_path(session, program)
         .or(found.as_deref())
-        .unwrap_or_else(|| std::path::Path::new(program));
-    if selected.is_dir() {
+        .or_else(|| program.contains('/').then(|| std::path::Path::new(program)));
+    if selected.is_some_and(std::path::Path::is_dir) {
         diagnostic!("exec: {program}: cannot execute: Is a directory");
         return if exits {
             Flow::Exit(126)
@@ -652,7 +652,7 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
         };
     }
     let mut normalized;
-    let exec_args = if selected.is_relative()
+    let exec_args = if let Some(selected) = selected.filter(|p| p.is_relative())
         && let Ok(cwd) = std::env::current_dir()
     {
         normalized = args.to_vec();
@@ -1146,6 +1146,7 @@ fn run_redirected_builtin(
 }
 
 pub(super) fn compound_redirect_failure(session: &mut Session, status: u8, line: usize) -> Flow {
+    session.pipe_status.single(status);
     if session.tested_depth == 0 {
         if session.traps.active() {
             if let Some(location) = &mut session.current_command {

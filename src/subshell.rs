@@ -175,9 +175,10 @@ pub(crate) fn capture_input(
     let input = single.and_then(input_only);
     // A literal read of an ordinary file has no substitutions to isolate.
     // Keep streams, virtual files, error reporting and trap execution in the child.
-    if let Some(path) =
-        input.and_then(|word| stored_path(word, session, session.posix && !session.interactive))
-        && let Ok(before) = std::fs::metadata(path)
+    let metadata = input
+        .and_then(|word| stored_path(word, session, session.posix && !session.interactive))
+        .map(|path| (path, std::fs::metadata(path)));
+    if let Some((path, Ok(ref before))) = metadata
         && before.is_file()
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -212,9 +213,7 @@ pub(crate) fn capture_input(
             return captured_output(output, 0);
         }
     }
-    if let Some(path) =
-        input.and_then(|w| stored_path(w, session, session.posix && !session.interactive))
-        && let Err(e) = std::fs::metadata(path)
+    if let Some((path, Err(e))) = metadata
         && matches!(
             e.kind(),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
@@ -228,7 +227,7 @@ pub(crate) fn capture_input(
     {
         return result;
     }
-    session.jobs.refresh_snapshot();
+    session.jobs.poll_changes(&mut session.traps);
     let (read, write) = std::io::pipe().map_err(|_| "cannot open command substitution pipe")?;
     let pid = session
         .fork_shell()
@@ -887,6 +886,9 @@ fn capture_simple(
             [r] if external && !crate::execute::redirection_observable(r, session) => {
                 match (r.fd, r.target) {
                     (2, parser::Target::Write) => r.word.as_literal() == Some("/dev/null"),
+                    (0, parser::Target::Read) => {
+                        can_elide_child(session) && r.word.as_literal().is_some()
+                    }
                     (0, parser::Target::HereString) => {
                         can_elide_child(session)
                             && safe_capture_word(

@@ -51,6 +51,124 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_script_image_inherits_hash_and_depth(self):
+        script = self.cwd / "plain"
+        script.write_text('bound "$BASH_SUBSHELL/$1"; exit 29\n')
+        script.chmod(0o755)
+        for sh in self.shells_for(5):
+            for source, depth in [
+                ("./plain arg", 0), ("./plain arg </dev/null", 0),
+                ("(./plain arg 2>&1)", 1), ('v=$(./plain arg); r=$?; echo "$v"; exit "$r"', 1),
+                ('./plain arg >out & wait "$!"; r=$?; cat out; exit "$r"', 1),
+                ('coproc C { read -r line; }; p=$C_PID; ./plain arg; r=$?; '
+                 'echo done >&"${C[1]}"; wait "$p"; exit "$r"', 0),
+                ("exec -c ./plain arg", 0),
+            ]:
+                with self.subTest(sh=sh, source=source):
+                    p = self.command(sh, "hash -p /bin/echo bound; hash -p /bin/echo ''; " + source)
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), (29, f"{depth}/arg\n".encode(), b""))
+
+    def test_empty_executable_skips_startup_hook(self):
+        (self.cwd / "hook").write_text("exit 23\n")
+        for sh in self.shells_for(5):
+            for data, expected in [(b"", 0), (b"\n", 23)]:
+                path = self.cwd / "plain"
+                path.write_bytes(data)
+                path.chmod(0o755)
+                for source in ["./plain", "./plain 2>&1", 'v=$(./plain)', "exec ./plain"]:
+                    with self.subTest(sh=sh, data=data, source=source):
+                        p = self.command(sh, "export BASH_ENV=$PWD/hook; " + source)
+                        self.assertEqual((p.returncode, p.stdout), (expected, b""))
+                        if sh != BASH or source != "exec ./plain" or data:
+                            self.assertEqual(p.stderr, b"")
+
+    def test_exec_search_and_failure_status(self):
+        (self.cwd / "bin").mkdir()
+        (self.cwd / "bin" / "p").write_text("unexecutable")
+        p = self.cwd / "p"
+        p.write_text("echo from-local\n")
+        p.chmod(0o755)
+        for sh in self.shells_for(5):
+            for source, status in [("PATH=bin; exec p", 126), ("PATH=bin; p", 126),
+                                   ("exec bin", 126), ("exec .", 126), ("exec ./p/no", 126),
+                                   ("exec ./gone", 127), ("exec gone", 127)]:
+                with self.subTest(sh=sh, source=source):
+                    result = self.command(sh, source)
+                    self.assertEqual((result.returncode, result.stdout), (status, b""))
+                    self.assertTrue(result.stderr)
+            result = self.command(sh, "PATH=bin:.; exec p")
+            self.assertEqual((result.returncode, result.stdout), (0, b"from-local\n"))
+
+    def test_background_parentheses_and_replaced_pid(self):
+        for sh in self.shells_for(5):
+            for depth, intervenes, command in [
+                (1, False, '(printf "%s %s" "$BASHPID" "$BASH_SUBSHELL" >out)'),
+                (3, False, '( ( (printf "%s %s" "$BASHPID" "$BASH_SUBSHELL" >out) ) )'),
+                (2, True, '(:; (printf "%s %s" "$BASHPID" "$BASH_SUBSHELL" >out))'),
+            ]:
+                p = self.command(sh, command + ' & pid=$!; wait "$pid"; read id depth <out; '
+                                 '[[ $pid = "$id" ]]; echo "$?/$depth"')
+                self.assertEqual((p.returncode, p.stdout), (0, f"{int(intervenes)}/{depth}\n".encode()))
+            for src in ["trap '' CHLD; X=1 /bin/sh -c 'echo $$' >out", "(/bin/sh -c 'echo $$') >out"]:
+                p = self.command(sh, src + ' & pid=$!; wait "$pid"; read id <out; [[ $pid = "$id" ]]')
+                self.assertEqual((p.returncode, p.stderr), (0, b""))
+
+    def test_substitutions_inherit_live_coprocess_endpoints(self):
+        for sh in self.shells_for(5):
+            for route in ['v=$(f); echo "$v"', '/bin/cat <(f)']:
+                p = self.command(sh, 'coproc C { echo ready; read -r done; }; pid=$C_PID; '
+                                 'f(){ read -r line <&"${C[0]}"; echo "${C_PID:+live}:$line"; }; '
+                                 + route + '; echo stop >&"${C[1]}"; wait "$pid"')
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"live:ready\n", b""))
+
+    def test_file_only_capture_and_child_notification(self):
+        (self.cwd / "sample").write_text("text\n")
+        for sh in self.shells_for(5):
+            for expr, expected in [("$(<sample)", b"text/0/0"), ("$(0<sample)", b"text/0/0"),
+                                   ("$(<missing)", b"/1/0"), ("$({fd}<sample)", b"/0/1"),
+                                   ("$(printf text)", b"text/0/1")]:
+                p = self.command(sh, "count=0; trap '((count++))' CHLD; value=" + expr +
+                                 '; printf "%s/%s/%s" "$value" "$?" "$count"')
+                self.assertEqual((p.returncode, p.stdout), (0, expected))
+
+    def test_nonfinal_wait_and_compound_negation(self):
+        source = ('(echo "$BASHPID" >member; exit 23) | (read x <gate; exit 39) & last=$!; '
+                  'while ! read -r first <member 2>/dev/null || [[ -z $first ]]; do :; done; '
+                  'wait "$first"; a=$?; echo release >gate; wait "$last"; echo "$a/$?"')
+        os.mkfifo(self.cwd / "gate")
+        (self.cwd / "member").touch()
+        p = self.command(TONARI, source)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"23/39\n", b""))
+        p = self.command(TONARI, 'true | true; ! { :; } <missing; echo "$?/${PIPESTATUS[*]}"')
+        self.assertEqual((p.returncode, p.stdout), (0, b"0/1\n"))
+
+    def test_exit_cleanup_status_sources(self):
+        for sh in self.shells_for(5):
+            for source, expected in [
+                ("f(){ trap 'return 3' EXIT; exit 17; }; f", 3),
+                ("f(){ return 3; }; trap f EXIT; exit 17", 17),
+                ("""set -u; trap 'echo "$missing"; echo late' EXIT; exit 17""", 17),
+                ("set -e; trap 'false; echo late' EXIT; exit 17", 1),
+            ]:
+                p = self.command(sh, source)
+                self.assertEqual((p.returncode, p.stdout), (expected, b""))
+            p = self.command(sh, """trap 'echo "$?"' EXIT; false; kill -TERM "$BASHPID" """)
+            self.assertEqual((p.returncode, p.stdout), (-signal.SIGTERM, b"0\n"))
+
+    def test_launch_wait_and_pipeline_status_vectors(self):
+        for sh in self.shells_for(5):
+            for source, expected in [
+                ("(exit 19) & wait", "0/0"), ('(exit 19) & wait "$!"', "19/19"),
+                ("(exit 19) | (exit 7) | true", "0/19 7 0"),
+                ("set -o pipefail; (exit 19) | (exit 7) | true", "7/19 7 0"),
+                ("set -o pipefail; ! (exit 19) | true", "0/19 0"),
+                ("/bin/sh -c 'kill -TERM $$'", f"{128 + signal.SIGTERM}/{128 + signal.SIGTERM}"),
+                ("a=$(exit 19) b=$(exit 7)", "7/7"), ('true "$(exit 19)"', "0/0"),
+            ]:
+                with self.subTest(sh=sh, source=source):
+                    p = self.command(sh, source + '; printf "%s/%s" "$?" "${PIPESTATUS[*]}"')
+                    self.assertEqual((p.returncode, p.stdout), (0, expected.encode()))
+
     def test_invocation_argv_stdin_flag_and_option_terminator(self):
         src = 'case $- in *s*) printf "s ";; esac; printf "[%s]" "$0" "$@"'
         for sh in self.shells_for(5):

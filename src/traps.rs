@@ -764,10 +764,11 @@ impl Traps {
     pub(crate) fn can_replace_shell(&self) -> bool {
         !self.interactive_hup
             && !self.in_action()
-            && self.entries.ordered.iter().all(|(sig, entry)| {
-                let _ = sig;
-                entry.command.is_empty()
-            })
+            && self
+                .entries
+                .ordered
+                .iter()
+                .all(|(_, entry)| entry.command.is_empty())
     }
 
     pub fn active(&self) -> bool {
@@ -1515,7 +1516,10 @@ pub(crate) fn exit_action(session: &mut Session, code: u8) -> u8 {
     if session.traps.entries.remove(0).is_some() {
         let _ = session.traps.watch_exit(false);
     }
-    if let Flow::Exit(n) = outcome { n } else { code }
+    match outcome {
+        Flow::Exit(n) | Flow::Return(n) => n,
+        _ => code,
+    }
 }
 
 pub fn finish(session: &mut Session, code: u8) -> u8 {

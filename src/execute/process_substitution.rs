@@ -267,7 +267,7 @@ pub(crate) fn launch(
     } else {
         keep
     };
-    session.jobs.refresh_snapshot();
+    session.jobs.poll_changes(&mut session.traps);
     let pid = session
         .fork_shell()
         .map_err(|_| "cannot fork process substitution")?;

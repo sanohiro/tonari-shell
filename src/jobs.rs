@@ -256,6 +256,7 @@ enum State {
 #[derive(Clone)]
 struct Process {
     pid: pid_t,
+    wait_consumed: bool,
     signal: Option<i32>,
     state: State,
 }
@@ -545,6 +546,7 @@ fn script_job_compaction_preserves_live_jobs_and_recent_wait_statuses() {
             completed_at: None,
             group: None,
             children: vec![Process {
+                wait_consumed: false,
                 pid,
                 signal: None,
                 state,
@@ -771,11 +773,13 @@ impl Jobs {
             .into_iter()
             .map(|s| match s {
                 Ok(pid) => Process {
+                    wait_consumed: false,
                     signal: None,
                     pid,
                     state: State::Running,
                 },
                 Err(code) => Process {
+                    wait_consumed: false,
                     signal: None,
                     pid: 0,
                     state: State::Done(code),
@@ -921,11 +925,22 @@ impl Jobs {
     }
 
     fn save_status(finished: &mut std::collections::VecDeque<(pid_t, u8)>, job: &Job) {
-        if let Some(pid) = job.last_pid() {
+        let last = job.last_pid();
+        for process in &job.children {
+            if process.pid <= 0 || process.wait_consumed {
+                continue;
+            }
+            let status = if Some(process.pid) == last {
+                job.status()
+            } else if let State::Done(code) = process.state {
+                code
+            } else {
+                continue;
+            };
             if finished.len() == MAX_FINISHED_STATUSES {
                 finished.pop_front();
             }
-            finished.push_back((pid, job.status()));
+            finished.push_back((process.pid, status));
         }
     }
 
@@ -1060,7 +1075,7 @@ impl Jobs {
 
     pub(crate) fn has_live_pid(&self, pid: pid_t) -> bool {
         self.detached.contains(&pid)
-            || self.table.iter().any(|job| {
+            || self.table.iter().chain(&self.inherited).any(|job| {
                 job.children
                     .iter()
                     .any(|child| child.pid == pid && !matches!(child.state, State::Done(_)))

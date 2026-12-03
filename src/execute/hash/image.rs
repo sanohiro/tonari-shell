@@ -9,7 +9,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 
-const MARK: &CStr = c"tonari:script-image:1";
+const MARK: &CStr = c"\xfftonari-script-image";
 fn invalid() -> io::Error {
     io::Error::from(io::ErrorKind::InvalidData)
 }
@@ -27,7 +27,10 @@ pub(crate) fn launch<T>(
     if depth == 0 && session.hashes.entries.is_empty() {
         return run(args);
     }
-    let mut fields = vec![CString::new(depth.to_string())?];
+    let mut fields = vec![
+        CString::new(depth.to_string())?,
+        CString::new(session.hashes.entries.len().to_string())?,
+    ];
     for (name, entry) in &session.hashes.entries {
         fields.push(CString::new(name.as_bytes())?);
         fields.push(CString::new(entry.path.as_os_str().as_bytes())?);
@@ -53,7 +56,6 @@ pub(crate) fn launch<T>(
             }
         }
     }
-    fields.push(c"".into());
     let mut argv = vec![MARK.as_ptr(), c"a".as_ptr()];
     argv.extend(fields.iter().map(|s| s.as_ptr()));
     argv.extend_from_slice(args);
@@ -120,12 +122,10 @@ fn number<T: std::str::FromStr>(text: OsString) -> io::Result<T> {
 fn decode(args: &mut impl Iterator<Item = OsString>) -> io::Result<(Table, u32)> {
     let mut next = || args.next().ok_or_else(invalid);
     let depth = number(next()?)?;
+    let entries: usize = number(next()?)?;
     let mut table = Table::default();
-    loop {
+    for _ in 0..entries {
         let name = next()?;
-        if name.is_empty() {
-            break;
-        }
         let path = PathBuf::from(next()?);
         let hits = Cell::new(number(next()?)?);
         let explicit = match next()?.as_bytes() {

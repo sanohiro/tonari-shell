@@ -276,10 +276,11 @@ impl External {
             if process == ScriptProcess::Replace {
                 return None;
             }
-            unsafe {
-                libc::execve(shell.as_ptr(), args.as_ptr(), env);
-                libc::_exit(126);
-            }
+            let _ = super::hash::image::launch(session, session.subshell_depth, args, |argv| {
+                unsafe { libc::execve(shell.as_ptr(), argv.as_ptr(), env) };
+                Err::<(), _>(io::Error::last_os_error())
+            });
+            unsafe { libc::_exit(126) }
         }
         REENTERED.set(true);
         if clear {
@@ -312,7 +313,8 @@ impl External {
         );
         // A dedicated externals-only stage adds an implementation fork. The
         // script observes the caller's shell scope, as in ordinary ENOEXEC.
-        let stage = matches!(process, ScriptProcess::Orphaned { forked: true });
+        let stage = matches!(process, ScriptProcess::Orphaned { forked: true })
+            && self.environment != super::external::ChildEnvironment::AsyncCommand;
         let depth = session.subshell_depth.saturating_sub(u32::from(stage));
         let status = crate::invoke(&mut argv, Some((session.hashes.clone(), depth)));
         let _ = std::io::stdout().flush();

@@ -136,6 +136,9 @@ impl Error {
             }
             Recovery::ArithmeticWord => crate::input::discard_input(session, self.status),
             Recovery::Line | Recovery::Input => crate::Flow::Discard(self.status),
+            Recovery::Exit if session.traps.in_exit_action() && !session.interactive => {
+                crate::Flow::Unwind(self.status)
+            }
             Recovery::Exit if !session.interactive => crate::Flow::Exit(self.status),
             Recovery::Exit => crate::Flow::Discard(self.status),
             _ => crate::Flow::Continue(self.status),

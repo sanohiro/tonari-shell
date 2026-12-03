@@ -524,6 +524,40 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             .and_then(|_| crate::builtins::integer_in_range::<pid_t>(spec))
             .filter(|&pid| pid > 0);
         if let Some(i) = jobs.select(spec, number) {
+            if let Some(pid) = number.filter(|pid| jobs.table[i].last_pid() != Some(*pid)) {
+                let member_mask;
+                let mask = if let Some(mask) = &mask {
+                    mask
+                } else {
+                    let Ok(new_mask) = crate::traps::WaitMask::builtin_wait(&session.traps) else {
+                        return (1, None);
+                    };
+                    member_mask = new_mask;
+                    &member_mask
+                };
+                let index = jobs.table[i]
+                    .children
+                    .iter()
+                    .position(|p| p.pid == pid)
+                    .unwrap();
+                loop {
+                    jobs.poll();
+                    session.substitutions.reap_pending();
+                    if let Some(code) = mask.interrupt_status() {
+                        return (code, None);
+                    }
+                    let child = &mut jobs.table[i].children[index];
+                    match child.state {
+                        _ if child.wait_consumed => return (127, None),
+                        State::Done(code) => {
+                            child.wait_consumed = session.posix;
+                            return (code, Some(pid));
+                        }
+                        State::Stopped(code) if !force => return (code, Some(pid)),
+                        _ => mask.suspend(),
+                    }
+                }
+            }
             let job = &mut jobs.table[i];
             if job.stopped() && !force {
                 diagnostic!("warning: wait_for_job: job {} is stopped", job.id);
@@ -857,7 +891,13 @@ pub fn dispatch(words: &[String], session: &mut Session, last: u8) -> crate::Flo
         }
         return flow;
     }
-    crate::Flow::Continue(builtin(words, session))
+    let code = builtin(words, session);
+    // A completed kill builtin supplies its own status to EXIT cleanup.
+    if words[0] == "kill" && crate::traps::terminating_signal().is_some() {
+        crate::Flow::Exit(code)
+    } else {
+        crate::Flow::Continue(code)
+    }
 }
 
 pub fn builtin(words: &[String], session: &mut Session) -> u8 {

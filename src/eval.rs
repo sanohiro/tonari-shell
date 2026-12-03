@@ -131,7 +131,9 @@ fn run_statements<'a>(
             return Flow::Unwind(code);
         }
         match flow {
-            Flow::CompoundRedirect(code) => status = code,
+            Flow::CompoundRedirect(code) => {
+                status = if negated { u8::from(code == 0) } else { code }
+            }
             Flow::Discard(code)
                 if session.exit_on_error() && !tested && session.tested_depth == 0 =>
             {
