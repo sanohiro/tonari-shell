@@ -246,13 +246,14 @@ pub(crate) fn expanded_keys(
     syntax: &str,
     vars: &mut dyn Variables,
 ) -> Evaluation<i64> {
-    if vars.session().shopt.compat <= 51
-        && !vars.session().shopt.array_expand_once
-        && syntax.contains('[')
-    {
+    if vars.session().shopt.compat <= 51 && syntax.contains('[') && source != syntax {
         let mut parser = Parser::new(source);
         parser.expanded = source.contains('$');
-        parser.keys = KeyMode::LegacyExpanded;
+        parser.keys = if vars.session().shopt.array_expand_once {
+            KeyMode::Prepared
+        } else {
+            KeyMode::LegacyExpanded
+        };
         parser.evaluate(vars, 0)
     } else {
         with_variables(source, vars)
@@ -652,6 +653,7 @@ enum KeyMode {
     Data,
     Literal,
     LegacyExpanded,
+    Prepared,
 }
 
 struct Parser<'a> {
@@ -901,7 +903,7 @@ fn element_name<'a>(
     if variables.is_associative(base) {
         let key = match keys {
             KeyMode::Literal => index.to_owned(),
-            KeyMode::Data => data_key_at(index, variables, depth + 1)?,
+            KeyMode::Data | KeyMode::Prepared => data_key_at(index, variables, depth + 1)?,
             KeyMode::LegacyExpanded => {
                 let spelling = data_key_at(index, variables, depth + 1)?;
                 if data::plain_key(&spelling) {
@@ -919,21 +921,22 @@ fn element_name<'a>(
             .bad_read_subscript(format_args!("{base}[{index}]"));
         return Ok(Target::Unavailable);
     }
-    let result = if matches!(keys, KeyMode::LegacyExpanded) && index.contains('[') {
-        check_depth(depth + 1)?;
-        let mut nested = Parser::new(numeric_subscript(index));
-        nested.keys = keys;
-        nested.expanded = expanded;
-        nested.evaluate(variables, depth + 1)
-    } else if expanded {
-        if index.contains('$') {
-            Err("invalid arithmetic token".into())
+    let result =
+        if matches!(keys, KeyMode::LegacyExpanded | KeyMode::Prepared) && index.contains('[') {
+            check_depth(depth + 1)?;
+            let mut nested = Parser::new(numeric_subscript(index));
+            nested.keys = keys;
+            nested.expanded = expanded;
+            nested.evaluate(variables, depth + 1)
+        } else if expanded {
+            if index.contains('$') {
+                Err("invalid arithmetic token".into())
+            } else {
+                calculate(numeric_subscript(index), variables, depth + 1)
+            }
         } else {
-            calculate(numeric_subscript(index), variables, depth + 1)
-        }
-    } else {
-        data_index_at(numeric_subscript(index), variables, depth + 1)
-    };
+            data_index_at(numeric_subscript(index), variables, depth + 1)
+        };
     result
         .map(|n| Target::Indexed(base, n))
         .map_err(|e| match e {

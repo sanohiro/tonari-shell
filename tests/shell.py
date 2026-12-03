@@ -65,6 +65,12 @@ printf '%s/%s/%s\n' "$((a['word']))" "$((i[a['word']]))" "$((i[a[word]]))"
 (( 1 || ++a['$missing'] )); echo "$?"
 (( 0 ? a['$missing'] : 8 )); echo "$?" """, 0, b"1/44/44\n0\n0\n", minimum=5)
 
+    def test_nested_legacy_once_key_uses_same_cell_as_direct_read(self):
+        result = self.command(TONARI, r"""BASH_COMPAT=5.1; shopt -s assoc_expand_once; declare -A a
+a[word]=1; a["'word'"]=2; i=(33 44 55)
+echo "$((a['word']))/$((i[a['word']]))/$((i[a[word]]))" """)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"2/55/44\n", b""))
+
     def test_legacy_arithmetic_authored_parameter_error_precedes_short_circuit(self):
         script = """BASH_COMPAT=5.1; declare -A a; echo $(( 1 || a['${missing?missing}'] ))"""
         for shell in self.shells_for(5):
