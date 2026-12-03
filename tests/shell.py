@@ -2681,6 +2681,19 @@ IFS=': '; set -- 'a:b' 'a b'; show ${v:-${@:1:2}}'''
         self.compare(source, 0, b"0\n1<>\n1<>\n1<>\n1<a:b c d>\n1<a:b c d>\n"
                      b"2<a:b><c d>\n1<pa:b c ds>\n1<xy>\n2<x><y>\n2<p><x>\n4<a><b><a><b>\n", minimum=5)
 
+    def test_positional_lists_precede_current_shell_argument_changes(self):
+        source = r'''show() { printf '%s' "$#"; for x; do printf '<%s>' "$x"; done; echo; }
+unset v u
+set -- ''; show "${v:-$@}"${ set --; }; show "$@"
+set -- a b; show "${v:-${u:-$@}}"${ set -- x y; }; show "$@"
+set -- a b; show "${v:-p$@s}"${ set --; }
+set -- a b; show "$@"${ set --; }; show "$@"'''
+        expected = b"1<>\n0\n2<a><b>\n2<x><y>\n2<pa><bs>\n2<a><b>\n0\n"
+        for shell in ([BASH, TONARI] if bash_version() >= (5, 3) else [TONARI]):
+            for options in ("", "set -o posix\n"):
+                p = self.command(shell, options + source)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))
+
     def test_case_pattern_uses_first_field_after_resolving_the_whole_word(self):
         self.compare(r'''set -- 'a*' bb; a=("$@"); unset later
 case 'a*' in "$@"${later:=ok}) echo "pos:$later";; esac

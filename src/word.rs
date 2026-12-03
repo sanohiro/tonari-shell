@@ -671,6 +671,20 @@ impl Word {
                     }
                 }
             }
+            // Later parts can run a current-shell substitution that changes
+            // the positional arguments. Preserve the list visible here.
+            if (mixed || alternative_rhs)
+                && let Part::Parameter { name, quoted } = part
+                && (name == "@" || name == "*" && !*quoted)
+            {
+                *part = Part::Elements {
+                    values: env.session.positional.as_slice().to_vec(),
+                    at: name == "@",
+                    quoted: *quoted,
+                }
+                .snapshot_staged_join(env);
+                continue;
+            }
             if let Part::Parameter { name, quoted } = part
                 && let Some((base, at, keys)) = array_elements_name(name)
                 && !env.shadows(base)
@@ -1694,14 +1708,16 @@ fn resolved_operand(
     env: &mut crate::expansion::Expansion<'_>,
     joined_case_pattern: bool,
 ) -> Result<Part, crate::expansion::Error> {
-    // A selected "$@" already describes the whole argument list. Keep the
-    // ordinary representation and supply the outer quoted empty field here.
+    // Snapshot the fields before any later part can run `set --`. The
+    // selected outer quote supplies one empty field for an absent list.
     if outer_quoted && !joined_case_pattern && word.single_parameter() == Some("@") {
-        return Ok(if env.session.positional.as_slice().is_empty() {
+        let values = env.session.positional.as_slice();
+        return Ok(if values.is_empty() {
             Part::Text(String::new())
         } else {
-            Part::Parameter {
-                name: "@".into(),
+            Part::Elements {
+                values: values.to_vec(),
+                at: true,
                 quoted: true,
             }
         });
