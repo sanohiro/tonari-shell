@@ -11,7 +11,9 @@ pub(crate) use wait_mask::{SignalMask, WaitMask, wait_readable};
 use crate::{Flow, Session};
 use std::cell::Cell;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed,
+};
 
 static TERMINATING: AtomicI32 = AtomicI32::new(0);
 extern "C" fn terminate(sig: i32) {
@@ -322,13 +324,11 @@ impl StreamChildWake {
     // Join before running any shell code or changing a signal disposition.
     pub(crate) fn blocking_open<T>(&self, before: usize, open: impl FnOnce() -> T) -> T {
         let thread = unsafe { libc::pthread_self() } as usize;
+        let done = crate::thread_completion::Completion::default();
         std::thread::scope(|scope| {
-            let (done, finished) = std::sync::mpsc::channel::<()>();
-            let relay = std::thread::Builder::new().spawn_scoped(scope, move || {
-                use std::sync::mpsc::RecvTimeoutError;
-                while let Err(RecvTimeoutError::Timeout) =
-                    finished.recv_timeout(std::time::Duration::from_millis(40))
-                {
+            let opened = done.on_drop();
+            let relay = std::thread::Builder::new().spawn_scoped(scope, || {
+                while !done.wait(1, std::time::Duration::from_millis(40)) {
                     if CHILD_GENERATION.load(Relaxed) != before {
                         unsafe {
                             libc::pthread_kill(thread as libc::pthread_t, libc::SIGCHLD);
@@ -337,7 +337,7 @@ impl StreamChildWake {
                 }
             });
             let result = open();
-            drop(done);
+            drop(opened);
             if let Ok(relay) = relay {
                 let _ = relay.join();
             }
@@ -418,15 +418,64 @@ extern "C" fn note_child(_: i32) {
     job_changed();
 }
 
-static WATCH_CHILDREN: AtomicBool = AtomicBool::new(false);
+const CHILD_TRAP_OFF: u8 = 0;
+const CHILD_TRAP_ARMED: u8 = 1;
+const CHILD_TRAP_RUNNING: u8 = 2;
+static CHILD_TRAP: AtomicU8 = AtomicU8::new(CHILD_TRAP_OFF);
 static CHILD_EVENTS: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    // Only the interpreter touches this set, never the signal handler.
+    static ACTION_CHILDREN: std::cell::RefCell<foldhash::HashSet<libc::pid_t>> = Default::default();
+}
+
+pub(crate) fn note_action_children(pids: impl Iterator<Item = libc::pid_t>) {
+    if CHILD_TRAP.load(Relaxed) == CHILD_TRAP_RUNNING {
+        ACTION_CHILDREN.with_borrow_mut(|children| children.extend(pids));
+    }
+}
 
 pub(crate) fn waitpid(pid: libc::pid_t, status: &mut i32, flags: i32) -> libc::pid_t {
-    let got = unsafe { libc::waitpid(pid, status, flags) };
-    if got > 0 && WATCH_CHILDREN.load(Relaxed) && CHILD_EVENTS.fetch_add(1, Relaxed) == 0 {
-        record(libc::SIGCHLD);
+    ChildWatch::Direct.waitpid(pid, status, flags)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ChildWatch {
+    Direct,
+    Background,
+    ExceptJob(u32),
+    ExceptPid(libc::pid_t),
+    // A bare wait selects all active jobs and at most the last substitution.
+    BareWait(Option<libc::pid_t>),
+}
+
+impl ChildWatch {
+    pub(crate) fn waitpid(self, pid: libc::pid_t, status: &mut i32, flags: i32) -> libc::pid_t {
+        let got = unsafe { libc::waitpid(pid, status, flags) };
+        if got > 0 {
+            let notify = match CHILD_TRAP.load(Relaxed) {
+                CHILD_TRAP_ARMED => true,
+                CHILD_TRAP_RUNNING => ACTION_CHILDREN.with_borrow_mut(|children| {
+                    let owned = if libc::WIFEXITED(*status) || libc::WIFSIGNALED(*status) {
+                        children.remove(&got)
+                    } else {
+                        children.contains(&got)
+                    };
+                    let passive = match self {
+                        Self::Direct => false,
+                        Self::ExceptPid(target) => got != target,
+                        Self::BareWait(last) => Some(got) != last,
+                        Self::Background | Self::ExceptJob(_) => true,
+                    };
+                    passive && !owned
+                }),
+                _ => false,
+            };
+            if notify && CHILD_EVENTS.fetch_add(1, Relaxed) == 0 {
+                record(libc::SIGCHLD);
+            }
+        }
+        got
     }
-    got
 }
 
 #[derive(Clone, Copy)]
@@ -462,17 +511,23 @@ impl ChildEvent {
 
 /// Retry interrupted waits while accounting for trapped SIGCHLD.
 pub(crate) fn child_event(pid: libc::pid_t, flags: i32) -> io::Result<Option<ChildEvent>> {
-    let mut status = 0;
-    loop {
-        match waitpid(pid, &mut status, flags) {
-            0 => return Ok(None),
-            -1 => {
-                let err = io::Error::last_os_error();
-                if err.kind() != io::ErrorKind::Interrupted {
-                    return Err(err);
+    ChildWatch::Direct.event(pid, flags)
+}
+
+impl ChildWatch {
+    pub(crate) fn event(self, pid: libc::pid_t, flags: i32) -> io::Result<Option<ChildEvent>> {
+        let mut status = 0;
+        loop {
+            match self.waitpid(pid, &mut status, flags) {
+                0 => return Ok(None),
+                -1 => {
+                    let err = io::Error::last_os_error();
+                    if err.kind() != io::ErrorKind::Interrupted {
+                        return Err(err);
+                    }
                 }
+                _ => return Ok(Some(ChildEvent::decode(status))),
             }
-            _ => return Ok(Some(ChildEvent::decode(status))),
         }
     }
 }
@@ -984,7 +1039,7 @@ impl Traps {
                 CHILD_EVENTS.store(0, Relaxed);
             }
             // Explicit reinstallation opts subsequent child events into the next batch.
-            WATCH_CHILDREN.store(watch, Relaxed);
+            CHILD_TRAP.store(u8::from(watch), Relaxed);
         }
         if command == "-" {
             self.entries.remove(sig);
@@ -1084,7 +1139,7 @@ impl Traps {
         self.running = 0;
         PENDING.store(0, Relaxed);
         TERMINATING.store(0, Relaxed);
-        WATCH_CHILDREN.store(false, Relaxed);
+        CHILD_TRAP.store(CHILD_TRAP_OFF, Relaxed);
         CHILD_EVENTS.store(0, Relaxed);
         if self.interactive_handlers {
             self.interactive_handlers = false;
@@ -1447,7 +1502,8 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
                 }
                 // Children synchronously reaped by the action must not
                 // recursively trigger the same action.
-                WATCH_CHILDREN.store(false, Relaxed);
+                ACTION_CHILDREN.with_borrow_mut(|children| children.clear());
+                CHILD_TRAP.store(CHILD_TRAP_RUNNING, Relaxed);
                 n
             } else {
                 1
@@ -1475,7 +1531,8 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
             session.pipe_status = previous;
             session.traps.running = previous_running;
             if sig == libc::SIGCHLD {
-                WATCH_CHILDREN.store(session.traps.catches(sig), Relaxed);
+                CHILD_TRAP.store(u8::from(session.traps.catches(sig)), Relaxed);
+                ACTION_CHILDREN.with_borrow_mut(|children| children.clear());
             }
             if !matches!(flow, Flow::Continue(_)) {
                 return flow;

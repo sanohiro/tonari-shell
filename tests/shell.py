@@ -1183,6 +1183,7 @@ history | /usr/bin/grep keep-this-entry"""
     def test_post64_job_process_labels(self):
         import re
         os.mkfifo(self.cwd / 'gate')
+        os.mkfifo(self.cwd / 'cat-gate')
         command = "/bin/sh -c 'read x <gate'"
         cases = [
             (" 'left | literal'|cat", [" 'left | literal'", "cat &"]),
@@ -1197,7 +1198,14 @@ history | /usr/bin/grep keep-this-entry"""
         for shell in self.shells_for(5):
             for suffix, stages in cases:
                 with self.subTest(shell=shell, suffix=suffix):
-                    script = command + suffix + ' & p=$!; jobs -l; echo go >gate; wait "$p"; echo wait:$?'
+                    setup = release_cat = ""
+                    if suffix == " &> log|cat":
+                        # This redirect disconnects the pipe. Keep the second
+                        # member alive until jobs has printed both labels.
+                        setup = "cat() { IFS= read -r token <cat-gate; command cat; }; "
+                        release_cat = "echo go >cat-gate; "
+                    script = (setup + command + suffix + ' & p=$!; jobs -l; ' + release_cat
+                              + 'echo go >gate; wait "$p"; echo wait:$?')
                     result = self.command(shell, script)
                     lines = result.stdout.decode().splitlines()
                     self.assertEqual((result.returncode, result.stderr), (0, b''))
@@ -7375,6 +7383,59 @@ f(){ local v=local; kill -s "$1" "$BASHPID"; echo bad; }; f "$1"; echo bad"""
                     p = self.command(shell, script, "sh", sig.name[3:])
                     self.assertEqual((p.returncode, p.stdout, p.stderr), (-sig, b"cleanup:local\n", b""))
         self.compare("trap 'exit 17' EXIT; f(){ exit 3; }; f", 17)
+
+    def test_chld_keeps_passively_reaped_siblings(self):
+        os.mkfifo(self.cwd / 'gate')
+        for launch in ('(IFS= read -r x <gate; exit 19) &', ': <(IFS= read -r x <gate; exit 19);'):
+            with self.subTest(launch=launch):
+                # The sibling becomes waitable only after the first callback
+                # starts. Its saved status must outlive passive collection.
+                source = launch + r''' p=$!
+n=0
+trap 'if (( ++n == 1 )); then printf "go\n" >gate; while kill -0 "$p" 2>/dev/null; do :; done; /usr/bin/true; fi' CHLD
+/usr/bin/true
+wait "$p"; printf '%s/%s\n' "$n" "$?"'''
+                result = self.command(TONARI, source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"2/19\n", b""))
+
+    def test_chld_wait_collects_unrelated_siblings(self):
+        os.mkfifo(self.cwd / "gate")
+        os.mkfifo(self.cwd / "member")
+        targets = (("({body}) & q=$!;", ""), (": <({body}); q=$!;", ""),
+                   ('(echo "$BASHPID" >member; {body}) | /bin/cat & last=$!; read -r q <member;',
+                    'wait "$last";'))
+        for sibling in ("(read -r x <gate; exit 19) &", ": <(read -r x <gate; exit 19);"):
+            for target, finish in targets:
+                with self.subTest(sibling=sibling, target=target):
+                    # The handler's child cannot exit until the shell reaps
+                    # the independent sibling while waiting for this child.
+                    body = '/bin/sleep .03; echo go >gate; while kill -0 "$p" 2>/dev/null; do :; done; exit 27'
+                    source = (sibling + ' p=$!; n=0; h(){ if ((++n == 1)); then '
+                              + target.format(body=body) + ' wait "$q"; own=$?; ' + finish + ' fi; }; '
+                              + 'trap h CHLD; /usr/bin/true; wait "$p"; echo "$n/$own/$?"')
+                    result = self.command(TONARI, source)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"2/27/19\n", b""))
+
+    def test_chld_bare_wait_selects_jobs_and_last_substitution(self):
+        os.mkfifo(self.cwd / "gate")
+        for sibling, check, expected in ((": <(read -r x <gate; exit 19); p=$!;", "wait", b"2/0/19"),
+                                  ("(read -r x <gate; exit 19) & p=$!; disown;", "kill -0", b"2/0/1"),
+                                  ("(read -r x <gate; exit 19) & p=$!;", "wait", b"1/0/19")):
+            for target in ("({body}) &", ": <({body});"):
+                with self.subTest(sibling=sibling, target=target):
+                    body = '/bin/sleep .03; echo go >gate; while kill -0 "$p" 2>/dev/null; do :; done; exit 27'
+                    source = (sibling + ' n=0; h(){ if ((++n == 1)); then ' + target.format(body=body)
+                              + ' wait; own=$?; fi; }; trap h CHLD; /usr/bin/true; '
+                              + check + ' "$p" 2>/dev/null; printf "%s/%s/%s" "$n" "$own" "$?"')
+                    result = self.command(TONARI, source)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
+    def test_chld_ignores_children_started_by_its_own_action(self):
+        for action in ("/bin/cat <(printf x) >/dev/null",
+                       "(exit 0) & p=$!; while kill -0 \"$p\" 2>/dev/null; do :; done; wait \"$p\""):
+            with self.subTest(action=action):
+                source = "n=0; h(){ if ((++n < 4)); then " + action + "; fi; }; trap h CHLD; /usr/bin/true; echo $n"
+                self.compare(source, 0, b"1\n", minimum=5)
 
     def test_chld_action_drains_the_reaped_pipeline(self):
         self.compare("""trap 'echo "$?:${PIPESTATUS[*]}"; trap - CHLD; false' CHLD

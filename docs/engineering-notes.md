@@ -1,5 +1,43 @@
 # Engineering notes / 開発知見
 
+## 2026-12-04 · Child ownership during CHLD / CHLD 実行中の子の所有者
+
+Shell statement boundaries can reap jobs while a trap runs. Suppressing every reaped status during a CHLD action drops unrelated completions. Counting every passive reap can make a handler that runs `/bin/cat <(printf x)` invoke itself indefinitely. Track children that enter the background-job or process-substitution tables during the action, including stages retained after a partial launch. Only a successful wait status can generate a notification. The regression checks the number of callbacks and the status from a later explicit wait. When testing `jobs -l`, hold every pipeline stage whose state the assertion reads. An `&> log` redirect can let the last reader see EOF while the first command is still waiting. [Witnesses](compatibility.md#child-notifications-022) · [Native measurements](benchmarks.md#release-child-notifications)
+
+トラップ中でも文の境界で子を回収する。すべての通知を抑えると独立した子の終了を落とし、すべてを数えるとトラップ自身が作ったプロセス置換で同じ処理を繰り返す。ジョブ・プロセス置換の登録時に所有者を区別し、後続の `wait` で得られる終了値も試験する。`jobs -l` はパイプの各段の状態を見るので、リダイレクトでパイプが外れる試験では下流の読み手も表示完了まで FIFO で待たせる。[検証方法](benchmarks.md#release-child-notifications)
+
+A wait can collect children outside its operand set to avoid leaving zombies. Use the selected job, pipeline member or substitution when deciding which callbacks a handler consumes. A bare wait selects the active jobs and the last substitution if it is still `$!`. Older substitutions and disowned children can complete during that wait. The two wait regressions use a FIFO and check callback counts and the resulting status.
+
+待機中には、対象外の子もゾンビを残さないために回収する。通知の扱いは、指定したジョブ・パイプラインの段・プロセス置換で決まる。引数なしの `wait` の対象はジョブと、最後の `$!` に該当するプロセス置換。古い置換や `disown` した子がその間に終了する場合も、FIFO で順序を固定して通知回数を確かめられる。
+
+## 2026-12-04 · Sharing background completion notifications / バックグラウンド処理の完了通知
+
+Editor filesystem probes, multi-directory Tab and the FIFO child-signal relay each have one waiter. Only the completion count and the wakeup need a shared implementation. Keep the editor result in its original type, publish it before signalling, and count directory workers that actually started. The keyboard must remain responsive while a provider is blocked, and a subsequent fork must wait for that same provider to finish. A child exiting just before FIFO open tests the separate need to wake the opening thread. The linked channel specializations disappeared on the M1. [Sizes, PTY and FIFO measurements](benchmarks.md#worker-distribution-size)
+
+エディタのファイル照会、複数ディレクトリの Tab 補完、FIFO を開くスレッドへの子終了通知は、いずれも待ち手が一つ。完了件数と通知を共有し、照会結果は元の型のまま公開してから通知する。スレッドを一部しか作れなかった場合は、実際に起動した数だけ待つ。照会を故意に遅らせて打鍵と次の fork を別々に観測し、FIFO では open 直前に子を終了させて通知先を確かめた。[サイズと応答時間](benchmarks.md#worker-distribution-size)
+
+For size investigations, give Qwen the current release map, the public operation and a question about what would disprove the proposal. In this round OpenCode's local Qwen 3.6 35B suggested measuring queue payload bytes, joining on the editing path and sending a byte through the FIFO. Payload bytes measure runtime storage. Joining on a key can stall editing, and writing to the FIFO changes shell-visible data. Codex used executable bytes, the next visible key and the child status as acceptance checks. On the preceding size branch, symbols named for the standard slice sorter already occupied only 5,764 bytes. Refresh the baseline before adding estimates for individual symbols. [Controlled builds](benchmarks.md#worker-distribution-size)
+
+今回の OpenCode 上の Qwen 3.6 35B は、キュー内容のバイト数、編集時の join、FIFO に1バイト書く方法を提案した。キュー内容は実行時メモリの指標で、編集時の join は入力を遅らせ、FIFO への書き込みはコマンドに見えるデータを変える。サイズ調査を頼む際は、対象版のリンカマップと実際の操作を渡し、提案が誤りなら何を観測できるかを聞く。今回の採否には配布ファイル、次の打鍵が見えるまでの時間、子の終了状態を用いた。[比較記録](benchmarks.md#worker-distribution-size)
+
+## 2026-12-03 · Size tuning after v0.2.1 / v0.2.1 以降のサイズ調整
+
+Changing the compiled standard library also changes which instrumented functions match a saved Rust profile. Train each library configuration before accepting or rejecting a speed result. On M1, compact sorting lowered the linked sorting code, but a single 4,096-name locale expansion and the second Tab on a shuffled 10,000-word definition became slower. Merging runs already ordered by the real macOS comparator and ordering reused completion words by byte prefixes recovered those paths. The indexed lookup still compares entire words within prefix collisions and the explicit word-list order is observable on Enter. [Builds, controls and reproductions](benchmarks.md#v021-compact-distribution)
+
+標準ライブラリの構成を変えると、保存した Rust のプロファイルで対応づけられる関数も変わる。採否を決める前に構成ごとに学習し直す。M1 では小型の整列で機械語が減った一方、4,096 件のロケール順展開と、順番を混ぜた 1 万語の補完定義を索引化する 2 回目の Tab が遅くなった。macOS の比較関数で既に整列している区間をマージし、再利用する補完語はバイト接頭辞で並べると、この遅延を取り戻せた。同じ接頭辞を持つ語は全文で比較し、明示した候補順と Enter で渡る引数も検証した。[実測と再現方法](benchmarks.md#v021-compact-distribution)
+
+Reviewing the compact library also identified uses outside pathname expansion. Count UTF-8 leading bytes a machine word at a time for `${#value}`. Measure the first visible Tab and the first search that builds the persistent word index separately. A broad literal definition may repeat the same sixteen words thousands of times. Detect ascending and descending order while collecting candidates. Remove adjacent duplicates on the ordered path, sort distinct borrowed candidates on the mixed path and store one offset pair per distinct word. With 16,384 sorted entries and sixteen distinct names, the boxed index holds 256 B on a 64-bit host. For macOS collation, the length of the ordered runs determines whether merging is worthwhile; an absolute cap missed the many runs in the system manual directories. [Review and native comparisons](benchmarks.md#v021-compact-distribution)
+
+小型の標準ライブラリに替えると、パス名展開以外にも影響が及ぶ。`${#value}` は UTF-8 の先頭バイトをマシンワード単位で数える。補完では、初めて候補が見える Tab と、永続索引を作る Tab を別々に測る。16 語を数千回繰り返す定義では、読み取りと同時に昇順・降順を判定する。整列済みなら隣接する重複を除き、順序が混在する場合は異なる語だけを整列する。64 ビット環境で 16,384 件に異なる語が 16 個あれば、索引は 256 バイトで済む。macOS のマニュアルディレクトリには整列済み区間が多数あり、その長さでマージの採否を決めると速度が戻った。[独立レビューと実測](benchmarks.md#v021-compact-distribution)
+
+The persistent completion index is eligible only under default IFS. Calling the whitespace iterator directly bypasses the general prefix filter and iterator selection. The generic amd64 10,000-word sorted indexing median returned to the release value of 0.258 ms. Keep the live-IFS path for first-use completion. [Final native results](benchmarks.md#v021-compact-distribution)
+
+永続補完索引は既定の `IFS` でのみ作る。この入口から専用の区切り処理を呼ぶことで、一般の接頭辞フィルターと区切り処理の切り替えを省いた。整列済み 1 万語の索引作成は amd64 で公開版相当と同じ中央値 0.258 ms。初回表示では現在の `IFS` を参照する。[最終実測](benchmarks.md#v021-compact-distribution)
+
+Qwen 3.6 35B via OpenCode was asked first for size hypotheses, then shown symbol names and byte counts, and finally asked about the locale tables. It pointed to duplicated sort specializations. A map entry for a Rust comparator does not establish an indirect call; check the caller and generated code. Its suggestion to mark symbols `#[used]` would retain them. Variable-length offsets would change lookup cost. Direct list and text ranges removed indirection while preserving every bundled locale field. A separate build-only experiment prioritized the longest overlaps globally and saved just 928 B of text pool for additional generator complexity. [Measurements](benchmarks.md#v021-compact-distribution)
+
+OpenCode の Qwen 3.6 35B にはまず仮説を頼み、その後に実際の関数名とバイト数、最後にロケール表の構造を渡した。整列コードの重複に目を向ける用途で役立った。比較関数のシンボル名だけで間接呼び出しとは判断できず、呼び出し元と生成コードの確認が要る。提案にあった `#[used]` はシンボルを保持し、可変長オフセットは検索コストを変える。文字列とリストの開始位置・長さを直接持たせる方式は、全ロケールの内容を保ったまま参照を減らせた。別案で重なりの長い順に文字列をつなぐと、生成処理を増やして縮んだ文字列領域は 928 B だった。[計測記録](benchmarks.md#v021-compact-distribution)
+
 ## 2026-12-03 · Testing published guarantees before release / 公開済みの仕様をリリース前に検証する
 
 The older source review checks independent Tonari guarantees as well as direct GNU comparisons. It exposed three expectations that an audit against Bash alone had overwritten. Unquoted positional parameters in a default operand keep their initial fields. A complete here-document delimiter takes precedence over text that looks like a closing parenthesis and quote. An incomplete prompt date escape remains literal. The same run exposed element removal from the live group list being lost when subsequent lookups fetched the OS list again. Run `python3 tests/compat/source_review.py /path/to/bash /path/to/tonari --runs 0` and the group, prompt and here-document tests in `tests/shell.py`. The wait test gates the slow child on the fast child's CHLD trap so their order cannot invert under CI load. [Measured release controls](benchmarks.md#release-contract-controls)

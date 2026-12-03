@@ -409,14 +409,15 @@ fn wait_job(
     mask: Option<&crate::traps::WaitMask>,
     force: bool,
     siblings: bool,
+    watch: crate::traps::ChildWatch,
 ) -> std::io::Result<Option<u8>> {
     if let Some(mask) = mask.filter(|_| siblings) {
         loop {
             if let Some(code) = mask.interrupt_status() {
                 return Ok(Some(code));
             }
-            jobs.poll();
-            substitutions.reap_pending();
+            jobs.poll_with_watch(watch);
+            substitutions.reap_with_watch(watch);
             if let Some(code) = mask.interrupt_status() {
                 return Ok(Some(code));
             }
@@ -446,7 +447,8 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
     };
     let jobs = &mut session.jobs;
     if ids.is_empty() {
-        jobs.poll();
+        let watch = crate::traps::ChildWatch::BareWait(session.last_background);
+        jobs.poll_with_watch(watch);
         // A noninteractive Bash reader keeps the last asynchronous PID if it
         // had already completed before wait began. Earlier statuses expire.
         let completed = session.last_background.and_then(|pid| {
@@ -474,6 +476,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 mask.as_ref(),
                 force,
                 siblings,
+                watch,
             );
             let job = &jobs.table[i];
             match waited {
@@ -541,8 +544,9 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                     .position(|p| p.pid == pid)
                     .unwrap();
                 loop {
-                    jobs.poll();
-                    session.substitutions.reap_pending();
+                    let watch = crate::traps::ChildWatch::ExceptPid(pid);
+                    jobs.poll_with_watch(watch);
+                    session.substitutions.reap_with_watch(watch);
                     if let Some(code) = mask.interrupt_status() {
                         return (code, None);
                     }
@@ -569,6 +573,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             if job.stopped() && !force {
                 diagnostic!("warning: wait_for_job: job {} is stopped", job.id);
             }
+            let watch = crate::traps::ChildWatch::ExceptJob(job.id);
             let waited = wait_job(
                 jobs,
                 i,
@@ -576,6 +581,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 mask.as_ref(),
                 force,
                 siblings,
+                watch,
             );
             let job = &jobs.table[i];
             result = match waited {

@@ -168,7 +168,7 @@ pub(crate) struct WordList {
     source: String,
     literal: bool,
     queried: std::cell::Cell<bool>,
-    offsets: std::cell::OnceCell<Vec<(usize, usize)>>,
+    offsets: std::cell::OnceCell<Box<[(usize, usize)]>>,
 }
 
 impl PartialEq for WordList {
@@ -214,7 +214,7 @@ impl WordList {
         prefix: &str,
         ifs: &str,
         keep_order: bool,
-        waiting: &impl Fn() -> bool,
+        waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
         // A single field can exceed the entire interactive budget before the
         // iterator yields it. Explicit Tab can still handle arbitrary lists.
@@ -283,6 +283,51 @@ impl WordList {
         })
     }
 
+    pub(crate) fn sorted_matches<'a>(&'a self, prefix: &'a str, ifs: &'a str) -> Vec<&'a str> {
+        Self::sort_words(self.literal_matches(prefix, ifs))
+    }
+
+    fn sort_words<'a>(mut matches: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+        let Some(mut previous) = matches.next() else {
+            return Vec::new();
+        };
+        let mut words = vec![previous];
+        let mut ascending = true;
+        let mut descending = true;
+        for word in matches {
+            if ascending || descending {
+                match previous.cmp(word) {
+                    std::cmp::Ordering::Equal => continue,
+                    std::cmp::Ordering::Greater => ascending = false,
+                    std::cmp::Ordering::Less => descending = false,
+                }
+                previous = word;
+            }
+            words.push(word);
+        }
+        if ascending {
+            return words;
+        }
+        if descending {
+            words.reverse();
+            return words;
+        }
+        Self::sort_distinct(words)
+    }
+
+    fn sort_distinct(mut words: Vec<&str>) -> Vec<&str> {
+        // A static definition may repeat the same few candidates thousands of times.
+        // Sort only the distinct borrowed words before allocating visible choices.
+        {
+            let mut seen =
+                foldhash::HashSet::with_capacity_and_hasher(words.len(), Default::default());
+            words.retain(|word| seen.insert(*word));
+        }
+        let mut indices: Vec<_> = (0..words.len()).collect();
+        crate::pattern::sort_bytes(&words, &mut indices);
+        indices.into_iter().map(|i| words[i]).collect()
+    }
+
     // Delay indexing until a large immutable list is reused. compgen still
     // traverses the original words in declaration order and observes live IFS.
     pub(crate) fn indexed(&self, prefix: &str, ifs: &str) -> Option<&[(usize, usize)]> {
@@ -294,25 +339,7 @@ impl WordList {
         }
         let index = self.offsets.get_or_init(|| {
             let base = self.source.as_ptr() as usize;
-            let mut words = Vec::new();
-            let mut sorted = true;
-            let mut previous = "";
-            for word in self.literal_matches("", ifs) {
-                if sorted {
-                    match previous.cmp(word) {
-                        std::cmp::Ordering::Equal => continue,
-                        std::cmp::Ordering::Greater => sorted = false,
-                        std::cmp::Ordering::Less => {}
-                    }
-                    previous = word;
-                }
-                words.push(word);
-            }
-            if !sorted {
-                words.sort_unstable();
-                words.dedup();
-            }
-            words
+            Self::sort_words(crate::word::default_fields(&self.source))
                 .into_iter()
                 .map(|word| (word.as_ptr() as usize - base, word.len()))
                 .collect()
@@ -1482,8 +1509,7 @@ fn generate_for_tab(
             words.retain(|_| keep.next().unwrap());
         }
     } else {
-        words.sort_unstable();
-        words.dedup();
+        words = crate::pattern::sorted_unique(words);
     }
     // Only an actual directory can make two distinct callback spellings
     // produce the same marked insertion. Keep its first generator position.
@@ -1660,6 +1686,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn reused_word_index_sorts_full_words_and_collapses_duplicates() {
+        let mut words = Vec::new();
+        for i in (0..1300).rev() {
+            words.push(format!("雪-common-{i}"));
+        }
+        words.extend(["a", "a\0", "a\0x", "雪-common-42", "é", "雪"].map(str::to_owned));
+        let list = WordList::new(words.join(" "));
+        let ifs = crate::word::DEFAULT_IFS;
+        assert!(list.indexed("", ifs).is_none());
+        let offsets = list.indexed("", ifs).unwrap();
+        let ordered: Vec<_> = offsets
+            .iter()
+            .map(|&(start, len)| &list.source[start..start + len])
+            .collect();
+        words.sort_unstable();
+        words.dedup();
+        assert_eq!(ordered, words);
+        assert_eq!(list.sorted_matches("", ifs), words);
+        assert_eq!(list.sorted_matches("a", ifs), ["a", "a\0", "a\0x"]);
     }
 
     #[test]

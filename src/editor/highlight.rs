@@ -235,7 +235,7 @@ impl Highlight {
         &mut self,
         text: &str,
         session: &crate::Session,
-        waiting: &impl Fn() -> bool,
+        waiting: &dyn Fn() -> bool,
     ) -> bool {
         if !self.enabled || text.len() > LIMIT {
             return false;
@@ -299,7 +299,7 @@ impl Highlight {
 }
 
 fn check_path(
-    waiting: &impl Fn() -> bool,
+    waiting: &dyn Fn() -> bool,
     test: impl FnOnce() -> bool + Send + 'static,
 ) -> Option<bool> {
     super::probe::Worker::Highlight.run(

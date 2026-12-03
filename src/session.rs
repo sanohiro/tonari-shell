@@ -998,7 +998,7 @@ impl Session {
     pub(crate) fn first_variable_hint(
         &self,
         prefix: &str,
-        waiting: &impl Fn() -> bool,
+        waiting: &dyn Fn() -> bool,
     ) -> Option<String> {
         let listing = NameList::Assigned;
         let mut best = self.visible_inherited_names(prefix, listing).min();

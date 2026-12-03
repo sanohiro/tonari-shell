@@ -49,7 +49,7 @@ impl HistoryCheck {
         session: &'a Session,
         view: &mut super::View,
         text: &str,
-        waiting: &impl Fn() -> bool,
+        waiting: &dyn Fn() -> bool,
     ) -> Option<&'a str> {
         let missing = history.last_missing.clone();
         let hint = match history.suggestion(session.history.as_deref(), text, true, || !waiting()) {
@@ -71,7 +71,7 @@ impl HistoryCheck {
         suffix: &str,
         session: &Session,
         missing: Option<&str>,
-        waiting: &impl Fn() -> bool,
+        waiting: &dyn Fn() -> bool,
     ) -> bool {
         if let Some(ok) = self.cached(text, suffix, missing) {
             return ok;
@@ -95,7 +95,7 @@ pub(super) fn verify_literal(
     line: &str,
     missing: Option<&str>,
     session: &Session,
-    waiting: &impl Fn() -> bool,
+    waiting: &dyn Fn() -> bool,
 ) -> Option<bool> {
     let line = line.trim_start_matches([' ', '\t']);
     let command = line.split([' ', '\t']).next().unwrap_or("");

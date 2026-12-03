@@ -1848,7 +1848,7 @@ impl History {
         view: View,
         prefix: &str,
         mut eligible: impl FnMut(&str) -> bool,
-        waiting: &impl Fn() -> bool,
+        waiting: &dyn Fn() -> bool,
     ) {
         let local = session.history_lines();
         let (end, shared_end) = match self.displayed {

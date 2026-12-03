@@ -70,7 +70,11 @@ impl FinishedStatuses {
 }
 
 fn status(pid: libc::pid_t, options: i32) -> Option<u8> {
-    crate::traps::child_event(pid, options).map_or(Some(127), |event| {
+    observed_status(crate::traps::ChildWatch::Direct, pid, options)
+}
+
+fn observed_status(watch: crate::traps::ChildWatch, pid: libc::pid_t, options: i32) -> Option<u8> {
+    watch.event(pid, options).map_or(Some(127), |event| {
         event.and_then(crate::traps::ChildEvent::exit_status)
     })
 }
@@ -103,8 +107,12 @@ impl Substitutions {
         self.reap_pending();
     }
     pub(crate) fn reap_pending(&mut self) {
+        self.reap_with_watch(crate::traps::ChildWatch::Background);
+    }
+
+    pub(crate) fn reap_with_watch(&mut self, watch: crate::traps::ChildWatch) {
         self.pending.retain(|&pid| {
-            if let Some(code) = status(pid, libc::WNOHANG) {
+            if let Some(code) = observed_status(watch, pid, libc::WNOHANG) {
                 self.finished.insert(pid, code, false);
                 false
             } else {
@@ -204,6 +212,7 @@ impl Substitutions {
                     self.pending.push(pid);
                     return Some(code);
                 }
+                // The selected PID is outside the pending list until its wait returns.
                 jobs.poll();
                 self.reap_pending();
                 if let Some(code) = status(pid, libc::WNOHANG) {
@@ -319,6 +328,7 @@ pub(crate) fn launch(
     session.substitutions.active.push(Rc::new(Endpoint {
         fd: Cell::new(Some(keep.into_raw_fd())),
     }));
+    crate::traps::note_action_children(std::iter::once(pid));
     session.substitutions.pending.push(pid);
     session.substitutions.last_poll = None;
     session.last_background = Some(pid);

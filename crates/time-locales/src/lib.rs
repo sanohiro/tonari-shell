@@ -1,10 +1,13 @@
 include!(concat!(env!("OUT_DIR"), "/tables.rs"));
 static TEXT: &str = include_str!(concat!(env!("OUT_DIR"), "/text"));
 
-fn text(id: u16) -> &'static str {
-    let i = usize::from(id);
-    let start = usize::from(OFFSETS[i]);
-    &TEXT[start..start + usize::from(LENGTHS[i / LENGTH_BLOCK])]
+fn range([lo, hi, len]: [u8; 3]) -> std::ops::Range<usize> {
+    let start = usize::from(u16::from_le_bytes([lo, hi]));
+    start..start + usize::from(len)
+}
+
+fn text(entry: &[u8; 3]) -> &'static str {
+    &TEXT[range(*entry)]
 }
 
 #[derive(Clone, Copy)]
@@ -15,20 +18,19 @@ impl Locale {
         numeric::index(name).map(Self)
     }
 
-    fn ids(self, field: Field) -> &'static [u16] {
+    fn entries(self, field: Field) -> &'static [[u8; 3]] {
         let column = field as usize;
         let id = RECORDS[usize::from(LOCALE_ROWS[self.0])][column];
-        let start = usize::from(LIST_IDS[usize::from(FIELD_OFFSETS[column]) + usize::from(id)]);
-        let count = usize::from(ENTRIES[start]);
-        &ENTRIES[start + 1..][..count]
+        let list = LISTS[usize::from(FIELD_OFFSETS[column]) + usize::from(id)];
+        &ENTRIES[range(list)]
     }
 
     pub fn get(self, field: Field, index: usize) -> Option<&'static str> {
-        self.ids(field).get(index).map(|id| text(*id))
+        self.entries(field).get(index).map(text)
     }
 
     pub fn values(self, field: Field) -> impl Iterator<Item = &'static str> {
-        self.ids(field).iter().map(|id| text(*id))
+        self.entries(field).iter().map(text)
     }
 }
 

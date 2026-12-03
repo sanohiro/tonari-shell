@@ -134,7 +134,7 @@ fn probe_files(
     verify: bool,
     mut best: Option<String>,
     deadline: Instant,
-    waiting: &impl Fn() -> bool,
+    waiting: &dyn Fn() -> bool,
 ) -> Option<String> {
     super::probe::Worker::Correction.run(deadline, waiting, move |stop| {
         for (name, cached, paths) in lookups {

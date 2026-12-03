@@ -2,9 +2,8 @@
 // Keep ownership of any unfinished thread until the interpreter can join it.
 use std::cell::RefCell;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
-    mpsc,
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -31,17 +30,47 @@ pub(crate) fn join_workers() {
     });
 }
 
+struct Probe<T> {
+    cancelled: AtomicBool,
+    done: crate::thread_completion::Completion,
+    result: Mutex<Option<T>>,
+}
+
 impl Worker {
     pub(crate) fn run<T: Send + 'static>(
         self,
         deadline: Instant,
-        waiting: &impl Fn() -> bool,
+        waiting: &dyn Fn() -> bool,
         lookup: impl FnOnce(&dyn Fn() -> bool) -> Option<T> + Send + 'static,
     ) -> Option<T> {
+        if !self.available(deadline, waiting) {
+            return None;
+        }
+        let probe = Arc::new(Probe {
+            cancelled: AtomicBool::new(false),
+            done: Default::default(),
+            result: Mutex::new(None),
+        });
+        let worker = probe.clone();
+        let task = Box::new(move || {
+            let _done = worker.done.on_drop();
+            let result =
+                lookup(&|| worker.cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline);
+            *worker.result.lock().unwrap() = result;
+        });
+        let thread = spawn(task)?;
+        if self.finish(thread, deadline, waiting, &probe.done, &probe.cancelled) {
+            probe.result.lock().unwrap().take()
+        } else {
+            None
+        }
+    }
+
+    fn available(self, deadline: Instant, waiting: &dyn Fn() -> bool) -> bool {
         // Only replace a preceding lookup from this provider after it finishes.
         loop {
             if waiting() || Instant::now() >= deadline {
-                return None;
+                return false;
             }
             let ready = CANCELLED.with_borrow_mut(|threads| {
                 if let Some(i) = threads.iter().position(|(provider, _)| *provider == self) {
@@ -53,45 +82,43 @@ impl Worker {
                 true
             });
             if ready {
-                break;
+                return true;
             }
             super::input::poll_readable(0, 1);
         }
-        let (send, recv) = mpsc::channel();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let stop = cancelled.clone();
-        // Workers must never receive a signal intended for the shell.
-        let mut all = unsafe { std::mem::zeroed() };
-        unsafe { libc::sigfillset(&mut all) };
-        let thread = {
-            let _mask = crate::traps::SignalMask::block(&all).ok()?;
-            std::thread::Builder::new()
-                .spawn(move || {
-                    let result =
-                        lookup(&|| stop.load(Ordering::Relaxed) || Instant::now() >= deadline);
-                    let _ = send.send(result);
-                })
-                .ok()?
-        };
+    }
+
+    fn finish(
+        self,
+        thread: JoinHandle<()>,
+        deadline: Instant,
+        waiting: &dyn Fn() -> bool,
+        done: &crate::thread_completion::Completion,
+        cancelled: &AtomicBool,
+    ) -> bool {
         while !waiting() && Instant::now() < deadline {
-            match recv.recv_timeout(Duration::from_millis(1)) {
-                Ok(result) => {
-                    let _ = thread.join();
-                    return result;
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            if done.wait(1, Duration::from_millis(1)) {
+                return thread.join().is_ok();
             }
         }
         cancelled.store(true, Ordering::Relaxed);
         CANCELLED.with_borrow_mut(|threads| threads.push((self, thread)));
-        None
+        false
     }
+}
+
+fn spawn(task: Box<dyn FnOnce() + Send>) -> Option<JoinHandle<()>> {
+    // Workers must never receive a signal intended for the shell.
+    let mut all = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigfillset(&mut all) };
+    let _mask = crate::traps::SignalMask::block(&all).ok()?;
+    std::thread::Builder::new().spawn(task).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     #[test]
     fn cancellation_yields_the_keyboard_and_joins_before_fork() {
