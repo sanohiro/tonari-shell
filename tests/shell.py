@@ -6986,6 +6986,42 @@ kill -USR1 "$BASHPID"; echo "after:$n" """, 0,
         self.compare('set -o posix; v=$(kill -INT "$BASHPID"); echo "after:$?"',
                      0, b"after:130\n", minimum=5)
 
+    def test_capture_propagates_only_the_substitution_process_signal(self):
+        command = "/bin/sh -c 'kill -INT $$'"
+        for body in [command + " </dev/null", ":; " + command + " 2>/dev/null",
+                     "echo row | " + command, "/usr/bin/true | " + command]:
+            self.compare(f'x=$({body}); echo "next:$?"', 0, b"next:130\n", minimum=5)
+        for sh in self.shells_for(5):
+            for script in ['x=$(printf part; kill -INT "$BASHPID")',
+                           'printf invoked "$(kill -INT "$BASHPID")"']:
+                with self.subTest(shell=sh, script=script):
+                    p = self.command(sh, """x=orig; trap 'echo "$?:$x"' EXIT; """ + script)
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), (-signal.SIGINT, b"130:orig\n", b""))
+
+    def test_reinstalled_chld_and_deferred_terminal_resize(self):
+        p = self.command(TONARI, """h(){ echo first; trap 'echo new' CHLD; /usr/bin/true; }
+trap h CHLD; /usr/bin/true; echo end""")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"first\nnew\nend\n", b""))
+        p = self.command(TONARI, """n=0; h(){ ((++n)); if ((n==1)); then
+kill -WINCH "$BASHPID"; echo "inside:$n"; fi; }
+trap h WINCH; kill -WINCH "$BASHPID"; echo "after:$n" """)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"inside:1\nafter:2\n", b""))
+
+    def test_abandoned_assignment_skips_following_substitutions(self):
+        for sh in self.shells_for(5):
+            fd = self.terminal_session(shell=sh)
+            for command, value in [
+                ('x=$(printf a; kill -INT "$BASHPID") y=$(echo bad >marker)', b"a"),
+                ('x=$(printf a; kill -INT "$BASHPID")$(echo bad >marker)', b"orig"),
+            ]:
+                with self.subTest(shell=sh, command=command):
+                    os.write(fd, ('x=orig; y=orig; ' + command + '; echo bad >tail\n').encode())
+                    self.read_until(fd, PROMPT)
+                    os.write(fd, b'echo "next:$?:$x:$y"\n')
+                    self.assertIn(b"next:130:" + value + b":orig\r\n", self.read_until(fd, PROMPT))
+                    self.assertFalse((self.cwd / "marker").exists())
+                    self.assertFalse((self.cwd / "tail").exists())
+
     def test_terminal_interrupt_while_expanding_a_command_or_waiting_without_monitor(self):
         child = "/bin/sh -c 'echo run\"\"READY >&2; exec sleep 3'"
         for shell in self.shells_for(5):
