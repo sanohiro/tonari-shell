@@ -69,8 +69,9 @@ unset 's[@]' 2>/dev/null; echo "$?:$s"
 declare -a a; unset 'a[@]'; declare -p a
 declare -n r=a; declare 'r[1]=new' 2>/dev/null
 echo "${a[1]-absent}/${r[1]}"
-declare -A m; m+=(); declare -p m"""
-        self.compare(src, 0, b"1:3+4\ndeclare -a a\nabsent/new\ndeclare -A m=()\n", minimum=5)
+declare -A m; m+=(); declare -p m
+declare -A n; k=; n+=("$k" 7) 2>/dev/null; declare -p n"""
+        self.compare(src, 0, b"1:3+4\ndeclare -a a\nabsent/new\ndeclare -A m=()\ndeclare -A n=()\n", minimum=5)
 
     def test_array_audit_existence_and_slice_order(self):
         self.compare(r"""a=(); declare -n r=a; [[ -v 'r[@]' ]]; echo $?

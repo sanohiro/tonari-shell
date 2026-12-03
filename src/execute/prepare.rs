@@ -543,12 +543,13 @@ pub(super) fn prepare_expanded(
                     continue;
                 }
                 let associative = exp.session.is_associative(&key);
-                if standalone && associative && append && !parts.words.is_empty() {
+                if standalone && associative && append {
                     let target = target.into_owned();
                     // A direct associative append exposes each completed entry to the
                     // following key and value expansions.
                     let error =
                         exp.with_staged_bindings(&mut prefix_arrays, &mut prefix_ifs, |view| {
+                            view.session.begin_assoc_append(&target);
                             view.associative_items(parts, false, |env, key, value, concat| {
                                 env.session
                                     .append_assoc_item(&target, key, value, concat)

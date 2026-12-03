@@ -246,6 +246,13 @@ impl Session {
             .map(String::as_str)
     }
 
+    pub(crate) fn begin_assoc_append(&mut self, name: &str) {
+        if let Some(var) = self.variables.value_mut(name, false) {
+            var.mark_declared();
+            var.array_assigned = true;
+        }
+    }
+
     pub(crate) fn append_assoc_item(
         &mut self,
         name: &str,
