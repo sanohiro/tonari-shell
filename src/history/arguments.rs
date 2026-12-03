@@ -95,6 +95,10 @@ pub(crate) fn candidates(
         prefix
     };
     let groups = successful_rows(bytes, needle);
+    enum CachedPath {
+        Directory(Option<std::path::PathBuf>),
+        Kind(Option<bool>),
+    }
     let mut directories = HashMap::new();
     let mut path_kinds = HashMap::new();
     let mut best = 0;
@@ -109,16 +113,19 @@ pub(crate) fn candidates(
             cwd.as_path()
         } else {
             let resolved = directories.entry(dir.to_owned()).or_insert_with(|| {
-                let resolved = dir.canonicalize().ok()?;
-                (resolved == cwd
-                    || root
-                        .is_some_and(|r| resolved.starts_with(r) && project(&resolved) == Some(r)))
-                .then_some(resolved)
+                CachedPath::Directory((|| {
+                    let resolved = dir.canonicalize().ok()?;
+                    (resolved == cwd
+                        || root.is_some_and(|r| {
+                            resolved.starts_with(r) && project(&resolved) == Some(r)
+                        }))
+                    .then_some(resolved)
+                })())
             });
-            let Some(path) = resolved.as_deref() else {
+            let CachedPath::Directory(Some(path)) = resolved else {
                 continue;
             };
-            path
+            path.as_path()
         };
         let same_dir = dir == cwd;
         let Some(line) = decode(raw_line) else {
@@ -165,11 +172,11 @@ pub(crate) fn candidates(
                         continue;
                     }
                     let absolute = dir.join(path);
-                    let is_dir = if let Some(kind) = path_kinds.get(&absolute) {
+                    let is_dir = if let Some(CachedPath::Kind(kind)) = path_kinds.get(&absolute) {
                         *kind
                     } else {
                         let kind = absolute.metadata().ok().map(|m| m.is_dir());
-                        path_kinds.insert(absolute.clone(), kind);
+                        path_kinds.insert(absolute.clone(), CachedPath::Kind(kind));
                         kind
                     };
                     if (dirs && is_dir != Some(true)) || (rank < 4 && is_dir.is_none()) {
