@@ -1,5 +1,75 @@
 # Startup and execution / 起動と実行性能
 
+<a id="v021-compact-distribution"></a>
+
+## 2026-12-03 · Shrinking the v0.2.1 executable / 配布バイナリの縮小
+
+Apple M1, macOS 27.2.1, pinned Rust nightly-2026-11-20, GNU Bash 5.3.20. Measurements count signed or stripped executables, including padding. The published v0.2.1 binaries were 2,131,280 B on macOS and 2,860,312 B for Debian amd64. Rebuilding the tag with the recorded M1 profile produced 2,147,808 B. The trainer, host linker and file alignment matter when comparing the two numbers.
+
+| Physical M1 trial | File B | Machine code B | Observation |
+|---|---:|---:|---|
+| v0.2.1, recorded native profile | 2,147,808 | 1,947,276 | Control for fixed-profile trials |
+| Final crate at `-Oz`, same profile | 1,800,608 | 1,608,360 | Arithmetic +19%, functions +30%, printf +50%; compiler reported profile mismatches |
+| Whole build and trainer at `-Oz` | 1,965,552 | 1,767,392 | Defining 2,000 functions still took 1.578 vs 1.275 ms, printf 4.350 vs 3.701 ms |
+| Conservative PGO machine outlining, threshold 8 | 2,020,064 | 1,801,304 | Associative join +20% in the screen |
+| Apply LLVM minsize to all recorded Rust functions | 1,850,128 | 1,643,216 | Longer function and printf workloads |
+| One evaluator for owned and borrowed statement streams | 2,147,792 | 1,940,940 | Saved 16 file bytes, with slower repeated small array edits |
+| Compact standard library with its own native training | 2,081,584 | 1,884,748 | Exposed large collation and completion-index costs |
+| Compact build with byte-prefix sorting, locale-run merging and direct regional-date slices, first integrated build | 2,081,600 | 1,887,980 | 723 shell tests, 6 platform skips |
+
+The fixed-profile measurements changed only the final rustc invocation with a private wrapper. Other probes tested cold-call inlining, function merging, machine-outliner thresholds 16–192, tail merging, homogeneous prologues, hot/cold splitting, a smaller dependency profile, Mach-O LLD identical code folding and MIR optimization level 4. Cold-call tuning and early merging produced the baseline byte count. Hot/cold splitting grew the file to 2,182,000 B; MIR level 4 reached 2,312,352 B. `-Zbuild-std-features=optimize_for_size` changes the standard library and needs its own training profile. A replay of the old profile made arithmetic appear 38% slower, while independently training the compact library gave 1.941 vs 2.030 ms in the same screen. Some exploratory builds ran alongside compilation. Use native release comparisons for acceptance.
+
+| M1 operation, median ms | Base | Compact sort before tuning | Tuned trial | Runs per binary |
+|---|---:|---:|---:|---:|
+| UTF-8 glob, 4,096 names, one expansion | 4.881 | 6.944 | 4.876 | 25 for tuned comparison, 15 for initial trial |
+| Same expansion eight times | 18.879 | 20.340 | 18.904 | 25 / 15 |
+| UTF-8 glob, 40,000 mixed names | 88.341 | 96.532 | 86.686 | 25 / 15 |
+| Second Tab, shuffled 10,000-word definition | 1.248 | 1.636 | 0.602 | 23 / 13 |
+
+The tuned columns use interleaved samples with the base. The earlier trials ran separately. Each mixed-name run compares the complete argv with Bash. The completion benchmark checks the visible completion. The Linux date check compared 336 locales × 31 fields × 3 epochs with v0.2.1, including empty fields, multibyte strings and the French date-time override. All 31,248 outputs matched; SHA-256 of the NUL-separated values was `83c869014d63a3e7ea4e3eb9caf62f3fbf48078ce5b7c87a43128f2d12d05501`. With the same generic amd64 training profile the date packing alone reduced read-only data by 6,400 B and the complete static PIE by 6,464 B. The x86-64 cross-build supplied layout and output checks. A native generic-amd64 trial of the compact library saved 51,136 B including 51,149 B of machine code. [Native Linux size, timings and PTY](https://github.com/sanohiro/tonari-shell/actions/runs/47112148277)
+
+Separate native builds tested progressively more aggressive compiler profiles with their own training. Both executables in each comparison used the same native host and the same CPU baseline. The generic amd64 target is the Debian package baseline.
+
+| Rejected profile | macOS file, before → after (B) | Linux amd64 file, before → after (B) | Native reason |
+|---|---:|---:|---|
+| More outlining with compact std | 2,131,280 → 1,982,704 | 2,854,552 → 2,737,432 | Hosted macOS array/extglob 4.459 → 5.161 ms and function definitions 1.164 → 1.304 ms. [Native run](https://github.com/sanohiro/tonari-shell/actions/runs/47114392036) |
+| Size-oriented code generation | 2,131,280 → 1,932,032 | 2,858,616 → 2,615,576 | amd64 printf 3.286 → 3.938 ms and functions 3.755 → 4.364 ms. [Native run](https://github.com/sanohiro/tonari-shell/actions/runs/47114819910) |
+| Most aggressive size profile | 2,131,280 → 1,721,984 | 2,857,848 → 2,467,192 | amd64 printf 5.328 → 7.878 ms and functions 5.299 → 6.819 ms. macOS printf 3.007 → 4.899 ms. [Native run](https://github.com/sanohiro/tonari-shell/actions/runs/47117297359) |
+
+The M1 review exercised the default and explicit completion order, a changed IFS, a common byte prefix containing NUL in a unit fixture, and inputs in ascending, descending and shuffled order. A callback and a literal definition both reached the sorted-list path. It also measured four expansions of `/usr/share/man/man*/*` and repeated lengths of an 8,192-character multibyte variable. The initial compact build took 40.71 vs 35.32 ms on the directory control and about 9.7 vs 8.0 ms on the Unicode control. The revised runs and UTF-8 count brought these to 35.21 and 8.3 ms respectively. In another PTY trial, the borrowed-word implementation reduced the second Tab on 16,384 shuffled entries with sixteen distinct matches from 0.721 to 0.546 ms (15 interleaved samples per shell). A first implementation kept capacity for all 16,384 offsets even for sixteen adjacent groups. The final boxed slice uses 256 bytes for that cached index.
+
+速度条件を外すと、Linux amd64 は次の削減目標の 250 万バイトを下回る。起動済みシェルの `printf` と関数呼び出しがそれぞれ 48%、29% 遅くなったため、その設定は見送った。補完は初回・索引作成時・索引作成後を区別し、重複が多い定義では保持メモリも調べた。
+
+For the independently trained candidate at `8cf62f3`, the **physical M1** executable occupied **2,081,600 B**, with **1,889,112 B** of machine code. This is 49,680 B smaller than the installed v0.2.1 package. For **generic Linux amd64**, the two builds on the same runner were **2,859,672 → 2,804,312 B** (−55,360), with text **2,617,712 → 2,568,758 B** (−48,954). Linux arm64 static PIE measured **2,803,896 → 2,752,760 B** (−51,136) and text **2,574,232 → 2,529,496 B** (−44,736). All Linux binaries passed the static PIE and shared-dependency checks. [Native sizes, maps and timing artifacts](https://github.com/sanohiro/tonari-shell/actions/runs/47119622824)
+
+| Visible action or verified script | Published macOS v0.2.1 → candidate, physical M1 | Rebuilt v0.2.1 → candidate, generic amd64 |
+|---|---:|---:|
+| Clean interactive startup through visible prompt, median ms | 3.160 → 3.116 | 0.528 → 0.537 (full suite) |
+| Ctrl-R in 100,000 history entries, median / p95 ms | 1.319 / 1.933 → 1.308 / 1.958 | 0.948 / 0.981 → 0.947 / 0.999 |
+| First Tab among 10,000 files, median / p95 ms | 3.788 / 4.058 → 3.779 / 3.970 | 1.466 / 1.494 → 1.471 / 1.511 (full suite) |
+| First indexed search, shuffled 10,000 words, median / p95 ms | 0.604 / 0.639 → 0.494 / 0.763 | 1.336 / 1.533 → 0.928 / 0.955 |
+| UTF-8 glob, 40,000 names, median / p95 ms | 84.905 / 93.437 → 82.794 / 94.368 | 27.445 / 27.712 → 27.487 / 28.015 |
+| Repeated printf, started shell, median / p95 ms | 3.511 / 3.684 → 3.285 / 3.430 | 3.929 / 4.066 → 3.924 / 4.005 |
+| Function calls, started shell, median / p95 ms | 4.512 / 4.699 → 4.590 / 4.803 | 3.969 / 4.248 → 3.840 / 3.924 |
+
+The physical M1 ran 19 interleaved samples, the targeted amd64 job 31. The M1 shuffled-word index reached the visible result sooner at the median, while its p95 increased. Subsequent searches had matching 0.035 ms medians. On a presorted 10,000-word definition the second Tab took 0.178 → 0.209 ms. Checking ascending and descending order while collecting the borrowed words reduced the median from 0.216 to 0.181 ms in the follow-up 35-sample trial. The tabulated full-suite Linux prompt and file Tab use the previous borrowed-word revision. Both builds still exceeded the maintenance guidelines of 2,000,000 B on macOS and 2,700,000 B on amd64. CI also measures both executables under the ordinary PR CPU settings. [Broader native controls for the borrowed-word change](https://github.com/sanohiro/tonari-shell/actions/runs/47119025489)
+
+The release candidate at `8cf62f3` passed 123 Rust tests and ran 723 shell integration cases on the physical M1 with GNU Bash 5.3.20 (six platform skips). `cargo fmt --all --check`, `cargo clippy --locked --all-targets -- -D warnings` and `codesign --verify --strict` succeeded. `otool -L` reported only `/usr/lib/libSystem.B.dylib`. The scope of the independent review included related completion callers. Its APFS observation about the enumeration order of `compgen -f` also reproduces on the release tag.
+
+The final one-pass implementation at `642a79a` rebuilt to **2,081,600 B** on the physical M1 with **1,889,768 B** of machine code (SHA-256 `dbde7e91c51317dd75e688305abdd60a55628caeffd32218a4b2c7a9119c0044`). Against the installed v0.2.1 package, clean exec to prompt was 3.192 → 3.183 ms (41 trials), and the static 10,000-word indexing Tab was **0.184 / 0.213 → 0.177 / 0.200 ms** in order and **0.617 / 0.718 → 0.472 / 0.527 ms** shuffled (median / p95, 31 trials). In 23 interleaved trials, started functions took 4.396 → 4.325 ms, printf 3.499 → 3.258 ms and the 40,000-name glob 79.789 → 78.585 ms. The independent reviewer checked 32 first/reused previews through order changes, prefix filters, live IFS and explicit declaration order. The final binary passed the same Rust, shell, lint, linkage and signature checks. [Exact shipping source on all three native package targets](https://github.com/sanohiro/tonari-shell/actions/runs/47121369116)
+
+An additional prototype shared the cleanup for 26 discarded parser tokens. A replayed profile suggested a 33,040 B reduction on M1, but independent training changed machine code by only −2,972 B and left the file at 2,081,600 B in both builds. Generic amd64 saved 17,504 B, but the time to define 2,000 functions increased from 1.545 / 1.571 to 1.584 / 1.658 ms (median / p95, 27 trials). We kept the existing parser. [Parser experiment](https://github.com/sanohiro/tonari-shell/actions/runs/47120415968)
+
+最終版では順序判定と読み取りを一度に行う。実機 M1 の配布条件で 2,081,600 バイトになり、公開済み v0.2.1 より 49,680 バイト小さい。整列済み 1 万語の索引作成は中央値 0.184 → 0.177 ms、順を混ぜると 0.617 → 0.472 ms。さらに構文トークンの解放を共有する案まで試したが、再学習後の M1 でファイルが縮まず、amd64 で関数定義が遅くなったため採用を見送った。
+
+Reproduce with two checkouts, one at `v0.2.1`. Run `tools/build-release.sh` in each and set `TONARI_AMD64_BASELINE=generic` on Linux amd64. Pass the returned file paths as `BEFORE` and `AFTER` below. The PTY harness uses pyte 0.8.2.
+
+```sh
+bash tools/ci/size-performance.sh "$BEFORE" "$AFTER" "$BASH_REFERENCE" "$OUT"
+python3 tools/bench_scripts.py "$AFTER" --previous "$BEFORE" --bash "$BASH_REFERENCE" --timing started --runs 25 --case glob-utf8-large --case glob-utf8-large-repeat --case glob-utf8-mixed-40k
+python3 tools/bench_completion.py "$BEFORE" "$AFTER" --bash "$BASH_REFERENCE" --runs 23 --reuse-words --shuffled
+```
+
 <a id="release-contract-controls"></a>
 
 ## 2026-12-03 · Public behavior controls / 公開済みの挙動の確認
