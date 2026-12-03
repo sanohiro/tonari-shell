@@ -1185,6 +1185,12 @@ impl Jobs {
         };
         let start = self.table.partition_point(|job| job.id < first);
         for job in &mut self.table[start..] {
+            let watch = match watch {
+                crate::traps::ChildWatch::ExceptJob(id) if id == job.id => {
+                    crate::traps::ChildWatch::Direct
+                }
+                other => other,
+            };
             for i in 0..job.children.len() {
                 let p = &job.children[i];
                 if matches!(p.state, State::Done(_)) {

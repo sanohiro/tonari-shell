@@ -110,7 +110,7 @@ impl Substitutions {
         self.reap_with_watch(crate::traps::ChildWatch::Direct);
     }
 
-    pub(super) fn reap_with_watch(&mut self, watch: crate::traps::ChildWatch) {
+    pub(crate) fn reap_with_watch(&mut self, watch: crate::traps::ChildWatch) {
         self.pending.retain(|&pid| {
             if let Some(code) = observed_status(watch, pid, libc::WNOHANG) {
                 self.finished.insert(pid, code, false);
@@ -212,8 +212,10 @@ impl Substitutions {
                     self.pending.push(pid);
                     return Some(code);
                 }
-                jobs.poll();
-                self.reap_pending();
+                // The selected PID is outside the pending list until its wait returns.
+                let background = crate::traps::ChildWatch::Background;
+                jobs.poll_with_watch(background);
+                self.reap_with_watch(background);
                 if let Some(code) = status(pid, libc::WNOHANG) {
                     if let Some(signal) = mask.interrupt_status() {
                         self.finished.insert(pid, code, false);

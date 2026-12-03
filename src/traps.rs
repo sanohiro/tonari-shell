@@ -442,6 +442,8 @@ pub(crate) fn waitpid(pid: libc::pid_t, status: &mut i32, flags: i32) -> libc::p
 pub(crate) enum ChildWatch {
     Direct,
     Background,
+    ExceptJob(u32),
+    ExceptPid(libc::pid_t),
 }
 
 impl ChildWatch {
@@ -456,7 +458,12 @@ impl ChildWatch {
                     } else {
                         children.contains(&got)
                     };
-                    matches!(self, Self::Background) && !owned
+                    let passive = match self {
+                        Self::Direct => false,
+                        Self::ExceptPid(target) => got != target,
+                        Self::Background | Self::ExceptJob(_) => true,
+                    };
+                    passive && !owned
                 }),
                 _ => false,
             };
