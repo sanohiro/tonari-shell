@@ -248,6 +248,7 @@ pub(crate) fn capture_input(
         // fork already isolated the complete session, including shell variables.
         session.enter_subshell();
         session.substitution_shell = true;
+        session.jobs.quiet = true;
         session.trace_depth += 1;
         session.verbose = false;
         session.jobs.forked(true);

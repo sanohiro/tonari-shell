@@ -351,7 +351,7 @@ impl Session {
 
         self.posix = enabled;
         self.shopt.shift_verbose = enabled;
-        self.jobs.quiet = enabled && !self.interactive;
+        self.jobs.quiet = self.substitution_shell || enabled && !self.interactive;
         self.jobs.posix_interactive = enabled && self.interactive;
         self.shopt.expand_aliases = enabled || self.interactive;
         if enabled {

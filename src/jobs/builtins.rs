@@ -548,7 +548,10 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                     }
                     let child = &mut jobs.table[i].children[index];
                     result = match child.state {
-                        _ if child.wait_consumed => (127, None),
+                        _ if child.wait_consumed => {
+                            diagnostic!("wait: pid {pid} is not a child of this shell");
+                            (127, None)
+                        }
                         State::Done(code) => {
                             child.wait_consumed = session.posix;
                             (code, Some(pid))

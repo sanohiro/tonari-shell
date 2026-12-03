@@ -131,6 +131,27 @@ class ShellTests(unittest.TestCase):
                                  '; printf "%s/%s/%s" "$value" "$?" "$count"')
                 self.assertEqual((p.returncode, p.stdout), (0, expected))
 
+    def test_substitution_signal_notification_and_status(self):
+        for sh in self.shells_for(5):
+            p = self.command(sh, """v=$(set +o posix; /bin/sh -c 'kill -TERM $$' <<<x); echo "$?" """)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"143\n", b""))
+        p = self.command(TONARI, 'set -o posix; (exit 23) | (exit 39) & last=$!; '
+                         'jobs -p >pid; read first <pid; wait "$first"; wait "$first" "$last"; echo "$?"')
+        self.assertEqual((p.returncode, p.stdout), (0, b"39\n"))
+        self.assertIn(b"is not a child of this shell", p.stderr)
+
+    def test_repeated_eval_and_live_case_patterns(self):
+        source = """f(){ case "$s" in "$p") echo literal;; $p) echo pattern;; *) echo miss;; esac; }
+s=ab; p='[a]b'; f; p='[A]b'; f; shopt -s nocasematch; f
+p='a*'; f; s='a*'; f
+for x in first second; do echo "$x" >file; eval 'read -r v <file; echo "$v"'; done"""
+        for sh in self.shells_for(5):
+            p = self.command(sh, source)
+            self.assertEqual((p.returncode, p.stdout, p.stderr),
+                             (0, b"pattern\nmiss\npattern\npattern\nliteral\nfirst\nsecond\n", b""))
+            p = self.command(sh, "for i in 1 2 3; do eval ': <<END'; done; echo done")
+            self.assertEqual((p.returncode, p.stdout, p.stderr.count(b"warning:")), (0, b"done\n", 3))
+
     def test_redirected_capture_parent_identity(self):
         (self.cwd / "input").write_text("sample")
         for sh in self.shells_for(5):

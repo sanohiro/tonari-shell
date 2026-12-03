@@ -297,6 +297,7 @@ pub(crate) fn launch(
         drop(child);
         session.enter_subshell();
         session.substitution_shell = true;
+        session.jobs.quiet = true;
         session.trace_depth += 1;
         session.verbose = false;
         session.jobs.forked(true);
