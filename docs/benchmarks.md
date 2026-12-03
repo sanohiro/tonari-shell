@@ -24,6 +24,16 @@ echo "$n"
 
 独立した24個の子を数える試験は修正前 167/200 回、修正後 200/200 回で24回の通知を確認した。順次実行する240個の子はすべてのシェルで全件一致した。トラップの中でさらに子を起動する対照例と、後続の `wait` で得られる終了値も別に確認した。[FIFO で順序を固定した回帰試験](compatibility.md#child-notifications-022)
 
+The final runtime at `7b74bde` distinguishes explicit and bare wait targets while collecting their siblings. Its native executable was 2,048,672 B (SHA-256 `ce77ee0c9a16ec5d7700beda9cd405c5b372ceadd1c032ec91605904fea7b145`). Repeating the interleaved run with the same inputs gave the following results. The 24-child count with empty stderr was correct in 165/200 trials before the release fixes, 200/200 on the final runtime and 195/200 on Bash. The six explicit-wait and six bare-wait FIFO cases are in the shell integration suite.
+
+| Script, median / p95 ms | Worker PR | Final runtime | Bash 5.3.20 | Trials per shell |
+|---|---:|---:|---:|---:|
+| 24 background children with a CHLD counter | 14.755 / 15.349 | 14.774 / 15.488 | 19.915 / 20.706 | 200 |
+| Same 24 children, plain wait with no trap | 14.801 / 24.419 | 14.809 / 24.456 | 19.851 / 32.447 | 91 |
+| 240 sequential foreground children with the counter | 246.853 / 272.586 | 247.129 / 276.927 | 394.207 / 513.204 | 21 |
+
+引数あり・なしの待機対象を区別した最終版でも、独立した子24個の通知は200回すべてで一致した。M1 の実行ファイルは 2,048,672 B。3種類の入力の中央値は修正前と同等だった。
+
 <a id="worker-distribution-size"></a>
 
 ## 2026-12-04 · Worker notifications and code size / ワーカー通知と配布サイズ

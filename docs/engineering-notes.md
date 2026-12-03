@@ -6,6 +6,10 @@ Shell statement boundaries can reap jobs while a trap runs. Suppressing every re
 
 トラップ中でも文の境界で子を回収する。すべての通知を抑えると独立した子の終了を落とし、すべてを数えるとトラップ自身が作ったプロセス置換で同じ処理を繰り返す。ジョブ・プロセス置換の登録時に所有者を区別し、後続の `wait` で得られる終了値も試験する。`jobs -l` はパイプの各段の状態を見るので、リダイレクトでパイプが外れる試験では下流の読み手も表示完了まで FIFO で待たせる。[検証方法](benchmarks.md#release-child-notifications)
 
+A wait can collect children outside its operand set to avoid leaving zombies. Use the selected job, pipeline member or substitution when deciding which callbacks a handler consumes. A bare wait selects the active jobs and the last substitution if it is still `$!`. Older substitutions and disowned children can complete during that wait. The two wait regressions use a FIFO and check callback counts and the resulting status.
+
+待機中には、対象外の子もゾンビを残さないために回収する。通知の扱いは、指定したジョブ・パイプラインの段・プロセス置換で決まる。引数なしの `wait` の対象はジョブと、最後の `$!` に該当するプロセス置換。古い置換や `disown` した子がその間に終了する場合も、FIFO で順序を固定して通知回数を確かめられる。
+
 ## 2026-12-04 · Sharing background completion notifications / バックグラウンド処理の完了通知
 
 Editor filesystem probes, multi-directory Tab and the FIFO child-signal relay each have one waiter. Only the completion count and the wakeup need a shared implementation. Keep the editor result in its original type, publish it before signalling, and count directory workers that actually started. The keyboard must remain responsive while a provider is blocked, and a subsequent fork must wait for that same provider to finish. A child exiting just before FIFO open tests the separate need to wake the opening thread. The linked channel specializations disappeared on the M1. [Sizes, PTY and FIFO measurements](benchmarks.md#worker-distribution-size)
