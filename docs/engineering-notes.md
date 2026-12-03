@@ -1,5 +1,15 @@
 # Engineering notes / 開発知見
 
+## 2026-12-04 · Sharing background completion notifications / バックグラウンド処理の完了通知
+
+Editor filesystem probes, multi-directory Tab and the FIFO child-signal relay each have one waiter. Only the completion count and the wakeup need a shared implementation. Keep the editor result in its original type, publish it before signalling, and count directory workers that actually started. The keyboard must remain responsive while a provider is blocked, and a subsequent fork must wait for that same provider to finish. A child exiting just before FIFO open tests the separate need to wake the opening thread. The linked channel specializations disappeared on the M1. [Sizes, PTY and FIFO measurements](benchmarks.md#worker-distribution-size)
+
+エディタのファイル照会、複数ディレクトリの Tab 補完、FIFO を開くスレッドへの子終了通知は、いずれも待ち手が一つ。完了件数と通知を共有し、照会結果は元の型のまま公開してから通知する。スレッドを一部しか作れなかった場合は、実際に起動した数だけ待つ。照会を故意に遅らせて打鍵と次の fork を別々に観測し、FIFO では open 直前に子を終了させて通知先を確かめた。[サイズと応答時間](benchmarks.md#worker-distribution-size)
+
+For size investigations, give Qwen the current release map, the public operation and a question about what would disprove the proposal. In this round OpenCode's local Qwen 3.6 35B suggested measuring queue payload bytes, joining on the editing path and sending a byte through the FIFO. Payload bytes measure runtime storage. Joining on a key can stall editing, and writing to the FIFO changes shell-visible data. Codex used executable bytes, the next visible key and the child status as acceptance checks. On the preceding size branch, symbols named for the standard slice sorter already occupied only 5,764 bytes. Refresh the baseline before adding estimates for individual symbols. [Controlled builds](benchmarks.md#worker-distribution-size)
+
+今回の OpenCode 上の Qwen 3.6 35B は、キュー内容のバイト数、編集時の join、FIFO に1バイト書く方法を提案した。キュー内容は実行時メモリの指標で、編集時の join は入力を遅らせ、FIFO への書き込みはコマンドに見えるデータを変える。サイズ調査を頼む際は、対象版のリンカマップと実際の操作を渡し、提案が誤りなら何を観測できるかを聞く。今回の採否には配布ファイル、次の打鍵が見えるまでの時間、子の終了状態を用いた。[比較記録](benchmarks.md#worker-distribution-size)
+
 ## 2026-12-03 · Size tuning after v0.2.1 / v0.2.1 以降のサイズ調整
 
 Changing the compiled standard library also changes which instrumented functions match a saved Rust profile. Train each library configuration before accepting or rejecting a speed result. On M1, compact sorting lowered the linked sorting code, but a single 4,096-name locale expansion and the second Tab on a shuffled 10,000-word definition became slower. Merging runs already ordered by the real macOS comparator and ordering reused completion words by byte prefixes recovered those paths. The indexed lookup still compares entire words within prefix collisions and the explicit word-list order is observable on Enter. [Builds, controls and reproductions](benchmarks.md#v021-compact-distribution)
