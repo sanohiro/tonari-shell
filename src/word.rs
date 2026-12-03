@@ -145,13 +145,6 @@ impl Default for Word {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WordContext {
-    Ordinary,
-    Alternative,
-    JoinedCasePattern,
-}
-
 pub(crate) const DEFAULT_IFS: &str = " \t\n";
 
 pub(crate) fn is_ifs_whitespace(sep: &str) -> bool {
@@ -461,13 +454,14 @@ impl Word {
         &mut self,
         env: &mut crate::expansion::Expansion<'_>,
     ) -> Result<(), crate::expansion::Error> {
-        self.resolve_parts(env, WordContext::Ordinary)
+        self.resolve_parts(env, false, false)
     }
 
     pub(crate) fn resolve_parts(
         &mut self,
         env: &mut crate::expansion::Expansion<'_>,
-        context: WordContext,
+        alternative_rhs: bool,
+        joined_case_pattern: bool,
     ) -> Result<(), crate::expansion::Error> {
         let parts = match self {
             Self::Literal(_) => return Ok(()),
@@ -617,7 +611,7 @@ impl Word {
                     }
                 }
             }
-            if context == WordContext::JoinedCasePattern
+            if joined_case_pattern
                 && let Part::Parameter { name, quoted: true } = part
                 && (name == "@" || array_elements_name(name).is_some_and(|(_, at, _)| at))
             {
@@ -628,7 +622,7 @@ impl Word {
                 *part = joined_case_list(&values, env);
                 continue;
             }
-            if context == WordContext::Alternative
+            if alternative_rhs
                 && let Part::Parameter {
                     name,
                     quoted: false,
@@ -847,7 +841,7 @@ impl Word {
                         && let Some(value) = env.borrowed_scalar(name)
                     {
                         if !*check_empty || !value.is_empty() {
-                            *part = resolved_operand(word, *quoted, env, context)?;
+                            *part = resolved_operand(word, *quoted, env, joined_case_pattern)?;
                         } else {
                             *part = literal(String::new(), *quoted);
                         }
@@ -863,7 +857,7 @@ impl Word {
                         && len > 0
                         && (!*check_empty || len > 1 && (at || !*quoted))
                     {
-                        *part = resolved_operand(word, *quoted, env, context)?;
+                        *part = resolved_operand(word, *quoted, env, joined_case_pattern)?;
                         continue;
                     }
                     let (set, original) =
@@ -919,7 +913,7 @@ impl Word {
                             *part = literal(value, *quoted);
                             continue;
                         }
-                        *part = resolved_operand(word, *quoted, env, context)?;
+                        *part = resolved_operand(word, *quoted, env, joined_case_pattern)?;
                     } else {
                         *part = if use_word_if_set {
                             match original {
@@ -934,7 +928,7 @@ impl Word {
                             original
                         };
                     }
-                    if context == WordContext::JoinedCasePattern
+                    if joined_case_pattern
                         && let Part::Elements {
                             values,
                             at: true,
@@ -1698,16 +1692,9 @@ fn resolved_operand(
     word: &mut Word,
     outer_quoted: bool,
     env: &mut crate::expansion::Expansion<'_>,
-    context: WordContext,
+    joined_case_pattern: bool,
 ) -> Result<Part, crate::expansion::Error> {
-    word.resolve_parts(
-        env,
-        if outer_quoted {
-            context
-        } else {
-            WordContext::Alternative
-        },
-    )?;
+    word.resolve_parts(env, !outer_quoted, joined_case_pattern)?;
     if outer_quoted && let Word::Expanded(parts) = word {
         // A quoted selected operand contributes an argument even if its only
         // expansion is an empty "$@". An empty suffix preserves live fields.

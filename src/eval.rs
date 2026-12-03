@@ -879,12 +879,7 @@ pub(crate) fn expand_case(
     let mut env = crate::expansion::Expansion::new(session, *status, &captured);
     let result = if pattern {
         let first_field = !env.session.ifs().is_empty();
-        let context = if first_field {
-            crate::word::WordContext::Ordinary
-        } else {
-            crate::word::WordContext::JoinedCasePattern
-        };
-        word.resolve_parts(&mut env, context).map(|()| {
+        word.resolve_parts(&mut env, false, !first_field).map(|()| {
             word.case_pattern(
                 &|name| env.lookup(name),
                 env.session.positional.as_slice(),

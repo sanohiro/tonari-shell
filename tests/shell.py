@@ -2693,8 +2693,9 @@ IFS=; set -- aa bb; case "paa bbs" in p"$@"s) echo joined;; esac
 IFS=; case ':aa:bb' in "${IFS:=:}""$@") echo before;; esac
 IFS=; case 'aa bb:' in "$@""${IFS:=:}") echo after;; esac
 IFS=; set -- xaa xbb; case ':aa:bb' in ${IFS:=:}"${@#x}") echo trim;; esac
-IFS=; set -- aa bb; unset v; case ':aa:bb' in ${IFS:=:}"${v:-$@}") echo nested;; esac''',
-                     0, b"pos:ok\narray\nliteral\nstar\nempty\nzero\njoined\nbefore\nafter\ntrim\nnested\n", minimum=5)
+IFS=; set -- aa bb; unset v; case ':aa:bb' in ${IFS:=:}"${v:-$@}") echo nested;; esac
+IFS=; case ':aa:bb' in ${IFS:=:}${v:-"$@"}) echo inner;; esac''',
+                     0, b"pos:ok\narray\nliteral\nstar\nempty\nzero\njoined\nbefore\nafter\ntrim\nnested\ninner\n", minimum=5)
 
     def test_status_from_case_and_conditional_substitutions(self):
         source = r'''false
