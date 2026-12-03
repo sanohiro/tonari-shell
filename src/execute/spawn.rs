@@ -329,6 +329,8 @@ fn close_on_exec_fds(close: bool) -> bool {
                 return true;
             };
             let n = unsafe {
+                // libproc returns zero for both an empty table and an error.
+                *libc::__error() = 0;
                 libc::proc_pidinfo(
                     libc::getpid(),
                     libc::PROC_PIDLISTFDS,
@@ -337,7 +339,10 @@ fn close_on_exec_fds(close: bool) -> bool {
                     bytes,
                 )
             };
-            if n <= 0 || n > bytes || n % libc::PROC_PIDLISTFD_SIZE != 0 {
+            if n == 0 {
+                return io::Error::last_os_error().raw_os_error() != Some(0);
+            }
+            if n < 0 || n > bytes || n % libc::PROC_PIDLISTFD_SIZE != 0 {
                 return true;
             }
             if n < bytes {

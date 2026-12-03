@@ -10,6 +10,7 @@ import resource
 import random
 import select
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -4496,6 +4497,16 @@ hash -r; hash -p /bin/echo q; set -o posix; hash; hash -r; hash
             expected = br"a\\b" if shell == BASH and bash_version() == (5, 2) else br"a\b"
             self.assertEqual(capture.read_bytes(), expected, shell)
 
+    def test_bind_reads_a_supplied_pipe(self):
+        macro = r"""'"zx": "WORKS"'"""
+        for setup, path in (("", "<(printf '%s\\n' " + macro + ")"),
+                            ("exec 7< <(printf '%s\\n' " + macro + "); ", "/dev/fd/7")):
+            with self.subTest(path=path):
+                source = setup + "bind -f " + path + " 2>/dev/null && bind -s 2>/dev/null"
+                result = self.command(TONARI, source)
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+                self.assertIn(b'"zx": "WORKS"', result.stdout.splitlines())
+
     def test_inputrc_mixed_case_action_on_first_key(self):
         path = self.cwd / "inputrc"
         path.write_text('"\\C-]": BaCkWaRd-ChAr\n')
@@ -4617,6 +4628,22 @@ EXECIGNORE="$PICK_ROOT/*"; pick |& cat >/dev/null; echo "${PIPESTATUS[*]}"''',
         helper.write_text('printf "<%s><%s>\\n" "${PWD##*/}" "${OLDPWD##*/}"\n')
         self.compare("export OLDPWD; cd linked; PATH=.:$PATH; helper; unset OLDPWD; ./helper",
                      0, f"<linked><{self.cwd.name}>\n<linked><>\n".encode())
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin loses the interpreter path after unlink")
+    def test_unlinked_interpreter_can_run_with_all_descriptors_closed(self):
+        child = self.cwd / "child"
+        child.write_text("echo ran >marker\nexit 7\n")
+        child.chmod(0o700)
+        image = self.cwd / "interpreter"
+        marker = self.cwd / "marker"
+        for shell in self.shells_for():
+            for launch in ("./child 0<&- 1>&- 2>&-; exit $?", "exec ./child 0<&- 1>&- 2>&-"):
+                with self.subTest(shell=shell, launch=launch):
+                    shutil.copy2(shell, image)
+                    marker.unlink(missing_ok=True)
+                    result = self.command(image, "/bin/rm ./interpreter; " + launch)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (7, b"", b""))
+                    self.assertEqual(marker.read_bytes(), b"ran\n")
 
     def test_executable_text_with_shared_input_and_inherited_descriptor(self):
         outer = self.cwd / "outer"

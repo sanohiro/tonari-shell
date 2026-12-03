@@ -373,7 +373,7 @@ impl Action<'_> {
     }
 }
 
-fn path_fd(path: &str) -> Option<RawFd> {
+pub(crate) fn path_fd(path: &str) -> Option<RawFd> {
     let bytes = path.as_bytes();
     let number = bytes
         .strip_prefix(b"/dev/fd/")

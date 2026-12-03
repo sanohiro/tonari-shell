@@ -1,6 +1,6 @@
 mod redirect;
 use redirect::*;
-pub(crate) use redirect::{capture_stdout, open_null_device};
+pub(crate) use redirect::{capture_stdout, open_null_device, path_fd};
 mod external;
 pub(crate) use external::Environment;
 use external::External;

@@ -739,6 +739,7 @@ fn load_file(
     session: &mut Session,
     path: &Path,
     ancestors: &mut Vec<(u64, u64)>,
+    explicit: bool,
 ) -> Result<(), String> {
     if ancestors.len() > 16 {
         return Err("inputrc include nesting limit".into());
@@ -750,13 +751,17 @@ fn load_file(
             crate::builtins::os_message(&e)
         )
     };
+    // A descriptor explicitly supplied to bind -f may be a live writer's pipe.
+    // Keep automatic configuration and named FIFOs nonblocking.
+    let descriptor = explicit && path.to_str().and_then(crate::execute::path_fd).is_some();
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(if descriptor { 0 } else { libc::O_NONBLOCK })
         .open(path)
         .map_err(read_error)?;
     let meta = file.metadata().map_err(read_error)?;
-    if !meta.is_file() {
+    let pipe = descriptor && meta.file_type().is_fifo();
+    if !meta.is_file() && !pipe {
         // Readline reads at most st_size bytes. /dev/null is a common empty inputrc.
         if meta.file_type().is_char_device() && meta.len() == 0 {
             return Ok(());
@@ -771,7 +776,7 @@ fn load_file(
         return Err("recursive inputrc include".into());
     }
     let mut text = String::new();
-    file.take(meta.len())
+    file.take(if pipe { u64::MAX } else { meta.len() })
         .read_to_string(&mut text)
         .map_err(read_error)?;
     ancestors.push(identity);
@@ -805,7 +810,7 @@ fn load_file(
                 } else {
                     path.parent().unwrap_or(Path::new(".")).join(name)
                 };
-                load_file(session, &file, ancestors)
+                load_file(session, &file, ancestors, explicit)
             } else {
                 configure(&mut session.bindings, line, false)
             };
@@ -837,7 +842,7 @@ pub(super) fn reload(session: &mut Session) {
                 .filter(|p| p.is_file())
         })
         .unwrap_or_else(|| PathBuf::from("/etc/inputrc"));
-    let _ = load_file(session, &path, &mut Vec::new());
+    let _ = load_file(session, &path, &mut Vec::new(), false);
     if let Some(vi) = session.bindings.prefer_vi.take() {
         session.vi = vi;
         session.emacs = !vi;
@@ -920,7 +925,7 @@ fn run(session: &mut Session, args: &[String], temporary_map: &mut bool) -> Resu
                     writeln!(out, "{name}").map_err(ioerr)?;
                 }
             }
-            'f' => load_file(session, Path::new(value), &mut Vec::new())?,
+            'f' => load_file(session, Path::new(value), &mut Vec::new(), true)?,
             'x' => configure(&mut session.bindings, value, true)?,
             'r' => {
                 session.bindings.set(decode(value)?, Binding::Removed);
