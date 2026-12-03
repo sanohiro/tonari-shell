@@ -2735,6 +2735,15 @@ printf '<%s>' "${a[i++]:=2+3}" "$i" "${a[0]}" "${m[$(key)]:=one}" "${m[id]}"; ca
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (0, b"<5><1><5><one><one>x", b""))
 
+    def test_alternative_separators_and_empty_members_keep_literal_bytes(self):
+        source = r'''show() { printf '%s' "$#"; for x; do printf '<%s>' "$x"; done; echo; }
+IFS=:; set -- one two; unset v; show "${v:-$@:$@}"; show ${v:-$@:$@}
+IFS=; a=('a b' z); show ${a[@]#q}
+set -- '' bb; case ' bb' in "$@") echo matched;; esac'''
+        p = self.command(TONARI, source)
+        self.assertEqual((p.returncode, p.stderr, p.stdout),
+                         (0, b"", b"3<one><two:one><two>\n2<one two><one two>\n2<a b><z>\nmatched\n"))
+
     def test_nested_subscript_error_preserves_parameter_assignment_flow(self):
         for declaration, expr, error in (
             ("declare -A inner; k=", "inner[$k]", b"bad array subscript"),
@@ -5614,6 +5623,9 @@ shopt -u cdable_vars; cd DEST 2>/dev/null; echo "off:$?"
             p = subprocess.run([shell, "--noprofile", "--norc", "-c", 'printf %s "$MARK"'],
                                cwd=self.cwd, env=self.env, capture_output=True, timeout=5)
             self.assertEqual((p.returncode, p.stdout), (0, b"from_bash_env"))
+            p = subprocess.run([shell, "-p", "-c", 'printf %s "${MARK-unset}"'],
+                               cwd=self.cwd, env=self.env, capture_output=True, timeout=5)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"unset", b""))
 
     def test_compounds_and_functions(self):
         cases = [
