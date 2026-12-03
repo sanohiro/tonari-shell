@@ -648,6 +648,7 @@ fn run_case(
     if session.xtrace {
         execute::trace_line(session, status, |line| line.push_str(header.text()));
     }
+    let mut last = status;
     let mut remaining = arms;
     let mut first_pattern = 0;
     let mut fall_through = false;
@@ -678,13 +679,12 @@ fn run_case(
             return Flow::Continue(0);
         }
     } else {
-        match expand_case(session, word.into_owned(), status, false) {
+        match expand_case(session, word.into_owned(), &mut last, false) {
             Ok(value) => value,
             Err(flow) => return flow,
         }
     };
     let mut result = 0;
-    let mut last = status;
     for (patterns, body, end) in remaining {
         let patterns = &patterns[std::mem::take(&mut first_pattern)..];
         let mut matched = fall_through;
@@ -696,7 +696,7 @@ fn run_case(
                     let CasePattern::Dynamic(word) = pattern else {
                         unreachable!()
                     };
-                    match expand_case(session, word.clone(), last, true) {
+                    match expand_case(session, word.clone(), &mut last, true) {
                         Ok(glob) => crate::pattern::extended::session_match(
                             &value,
                             &glob,
@@ -871,17 +871,24 @@ fn posix_function_error(name: &str) -> Option<&'static str> {
 
 pub(crate) fn expand_case(
     session: &mut Session,
-    word: crate::word::Word,
-    status: u8,
+    mut word: crate::word::Word,
+    status: &mut u8,
     pattern: bool,
 ) -> Result<String, Flow> {
     let captured = std::cell::Cell::new(None);
-    let mut env = crate::expansion::Expansion::new(session, status, &captured);
+    let mut env = crate::expansion::Expansion::new(session, *status, &captured);
     let result = if pattern {
-        env.pattern(word)
+        word.resolve(&mut env).map(|()| {
+            word.case_pattern(
+                &|name| env.lookup(name),
+                env.session.positional.as_slice(),
+                env.session.shopt.glob.extglob,
+            )
+        })
     } else {
         env.scalar(word)
     };
+    *status = env.status();
     result.map_err(|e| {
         e.report("");
         e.flow(session)

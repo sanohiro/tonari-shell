@@ -519,7 +519,8 @@ pub fn initialize(session: &mut Session, invocation: &Invocation, env: &Environm
                     return Flow::Continue(1);
                 }
             };
-            match crate::eval::expand_case(session, word, status, false) {
+            let mut path_status = status;
+            match crate::eval::expand_case(session, word, &mut path_status, false) {
                 Ok(path) => path,
                 Err(flow) => return flow,
             }

@@ -2668,6 +2668,49 @@ printf '<%s>' ${*}${IFS=}${*}${IFS:=-}"${*}"
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (0, b"<a><b c><da><b c><d><a-b c-d>", b""))
 
+    def test_selected_parameter_operand_keeps_quoted_empty_and_ifs_fields(self):
+        source = r'''show() { printf '%s' "$#"; for x; do printf '<%s>' "$x"; done; echo; }
+set --; a=(); unset v
+show "$@"; show "${v:-$@}"; show "${v:-${a[@]}}"
+v=yes; show "${v:+$@}"; unset v
+set -- 'a:b' 'c d'; a=("$@"); IFS=:
+show ${v:-$@}; show ${v:-${a[@]}}; show ${v:-"$@"}; show p${v:-$@}s
+IFS=; set -- '' ''; show x${v:-$*}y; show x$*y'''
+        self.compare(source, 0, b"0\n1<>\n1<>\n1<>\n1<a:b c d>\n1<a:b c d>\n"
+                     b"2<a:b><c d>\n1<pa:b c ds>\n1<xy>\n2<x><y>\n", minimum=5)
+
+    def test_case_pattern_uses_first_field_after_resolving_the_whole_word(self):
+        self.compare(r'''set -- 'a*' bb; a=("$@"); unset later
+case 'a*' in "$@"${later:=ok}) echo "pos:$later";; esac
+case 'pa*' in p"${a[@]}"s) echo array;; esac
+case 'abc' in "$@") echo bad;; *) echo literal;; esac
+case 'a* bb' in "$*") echo star;; esac
+set -- '' bb; case '' in "$@") echo empty;; esac
+set --; case xy in x"$@"y) echo zero;; esac''',
+                     0, b"pos:ok\narray\nliteral\nstar\nempty\nzero\n", minimum=5)
+
+    def test_status_from_case_and_conditional_substitutions(self):
+        source = r'''false
+case $(printf x; exit 6) in x) printf 'subject:%s\n' "$?";; esac
+false; case x in $(printf z; exit 7)|$(printf '%s' "$?" > seen; printf x; exit 6))
+    printf 'body:%s\n' "$?";; esac; printf 'pattern:%s\n' "$(cat seen)"
+false; if [[ $(printf 7; exit 7) = "$?" ]]; then echo yes; else echo no; fi
+false; [[ $(printf ok; exit 7) && $? -eq 7 ]]; echo "and:$?"
+false; [[ $(printf 7; exit 7) =~ $([ "$?" = 7 ] && echo 7 || echo X) ]]; echo "regex:$?"'''
+        self.compare(source, 0, b"subject:6\nbody:6\npattern:7\nyes\nand:0\nregex:0\n", minimum=5)
+        expected = b"subject:1\nbody:1\npattern:1\nno\nand:1\nregex:1\n"
+        # Bash 5.3 preserves incoming $? during POSIX-mode word expansion.
+        for shell in ([BASH, TONARI] if bash_version() >= (5, 3) else [TONARI]):
+            p = self.command(shell, "set -o posix\n" + source)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))
+
+    def test_if_indirect_arithmetic_observes_condition_status(self):
+        self.compare(r'''a=(0 1); x='a[$?]'
+f() { if false; then :; elif (( x )); then echo arithmetic; fi
+      if false; then :; elif [[ x -eq 1 ]]; then echo numeric; fi
+      if true; then (( x )); echo "reset:$?"; fi; }
+f; f''', 0, b"arithmetic\nnumeric\nreset:1\narithmetic\nnumeric\nreset:1\n")
+
     def test_default_assignment_evaluates_the_selected_element_once(self):
         source = """i=0; declare -ia a; declare -A m
 key(){ printf x >>hits; printf id; }

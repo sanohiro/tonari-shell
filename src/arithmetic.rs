@@ -291,7 +291,12 @@ pub fn run(source: &str, session: &mut Session) -> Result<i64> {
     calculate(source, session, 0).map_err(Failure::message)
 }
 
-pub(crate) fn conditional_operand(source: &str, session: &mut Session) -> ShellResult<i64> {
+pub(crate) fn conditional_operand(
+    source: &str,
+    session: &mut Session,
+    status: u8,
+) -> ShellResult<i64> {
+    let _status = crate::ScopedCell::enter(&DATA_STATUS, status);
     calculate(source, session, 0).map_err(|e| shell_error(e, source, session))
 }
 
@@ -407,6 +412,7 @@ impl<'a> Repeated<'a> {
     }
 
     pub(crate) fn run(&self, session: &mut Session, status: u8) -> ShellResult<i64> {
+        let _status = crate::ScopedCell::enter(&DATA_STATUS, status);
         match *self {
             Self::Other(source, ref plan) => plan
                 .get_or_init(|| plan::Program::compile(source))
@@ -572,6 +578,7 @@ pub(crate) fn command(
     status: u8,
     repeated: bool,
 ) -> Flow {
+    let _status = crate::ScopedCell::enter(&DATA_STATUS, status);
     let source = expr.source.as_str();
     let result = if session.xtrace {
         traced(source, session, status, None)

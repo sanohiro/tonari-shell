@@ -57,8 +57,8 @@ impl Expr {
     }
 }
 
-pub fn evaluate(expr: &Expr, session: &mut Session, status: u8) -> Flow {
-    match condition(expr, session, status) {
+pub fn evaluate(expr: &Expr, session: &mut Session, mut status: u8) -> Flow {
+    match condition(expr, session, &mut status) {
         Ok(value) => Flow::Continue(u8::from(!value)),
         Err(flow) => flow,
     }
@@ -81,12 +81,12 @@ fn trace(session: &mut Session, status: u8, words: &[&str]) {
     }
 }
 
-fn condition(expr: &Expr, session: &mut Session, status: u8) -> Result<bool, Flow> {
+fn condition(expr: &Expr, session: &mut Session, status: &mut u8) -> Result<bool, Flow> {
     use Expr::*;
     fn operand<'a>(
         s: &mut Session,
         word: &'a crate::word::Word,
-        status: u8,
+        status: &mut u8,
     ) -> Result<std::borrow::Cow<'a, str>, Flow> {
         if let Some(text) = word.as_literal() {
             return Ok(std::borrow::Cow::Borrowed(text));
@@ -161,13 +161,13 @@ fn condition(expr: &Expr, session: &mut Session, status: u8) -> Result<bool, Flo
         }
         Word(word) => {
             let value = operand(session, word, status)?;
-            trace(session, status, &["-n", &value]);
+            trace(session, *status, &["-n", &value]);
             Ok(!value.is_empty())
         }
         Unary(op, word) => {
             let op = *op;
             let value = operand(session, word, status)?;
-            trace(session, status, &[op, &value]);
+            trace(session, *status, &[op, &value]);
             if op == "-v" {
                 return builtins::variable_set(session, &value, word.as_literal().is_none())
                     .map_err(error);
@@ -184,7 +184,7 @@ fn condition(expr: &Expr, session: &mut Session, status: u8) -> Result<bool, Flo
                 return Ok(glob.matches(value, source, session) != (*op == "!="));
             }
             let left = operand(session, left, status)?;
-            trace(session, status, &[&left, op, source]);
+            trace(session, *status, &[&left, op, source]);
             let matched = glob.matches(&left, source, session);
             Ok(matched != (*op == "!="))
         }
@@ -201,7 +201,7 @@ fn condition(expr: &Expr, session: &mut Session, status: u8) -> Result<bool, Flo
                 });
             }
             let left = operand(session, left, status)?;
-            regex_match(session, status, &left, pattern.as_str().into())
+            regex_match(session, *status, &left, pattern.as_str().into())
         }
         Binary(left, op, right) => {
             let op = *op;
@@ -217,11 +217,11 @@ fn condition(expr: &Expr, session: &mut Session, status: u8) -> Result<bool, Flo
                     if !session.shopt.nocasematch
                         && let Some(text) = right.as_literal()
                     {
-                        trace(session, status, &[&left, op, text]);
+                        trace(session, *status, &[&left, op, text]);
                         return Ok((left == text) != (op == "!="));
                     }
                     let captured = std::cell::Cell::new(None);
-                    let mut env = crate::expansion::Expansion::new(session, status, &captured);
+                    let mut env = crate::expansion::Expansion::new(session, *status, &captured);
                     let mut right = right.clone();
                     right.resolve(&mut env).map_err(|e| {
                         e.report("");
@@ -231,7 +231,8 @@ fn condition(expr: &Expr, session: &mut Session, status: u8) -> Result<bool, Flo
                         &|name| env.lookup(name),
                         env.session.positional.as_slice(),
                     );
-                    trace(env.session, status, &[&left, op, &right]);
+                    *status = env.status();
+                    trace(env.session, *status, &[&left, op, &right]);
                     let matched =
                         pattern::extended::session_match(&left, &right, true, env.session);
                     Ok(matched != (op == "!="))
@@ -241,21 +242,21 @@ fn condition(expr: &Expr, session: &mut Session, status: u8) -> Result<bool, Flo
                     let expression = if session.shopt.compat <= 31 {
                         operand(session, right, status)?
                     } else {
-                        crate::expansion::Expansion::new(session, status, &captured)
-                            .regex(right.clone())
-                            .map_err(|e| {
-                                e.report("");
-                                e.flow(session)
-                            })?
-                            .into()
+                        let mut env = crate::expansion::Expansion::new(session, *status, &captured);
+                        let expression = env.regex(right.clone()).map_err(|e| {
+                            e.report("");
+                            e.flow(env.session)
+                        })?;
+                        *status = env.status();
+                        expression.into()
                     };
-                    regex_match(session, status, &left, expression)
+                    regex_match(session, *status, &left, expression)
                 }
                 "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" => {
                     let right = operand(session, right, status)?;
-                    trace(session, status, &[&left, op, &right]);
+                    trace(session, *status, &[&left, op, &right]);
                     let mut number = |source: &str| {
-                        arithmetic::conditional_operand(source, session).map_err(|e| {
+                        arithmetic::conditional_operand(source, session, *status).map_err(|e| {
                             e.report("[[: ");
                             e.flow(session)
                         })
@@ -273,7 +274,7 @@ fn condition(expr: &Expr, session: &mut Session, status: u8) -> Result<bool, Flo
                 }
                 "<" | ">" => {
                     let right = operand(session, right, status)?;
-                    trace(session, status, &[&left, op, &right]);
+                    trace(session, *status, &[&left, op, &right]);
                     let order = pattern::text_order(&left, &right, session);
                     Ok(if op == "<" {
                         order.is_lt()
@@ -283,7 +284,7 @@ fn condition(expr: &Expr, session: &mut Session, status: u8) -> Result<bool, Flo
                 }
                 _ => {
                     let right = operand(session, right, status)?;
-                    trace(session, status, &[&left, op, &right]);
+                    trace(session, *status, &[&left, op, &right]);
                     builtins::binary(&left, op, &right).map_err(error)
                 }
             }
