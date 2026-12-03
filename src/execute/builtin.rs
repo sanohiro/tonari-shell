@@ -419,7 +419,7 @@ pub(super) fn eval_builtin(
         Builtin::Shift => Flow::Continue(session.shift(args)),
         Builtin::Declare => session.declare(&cmd.words[0], args, None, last_status, &mut bindings),
         Builtin::Echo => Flow::Continue(crate::builtins::echo(args, session)),
-        Builtin::Test => Flow::Continue(crate::builtins::test(&cmd.words, session)),
+        Builtin::Test => crate::builtins::test(&cmd.words, session),
         Builtin::LoopControl => {
             let args = status_operands(args);
             if session.loop_depth == 0 && session.parent_loop_in_subshell {

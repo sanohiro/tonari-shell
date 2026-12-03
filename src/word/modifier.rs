@@ -694,12 +694,12 @@ impl Modification {
                             } else {
                                 start.saturating_sub(1).max(0)
                             };
-                            let values = if offset < 0 {
+                            let values = if offset < -1 {
                                 Vec::new()
                             } else {
                                 values
                                     .into_iter()
-                                    .skip(offset as usize)
+                                    .skip(offset.max(0) as usize)
                                     .take(count)
                                     .collect()
                             };

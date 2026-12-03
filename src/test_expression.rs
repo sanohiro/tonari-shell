@@ -182,9 +182,9 @@ fn condition(expr: &Expr, session: &mut Session, status: &mut u8) -> Result<bool
                     }));
                 }
                 return builtins::variable_set(session, &value, word.as_literal().is_none())
-                    .map_err(error);
+                    .map_err(|e| e.report("[[", session));
             }
-            builtins::unary(op, &value, session).map_err(error)
+            builtins::unary(op, &value, session).map_err(|e| e.report("[[", session))
         }
         StaticGlob(left, op, glob) => {
             let source = glob
