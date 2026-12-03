@@ -331,13 +331,15 @@ impl Word {
         &self,
         session: &'s crate::Session,
     ) -> Option<&'s str> {
-        if let Self::Expanded(parts) = self
-            && matches!(parts.as_slice(), [Part::Parameter { quoted: true, .. }])
-        {
-            self.stored_parameter(session)
-        } else {
-            None
-        }
+        self.quoted_parameter()
+            .then(|| self.stored_parameter(session))
+            .flatten()
+    }
+
+    pub(crate) fn quoted_parameter(&self) -> bool {
+        matches!(self, Self::Expanded(parts) if matches!(parts.as_slice(),
+            [Part::Parameter { quoted: true, .. }]
+            | [Part::Text(_), Part::Parameter { quoted: true, .. }]))
     }
 
     fn fixed_parts(&self) -> bool {

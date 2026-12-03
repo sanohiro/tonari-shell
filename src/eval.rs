@@ -639,27 +639,25 @@ fn borrowed_case(pattern: &CasePattern, value: &str, session: &Session) -> Optio
         }
         CasePattern::Dynamic(word) => {
             let pattern = word.stored_parameter(session)?;
-            if pattern.contains(['*', '?', '[', '\\', '(', '\0']) {
-                if pattern.as_bytes().contains(&0) {
-                    return None;
+            if pattern.as_bytes().contains(&0) {
+                return None;
+            }
+            if !word.quoted_parameter() {
+                if pattern.contains(['?', '[', '\\', '(']) {
+                    return Some(crate::pattern::extended::session_match(
+                        value,
+                        pattern,
+                        session.shopt.glob.extglob,
+                        session,
+                    ));
                 }
-                match word {
-                    crate::word::Word::Expanded(parts) => match parts.as_slice() {
-                        [crate::word::Part::Parameter { quoted: true, .. }] => {}
-                        [
-                            crate::word::Part::Parameter { quoted: false, .. }
-                            | crate::word::Part::BraceParameter(_),
-                        ] => {
-                            return Some(crate::pattern::extended::session_match(
-                                value,
-                                pattern,
-                                session.shopt.glob.extglob,
-                                session,
-                            ));
-                        }
-                        _ => return None,
-                    },
-                    _ => return None,
+                if pattern.contains('*') {
+                    let matcher = crate::pattern::Matcher::new(pattern);
+                    return Some(if session.shopt.nocasematch {
+                        matcher.insensitive(value, false, session)
+                    } else {
+                        matcher.matches_session(value, session)
+                    });
                 }
             }
             if session.shopt.nocasematch {
