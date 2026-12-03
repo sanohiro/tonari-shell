@@ -23,6 +23,9 @@ if [[ $SUITE == release-size ]]; then
     runs=${EXTERNAL_BENCH_RUNS:-21}
     for workload in "${cases[@]}"; do
       case "$workload" in
+        worker-ui)
+          python3 tools/bench_completion.py "$bin/baseline" "$bin/$label" --branches --runs "$runs" > "$out/size/$label-branches.txt"
+          python3 tools/bench_history.py --local-hints --entries 8000 32000 --runs "$runs" "$bin/baseline" "$bin/$label" > "$out/size/$label-hints.txt" ;;
         pty-history)
           python3 tools/bench_editor_input.py "$bin/baseline" "$bin/$label" --runs "$runs" \
             --entries 100000 --mixed-history --case Ctrl-R --case Miss > "$out/size/$label-history.txt" ;;

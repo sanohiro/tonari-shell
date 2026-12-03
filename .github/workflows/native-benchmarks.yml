@@ -27,6 +27,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     env:
+      TONARI_AMD64_BASELINE: generic
       SUITE: ${{ matrix.suite }}
       EXTERNAL_BENCH_CASE: ${{ matrix.case }}
       EXTERNAL_BENCH_RUNS: ${{ matrix.runs }}
