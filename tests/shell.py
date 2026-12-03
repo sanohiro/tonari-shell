@@ -7010,10 +7010,16 @@ trap h WINCH; kill -WINCH "$BASHPID"; echo "after:$n" """)
     def test_abandoned_assignment_skips_following_substitutions(self):
         for sh in self.shells_for(5):
             fd = self.terminal_session(shell=sh)
-            for command, value in [
+            cases = [
                 ('x=$(printf a; kill -INT "$BASHPID") y=$(echo bad >marker)', b"a"),
                 ('x=$(printf a; kill -INT "$BASHPID")$(echo bad >marker)', b"orig"),
-            ]:
+                ('x=$(printf a; kill -INT "$BASHPID") y=<(echo bad >marker)', b"a"),
+                ('x=$(printf a; kill -INT "$BASHPID") y=>(echo bad >marker)', b"a"),
+            ]
+            if sh == TONARI or bash_version() >= (5, 3):
+                for capture in ('${ echo bad >marker; }', '${| echo bad >marker; REPLY=b; }'):
+                    cases.append(('x=$(printf a; kill -INT "$BASHPID") y=' + capture, b"a"))
+            for command, value in cases:
                 with self.subTest(shell=sh, command=command):
                     os.write(fd, ('x=orig; y=orig; ' + command + '; echo bad >tail\n').encode())
                     self.read_until(fd, PROMPT)

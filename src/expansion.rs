@@ -637,7 +637,17 @@ impl<'a> Expansion<'a> {
         Ok(value)
     }
 
+    fn check_substitution_interrupt(&self) -> Result<(), Error> {
+        if self.session.jobs.foreground_interrupted {
+            return Err(Error::control(crate::Flow::Unwind(
+                crate::traps::signal_status(libc::SIGINT),
+            )));
+        }
+        Ok(())
+    }
+
     pub fn process(&mut self, body: Vec<Statement>, input: bool) -> Result<String, Error> {
+        self.check_substitution_interrupt()?;
         let saved = self.outer_prefix.as_ref().map(|(bindings, _)| &**bindings);
         let status = self.captured.get().unwrap_or(self.initial);
         Ok(self.session.prefix_substitution(saved, |session| {
@@ -652,6 +662,7 @@ impl<'a> Expansion<'a> {
     }
 
     pub fn current_capture(&mut self, body: &[Statement], reply: bool) -> Result<String, Error> {
+        self.check_substitution_interrupt()?;
         let last = self.status();
         // Current-shell substitution operates in the caller even while a later
         // command-prefix operand is being expanded. Preserve its caller writes.
@@ -693,9 +704,7 @@ impl<'a> Expansion<'a> {
         body: &crate::parser::SubstitutionBody,
     ) -> Result<String, Error> {
         let interrupted = crate::traps::signal_status(libc::SIGINT);
-        if self.session.jobs.foreground_interrupted {
-            return Err(Error::control(crate::Flow::Unwind(interrupted)));
-        }
+        self.check_substitution_interrupt()?;
         let _prompt = body.prompt_scope();
         let script = body.backquote_script(self.session);
         let program = if script.is_some() {
