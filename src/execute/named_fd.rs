@@ -290,8 +290,13 @@ pub(super) fn compound_stage(
     status: u8,
 ) -> io::Result<Flow> {
     let redirects = std::mem::take(&mut raw.redirects);
-    let run_body =
-        |session: &mut Session| foreground(std::borrow::Cow::Owned(raw), status, true, session);
+    let run_body = |session: &mut Session| {
+        if let Some(body) = raw.compound.take() {
+            Ok(crate::eval::compound(session, body, status, true))
+        } else {
+            foreground(std::borrow::Cow::Owned(raw), status, true, session)
+        }
+    };
     if session.parenthesized_subshell || !session.posix {
         return match install_subshell(redirects, session, status) {
             Some(flow) => Ok(flow),

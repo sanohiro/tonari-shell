@@ -765,8 +765,8 @@ impl Traps {
         !self.interactive_hup
             && !self.in_action()
             && self.entries.ordered.iter().all(|(sig, entry)| {
-                // SIGCHLD is kept waitable in the shell regardless of an empty trap.
-                *sig != libc::SIGCHLD && entry.command.is_empty()
+                let _ = sig;
+                entry.command.is_empty()
             })
     }
 

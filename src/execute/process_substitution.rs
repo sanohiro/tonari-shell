@@ -267,6 +267,7 @@ pub(crate) fn launch(
     } else {
         keep
     };
+    session.jobs.refresh_snapshot();
     let pid = session
         .fork_shell()
         .map_err(|_| "cannot fork process substitution")?;
@@ -296,8 +297,9 @@ pub(crate) fn launch(
         drop(child);
         session.enter_subshell();
         session.substitution_shell = true;
-        crate::execute::coprocess::after_fork(session);
-        session.jobs.forked(false);
+        session.trace_depth += 1;
+        session.verbose = false;
+        session.jobs.forked(true);
         session.interactive = false;
         session.bind(assignments);
         let status = crate::execute_program(session, body, prior, true).child_status();

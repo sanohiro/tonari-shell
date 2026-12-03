@@ -529,6 +529,7 @@ pub struct Session {
     shell_pid: ShellPid,
     pub(crate) started_at: libc::time_t,
     pub interactive: bool,
+    pub(crate) interactive_invocation: bool,
     pub login: bool,
     pub posix: bool,
     pub privileged: bool,

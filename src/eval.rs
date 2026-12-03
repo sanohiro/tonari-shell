@@ -228,7 +228,7 @@ pub(crate) fn compound(
     stage: bool,
 ) -> Flow {
     if stage && let Command::Subshell(body) = command.as_ref() {
-        return borrowed_program(session, body, status, true);
+        return crate::subshell::explicit_body(session, body, status);
     }
     match std::rc::Rc::try_unwrap(command) {
         Ok(owned) => dispatch(session, Cow::Owned(owned), status, false),

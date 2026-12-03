@@ -182,12 +182,28 @@ fn main() -> ExitCode {
     execute::fd::restore_standard_at_exec();
     traps::enter_process();
     stack::enter_main();
-    invoke(&mut std::env::args_os(), None).into()
+    let mut args = std::env::args_os().peekable();
+    let inherited = if args
+        .peek()
+        .is_some_and(|arg| execute::hash::image::marked(arg))
+    {
+        args.next();
+        match execute::hash::image::read(&mut args) {
+            Ok(state) => Some(state),
+            Err(e) => {
+                diagnostic!("script image: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
+    invoke(&mut args, inherited).into()
 }
 
 fn invoke(
     args: &mut dyn Iterator<Item = std::ffi::OsString>,
-    script_parent: Option<(&Session, u32)>,
+    script_parent: Option<(execute::hash::Table, u32)>,
 ) -> u8 {
     use cli::Action;
     let invocation = match cli::parse(args, shell_terminal) {
@@ -210,7 +226,7 @@ fn invoke(
     let mut session = Session::default();
     if let Some((parent, depth)) = script_parent {
         session.subshell_depth = depth;
-        session.hashes.clone_from(&parent.hashes);
+        session.hashes = parent;
     }
     let code = run_invocation(&mut session, invocation);
     // Both callers exit the process after this invocation. The function table
@@ -266,6 +282,7 @@ fn apply_invocation_options(
     session.keyword = invocation.options.keyword;
     session.shopt.nolog = invocation.options.nolog;
     session.interactive = invocation.interactive;
+    session.interactive_invocation = invocation.interactive;
     session.login = invocation.login;
     session.history_enabled = invocation.options.history.unwrap_or(invocation.interactive);
     session.histexpand = invocation.options.histexpand.unwrap_or(session.interactive);

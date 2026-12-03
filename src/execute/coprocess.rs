@@ -129,7 +129,16 @@ pub(crate) fn launch(
         session.enter_subshell();
         session.stdin_redirected = true;
         session.interactive = false;
-        let code = crate::eval::command(session, body, status, true).child_status();
+        let flow = match body {
+            Command::Subshell(body) => {
+                session.enter_subshell();
+                session.parenthesized_subshell = true;
+                session.command_string = false;
+                crate::subshell::explicit_body(session, &body, status)
+            }
+            command => crate::eval::command(session, command, status, true),
+        };
+        let code = flow.child_status();
         crate::subshell::exit_child(session, code)
     }
     drop(input);

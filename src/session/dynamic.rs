@@ -156,6 +156,10 @@ impl Session {
         }
     }
 
+    pub(crate) fn capture_observes_variable(name: &str) -> bool {
+        is_dynamic(name) || Self::listed_dynamic_text(name) || matches!(name, "GROUPS" | "DIRSTACK")
+    }
+
     pub(super) fn listed_dynamic_text(name: &str) -> bool {
         matches!(
             name,

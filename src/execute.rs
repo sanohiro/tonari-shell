@@ -456,14 +456,6 @@ fn start_raw(
             input.is_some() || output.is_some(),
         );
         coprocess::after_fork(session);
-        if matches!(
-            raw.compound.as_deref(),
-            Some(crate::parser::Command::Subshell(_))
-        ) && let Some(command) = raw.compound.as_mut().map(std::rc::Rc::make_mut)
-            && let crate::parser::Command::Subshell(body) = command
-        {
-            *command = crate::parser::Command::Group(std::mem::take(body));
-        }
         session.stdin_redirected |= input.is_some();
         let code = if apply(&setup, libc::PIPE_BUF, session) {
             // A foreground pipeline increments BASH_SUBSHELL after word
@@ -621,8 +613,13 @@ fn start(
         && r.word.len() <= here_input::PIPE_LIMIT
         && let Ok(reader) = here_input::open(r.word.as_bytes(), here_input::PIPE_LIMIT, session)
             .and_then(private_fd)
-        && let Ok(pid) =
-            External::new(cmd, session)?.spawn_redirected(&[], None, Some(&reader), output.as_ref())
+        && let Ok(pid) = External::new(cmd, session)?.spawn_redirected(
+            session,
+            &[],
+            None,
+            Some(&reader),
+            output.as_ref(),
+        )
     {
         return Ok(Stage::Child(pid));
     }
@@ -639,9 +636,13 @@ fn start(
         let opened = null.as_ref().map(|(dest, fd)| (*dest, fd));
         if copies || opened.is_some() {
             let external = External::new(cmd, session)?;
-            if let Ok(pid) =
-                external.spawn_redirected(&cmd.redirects, opened, input.as_ref(), output.as_ref())
-            {
+            if let Ok(pid) = external.spawn_redirected(
+                session,
+                &cmd.redirects,
+                opened,
+                input.as_ref(),
+                output.as_ref(),
+            ) {
                 return Ok(Stage::Child(pid));
             }
             if opened.is_some() {
@@ -669,11 +670,7 @@ fn start(
         && output.is_none()
         && cmd.redirects.is_empty()
     {
-        match External::new(cmd, session)?.spawn_resolved(
-            None,
-            (launch.group.is_none() && cmd.assignments.is_empty()).then_some(&*session),
-            launch,
-        ) {
+        match External::new(cmd, session)?.spawn_resolved(None, session, launch) {
             Ok(pid) => {
                 #[cfg(target_os = "macos")]
                 launch.resume_spawned(pid);
@@ -1346,11 +1343,7 @@ fn run_external(
             }
         }
     }
-    if replace
-        && launch.group.is_none()
-        && !session.traps.child_ignores_chld()
-        && !cmd.prepare_missing_hook(session)
-    {
+    if replace && launch.group.is_none() && !cmd.prepare_missing_hook(session) {
         let environment =
             if cmd.redirects.is_empty() && session.jobs.is_empty() && !session.pipeline_subshell {
                 external::ChildEnvironment::ReplaceShell
@@ -1360,10 +1353,22 @@ fn run_external(
         let executable = External::for_words(cmd, session, &cmd.words, None, environment)?;
         return Ok(Flow::Continue(
             if apply(&actions(cmd), here_input::PIPE_LIMIT, session) {
-                executable.exec(
+                let saved = session
+                    .traps
+                    .child_ignores_chld()
+                    .then(|| crate::traps::disposition(libc::SIGCHLD).ok())
+                    .flatten();
+                session.traps.export_child_dispositions();
+                let code = executable.exec(
                     session,
                     cmd.assignments.is_empty() && cmd.redirects.is_empty(),
-                )
+                );
+                if let Some(action) = saved {
+                    unsafe {
+                        libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut());
+                    }
+                }
+                code
             } else {
                 1
             },

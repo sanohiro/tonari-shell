@@ -623,20 +623,27 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
         }
     };
     let exits = session.subshell_depth != 0 || !(session.interactive || session.shopt.execfail);
-    if !program.contains('/')
-        && cmd.cached_path(session, program).is_none()
-        && let Err(hash::Absent) = hash::search_in(program, session, &lookup::path(cmd, session))
-    {
-        diagnostic!("exec: {program}: not found");
-        return if exits {
-            Flow::Exit(127)
-        } else {
-            Flow::Continue(127)
-        };
-    }
-    if (program.contains('/') || matches!(program.as_str(), "." | ".."))
-        && std::path::Path::new(program).is_dir()
-    {
+    let found = if !program.contains('/') && cmd.cached_path(session, program).is_none() {
+        match hash::search_in(program, session, &lookup::path(cmd, session)) {
+            Ok(entry) => entry.map(|e| e.path),
+            Err(hash::Absent) if !std::path::Path::new(program).is_dir() => {
+                diagnostic!("exec: {program}: not found");
+                return if exits {
+                    Flow::Exit(127)
+                } else {
+                    Flow::Continue(127)
+                };
+            }
+            Err(hash::Absent) => None,
+        }
+    } else {
+        None
+    };
+    let selected = cmd
+        .cached_path(session, program)
+        .or(found.as_deref())
+        .unwrap_or_else(|| std::path::Path::new(program));
+    if selected.is_dir() {
         diagnostic!("exec: {program}: cannot execute: Is a directory");
         return if exits {
             Flow::Exit(126)
@@ -645,13 +652,12 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
         };
     }
     let mut normalized;
-    let exec_args = if program.contains('/')
-        && !std::path::Path::new(program).is_absolute()
+    let exec_args = if selected.is_relative()
         && let Ok(cwd) = std::env::current_dir()
     {
         normalized = args.to_vec();
         normalized[0] = cwd
-            .join(program.trim_start_matches("./").trim_start_matches('/'))
+            .join(selected.strip_prefix(".").unwrap_or(selected))
             .to_string_lossy()
             .into_owned();
         if arg0.is_none() {

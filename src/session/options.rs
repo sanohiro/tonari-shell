@@ -149,7 +149,7 @@ macro_rules! set_options {
             fn short_enabled(&self, flag: char) -> bool {
                 $( set_options!(@read self, flag, $($field).+ $(, $short)?); )+
                 match flag {
-                    'i' => self.interactive,
+                    'i' => self.interactive || self.interactive_invocation,
                     'c' => self.command_string_option || self.command_string,
                     's' => self.stdin_script,
                     _ => false,

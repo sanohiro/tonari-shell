@@ -175,10 +175,8 @@ pub(crate) fn capture_input(
     let input = single.and_then(input_only);
     // A literal read of an ordinary file has no substitutions to isolate.
     // Keep streams, virtual files, error reporting and trap execution in the child.
-    if !session.traps.observes_commands()
-        && !session.xtrace
-        && let Some(path) =
-            input.and_then(|word| stored_path(word, session, session.posix && !session.interactive))
+    if let Some(path) =
+        input.and_then(|word| stored_path(word, session, session.posix && !session.interactive))
         && let Ok(before) = std::fs::metadata(path)
         && before.is_file()
     {
@@ -214,6 +212,17 @@ pub(crate) fn capture_input(
             return captured_output(output, 0);
         }
     }
+    if let Some(path) =
+        input.and_then(|w| stored_path(w, session, session.posix && !session.interactive))
+        && let Err(e) = std::fs::metadata(path)
+        && matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        )
+    {
+        diagnostic!("{path}: {}", crate::builtins::os_message(&e));
+        return captured_output(Vec::new(), 1);
+    }
     if script.is_none()
         && let Some(result) = capture_simple(session, body, single, last)
     {
@@ -241,7 +250,7 @@ pub(crate) fn capture_input(
         session.enter_subshell();
         session.substitution_shell = true;
         session.trace_depth += 1;
-        crate::execute::coprocess::after_fork(session);
+        session.verbose = false;
         session.jobs.forked(true);
         session.interactive = false;
         session.command_string = false;
@@ -279,10 +288,7 @@ pub(crate) fn capture_input(
             unsafe { libc::_exit(i32::from(code.is_err())) }
         }
         let flow = match script {
-            Some((source, line)) => {
-                session.verbose = false;
-                crate::input::backquote_text(session, source, last, line)
-            }
+            Some((source, line)) => crate::input::backquote_text(session, source, last, line),
             None => crate::eval::borrowed_program(session, body, last, true),
         };
         let code = flow.child_status();
@@ -546,7 +552,7 @@ fn inert_parameter(name: &str, session: &Session) -> bool {
         || (!name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()))
         || (parser::is_identifier(name)
             // Eliding the whole substitution also removes a command frame.
-            && !crate::execute::process_parameter(name)
+            && !Session::capture_observes_variable(name)
             && !matches!(
                 name,
                 "BASH_SUBSHELL"
@@ -848,7 +854,7 @@ fn capture_simple(
             // SHELLOPTS lets even a literal external command observe those changes.
             _ if body.len() == 1
                 && crate::execute::can_capture_external(program)
-                && !((session.errexit || session.jobs.controlling())
+                && !((session.verbose || session.errexit || session.jobs.controlling())
                     && session.is_exported("SHELLOPTS")) =>
             {
                 true
@@ -1017,8 +1023,11 @@ fn input_only(cmd: &parser::SimpleCommand<parser::Word>) -> Option<&parser::Word
     let [redirect] = cmd.redirects.as_slice() else {
         return None;
     };
-    (redirect.fd == 0 && redirect.target == parser::Target::Read && cmd.words.is_empty())
-        .then_some(&redirect.word)
+    (redirect.variable.is_none()
+        && redirect.fd == 0
+        && redirect.target == parser::Target::Read
+        && cmd.words.is_empty())
+    .then_some(&redirect.word)
 }
 
 // Only the final command may write. Until it is validated, the prefix has no
@@ -1136,6 +1145,23 @@ fn foreground_output() -> bool {
     }
 }
 
+pub(crate) fn explicit_body(
+    session: &mut Session,
+    mut body: &[parser::Statement],
+    status: u8,
+) -> Flow {
+    while let [stmt] = body
+        && !stmt.negated
+        && stmt.condition == parser::Condition::Always
+        && let parser::Command::Subshell(inner) = &stmt.command
+        && !session.traps.observes_commands()
+    {
+        session.enter_subshell();
+        body = inner;
+    }
+    crate::eval::borrowed_program(session, body, status, true)
+}
+
 pub fn launch_group(
     session: &mut Session,
     body: Vec<parser::Statement>,
@@ -1147,7 +1173,11 @@ pub fn launch_group(
         return flow;
     }
     launch_list(session, background, parenthesized, |s| {
-        execute_program(s, body, status, true)
+        if parenthesized {
+            explicit_body(s, &body, status)
+        } else {
+            execute_program(s, body, status, true)
+        }
     })
 }
 
@@ -1159,9 +1189,7 @@ pub(crate) fn launch_borrowed(
     if let Some(flow) = foreground_builtin(session, body, status) {
         return flow;
     }
-    launch_list(session, false, true, |s| {
-        crate::eval::borrowed_program(s, body, status, true)
-    })
+    launch_list(session, false, true, |s| explicit_body(s, body, status))
 }
 
 pub(crate) fn launch_list(
