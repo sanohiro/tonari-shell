@@ -867,11 +867,15 @@ impl Source {
                     };
                     return Some((common, choices));
                 }
-                let names = source.literal_matches(prefix, &ifs);
                 if !list {
+                    let names = source.literal_matches(prefix, &ifs);
                     return Some((Common::from_names(names, prefix)?, Vec::new()));
                 }
-                crate::pattern::sorted_unique(names.map(str::to_owned).collect())
+                source
+                    .sorted_matches(prefix, &ifs)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
             }
             Self::Commands | Self::CommandOperand(_) if !prefix.contains('/') => {
                 if !list {

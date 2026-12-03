@@ -283,6 +283,29 @@ impl WordList {
         })
     }
 
+    pub(crate) fn sorted_matches<'a>(&'a self, prefix: &'a str, ifs: &'a str) -> Vec<&'a str> {
+        let mut words: Vec<_> = self.literal_matches(prefix, ifs).collect();
+        if words.is_sorted() {
+            words.dedup();
+            return words;
+        }
+        if words.is_sorted_by(|a, b| a >= b) {
+            words.reverse();
+            words.dedup();
+            return words;
+        }
+        // A static definition may repeat the same few candidates thousands of times.
+        // Sort only the distinct borrowed words before allocating visible choices.
+        {
+            let mut seen =
+                foldhash::HashSet::with_capacity_and_hasher(words.len(), Default::default());
+            words.retain(|word| seen.insert(*word));
+        }
+        let mut indices: Vec<_> = (0..words.len()).collect();
+        crate::pattern::sort_bytes(&words, &mut indices);
+        indices.into_iter().map(|i| words[i]).collect()
+    }
+
     // Delay indexing until a large immutable list is reused. compgen still
     // traverses the original words in declaration order and observes live IFS.
     pub(crate) fn indexed(&self, prefix: &str, ifs: &str) -> Option<&[(usize, usize)]> {
@@ -294,28 +317,10 @@ impl WordList {
         }
         let index = self.offsets.get_or_init(|| {
             let base = self.source.as_ptr() as usize;
-            let mut words = Vec::new();
-            let mut sorted = true;
-            let mut previous = "";
-            for word in self.literal_matches("", ifs) {
-                if sorted {
-                    match previous.cmp(word) {
-                        std::cmp::Ordering::Equal => continue,
-                        std::cmp::Ordering::Greater => sorted = false,
-                        std::cmp::Ordering::Less => {}
-                    }
-                    previous = word;
-                }
-                words.push(word);
-            }
-            let offset = |word: &str| (word.as_ptr() as usize - base, word.len());
-            if sorted {
-                return words.into_iter().map(offset).collect();
-            }
-            let mut indices: Vec<_> = (0..words.len()).collect();
-            crate::pattern::sort_bytes(&words, &mut indices);
-            indices.dedup_by(|a, b| words[*a] == words[*b]);
-            indices.into_iter().map(|i| offset(words[i])).collect()
+            self.sorted_matches("", ifs)
+                .into_iter()
+                .map(|word| (word.as_ptr() as usize - base, word.len()))
+                .collect()
         });
         let start = index.partition_point(|&r| self.word(r) < prefix);
         let matches = &index[start..];
@@ -1679,6 +1684,8 @@ mod tests {
         words.sort_unstable();
         words.dedup();
         assert_eq!(ordered, words);
+        assert_eq!(list.sorted_matches("", ifs), words);
+        assert_eq!(list.sorted_matches("a", ifs), ["a", "a\0", "a\0x"]);
     }
 
     #[test]
