@@ -108,7 +108,12 @@ pub(super) fn parse(
     }
     // Alias replacement can rewrite source locations and emit parse-time
     // diagnostics. An unfinished here-document can warn every time it is read.
-    if session.reads_aliases() || source.contains('<') {
+    // A here-document needs two '<' bytes, possibly separated by a line continuation.
+    if session.reads_aliases()
+        || source
+            .split_once('<')
+            .is_some_and(|(_, rest)| rest.contains('<'))
+    {
         return parser::session_source_at(source, eof, session, line).map(Program::Fresh);
     }
     if let Some(program) = cached(session, source, eof, line) {

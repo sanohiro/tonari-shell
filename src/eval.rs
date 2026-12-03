@@ -639,10 +639,28 @@ fn borrowed_case(pattern: &CasePattern, value: &str, session: &Session) -> Optio
         }
         CasePattern::Dynamic(word) => {
             let pattern = word.stored_parameter(session)?;
-            // A stored string without pattern syntax means the same thing
-            // quoted and unquoted. Recheck the live binding on each visit.
             if pattern.contains(['*', '?', '[', '\\', '(', '\0']) {
-                return None;
+                if pattern.as_bytes().contains(&0) {
+                    return None;
+                }
+                match word {
+                    crate::word::Word::Expanded(parts) => match parts.as_slice() {
+                        [crate::word::Part::Parameter { quoted: true, .. }] => {}
+                        [
+                            crate::word::Part::Parameter { quoted: false, .. }
+                            | crate::word::Part::BraceParameter(_),
+                        ] => {
+                            return Some(crate::pattern::extended::session_match(
+                                value,
+                                pattern,
+                                session.shopt.glob.extglob,
+                                session,
+                            ));
+                        }
+                        _ => return None,
+                    },
+                    _ => return None,
+                }
             }
             if session.shopt.nocasematch {
                 crate::pattern::folded_prefix(value, pattern, session.character_locale())
