@@ -653,14 +653,29 @@ fn stream_line(
 ) -> io::Result<usize> {
     let start = input.len();
     let fd = reader.get_ref().as_raw_fd();
+    let _wake = crate::traps::StreamChildWake::new(&mut session.traps);
+    let mut queued = 0;
     while session.has_pending_children() {
-        if reader.buffer().is_empty() && !crate::editor::poll_readable(fd, 0) {
-            wait_for_stream(session, fd)?;
+        if queued == 0 && reader.buffer().is_empty() {
+            let mut available: libc::c_int = 0;
+            if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut available) } == 0 && available > 0 {
+                queued = available as usize;
+            } else {
+                wait_for_stream(session, fd)?;
+            }
         }
-        let bytes = reader.fill_buf()?;
+        let bytes = match reader.fill_buf() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                queued = 0;
+                wait_for_stream(session, fd)?;
+                continue;
+            }
+            result => result?,
+        };
         let end = memchr::memchr(b'\n', bytes);
         let n = end.map_or(bytes.len(), |i| i + 1);
         input.extend_from_slice(&bytes[..n]);
+        queued = queued.saturating_sub(n);
         reader.consume(n);
         if end.is_some() || n == 0 {
             return Ok(input.len() - start);

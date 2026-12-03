@@ -266,6 +266,35 @@ extern "C" fn record(sig: i32) {
 // different PID. A bare signal wakes the interpreter to check for statuses.
 static CHILD_GENERATION: AtomicUsize = AtomicUsize::new(1);
 
+// A sibling may consume input between a readiness check and the script read.
+// Let SIGCHLD interrupt that read. Restore syscall restart before executing
+// any script, callback or other code that shares the signal disposition.
+pub(crate) struct StreamChildWake(Option<libc::sigaction>);
+
+impl StreamChildWake {
+    pub(crate) fn new(traps: &mut Traps) -> Self {
+        let old = traps.child_generation().and_then(|_| {
+            let old = disposition(libc::SIGCHLD).ok()?;
+            if old.sa_flags & libc::SA_RESTART == 0 {
+                return None;
+            }
+            let mut action = old;
+            action.sa_flags &= !libc::SA_RESTART;
+            set_disposition(libc::SIGCHLD, &action).ok()?;
+            Some(old)
+        });
+        Self(old)
+    }
+}
+
+impl Drop for StreamChildWake {
+    fn drop(&mut self) {
+        if let Some(old) = &self.0 {
+            let _ = set_disposition(libc::SIGCHLD, old);
+        }
+    }
+}
+
 impl Session {
     pub(crate) fn has_pending_children(&self) -> bool {
         self.substitutions.has_pending() || self.jobs.has_children()
