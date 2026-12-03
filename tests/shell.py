@@ -7398,6 +7398,13 @@ wait "$p"; printf '%s/%s\n' "$n" "$?"'''
                 result = self.command(TONARI, source)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"2/19\n", b""))
 
+    def test_chld_ignores_children_started_by_its_own_action(self):
+        for action in ("/bin/cat <(printf x) >/dev/null",
+                       "(exit 0) & p=$!; while kill -0 \"$p\" 2>/dev/null; do :; done; wait \"$p\""):
+            with self.subTest(action=action):
+                source = "n=0; h(){ if ((++n < 4)); then " + action + "; fi; }; trap h CHLD; /usr/bin/true; echo $n"
+                self.compare(source, 0, b"1\n", minimum=5)
+
     def test_chld_action_drains_the_reaped_pipeline(self):
         self.compare("""trap 'echo "$?:${PIPESTATUS[*]}"; trap - CHLD; false' CHLD
 (exit 8) | (exit 3) | (exit 7)

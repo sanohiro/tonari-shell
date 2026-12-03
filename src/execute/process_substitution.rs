@@ -70,7 +70,7 @@ impl FinishedStatuses {
 }
 
 fn status(pid: libc::pid_t, options: i32) -> Option<u8> {
-    observed_status(crate::traps::ChildWatch::current(), pid, options)
+    observed_status(crate::traps::ChildWatch::Direct, pid, options)
 }
 
 fn observed_status(watch: crate::traps::ChildWatch, pid: libc::pid_t, options: i32) -> Option<u8> {
@@ -104,10 +104,10 @@ impl Substitutions {
             return;
         }
         self.last_poll = generation;
-        self.reap_with_watch(traps.background_child_watch());
+        self.reap_with_watch(crate::traps::ChildWatch::Background);
     }
     pub(crate) fn reap_pending(&mut self) {
-        self.reap_with_watch(crate::traps::ChildWatch::current());
+        self.reap_with_watch(crate::traps::ChildWatch::Direct);
     }
 
     pub(super) fn reap_with_watch(&mut self, watch: crate::traps::ChildWatch) {
@@ -327,6 +327,7 @@ pub(crate) fn launch(
     session.substitutions.active.push(Rc::new(Endpoint {
         fd: Cell::new(Some(keep.into_raw_fd())),
     }));
+    crate::traps::note_action_children(std::iter::once(pid));
     session.substitutions.pending.push(pid);
     session.substitutions.last_poll = None;
     session.last_background = Some(pid);

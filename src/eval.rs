@@ -50,7 +50,7 @@ fn run_statements<'a>(
         {
             session
                 .jobs
-                .poll_with_watch(session.traps.background_child_watch());
+                .poll_with_watch(crate::traps::ChildWatch::Background);
             session.jobs.report_changes(session.posix);
         }
         session.refresh_referenced_globignore();

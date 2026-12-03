@@ -752,7 +752,9 @@ impl Jobs {
     pub(crate) fn detach_started(&mut self, pids: impl Iterator<Item = pid_t>) {
         // A later segment's setup can fail after earlier processes have begun.
         // Keep reaping those children without waiting for a stopped process.
+        let start = self.detached.len();
         self.detached.extend(pids);
+        crate::traps::note_action_children(self.detached[start..].iter().copied());
         self.last_poll = None;
     }
     pub fn restore(&self) {
@@ -951,6 +953,12 @@ impl Jobs {
         let id = self.all_jobs().next_back().map_or(1, |last| last.id + 1);
         job.id = id;
         self.first_unreaped = Some(self.first_unreaped.map_or(id, |old| old.min(id)));
+        crate::traps::note_action_children(
+            job.children
+                .iter()
+                .filter(|p| p.pid > 0 && !matches!(p.state, State::Done(_)))
+                .map(|p| p.pid),
+        );
         self.table.push(job);
         self.last_poll = None;
         crate::traps::job_changed();
@@ -1126,7 +1134,7 @@ impl Jobs {
             return false;
         }
         self.last_poll = generation;
-        self.poll_with_watch(traps.background_child_watch());
+        self.poll_with_watch(crate::traps::ChildWatch::Background);
         true
     }
 
@@ -1162,7 +1170,7 @@ impl Jobs {
         }
     }
     pub fn poll(&mut self) {
-        self.poll_with_watch(crate::traps::ChildWatch::current());
+        self.poll_with_watch(crate::traps::ChildWatch::Direct);
     }
 
     pub(crate) fn poll_with_watch(&mut self, watch: crate::traps::ChildWatch) {

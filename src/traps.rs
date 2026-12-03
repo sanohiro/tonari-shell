@@ -11,7 +11,9 @@ pub(crate) use wait_mask::{SignalMask, WaitMask, wait_readable};
 use crate::{Flow, Session};
 use std::cell::Cell;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed,
+};
 
 static TERMINATING: AtomicI32 = AtomicI32::new(0);
 extern "C" fn terminate(sig: i32) {
@@ -416,25 +418,51 @@ extern "C" fn note_child(_: i32) {
     job_changed();
 }
 
-static WATCH_CHILDREN: AtomicBool = AtomicBool::new(false);
+const CHILD_TRAP_OFF: u8 = 0;
+const CHILD_TRAP_ARMED: u8 = 1;
+const CHILD_TRAP_RUNNING: u8 = 2;
+static CHILD_TRAP: AtomicU8 = AtomicU8::new(CHILD_TRAP_OFF);
 static CHILD_EVENTS: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    // Only the interpreter touches this set, never the signal handler.
+    static ACTION_CHILDREN: std::cell::RefCell<foldhash::HashSet<libc::pid_t>> = Default::default();
+}
+
+pub(crate) fn note_action_children(pids: impl Iterator<Item = libc::pid_t>) {
+    if CHILD_TRAP.load(Relaxed) == CHILD_TRAP_RUNNING {
+        ACTION_CHILDREN.with_borrow_mut(|children| children.extend(pids));
+    }
+}
 
 pub(crate) fn waitpid(pid: libc::pid_t, status: &mut i32, flags: i32) -> libc::pid_t {
-    ChildWatch::current().waitpid(pid, status, flags)
+    ChildWatch::Direct.waitpid(pid, status, flags)
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct ChildWatch(bool);
+pub(crate) enum ChildWatch {
+    Direct,
+    Background,
+}
 
 impl ChildWatch {
-    pub(crate) fn current() -> Self {
-        Self(WATCH_CHILDREN.load(Relaxed))
-    }
-
     pub(crate) fn waitpid(self, pid: libc::pid_t, status: &mut i32, flags: i32) -> libc::pid_t {
         let got = unsafe { libc::waitpid(pid, status, flags) };
-        if got > 0 && self.0 && CHILD_EVENTS.fetch_add(1, Relaxed) == 0 {
-            record(libc::SIGCHLD);
+        if got > 0 {
+            let notify = match CHILD_TRAP.load(Relaxed) {
+                CHILD_TRAP_ARMED => true,
+                CHILD_TRAP_RUNNING => ACTION_CHILDREN.with_borrow_mut(|children| {
+                    let owned = if libc::WIFEXITED(*status) || libc::WIFSIGNALED(*status) {
+                        children.remove(&got)
+                    } else {
+                        children.contains(&got)
+                    };
+                    matches!(self, Self::Background) && !owned
+                }),
+                _ => false,
+            };
+            if notify && CHILD_EVENTS.fetch_add(1, Relaxed) == 0 {
+                record(libc::SIGCHLD);
+            }
         }
         got
     }
@@ -473,7 +501,7 @@ impl ChildEvent {
 
 /// Retry interrupted waits while accounting for trapped SIGCHLD.
 pub(crate) fn child_event(pid: libc::pid_t, flags: i32) -> io::Result<Option<ChildEvent>> {
-    ChildWatch::current().event(pid, flags)
+    ChildWatch::Direct.event(pid, flags)
 }
 
 impl ChildWatch {
@@ -866,14 +894,6 @@ impl Traps {
         }
     }
 
-    // Passive polling can reap an independent child during a CHLD action.
-    // Foreground waits performed by the action itself use the suppressed watch.
-    pub(crate) fn background_child_watch(&self) -> ChildWatch {
-        ChildWatch(
-            WATCH_CHILDREN.load(Relaxed) || self.in_child_trap() && self.catches(libc::SIGCHLD),
-        )
-    }
-
     pub(crate) fn in_child_trap(&self) -> bool {
         self.running & signal_bit(libc::SIGCHLD) != 0
     }
@@ -1009,7 +1029,7 @@ impl Traps {
                 CHILD_EVENTS.store(0, Relaxed);
             }
             // Explicit reinstallation opts subsequent child events into the next batch.
-            WATCH_CHILDREN.store(watch, Relaxed);
+            CHILD_TRAP.store(u8::from(watch), Relaxed);
         }
         if command == "-" {
             self.entries.remove(sig);
@@ -1109,7 +1129,7 @@ impl Traps {
         self.running = 0;
         PENDING.store(0, Relaxed);
         TERMINATING.store(0, Relaxed);
-        WATCH_CHILDREN.store(false, Relaxed);
+        CHILD_TRAP.store(CHILD_TRAP_OFF, Relaxed);
         CHILD_EVENTS.store(0, Relaxed);
         if self.interactive_handlers {
             self.interactive_handlers = false;
@@ -1472,7 +1492,8 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
                 }
                 // Children synchronously reaped by the action must not
                 // recursively trigger the same action.
-                WATCH_CHILDREN.store(false, Relaxed);
+                ACTION_CHILDREN.with_borrow_mut(|children| children.clear());
+                CHILD_TRAP.store(CHILD_TRAP_RUNNING, Relaxed);
                 n
             } else {
                 1
@@ -1500,7 +1521,8 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
             session.pipe_status = previous;
             session.traps.running = previous_running;
             if sig == libc::SIGCHLD {
-                WATCH_CHILDREN.store(session.traps.catches(sig), Relaxed);
+                CHILD_TRAP.store(u8::from(session.traps.catches(sig)), Relaxed);
+                ACTION_CHILDREN.with_borrow_mut(|children| children.clear());
             }
             if !matches!(flow, Flow::Continue(_)) {
                 return flow;
