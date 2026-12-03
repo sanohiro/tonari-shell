@@ -1,23 +1,31 @@
 pub(crate) fn tilde(s: &str, env: &crate::expansion::Expansion<'_>) -> String {
+    tilde_with(s, env.session, |name| env.lookup(name))
+}
+
+pub(crate) fn tilde_with(
+    s: &str,
+    session: &crate::Session,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> String {
     let prefix = s.strip_suffix('/').unwrap_or(s);
     let Some(suffix) = prefix.strip_prefix('~') else {
         return s.to_owned();
     };
     let home = match prefix {
-        "~" => env.lookup("HOME").or_else(account_home),
-        "~+" => env.lookup("PWD"),
-        "~-" => env.lookup("OLDPWD"),
+        "~" => lookup("HOME").or_else(account_home),
+        "~+" => lookup("PWD"),
+        "~-" => lookup("OLDPWD"),
         _ if suffix
             .trim_start_matches(['+', '-'])
             .bytes()
             .all(|b| b.is_ascii_digit())
             && suffix.bytes().any(|b| b.is_ascii_digit()) =>
         {
-            env.session.stack_index(suffix).and_then(|i| {
+            session.stack_index(suffix).and_then(|i| {
                 if i == 0 {
-                    env.lookup("PWD")
+                    lookup("PWD")
                 } else {
-                    env.session.stack_entry(i)
+                    session.stack_entry(i)
                 }
             })
         }

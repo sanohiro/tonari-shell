@@ -887,7 +887,12 @@ impl<'a> Expansion<'a> {
 
     pub fn arithmetic(&mut self, expression: &str) -> Result<i64, Error> {
         let text = self.arithmetic_text(expression)?;
-        self.arithmetic_value(&text)
+        if matches!(text, std::borrow::Cow::Owned(_)) {
+            arithmetic::expanded_keys(&text, expression, self)
+                .map_err(|e| e.error(&text, self.session, true))
+        } else {
+            self.arithmetic_value(&text)
+        }
     }
 
     /// Operands that already went through shell expansion must only be parsed as arithmetic.
@@ -899,11 +904,15 @@ impl<'a> Expansion<'a> {
         &mut self,
         expression: &'s str,
     ) -> Result<std::borrow::Cow<'s, str>, Error> {
-        if expression.contains(['$', '`', '"', '\\']) {
+        if expression.contains(['$', '`', '"', '\\', '\'']) {
             let text = if expression.contains('[') {
                 let (keys, tail) =
                     crate::parser::with_subscript_aliases(self.session, expression, || {
-                        crate::parser::arithmetic_segments(expression, self.session)
+                        crate::parser::arithmetic_segments(
+                            expression,
+                            self.session,
+                            self.session.shopt.compat <= 51,
+                        )
                     })
                     .map_err(|e| e.message())?;
                 if keys.is_empty() {
@@ -913,7 +922,9 @@ impl<'a> Expansion<'a> {
                     for (prefix, key) in keys {
                         source.push_str(&self.scalar(prefix)?);
                         let key = self.scalar(key)?;
-                        if key.contains(['[', ']', '\\', '\'', '"', '$', '`']) {
+                        if key.starts_with('~')
+                            || key.contains(['[', ']', '\\', '\'', '"', '$', '`'])
+                        {
                             source.push_str(&crate::word::quote::single_quote(&key));
                         } else {
                             source.push_str(&key);

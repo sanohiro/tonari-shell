@@ -1024,6 +1024,7 @@ pub(crate) fn subscript_word(source: &str, associative: bool) -> Result<crate::w
 pub(crate) fn arithmetic_segments(
     source: &str,
     session: &crate::Session,
+    legacy: bool,
 ) -> Result<(Vec<(Word, Word)>, Word), Error> {
     let mut keys = Vec::new();
     let tail = scan_subscript(
@@ -1044,10 +1045,28 @@ pub(crate) fn arithmetic_segments(
             }
             let size = super::index_end(&source[start..])?;
             prefix.push('[');
-            keys.push((
-                std::mem::take(prefix).finish(),
-                subscript_word(&source[start + 1..start + size - 1], true)?,
-            ));
+            let raw = &source[start + 1..start + size - 1];
+            // Older arithmetic syntax removes double quotes in its first pass.
+            // Preserve the ordinary shell quoting boundary around substitutions.
+            let simple = legacy
+                .then(|| arithmetic_word(raw).ok())
+                .flatten()
+                .filter(|word| match word {
+                    Word::Literal(_) => true,
+                    Word::Expanded(parts) => parts.iter().all(|part| match part {
+                        Part::Text(_) | Part::Unquoted(_) | Part::Pattern(_) => true,
+                        Part::Parameter { name, .. } | Part::BraceParameter(name) => {
+                            is_identifier(name)
+                        }
+                        _ => false,
+                    }),
+                    Word::Declaration(_) => false,
+                });
+            let first = match simple {
+                Some(word) => word,
+                None => subscript_word(raw, true)?,
+            };
+            keys.push((std::mem::take(prefix).finish(), first));
             *rest = &source[start + size..];
             prefix.push(']');
             Ok(true)

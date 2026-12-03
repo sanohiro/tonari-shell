@@ -1,6 +1,8 @@
 pub mod brace;
 mod tilde;
-pub(crate) use tilde::{account_home, account_shell, effective_user, named_home, tilde};
+pub(crate) use tilde::{
+    account_home, account_shell, effective_user, named_home, tilde, tilde_with,
+};
 mod modifier;
 pub(crate) mod quote;
 mod replace;
@@ -820,7 +822,7 @@ impl Word {
                         Some(Err(e)) => return Err(e.word_error(expression, env.session)),
                         None => {
                             let text = env.arithmetic_text(expression)?;
-                            crate::arithmetic::with_variables(&text, env)
+                            crate::arithmetic::expanded_keys(&text, expression, env)
                                 .map_err(|e| e.word_error(&text, env.session))?
                         }
                     };

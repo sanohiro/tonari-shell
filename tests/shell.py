@@ -51,6 +51,33 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_compat_arithmetic_associative_key_passes(self):
+        script = r"""declare -A a; ptr=0; k='$ptr'; BASH_COMPAT=5.1
+(( ++a['$ptr'] )); (( ++a[$k] )); printf '%s:%s\n' "${a[0]}" "${a['$ptr']-}"
+(( 1 || ++a['$missing'] )); echo "short=$?"
+BASH_COMPAT=5.2; (( ++a['$ptr'] )); printf '%s:%s\n' "${a[0]}" "${a['$ptr']}"
+shopt -s assoc_expand_once; let '++a[$ptr]'; printf '%s/%s\n' "${a[0]}" "${a['$ptr']}" """
+        self.compare(script, 0, b"2:\nshort=0\n2:1\n2/2\n", minimum=5)
+
+    def test_arithmetic_tilde_key_through_public_entries(self):
+        self.compare(r"""declare -A a; k='~'; a[$k]=3; a[$HOME]=6; zero=0
+printf '%s/%s/%s/%s\n' "$((a[~]))" "$((a[~]+$zero))" "$((a['~']))" "$((a[$k]))"
+let 'a[~]+=1'; echo "${a[$HOME]}" """, 0, b"6/6/3/3\n7\n", minimum=5)
+
+    def test_temporary_fd_move_restores_vacant_and_open_destinations(self):
+        (self.cwd / "in").write_text("one\ntwo\n")
+        result = self.command(TONARI, r"""exec 3>out
+f(){ echo moved >&4; return 7; }; f 4>&3-; echo status=$?
+echo restored >&3; { : >&4; } 2>/dev/null; echo four=$?
+exec 4>previous; f 4>&3-; echo prior >&4
+exec 3<in; g(){ read -r row <&4; echo "$row"; }; g 4<&3-; read -r row <&3; echo "$row"
+exec 5<&3-; { : <&3; } 2>/dev/null; echo three=$?
+""")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, b"status=7\nfour=1\none\ntwo\nthree=1\n", b""))
+        self.assertEqual((self.cwd / "out").read_bytes(), b"moved\nrestored\nmoved\n")
+        self.assertEqual((self.cwd / "previous").read_bytes(), b"prior\n")
+
     def test_array_audit_append_sees_completed_entries(self):
         self.compare(r"""declare -A a=([x]=old)
 a+=([x]=new [y]=${a[x]} [${a[x]}]=ok)
