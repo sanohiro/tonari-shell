@@ -2692,8 +2692,9 @@ set --; case xy in x"$@"y) echo zero;; esac
 IFS=; set -- aa bb; case "paa bbs" in p"$@"s) echo joined;; esac
 IFS=; case ':aa:bb' in "${IFS:=:}""$@") echo before;; esac
 IFS=; case 'aa bb:' in "$@""${IFS:=:}") echo after;; esac
-IFS=; set -- xaa xbb; case ':aa:bb' in ${IFS:=:}"${@#x}") echo trim;; esac''',
-                     0, b"pos:ok\narray\nliteral\nstar\nempty\nzero\njoined\nbefore\nafter\ntrim\n", minimum=5)
+IFS=; set -- xaa xbb; case ':aa:bb' in ${IFS:=:}"${@#x}") echo trim;; esac
+IFS=; set -- aa bb; unset v; case ':aa:bb' in ${IFS:=:}"${v:-$@}") echo nested;; esac''',
+                     0, b"pos:ok\narray\nliteral\nstar\nempty\nzero\njoined\nbefore\nafter\ntrim\nnested\n", minimum=5)
 
     def test_status_from_case_and_conditional_substitutions(self):
         source = r'''false
@@ -2717,7 +2718,7 @@ f() { if false; then :; elif (( x )); then echo arithmetic; fi
       if true; then (( x )); echo "reset:$?"; fi; }
 f; f''', 0, b"arithmetic\nnumeric\nreset:1\narithmetic\nnumeric\nreset:1\n")
 
-        source = r'''a=(0); a[7]=1; x='a[$?]'; (exit 3)
+        source = r'''a=(); a[7]=1; x='a[$?]'; (exit 3)
 (( $(printf 0; exit 7) + x )); echo "arith:$?"
 (exit 7); [[ -v 'a[$?]' ]]; echo "set:$?"
 (exit 3); [[ $(printf ok; exit 7) && -v 'a[$?]' ]]; echo "and:$?"'''

@@ -625,12 +625,7 @@ impl Word {
                 else {
                     unreachable!()
                 };
-                let separator = env.ifs_separator();
-                *part = Part::Text(values.join(if separator.is_empty() {
-                    " "
-                } else {
-                    &separator
-                }));
+                *part = joined_case_list(&values, env);
                 continue;
             }
             if context == WordContext::Alternative
@@ -852,7 +847,7 @@ impl Word {
                         && let Some(value) = env.borrowed_scalar(name)
                     {
                         if !*check_empty || !value.is_empty() {
-                            *part = resolved_operand(word, *quoted, env)?;
+                            *part = resolved_operand(word, *quoted, env, context)?;
                         } else {
                             *part = literal(String::new(), *quoted);
                         }
@@ -868,7 +863,7 @@ impl Word {
                         && len > 0
                         && (!*check_empty || len > 1 && (at || !*quoted))
                     {
-                        *part = resolved_operand(word, *quoted, env)?;
+                        *part = resolved_operand(word, *quoted, env, context)?;
                         continue;
                     }
                     let (set, original) =
@@ -924,7 +919,7 @@ impl Word {
                             *part = literal(value, *quoted);
                             continue;
                         }
-                        *part = resolved_operand(word, *quoted, env)?;
+                        *part = resolved_operand(word, *quoted, env, context)?;
                     } else {
                         *part = if use_word_if_set {
                             match original {
@@ -938,6 +933,15 @@ impl Word {
                         } else {
                             original
                         };
+                    }
+                    if context == WordContext::JoinedCasePattern
+                        && let Part::Elements {
+                            values,
+                            at: true,
+                            quoted: true,
+                        } = part
+                    {
+                        *part = joined_case_list(values, env);
                     }
                 }
                 Part::Parameter {
@@ -1681,15 +1685,25 @@ impl WordBuilder {
     }
 }
 
+fn joined_case_list(values: &[String], env: &crate::expansion::Expansion<'_>) -> Part {
+    let separator = env.ifs_separator();
+    Part::Text(values.join(if separator.is_empty() {
+        " "
+    } else {
+        &separator
+    }))
+}
+
 fn resolved_operand(
     word: &mut Word,
     outer_quoted: bool,
     env: &mut crate::expansion::Expansion<'_>,
+    context: WordContext,
 ) -> Result<Part, crate::expansion::Error> {
     word.resolve_parts(
         env,
         if outer_quoted {
-            WordContext::Ordinary
+            context
         } else {
             WordContext::Alternative
         },
