@@ -197,6 +197,19 @@ fn sourced(
         return Flow::Unwind(1);
     }
     let _reader = crate::input::enter_string_reader();
+    let tracked_args = !args.is_empty() && session.shopt.extdebug;
+    if !args.is_empty() && (tracked_args || session.shopt.compat <= 44) {
+        session
+            .debug_base
+            .get_or_init(|| session.positional.as_slice().to_vec());
+    }
+    if tracked_args {
+        session.debug_args.push(args.to_vec());
+    } else if args.is_empty() {
+        session
+            .debug_args
+            .push(vec![path.to_string_lossy().into_owned()]);
+    }
     let old = (!args.is_empty()).then(|| {
         std::mem::replace(
             &mut session.positional,
@@ -218,7 +231,15 @@ fn sourced(
     session.source_depth -= 1;
     session.call_lines.pop();
     session.current_command = callsite;
+    // The filename belongs to the input reader. Explicit debug arguments
+    // belong to the source invocation and remain visible to its RETURN trap.
+    if args.is_empty() {
+        session.debug_args.pop();
+    }
     let result = crate::traps::returning(session, result);
+    if tracked_args {
+        session.debug_args.pop();
+    }
     session.traps.leave_source(saved_debug);
     if let Some(old) = old
         && (session.function_depth != 0 || !session.source_set_args)

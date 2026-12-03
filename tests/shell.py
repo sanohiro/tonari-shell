@@ -3157,6 +3157,18 @@ printf '%(%B)T\n' 0""")
         self.assertEqual((result.returncode, result.stdout), (0, b"janvier\nJanuary\njanvier\n"))
         self.assertIn(b"unavailable_locale", result.stderr)
 
+    def test_recursive_source_debug_arguments_and_return(self):
+        (self.cwd / "inner").write_text('printf "inner=%s|%s\\n" "${BASH_ARGC[*]}" "${BASH_ARGV[*]}"\n')
+        (self.cwd / "outer").write_text("eval '. ./inner a b'\n. ./inner\n")
+        (self.cwd / "main").write_text(
+            'shopt -s extdebug\nf(){ . ./outer one; echo "back=$*:${BASH_ARGV[*]}"; }\n'
+            'f x y; echo "end=$*:${BASH_ARGV[*]}"\n')
+        expected = (b"inner=2 1 2 1|b a one y x top\ninner=1 1 2 1|./inner one y x top\n"
+                    b"back=x y:y x top\nend=top:top\n")
+        for shell in self.shells_for(5):
+            result = subprocess.run([shell, "main", "top"], cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
     def test_clock_crosses_skipped_date_and_half_hour_fold(self):
         for zone, stamp, expected in (
             ("Pacific/Apia", 1325239200, b"2011-12-29 23:59:59 -1000\n2011-12-31 00:00:00 +1400\n"),

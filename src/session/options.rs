@@ -634,7 +634,9 @@ impl Session {
     pub(super) fn empty_array_listing(&self, name: &str) -> bool {
         match name {
             "BASH_ARGV" | "BASH_ARGC" => {
-                self.function_depth == 0 && self.debug_base.get().is_none()
+                self.function_depth == 0
+                    && self.debug_base.get().is_none()
+                    && self.debug_args.is_empty()
             }
             "BASH_ALIASES" => self
                 .aliases
