@@ -284,7 +284,10 @@ impl WordList {
     }
 
     pub(crate) fn sorted_matches<'a>(&'a self, prefix: &'a str, ifs: &'a str) -> Vec<&'a str> {
-        let mut matches = self.literal_matches(prefix, ifs);
+        Self::sort_words(self.literal_matches(prefix, ifs))
+    }
+
+    fn sort_words<'a>(mut matches: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
         let Some(mut previous) = matches.next() else {
             return Vec::new();
         };
@@ -309,6 +312,10 @@ impl WordList {
             words.reverse();
             return words;
         }
+        Self::sort_distinct(words)
+    }
+
+    fn sort_distinct(mut words: Vec<&str>) -> Vec<&str> {
         // A static definition may repeat the same few candidates thousands of times.
         // Sort only the distinct borrowed words before allocating visible choices.
         {
@@ -332,7 +339,7 @@ impl WordList {
         }
         let index = self.offsets.get_or_init(|| {
             let base = self.source.as_ptr() as usize;
-            self.sorted_matches("", ifs)
+            Self::sort_words(crate::word::default_fields(&self.source))
                 .into_iter()
                 .map(|word| (word.as_ptr() as usize - base, word.len()))
                 .collect()
