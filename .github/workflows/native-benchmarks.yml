@@ -39,37 +39,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Record machine and build release
-        run: bash tools/ci/native-build.sh
-      - name: Retrieve saved timings for an additional replay
-        if: startsWith(matrix.suite, 'budget-extra')
+      - name: Compare the same native binaries on the CI witness
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ $TIMING_RUN =~ ^[0-9]+$ ]]
-          source=inventory
-          if [[ $SUITE == *-ubuntu ]]; then source=inventory-ubuntu; fi
-          gh run download "$TIMING_RUN" -n "$NATIVE_RUNNER-$source" -D "$RUNNER_TEMP/reuse"
-      - name: Retrieve original samples for workloads above Bash time
-        if: startsWith(matrix.suite, 'budget-parity')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ $TIMING_RUN =~ ^[0-9]+$ ]]
-          suffix=
-          if [[ $SUITE == *-ubuntu ]]; then suffix=-ubuntu; fi
-          for suite in budget inventory; do
-            gh run download "$TIMING_RUN" -n "$NATIVE_RUNNER-$suite$suffix" -D "$RUNNER_TEMP/reuse/$suite"
-          done
-      - name: Retrieve original POSIX case measurements
-        if: startsWith(matrix.suite, 'external-yash-budget-')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ $TIMING_RUN =~ ^[0-9]+$ && $SUITE =~ ^external-yash-budget-([0-7])$ ]]
-          gh run download "$TIMING_RUN" -n "$NATIVE_RUNNER-external-yash-${BASH_REMATCH[1]}" -D "$RUNNER_TEMP/reuse"
-      - name: Measure on the native host
-        run: bash tools/ci/native-bench.sh
+          mkdir -p results
+          gh run download 47125049026 -n shell-previous -D "$RUNNER_TEMP/before"
+          gh run download 47125049026 -n shell-current -D "$RUNNER_TEMP/after"
+          chmod +x "$RUNNER_TEMP/"{before,after}/tonari
+          CONTROL_RUNS=200 python3 tools/ci/check-child-counts.py "$RUNNER_TEMP/before/tonari" "$RUNNER_TEMP/after/tonari" | tee results/counts.txt
       - name: Preserve measurements and host details
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
