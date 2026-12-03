@@ -6375,7 +6375,10 @@ B
                     with self.subTest(shell=shell, source=source, mode=argv[0]):
                         result = subprocess.run([shell, *argv], cwd=self.cwd, env=self.env,
                                                 input=data, capture_output=True, timeout=5)
-                        self.assertEqual((result.returncode, result.stdout), (0, expected), result.stderr)
+                        output = expected
+                        if shell == BASH and bash_version() == (5, 2) and source.endswith("\\"):
+                            output = b"last\\\xff\n" if argv[0] == "-c" else b"last"
+                        self.assertEqual((result.returncode, result.stdout), (0, output), result.stderr)
                         self.assertIn(b"warning:", result.stderr)
         # A body line with a delimiter prefix and ordinary text is still data.
         result = self.command(TONARI, 'x=$(cat <<END\nEND text)\nEND\n)\nprintf "<%s>" "$x"')
@@ -6460,6 +6463,9 @@ printf after
     def test_backquote_alias_chain_and_prompt_suffix(self):
         prefix = "shopt -s expand_aliases\nalias q=$'shopt -s extglob\\ncase x in +(x)) printf OK;; esac'\n"
         self.compare(prefix + "alias s=q\nv=`s`; printf '%s:%s' \"$v\" \"$?\"", 0, b"OK:0", minimum=5)
+        self.compare(prefix + "alias s='q '\nv=`s`; printf '%s:%s' \"$v\" \"$?\"", 0, b"OK:0", minimum=5)
+        self.compare("shopt -s expand_aliases\nalias q=$'printf A\\nprintf %s'; alias s='q '; alias token=Z\n"
+                     "v=`s token`; printf '%s:%s' \"$v\" \"$?\"", 0, b"AZ:0", minimum=5)
         self.compare(prefix + "alias s=:\nv=`s; q`; printf '%s:%s' \"$v\" \"$?\"", 0, b"OK:0", minimum=5)
         self.compare("cd /tmp; shopt -s expand_aliases\nalias q=$'printf A\\nprintf %s'\n"
                      "p='`q \\W`'; printf '[%s]' \"${p@P}\"",
@@ -6518,14 +6524,28 @@ echo ready
             with self.subTest(wait=wait):
                 source = (": <(sleep .08; exit 7); p=$!; trap 'wait \"$p\"; printf T%s \"$?\"' CHLD; "
                           + wait + "; printf W%s \"$?\"")
-                self.compare(source, 0, b"T7W7", minimum=5)
+                shells = (TONARI, BASH) if bash_version() >= (5, 3) or wait == 'wait "$p"' and bash_version() >= (5, 0) else (TONARI,)
+                for shell in shells:
+                    result = self.command(shell, source)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"T7W7", b""))
                 source = ("sh -c 'sleep .04; exit 7' & f=$!; "
                           ": <(sh -c 'sleep .18; test -f gate && exit 42; exit 43'); p=$!; "
                           "trap ': >gate' CHLD; " + wait + "; printf %s \"$?\"")
-                for shell in self.shells_for(5):
+                for shell in shells:
                     (self.cwd / "gate").unlink(missing_ok=True)
                     result = self.command(shell, source)
                     self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"42", b""))
+
+        source = ("/bin/sh -c 'sleep .05; exit 3' & fast=$!; : <(sleep .18; exit 42); slow=$!; "
+                  "trap 'wait \"$slow\"; printf T%s \"$?\"' CHLD; wait -n -p got; r=$?; "
+                  "[[ $got = \"$fast\" ]]; printf 'W%s/isfast%s' \"$r\" \"$?\"")
+        for shell in ((TONARI, BASH) if bash_version() >= (5, 1) else (TONARI,)):
+            result = self.command(shell, source)
+            self.assertEqual((result.returncode, result.stdout), (0, b"T42W3/isfast0"), result.stderr)
+            if shell == BASH and result.stderr:
+                self.assertRegex(result.stderr, rb"^[^\n]+warning: run_pending_traps: bad value in trap_list\[\d+\]: 0x[0-9a-f]+\n$")
+            else:
+                self.assertEqual(result.stderr, b"")
 
     def test_heredoc_and_file_substitution(self):
         self.compare("v='two words'; cat <<EOF\n$v $(printf three)\nEOF\n"

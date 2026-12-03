@@ -318,16 +318,7 @@ fn wait_next(
         if let Some(code) = mask.interrupt_status() {
             return (code, None);
         }
-        let (ready, mut running) = session.substitutions.poll_next(substitutions, all);
-        if let Some(code) = mask.interrupt_status() {
-            if let Some((_, pid)) = ready {
-                session.substitutions.unreport(pid);
-            }
-            return (code, None);
-        }
-        if let Some((code, pid)) = ready {
-            return (code, Some(pid));
-        }
+        let mut running = false;
         for (i, job) in jobs.table.iter().enumerate() {
             if !all && selected.binary_search(&job.id).is_err() {
                 continue;
@@ -346,7 +337,17 @@ fn wait_next(
             }
             running |= force || job.active();
         }
-        if !running {
+        let (ready, substitutions_running) = session.substitutions.poll_next(substitutions, all);
+        if let Some(code) = mask.interrupt_status() {
+            if let Some((_, pid)) = ready {
+                session.substitutions.unreport(pid);
+            }
+            return (code, None);
+        }
+        if let Some((code, pid)) = ready {
+            return (code, Some(pid));
+        }
+        if !running && !substitutions_running {
             return (127, None);
         }
         mask.suspend();

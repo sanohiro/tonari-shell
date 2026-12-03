@@ -218,9 +218,19 @@ fn compact_closer<'a>(line: &'a str, delimiter: &str) -> Option<&'a str> {
 // A here-document delimiter undergoes quote removal, but no expansion. Nested
 // command syntax can contain separators that still belong to the same word.
 fn delimiter(chars: &mut Chars<'_>, comments: bool, nested: bool) -> Result<(String, bool), Error> {
+    let start = chars.as_str();
+    let plain = super::lexer::plain_prefix(start);
+    let rest = &start[plain..];
+    if plain != 0
+        && rest.chars().next().is_none_or(separator)
+        && !rest.starts_with("<(")
+        && !rest.starts_with(">(")
+    {
+        *chars = rest.chars();
+        return Ok((start[..plain].to_owned(), false));
+    }
     let mut text = String::new();
     let mut quoted = false;
-    let start = chars.as_str();
     let mut grouped = false;
     let mut started = false;
     let mut quote = None;

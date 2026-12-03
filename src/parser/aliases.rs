@@ -104,12 +104,14 @@ pub(crate) fn multiline_alias(session: &crate::Session, source: &str) -> bool {
 pub(crate) struct BackquoteAliases {
     prompt: Option<super::PromptScope>,
     masked: Vec<(std::ops::Range<usize>, String)>,
+    next_words: Vec<usize>,
     pub(crate) next: Option<(String, usize)>,
 }
 
 struct AliasInput {
     origin: usize,
     masked: Vec<(std::ops::Range<usize>, String)>,
+    next_words: Vec<usize>,
     edit: Option<(std::ops::Range<usize>, String, String)>,
 }
 
@@ -127,11 +129,13 @@ impl BackquoteAliases {
         let previous = ALIAS_INPUT.replace(Some(AliasInput {
             origin,
             masked: std::mem::take(&mut self.masked),
+            next_words: std::mem::take(&mut self.next_words),
             edit: None,
         }));
         let result = parse();
         let input = ALIAS_INPUT.replace(previous).unwrap();
         self.masked = input.masked;
+        self.next_words = input.next_words;
         if let Some((at, name, value)) = input.edit {
             let mut next = String::with_capacity(tail.len() + value.len());
             next.push_str(&tail[..at.start]);
@@ -154,6 +158,17 @@ impl BackquoteAliases {
                 *span = rebase(span.start)..rebase(span.end);
                 true
             });
+            self.next_words.retain_mut(|word| {
+                if *word < origin {
+                    return false;
+                }
+                *word = rebase(*word);
+                true
+            });
+            if value.ends_with([' ', '\t']) {
+                let suffix = tail[at.end..].trim_start_matches([' ', '\t']);
+                self.next_words.push(new_origin + next.len() - suffix.len());
+            }
             self.masked.push((
                 new_origin + at.start..new_origin + at.start + value.len(),
                 name,
@@ -712,7 +727,23 @@ impl Reader {
                 after_blank |= frame.next_word && frame.remaining == remaining;
                 enabled |= after_blank;
             }
-            if !enabled {
+            let position = self.position();
+            let physical = match &self.alias_source {
+                Some(source) => position
+                    .checked_sub(source.spans.len())
+                    .map(|index| source.original_token + index),
+                None => Some(position),
+            };
+            let physical = physical.and_then(|index| self.spans.get(index)).copied();
+            if let Some((start, _)) = physical {
+                after_blank |= ALIAS_INPUT.with_borrow(|slot| {
+                    slot.as_ref().is_some_and(|input| {
+                        input.origin == self.original_lex
+                            && input.next_words.contains(&(input.origin + start))
+                    })
+                });
+            }
+            if !enabled && !after_blank {
                 return Ok(());
             }
             let name = match self.peek() {
@@ -740,14 +771,7 @@ impl Reader {
                 return Ok(());
             }
             let name = name.to_string();
-            let position = self.position();
-            let physical = match &self.alias_source {
-                Some(source) => position
-                    .checked_sub(source.spans.len())
-                    .map(|index| source.original_token + index),
-                None => Some(position),
-            };
-            if let Some(&(start, end)) = physical.and_then(|index| self.spans.get(index)) {
+            if let Some((start, end)) = physical {
                 let decision = ALIAS_INPUT.with_borrow_mut(|slot| {
                     let input = slot.as_mut().filter(|i| i.origin == self.original_lex)?;
                     if input.masked.iter().any(|(span, alias)| {
@@ -755,9 +779,7 @@ impl Reader {
                     }) {
                         return Some(false);
                     }
-                    if value.contains('\n')
-                        || !value.ends_with([' ', '\t']) && self.aliases.may_occur(value)
-                    {
+                    if value.contains('\n') || self.aliases.may_occur(value) {
                         input.edit = Some((start..end, name.to_owned(), value.to_owned()));
                         return Some(true);
                     }
