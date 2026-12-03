@@ -59,6 +59,12 @@ BASH_COMPAT=5.2; (( ++a['$ptr'] )); printf '%s:%s\n' "${a[0]}" "${a['$ptr']}"
 shopt -s assoc_expand_once; let '++a[$ptr]'; printf '%s/%s\n' "${a[0]}" "${a['$ptr']}" """
         self.compare(script, 0, b"2:\nshort=0\n2:1\n2/2\n", minimum=5)
 
+    def test_compat_nested_arithmetic_key_and_skipped_operand(self):
+        self.compare(r"""BASH_COMPAT=5.1; shopt -u assoc_expand_once; declare -A a; a[word]=1; i=(33 44)
+printf '%s/%s/%s\n' "$((a['word']))" "$((i[a['word']]))" "$((i[a[word]]))"
+(( 1 || ++a['$missing'] )); echo "$?"
+(( 0 ? a['$missing'] : 8 )); echo "$?" """, 0, b"1/44/44\n0\n0\n", minimum=5)
+
     def test_arithmetic_tilde_key_through_public_entries(self):
         self.compare(r"""declare -A a; k='~'; a[$k]=3; a[$HOME]=6; zero=0
 printf '%s/%s/%s/%s\n' "$((a[~]))" "$((a[~]+$zero))" "$((a['~']))" "$((a[$k]))"

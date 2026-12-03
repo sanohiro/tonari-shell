@@ -616,7 +616,11 @@ pub(crate) fn command(
     {
         Parser {
             expanded: false,
-            keys: KeyMode::Data,
+            keys: if session.shopt.compat <= 51 && session.shopt.array_expand_once {
+                KeyMode::Literal
+            } else {
+                KeyMode::Data
+            },
             source,
             tokens: Some(tokens),
             token: Token::End,
@@ -915,7 +919,13 @@ fn element_name<'a>(
             .bad_read_subscript(format_args!("{base}[{index}]"));
         return Ok(Target::Unavailable);
     }
-    let result = if expanded {
+    let result = if matches!(keys, KeyMode::LegacyExpanded) && index.contains('[') {
+        check_depth(depth + 1)?;
+        let mut nested = Parser::new(numeric_subscript(index));
+        nested.keys = keys;
+        nested.expanded = expanded;
+        nested.evaluate(variables, depth + 1)
+    } else if expanded {
         if index.contains('$') {
             Err("invalid arithmetic token".into())
         } else {
