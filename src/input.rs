@@ -1009,10 +1009,10 @@ fn text_units(
     let mut first_line = eval_line.unwrap_or(1);
     let mut source = source;
     let mut state = ScriptState::new(status);
-    if !session.verbose
-        && !session.history_enabled
-        && !session.histexpand
-        && !(backquote.is_some() && session.reads_aliases())
+    if !(session.verbose
+        || session.history_enabled
+        || session.histexpand
+        || backquote.is_some() && session.reads_aliases())
         && let Some((program, end)) = whole_group(session, source, first_line)
     {
         let last = end == source.len();

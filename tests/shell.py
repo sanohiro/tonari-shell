@@ -6457,6 +6457,25 @@ printf after
             self.assertEqual((result.returncode, result.stdout), (0, b"<AB>"), result.stderr)
             self.assertEqual(result.stderr.count(b"printf A"), 1, result.stderr)
 
+    def test_backquote_alias_chain_and_prompt_suffix(self):
+        prefix = "shopt -s expand_aliases\nalias q=$'shopt -s extglob\\ncase x in +(x)) printf OK;; esac'\n"
+        self.compare(prefix + "alias s=q\nv=`s`; printf '%s:%s' \"$v\" \"$?\"", 0, b"OK:0", minimum=5)
+        self.compare(prefix + "alias s=:\nv=`s; q`; printf '%s:%s' \"$v\" \"$?\"", 0, b"OK:0", minimum=5)
+        self.compare("cd /tmp; shopt -s expand_aliases\nalias q=$'printf A\\nprintf %s'\n"
+                     "p='`q \\W`'; printf '[%s]' \"${p@P}\"",
+                     0, b"[Atmp]", minimum=5)
+
+    def test_outer_heredoc_restores_input_for_later_aliases(self):
+        for template in ('$(q; cat <<E)', '$(printf %s "$(q; cat <<E)")', '${ q; cat <<E; }'):
+            source = ("shopt -s expand_aliases\nalias q='printf A'\nf(){ x=" + template
+                      + "\nbody\nE\nprintf '[%s]' \"$x\"; }\nalias q='printf B'\nf; f; printf after")
+            shells = (TONARI, BASH) if bash_version() >= (5, 2) and template.startswith("$(") else (TONARI,)
+            for shell in shells:
+                with self.subTest(template=template, shell=shell):
+                    result = self.command(shell, source)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr.count(b"warning:")),
+                                     (0, b"[Bbody][Bbody]after", 1), result.stderr)
+
     def test_lastpipe_uses_pipefail_at_pipeline_entry(self):
         self.compare('shopt -s lastpipe; set +o pipefail\n'
                      'false | set -o pipefail; printf "%s/<%s>\\n" "$?" "${PIPESTATUS[*]}"\n'
@@ -6478,6 +6497,7 @@ echo ready
                     with subprocess.Popen([TONARI, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                           cwd=self.cwd, env=self.env, start_new_session=True) as proc:
                         try:
+                            self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
                             self.assertEqual(proc.stdout.readline(), b"ready\n")
                             os.write(fds[1], b"go\n")
                             out, err = proc.communicate(timeout=5)
@@ -6492,6 +6512,20 @@ echo ready
                         (self.cwd / name).unlink()
         self.compare(': <(/bin/sh -c "sleep .06; exit 7"); p=$!; trap : CHLD; '
                      'wait "$p"; printf %s "$?"', 0, b"7", minimum=5)
+
+    def test_process_substitution_wait_visible_to_inner_and_outer_wait(self):
+        for wait in ('wait "$p"', 'wait -n -p got "$p"'):
+            with self.subTest(wait=wait):
+                source = (": <(sleep .08; exit 7); p=$!; trap 'wait \"$p\"; printf T%s \"$?\"' CHLD; "
+                          + wait + "; printf W%s \"$?\"")
+                self.compare(source, 0, b"T7W7", minimum=5)
+                source = ("sh -c 'sleep .04; exit 7' & f=$!; "
+                          ": <(sh -c 'sleep .18; test -f gate && exit 42; exit 43'); p=$!; "
+                          "trap ': >gate' CHLD; " + wait + "; printf %s \"$?\"")
+                for shell in self.shells_for(5):
+                    (self.cwd / "gate").unlink(missing_ok=True)
+                    result = self.command(shell, source)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"42", b""))
 
     def test_heredoc_and_file_substitution(self):
         self.compare("v='two words'; cat <<EOF\n$v $(printf three)\nEOF\n"

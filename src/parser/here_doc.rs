@@ -322,9 +322,17 @@ fn delimiter(chars: &mut Chars<'_>, comments: bool, nested: bool) -> Result<(Str
 
 // An early substitution closer can place a here-document body after its
 // surrounding word. Keep physical ranges only until the outer lexer returns.
+#[derive(Clone, Copy)]
+struct BodyRange {
+    start: usize,
+    len: usize,
+    header: usize,
+    closer: usize,
+}
+
 thread_local! {
     static INPUT: std::cell::Cell<Option<(usize, usize, bool)>> = const { std::cell::Cell::new(None) };
-    static RANGES: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RANGES: std::cell::RefCell<Vec<BodyRange>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn warn(origin: usize, message: std::fmt::Arguments<'_>) {
@@ -406,7 +414,7 @@ pub(super) fn rewrite_warnings(
 
 pub(super) struct Scan {
     previous: Option<(usize, usize, bool)>,
-    ranges: Option<Vec<(usize, usize)>>,
+    ranges: Option<Vec<BodyRange>>,
 }
 impl Scan {
     pub(super) fn enter(source: &str, final_input: bool) -> Self {
@@ -431,20 +439,26 @@ impl Drop for Scan {
     }
 }
 
-pub(super) fn preserve(body: &str) {
+pub(super) fn preserve(body: &str, header: usize, closer: usize) {
     let start = body.as_ptr().addr();
+    let range = BodyRange {
+        start,
+        len: body.len(),
+        header,
+        closer,
+    };
     RANGES.with_borrow_mut(
-        |ranges| match ranges.binary_search_by_key(&start, |&(at, _)| at) {
-            Ok(i) => ranges[i].1 = body.len(),
-            Err(i) => ranges.insert(i, (start, body.len())),
+        |ranges| match ranges.binary_search_by_key(&start, |r| r.start) {
+            Ok(i) => ranges[i] = range,
+            Err(i) => ranges.insert(i, range),
         },
     );
 }
 
 pub(super) fn skip(chars: &mut Chars<'_>) {
     RANGES.with_borrow(|ranges| {
-        let first = ranges.partition_point(|&(start, _)| start < chars.as_str().as_ptr().addr());
-        for &(start, len) in &ranges[first..] {
+        let first = ranges.partition_point(|r| r.start < chars.as_str().as_ptr().addr());
+        for &BodyRange { start, len, .. } in &ranges[first..] {
             let at = chars.as_str().as_ptr().addr();
             if start > at {
                 break;
@@ -489,6 +503,7 @@ pub(super) fn after_closer(
     skip(&mut cursor);
     let start = cursor.as_str();
     let count = pending.len();
+    let header = pending[0].origin;
     warn(
         pending[0].origin,
         format_args!("command substitution: {count} unterminated here-document(s)"),
@@ -503,9 +518,45 @@ pub(super) fn after_closer(
     )?;
     let consumed = start.len() - cursor.as_str().len();
     if consumed > 0 {
-        preserve(&start[..consumed]);
+        preserve(&start[..consumed], header, after.as_ptr().addr() - 1);
     }
     Ok(())
+}
+
+// Reinsert external bodies at the closer that claimed them. This lets a
+// later alias read parse even nested substitutions without repeating warnings.
+pub(super) fn complete_source(nested: &str, source: &str) -> Option<String> {
+    let base = nested.as_ptr().addr();
+    let end = base + source.len();
+    RANGES.with_borrow(|ranges| {
+        let mut external: Vec<_> = ranges
+            .iter()
+            .filter(|r| {
+                (base..end).contains(&r.header)
+                    && (base..=end).contains(&r.closer)
+                    && r.start >= end
+                    && r.start + r.len <= base + nested.len()
+            })
+            .collect();
+        if external.is_empty() {
+            return None;
+        }
+        external.sort_by_key(|r| r.closer);
+        let mut complete = String::new();
+        let mut from = 0;
+        for range in external {
+            let closer = range.closer - base;
+            complete.push_str(&source[from..closer]);
+            if !complete.ends_with('\n') {
+                complete.push('\n');
+            }
+            let at = range.start - base;
+            complete.push_str(&nested[at..at + range.len]);
+            from = closer;
+        }
+        complete.push_str(&source[from..]);
+        Some(complete)
+    })
 }
 
 fn body(

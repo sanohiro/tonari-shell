@@ -296,12 +296,17 @@ fn braced_parameter<'a>(
         let nested = if reply { &content[1..] } else { content };
         let prior = here_doc::outer_reads();
         let (body, after) = substitution_body(nested, true)?;
+        let source = &nested[..nested.len() - after.len() - 1];
+        let outer_document = here_doc::outer_reads() != prior;
+        let replay = outer_document
+            .then(|| here_doc::complete_source(nested, source))
+            .flatten();
         word.part(Part::CurrentSubstitution {
             body: super::SubstitutionBody::new(
                 body,
-                &nested[..nested.len() - after.len() - 1],
+                replay.as_deref().unwrap_or(source),
                 super::source_line(nested),
-                here_doc::outer_reads() != prior,
+                outer_document && replay.is_none(),
             ),
             quoted,
             reply,
@@ -882,18 +887,22 @@ fn command_substitution(chars: &mut Chars<'_>) -> Result<super::SubstitutionBody
     let (tokens, spans, after) = lex_words(nested, true, false, None, false)?;
     let source = &nested[..nested.len() - after.len() - 1];
     let outer_document = prior != here_doc::outer_reads();
+    let replay = outer_document
+        .then(|| here_doc::complete_source(nested, source))
+        .flatten();
+    let keep_physical = outer_document && replay.is_none();
     let parse = || {
         let parsed = Reader::new(tokens, spans, source).list(&[])?;
         Ok(super::SubstitutionBody::new(
             parsed,
-            source,
+            replay.as_deref().unwrap_or(source),
             super::source_line(source),
-            outer_document,
+            keep_physical,
         ))
     };
     // Outside POSIX mode, aliases active at execution can change the inner
     // grammar, but cannot change which parenthesis ends the physical word.
-    let body = if super::aliases::dynamic_substitution(outer_document)
+    let body = if super::aliases::dynamic_substitution(keep_physical)
         && super::aliases::current().may_occur(source)
     {
         super::aliases::with(Default::default(), parse)?

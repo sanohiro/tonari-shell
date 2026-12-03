@@ -480,7 +480,10 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             jobs.finished.extend(completed);
         }
         if let Some(pid) = session.last_background {
-            let _ = session.substitutions.wait(pid, mask.as_ref(), jobs);
+            let _ =
+                session
+                    .substitutions
+                    .wait(pid, mask.as_ref(), jobs, session.traps.in_child_trap());
             if let Some(code) = mask
                 .as_ref()
                 .and_then(crate::traps::WaitMask::interrupt_status)
@@ -538,7 +541,11 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 if session.posix {
                     jobs.finished.remove(i);
                 }
-            } else if let Some(code) = session.substitutions.wait(pid, mask.as_ref(), jobs) {
+            } else if let Some(code) =
+                session
+                    .substitutions
+                    .wait(pid, mask.as_ref(), jobs, session.traps.in_child_trap())
+            {
                 if let Some(interrupted) = mask
                     .as_ref()
                     .and_then(crate::traps::WaitMask::interrupt_status)

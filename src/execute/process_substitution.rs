@@ -161,7 +161,11 @@ impl Substitutions {
         pid: libc::pid_t,
         mask: Option<&crate::traps::WaitMask>,
         jobs: &mut crate::jobs::Jobs,
+        keep_status: bool,
     ) -> Option<u8> {
+        if keep_status && let Some(entry) = self.finished.codes.get(&pid) {
+            return Some(entry.code);
+        }
         if let Some(code) = self.finished.take(pid) {
             return Some(code);
         }
@@ -180,12 +184,23 @@ impl Substitutions {
                         self.finished.insert(pid, code, false);
                         return Some(signal);
                     }
+                    if keep_status {
+                        self.finished.insert(pid, code, false);
+                    }
                     return Some(code);
+                }
+                if let Some(signal) = mask.interrupt_status() {
+                    self.pending.push(pid);
+                    return Some(signal);
                 }
                 mask.suspend();
             }
         }
-        status(pid, 0)
+        let code = status(pid, 0)?;
+        if keep_status {
+            self.finished.insert(pid, code, false);
+        }
+        Some(code)
     }
 
     pub(super) fn replaced(&mut self, fd: RawFd) {

@@ -102,6 +102,7 @@ pub(crate) fn multiline_alias(session: &crate::Session, source: &str) -> bool {
 // is disabled only while the parser is reading the bytes it introduced.
 #[derive(Default)]
 pub(crate) struct BackquoteAliases {
+    prompt: Option<super::PromptScope>,
     masked: Vec<(std::ops::Range<usize>, String)>,
     pub(crate) next: Option<(String, usize)>,
 }
@@ -157,6 +158,24 @@ impl BackquoteAliases {
                 new_origin + at.start..new_origin + at.start + value.len(),
                 name,
             ));
+            let prompt = super::PROMPT_ESCAPES.with_borrow(|entries| {
+                entries
+                    .iter()
+                    .filter(|entry| {
+                        (origin..origin + tail.len()).contains(&entry.position)
+                            && !at.contains(&(entry.position - origin))
+                    })
+                    .cloned()
+                    .map(|mut entry| {
+                        entry.position = rebase(entry.position) - new_origin;
+                        entry
+                    })
+                    .collect::<Vec<_>>()
+            });
+            self.prompt.take();
+            if !prompt.is_empty() {
+                self.prompt = Some(super::PromptScope::enter(&next, prompt));
+            }
             self.next = Some((next, line));
         }
         result
@@ -592,7 +611,7 @@ impl Reader {
         let _here_scan = super::here_doc::Scan::enter(&source[start..], self.final_input);
         for &(a, b) in &extents {
             if a >= start && a < b {
-                super::here_doc::preserve(&source[a..b]);
+                super::here_doc::preserve(&source[a..b], 0, 0);
             }
         }
         let parsed = replacement(nested, || {
@@ -721,9 +740,14 @@ impl Reader {
                 return Ok(());
             }
             let name = name.to_string();
-            if self.alias_source.is_none()
-                && let Some(&(start, end)) = self.spans.get(self.position())
-            {
+            let position = self.position();
+            let physical = match &self.alias_source {
+                Some(source) => position
+                    .checked_sub(source.spans.len())
+                    .map(|index| source.original_token + index),
+                None => Some(position),
+            };
+            if let Some(&(start, end)) = physical.and_then(|index| self.spans.get(index)) {
                 let decision = ALIAS_INPUT.with_borrow_mut(|slot| {
                     let input = slot.as_mut().filter(|i| i.origin == self.original_lex)?;
                     if input.masked.iter().any(|(span, alias)| {
@@ -731,7 +755,9 @@ impl Reader {
                     }) {
                         return Some(false);
                     }
-                    if value.contains('\n') {
+                    if value.contains('\n')
+                        || !value.ends_with([' ', '\t']) && self.aliases.may_occur(value)
+                    {
                         input.edit = Some((start..end, name.to_owned(), value.to_owned()));
                         return Some(true);
                     }

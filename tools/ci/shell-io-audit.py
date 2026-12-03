@@ -67,6 +67,17 @@ def cases():
     yield "history", 'set -o history\nhistory -c\nv=`printf PRE\nhistory 1`\nprintf "<%s>\\n" "$v"'
     yield "verbose", 'set -v\nv=`printf A\nprintf B`\nprintf "<%s>\\n" "$v"\n'
 
+    for caller in ("eval", "builtin eval", "command eval"):
+        for branch in ('if [[ -n "$1" ]]; then printf Y; else printf N; fi',
+                       'case $1 in "") printf N;; 雪*) printf Y;; esac'):
+            for io in (">out 2>err", "2>err | cat", "2>&1 >out"):
+                yield "eval-streams", (f"f() {{ {caller} '{branch}; printf E >&2; printf %s `printf Z`' {io}; }}\n"
+                                       + 'f ""; f 雪; printf Q; printf R >&2')
+    for term in ("ENDx", " END", "EN", "雪"):
+        yield "near-marker", ("cat <<'END' >out | cat\n" + term + "\n`printf Z`\nEND\nprintf Q")
+    for spelling in ("$(cat)", "`cat`"):
+        yield "pipe-capture", 'printf 雪 | printf "[%s]" "' + spelling + '"; printf done'
+
 
 def diagnostics(topic, data):
     if topic in ("compact", "syntax"):
@@ -105,7 +116,8 @@ def main():
     def compare(trial):
         topic, script, route = trial
         before, after = (observe(shell, topic, script, route) for shell in shells)
-        if topic == "redirect" and "f 2>&-;" in script:
+        if (topic == "redirect" and "f 2>&-;" in script
+                and before == (0, b"OA:1", b"B2: Bad file descriptor\n", {})):
             # The diagnostic is emitted while fd 2 is closed. GNU stdio
             # can flush the old failure after fd 2 is restored.
             before = (0, b"OA:1", b"B", {})
