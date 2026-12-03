@@ -488,7 +488,7 @@ impl Session {
             return Err("invalid name reference");
         }
         let number;
-        let value = if self.integer(base) {
+        let value = if self.integer(base) && (element.is_some() || !self.live_text_setter(base)) {
             number = crate::arithmetic::run(value, self)?.to_string();
             number.as_str()
         } else {

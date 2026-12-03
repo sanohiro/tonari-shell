@@ -1648,7 +1648,7 @@ impl Session {
                 | "BASH_LINENO"
                 | "BASH_ARGC"
                 | "BASH_ARGV"
-                | "BASH_XTRACEFD"
+                | "DIRSTACK"
                 | "IFS"
                 | "HISTSIZE"
                 | "HISTFILESIZE"

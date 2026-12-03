@@ -184,6 +184,18 @@ declare -i BASH_SUBSHELL=2+3; echo "$BASH_SUBSHELL"; BASH_SUBSHELL=2+3; echo "$B
 BASHPID[2]=two; BASHPID[4]=three; echo "${BASHPID[2]}/${BASHPID[4]}" """,
                      0, b"hello\nhello\n0\n0\n0/0\n", minimum=5)
 
+    def test_builtin_and_loop_writes_use_dynamic_setter(self):
+        self.compare("""declare -i BASH_ARGV0; printf -v BASH_ARGV0 %s 2+3; echo "$0"
+read BASH_ARGV0 <<< 4+5; echo "$0"; for BASH_ARGV0 in 6+7; do :; done; echo "$0"
+declare -i BASH_SUBSHELL; printf -v BASH_SUBSHELL %s 2+3; echo "$BASH_SUBSHELL" """,
+                     0, b"2+3\n4+5\n6+7\n0\n", minimum=5)
+        if bash_version() >= (5, 2):
+            self.compare('f(){ local -I DIRSTACK; unset DIRSTACK; DIRSTACK=xx; DIRSTACK=yy; '
+                         'printf -v DIRSTACK %s zz; echo "<$DIRSTACK>"; }; f', 0, b"<>\n")
+        else:
+            p = self.command(TONARI, 'f(){ local -I DIRSTACK; unset DIRSTACK; DIRSTACK=x; DIRSTACK=y; echo "<$DIRSTACK>"; }; f')
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"<>\n", b""))
+
     def test_array_conversion_after_unsetting_inherited_local(self):
         for convert, initial in [("BASH_ARGV0[1]=one", b"MAIN one"),
                                  ("declare -a BASH_ARGV0; BASH_ARGV0[1]=one", b"one")]:
