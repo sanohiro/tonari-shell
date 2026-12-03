@@ -57,6 +57,7 @@ use stack::{stack_budget_exceeded, stack_budget_exceeded_at};
 mod subshell;
 mod temp;
 mod test_expression;
+mod thread_completion;
 mod traps;
 use subshell::capture_substitution;
 mod word;

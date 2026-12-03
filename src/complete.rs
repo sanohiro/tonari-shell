@@ -2513,10 +2513,7 @@ fn abbreviated(
 // Only independent, sufficiently large directories share workers. The editor
 // retains the interpreter and the tty; workers finish before Tab can run code.
 fn branch_matches(branches: &[Directory<'_>], dirs: bool) -> Vec<String> {
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::{thread, time::Duration};
     let large = branches.len() >= 4
         && branches
@@ -2547,28 +2544,24 @@ fn branch_matches(branches: &[Directory<'_>], dirs: bool) -> Vec<String> {
         }
         choices
     };
+    let done = crate::thread_completion::Completion::default();
     thread::scope(|scope| {
-        let (sender, receiver) = mpsc::channel();
+        let mut threads = Vec::with_capacity(workers - 1);
         for _ in 1..workers {
-            let sender = sender.clone();
-            let scan = &scan;
-            if thread::Builder::new()
-                .spawn_scoped(scope, move || {
-                    let _ = sender.send(scan());
-                })
-                .is_err()
-            {
+            let Ok(worker) = thread::Builder::new().spawn_scoped(scope, || {
+                let _finished = done.on_drop();
+                scan()
+            }) else {
                 break;
-            }
+            };
+            threads.push(worker);
         }
-        drop(sender);
         let mut matches = scan();
-        loop {
-            match receiver.recv_timeout(Duration::from_millis(1)) {
-                Ok(part) => matches.extend(part),
-                Err(mpsc::RecvTimeoutError::Timeout) => crate::editor::preview::poll_typeahead(),
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
+        while !done.wait(threads.len(), Duration::from_millis(1)) {
+            crate::editor::preview::poll_typeahead();
+        }
+        for worker in threads {
+            matches.extend(worker.join().unwrap());
         }
         matches
     })

@@ -322,13 +322,11 @@ impl StreamChildWake {
     // Join before running any shell code or changing a signal disposition.
     pub(crate) fn blocking_open<T>(&self, before: usize, open: impl FnOnce() -> T) -> T {
         let thread = unsafe { libc::pthread_self() } as usize;
+        let done = crate::thread_completion::Completion::default();
         std::thread::scope(|scope| {
-            let (done, finished) = std::sync::mpsc::channel::<()>();
-            let relay = std::thread::Builder::new().spawn_scoped(scope, move || {
-                use std::sync::mpsc::RecvTimeoutError;
-                while let Err(RecvTimeoutError::Timeout) =
-                    finished.recv_timeout(std::time::Duration::from_millis(40))
-                {
+            let opened = done.on_drop();
+            let relay = std::thread::Builder::new().spawn_scoped(scope, || {
+                while !done.wait(1, std::time::Duration::from_millis(40)) {
                     if CHILD_GENERATION.load(Relaxed) != before {
                         unsafe {
                             libc::pthread_kill(thread as libc::pthread_t, libc::SIGCHLD);
@@ -337,7 +335,7 @@ impl StreamChildWake {
                 }
             });
             let result = open();
-            drop(done);
+            drop(opened);
             if let Ok(relay) = relay {
                 let _ = relay.join();
             }
