@@ -7213,9 +7213,14 @@ wait -n -p got; r=$?; [[ $got = "$fast" ]]; printf 'W%s/isfast%s' "$r" "$?" """
                         # Both children are gated, so this sleep state is the outer wait.
                         deadline = time.monotonic() + 5
                         while time.monotonic() < deadline:
-                            state = subprocess.check_output(["ps", "-o", "state=", "-p", str(child.pid)])
+                            if sys.platform.startswith("linux"):
+                                stat = Path(f"/proc/{child.pid}/stat").read_bytes()
+                                state = stat.rsplit(b")", 1)[1].split()[0]
+                            else:
+                                state = subprocess.check_output(["ps", "-o", "state=", "-p", str(child.pid)])
                             if state.lstrip().startswith(b"S"):
                                 break
+                            time.sleep(.002)
                         else:
                             self.fail("shell did not enter wait -n")
                         out, err = child.communicate(b"go\n", timeout=5)
