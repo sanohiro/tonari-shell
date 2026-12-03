@@ -40,7 +40,7 @@ impl Worker {
     pub(crate) fn run<T: Send + 'static>(
         self,
         deadline: Instant,
-        waiting: &impl Fn() -> bool,
+        waiting: &dyn Fn() -> bool,
         lookup: impl FnOnce(&dyn Fn() -> bool) -> Option<T> + Send + 'static,
     ) -> Option<T> {
         if !self.available(deadline, waiting) {

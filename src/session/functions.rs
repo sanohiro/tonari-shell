@@ -32,7 +32,7 @@ impl FunctionTable {
         }
     }
 
-    pub(crate) fn first_hint(&self, prefix: &str, waiting: &impl Fn() -> bool) -> Option<&str> {
+    pub(crate) fn first_hint(&self, prefix: &str, waiting: &dyn Fn() -> bool) -> Option<&str> {
         if self.names.get().is_some() {
             return self.names(prefix).next().map(String::as_str);
         }

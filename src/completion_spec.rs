@@ -214,7 +214,7 @@ impl WordList {
         prefix: &str,
         ifs: &str,
         keep_order: bool,
-        waiting: &impl Fn() -> bool,
+        waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
         // A single field can exceed the entire interactive budget before the
         // iterator yields it. Explicit Tab can still handle arbitrary lists.

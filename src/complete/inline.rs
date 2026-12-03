@@ -46,7 +46,7 @@ impl Hint {
     }
 }
 
-pub(crate) fn suffix(line: &str, session: &Session, waiting: &impl Fn() -> bool) -> Option<Hint> {
+pub(crate) fn suffix(line: &str, session: &Session, waiting: &dyn Fn() -> bool) -> Option<Hint> {
     probe(
         line,
         session,
@@ -91,7 +91,7 @@ fn has_comment(line: &str) -> bool {
 fn probe(
     line: &str,
     session: &Session,
-    waiting: &impl Fn() -> bool,
+    waiting: &dyn Fn() -> bool,
     fallback: Option<(bool, usize, bool, bool)>,
     deadline: Instant,
 ) -> Option<Hint> {
@@ -420,7 +420,7 @@ fn local_command(
     prefix: &str,
     unquoted: bool,
     functions: bool,
-    waiting: &impl Fn() -> bool,
+    waiting: &dyn Fn() -> bool,
 ) -> Option<String> {
     let alias = if session.reads_aliases() && unquoted {
         session.aliases.first_with_prefix(prefix)
