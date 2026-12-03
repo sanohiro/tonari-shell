@@ -646,10 +646,7 @@ impl Modification {
                         let max = if let Some((base, _, _)) = array_elements_name(name) {
                             let target = env.session.reference_name(base)?;
                             if env.session.is_associative(&target) {
-                                env.session
-                                    .stored_array_len(&target)
-                                    .unwrap_or_else(|| env.session.table_len(&target))
-                                    as i64
+                                env.session.stored_array_len(&target).unwrap_or(0) as i64
                             } else {
                                 env.session.last_index(&target).unwrap_or(-1)
                             }

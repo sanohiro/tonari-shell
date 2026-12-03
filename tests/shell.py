@@ -51,6 +51,44 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_array_audit_append_sees_completed_entries(self):
+        self.compare(r"""declare -A a=([x]=old)
+a+=([x]=new [y]=${a[x]} [${a[x]}]=ok)
+declare -A a+=([x]=next [z]=${a[x]})
+echo "${a[x]} ${a[y]} ${a[new]} ${a[z]}"
+declare -Ai n=([x]=2 [z]=7)
+declare -A n+=([x]=3 [y]='n[x]' [w]='n[z]=5')
+declare 'n[x]=n[y]=9'
+echo "${n[x]} ${n[y]} ${n[z]} ${n[w]}"
+declare -ai i=(1 2); declare 'i[0]=i[1]=7'; echo "${i[*]}" """,
+                     0, b"next new ok new\n9 9 5 5\n7 7\n", minimum=5)
+
+    def test_array_audit_unset_attributes_and_nameref(self):
+        src = r"""declare -i s=3; unset 's[0]'; s=3+4
+unset 's[@]' 2>/dev/null; echo "$?:$s"
+declare -a a; unset 'a[@]'; declare -p a
+declare -n r=a; declare 'r[1]=new' 2>/dev/null
+echo "${a[1]-absent}/${r[1]}"
+declare -A m; m+=(); declare -p m"""
+        self.compare(src, 0, b"1:3+4\ndeclare -a a\nabsent/new\ndeclare -A m=()\n", minimum=5)
+
+    def test_array_audit_existence_and_slice_order(self):
+        self.compare(r"""a=(); declare -n r=a; [[ -v 'r[@]' ]]; echo $?
+a=(abcdef ghijkl); i=0; [[ -v 'r[i++]' ]]; echo "$?:$i"
+test -v 'a[i++]'; echo "$?:$i"
+set -u; i=0; printf '%s:%d\n' "${a[i++]:i:1}" "$i"
+j=1; set -- "${a[@]:9:j++}"; echo "$#:$j"
+s=abc; set -- "${s[@]:4:j++}"; echo "$#:$j"
+printf '%s:%s\n' "${s[@]:s=1:1}" "$s"
+declare -A m=([item]=yes); key=item; ref='m[$key]'; [[ -v "$ref" ]]; echo $?
+printf '%s\n' "${m[@]: -2:1}" """, 0, b"1\n0:1\n0:2\nb:1\n0:1\n0:1\nb:1\n0\nyes\n", minimum=5)
+
+    def test_array_audit_packed_rows_tail_and_middle(self):
+        self.compare(r"""mapfile -t a <<< $'one\n\n雪'
+unset 'a[800]' 'a[-1]'; a+=('four'); a[0]=zero; unset 'a[1]'; a+=(end)
+printf '<%s>' "${!a[@]}"; echo; printf '<%s>' "${a[@]}"; echo""",
+                     0, b"<0><2><3>\n<zero><four><end>\n", minimum=4)
+
     def test_loop_positional_snapshot_survives_replacement_and_shift(self):
         self.compare(r"""set -- 'a b' '' z
 for p; do

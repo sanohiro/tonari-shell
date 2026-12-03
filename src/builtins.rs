@@ -393,10 +393,16 @@ pub(crate) fn variable_set(
                 return Ok(false);
             }
             let n = crate::arithmetic::data_index(expr, session)?;
-            return Ok(session
-                .relative_index(name, n)
-                .ok()
-                .is_some_and(|i| session.element(name, i).is_some()));
+            let i = if n < 0 && !session.array_parameter(name) {
+                None
+            } else {
+                session.relative_index(name, n).ok()
+            };
+            let Some(i) = i else {
+                diagnostic!("{arg}: bad array subscript");
+                return Ok(false);
+            };
+            return Ok(session.element(name, i).is_some());
         }
         if literal_key {
             return Ok(!expr.is_empty() && session.assoc_value(name, expr).is_some());

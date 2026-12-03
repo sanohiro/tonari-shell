@@ -543,7 +543,7 @@ pub(super) fn prepare_expanded(
                     continue;
                 }
                 let associative = exp.session.is_associative(&key);
-                if standalone && associative && append {
+                if standalone && associative && append && !parts.words.is_empty() {
                     let target = target.into_owned();
                     // A direct associative append exposes each completed entry to the
                     // following key and value expansions.

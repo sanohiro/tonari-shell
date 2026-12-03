@@ -1189,6 +1189,26 @@ impl Session {
         result
     }
 
+    pub(super) fn array_integer(
+        &mut self,
+        name: &str,
+        var: &mut Variable,
+        global: bool,
+        lhs: Option<&str>,
+        expression: &str,
+    ) -> Result<String, &'static str> {
+        let mut map = Rc::unwrap_or_clone(var.elements.take().unwrap());
+        let visible = !global || !self.locals.iter().any(|s| s.variables.contains_key(name));
+        let mut number = |s: &str| {
+            self.initializer_number(name, var, &mut map, visible, s, crate::arithmetic::run)
+        };
+        let result = lhs.map(&mut number).transpose().and_then(|lhs| {
+            number(expression).map(|rhs| lhs.unwrap_or(0).wrapping_add(rhs).to_string())
+        });
+        var.elements = Some(Rc::new(map));
+        result
+    }
+
     // A completed write can take the table's reference when its working copy
     // is the sole other owner. A saved local or another snapshot keeps it shared.
     pub(super) fn detach_array(&mut self, name: &str, global: bool, var: &Variable) {
@@ -1261,15 +1281,30 @@ impl Session {
                 let map = var.make_associative()?;
                 let prior = (!append).then(|| std::mem::take(map));
                 for (key, value, concat) in items {
-                    let old = prior.as_ref().unwrap_or(map).get(key).map(String::as_str);
-                    let value = if integer {
+                    let old = if *concat {
+                        var.associative()
+                            .and_then(|map| map.get(key))
+                            .or_else(|| prior.as_ref().and_then(|map| map.get(key)))
+                            .map(String::as_str)
+                    } else {
+                        None
+                    };
+                    let value = if integer
+                        && append
+                        && (Self::plain_decimal(value).is_none()
+                            || old.is_some_and(|s| Self::plain_decimal(s).is_none()))
+                    {
+                        let lhs = old.map(str::to_owned);
+                        self.array_integer(name, var, global, lhs.as_deref(), value)?
+                    } else if integer {
                         self.integer_value(old, value, *concat)?
                     } else if *concat {
                         old.unwrap_or_default().to_owned() + value
                     } else {
                         value.clone()
                     };
-                    map.insert(key.clone(), self.convert_case(value, letter_case));
+                    var.make_associative()?
+                        .insert(key.clone(), self.convert_case(value, letter_case));
                 }
                 return Ok(());
             }

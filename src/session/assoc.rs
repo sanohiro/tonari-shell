@@ -200,16 +200,6 @@ impl Session {
             && self.variables.get(name).is_none_or(|v| v.dynamic)
     }
 
-    pub(crate) fn table_len(&self, name: &str) -> usize {
-        if name == "BASH_ALIASES" {
-            self.aliases.0.as_ref().map_or(0, |m| m.len())
-        } else if name == "BASH_CMDS" {
-            self.hashes.items().count()
-        } else {
-            0
-        }
-    }
-
     pub(super) fn table_snapshot(&self, name: &str) -> Associative {
         let mut map = Associative::default();
         if name == "BASH_ALIASES" {

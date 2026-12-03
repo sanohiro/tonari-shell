@@ -535,24 +535,9 @@ fn assign_value(
         if var.elements.is_none() {
             var.make_array();
         }
-        let mut map = Rc::unwrap_or_clone(var.elements.take().unwrap());
-        let visible = !global
-            || !session
-                .locals
-                .iter()
-                .any(|s| s.variables.contains_key(name));
-        let mut number = |s: &str| {
-            session.initializer_number(name, var, &mut map, visible, s, crate::arithmetic::run)
-        };
-        let result = lhs
-            .as_deref()
-            .map(&mut number)
-            .transpose()
-            .and_then(|lhs| number(text).map(|rhs| lhs.unwrap_or(0).wrapping_add(rhs)));
-        var.elements = Some(Rc::new(map));
-        result
+        session
+            .array_integer(name, var, global, lhs.as_deref(), text)
             .map_err(|e| crate::expansion::Error::discard(e).in_expression(text))?
-            .to_string()
     } else if var.integer {
         session
             .integer_value(old, text, append)
