@@ -5,8 +5,28 @@ pub(crate) mod extended;
 mod glob_locale;
 pub(crate) use glob_locale::{Cached as PatternLocale, sync_ranges};
 
+thread_local! {
+    static INHERITED: std::cell::RefCell<std::cell::OnceCell<Option<std::rc::Rc<PatternLocale>>>> =
+        const { std::cell::RefCell::new(std::cell::OnceCell::new()) };
+}
+
+fn inherited_locale() -> Option<std::rc::Rc<PatternLocale>> {
+    INHERITED.with_borrow(|cell| {
+        cell.get_or_init(|| glob_locale::resolve(&|key| std::env::var(key).ok()))
+            .clone()
+    })
+}
+
+pub(crate) fn reenter_script() {
+    // An interpreter that replaces its environment also leaves any scoped
+    // matching mode and locale of the old shell behind.
+    unsafe { libc::uselocale((-1isize) as libc::locale_t) };
+    EXPLICIT_LOCALE.set(false);
+    INHERITED.with_borrow_mut(|cell| cell.take());
+    glob_locale::reset_ranges();
+}
+
 pub(crate) fn session_locale(session: &crate::Session) -> Option<std::rc::Rc<PatternLocale>> {
-    thread_local! { static INHERITED: std::cell::OnceCell<Option<std::rc::Rc<PatternLocale>>> = const { std::cell::OnceCell::new() }; }
     if session.pattern_locale_overridden() {
         if let Some(all) = session.scalar_setting("LC_ALL").filter(|s| !s.is_empty()) {
             return glob_locale::resolve_names(&all, &all);
@@ -18,10 +38,7 @@ pub(crate) fn session_locale(session: &crate::Session) -> Option<std::rc::Rc<Pat
             collate.as_deref().unwrap_or("C"),
         )
     } else {
-        INHERITED.with(|cell| {
-            cell.get_or_init(|| glob_locale::resolve(&|key| std::env::var(key).ok()))
-                .clone()
-        })
+        inherited_locale()
     }
 }
 
@@ -63,18 +80,8 @@ pub(crate) fn localized<T>(work: impl FnOnce() -> T) -> T {
     if EXPLICIT_LOCALE.get() {
         return work();
     }
-    static LOCALE: OnceLock<usize> = OnceLock::new();
-    let locale = *LOCALE.get_or_init(|| unsafe {
-        libc::newlocale(
-            libc::LC_CTYPE_MASK | libc::LC_COLLATE_MASK,
-            c"".as_ptr(),
-            std::ptr::null_mut(),
-        ) as usize
-    }) as libc::locale_t;
-    if locale.is_null() {
-        return work();
-    }
-    let _locale = LocaleGuard::enter(locale);
+    let locale = inherited_locale();
+    let _guard = locale.as_ref().and_then(|locale| locale.enter());
     work()
 }
 

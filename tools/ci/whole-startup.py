@@ -66,6 +66,42 @@ def main():
                                           runs=len(values))), flush=True)
         measure("agent-c", 1, lambda s: timed(s, ["-c", ":"], root, env, b""))
         measure("clean-interactive", 1, lambda s: ready(s, ["--noprofile","--norc","-i"], env, b"plain~ "))
+        for count in (0, 128, 1024, 4096):
+            if args.only and not any("inputrc-actions".startswith(p) for p in args.only):
+                break
+            path = root / "inputrc"
+            actions = ("backward-char", "end-of-line", "yank", "undo", "yank-pop")
+            path.write_text("".join(f'"\\e[77;{i}~": {actions[i % len(actions)]}\n' for i in range(count))
+                            + '"\\C-]": backward-char\n')
+            def bound_prompt(shell):
+                def first_key(fd):
+                    start = time.perf_counter_ns()
+                    os.write(fd, b"""printf '<%s>\\n' aX\x1dZ\r""")
+                    read_until(fd, b"<aZX>\r\n")
+                    return (time.perf_counter_ns() - start) / 1e6
+                _, prompt, first = first_prompt([str(shell), "--noprofile", "--norc", "-i"],
+                                                env | {"INPUTRC": str(path)}, b"plain~ ", after_prompt=first_key)
+                return {"exec_to_prompt": prompt, "first_binding": first}
+            measure("inputrc-actions", count, bound_prompt)
+        for count in (500, 40000, 160000):
+            if args.only and not any("custom-plain-history".startswith(p) for p in args.only):
+                break
+            path = root / "saved-history"
+            records = "".join(f"printf 'recalled-%s\\n' {i}\n" for i in range(count))
+            path.write_text(records)
+            history_env = env | {"HISTFILE": str(path), "HISTSIZE": "500", "HISTFILESIZE": "-1", "HISTIGNORE": "*"}
+            def history_prompt(shell):
+                def recall(fd):
+                    start = time.perf_counter_ns()
+                    os.write(fd, b"\x1b[A\r")
+                    read_until(fd, f"recalled-{count - 1}\r\n".encode())
+                    return (time.perf_counter_ns() - start) / 1e6
+                _, display, first = first_prompt([str(shell), "--noprofile", "--norc", "-i"],
+                                                 history_env, b"plain~ ", after_prompt=recall)
+                return {"exec_to_prompt": display, "first_recall": first}
+            measure("custom-plain-history", count, history_prompt)
+            if path.read_text() != records:
+                raise AssertionError("shell modified the input history")
         measure("login-without-profiles", 1, lambda s: ready(s, ["--noprofile","--norc","--login","-i"], env, b"plain~ "))
         rc = root / ".bashrc"
         rc.write_text("shopt -s checkwinsize\nalias ll='ls -l'\n"

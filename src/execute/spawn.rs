@@ -71,7 +71,7 @@ impl Drop for FileActions {
 pub(super) enum ScriptProcess {
     Child,
     Replace,
-    OrphanedChild,
+    Orphaned { forked: bool },
 }
 
 pub(super) fn missing_image(shell: &std::ffi::CStr) -> bool {
@@ -215,25 +215,30 @@ impl External {
         if REENTERED.get() {
             return None;
         }
-        let orphaned = process == ScriptProcess::OrphanedChild;
+        let orphaned = matches!(process, ScriptProcess::Orphaned { .. });
         if crate::editor::preview::active()
             || !orphaned
                 && (session.interactive || session.traps.active() || session.traps.in_action())
         {
             return None;
         }
-        // Both callers supply the session only for commands without prefix
-        // assignments. Their prepared export delta is the child's environment.
         let changes = &self.env.changes;
+        let clear = self.environment == super::external::ChildEnvironment::Empty;
+        let loader = |name: &[u8]| name.starts_with(b"DYLD_") || name.starts_with(b"LD_");
         if changes.iter().any(|(name, _)| {
             if orphaned {
-                name.starts_with("DYLD_") || name.starts_with("LD_")
+                loader(name.as_bytes())
             } else {
                 !matches!(name.as_str(), "SHLVL" | "PATH" | "PWD" | "OLDPWD")
             }
-        }) {
+        }) || (clear
+            && (!orphaned || std::env::vars_os().any(|(name, _)| loader(name.as_bytes()))))
+        {
             return None;
         }
+        // An edited read can start a probe even in a noninteractive script.
+        // Both fork and in-process replacement need sole access to runtime state.
+        crate::editor::probe::join_workers();
         let _ = std::io::stdout().flush();
         if process == ScriptProcess::Child {
             let pid = unsafe { libc::fork() };
@@ -243,9 +248,8 @@ impl External {
             super::fd::close_in_script_child();
         }
         if orphaned {
-            // This dedicated child will never return to the old interpreter.
-            // Drop its private handles and honor the close-on-exec flags on
-            // any other inherited handles before the fresh interpreter runs.
+            // From here on this process is committed to replacing the old
+            // interpreter. No editor thread may still be using its environment.
             super::fd::close_in_script_child();
             if close_on_exec_fds(true) {
                 diagnostic!("cannot close descriptors for script interpreter");
@@ -267,6 +271,11 @@ impl External {
             }
         }
         REENTERED.set(true);
+        if clear {
+            for (name, _) in std::env::vars_os() {
+                unsafe { std::env::remove_var(name) };
+            }
+        }
         // These variables are read by the fresh interpreter. Other changes
         // may need the dynamic loader or a new native runtime.
         for (name, value) in changes {
@@ -275,9 +284,10 @@ impl External {
                 None => unsafe { std::env::remove_var(name) },
             }
         }
-        if self.export_command_path {
+        if self.environment.export_command_path() {
             unsafe { std::env::set_var("_", OsStr::from_bytes(path.to_bytes())) };
         }
+        crate::pattern::reenter_script();
         let mut argv = [
             OsString::from("tonari"),
             OsString::from("--"),
@@ -291,7 +301,8 @@ impl External {
         );
         // A dedicated externals-only stage adds an implementation fork. The
         // script observes the caller's shell scope, as in ordinary ENOEXEC.
-        let depth = session.subshell_depth.saturating_sub(u32::from(orphaned));
+        let stage = matches!(process, ScriptProcess::Orphaned { forked: true });
+        let depth = session.subshell_depth.saturating_sub(u32::from(stage));
         let status = crate::invoke(&mut argv, Some((session, depth)));
         let _ = std::io::stdout().flush();
         unsafe { libc::_exit(i32::from(status)) }
@@ -299,31 +310,67 @@ impl External {
 }
 
 fn close_on_exec_fds(close: bool) -> bool {
-    // Drop the directory iterator before inspecting the numbers: it creates
-    // a close-on-exec fd of its own. No descriptors open between the two steps.
-    let Ok(entries) = std::fs::read_dir("/dev/fd") else {
-        return true;
-    };
-    let mut fds = Vec::new();
-    for entry in entries {
-        let Ok(entry) = entry else { return true };
-        let Some(fd) = entry
-            .file_name()
-            .to_str()
-            .and_then(|s| s.parse::<RawFd>().ok())
-        else {
-            continue;
-        };
-        fds.push(fd);
-    }
-    fds.into_iter().any(|fd| {
+    let visit = |fd| {
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         if flags < 0 {
             io::Error::last_os_error().raw_os_error() != Some(libc::EBADF)
         } else {
             flags & libc::FD_CLOEXEC != 0 && (!close || unsafe { libc::close(fd) } < 0)
         }
-    })
+    };
+    #[cfg(target_os = "macos")]
+    {
+        // Darwin can enumerate even when no directory descriptor is available.
+        // The table includes open descriptors above a subsequently lowered limit.
+        let mut entries = Vec::<libc::proc_fdinfo>::with_capacity(32);
+        loop {
+            let Ok(bytes) = i32::try_from(entries.capacity() * size_of::<libc::proc_fdinfo>())
+            else {
+                return true;
+            };
+            let n = unsafe {
+                // libproc returns zero for both an empty table and an error.
+                *libc::__error() = 0;
+                libc::proc_pidinfo(
+                    libc::getpid(),
+                    libc::PROC_PIDLISTFDS,
+                    0,
+                    entries.as_mut_ptr().cast(),
+                    bytes,
+                )
+            };
+            if n == 0 {
+                return io::Error::last_os_error().raw_os_error() != Some(0);
+            }
+            if n < 0 || n > bytes || n % libc::PROC_PIDLISTFD_SIZE != 0 {
+                return true;
+            }
+            if n < bytes {
+                unsafe { entries.set_len((n / libc::PROC_PIDLISTFD_SIZE) as usize) };
+                return entries.into_iter().any(|entry| visit(entry.proc_fd));
+            }
+            if entries.try_reserve_exact(entries.capacity() * 2).is_err() {
+                return true;
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        fn enumerate(path: &str) -> io::Result<Vec<RawFd>> {
+            let mut fds = Vec::new();
+            for entry in std::fs::read_dir(path)? {
+                if let Some(fd) = entry?.file_name().to_str().and_then(|s| s.parse().ok()) {
+                    fds.push(fd);
+                }
+            }
+            Ok(fds)
+        }
+        // A soft or hard RLIMIT_NOFILE can be lower than an already open fd.
+        // Without either descriptor directory a partial scan cannot certify closure.
+        enumerate("/proc/self/fd")
+            .or_else(|_| enumerate("/dev/fd"))
+            .map_or(true, |fds| fds.into_iter().any(visit))
+    }
 }
 
 #[cfg(target_os = "macos")]

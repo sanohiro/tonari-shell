@@ -189,7 +189,7 @@ pub(super) fn interactive_loop(
         };
         let timeout = session
             .scalar_setting("TMOUT")
-            .and_then(|s| s.parse::<u64>().ok())
+            .and_then(|s| builtins::integer_in_range::<u64>(&s))
             .filter(|&n| n > 0);
         let deadline = input_deadline(timeout.map(std::time::Duration::from_secs));
         let result = if queued {

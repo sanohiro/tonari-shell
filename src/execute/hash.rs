@@ -1,22 +1,120 @@
 use crate::Session;
+use std::cell::{Cell, LazyCell};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
+struct CwdPaths {
+    local: PathBuf,
+    candidates: Vec<PathBuf>,
+    relative_winner: Option<PathBuf>,
+}
+
+#[derive(Clone)]
+enum Alternate {
+    Path(PathBuf),
+    Cwd(Box<CwdPaths>),
+}
+
+impl Alternate {
+    fn relative_spelling(path: &Path) -> Option<PathBuf> {
+        (path.is_relative() && !path.as_os_str().as_bytes().starts_with(b"./"))
+            .then(|| Path::new(".").join(path))
+    }
+
+    fn earlier_cwd<'a>(
+        directories: impl Iterator<Item = &'a Path>,
+        name: &str,
+        winner: &Path,
+    ) -> Option<Self> {
+        let mut candidates = Vec::new();
+        for dir in directories.filter(|d| d.as_os_str().as_bytes().starts_with(b".")) {
+            if dir == Path::new(".") || crate::session::same_directory(dir, Path::new(".")) {
+                candidates.push(dir.join(name));
+            }
+        }
+        (!candidates.is_empty()).then(|| {
+            Self::Cwd(Box::new(CwdPaths {
+                local: Path::new(".").join(name),
+                candidates,
+                relative_winner: Self::relative_spelling(winner),
+            }))
+        })
+    }
+
+    fn executable(
+        &self,
+        exclusions: impl FnOnce() -> super::lookup::IgnoredExecutables,
+    ) -> Option<&Path> {
+        let path = match self {
+            Self::Path(path) => path,
+            Self::Cwd(paths) => {
+                if super::lookup::executable(&paths.local) {
+                    let ignored = exclusions();
+                    if paths.candidates.iter().any(|candidate| {
+                        !ignored.contains(candidate)
+                            && candidate.parent().is_some_and(|dir| {
+                                dir == Path::new(".")
+                                    || crate::session::same_directory(dir, Path::new("."))
+                            })
+                    }) {
+                        return Some(&paths.local);
+                    }
+                }
+                paths.relative_winner.as_ref()?
+            }
+        };
+        super::lookup::executable(path).then_some(path)
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct Entry {
     pub(super) path: PathBuf,
-    hits: u64,
+    hits: Cell<u64>,
     explicit: bool,
-    current_candidate: Option<PathBuf>,
+    current_candidate: Option<Alternate>,
 }
 impl Entry {
-    fn resolved(&self) -> &Path {
-        self.current_candidate
-            .as_deref()
-            .filter(|p| super::lookup::executable(p))
-            .unwrap_or(&self.path)
+    fn relative_candidate(path: &Path) -> Option<Alternate> {
+        Alternate::relative_spelling(path).map(Alternate::Path)
+    }
+
+    fn dot_relative(&self) -> bool {
+        self.path.as_os_str().as_bytes().starts_with(b".")
+    }
+
+    fn resolved(
+        &self,
+        exclusions: impl FnOnce() -> super::lookup::IgnoredExecutables,
+    ) -> Option<&Path> {
+        if let Some(path) = self
+            .current_candidate
+            .as_ref()
+            .and_then(|alternate| alternate.executable(exclusions))
+        {
+            return Some(path);
+        }
+        // A dotted directory can be an alias for cwd. Re-search PATH if its
+        // cached command vanished, even without POSIX mode or checkhash.
+        if self.dot_relative()
+            && !super::lookup::executable(&self.path)
+            && self.path.parent().is_some_and(|dir| {
+                dir == Path::new(".") || crate::session::same_directory(dir, Path::new("."))
+            })
+        {
+            return None;
+        }
+        Some(&self.path)
+    }
+
+    // Filesystem checks for an editor suggestion run on its worker thread.
+    pub(crate) fn probe(&self, verify: bool) -> Option<bool> {
+        let available =
+            super::lookup::executable(self.resolved(super::lookup::IgnoredExecutables::default)?);
+        (available || !verify).then_some(available)
     }
 }
 
@@ -24,6 +122,7 @@ impl Entry {
 pub(crate) struct Table {
     pub enabled: bool,
     entries: BTreeMap<String, Entry>,
+    has_relative_searches: bool,
 }
 
 impl Default for Table {
@@ -31,6 +130,7 @@ impl Default for Table {
         Self {
             enabled: true,
             entries: BTreeMap::new(),
+            has_relative_searches: false,
         }
     }
 }
@@ -51,60 +151,86 @@ impl Table {
             self.entries.insert(
                 key,
                 Entry {
+                    current_candidate: Entry::relative_candidate(Path::new(&value)),
                     path: value.into(),
-                    hits: 0,
+                    hits: Cell::new(0),
                     explicit: true,
-                    current_candidate: None,
                 },
             );
         }
     }
 
-    fn record(&mut self, name: &str, mut entry: Entry) -> PathBuf {
-        entry.hits = 1;
+    fn record(&mut self, name: &str, entry: Entry) -> PathBuf {
+        entry.hits.set(1);
         let path = entry.path.clone();
-        self.entries.insert(name.into(), entry);
+        self.insert(name, entry);
         path
     }
 
+    fn insert(&mut self, name: &str, entry: Entry) {
+        self.has_relative_searches |= !entry.explicit && entry.path.is_relative();
+        self.entries.insert(name.into(), entry);
+    }
+
     pub(crate) fn clear(&mut self) {
+        self.has_relative_searches = false;
         self.entries.clear();
     }
 
     pub(crate) fn directory_changed(&mut self) {
+        if !self.has_relative_searches {
+            return;
+        }
+        self.has_relative_searches = false;
+        let mut path = Vec::new();
         self.entries.retain(|_, e| {
-            e.explicit || e.path.is_absolute() || super::lookup::executable(&e.path)
+            if e.explicit || e.path.is_absolute() {
+                return true;
+            }
+            path.clear();
+            path.extend_from_slice(e.path.as_os_str().as_bytes());
+            path.push(0);
+            let keep = std::ffi::CStr::from_bytes_with_nul(&path)
+                .ok()
+                .is_some_and(|name| super::lookup::check_candidate(name).unwrap_or(false));
+            self.has_relative_searches |= keep;
+            keep
         });
     }
 
     // The editor verifies both paths off the input thread. A relative PATH
     // component can make the current directory take precedence over a cached hit.
-    pub(crate) fn correction_paths(&self, name: &str) -> Option<Vec<PathBuf>> {
-        let entry = self.enabled.then(|| self.entries.get(name)).flatten()?;
-        Some(
-            entry
-                .current_candidate
-                .iter()
-                .chain(std::iter::once(&entry.path))
-                .cloned()
-                .collect(),
-        )
+    pub(crate) fn correction_entry(
+        &self,
+        name: &str,
+        verify: bool,
+        session: &Session,
+    ) -> (Option<Entry>, bool) {
+        let entry = self.enabled.then(|| self.entries.get(name)).flatten();
+        let search = verify || entry.is_none_or(Entry::dot_relative);
+        let mut cached = entry.cloned();
+        if let Some(Alternate::Cwd(paths)) =
+            cached.as_mut().and_then(|e| e.current_candidate.as_mut())
+        {
+            let ignored = super::lookup::IgnoredExecutables::new(session);
+            paths.candidates.retain(|p| !ignored.contains(p));
+        }
+        (cached, search)
     }
 
-    pub(super) fn get(&self, name: &str) -> Option<&Path> {
-        self.enabled
-            .then(|| self.entries.get(name))
-            .flatten()
-            .map(Entry::resolved)
+    pub(super) fn get(&self, name: &str, session: &Session) -> Option<&Path> {
+        self.lookup(name, false, session)
     }
 
-    pub(super) fn hit(&mut self, name: &str) -> Option<&Path> {
+    pub(super) fn lookup(&self, name: &str, count: bool, session: &Session) -> Option<&Path> {
         if !self.enabled {
             return None;
         }
-        let e = self.entries.get_mut(name)?;
-        e.hits = e.hits.saturating_add(1);
-        Some(e.resolved())
+        let entry = self.entries.get(name)?;
+        if count {
+            entry.hits.set(entry.hits.get().saturating_add(1));
+        }
+        entry.resolved(|| super::lookup::IgnoredExecutables::new(session))
     }
 }
 
@@ -113,20 +239,29 @@ impl Table {
 pub(super) struct Absent;
 
 pub(super) fn search(name: &str, session: &Session) -> Result<Option<Entry>, Absent> {
-    search_in(name, session, &session.search_path(&[]))
+    let path = session.search_path(&[]);
+    let mut entry = search_in(name, session, &path)?;
+    if path.is_empty()
+        && session.scalar_setting("PATH").is_none()
+        && let Some(e) = &mut entry
+    {
+        e.current_candidate = Some(Alternate::Path(std::mem::replace(&mut e.path, name.into())));
+    }
+    Ok(entry)
 }
 
 pub(super) fn search_in(
     name: &str,
     session: &Session,
-    path: &std::ffi::OsStr,
+    directories: &std::ffi::OsStr,
 ) -> Result<Option<Entry>, Absent> {
     let ignored = super::lookup::IgnoredExecutables::new(session);
-    let mut saw_dot = false;
+    let mut seen_dotted = false;
     let mut absent = true;
     let mut candidate = super::lookup::Candidate::new();
-    for dir in super::lookup::search_directories(path) {
-        saw_dot |= dir == Path::new(".");
+    for (index, dir) in super::lookup::search_directories(directories).enumerate() {
+        let check_earlier = seen_dotted;
+        seen_dotted |= dir.as_os_str().as_bytes().starts_with(b".");
         let Some(c) = candidate.join(dir, name) else {
             absent = false;
             continue;
@@ -139,15 +274,18 @@ pub(super) fn search_in(
             Ok(true) => {
                 return Ok(Some(Entry {
                     path: path.to_owned(),
-                    hits: 0,
+                    hits: Cell::new(0),
                     explicit: false,
-                    current_candidate: if saw_dot && dir != Path::new(".") {
-                        Some(Path::new(".").join(name))
-                    } else if !dir.is_absolute() && !path.as_os_str().as_bytes().starts_with(b".") {
-                        Some(Path::new(".").join(path))
+                    current_candidate: (if check_earlier {
+                        Alternate::earlier_cwd(
+                            super::lookup::search_directories(directories).take(index),
+                            name,
+                            path,
+                        )
                     } else {
                         None
-                    },
+                    })
+                    .or_else(|| Entry::relative_candidate(path)),
                 }));
             }
             Err(e)
@@ -166,7 +304,7 @@ pub(super) fn resolve(session: &mut Session, name: &str) -> Result<Option<PathBu
     {
         return Ok(None);
     }
-    if let Some(path) = session.hashes.hit(name) {
+    if let Some(path) = session.hashes.lookup(name, true, session) {
         if !(session.posix || session.shopt.checkhash) || super::lookup::executable(path) {
             return Ok(Some(path.into()));
         }
@@ -243,6 +381,23 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
             }
         }
     }
+    if args.is_empty() {
+        let error = if remove {
+            Some("-d")
+        } else if print {
+            Some("-t")
+        } else {
+            None
+        };
+        if let Some(flag) = error {
+            diagnostic!("hash: {flag}: option requires an argument");
+            return 1;
+        }
+        if supplied.is_some() {
+            diagnostic!("hash: command name required");
+            return 2;
+        }
+    }
     if clear {
         session.hashes.clear();
         if args.is_empty() {
@@ -256,25 +411,16 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
     };
     if args.is_empty() {
         let mut out = crate::builtins::listing_stdout("hash");
-        if remove || print || supplied.is_some() {
-            if print {
-                diagnostic!("hash: -t: option requires an argument");
-            } else {
-                diagnostic!("hash: command name required");
-            }
-            return 1;
-        }
-        if !session.posix
-            && (!list || session.shopt.compat <= 50 && session.hashes.entries.is_empty())
+        let header = if session.hashes.entries.is_empty() {
+            (!session.posix && (!list || session.shopt.compat <= 50))
+                .then_some("hash: hash table empty")
+        } else {
+            (!list).then_some("hits\tcommand")
+        };
+        if let Some(header) = header
+            && writeln!(out, "{header}").is_err()
         {
-            let label = if session.hashes.entries.is_empty() {
-                "hash: hash table empty"
-            } else {
-                "hits\tcommand"
-            };
-            if writeln!(out, "{label}").is_err() {
-                return 1;
-            }
+            return 1;
         }
         let mut decimal = itoa::Buffer::new();
         let mut row = Vec::new();
@@ -282,7 +428,7 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
             let result = if list {
                 print_entry(&mut out, name, &e.path)
             } else {
-                let hits = decimal.format(e.hits).as_bytes();
+                let hits = decimal.format(e.hits.get()).as_bytes();
                 row.clear();
                 row.resize(4usize.saturating_sub(hits.len()), b' ');
                 row.extend_from_slice(hits);
@@ -297,11 +443,12 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
         }
         return out.flush().map_or(1, |()| 0);
     }
+    let is_directory = LazyCell::new(|| supplied.is_some_and(|path| Path::new(path).is_dir()));
     let mut output = None;
     let mut status = 0;
     for name in args {
         let entry = if print {
-            if let Some(path) = session.hashes.hit(name) {
+            if let Some(path) = session.hashes.lookup(name, true, session) {
                 let out = output.get_or_insert_with(|| crate::builtins::stdout_for("hash"));
                 let result = if list {
                     print_entry(out, name, path)
@@ -316,13 +463,10 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
                 continue;
             }
             None
-        } else if remove {
-            if session.hashes.entries.remove(name).is_some() {
-                continue;
-            }
-            None
+        } else if name.contains('/') {
+            continue;
         } else if let Some(path) = supplied {
-            if Path::new(path).is_dir() {
+            if *is_directory {
                 diagnostic!("hash: {path}: Is a directory");
                 status = 1;
                 continue;
@@ -330,21 +474,25 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
             if let Some(entry) = session.hashes.entries.get_mut(name) {
                 entry.path.clear();
                 entry.path.push(path);
-                entry.hits = 0;
-                entry.current_candidate = None;
+                entry.hits.set(0);
+                entry.current_candidate = Entry::relative_candidate(&entry.path);
                 entry.explicit = true;
                 continue;
             }
             Some(Entry {
                 path: path.into(),
-                hits: 0,
+                hits: Cell::new(0),
                 explicit: true,
-                current_candidate: None,
+                current_candidate: Entry::relative_candidate(Path::new(path)),
             })
+        } else if remove {
+            if session.hashes.entries.remove(name).is_some() {
+                continue;
+            }
+            None
         } else {
-            if name.contains('/')
-                || !session.disabled_builtins.contains(name)
-                    && super::named_builtin(name, &[], 0).is_some()
+            if !session.disabled_builtins.contains(name)
+                && super::named_builtin(name, &[], 0).is_some()
                 || session.functions.contains_key(name)
             {
                 continue;
@@ -353,7 +501,7 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
             search(name, session).ok().flatten()
         };
         if let Some(entry) = entry {
-            session.hashes.entries.insert(name.into(), entry);
+            session.hashes.insert(name, entry);
         } else {
             diagnostic!("hash: {name}: not found");
             status = 1;

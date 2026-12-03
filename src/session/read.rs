@@ -210,13 +210,15 @@ impl Input {
         command: &str,
         remaining: Option<Duration>,
         watch: bool,
+        dispatch: &mut dyn FnMut(&mut Session, u8) -> Flow,
     ) -> Result<bool, Flow> {
         // A pipe cannot return bytes already fetched for this read. Consume
         // that prefix before giving a trap access to the underlying fd.
-        if watch && (self.seekable || self.position == self.end) && session.traps.read_pending() {
+        if watch && (self.seekable || self.position == self.end) && session.traps.terminal_pending()
+        {
             let fd = self.fd;
             self.rewind();
-            let flow = crate::traps::dispatch(session, last);
+            let flow = dispatch(session, last);
             if !matches!(flow, Flow::Continue(_)) {
                 return Err(flow);
             }
@@ -308,7 +310,12 @@ impl Drop for Input {
     }
 }
 
-struct TerminalGuard(i32, libc::termios);
+struct TerminalGuard {
+    fd: i32,
+    original: libc::termios,
+    // Dropped after tcsetattr restores the user's tty.
+    _signals: crate::traps::TerminalSignals,
+}
 
 impl TerminalGuard {
     fn configure(fd: i32, silent: bool, single: bool) -> Option<Self> {
@@ -326,14 +333,22 @@ impl TerminalGuard {
             modes.c_cc[libc::VMIN] = 1;
             modes.c_cc[libc::VTIME] = 0;
         }
-        (unsafe { libc::tcsetattr(fd, libc::TCSANOW, &modes) } == 0).then(|| Self(fd, original))
+        let signals = crate::traps::TerminalSignals::new(fd, original, false).ok()?;
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &modes) } < 0 {
+            return None;
+        }
+        Some(Self {
+            fd,
+            original,
+            _signals: signals,
+        })
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         unsafe {
-            libc::tcsetattr(self.0, libc::TCSANOW, &self.1);
+            libc::tcsetattr(self.fd, libc::TCSANOW, &self.original);
         }
     }
 }
@@ -463,7 +478,7 @@ pub(super) fn run(
             && unsafe { libc::isatty(0) } == 1
     });
     let single = opts.max_chars.is_some_and(|n| n > 0) || opts.delimiter.bytes() != b"\n";
-    let _terminal = if edit.is_none() && (opts.silent || single) {
+    let mut terminal = if edit.is_none() && (opts.silent || single) {
         TerminalGuard::configure(opts.fd, opts.silent, single)
     } else {
         None
@@ -536,7 +551,7 @@ pub(super) fn run(
                 .find(data)
                 .map_or(data.len(), |n| n + opts.delimiter.bytes().len())
         });
-    let mut watch = session.interactive || session.traps.active();
+    let mut watch = terminal.is_some() || session.interactive || session.traps.active();
     let status = loop {
         if let Some(limit) = opts.max_chars {
             match std::str::from_utf8(&line[validated..]) {
@@ -548,11 +563,20 @@ pub(super) fn run(
         }
         let remaining = started.map(|(start, timeout)| timeout.saturating_sub(start.elapsed()));
         if edited.is_none() && (watch || remaining.is_some()) {
-            match input.wait(session, last, "read", remaining, watch) {
+            let mut dispatch = |session: &mut Session, last| {
+                // A trap can invoke a nested read, change traps or replace the fd.
+                let had_modes = terminal.take().is_some();
+                let flow = crate::traps::dispatch(session, last);
+                if had_modes && matches!(flow, Flow::Continue(_)) {
+                    terminal = TerminalGuard::configure(opts.fd, opts.silent, single);
+                }
+                flow
+            };
+            match input.wait(session, last, "read", remaining, watch, &mut dispatch) {
                 Ok(true) => {}
                 Ok(false) => {
                     known_prefix = 0;
-                    watch = session.interactive || session.traps.active();
+                    watch = terminal.is_some() || session.interactive || session.traps.active();
                     continue;
                 }
                 Err(Flow::Continue(code)) if code > 128 => break code,
@@ -691,6 +715,7 @@ pub(super) fn run(
         chars += usize::from(b & 0xc0 != 0x80);
         line.push(b);
     };
+    drop(terminal);
     drop(input); // Subscript expansion during assignment can read this fd.
     let Ok(record) = std::str::from_utf8(&line) else {
         diagnostic!("read: expected UTF-8 input");

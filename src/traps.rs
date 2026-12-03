@@ -18,6 +18,166 @@ extern "C" fn terminate(sig: i32) {
     let _ = TERMINATING.compare_exchange(0, sig, Relaxed, Relaxed);
 }
 
+// Terminal readers release their modes before dispatching a pending signal.
+// The handler only wakes the normal input loop, where redelivery and (for
+// TSTP) re-entry after continuation take place outside signal context.
+const TERMINAL_SIGNALS: [i32; 4] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGTSTP];
+struct TerminalMode {
+    fd: i32,
+    original: libc::termios,
+    resume: Option<libc::termios>,
+    bracketed: bool,
+}
+
+impl TerminalMode {
+    fn paste(&self, enabled: bool) {
+        if self.bracketed {
+            let marker = if enabled {
+                b"\x1b[?2004h"
+            } else {
+                b"\x1b[?2004l"
+            };
+            unsafe {
+                libc::write(2, marker.as_ptr().cast(), marker.len());
+            }
+        }
+    }
+}
+
+thread_local! {
+    static TERMINAL_WATCH: Cell<bool> = const { Cell::new(false) };
+    static TERMINAL_MODES: std::cell::RefCell<Vec<TerminalMode>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+static TERMINAL_STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn defer_terminal(sig: i32) {
+    if sig == libc::SIGTSTP {
+        TERMINAL_STOP.store(true, Relaxed);
+    } else {
+        terminate(sig);
+    }
+}
+
+pub(crate) struct TerminalSignals {
+    outermost: bool,
+}
+
+impl TerminalSignals {
+    pub(crate) fn new(fd: i32, original: libc::termios, bracketed: bool) -> io::Result<Self> {
+        TERMINAL_MODES.with_borrow_mut(|modes| {
+            modes.push(TerminalMode {
+                fd,
+                original,
+                resume: None,
+                bracketed,
+            })
+        });
+        let guard = Self {
+            outermost: !TERMINAL_WATCH.replace(true),
+        };
+        if guard.outermost {
+            for sig in TERMINAL_SIGNALS {
+                if disposition(sig)?.sa_sigaction == libc::SIG_DFL {
+                    set_disposition(sig, &action(defer_terminal as *const () as usize))?;
+                }
+            }
+        }
+        Ok(guard)
+    }
+
+    // Configuration performed by a completion callback can outlive its editor.
+    // Record the shell's underlying disposition in the trap table.
+    fn original(sig: i32) -> io::Result<libc::sigaction> {
+        let old = disposition(sig)?;
+        if old.sa_sigaction == defer_terminal as *const () as usize {
+            Ok(action(libc::SIG_DFL))
+        } else {
+            Ok(old)
+        }
+    }
+
+    fn apply_trap(sig: i32, new: &libc::sigaction) -> io::Result<()> {
+        if new.sa_sigaction == libc::SIG_DFL
+            && TERMINAL_WATCH.get()
+            && TERMINAL_SIGNALS.contains(&sig)
+        {
+            set_disposition(sig, &action(defer_terminal as *const () as usize))
+        } else {
+            set_disposition(sig, new)
+        }
+    }
+
+    // A completion or trap can be running a nested reader. Put every tty
+    // back into its caller's mode before stopping, then reinstate the exact
+    // modes each one had (including a completion callback's temporary VMIN).
+    fn stop_pending() {
+        if !TERMINAL_STOP.load(Relaxed) || !TERMINAL_STOP.swap(false, Relaxed) {
+            return;
+        }
+        let sig = libc::SIGTSTP;
+        let Ok(previous) = disposition(sig) else {
+            return;
+        };
+        TERMINAL_MODES.with_borrow_mut(|modes| {
+            for mode in modes.iter_mut().rev() {
+                let mut current = mode.original;
+                if unsafe { libc::tcgetattr(mode.fd, &mut current) } == 0 {
+                    mode.paste(false);
+                    unsafe { libc::tcsetattr(mode.fd, libc::TCSANOW, &mode.original) };
+                    mode.resume = Some(current);
+                }
+            }
+            // A wait may currently be holding a blocked signal mask.
+            let mut set = unsafe { std::mem::zeroed() };
+            unsafe {
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, sig);
+            }
+            let mut old = unsafe { std::mem::zeroed() };
+            if set_disposition(sig, &action(libc::SIG_DFL)).is_ok() {
+                if unsafe { libc::sigprocmask(libc::SIG_UNBLOCK, &set, &mut old) } == 0 {
+                    unsafe {
+                        libc::raise(sig);
+                        libc::sigprocmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+                    }
+                }
+                let _ = set_disposition(sig, &previous);
+            }
+            for mode in modes.iter_mut() {
+                if let Some(current) = mode.resume.take() {
+                    unsafe { libc::tcsetattr(mode.fd, libc::TCSANOW, &current) };
+                    mode.paste(true);
+                }
+            }
+        });
+    }
+
+    fn reset(redeliver: bool) {
+        for sig in TERMINAL_SIGNALS {
+            if !disposition(sig)
+                .is_ok_and(|d| d.sa_sigaction == defer_terminal as *const () as usize)
+            {
+                continue;
+            }
+            let _ = set_disposition(sig, &action(libc::SIG_DFL));
+            if redeliver && TERMINATING.load(Relaxed) == sig {
+                unsafe { libc::raise(sig) };
+            }
+        }
+    }
+}
+
+impl Drop for TerminalSignals {
+    fn drop(&mut self) {
+        TERMINAL_MODES.with_borrow_mut(|modes| modes.pop());
+        if self.outermost {
+            Self::stop_pending();
+            TERMINAL_WATCH.set(false);
+            Self::reset(true);
+        }
+    }
+}
+
 // A noninteractive Bash-mode shell shares its foreground child's process group.
 // Ctrl-C ends the script only when the child was itself terminated by SIGINT.
 static WAIT_INT: AtomicBool = AtomicBool::new(false);
@@ -424,12 +584,16 @@ impl Traps {
             .any(|(sig, entry)| wait_mask::is_os_signal(*sig) && !entry.command.is_empty())
     }
 
+    pub(crate) fn terminal_pending(&self) -> bool {
+        self.read_pending() || TERMINAL_STOP.load(Relaxed)
+    }
+
     pub(crate) fn read_pending(&self) -> bool {
         TERMINATING.load(Relaxed) != 0 || PENDING.load(Relaxed) & !self.running != 0
     }
 
     pub(crate) fn watches_termination(&self) -> bool {
-        !self.implicit.is_empty() || self.interactive_hup
+        !self.implicit.is_empty() || self.interactive_hup || TERMINAL_WATCH.get()
     }
     pub fn has_explicit_traps(&self) -> bool {
         !self.entries.ordered.is_empty()
@@ -460,7 +624,7 @@ impl Traps {
     }
 
     pub fn active(&self) -> bool {
-        self.has_explicit_traps() || self.interactive_hup
+        self.has_explicit_traps() || self.interactive_hup || TERMINAL_WATCH.get()
     }
 
     pub fn init_hangup(&mut self) -> io::Result<()> {
@@ -568,7 +732,7 @@ impl Traps {
         if !enable {
             for (sig, old) in std::mem::take(&mut self.implicit) {
                 if self.entries.get(sig).is_none() {
-                    let _ = set_disposition(sig, &old);
+                    let _ = TerminalSignals::apply_trap(sig, &old);
                 }
             }
         } else if self.implicit.is_empty() {
@@ -584,7 +748,7 @@ impl Traps {
                 let entry = self.entries.get(sig);
                 let old = match entry {
                     Some(entry) => **entry.original.as_ref().unwrap(),
-                    None => disposition(sig)?,
+                    None => TerminalSignals::original(sig)?,
                 };
                 if old.sa_sigaction != libc::SIG_DFL {
                     continue;
@@ -622,7 +786,7 @@ impl Traps {
         } else if let Some(old) = self.implicit_action(sig) {
             original = *old;
         } else if real {
-            original = disposition(sig)?;
+            original = TerminalSignals::original(sig)?;
             if original.sa_sigaction == libc::SIG_IGN
                 || sig == libc::SIGCHLD && INHERITED_CHLD_IGNORED.load(Relaxed)
             {
@@ -655,7 +819,7 @@ impl Traps {
                 "" => action(libc::SIG_IGN),
                 _ => action(record as *const () as usize),
             };
-            set_disposition(sig, &new)?;
+            TerminalSignals::apply_trap(sig, &new)?;
         }
         if sig == libc::SIGCHLD {
             self.notification_watch = None;
@@ -742,6 +906,11 @@ impl Traps {
     }
 
     pub fn after_fork(&mut self, errtrace: bool, functrace: bool) {
+        if TERMINAL_WATCH.replace(false) {
+            TERMINAL_MODES.with_borrow_mut(Vec::clear);
+            TERMINAL_STOP.store(false, Relaxed);
+            TerminalSignals::reset(false);
+        }
         if FOREGROUND_GUARD.swap(false, Relaxed)
             && disposition(libc::SIGINT)
                 .is_ok_and(|a| a.sa_sigaction == foreground_interrupt as *const () as usize)
@@ -997,7 +1166,7 @@ pub fn hanging_up() -> bool {
 }
 
 pub(crate) fn input_interrupted() -> bool {
-    TERMINATING.load(Relaxed) != 0 || PENDING.load(Relaxed) != 0
+    TERMINATING.load(Relaxed) != 0 || PENDING.load(Relaxed) != 0 || TERMINAL_STOP.load(Relaxed)
 }
 
 pub fn pending() -> Option<i32> {
@@ -1090,6 +1259,7 @@ fn action_text(session: &mut Session, sig: i32, status: u8) -> Flow {
 }
 
 pub fn dispatch(session: &mut Session, status: u8) -> Flow {
+    TerminalSignals::stop_pending();
     if TERMINATING.load(Relaxed) != 0 {
         return Flow::Exit(status);
     }

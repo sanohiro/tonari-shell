@@ -604,8 +604,9 @@ compgen -W 'a{1,2} b{3..4} "c{5,6}"'
         utc = ("export TZ=JST-9 LC_ALL=C; "
                "printf '%(%03%s|%10%13|%05s|%08z|%_8z|%:z)T\n' -3; "
                "printf '%(%05Y|%_8Y)T' -62198755200")
+        zone = "+0000900|   +0900" if tonari else "0000000+00000900|       +     900"
         assert shell_run(shell, home, utc).stdout == (
-            "00%s|         %13|000-3|0000000+00000900|       +     900|%:z\n"
+            f"00%s|         %13|000-3|{zone}|%:z\n"
             "-0001|      -1")
     result = shell_run(shell, home, "TIMEFORMAT='%6R'; time :")
     assert len(result.stderr.strip().rsplit(".", 1)[-1]) == 6, result

@@ -92,7 +92,6 @@ impl Function {
 
 impl Session {
     pub(crate) fn function_nesting_bound(&self) -> u32 {
-        static INHERITED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
         match self.variables.get("FUNCNEST") {
             Some(var) if var.nameref || var.elements.is_some() => self
                 .get("FUNCNEST")
@@ -103,7 +102,7 @@ impl Session {
                 .as_deref()
                 .and_then(crate::builtins::integer_in_range)
                 .unwrap_or(0),
-            None => *INHERITED.get_or_init(|| {
+            None => *self.inherited_funcnest.get_or_init(|| {
                 std::env::var("FUNCNEST")
                     .ok()
                     .and_then(|v| crate::builtins::integer_in_range(&v))

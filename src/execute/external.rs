@@ -24,6 +24,12 @@ pub(super) enum ChildEnvironment {
     },
 }
 
+impl ChildEnvironment {
+    pub(super) fn export_command_path(self) -> bool {
+        !matches!(self, Self::Empty | Self::Exec { .. })
+    }
+}
+
 impl Environment {
     pub(super) fn prepare(
         session: &Session,
@@ -180,7 +186,7 @@ pub(super) struct External {
     pub(super) search_paths: Option<Vec<CString>>,
     searching_path: bool,
     pub(super) env: Rc<Environment>,
-    pub(super) export_command_path: bool,
+    pub(super) environment: ChildEnvironment,
 }
 
 impl External {
@@ -246,10 +252,7 @@ impl External {
             _arg0: arg0,
             search_paths,
             searching_path,
-            export_command_path: !matches!(
-                environment,
-                ChildEnvironment::Empty | ChildEnvironment::Exec { .. }
-            ),
+            environment,
             env: if environment == ChildEnvironment::Empty {
                 Rc::new(Environment {
                     changes: Vec::new(),
@@ -284,7 +287,7 @@ impl External {
     ) -> std::cell::RefMut<'_, [*const libc::c_char]> {
         let mut launch = self.env.launch.borrow_mut();
         let slot = launch.pointers.len() - 2;
-        launch.pointers[slot] = if self.export_command_path {
+        launch.pointers[slot] = if self.environment.export_command_path() {
             if launch.underscore_entry.get(2..) != Some(path.to_bytes_with_nul()) {
                 launch.underscore_entry.clear();
                 launch.underscore_entry.extend_from_slice(b"_=");
@@ -330,7 +333,8 @@ impl External {
         let shell = if std::path::Path::new("/proc/self/exe").exists() {
             CString::from(c"/proc/self/exe")
         } else {
-            CString::new(std::env::current_exe()?.as_os_str().as_bytes())?
+            // Linux current_exe also reads /proc/self/exe.
+            CString::default()
         };
         #[cfg(not(target_os = "linux"))]
         let shell = match std::env::current_exe() {
@@ -353,7 +357,7 @@ impl External {
         env: *const *const libc::c_char,
     ) -> i32 {
         self.with_script(path, |shell, args| {
-            let orphaned = forked && spawn::missing_image(shell);
+            let orphaned = spawn::missing_image(shell);
             if ordinary_reentry || orphaned {
                 self.start_script(
                     session,
@@ -362,7 +366,7 @@ impl External {
                     args,
                     env,
                     if orphaned {
-                        spawn::ScriptProcess::OrphanedChild
+                        spawn::ScriptProcess::Orphaned { forked }
                     } else {
                         spawn::ScriptProcess::Replace
                     },

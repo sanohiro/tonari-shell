@@ -294,24 +294,22 @@ fn probe(
         unmark_dirs: session.bindings.unmarked_dirs,
         mark_links: session.bindings.mark_symlinked_dirs,
     };
-    thread_local! { static WORKER: crate::editor::probe::Worker = Default::default(); }
+    let worker = crate::editor::probe::Worker::Inline;
     let found = if mode == Mode::File && lookup.ignore.is_empty() {
         // Transfer ownership to the cancellable worker. No cache lock or live
         // directory descriptor survives a completed lookup in the editor.
         thread_local! { static FILE: std::cell::Cell<Option<FileMatch>> = const { std::cell::Cell::new(None) }; }
         let prior = FILE.take();
-        WORKER
-            .with(|w| {
-                w.run(deadline, waiting, move |stop| {
-                    lookup.first_file(prior, stop)
-                })
+        worker
+            .run(deadline, waiting, move |stop| {
+                lookup.first_file(prior, stop)
             })
             .map(|(word, unmark, cached)| {
                 FILE.set(cached);
                 (word, unmark)
             })
     } else {
-        WORKER.with(|worker| worker.run(deadline, waiting, move |stop| lookup.first(stop)))
+        worker.run(deadline, waiting, move |stop| lookup.first(stop))
     };
     let Some((found, unmark)) = found else {
         return file_fallback

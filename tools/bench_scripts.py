@@ -25,6 +25,29 @@ def eval_loop(body, check, expected, setup="", count=2000):
 
 
 # The last command prints a result that the driver checks on every run.
+def late_case(count, mode):
+    misses = [f"no{i}" for i in range(count)]
+    if mode == "group":
+        arms = "|".join([*misses, "$pat"]) + ") ((++hits));;"
+    else:
+        tail = {"static": "key) ((++hits));;", "dynamic": "$pat) ((++hits));;",
+                "retest": "key) ((++hits));;& *) :;;"}[mode]
+        arms = " ".join(f"{pattern}) :;;" for pattern in misses) + " " + tail
+    return eval_loop(f'case "$v" in {arms} esac', 'echo "$hits"', "2000",
+                     setup="v=key; pat='k*'; hits=0")
+
+
+def function_case(mode):
+    misses = "\n".join(f"xx{i}) echo wrong;;" for i in range(64))
+    hit = "old|other) seen=$1;;"
+    tails = {"miss": "never) echo wrong;;", "late": hit, "dynamic": "$p|$q) seen=$1;;"}
+    arms = hit + "\n" + misses if mode == "early" else misses + "\n" + tails[mode]
+    expected = "15000:miss" if mode == "miss" else "15000:other"
+    return eval_loop("f old; f other", 'echo "$i:$seen"', expected,
+                     setup=f'f() {{ case "$1" in\n{arms}\nesac\n}}\nseen=miss; p=o*d; q=o*r',
+                     count=15000)
+
+
 def trace_dispatch():
     return (
         """exec 9>trace.log
@@ -99,6 +122,10 @@ def listing_loop(command, count):
 
 
 CASES = {
+    **{f"case-function-{mode}": function_case(mode)
+       for mode in ("early", "miss", "late", "dynamic")},
+    **{f"case-{mode}-{count}": late_case(count, mode)
+       for count in (12, 48, 192) for mode in ("static", "dynamic", "group", "retest")},
     **{f"size-source-{name}": (
         f'for ((i=0; i<12; ++i)); do . ./library-{name}.sh || exit 1; done\necho "$loads"',
         "12",
@@ -162,6 +189,20 @@ echo "$i"
         'v=$(print_word "$i")', 'echo "$v"', '63',
         setup='print_word() { printf "%s" "$1"; }', count=64,
     ),
+    "builtin-enable-list": listing_loop("enable -p", 512),
+    "builtin-help-list": listing_loop("help", 512),
+    "builtin-help-synopsis": listing_loop("help -s printf", 2048),
+    "builtin-help-prefix": listing_loop("help -s prin", 2048),
+    "hash-bind-many": eval_loop('hash -p /bin/echo "$@" || exit 1', 'hash -t q127',
+                               '/bin/echo', setup='set -- q{0..127}', count=128),
+    "hash-dotted-winner": eval_loop('hash p0 || exit 1', 'p0 ok', 'ok', count=512),
+    "hash-cd-relative": eval_loop('cd . || exit 1', 'p255 ok', 'ok', count=16),
+    "hash-cd-absolute": eval_loop('cd . || exit 1', 'p255 ok', 'ok', count=16),
+    "hash-cd-explicit-many": eval_loop('cd . || exit 1', 'hash -t n2047', '/bin/echo', count=256),
+    "hash-cd-switch": eval_loop('cd ../hash-cd-b && cd ../hash-cd-a || exit 1',
+                                'p255 ok', 'ok', count=8),
+    "locale-time-names": eval_loop("""printf -v value '%(%A %B)T' 0""", 'echo "$value"',
+                                   'Thursday January', setup='export LC_ALL=C TZ=UTC0', count=4096),
     "size-printf-count-capture": eval_loop(
         'v=$(printf "%s%n%s" a count b)', 'echo "$v:$count"', 'ab:outer',
         setup="count=outer", count=100,
@@ -950,6 +991,16 @@ def main():
         shells.append(("Previous", args.previous.resolve()))
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
+        hash_cases = ("hash-dotted-winner", "hash-cd-relative", "hash-cd-absolute", "hash-cd-switch")
+        if not args.case or any(name in args.case for name in hash_cases):
+            commands = home / "hash-bin"
+            commands.mkdir()
+            for index in range(256):
+                (commands / f"p{index}").symlink_to("/bin/echo")
+            for name in ("hash-cd-a", "hash-cd-b"):
+                directory = home / name
+                directory.mkdir()
+                (directory / "d").symlink_to(commands, target_is_directory=True)
         if not args.case or "job-marker-query" in args.case:
             os.mkfifo(home / "child-gate")
         env = {"HOME": temp, "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
@@ -1062,6 +1113,14 @@ def main():
             ):
                 participants = [*shells, ("Direct C", args.spawn_control.resolve())]
             case_setup = setup
+            if case == "hash-dotted-winner":
+                case_setup += 'PATH=./hash-bin; '
+            elif case == "hash-cd-explicit-many":
+                case_setup += 'hash -p /bin/echo n{0..2047} || exit 1; '
+            elif case in hash_cases:
+                path = '"$HOME/hash-bin"' if case == "hash-cd-absolute" else "d"
+                case_setup += f'cd "$HOME/hash-cd-a" && PATH={path} && hash p{{0..255}} || exit 1; '
+
             if case.startswith("bindings-"):
                 count = int(case.split("-")[1])
                 case_setup += "".join(f"bench_var_{j}={j}; " for j in range(count))

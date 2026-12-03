@@ -33,11 +33,13 @@ fn watch_resize() {
 pub(super) struct Terminal {
     original: libc::termios,
     bracketed_paste: bool,
+    _signals: Option<crate::traps::TerminalSignals>,
 }
 
 impl Terminal {
-    pub(super) fn enter(bracketed: bool) -> io::Result<Self> {
+    pub(super) fn enter(session: &Session) -> io::Result<Self> {
         watch_resize();
+        let bracketed = session.bindings.paste();
         let mut old = unsafe { std::mem::zeroed::<libc::termios>() };
         if unsafe { libc::tcgetattr(0, &mut old) } < 0 {
             return Err(io::Error::last_os_error());
@@ -48,12 +50,19 @@ impl Terminal {
         new.c_cc[libc::VSUSP] = libc::_POSIX_VDISABLE as _;
         new.c_cc[libc::VMIN] = 0;
         new.c_cc[libc::VTIME] = 0;
+        // An interactive shell with job control already handles these signals.
+        let signals = if session.interactive && session.jobs.controlling() {
+            None
+        } else {
+            Some(crate::traps::TerminalSignals::new(0, old, bracketed)?)
+        };
         if unsafe { libc::tcsetattr(0, libc::TCSANOW, &new) } < 0 {
             return Err(io::Error::last_os_error());
         }
         let term = Self {
             original: old,
             bracketed_paste: bracketed,
+            _signals: signals,
         };
         if bracketed {
             io::stderr().write_all(b"\x1b[?2004h")?;

@@ -64,10 +64,8 @@ pub fn enable(session: &mut Session, mut args: &[String]) -> u8 {
         }
     }
     if list || args.is_empty() {
-        let mut names = builtin_names().to_vec();
-        names.sort_unstable();
-        let mut out = crate::builtins::stdout_for("enable");
-        for name in names {
+        let mut out = crate::builtins::listing_stdout("enable");
+        for &name in builtin_names() {
             let off = session.disabled_builtins.contains(name);
             if (!special || SPECIAL.contains(&name))
                 && (all || disable == off)
@@ -76,7 +74,7 @@ pub fn enable(session: &mut Session, mut args: &[String]) -> u8 {
                 return 1;
             }
         }
-        return 0;
+        return u8::from(out.flush().is_err());
     }
     let mut status = 0;
     for name in args {
@@ -123,73 +121,144 @@ pub fn suspend(session: &Session, mut args: &[String]) -> crate::Flow {
     crate::Flow::Continue(u8::from(unsafe { libc::kill(target, libc::SIGSTOP) } != 0))
 }
 
+const HELP: &str = include_str!("help.txt");
+// Each row stores the byte positions of its syntax/description separator and newline.
+const HELP_ROWS: [(u16, u16); builtin_names().len()] = {
+    let bytes = HELP.as_bytes();
+    assert!(bytes.len() <= u16::MAX as usize);
+    let mut rows = [(0, 0); builtin_names().len()];
+    let (mut row, mut i) = (0, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'|' if rows[row].0 == 0 => rows[row].0 = i as u16,
+            b'\n' => {
+                assert!(rows[row].0 != 0);
+                rows[row].1 = i as u16;
+                row += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    assert!(row == rows.len());
+    rows
+};
+
+fn help_row(i: usize) -> (&'static str, &'static str) {
+    let start = if i == 0 {
+        0
+    } else {
+        usize::from(HELP_ROWS[i - 1].1) + 1
+    };
+    let (divider, end) = HELP_ROWS[i];
+    (
+        &HELP[start..usize::from(divider)],
+        &HELP[usize::from(divider) + 1..usize::from(end)],
+    )
+}
+
 #[inline(never)]
-pub fn help(mut args: &[String]) -> u8 {
-    let mut mode = ' ';
+pub fn help(mut args: &[String], extglob: bool) -> u8 {
+    let (mut short, mut description_only, mut manual) = (false, false, false);
     while let Some(opt) = crate::builtins::flags::next(&mut args) {
         for c in opt[1..].chars() {
-            if !"dms".contains(c) {
-                diagnostic!("help: -{c}: invalid option");
-                return 2;
+            match c {
+                'd' => description_only = true,
+                'm' => manual = true,
+                's' => short = true,
+                _ => {
+                    diagnostic!("help: -{c}: invalid option");
+                    return 2;
+                }
             }
-            mode = c;
         }
     }
-    let mut out = crate::builtins::stdout_for("help");
-    static TOPICS: std::sync::OnceLock<Vec<(&str, &str, &str)>> = std::sync::OnceLock::new();
-    let topics = TOPICS.get_or_init(|| {
-        include_str!("help.txt")
-            .lines()
-            .map(|row| {
-                let (syntax, description) = row.split_once('|').unwrap();
-                (syntax.split(' ').next().unwrap(), syntax, description)
-            })
-            .collect()
-    });
+    let mode = if description_only {
+        'd'
+    } else if manual {
+        'm'
+    } else if short {
+        's'
+    } else {
+        ' '
+    };
+    let mut out = crate::builtins::listing_stdout("help");
+    let names = builtin_names();
     if args.is_empty() {
-        for &(_, syntax, _) in topics {
-            if writeln!(out, "{syntax}").is_err() {
+        for i in 0..names.len() {
+            if writeln!(out, "{}", help_row(i).0).is_err() {
                 return 1;
             }
         }
-        return 0;
+        return u8::from(out.flush().is_err());
     }
+
+    let mut show = |i: usize| {
+        let name = names[i];
+        let (syntax, description) = help_row(i);
+        match mode {
+            's' => writeln!(out, "{name}: {syntax}"),
+            'd' => writeln!(out, "{name} - {description}"),
+            'm' => writeln!(
+                out,
+                "NAME\n    {name} - {description}\n\nSYNOPSIS\n    {syntax}\n\nDESCRIPTION\n    {description}"
+            ),
+            _ => writeln!(out, "{name}: {syntax}\n    {description}"),
+        }
+    };
     let mut any = false;
     for pattern in args {
-        let literal = topics.binary_search_by_key(&pattern.as_str(), |&(name, _, _)| name);
-        let extended = crate::pattern::extended::Pattern::new(pattern);
-        let basic = crate::pattern::Matcher::new(pattern);
-        let matches = |name: &str| {
-            extended
-                .as_ref()
-                .map_or_else(|| basic.matches(name), |p| p.accepts(name, false))
-        };
-        let candidates = match literal {
-            Ok(i) => &topics[i..=i],
-            Err(_) => topics.as_slice(),
-        };
-        let exact = literal.is_ok() || candidates.iter().any(|&(name, _, _)| matches(name));
-        for &(name, syntax, description) in candidates {
-            if literal.is_err() && !(matches(name) || !exact && name.starts_with(pattern)) {
+        let start = match names.binary_search(&pattern.as_str()) {
+            Ok(i) => {
+                if show(i).is_err() {
+                    return 1;
+                }
+                any = true;
                 continue;
             }
-            any = true;
-            let result = match mode {
-                's' => writeln!(out, "{name}: {syntax}"),
-                'd' => writeln!(out, "{name} - {description}"),
-                'm' => writeln!(
-                    out,
-                    "NAME\n    {name} - {description}\n\nSYNOPSIS\n    {syntax}\n\nDESCRIPTION\n    {description}"
-                ),
-                _ => writeln!(out, "{name}: {syntax}\n    {description}"),
-            };
-            if result.is_err() {
+            Err(i) => i,
+        };
+        if pattern.contains(['*', '?', '[', '\\'])
+            || extglob && crate::pattern::extended::has_group(pattern)
+        {
+            let matcher = crate::pattern::extended::Compiled::new(pattern, extglob);
+            let mut matched = false;
+            for (i, name) in names.iter().enumerate() {
+                if matcher.accepts(name) {
+                    if show(i).is_err() {
+                        return 1;
+                    }
+                    matched = true;
+                }
+            }
+            if matched {
+                any = true;
+                continue;
+            }
+        }
+        for i in (start..names.len()).take_while(|&i| names[i].starts_with(pattern)) {
+            if show(i).is_err() {
                 return 1;
             }
+            any = true;
         }
     }
     if !any {
         diagnostic!("help: no help topics match the requested pattern");
     }
-    u8::from(!any)
+    u8::from(!any || out.flush().is_err())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_topics_follow_the_sorted_builtin_registry() {
+        let names = builtin_names();
+        assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(help_row(i).0.split(' ').next(), Some(*name));
+        }
+    }
 }

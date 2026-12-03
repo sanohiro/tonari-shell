@@ -3,6 +3,8 @@
 use pure_rust_locales::{Locale, locale_match};
 use std::{collections::HashMap, env, fmt::Write, fs, path::PathBuf};
 
+const LENGTH_BLOCK: usize = 8;
+
 #[derive(Default)]
 struct Tables {
     ids: HashMap<&'static str, u16>,
@@ -19,21 +21,39 @@ impl Tables {
             .or_insert_with(|| u16::try_from(next).unwrap())
     }
 
-    fn pack_text(&self) -> (String, Vec<u16>, Vec<u8>) {
+    fn pack_text(&mut self) -> (String, Vec<u16>, Vec<u8>) {
         let mut items: Vec<_> = self.ids.iter().map(|(&s, &id)| (s, id)).collect();
         // Longer strings can contain shorter ones. Break ties by ID for reproducible builds.
         items.sort_unstable_by_key(|&(s, id)| (std::cmp::Reverse(s.len()), id));
         let mut text = String::new();
-        let mut offsets = vec![0; items.len()];
-        let mut lengths = vec![0; items.len()];
+        let mut offsets = Vec::new();
+        let mut lengths = Vec::new();
+        let mut remap = vec![0; items.len()];
         for (s, id) in items {
             let start = text.find(s).unwrap_or_else(|| {
                 let at = text.len();
                 text.push_str(s);
                 at
             });
-            offsets[usize::from(id)] = u16::try_from(start).expect("locale text offset");
-            lengths[usize::from(id)] = u8::try_from(s.len()).expect("locale string length");
+            // IDs in each block share a byte length. Pad only where the length
+            // changes, keeping text lookup at two direct table reads.
+            let length = u8::try_from(s.len()).expect("locale string length");
+            if lengths.last() != Some(&length) {
+                offsets.resize(offsets.len().next_multiple_of(LENGTH_BLOCK), 0);
+            }
+            if offsets.len() % LENGTH_BLOCK == 0 {
+                lengths.push(length);
+            }
+            remap[usize::from(id)] = u16::try_from(offsets.len()).expect("locale text id");
+            offsets.push(u16::try_from(start).expect("locale text offset"));
+        }
+        let mut lists = self.entries.as_mut_slice();
+        while let Some((count, rest)) = lists.split_first_mut() {
+            let (ids, next) = rest.split_at_mut(usize::from(*count));
+            for id in ids {
+                *id = remap[usize::from(*id)];
+            }
+            lists = next;
         }
         (text, offsets, lengths)
     }
@@ -184,6 +204,7 @@ fn main() {
     writeln!(code, "static LOCALE_ROWS: &[u16] = &{locale_rows:?};").unwrap();
     writeln!(code, "static ENTRIES: &[u16] = &{:?};", tables.entries).unwrap();
     writeln!(code, "static OFFSETS: &[u16] = &{offsets:?};").unwrap();
+    writeln!(code, "const LENGTH_BLOCK: usize = {LENGTH_BLOCK};").unwrap();
     writeln!(code, "static LENGTHS: &[u8] = &{lengths:?};").unwrap();
     fs::write(out.join("tables.rs"), code).unwrap();
     let mut numeric = format!(

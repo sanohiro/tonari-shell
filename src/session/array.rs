@@ -170,8 +170,14 @@ impl Elements {
                 &mut records.values(),
                 records.text.len() + records.ends.len().saturating_sub(1) * separator.len(),
             ),
-            Self::Sparse(values) => join(&mut values.values().map(String::as_str), 0),
-            Self::Associative(map) => join(&mut map.ordered_values(), 0),
+            Self::Sparse(values) => join(
+                &mut values.values().map(String::as_str),
+                values.len().saturating_sub(1) * separator.len(),
+            ),
+            Self::Associative(map) => join(
+                &mut map.ordered_values(),
+                map.len().saturating_sub(1) * separator.len(),
+            ),
         }
     }
 

@@ -84,7 +84,8 @@ pub(crate) fn wait_readable(
         let mut all = unsafe { std::mem::zeroed() };
         unsafe { libc::sigfillset(&mut all) };
         let mask = SignalMask::block(&all)?;
-        if traps.read_pending() || crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) {
+        if traps.terminal_pending() || crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
+        {
             return Err(io::ErrorKind::Interrupted.into());
         }
         Some(mask)
@@ -206,6 +207,7 @@ impl WaitMask {
     }
 
     pub fn suspend(&self) {
+        TerminalSignals::stop_pending();
         unsafe {
             let mut mask = self.previous.0;
             libc::sigdelset(&mut mask, libc::SIGCHLD);

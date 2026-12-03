@@ -217,16 +217,43 @@ pub(crate) fn finish_interactive(session: &mut Session) {
     }
 }
 
-fn lock_exclusive(file: &fs::File) -> std::io::Result<()> {
+// A writer can open the old inode before waiting on the replacing writer.
+fn lock_if_current(
+    file: &fs::File,
+    path: &std::path::Path,
+) -> std::io::Result<Option<fs::Metadata>> {
     loop {
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-            return Ok(());
+            break;
         }
         let error = std::io::Error::last_os_error();
         if error.kind() != std::io::ErrorKind::Interrupted {
             return Err(error);
         }
     }
+    let opened = file.metadata()?;
+    // Follow a user-configured HISTFILE symlink to its current target.
+    match fs::metadata(path) {
+        Ok(current) if (opened.dev(), opened.ino()) == (current.dev(), current.ino()) => {
+            Ok(Some(opened))
+        }
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn locked_history(
+    path: &std::path::Path,
+    options: &OpenOptions,
+) -> std::io::Result<(fs::File, fs::Metadata)> {
+    for _ in 0..16 {
+        let file = options.open(path)?;
+        if let Some(opened) = lock_if_current(&file, path)? {
+            return Ok((file, opened));
+        }
+    }
+    Err(std::io::Error::other("history file repeatedly replaced"))
 }
 
 // Open nonblocking before checking the descriptor: a renamed journal can be a FIFO.
@@ -1222,22 +1249,16 @@ impl History {
         {
             return None;
         }
-        let Ok(mut journal) = OpenOptions::new()
-            .append(true)
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .create(true)
-            .mode(0o600)
-            .open(path)
-        else {
-            return None;
-        };
-        if lock_exclusive(&journal).is_err() {
-            return None;
-        }
-        let Ok(meta) = journal.metadata() else {
-            return None;
-        };
+        let (mut journal, meta) = locked_history(
+            &path,
+            OpenOptions::new()
+                .append(true)
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .create(true)
+                .mode(0o600),
+        )
+        .ok()?;
         if !meta.is_file() {
             return None;
         }
@@ -1956,6 +1977,26 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appending_after_rotation_locks_the_published_history_file() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::Path;
+        let template = std::env::temp_dir().join("tonari-history-XXXXXX");
+        let (old, name) = crate::temp::named(&template).unwrap();
+        let path = Path::new(std::ffi::OsStr::from_bytes(name.as_bytes()));
+        let (mut next, replacement) = crate::temp::named(&template).unwrap();
+        next.write_all(b"first\n").unwrap();
+        fs::rename(std::ffi::OsStr::from_bytes(replacement.as_bytes()), path).unwrap();
+        // This is the descriptor a waiting writer holds when replacement ends.
+        assert!(lock_if_current(&old, path).unwrap().is_none());
+        let (mut current, _) = locked_history(path, OpenOptions::new().append(true)).unwrap();
+        current.write_all(b"second\n").unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"first\nsecond\n");
+        assert_eq!(old.metadata().unwrap().len(), 0);
+        fs::remove_file(path).unwrap();
+        assert!(lock_if_current(&current, path).unwrap().is_none());
+    }
 
     #[test]
     fn refine_search_finds_the_longest_valid_prefix_and_propagates_cancellation() {

@@ -1,5 +1,225 @@
 # Engineering notes / 開発知見
 
+## 2026-12-03 · Merge check for command lookup / コマンド照会のマージ時検証
+
+The native Yash comparison caught an absolute-to-relative output change in `command -v ./q` when Tonari was invoked as sh. GNU Bash 5.3.20 also produced a relative name. POSIX requires an absolute pathname in this case. Direct mode, pipeline and command-substitution witnesses now keep the Bash-mode spelling and the POSIX-mode spelling visible separately. [Compatibility and standard](compatibility.md) · [Regression](../tests/shell.py)
+
+Bash と同じ出力でも、POSIX モードでの契約を壊す例がある。v0.2.0 との比較で見つかった `command -v ./q` は、マージ前に通常モードと `sh` 起動の両方で再現し、POSIX モードを修正した。
+
+## 2026-12-03 · Darwin descriptor enumeration at script restart / スクリプト再起動時の Darwin の記述子列挙
+
+On macOS 27.2.1, `proc_pidinfo(PROC_PIDLISTFDS)` on the current process returns zero bytes for a valid empty descriptor list and preserves the previous errno. An invalid PID also returns zero bytes and sets ESRCH. Clear errno before probing to distinguish the two outcomes. On the first PR candidate an unlinked Tonari with all standard streams closed returned 126 when starting an executable text file. With the corrected check, the child can open its own output and exit 7, as on Bash 5.3.20. [Regression test](../tests/shell.py)
+
+Darwin の記述子一覧は、正常に0件でも呼び出し前の errno が残る。事前に errno をクリアし、失敗と取り違えないようにした。通常起動と `exec` で、標準入出力をすべて閉じて子を実行し、ファイルへの出力と終了値を確認する。[互換性の記録](compatibility.md)
+
+An explicit inputrc descriptor can have zero reported size and still contain ordinary key definitions. The initial PR treated a pipe like a named startup file and rejected `bind -f <(producer)`. The revised reader accepts a FIFO behind an explicitly supplied descriptor path, including the descriptor held open by the shell, and consumes the bytes until EOF. The normal startup reader still bounds its read by the opened file's extent. [Compatibility witness](compatibility.md#ten-qwen-trials)
+
+明示したパイプでは、ファイルサイズの報告値から入力の長さを決められない。通常ファイルと、利用者が `bind -f` に渡した記述子の読み方を分け、両方でキー割り当てを確認した。
+
+<a id="ten-qwen-trials"></a>
+
+## 2026-12-03 · Ten supervised Qwen trials / Qwen と行った10巡の調査
+
+OpenCode ran ten separate, tool-free requests to local Qwen 3.6 35B. Each request included the relevant source and asked for a growing input, a counterexample and an observable outcome. Codex traced the callers, wrote the changes and compared release executables. The ten rounds also exercised startup, editing, completion, painting and a small script through their public entry points. [Measurements and commands](benchmarks.md#ten-qwen-trials)
+
+| Round | What Qwen suggested and what the source or experiment established |
+|---:|---|
+| 1 | Skip inherited-environment work or the personal rc when Tonari is absent from PATH. Exported functions and the configured rc still apply when the executable is invoked by absolute path. A first-byte environment filter had no consistent timing advantage. |
+| 2 | Inspect inputrc loading before the first prompt. Qwen correctly identified the default key table as compile-time data. The repeated work was resolving each action in `configure`. A small compile-time index serves inputrc and named `bind` operations. Mixed-case Readline names now also work. |
+| 3 | Add an ASCII shortcut to `next` and an editing scratch buffer. Both already exist. A separate direct wrapped-cursor calculation failed the key-to-visible-response test on 16, 544 and 896 bytes. We discarded it. |
+| 4 | Cache ordinary completion arguments. The history hint checks at most eight entries and `strip_prefix` borrows. A cache keyed only by the command line would miss changes to live history and the working directory. |
+| 5 | Delay the recall copy and cache reverse-search positions. The recalled line becomes an editable draft immediately. Search already tracks its direction and current position. We measured both revisits and Ctrl-R with saved history. |
+| 6 | Store an undo string length and skip queue eviction while typing. Rust strings store their byte length and eviction enforces the byte budget even when adjacent changes coalesce. We compared paste and undo in short and 1 MiB drafts. |
+| 7 | Inspect grapheme fitting in picker rows. The visible cell budget already stops the scan, and caret-escaped controls really occupy two cells. Printable ASCII labels can be fitted and copied in runs when their cut points are safe grapheme boundaries. |
+| 8 | Choose fork or posix_spawn by resident memory. The proposed page-fault explanation lacked evidence. Ordinary external commands, changed exports and a direct C control gave us a way to check the cost of launching the same process. |
+| 9 | Remove the EINTR retry around descriptor duplication. A successful dup2 already makes one call. We retained retry handling and compared actual pipelines and stderr redirections with Bash and a native process control. |
+| 10 | Vary the number of arms before a dynamic case pattern. The old evaluator could examine the prefix twice. Its comparison count grew linearly. Keeping the current arm and alternative avoids that extra pass. Independent review added all-static controls and exposed a regression in the first prototype. |
+
+Qwen was most useful when it named a reachable call and an input we could scale. Separate the inventory of work already avoided from the proposed change in the prompt. Ask for the exact allocation or system call and a case in which removing it breaks observable behavior. A rising latency by itself cannot distinguish repeated work per arm from quadratic growth. Earlier sessions similarly identified discarded text-history allocations, the scan of long plain runs in escaped output, and repeated paint work. Their proposed shortcuts needed witnesses for history numbering, output bytes and graphemes across keystrokes. [Text history](benchmarks.md#qwen-startup-history) · [Builtin output](benchmarks.md#builtin-output-trial) · [Syntax colors](benchmarks.md#editor-color-paint)
+
+The pipe/redirection prompt requested at most two hypotheses and 210 words. Qwen returned 100 numbered items, many just restating that a call was necessary. A proposed cap in the prompt did not bound the review cost. For unattended runs, count well-formed candidates before putting them in the review queue. The experiment did not measure Codex token savings.
+
+各巡で対象ソース、入力を増やす方法、反例、端末から観測できる結果を Qwen に求めた。起動時の inputrc 読み込み、候補一覧の文字幅処理、動的な `case` パターンに至る経路は、有効な調査の入口になった。一方、①環境変数と rc の省略、③既存の ASCII 高速経路の再実装、④⑤履歴キャッシュと編集用コピーの削除、⑥文字列長の再保存、⑧メモリ量による fork への切り替え、⑨割り込み時の再試行削除は採用を見送った。⑦の制御文字は画面で実際に2セルを使う。⑩で同じ分岐を2度たどる処理は線形で、Qwen の「二次」という説明は実装と合わなかった。リダイレクトの巡では「最大2案・210語」の指示に100項目が返った。自動実行する場合は、レビュアーに渡す前に件数と形式を機械的に制限する。今回は Codex のトークン節約量を計測していない。
+
+過去の試験も含め、Qwen への依頼は「この入力が通る関数、既に省けている処理、増える処理、仮説を否定できる入力を各1つ」と絞ると結果を検証しやすい。履歴の番号、エスケープ出力のバイト列、色付き文字の境界など、最適化で壊れうる期待値と受け入れ判定は Codex が別に用意する。[10巡の計測](benchmarks.md#ten-qwen-trials)
+
+<a id="editor-color-paint"></a>
+
+## 2026-12-03 · Terminal paint with local Qwen / 端末描画を Qwen と検証
+
+OpenCode's local Qwen 3.6 35B traced repeated grapheme checks and redundant terminal color transitions in the editor. A focused follow-up also identified literal runs inside ordinary single quotes. Source inspection ruled out its prompt-only ASCII cache and unconditional span deduplication: a prompt can contain control bytes, a following draft can contain wide glyphs, and dropping a range could leave input unpainted. The accepted scanner jumps to the closing single quote. The renderer tracks color for the visible range and restores terminal defaults before neutral text. A shared boundary routine handles the CRLF exception and consults Unicode grapheme segmentation on mixed or non-ASCII edges. The independent review found that this same boundary also matters between two separate key events. Frozen baseline `c77344c`, first paint trial `5e41fb3`, reviewed runtime `26eae1c`. [Native PTY timings and distribution sizes](benchmarks.md#editor-color-paint) · [Wrap regression](compatibility.md#editor-color-paint)
+
+Qwen に表示関数を渡すと、色境界ごとの Unicode 判定と、隣接する色の間に送る余分なリセットを指摘した。編集前からキャッシュする案は使わず、実際の文字列だけで境界を決め、同じ色が続く部分と単一引用符の中をまとめて処理した。独立レビューでは、Unicode の先行文字と次に入力した英字が一つの表示単位になるとき、行末で分断される問題も再現した。修正版では増分表示と Ctrl-L の再描画で同じ行に収まる。色とカーソル位置と Enter の引数を確認した。[測定条件・再現コマンド](benchmarks.md#editor-color-paint)
+
+<a id="builtin-output-trial"></a>
+
+## 2026-12-03 · What local Qwen found in shell output / 表示処理を Qwen と調べた結果
+
+In a one-off OpenCode session, Qwen 3.6 35B first suggested buffering stdout and adding a newline on the bare `%s` fast path. The existing implementation already borrows that argument and preserves the absence of a newline. A second prompt supplied `printf::render`, `echo_into` and `escapes::decode` and asked it to distinguish allocation, copying and per-byte work. It correctly identified the temporary allocation and second copy of each `%b` operand and the byte loop over plain text. The resulting code keeps the common short stdout paths, reuses a bounded buffer for other stdout writes, and copies long spans during escape decoding. Both Bash and Tonari flush only completed lines from earlier operands before a warning in the current `%b`. The regression also checks byte counts and early termination. [Regression witnesses](../tests/shell.py) · [Timings and size](benchmarks.md#builtin-output-trial)
+
+Qwen に最初に表示全般を尋ねると、改行しない `printf '%s'` に改行を足す案も出た。次に対象関数を渡し、どこで割り当て・コピー・1バイト走査をするかを分けて尋ねると、`%b` が文字列を二重に作るコストを特定できた。Codex は書式の幅や精度に応じて直接デコードし、残す出力バッファを最大 4 KiB に抑えた。警告と表示の順序、出力失敗後の次の表示、エスケープ密度による逆転を確認して採用した。独立レビュー対象のランタイムは `c77344c22d1f`。M1 の擬似端末で短い1行を表示する時間と、起動済みシェルでの繰り返し出力を別々に測った。[実測と再現手順](benchmarks.md#builtin-output-trial)
+
+## 2026-12-03 · One-off startup trial with Qwen / Qwen と起動時間を調べた単発試験
+
+OpenCode's local Qwen 3.6 35B received startup and history source excerpts in a tool-free session. It located a cost on the real path to the first prompt. When a user sets `HISTFILE` to a large plain text file, `start_interactive` loads it through `history_file` and `read_history_file`. The old reader allocated an entry for each nonempty command before trimming in batches, even with `HISTSIZE=500`. The default Tonari journal follows a different path. Qwen suggested reading only the tail. Output from the shell established two constraints on the discarded prefix: its commands contribute to event numbers, and a decoding error must preserve the valid preceding history and offset for the next `history -n`.
+
+The accepted reader validates in file order. Within each complete block of ordinary text it counts the discarded commands and stores the ones that can survive the configured limit. Timestamped Bash history and the native journal retain their format-specific readers. Review rejected a prototype that held blocks of blank padding across the import. The regression also covers blank lines, CRLF, a timestamp-like command in the middle of plain text, incremental appends and invalid UTF-8. [Regression witness](../tests/shell.py) · [Timing, memory and sizes](benchmarks.md#qwen-startup-history)
+
+Qwen's other suggestions did not hold up on the ordinary startup path. The opened history descriptor supplies the identity of the file actually read, which can differ from earlier pathname metadata. In the clean-launch follow-up, Qwen attributed profile parsing to nonexistent methods on `Environment`. Starting an interactive shell with `--noprofile --norc`, inherited `SHLVL=7` and a tiny exported function still produced `8 inherited` on both Tonari and GNU Bash 5.3.20. [Environment import](../src/startup.rs)
+
+ツールを使わせずにソースを渡したところ、Qwen は独自指定のテキスト履歴を読む際、後で捨てるコマンドまで文字列にしている箇所を特定した。末尾だけを読む案では、履歴番号と不正な UTF-8 の手前までの読み込み結果が変わる。採用版は順に検証し、各ブロックで保持対象外になる行の割り当てを省く。通常起動について Qwen が指摘したプロファイル解析の呼び出しは実装に存在しなかった。起動時間と最初の履歴呼び出しを擬似端末で別々に検証した。[実測条件と結果](benchmarks.md#qwen-startup-history)
+
+## 2026-12-03 · First 24 supervised batches / 継続 QA 24巡の結果
+
+The overnight trial ended at 06:20 JST on December 3 after 46 completed batches and 276 cases. One reproducible difference had been fixed. No findings awaited review. The local LaunchAgent was unloaded and disabled for future logins. The SQLite records remain available for replay.
+
+一晩の試験は12月3日06:20（日本時間）に終了した。46巡・276件のうち、再現差1件は修正済みで、未処理の指摘は0件。定期ジョブを停止し、次回ログイン時の自動起動も無効にした。試験記録は再現用に保存した。
+
+The scheduler delivered its first coverage review to the owning Codex thread. Batches 1–24 offered Qwen 72 lookup slots and 72 picker slots. It filled 47 and 38 respectively. Of 129 returned proposals, 28 duplicated an existing case in the same test context and 16 failed the fixture rules. Three lookup batches returned one line each and left 15 slots empty in total. Seeded proposals filled the remaining 59 slots. The stored cases contain 143 passes, one previously fixed lookup difference (row 15) and zero unstable cases. All 144 matched the expected result when independently replayed on signed build `77f90228fa6a` and on the new candidate. The case dispositions preserve the digest of the build actually checked. Inspect the historical counts with `SELECT topic,source,verdict,count(*) FROM cases WHERE rowid BETWEEN 1 AND 144 GROUP BY topic,source,verdict`.
+
+All action names occurred, but the original grammar could not move a selection back up. The lookup cases also missed running the fallback and restoring the local file in that order. The next prompt chooses a rarely seen sequence from the last 72 cases of that topic, describes the interaction in words and requests six numbered rows. The runner retains the model's line labels so a missing third row leaves the third slot to the seeded control. It now exercises Up and Down at both ends of the list and with zero matches. The PTY observer verifies the count, preview text, every visible choice and selection marker, the exact draft and caret on dismissal, and the arguments received on execution. Regression controls include an incorrect preview with the correct count and a visually truncated Japanese filename. [Model instructions and observer](../tools/ci/qwen-cases.py) · [Regression controls](../tests/compat/test_qwen_cases.py)
+
+初回の自動呼び戻しで24巡・144件を確認した。Qwen は探索47/72枠、補完38/72枠を担当した。返答に含まれた129案中、重複が28件、不正な操作が16件で、ほかに返答から抜けた枠が15件あった。新しい不具合・不安定例はなく、以前直した表示差を含め144件を再実行した。次の巡回では、操作名の使用回数に加えて操作の並びを見て、選択を上に戻す操作やリスト端を検査する。行番号が抜けても後続案の確定・取消の割当は保つ。速度確認では相対パスの有効性を毎回保ちながら、ディレクトリ移動時の一時領域を再利用した。[実機計測とサイズ](benchmarks.md#qa24-relative)
+
+After independent review of the runner (`353f8365`) and runtime change (`c5b4e090`) in an isolated snapshot, the local job switched to the verified signed binary `1e8974aaa994`. In its first two production batches (26–27), all twelve Qwen proposals ran and passed. Ten complete sequences were new relative to cases 1–144. One moved down, up and down before cancelling. The lookup batch still did not exercise `REMOVE RUN RESTORE` in that order. Compare `proposals.lines` with `cases.ops` to see what the model supplied and which final action the runner added. 新しい指示での最初の12案はすべて実行でき、最初の144件になかった並びは10件だった。探索には未試験の並びが残り、案の採用率と操作範囲は個別に追跡する。
+
+<a id="supervised-qa"></a>
+
+## 2026-12-02 · Supervised local-model trials / ローカルモデルの継続試験
+
+Qwen supplies names of fixture operations. The runner supplies the commands and the final accept/cancel or lookup/execute steps. It rejects illegal transitions, records seeded replacements separately, and replays a difference twice in fresh sessions before queuing it for review. A cache restore has an explicit Tonari expectation. Other lookup observations use the reference shell for stdout, recorded action status, process status and presence of diagnostics. Picker checks use visible query, selection, cursor and captured argv. A two-row terminal hides the context heading and a 24-row terminal restores it. Suppressing the resize or keeping the pre-Backspace frame must fail the controls. Each SQLite observation identifies the candidate, reference, runner, PTY observer and environment. Finished cases survive interruption. [Batch runner](../tools/ci/qwen-cases.py) · [Negative controls](../tests/compat/test_qwen_cases.py)
+
+During the overnight M1 trial a per-user LaunchAgent ran one batch of six lookup or picker cases every ten minutes and resolved the tested binary once per batch. It queued reproducible differences and unstable samples for Codex. Three consecutive batches without a valid model case triggered an early coverage review. The 24-batch review included remeasurement of one speed or size case. The job was unloaded and disabled when the trial ended. The local SQLite tables `batches`, `cases` and `deliveries` retain the history. The repository's batch runner is invoked explicitly.
+
+The lookup trial confirmed the documented priority of a local executable that reappears ahead of a cached relative entry. A dotted PATH component can be a symlink to the current directory. A cached lookup must still check its identity and the current EXECIGNORE setting before substituting a local path. Multiple spellings can refer to the same directory. A worker uses a filtered copy of its entry and performs filesystem checks off the input thread. A later unattended Qwen sequence, `REMOVE RUN LOOK`, found a second difference. After execution had cached the relative winner, the query printed `bin/q` where GNU Bash 5.3.20 printed `./bin/q`. Tonari now preserves the query spelling and the raw `BASH_CMDS[q]` value separately. [Shell witnesses](../tests/shell.py) · [Compatibility results](compatibility.md#supervised-lookup)
+
+A first optimization deferred validation of automatic relative hashes across directory changes. After a visit to a directory where the cached file was missing, a later file creation could revive that entry ahead of an earlier executable. Read-only command substitution could also change the parent's view. The trial was discarded. The accepted change skips the table walk for tables populated entirely by absolute or explicit bindings while preserving immediate invalidation of automatic relative paths. A separate picker test failed on both baseline and candidate because it expected the query in row zero. Both showed the documented completion context there. The updated test verifies the context, exact filter and selected entry. [Native timings, rejected trial and sizes](benchmarks.md#supervised-lookup)
+
+この一晩の試験では10分ごとに Qwen と乱数の試験案を実行し、同じ差が3回出た場合と結果が揺れた場合を区別して保存した。Codex が修正を判断し、24バッチの確認時に未達の速度・サイズ項目も1件実測した。試験終了時に定期ジョブを停止し、次回ログイン時の自動起動も無効化した。端末試験は候補の画面だけでなく、端末サイズ変更後の新しい描画、Backspace 後の完全な文字列、確定後の引数を検証する。コマンド探索では、復元したローカル実行ファイルを優先する既存仕様を維持した。通常の定期試験が新たに見つけた `./bin/q` の表示差も修正した。相対キャッシュを遅延検証する高速案は、実行先が変わったため不採用とした。絶対パスと明示登録だけの表に対する `cd` の高速化を残した。
+
+The first two live batches on signed build `77f90228fa6a` accepted all six Qwen lookup proposals and five of six picker proposals. The rejected picker sequence appended `SNOW` after `APPLE`, leaving no match for the assigned Enter. One seeded sequence filled that slot. All twelve executed cases passed. On the earlier build, the first picker batch discarded all six model proposals, each of which moved down too far or started from an empty filter with Backspace and then moved too far. Stating how many items remain after a filter makes the assignment clearer. This small sample measures whether a proposal can be executed. The stable finding in case 15 is separate evidence that a generated sequence can expose a real shell defect. Query `proposals`, `batches.stats` and `dispositions` to recover the original lines, counts and checked build.
+
+修正版で最初に動かした2巡は、コマンド探索が Qwen の6案すべて、補完が6案中5案を採用し、乱数で補った1件を含む12件が合格した。不採用の案は `apple` の後に `雪` を入力し、候補ゼロで確定する手順だった。操作名・候補数・確定時の条件を具体的に伝え、元の提案と実行できた件数を分けて記録すると、指示の改善と障害発見の両方を追跡できる。
+
+## 2026-12-02 · Local Qwen as a PTY test designer / ローカル Qwen による端末試験案
+
+OpenCode 2.4.3 with `llm-server/align-qwen36-35b` generated six key sequences for the completion picker. The task required three acceptances and three cancellations. Four initial sequences asked to move down after a filter left one candidate, outside the requested operation set. The other two passed. After one round of runner feedback, all six sequences ran, but the batch still contained four acceptances and two cancellations. Check both the preconditions for each action and the requested mix across the batch in the runner. Six sequences from a separate state-aware random generator (seed 42) also passed. No shell defect was observed in this pilot.
+
+Replay the four edited or accepted sequences by opening the filter on an empty argument with `pick`, a space and two Tabs. Use a completion function with `COMPREPLY=(apple berry '雪 山')` and `complete -o filenames -o nosort -F items pick` over files with those names. Filter by `apple` or `雪` and press Enter, at the original 24×80 size or after setting the terminal to 24×80 for apple or 8×32 for snow. For the cancellations, type `zzz`, erase three characters and press Esc, or type `applezzz`, erase three and press Ctrl-G. Append a separate `MARK` argument and execute. The picker should close and the capture function should receive the selected filename followed by the marker on acceptance, or just the marker on cancellation. All six revised cases and the random controls were replayed three times in fresh PTYs on the audited M1 release. [PTY screen observer](../tools/ci/whole-editor.py) · [Related completion tests](../tools/bench_completion_keys.py)
+
+Qwen に渡したのは候補3件と操作規則。初回は2/6案が実行でき、検査結果を1回返すと6/6案を実行できた。修正版でも指定した確定3件・取消3件の配分は守られず、実際は4件・2件だった。候補ゼロから文字を消して戻る案や、空白を含む日本語ファイル名の確定を、画面と実際の引数で検証した。状態に応じて操作を選ぶ乱数版も6/6案が通ったため、この比較では不具合発見率の優劣は判断できない。
+
+### Delegation check / 任せられる仕事の検証
+
+The same local model answered each prompt in two fresh sessions. Both prompts in each task received identical actions, observations or pre-change Rust code. The brief version asked for a result. The guided version also specified coverage or decision criteria. The model saw neither the answer key nor the lookup patches or benchmark result. The twelve archived `opencode run --model llm-server/align-qwen36-35b --format json` sessions made zero tool calls. OpenCode reported 109,094 input and 2,943 output tokens across those twelve local-model calls.
+
+| Task | Brief, runs 1 and 2 | Guided, runs 1 and 2 |
+|---|---|---|
+| Generate six shell command-lookup sequences per run | 6/6 legal in both runs. The first recovered the old lookup defect. The second exposed a restore-order difference in the current build. | 6/6 legal in the first run, including an old-defect witness. The second returned one overlength line, with no executable case. |
+| Classify six records against a prewritten key | 3/6 and 3/6 correct in the final labels | 6/6 and 2/6 correct in the final labels |
+| Identify the avoidable work for bulk `hash -p` | Both found the repeated directory check. The first proposed an early return and a single diagnostic for multiple names. | Both blamed `session.hashes.hit(name)` in the print branch, which this invocation never reaches. |
+
+The classification records covered an illegal picker move, correct Unicode filename arguments, a reproducible arithmetic speedup, inconclusive startup timing, a bad batch quota and a confirmed lookup failure. All four replies added prose despite the six-label format. A separate performance prompt that included the real flag parser identified the binding branch but still gave no concrete plan to reuse the directory check. Both shell builds emit **two** diagnostics and return status 1 for `hash -p / a b`. Use the normal entry point to check every suggested change. [Source and handling of directory errors](../src/execute/hash.rs) · [Native performance control](benchmarks.md#qwen-hash-control)
+
+Lookup sequences ran three times on each of Bash 5.3.20 and the native signed Tonari builds before and after the lookup audit. Each run started with a fresh directory, an empty command hash table, `PATH=.:bin` and executable files `./q` and `bin/q` printing LOCAL and BIN respectively. A model-proposed sequence ran `q`, moved `./q` aside, then ran `q` again. The old build returned 127 for the second command. Bash and the updated shell printed BIN. Two batches of six seeded random sequences (42 and 43) from the same action grammar had no differences.
+
+A second model-proposed sequence restored the file before running `q` again. A shorter witness removes `./q` before the first invocation, runs `q`, restores `./q`, then runs `q` again. Bash printed BIN twice. Current Tonari printed BIN then LOCAL. Inserting `hash -r` before the last invocation made both print LOCAL. The observations establish a difference. The follow-up below confirms the existing Tonari guarantee for a reappearing executable in the earlier current directory. [Related lookup witnesses](compatibility.md#builtin-lookup-audit)
+
+同じ問題を独立セッションで2回ずつ出した。操作列の生成では既知の障害を拾い、ファイル復元後に現行版と Bash で実行先が分かれる短い例も得られた。ログ分類は同じ指示で6/6から2/6へ揺れた。速度診断は `hash -p` が通らない表示分岐を選んだり、ディレクトリ指定時の診断数を変える案を出したりした。モデルには試したい操作やコストの仮説を出してもらい、合法性・件数・実際の引数・終了値・計測値は実行側で判定する。少数の課題での観測なので、一般的な成功率の推定には使えない。
+
+In a separate PTY trial, the runner assigned the end keys for three acceptance slots and three cancellation slots. Qwen supplied only the preceding actions. Five of six proposals were executable and passed three replays each. The sixth tried a third Down in a three-item list. A seeded cancellation control filled that slot and passed three replays, giving the required mix with five model cases and one control. 確定と取消の配分を実行側で決めると、再依頼せずに指定の配分を満たせた。不正な1案を置き換えた乱数ケースは、モデルの成果とは別に数えた。
+
+<a id="audit-pgo"></a>
+
+## 2026-12-02 · Profile-guided optimization after the audit / 監査後の PGO の効果
+
+The macOS arm64 and Linux x86-64 distributions already train on a shell workload and build at `opt-level=s`. On the M1 the training reduced time in an arithmetic loop and a function-call loop by about 30% in two interleaved comparisons, at a cost of 99,520 signed file bytes. Prompt timings with a user inputrc or an 8 MiB journal were close. This supports keeping PGO on the M1. In the translated Linux experiment, changing the source reduced the PGO file by 4,256 bytes even as its machine code grew by 594 bytes. Cross-built size alone does not establish Linux latency. [Build configuration](../tools/build-release.sh) · [Measurements and reproduction](benchmarks.md#audit-pgo)
+
+macOS arm64 と Linux x86-64 の配布設定は既に PGO を使う。M1 ではサイズが約100 KB 増える一方、算術1万回と関数呼び出し4千回が2回の計測でいずれも約3割短縮した。Linux の前回の7,744バイト減は `opt-level=2`・PGO なしで測ったソース修正の効果。同じ修正を配布用の `s`・PGO ありで比較すると4,256バイト減だった。Linux の学習は M1 上で x86-64 のバイナリを変換実行しており、速度の判断には実機計測が必要になる。[条件・結果・再現コマンド](benchmarks.md#audit-pgo)
+
+<a id="builtin-lookup-audit"></a>
+
+## 2026-12-02 · Command lookup, builtin lists and startup / コマンド探索・組み込み一覧・起動環境の再監査
+
+This pass starts with the reviewed working tree from the previous audit. On the M1 its signed executable was 2,064,992 bytes. Independent reviewers traced command lookup, the builtin registry and startup environment import before comparing against GNU Bash 5.3.20. The resulting production and test changes remain cumulative with the earlier v0.2.0 audit. The final signed macOS binary has SHA-256 `5cfbfc144b583a04986c47fee2cd091e9fa8b75b64bc96d46e37b1a83c7ed7b1`. [Measurements](benchmarks.md#builtin-lookup-audit) · [Compatibility cases](compatibility.md#builtin-lookup-audit)
+
+- **Command lookup.** A cached command in the current directory can disappear while a later PATH entry still supplies it. A dotted spelling of the directory may be a symlink to the current directory. Compare directory device and inode when the old target is missing. The main shell, captured queries, and editor workers use the same cache decision. Only a lookup in the main shell increments its hit count. The file operations for an editor hint run on the worker. [Resolver](../src/execute/hash.rs) · [Regression cases](../tests/shell.py)
+- **Listings.** The 61 builtin names can be stored in Bash's enumeration order. This eliminates repeated sorting in `enable`, a separate sorted copy in completion, and disagreement with `compgen -b`. Full listings buffer their output and report an error on a failed flush. Help text uses an index built at compile time. Exact names and ordinary prefixes need no pattern matching. [Registry](../src/execute/builtin.rs) · [Help and enable](../src/builtins/control.rs)
+- **Startup.** Recognize the restricted Bash invocation name before loading startup files. Tonari rejects that unsupported mode. Normalize inherited IFS for both the interpreter and its children. With effective UID 0, replace an inherited trace prompt with the ordinary default while allowing a subsequent explicit assignment. Under `-p`, inherited option variables retain their export attribute and report the options actually enabled. Checks used literal markers with ordinary and root container users. [Startup code](../src/startup.rs) · [Tests](../tests/shell.py)
+- **Locale data.** Linux musl reads localized calendar names from the bundled table. The 6,256 distinct strings occupy 43,790 UTF-8 bytes. Assigning IDs in blocks of eight equal-length strings reduces the offset and length tables from 18,768 to 13,722 bytes. Verification compared all 1,060 distinct lists, 8,302 string references and all 336 locales × 16 fields, including empty strings, absent entries, and codeset aliases. The numeric tables and the packed text itself were byte-identical. Darwin uses the system calendar formatter. [Generator](../crates/time-locales/build.rs) · [Reader](../crates/time-locales/src/lib.rs)
+
+前回の修正版を基準に、コマンド探索、組み込みの一覧と補完、起動時に受け取る環境、ロケールデータの4経路を調べた。`PATH=.:bin` で記憶した手元の実行ファイルを移動した後も、次の候補を表示・実行できる。カレントディレクトリへのリンクでも成立し、コマンド置換の照会は親のヒット数を変えない。
+
+組み込み61件の順序を定義元で揃え、一覧の出力をまとめた。`hash -p` は1回の呼び出しで指定された共通パスのディレクトリ判定を使い回す。起動時は IFS、PS4、SHELLOPTS、BASHOPTS について子から見える値も検証した。静的 musl 用の時刻文字列は長さが等しい8件で長さ情報を共有し、旧データと全件照合した。構文キーワード向けの help 文面はこの組み込み61件の対象外である。実行ファイル全体に現れる差と生成テーブル単体の削減量を別々に記録した。
+
+<a id="gemini-020"></a>
+
+## 2026-12-02 · Gemini audit of v0.2.0 / 外部監査47項目の照合
+
+The report and the starting tree both identify `f4dac07`. Rebuilding the signed arm64 distribution on the M1 reproduced its 2,131,200 bytes. The tables keep the original numbering within each part of the report. Separate builds and workload timings determine which size proposals can be combined. [Measurements](benchmarks.md#gemini-020) · [Behavior witnesses and intentional differences](compatibility.md#gemini-020)
+
+同じコミットの実装・呼び出し元・既存試験・配布ビルドを照合した。以下の B は障害、P は速度、S はサイズの各部にある原レポートの番号。「未計測」の行には今回の改善量を割り当てていない。
+
+An interrupted speculative lookup can outlive the editor. Tonari now joins it before forking an interpreter or replacing the process environment. A blocked filesystem operation can delay this join. During script restart, session-owned environment settings and the native pattern locale must follow the new interpreter. Darwin's descriptor inventory remains usable after the soft FD limit is lowered. On Linux a missing descriptor inventory can still prevent in-process restart. Unequal effective credentials with `-p` are refused at startup.
+
+The journal writer revalidates the locked inode against its path. Linux here-inputs can use a seekable, read-only memfd reader on a read-only root. The fc editor can reopen its private temporary file under a restrictive umask. Inputrc processing checks the opened file before reading its reported extent. In terminal reads, catchable termination and job suspension are handled at a boundary where the shell can restore the terminal. Cleanup on panic-abort remains an open limitation. These cases are exercised through the history, state and PTY tests referenced below.
+
+| ID | 照合結果と判断 |
+|---|---|
+| B1 | 取消済みの探索スレッドがシェルの fork と重なる経路がある。4つの探索元で未終了のハンドルを保持し、通常の fork、ENOEXEC 用 fork、同一プロセス再起動の直前に終了を待つ。結果受信後もスレッド終了を確認する。リモート FS のシステムコール自体が戻らないと、その探索に続く fork は待つ。キーボードへの取消応答と fork 前の合流は `cancellation_yields_the_keyboard_and_joins_before_fork` で別々に検証する。デッドロックや破損が実機で発生したとの判定はしていない。 |
+| B2 | 消去した実行イメージからの再起動で、親のトルコ語大文字化が子の英語設定に残る。継承スカラー・文字種・FUNCNEST の寿命をセッションに合わせ、パターンのスレッドロケールも再初期化する。Clock 自体は設定名で再選択する。子が `I` と `CET` を出すことを通常・パイプ・置換経路で検査する。 |
+| B3 | 削除後のサブシェル末尾と明示的な exec の ENOEXEC にも再起動を適用する。実装上追加された fork だけを深さから除き、`exec -c` は空の環境を渡す。再入中の次の同一イメージ再入、動的ローダー設定の変更、編集中のプレビューには既存の制約がある。 |
+| B4 | 想定された特権境界は成立しない。`startup::settle_credentials` は実 ID と実効 ID が異なる `-p` を拒否し、通常起動では環境を読む前に権限を落とす。等しい ID での `-p` と明示的な TMPDIR の組み合わせは Bash の fc とも一致した。 |
+| B5 | `%z` の符号と数字が別々に全幅を消費していた。時差全体を一度だけ埋める。UTC、正負の時差、空白・ゼロ埋め、自然幅以下を通常の printf で検査する。 |
+| B6 | 非対話 read の SIGINT・SIGTERM・SIGHUP と、停止・再開時の端末設定を修正。シグナルハンドラは通知し、通常の入力処理が端末を戻す。PTY で終了シグナル、ECHO/ICANON、入れ子のトラップ、編集再開を検査する。プロセスの強制終了や release の panic-abort による復元は未解決。レポートにエディタを panic させる入力はない。 |
+| B7 | ジャーナル追記と通常履歴の書き換えで、flock 後のデバイス番号・inode の照合を共有する。古いハンドルで置き換え後の履歴へ書かないことを `appending_after_rotation_locks_the_published_history_file` で確認する。日常の `history -w` と Tonari 専用ジャーナルは通常別パスにある。 |
+| B8 | Linux の大きい here-input は memfd から独立した読み取り専用 FD を渡し、使用できない環境では従来のファイル経路に戻る。書き込み可能な /tmp のない Linux で実行確認。永続 FD の PIPE_BUF 超を seek 可能にする動作は、複数の読み手で先読みした余りを戻すために維持した。 |
+| B9 | Darwin では libSystem の `proc_pidinfo` で FD を列挙でき、空き FD を必要としない。Linux は /proc/self/fd と /dev/fd を試し、両方から完全な一覧を取得できなければ置換を中止する。引き下げた RLIMIT より大きい既存 FD がありうるため、ソフト上限での探索打ち切りは使えない。 |
+| B10 | 一時ファイル作成を O_CLOEXEC 付き mkostemp に統一し、属性設定後のメタデータを返す。古いコードの2システムコール間で別スレッドが exec した実例は確認されていない。 |
+| B11 | 繰り返す inode 置換への再試行を有限にした。ユーザーの HISTFILE シンボリックリンクには引き続き追従する。fc は使えない TMPDIR から /tmp に再試行し、厳しい umask の下でも所有者が編集できる。 |
+| B12 | inputrc は非ブロッキングで開き、開いた FD の種類・サイズ・祖先の dev/ino を確認してから読む。空の /dev/null と通常ファイルへのリンクを使える。 |
+| B13 | `bind -x` のコロン形式はコマンド内のバックスラッシュを保ち、空白区切りの `bind -X` 再入力は Readline エスケープを解釈する。登録、ダンプ、再登録を照合した。 |
+| B14 | Rust の整数パースは従来から先頭の `+` を受理する。前後の空白を許す正の整数として対話 TMOUT を解釈する。2行3列の報告例では従来は幅79へのフォールバックが先に働いていた。実際の幅を使い、切り詰め記号しか収まらない場合はカーソル付近の本文を優先する。1セルしかない端末でも日本語・絵文字・タブ・制御文字を `?` で表示し、Enter で元のバイト列が渡ることを PTY で確認した。 |
+| B15 | `mark-symlinked-directories` は専用の真偽設定で処理する。到達しない汎用設定名を削除した。 |
+
+The process regression runs the same shebangless child after unlink through six public entry points, checking empty and space-containing arguments, the hash table, time zone, environment, status and subshell depth. History and descriptor tests inspect the object actually read or written. GNU Bash 5.3.20 and fish 4.8.0 supplied the script and editor controls on this Mac. [Process tests](../tests/review_whole_process.py) · [State and terminal tests](../tests/review_r3_state.py) · [Shell tests](../tests/shell.py)
+
+To check the temporary-file case on a read-only root, set `exe` to the absolute path of the static Linux x86-64 executable. The command prints `100001`, including the terminating newline. 同じ読み取り専用コンテナで `exec {fd}<<<"$pad"` にも通し、最初の7バイトを組み込みの read、残りを別のプロセスが受け取ることを確認した。
+
+```sh
+docker run --platform linux/amd64 --rm --read-only -v "$exe:/tonari:ro" busybox:1.37 \
+  /tonari -c 'TMPDIR=/missing; printf -v pad "%100000s" x; wc -c <<<"$pad"'
+```
+
+| ID | 速度・サイズ提案の処置 |
+|---|---|
+| P1, S6 | 通常の継承 LANG は Session の変更表には入らない。明示設定、unset、関数からの復帰、名前参照による値の変更は区別が必要。継承キャッシュの寿命は B2 で修正し、スカラー取得のインライン化抑止を単独計測した。 |
+| P2, S2 | 通常の `%s` や単純な `-v` は元から Session を複製しない。取り捨て可能な `%n` を後でシェル状態を読む変換まで遅らせる。名前参照、整数添字、履歴設定、PATH の副作用を隔離する経路では専用状態が必要。過去に測った全件 fork 案も遅い。[先行試作](distribution-size.ja.md) |
+| P3, S8 | 入力や締切がすでに到着している場合は探索スレッドを作らない。B1 の合流を追加した。起動中の探索の確認間隔は最大1 ms。常駐スレッドとコールバックの型消去による追加の節約は未計測。 |
+| P4, S9 | 昇順入力を一括構築する BTreeMap に逐次 insert する案は遅く、棄却。配列の join は要素数から区切り文字の合計バイトだけを先に予約する。全要素長を先に走査する案も疎配列で遅くなった。 |
+| P5, P10, S4 | ハッシュ表・無効な組み込み名・トレース関数・補完表などには異なる検索と一覧出力がある。BTree のリンク済み総量は各型の除去可能量を表さない。一括置換は未計測。 |
+| P6 | 通常の wait_readable はスタック上の fd_set 1個を使い、高 FD のときだけ追加領域を取る。ppoll への変更には期限精度・原子的なマスク切替・不正 FD の診断を含む Linux 実測が必要。未計測。 |
+| P7 | B8 で Linux の匿名ファイルを採用。macOS の名前付き FD の閾値は読み手間のオフセットを守る。Linux の経過時間に関する主張は未計測。 |
+| P8, S13 | 別名の再帰防止集合を既存の foldhash へ。深い別名チェーンで高速化した。線形 Vec の試作は深い入力で遅くなった。 |
+| P9 | 通常は `refresh_referenced_globignore` が参照未設定で即座に戻り、既定の `sync_ranges` は ASCII モードで戻る。名前参照の添字を通す変更は任意の変数から到達する。3つの設定名だけで判定する dirty フラグは採用しない。 |
+| P11, S5 | 1、2バイトの既定キーは表引き。長い既定列の線形照合と、設定・アクション・シグナル表の圧縮は別の試作を要する。編集モード、既定キーの前方一致、ユーザー定義キーを含む速度は未計測。 |
+| P12, S17 | itoa は既に利用している。所有する String を返す箇所には出力領域が必要で、変換器の差替えだけでは確保が消えない。個別候補の機械語・速度は未計測。 |
+| P13 | compgen -e の候補を可視の export 属性付きシェル変数から作る。export した配列、外側スコープの変数、export -n、関数の環境エンコード名を照合し、通常の Tab から Enter の引数も確認。初回版から二重の探索・ソートを省いた。 |
+| P14 | `Highlight::prepare` は同じテキストで即座に戻り、文字列と範囲のバッファも再利用する。探索結果が変わったときに保持するコマンドとパスは呼出しより長く生きる。毎回の無条件コピーという診断は該当しない。 |
+| S1 | 3か所のインライン禁止を個別に測定し、`eval_builtin` のみ採用。3か所すべての試作では頻出の組み込み呼び出しが遅くなった。 |
+| S3 | sort の総シンボル量から削減量は推算できない。macOS のロケール順、Linux のバイト順、補完の nosort は別契約。S9 の実測ではソートコード削減が実行時間を悪化させた。一般化は未採用。 |
+| S7 | POSIX 照合要素名をコンパイル時に索引化し、辞書で解決できた項目の libc 用文字列確保を省いた。候補の完全一致を確認し、未知名には従来のネイティブ経路を使う。 |
+| S10 | 数値ロケールの `KINDS` は既に u8 索引。区切り文字・グルーピングの参照は `PROFILES` にある。表現の変更には別名と C へのフォールバックの照合が必要で、サイズ差は未計測。 |
+| S11 | パーサーの動的スコープは入れ子や早期復帰で元の設定を戻す。共通化で遅くなった先行試作があり、今回の RAII 版は未計測。[先行試作](distribution-size.ja.md) |
+| S12 | help は初回に項目を索引化し、その後は繰り返し利用する。毎回の再解析・辞書展開の速度と実際の配布サイズは未計測。 |
+| S14 | 同じ変数表の get/remove で借用キーを str に統一した。固定 PGO の大きい差には他の関数のインライン化も含まれ、再訓練した単独試作の機械語差は816バイト。 |
+| S15, S16 | 大きな関数や Traps::list の具体化は調査候補。既にある cold 分離と実際の呼び出し型から除去量を特定する必要があり、今回の採用・実測なし。 |
+| S18 | 配置境界と PGO 再訓練により、単独試作のファイル差は足し算できない。採用案だけのビルドと、障害修正をすべて含むビルドを別々に測る。 |
+
+The release keeps bulk construction of sparse arrays, accelerates array joins and alias recursion checks, and shares the builtin dispatcher. Symbolic bracket lookup defers native string allocation. Export completion now queries shell variables, including exported arrays. Lazy count assignment preserves isolation for conversions that consult shell state. The original report's high-end size projections remain unverified. The benchmark record gives the measured complete executables.
+
+Outside the 47 items, the `times` builtin on this Mac prints a decimal point with `LC_ALL= LC_NUMERIC=de_DE.UTF-8 LANG=C` in both v0.2.0 and the reviewed build. GNU Bash 5.3.20 prints a comma. The [subsequent same-day audit](compatibility.md#builtin-lookup-audit) fixed this difference. 元の47項目とは別に、ドイツ語の数値ロケールで `times` の小数点が Bash と異なる既存差を確認した。
+
 ## 2026-12-01 · Synchronizing a PTY after a bound command / キー割り当てコマンド後の端末試験
 
 A `bind -x` callback can print its result before Tonari restores the editing prompt. Sending Ctrl-C at that point allowed the token-recall test to mistake the callback's prompt for the next one. In a Linux amd64 container on an Apple M1, the original test failed 21 of 25 runs on both the previous and release-candidate binaries. Wait for the prompt after the callback output, then cancel and wait for the fresh prompt before typing the next case. Repeat with `python3 tests/shell.py target/release/tonari -k token_recall_inside_unfinished_substitutions`.

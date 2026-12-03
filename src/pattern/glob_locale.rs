@@ -145,6 +145,11 @@ pub(crate) fn sync_ranges(session: &crate::Session) {
     });
 }
 
+pub(super) fn reset_ranges() {
+    ASCII_RANGES.set(true);
+    RANGE_HANDLE.set(std::ptr::null_mut());
+}
+
 pub(super) fn collated_ranges() -> bool {
     !RANGE_HANDLE.get().is_null()
 }

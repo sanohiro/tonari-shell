@@ -104,23 +104,22 @@ pub(super) fn verify_literal(
             || session.reads_aliases() && session.aliases.get(command).is_some()
             || crate::execute::builtin_names().contains(&command)
                 && !session.disabled_builtins.contains(command));
+    let verify = session.posix || session.shopt.checkhash;
     let (operand, search) = session.passive_lookup(|| {
         (
             crate::complete::inline::required_path(line, session),
             retry.then(|| {
                 let path = session.search_path(&[]);
                 let available = !path.is_empty() || session.scalar_setting("PATH").is_some();
-                let cached = session.hashes.correction_paths(command);
-                let search =
-                    available && (cached.is_none() || session.posix || session.shopt.checkhash);
+                let (cached, search) = session.hashes.correction_entry(command, verify, session);
                 let patterns = session
                     .scalar_setting("EXECIGNORE")
                     .unwrap_or_default()
                     .into_owned();
                 let locale = (!patterns.is_empty()).then(|| session.character_locale());
                 (
-                    cached.unwrap_or_default(),
-                    search.then(|| path.into_owned()),
+                    cached,
+                    (available && search).then(|| path.into_owned()),
                     patterns,
                     session.shopt.glob.extglob,
                     locale,
@@ -132,44 +131,41 @@ pub(super) fn verify_literal(
         Some(true)
     } else {
         let command = command.to_owned();
-        thread_local! { static WORKER: super::probe::Worker = Default::default(); }
-        WORKER.with(|worker| {
-            worker.run(
-                std::time::Instant::now() + std::time::Duration::from_millis(20),
-                waiting,
-                move |stop| {
-                    if let Some((cached, path, patterns, extglob, locale)) = search {
-                        if cached.iter().any(|p| crate::execute::executable(p)) {
-                            return Some(true);
-                        }
-                        if let Some(path) = path {
-                            let ignore = locale.map(|l| {
-                                crate::execute::IgnoredExecutables::for_value(&patterns, extglob, l)
-                            });
-                            for dir in crate::execute::search_directories(&path) {
-                                if stop() {
-                                    return None;
-                                }
-                                let candidate = dir.join(&command);
-                                if !ignore.as_ref().is_some_and(|g| g.contains(&candidate))
-                                    && crate::execute::executable(&candidate)
-                                {
-                                    return Some(true);
-                                }
+        super::probe::Worker::History.run(
+            std::time::Instant::now() + std::time::Duration::from_millis(20),
+            waiting,
+            move |stop| {
+                if let Some((cached, path, patterns, extglob, locale)) = search {
+                    if let Some(result) = cached.and_then(|entry| entry.probe(verify)) {
+                        return Some(result);
+                    }
+                    if let Some(path) = path {
+                        let ignore = locale.map(|l| {
+                            crate::execute::IgnoredExecutables::for_value(&patterns, extglob, l)
+                        });
+                        for dir in crate::execute::search_directories(&path) {
+                            if stop() {
+                                return None;
+                            }
+                            let candidate = dir.join(&command);
+                            if !ignore.as_ref().is_some_and(|g| g.contains(&candidate))
+                                && crate::execute::executable(&candidate)
+                            {
+                                return Some(true);
                             }
                         }
-                        return Some(false);
                     }
-                    let (path, directory) = operand?;
-                    Some(match path.metadata() {
-                        Ok(meta) => !directory || meta.is_dir(),
-                        Err(error) => !matches!(
-                            error.kind(),
-                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                        ),
-                    })
-                },
-            )
-        })
+                    return Some(false);
+                }
+                let (path, directory) = operand?;
+                Some(match path.metadata() {
+                    Ok(meta) => !directory || meta.is_dir(),
+                    Err(error) => !matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ),
+                })
+            },
+        )
     }
 }

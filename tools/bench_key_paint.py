@@ -122,7 +122,7 @@ def paint(fd, key, color):
             return first, elapsed
 
 
-def sample(shell, variant, home, prefix, keys, color, close, expected):
+def sample(shell, variant, home, prefix, keys, color, close, expected, redraw=False):
     result = home / "result"
     result.unlink(missing_ok=True)
     with session(shell, variant, home) as fd:
@@ -136,7 +136,13 @@ def sample(shell, variant, home, prefix, keys, color, close, expected):
                 raise TimeoutError("prepared input continued redrawing")
             os.read(fd, 65536)
         has_color = color and variant in ("Tonari", "Previous", "fish")
-        points = [paint(fd, char.encode(), color if has_color else None) for char in keys]
+        if redraw:
+            start = time.perf_counter_ns()
+            os.write(fd, b"\x0c")
+            frame = read_until(fd, b"@")
+            points = [((time.perf_counter_ns() - start) / 1e6, frame.index(b"@") + 1)]
+        else:
+            points = [paint(fd, char.encode(), color if has_color else None) for char in keys]
         os.write(fd, close + b"\r")
         read_until(fd, b"\x1e")
         actual = result.read_bytes()
@@ -153,6 +159,8 @@ def main():
     parser.add_argument("--previous", type=Path, help="previous highlighting-enabled release")
     parser.add_argument("--fish", type=Path)
     parser.add_argument("--bash", type=Path)
+    parser.add_argument("--redraw", action="store_true", help="time Ctrl-L and count PTY bytes through the final glyph")
+    parser.add_argument("--case", action="append", help="measure cases whose names contain this text")
     parser.add_argument("--runs", type=int, default=51)
     args = parser.parse_args()
     if args.runs < 1:
@@ -175,16 +183,32 @@ def main():
     for count in (256, 512, 1024):
         prefix = "日本".encode() * count + b"base_"
         cases.append((f"{len(prefix)}B Japanese prefix", b"save '" + prefix, "猫", b"33", b"'", prefix + "猫".encode()))
+    for count in (128, 512, 2048):
+        prefix = b"$Q," * count + b"base_"
+        cases.append((f"{count} colored variables", b'save "' + prefix, "猫", b"33", b'"',
+                      b"value," * count + "base_猫".encode()))
+    if args.redraw:
+        cases = []
+        for count in (1, 8, 128):
+            text = b"branch=$Q/path=$Q " * count
+            cases.append((f"redraw {count} status fields", b'save "' + text + b"@", "", None,
+                          b'"', text.replace(b"$Q", b"value") + b"@"))
+    if args.case:
+        cases = [case for case in cases if any(part in case[0] for part in args.case)]
+        if not cases:
+            parser.error("no matching paint case")
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory)
         (home / "rc").write_text(BASH_RC)
-        print("case | shell | samples | first glyph p50/p95/max ms | styled glyph p50/p95/max ms", flush=True)
+        columns = ("Ctrl-L to last glyph p50/p95/max ms | bytes to last glyph p50/p95/max"
+                   if args.redraw else "first glyph p50/p95/max ms | styled glyph p50/p95/max ms")
+        print("case | shell | samples | " + columns, flush=True)
         for name, prefix, keys, color, close, expected in cases:
             samples = defaultdict(list)
             for i in range(args.runs + 3):
                 turn = i % len(variants)
                 for variant, shell in variants[turn:] + variants[:turn]:
-                    points = sample(shell, variant, home, prefix, keys, color, close, expected)
+                    points = sample(shell, variant, home, prefix, keys, color, close, expected, args.redraw)
                     if i >= 3:
                         samples[variant].extend(points)
             for variant, points in samples.items():
@@ -192,7 +216,7 @@ def main():
                 for axis in zip(*points):
                     ordered = sorted(axis)
                     metrics.append(f"{statistics.median(ordered):.3f}/{ordered[math.ceil(.95*len(ordered))-1]:.3f}/{max(ordered):.3f}")
-                if not color or variant not in ("Tonari", "Previous", "fish"):
+                if not args.redraw and (not color or variant not in ("Tonari", "Previous", "fish")):
                     metrics[1] = "—"
                 print(name, variant, len(points), *metrics, sep=" | ", flush=True)
 

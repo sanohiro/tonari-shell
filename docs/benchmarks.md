@@ -1,5 +1,443 @@
 # Startup and execution / 起動と実行性能
 
+<a id="ten-qwen-trials"></a>
+
+## 2026-12-03 · Ten performance investigations / 優先順に調べた10巡
+
+Apple M1, macOS 27.2.1, warm APFS, GNU Bash 5.3.20, fish 4.8.0. The two macOS distributions used the same release script with separately trained PGO. The prior runtime was `26eae1c` and the reviewed runtime was `57313a6`. Startup measured exec to the first prompt and then submitted an edited command. Picker timings end at visible PTY output and the driver checks the selected argument on Enter. Script timings begin after a ready handshake and check stdout, stderr and exit status. Participants rotated or were shuffled between samples. Entries are median / p95 milliseconds. [Decisions for all ten Qwen requests](engineering-notes.md#ten-qwen-trials)
+
+| Operation | Previous Tonari | Revised Tonari | Bash |
+|---|---:|---:|---:|
+| Clean prompt, 31 samples | 2.777 / 3.098 | 2.766 / 3.075 | 7.420 / 7.817 |
+| First command after clean prompt | 0.098 / 0.124 | 0.097 / 0.117 | 0.126 / 0.139 |
+| rc with 80 functions, first prompt | 3.165 / 3.453 | 3.122 / 3.433 | 8.065 / 8.640 |
+| inputrc, 128 binding lines | 3.039 / 3.305 | 2.877 / 3.228 | 7.707 / 8.152 |
+| inputrc, 1,024 binding lines | 3.310 / 3.581 | 3.175 / 3.323 | 8.586 / 9.189 |
+| inputrc, 4,096 binding lines | 4.648 / 5.024 | 4.010 / 4.214 | 11.487 / 11.945 |
+| First bound key through command result, 4,096 lines | 0.100 / 0.111 | 0.101 / 0.105 | 0.151 / 0.173 |
+| Open file picker, 2,048 files, 25 samples | 1.019 / 1.058 | 1.008 / 1.038 | — |
+| Filter with many visible matches | 0.034 / 0.037 | 0.026 / 0.030 | — |
+| Filter to a late match | 0.245 / 0.263 | 0.251 / 0.270 | — |
+| Distinct saved history, first Tab | 4.010 / 4.226 | 3.981 / 4.188 | — |
+| Full marked listing, 4,096 files, 15 samples | 13.846 / 14.422 | 13.543 / 14.214 | 99.697 / 104.159 |
+| Short printf, 2,000 iterations, 11 samples | 1.770 / 1.813 | 1.787 / 1.911 | 6.252 / 6.480 |
+| Colored status lines, 2,000 iterations | 1.994 / 2.132 | 2.014 / 2.093 | 7.705 / 7.842 |
+| Print four arguments on separate lines, 2,000 iterations | 2.079 / 2.147 | 2.075 / 2.146 | 11.652 / 11.919 |
+
+Reversing the Tonari positions in a second 31-sample startup series gave 4.891 → 4.102 ms for 4,096 bindings and 2.531 → 2.593 ms for clean startup. The inputrc fixtures add a final working binding to every size, including the zero-line control. The first case-insensitive implementation scanned the catalog. In a common-profile trial with 4,096 bindings, a compact linear scan, the small bucket index and a generated string match took 4.667, 4.286 and 4.285 ms. The indexed trial occupied 2,064,992 bytes and the generated-match trial 2,081,504 bytes. The catalog remains the single definition of action names and default keys.
+
+| Script, 15 samples | Previous Tonari | Revised Tonari | Bash |
+|---|---:|---:|---:|
+| 12 fixed misses, then a fixed match, 2,000 passes | 0.903 / 0.927 | 0.869 / 0.937 | 5.979 / 6.068 |
+| 12 fixed misses, then a dynamic match | 1.714 / 1.831 | 1.475 / 1.516 | 6.074 / 6.241 |
+| 48 misses, then a dynamic match | 2.382 / 2.432 | 1.632 / 1.676 | 11.050 / 11.231 |
+| 192 misses, then a dynamic match | 4.919 / 5.191 | 2.280 / 2.481 | 31.258 / 32.862 |
+| 192 alternatives in one arm, then a dynamic match | 4.269 / 4.502 | 1.837 / 1.968 | 30.928 / 32.301 |
+| 192 misses before a match with `;;&` | 4.919 / 5.046 | 2.139 / 2.240 | 33.807 / 34.010 |
+| 30,000 function calls, 64 arms, early match | 8.653 / 8.920 | 8.717 / 8.972 | 314.214 / 319.396 |
+| Same function, all miss | 14.001 / 14.156 | 10.952 / 11.244 | 430.841 / 438.338 |
+| Same function, late fixed match | 16.022 / 16.240 | 13.079 / 13.198 | 448.015 / 456.269 |
+| Same function, late dynamic match | 36.097 / 36.667 | 22.328 / 22.582 | 452.296 / 457.310 |
+
+The first correct empty-arm implementation took 5.003 ms for 192 misses and a dynamic match. Resuming at the current alternative reduced this to 3.449 ms with the same training profile. Independent review found a slowdown on the all-static function control. Direct literal comparison kept the case-folding and NUL rules and removed the regression on the independently trained distribution. An additional nine-sample whole-process test used an empty builtin as the matched body and 30,000 function calls. All-miss, late fixed and late dynamic results were 18.00 → 14.65, 20.98 → 18.01 and 41.19 → 27.18 ms respectively, with an early match at 13.04 → 12.96 ms. Fourteen focused Bash witnesses and a 675-case matrix covered scripts, sourcing and repeated function bodies. [Compatibility results](compatibility.md#ten-qwen-trials)
+
+**Editing and process controls.** The direct-coordinate cursor prototype took 0.0167, 0.0161 and 0.0171 ms per acknowledged motion at 16, 544 and 896 bytes. The unchanged path took 0.0158, 0.0163 and 0.0163 ms. Each series used 13 sessions and 22 acknowledged motions per session. The implementation was dropped. In a 512-byte draft the final build took 0.071 ms to append, 0.081 to insert near the head, 0.079 to delete, 0.038 for left/right, 0.074 for copy/yank and 0.058 for multiline paste. In a separate 1 MiB draft, a paste took 0.117 ms and undo followed by typing took 0.027 ms. After loading 10,000 entries, Ctrl-R for an older entry took 0.147 / 0.156 ms before and 0.143 / 0.152 on the indexed trial. On the final release first Tab through the eighth visible filename took 0.979 ms for 2,048 files and the next typed character took 0.015 ms. Readline configured to show the full list took 17.071 ms to the eighth name. The quoted colored glyph took 0.039 / 0.068 ms in Tonari and 0.076 / 0.115 in fish. Independent PTY comparisons checked 48 completion selections, 42 history selections and 69 wrap-edge operations.
+
+| 16 external operations, 11 samples, median ms | Previous Tonari | Revised Tonari | Bash | Direct C |
+|---|---:|---:|---:|---:|
+| Launch /usr/bin/true | 16.848 | 16.857 | 26.515 | 16.623 |
+| printf with stderr duplication | 18.509 | 18.353 | 28.142 | 18.140 |
+| printf piped to cat | 21.984 | 21.818 | 33.571 | 21.407 |
+| Same pipeline with merged stderr | 21.783 | 21.684 | 33.462 | 21.394 |
+
+An early redirection sample exceeded two thirds of Bash time, at 48.030 vs 69.144 ms. The interleaved native C control above places Tonari close to the cost of starting and waiting on those processes. With a private variable filled before the handshake, sixteen launches on the final build took 16.685, 17.514 and 17.904 ms at 0, 16 and 32 MiB. The corresponding Bash times were 26.447, 27.755 and 28.201 ms. The trial retained the process and descriptor code. The final seven-sample scripted controls for alias evaluation, a conditional test and arithmetic with variable copies took 7.963, 2.680 and 2.609 ms against Bash at 29.721, 26.781 and 30.735 ms.
+
+| Executable, bytes | Previous whole file | Revised whole file | Previous machine code | Revised machine code |
+|---|---:|---:|---:|---:|
+| macOS arm64, fresh PGO | 2,065,008 | 2,065,008 | 1,871,696 | 1,872,892 |
+| Linux x86-64 static PIE, cross-built with a shared saved profile | 2,731,608 | 2,726,168 | 2,488,224 | 2,482,528 |
+
+The signed macOS binary has SHA-256 `b568901d4ea0936eed874e04518c1f4fe3c9b0332608753f805e826b5fabf355`. It links only libSystem. The file exceeds the macOS maintenance guideline by 65,008 bytes. Machine code grew by 1,196 bytes across the inputrc, display and case changes. The Linux file exceeds its guideline by 26,168 bytes. It passed the PIE, interpreter and dependency checks. Translated Linux runs verified behavior with Debian Bash 5.2.15 and Bash 5.2.37. Native Linux latency remains unmeasured.
+
+The macOS release completed 632 shell tests with 629 passes and three skips. All 118 Rust tests, Clippy, formatting and both editor PTY suites passed. The changed Linux routes passed 29 selected binding, picker, cursor and case tests, plus the new grapheme-edge picker fixture. The quoted shell-binding replay also ran with both GNU Bash 5.2 references. [Shell witnesses](../tests/shell.py)
+
+再調査で効果が続いたのは、大きな inputrc を読む起動、表示中の補完候補の絞り込み、後半に動的パターンや再照合がある case。初期設定なしの起動は測定順で小差が逆転した。キーを押してから結果を見るまでを個別に測り、編集内容や選択された引数も確認した。補完の遅い一致、外部起動、通常の色付き出力など、改善が見えなかった対照も表に含む。macOS 配布用ファイルは同じサイズ、Linux 交差ビルドは 5,440 バイト減。速度の数値は M1 実機の値。
+
+Reproduce with paths to the locally built distributions in `OLD`, `NEW` and the reference in `REF`.
+
+```sh
+PYTHONPATH=tools python3 tools/ci/whole-startup.py "$OLD" "$NEW" "$REF" --runs 31 --only clean-interactive --only configured-interactive --only inputrc-actions
+python3 tools/bench_picker.py "$OLD" "$NEW" --files 2048 --runs 25
+python3 tools/bench_completion_display.py "$OLD" "$NEW" --bash "$REF" --runs 15
+python3 tools/bench_editing.py "$NEW" --size 512 --runs 5
+python3 tools/bench_draft_editing.py "$NEW" --bash "$REF" --runs 5
+python3 tools/bench_edit_actions.py "$NEW" --runs 9
+python3 tools/bench_history.py "$OLD" "$NEW" --escaped --entries 10000 --runs 7
+python3 tools/bench_output.py "$OLD" "$NEW" "$REF" --only short-printf --only color-status --only list-of-strings --runs 11
+python3 tools/bench_scripts.py "$NEW" --previous "$OLD" --bash "$REF" --timing started --runs 15 --case case-dynamic-192 --case case-group-192 --case case-retest-192 --case case-function-early --case case-function-miss --case case-function-late --case case-function-dynamic
+cc -O2 tools/bench_spawn.c -o "$TMPDIR/tonari-bench-spawn"
+python3 tools/bench_scripts.py "$NEW" --previous "$OLD" --bash "$REF" --spawn-control "$TMPDIR/tonari-bench-spawn" --timing started --runs 11 --case external --case redirect-stderr --case pipeline --case merged-pipeline
+```
+
+<a id="editor-color-paint"></a>
+
+## 2026-12-03 · Syntax colors and terminal redraws / 入力行の色付けと再描画
+
+Apple M1, macOS 27.2.1, warm APFS. Previous and revised macOS arm64 releases used fresh PGO. Each participant ran in a fresh 24×120 PTY, rotated across three warmups and 31 measured trials, with GNU Bash 5.3.20 and fish 4.8.0. Each trial submits the edited command and verifies its argument count and bytes. Times below are median / p95 milliseconds from the key to receipt of the colored glyph at the PTY. The plain ASCII, color-disabled and Bash cases measure the first glyph. The consecutive-keys row pools four individually acknowledged keystrokes per trial. These timings include shell work and PTY delivery.
+
+| Input | Previous Tonari | Revised Tonari | Revised, colors off | fish | Bash |
+|---|---:|---:|---:|---:|---:|
+| plain ASCII | 0.045 / 0.072 | 0.041 / 0.090 | 0.042 / 0.077 | 0.100 / 0.142 | 0.040 / 0.060 |
+| quoted ASCII | 0.053 / 0.079 | 0.044 / 0.074 | 0.042 / 0.077 | 0.095 / 0.168 | 0.038 / 0.079 |
+| command becomes valid | 0.132 / 0.162 | 0.131 / 0.165 | 0.056 / 0.101 | 0.151 / 0.204 | 0.047 / 0.080 |
+| variable start | 0.052 / 0.081 | 0.045 / 0.079 | 0.050 / 0.098 | 0.148 / 0.193 | 0.043 / 0.060 |
+| Japanese commit | 0.062 / 0.098 | 0.066 / 0.101 | 0.067 / 0.091 | 0.116 / 0.154 | 0.057 / 0.095 |
+| consecutive quoted keys | 0.027 / 0.051 | 0.026 / 0.066 | 0.026 / 0.058 | 0.050 / 0.132 | 0.020 / 0.063 |
+| 1541B Japanese prefix | 0.068 / 0.099 | 0.063 / 0.092 | 0.055 / 0.080 | 0.129 / 0.184 | 0.088 / 0.129 |
+| 3077B Japanese prefix | 0.067 / 0.109 | 0.052 / 0.087 | 0.061 / 0.104 | 0.141 / 0.186 | 0.113 / 0.150 |
+| 6149B Japanese prefix | 0.069 / 0.096 | 0.050 / 0.074 | 0.057 / 0.107 | 0.317 / 0.347 | 0.178 / 0.217 |
+| 128 colored variables | 0.065 / 0.086 | 0.067 / 0.101 | 0.063 / 0.092 | 0.141 / 0.195 | 0.056 / 0.093 |
+| 512 colored variables | 0.084 / 0.123 | 0.079 / 0.113 | 0.060 / 0.104 | 0.177 / 0.225 | 0.064 / 0.101 |
+| 2048 colored variables | 0.143 / 0.176 | 0.106 / 0.147 | 0.060 / 0.093 | 0.638 / 0.791 | 0.119 / 0.161 |
+
+The Japanese prefixes place a single-quoted literal before the final key. The variable fixture puts repeated `$Q,` inside double quotes and then appends 猫. These paths exercise the literal scanner and the alignment of many ASCII style boundaries in a mixed-script draft. In a second run with the two Tonari executables reversed, the 6,149-byte literal took 0.075 → 0.058 ms, the 2,048-variable draft took 0.140 → 0.111 ms, and plain ASCII took 0.051 → 0.060 ms. The data support a gain for the larger drafts. For ordinary short keys differences are small and vary between runs.
+
+For Ctrl-L, each field is the literal text `branch=$Q/path=$Q ` inside a quoted argument, followed by a final @ marker. The longer drafts wrap or use a viewport. Times end at that marker. Byte counts include the prompt and terminal control sequences through the marker. Each cell gives median / p95 ms · median bytes. Bash and fish have their own screen layouts.
+
+| Full repaint | Previous Tonari | Revised Tonari | fish | Bash |
+|---|---:|---:|---:|---:|
+| redraw 1 status fields | 0.072 / 0.119 · 125 | 0.070 / 0.115 · 93 | 0.214 / 0.277 · 163 | 0.064 / 0.105 · 39 |
+| redraw 8 status fields | 0.065 / 0.118 · 674 | 0.071 / 0.112 · 418 | 0.216 / 0.281 · 437 | 0.080 / 0.123 · 165 |
+| redraw 128 status fields | 0.235 / 0.286 · 6,226 | 0.111 / 0.149 · 3,698 | 0.470 / 0.553 · 5,201 | 0.146 / 0.172 · 2,325 |
+
+In a second 31-sample rotation, the 128-field median was 0.224 → 0.115 ms. Every trial sent 6,226 → 3,698 bytes up to the marker. Adjacent syntax colors now transition directly, and neutral gaps and the end of a drawing range still restore foreground and underline. This reduces PTY traffic even for short lines. Eight fields show why fewer output bytes alone do not establish a latency improvement for a small repaint.
+
+| Distribution build | Previous file / machine code, bytes | Revised file / machine code, bytes |
+|---|---:|---:|
+| Signed macOS arm64 with fresh PGO | 2,065,008 / 1,871,920 | 2,065,008 / 1,871,696 |
+| Linux x86-64-v3 static musl PIE, common profile | 2,730,072 / 2,486,674 | 2,731,608 / 2,488,224 |
+
+Both whole files remain above the project guidelines. Linux adds 1,536 bytes while macOS machine code shrinks by 224 bytes. Seven Linux editor tests passed under x86-64 translation on Debian with GNU Bash 5.2.15. Native Linux latency was unmeasured. The independent check compared 110 full redraws with color attributes and cursor movement normalized, plus 22 submitted-output checks and 40 targeted Unicode/CRLF cases. [Wrap and cursor witness](compatibility.md#editor-color-paint)
+
+日本語の長い単一引用符内は閉じ引用符までまとめて走査する。色境界の両側が ASCII なら CRLF を考慮して即座に位置を決め、隣り合う色は次の色を直接指定する。短い英字入力では前後差が試行順で逆転した。大きな入力は色の決まった文字が届くまで、Ctrl-L は再描画の末尾までを実機で測り、どちらも最後に Enter が渡す引数を照合した。
+
+```sh
+python3 tools/bench_key_paint.py "$after" --previous "$before" --fish "$fish" --bash "$bash" --runs 31
+python3 tools/bench_key_paint.py "$after" --previous "$before" --fish "$fish" --bash "$bash" --runs 31 --redraw
+```
+
+<a id="builtin-output-trial"></a>
+
+## 2026-12-03 · Display with echo and printf / echo・printf の表示速度
+
+Apple M1, macOS 27.2.1, arm64 native distribution binaries built with fresh PGO, GNU Bash 5.3.20, LC_ALL=C. Each row gives the median / p95 in milliseconds across 31 samples per shell after two warmups, with shuffled execution order. The PTY sample starts at the first write of the interactive command and ends when its formatted status line is visible. In the loop tests the shell has already started and the operand is in a variable. The timer includes sourcing the short loop, writing all output through a pipe, draining it and exiting. The harness checks the exact bytes and exit status for every sample. Short and colored output uses 2,000 calls, and the 1/2/4 KiB and escape-density tests use 600. The decimal row number changes with every call. The list prints four arguments per call. An operand marked sparse ends in a single escaped tab. The colored status includes two ANSI SGR escapes. [Workloads and byte checks](../tools/bench_output.py)
+
+| Operation | Previous Tonari | Revised Tonari | Bash |
+|---|---:|---:|---:|
+| pty-status-line | 0.126 / 0.170 | 0.130 / 0.162 | 0.143 / 0.168 |
+| short-echo | 1.954 / 2.195 | 1.953 / 2.123 | 6.528 / 7.271 |
+| short-printf | 1.835 / 2.088 | 1.803 / 1.986 | 6.357 / 6.689 |
+| status-line | 2.054 / 2.230 | 2.001 / 2.188 | 7.606 / 7.840 |
+| short-echo-e | 1.975 / 2.369 | 1.982 / 2.235 | 6.907 / 7.201 |
+| short-printf-b | 2.025 / 2.329 | 2.008 / 2.773 | 7.251 / 8.011 |
+| list-of-strings | 2.390 / 2.662 | 2.250 / 2.671 | 11.883 / 12.424 |
+| printf-b-plain-1024 | 2.890 / 3.079 | 1.222 / 1.435 | 10.658 / 11.068 |
+| echo-e-plain-1024 | 1.182 / 1.364 | 1.192 / 1.348 | 10.720 / 11.235 |
+| printf-b-sparse-1024 | 2.906 / 3.145 | 1.205 / 1.358 | 10.691 / 11.005 |
+| echo-e-sparse-1024 | 2.508 / 2.719 | 1.203 / 1.419 | 10.754 / 11.125 |
+| printf-b-plain-2048 | 4.498 / 5.240 | 1.513 / 1.691 | 18.690 / 19.177 |
+| echo-e-plain-2048 | 1.530 / 1.801 | 1.497 / 1.749 | 18.802 / 19.229 |
+| printf-b-sparse-2048 | 4.428 / 4.754 | 1.528 / 1.812 | 18.628 / 18.963 |
+| echo-e-sparse-2048 | 4.100 / 4.311 | 1.524 / 1.836 | 18.861 / 19.170 |
+| printf-b-plain-4096 | 7.583 / 7.931 | 2.191 / 2.379 | 33.544 / 34.103 |
+| echo-e-plain-4096 | 2.273 / 3.428 | 2.242 / 2.498 | 34.119 / 34.594 |
+| printf-b-sparse-4096 | 7.458 / 7.858 | 2.148 / 2.598 | 32.863 / 33.888 |
+| echo-e-sparse-4096 | 7.300 / 7.605 | 2.250 / 2.430 | 34.010 / 34.697 |
+| printf-b-consecutive | 2.146 / 2.759 | 1.849 / 3.333 | 9.902 / 10.694 |
+| printf-b-alternating | 2.536 / 2.765 | 2.265 / 2.527 | 9.849 / 10.102 |
+| printf-b-gap-4 | 2.648 / 2.812 | 2.397 / 2.726 | 9.982 / 10.392 |
+| printf-b-gap-8 | 2.690 / 2.930 | 2.365 / 2.549 | 9.994 / 10.283 |
+| color-status | 2.169 / 2.326 | 1.952 / 2.105 | 7.480 / 7.817 |
+
+With the Tonari participants reversed over 25 samples, sparse 1 KiB `printf '%b'` took 2.758 → 1.115 ms, and 4 KiB took 7.317 → 2.106 ms. Four short strings per call took 2.197 → 2.116 ms. For the colored status, 41 reversed samples gave 2.144 → 1.932 ms per 2,000 calls. On the short status line the reversed medians were 1.940 → 1.948 ms. One ordinary line at the prompt and an escape-free `echo -e` showed little change.
+
+`echo` and ordinary stdout `printf` now share one reusable buffer with a 4 KiB retention limit. A stdout call owns its buffer across any nested call and drops oversized buffers after writing. A separate-buffer prototype compared to the revised decoder alone took 2.054 vs 2.242 ms for the four-string list in 31 common-profile samples. The shared version keeps only one idle buffer. For `%b` with the default width and precision, `render` decodes directly into the final destination. Its diagnostic callback exposes only complete lines preceding the current operand. The first decoder trial searched for the next backslash at every literal run. That slowed alternating literal bytes and escapes from 2.491 to 3.512 ms. Retaining the byte loop for the first four literal bytes of a run removed that regression. Both decoders handle any remaining long span with a bulk copy.
+
+| Distribution | Before, file / machine code (bytes) | After, file / machine code (bytes) |
+|---|---:|---:|
+| macOS arm64, fresh PGO, linker-signed | 2,064,992 / 1,872,488 | 2,065,008 / 1,871,920 |
+| Linux x86-64-v3, same PGO profile, static musl PIE | 2,731,704 / 2,488,320 | 2,730,072 / 2,486,674 |
+
+Both whole files remain over the maintenance guidelines. The macOS file grew by 16 bytes as machine code shrank by 568. Linux machine code shrank by 1,646 bytes. Linux checks ran under x86-64 translation with GNU Bash 5.2.15 on Debian and the de_DE.UTF-8 locale installed. The earlier Alpine run lacked the locale command and its musl-linked reference Bash returned different strftime results. Linux native timings are unmeasured.
+
+再現は下記のコマンドで行う。短い対話表示は入力送信から実際の表示まで、繰り返しは起動済みシェルが出す通番付きの全バイトを検証する。長い文字列のエスケープ解釈と、複数行の短い文字列出力で短縮を確認した。通常の1行表示は測定のばらつきの範囲だった。Linux は静的リンクと動作を確認し、実機での速度測定は macOS で行った。
+
+```sh
+python3 tools/bench_output.py "$before" "$after" "$bash" --runs 31
+python3 tools/bench_output.py "$after" "$before" --runs 25 --only printf-b-sparse --only list-of --only status-line
+```
+
+<a id="qwen-startup-history"></a>
+
+## 2026-12-03 · Startup with a custom text history / テキスト履歴を使う場合の起動時間
+
+Apple M1, macOS 27.2.1, warm APFS, GNU Bash 5.3.20. A fresh controlling PTY launched each shell. The history fixture sets an explicit non-default HISTFILE, HISTSIZE=500 and HISTFILESIZE=-1, allowing all saved rows to remain on disk. Every sample verifies that the first Up and Enter executes the final saved command and returns its unique output. The fixture also checks that its history file is unchanged. Participants ran in shuffled order, with two warmups and 41 measured samples each. Values are median / p95 milliseconds. Both native release builds used fresh PGO. [Trial design and Qwen's suggestions](engineering-notes.md)
+
+| Operation | Previous Tonari | Revised Tonari | Bash |
+|---|---:|---:|---:|
+| Clean PTY, first prompt | 3.328 / 4.507 | 3.231 / 6.060 | 8.516 / 15.155 |
+| Interactive rc defining 80 functions, first prompt | 3.485 / 3.819 | 3.490 / 3.993 | 8.547 / 9.401 |
+| Short noninteractive command, launch through exit | 4.111 / 4.902 | 4.200 / 5.447 | 9.460 / 11.363 |
+| 500 saved commands, first prompt | 3.200 / 3.875 | 3.182 / 3.670 | 8.236 / 9.393 |
+| 40,000 saved commands, first prompt | 5.571 / 6.133 | 4.927 / 5.362 | 14.206 / 15.716 |
+| 160,000 saved commands, first prompt | 11.897 / 12.674 | 9.539 / 10.224 | 31.046 / 32.975 |
+| 500 saved commands, first Up and Enter through output | 0.118 / 0.142 | 0.118 / 0.148 | 0.096 / 0.131 |
+| 40,000 saved commands, first Up and Enter through output | 0.133 / 0.174 | 0.135 / 0.178 | 0.097 / 0.155 |
+| 160,000 saved commands, first Up and Enter through output | 0.149 / 0.187 | 0.145 / 0.183 | 0.101 / 0.155 |
+
+A second series reversed the Tonari participants. First-prompt medians for 40,000 commands were 5.509 → 5.021 ms, and for 160,000 commands 12.094 → 9.786 ms. The clean-prompt medians in that series were 3.141 → 3.100 ms. In a separate 31-sample run of `tools/bench_startup.py`, the user inputrc scenario measured 3.363 → 3.372 ms and an 8 MiB default journal measured 4.223 → 4.228 ms to the first prompt.
+
+At `read_history_file`, a regular unmarked text file of at least 128 KiB with a bounded history limit can use the new path. `read_history_blocks` validates complete lines in file order. `read_bounded_plain` counts the commands displaced within each 64 KiB block, updates the event base, and materializes the surviving rows. A partial UTF-8 error still imports the complete preceding lines. Timestamped and multiline input, incremental reads and very large limits use the existing decoder. The first prototype held whole input blocks until enough subsequent entries arrived. On the same saved training profile, 31 interleaved sessions measured first prompt for the prototype and final implementation at 4.095 / 4.802 ms for 40,000 commands and 6.506 / 9.619 ms for 160,000 commands.
+
+The first approach retained blank padding with each command. For 540 blocks of 64 KiB, each with a single short command and blank lines, the previous release needed 3.16 MiB peak RSS, the rejected prototype 34.5 MiB and the direct block reader 3.20–3.22 MiB. A later trial counted every logical command twice even when the entire file fit in memory. With 100,000 rows and HISTSIZE=100000, independent paired runs measured a single import at 12.421 → 12.356 ms on the previous and final common-profile releases. With HISTSIZE=4096, the medians were 11.458 → 10.435 ms. The final code selects the one-pass reader when a full block cannot displace the configured number of commands.
+
+| Distribution build | Before, file / machine code (bytes) | After, file / machine code (bytes) |
+|---|---:|---:|
+| Signed macOS arm64, fresh PGO | 2,064,992 / 1,869,940 | 2,064,992 / 1,872,488 |
+| macOS arm64, same profile | 2,064,992 / 1,869,940 | 2,064,992 / 1,873,672 |
+| Linux x86-64-v3 static musl PIE, same profile | 2,728,088 / 2,484,677 | 2,731,704 / 2,488,320 |
+
+Both complete executables are above the maintenance guidelines. The added code handles bounded plain history and preserves the partial read position. The macOS release passed strict signature verification and linked only libSystem. Both cross-built Linux executables passed the static PIE and shared-dependency checks. Docker ran the candidate's history cases with translated amd64 executables and GNU Bash 5.2.37. Alpine's BusyBox grep was also exposed at the /usr/bin/grep path used by the suite. Native Linux startup timings remain open.
+
+```sh
+PYTHONPATH=tools python3 tools/ci/whole-startup.py "$before" "$after" "$bash" --runs 41 \
+  --only clean-interactive --only agent-c --only configured-interactive --only custom-plain-history
+PYTHONPATH=tools python3 tools/ci/whole-startup.py "$after" "$before" "$bash" --runs 41 \
+  --only clean-interactive --only custom-plain-history
+python3 tools/bench_startup.py "$before" "$after" --bash "$bash" --runs 31
+```
+
+独自指定のテキスト履歴を保持件数500で読み、最初のプロンプトと、最初の上矢印・Enterから保存コマンドの出力までを別々に測定した。ファイル上の古い履歴を検証する処理は残し、捨てる行の文字列割り当てを削った。空行が多いファイルでメモリを余計に保持する試作と、保持上限が十分大きい場合にも二度走査する試作は見直した。通常のジャーナル、タイムスタンプ付き履歴と Linux 実機の速度には、この短縮量を当てはめていない。
+
+<a id="qa24-relative"></a>
+
+## 2026-12-03 · Relative hashes on directory change / 相対コマンドキャッシュの再検査
+
+The first automated coverage review repeated the previous missed target on the signed M1 build. With 256 automatic relative hashes, 16 × `cd .` took 42.949 ms, and eight directory round trips took 42.969 ms (Bash 5.3.20 took 2.874 and 2.935 ms). Each directory change rechecks all 256 paths. The old implementation built a separate `CString` for each of the 4,096 checks. The change reuses one growable buffer per directory change, retaining the checks for NUL, file type and effective execute permission. [Previous measurements](#supervised-lookup) · [Implementation](../src/execute/hash.rs)
+
+Native Apple M1, macOS 27.2.1, warm APFS, five warmups and 31 interleaved samples per shell, timed after cache setup. Cells show median / p95 milliseconds. Both signed versions used their respective native release PGO training.
+
+| Already-started shell | Before | After | Bash |
+|---|---:|---:|---:|
+| 16 × `cd .`, 256 relative paths | 42.894 / 45.710 | 42.417 / 44.081 | 2.827 / 3.043 |
+| 8 round trips, 256 relative paths | 42.641 / 43.622 | 42.236 / 43.126 | 2.840 / 3.113 |
+| 8 round trips, order reversed | 42.927 / 44.753 | 42.395 / 42.964 | 2.803 / 3.102 |
+| 16 × `cd .`, order reversed | 43.823 / 58.986 | 43.857 / 52.179 | 3.050 / 3.695 |
+| 16 × `cd .`, 256 absolute paths | 1.681 / 2.136 | 1.649 / 1.829 | 2.811 / 3.029 |
+| 256 × `cd .`, 2,048 explicit bindings | 0.841 / 0.888 | 0.836 / 0.864 | 2.654 / 2.713 |
+| 512 × `hash p0`, first PATH entry wins | 5.696 / 5.864 | 5.679 / 6.316 | 8.450 / 9.080 |
+
+In two additional 21-sample trials, both versions used the same saved PGO profile. Round-trip medians fell from 43.134 to 42.778 ms and from 43.114 to 42.752 ms with participant order reversed. The common-profile `cd .` medians fell from 43.242 to 42.847 ms and 43.031 to 42.721 ms. With fresh PGO, the reversed `cd .` run was noisier and showed no median gain. The round trips improved in all four comparisons. The unchanged controls do not establish a speed change. An independent smaller-cache witness found no clear change with one cached name and a 0.46% paired reduction with eight. Both relative workloads remain around 15 times Bash time. Bash kept stale hashes that Tonari deliberately dropped when an executable disappeared during a directory change.
+
+| Distribution build | Before, file / code (bytes) | After, file / code (bytes) |
+|---|---:|---:|
+| macOS arm64, fresh PGO | 2,064,992 / 1,870,792 | 2,064,992 / 1,869,940 |
+| macOS arm64, same saved profile | 2,064,992 / 1,870,792 | 2,064,992 / 1,871,064 |
+| Linux x86-64-v3 musl static PIE, same saved profile | 2,727,928 / 2,484,536 | 2,728,088 / 2,484,677 |
+
+The macOS file size was constant and machine-code size depended on training. The Linux cross-build grew 160 file bytes and 141 machine-code bytes, passed static PIE and dependency checks and six regression tests under translation. Native Linux timing remains open. Both files remain over their size guidelines. We kept the change for the repeatable directory-switch improvement with the existing cache invalidation behavior. On macOS, the independent reviewer also verified failed directory changes, `pushd`, `popd`, interactive backward/forward navigation and long relative paths.
+
+```sh
+python3 tools/bench_scripts.py "$after" --previous "$before" --bash "$bash" --timing started --runs 31 \
+  --case hash-cd-relative --case hash-cd-switch --case hash-cd-absolute \
+  --case hash-cd-explicit-many --case hash-dotted-winner
+python3 tools/bench_scripts.py "$before" --previous "$after" --bash "$bash" --timing started --runs 31 \
+  --case hash-cd-switch --case hash-cd-relative
+```
+
+自動登録した相対パス256件を保持し、ディレクトリを8往復する実測では、バイナリ順と学習条件を変えた4回とも中央値が約0.4〜0.5 ms短縮した。毎回の検査で使うパス領域だけを再利用し、移動時に消えた実行先は以前どおり失効させる。`cd .` 単独の改善は再学習・逆順の測定で再現しなかった。Linux は変換実行での機能確認とサイズ比較まで。
+
+<a id="supervised-lookup"></a>
+
+## 2026-12-02 · Command hashing and directory changes / コマンドキャッシュとディレクトリ移動
+
+Apple M1, macOS 27.2.1, warm APFS, GNU Bash 5.3.20. Each cell gives median / p95 milliseconds for 21 interleaved samples after five warmups per shell. The runner populated the cache before the timing marker, then checked the script's output and exit status. “Before” is the signed post-audit release, “After” the signed candidate that also fixes the later `REMOVE RUN LOOK` finding. Both include PGO. [Behavior and regressions](compatibility.md#supervised-lookup)
+
+| Already-started shell workload | Tonari before | Tonari after | Bash |
+|---|---:|---:|---:|
+| 256 × `cd .`, 2,048 explicit bindings | 1.891 / 2.095 | 0.961 / 1.021 | 2.922 / 3.129 |
+| 16 × `cd .`, 256 automatic absolute paths | 2.078 / 2.367 | 1.955 / 2.370 | 3.308 / 3.697 |
+| 16 × `cd .`, 256 automatic relative paths | 45.196 / 46.986 | 45.377 / 46.644 | 3.312 / 3.723 |
+| 8 directory round trips, 256 automatic relative paths | 45.459 / 47.489 | 45.454 / 46.066 | 3.414 / 3.706 |
+| 512 × `hash p0`, first PATH entry `./hash-bin` | 6.333 / 6.671 | 6.548 / 7.113 | 9.246 / 9.826 |
+
+`Table::directory_changed` can skip walking the table when it has no automatic relative bindings. For relative bindings it still verifies that each path survives every change of directory. Deferring that check took 1.990 ms for the third workload, previously 44.306 ms in that trial. The candidate revived a stale entry and could change the parent's lookup after a query in command substitution. We discarded it. The two relative-directory workloads remain over 13× Bash time. [Regression tests](../tests/shell.py)
+
+In the first working alias fix, `hash::search_in` checked directory identity even when the first entry won. The final version inspects earlier dotted components only when they preceded the winner. A separate interleaved comparison of the last row measured 7.325 / 7.805 ms for the first fix, 6.495 / 7.177 for the final build and 9.328 / 9.818 for Bash. The final median still exceeds two thirds of Bash time. The first fix used the baseline training profile and the final build used fresh training. An earlier comparison using the same training profile also improved from 7.016 to 6.026 ms.
+
+```sh
+python3 tools/bench_scripts.py "$after" --previous "$before" --bash "$bash" --timing started --runs 21 \
+  --case hash-cd-explicit-many --case hash-cd-absolute --case hash-cd-relative \
+  --case hash-cd-switch --case hash-dotted-winner
+python3 tools/bench_scripts.py "$after" --previous "$first_fix" --bash "$bash" \
+  --timing started --runs 21 --case hash-dotted-winner
+```
+
+| Distribution build | Before, file / machine code (bytes) | After, file / machine code (bytes) | Change (bytes) |
+|---|---:|---:|---:|
+| macOS arm64, signed, fresh native PGO | 2,064,992 / 1,865,068 | 2,064,992 / 1,870,792 | 0 / +5,724 |
+| Linux x86-64-v3, static musl PIE, common PGO profile | 2,732,152 / 2,488,751 | 2,727,928 / 2,484,536 | −4,224 / −4,215 |
+
+The macOS build passed strict signature verification and linked only libSystem. The Linux pair used the same source path, nightly-2026-11-20, `opt-level=s` and the baseline training profile from translated Docker. The final ELF passed static PIE and dependency checks and six shell regression tests under translation with GNU Bash 5.2.37. Native Linux timings and native CI size remain open. Both files exceed the project size guidelines.
+
+M1 実機では、明示登録2,048件を保持したままの `cd` 256回が中央値1.891 msから0.961 msになった。一方、自動登録した相対パスはディレクトリを離れた時点で失効させる必要がある。確認を遅らせる試作は古い実行先を復活させたため採用しなかった。相対パス256件での移動と、先頭のドット付きディレクトリからの反復探索は引き続き速度目標を超える。Linux は変換実行で機能を確認した。
+
+<a id="qwen-hash-control"></a>
+
+## 2026-12-02 · Native control for a local-model diagnosis / ローカルモデルの速度診断の対照
+
+The local model saw the earlier implementation and the workload for `hash -p`. The following measurements were withheld from it. The M1 ran the saved signed releases on macOS 27.2.1 and warm APFS. Five warmups preceded eleven interleaved samples per shell. The runner checked the result and timed the script in an already-started shell. [Prior audit](#builtin-lookup-audit)
+
+| 128 names bound to one pathname, 128 calls | Median ms | p95 ms |
+|---|---:|---:|
+| Tonari before the lookup audit | 54.559 | 56.788 |
+| Tonari after the lookup audit | 2.625 | 3.108 |
+| GNU Bash 5.3.20 | 55.656 | 57.804 |
+
+`python3 tools/bench_scripts.py "$after" --previous "$before" --bash "$bash" --runs 11 --timing started --case hash-bind-many`. 両版とも `hash -p / a b` は終了値1・診断2行で、通常のファイルを指定すると両方の名前が同じパスに解決された。これは既存修正の再計測である。
+
+<a id="audit-pgo"></a>
+
+## 2026-12-02 · PGO on the audited shell / 監査後のシェルでの PGO 比較
+
+Both source snapshots are from the [builtin and lookup audit](#builtin-lookup-audit). The starting snapshot includes the earlier Gemini audit fixes over `f4dac07`. The final snapshot adds the builtin, lookup, startup and locale-table changes. To isolate the effect of profile-guided optimization (PGO), compare the two `s` rows within a column. To measure the effect of the source changes, compare the two columns within a row.
+
+| Linux x86-64-v3 static PIE | Starting file / .text (bytes) | Final file / .text (bytes) | Source change, file / .text (bytes) |
+|---|---:|---:|---:|
+| `opt-level=2`, PGO off, preceding audit | 3,117,464 / 2,849,042 | 3,109,720 / 2,846,290 | −7,744 / −2,752 |
+| `opt-level=s`, PGO off | 2,423,032 / 2,176,814 | 2,416,824 / 2,175,611 | −6,208 / −1,203 |
+| `opt-level=s`, fresh PGO | 2,736,408 / 2,488,157 | 2,732,152 / 2,488,751 | −4,256 / +594 |
+
+The four `s` builds used nightly-2026-11-20 on the same M1 host and source path with rebuilt std and panic_abort, LTO, self-contained musl, ICF and packed relative relocations. Each instrumented binary ran the unmodified project workload once under Docker Desktop with `--platform linux/amd64` and BusyBox 1.37. Each training run checked its output. The merged profiles had 18,431,334 and 18,439,888 total counts. The two PGO builds passed the same workload again after instrumentation had been removed. All four final ELFs passed the static PIE and dependency checks. The Linux figures measure cross-built files. Native Linux latency and the CI-produced file size remain open. [Release flags](../tools/build-release.sh) · [Training workload](../tools/pgo-workload.sh)
+
+On native Apple M1, the final signed file at `opt-level=s` grew from 1,965,472 to 2,064,992 bytes with PGO (+99,520). Its `__TEXT,__text` grew from 1,769,376 to 1,865,068 bytes (+95,692). Both binaries passed strict signature verification and linked only libSystem. The PGO binary is the same signed distribution measured in the preceding audit.
+
+macOS 27.2.1, warm APFS, GNU Bash 5.3.20. Each row reports median / p95 milliseconds across 21 interleaved samples per program. Script runs used five warmups and timed from the ready marker through shell exit, checking output, diagnostics and status. Interactive runs used three warmups and a PTY, recorded the visible prompt and first echoed key, then verified the command entered.
+
+| Native M1 operation | Tonari, PGO off | Tonari, PGO on | Bash |
+|---|---:|---:|---:|
+| Arithmetic loop, 10,000 additions | 2.588 / 2.855 | 1.757 / 2.317 | 15.164 / 15.833 |
+| 4,000 function calls with a local and addition | 5.609 / 5.869 | 3.982 / 4.420 | 17.649 / 18.373 |
+| Split 32 fields of 128 bytes, 400 times | 2.338 / 2.530 | 2.260 / 2.382 | 18.142 / 18.587 |
+| Full help listing, 512 times | 1.740 / 1.870 | 1.681 / 1.899 | 33.830 / 35.316 |
+| Bind 128 hash names, 128 times | 2.742 / 3.019 | 2.577 / 2.805 | 55.804 / 59.251 |
+| Clean interactive startup to first prompt | 3.105 / 3.412 | 2.936 / 3.598 | 7.825 / 8.555 |
+| First key echo at that prompt | 0.039 / 0.046 | 0.033 / 0.047 | 0.032 / 0.049 |
+| Startup to prompt with user inputrc | 3.085 / 3.804 | 3.090 / 3.624 | 7.944 / 9.389 |
+| Startup to prompt with 8 MiB Tonari history | 3.917 / 4.528 | 3.889 / 4.550 | — |
+
+A second 21-sample run reversed the order of the Tonari participants and tested functions before arithmetic. Median function time fell from 5.480 to 3.871 ms with PGO (Bash 17.270), and arithmetic fell from 2.555 to 1.666 ms (Bash 14.879).
+
+```sh
+python3 tools/bench_scripts.py "$pgo" --previous "$plain" --bash "$bash" --runs 21 --timing started \
+  --case arithmetic --case functions --case field-split --case builtin-help-list --case hash-bind-many
+python3 tools/bench_startup.py "$plain" "$pgo" --bash "$bash" --runs 21
+```
+
+4通りの Linux ビルドで336ロケール・3日付の `printf` 出力が前回と同じ SHA-256 になった。最終 PGO 版では組み込み順序・コマンド探索・起動環境・時刻設定に関するテスト5件も通過した。同じ最終ソース、同じ `opt-level=s` で PGO を加えると、Linux ファイル全体は315,328バイト増えた。M1 実機では算術と関数呼び出しの所要時間が約3割減った。最初のプロンプトまでの差は設定により小さく、初回キー表示の差も小さかった。
+
+<a id="builtin-lookup-audit"></a>
+
+## 2026-12-02 · Builtin listing, hash lookup and locale tables / 組み込み一覧・コマンド探索・時刻表
+
+Apple M1 on macOS 27.2.1, warm APFS, GNU Bash 5.3.20. The baseline is the preceding audit's signed local build over `f4dac07`. Each throughput sample starts after the shell's ready marker. Thirteen measured samples follow three warmups, rotating the programs on each round. The first corrected listing build has the revised builtin order and help flags, with its earlier sorting, indexing and output path. It replays the baseline PGO profile. The integrated macOS distributions use independent native training. [Audit and checks](engineering-notes.md#builtin-lookup-audit)
+
+| Operation | Baseline (ms) | First version (ms) | Final (ms) | Bash (ms) |
+|---|---:|---:|---:|---:|
+| 512 enabled-builtin listings | 33.723 | 33.193 | 1.944 | 34.919 |
+| 512 full help listings | 32.011 | 32.001 | 1.569 | 32.616 |
+| 2,048 exact help topics | 2.977 | 2.949 | 2.850 | 9.114 |
+| 2,048 prefix help topics | 4.867 | 4.868 | 2.892 | 9.787 |
+| 128 hash names bound to one path, 128 calls | 53.075 | 52.842 | 2.499 | 54.139 |
+
+Final p95 was 2.057 ms for the enabled-builtin list, 1.614 ms for full help, and 2.529 ms for hash binding. The corresponding baseline p95 values were 35.436, 32.134 and 53.565 ms. The first version of the hash workload used the previous per-operand pathname check. A 31-sample clean `-c :` control took 3.353 → 3.200 ms, with 7.694 ms for Bash. With inherited IFS, PS4 and both option lists, the results were 3.368 → 3.204 ms, with 7.774 ms for Bash. Thirteen PTY runs with `tools/bench_key_paint.py` measured a median 0.097 → 0.060 ms to display a plain ASCII key (Bash 0.072, fish 4.8.0 0.116). Its p95 was 0.127 → 0.143 ms.
+
+`enable -p` and bare `help` previously made one output write per newline. Both now buffer the listing, check the final flush, and share the sorted builtin registry. Bash's bare help screen has different contents. The synopsis and prefix tests select the same `printf` topic in both shells. With 128 names and 128 invocations, `hash -p` previously performed 16,384 directory checks on the supplied pathname. The updated implementation performs 128. The operand loop still applies each binding and emits each applicable diagnostic.
+
+```sh
+python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash" --runs 13 --timing started \
+  --case builtin-enable-list --case builtin-help-list --case builtin-help-synopsis \
+  --case builtin-help-prefix --case hash-bind-many --case locale-time-names
+```
+
+| Architecture and build | Starting file / machine code (bytes) | Final file / machine code (bytes) | Change |
+|---|---:|---:|---:|
+| Native macOS arm64, signed distribution, fresh PGO | 2,064,992 / 1,866,960 | 2,064,992 / 1,865,068 | 0 / −1,892 |
+| Linux x86-64-v3 musl, cross-built on M1 without PGO | 3,117,464 / 2,849,042 | 3,109,720 / 2,846,290 | −7,744 / −2,752 |
+
+On Linux, the same final source with the preceding locale representation produced 3,114,808 bytes, including 2,846,274 bytes of machine code. The table change alone saved 5,088 file bytes. Its .rodata fell from 232,886 to 227,766 bytes. Two offset and length tables with 6,256 entries each became 6,457 offsets and 808 lengths. Of the new offsets, 201 are padding. Three dates for each of 336 locales gave identical 118,193 output bytes across all three Linux binaries through the shell's normal printf entry point. The output SHA-256 was `6bf2d893634e85e8d0784a59c3b5c26c293175de6746dfd90842b24890f7cf48`.
+
+The Linux comparison uses nightly-2026-11-20, the same source directory for each build, rebuilt std and panic_abort, release LTO, x86-64-v3, self-contained musl, ICF and packed relative relocations. All three were stripped static PIE executables without INTERP or NEEDED entries. Docker Desktop supplied translated Linux functional checks. Native x86-64 release training, size and latency remain unmeasured. The native Apple distribution passed the strict signature check and linked only libSystem. Its complete file remains 64,992 bytes over the maintenance guideline. The Darwin build does not link the musl LC_TIME tables.
+
+On the M1, a direct native Rust reader of the bundled tables visited the day, month, AM/PM and era entries of every named locale 384 times per sample and consumed the length of each returned string through a compiler barrier. The median of 31 samples was 7.907 → 7.962 ms (p95 7.918 → 8.034). This measures a sub-1% cost in the isolated reader. For the ordinary native shell, 4,096 complete `printf -v` calls using `%(%A %B)T` took 3.034 → 2.967 ms, with 15.089 ms for Bash. Darwin uses its system strftime for this workload.
+
+日本語の曜日や月名を含む全336ロケールを3日付で照合した。Linux のファイル差は M1 で同条件にクロスビルドした実測で、配布用のネイティブ PGO ビルドは今回の計測に含まない。macOS の署名済み配布ファイル全体は同じサイズで、機械語が1,892バイト減った。一覧出力と一括登録では、登録件数や表示内容を維持したまま書き込みとファイル照会の回数を減らした。
+
+<a id="gemini-020"></a>
+
+## 2026-12-02 · v0.2.0 external audit / 外部監査の追試
+
+Apple M1, macOS 27.2.1, warm APFS, GNU Bash 5.3.20. The distribution uses the pinned nightly, rebuilt standard library and native PGO workload from `sh tools/build-release.sh`. Check the signed file with `stat -f %z`, `otool -l` (`__TEXT,__text`), `otool -L` and `codesign --verify --strict`. The table distinguishes isolated experiments from independently trained distributions. [All 47 dispositions](engineering-notes.md#gemini-020)
+
+| Native arm64 image | Signed file (B) | Machine code (B) | Condition |
+|---|---:|---:|---|
+| v0.2.0, f4dac07 | 2,131,200 | 1,927,460 | Fresh native training |
+| Out-of-line eval_builtin alone | 2,081,664 | 1,880,540 | Baseline profile replay |
+| Collating-name index and deferred native allocation alone | 2,114,688 | 1,915,628 | Baseline profile replay |
+| Out-of-line scalar_setting alone | 2,114,688 | 1,924,000 | Baseline profile replay |
+| Borrowed variable keys alone | 2,131,184 | 1,926,644 | Fresh native training |
+| Five size and speed changes together (S1/S7/S13/S14 and P4 join) | 2,065,056 | 1,868,936 | Fresh native training |
+| Combined audit candidate after independent review | 2,064,992 | 1,866,960 | Fresh native training |
+
+The saved baseline profile SHA-256 was `2193a739f1a05454da1887a8b2b52ccfda90ddce1748ece2776cc5b0a0677a2a`. Replaying it on the five-change build gave the same file size and 1,866,684 text bytes. Borrowed keys alone appeared to save 47,784 text bytes with replay, versus 816 with fresh training. Individual symbol sizes, compiler profile mismatches, placement and segment rounding can all change the whole-file result. Linux read-only-filesystem and PTY checks used translated static musl x86-64 on Docker Desktop. Linux native size and speed remain unmeasured for this candidate.
+
+The reviewed distribution removes 66,208 bytes from the signed file and 60,500 bytes from machine code relative to v0.2.0. It is 64,992 bytes above the macOS guideline and links only to libSystem. The combined build includes the additional signal and terminal-state handling, restart and FD checks along with the size reductions.
+
+The following medians are milliseconds. Runs rotate the binaries on the same machine. Array, alias, locale and printf throughput start after the shell is ready. Binding registration includes startup. Old refers to f4dac07 except where the operation needs a first working implementation for comparison.
+
+| Public entry and sample count | Old / first working | Selected implementation | Bash |
+|---|---:|---:|---:|
+| 100 captures of `printf '%s%n%s' a count b`, 4 MiB other shell state, 15 | 12.922 | 0.752 | 87.581 |
+| Same capture, ordinary session, 21 | 0.656 | 0.592 | 75.691 |
+| 500 associative array joins, 23 | 4.311 | 4.037 | 23.954 |
+| 500 sparse array joins, 23 | 4.922 | 4.518 | 22.532 |
+| 180 evals, alias chain depth 2 / 64 / 150, 11 | 0.794 / 4.946 / 10.168 | 0.790 / 4.676 / 9.530 | 1.406 / 2.888 / 4.905 |
+| 1,800 changing patterns, 32 instances of SOH / commercial-at / six, 17 | 8.192 / 8.187 / 8.069 | 7.342 / 7.161 / 7.530 | 9.310 / 16.115 / 12.460 |
+| 16,000 uppercase expansions, inherited en_US.UTF-8 / explicit C, 19 | 9.317 / 9.238 | 8.743 / 8.863 | 25.228 / 24.861 |
+| 500 export completions, 2 names per call, 21 | 3.178 / 3.181 | 3.056 | 4.634 |
+| 2,800 `bind -x` registrations, 256 / 1,024 / 4,096 payload bytes, 6 | 9.43 / 11.94 / 17.78 (first correct) | 8.88 / 9.49 / 10.02 | 27.37 / 48.85 / 131.15 |
+| 80 shebangless scripts, 64 / 128 additional FDs, 7 | 112.25 / 95.62 (directory listing) | 90.89 / 85.58 | 111.85 / 105.93 |
+
+For count capture with the 4 MiB variable, p95 was 18.213 → 0.942 ms. Shell state is copied only if a later operation can observe the assignment. Array joins reserve the guaranteed separator bytes in one pass. Summing all lengths first took 5.252 ms for sparse joins. Replacing bulk BTree construction with individual inserts took 6.913 ms versus 2.661 for twelve 8,192-element arrays. Bash took 0.971 ms. Keep bulk construction. Deep alias chains still take about twice Bash time, and linear recursion tracking reached 12.838 ms at depth 150. A sorted symbolic-name table took about 10.1 ms on the changing-pattern workload. The accepted index checks the full spelling after selecting a bucket. Three out-of-line dispatch annotations together slowed 8,000 iterations of `builtin true; command printf %s ''` by 4.1%. The single eval_builtin annotation measured 3.314 ms versus 3.276 on the baseline.
+
+The first correct export implementation sorted visible names and then filtered exports. The selected version filters the live attributes during collection. The p95 for 500 completions was 4.767 ms for the first version and 4.223 for the selected one. In the binding test the editor receives identical `bind -X` output. The 4,096-byte six-run ranges were 17.14–18.65 → 9.79–11.69 ms, and 129.95–137.51 in Bash. For 80 scripts with 128 extra FDs, the old and new ranges were 89.03–112.94 and 82.86–94.41 ms. Darwin's descriptor API also covers FDs above a lowered limit.
+
+On the independently reviewed distribution, a second 21-sample export run gave 2.131 ms for v0.2.0, 2.125 for the first correct version, 2.108 for the final build and 4.052 for Bash. For plain ASCII input to the visible glyph, 13 samples gave medians of 0.020 → 0.021 ms, with 0.018 for Bash and 0.069 for fish 4.8.0. A command changing from invalid to valid reached its new color in 0.087 → 0.091 ms. Repeating a filename hint with 200 unrelated files took 0.097 → 0.111 ms (p95 0.106 → 0.119). The probe lifetime fix adds a small cost on this workload. The measurement uses `sample(shell, "file ghost repeat", 200, home)` from `tools/bench_interactive_review.py` and checks the argument received after Right and Enter.
+
+Reproduce the public workloads with the paths to the compared releases. Use `--state-mib 4` for the resident-state printf row. The changing-pattern loop checks 1,800 successful matches. For the sparse conversion, initialize twelve dense arrays with `({0..8191})` before timing one interior unset in each. For alias depth N, define `a0` through `aN` as a chain ending in `hit=ok`, then run `eval a0` 180 times and verify `hit`. For binding registration, pass two distinct colon-form command bindings of the listed sizes as positional arguments, bind both in a 1,400-iteration loop and compare the resulting dump. The export-completion row uses `timed_operation(shell, home, "completion-export")` from the existing round-three editor driver.
+
+```sh
+python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash" \
+  --timing started --case size-printf-count-capture --state-mib 4 --runs 15
+python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash" \
+  --timing started --case r7-array-assoc --case r7-array-sparse --runs 23
+python3 tools/bench_key_paint.py "$new" --previous "$old" --bash "$bash" --fish "$fish" --runs 13
+```
+
+M1 の同一 APFS 上でプログラムを交互に起動し、通常の入口から出力・終了状態を検証した。PGO を取り直した配布ファイルを維持目安と比較する。機械語の単独差を合算すると、特にインライン化を共有する変更で過大評価になる。Linux のコンテナは機能検証用であり、ネイティブの経過時間は今回の表に含めていない。
+
+独立レビュー後の配布物は元の版から全体で66,208バイト、機械語で60,500バイト縮小した。維持目安まで残り64,992バイト。通常の1文字の表示は中央値で0.001 ms、200個の無関係なファイルがある場所での候補の再表示は0.014 ms長くなった。
+
 <a id="draft-review"></a>
 
 ## 2026-12-01 · Editing, clipboard and startup follow-up / 行編集・コピペ・起動の追加計測

@@ -749,23 +749,7 @@ impl Spec {
                 }
                 CompAction::Function => words.extend(session.functions.names(prefix).cloned()),
                 CompAction::Variable => words.extend(session.variable_names(prefix)),
-                CompAction::Export => {
-                    let mut names: BTreeSet<_> = std::env::vars_os()
-                        .filter_map(|(n, _)| n.into_string().ok())
-                        .filter(|n| n.starts_with(prefix))
-                        .collect();
-                    for (key, value) in session.environment_changes(&[]) {
-                        if !key.starts_with(prefix) {
-                            continue;
-                        }
-                        if value.is_some() {
-                            names.insert(key.to_owned());
-                        } else {
-                            names.remove(key);
-                        }
-                    }
-                    words.extend(names);
-                }
+                CompAction::Export => words.extend(session.exported_names(prefix)),
             }
             if let Some(map) = origins.as_deref_mut() {
                 let kind = match action {

@@ -73,6 +73,7 @@ impl Watch {
         let ignore = crate::execute::IgnoredExecutables::new(session);
         let mut local = None;
         let mut lookups = Vec::new();
+        let verify = session.posix || session.shopt.checkhash;
         for ((start, a), (mid, b)) in name.char_indices().zip(name.char_indices().skip(1)) {
             if waiting() || Instant::now() >= deadline {
                 return None;
@@ -95,9 +96,8 @@ impl Watch {
                 }
                 continue;
             }
-            let cached = session.hashes.correction_paths(&swap);
-            let search = cached.is_none() || session.posix || session.shopt.checkhash;
-            let mut paths = cached.unwrap_or_default();
+            let (cached, search) = session.hashes.correction_entry(&swap, verify, session);
+            let mut paths = Vec::new();
             if search {
                 for dir in crate::execute::search_directories(&path) {
                     if Instant::now() >= deadline {
@@ -109,14 +109,14 @@ impl Watch {
                     }
                 }
             }
-            if !paths.is_empty() {
-                lookups.push((swap, paths));
+            if cached.is_some() || !paths.is_empty() {
+                lookups.push((swap, cached, paths));
             }
         }
         let best = if lookups.is_empty() {
             local
         } else {
-            probe_files(lookups, local, deadline, &waiting)
+            probe_files(lookups, verify, local, deadline, &waiting)
         }?;
         if waiting() || Instant::now() >= deadline {
             return None;
@@ -130,28 +130,29 @@ impl Watch {
 // A stat on a remote PATH can block beyond the display budget. The worker owns
 // only its path snapshot. It cannot change shell state or paint a late result.
 fn probe_files(
-    lookups: Vec<(String, Vec<PathBuf>)>,
+    lookups: Vec<(String, Option<crate::execute::hash::Entry>, Vec<PathBuf>)>,
+    verify: bool,
     mut best: Option<String>,
     deadline: Instant,
     waiting: &impl Fn() -> bool,
 ) -> Option<String> {
-    thread_local! { static WORKER: super::probe::Worker = Default::default(); }
-    WORKER.with(|worker| {
-        worker.run(deadline, waiting, move |stop| {
-            for (name, paths) in lookups {
-                for path in paths {
-                    if stop() {
-                        return None;
-                    }
-                    if crate::execute::executable(&path) {
-                        if best.replace(name).is_some() {
-                            return None;
-                        }
-                        break;
-                    }
-                }
+    super::probe::Worker::Correction.run(deadline, waiting, move |stop| {
+        for (name, cached, paths) in lookups {
+            if stop() {
+                return None;
             }
-            best
-        })
+            let available = cached
+                .and_then(|entry| entry.probe(verify))
+                .unwrap_or_else(|| {
+                    paths
+                        .iter()
+                        .take_while(|_| !stop())
+                        .any(|path| crate::execute::executable(path))
+                });
+            if stop() || available && best.replace(name).is_some() {
+                return None;
+            }
+        }
+        best
     })
 }

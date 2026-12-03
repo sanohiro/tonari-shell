@@ -1,8 +1,7 @@
 // Keep decoration outside the editable bytes. Scanning an unfinished command
 // must never expand a word, run a callback, or read from the filesystem.
-use super::{Position, draw_text};
+use super::{Position, draw_text, paint_boundary};
 use std::ops::Range;
-use unicode_segmentation::GraphemeCursor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Style {
@@ -95,14 +94,7 @@ impl Highlight {
             for (range, _) in &mut self.spans {
                 for edge in [&mut range.start, &mut range.end] {
                     if *edge > aligned {
-                        let mut cursor = GraphemeCursor::new(*edge, text.len(), true);
-                        // The complete draft is available for lookbehind. Long
-                        // runs of plain text between style changes need no visit.
-                        aligned = if cursor.is_boundary(text, 0).unwrap() {
-                            *edge
-                        } else {
-                            cursor.next_boundary(text, 0).unwrap().unwrap_or(text.len())
-                        };
+                        aligned = paint_boundary(text, *edge);
                     }
                     *edge = aligned;
                 }
@@ -207,6 +199,7 @@ impl Highlight {
         pos: &mut Position,
     ) {
         let mut offset = view.start;
+        let mut active = None;
         let first = self
             .spans
             .partition_point(|(range, _)| range.end <= view.start);
@@ -219,11 +212,21 @@ impl Highlight {
             if start >= end {
                 continue;
             }
-            draw_text(&text[offset..start], width, out, pos);
-            out.push_str(style.sgr());
+            if offset < start {
+                if active.take().is_some() {
+                    out.push_str("\x1b[39;24m");
+                }
+                draw_text(&text[offset..start], width, out, pos);
+            }
+            if active != Some(*style) {
+                out.push_str(style.sgr());
+                active = Some(*style);
+            }
             draw_text(&text[start..end], width, out, pos);
-            out.push_str("\x1b[39;24m");
             offset = end;
+        }
+        if active.is_some() {
+            out.push_str("\x1b[39;24m");
         }
         draw_text(&text[offset..view.end], width, out, pos);
     }
@@ -299,14 +302,11 @@ fn check_path(
     waiting: &impl Fn() -> bool,
     test: impl FnOnce() -> bool + Send + 'static,
 ) -> Option<bool> {
-    thread_local! { static WORKER: super::probe::Worker = Default::default(); }
-    WORKER.with(|w| {
-        w.run(
-            std::time::Instant::now() + std::time::Duration::from_millis(20),
-            waiting,
-            move |_| Some(test()),
-        )
-    })
+    super::probe::Worker::Highlight.run(
+        std::time::Instant::now() + std::time::Duration::from_millis(20),
+        waiting,
+        move |_| Some(test()),
+    )
 }
 
 // Only diagnose a simple, literal first command. Other command
@@ -360,6 +360,15 @@ fn scan(text: &str, comments: bool, spans: &mut Vec<(Range<usize>, Style)>) -> O
         } else if !quoted && matches!(c, b'\'' | b'"') {
             quote = c;
             style = Some(Style::Quote);
+            // Inside ordinary single quotes even backslashes are literal.
+            if c == b'\'' {
+                if let Some(close) = memchr::memchr(b'\'', &b[i..]) {
+                    i += close + 1;
+                    quote = 0;
+                } else {
+                    i = b.len();
+                }
+            }
         } else if !quoted
             && boundary
             && !stack.is_empty()

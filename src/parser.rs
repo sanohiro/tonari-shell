@@ -753,7 +753,7 @@ struct Reader {
     line_index: std::cell::Cell<usize>,
     aliases: crate::alias::Aliases,
     alias_frames: Vec<aliases::Frame>,
-    active_aliases: Option<std::collections::HashSet<String>>,
+    active_aliases: Option<foldhash::HashSet<String>>,
     final_input: bool,
     single_read: bool,
     tokens: std::collections::VecDeque<Token>,

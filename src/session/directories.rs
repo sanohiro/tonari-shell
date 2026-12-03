@@ -485,6 +485,17 @@ impl Session {
         Ok(self.logical_cwd.get_or_init(|| cwd))
     }
 
+    pub(crate) fn query_directory(
+        &self,
+        update_parent: bool,
+    ) -> io::Result<std::borrow::Cow<'_, Path>> {
+        // Captured type/command queries must not initialize the parent's cwd cache.
+        if !update_parent && self.logical_cwd.get().is_none() {
+            return physical_path().map(std::borrow::Cow::Owned);
+        }
+        self.logical_directory_ref().map(std::borrow::Cow::Borrowed)
+    }
+
     pub fn logical_directory(&self) -> io::Result<PathBuf> {
         self.logical_directory_ref().map(Path::to_owned)
     }
@@ -843,7 +854,7 @@ impl Session {
     }
 }
 
-fn same_directory(left: &Path, right: &Path) -> bool {
+pub(crate) fn same_directory(left: &Path, right: &Path) -> bool {
     match (std::fs::metadata(left), std::fs::metadata(right)) {
         (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
         _ => false,
