@@ -213,7 +213,10 @@ fn stage_parameter(name: &str, session: &Session) -> bool {
         return true;
     }
     let name = name.trim_start_matches('#');
-    process_parameter(name) || name.contains('[') || session.is_nameref(name)
+    name == "BASH_SUBSHELL"
+        || process_parameter(name)
+        || name.contains('[')
+        || session.is_nameref(name)
 }
 
 fn stage_expansion(word: &Word, session: &Session) -> bool {
@@ -308,8 +311,7 @@ pub(crate) fn redirection_observable(r: &Redirect<Word>, session: &Session) -> b
             && r.word.as_literal().is_some_and(|text| {
                 !plain_here_parts(text, |_, name| {
                     name.is_none_or(|name| {
-                        name != "BASH_SUBSHELL"
-                            && !stage_parameter(name, session)
+                        !stage_parameter(name, session)
                             && (!session.nounset || session.stored_scalar(name).is_some())
                     })
                 })
@@ -373,6 +375,17 @@ fn enter_stage(
     if explicit {
         session.command_string = false;
     }
+}
+
+fn at_enclosing_depth<T>(
+    session: &mut Session,
+    stage: bool,
+    run: impl FnOnce(&mut Session) -> T,
+) -> T {
+    session.subshell_depth -= u32::from(stage);
+    let result = run(session);
+    session.subshell_depth += u32::from(stage);
+    result
 }
 
 // Expansions that can read stdin or observe the stage PID must run after pipe
@@ -458,15 +471,14 @@ fn start_raw(
             let result = if raw.compound.is_some() && !raw.redirects.is_empty() {
                 named_fd::compound_stage(raw, session, last_status)
             } else if raw.compound.is_none() && !needs_ordered_redirects(&raw, session) {
-                let later = u32::from(!launch.background);
-                session.subshell_depth -= later;
                 let context = if !launch.background && session.pipeline_subshell {
                     CommandContext::ForegroundStage
                 } else {
                     CommandContext::Child
                 };
-                let prepared = prepare(raw, session, last_status, context);
-                session.subshell_depth += later;
+                let prepared = at_enclosing_depth(session, !launch.background, |session| {
+                    prepare(raw, session, last_status, context)
+                });
                 match prepared {
                     Ok(mut cmd) => {
                         if launch.single && launch.background {
@@ -1112,7 +1124,10 @@ fn run_ordered(
     foreground_stage: bool,
 ) -> io::Result<Flow> {
     let captured = Cell::new(None);
-    let (words, marked) = match expand_command_words(&mut raw, session, status, &captured) {
+    let words = at_enclosing_depth(session, foreground_stage, |session| {
+        expand_command_words(&mut raw, session, status, &captured)
+    });
+    let (words, marked) = match words {
         Ok(words) => words,
         Err(e) => {
             e.report("");
@@ -1175,11 +1190,7 @@ fn run_ordered(
     }
     let read_redirect_word = session.prefix_ifs.is_some() && expands_read_redirect(&redirects);
     let mut scope = named_fd::Scope::command(child_redirects);
-    scope.enclosing_depth = foreground_stage
-        && child_redirects
-        && redirects
-            .iter()
-            .any(|r| matches!(r.target, Target::HereDoc { expand: true }));
+    scope.enclosing_depth = foreground_stage && child_redirects;
     let result = scope.with_redirects(
         redirects,
         session,
@@ -1187,14 +1198,16 @@ fn run_ordered(
         &captured,
         |_, flow, _| flow,
         |session| {
-            let mut cmd = match prepare_expanded(
-                raw,
-                (words, marked),
-                session,
-                status,
-                CommandContext::Shell,
-                &captured,
-            ) {
+            let context = if foreground_stage && !words.first().is_some_and(|w| w.starts_with('%'))
+            {
+                CommandContext::ForegroundStage
+            } else {
+                CommandContext::Shell
+            };
+            let prepared = at_enclosing_depth(session, foreground_stage, |session| {
+                prepare_expanded(raw, (words, marked), session, status, context, &captured)
+            });
+            let mut cmd = match prepared {
                 Ok(cmd) => cmd,
                 Err(e) => {
                     e.report("");

@@ -199,9 +199,9 @@ impl Scope {
         } else {
             None
         };
-        session.subshell_depth -= u32::from(self.enclosing_depth);
-        let applied = self.install(redirects, session, status, self.isolated, captured);
-        session.subshell_depth += u32::from(self.enclosing_depth);
+        let applied = at_enclosing_depth(session, self.enclosing_depth, |session| {
+            self.install(redirects, session, status, self.isolated, captured)
+        });
         if let Some((flow, line)) = applied {
             if self.permanent && matches!(flow, Flow::Continue(_)) {
                 // GNU ends this stage on a failed open or dup before executing

@@ -6422,6 +6422,13 @@ printf after
             script = f"f() {{ cat; }}; f <<E | cat\n{body}\nE\ncat <<E | cat\n{body}\nE\n"
             self.compare(script, 0, b"1" + suffix + b"\n0" + suffix + b"\n", minimum=5)
 
+    def test_pipeline_redirects_and_assignment_observe_their_own_depth(self):
+        for mode in ("", "set -o posix; "):
+            self.compare(mode + 'v="$BASH_SUBSHELL" /bin/cat <<<"$BASH_SUBSHELL" | cat', 0, b"0\n", minimum=5)
+            self.compare('f() { printf "%s/" "$v"; cat; }; ' + mode
+                         + 'v="$BASH_SUBSHELL" f <<<"$BASH_SUBSHELL" | cat', 0, b"0/1\n", minimum=5)
+            self.compare(mode + 'v=stage printf "%s/" "$BASH_SUBSHELL" 2>/dev/null | cat', 0, b"0/", minimum=5)
+
     def test_backquotes_read_the_selected_body_at_execution(self):
         self.compare('false && x=`if`; printf "after:%s" "$?"', 0, b"after:1")
         self.compare('v=set; printf "%s" "${v:-`if`}"', 0, b"set")

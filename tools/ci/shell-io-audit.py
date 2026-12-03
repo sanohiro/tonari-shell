@@ -78,6 +78,20 @@ def cases():
     for spelling in ("$(cat)", "`cat`"):
         yield "pipe-capture", 'printf 雪 | printf "[%s]" "' + spelling + '"; printf done'
 
+    for mode in ("", "set -o posix; "):
+        for assign in ("", 'v="$BASH_SUBSHELL" '):
+            for cmd in ("/bin/cat", "f", "command /bin/cat", "read -r line"):
+                for redirect, body in (('<<<"$BASH_SUBSHELL"', ""),
+                                       ('>"o$BASH_SUBSHELL" <<<"$BASH_SUBSHELL"', ""),
+                                       ("<<E", "$BASH_SUBSHELL\nE\n"),
+                                       ('<<"E" >"o$BASH_SUBSHELL"', "v\nE\n"),
+                                       ('<<E >"o$BASH_SUBSHELL"', "$BASH_SUBSHELL\nE\n"),
+                                       ('>"o$BASH_SUBSHELL" <<E', "$BASH_SUBSHELL\nE\n")):
+                    stage = assign + cmd + " " + redirect
+                    for pipeline in (stage + " | cat", "printf X | " + stage):
+                        yield "stage-redirect", ('f() { printf "%s/" "$v"; cat; }; ' + mode + pipeline
+                                                 + "\n" + body + 'printf "/%s" "$?"')
+
 
 def diagnostics(topic, data):
     if topic in ("compact", "syntax"):
@@ -99,7 +113,7 @@ def observe(shell, topic, script, route):
         result = subprocess.run(argv, input=script.encode() if route == "stdin" else b"",
                                 capture_output=True, cwd=cwd, timeout=5,
                                 env={"LC_ALL": "C", "PATH": "/usr/bin:/bin", "HOME": directory})
-        files = {p.name: diagnostics(topic, p.read_bytes()) for p in cwd.iterdir() if p.name in ("out", "err", "log", "x<<y")}
+        files = {p.name: diagnostics(topic, p.read_bytes()) for p in cwd.iterdir() if p.name in ("out", "err", "log", "x<<y", "o0", "o1", "o2")}
         return result.returncode, result.stdout, diagnostics(topic, result.stderr), files
 
 
