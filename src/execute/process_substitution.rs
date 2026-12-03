@@ -104,10 +104,10 @@ impl Substitutions {
             return;
         }
         self.last_poll = generation;
-        self.reap_with_watch(crate::traps::ChildWatch::Background);
+        self.reap_pending();
     }
     pub(crate) fn reap_pending(&mut self) {
-        self.reap_with_watch(crate::traps::ChildWatch::Direct);
+        self.reap_with_watch(crate::traps::ChildWatch::Background);
     }
 
     pub(crate) fn reap_with_watch(&mut self, watch: crate::traps::ChildWatch) {
@@ -213,9 +213,8 @@ impl Substitutions {
                     return Some(code);
                 }
                 // The selected PID is outside the pending list until its wait returns.
-                let background = crate::traps::ChildWatch::Background;
-                jobs.poll_with_watch(background);
-                self.reap_with_watch(background);
+                jobs.poll();
+                self.reap_pending();
                 if let Some(code) = status(pid, libc::WNOHANG) {
                     if let Some(signal) = mask.interrupt_status() {
                         self.finished.insert(pid, code, false);

@@ -444,6 +444,8 @@ pub(crate) enum ChildWatch {
     Background,
     ExceptJob(u32),
     ExceptPid(libc::pid_t),
+    // A bare wait selects all active jobs and at most the last substitution.
+    BareWait(Option<libc::pid_t>),
 }
 
 impl ChildWatch {
@@ -461,6 +463,7 @@ impl ChildWatch {
                     let passive = match self {
                         Self::Direct => false,
                         Self::ExceptPid(target) => got != target,
+                        Self::BareWait(last) => Some(got) != last,
                         Self::Background | Self::ExceptJob(_) => true,
                     };
                     passive && !owned

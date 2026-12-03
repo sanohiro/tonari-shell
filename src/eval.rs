@@ -48,9 +48,7 @@ fn run_statements<'a>(
             && !session.jobs.is_empty()
             && session.traps.notification_pending()
         {
-            session
-                .jobs
-                .poll_with_watch(crate::traps::ChildWatch::Background);
+            session.jobs.poll();
             session.jobs.report_changes(session.posix);
         }
         session.refresh_referenced_globignore();

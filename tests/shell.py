@@ -7415,6 +7415,20 @@ wait "$p"; printf '%s/%s\n' "$n" "$?"'''
                     result = self.command(TONARI, source)
                     self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"2/27/19\n", b""))
 
+    def test_chld_bare_wait_selects_jobs_and_last_substitution(self):
+        os.mkfifo(self.cwd / "gate")
+        for sibling, check, expected in ((": <(read -r x <gate; exit 19); p=$!;", "wait", b"2/0/19"),
+                                  ("(read -r x <gate; exit 19) & p=$!; disown;", "kill -0", b"2/0/1"),
+                                  ("(read -r x <gate; exit 19) & p=$!;", "wait", b"1/0/19")):
+            for target in ("({body}) &", ": <({body});"):
+                with self.subTest(sibling=sibling, target=target):
+                    body = '/bin/sleep .03; echo go >gate; while kill -0 "$p" 2>/dev/null; do :; done; exit 27'
+                    source = (sibling + ' n=0; h(){ if ((++n == 1)); then ' + target.format(body=body)
+                              + ' wait; own=$?; fi; }; trap h CHLD; /usr/bin/true; '
+                              + check + ' "$p" 2>/dev/null; printf "%s/%s/%s" "$n" "$own" "$?"')
+                    result = self.command(TONARI, source)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
     def test_chld_ignores_children_started_by_its_own_action(self):
         for action in ("/bin/cat <(printf x) >/dev/null",
                        "(exit 0) & p=$!; while kill -0 \"$p\" 2>/dev/null; do :; done; wait \"$p\""):

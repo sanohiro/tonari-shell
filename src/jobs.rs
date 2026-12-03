@@ -1134,7 +1134,7 @@ impl Jobs {
             return false;
         }
         self.last_poll = generation;
-        self.poll_with_watch(crate::traps::ChildWatch::Background);
+        self.poll();
         true
     }
 
@@ -1170,13 +1170,13 @@ impl Jobs {
         }
     }
     pub fn poll(&mut self) {
-        self.poll_with_watch(crate::traps::ChildWatch::Direct);
+        self.poll_with_watch(crate::traps::ChildWatch::Background);
     }
 
     pub(crate) fn poll_with_watch(&mut self, watch: crate::traps::ChildWatch) {
         let mut generation = None;
         self.detached.retain(|pid| {
-            let result = watch.waitpid(*pid, &mut 0, libc::WNOHANG);
+            let result = crate::traps::ChildWatch::Background.waitpid(*pid, &mut 0, libc::WNOHANG);
             result == 0
                 || result < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
         });
@@ -1189,6 +1189,7 @@ impl Jobs {
                 crate::traps::ChildWatch::ExceptJob(id) if id == job.id => {
                     crate::traps::ChildWatch::Direct
                 }
+                crate::traps::ChildWatch::BareWait(_) => crate::traps::ChildWatch::Direct,
                 other => other,
             };
             for i in 0..job.children.len() {

@@ -447,7 +447,8 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
     };
     let jobs = &mut session.jobs;
     if ids.is_empty() {
-        jobs.poll();
+        let watch = crate::traps::ChildWatch::BareWait(session.last_background);
+        jobs.poll_with_watch(watch);
         // A noninteractive Bash reader keeps the last asynchronous PID if it
         // had already completed before wait began. Earlier statuses expire.
         let completed = session.last_background.and_then(|pid| {
@@ -475,7 +476,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 mask.as_ref(),
                 force,
                 siblings,
-                crate::traps::ChildWatch::Direct,
+                watch,
             );
             let job = &jobs.table[i];
             match waited {
@@ -572,7 +573,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             if job.stopped() && !force {
                 diagnostic!("warning: wait_for_job: job {} is stopped", job.id);
             }
-            let watch = crate::traps::ChildWatch::ExceptJob(jobs.table[i].id);
+            let watch = crate::traps::ChildWatch::ExceptJob(job.id);
             let waited = wait_job(
                 jobs,
                 i,
