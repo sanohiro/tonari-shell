@@ -388,23 +388,27 @@ impl Bindings {
         }
         (exact, longer)
     }
-    fn keys_for(&self, action: Action, defaults: &'static [&'static [u8]]) -> Vec<Vec<u8>> {
-        let mut result: Vec<Vec<u8>> = self
-            .map
-            .defaults(action, defaults)
-            .iter()
-            .map(|k| k.to_vec())
-            .collect();
+    fn keys_for(&self, action: Action, defaults: &'static [&'static [u8]]) -> Vec<&[u8]> {
+        let mut result: Vec<&[u8]> = self.map.defaults(action, defaults).to_vec();
         if action == Action::Insert && self.map != Keymap::Command {
-            result.extend((32..127).map(|c| vec![c]));
+            const PRINTABLE: [u8; 95] = {
+                let mut bytes = [0; 95];
+                let mut i = 0;
+                while i < bytes.len() {
+                    bytes[i] = (32 + i) as u8;
+                    i += 1;
+                }
+                bytes
+            };
+            result.extend(PRINTABLE.chunks_exact(1));
         }
         if let Some(map) = self.keys[self.map as usize].as_deref() {
-            result.retain(|k| !map.sequences.contains_key(k));
+            result.retain(|k| !map.sequences.contains_key(*k));
             result.extend(
                 map.sequences
                     .iter()
                     .filter(|&(_k, v)| matches!(v, Binding::Edit(a) if *a==action))
-                    .map(|(k, _v)| k.clone()),
+                    .map(|(k, _v)| k.as_slice()),
             );
             result.sort_unstable();
         }
@@ -970,9 +974,10 @@ fn run(session: &mut Session, args: &[String], temporary_map: &mut bool) -> Resu
                     };
                     let mut keys = session.bindings.keys_for(action, defaults);
                     if dumb && action == Action::Delete {
-                        keys.retain(|k| k != b"\x1b[3~");
+                        keys.retain(|k| *k != b"\x1b[3~");
                     }
                     if flag == 'u' {
+                        let keys: Vec<_> = keys.into_iter().map(<[u8]>::to_vec).collect();
                         for key in keys {
                             session.bindings.set(key, Binding::Removed);
                         }
@@ -983,7 +988,7 @@ fn run(session: &mut Session, args: &[String], temporary_map: &mut bool) -> Resu
                             writeln!(out, "# {name} (not bound)").map_err(ioerr)?;
                         }
                         for k in keys {
-                            writeln!(out, "{}: {name}", encode(&k)).map_err(ioerr)?;
+                            writeln!(out, "{}: {name}", encode(k)).map_err(ioerr)?;
                         }
                     } else if keys.is_empty() {
                         let punctuation = if flag == 'q' { "." } else { "" };

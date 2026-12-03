@@ -563,7 +563,7 @@ pub(super) fn complete_source(nested: &str, source: &str) -> Option<String> {
         if external.is_empty() {
             return None;
         }
-        external.sort_by_key(|r| r.closer);
+        external.sort_unstable_by_key(|r| (r.closer, r.start));
         let mut complete = String::new();
         let mut from = 0;
         for range in external {
