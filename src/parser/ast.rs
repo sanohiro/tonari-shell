@@ -175,7 +175,7 @@ impl Statement {
 pub enum CasePattern {
     Fixed(Matcher<String>),
     Extended(String, crate::pattern::extended::StaticMatcher),
-    Dynamic(Word),
+    Dynamic(Word, crate::pattern::extended::StaticMatcher),
 }
 
 impl CasePattern {
@@ -194,7 +194,7 @@ impl CasePattern {
                 }
                 Self::Fixed(Matcher::new(word.pattern(&|_| None, &[])))
             }
-            word => Self::Dynamic(word),
+            word => Self::Dynamic(word, Default::default()),
         }
     }
 }

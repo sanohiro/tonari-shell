@@ -982,6 +982,7 @@ pub struct StaticMatcher(std::cell::RefCell<Option<Box<StaticEntry>>>);
 
 #[derive(Debug)]
 struct StaticEntry {
+    source: Option<Box<str>>,
     locale: Option<std::rc::Rc<super::PatternLocale>>,
     ascii_ranges: bool,
     extended: bool,
@@ -997,6 +998,17 @@ impl StaticMatcher {
         extended: bool,
         session: &crate::Session,
     ) -> bool {
+        self.matches_source(value, source, extended, session, false)
+    }
+
+    pub(crate) fn matches_source(
+        &self,
+        value: &str,
+        source: &str,
+        extended: bool,
+        session: &crate::Session,
+        dynamic: bool,
+    ) -> bool {
         let fold = session
             .shopt
             .nocasematch
@@ -1007,7 +1019,8 @@ impl StaticMatcher {
         let _guard = locale.as_ref().and_then(|l| l.enter());
         let mut cached = self.0.borrow_mut();
         if cached.as_ref().is_none_or(|e| {
-            e.ascii_ranges != session.shopt.globasciiranges
+            (dynamic && e.source.as_deref() != Some(source))
+                || e.ascii_ranges != session.shopt.globasciiranges
                 || e.fold != fold
                 || e.extended != extended
                 || e.locale.as_ref().map(std::rc::Rc::as_ptr)
@@ -1018,6 +1031,7 @@ impl StaticMatcher {
                 None => Compiled::new(source, extended),
             };
             *cached = Some(Box::new(StaticEntry {
+                source: dynamic.then(|| Box::from(source)),
                 locale,
                 ascii_ranges: session.shopt.globasciiranges,
                 extended,

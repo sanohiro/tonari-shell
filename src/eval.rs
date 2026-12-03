@@ -637,13 +637,23 @@ fn borrowed_case(pattern: &CasePattern, value: &str, session: &Session) -> Optio
         CasePattern::Extended(source, matcher) => {
             matcher.matches(value, source, session.shopt.glob.extglob, session)
         }
-        CasePattern::Dynamic(word) => {
+        CasePattern::Dynamic(word, matcher) => {
             let pattern = word.stored_parameter(session)?;
             if pattern.as_bytes().contains(&0) {
                 return None;
             }
             if !word.quoted_parameter() {
                 if pattern.contains(['?', '[', '\\', '(']) {
+                    // Stable complex patterns belong to this arm even when many other arms run.
+                    if !session.shopt.nocasematch && pattern.len() <= 4096 {
+                        return Some(matcher.matches_source(
+                            value,
+                            pattern,
+                            session.shopt.glob.extglob,
+                            session,
+                            true,
+                        ));
+                    }
                     return Some(crate::pattern::extended::session_match(
                         value,
                         pattern,
@@ -735,7 +745,7 @@ fn run_case(
                 matched = if let Some(hit) = borrowed_case(pattern, &value, session) {
                     hit
                 } else {
-                    let CasePattern::Dynamic(word) = pattern else {
+                    let CasePattern::Dynamic(word, _) = pattern else {
                         unreachable!()
                     };
                     match expand_case(session, word.clone(), &mut last, true) {
