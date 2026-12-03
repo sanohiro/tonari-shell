@@ -655,8 +655,18 @@ fn stream_line(
     let fd = reader.get_ref().as_raw_fd();
     let _wake = crate::traps::StreamChildWake::new(&mut session.traps);
     let mut queued = 0;
+    let mut generation = session.traps.child_generation();
     while session.has_pending_children() {
-        if queued == 0 && reader.buffer().is_empty() {
+        let current = session.traps.child_generation();
+        if current != generation {
+            session.jobs.poll_changes(&mut session.traps);
+            session.substitutions.reap(&mut session.traps);
+            generation = current;
+            queued = 0;
+        }
+        if generation.is_none() && reader.buffer().is_empty() {
+            wait_for_stream(session, fd)?;
+        } else if queued == 0 && reader.buffer().is_empty() {
             let mut available: libc::c_int = 0;
             if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut available) } == 0 && available > 0 {
                 queued = available as usize;
