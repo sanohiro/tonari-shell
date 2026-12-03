@@ -37,6 +37,7 @@ pub(crate) struct Environment {
     skip_startup_files: bool,
     pub shell_level: i64,
     pub execution_string: bool,
+    pub argv0: Option<String>,
     pub posix: bool,
     pub posix_pedantic: bool,
     pub ignore_eof: Option<String>,
@@ -87,6 +88,12 @@ impl Environment {
                     }
                     b"POSIXLY_CORRECT" => settings.posix = true,
                     b"POSIX_PEDANTIC" => settings.posix_pedantic = true,
+                    b"BASH_ARGV0" if !invocation.explicit_arg0 => {
+                        settings.argv0 = utf8().map(str::to_owned)
+                    }
+                    b"PS1" | b"PS2" if !invocation.interactive => {
+                        session.unset_variable(if key == b"PS1" { "PS1" } else { "PS2" });
+                    }
                     b"BASH_EXECUTION_STRING" => settings.execution_string = true,
                     b"IGNOREEOF" => settings.ignore_eof = Some(utf8().unwrap_or("").into()),
                     b"ignoreeof" => lower_eof = Some(utf8().unwrap_or("").into()),

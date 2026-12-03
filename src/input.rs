@@ -269,7 +269,7 @@ fn syntax_error(session: &Session, problem: parser::Error, first_line: usize) ->
     {
         Flow::Exit(126)
     } else if let parser::Error::ArrayToken(status) = problem
-        && !session.errexit
+        && !session.exit_on_error()
     {
         if session.posix && !session.interactive {
             Flow::Exit(status)
@@ -635,7 +635,7 @@ impl ScriptState {
             }
             Err(parser::Error::Incomplete(_)) if more => Parsed::ReadMore,
             Err(e @ parser::Error::ArrayToken(status @ 1))
-                if !check && !session.posix && !session.errexit && !session.noexec =>
+                if !check && !session.posix && !session.exit_on_error() && !session.noexec =>
             {
                 syntax_error(session, e, line);
                 self.record(status);

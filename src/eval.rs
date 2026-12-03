@@ -71,6 +71,7 @@ fn run_statements<'a>(
         if !statement.condition.allows(status) {
             continue;
         }
+        session.assigned_lineno = None;
         if !session.traps.in_action() {
             session.current_command = Some(statement.location.clone());
         } else if session
@@ -131,7 +132,9 @@ fn run_statements<'a>(
         }
         match flow {
             Flow::CompoundRedirect(code) => status = code,
-            Flow::Discard(code) if session.errexit && !tested && session.tested_depth == 0 => {
+            Flow::Discard(code)
+                if session.exit_on_error() && !tested && session.tested_depth == 0 =>
+            {
                 return Flow::Exit(code);
             }
             Flow::Continue(code) => {
@@ -142,7 +145,7 @@ fn run_statements<'a>(
                             return flow;
                         }
                     }
-                    if session.errexit {
+                    if session.exit_on_error() {
                         return Flow::Exit(code);
                     }
                 }
@@ -189,7 +192,7 @@ fn timed(session: &mut Session, command: Cow<'_, Command>, status: u8, posix: bo
         if has_handler {
             flow = crate::traps::error(session, code);
         }
-        if session.errexit && matches!(flow, Flow::Continue(_)) {
+        if session.exit_on_error() && matches!(flow, Flow::Continue(_)) {
             flow = Flow::Exit(code);
         }
     }
@@ -272,6 +275,11 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
             command.as_ref(),
             Command::Group(_) | Command::Case(_) | Command::If { .. }
         );
+    let fixed_lineno = matches!(
+        command.as_ref(),
+        Command::Test(_) | Command::Arithmetic(_) | Command::ForArithmetic(_)
+    );
+    let previous_fixed = std::mem::replace(&mut session.fixed_lineno, fixed_lineno);
     let result = match command {
         Cow::Borrowed(Command::LiteralAssignment(text, end)) => {
             execute::literal_assignment(session, text, end.get(), status, tail)
@@ -349,6 +357,7 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
         }
         _ => run_command(session, command.into_owned(), status, tail),
     };
+    session.fixed_lineno = previous_fixed;
     if single {
         single_status(session, &result);
     }

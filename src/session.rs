@@ -556,6 +556,8 @@ pub struct Session {
     pub(crate) evaluating: bool,
     pub(crate) trace_depth: u32,
     pub(crate) signal_line: Option<usize>,
+    pub(crate) assigned_lineno: Option<i64>,
+    pub(crate) fixed_lineno: bool,
     pub command_string: bool,
     pub(crate) command_string_option: bool,
     pub(crate) command_string_at_end: bool,
@@ -565,6 +567,7 @@ pub struct Session {
     pub stdin_script: bool,
     pub tested_depth: u32,
     pub errexit: bool,
+    pub(crate) startup_errexit_suspended: bool,
     pub errtrace: bool,
     pub functrace: bool,
     pub nounset: bool,
@@ -1442,10 +1445,7 @@ impl Session {
         if self.live_pipeline_status(name) || self.live_dirstack(name) {
             return self.element(name, 0);
         }
-        if let Some(var) = self.variables.get(name) {
-            if var.dynamic {
-                return self.dynamic_number(name).map(|v| v.to_string());
-            }
+        if let Some(var) = self.variables.get(name).filter(|v| !v.dynamic) {
             return var
                 .elements
                 .as_ref()
@@ -1465,6 +1465,7 @@ impl Session {
             return None;
         }
         match name {
+            "_" => self.get("_"),
             "BASH_EXECUTION_STRING" if self.execution_string.is_some() => {
                 self.execution_string.as_deref().cloned()
             }
@@ -1495,9 +1496,20 @@ impl Session {
                 } else {
                     self.observe_text(
                         "EPOCHREALTIME",
-                        format!("{}.{:06}", dt.as_secs(), dt.subsec_micros()),
+                        format!(
+                            "{}{}{:06}",
+                            dt.as_secs(),
+                            self.numeric_locale().decimal,
+                            dt.subsec_micros()
+                        ),
                     )
                 })
+            }
+            "LINENO"
+                if !self.fixed_lineno
+                    && let Some(n) = self.assigned_lineno =>
+            {
+                Some(n.to_string())
             }
             "LINENO" => {
                 let n = self.line();
@@ -1793,34 +1805,32 @@ impl Session {
             let _ = self.assign_key(name, "0".into(), value.into_owned());
             return;
         }
-        if self.protected_array(name)
-            || matches!(
-                name,
-                "BASHPID" | "LINENO" | "BASH_COMMAND" | "EPOCHSECONDS" | "EPOCHREALTIME"
-            ) && !self.variables.contains_key(name)
-        {
+        if self.live_dirstack(name) || self.protected_array(name) {
             return;
         }
-        if name == "BASH_SUBSHELL" && !self.variables.contains_key(name) {
-            if let Some(number) = crate::builtins::integer_operand(&value) {
-                self.subshell_offset = number.wrapping_sub(i64::from(self.subshell_depth));
+        let special = self.variables.get(name).is_none_or(|v| v.dynamic);
+        if special {
+            match name {
+                "BASHPID" | "BASH_COMMAND" | "EPOCHSECONDS" | "EPOCHREALTIME" => return,
+                "LINENO" => {
+                    self.assigned_lineno =
+                        Some(crate::builtins::integer_operand(&value).unwrap_or(0));
+                    return;
+                }
+                "BASH_SUBSHELL" => {
+                    let depth = crate::builtins::integer_operand(&value).unwrap_or(0);
+                    self.subshell_offset = depth.wrapping_sub(i64::from(self.subshell_depth));
+                    return;
+                }
+                "BASH_ARGV0" if !self.argv0_unset => self.arg0 = value.to_string(),
+                _ => {}
             }
-            return;
         }
-        let live = dynamic::is_dynamic(name) && self.variables.get(name).is_none_or(|v| v.dynamic);
+        let live = special && (dynamic::is_dynamic(name) || name == "BASH_ARGV0");
         if let Some(upper) = self.variables.get(name).and_then(|v| v.letter_case) {
             value = Cow::Owned(self.convert_case(value.into_owned(), Some(upper)));
         }
         self.apply_variable_effects(name, &value);
-        if name == "BASH_ARGV0"
-            && !self.argv0_unset
-            && !self
-                .locals
-                .iter()
-                .any(|scope| scope.variables.contains_key(name))
-        {
-            self.arg0 = value.to_string();
-        }
         if live {
             self.set_dynamic(name, &value);
         }

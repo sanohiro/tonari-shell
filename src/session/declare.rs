@@ -814,7 +814,7 @@ impl Session {
             let new_global = !fresh_local && !var.declared && !self.variables.contains_key(name);
             var.mark_declared();
             if fresh_local {
-                var.dynamic = false;
+                var.dynamic &= flags.inherit || self.shopt.localvar_inherit;
                 var.nameref = false;
                 if var.origin != super::BindingOrigin::CommandPrefix
                     && !flags.inherit
@@ -1265,7 +1265,11 @@ impl Session {
             None => Cow::Owned(Variable {
                 declared: true,
                 readonly: Self::builtin_readonly(name),
-                dynamic: super::dynamic::is_dynamic(name) || live_table || live_dirs,
+                dynamic: super::dynamic::is_dynamic(name)
+                    || Self::listed_dynamic_text(name) && name != "COMP_WORDBREAKS"
+                    || self.protected_array(name)
+                    || live_table
+                    || live_dirs,
                 integer: super::dynamic::integer_attribute(name)
                     || matches!(name, "PPID" | "EUID" | "UID" | "BASHPID" | "HISTCMD"),
                 ..Variable::default()
@@ -1296,7 +1300,7 @@ impl Session {
             var.elements = Some(Rc::new(super::array::Elements::Associative(
                 self.table_snapshot(name),
             )));
-        } else if array && (entry.is_none() || live_dirs) {
+        } else if array && (entry.is_none() || var.dynamic) {
             let values = if listing.is_some() && self.empty_array_listing(name) {
                 Vec::new()
             } else {

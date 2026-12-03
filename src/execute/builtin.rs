@@ -317,7 +317,7 @@ pub(super) fn eval_builtin(
                 && session.tested_depth == 0
             {
                 let handled = crate::traps::error(session, code);
-                if session.errexit && matches!(handled, Flow::Continue(_)) {
+                if session.exit_on_error() && matches!(handled, Flow::Continue(_)) {
                     Flow::Exit(code)
                 } else {
                     handled
@@ -1150,7 +1150,7 @@ pub(super) fn compound_redirect_failure(session: &mut Session, status: u8, line:
                 return trap;
             }
         }
-        if session.errexit {
+        if session.exit_on_error() {
             return Flow::Exit(status);
         }
     }

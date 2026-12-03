@@ -227,7 +227,10 @@ fn apply_invocation_options(
 ) -> Result<(), u8> {
     use cli::Input;
     session.initialize_shell_level(env);
-    session.arg0 = std::mem::take(&mut invocation.arg0);
+    session.arg0 = env
+        .argv0
+        .clone()
+        .unwrap_or_else(|| std::mem::take(&mut invocation.arg0));
     session.positional =
         crate::session::Positional::Owned(std::mem::take(&mut invocation.positional).into_iter());
     session.allexport = invocation.options.allexport;
@@ -302,7 +305,10 @@ fn apply_invocation_options(
         session.execution_string = Some(std::rc::Rc::new(std::mem::take(text)));
     }
     session.command_history_expansion = invocation.options.histexpand == Some(true);
-    session.stdin_script = matches!(invocation.input, Input::Stdin);
+    session.stdin_script = invocation.stdin_flag || matches!(invocation.input, Input::Stdin);
+    if invocation.options.entered_posix {
+        session.apply_posix_mode(true);
+    }
     let inherited_posix = env.posix || env.posix_pedantic;
     if invocation.options.posix.unwrap_or(inherited_posix) && !env.posix {
         session.set_posix(true);
@@ -310,24 +316,25 @@ fn apply_invocation_options(
         session.apply_posix_mode(inherited_posix);
     }
     session.shopt.progcomp_alias = session.interactive;
-    for (enable, name) in std::mem::take(&mut invocation.options.shopts) {
-        let options = match name {
-            Some(name) => vec![if enable { "-s" } else { "-u" }.into(), name],
-            None if enable => Vec::new(),
-            None => vec!["-p".into()],
+    for request in std::mem::take(&mut invocation.options.requests) {
+        let code = match request {
+            cli::OptionRequest::ListSet(enabled) => {
+                session.set(&mut ["set".into(), if enabled { "-o" } else { "+o" }.into()].into())
+            }
+            cli::OptionRequest::Shopt(enable, name) => {
+                let options = match name {
+                    Some(name) => vec![if enable { "-s" } else { "-u" }.into(), "--".into(), name],
+                    None if enable => Vec::new(),
+                    None => vec!["-p".into()],
+                };
+                session.shopt(&options)
+            }
         };
-        if session.shopt(&options) != 0 {
+        if code != 0 {
             return Err(2);
         }
     }
     session.inherit_options(env);
-    if let Some(enabled) = invocation.options.list_options {
-        let mut args = vec!["set".into(), if enabled { "-o" } else { "+o" }.into()];
-        let status = session.set(&mut args);
-        if status != 0 {
-            return Err(status);
-        }
-    }
     Ok(())
 }
 
@@ -383,7 +390,10 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
     if session.interactive && traps::listen_for_interrupts().is_err() {
         return 1;
     }
-    let initial = match startup::initialize(session, &invocation, &env) {
+    session.startup_errexit_suspended = session.errexit;
+    let initialized = startup::initialize(session, &invocation, &env);
+    session.startup_errexit_suspended = false;
+    let initial = match initialized {
         Flow::Unwind(status)
         | Flow::NextInput(status)
         | Flow::Discard(status)
@@ -426,6 +436,7 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
         }
         Input::File(path) => match startup::open_main_script(session, &path) {
             Ok((file, resolved)) => {
+                session.arg0 = path.to_string_lossy().into_owned();
                 let path = resolved.unwrap_or(path);
                 session.push_source_path(&path);
                 session.function_names.push("main".into());
@@ -434,7 +445,9 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
             }
             Err(e) => {
                 diagnostic!("{}: {}", path.display(), builtins::os_message(&e));
-                Flow::Continue(if e.kind() == io::ErrorKind::NotFound {
+                Flow::Continue(if session.exit_on_error() {
+                    1
+                } else if e.kind() == io::ErrorKind::NotFound {
                     127
                 } else {
                     126

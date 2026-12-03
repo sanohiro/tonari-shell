@@ -508,7 +508,7 @@ impl Word {
             }
             if let Part::BadSubstitution(text) = part {
                 let message = format!("{text}: bad substitution");
-                return Err(if env.session.errexit && !env.session.interactive {
+                return Err(if env.session.exit_on_error() && !env.session.interactive {
                     crate::expansion::Error::fatal(message, 1)
                 } else {
                     crate::expansion::Error::discard(message)

@@ -546,7 +546,7 @@ impl Session {
             self.dynamic.observe_dirstack();
             return (0..=self.dir_stack.len() as i64).collect();
         }
-        if let Some(v) = self.variables.get(name) {
+        if let Some(v) = self.variables.get(name).filter(|v| !v.dynamic) {
             return v.elements.as_ref().map_or_else(
                 || (v.value.is_some()).then_some(0).into_iter().collect(),
                 |elements| elements.indices(),
@@ -585,10 +585,7 @@ impl Session {
             self.dynamic.observe_dirstack();
             return self.stack_entry(index.try_into().ok()?);
         }
-        if let Some(v) = self.variables.get(name) {
-            if v.dynamic && index == 0 {
-                return self.get(name);
-            }
+        if let Some(v) = self.variables.get(name).filter(|v| !v.dynamic) {
             return match v.elements.as_ref() {
                 Some(a) => a.get(&index).map(str::to_owned),
                 None if index == 0 => v.value.clone(),
@@ -648,7 +645,7 @@ impl Session {
             && self
                 .variables
                 .get(name)
-                .is_some_and(|v| !v.nameref && v.elements.is_some())
+                .is_some_and(|v| !v.nameref && !v.dynamic && v.elements.is_some())
     }
 
     pub fn array_names(&self) -> Vec<String> {
@@ -832,7 +829,11 @@ impl Session {
         let elements = if self.live_table(name) {
             snapshot = Elements::Associative(self.table_snapshot(name));
             &snapshot
-        } else if let Some(elements) = self.variables.get(name).and_then(|v| v.elements.as_deref())
+        } else if let Some(elements) = self
+            .variables
+            .get(name)
+            .filter(|v| !v.dynamic)
+            .and_then(|v| v.elements.as_deref())
         {
             elements
         } else {

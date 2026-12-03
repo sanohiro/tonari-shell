@@ -361,8 +361,15 @@ impl Session {
         }
     }
 
+    pub(crate) fn exit_on_error(&self) -> bool {
+        self.errexit && !self.startup_errexit_suspended
+    }
+
     pub(super) fn option_changed(&mut self, name: &str, enabled: bool) {
         use crate::editor::bindings::Keymap;
+        if name == "errexit" {
+            self.startup_errexit_suspended = false;
+        }
         if name == "noexec" && self.interactive {
             self.noexec = false;
         }

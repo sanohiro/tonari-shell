@@ -242,18 +242,6 @@ impl Session {
         if name == "HISTSIZE" {
             self.history_capacity = Some(usize::MAX);
         }
-        if name == "COMP_WORDBREAKS" {
-            self.word_breaks_unset = true;
-        }
-        if name == "GROUPS" {
-            self.groups_unset = true;
-        }
-        if name == "BASH_ARGV0" {
-            self.argv0_unset = true;
-        }
-        if name == "FUNCNAME" {
-            self.funcname_unset = true;
-        }
         if name == "OPTIND" {
             self.opt_offset = 0;
         }
@@ -264,6 +252,20 @@ impl Session {
             .locals
             .iter()
             .rposition(|scope| scope.variables.contains_key(name));
+        if scope_index.is_none() {
+            if name == "COMP_WORDBREAKS" {
+                self.word_breaks_unset = true;
+            }
+            if name == "GROUPS" {
+                self.groups_unset = true;
+            }
+            if name == "BASH_ARGV0" {
+                self.argv0_unset = true;
+            }
+            if name == "FUNCNAME" {
+                self.funcname_unset = true;
+            }
+        }
         let current = self.variables.get(name);
         if let Some(index) = scope_index
             && (current.is_some_and(|v| v.origin == super::BindingOrigin::CommandPrefix)
