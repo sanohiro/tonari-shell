@@ -606,7 +606,7 @@ compgen -W 'a{1,2} b{3..4} "c{5,6}"'
                "printf '%(%05Y|%_8Y)T' -62198755200")
         zone = "+0000900|   +0900" if tonari else "0000000+00000900|       +     900"
         assert shell_run(shell, home, utc).stdout == (
-            f"00%s|         %13|000-3|{zone}|%:z\n"
+            f"00%s|         %13|{'-0003' if tonari else '000-3'}|{zone}|%:z\n"
             "-0001|      -1")
     result = shell_run(shell, home, "TIMEFORMAT='%6R'; time :")
     assert len(result.stderr.strip().rsplit(".", 1)[-1]) == 6, result

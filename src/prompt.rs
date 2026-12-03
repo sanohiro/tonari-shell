@@ -114,9 +114,8 @@ fn escape(session: &Session, c: char, chars: &mut std::str::Chars, output: &mut 
                 '@' => "%I:%M %p",
                 'A' => "%H:%M",
                 _ => {
-                    if let Some(rest) = chars.as_str().strip_prefix('{')
-                        && let Some((fmt, tail)) = rest.split_once('}')
-                    {
+                    if let Some(rest) = chars.as_str().strip_prefix('{') {
+                        let (fmt, tail) = rest.split_once('}').unwrap_or((rest, ""));
                         *chars = tail.chars();
                         if fmt.is_empty() { "%X" } else { fmt }
                     } else {

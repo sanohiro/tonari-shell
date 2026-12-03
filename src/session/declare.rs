@@ -914,7 +914,16 @@ impl Session {
                     Some(original) => original,
                     None => self.variables.remove(name),
                 };
+                let locale = Self::time_locale_variable(name).then(|| {
+                    bindings
+                        .time_locale
+                        .clone()
+                        .unwrap_or_else(|| Rc::from(self.time_locale().as_ref()))
+                });
                 let scope = &mut self.locals[scope_index.unwrap()];
+                if scope.time_locale.is_none() {
+                    scope.time_locale = locale;
+                }
                 if name == "IFS" {
                     scope.prefix_ifs = bindings
                         .prefix_ifs

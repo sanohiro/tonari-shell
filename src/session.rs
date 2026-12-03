@@ -488,6 +488,7 @@ pub struct Session {
     inherited_path: std::cell::OnceCell<OsString>,
     inherited_scalars: std::cell::OnceCell<Box<[std::cell::OnceCell<Option<String>>; 12]>>,
     inherited_characters: std::cell::OnceCell<CharacterLocale>,
+    effective_time_locale: Option<Rc<str>>,
     inherited_funcnest: std::cell::OnceCell<u32>,
     pub(crate) prefix_ifs: Option<Rc<str>>,
     dynamic: dynamic::Dynamic,
@@ -613,6 +614,7 @@ pub(crate) struct SubstitutionPath {
 
 #[derive(Clone, Default)]
 pub struct Bindings {
+    time_locale: Option<Rc<str>>,
     variables: HashMap<String, Option<Variable>>,
     prefix_ifs: Option<Rc<str>>,
     opt_offset: Option<usize>,
@@ -709,6 +711,41 @@ impl Session {
         ["LC_ALL", category, "LANG"]
             .into_iter()
             .find_map(|key| self.scalar_setting(key).filter(|s| !s.is_empty()))
+    }
+
+    fn time_locale_variable(name: &str) -> bool {
+        matches!(name, "LANG" | "LC_ALL" | "LC_TIME")
+    }
+
+    pub(crate) fn time_locale(&self) -> Cow<'_, str> {
+        self.effective_time_locale
+            .as_deref()
+            .map(Cow::Borrowed)
+            .or_else(|| self.locale_category("LC_TIME"))
+            .unwrap_or("C".into())
+    }
+
+    fn refresh_time_locale(&mut self) {
+        let selected = self.locale_category("LC_TIME").unwrap_or("C".into());
+        if self.effective_time_locale.as_deref() == Some(selected.as_ref()) {
+            return;
+        }
+        if crate::shell_time::valid_locale(&selected) {
+            self.effective_time_locale = Some(Rc::from(selected.as_ref()));
+        } else {
+            diagnostic!("warning: setlocale: LC_TIME: cannot change locale ({selected})");
+            if self.effective_time_locale.is_none() {
+                let inherited = ["LC_ALL", "LC_TIME", "LANG"]
+                    .into_iter()
+                    .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty()));
+                self.effective_time_locale = Some(Rc::from(
+                    inherited
+                        .as_deref()
+                        .filter(|n| crate::shell_time::valid_locale(n))
+                        .unwrap_or("C"),
+                ));
+            }
+        }
     }
 
     pub(crate) fn numeric_locale(&self) -> tonari_time_locales::numeric::Numeric {
@@ -1563,7 +1600,8 @@ impl Session {
                 | "OPTIND"
                 | "PATH"
                 | "PIPESTATUS"
-        ) && BindingSetting::named(name).is_none()
+        ) && !Self::time_locale_variable(name)
+            && BindingSetting::named(name).is_none()
     }
 
     pub(crate) fn plain_prefix_operand(name: &str) -> bool {
@@ -1669,6 +1707,9 @@ impl Session {
     }
 
     fn refresh_binding_setting(&mut self, name: &str) {
+        if Self::time_locale_variable(name) {
+            self.refresh_time_locale();
+        }
         if name == "IFS" {
             self.prefix_ifs = None;
         }
@@ -2128,6 +2169,7 @@ impl Session {
             if name == "BASH_ARGV0" && !self.argv0_unset {
                 self.arg0.clone_from(&value);
             }
+            let time_locale = Self::time_locale_variable(&name);
             let var = self.variables.entry(name).or_default();
             var.exported = true;
             var.mark_assigned();
@@ -2139,6 +2181,9 @@ impl Session {
                 var.array_assigned = true;
             } else {
                 *var.scalar_mut() = Some(value);
+            }
+            if time_locale {
+                self.refresh_time_locale();
             }
         }
     }
@@ -2185,6 +2230,9 @@ impl Session {
             if let Some(setting) = BindingSetting::named(name) {
                 setting.apply(self, Some(value), false);
             }
+            if Self::time_locale_variable(name) && saved.time_locale.is_none() {
+                saved.time_locale = Some(Rc::from(self.time_locale().as_ref()));
+            }
             let original = self.variables.insert(
                 name.clone(),
                 Variable {
@@ -2196,6 +2244,9 @@ impl Session {
                 },
             );
             saved.variables.entry(name.clone()).or_insert(original);
+            if Self::time_locale_variable(name) {
+                self.refresh_time_locale();
+            }
         }
         saved
     }
@@ -2350,6 +2401,12 @@ impl Session {
             self.restore_binding(name, original);
         }
         // Both spellings of IGNOREEOF can leave scope together.
+        if changed.iter().any(|name| Self::time_locale_variable(name)) {
+            if let Some(saved) = bindings.time_locale {
+                self.effective_time_locale = Some(saved);
+            }
+            self.refresh_time_locale();
+        }
         changed.sort_unstable();
         for name in changed {
             if let Some(setting) = BindingSetting::named(&name) {
