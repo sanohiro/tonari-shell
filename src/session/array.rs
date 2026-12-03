@@ -1197,15 +1197,36 @@ impl Session {
         lhs: Option<&str>,
         expression: &str,
     ) -> Result<String, &'static str> {
-        let mut map = Rc::unwrap_or_clone(var.elements.take().unwrap());
-        let visible = !global || !self.locals.iter().any(|s| s.variables.contains_key(name));
-        let mut number = |s: &str| {
-            self.initializer_number(name, var, &mut map, visible, s, crate::arithmetic::run)
-        };
-        let result = lhs.map(&mut number).transpose().and_then(|lhs| {
-            number(expression).map(|rhs| lhs.unwrap_or(0).wrapping_add(rhs).to_string())
-        });
-        var.elements = Some(Rc::new(map));
+        if global
+            && self
+                .locals
+                .iter()
+                .any(|scope| scope.variables.contains_key(name))
+        {
+            return self.integer_value(lhs, expression, lhs.is_some());
+        }
+        // The evaluator reads the declaration's attributes and can write other
+        // elements. Release a duplicate reference from the previous live binding
+        // so a scalar RHS or a sibling write need not clone the whole array.
+        let mut active = var.clone();
+        active.elements = var.elements.take();
+        let mut previous = self.variables.insert(name.to_owned(), active);
+        let shared = previous
+            .as_ref()
+            .and_then(|v| v.elements.as_ref())
+            .zip(self.variables.get(name).and_then(|v| v.elements.as_ref()))
+            .is_some_and(|(a, b)| Rc::ptr_eq(a, b));
+        if shared && let Some(previous) = &mut previous {
+            previous.elements.take();
+        }
+        let result = self.integer_value(lhs, expression, lhs.is_some());
+        var.elements = self.variables.remove(name).and_then(|v| v.elements);
+        if let Some(mut previous) = previous {
+            if shared {
+                previous.elements = var.elements.clone();
+            }
+            self.variables.insert(name.into(), previous);
+        }
         result
     }
 
