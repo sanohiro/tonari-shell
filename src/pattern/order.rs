@@ -150,7 +150,7 @@ fn sort_large(
     workers: usize,
 ) {
     if workers <= 1 || indices.len() < PARALLEL_SORT_MIN {
-        indices.sort_unstable_by(compare);
+        indices.sort_by(compare);
         return;
     }
     let (left, right) = indices.split_at_mut(indices.len() / 2);
@@ -276,7 +276,9 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
         }
     }
     sort_bytes(paths, indices);
-    indices.sort_by(compare);
+    if !indices.is_sorted_by(|a, b| compare(a, b).is_le()) {
+        indices.sort_by(compare);
+    }
     true
 }
 
