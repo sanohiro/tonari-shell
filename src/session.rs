@@ -116,6 +116,7 @@ enum BindingSetting {
     IgnoreEof,
     Posix,
     Compatibility,
+    TraceFd,
 }
 
 #[derive(Clone)]
@@ -130,6 +131,7 @@ impl BindingSetting {
             "IGNOREEOF" | "ignoreeof" => Some(Self::IgnoreEof),
             "POSIXLY_CORRECT" => Some(Self::Posix),
             "BASH_COMPAT" => Some(Self::Compatibility),
+            "BASH_XTRACEFD" => Some(Self::TraceFd),
             _ => None,
         }
     }
@@ -177,6 +179,7 @@ impl BindingSetting {
             Self::IgnoreEof => session.set_eof_variable(value),
             Self::Posix => session.apply_posix_mode(value.is_some()),
             Self::Compatibility => session.apply_compat(value.unwrap_or("")),
+            Self::TraceFd => session.set_trace_fd(value.unwrap_or("")),
         }
     }
 }
@@ -187,6 +190,8 @@ struct Variable {
     // immutable until exec or entry into a new shell session.
     inherited: std::cell::OnceCell<bool>,
     dynamic: bool,
+    // Bash keeps an inherited assignment callback on an unset local.
+    revive_dynamic: bool,
     origin: BindingOrigin,
     letter_case: Option<LetterCase>,
     nameref: bool,
@@ -513,6 +518,7 @@ pub struct Session {
     funcname_unset: bool,
     argv0_unset: bool,
     word_breaks_unset: bool,
+    word_breaks: Option<String>,
     has_namerefs: bool,
     referenced_globignore: Option<Box<ReferencedGlobIgnore>>,
     reference_depth: std::cell::Cell<u8>,
@@ -534,6 +540,7 @@ pub struct Session {
     pub ignoreeof: bool,
     pub ignoreeof_limit: usize,
     pub xtrace: bool,
+    pub(crate) trace_fd: Option<std::os::fd::RawFd>,
     pub onecmd: bool,
     pub subshell_depth: u32,
     // The user-visible counter can be assigned without changing job control or exec decisions.
@@ -1388,6 +1395,10 @@ impl Session {
             && !self.expanding_prefix(name)
     }
 
+    pub(crate) fn mask_imported(&mut self, name: &str) {
+        self.variables.insert(name.into(), Variable::default());
+    }
+
     pub fn get(&self, name: &str) -> Option<String> {
         if name == "_" && !self.expanding_prefix(name) {
             return self
@@ -1465,7 +1476,7 @@ impl Session {
             return None;
         }
         match name {
-            "_" => self.get("_"),
+            "_" if !self.expanding_prefix("_") => self.get("_"),
             "BASH_EXECUTION_STRING" if self.execution_string.is_some() => {
                 self.execution_string.as_deref().cloned()
             }
@@ -1474,7 +1485,9 @@ impl Session {
             }
             "COMP_WORDBREAKS" => Some(self.observe_text(
                 "COMP_WORDBREAKS",
-                crate::complete::default_word_breaks(self.shopt.hostcomplete).into(),
+                self.word_breaks.clone().unwrap_or_else(|| {
+                    crate::complete::default_word_breaks(self.shopt.hostcomplete).into()
+                }),
             )),
             "BASHPID" => {
                 let pid = std::process::id();
@@ -1513,7 +1526,7 @@ impl Session {
             }
             "LINENO" => {
                 let n = self.line();
-                self.dynamic.lineno.set(Some(n));
+                self.dynamic.lineno.set(Some(n as i64));
                 Some(n.to_string())
             }
             "BASH_COMMAND" => self
@@ -1736,13 +1749,26 @@ impl Session {
             "IFS" => self.prefix_ifs = None,
             "HISTSIZE" | "HISTFILESIZE" => self.apply_history_limit(name, value),
             "OPTIND" => self.opt_offset = 0,
-            "BASH_XTRACEFD"
-                if !value.is_empty() && crate::execute::trace_descriptor(value).is_none() =>
-            {
-                diagnostic!("BASH_XTRACEFD: {value}: invalid value for trace file descriptor");
-            }
             "PATH" => self.hashes.clear(),
             _ => {}
+        }
+    }
+
+    pub(crate) fn set_trace_fd(&mut self, value: &str) {
+        let next = if value.is_empty() {
+            None
+        } else if let Some(fd) = crate::execute::trace_descriptor(value) {
+            Some(fd)
+        } else {
+            diagnostic!("BASH_XTRACEFD: {value}: invalid value for trace file descriptor");
+            return;
+        };
+        if self.trace_fd != next
+            && let Some(previous) = std::mem::replace(&mut self.trace_fd, next)
+            && !crate::execute::fd::is_private(previous)
+        {
+            // Bash transfers ownership of an explicitly selected descriptor.
+            unsafe { libc::close(previous) };
         }
     }
 
@@ -1777,6 +1803,31 @@ impl Session {
         }
     }
 
+    // A declaration initializer and a later assignment use the same live setter.
+    fn assign_special_scalar(&mut self, name: &str, value: &str) -> bool {
+        match name {
+            "BASHPID" | "BASH_COMMAND" | "EPOCHSECONDS" | "EPOCHREALTIME" => return true,
+            "LINENO" => {
+                let n = crate::builtins::integer_operand(value).unwrap_or(0);
+                self.assigned_lineno = Some(n);
+                self.dynamic.lineno.set(Some(n));
+                return true;
+            }
+            "BASH_SUBSHELL" => {
+                let depth = crate::builtins::integer_operand(value).unwrap_or(0);
+                self.subshell_offset = depth.wrapping_sub(i64::from(self.subshell_depth));
+                return true;
+            }
+            "BASH_ARGV0" if !self.argv0_unset => self.arg0 = value.to_owned(),
+            "COMP_WORDBREAKS" if !self.word_breaks_unset => {
+                self.word_breaks = Some(value.to_owned())
+            }
+            _ if dynamic::is_dynamic(name) => self.set_dynamic(name, value),
+            _ => {}
+        }
+        false
+    }
+
     pub(crate) fn assign_value(&mut self, name: &str, mut value: Cow<'_, str>) {
         match self.reference_name(name) {
             Ok(Cow::Owned(_)) => {
@@ -1808,32 +1859,22 @@ impl Session {
         if self.live_dirstack(name) || self.protected_array(name) {
             return;
         }
-        let special = self.variables.get(name).is_none_or(|v| v.dynamic);
-        if special {
-            match name {
-                "BASHPID" | "BASH_COMMAND" | "EPOCHSECONDS" | "EPOCHREALTIME" => return,
-                "LINENO" => {
-                    self.assigned_lineno =
-                        Some(crate::builtins::integer_operand(&value).unwrap_or(0));
-                    return;
-                }
-                "BASH_SUBSHELL" => {
-                    let depth = crate::builtins::integer_operand(&value).unwrap_or(0);
-                    self.subshell_offset = depth.wrapping_sub(i64::from(self.subshell_depth));
-                    return;
-                }
-                "BASH_ARGV0" if !self.argv0_unset => self.arg0 = value.to_string(),
-                _ => {}
-            }
+        if let Some(var) = self.variables.value_mut(name, false)
+            && std::mem::take(&mut var.revive_dynamic)
+        {
+            var.dynamic = true;
+            var.mark_assigned();
         }
-        let live = special && (dynamic::is_dynamic(name) || name == "BASH_ARGV0");
+        let special = self.variables.get(name).is_none_or(|v| v.dynamic);
+        if special && self.assign_special_scalar(name, &value) {
+            return;
+        }
+        let live = special
+            && (dynamic::is_dynamic(name) || matches!(name, "BASH_ARGV0" | "COMP_WORDBREAKS"));
         if let Some(upper) = self.variables.get(name).and_then(|v| v.letter_case) {
             value = Cow::Owned(self.convert_case(value.into_owned(), Some(upper)));
         }
         self.apply_variable_effects(name, &value);
-        if live {
-            self.set_dynamic(name, &value);
-        }
         if let Some(var) = self.variables.value_mut(name, self.allexport) {
             if let Some(elements) = var.elements.as_mut().map(Rc::make_mut) {
                 elements.insert(0, value.into_owned());
@@ -1979,7 +2020,7 @@ impl Session {
     pub(crate) fn completion_breaks(&self) -> Cow<'_, str> {
         let default = crate::complete::default_word_breaks(self.shopt.hostcomplete);
         if self.word_breaks_unset || !self.variables.contains_key("COMP_WORDBREAKS") {
-            return Cow::Borrowed(default);
+            return Cow::Borrowed(self.word_breaks.as_deref().unwrap_or(default));
         }
         if let Some(value) = self.stored_scalar("COMP_WORDBREAKS") {
             return Cow::Borrowed(value);
@@ -2523,6 +2564,9 @@ impl Session {
                 let value = match name {
                     "BASHOPTS" | "SHELLOPTS" => {
                         Some(Cow::Owned(self.option_list(name == "SHELLOPTS")))
+                    }
+                    "BASHPID" | "BASH_ARGV0" | "BASH_SUBSHELL" | "LINENO" if var.dynamic => {
+                        self.inherited_value(name).map(Cow::Owned)
                     }
                     _ => var.value.as_deref().map(Cow::Borrowed),
                 };

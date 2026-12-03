@@ -309,6 +309,9 @@ fn apply_invocation_options(
     if invocation.options.entered_posix {
         session.apply_posix_mode(true);
     }
+    if let Some(comments) = invocation.options.interactive_comments {
+        session.shopt.interactive_comments = comments;
+    }
     let inherited_posix = env.posix || env.posix_pedantic;
     if invocation.options.posix.unwrap_or(inherited_posix) && !env.posix {
         session.set_posix(true);
@@ -321,18 +324,16 @@ fn apply_invocation_options(
             cli::OptionRequest::ListSet(enabled) => {
                 session.set(&mut ["set".into(), if enabled { "-o" } else { "+o" }.into()].into())
             }
-            cli::OptionRequest::Shopt(enable, name) => {
-                let options = match name {
-                    Some(name) => vec![if enable { "-s" } else { "-u" }.into(), "--".into(), name],
-                    None if enable => Vec::new(),
-                    None => vec!["-p".into()],
-                };
-                session.shopt(&options)
-            }
+            cli::OptionRequest::Shopt(enable, Some(name)) => session.startup_shopt(&name, enable),
+            cli::OptionRequest::Shopt(true, None) => session.shopt(&[]),
+            cli::OptionRequest::Shopt(false, None) => session.shopt(&["-p".into()]),
         };
         if code != 0 {
             return Err(2);
         }
+    }
+    if env.posix {
+        session.apply_posix_mode(true);
     }
     session.inherit_options(env);
     Ok(())

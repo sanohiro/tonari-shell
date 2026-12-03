@@ -51,6 +51,124 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_invocation_argv_stdin_flag_and_option_terminator(self):
+        src = 'case $- in *s*) printf "s ";; esac; printf "[%s]" "$0" "$@"'
+        for sh in self.shells_for(5):
+            for options, code, data, expected in [
+                (["-sc", src, "--", "", "a b"], 0, b"", b"s [--][][a b]"),
+                (["+s", "--", "x", ""], 0, b'printf "[%s]" "$@"', b"[x][]"),
+                (["-c", "+", src, "zero"], 0, b"", b"[zero]"),
+                (["-O", "-q", "-c", "echo bad"], 2, b"", b""),
+                (["--help", "--rcfile"], 2, b"", b""),
+            ]:
+                with self.subTest(sh=sh, options=options):
+                    p = subprocess.run([sh, *options], input=data, env=self.env, cwd=self.cwd,
+                                       capture_output=True, timeout=5)
+                    self.assertEqual((p.returncode, p.stdout), (code, expected))
+            p = subprocess.run([sh, "-oo"], input=b"", env=self.env, cwd=self.cwd,
+                               capture_output=True, timeout=5)
+            self.assertEqual((p.returncode, p.stdout.count(b"allexport")), (0, 2))
+
+    def test_invocation_option_order_with_inherited_posix(self):
+        query = 'shopt -q inherit_errexit; a=$?; shopt -q interactive_comments; echo "$a/$?"'
+        for sh in self.shells_for(5):
+            for args, extra, value in [
+                (["--posix", "+o", "interactive-comments"], {}, b"0/0\n"),
+                (["-o", "posix", "+O", "inherit_errexit"], {"SHELLOPTS": "posix"}, b"1/0\n"),
+                (["+O", "inherit_errexit", "-o", "posix"], {"POSIXLY_CORRECT": "1"}, b"0/0\n"),
+            ]:
+                with self.subTest(sh=sh, args=args, env=extra):
+                    p = subprocess.run([sh, *args, "-c", query], env={**self.env, **extra},
+                                       cwd=self.cwd, capture_output=True, timeout=5)
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), (0, value, b""))
+
+    def test_startup_prompts_argv0_and_script_handoff(self):
+        startup = self.cwd / "envfile"
+        startup.write_text('printf "env=<%s>/%s/%s\\n" "$0" "${PS1-unset}" "${PS2-unset}"\n'
+                           'BASH_ARGV0=renamed; set -- edited\n')
+        body = 'printf "main=<%s>/%s/%s\\n" "$0" "$BASH_ARGV0" "$1"'
+        (self.cwd / "script").write_text(body)
+        env = dict(self.env, BASH_ENV=str(startup), BASH_ARGV0="inherited", PS1="prompt", PS2="more")
+        for sh in self.shells_for(5):
+            for args, before, after in [
+                (["-c", body], "inherited", "renamed"),
+                (["-c", body, "explicit", "arg"], "explicit", "renamed"),
+                (["./script", "arg"], "./script", "./script"),
+            ]:
+                p = subprocess.run([sh, *args], cwd=self.cwd, env=env, capture_output=True, timeout=5)
+                expected = f"env=<{before}>/unset/unset\nmain=<{after}>/{after}/edited\n".encode()
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))
+
+    def test_startup_errexit_visibility_and_explicit_reenable(self):
+        path = self.cwd / "envfile"
+        for startup, code, expected in [
+            ('case $- in *e*) echo enabled;; esac; false; echo sourced', 1, b"enabled\nsourced\nmain\n"),
+            ("set -e; false; echo bad", 1, b""),
+            ("set +e; set -e; false; echo bad", 1, b""),
+            ("set +e", 0, b"main\nsurvived\n"),
+        ]:
+            path.write_text(startup)
+            shells = (TONARI,) if startup == "set +e" else self.shells_for(5)
+            for sh in shells:
+                p = subprocess.run([sh, "-e", "-c", "echo main; false; echo survived"],
+                                   env=dict(self.env, BASH_ENV=str(path)), cwd=self.cwd,
+                                   capture_output=True, timeout=5)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (code, expected, b""))
+
+    def test_declared_dynamic_scalar_child_and_export(self):
+        self.compare("""export BASHPID BASH_SUBSHELL
+p=$BASHPID; ( [[ $p != "$BASHPID" ]] && echo pid; echo "$BASH_SUBSHELL"; (echo "$BASH_SUBSHELL") )
+declare BASH_SUBSHELL=12
+echo "$BASH_SUBSHELL"; (echo "$BASH_SUBSHELL"); printenv BASH_SUBSHELL
+export LINENO
+printenv LINENO""", 0, b"pid\n1\n2\n12\n13\n12\n6\n", minimum=5)
+
+    def test_dynamic_scalar_to_array_detaches_callbacks(self):
+        self.compare("""declare -a BASH_ARGV0; BASH_ARGV0[2]=two
+echo "${BASH_ARGV0[2]}:${!BASH_ARGV0[*]}"
+BASH_SUBSHELL=7; export BASH_SUBSHELL; BASH_SUBSHELL[2]=9; (echo "${BASH_SUBSHELL[*]}")
+declare -A EPOCHSECONDS; EPOCHSECONDS[k]=ok; echo "${EPOCHSECONDS[k]}" """,
+                     0, b"two:0 2\n7 9\nok\n", minimum=5)
+
+    def test_inherited_local_preserves_builtin_setter(self):
+        src = """f(){ local -I BASH_ARGV0=new; unset BASH_ARGV0; echo "${BASH_ARGV0-unset}"; BASH_ARGV0=again; }
+f; echo "$0/$BASH_ARGV0"
+g(){ local -I COMP_WORDBREAKS=word; local -I RANDOM; RANDOM=123; echo "$RANDOM/$RANDOM"; }
+g; echo "$COMP_WORDBREAKS"
+h(){ local COMP_WORDBREAKS=private; }; h; echo "$COMP_WORDBREAKS" """
+        for sh in (self.shells_for(5) if bash_version() >= (5, 2) else (TONARI,)):
+            p = self.command(sh, src, "MAIN")
+            self.assertEqual((p.returncode, p.stdout, p.stderr),
+                             (0, b"unset\nagain/again\n2850/18229\nword\nword\n", b""))
+
+    def test_exported_stack_arrays_join_and_count_current_frame(self):
+        self.compare("""export FUNCNAME BASH_LINENO
+f(){ echo "${FUNCNAME[*]}:${#FUNCNAME[@]}"; echo "${BASH_LINENO[*]}"; }
+g(){ f; }
+g""", 0, b"f g:2\n3 4\n", minimum=5)
+
+    def test_lineno_assignment_observed_in_word_and_bulk_listing(self):
+        self.compare("""echo "$((LINENO=80))/$LINENO"
+set >listing; sed -n '/^LINENO=/p' listing
+((LINENO=40, saved=LINENO)); echo "$saved/$LINENO" """, 0, b"80/80\nLINENO=80\n3/3\n", minimum=5)
+
+    def test_declared_pipestatus_observes_next_pipeline(self):
+        for declaration in ["export", "declare", "readonly"]:
+            p = self.command(TONARI, declaration + ' PIPESTATUS; (exit 7) | (exit 8); echo "${PIPESTATUS[*]}"')
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"7 8\n", b""))
+
+    def test_trace_descriptor_replacement_invalid_assignment_and_unset(self):
+        p = self.command(TONARI, """exec 9>first 8>second
+BASH_XTRACEFD=9; BASH_XTRACEFD=8; BASH_XTRACEFD=99999
+set -x; : marker; set +x
+{ : >&9; } 2>/dev/null; echo "$?"
+unset BASH_XTRACEFD; { : >&8; } 2>/dev/null; echo "$?" """)
+        self.assertEqual((p.returncode, p.stdout), (0, b"1\n1\n"))
+        self.assertIn(b"invalid", p.stderr)
+        self.assertNotIn(b"marker", p.stderr)
+        self.assertEqual((self.cwd / "first").read_bytes(), b"")
+        self.assertIn(b": marker", (self.cwd / "second").read_bytes())
+
     def test_compat_arithmetic_associative_key_passes(self):
         script = r"""declare -A a; ptr=0; k='$ptr'; BASH_COMPAT=5.1
 (( ++a['$ptr'] )); (( ++a[$k] )); printf '%s:%s\n' "${a[0]}" "${a['$ptr']-}"

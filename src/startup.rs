@@ -92,8 +92,9 @@ impl Environment {
                         settings.argv0 = utf8().map(str::to_owned)
                     }
                     b"PS1" | b"PS2" if !invocation.interactive => {
-                        session.unset_variable(if key == b"PS1" { "PS1" } else { "PS2" });
+                        session.mask_imported(if key == b"PS1" { "PS1" } else { "PS2" });
                     }
+                    b"BASH_XTRACEFD" => session.set_trace_fd(utf8().unwrap_or("")),
                     b"BASH_EXECUTION_STRING" => settings.execution_string = true,
                     b"IGNOREEOF" => settings.ignore_eof = Some(utf8().unwrap_or("").into()),
                     b"ignoreeof" => lower_eof = Some(utf8().unwrap_or("").into()),

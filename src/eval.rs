@@ -539,7 +539,7 @@ fn assign_loop_item(s: &mut Session, name: &str, value: &str, select: bool) -> R
         diagnostic!("{name}: {error}");
         return Err(
             if (error == crate::session::READONLY && s.posix && !s.interactive)
-                || s.errexit && s.tested_depth == 0
+                || s.exit_on_error() && s.tested_depth == 0
             {
                 Flow::Exit(1)
             } else {

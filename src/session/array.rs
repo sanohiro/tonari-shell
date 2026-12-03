@@ -326,6 +326,9 @@ impl Elements {
 
 impl Variable {
     pub(super) fn make_array(&mut self) -> &mut Elements {
+        if self.elements.is_none() {
+            self.dynamic = false;
+        }
         let initial = self.scalar_mut().take();
         self.array_assigned |= initial.is_some();
         Rc::make_mut(
@@ -722,7 +725,11 @@ impl Session {
         if self.live_pipeline_status(name) {
             return None;
         }
-        match self.variables.get(name)?.elements.as_deref()? {
+        let var = self.variables.get(name)?;
+        if var.dynamic && self.protected_array(name) {
+            return Some(self.implicit_indices_len(name));
+        }
+        match var.elements.as_deref()? {
             Elements::Dense(values) => Some(values.len()),
             Elements::Sparse(values) => Some(values.len()),
             Elements::Records(records) => Some(records.ends.len()),
@@ -808,7 +815,11 @@ impl Session {
         if self.live_pipeline_status(&name) || self.live_table(&name) {
             return None;
         }
-        let elements = self.variables.get(name.as_ref())?.elements.as_deref()?;
+        let var = self
+            .variables
+            .get(name.as_ref())
+            .filter(|var| !var.dynamic)?;
+        let elements = var.elements.as_deref()?;
         Some(elements.join(&separator()))
     }
 

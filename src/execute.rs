@@ -983,8 +983,8 @@ fn trace_prefix(session: &mut Session, status: u8) -> String {
 #[inline(never)]
 fn write_trace(session: &Session, mut data: &[u8]) {
     let fd = session
-        .scalar_setting("BASH_XTRACEFD")
-        .and_then(|v| trace_descriptor(&v))
+        .trace_fd
+        .filter(|&fd| !fd::is_private(fd))
         .unwrap_or(2);
     while !data.is_empty() {
         let n = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };

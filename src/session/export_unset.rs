@@ -255,6 +255,7 @@ impl Session {
         if scope_index.is_none() {
             if name == "COMP_WORDBREAKS" {
                 self.word_breaks_unset = true;
+                self.word_breaks = None;
             }
             if name == "GROUPS" {
                 self.groups_unset = true;
@@ -294,6 +295,7 @@ impl Session {
         let exported = declared
             && current
                 .is_some_and(|v| v.exported && v.origin == super::BindingOrigin::LocalFromPrefix);
+        let revive_dynamic = declared && current.is_some_and(|v| v.dynamic || v.revive_dynamic);
         // A global needs an empty binding only to mask an inherited or
         // synthesized value. Local declarations still shadow their callers.
         if declared
@@ -307,6 +309,7 @@ impl Session {
                 name.into(),
                 Variable {
                     declared,
+                    revive_dynamic,
                     exported,
                     ..Variable::default()
                 },

@@ -108,7 +108,7 @@ pub(crate) fn current_substitution(
         session.remember_literal_argument(&words);
         if code != 0
             && session.shopt.inherit_errexit
-            && session.errexit
+            && session.exit_on_error()
             && session.tested_depth == 0
         {
             return Err(crate::expansion::Error::control(Flow::Exit(code)));

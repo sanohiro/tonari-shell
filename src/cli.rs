@@ -42,6 +42,7 @@ pub struct StartupOptions {
     pub nolog: bool,
     pub requests: Vec<OptionRequest>,
     pub entered_posix: bool,
+    pub interactive_comments: Option<bool>,
     pub posix: Option<bool>,
 }
 
@@ -65,15 +66,15 @@ impl StartupOptions {
             "braceexpand" => self.braceexpand = enabled,
             "posix" => {
                 self.entered_posix |= enabled;
+                if enabled {
+                    self.interactive_comments = Some(true);
+                }
                 self.posix = Some(enabled);
             }
             "physical" => self.physical = enabled,
             "nolog" => self.nolog = enabled,
             "keyword" => self.keyword = enabled,
-            "interactive-comments" => self.requests.push(OptionRequest::Shopt(
-                enabled,
-                Some("interactive_comments".into()),
-            )),
+            "interactive-comments" => self.interactive_comments = Some(enabled),
             "pipefail" => self.pipefail = enabled,
             "errexit" => self.errexit = enabled,
             "verbose" => self.verbose = enabled,

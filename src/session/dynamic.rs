@@ -26,7 +26,7 @@ pub(super) struct Dynamic {
     pub(super) seconds_read: Cell<bool>,
     random: Cell<Random>,
     listed: [Cell<Option<i64>>; 5],
-    pub(super) lineno: Cell<Option<usize>>,
+    pub(super) lineno: Cell<Option<i64>>,
     pub(super) pid: Cell<Option<u32>>,
     pub(super) depth: Cell<Option<i64>>,
     text: std::cell::RefCell<Vec<(&'static str, String)>>,

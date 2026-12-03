@@ -501,6 +501,9 @@ impl Session {
         ] {
             if let Some(list) = list {
                 for name in list.split(':') {
+                    if set && name == "posix" && self.posix {
+                        continue;
+                    }
                     if !set
                         && let Some(level) =
                             Self::find_option(name, false).and_then(|entry| entry.compat)
@@ -523,6 +526,49 @@ impl Session {
 
     pub(super) fn option_value(&mut self, name: &str, set: bool) -> Option<&mut bool> {
         Self::find_option(name, set).and_then(|entry| entry.write.map(|write| write(self)))
+    }
+
+    pub(crate) fn startup_shopt(&mut self, name: &str, enable: bool) -> u8 {
+        let Some(entry) = Self::find_option(name, false) else {
+            diagnostic!("shopt: {name}: unsupported option");
+            return 1;
+        };
+        self.apply_shopt(entry, false, enable);
+        0
+    }
+
+    fn apply_shopt(&mut self, entry: &OptionEntry, set: bool, enable: bool) {
+        let name = entry.name;
+        if !set && let Some(level) = entry.compat {
+            self.toggle_compat(level, enable);
+        } else if let Some(write) = entry.write {
+            if name == "hostcomplete" && !set && !self.word_breaks_unset {
+                let breaks = self.completion_breaks();
+                if enable != breaks.contains('@') {
+                    let adjusted = if enable {
+                        format!("@{breaks}")
+                    } else {
+                        breaks.replace('@', "")
+                    };
+                    self.assign("COMP_WORDBREAKS", &adjusted);
+                }
+            }
+            *write(self) = enable;
+            if !set && name == "globasciiranges" {
+                crate::pattern::sync_ranges(self);
+            }
+            if set {
+                self.option_changed(name, enable);
+            }
+            if name == "extdebug" && !set {
+                if enable {
+                    self.debug_base
+                        .get_or_init(|| self.positional.as_slice().to_vec());
+                }
+                self.errtrace = enable;
+                self.functrace = enable;
+            }
+        }
     }
 
     pub fn shopt(&mut self, args: &[String]) -> u8 {
@@ -570,36 +616,7 @@ impl Session {
             };
             let name = entry.name;
             if !all && (enable || disable) {
-                if !set && let Some(level) = entry.compat {
-                    self.toggle_compat(level, enable);
-                } else if let Some(write) = entry.write {
-                    if name == "hostcomplete" && !set && !self.word_breaks_unset {
-                        let breaks = self.completion_breaks();
-                        if enable != breaks.contains('@') {
-                            let adjusted = if enable {
-                                format!("@{breaks}")
-                            } else {
-                                breaks.replace('@', "")
-                            };
-                            self.assign("COMP_WORDBREAKS", &adjusted);
-                        }
-                    }
-                    *write(self) = enable;
-                    if !set && name == "globasciiranges" {
-                        crate::pattern::sync_ranges(self);
-                    }
-                    if set {
-                        self.option_changed(name, enable);
-                    }
-                    if name == "extdebug" && !set {
-                        if enable {
-                            self.debug_base
-                                .get_or_init(|| self.positional.as_slice().to_vec());
-                        }
-                        self.errtrace = enable;
-                        self.functrace = enable;
-                    }
-                }
+                self.apply_shopt(entry, set, enable);
                 continue;
             }
             let value = (entry.read)(self);
@@ -766,6 +783,10 @@ impl Session {
             i += 1;
             for flag in opt[1..].chars() {
                 match flag {
+                    'e' => {
+                        self.errexit = enable;
+                        self.startup_errexit_suspended = false;
+                    }
                     'n' => self.noexec = enable && !self.interactive,
                     'H' => {
                         self.histexpand = enable;

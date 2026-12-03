@@ -572,7 +572,7 @@ fn assign_value(
         var.array_assigned = true;
     } else {
         if var.dynamic {
-            session.set_dynamic(name, &text);
+            session.assign_special_scalar(name, &text);
         }
         *var.scalar_mut() = Some(text);
     }
@@ -812,6 +812,9 @@ impl Session {
                 continue;
             }
             let new_global = !fresh_local && !var.declared && !self.variables.contains_key(name);
+            if value.is_some() && std::mem::take(&mut var.revive_dynamic) {
+                var.dynamic = true;
+            }
             var.mark_declared();
             if fresh_local {
                 var.dynamic &= flags.inherit || self.shopt.localvar_inherit;
@@ -1029,21 +1032,6 @@ impl Session {
                     .locals
                     .iter()
                     .any(|scope| scope.variables.contains_key(name));
-            if name == "BASH_ARGV0"
-                && !self.argv0_unset
-                && value.is_some()
-                && (flags.global
-                    || !self
-                        .locals
-                        .iter()
-                        .any(|scope| scope.variables.contains_key(name)))
-                && let Some(text) = var.value.as_deref()
-            {
-                self.arg0 = text.to_owned();
-            }
-            if visible && name == "BASH_XTRACEFD" && value.is_some() {
-                self.apply_variable_effects(name, var.value.as_deref().unwrap_or(""));
-            }
             if visible
                 && value.is_some()
                 && matches!(name, "HISTSIZE" | "HISTFILESIZE")
@@ -1266,7 +1254,7 @@ impl Session {
                 declared: true,
                 readonly: Self::builtin_readonly(name),
                 dynamic: super::dynamic::is_dynamic(name)
-                    || Self::listed_dynamic_text(name) && name != "COMP_WORDBREAKS"
+                    || Self::listed_dynamic_text(name)
                     || self.protected_array(name)
                     || live_table
                     || live_dirs,
