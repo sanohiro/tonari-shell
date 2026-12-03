@@ -55,6 +55,9 @@ compare() {
 build historical "$historical"
 build baseline "$baseline"
 compare historical baseline
+profiles=("$out"/baseline-profiles/x86_64-unknown-linux-musl/*.profdata)
+[[ ${#profiles[@]} == 1 && -s ${profiles[0]} ]]
+export TONARI_PGO_PROFILE=${profiles[0]}
 build current "$current"
 compare baseline current
 # Supply independent name=revision pairs through the workflow matrix, e.g.
