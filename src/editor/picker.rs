@@ -14,6 +14,14 @@ fn page_rows(screen: &Screen, headings: usize) -> usize {
 }
 
 fn fitting_prefix(text: &str, mut cells: usize) -> (usize, usize) {
+    let bytes = text.as_bytes();
+    let count = cells.min(bytes.len());
+    // A following non-ASCII scalar can join the last printable ASCII cell.
+    if bytes.get(count).is_none_or(u8::is_ascii)
+        && bytes[..count].iter().all(|b| (b' '..=b'~').contains(b))
+    {
+        return (count, count);
+    }
     let available = cells;
     let mut end = 0;
     for cluster in text.graphemes(true) {
@@ -42,6 +50,13 @@ fn label_width(cluster: &str) -> usize {
 }
 
 fn fitting_suffix(text: &str, mut cells: usize) -> usize {
+    let bytes = text.as_bytes();
+    let start = bytes.len().saturating_sub(cells);
+    if (start == 0 || bytes[start - 1].is_ascii())
+        && bytes[start..].iter().all(|b| (b' '..=b'~').contains(b))
+    {
+        return start;
+    }
     let mut start = text.len();
     for (i, cluster) in text.grapheme_indices(true).rev() {
         let w = label_width(cluster);

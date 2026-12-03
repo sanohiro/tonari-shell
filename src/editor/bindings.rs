@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -110,6 +111,44 @@ fn named_actions() -> impl Iterator<Item = (Action, &'static str, &'static [&'st
                 keys,
             )))
         })
+}
+
+// Group by length and first letter so lookup only compares a few action names.
+// The catalog stays in display order for bind -p and bind -l.
+const fn name_bucket(name: &[u8]) -> usize {
+    (name.len() ^ name[0].to_ascii_lowercase() as usize) % 64
+}
+
+const NAME_INDEX: ([Option<Action>; 64], [Option<Action>; ACTIONS.len()]) = {
+    let mut heads = [None; 64];
+    let mut next = [None; ACTIONS.len()];
+    let mut i = 0;
+    while i < ACTIONS.len() {
+        let (action, name, _) = ACTIONS[i];
+        let bucket = name_bucket(name.as_bytes());
+        next[i] = heads[bucket];
+        heads[bucket] = Some(action);
+        i += 1;
+    }
+    (heads, next)
+};
+
+fn action_named(name: &str) -> Option<Action> {
+    if name.eq_ignore_ascii_case("insert-last-argument") {
+        return Some(Action::LastArg);
+    }
+    if name.is_empty() {
+        return None;
+    }
+    let mut entry = NAME_INDEX.0[name_bucket(name.as_bytes())];
+    while let Some(action) = entry {
+        let i = action as usize;
+        if ACTIONS[i].1.eq_ignore_ascii_case(name) {
+            return Some(action);
+        }
+        entry = NAME_INDEX.1[i];
+    }
+    None
 }
 
 pub(crate) fn names() -> impl Iterator<Item = &'static str> {
@@ -374,17 +413,15 @@ impl Bindings {
 }
 
 fn quoted_end(s: &str) -> Option<usize> {
-    let mut escaped = false;
-    if !s.starts_with('"') {
-        return None;
-    }
-    for (i, c) in s.char_indices().skip(1) {
-        if !escaped && c == '"' {
-            return Some(i);
-        }
-        escaped = !escaped && c == '\\';
-    }
-    None
+    s.starts_with('"').then(|| closing_quote(s)).flatten()
+}
+
+fn closing_quote(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let quote = *bytes.first()?;
+    memchr::memchr_iter(quote, &bytes[1..])
+        .map(|i| i + 1)
+        .find(|&i| bytes[..i].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 0)
 }
 fn decode(s: &str) -> Result<Vec<u8>, String> {
     let s = if let Some(end) = quoted_end(s) {
@@ -392,6 +429,10 @@ fn decode(s: &str) -> Result<Vec<u8>, String> {
     } else {
         s
     };
+    decode_bytes(s)
+}
+
+fn decode_bytes(s: &str) -> Result<Vec<u8>, String> {
     let mut input = s.bytes().peekable();
     let mut out = Vec::new();
     while let Some(mut c) = input.next() {
@@ -425,6 +466,7 @@ fn decode(s: &str) -> Result<Vec<u8>, String> {
                     b't' => 9,
                     b'a' => 7,
                     b'b' => 8,
+                    b'd' => 127,
                     b'f' => 12,
                     b'v' => 11,
                     b'x' | b'0'..=b'7' => {
@@ -538,7 +580,6 @@ fn readline_setting(name: &str) -> bool {
             | "horizontal-scroll-mode"
             | "input-meta"
             | "mark-modified-lines"
-            | "mark-symlinked-directories"
             | "menu-complete-display-prefix"
             | "meta-flag"
             | "output-meta"
@@ -644,36 +685,48 @@ fn configure(bindings: &mut Bindings, spec: &str, shell: bool) -> Result<(), Str
         }
         return Ok(());
     }
-    let (key, value) = if let Some(end) = quoted_end(spec) {
+    let (key, value, translate) = if let Some(end) = quoted_end(spec) {
         let tail = &spec[end + 1..];
-        let value = tail
-            .trim_start()
-            .strip_prefix(':')
-            .or_else(|| (shell && tail.starts_with(char::is_whitespace)).then(|| tail.trim_start()))
-            .ok_or("expected ':'")?;
-        (decode(&spec[..=end])?, value)
+        // bind -X uses whitespace and a Readline-escaped string. A colon
+        // introduces a literal shell command, including all interior escapes.
+        let translate = shell && tail.starts_with(char::is_whitespace);
+        let value = if translate {
+            tail
+        } else {
+            tail.trim_start().strip_prefix(':').ok_or("expected ':'")?
+        };
+        (decode_bytes(&spec[1..end])?, value, translate)
     } else {
         let (name, value) = spec.split_once(':').ok_or("expected ':'")?;
-        (named_key(name.trim())?, value)
+        (named_key(name.trim())?, value, false)
     };
     if key.is_empty() {
         return Err("empty key sequence".into());
     }
     let value = value.trim_start();
     let binding = if shell {
-        Binding::Shell(
-            if let Some(end) = quoted_end(value) {
-                value[1..end].replace("\\\"", "\"").replace("\\\\", "\\")
-            } else {
-                value.to_owned()
+        let command: Rc<str> = if translate {
+            let end = quoted_end(value).ok_or("expected double-quoted command")?;
+            let mut bytes = decode_bytes(&value[1..end])?;
+            // Readline stores translated shell commands as C strings.
+            if let Some(nul) = memchr::memchr(0, &bytes) {
+                bytes.truncate(nul);
             }
-            .into(),
-        )
+            String::from_utf8(bytes)
+                .map_err(|_| "command is not UTF-8")?
+                .into()
+        } else if value.starts_with(['"', '\'']) {
+            let end = closing_quote(value).ok_or("missing closing quote")?;
+            value[1..end].into()
+        } else {
+            value.into()
+        };
+        Binding::Shell(command)
     } else if value.starts_with('"') {
         Binding::Macro(decode(value)?.into())
     } else {
         let name = value.split_whitespace().next().unwrap_or("");
-        let Some((action, _, _)) = named_actions().find(|(_, n, _)| *n == name) else {
+        let Some(action) = action_named(name) else {
             diagnostic!("bind: {name}: unknown readline function");
             return Ok(());
         };
@@ -685,23 +738,43 @@ fn configure(bindings: &mut Bindings, spec: &str, shell: bool) -> Result<(), Str
 fn load_file(
     session: &mut Session,
     path: &Path,
-    ancestors: &mut Vec<PathBuf>,
+    ancestors: &mut Vec<(u64, u64)>,
 ) -> Result<(), String> {
     if ancestors.len() > 16 {
         return Err("inputrc include nesting limit".into());
     }
-    let text = std::fs::read_to_string(path).map_err(|e| {
+    let read_error = |e| {
         format!(
             "{}: cannot read: {}",
             path.display(),
             crate::builtins::os_message(&e)
         )
-    })?;
-    let absolute = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
-    if ancestors.contains(&absolute) {
+    };
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(read_error)?;
+    let meta = file.metadata().map_err(read_error)?;
+    if !meta.is_file() {
+        // Readline reads at most st_size bytes. /dev/null is a common empty inputrc.
+        if meta.file_type().is_char_device() && meta.len() == 0 {
+            return Ok(());
+        }
+        return Err(format!(
+            "{}: expected a regular inputrc file",
+            path.display()
+        ));
+    }
+    let identity = (meta.dev(), meta.ino());
+    if ancestors.contains(&identity) {
         return Err("recursive inputrc include".into());
     }
-    ancestors.push(absolute);
+    let mut text = String::new();
+    file.take(meta.len())
+        .read_to_string(&mut text)
+        .map_err(read_error)?;
+    ancestors.push(identity);
     let mut levels = Vec::new();
     let mut active = true;
     let mut error = None;
@@ -858,22 +931,27 @@ fn run(session: &mut Session, args: &[String], temporary_map: &mut bool) -> Resu
                 let modern = session.shopt.compat > 52;
                 let filtered = matches!(flag, 'p' | 'P') && modern && !specs.is_empty();
                 consumed |= filtered;
-                if let Some(name) = target
-                    && !names().any(|n| n == name)
-                {
-                    return Err(format!("`{name}': unknown function name"));
-                }
-                let selected = named_actions()
-                    .filter(|(_, n, _)| target.is_none_or(|s| s == *n) && !filtered)
+                let all = (target.is_none() && !filtered)
+                    .then(named_actions)
+                    .into_iter()
+                    .flatten()
                     .map(|(a, n, d)| (Some((a, d)), n));
-                let requested = specs.iter().filter(|_| filtered).map(|name| {
-                    let action = named_actions()
-                        .find(|(_, n, _)| *n == name)
-                        .map(|(a, _, d)| (a, d));
-                    (action, name.as_str())
-                });
-                for (definition, name) in selected.chain(requested) {
+                let requested = target
+                    .into_iter()
+                    .chain(
+                        (if filtered { specs } else { &[] })
+                            .iter()
+                            .map(String::as_str),
+                    )
+                    .map(|name| {
+                        let definition = action_named(name).map(|a| (a, ACTIONS[a as usize].2));
+                        (definition, name)
+                    });
+                for (definition, name) in all.chain(requested) {
                     let Some((action, defaults)) = definition else {
+                        if target.is_some() {
+                            return Err(format!("`{name}': unknown function name"));
+                        }
                         if flag == 'p' {
                             writeln!(out, "# {name} (not bound)").map_err(ioerr)?;
                         } else {

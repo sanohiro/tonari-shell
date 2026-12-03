@@ -51,12 +51,7 @@ impl Timer {
         if format.is_empty() {
             return;
         }
-        let decimal = session
-            .locale_category("LC_NUMERIC")
-            .as_deref()
-            .map(tonari_time_locales::numeric::find)
-            .unwrap_or(tonari_time_locales::numeric::C)
-            .decimal;
+        let decimal = session.numeric_locale().decimal;
         let mut out = String::new();
         let mut chars = format.chars();
         while let Some(c) = chars.next() {

@@ -1,5 +1,76 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="ten-qwen-trials"></a>
+
+## 2026-12-03 · Readline action names and case status / キー操作名と case の終了値
+
+GNU Bash 5.3.20 accepts ASCII case variations of Readline function names. With `"\C-]": BaCkWaRd-ChAr` in INPUTRC, typing `aX`, Ctrl-], then `Z` gives the command the argument `aZX`. Earlier Tonari left the binding unknown. The same action catalog supplies key binding, lookup and unbinding. Full listings retain their order and named queries retain the user's spelling.
+
+Replaying a quoted `bind -X` dump in Bash 5.2.15 and 5.2.37 delivers two backslashes to the fixture. Bash 5.3.20 and both Tonari releases deliver one, the original argument. The PTY test records the reference version explicitly. A separate existing difference remains for keymap names. Bash accepts `bind -m EmACs`. Tonari reports an unsupported keymap. The action-name fix covers the function on the right-hand side of a binding.
+
+A matched empty case arm returns zero. In `case k in k) false ;;& k) ;; esac`, older Tonari returned one and Bash returned zero. If the second pattern misses, the result is one. After a forced empty arm, a following body can still read the status of the last command that actually executed. For dynamic alternatives, the subject is fixed on entry, and each reached pattern sees the current shell variables and matching options. [Direct shell and PTY witnesses](../tests/shell.py)
+
+GNU Bash 5.3.20 と同じく、inputrc で大文字と小文字を混ぜた操作名を指定しても、起動直後からキー割り当てが効く。前の節で `false` を実行してから空の節に一致する `case` は 0 を返す。再照合が外れた場合は 1、空の節を通った次の本体から見る直前のコマンドの終了値は 1 のまま。動的パターンの副作用と、途中で変更される変数・照合オプションも確認した。[計測](benchmarks.md#ten-qwen-trials)
+
+<a id="editor-color-paint"></a>
+
+## 2026-12-03 · Wrapping a grapheme across keystrokes / 打鍵をまたぐ書記素の折り返し
+
+With a 14-column terminal and an eight-column prompt, enter `s 'a`, then U+0600 ARABIC NUMBER SIGN and ASCII A in separate key events. Tonari reserves the last physical column. The pair forms one extended grapheme. Earlier Tonari wrapped between the two scalars until Ctrl-L. The revised editor moves both to the next row, and Left crosses them together. The PTY regression inserts X at that position, closes the quote and verifies the saved argument bytes. [PTY test](../tests/shell.py)
+
+On a second 16-column PTY with a seven-column prompt and the command `save 'a`, Tonari, GNU Bash 5.3.20 and fish 4.8.0 submitted `a\u0600A` unchanged before any cursor edit. After Left and X, Tonari submitted `aX\u0600A` and both reference shells submitted `a\u0600XA` (Unicode escape notation). Tonari preserves its documented whole-grapheme editing. 日本語入力と同じく、別々の打鍵からできた書記素も一つとして折り返し、左移動でも分割しない。画面の色や改行位置が変わっても、未編集で実行すれば元の文字列が渡る。
+
+<a id="supervised-lookup"></a>
+
+## 2026-12-02 · Cached command location / キャッシュ済みコマンドの実行先
+
+| Witness | Tonari | GNU Bash 5.3.20 |
+|---|---|---|
+| `PATH=.:bin`, remove local `q`, run `q`, then `command -v q; hash -t q` | The next PATH executable runs. Both queries print `./bin/q`. Raw `BASH_CMDS[q]` is `bin/q`. | Same |
+| Restore `./q` after caching the relative winner | The next `q` runs LOCAL. The earlier cwd has priority. | Runs BIN until `hash -r` |
+| Use `./here` as the earlier PATH entry, a symlink to cwd, followed by an absolute winner | Restoring `./q` runs LOCAL and reports `./q` while the alias still denotes cwd. | Same while the alias denotes cwd |
+| Change cwd or retarget the symlink so it no longer denotes cwd | A local `q` outside the searched directories cannot replace the cached winner. A current EXECIGNORE exclusion is applied to the alias spelling. | Keeps checking `./q`. In the fixture it runs `other/q` after `cd other` even though `other/here` is absent, and runs the local file after the alias is excluded |
+
+ローカル実行ファイルを優先する既存仕様を、カレントディレクトリを指す相対リンクでも検証した。リンクが別の場所を指すようになった場合や `EXECIGNORE` が変更された場合は、実行時の条件を反映する。[Regression witnesses](../tests/shell.py)
+
+<a id="builtin-lookup-audit"></a>
+
+## 2026-12-02 · Command lookup and inherited settings / コマンドの照会と初期値
+
+| Input or operation | Verified result |
+|---|---|
+| `PATH=.:bin; hash q`, move `./q` while `bin/q` exists | `command -v q` prints `bin/q` and running `q` calls it. The same holds for `PATH=./here:bin` with `here` a link to the current directory. |
+| `PATH=bin; command -v q; command -V q` | Normal mode prints `bin/q`, then `q is $PWD/bin/q` with the actual working directory. An explicit `./q` retains its spelling. POSIX mode requires an executable file for a successful query. |
+| Unset PATH vs `PATH=''` | With PATH unset a single query for an executable in the current directory prints its absolute path, and `type -ap` has no entries. An empty PATH component searches `.`. |
+| `hash -p /bin/echo q; type -t q; a=$(type -P q); command -v q; hash` | The main shell reports two hits. Capturing a query leaves the parent count unchanged. Direct path operands of `hash -p` are skipped. |
+| `compgen -b b` and `enable -n bind; compgen -A enabled b` | The first returns `bg bind break builtin` on separate lines. The second returns `bg break builtin`. Selecting `bind` after Tab supplies that word on Enter. |
+| Mixed `help -dms`; `help -s '@(echo\|printf)'` | Description has precedence over manual, then synopsis. Extended patterns require `shopt -s extglob`. Tonari supplies its own help prose. |
+| `LC_NUMERIC=de_DE.UTF-8 times; LC_ALL=C times` | The time fields use comma, then period, matching GNU Bash 5.3.20 when the host locale is installed. This resolves the earlier standalone `times` finding. |
+| Inherited empty IFS and exported option lists under `-p` | Internal and child IFS both contain space, tab and newline. The option values exported to a child agree with the shell's current options. |
+| Restricted invocation name `rbash` or `-rbash` | Tonari exits with status 2 before reading shell code. GNU Bash provides restricted mode. |
+
+On an empty table, `hash -p /bin/echo` without a name prints the empty-table message and succeeds in GNU Bash 5.2.37. GNU Bash 5.3.20 and Tonari return usage status 2. Both preserve the table on a missing argument to `hash -dr`.
+
+When a new executable appears in a higher-priority `.` ahead of a previously hashed relative PATH entry, Tonari selects the new executable. GNU Bash 5.3.20 can retain the older relative entry. An explicit conflicting hash also does not override the standard PATH requested by Tonari's `command -pv`. These decisions keep lookup consistent with the intended search order and the command actually run. [Shell regression tests](../tests/shell.py)
+
+Bash 5.3.20 と同じ入力で、標準出力・終了状態・実行されたファイル・親のハッシュ表を照合した。補完では選択、キャンセル、有効・無効の切り替え、Enter で渡る引数を確認した。`rbash` は未対応のため起動時に終了する。実効 UID 0 で継承した PS4 は既定の `+ ` に戻り、その後スクリプトが明示的に変更できる。
+
+<a id="gemini-020"></a>
+
+## 2026-12-02 · Formatting, editing and script restart / 時差表示・行編集・再起動
+
+With `TZ=UTC`, `printf '[%(%010z)T]' 0` prints `[+000000000]` in Tonari. The ten columns include the sign. Plain and underscore width ten pad `+0000` on the left with five spaces. Homebrew Bash 5.3.20 on macOS 27.2.1 printed `[10z]` for the zero-padded form. The GNU/Linux Bash reference used by the existing `%08z` test pads both the sign and the digits, giving sixteen columns. Tonari consistently formats the entire field to the requested minimum width. [Time checks](../tests/shell.py) · [Linux reference check](../tests/review_r3_editor.py)
+
+時差の幅には符号を含める。UTC の `%010z` の期待値は10桁。幅指定のない `%_z` は従来どおり、UTC で `+   0`、JST で `+ 900` になる。システムの strftime の拡張書式には Darwin と GNU/Linux で差があるため、正負の時差、空白とゼロの両方を検査する。
+
+After unlink on Darwin, a shebangless child observes its own exported character locale and time zone. The same child under `exec -c` starts with the caller's exported marker and zone absent. The regression compares all six invocation forms against Bash 5.3.20. A shell already executing on an abandoned interpreter stack still requires an executable image for another restart. [Process comparisons](../tests/review_whole_process.py)
+
+`fc` の編集ファイルは `umask 777` でも所有者だけが読み書きできる。GNU Bash 5.3.20 と旧 Tonari はこの条件でエディタからの書き込みに失敗した。非対話の `read -sn1` 中にジョブを停止した場合、Tonari は停止中に元の端末設定を返し、再開後に入力を続ける。Bash の同条件では停止中も非カノニカル設定が残った。端末を共有する親の入力に影響するため、この差を維持する。 [State and PTY checks](../tests/review_r3_state.py)
+
+The stop/resume checks also deliver a signal while a completion callback is running. They cover a nested timed read, a callback that changes a trap, and a queued stop alongside another trapped signal. A one-cell edit window uses `?` for a wide grapheme or a two-cell control glyph. Enter still submits the underlying text. [Terminal regressions](../tests/review_r3_state.py) · [Viewport tests](../src/editor/viewport.rs)
+
+`compgen -e` and Tab with `complete -A export` include assigned exported arrays and omit the environment encoding of exported functions. `bind -x` preserves backslashes in a colon-delimited command and accepts a quoted `bind -X` dump on replay. The PTY tests submit the completed name and invoke the restored binding. The comparison uses GNU Bash 5.3.20. Fish 4.8.0 supplies a key-to-visible-character timing control. [Shell tests](../tests/shell.py) · [Measurements](benchmarks.md#gemini-020)
+
 ## Interactive Tonari rc / 対話時の専用 rc
 
 With `order=bash` in `~/.bashrc` and `order+=:tonari` in `~/.config/tonari/rc`, an interactive `-ic 'echo "$order"'` prints `bash:tonari` in Tonari and `bash` in GNU Bash 5.3.20. The extra startup file lets users scope settings such as their Bash lookup path to a Tonari session. A child script inherits the exported path and runs without another automatic rc load. [Startup regression](../tests/shell.py)

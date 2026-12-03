@@ -7,7 +7,7 @@ pub(crate) fn builtin(session: &mut Session, args: &[String], status: u8) -> Flo
     let args = match args.split_first() {
         Some((opt, rest)) if opt == "--" => rest,
         Some((opt, _)) if opt == "--help" => {
-            crate::builtins::control::help(&[String::from("eval")]);
+            crate::builtins::control::help(&[String::from("eval")], session.shopt.glob.extglob);
             return Flow::Continue(2);
         }
         Some((opt, _)) if opt.starts_with('-') && opt.len() > 1 => {

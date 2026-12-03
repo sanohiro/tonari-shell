@@ -101,8 +101,9 @@ def picker(shell, home):
     with terminal(shell, home) as d:
         d.observe(b"", lambda: d.adjacent(PROMPT))
         d.observe(b"pick \t\t" + kana, lambda: d.screen.cursor.x == 10
-                  and "filter>" in d.lines[0] and "(no matches)" in d.lines[1])
-        d.observe(b"\x7f", lambda: d.adjacent("filter> ") and "> apple" in d.lines[1])
+                  and d.lines[0].rstrip() == "[0/0] pick" and d.lines[1].rstrip() == "filter> " + kana.decode()
+                  and d.lines[2].rstrip() == "(no matches)")
+        d.observe(b"\x7f", lambda: d.adjacent("filter> ") and d.lines[2].rstrip() == "> apple")
         d.observe(b"\x07", lambda: d.adjacent(PROMPT + "pick "))
 
     words = " ".join(f"group-{i:03d}" for i in range(320))

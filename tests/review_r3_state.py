@@ -156,6 +156,22 @@ CASES = {
     "self-reference-loop": 'declare -n r=x; for r in r; do echo body; done; declare -p r',
     "printf-borrow": 'declare -i n; printf -v n %s "3+4"; x=outside; u=$(printf -v "x[0]" %s inner); echo "$n:$x:$u"',
     "array-path": 'hash ls; PATH=(/usr/bin); hash -t ls 2>/dev/null; echo $?; command -v env; echo $?',
+    "bind-shell-escapes": r'''bind -x '"\C-t": "a\\b\"c"' 2>/dev/null
+        bind -X 2>/dev/null
+        saved=$(bind -X 2>/dev/null); bind -r '\C-t' 2>/dev/null
+        bind -x "$saved" 2>/dev/null; bind -X 2>/dev/null''',
+    "bind-translated-shell-command": r'''bind -x '"\C-t" "before\dafter"' 2>/dev/null; bind -X 2>/dev/null
+        bind -x '"\C-t" "before\x00after"' 2>/dev/null; bind -X 2>/dev/null''',
+    "fc-temp-fallback": """TMPDIR=$PWD/missing-directory
+        edit(){ echo 'echo edited' > "$1"; }
+        history -s 'echo seed'; fc -e edit; echo $?""",
+    "shared-named-here": """printf -v pad '%8192s' x
+        exec {fd}<<<"$pad"; IFS= read -ru "$fd" -N 5 head
+        tail=$(cat <&"$fd" | wc -c); echo "${#head}:$((tail))"; exec {fd}<&-""",
+    "regular-inputrc": r'''printf '%s\n' '"\C-xj": "XY"' > regular.inputrc
+        ln -sf regular.inputrc linked.inputrc
+        bind -f ./linked.inputrc 2>/dev/null; bind -f /dev/null 2>/dev/null
+        bind -s 2>/dev/null | grep XY''',
     "argv0-unset": 'unset BASH_ARGV0; BASH_ARGV0=word; echo "$0:$BASH_ARGV0"',
 }
 
@@ -202,6 +218,145 @@ def bounded_input(shell, env, cwd, flag):
         os.close(master)
 
 
+def terminal_signals(shell, env, cwd):
+    def until(check):
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            value = check()
+            if value:
+                return value
+            time.sleep(.005)
+        raise TimeoutError((shell, read, sig))
+
+    for read, answer in (("read -sn1 v", b"X"), ("read -ep READY v", b"X\n")):
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGTSTP):
+            master, slave = pty.openpty()
+            def flags():
+                modes = termios.tcgetattr(slave)
+                return modes[3] & ~getattr(termios, "PENDIN", 0), modes[6]
+            original = flags()
+            # A distinct non-orphaned process group receives normal job-control stops.
+            proc = subprocess.Popen([shell, "--norc", "-c", read + '; echo "result=$v"'],
+                                    stdin=slave, stdout=slave, stderr=slave, cwd=cwd,
+                                    env=dict(env, INPUTRC="/dev/null", TERM="xterm"),
+                                    process_group=0)
+            try:
+                until(lambda: not flags()[0] & termios.ECHO)
+                proc.send_signal(sig)
+                if sig == signal.SIGTSTP:
+                    status = until(lambda: os.waitpid(proc.pid, os.WUNTRACED | os.WNOHANG)[1])
+                    assert os.WIFSTOPPED(status) and os.WSTOPSIG(status) == sig
+                    assert flags() == original, (read, sig)
+                    proc.send_signal(signal.SIGCONT)
+                    until(lambda: not flags()[0] & termios.ECHO)
+                    os.write(master, answer)
+                    assert proc.wait(timeout=4) == 0
+                else:
+                    assert proc.wait(timeout=4) == -sig, (read, sig, proc.returncode)
+                assert flags() == original, (read, sig)
+                output = bytearray()
+                while select.select([master], [], [], 0)[0]:
+                    output.extend(os.read(master, 4096))
+                if read.startswith("read -e"):
+                    assert output.count(b"\x1b[?2004h") == output.count(b"\x1b[?2004l")
+                if sig == signal.SIGTSTP:
+                    assert b"result=X" in output, output
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=4)
+                os.close(slave)
+                os.close(master)
+
+
+def nested_terminal_read(shell, env, cwd):
+    master, slave = pty.openpty()
+    original = termios.tcgetattr(slave)[3]
+    source = """trap 'read -n1 -p NESTED value; echo "<$value>"' TERM
+        trap '' HUP; read -sn1 -p OUTER value; echo "[$value]" """
+    proc = subprocess.Popen([shell, "--norc", "-c", source], stdin=slave, stdout=slave,
+                            stderr=slave, cwd=cwd, env=env, process_group=0)
+    def receive(marker):
+        output = bytearray()
+        deadline = time.monotonic() + 4
+        while marker not in output:
+            if not select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
+                raise TimeoutError((marker, output))
+            output.extend(os.read(master, 4096))
+    try:
+        receive(b"OUTER")
+        proc.send_signal(signal.SIGHUP)
+        proc.send_signal(signal.SIGTERM)
+        receive(b"NESTED")
+        assert termios.tcgetattr(slave)[3] & termios.ECHO
+        os.write(master, b"A")
+        receive(b"<A>")
+        deadline = time.monotonic() + 4
+        while termios.tcgetattr(slave)[3] & termios.ECHO:
+            assert time.monotonic() < deadline
+            time.sleep(.005)
+        os.write(master, b"B")
+        receive(b"[B]")
+        assert proc.wait(timeout=4) == 0
+        assert (termios.tcgetattr(slave)[3] ^ original) & (termios.ECHO | termios.ICANON) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=4)
+        os.close(slave)
+        os.close(master)
+
+
+def terminal_completion_traps(shell, env, cwd):
+    for sig, setup, callback in (
+        (signal.SIGTERM, "trap : TERM", "trap - TERM"),
+        (signal.SIGTERM, ":", "trap : TERM; trap - TERM"),
+        (signal.SIGTSTP, "trap : USR1", 'kill -TSTP "$$"; :'),
+        (signal.SIGTSTP, "trap : USR1", """kill -TSTP "$$"; trap '' TSTP"""),
+        (signal.SIGTSTP, "trap : USR1", 'kill -TSTP "$$"; read -t .05 nested'),
+    ):
+        master, slave = pty.openpty()
+        original = termios.tcgetattr(slave)[3]
+        source = (setup + "; complete_it(){ " + callback
+                  + "; echo CALLBACK >&2; COMPREPLY=(yes); }; complete -F complete_it cmd; "
+                    "read -E -p READY v; echo accepted")
+        proc = subprocess.Popen([shell, "--norc", "-c", source], stdin=slave, stdout=slave,
+                                stderr=slave, cwd=cwd, env=dict(env, TERM="xterm", INPUTRC="/dev/null"),
+                                process_group=0)
+        def receive(marker):
+            output = bytearray()
+            deadline = time.monotonic() + 4
+            while marker not in output:
+                if not select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
+                    raise TimeoutError((marker, output))
+                output.extend(os.read(master, 4096))
+        try:
+            receive(b"READY")
+            os.write(master, b"cmd a\t")
+            if sig == signal.SIGTERM:
+                receive(b"CALLBACK")
+                proc.send_signal(sig)
+                assert proc.wait(timeout=4) == -sig
+            else:
+                deadline = time.monotonic() + 4
+                while not (status := os.waitpid(proc.pid, os.WUNTRACED | os.WNOHANG)[1]):
+                    assert time.monotonic() < deadline
+                    time.sleep(.005)
+                assert os.WIFSTOPPED(status) and os.WSTOPSIG(status) == sig
+            assert (termios.tcgetattr(slave)[3] ^ original) & (termios.ECHO | termios.ICANON) == 0
+            if sig == signal.SIGTSTP:
+                proc.send_signal(signal.SIGCONT)
+                receive(b"CALLBACK")
+                os.write(master, b"\n")
+                assert proc.wait(timeout=4) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=4)
+            os.close(slave)
+            os.close(master)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("shell", type=Path)
@@ -236,6 +391,12 @@ def main():
                 continue
             assert (result.returncode, result.stdout) == (reference.returncode, reference.stdout), (
                 name, reference.stdout, result.stdout, result.stderr)
+        terminal_signals(current, env, root)
+        nested_terminal_read(current, env, root)
+        terminal_completion_traps(current, env, root)
+        # The editor reopens its private file even when umask masks owner permissions.
+        result = execute(current, "umask 777; " + CASES["fc-temp-fallback"])
+        assert (result.returncode, result.stdout) == (0, b"edited\n0\n"), result
         # A callback may install a keyed array. Preserve the newly declared keys.
         assoc = execute(current, """cb(){ unset a; declare -gA a=([key]=keep); }
             { mapfile -t -c1 -C cb a; echo "$?"; read -r next; echo "$next"; } < rows
@@ -343,7 +504,7 @@ def main():
         for shell in (current, bash):
             for flag in ("-n", "-N", "-d"):
                 bounded_input(shell, env, root, flag)
-        print(f"{len(CASES)} state cases and three PTY reads passed")
+        print(f"{len(CASES)} state cases, terminal signal restoration and PTY reads passed")
         if args.before:
             shells = (args.before.resolve(), current, bash)
             def measure(label, n, source, expected, previous=None):

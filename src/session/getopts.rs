@@ -133,7 +133,7 @@ impl Session {
                     }
                 }
                 std::borrow::Cow::Owned(name) => {
-                    if let Some(var) = self.variables.get_mut(&name) {
+                    if let Some(var) = self.variables.get_mut(name.as_str()) {
                         *var.scalar_mut() = None;
                     } else if self.get(&name).is_some() {
                         self.unset_variable(&name);

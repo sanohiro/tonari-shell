@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -125,9 +126,55 @@ f & wait; g & wait
 """, "1\n0"
 
 
+def unlinked_interpreter(shell):
+    # Darwin loses current_exe after unlink. Linux normally retains /proc/self/exe.
+    if sys.platform != "darwin":
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        child = root / "child"
+        child.write_text("""a=i
+printf '%s|%s|%s|%s|%s|%s\\n' "$BASH_SUBSHELL" "${a^^}" "${TZ-unset}" "${MARK-unset}" "$1" "$2"
+if [[ -n $TZ ]]; then
+    printf '%(%Z)T\\n' 0
+fi
+hash -t remembered
+exit 7
+""")
+        child.chmod(0o700)
+        env = dict(PATH="/bin:/usr/bin", HOME=tmp, TZ="UTC", LC_ALL="tr_TR.UTF-8")
+        preamble = """a=i
+: "${a^^}"
+printf -v stamp '%(%Z)T' 0
+[[ i =~ i ]]
+hash -p /bin/echo remembered
+/bin/rm ./interpreter
+export LC_ALL=en_US.UTF-8 TZ=Europe/Paris MARK=export
+"""
+        word = """./child 'a b' ''"""
+        for command, depth, zone, marker in (
+            (word + "; exit $?", 0, "Europe/Paris", "export"),
+            ("MARK=prefix " + word + " | cat; exit ${PIPESTATUS[0]}", 0, "Europe/Paris", "prefix"),
+            ("( " + word + " )", 1, "Europe/Paris", "export"),
+            ("( exec " + word + " )", 1, "Europe/Paris", "export"),
+            ("exec " + word, 0, "Europe/Paris", "export"),
+            ("exec -c " + word, 0, "unset", "unset"),
+        ):
+            image = root / "interpreter"
+            shutil.copy2(shell, image)
+            result = subprocess.run([image, "--noprofile", "--norc", "-c", preamble + command],
+                                    cwd=root, env=env, capture_output=True, timeout=8)
+            calendar = "CET\n" if zone != "unset" else ""
+            expected = f"{depth}|I|{zone}|{marker}|a b|\n{calendar}/bin/echo\n".encode()
+            if (result.returncode, result.stdout, result.stderr) != (7, expected, b""):
+                raise AssertionError((shell, command, result.returncode, result.stdout, result.stderr))
+        print(f"ok {shell.name} unlinked interpreter environment, depth and arguments")
+
+
 def main():
     for arg in sys.argv[1:]:
         shell = Path(arg).resolve()
+        unlinked_interpreter(shell)
         bash52 = subprocess.check_output([shell, "--version"]).startswith(b"GNU bash, version 5.2.")
         inputs = [(case, False) for case in cases()] + [(case, True) for case in file_cases()]
         for (label, script, expected), file_input in inputs:

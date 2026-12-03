@@ -12,14 +12,24 @@ pub(crate) fn decode(
     mode: Mode,
     mut before_warning: impl FnMut(&[u8]),
 ) -> bool {
+    // Stay in the byte loop for adjacent escapes. Once literal text forms a
+    // run, copy the remaining span up to the next backslash in one operation.
+    let mut literals = 0;
     while let Some((&byte, rest)) = input.split_first() {
         input = rest;
         if byte == b'\\' {
             if !one(&mut input, out, mode, &mut before_warning) {
                 return false;
             }
-        } else {
+            literals = 0;
+        } else if literals < 4 {
             out.push(byte);
+            literals += 1;
+        } else {
+            let n = memchr::memchr(b'\\', input).unwrap_or(input.len());
+            out.push(byte);
+            out.extend_from_slice(&input[..n]);
+            input = &input[n..];
         }
     }
     true

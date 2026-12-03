@@ -123,14 +123,17 @@ pub fn parse(
 ) -> Result<Action, String> {
     let name = args.next().unwrap_or_else(|| "tonari".into());
     let mut login = name.as_bytes().starts_with(b"-");
-    let as_su = matches!(
-        name.as_bytes().rsplit(|b| *b == b'/').next(),
-        Some(b"su" | b"-su")
-    );
-    let as_sh = matches!(
-        name.as_bytes().rsplit(|b| *b == b'/').next(),
-        Some(b"sh" | b"-sh")
-    );
+    let basename = name
+        .as_bytes()
+        .rsplit(|b| *b == b'/')
+        .next()
+        .unwrap_or_default();
+    let basename = basename.strip_prefix(b"-").unwrap_or(basename);
+    if basename == b"rbash" {
+        return Err("restricted shell mode is unsupported".into());
+    }
+    let as_su = basename == b"su";
+    let as_sh = basename == b"sh";
     let mut options = StartupOptions {
         hashall: true,
         braceexpand: true,

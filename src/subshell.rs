@@ -125,13 +125,15 @@ pub(crate) fn current_substitution(
     if reply {
         session.local_reply(last);
     }
-    let directory = (!reply).then(|| session.get("TMPDIR")).flatten();
+    let directory = (!reply)
+        .then(|| crate::temp::preferred(session).map(|s| s.into_owned()))
+        .flatten();
     let mut run = || crate::eval::borrowed_program(session, body, last, false);
     let captured = if reply {
         let flow = run();
         Ok((flow, Vec::new()))
     } else {
-        crate::execute::capture_stdout(directory.as_deref().map(std::path::Path::new), run)
+        crate::execute::capture_stdout(directory.as_deref(), run)
     };
     let value = reply.then(|| session.get("REPLY").unwrap_or_default());
     session.substitution_scopes -= 1;
@@ -640,7 +642,7 @@ fn capture_query(
             return None;
         }
         let words = capture_arguments(&cmd.words, session, last)?;
-        crate::execute::describe_words(&words, false, session, &mut |chunk| {
+        crate::execute::describe_words(&words, false, session, false, &mut |chunk| {
             if output.is_empty() {
                 std::mem::swap(&mut output, chunk);
             } else {

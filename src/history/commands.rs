@@ -2,7 +2,7 @@ use super::{Entries, History, InitialJournal, Session};
 use crate::Flow;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -236,19 +236,6 @@ fn position(h: &Entries, arg: &str, end: usize) -> io::Result<usize> {
         .ok_or_else(|| error(&format!("{arg}: history position out of range")))
 }
 
-fn locked_history(path: &Path, options: &OpenOptions) -> io::Result<File> {
-    loop {
-        let file = options.open(path)?;
-        super::lock_exclusive(&file)?;
-        let opened = file.metadata()?;
-        let current = std::fs::metadata(path)?;
-        if (opened.dev(), opened.ino()) == (current.dev(), current.ino()) {
-            return Ok(file);
-        }
-        // A simultaneous limit change atomically replaced the old inode.
-    }
-}
-
 // Read just the retained suffix, including both bytes of a marker when its
 // start crosses a block boundary. Ignore empty lines and a trailing orphan marker.
 fn timestamped_suffix(
@@ -290,23 +277,8 @@ fn timestamped_suffix(
 }
 
 fn create_temp_file(path: PathBuf) -> io::Result<(File, PathBuf)> {
-    let mut bytes = path.into_os_string().into_vec();
-    if bytes.contains(&0) {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
-    }
-    bytes.push(0);
-    let fd = unsafe { libc::mkstemp(bytes.as_mut_ptr().cast()) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let file = unsafe { File::from_raw_fd(fd) };
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-        let error = io::Error::last_os_error();
-        unsafe { libc::unlink(bytes.as_ptr().cast()) };
-        return Err(error);
-    }
-    bytes.pop();
-    Ok((file, std::ffi::OsString::from_vec(bytes).into()))
+    let (file, name) = crate::temp::named(&path)?;
+    Ok((file, std::ffi::OsString::from_vec(name.into_bytes()).into()))
 }
 
 // Replace the target only after writing and restoring its permissions.
@@ -325,8 +297,9 @@ fn replace_history(
             return Err(io::Error::last_os_error());
         }
         copy.set_permissions(original.permissions())?;
+        let published = copy.metadata()?;
         std::fs::rename(&temp, path)?;
-        Ok(meta)
+        Ok(published)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(temp);
@@ -341,14 +314,13 @@ pub(super) fn limit_plain_file(
     history: Option<&mut Entries>,
 ) -> io::Result<()> {
     let path = std::fs::canonicalize(path)?;
-    let mut source = locked_history(
+    let (mut source, metadata) = super::locked_history(
         &path,
         OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NONBLOCK),
     )?;
-    let metadata = source.metadata()?;
     if !metadata.is_file() || metadata.len() <= limit as u64 {
         return Ok(());
     }
@@ -467,10 +439,10 @@ fn bash_timestamp(line: &str) -> Option<i64> {
 
 // Validate complete buffered lines together. Read through a boundary only
 // when a single line spans buffers, or when an error needs its exact line.
-fn read_history_lines(
+fn read_history_blocks(
     reader: &mut impl BufRead,
     private: bool,
-    mut visit: impl FnMut(&str, usize),
+    mut visit: impl FnMut(&str),
 ) -> io::Result<()> {
     let mut spill = String::new();
     loop {
@@ -478,24 +450,79 @@ fn read_history_lines(
         if bytes.is_empty() {
             return Ok(());
         }
-        if let Some(end) = memchr::memrchr(b'\n', bytes)
-            && let Ok(lines) = std::str::from_utf8(&bytes[..=end])
-        {
-            for line in lines.split_terminator('\n') {
-                visit(line.strip_suffix('\r').unwrap_or(line), line.len() + 1);
+        if let Some(end) = memchr::memrchr(b'\n', bytes) {
+            let lines = std::str::from_utf8(&bytes[..=end]).or_else(|e| {
+                // Import the complete valid prefix together before reporting the
+                // bad line; retrying one valid line at a time rescans the buffer.
+                let last = memchr::memrchr(b'\n', &bytes[..e.valid_up_to()]).ok_or(e)?;
+                std::str::from_utf8(&bytes[..=last])
+            });
+            if let Ok(lines) = lines {
+                visit(lines);
+                let consumed = lines.len();
+                reader.consume(consumed);
+                continue;
             }
-            reader.consume(end + 1);
-        } else {
-            spill.clear();
-            let count = reader.read_line(&mut spill)?;
-            let line = match spill.strip_suffix('\n') {
-                Some(line) => line,
-                None if private => return Ok(()),
-                None => spill.as_str(),
-            };
-            visit(line.strip_suffix('\r').unwrap_or(line), count);
         }
+        spill.clear();
+        reader.read_line(&mut spill)?;
+        if private && !spill.ends_with('\n') {
+            return Ok(());
+        }
+        visit(&spill);
     }
+}
+
+fn read_history_lines(
+    reader: &mut impl BufRead,
+    private: bool,
+    mut visit: impl FnMut(&str, usize),
+) -> io::Result<()> {
+    read_history_blocks(reader, private, |block| {
+        for raw in block.split_inclusive('\n') {
+            let line = raw.strip_suffix('\n').unwrap_or(raw);
+            visit(line.strip_suffix('\r').unwrap_or(line), raw.len());
+        }
+    })
+}
+
+// Only the final HISTSIZE commands of a validated block can survive the
+// import. Count the earlier events without storing their text or timestamps.
+fn read_bounded_plain(
+    reader: &mut impl BufRead,
+    h: &mut Entries,
+    limit: usize,
+    after: &Option<std::rc::Rc<super::JournalPosition>>,
+    offset: &mut u64,
+) -> io::Result<()> {
+    read_history_blocks(reader, false, |block| {
+        *offset += block.len() as u64;
+        if limit == 0 {
+            return;
+        }
+        let text = block.trim_matches('\n');
+        let commands = text
+            .split_terminator('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+            .filter(|line| !line.is_empty());
+        let mut skip = 0;
+        if memchr::memchr_iter(b'\n', text.as_bytes()).count() >= limit {
+            let count = commands.clone().count();
+            skip = count.saturating_sub(limit);
+            h.trim_to(limit.saturating_sub(count));
+            h.base += skip;
+        }
+        for command in commands.skip(skip) {
+            import_entry(
+                h,
+                command.to_owned(),
+                super::UNKNOWN_TIME,
+                limit,
+                false,
+                after,
+            );
+        }
+    })
 }
 
 pub(super) fn history_file(session: &mut Session, op: char, args: &[String]) -> io::Result<()> {
@@ -626,7 +653,20 @@ fn read_history_file(
             }
         }
     }
-    let mut reader = BufReader::new(file);
+    const PLAIN_BLOCK: usize = 64 * 1024;
+    // A full block cannot contain more than one nonempty command per two bytes.
+    let bounded_plain = op == 'r'
+        && !private
+        && !timestamped
+        && meta.is_file()
+        && meta.len() >= 2 * PLAIN_BLOCK as u64
+        && limit < PLAIN_BLOCK / 2
+        && limit as u64 <= meta.len() / 8;
+    let mut reader = if bounded_plain {
+        BufReader::with_capacity(PLAIN_BLOCK, file)
+    } else {
+        BufReader::new(file)
+    };
     let marked = if private || !meta.is_file() {
         false
     } else if skip > 0 {
@@ -661,7 +701,7 @@ fn read_history_file(
     } else {
         None
     };
-    let result = read_history_lines(&mut reader, private, |line, n| {
+    let visit = |line: &str, n: usize| {
         let start = offset;
         offset += n as u64;
         if !local.is_empty() {
@@ -744,7 +784,12 @@ fn read_history_file(
                 import_entry(h, value, seconds, limit, private, &after);
             }
         }
-    });
+    };
+    let result = if bounded_plain && !marked && reader.buffer().len() >= 2 {
+        read_bounded_plain(&mut reader, h, limit, &after, &mut offset)
+    } else {
+        read_history_lines(&mut reader, private, visit)
+    };
     if let Some((value, time)) = pending {
         import_entry(h, value, time, limit, private, &after);
     }
@@ -771,7 +816,7 @@ fn write_history_file(
     op: char,
     timestamped: bool,
 ) -> io::Result<()> {
-    let file = locked_history(
+    let (file, meta) = super::locked_history(
         path,
         OpenOptions::new()
             .write(true)
@@ -779,7 +824,6 @@ fn write_history_file(
             .append(matches!(op, 'a' | 'S'))
             .mode(0o600),
     )?;
-    let meta = file.metadata()?;
     let h = session.history_mut();
     let op = if op == 'S' {
         if !meta.is_file()
@@ -1080,12 +1124,13 @@ pub(crate) fn edit_text(
     source: &str,
     status: u8,
 ) -> io::Result<Result<String, Flow>> {
-    let directory = session
-        .get("TMPDIR")
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
-    let (mut file, path) = create_temp_file(directory.join("tonari-fc.XXXXXX"))?;
+    let (mut file, path) =
+        crate::temp::in_directory(crate::temp::preferred(session).as_deref(), |dir| {
+            create_temp_file(dir.join("tonari-fc.XXXXXX"))
+        })?;
     let edited: io::Result<Result<String, Flow>> = (|| {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         file.write_all(source.as_bytes())?;
         drop(file);
         let name = path

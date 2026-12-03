@@ -91,8 +91,17 @@ impl Environment {
                     b"IGNOREEOF" => settings.ignore_eof = Some(utf8().unwrap_or("").into()),
                     b"ignoreeof" => lower_eof = Some(utf8().unwrap_or("").into()),
                     b"BASH_COMPAT" => settings.compat = utf8().map(str::to_owned),
-                    b"SHELLOPTS" if import => settings.shellopts = utf8().map(str::to_owned),
-                    b"BASHOPTS" if import => settings.bashopts = utf8().map(str::to_owned),
+                    b"PS4" if libc::geteuid() == 0 => session.assign("PS4", "+ "),
+                    b"IFS" => session.assign("IFS", crate::word::DEFAULT_IFS),
+                    b"SHELLOPTS" | b"BASHOPTS" => {
+                        // Preserve the export attribute even when startup ignores inherited options.
+                        let list = if import { utf8().unwrap_or("") } else { "" };
+                        if key == b"SHELLOPTS" {
+                            settings.shellopts = Some(list.into());
+                        } else {
+                            settings.bashopts = Some(list.into());
+                        }
+                    }
                     _ if import && !invocation.options.check && key.starts_with(b"BASH_FUNC_") => {
                         functions.push(bytes);
                     }

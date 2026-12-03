@@ -601,6 +601,9 @@ fn borrowed_case(pattern: &CasePattern, value: &str, session: &Session) -> Optio
         CasePattern::Fixed(matcher) if session.shopt.nocasematch => {
             matcher.insensitive(value, false, session)
         }
+        CasePattern::Fixed(crate::pattern::Matcher::Literal(literal)) => {
+            value == literal && !value.as_bytes().contains(&0)
+        }
         CasePattern::Fixed(matcher) => matcher.matches_session(value, session),
         CasePattern::Extended(source, matcher) => {
             matcher.matches(value, source, session.shopt.glob.extglob, session)
@@ -642,38 +645,45 @@ fn run_case(
     if session.xtrace {
         execute::trace_line(session, status, |line| line.push_str(header.text()));
     }
-    // A terminating arm can borrow the subject until execution starts.
-    // Dynamic patterns and fall-through can modify it; snapshot it there.
-    if let Some(value) = word.stored_parameter(session) {
-        let selected = (|| {
-            for (patterns, body, end) in arms {
-                for pattern in patterns {
-                    if borrowed_case(pattern, value, session)? {
-                        return (*end == crate::parser::CaseEnd::Stop).then_some(Some(body));
+    let mut remaining = arms;
+    let mut first_pattern = 0;
+    let mut fall_through = false;
+    let value = if let Some(value) = word.stored_parameter(session) {
+        // Keep borrowing for pure matches. At the first expansion or continuing
+        // arm, snapshot the subject and resume at that exact pattern.
+        'borrowed: {
+            for (arm_index, (patterns, body, end)) in arms.iter().enumerate() {
+                for (pattern_index, pattern) in patterns.iter().enumerate() {
+                    match borrowed_case(pattern, value, session) {
+                        Some(false) => continue,
+                        Some(true) if *end == crate::parser::CaseEnd::Stop => {
+                            return if body.is_empty() {
+                                Flow::Continue(0)
+                            } else {
+                                borrowed_program(session, body, status, tail)
+                            };
+                        }
+                        matched => {
+                            remaining = &arms[arm_index..];
+                            first_pattern = pattern_index;
+                            fall_through = matched == Some(true);
+                            break 'borrowed value.to_owned();
+                        }
                     }
                 }
             }
-            Some(None)
-        })();
-        if let Some(body) = selected {
-            return match body {
-                Some(body) if !body.is_empty() => borrowed_program(session, body, status, tail),
-                _ => Flow::Continue(0),
-            };
+            return Flow::Continue(0);
         }
-    }
-    let value = match word
-        .stored_parameter(session)
-        .map(|s| Ok(s.to_owned()))
-        .unwrap_or_else(|| expand_case(session, word.into_owned(), status, false))
-    {
-        Ok(v) => v,
-        Err(f) => return f,
+    } else {
+        match expand_case(session, word.into_owned(), status, false) {
+            Ok(value) => value,
+            Err(flow) => return flow,
+        }
     };
-    let mut fall_through = false;
     let mut result = 0;
     let mut last = status;
-    for (patterns, body, end) in arms.iter() {
+    for (patterns, body, end) in remaining {
+        let patterns = &patterns[std::mem::take(&mut first_pattern)..];
         let mut matched = fall_through;
         if !matched {
             for pattern in patterns {
@@ -700,7 +710,10 @@ fn run_case(
         }
         if matched {
             let stop = *end == crate::parser::CaseEnd::Stop;
-            if !body.is_empty() {
+            if body.is_empty() {
+                // An empty match succeeds without changing $? for a later arm.
+                result = 0;
+            } else {
                 match borrowed_program(session, body, last, tail && stop) {
                     Flow::Continue(code) => {
                         result = code;

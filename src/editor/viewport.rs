@@ -53,9 +53,10 @@ fn cluster_extent<'a>(
         let cells = if cluster.contains('\n') {
             width
         } else if cluster.starts_with(char::is_control) {
-            2
+            2.min(width)
         } else {
-            cluster.width().max(1)
+            let cells = cluster.width().max(1);
+            if cells > width { 1 } else { cells }
         };
         if cells > budget {
             break;
@@ -149,11 +150,13 @@ impl Screen {
         let rows = self.height.saturating_sub(pos.row + 3).clamp(1, 16);
         // Reserve one cell for each truncation mark on a single-row viewport.
         // A full prompt would leave no place for the caret or its draft.
-        if self.height <= pos.row + 1 && (pos.row >= self.height || pos.col + 2 >= width) {
+        if pos.row >= self.height || pos.col + 2 >= width * rows {
             self.output.clear();
             pos = Position::default();
         }
-        let budget = (width * rows).saturating_sub(pos.col + 2);
+        let available = width * rows - pos.col;
+        let marks = available >= 4;
+        let budget = available - if marks { 2 } else { 0 };
         let mut start = self.view.start.min(text.len());
         while !text.is_char_boundary(start) {
             start -= 1;
@@ -162,7 +165,7 @@ impl Screen {
         let mut end = start + span;
         if (cursor <= start && start != 0) || cursor > end || cursor == end && end < text.len() {
             let before = if cursor == text.len() {
-                budget * 3 / 4
+                budget - budget / 4
             } else {
                 budget / 2
             };
@@ -175,7 +178,7 @@ impl Screen {
             spare = left;
         }
         self.view.start = start;
-        if start != 0 {
+        if marks && start != 0 {
             draw_text("…", width, &mut self.output, &mut pos);
         }
         self.syntax
@@ -184,12 +187,14 @@ impl Screen {
         self.syntax
             .draw(text, cursor..end, width, &mut self.output, &mut pos);
         if end < text.len() {
-            draw_text("…", width, &mut self.output, &mut pos);
+            if marks {
+                draw_text("…", width, &mut self.output, &mut pos);
+            }
         } else if !hint.is_empty() {
             let n = extent(hint, spare, width, false).0;
             self.output.push_str("\x1b[2m");
             draw_text(&hint[..n], width, &mut self.output, &mut pos);
-            if n < hint.len() {
+            if marks && n < hint.len() {
                 draw_text("…", width, &mut self.output, &mut pos);
             }
             self.output.push_str("\x1b[0m");
@@ -255,6 +260,35 @@ mod tests {
                 assert!(screen.column <= screen.width);
                 assert!(!screen.view.image.contains('\n'));
             }
+        }
+    }
+
+    #[test]
+    fn narrow_view_keeps_text_at_the_caret_visible() {
+        for columns in 1..=4 {
+            let mut screen = Screen::new(Some((2, columns)));
+            for (caret, expected) in [(0, 'a'), (3, 'd'), (6, 'f')] {
+                screen.window_frame("> ", "abcdef", caret, "");
+                assert!(
+                    screen.view.image.contains(expected),
+                    "{}",
+                    screen.view.image
+                );
+                assert!(screen.column <= screen.width);
+            }
+        }
+    }
+
+    #[test]
+    fn single_cell_view_displays_an_oversized_grapheme_at_the_caret() {
+        let mut screen = Screen::new(Some((1, 1)));
+        screen.window_frame("", "x雪y", 1, "");
+        assert_eq!(screen.view.image, "?");
+        screen.window_frame("", "x🧑‍💻", "x🧑‍💻".len(), "");
+        assert_eq!(screen.view.image, "?");
+        for draft in ["xx\t", "xx\x01"] {
+            screen.window_frame("", draft, draft.len(), "");
+            assert_eq!(screen.view.image, "?");
         }
     }
 

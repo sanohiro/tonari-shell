@@ -21,7 +21,7 @@ use input::{Keys, Terminal, unbound_text};
 use search::ReverseSearch;
 use std::io::{self, Write};
 use undo::Undo;
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
@@ -224,11 +224,7 @@ impl Screen {
             end_row: 0,
             had_hint: false,
             windowed: false,
-            width: if columns < 4 {
-                79
-            } else {
-                usize::from(columns) - 1
-            },
+            width: usable_columns(columns),
         }
     }
 
@@ -246,8 +242,8 @@ impl Screen {
         let Some((rows, cols)) = crate::interactive::terminal_size(libc::STDERR_FILENO) else {
             return;
         };
-        if rows > 0 && cols >= 4 {
-            self.width = usize::from(cols) - 1;
+        if rows > 0 && cols > 0 {
+            self.width = usable_columns(cols);
             self.height = usize::from(rows);
             self.view.invalidate();
             self.tail = None;
@@ -389,6 +385,10 @@ fn control_glyph(c: char) -> [char; 2] {
 }
 
 fn push_visible(out: &mut String, text: &str) {
+    if text.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+        out.push_str(text);
+        return;
+    }
     for c in text.chars() {
         if c.is_control() {
             out.extend(control_glyph(c));
@@ -462,6 +462,37 @@ fn draw_prompt(prompt: &str, width: usize, out: &mut String, pos: &mut Position)
     }
 }
 
+// Reserve the last physical column for terminals with delayed wrapping.
+fn usable_columns(columns: u16) -> usize {
+    if columns == 0 {
+        79
+    } else {
+        usize::from(columns.saturating_sub(1).max(1))
+    }
+}
+
+// Round a proposed SGR or incremental-draw edge up to a whole grapheme.
+fn paint_boundary(text: &str, at: usize) -> usize {
+    let bytes = text.as_bytes();
+    if at == 0 || at == bytes.len() {
+        return at;
+    }
+    let left = bytes[at - 1];
+    let right = bytes[at];
+    if left.is_ascii() && right.is_ascii() {
+        return at + usize::from(left == b'\r' && right == b'\n');
+    }
+    let mut cursor = GraphemeCursor::new(at, bytes.len(), true);
+    if cursor.is_boundary(text, 0).unwrap() {
+        at
+    } else {
+        cursor
+            .next_boundary(text, 0)
+            .unwrap()
+            .unwrap_or(bytes.len())
+    }
+}
+
 fn draw_text(mut text: &str, width: usize, out: &mut String, pos: &mut Position) {
     while !text.is_empty() {
         let mut n = text
@@ -481,9 +512,7 @@ fn draw_text(mut text: &str, width: usize, out: &mut String, pos: &mut Position)
             } else {
                 let cells = cluster.width();
                 if cells > width {
-                    for c in cluster.chars() {
-                        draw_char(c, width, out, pos, false);
-                    }
+                    draw_char('?', width, out, pos, false);
                     text = &text[cluster.len()..];
                     continue;
                 }
@@ -537,12 +566,22 @@ fn draw_char(c: char, width: usize, out: &mut String, pos: &mut Position, truste
             out.push(c);
             return;
         }
+        if width == 1 {
+            draw_char('?', width, out, pos, true);
+            return;
+        }
         for ch in control_glyph(c) {
             draw_char(ch, width, out, pos, true);
         }
         return;
     }
-    let cells = c.width().unwrap_or(0);
+    let mut cells = c.width().unwrap_or(0);
+    let c = if cells > width {
+        cells = 1;
+        '?'
+    } else {
+        c
+    };
     if pos.col + cells > width {
         out.push_str("\r\n");
         pos.row += 1;
@@ -732,9 +771,7 @@ impl EditorState {
             && cursor == text.len()
             && !searching
             && screen.can_append(&text[start..])
-            && (start == 0
-                || text[start..].is_ascii()
-                || previous(text, next(text, start)) == start)
+            && paint_boundary(text, start) == start
             && (!screen.had_hint
                 || !screen.windowed && text.len().saturating_add(hint.len()) < VIEWPORT_THRESHOLD)
             && (screen.had_hint || screen.tail.is_some() && hint.is_empty())
@@ -817,7 +854,7 @@ fn read_trap(
     screen.syntax.refresh(session);
     // A handler may clear or replace the history table while editing.
     *recall = recall::Recall::new(session.history_lines().len());
-    *term = Some(Terminal::enter(session.bindings.paste())?);
+    *term = Some(Terminal::enter(session)?);
     screen.row = 0;
     screen.resize();
     screen.tail = None;
@@ -840,7 +877,7 @@ fn read_interrupted(
     let (prompt, line) = prompts;
     if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
         screen.resize();
-    } else if session.traps.read_pending() {
+    } else if session.traps.terminal_pending() {
         if let Some(outcome) = read_trap(term, session, status, screen, recall)? {
             return Ok(Some(outcome));
         }
@@ -869,7 +906,7 @@ pub fn line(
     } else {
         Keymap::Emacs
     };
-    let mut term = Some(Terminal::enter(session.bindings.paste())?);
+    let mut term = Some(Terminal::enter(session)?);
     let mut keys = Keys::new(std::mem::take(&mut session.editor_queue));
     let mut edit = EditorState::default();
     let mut mark = 0usize;
@@ -901,7 +938,7 @@ pub fn line(
         history.prepare_search(session, &|| poll_readable(0, 0));
     }
     'editing: loop {
-        if session.traps.read_pending() {
+        if session.traps.terminal_pending() {
             correction = None;
             edit.history_check = Default::default();
             token_recall = None;
@@ -975,7 +1012,7 @@ pub fn line(
                                     text: &text,
                                     cursor,
                                 };
-                                if session.traps.read_pending() {
+                                if session.traps.terminal_pending() {
                                     correction = None;
                                     edit.history_check = Default::default();
                                     token_recall = None;
@@ -1159,7 +1196,7 @@ pub fn line(
         if page_drawn {
             picker::clear_choices(&mut screen)?;
         }
-        if next_key.is_err() && session.traps.read_pending() {
+        if next_key.is_err() && session.traps.terminal_pending() {
             tab_preview = None;
             last_tab = false;
         }
@@ -1202,7 +1239,7 @@ pub fn line(
             read_key!(
                 {
                     let decoded = keys.binding(first, session);
-                    if decoded.is_err() && session.traps.read_pending() {
+                    if decoded.is_err() && session.traps.terminal_pending() {
                         last_tab = false;
                     }
                     decoded
@@ -1275,7 +1312,7 @@ pub fn line(
                     session.editor_queue = std::mem::take(&mut keys.queued);
                     return Ok(Input::Control(flow));
                 }
-                term = Some(Terminal::enter(session.bindings.paste())?);
+                term = Some(Terminal::enter(session)?);
                 screen.row = 0;
                 screen.view.invalidate();
                 continue;

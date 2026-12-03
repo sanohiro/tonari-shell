@@ -237,37 +237,46 @@ fn format_in_zone(clock: &Clock, format: &str, seconds: i64, padding: usize) -> 
                 }
                 name
             }
-            #[cfg(not(target_env = "gnu"))]
-            Some('z') if !token.flags.is_empty() || !token.width.is_empty() => {
-                use std::fmt::Write;
+            Some('z') if token.modifier.is_none() || !cfg!(target_env = "gnu") => {
+                let mut value = String::new();
+                push_zone_offset(&mut value, offset);
+                let flag = token
+                    .flags
+                    .bytes()
+                    .rev()
+                    .find(|b| matches!(b, b'0' | b'-' | b'_'));
                 let width: usize = if token.width.is_empty() {
                     0
                 } else {
                     token.width.parse().ok()?
                 };
-                let flag = token
-                    .flags
-                    .bytes()
-                    .rev()
-                    .find(|c| matches!(c, b'0' | b'-' | b'_'));
-                let sign_padding = if flag == Some(b'0') { '0' } else { ' ' };
-                fmt.extend(std::iter::repeat_n(sign_padding, width.saturating_sub(1)));
-                fmt.push(if offset < 0 { '-' } else { '+' });
-                let minutes = (offset / 60).unsigned_abs();
-                let number = minutes / 60 * 100 + minutes % 60;
-                let natural = if flag == Some(b'-') { 0 } else { 4 };
-                let width = width.max(natural);
-                if matches!(flag, Some(b'-' | b'_')) {
-                    write!(fmt, "{number:width$}").ok()?;
-                } else {
-                    write!(fmt, "{number:0width$}").ok()?;
+                let (sign, digits) = value.split_at(1);
+                let pad = width.saturating_sub(value.len());
+                match flag {
+                    Some(b'-') | Some(b'_') if flag == Some(b'-') || token.width.is_empty() => {
+                        fmt.push_str(sign);
+                        let significant = digits.trim_start_matches('0');
+                        let significant = if significant.is_empty() {
+                            "0"
+                        } else {
+                            significant
+                        };
+                        if flag == Some(b'_') {
+                            fmt.extend(std::iter::repeat_n(' ', digits.len() - significant.len()));
+                        }
+                        fmt.push_str(significant);
+                    }
+                    Some(b'0') => {
+                        fmt.push_str(sign);
+                        fmt.extend(std::iter::repeat_n('0', pad));
+                        fmt.push_str(digits);
+                    }
+                    _ => {
+                        fmt.extend(std::iter::repeat_n(' ', pad));
+                        fmt.push_str(&value);
+                    }
                 }
                 continue;
-            }
-            Some('z') if !cfg!(target_env = "gnu") || source == "z" => {
-                let mut value = String::new();
-                push_zone_offset(&mut value, offset);
-                value
             }
             Some('%') if token.modifier.is_none() => "%".to_owned(),
             _ => {

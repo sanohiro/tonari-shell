@@ -5,6 +5,7 @@ pub(crate) mod array;
 mod assoc;
 mod declare;
 mod directories;
+pub(crate) use directories::same_directory;
 mod dynamic;
 mod functions;
 mod getopts;
@@ -178,12 +179,14 @@ struct Variable {
 enum NameList {
     Declared,
     Assigned,
+    Exported,
     Parameter(u32),
 }
 
 impl Variable {
     fn visible_in(&self, list: NameList) -> bool {
         self.declared
+            && (list != NameList::Exported || self.exported)
             && !matches!(list, NameList::Parameter(depth) if self.name_depth > depth)
             && (list == NameList::Declared
                 || self.value.is_some()
@@ -418,6 +421,9 @@ pub struct Session {
     inherited_names: std::cell::OnceCell<Rc<Vec<String>>>,
     listed_environment: std::cell::OnceCell<Rc<HashMap<OsString, OsString>>>,
     inherited_path: std::cell::OnceCell<OsString>,
+    inherited_scalars: std::cell::OnceCell<Box<[std::cell::OnceCell<Option<String>>; 12]>>,
+    inherited_characters: std::cell::OnceCell<CharacterLocale>,
+    inherited_funcnest: std::cell::OnceCell<u32>,
     pub(crate) prefix_ifs: Option<Rc<str>>,
     dynamic: dynamic::Dynamic,
     groups_unset: bool,
@@ -593,6 +599,7 @@ impl Session {
     /// process substitutions only in the child. The caller configures job control
     /// and descriptors before running the command and exiting the child.
     pub(crate) fn fork_shell(&mut self) -> io::Result<libc::pid_t> {
+        crate::editor::probe::join_workers();
         match unsafe { libc::fork() } {
             -1 => Err(io::Error::last_os_error()),
             0 => {
@@ -650,6 +657,13 @@ impl Session {
             .find_map(|key| self.scalar_setting(key).filter(|s| !s.is_empty()))
     }
 
+    pub(crate) fn numeric_locale(&self) -> tonari_time_locales::numeric::Numeric {
+        self.locale_category("LC_NUMERIC")
+            .as_deref()
+            .map(tonari_time_locales::numeric::find)
+            .unwrap_or(tonari_time_locales::numeric::C)
+    }
+
     pub(crate) fn ascii_quoting(&self) -> bool {
         self.locale_category("LC_CTYPE")
             .is_some_and(|name| matches!(name.as_ref(), "C" | "POSIX"))
@@ -663,9 +677,8 @@ impl Session {
 
     pub(crate) fn character_locale(&self) -> CharacterLocale {
         const NAMES: [&str; 3] = ["LC_ALL", "LC_CTYPE", "LANG"];
-        static INHERITED: std::sync::OnceLock<CharacterLocale> = std::sync::OnceLock::new();
         if !NAMES.iter().any(|name| self.variables.contains_key(*name)) {
-            return *INHERITED.get_or_init(|| {
+            return *self.inherited_characters.get_or_init(|| {
                 let name = NAMES
                     .iter()
                     .find_map(|k| std::env::var(k).ok().filter(|s| !s.is_empty()));
@@ -683,6 +696,32 @@ impl Session {
             .into_iter()
             .map(str::to_owned)
             .collect()
+    }
+
+    pub(crate) fn exported_names(&self, prefix: &str) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .visible_inherited_names(prefix, NameList::Exported)
+            .collect();
+        self.variables
+            .append_visible(prefix, NameList::Exported, &mut names);
+        // Bash also walks the enclosing scopes for visible exported bindings.
+        for scope in &self.locals {
+            names.extend(scope.variables.iter().filter_map(|(name, saved)| {
+                let exported = || {
+                    saved.as_ref().map_or_else(
+                        || {
+                            self.listed_environment()
+                                .contains_key(std::ffi::OsStr::new(name))
+                        },
+                        |v| v.visible_in(NameList::Exported),
+                    )
+                };
+                (name.starts_with(prefix) && exported()).then_some(name.as_str())
+            }));
+        }
+        names.sort_unstable();
+        names.dedup();
+        names.into_iter().map(str::to_owned).collect()
     }
 
     pub(crate) fn parameter_names(&self, prefix: &str) -> Vec<String> {
@@ -789,6 +828,15 @@ impl Session {
             .take_while(move |key| key.starts_with(prefix))
             .map(String::as_str)
             .filter(move |key| {
+                if listing == NameList::Exported {
+                    // Imported names retain their export attribute independently
+                    // of the current value of synthesized variables such as FUNCNAME.
+                    return !self.variables.contains_key(*key)
+                        && (*key == "PWD"
+                            || self
+                                .listed_environment()
+                                .contains_key(std::ffi::OsStr::new(*key)));
+                }
                 !(self.variables.contains_key(*key)
                     || *key == "FUNCNAME"
                         && (self.funcname_unset
@@ -807,8 +855,11 @@ impl Session {
                 ]
                 .into_iter()
                 .filter_map(move |(key, active)| {
-                    (active && key.starts_with(prefix) && !self.variables.contains_key(key))
-                        .then_some(key)
+                    (listing != NameList::Exported
+                        && active
+                        && key.starts_with(prefix)
+                        && !self.variables.contains_key(key))
+                    .then_some(key)
                 }),
             )
     }
@@ -1114,16 +1165,13 @@ impl Session {
     }
 
     // Ordinary shell-authored scalars can be inspected without copying their value.
+    #[inline(never)]
     pub(crate) fn scalar_setting(&self, name: &str) -> Option<Cow<'_, str>> {
         match self.variables.get(name) {
             Some(var) if !var.nameref && !var.dynamic && var.elements.is_none() => {
                 return var.value.as_deref().map(Cow::Borrowed);
             }
             None => {
-                // These inherited settings stay constant across ordinary
-                // in-process script reentry.
-                static INHERITED: [std::sync::OnceLock<Option<String>>; 12] =
-                    [const { std::sync::OnceLock::new() }; 12];
                 let slot = match name {
                     "HISTSIZE" => Some(0),
                     "HISTCONTROL" => Some(1),
@@ -1141,7 +1189,7 @@ impl Session {
                     _ => None,
                 };
                 if let Some(i) = slot {
-                    return INHERITED[i]
+                    return self.inherited_scalars.get_or_init(Default::default)[i]
                         .get_or_init(|| std::env::var(name).ok())
                         .as_deref()
                         .map(Cow::Borrowed);
@@ -1987,11 +2035,11 @@ impl Session {
             // binding. A function prefix can itself hide another prefix.
             let function_prefix = self
                 .variables
-                .get(&name)
+                .get(name.as_str())
                 .is_some_and(|v| v.origin == BindingOrigin::CommandPrefix);
             if function_prefix && !evaluated_input {
                 for scope in self.locals.iter_mut().rev() {
-                    if let Some(previous) = scope.variables.remove(&name)
+                    if let Some(previous) = scope.variables.remove(name.as_str())
                         && !previous
                             .as_ref()
                             .is_some_and(|v| v.origin == BindingOrigin::CommandPrefix)
@@ -2000,13 +2048,16 @@ impl Session {
                     }
                 }
             }
-            let case = self.variables.get(&name).and_then(|v| v.letter_case);
+            let case = self
+                .variables
+                .get(name.as_str())
+                .and_then(|v| v.letter_case);
             let value = self.convert_case(value, case);
             self.apply_variable_effects(&name, &value);
             if let Some(setting) = BindingSetting::named(&name) {
                 let array = self
                     .variables
-                    .get(&name)
+                    .get(name.as_str())
                     .is_some_and(|v| v.elements.is_some());
                 setting.apply(self, Some(&value), array);
             }
@@ -2135,7 +2186,7 @@ impl Session {
         let parent_path = self.substitution_path;
         let parent_pending = pending.map(|path| {
             self.substitution_path = true;
-            if let Some(var) = self.variables.get_mut(&path.name) {
+            if let Some(var) = self.variables.get_mut(path.name.as_str()) {
                 var.substitution_path_binding = true;
             }
             self.pending_path.replace(path)
@@ -2202,7 +2253,7 @@ impl Session {
         }
         if self
             .variables
-            .get(&path.name)
+            .get(path.name.as_str())
             .is_none_or(|v| !v.declared || v.substitution_path_binding)
         {
             self.restore_binding(path.name, path.previous);
@@ -2211,7 +2262,7 @@ impl Session {
 
     pub(crate) fn exchange_prefix(&mut self, saved: &mut Bindings) {
         for (key, other) in &mut saved.variables {
-            let current = self.variables.remove(key);
+            let current = self.variables.remove(key.as_str());
             if let Some(value) = std::mem::replace(other, current) {
                 self.variables.insert(key.clone(), value);
             }
@@ -2253,7 +2304,7 @@ impl Session {
             if matches!(name.as_str(), "HISTSIZE" | "HISTFILESIZE") {
                 let value = self
                     .variables
-                    .get(&name)
+                    .get(name.as_str())
                     .map_or_else(|| std::env::var(&name).ok(), |v| v.value.clone());
                 self.apply_history_limit(&name, value.as_deref().unwrap_or(""));
             }
@@ -2276,7 +2327,7 @@ impl Session {
         if let Some(var) = original {
             self.variables.insert(name, var);
         } else {
-            self.variables.remove(&name);
+            self.variables.remove(name.as_str());
         }
     }
 

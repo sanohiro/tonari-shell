@@ -139,7 +139,7 @@ enum Format {
 }
 
 pub(super) fn describe(cmd: &PreparedCommand, session: &Session) -> u8 {
-    describe_words(&cmd.words, cmd.default_path, session, &mut |out| {
+    describe_words(&cmd.words, cmd.default_path, session, true, &mut |out| {
         crate::builtins::write_stdout_for(&cmd.words[0], out)
     })
 }
@@ -148,6 +148,7 @@ pub(crate) fn describe_words(
     words: &[String],
     use_default_path: bool,
     session: &Session,
+    update_parent: bool,
     flush: &mut dyn FnMut(&mut Vec<u8>) -> u8,
 ) -> u8 {
     let command = words[0] == "command";
@@ -189,6 +190,8 @@ pub(crate) fn describe_words(
             session.search_path(&[])
         }
     });
+    let unset_path =
+        std::cell::LazyCell::new(|| search.is_empty() && session.scalar_setting("PATH").is_none());
     let ignored = std::cell::LazyCell::new(|| IgnoredExecutables::new(session));
     let mut out = Vec::new();
     let mut any = false;
@@ -255,7 +258,8 @@ pub(crate) fn describe_words(
         if !found
             && (!search_all || force_path)
             && !default_path
-            && let Some(path) = session.hashes.get(name)
+            && !name.contains('/')
+            && let Some(path) = session.hashes.lookup(name, update_parent, session)
         {
             let result = match format {
                 Format::Verbose => writeln!(out, "{name} is hashed ({})", path.display()),
@@ -268,16 +272,33 @@ pub(crate) fn describe_words(
             found = !search_all;
         }
         if !found || search_all {
-            let mut report = |path: &Path| {
+            let mut report = |path: &Path, searched: bool| {
                 found = true;
                 let absolute;
-                let path = if session.posix
-                    && command
-                    && matches!(format, Format::Name | Format::Verbose)
+                let verbose_command = command && format == Format::Verbose;
+                let path = if searched
                     && path.is_relative()
+                    && format != Format::Kind
+                    && (session.posix || verbose_command || *unset_path)
                 {
-                    absolute = session.logical_directory()?.join(path);
-                    &absolute
+                    let spelling = path.as_os_str().as_bytes();
+                    let spelling = if verbose_command {
+                        spelling.strip_prefix(b"./").unwrap_or(spelling)
+                    } else {
+                        spelling
+                    };
+                    // Append the relative spelling literally: removing one leading
+                    // "./" from ".//dir" must not turn it into an absolute operand.
+                    let mut joined = session
+                        .query_directory(update_parent)?
+                        .as_os_str()
+                        .to_owned();
+                    if !joined.as_bytes().ends_with(b"/") {
+                        joined.push("/");
+                    }
+                    joined.push(OsStr::from_bytes(spelling));
+                    absolute = joined;
+                    Path::new(&absolute)
                 } else {
                     path
                 };
@@ -287,15 +308,18 @@ pub(crate) fn describe_words(
                     Format::Name | Format::Path => writeln!(out, "{}", path.display()),
                 }
             };
-            if name.contains('/') {
+            let explicit = name.contains('/');
+            if explicit || *unset_path {
                 let path = Path::new(name);
-                if executable(path) && report(path).is_err() {
+                if (explicit || !search_all) && executable(path) && report(path, !explicit).is_err()
+                {
                     return 1;
                 }
             } else {
                 let mut candidate = Candidate::new();
                 let mut directories = search_directories(&search).peekable();
                 let mut fallback = None;
+                let allow_nonexec = !search_all && !session.posix;
                 while let Some(dir) = directories.next() {
                     let Some(c) = candidate.join(dir, name) else {
                         continue;
@@ -313,22 +337,22 @@ pub(crate) fn describe_words(
                     // A single-result Bash query prefers any executable, then
                     // the first regular file. If this is the last candidate,
                     // either permission result selects the same pathname.
-                    if !search_all && fallback.is_none() && directories.peek().is_none()
+                    if allow_nonexec && fallback.is_none() && directories.peek().is_none()
                         || executable_mode(c, mode)
                     {
-                        if report(path).is_err() {
+                        if report(path, true).is_err() {
                             return 1;
                         }
                         if !search_all {
                             fallback = None;
                             break;
                         }
-                    } else if !search_all && fallback.is_none() {
+                    } else if allow_nonexec && fallback.is_none() {
                         fallback = Some(path.to_owned());
                     }
                 }
                 if let Some(path) = fallback
-                    && report(&path).is_err()
+                    && report(&path, true).is_err()
                 {
                     return 1;
                 }

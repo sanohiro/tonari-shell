@@ -199,7 +199,7 @@ impl PreparedCommand {
             if session.substitution_path || !self.cacheable() {
                 return None;
             }
-            session.hashes.get(name).filter(|path| {
+            session.hashes.get(name, session).filter(|path| {
                 !(session.posix || session.shopt.checkhash) || lookup::executable(path)
             })
         })

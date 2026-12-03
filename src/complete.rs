@@ -1744,12 +1744,6 @@ fn visit_commands(
     scope: CommandSearch,
     visit: &mut CommandVisitor<'_>,
 ) -> ControlFlow<()> {
-    static SORTED_BUILTINS: std::sync::OnceLock<Vec<&str>> = std::sync::OnceLock::new();
-    let builtins = SORTED_BUILTINS.get_or_init(|| {
-        let mut names = crate::execute::builtin_names().to_vec();
-        names.sort_unstable();
-        names
-    });
     let fold = session
         .bindings
         .ignore_case
@@ -1783,7 +1777,7 @@ fn visit_commands(
             visit(name, None, false)?;
         }
     }
-    for &name in builtins
+    for &name in crate::execute::builtin_names()
         .iter()
         .filter(|n| matches(n) && !session.disabled_builtins.contains(**n))
     {

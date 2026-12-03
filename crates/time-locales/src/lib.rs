@@ -4,7 +4,7 @@ static TEXT: &str = include_str!(concat!(env!("OUT_DIR"), "/text"));
 fn text(id: u16) -> &'static str {
     let i = usize::from(id);
     let start = usize::from(OFFSETS[i]);
-    &TEXT[start..start + usize::from(LENGTHS[i])]
+    &TEXT[start..start + usize::from(LENGTHS[i / LENGTH_BLOCK])]
 }
 
 #[derive(Clone, Copy)]

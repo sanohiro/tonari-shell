@@ -136,7 +136,7 @@ pub(super) fn builtin_words<'a>(
 
 macro_rules! builtin_registry {
     ($args:ident, $last:ident; $( $name:literal => $kind:expr ),+ $(,)?) => {
-        pub(crate) fn builtin_names() -> &'static [&'static str] { &[$($name),+] }
+        pub(crate) const fn builtin_names() -> &'static [&'static str] { &[$($name),+] }
         pub(super) fn named_builtin(name: &str, $args: &[String], $last: u8) -> Option<Builtin> {
             Some(match name { $($name => $kind,)+ _ => return None })
         }
@@ -144,67 +144,67 @@ macro_rules! builtin_registry {
 }
 
 builtin_registry! { args, last_status;
+    "." => Builtin::Source,
     ":" => Builtin::Status(0),
     "[" => Builtin::Test,
-    "." => Builtin::Source,
-    "break" => Builtin::LoopControl,
+    "alias" => Builtin::Alias,
+    "bg" => Builtin::Jobs,
     "bind" => Builtin::Control,
-    "caller" => Builtin::Control,
-    "enable" => Builtin::Control,
-    "help" => Builtin::Control,
-    "suspend" => Builtin::Control,
+    "break" => Builtin::LoopControl,
     "builtin" => Builtin::Status(0),
+    "caller" => Builtin::Control,
     "cd" => Builtin::Directory,
     "command" => Builtin::Describe,
     "compgen" => Builtin::Completion,
     "complete" => Builtin::Completion,
     "compopt" => Builtin::Completion,
     "continue" => Builtin::LoopControl,
+    "declare" => Builtin::Declare,
+    "dirs" => Builtin::DirectoryStack,
+    "disown" => Builtin::Jobs,
     "echo" => Builtin::Echo,
+    "enable" => Builtin::Control,
     "eval" => Builtin::Eval,
-    "exit" => exit_builtin(args, last_status),
-    "logout" => exit_builtin(args, last_status),
-    "history" => Builtin::History,
-    "fc" => Builtin::History,
     "exec" => Builtin::Exec,
+    "exit" => exit_builtin(args, last_status),
     "export" => Builtin::Export,
     "false" => Builtin::Status(1),
+    "fc" => Builtin::History,
+    "fg" => Builtin::Jobs,
+    "getopts" => Builtin::Getopts,
+    "hash" => Builtin::Hash,
+    "help" => Builtin::Control,
+    "history" => Builtin::History,
+    "jobs" => Builtin::Jobs,
+    "kill" => Builtin::Jobs,
+    "let" => Builtin::Let,
     "local" => Builtin::Declare,
+    "logout" => exit_builtin(args, last_status),
+    "mapfile" => Builtin::Mapfile,
+    "popd" => Builtin::DirectoryStack,
     "printf" => Builtin::Printf,
+    "pushd" => Builtin::DirectoryStack,
     "pwd" => Builtin::Directory,
     "read" => Builtin::Read,
+    "readarray" => Builtin::Mapfile,
+    "readonly" => Builtin::Declare,
     "return" => Builtin::Return(status_value(status_operands(args), last_status)),
     "set" => Builtin::Set,
     "shift" => Builtin::Shift,
+    "shopt" => Builtin::Shopt,
     "source" => Builtin::Source,
+    "suspend" => Builtin::Control,
     "test" => Builtin::Test,
+    "times" => Builtin::Times,
+    "trap" => Builtin::Trap,
     "true" => Builtin::Status(0),
     "type" => Builtin::Describe,
-    "unset" => Builtin::Unset,
-    "jobs" => Builtin::Jobs,
-    "disown" => Builtin::Jobs,
-    "fg" => Builtin::Jobs,
-    "bg" => Builtin::Jobs,
-    "kill" => Builtin::Jobs,
-    "wait" => Builtin::Jobs,
-    "shopt" => Builtin::Shopt,
-    "declare" => Builtin::Declare,
-    "readonly" => Builtin::Declare,
     "typeset" => Builtin::Declare,
-    "alias" => Builtin::Alias,
-    "unalias" => Builtin::Alias,
-    "trap" => Builtin::Trap,
-    "getopts" => Builtin::Getopts,
-    "let" => Builtin::Let,
-    "hash" => Builtin::Hash,
-    "umask" => Builtin::Umask,
     "ulimit" => Builtin::Ulimit,
-    "times" => Builtin::Times,
-    "dirs" => Builtin::DirectoryStack,
-    "pushd" => Builtin::DirectoryStack,
-    "popd" => Builtin::DirectoryStack,
-    "mapfile" => Builtin::Mapfile,
-    "readarray" => Builtin::Mapfile,
+    "umask" => Builtin::Umask,
+    "unalias" => Builtin::Alias,
+    "unset" => Builtin::Unset,
+    "wait" => Builtin::Jobs,
 }
 
 fn status_operands(args: &[String]) -> &[String] {
@@ -241,6 +241,8 @@ fn exit_builtin(args: &[String], last_status: u8) -> Builtin {
     }
 }
 
+// Share the dispatch body across ordinary, redirected and child evaluations.
+#[inline(never)]
 pub(super) fn eval_builtin(
     builtin: Builtin,
     cmd: &mut PreparedCommand,
@@ -278,7 +280,7 @@ pub(super) fn eval_builtin(
     }
     let result = match builtin {
         Builtin::Help => {
-            crate::builtins::control::help(&cmd.words[..1]);
+            crate::builtins::control::help(&cmd.words[..1], session.shopt.glob.extglob);
             Flow::Continue(2)
         }
         Builtin::History => crate::history::commands::run(session, &cmd.words, last_status),
@@ -289,7 +291,7 @@ pub(super) fn eval_builtin(
             "bind" => crate::editor::bindings::builtin(session, args),
             "caller" => crate::builtins::control::caller(session, args),
             "enable" => crate::builtins::control::enable(session, args),
-            _ => crate::builtins::control::help(args),
+            _ => crate::builtins::control::help(args, session.shopt.glob.extglob),
         }),
         Builtin::NotLogin => {
             write_error(b"logout", b": not login shell: use `exit'");
@@ -387,7 +389,7 @@ pub(super) fn eval_builtin(
             crate::session::printf::execute(session, args, None, Some(&mut bindings))
         }
         Builtin::Jobs => crate::jobs::dispatch(&cmd.words, session, last_status),
-        Builtin::Times => Flow::Continue(crate::builtins::times(args)),
+        Builtin::Times => Flow::Continue(crate::builtins::times(session, args)),
         Builtin::Ulimit => Flow::Continue(crate::builtins::limits::run(
             args,
             &mut crate::builtins::stdout_for("ulimit"),

@@ -74,6 +74,20 @@ pub(crate) fn write_stdout_for(name: &str, bytes: &[u8]) -> u8 {
     u8::from(StdoutFd(Some(name)).write_all(bytes).is_err())
 }
 
+// A nested builtin can take its own buffer while the outer one is rendering.
+thread_local! {
+    pub(crate) static OUTPUT_BUFFER: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+pub(crate) fn write_buffered_stdout(name: &str, mut output: Vec<u8>, written: usize) -> u8 {
+    let status = write_stdout_for(name, &output[written..]);
+    if output.capacity() <= 4096 {
+        output.clear();
+        OUTPUT_BUFFER.set(output);
+    }
+    status
+}
+
 pub fn echo(args: &[String], session: &Session) -> u8 {
     match args {
         [] => write_stdout_for("echo", b"\n"),
@@ -88,16 +102,9 @@ pub fn echo(args: &[String], session: &Session) -> u8 {
             write_stdout_for("echo", &line[..=word.len()])
         }
         _ => {
-            thread_local! { static BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) }; }
-            BUFFER.with_borrow_mut(|out| {
-                out.clear();
-                echo_into(args, out, session);
-                let status = write_stdout_for("echo", out);
-                if out.capacity() > 4096 {
-                    *out = Vec::new();
-                }
-                status
-            })
+            let mut out = OUTPUT_BUFFER.take();
+            echo_into(args, &mut out, session);
+            write_buffered_stdout("echo", out, 0)
         }
     }
 }
@@ -128,7 +135,7 @@ pub(crate) fn echo_into(args: &[String], out: &mut Vec<u8>, session: &Session) {
         if i != 0 {
             out.push(b' ');
         }
-        if escapes && memchr::memchr(b'\\', arg.as_bytes()).is_some() {
+        if escapes {
             if !escapes::decode(arg.as_bytes(), out, escapes::Mode::Echo, |_| {}) {
                 newline = false;
                 break;
@@ -448,7 +455,7 @@ pub(crate) fn unary(
     })
 }
 
-pub fn times(args: &[String]) -> u8 {
+pub fn times(session: &Session, args: &[String]) -> u8 {
     if let Some(flag) = args
         .first()
         .filter(|s| s.starts_with('-') && s.len() > 1 && *s != "--")
@@ -456,6 +463,7 @@ pub fn times(args: &[String]) -> u8 {
         diagnostic!("times: {flag}: invalid option");
         return 2;
     }
+    let decimal = session.numeric_locale().decimal;
     let mut out = stdout_for("times");
     for who in [libc::RUSAGE_SELF, libc::RUSAGE_CHILDREN] {
         let mut usage = std::mem::MaybeUninit::uninit();
@@ -467,7 +475,7 @@ pub fn times(args: &[String]) -> u8 {
             let millis = i128::from(time.tv_sec) * 1000 + (i128::from(time.tv_usec) + 500) / 1000;
             if write!(
                 out,
-                "{}m{}.{:03}s{end}",
+                "{}m{}{decimal}{:03}s{end}",
                 millis / 60_000,
                 millis / 1000 % 60,
                 millis % 1000

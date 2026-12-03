@@ -7,17 +7,21 @@ use crate::builtins::escapes::{self, Mode};
 use crate::parser::is_identifier;
 use tonari_time_locales::numeric::{self, Numeric};
 
-// Reads during a capture share the shell state. A captured %n or -v gets a
-// private session on its first assignment, visible to the rest of that printf.
-struct Variables<'a> {
+// Capture reads share shell state until an assignment needs isolation. An
+// ordinary count can remain pending until another conversion reads that state.
+struct Variables<'a, 'args> {
     shell: &'a mut Session,
     capture: bool,
     has_target: bool,
     private: Option<Box<Session>>,
+    pending_count: Option<(&'args str, usize)>,
 }
 
-impl Variables<'_> {
-    fn read(&self) -> &Session {
+impl Variables<'_, '_> {
+    fn read(&mut self) -> &Session {
+        if self.pending_count.is_some() {
+            return self.write();
+        }
         self.private.as_deref().unwrap_or(self.shell)
     }
 
@@ -48,8 +52,13 @@ impl Variables<'_> {
 
     fn write(&mut self) -> &mut Session {
         if self.capture {
-            self.private
-                .get_or_insert_with(|| Box::new(self.shell.clone()))
+            let private = self
+                .private
+                .get_or_insert_with(|| Box::new(self.shell.clone()));
+            if let Some((name, count)) = self.pending_count.take() {
+                private.assign(name, itoa::Buffer::new().format(count));
+            }
+            private
         } else {
             self.shell
         }
@@ -149,6 +158,7 @@ pub(crate) fn execute(
         capture: capture.is_some(),
         has_target: target.is_some(),
         private: None,
+        pending_count: None,
     };
     if let Some(name) = target
         && format == "%s"
@@ -168,7 +178,11 @@ pub(crate) fn execute(
             .any(|s| matches!(s.as_bytes().first(), Some(b'\'' | b'"')))
             && variables.read().ascii_quoting(),
     };
-    let mut output = Vec::new();
+    let mut output = if args.stdout.is_some() {
+        crate::builtins::OUTPUT_BUFFER.take()
+    } else {
+        Vec::new()
+    };
     if matches!(format.as_str(), "%s\\n" | "%s\n") {
         string_lines(&mut output, values);
     } else {
@@ -199,9 +213,10 @@ pub(crate) fn execute(
         } else {
             capture.extend_from_slice(&output);
         }
-    } else if crate::builtins::write_stdout_for(
+    } else if crate::builtins::write_buffered_stdout(
         "printf",
-        &output[args.stdout.as_ref().map_or(0, |s| s.written)..],
+        output,
+        args.stdout.as_ref().map_or(0, |s| s.written),
     ) != 0
     {
         return crate::Flow::Continue(1);
@@ -816,11 +831,11 @@ fn amount<'a>(
     Ok(amount)
 }
 
-fn render(
+fn render<'args>(
     mut input: &[u8],
-    args: &mut Arguments<'_>,
+    args: &mut Arguments<'args>,
     out: &mut Vec<u8>,
-    variables: &mut Variables,
+    variables: &mut Variables<'_, 'args>,
 ) -> Result<bool, std::borrow::Cow<'static, str>> {
     let start = out.len();
     while let Some((&byte, rest)) = input.split_first() {
@@ -897,14 +912,22 @@ fn render(
                         spec.bytes(&[byte], out)?;
                     }
                     b'b' => {
-                        let mut bytes = Vec::new();
-                        let complete = escapes::decode(
-                            args.next().as_bytes(),
-                            &mut bytes,
-                            Mode::Argument,
-                            |_| args.flush_lines(out),
-                        );
-                        spec.bytes(&bytes, out)?;
+                        let value = args.next().as_bytes();
+                        let complete = if spec.width == 0 && spec.precision.is_none() {
+                            // Bash emits warnings before committing any bytes from this field.
+                            let before_field = out.len();
+                            escapes::decode(value, out, Mode::Argument, |bytes| {
+                                args.flush_lines(&bytes[..before_field])
+                            })
+                        } else {
+                            let mut bytes = Vec::new();
+                            let complete =
+                                escapes::decode(value, &mut bytes, Mode::Argument, |_| {
+                                    args.flush_lines(out)
+                                });
+                            spec.bytes(&bytes, out)?;
+                            complete
+                        };
                         if !complete {
                             return Ok(false);
                         }
@@ -928,12 +951,16 @@ fn render(
                                 args.flush_lines(out);
                                 diagnostic!("printf: {name}: readonly variable");
                                 args.status = 1;
-                            } else if !(variables.capture
+                            } else if variables.capture
                                 && !variables.has_target
-                                && input.is_empty()
-                                && args.values.is_empty()
-                                && variables.read().capture_local(name))
+                                && variables.read().capture_local(name)
                             {
+                                // A later conversion can read this variable via a nameref.
+                                // Delay the private copy until a conversion consults shell state.
+                                if !input.is_empty() || !args.values.is_empty() {
+                                    variables.pending_count = Some((name, out.len() - start));
+                                }
+                            } else {
                                 variables
                                     .write()
                                     .assign(name, itoa::Buffer::new().format(out.len() - start));
@@ -944,14 +971,9 @@ fn render(
                         let float = b"aAeEfFgG".contains(&k);
                         let mut locale = numeric::C;
                         if float || spec.has(b'\'') {
-                            locale = *args.locale.get_or_insert_with(|| {
-                                variables
-                                    .read()
-                                    .locale_category("LC_NUMERIC")
-                                    .as_deref()
-                                    .map(numeric::find)
-                                    .unwrap_or(numeric::C)
-                            });
+                            locale = *args
+                                .locale
+                                .get_or_insert_with(|| variables.read().numeric_locale());
                         }
                         let grouped = spec.has(b'\'')
                             && !locale.groups.is_empty()

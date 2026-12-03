@@ -1,8 +1,6 @@
-use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
 // Bash can deliver medium documents through a pipe too. Actual capacity may
@@ -31,52 +29,39 @@ pub(super) fn open(
     {
         return Ok(reader.into());
     }
-    if let Some(directory) = session
-        .scalar_setting("TMPDIR")
-        .filter(|s| !s.is_empty() && s != "/tmp")
-    {
-        let preferred = std::path::Path::new(directory.as_ref());
-        let attempted = temporary(data, preferred);
-        if attempted.is_ok()
-            || attempted.as_ref().is_err_and(|e| {
-                !matches!(
-                    e.raw_os_error(),
-                    Some(
-                        libc::ENOENT
-                            | libc::ENOTDIR
-                            | libc::EACCES
-                            | libc::EROFS
-                            | libc::ENAMETOOLONG
-                            | libc::ELOOP
-                            | libc::EPERM
-                    )
-                )
-            })
-        {
-            return attempted;
-        }
+    #[cfg(target_os = "linux")]
+    if let Some((mut writer, reader)) = anonymous_file() {
+        writer.write_all(data)?;
+        return Ok(reader.into());
     }
-    temporary(data, std::path::Path::new("/tmp"))
+    let preferred = crate::temp::preferred(session);
+    crate::temp::in_directory(preferred.as_deref(), |dir| temporary(data, dir))
 }
 
-pub(super) fn temporary_file(template: &std::path::Path) -> io::Result<(File, CString)> {
-    let mut path = CString::new(template.as_os_str().as_bytes())?.into_bytes_with_nul();
-    // macOS 10.12+ and both Linux libc targets expose mkostemp.
-    unsafe extern "C" {
-        fn mkostemp(template: *mut libc::c_char, flags: libc::c_int) -> libc::c_int;
+// Reopen before writing to supply an independent, read-only description at
+// offset zero. A kernel or mount without memfd or procfs uses the named file.
+#[cfg(target_os = "linux")]
+fn anonymous_file() -> Option<(File, File)> {
+    let create = |flags| unsafe { libc::memfd_create(c"tonari-here".as_ptr(), flags) };
+    let mut fd = create(libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL);
+    // Linux before 6.3 does not recognize MFD_NOEXEC_SEAL.
+    if fd < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+        fd = create(libc::MFD_CLOEXEC);
     }
-    let fd = unsafe { mkostemp(path.as_mut_ptr().cast(), libc::O_CLOEXEC) };
     if fd < 0 {
-        return Err(io::Error::last_os_error());
+        return None;
     }
-    // mkostemp only replaces the six trailing Xs in the original C string.
-    Ok((unsafe { File::from_raw_fd(fd) }, unsafe {
-        CString::from_vec_with_nul_unchecked(path)
-    }))
+    let writer = unsafe { File::from_raw_fd(fd) };
+    // Match the permissions of the named-file fallback, including under umask 0777.
+    if unsafe { libc::fchmod(fd, 0o600) } < 0 {
+        return None;
+    }
+    let reader = File::open(format!("/proc/self/fd/{fd}")).ok()?;
+    Some((writer, reader))
 }
 
 fn temporary(data: &[u8], directory: &std::path::Path) -> io::Result<OwnedFd> {
-    let (mut writer, path) = temporary_file(&directory.join("tonari-here-XXXXXX"))?;
+    let (mut writer, path) = crate::temp::named(&directory.join("tonari-here-XXXXXX"))?;
     let fd = writer.as_raw_fd();
     // mkostemp honors the caller's umask. The shell still needs to reopen the
     // file for reading when even owner-read permission was masked off.

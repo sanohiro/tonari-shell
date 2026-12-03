@@ -391,7 +391,14 @@ pub(super) fn run_parsed(
         let mut delimiter_prefix = 0;
         loop {
             if watch {
-                match input.wait(session, last, command, None, true) {
+                match input.wait(
+                    session,
+                    last,
+                    command,
+                    None,
+                    true,
+                    &mut crate::traps::dispatch,
+                ) {
                     Ok(true) => {}
                     Ok(false) => {
                         watch = session.interactive || session.traps.active();

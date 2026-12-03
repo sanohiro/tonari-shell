@@ -1233,6 +1233,33 @@ echo "status:$?/$out" """
                 output = re.sub(rb"[^\n]*?printf: [^\n]+: invalid number", b"ERR", r.stdout)
                 self.assertEqual((r.returncode, output, r.stderr), (1, expected, b""))
 
+    def test_printf_b_commits_each_operand_after_its_warnings(self):
+        source = r"""printf 'head\nkept%b%n|%b\n' 'aa\nbb\x' n 'cc\ndd\x' 2>&1
+echo "/$n/"
+printf '<%8.3b>after' 'a\tb\cdead'; echo /
+echo -e one 'ab\tcd\cz' nope"""
+        for shell in (BASH, TONARI):
+            run = self.command(shell, source)
+            # Both shells identify printf but use different diagnostic prefixes.
+            lines = [line.split(b"printf: ", 1)[-1] for line in run.stdout.split(b"\n")]
+            self.assertEqual((run.returncode, lines, run.stderr), (0, [
+                b"head", br"missing hex digit for \x", b"keptaa",
+                br"missing hex digit for \x", br"bb\x|cc", br"dd\x",
+                b"/16/", b"<     a\tb/", b"one ab\tcd",
+            ], b""))
+
+    def test_echo_and_printf_after_stdout_reopens(self):
+        source = r"""exec 3>&1 1>&-
+printf 'lost=%b\n' 'alpha\tbeta' 2>/dev/null; a=$?
+echo -e left right 2>/dev/null; b=$?
+exec 1>&3 3>&-
+echo reopened "$a" "$b"
+printf '[%s] %s\n' ok again"""
+        for shell in (BASH, TONARI):
+            run = self.command(shell, source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b"reopened 1 1\n[ok] again\n", b""))
+
     def test_second_review_shell_level_at_exec(self):
         cases = [
             ("/usr/bin/printenv SHLVL", b"0"),
@@ -2205,6 +2232,42 @@ history -d 1602; history -w saved; history 1; head -n 2 saved; tail -n 1 saved""
 p='\360\237\230\200'; echo "${p@P}" """
         self.compare(source, 0, "0|+0900|+900|JST\n😀\n".encode(), minimum=5)
 
+    def test_export_completion_uses_visible_exported_variables(self):
+        source = """export QQQ_SCALAR=x QQQ_EMPTY QQQ_OUTER=outer
+declare -ax QQQ_ARRAY=([3]=three) QQQ_ZERO=() QQQ_DECLARED
+QQQ_FUNC(){ :; }; export -f QQQ_FUNC
+f(){ local QQQ_OUTER=inner; export -n QQQ_OUTER; compgen -e QQQ_; }; f
+unset QQQ_ARRAY; export -n QQQ_SCALAR; compgen -e QQQ_
+compgen -e BASH_FUNC_QQQ; :"""
+        self.compare(source, 0, b"QQQ_ARRAY\nQQQ_OUTER\nQQQ_SCALAR\nQQQ_ZERO\nQQQ_OUTER\nQQQ_ZERO\n", minimum=5)
+
+    def test_imported_dynamic_names_complete_as_exports_on_first_command(self):
+        self.env.update(FUNCNAME="inherited", PIPESTATUS="1")
+        for name in ("FUNCNAME", "PIPESTATUS"):
+            self.compare(f"compgen -e {name}", 0, f"{name}\n".encode(), minimum=5)
+
+    def test_export_completion_tab_submits_array_variable_name(self):
+        for shell in self.shells_for(5):
+            fd = self.terminal_session(editing=True, shell=shell)
+            os.write(fd, b"save(){ printf '%s' \"$1\" >selection; }; "
+                         b"declare -ax QQQ_ARRAY=(v); complete -A export save; echo ready''OK\r")
+            self.read_until(fd, b"readyOK\r\n")
+            os.write(fd, b"save QQQ_AR\t")
+            self.read_until(fd, b"RAY")
+            os.write(fd, b"\r")
+            self.read_until(fd, PROMPT)
+            self.assertEqual((self.cwd / "selection").read_bytes(), b"QQQ_ARRAY")
+            (self.cwd / "selection").unlink()
+
+    def test_numeric_timezone_width_includes_the_sign(self):
+        for zone, digits, sign in [("UTC", "0000", "+"), ("JST-9", "0900", "+"),
+                                   ("EST5", "0500", "-")]:
+            source = f"export TZ={zone}; printf '[%(%10z|%010z|%_10z|%-z|%3z|%_z)T]' 0"
+            offset = sign + digits
+            expected = f"[{offset:>10}|{sign}{digits:0>9}|{offset:>10}|{sign}{int(digits)}|{offset}|{sign}{int(digits):4d}]"
+            result = self.command(TONARI, source)
+            self.assertEqual((result.stdout.decode(), result.stderr, result.returncode), (expected, b"", 0))
+
     def test_flat_conditional_chains_keep_short_circuit_order(self):
         prefix = " && ".join(["1"] * 24)
         empty = " || ".join(["''"] * 24)
@@ -2870,6 +2933,21 @@ HISTFILE=entries; HISTFILESIZE=2; cat entries""")
                 self.assertEqual((result.returncode, result.stderr), (0, b""))
                 self.assertEqual((self.cwd / "entries").read_bytes(), last)
 
+    def test_large_plain_history_retains_numbering_and_incremental_offset(self):
+        path = self.cwd / "entries"
+        data = b"echo a_long_command\n\n\r\n" * 8192 + "#123\n雪\r\nlast\n".encode()
+        read = "HISTSIZE=3; history -s pre; history -r entries; echo status=$?; history"
+        expected = " 8194  #123\n 8195  雪\n 8196  last\n".encode()
+        for shell in self.shells_for(5):
+            path.write_bytes(data)
+            result = self.command(shell, read + "; printf 'extra\\n' >>entries; history -n entries; history -n entries; history")
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, b"status=0\n" + expected + " 8195  雪\n 8196  last\n 8197  extra\n".encode(), b""))
+        path.write_bytes(data + b"\xff\nignored\n")
+        result = self.command(TONARI, read)
+        self.assertEqual((result.returncode, result.stdout), (0, b"status=1\n" + expected))
+        self.assertIn(b"UTF-8", result.stderr)
+
     def test_history_journal_retains_times_and_reads_older_rows(self):
         self.env.update(HISTFILE=str(self.cwd / ".bash_history"), HISTTIMEFORMAT="%s ",
                         XDG_STATE_HOME=str(self.cwd / "state"))
@@ -3436,7 +3514,7 @@ test -t 5 5<&-; echo $?; test -t 5 5</dev/null; echo $?; test -t 5 5<&0; echo $?
         for editing in (False, True):
             with self.subTest(editing=editing):
                 pid, fd = self.terminal_session(editing=editing, with_pid=True)
-                os.write(fd, b"set -b; TMOUT=1; sleep 2 &\n")
+                os.write(fd, b"set -b; TMOUT=' +1 '; sleep 2 &\n")
                 self.read_until(fd, b"timed out waiting for input")
                 self.read_until(fd, None)
                 os.waitpid(pid, 0)
@@ -4164,6 +4242,217 @@ f"""
                      'false; f; set -T; f; trap - DEBUG', 0,
                      b'false:0\nf:1\nset -T:0\nf:0\nf:0\n: inner:0\ntrap - DEBUG:0\n', minimum=4)
 
+    def test_startup_normalized_environment(self):
+        for shell in self.shells_for(4):
+            for mode in ["-c", "-pc"]:
+                env = self.env | {"IFS": "", "PS4": "marker ", "SHELLOPTS": "", "BASHOPTS": ""}
+                script = r"""[[ $IFS == $' \t\n' ]] || exit 1
+printenv IFS > child
+[[ "$(printenv SHELLOPTS)" == "$SHELLOPTS" && -n $SHELLOPTS ]] || exit 2
+[[ "$(printenv BASHOPTS)" == "$BASHOPTS" && -n $BASHOPTS ]] || exit 3
+printf '<%s>|' "$PS4"; PS4='new '; printf '<%s>' "$PS4"
+"""
+                r = subprocess.run([shell, mode, script], cwd=self.cwd, env=env, capture_output=True)
+                prompt = b"+ " if os.geteuid() == 0 else b"marker "
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"<" + prompt + b">|<new >", b""))
+                self.assertEqual((self.cwd / "child").read_bytes(), b" \t\n\n")
+        for name in ("rbash", "-rbash"):
+            r = subprocess.run([name, "--noprofile", "--norc", "-c", ":"], executable=TONARI,
+                               cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual((r.returncode, r.stdout), (2, b""))
+            self.assertIn(b"restricted", r.stderr)
+
+    def test_builtin_topic_order_and_modes(self):
+        source = r"""compgen -b b
+enable -n bind
+compgen -A enabled b
+compgen -A disabled b
+[[ "$(help -ds echo)" == "$(help -d echo)" && "$(help -md echo)" == "$(help -d echo)" ]] || exit 1
+[[ "$(help -ms echo)" == "$(help -m echo)" ]] || exit 2
+shopt -u extglob; help -s '@(echo|printf)' >/dev/null 2>&1; echo $?
+shopt -s extglob; help -s '@(echo|printf)' > topics
+while IFS= read -r row; do case "$row" in echo:*|printf:*) echo "${row%%:*}";; esac; done <topics
+"""
+        self.compare(source, 0, b"bg\nbind\nbreak\nbuiltin\nbg\nbreak\nbuiltin\nbind\n1\necho\nprintf\n", minimum=4)
+
+    def test_times_command_local_decimal(self):
+        for shell in self.shells_for(5):
+            r = self.command(shell, "unset LC_ALL; LC_NUMERIC=de_DE.UTF-8 times; LC_ALL=C times")
+            if shell == BASH and (b"cannot change locale" in r.stderr or b"," not in r.stdout):
+                continue  # GNU needs the system locale installed.
+            rows = r.stdout.splitlines()
+            self.assertEqual((r.returncode, len(rows)), (0, 4))
+            for row, sep in zip(rows, (b",", b",", rb"\.", rb"\.")):
+                self.assertRegex(row, rb"^\d+m\d+" + sep + rb"\d{3}s \d+m\d+" + sep + rb"\d{3}s$")
+
+    def test_command_path_reports_and_hash_lifetime(self):
+        directory = self.cwd / "bin"
+        directory.mkdir()
+        (self.cwd / "here").symlink_to(".", target_is_directory=True)
+        for path in (self.cwd / "q", directory / "q"):
+            path.write_text("#!/bin/sh\necho found\n")
+            path.chmod(0o700)
+        (directory / "plain").touch()
+        (self.cwd / "plain").touch()
+        source = r"""PATH=bin
+command -v q; command -V q; command -v ./q
+command -v plain; set -o posix; type -P q; command -v plain; echo $?
+command -v ./q; set +o posix
+unset PATH; command -v q; command -v plain; echo $?; type -ap q; echo $?
+hash q; hash -l
+PATH=.//bin; command -V q
+PATH=./here:bin; hash q; /bin/mv ./q ./saved
+command -v q; q; /bin/mv ./saved ./q
+PATH=.:bin; hash q; /bin/mv ./q ./saved
+command -v q; q; /bin/mv ./saved ./q
+"""
+        here = os.fsencode(os.path.realpath(self.cwd))
+        self.compare(source, 0, b"bin/q\nq is " + here + b"/bin/q\n./q\nbin/plain\n" +
+                     here + b"/bin/q\n1\n./q\n" + here + b"/q\n1\n1\nbuiltin hash -p q q\nq is " + here +
+                     b"//bin/q\nbin/q\nfound\nbin/q\nfound\n", minimum=5)
+
+    def test_cached_relative_and_absolute_path_after_restore(self):
+        (self.cwd / "bin").mkdir()
+        (self.cwd / "here").symlink_to(".", target_is_directory=True)
+        for path, marker in (("bin/q", "BIN"), ("q", "LOCAL")):
+            exe = self.cwd / path
+            exe.write_text(f"#!/bin/sh\necho {marker}\n")
+            exe.chmod(0o700)
+        # Tonari gives an earlier cwd entry precedence over a cached pathname.
+        # GNU Bash retains a relative winner but checks cwd for an absolute one.
+        source = r"""
+for directory in bin ./bin "$PWD/bin"; do
+    for first in . ./here; do
+        PATH="$first:$directory"
+        /bin/mv q saved
+        q
+        /bin/mv saved q
+        q
+        command -v q
+        hash -r
+        q
+    done
+done
+"""
+        relative = b"BIN\nBIN\n./bin/q\nLOCAL\n"
+        absolute = b"BIN\nLOCAL\n./q\nLOCAL\n"
+        for shell in self.shells_for(5):
+            expected = relative * 4 + absolute * 2 if shell == BASH else absolute * 6
+            with self.subTest(shell=shell):
+                result = self.command(shell, source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
+    def test_cached_relative_winner_reporting(self):
+        (self.cwd / "bin").mkdir()
+        exe = self.cwd / "bin/q"
+        exe.write_text("#!/bin/sh\necho BIN\n")
+        exe.chmod(0o700)
+        self.compare("PATH=.:bin; q; command -v q; hash -t q; echo \"${BASH_CMDS[q]}\"",
+                     0, b"BIN\n./bin/q\n./bin/q\nbin/q\n", minimum=5)
+
+    def test_hash_cwd_alias_retarget_and_execignore(self):
+        for name in ("bin", "other", "other/bin"):
+            (self.cwd / name).mkdir()
+        for name in ("bin/q", "q", "other/q"):
+            file = self.cwd / name
+            file.write_text(f"#!/bin/sh\necho {name}\n")
+            file.chmod(0o700)
+        (self.cwd / "here").symlink_to(".", target_is_directory=True)
+        source = r"""
+/bin/mv q saved
+PATH=./here:$PWD/bin
+hash q
+/bin/mv saved q
+q
+cd other
+q
+cd ..
+/bin/rm here; /bin/ln -s bin here
+q
+/bin/rm here; /bin/ln -s . here
+EXECIGNORE='./here/*'
+hash -r
+q; q
+unset EXECIGNORE
+/bin/mv q saved
+hash q
+EXECIGNORE='./here/*'
+/bin/mv saved q
+q; command -v q
+hash -r
+/bin/mv q saved
+hash q
+/bin/mv saved q
+unset EXECIGNORE
+q
+"""
+        result = self.command(TONARI, source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, b"q\nbin/q\nbin/q\nbin/q\nbin/q\nbin/q\n" + os.fsencode((self.cwd / "bin/q").resolve()) + b"\nq\n", b""))
+
+    def test_automatic_relative_hash_across_directories(self):
+        for directory in ("bin", "other", "fallback"):
+            (self.cwd / directory).mkdir()
+        for directory in ("bin", "fallback"):
+            path = self.cwd / directory / "q"
+            path.write_text(f"#!/bin/sh\necho {directory}\n")
+            path.chmod(0o700)
+        source = r"""
+PATH=bin:$PWD/fallback
+hash q
+cd other
+echo "raw=${BASH_CMDS[q]-unset}"
+q
+cd ..
+hash -r
+hash -p bin/q forced
+cd other
+hash -t forced
+cd ..
+forced
+"""
+        # Tonari searches the remaining PATH if an automatic relative hash went
+        # stale on cd. Explicit hash -p bindings retain their original spelling.
+        result = self.command(TONARI, source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, b"raw=unset\nfallback\nbin/q\nbin\n", b""))
+
+    def test_cd_drops_stale_relative_hash_before_a_later_file_appears(self):
+        for name in ("bin", "other", "other/bin", "other/early"):
+            (self.cwd / name).mkdir()
+        (self.cwd / "bin/q").symlink_to("/bin/echo")
+        source = r"""
+PATH=early:bin
+hash q
+cd other
+printf '#!/bin/sh\necho late\n' >bin/q
+printf '#!/bin/sh\necho early\n' >early/q
+/bin/chmod +x bin/q early/q
+q
+cd ..
+printf '<%s>\n' "${BASH_CMDS[q]-unset}"
+"""
+        result = self.command(TONARI, source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, b"early\n<unset>\n", b""))
+
+    def test_command_hash_query_hits_and_operands(self):
+        source = r"""hash -p /bin/echo q
+type -t q; a=$(type -P q); command -v q; hash
+hash -p /bin/echo a/path; hash -t a/path 2>/dev/null; echo $?
+hash -dp /bin/echo other; hash -t other
+hash -dr 2>/dev/null; echo $?
+hash -r; hash -p /bin/echo q; set -o posix; hash; hash -r; hash
+"""
+        self.compare(source, 0, b"file\n/bin/echo\nhits\tcommand\n   2\t/bin/echo\n1\n/bin/echo\n1\n"
+                     b"hits\tcommand\n   0\t/bin/echo\n",
+                     minimum=5)
+
+        for shell in self.shells_for(5):
+            result = self.command(shell, "hash -p /bin/echo")
+            expected = 0 if shell == BASH and self.bash_before_53() else 2
+            self.assertEqual(result.returncode, expected)
+
     def test_builtin_control_and_suspension(self):
         self.compare('enable -n echo; type -t echo; builtin echo no 2>/dev/null; printf "%d\\n" "$?"; '
                      'enable echo; type -t echo; help -s printf', 0,
@@ -4191,6 +4480,31 @@ f"""
             finally:
                 if proc.poll() is None:
                     proc.kill()
+
+    def test_bind_shell_command_round_trips_into_a_live_key(self):
+        self.env["INPUTRC"] = "/dev/null"
+        for shell in self.shells_for(5):
+            fd = self.terminal_session(editing=True, shell=shell)
+            capture = self.cwd / "bound-argv"
+            capture.unlink(missing_ok=True)
+            definition = br'''bind -x '"\C-xk": "printf %s a\\b >bound-argv"'; saved=$(bind -X); bind -r '\C-xk'; bind -x "$saved"; echo bind''ready'''
+            os.write(fd, definition + b"\r")
+            self.assertIn(b"bindready", self.read_until(fd, b"bindready"))
+            os.write(fd, b"echo still''editing\x18k\r")
+            self.assertIn(b"stillediting", self.read_until(fd, b"stillediting"))
+            # Bash 5.2 doubles the backslash when replaying its own bind -X dump.
+            expected = br"a\\b" if shell == BASH and bash_version() == (5, 2) else br"a\b"
+            self.assertEqual(capture.read_bytes(), expected, shell)
+
+    def test_inputrc_mixed_case_action_on_first_key(self):
+        path = self.cwd / "inputrc"
+        path.write_text('"\\C-]": BaCkWaRd-ChAr\n')
+        self.env["INPUTRC"] = str(path)
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"printf '<%s>\\n' aX\x1dZ\r")
+                self.assertIn(b"<aZX>\r\n", self.read_until(fd, b"<aZX>\r\n"))
 
     def test_editor_inputrc_macro_and_shell_binding(self):
         self.env.update(LC_ALL="en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8",
@@ -5679,6 +5993,15 @@ set -o history; history -s first; history -s second; x=$(printf 'a%n' HISTSIZE);
                             b"0//0/0\n0/a\n    1  first\n    2  second\n")
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
 
+    def test_captured_printf_late_count_is_visible_to_a_subsequent_conversion(self):
+        source = """unset LC_ALL; ctype=C; declare -n LC_ALL=ctype
+before=$(printf '%q' é)
+capture=$(printf 'A%n%q' ctype é)
+child=$(:; printf 'A%n%q' ctype é)
+[[ $capture == "$child" && $capture != A"$before" && $ctype == C ]]"""
+        result = self.command(TONARI, source)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+
     def test_inherited_trap_listing_and_restore(self):
         self.compare("""trap 'echo caught' USR1
 save=$(trap -p USR1); printf '<%s>\\n' "$save"
@@ -5952,6 +6275,16 @@ printf '<%s>' $v{x,y} "${v}"{x,y} ${v}{x,y} $v{x,'y'} $v{1..2}; echo
 printf '[%s]' {$v,q}x $v{x,y}z; echo
 set +B; echo $v{x,y}""", 0, b"<X><Y><basex><basey><basex><basey><X><basey><one><two>\n"
                      b"[X][qx][XZ]\nbase{x,y}\n")
+
+    def test_matched_empty_case_arm_and_last_command_status(self):
+        self.compare("""v=key
+case "$v" in key) false ;;& key) ;; esac; echo "$?"
+case "$v" in key) false ;& never) ;; esac; echo "$?"
+case "$v" in key) false ;;& never) ;; esac; echo "$?"
+case "$v" in key) false ;& never) ;& other) echo "$?";; esac
+n=0; p='x*'
+case "$v" in a|b|$p|"$((++n))"|key|"$((++n))") echo "$n";; esac""",
+                     0, b"0\n0\n1\n1\n1\n", minimum=4)
 
     def test_case_fallthrough_and_retest(self):
         version = self.command(BASH, 'echo "${BASH_VERSINFO[0]}"')
@@ -7991,6 +8324,22 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         frame = self.read_until(fd, b"> beta")
         self.assertIn(b"[2/2] beta", frame)
 
+    def test_picker_clips_ascii_next_to_grapheme_joiners(self):
+        import struct
+        self.env.update(NO_COLOR="1", LC_ALL="en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8")
+        name = "12345678\u0301ABCDEFGHIJKLMN\u0600abcdefghi"
+        fd = self.terminal_session(editing=True)
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 21, 0, 0))
+        setup = f"pick() {{ printf %s \"$1\" >chosen; echo clip''done; }}; complete -o nosort -W '{name} zz' pick"
+        os.write(fd, setup.encode() + b"\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick \t\t")
+        frame = self.read_until(fd, b"  zz").replace(b"\r", b"")
+        self.assertIn("\n> 12345678\u0301…bcdefghi\n".encode(), frame)
+        os.write(fd, b"\r\r")
+        self.read_until(fd, b"clipdone")
+        self.assertEqual((self.cwd / "chosen").read_text(), name)
+
     def test_picker_selected_directory_variable_continues_the_path(self):
         self.env["NO_COLOR"] = "1"
         self.env["PICKVAR_DIR"] = self.cwd.as_posix()
@@ -8561,6 +8910,29 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\r")
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "result").read_bytes(), b"a | b")
+
+    def test_colored_append_wraps_the_whole_grapheme(self):
+        import struct
+        self.env.pop("TONARI_SYNTAX_HIGHLIGHT", None)
+        self.env["HISTFILE"] = "/dev/null"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b's() { printf %s "$1" >saved; }\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 14, 0, 0))
+        os.write(fd, b"s 'a")
+        self.read_until(fd, b"'a")
+        prepend = "\u0600".encode()
+        os.write(fd, prepend)
+        self.read_until(fd, prepend)
+        os.write(fd, b"A")
+        frame = self.read_until(fd, b"A")
+        self.assertIn(b"\r\n" + prepend + b"A", frame)
+        os.write(fd, b"\x0c")
+        self.assertIn(b"\r\n" + prepend + b"A", self.read_until(fd, b"A"))
+        # Left crosses the whole cluster. Insert before it, then submit the draft.
+        os.write(fd, b"\x02X\x05'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "saved").read_bytes(), b"aX" + prepend + b"A")
 
     def test_alt_enter_edits_multiline_as_one_draft(self):
         for shell in self.shells_for(5):
