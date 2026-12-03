@@ -1,5 +1,6 @@
 use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
+use foldhash::HashMap;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::rc::Rc;
 
@@ -29,7 +30,7 @@ pub(crate) struct Substitutions {
 
 #[derive(Default, Clone)]
 struct FinishedStatuses {
-    codes: BTreeMap<libc::pid_t, Finished>,
+    codes: HashMap<libc::pid_t, Finished>,
     order: VecDeque<libc::pid_t>,
 }
 
