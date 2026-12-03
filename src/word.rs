@@ -1694,6 +1694,18 @@ fn resolved_operand(
     env: &mut crate::expansion::Expansion<'_>,
     joined_case_pattern: bool,
 ) -> Result<Part, crate::expansion::Error> {
+    // A selected "$@" already describes the whole argument list. Keep the
+    // ordinary representation and supply the outer quoted empty field here.
+    if outer_quoted && !joined_case_pattern && word.single_parameter() == Some("@") {
+        return Ok(if env.session.positional.as_slice().is_empty() {
+            Part::Text(String::new())
+        } else {
+            Part::Parameter {
+                name: "@".into(),
+                quoted: true,
+            }
+        });
+    }
     word.resolve_parts(env, !outer_quoted, joined_case_pattern)?;
     if outer_quoted && let Word::Expanded(parts) = word {
         // A quoted selected operand contributes an argument even if its only
