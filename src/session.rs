@@ -69,6 +69,25 @@ enum LetterCase {
     Capitalize,
 }
 
+impl LetterCase {
+    fn convert(self, mut text: String, locale: impl FnOnce() -> CharacterLocale) -> String {
+        if self == LetterCase::Capitalize {
+            return crate::pattern::capitalize(text, locale());
+        }
+        let upper = self == LetterCase::Upper;
+        if text.is_ascii() && !text.as_bytes().contains(&if upper { b'i' } else { b'I' }) {
+            if upper {
+                text.make_ascii_uppercase();
+            } else {
+                text.make_ascii_lowercase();
+            }
+            text
+        } else {
+            crate::pattern::case_chars(text, upper, true, None, locale())
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum BindingOrigin {
     #[default]
@@ -614,21 +633,10 @@ impl Session {
     pub(crate) fn prefix_append_case(&self, name: &str, text: String) -> String {
         self.convert_case(text, self.variables.get(name).and_then(|v| v.letter_case))
     }
-    fn convert_case(&self, mut text: String, letter_case: Option<LetterCase>) -> String {
-        let Some(mode) = letter_case else { return text };
-        if mode == LetterCase::Capitalize {
-            return crate::pattern::capitalize(text, self.character_locale());
-        }
-        let upper = mode == LetterCase::Upper;
-        if text.is_ascii() && !text.as_bytes().contains(&if upper { b'i' } else { b'I' }) {
-            if upper {
-                text.make_ascii_uppercase();
-            } else {
-                text.make_ascii_lowercase();
-            }
-            text
-        } else {
-            crate::pattern::case_chars(text, upper, true, None, self.character_locale())
+    fn convert_case(&self, text: String, letter_case: Option<LetterCase>) -> String {
+        match letter_case {
+            Some(mode) => mode.convert(text, || self.character_locale()),
+            None => text,
         }
     }
 
@@ -2518,6 +2526,32 @@ pub(crate) fn hostname() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_shell_only_names_releases_their_bindings_and_export_changes() {
+        let mut session = Session::default();
+        let code = r#"
+            for ((i=0; i<64; i++)); do
+                name=tonari_qa_tmp_$i
+                printf -v "$name" %s value
+                unset -v "$name"
+                eval "$name () { :; }"
+                export -f "$name"
+                unset -f "$name"
+            done
+        "#;
+        assert_eq!(
+            crate::input::text(&mut session, code, 0, false, false, None),
+            crate::Flow::Continue(0)
+        );
+        assert!(
+            !session
+                .variables
+                .keys()
+                .any(|n| n.starts_with("tonari_qa_tmp_"))
+        );
+        assert!(session.function_environment.is_empty());
+    }
 
     #[test]
     fn function_locals_and_command_prefixes_restore_nested_shell_values() {

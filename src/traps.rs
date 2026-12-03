@@ -266,6 +266,31 @@ extern "C" fn record(sig: i32) {
 // different PID. A bare signal wakes the interpreter to check for statuses.
 static CHILD_GENERATION: AtomicUsize = AtomicUsize::new(1);
 
+impl Session {
+    pub(crate) fn has_input_children(&self) -> bool {
+        self.substitutions.has_pending() || self.jobs.has_children()
+    }
+
+    pub(crate) fn wait_for_input(
+        &mut self,
+        fd: i32,
+        timeout: Option<std::time::Duration>,
+        watch_traps: bool,
+    ) -> io::Result<bool> {
+        let generation = if self.has_input_children() {
+            // Snapshot before collecting statuses. pselect rechecks this value
+            // under the signal mask so a child cannot exit in the sleep window.
+            let generation = self.traps.child_generation();
+            self.jobs.poll_changes(&mut self.traps);
+            self.substitutions.reap(&mut self.traps);
+            generation
+        } else {
+            None
+        };
+        wait_mask::wait_readable_after(fd, timeout, watch_traps.then_some(&self.traps), generation)
+    }
+}
+
 pub(crate) fn job_changed() {
     CHILD_GENERATION.fetch_add(1, Relaxed);
 }

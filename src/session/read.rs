@@ -245,7 +245,7 @@ impl Input {
                 return Ok(true);
             }
         }
-        match crate::traps::wait_readable(self.fd, remaining, watch.then_some(&session.traps)) {
+        match session.wait_for_input(self.fd, remaining, watch) {
             Ok(true) => Ok(true),
             Ok(false) => Err(Flow::Continue(crate::traps::signal_status(libc::SIGALRM))),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
@@ -551,7 +551,10 @@ pub(super) fn run(
                 .find(data)
                 .map_or(data.len(), |n| n + opts.delimiter.bytes().len())
         });
-    let mut watch = terminal.is_some() || session.interactive || session.traps.active();
+    let mut watch = terminal.is_some()
+        || session.interactive
+        || session.traps.active()
+        || session.has_input_children();
     let status = loop {
         if let Some(limit) = opts.max_chars {
             match std::str::from_utf8(&line[validated..]) {
@@ -576,7 +579,10 @@ pub(super) fn run(
                 Ok(true) => {}
                 Ok(false) => {
                     known_prefix = 0;
-                    watch = terminal.is_some() || session.interactive || session.traps.active();
+                    watch = terminal.is_some()
+                        || session.interactive
+                        || session.traps.active()
+                        || session.has_input_children();
                     continue;
                 }
                 Err(Flow::Continue(code)) if code > 128 => break code,

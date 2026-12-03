@@ -631,6 +631,41 @@ enum InputExtent {
     Buffered,
 }
 
+fn stream_line(
+    reader: &mut BufReader<PrivateFile>,
+    input: &mut Vec<u8>,
+    session: &mut Session,
+) -> io::Result<usize> {
+    let start = input.len();
+    loop {
+        if reader.buffer().is_empty() {
+            if !session.has_input_children() {
+                return reader.read_until(b'\n', input).map(|_| input.len() - start);
+            }
+            if let Err(error) = session.wait_for_input(reader.get_ref().as_raw_fd(), None, false) {
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+        let bytes = match reader.fill_buf() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if bytes.is_empty() {
+            return Ok(input.len() - start);
+        }
+        let end = memchr::memchr(b'\n', bytes);
+        let n = end.map_or(bytes.len(), |i| i + 1);
+        input.extend_from_slice(&bytes[..n]);
+        reader.consume(n);
+        if end.is_some() {
+            return Ok(input.len() - start);
+        }
+    }
+}
+
 fn run(
     session: &mut Session,
     mut reader: BufReader<PrivateFile>,
@@ -656,6 +691,8 @@ fn run(
             input.extend_from_slice(&remaining[..n]);
             reader.consume(n);
             Ok(n)
+        } else if matches!(extent, InputExtent::Stream) && session.has_input_children() {
+            stream_line(&mut reader, &mut input, session)
         } else {
             reader.read_until(b'\n', &mut input)
         };

@@ -45,6 +45,15 @@ pub(crate) fn wait_readable(
     timeout: Option<Duration>,
     watch: Option<&Traps>,
 ) -> io::Result<bool> {
+    wait_readable_after(fd, timeout, watch, None)
+}
+
+pub(super) fn wait_readable_after(
+    fd: i32,
+    timeout: Option<Duration>,
+    watch: Option<&Traps>,
+    child_generation: Option<usize>,
+) -> io::Result<bool> {
     // Darwin rejects sufficiently large tv_sec values. Each bounded call
     // rebuilds its descriptor set, which pselect can modify on timeout.
     const MAX_WAIT: Duration = Duration::from_secs(i32::MAX as u64);
@@ -55,7 +64,7 @@ pub(crate) fn wait_readable(
             if remaining.is_zero() {
                 return Ok(false);
             }
-            if wait_readable(fd, Some(remaining.min(MAX_WAIT)), watch)? {
+            if wait_readable_after(fd, Some(remaining.min(MAX_WAIT)), watch, child_generation)? {
                 return Ok(true);
             }
         }
@@ -80,11 +89,12 @@ pub(crate) fn wait_readable(
         tv_sec: t.as_secs().min(i64::MAX as u64) as _,
         tv_nsec: t.subsec_nanos().into(),
     });
-    let mask = if let Some(traps) = watch {
+    let mask = if watch.is_some() || child_generation.is_some() {
         let mut all = unsafe { std::mem::zeroed() };
         unsafe { libc::sigfillset(&mut all) };
         let mask = SignalMask::block(&all)?;
-        if traps.terminal_pending() || crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
+        if watch.is_some_and(|traps| traps.terminal_pending() || crate::INTERRUPTED.load(Relaxed))
+            || child_generation.is_some_and(|old| old != CHILD_GENERATION.load(Relaxed))
         {
             return Err(io::ErrorKind::Interrupted.into());
         }

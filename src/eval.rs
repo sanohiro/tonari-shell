@@ -39,8 +39,11 @@ fn run_statements<'a>(
         if session.noexec {
             return Flow::Continue(0);
         }
-        if session.interactive
-            && session.jobs.notify
+        if !session.interactive {
+            session
+                .jobs
+                .reap_script_jobs(&mut session.traps, session.last_background);
+        } else if session.jobs.notify
             && session.jobs.controlling()
             && !session.jobs.is_empty()
             && session.traps.notification_pending()

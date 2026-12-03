@@ -292,14 +292,26 @@ impl Session {
         let exported = declared
             && current
                 .is_some_and(|v| v.exported && v.origin == super::BindingOrigin::LocalFromPrefix);
-        self.variables.insert(
-            name.into(),
-            Variable {
-                declared,
-                exported,
-                ..Variable::default()
-            },
-        );
+        // A global needs an empty binding only to mask an inherited or
+        // synthesized value. Local declarations still shadow their callers.
+        if declared
+            || matches!(name, "BASH_EXECUTION_STRING" | "COMP_WORDBREAKS")
+            || self
+                .inherited_variable_names()
+                .binary_search_by(|key| key.as_str().cmp(name))
+                .is_ok()
+        {
+            self.variables.insert(
+                name.into(),
+                Variable {
+                    declared,
+                    exported,
+                    ..Variable::default()
+                },
+            );
+        } else {
+            self.variables.remove(name);
+        }
         self.refresh_binding_setting(name);
     }
 

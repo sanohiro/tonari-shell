@@ -82,6 +82,12 @@ impl Substitutions {
     }
     pub(crate) fn finish(&mut self, start: usize, traps: &mut crate::traps::Traps) {
         self.active.truncate(start);
+        self.reap(traps);
+    }
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+    pub(crate) fn reap(&mut self, traps: &mut crate::traps::Traps) {
         if self.pending.is_empty() {
             return;
         }

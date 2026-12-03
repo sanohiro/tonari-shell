@@ -3355,6 +3355,49 @@ line=$(complete -p probe); complete -r probe; eval "$line"; complete -p probe"""
             self.assertEqual((result.returncode, result.stderr),
                              (1, f"tonari: {name}: ary: readonly variable\n".encode()))
 
+    def test_idle_noninteractive_input_reaps_children_and_keeps_wait_status(self):
+        gate = self.cwd / "release-child"
+        os.mkfifo(gate)
+        for launch in ("(read -r line <release-child; exit 7) &",
+                       ": <(read -r line <release-child; exit 7)"):
+            for reader in ("script", "read", "mapfile"):
+                with self.subTest(launch=launch, reader=reader):
+                    setup = launch + '\np=$!; echo "$p"\n'
+                    finish = 'wait "$p"; echo "status:$?"\n'
+                    command = {"read": 'read -r x; echo "$x"\n',
+                               "mapfile": 'mapfile -t x; echo "${x[*]}"\n'}.get(reader, "")
+                    args = ["-s"] if reader == "script" else ["-c", setup + command + finish]
+                    with open(gate, "r+b", buffering=0) as release, subprocess.Popen(
+                        [TONARI, "--noprofile", "--norc", *args], cwd=self.cwd, env=self.env,
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    ) as parent:
+                        try:
+                            if reader == "script":
+                                parent.stdin.write(setup.encode())
+                                parent.stdin.flush()
+                            self.assertTrue(select.select([parent.stdout], [], [], 5)[0])
+                            pid = int(parent.stdout.readline())
+                            if reader == "script":
+                                parent.stdin.write(b"echo ")
+                                parent.stdin.flush()
+                            release.write(b"go\n")
+                            deadline = time.monotonic() + 3
+                            while time.monotonic() < deadline:
+                                try:
+                                    os.kill(pid, 0)
+                                except ProcessLookupError:
+                                    break
+                                time.sleep(.01)
+                            else:
+                                self.fail("completed child still has a process table entry")
+                            data = b"value\n" + (finish.encode() if reader == "script" else b"")
+                            self.assertEqual(parent.communicate(data, timeout=5), (b"value\nstatus:7\n", b""))
+                            self.assertEqual(parent.returncode, 0)
+                        finally:
+                            if parent.poll() is None:
+                                parent.kill()
+                                parent.communicate()
+
     def test_debug_wait_preserves_child_status(self):
         self.compare("trap ':' DEBUG; (exit 37) & wait $!; echo $?", 0, b"37\n")
 
@@ -4187,6 +4230,25 @@ export -f f; unset -f f
                 result = self.command(parent, source, "shell", str(child))
                 self.assertEqual((result.returncode, result.stdout, result.stderr),
                                  (0, "a:雪 x\nb:🌸 y\nabsent\ngone\n".encode(), b""), (parent, child))
+
+    def test_unset_keeps_inherited_variables_and_functions_hidden(self):
+        env = dict(self.env, QA_INHERITED="start")
+        env["BASH_FUNC_qa_inherited_fn%%"] = "() { echo inherited; }"
+        source = r'''
+qa_inherited_fn
+unset QA_INHERITED
+export -nf qa_inherited_fn
+"$1" -c 'echo "${QA_INHERITED-absent}"; type -t qa_inherited_fn || echo hidden'
+qa_inherited_fn
+export -f qa_inherited_fn
+unset -f qa_inherited_fn
+"$1" -c 'type -t qa_inherited_fn || echo gone'
+'''
+        for shell in self.shells_for(4):
+            run = subprocess.run([shell, "-c", source, "_", shell], cwd=self.cwd,
+                                 env=env, capture_output=True, timeout=5)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b"inherited\nabsent\nhidden\ninherited\ngone\n", b""))
 
     def test_active_function_keeps_its_source_across_redefinition(self):
         (self.cwd / "first").write_text(

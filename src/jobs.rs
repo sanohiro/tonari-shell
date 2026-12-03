@@ -524,6 +524,47 @@ pub struct Jobs {
     finished: std::collections::VecDeque<(pid_t, u8)>,
 }
 
+#[cfg(test)]
+#[test]
+fn script_job_compaction_preserves_live_jobs_and_recent_wait_statuses() {
+    let mut jobs = Jobs::default();
+    let count = 2 * MAX_FINISHED_STATUSES as pid_t;
+    for pid in 1..=count {
+        let state = match pid {
+            1 => State::Running,
+            2 => State::Stopped(147),
+            _ => State::Done(7),
+        };
+        jobs.table.push(Job {
+            id: pid as u32,
+            foreground_notice: false,
+            stopped_at: 0,
+            was_stopped: false,
+            completed_at: None,
+            group: None,
+            children: vec![Process {
+                pid,
+                signal: None,
+                state,
+            }],
+            name: String::new(),
+            stage_names: Box::default(),
+            pipefail: false,
+            modes: None,
+            signaled: false,
+            listed: false,
+            nohup: false,
+        });
+    }
+    jobs.trim_completed(Some(3));
+    assert_eq!(jobs.table.len(), MAX_FINISHED_STATUSES + 2);
+    assert_eq!(jobs.table[0].last_pid(), Some(1));
+    assert_eq!(jobs.table[1].last_pid(), Some(2));
+    assert_eq!(jobs.table[2].last_pid(), Some(3));
+    assert_eq!(jobs.table.last().unwrap().last_pid(), Some(count));
+    assert_eq!(jobs.finished.front(), Some(&(4, 7)));
+}
+
 impl Jobs {
     pub(crate) fn controlling(&self) -> bool {
         self.monitor && !self.inherited_monitor
@@ -869,11 +910,15 @@ impl Jobs {
     }
 
     fn remember(&mut self, job: &Job) {
+        Self::save_status(&mut self.finished, job);
+    }
+
+    fn save_status(finished: &mut std::collections::VecDeque<(pid_t, u8)>, job: &Job) {
         if let Some(pid) = job.last_pid() {
-            if self.finished.len() == MAX_FINISHED_STATUSES {
-                self.finished.pop_front();
+            if finished.len() == MAX_FINISHED_STATUSES {
+                finished.pop_front();
             }
-            self.finished.push_back((pid, job.status()));
+            finished.push_back((pid, job.status()));
         }
     }
 
@@ -1014,6 +1059,10 @@ impl Jobs {
             })
     }
 
+    pub(crate) fn has_children(&self) -> bool {
+        !self.detached.is_empty() || self.table.iter().any(|job| !job.complete())
+    }
+
     pub(crate) fn awaiting_notification(&self) -> bool {
         self.monitor && self.table.iter().any(|job| !job.listed || !job.complete())
     }
@@ -1054,6 +1103,38 @@ impl Jobs {
         self.last_poll = generation;
         self.poll();
         true
+    }
+
+    pub(crate) fn reap_script_jobs(
+        &mut self,
+        traps: &mut crate::traps::Traps,
+        last: Option<pid_t>,
+    ) {
+        if self.poll_changes(traps) && self.table.len() >= 2 * MAX_FINISHED_STATUSES {
+            self.trim_completed(last);
+        }
+    }
+
+    fn trim_completed(&mut self, last: Option<pid_t>) {
+        // Scripts may never list jobs. Keep recent listings and the last
+        // asynchronous PID, then retain only the wait status of older jobs.
+        let mut excess = self
+            .table
+            .iter()
+            .filter(|job| job.complete())
+            .count()
+            .saturating_sub(MAX_FINISHED_STATUSES);
+        for job in self.table.extract_if(.., |job| {
+            if excess == 0 || !job.complete() || last.is_some() && job.last_pid() == last {
+                return false;
+            }
+            excess -= 1;
+            true
+        }) {
+            if !job.foreground_notice {
+                Self::save_status(&mut self.finished, &job);
+            }
+        }
     }
     pub fn poll(&mut self) {
         let mut generation = None;
