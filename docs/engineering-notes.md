@@ -1,5 +1,11 @@
 # Engineering notes / 開発知見
 
+## 2026-12-03 · Merge check for command lookup / コマンド照会のマージ時検証
+
+The native Yash comparison caught an absolute-to-relative output change in `command -v ./q` when Tonari was invoked as sh. GNU Bash 5.3.20 also produced a relative name. POSIX requires an absolute pathname in this case. Direct mode, pipeline and command-substitution witnesses now keep the Bash-mode spelling and the POSIX-mode spelling visible separately. [Compatibility and standard](compatibility.md) · [Regression](../tests/shell.py)
+
+Bash と同じ出力でも、POSIX モードでの契約を壊す例がある。v0.2.0 との比較で見つかった `command -v ./q` は、マージ前に通常モードと `sh` 起動の両方で再現し、POSIX モードを修正した。
+
 ## 2026-12-03 · Darwin descriptor enumeration at script restart / スクリプト再起動時の Darwin の記述子列挙
 
 On macOS 27.2.1, `proc_pidinfo(PROC_PIDLISTFDS)` on the current process returns zero bytes for a valid empty descriptor list and preserves the previous errno. An invalid PID also returns zero bytes and sets ESRCH. Clear errno before probing to distinguish the two outcomes. On the first PR candidate an unlinked Tonari with all standard streams closed returned 126 when starting an executable text file. With the corrected check, the child can open its own output and exit 7, as on Bash 5.3.20. [Regression test](../tests/shell.py)

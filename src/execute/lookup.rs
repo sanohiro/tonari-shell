@@ -276,13 +276,13 @@ pub(crate) fn describe_words(
                 found = true;
                 let absolute;
                 let verbose_command = command && format == Format::Verbose;
-                let path = if searched
-                    && path.is_relative()
+                let path = if path.is_relative()
                     && format != Format::Kind
-                    && (session.posix || verbose_command || *unset_path)
+                    && ((command && session.posix)
+                        || searched && (session.posix || verbose_command || *unset_path))
                 {
                     let spelling = path.as_os_str().as_bytes();
-                    let spelling = if verbose_command {
+                    let spelling = if verbose_command || !searched {
                         spelling.strip_prefix(b"./").unwrap_or(spelling)
                     } else {
                         spelling

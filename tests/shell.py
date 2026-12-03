@@ -4298,7 +4298,7 @@ while IFS= read -r row; do case "$row" in echo:*|printf:*) echo "${row%%:*}";; e
         source = r"""PATH=bin
 command -v q; command -V q; command -v ./q
 command -v plain; set -o posix; type -P q; command -v plain; echo $?
-command -v ./q; set +o posix
+set +o posix
 unset PATH; command -v q; command -v plain; echo $?; type -ap q; echo $?
 hash q; hash -l
 PATH=.//bin; command -V q
@@ -4309,8 +4309,25 @@ command -v q; q; /bin/mv ./saved ./q
 """
         here = os.fsencode(os.path.realpath(self.cwd))
         self.compare(source, 0, b"bin/q\nq is " + here + b"/bin/q\n./q\nbin/plain\n" +
-                     here + b"/bin/q\n1\n./q\n" + here + b"/q\n1\n1\nbuiltin hash -p q q\nq is " + here +
+                     here + b"/bin/q\n1\n" + here + b"/q\n1\n1\nbuiltin hash -p q q\nq is " + here +
                      b"//bin/q\nbin/q\nfound\nbin/q\nfound\n", minimum=5)
+
+    def test_posix_command_reports_absolute_explicit_path(self):
+        exe = self.cwd / "q"
+        exe.touch(mode=0o700)
+        here = os.fsencode(self.cwd.resolve())
+        path = here + b"/q"
+        source = 'command -v ./q; command -V ./q; echo "$(command -v ./q)"; command -v ./q | cat'
+        expected = path + b"\n./q is " + path + b"\n" + path + b"\n" + path + b"\n"
+        sh = self.cwd / "sh"
+        sh.symlink_to(TONARI)
+        for shell, preamble in ((sh, ""), (TONARI, "set -o posix; ")):
+            result = self.command(shell, preamble + source)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+        for shell in self.shells_for():
+            result = self.command(shell, source)
+            normal = b"./q\n./q is ./q\n./q\n./q\n"
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, normal, b""))
 
     def test_cached_relative_and_absolute_path_after_restore(self):
         (self.cwd / "bin").mkdir()

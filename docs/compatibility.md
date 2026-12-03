@@ -1,5 +1,11 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-03 · Explicit command paths in POSIX mode / POSIX モードでのパス照会
+
+For an executable `./q`, Bash 5.3.20 prints `./q` from `command -v ./q`, including after `set -o posix`. In POSIX mode Tonari prints the absolute pathname required for an operand containing a slash. The Yash upstream fixture `command-p.tst:223` checks this through a pipeline. The release test exercises both shell modes, command substitution and verbose lookup. [POSIX command utility](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/command.html) · [Regression](../tests/shell.py)
+
+通常モードでは Bash と同じく入力の `./q` を表示する。POSIX モードでは実行可能な `./q` を絶対パスで表示し、`command -V` も同じ場所を示す。パイプ、コマンド置換、`sh` 名での起動を含めて確認する。
+
 ## 2026-12-03 · Script restart with closed streams / 標準入出力を閉じたスクリプトの再起動
 
 On macOS, an already running shell can still invoke an executable text file after its own image has been unlinked. The pre-merge candidate misread a zero-length Darwin descriptor list as an error when the script closed all three standard streams. The final test covers ordinary execution and explicit `exec`. The child writes a marker through its own redirection and returns 7 on both Tonari and GNU Bash 5.3.20. [Shell regression](../tests/shell.py)
@@ -50,7 +56,7 @@ On a second 16-column PTY with a seven-column prompt and the command `save 'a`, 
 | Input or operation | Verified result |
 |---|---|
 | `PATH=.:bin; hash q`, move `./q` while `bin/q` exists | `command -v q` prints `bin/q` and running `q` calls it. The same holds for `PATH=./here:bin` with `here` a link to the current directory. |
-| `PATH=bin; command -v q; command -V q` | Normal mode prints `bin/q`, then `q is $PWD/bin/q` with the actual working directory. An explicit `./q` retains its spelling. POSIX mode requires an executable file for a successful query. |
+| `PATH=bin; command -v q; command -V q` | Normal mode prints `bin/q`, then `q is $PWD/bin/q` with the actual working directory. An explicit `./q` retains its spelling in normal mode. In POSIX mode, `command -v ./q` reports an absolute pathname, and `command -V` includes the same pathname. POSIX mode also requires an executable file for a successful query. |
 | Unset PATH vs `PATH=''` | With PATH unset a single query for an executable in the current directory prints its absolute path, and `type -ap` has no entries. An empty PATH component searches `.`. |
 | `hash -p /bin/echo q; type -t q; a=$(type -P q); command -v q; hash` | The main shell reports two hits. Capturing a query leaves the parent count unchanged. Direct path operands of `hash -p` are skipped. |
 | `compgen -b b` and `enable -n bind; compgen -A enabled b` | The first returns `bg bind break builtin` on separate lines. The second returns `bg break builtin`. Selecting `bind` after Tab supplies that word on Enter. |
