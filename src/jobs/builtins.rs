@@ -545,12 +545,11 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 if session.posix {
                     jobs.finished.remove(i);
                 }
-            } else if let Some(code) = session.substitutions.wait(
-                pid,
-                mask.as_ref(),
-                jobs,
-                !session.posix || session.traps.in_child_trap(),
-            ) {
+            } else if let Some(code) =
+                session
+                    .substitutions
+                    .wait(pid, mask.as_ref(), jobs, !session.posix)
+            {
                 if let Some(interrupted) = mask
                     .as_ref()
                     .and_then(crate::traps::WaitMask::interrupt_status)
