@@ -135,6 +135,9 @@ class ShellTests(unittest.TestCase):
         for sh in self.shells_for(5):
             p = self.command(sh, """v=$(set +o posix; /bin/sh -c 'kill -TERM $$' <<<x); echo "$?" """)
             self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"143\n", b""))
+            p = self.command(sh, """v=$( ( /bin/sh -c 'kill -TERM $$'; echo "$?" ) ); echo "$v" """)
+            self.assertEqual((p.returncode, p.stdout), (0, b"143\n"))
+            self.assertTrue(p.stderr)
         p = self.command(TONARI, 'set -o posix; (exit 23) | (exit 39) & last=$!; '
                          'jobs -p >pid; read first <pid; wait "$first"; wait "$first" "$last"; echo "$?"')
         self.assertEqual((p.returncode, p.stdout), (0, b"39\n"))

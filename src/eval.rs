@@ -645,13 +645,12 @@ fn borrowed_case(pattern: &CasePattern, value: &str, session: &Session) -> Optio
             if !word.quoted_parameter() {
                 if pattern.contains(['?', '[', '\\', '(']) {
                     // Stable complex patterns belong to this arm even when many other arms run.
-                    if !session.shopt.nocasematch && pattern.len() <= 4096 {
-                        return Some(matcher.matches_source(
+                    if !session.shopt.nocasematch {
+                        return Some(matcher.matches_dynamic(
                             value,
                             pattern,
                             session.shopt.glob.extglob,
                             session,
-                            true,
                         ));
                     }
                     return Some(crate::pattern::extended::session_match(
