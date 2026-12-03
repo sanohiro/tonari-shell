@@ -7047,6 +7047,22 @@ printf after
         self.compare('printf "<%s>" "`\\\nprintf %s $LINENO`"\n'
                      'printf "<%s>" "` \\\nprintf %s $LINENO`"', 0, b"<1><3>", minimum=5)
 
+    def test_backquote_alias_mutations_at_execution(self):
+        self.compare(r"""shopt -s expand_aliases
+alias hit='printf A'
+f() { printf '<%s>\n' "`hit`"; }
+f
+BASH_ALIASES[hit]=$'shopt -s extglob\ncase x in +(x)) printf M;; esac'
+f
+(unalias -a; alias hit='printf S'; f)
+f
+alias hit='printf B'
+f
+unalias hit
+alias hit='printf C'
+f
+""", 0, b"<A>\n<M>\n<S>\n<M>\n<B>\n<C>\n", minimum=5)
+
     def test_backquote_read_units_and_prompt_literals(self):
         for command, expected in (("printf A\\nprintf \"", b"<A>:2"),
                                   ("shopt -s extglob\\ncase x in +(x)) printf OK;; esac", b"<OK>:0")):

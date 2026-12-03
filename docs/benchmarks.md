@@ -1,5 +1,30 @@
 # Startup and execution / 起動と実行性能
 
+<a id="release-alias-timing"></a>
+
+## 2026-12-03 · Backquote alias lookup in the 0.2.1 candidate / 0.2.1 候補のエイリアス検索
+
+Apple M1, macOS 27.2.1 arm64, Bash 5.3.20, C locale. Each shell sourced a script defining N single-line aliases and `alias hit='printf ok'`. A function captured the output of the backquoted command 180 times. Each run printed exactly `ok` and returned zero with empty stderr. Nine shuffled blocks after a warmup include script startup and alias definition. The initial and fixed release candidates shared a PGO profile. They measured 2,147,808 and 2,131,296 bytes respectively.
+
+| Aliases and backquoted command | Previous main (ms) | First candidate (ms) | Fixed (ms) | Bash (ms) |
+|---|---:|---:|---:|---:|
+| 16, `hit` | 4.692 | 4.890 | 4.403 | 154.681 |
+| 512, `hit` | 4.815 | 5.948 | 5.622 | 159.117 |
+| 4,096, `hit` | 6.029 | 10.560 | 6.140 | 150.049 |
+| 16,000, `hit` | 11.650 | 30.753 | 12.902 | 187.587 |
+| 4,096, `printf ok` | 7.073 | 6.592 | 6.349 | 170.588 |
+
+To reproduce, write `shopt -s expand_aliases` to a script and generate the definitions on the next line with `print("alias " + " ".join(f"a{i:05d}='printf ok'" for i in range(N)))` in Python. Append the following four lines and run each shell with `--noprofile --norc script`. For the control, put `printf ok` between the backquotes.
+
+```bash
+alias hit='printf ok'
+f() { v=`hit`; }
+for ((i=0;i<180;i++)); do f; done
+printf %s "$v"
+```
+
+16,000件のエイリアスを定義して180回実行した中央値は、最初の候補の 30.753 ms から 12.902 ms に短縮した。定義時に改行を含む件数を記録するため、毎回の全件走査がなくなった。表は同一プロファイルで計測したローカル候補で、配布パッケージのサイズは最終のネイティブ CI で別途確認する。
+
 <a id="launch-status-speed"></a>
 
 ## 2026-12-03 · Process launches and shell suite workloads / プロセス起動と既存試験の高速化

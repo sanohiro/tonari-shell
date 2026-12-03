@@ -504,7 +504,7 @@ fn subscript_aliases(session: &crate::Session, source: &str) -> Option<crate::al
     // Names resolved by the earlier read take precedence over later aliases.
     let table = match (frozen, live) {
         (Some(first), Some(second)) if !Rc::ptr_eq(first, second) => {
-            type Table = std::collections::BTreeMap<String, String>;
+            use crate::alias::Table;
             struct Entry {
                 frozen: std::rc::Weak<Table>,
                 live: std::rc::Weak<Table>,
@@ -519,11 +519,9 @@ fn subscript_aliases(session: &crate::Session, source: &str) -> Option<crate::al
                     return entry.merged.clone();
                 }
                 let mut merged = second.as_ref().clone();
-                merged.extend(
-                    first
-                        .iter()
-                        .map(|(key, value)| (key.clone(), value.clone())),
-                );
+                for (name, value) in first.iter() {
+                    merged.insert(name.clone(), value.clone());
+                }
                 let merged = Rc::new(merged);
                 *cache = Some(Entry {
                     frozen: Rc::downgrade(first),

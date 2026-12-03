@@ -48,7 +48,7 @@ pub struct SubstitutionBody {
     pub(crate) parsed: std::rc::Rc<[super::Statement]>,
     live: Option<std::rc::Rc<LiveSource>>,
 }
-type WeakTable = std::rc::Weak<std::collections::BTreeMap<String, String>>;
+type WeakTable = std::rc::Weak<crate::alias::Table>;
 #[derive(Debug)]
 struct LiveSource {
     source: std::rc::Rc<str>,
@@ -90,12 +90,12 @@ pub(super) fn dynamic_substitution(outer_document: bool) -> bool {
 
 pub(crate) fn multiline_alias(session: &crate::Session, source: &str) -> bool {
     session.reads_aliases()
-        && session.aliases.may_occur(source)
         && session
             .aliases
             .0
             .as_ref()
-            .is_some_and(|table| table.values().any(|value| value.contains('\n')))
+            .is_some_and(|t| t.has_multiline())
+        && session.aliases.may_occur(source)
 }
 
 // Read a multiline replacement as shell input. A replacement's own name
@@ -498,7 +498,6 @@ impl Reader {
             }
             Aliases(Some(std::rc::Rc::new(table)))
         };
-        type WeakTable = std::rc::Weak<std::collections::BTreeMap<String, String>>;
         struct Mask {
             table: WeakTable,
             name: String,

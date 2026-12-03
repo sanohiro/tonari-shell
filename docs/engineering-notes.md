@@ -1,5 +1,11 @@
 # Engineering notes / 開発知見
 
+## 2026-12-03 · Backquotes with large alias tables / 多数のエイリアスとバッククォート
+
+A backquote can expand an alias that adds a new shell input line. Determining whether that route is possible used to scan all alias values at each execution. A table now counts replacements containing newlines as definitions are inserted, overwritten or removed. Masked tables and merged POSIX subscript contexts use the same insert/remove operations. Verify the live definitions through `test_backquote_alias_mutations_at_execution`, which changes an alias through `BASH_ALIASES`, clears it in a subshell and calls the same function repeatedly. [Release timings](benchmarks.md#release-alias-timing)
+
+エイリアスの展開に改行が含まれると、バッククォート内で次の行を新たな構文として読む必要がある。置換文字列を実行のたびに全件走査していたため、定義・上書き・削除の時点で改行を含む件数を更新するようにした。子シェルでの全削除、親での再定義、同じ関数の再実行を試験した。
+
 <a id="launch-status-speed"></a>
 
 ## 2026-12-03 · Process ownership, exit status and repeated shell work / プロセスの所有・終了状態・反復コスト
