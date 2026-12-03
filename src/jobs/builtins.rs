@@ -339,9 +339,8 @@ fn wait_next(
         }
         if all
             && session.posix
-            && let Some((code, pid)) = session.substitutions.next_unreported()
+            && let Some((code, pid)) = session.substitutions.take_unreported()
         {
-            session.substitutions.forget(pid);
             return (code, Some(pid));
         }
         let (ready, substitutions_running) = session.substitutions.poll_next(substitutions, all);

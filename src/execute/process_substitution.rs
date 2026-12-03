@@ -60,7 +60,11 @@ impl FinishedStatuses {
 
     fn take(&mut self, pid: libc::pid_t) -> Option<u8> {
         let code = self.codes.remove(&pid)?.code;
-        self.order.retain(|&p| p != pid);
+        if self.order.front() == Some(&pid) {
+            self.order.pop_front();
+        } else {
+            self.order.retain(|&p| p != pid);
+        }
         Some(code)
     }
 }
@@ -119,11 +123,14 @@ impl Substitutions {
         }
     }
 
-    pub(crate) fn next_unreported(&mut self) -> Option<(u8, libc::pid_t)> {
-        self.finished.order.iter().find_map(|pid| {
-            let entry = self.finished.codes.get(pid)?;
-            (!entry.delivered).then_some((entry.code, *pid))
-        })
+    pub(crate) fn take_unreported(&mut self) -> Option<(u8, libc::pid_t)> {
+        let pid = *self.finished.order.iter().find(|pid| {
+            self.finished
+                .codes
+                .get(pid)
+                .is_some_and(|entry| !entry.delivered)
+        })?;
+        self.finished.take(pid).map(|code| (code, pid))
     }
 
     pub(crate) fn forget(&mut self, pid: libc::pid_t) {
