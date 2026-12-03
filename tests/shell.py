@@ -84,9 +84,9 @@ let 'a[~]+=1'; echo "${a[$HOME]}" """
 
     def test_temporary_fd_move_restores_vacant_and_open_destinations(self):
         (self.cwd / "in").write_text("one\ntwo\n")
-        result = self.command(TONARI, r"""exec 3>out
+        result = self.command(TONARI, r"""exec 4>&-; exec 3>out
 f(){ echo moved >&4; return 7; }; f 4>&3-; echo status=$?
-echo restored >&3; { : >&4; } 2>/dev/null; echo four=$?
+echo restored >&3; { echo unexpected >&4; } 2>/dev/null; echo four=$?
 exec 4>previous; f 4>&3-; echo prior >&4
 exec 3<in; g(){ read -r row <&4; echo "$row"; }; g 4<&3-; read -r row <&3; echo "$row"
 exec 5<&3-; { : <&3; } 2>/dev/null; echo three=$?
