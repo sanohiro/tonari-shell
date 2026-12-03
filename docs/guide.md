@@ -49,6 +49,23 @@ eval "$(starship init bash)"
 
 With Starship 1.27.0, `eval "$(starship init bash --print-full-init)"` loads the same Bash hook with one fewer Starship launch. [Starship measurements](benchmarks.md#starship-filter)
 
+## Pipeline exit status and `wait`
+
+By default, `pipefail` is off and a pipeline returns the status of its final stage. With `set -o pipefail`, it returns the status of the rightmost stage that failed, or 0 if every stage succeeded. The setting in effect when the pipeline starts determines which rule applies.
+
+```bash
+set -o pipefail
+(exit 19) | (exit 7) | true &
+job=$!
+set +o pipefail
+wait "$job"
+printf '%s\n' "$?"   # 7
+```
+
+To collect a background pipeline's result, save `$!` immediately after launch and use `wait "$job"`. A bare `wait` waits for all background jobs and returns 0 when the wait completes normally.
+
+If you pass the PID of a nonfinal stage, Tonari returns that stage's own status as soon as it finishes. In this example, waiting for the first stage's PID yields 19, and a subsequent `wait "$job"` yields 7. [Bash comparison and regression evidence](compatibility.md#launch-status-speed)
+
 <a id="build"></a>
 
 ## Build and test

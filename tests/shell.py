@@ -138,6 +138,17 @@ class ShellTests(unittest.TestCase):
             self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"143/0 143\n", b""))
             p = self.command(sh, source + "; /bin/sh -c 'kill -TERM $$'; echo done")
             self.assertTrue(p.stderr)
+        # One input unit keeps a new command-line boundary from printing the
+        # saved Bash job notice before the EXIT trap is installed.
+        source = ("shopt -s lastpipe; true | /bin/sh -c 'kill -TERM $$'; "
+                  """printf '%s/%s\\n' "$?" "${PIPESTATUS[*]}"; echo outside >&2; """
+                  "trap 'echo cleanup >&2' EXIT; :")
+        p = self.command(TONARI, source)
+        self.assertEqual((p.returncode, p.stdout, p.stderr),
+                         (0, b"143/0 143\n", b"outside\ncleanup\n"))
+        p = self.command(TONARI, """set -o pipefail; /bin/sh -c 'kill -TERM $$' | :
+printf '%s/%s\\n' "$?" "${PIPESTATUS[*]}" """)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"143/143 0\n", b""))
 
     def test_substitution_signal_notification_and_status(self):
         for sh in self.shells_for(5):
@@ -173,13 +184,19 @@ for x in first second; do echo "$x" >file; eval 'read -r v <file; echo "$v"'; do
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, f"{same}\n".encode(), b""))
 
     def test_nonfinal_wait_and_compound_negation(self):
-        source = ('(echo "$BASHPID" >member; exit 23) | (read x <gate; exit 39) & last=$!; '
-                  'while ! read -r first <member 2>/dev/null || [[ -z $first ]]; do :; done; '
-                  'wait "$first"; a=$?; echo release >gate; wait "$last"; echo "$a/$?"')
         os.mkfifo(self.cwd / "gate")
-        (self.cwd / "member").touch()
-        p = self.command(TONARI, source)
-        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"23/39\n", b""))
+        for initial, final, stages, expected in [
+            ("+o", "-o", "(read x <gate; exit 39)", b"23/39\n"),
+            ("+o", "-o", "(exit 7) | (read x <gate; exit 0)", b"23/0\n"),
+            ("-o", "+o", "(exit 7) | (read x <gate; exit 0)", b"23/7\n"),
+        ]:
+            (self.cwd / "member").write_text("")
+            source = (f'set {initial} pipefail; (echo "$BASHPID" >member; exit 23) | {stages} & last=$!; '
+                      f'set {final} pipefail; '
+                      'while ! read -r first <member 2>/dev/null || [[ -z $first ]]; do :; done; '
+                      'wait "$first"; a=$?; echo release >gate; wait "$last"; echo "$a/$?"')
+            p = self.command(TONARI, source)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))
         multi = ('(exit 23) | (exit 39) & last=$!; jobs -p >pid; read first <pid; '
                  'wait "$first" "$last"; echo "$?"')
         for shell in self.shells_for(5):

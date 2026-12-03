@@ -1,5 +1,6 @@
 """Behavioral witnesses for the enumerated GNU Bash POSIX-mode rules."""
 import re
+import signal
 import tempfile
 from pathlib import Path
 from terminal import Terminal
@@ -75,7 +76,10 @@ SCRIPTS = {
     72: 'set +o posix; ulimit -S -f 32; set -o posix; ulimit -S -f',
     73: 'readonly var=val; unset -v var\necho after',
     74: 'x=old; x=temp unset x; echo "${x-gone}"',
-    75: 'n=0; trap \'n=$((n+1))\' CHLD; (exit 3) & p=$!; wait "$p"; echo "$?:$n"',
+    # A child may finish before wait starts. If its trapped CHLD interrupts
+    # an active POSIX wait, the same PID must still yield its exit status.
+    75: ('n=0; trap \'n=$((n+1))\' CHLD; (exit 3) & p=$!; wait "$p"; s=$?; '
+         f'if [ "$s" -eq {128 + signal.SIGCHLD} ]; then wait "$p"; s=$?; fi; echo "$s:$n"'),
     76: '(exit 9) & p=$!; wait "$p"; echo "$?"; wait "$p" 2>/dev/null; echo "$?"',
     77: "eval 'function bad-name { echo wrong; }'; echo continued",
 }
@@ -180,7 +184,8 @@ def audit_rules(a, section):
             # Fatal errors in Bash -c and errors in an actual POSIX script can have
             # different status numbers. Test the documented script invocation.
             args = ["--noprofile", "--norc", "--posix"]
-            a.compare(group, name, args=args, stdin=script + "\n")
+            a.compare(group, name, args=args, stdin=script + "\n",
+                      text_contract=(b"3:1\n",) if key == 75 else None)
             row = a.rows[group][name]
             if key in (19, 48, 51) and len(items) == len(ORDER_52) and "observed" in row:
                 ref, candidate = row["observed"]
@@ -194,11 +199,10 @@ def audit_rules(a, section):
                         and candidate["code"] == 0 and candidate["out"] == current and not candidate["err"]):
                     row["status"] = "reference version difference"
                     row["decision"] = "matches the GNU 5.3 rule and control"
-            if key in (56, 75) and "observed" in row:
+            if key == 56 and "observed" in row:
                 ref, candidate = row["observed"]
-                required = "status:1\n" if key == 56 else "3:1\n"
-                if candidate["out"] == required and candidate["code"] == 0 and not candidate["timeout"]:
-                    if key == 56 and "status:0\n" in ref["out"] or key == 75 and re.fullmatch(r"1\d\d:1\n", ref["out"]):
-                        row["status"] = "intentional difference"
-                        row["decision"] = "enforce the documented excess-operand error" if key == 56 else "return the child's exit status and dispatch SIGCHLD once"
+                if (candidate["out"] == "status:1\n" and candidate["code"] == 0
+                        and not candidate["timeout"] and "status:0\n" in ref["out"]):
+                    row["status"] = "intentional difference"
+                    row["decision"] = "enforce the documented excess-operand error"
         a.rows[group][name]["manual_rule"] = rule
