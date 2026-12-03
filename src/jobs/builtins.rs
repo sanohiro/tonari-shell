@@ -516,7 +516,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
         return (0, None);
     }
     let mut result = (0, None);
-    for spec in ids {
+    'operands: for spec in ids {
         let number = spec
             .as_bytes()
             .first()
@@ -547,15 +547,19 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                         return (code, None);
                     }
                     let child = &mut jobs.table[i].children[index];
-                    match child.state {
-                        _ if child.wait_consumed => return (127, None),
+                    result = match child.state {
+                        _ if child.wait_consumed => (127, None),
                         State::Done(code) => {
                             child.wait_consumed = session.posix;
-                            return (code, Some(pid));
+                            (code, Some(pid))
                         }
-                        State::Stopped(code) if !force => return (code, Some(pid)),
-                        _ => mask.suspend(),
-                    }
+                        State::Stopped(code) if !force => (code, Some(pid)),
+                        _ => {
+                            mask.suspend();
+                            continue;
+                        }
+                    };
+                    continue 'operands;
                 }
             }
             let job = &mut jobs.table[i];

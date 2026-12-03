@@ -883,38 +883,8 @@ fn capture_simple(
                     && r.target == parser::Target::Write
                     && r.word.as_literal() == Some("/dev/null")
             }
-            [r] if external && !crate::execute::redirection_observable(r, session) => {
-                match (r.fd, r.target) {
-                    (2, parser::Target::Write) => r.word.as_literal() == Some("/dev/null"),
-                    (0, parser::Target::Read) => {
-                        can_elide_child(session) && r.word.as_literal().is_some()
-                    }
-                    (0, parser::Target::HereString) => {
-                        can_elide_child(session)
-                            && safe_capture_word(
-                                &r.word,
-                                session,
-                                external,
-                                plain_line,
-                                &capture_line,
-                            )
-                    }
-                    (0, parser::Target::HereDoc { expand }) if can_elide_child(session) => {
-                        let text = r.word.as_literal()?;
-                        !expand
-                            || parser::expansion_string(text).is_ok_and(|word| {
-                                safe_capture_word(
-                                    &word,
-                                    session,
-                                    external,
-                                    plain_line,
-                                    &capture_line,
-                                )
-                            })
-                    }
-                    _ => false,
-                }
-            }
+            // A redirected external command has a substitution shell as its
+            // observable parent, including for here-input and /dev/null.
             _ => false,
         };
         safe.then_some(())

@@ -131,6 +131,15 @@ class ShellTests(unittest.TestCase):
                                  '; printf "%s/%s/%s" "$value" "$?" "$count"')
                 self.assertEqual((p.returncode, p.stdout), (0, expected))
 
+    def test_redirected_capture_parent_identity(self):
+        (self.cwd / "input").write_text("sample")
+        for sh in self.shells_for(5):
+            for suffix, same in [("", 0), (" <input", 1), (' <"$PWD/input"', 1),
+                                 (" <<<sample", 1), (" 2>/dev/null", 1)]:
+                p = self.command(sh, "parent=$BASHPID; id=$(/bin/sh -c 'echo $PPID'" + suffix +
+                                 '); [[ $parent = "$id" ]]; echo "$?"')
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, f"{same}\n".encode(), b""))
+
     def test_nonfinal_wait_and_compound_negation(self):
         source = ('(echo "$BASHPID" >member; exit 23) | (read x <gate; exit 39) & last=$!; '
                   'while ! read -r first <member 2>/dev/null || [[ -z $first ]]; do :; done; '
@@ -139,6 +148,11 @@ class ShellTests(unittest.TestCase):
         (self.cwd / "member").touch()
         p = self.command(TONARI, source)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"23/39\n", b""))
+        multi = ('(exit 23) | (exit 39) & last=$!; jobs -p >pid; read first <pid; '
+                 'wait "$first" "$last"; echo "$?"')
+        for shell in self.shells_for(5):
+            p = self.command(shell, multi)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"39\n", b""))
         p = self.command(TONARI, 'true | true; ! { :; } <missing; echo "$?/${PIPESTATUS[*]}"')
         self.assertEqual((p.returncode, p.stdout), (0, b"0/1\n"))
 
