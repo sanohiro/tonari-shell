@@ -1419,7 +1419,7 @@ fn prepared_foreground(
 ) -> io::Result<Flow> {
     // A redirected command in a substitution has its own process. Its
     // signal status is returned normally by the enclosing substitution.
-    let replace = replace && !(session.substitution_shell && !raw.redirects.is_empty());
+    let replace = replace && (!session.substitution_shell || raw.redirects.is_empty());
     let name = job_label(std::slice::from_ref(raw.as_ref()), false, session);
     if needs_ordered_redirects(&raw, session) {
         return run_ordered(raw.into_owned(), name, last_status, replace, session, false);
