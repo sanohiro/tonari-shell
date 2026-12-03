@@ -85,7 +85,7 @@ EDITOR_SITES = """
 editor/input binding | Check custom prefixes and the constant single-byte action table before building a sequence.
 editor/input append_burst | Collect adjacent committed UTF-8 text without reading beyond the first command delimiter.
 editor/input motion_burst | Apply completed unmodified motions together up to a bounded repaint interval.
-editor/recall navigate | Use the history position and unchanged search prefix for adjacent navigation.
+editor/recall Recall::navigate | Use the history position and unchanged search prefix for adjacent navigation.
 history find_command | Reuse history search state and yield to pending terminal input.
 complete at | Identify the token, consult programmable completion and enumerate eligible candidates.
 session variable_names | Start the ordered variable lookup at the requested prefix and stop after the last matching name.
@@ -99,8 +99,17 @@ def instrument(root, output, editor=False):
         module, function = location.split()
         path = root / "src" / (module + ".rs")
         source = path.read_text()
+        owner, _, function = function.rpartition("::")
+        start, stop = 0, len(source)
+        if owner:
+            impl = re.search(r"^impl " + re.escape(owner) + r" \{", source, re.M)
+            if not impl:
+                raise ValueError(f"missing impl {owner} in {path}")
+            start = impl.end()
+            stop = source.index("\n}", start)
         indent = r"[ \t]*"
-        matches = list(re.finditer("^" + indent + r"(?:pub(?:\([^)]*\))? )?fn " + function + r"\s*(?:<|\()", source, re.M))
+        definition = re.compile("^" + indent + r"(?:pub(?:\([^)]*\))? )?fn " + function + r"\s*(?:<|\()", re.M)
+        matches = list(definition.finditer(source, start, stop))
         if len(matches) != 1 or i >= 64:
             raise ValueError(f"ambiguous probe {location}")
         brace = source.index("{", matches[0].end())

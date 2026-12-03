@@ -266,6 +266,150 @@ extern "C" fn record(sig: i32) {
 // different PID. A bare signal wakes the interpreter to check for statuses.
 static CHILD_GENERATION: AtomicUsize = AtomicUsize::new(1);
 
+// A sibling may consume input between a readiness check and the script read.
+// Let SIGCHLD interrupt that read. Restore syscall restart before executing
+// any script, callback or other code that shares the signal disposition.
+#[derive(Default)]
+pub(crate) struct StreamChildWake {
+    previous: Option<libc::sigaction>,
+    mask: Option<wait_mask::SignalMask>,
+    watched: bool,
+}
+
+impl StreamChildWake {
+    pub(crate) fn new(traps: &mut Traps) -> Self {
+        let ordinary = traps.child_generation().is_some();
+        let mut guard = Self::default();
+        let Ok(old) = disposition(libc::SIGCHLD) else {
+            return guard;
+        };
+        let mut handler = old;
+        if old.sa_sigaction == libc::SIG_DFL {
+            handler = action(note_child as *const () as usize);
+        } else if old.sa_sigaction != note_child as *const () as usize
+            && old.sa_sigaction != record as *const () as usize
+        {
+            return guard;
+        }
+        if old.sa_flags & libc::SA_RESTART != 0 || old.sa_sigaction != handler.sa_sigaction {
+            handler.sa_flags &= !libc::SA_RESTART;
+            if set_disposition(libc::SIGCHLD, &handler).is_err() {
+                return guard;
+            }
+            guard.previous = Some(old);
+        }
+        if !ordinary {
+            // As in an explicit wait, permit CHLD only inside this I/O
+            // operation. Restore the caller's mask before any shell code runs.
+            let mut child = unsafe { std::mem::zeroed() };
+            let mut previous = unsafe { std::mem::zeroed() };
+            unsafe {
+                libc::sigemptyset(&mut child);
+                libc::sigaddset(&mut child, libc::SIGCHLD);
+                if libc::sigprocmask(libc::SIG_UNBLOCK, &child, &mut previous) != 0 {
+                    return guard;
+                }
+            }
+            guard.mask = Some(wait_mask::SignalMask(previous));
+        }
+        guard.watched = true;
+        guard
+    }
+
+    // FIFO open has no pselect equivalent. A child can exit between the
+    // last poll and open(2), or its signal can reach a different thread.
+    // Relay an observed transition until the opening thread leaves the syscall.
+    // Join before running any shell code or changing a signal disposition.
+    pub(crate) fn blocking_open<T>(&self, before: usize, open: impl FnOnce() -> T) -> T {
+        let thread = unsafe { libc::pthread_self() } as usize;
+        std::thread::scope(|scope| {
+            let (done, finished) = std::sync::mpsc::channel::<()>();
+            let relay = std::thread::Builder::new().spawn_scoped(scope, move || {
+                use std::sync::mpsc::RecvTimeoutError;
+                while let Err(RecvTimeoutError::Timeout) =
+                    finished.recv_timeout(std::time::Duration::from_millis(40))
+                {
+                    if CHILD_GENERATION.load(Relaxed) != before {
+                        unsafe {
+                            libc::pthread_kill(thread as libc::pthread_t, libc::SIGCHLD);
+                        }
+                    }
+                }
+            });
+            let result = open();
+            drop(done);
+            if let Ok(relay) = relay {
+                let _ = relay.join();
+            }
+            result
+        })
+    }
+
+    pub(crate) fn generation(&self) -> Option<usize> {
+        self.watched.then(|| CHILD_GENERATION.load(Relaxed))
+    }
+}
+
+impl Drop for StreamChildWake {
+    fn drop(&mut self) {
+        drop(self.mask.take());
+        if let Some(old) = &self.previous {
+            let _ = set_disposition(libc::SIGCHLD, old);
+        }
+    }
+}
+
+impl Session {
+    pub(crate) fn has_pending_children(&self) -> bool {
+        self.substitutions.has_pending() || self.jobs.has_children()
+    }
+
+    pub(crate) fn wait_for_input(
+        &mut self,
+        fd: i32,
+        timeout: Option<std::time::Duration>,
+        watch_traps: bool,
+    ) -> io::Result<bool> {
+        let has_children = self.has_pending_children();
+        let generation = if has_children {
+            // Snapshot before collecting statuses. pselect rechecks this value
+            // under the signal mask so a child cannot exit in the sleep window.
+            let generation = self.traps.child_generation();
+            self.jobs.poll_changes(&mut self.traps);
+            self.substitutions.reap(&mut self.traps);
+            generation
+        } else {
+            None
+        };
+        // A child watch alone must not turn the caller's nonblocking
+        // descriptor into a blocking one. A read deadline requests a wait.
+        if timeout.is_none() && !watch_traps {
+            if !self.has_pending_children() {
+                return Ok(true);
+            }
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags >= 0 && flags & libc::O_NONBLOCK != 0 {
+                return Ok(true);
+            }
+        }
+        // An inherited blocked SIGCHLD cannot wake pselect. Recheck only
+        // while a child is outstanding, preserving the calling signal mask.
+        let quantum = std::time::Duration::from_millis(50);
+        let retry = has_children && generation.is_none() && timeout.is_none_or(|t| t > quantum);
+        let ready = wait_mask::wait_readable_after(
+            fd,
+            if retry { Some(quantum) } else { timeout },
+            watch_traps.then_some(&self.traps),
+            generation,
+        )?;
+        if !ready && retry {
+            Err(io::ErrorKind::Interrupted.into())
+        } else {
+            Ok(ready)
+        }
+    }
+}
+
 pub(crate) fn job_changed() {
     CHILD_GENERATION.fetch_add(1, Relaxed);
 }
@@ -338,7 +482,10 @@ const DEBUG: i32 = i32::MAX - 2;
 const ERR: i32 = i32::MAX - 1;
 const RETURN: i32 = i32::MAX;
 pub(crate) const PSEUDO_SIGNALS: [&str; 3] = ["DEBUG", "ERR", "RETURN"];
-pub(crate) fn listed_number(name: &str) -> Option<i32> {
+pub(crate) fn listed_number(name: &str, posix: bool) -> Option<i32> {
+    if posix && name.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("SIG")) {
+        return None;
+    }
     let signal = trap_number(name)?;
     Some(exposed_number(signal))
 }
@@ -617,10 +764,11 @@ impl Traps {
     pub(crate) fn can_replace_shell(&self) -> bool {
         !self.interactive_hup
             && !self.in_action()
-            && self.entries.ordered.iter().all(|(sig, entry)| {
-                // SIGCHLD is kept waitable in the shell regardless of an empty trap.
-                *sig != libc::SIGCHLD && entry.command.is_empty()
-            })
+            && self
+                .entries
+                .ordered
+                .iter()
+                .all(|(_, entry)| entry.command.is_empty())
     }
 
     pub fn active(&self) -> bool {
@@ -701,6 +849,10 @@ impl Traps {
         }
     }
 
+    pub(crate) fn in_child_trap(&self) -> bool {
+        self.running & signal_bit(libc::SIGCHLD) != 0
+    }
+
     pub fn catches(&self, signal: i32) -> bool {
         self.entries
             .get(signal)
@@ -743,6 +895,9 @@ impl Traps {
                 libc::SIGUSR1,
                 libc::SIGUSR2,
                 libc::SIGALRM,
+                libc::SIGVTALRM,
+                libc::SIGXCPU,
+                libc::SIGXFSZ,
                 libc::SIGPIPE,
             ] {
                 let entry = self.entries.get(sig);
@@ -828,7 +983,8 @@ impl Traps {
             if !watch {
                 CHILD_EVENTS.store(0, Relaxed);
             }
-            WATCH_CHILDREN.store(watch && self.running & signal_bit(sig) == 0, Relaxed);
+            // Explicit reinstallation opts subsequent child events into the next batch.
+            WATCH_CHILDREN.store(watch, Relaxed);
         }
         if command == "-" {
             self.entries.remove(sig);
@@ -1165,6 +1321,12 @@ pub fn hanging_up() -> bool {
     TERMINATING.load(Relaxed) == libc::SIGHUP
 }
 
+pub(crate) fn non_child_input_interrupted() -> bool {
+    TERMINATING.load(Relaxed) != 0
+        || PENDING.load(Relaxed) & !signal_bit(libc::SIGCHLD) != 0
+        || TERMINAL_STOP.load(Relaxed)
+}
+
 pub(crate) fn input_interrupted() -> bool {
     TERMINATING.load(Relaxed) != 0 || PENDING.load(Relaxed) != 0 || TERMINAL_STOP.load(Relaxed)
 }
@@ -1291,19 +1453,23 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
                 1
             };
             // Reserve the rest of this pending batch for the outer dispatcher.
-            // A different signal arriving during the action may still nest.
+            // A newly delivered signal can interrupt an action at its next
+            // command boundary, even when it has the same number. CHLD
+            // callbacks instead drain the statuses already reaped as a batch.
             let previous_running = session.traps.running;
-            session.traps.running |= pending;
+            session.traps.running |= if matches!(sig, libc::SIGCHLD | libc::SIGWINCH) {
+                pending
+            } else {
+                pending & !bit
+            };
             let previous = session.pipe_status.clone();
             let previous_line = session.signal_line.replace(1);
             let mut flow = Flow::Continue(status);
             for _ in 0..count {
-                flow = with_trapsig(session, sig, status, |session| {
-                    crate::input::trap_text(session, &command, status)
+                let Flow::Continue(last) = flow else { break };
+                flow = with_trapsig(session, sig, last, |session| {
+                    crate::input::trap_text(session, &command, last)
                 });
-                if !matches!(flow, Flow::Continue(_)) || count > 1 && !session.traps.catches(sig) {
-                    break;
-                }
             }
             session.signal_line = previous_line;
             session.pipe_status = previous;
@@ -1343,14 +1509,17 @@ pub(crate) fn exit_action(session: &mut Session, code: u8) -> u8 {
     let outcome = with_trapsig(session, 0, code, |session| {
         crate::eval_text(session, &exit.command, code)
     });
-    if terminating != 0 && !matches!(outcome, Flow::Exit(_)) {
+    if terminating != 0 {
         let _ = TERMINATING.compare_exchange(0, terminating, Relaxed, Relaxed);
     }
     session.traps.handling_exit = false;
     if session.traps.entries.remove(0).is_some() {
         let _ = session.traps.watch_exit(false);
     }
-    if let Flow::Exit(n) = outcome { n } else { code }
+    match outcome {
+        Flow::Exit(n) | Flow::Return(n) => n,
+        _ => code,
+    }
 }
 
 pub fn finish(session: &mut Session, code: u8) -> u8 {

@@ -9,6 +9,7 @@ pub(super) struct Scope {
     changed: Vec<RawFd>,
     isolated: bool,
     permanent: bool,
+    pub(super) enclosing_depth: bool,
 }
 
 impl Scope {
@@ -198,7 +199,9 @@ impl Scope {
         } else {
             None
         };
-        let applied = self.install(redirects, session, status, self.isolated, captured);
+        let applied = at_enclosing_depth(session, self.enclosing_depth, |session| {
+            self.install(redirects, session, status, self.isolated, captured)
+        });
         if let Some((flow, line)) = applied {
             if self.permanent && matches!(flow, Flow::Continue(_)) {
                 // GNU ends this stage on a failed open or dup before executing
@@ -239,6 +242,7 @@ fn command(
         cmd.words.is_empty() && !compound && isolated_null_redirects(&cmd.deferred_redirects);
     Scope {
         permanent: stage_owns_redirects(&cmd, session, final_command),
+        enclosing_depth: cmd.enclosing_redirect_depth,
         ..Scope::default()
     }
     .with_redirects(
@@ -286,8 +290,13 @@ pub(super) fn compound_stage(
     status: u8,
 ) -> io::Result<Flow> {
     let redirects = std::mem::take(&mut raw.redirects);
-    let run_body =
-        |session: &mut Session| foreground(std::borrow::Cow::Owned(raw), status, true, session);
+    let run_body = |session: &mut Session| {
+        if let Some(body) = raw.compound.take() {
+            Ok(crate::eval::compound(session, body, status, true))
+        } else {
+            foreground(std::borrow::Cow::Owned(raw), status, true, session)
+        }
+    };
     if session.parenthesized_subshell || !session.posix {
         return match install_subshell(redirects, session, status) {
             Some(flow) => Ok(flow),

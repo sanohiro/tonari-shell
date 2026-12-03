@@ -11,6 +11,8 @@ mod functions;
 mod getopts;
 pub(crate) mod mapfile;
 mod options;
+mod positional;
+pub(crate) use positional::Positional;
 pub(crate) mod printf;
 mod read;
 
@@ -69,6 +71,34 @@ enum LetterCase {
     Capitalize,
 }
 
+impl LetterCase {
+    // Upper/lowercasing ASCII may need the Turkic mapping for i/I.
+    fn ascii_without_locale(self, bytes: &[u8]) -> bool {
+        match self {
+            Self::Upper => !bytes.contains(&b'i'),
+            Self::Lower => !bytes.contains(&b'I'),
+            Self::Capitalize => false,
+        }
+    }
+
+    fn convert(self, mut text: String, locale: impl FnOnce() -> CharacterLocale) -> String {
+        if self == LetterCase::Capitalize {
+            return crate::pattern::capitalize(text, locale());
+        }
+        let upper = self == LetterCase::Upper;
+        if text.is_ascii() && self.ascii_without_locale(text.as_bytes()) {
+            if upper {
+                text.make_ascii_uppercase();
+            } else {
+                text.make_ascii_lowercase();
+            }
+            text
+        } else {
+            crate::pattern::case_chars(text, upper, true, None, locale())
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum BindingOrigin {
     #[default]
@@ -86,6 +116,7 @@ enum BindingSetting {
     IgnoreEof,
     Posix,
     Compatibility,
+    TraceFd,
 }
 
 #[derive(Clone)]
@@ -100,6 +131,7 @@ impl BindingSetting {
             "IGNOREEOF" | "ignoreeof" => Some(Self::IgnoreEof),
             "POSIXLY_CORRECT" => Some(Self::Posix),
             "BASH_COMPAT" => Some(Self::Compatibility),
+            "BASH_XTRACEFD" => Some(Self::TraceFd),
             _ => None,
         }
     }
@@ -147,6 +179,7 @@ impl BindingSetting {
             Self::IgnoreEof => session.set_eof_variable(value),
             Self::Posix => session.apply_posix_mode(value.is_some()),
             Self::Compatibility => session.apply_compat(value.unwrap_or("")),
+            Self::TraceFd => session.set_trace_fd(value.unwrap_or(""), None),
         }
     }
 }
@@ -157,6 +190,8 @@ struct Variable {
     // immutable until exec or entry into a new shell session.
     inherited: std::cell::OnceCell<bool>,
     dynamic: bool,
+    // Bash keeps an inherited assignment callback on an unset local.
+    revive_dynamic: bool,
     origin: BindingOrigin,
     letter_case: Option<LetterCase>,
     nameref: bool,
@@ -224,6 +259,41 @@ impl Variable {
         }
         self.mark_assigned();
         self.exported |= allexport;
+        true
+    }
+
+    fn assign_existing(&mut self, value: Cow<'_, str>, append: bool, allexport: bool) -> bool {
+        if self.dynamic || self.letter_case.is_some() || self.readonly || self.elements.is_some() {
+            return false;
+        }
+        let integer = self.integer;
+        if append && !integer {
+            return self.append_scalar(&value, allexport);
+        }
+        let Some(current) = self.scalar_mut().as_mut() else {
+            return false;
+        };
+        if integer {
+            let Some(rhs) = Session::plain_decimal(&value) else {
+                return false;
+            };
+            let result = if append {
+                let Some(lhs) = Session::plain_decimal(current) else {
+                    return false;
+                };
+                lhs.wrapping_add(rhs)
+            } else {
+                rhs
+            };
+            itoa::Buffer::new().format(result).clone_into(current);
+        } else {
+            match value {
+                Cow::Borrowed(s) => s.clone_into(current),
+                Cow::Owned(s) => *current = s,
+            }
+        }
+        self.exported |= allexport;
+        self.mark_assigned();
         true
     }
 
@@ -413,6 +483,23 @@ impl DirectoryVisits {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum DebugArguments {
+    Positional(Positional),
+    // An ordinary argumentless source shares the name already on BASH_SOURCE.
+    // Only expanding a debug array needs its owned string representation.
+    Filename(Rc<str>, std::cell::OnceCell<[String; 1]>),
+}
+
+impl DebugArguments {
+    fn as_slice(&self) -> &[String] {
+        match self {
+            Self::Positional(args) => args.as_slice(),
+            Self::Filename(name, values) => values.get_or_init(|| [name.to_string()]),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Session {
     // Only changed variables are stored here. Simple commands inherit the
@@ -421,8 +508,9 @@ pub struct Session {
     inherited_names: std::cell::OnceCell<Rc<Vec<String>>>,
     listed_environment: std::cell::OnceCell<Rc<HashMap<OsString, OsString>>>,
     inherited_path: std::cell::OnceCell<OsString>,
-    inherited_scalars: std::cell::OnceCell<Box<[std::cell::OnceCell<Option<String>>; 12]>>,
+    inherited_scalars: std::cell::OnceCell<Box<[std::cell::OnceCell<Option<String>>; 13]>>,
     inherited_characters: std::cell::OnceCell<CharacterLocale>,
+    effective_time_locale: Option<Rc<str>>,
     inherited_funcnest: std::cell::OnceCell<u32>,
     pub(crate) prefix_ifs: Option<Rc<str>>,
     dynamic: dynamic::Dynamic,
@@ -430,6 +518,7 @@ pub struct Session {
     funcname_unset: bool,
     argv0_unset: bool,
     word_breaks_unset: bool,
+    word_breaks: Option<String>,
     has_namerefs: bool,
     referenced_globignore: Option<Box<ReferencedGlobIgnore>>,
     reference_depth: std::cell::Cell<u8>,
@@ -440,6 +529,7 @@ pub struct Session {
     shell_pid: ShellPid,
     pub(crate) started_at: libc::time_t,
     pub interactive: bool,
+    pub(crate) interactive_invocation: bool,
     pub login: bool,
     pub posix: bool,
     pub privileged: bool,
@@ -451,6 +541,7 @@ pub struct Session {
     pub ignoreeof: bool,
     pub ignoreeof_limit: usize,
     pub xtrace: bool,
+    pub(crate) trace_fd: Option<std::os::fd::RawFd>,
     pub onecmd: bool,
     pub subshell_depth: u32,
     // The user-visible counter can be assigned without changing job control or exec decisions.
@@ -473,6 +564,8 @@ pub struct Session {
     pub(crate) evaluating: bool,
     pub(crate) trace_depth: u32,
     pub(crate) signal_line: Option<usize>,
+    pub(crate) assigned_lineno: Option<i64>,
+    pub(crate) fixed_lineno: bool,
     pub command_string: bool,
     pub(crate) command_string_option: bool,
     pub(crate) command_string_at_end: bool,
@@ -482,6 +575,7 @@ pub struct Session {
     pub stdin_script: bool,
     pub tested_depth: u32,
     pub errexit: bool,
+    pub(crate) startup_errexit_suspended: bool,
     pub errtrace: bool,
     pub functrace: bool,
     pub nounset: bool,
@@ -506,7 +600,7 @@ pub struct Session {
     pub last_background: Option<libc::pid_t>,
     pub arg0: String,
     pub(crate) last_argument: Option<String>,
-    pub positional: std::vec::IntoIter<String>,
+    pub(crate) positional: Positional,
     pub source_depth: u32,
     pub function_depth: u32,
     pub(crate) substitution_scopes: u32,
@@ -514,7 +608,7 @@ pub struct Session {
     pub source_names: Vec<Rc<str>>,
     default_function_source: Option<Rc<str>>,
     pub current_command: Option<crate::parser::Location>,
-    pub debug_args: Vec<Vec<String>>,
+    pub debug_args: Vec<DebugArguments>,
     pub debug_base: std::cell::OnceCell<Vec<String>>,
     pub traced_functions: std::collections::BTreeSet<String>,
     pub call_lines: Vec<usize>,
@@ -548,6 +642,9 @@ pub(crate) struct SubstitutionPath {
 
 #[derive(Clone, Default)]
 pub struct Bindings {
+    // A shadowed outer tracer retains ownership until its scope is restored.
+    trace_fd: Option<std::os::fd::RawFd>,
+    time_locale: Option<Rc<str>>,
     variables: HashMap<String, Option<Variable>>,
     prefix_ifs: Option<Rc<str>>,
     opt_offset: Option<usize>,
@@ -614,21 +711,10 @@ impl Session {
     pub(crate) fn prefix_append_case(&self, name: &str, text: String) -> String {
         self.convert_case(text, self.variables.get(name).and_then(|v| v.letter_case))
     }
-    fn convert_case(&self, mut text: String, letter_case: Option<LetterCase>) -> String {
-        let Some(mode) = letter_case else { return text };
-        if mode == LetterCase::Capitalize {
-            return crate::pattern::capitalize(text, self.character_locale());
-        }
-        let upper = mode == LetterCase::Upper;
-        if text.is_ascii() && !text.as_bytes().contains(&if upper { b'i' } else { b'I' }) {
-            if upper {
-                text.make_ascii_uppercase();
-            } else {
-                text.make_ascii_lowercase();
-            }
-            text
-        } else {
-            crate::pattern::case_chars(text, upper, true, None, self.character_locale())
+    fn convert_case(&self, text: String, letter_case: Option<LetterCase>) -> String {
+        match letter_case {
+            Some(mode) => mode.convert(text, || self.character_locale()),
+            None => text,
         }
     }
 
@@ -655,6 +741,51 @@ impl Session {
         ["LC_ALL", category, "LANG"]
             .into_iter()
             .find_map(|key| self.scalar_setting(key).filter(|s| !s.is_empty()))
+    }
+
+    pub(crate) fn time_locale_variable(name: &str) -> bool {
+        matches!(name, "LANG" | "LC_ALL" | "LC_TIME")
+    }
+
+    pub(crate) fn time_locale(&self) -> Cow<'_, str> {
+        self.effective_time_locale
+            .as_deref()
+            .map(Cow::Borrowed)
+            .or_else(|| self.locale_category("LC_TIME"))
+            .unwrap_or("C".into())
+    }
+
+    fn refresh_time_locale(&mut self, changed_lang: bool) {
+        let selected = self.locale_category("LC_TIME").unwrap_or("C".into());
+        if self.effective_time_locale.as_deref() == Some(selected.as_ref()) {
+            return;
+        }
+        if crate::shell_time::valid_locale(&selected) {
+            self.effective_time_locale = Some(Rc::from(selected.as_ref()));
+        } else {
+            // LANG establishes a new base before a category override is retried.
+            if changed_lang
+                && self.scalar_setting("LC_ALL").is_none_or(|s| s.is_empty())
+                && let Some(base) = self
+                    .scalar_setting("LANG")
+                    .filter(|s| crate::shell_time::valid_locale(s))
+            {
+                self.effective_time_locale = Some(Rc::from(base.as_ref()));
+                return;
+            }
+            diagnostic!("warning: setlocale: LC_TIME: cannot change locale ({selected})");
+            if self.effective_time_locale.is_none() {
+                let inherited = ["LC_ALL", "LC_TIME", "LANG"]
+                    .into_iter()
+                    .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty()));
+                self.effective_time_locale = Some(Rc::from(
+                    inherited
+                        .as_deref()
+                        .filter(|n| crate::shell_time::valid_locale(n))
+                        .unwrap_or("C"),
+                ));
+            }
+        }
     }
 
     pub(crate) fn numeric_locale(&self) -> tonari_time_locales::numeric::Numeric {
@@ -973,7 +1104,7 @@ impl Session {
             return 1;
         }
         if count > 0 {
-            self.positional.nth(count as usize - 1);
+            self.positional.advance(count as usize);
         }
         0
     }
@@ -1185,6 +1316,7 @@ impl Session {
                     "LC_ALL" => Some(9),
                     "LANG" => Some(10),
                     "LC_NUMERIC" => Some(11),
+                    "TZDIR" => Some(12),
                     "IFS" => return Some(Cow::Borrowed(crate::word::DEFAULT_IFS)),
                     _ => None,
                 };
@@ -1266,6 +1398,10 @@ impl Session {
             && !self.expanding_prefix(name)
     }
 
+    pub(crate) fn mask_imported(&mut self, name: &str) {
+        self.variables.insert(name.into(), Variable::default());
+    }
+
     pub fn get(&self, name: &str) -> Option<String> {
         if name == "_" && !self.expanding_prefix(name) {
             return self
@@ -1323,10 +1459,7 @@ impl Session {
         if self.live_pipeline_status(name) || self.live_dirstack(name) {
             return self.element(name, 0);
         }
-        if let Some(var) = self.variables.get(name) {
-            if var.dynamic {
-                return self.dynamic_number(name).map(|v| v.to_string());
-            }
+        if let Some(var) = self.variables.get(name).filter(|v| !v.dynamic) {
             return var
                 .elements
                 .as_ref()
@@ -1346,6 +1479,7 @@ impl Session {
             return None;
         }
         match name {
+            "_" if !self.expanding_prefix("_") => self.get("_"),
             "BASH_EXECUTION_STRING" if self.execution_string.is_some() => {
                 self.execution_string.as_deref().cloned()
             }
@@ -1354,7 +1488,9 @@ impl Session {
             }
             "COMP_WORDBREAKS" => Some(self.observe_text(
                 "COMP_WORDBREAKS",
-                crate::complete::default_word_breaks(self.shopt.hostcomplete).into(),
+                self.word_breaks.clone().unwrap_or_else(|| {
+                    crate::complete::default_word_breaks(self.shopt.hostcomplete).into()
+                }),
             )),
             "BASHPID" => {
                 let pid = std::process::id();
@@ -1376,13 +1512,24 @@ impl Session {
                 } else {
                     self.observe_text(
                         "EPOCHREALTIME",
-                        format!("{}.{:06}", dt.as_secs(), dt.subsec_micros()),
+                        format!(
+                            "{}{}{:06}",
+                            dt.as_secs(),
+                            self.numeric_locale().decimal,
+                            dt.subsec_micros()
+                        ),
                     )
                 })
             }
+            "LINENO"
+                if !self.fixed_lineno
+                    && let Some(n) = self.assigned_lineno =>
+            {
+                Some(n.to_string())
+            }
             "LINENO" => {
                 let n = self.line();
-                self.dynamic.lineno.set(Some(n));
+                self.dynamic.lineno.set(Some(n as i64));
                 Some(n.to_string())
             }
             "BASH_COMMAND" => self
@@ -1502,14 +1649,15 @@ impl Session {
                 | "BASH_LINENO"
                 | "BASH_ARGC"
                 | "BASH_ARGV"
-                | "BASH_XTRACEFD"
+                | "DIRSTACK"
                 | "IFS"
                 | "HISTSIZE"
                 | "HISTFILESIZE"
                 | "OPTIND"
                 | "PATH"
                 | "PIPESTATUS"
-        ) && BindingSetting::named(name).is_none()
+        ) && !Self::time_locale_variable(name)
+            && BindingSetting::named(name).is_none()
     }
 
     pub(crate) fn plain_prefix_operand(name: &str) -> bool {
@@ -1604,17 +1752,46 @@ impl Session {
             "IFS" => self.prefix_ifs = None,
             "HISTSIZE" | "HISTFILESIZE" => self.apply_history_limit(name, value),
             "OPTIND" => self.opt_offset = 0,
-            "BASH_XTRACEFD"
-                if !value.is_empty() && crate::execute::trace_descriptor(value).is_none() =>
-            {
-                diagnostic!("BASH_XTRACEFD: {value}: invalid value for trace file descriptor");
-            }
             "PATH" => self.hashes.clear(),
             _ => {}
         }
     }
 
+    pub(crate) fn set_trace_fd(&mut self, value: &str, saved: Option<std::os::fd::RawFd>) {
+        let next = if value.is_empty() {
+            None
+        } else if let Some(fd) = crate::execute::trace_descriptor(value) {
+            Some(fd)
+        } else {
+            diagnostic!("BASH_XTRACEFD: {value}: invalid value for trace file descriptor");
+            return;
+        };
+        self.switch_trace_fd(next, saved);
+    }
+
+    fn switch_trace_fd(
+        &mut self,
+        next: Option<std::os::fd::RawFd>,
+        saved: Option<std::os::fd::RawFd>,
+    ) {
+        if self.trace_fd != next
+            && let Some(previous) = std::mem::replace(&mut self.trace_fd, next)
+            && saved != Some(previous)
+            && !self
+                .locals
+                .iter()
+                .any(|scope| scope.trace_fd == Some(previous))
+            && !crate::execute::fd::is_private(previous)
+        {
+            // Bash transfers ownership of an explicitly selected descriptor.
+            unsafe { libc::close(previous) };
+        }
+    }
+
     fn refresh_binding_setting(&mut self, name: &str) {
+        if Self::time_locale_variable(name) {
+            self.refresh_time_locale(name == "LANG");
+        }
         if name == "IFS" {
             self.prefix_ifs = None;
         }
@@ -1640,6 +1817,31 @@ impl Session {
             self.shopt.glob.set_ignore(value.as_deref());
             previous.value = value;
         }
+    }
+
+    // A declaration initializer and a later assignment use the same live setter.
+    fn assign_special_scalar(&mut self, name: &str, value: &str) -> bool {
+        match name {
+            "BASHPID" | "BASH_COMMAND" | "EPOCHSECONDS" | "EPOCHREALTIME" => return true,
+            "LINENO" => {
+                let n = crate::builtins::integer_operand(value).unwrap_or(0);
+                self.assigned_lineno = Some(n);
+                self.dynamic.lineno.set(Some(n));
+                return true;
+            }
+            "BASH_SUBSHELL" => {
+                let depth = crate::builtins::integer_operand(value).unwrap_or(0);
+                self.subshell_offset = depth.wrapping_sub(i64::from(self.subshell_depth));
+                return true;
+            }
+            "BASH_ARGV0" if !self.argv0_unset => self.arg0 = value.to_owned(),
+            "COMP_WORDBREAKS" if !self.word_breaks_unset => {
+                self.word_breaks = Some(value.to_owned())
+            }
+            _ if dynamic::is_dynamic(name) => self.set_dynamic(name, value),
+            _ => {}
+        }
+        false
     }
 
     pub(crate) fn assign_value(&mut self, name: &str, mut value: Cow<'_, str>) {
@@ -1670,37 +1872,29 @@ impl Session {
             let _ = self.assign_key(name, "0".into(), value.into_owned());
             return;
         }
-        if self.protected_array(name)
-            || matches!(
-                name,
-                "BASHPID" | "LINENO" | "BASH_COMMAND" | "EPOCHSECONDS" | "EPOCHREALTIME"
-            ) && !self.variables.contains_key(name)
-        {
+        if self.live_dirstack(name) || self.protected_array(name) {
             return;
         }
-        if name == "BASH_SUBSHELL" && !self.variables.contains_key(name) {
-            if let Some(number) = crate::builtins::integer_operand(&value) {
-                self.subshell_offset = number.wrapping_sub(i64::from(self.subshell_depth));
+        if self.variables.get(name).is_some_and(|v| v.revive_dynamic) {
+            let var = self.variables.value_mut(name, false).unwrap();
+            var.mark_assigned();
+            if name == "DIRSTACK" {
+                *var.scalar_mut() = Some(String::new());
+                return;
             }
+            var.revive_dynamic = false;
+            var.dynamic = true;
+        }
+        let special = self.variables.get(name).is_none_or(|v| v.dynamic);
+        if special && self.assign_special_scalar(name, &value) {
             return;
         }
-        let live = dynamic::is_dynamic(name) && self.variables.get(name).is_none_or(|v| v.dynamic);
+        let live = special
+            && (dynamic::is_dynamic(name) || matches!(name, "BASH_ARGV0" | "COMP_WORDBREAKS"));
         if let Some(upper) = self.variables.get(name).and_then(|v| v.letter_case) {
             value = Cow::Owned(self.convert_case(value.into_owned(), Some(upper)));
         }
         self.apply_variable_effects(name, &value);
-        if name == "BASH_ARGV0"
-            && !self.argv0_unset
-            && !self
-                .locals
-                .iter()
-                .any(|scope| scope.variables.contains_key(name))
-        {
-            self.arg0 = value.to_string();
-        }
-        if live {
-            self.set_dynamic(name, &value);
-        }
         if let Some(var) = self.variables.value_mut(name, self.allexport) {
             if let Some(elements) = var.elements.as_mut().map(Rc::make_mut) {
                 elements.insert(0, value.into_owned());
@@ -1787,38 +1981,48 @@ impl Session {
             bytes[..len].copy_from_slice(target.as_bytes());
             return self.assign_existing_text(std::str::from_utf8(&bytes[..len]).unwrap(), value);
         }
-        if var.dynamic || var.letter_case.is_some() || var.readonly || var.elements.is_some() {
+        var.assign_existing(value, append, self.allexport)
+    }
+
+    // Both entries stay in the same table while the destination reuses its
+    // allocation. Aliases and synthesized values take the usual lookup path.
+    pub(crate) fn copy_existing_scalar(&mut self, dst: &str, src: &str) -> bool {
+        if !Self::ordinary_assignment(dst) || Self::builtin_readonly(dst) {
             return false;
         }
-        let integer = var.integer;
-        if append && !integer {
-            return var.append_scalar(&value, self.allexport);
+        if let [digit @ b'1'..=b'9'] = src.as_bytes() {
+            return self
+                .positional
+                .as_slice()
+                .get(usize::from(digit - b'1'))
+                .zip(self.variables.value_mut(dst, self.allexport))
+                .is_some_and(|(value, var)| {
+                    !var.nameref && var.assign_existing(Cow::Borrowed(value), false, self.allexport)
+                });
         }
-        let Some(current) = var.scalar_mut().as_mut() else {
+        if dst == src {
+            // An empty append marks the ordinary scalar assigned and honors
+            // allexport while preserving its bytes and cached character count.
+            return Self::plain_prefix_operand(src)
+                && self.can_append_scalar(dst)
+                && self.append_plain_scalar(dst, "");
+        }
+        if !is_identifier(src) || !Self::plain_prefix_operand(src) {
+            return false;
+        }
+        let [Some(dst), Some(src)] = self.variables.entries.get_disjoint_mut([dst, src]) else {
             return false;
         };
-        if integer {
-            let Some(rhs) = Self::plain_decimal(&value) else {
-                return false;
-            };
-            let result = if append {
-                let Some(lhs) = Self::plain_decimal(current) else {
-                    return false;
-                };
-                lhs.wrapping_add(rhs)
-            } else {
-                rhs
-            };
-            itoa::Buffer::new().format(result).clone_into(current);
-        } else {
-            match value {
-                Cow::Borrowed(s) => s.clone_into(current),
-                Cow::Owned(s) => *current = s,
-            }
+        if src.dynamic || src.nameref || src.elements.is_some() || dst.nameref {
+            return false;
         }
-        var.exported |= self.allexport;
-        var.mark_assigned();
-        true
+        let Some(value) = src.value.as_deref() else {
+            return false;
+        };
+        if self.allexport && !dst.exported {
+            self.variables.environment_names.take();
+        }
+        dst.assign_existing(Cow::Borrowed(value), false, self.allexport)
     }
 
     pub(crate) fn remember_literal_argument(&mut self, words: &[String]) {
@@ -1836,7 +2040,7 @@ impl Session {
     pub(crate) fn completion_breaks(&self) -> Cow<'_, str> {
         let default = crate::complete::default_word_breaks(self.shopt.hostcomplete);
         if self.word_breaks_unset || !self.variables.contains_key("COMP_WORDBREAKS") {
-            return Cow::Borrowed(default);
+            return Cow::Borrowed(self.word_breaks.as_deref().unwrap_or(default));
         }
         if let Some(value) = self.stored_scalar("COMP_WORDBREAKS") {
             return Cow::Borrowed(value);
@@ -1958,6 +2162,14 @@ impl Session {
         )
     }
 
+    pub(crate) fn live_text_setter(&self, name: &str) -> bool {
+        Self::listed_dynamic_text(name)
+            && self
+                .variables
+                .get(name)
+                .is_none_or(|v| v.dynamic || v.revive_dynamic)
+    }
+
     pub fn integer(&self, name: &str) -> bool {
         self.variables
             .get(name)
@@ -2064,6 +2276,8 @@ impl Session {
             if name == "BASH_ARGV0" && !self.argv0_unset {
                 self.arg0.clone_from(&value);
             }
+            let time_locale = Self::time_locale_variable(&name);
+            let changed_lang = name == "LANG";
             let var = self.variables.entry(name).or_default();
             var.exported = true;
             var.mark_assigned();
@@ -2075,6 +2289,9 @@ impl Session {
                 var.array_assigned = true;
             } else {
                 *var.scalar_mut() = Some(value);
+            }
+            if time_locale {
+                self.refresh_time_locale(changed_lang);
             }
         }
     }
@@ -2118,8 +2335,16 @@ impl Session {
                 saved.prefix_ifs = self.prefix_ifs.take();
             }
             self.apply_variable_effects(name, value);
-            if let Some(setting) = BindingSetting::named(name) {
+            if name == "BASH_XTRACEFD" {
+                if !saved.variables.contains_key(name) {
+                    saved.trace_fd = self.trace_fd;
+                }
+                self.set_trace_fd(value, saved.trace_fd);
+            } else if let Some(setting) = BindingSetting::named(name) {
                 setting.apply(self, Some(value), false);
+            }
+            if Self::time_locale_variable(name) && saved.time_locale.is_none() {
+                saved.time_locale = Some(Rc::from(self.time_locale().as_ref()));
             }
             let original = self.variables.insert(
                 name.clone(),
@@ -2132,15 +2357,30 @@ impl Session {
                 },
             );
             saved.variables.entry(name.clone()).or_insert(original);
+            if Self::time_locale_variable(name) {
+                self.refresh_time_locale(name == "LANG");
+            }
         }
         saved
     }
 
     // Pending RHS operands can read and update these values before the command
     // starts. Installing them must not run PATH, HISTSIZE or option handlers.
-    pub(crate) fn stage_prefix(&mut self, assignments: &[(String, String)]) -> Bindings {
+    pub(crate) fn stage_prefix(
+        &mut self,
+        assignments: &[(String, String)],
+        activate_locale: bool,
+    ) -> Bindings {
         let mut saved = Bindings::default();
         for (name, value) in assignments {
+            // RHS command substitutions inherit the caller's active locale.
+            // Staged assignment words become effective when the builtin runs.
+            if Self::time_locale_variable(name) && self.effective_time_locale.is_none() {
+                self.effective_time_locale = Some(Rc::from(self.time_locale().as_ref()));
+            }
+            if activate_locale && Self::time_locale_variable(name) && saved.time_locale.is_none() {
+                saved.time_locale = self.effective_time_locale.clone();
+            }
             let previous = self.variables.insert(
                 name.clone(),
                 Variable {
@@ -2149,11 +2389,17 @@ impl Session {
                 },
             );
             saved.variables.entry(name.clone()).or_insert(previous);
+            if activate_locale && Self::time_locale_variable(name) {
+                self.refresh_time_locale(name == "LANG");
+            }
         }
         saved
     }
 
     pub(crate) fn finish_staging(&mut self, saved: Bindings) {
+        if let Some(locale) = saved.time_locale {
+            self.effective_time_locale = Some(locale);
+        }
         for (name, previous) in saved.variables {
             self.restore_binding(name, previous);
         }
@@ -2286,8 +2532,21 @@ impl Session {
             self.restore_binding(name, original);
         }
         // Both spellings of IGNOREEOF can leave scope together.
+        if changed.iter().any(|name| Self::time_locale_variable(name)) {
+            if let Some(saved) = bindings.time_locale {
+                self.effective_time_locale = Some(saved);
+            }
+            self.refresh_time_locale(changed.iter().any(|name| name == "LANG"));
+        }
         changed.sort_unstable();
         for name in changed {
+            if name == "BASH_XTRACEFD" {
+                let target = bindings
+                    .trace_fd
+                    .filter(|&fd| crate::execute::usable_trace_fd(fd));
+                self.switch_trace_fd(target, None);
+                continue;
+            }
             if let Some(setting) = BindingSetting::named(&name) {
                 setting.refresh(self, &name);
                 if let BindingSetting::Posix = setting
@@ -2345,6 +2604,9 @@ impl Session {
                 let value = match name {
                     "BASHOPTS" | "SHELLOPTS" => {
                         Some(Cow::Owned(self.option_list(name == "SHELLOPTS")))
+                    }
+                    "BASHPID" | "BASH_ARGV0" | "BASH_SUBSHELL" | "LINENO" if var.dynamic => {
+                        self.inherited_value(name).map(Cow::Owned)
                     }
                     _ => var.value.as_deref().map(Cow::Borrowed),
                 };
@@ -2518,6 +2780,32 @@ pub(crate) fn hostname() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_shell_only_names_releases_their_bindings_and_export_changes() {
+        let mut session = Session::default();
+        let code = r#"
+            for ((i=0; i<64; i++)); do
+                name=tonari_qa_tmp_$i
+                printf -v "$name" %s value
+                unset -v "$name"
+                eval "$name () { :; }"
+                export -f "$name"
+                unset -f "$name"
+            done
+        "#;
+        assert_eq!(
+            crate::input::text(&mut session, code, 0, false, false, None),
+            crate::Flow::Continue(0)
+        );
+        assert!(
+            !session
+                .variables
+                .keys()
+                .any(|n| n.starts_with("tonari_qa_tmp_"))
+        );
+        assert!(session.function_environment.is_empty());
+    }
 
     #[test]
     fn function_locals_and_command_prefixes_restore_nested_shell_values() {

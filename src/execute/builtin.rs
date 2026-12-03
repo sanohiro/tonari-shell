@@ -317,7 +317,7 @@ pub(super) fn eval_builtin(
                 && session.tested_depth == 0
             {
                 let handled = crate::traps::error(session, code);
-                if session.errexit && matches!(handled, Flow::Continue(_)) {
+                if session.exit_on_error() && matches!(handled, Flow::Continue(_)) {
                     Flow::Exit(code)
                 } else {
                     handled
@@ -419,7 +419,7 @@ pub(super) fn eval_builtin(
         Builtin::Shift => Flow::Continue(session.shift(args)),
         Builtin::Declare => session.declare(&cmd.words[0], args, None, last_status, &mut bindings),
         Builtin::Echo => Flow::Continue(crate::builtins::echo(args, session)),
-        Builtin::Test => Flow::Continue(crate::builtins::test(&cmd.words, session)),
+        Builtin::Test => crate::builtins::test(&cmd.words, session),
         Builtin::LoopControl => {
             let args = status_operands(args);
             if session.loop_depth == 0 && session.parent_loop_in_subshell {
@@ -623,20 +623,27 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
         }
     };
     let exits = session.subshell_depth != 0 || !(session.interactive || session.shopt.execfail);
-    if !program.contains('/')
-        && cmd.cached_path(session, program).is_none()
-        && let Err(hash::Absent) = hash::search_in(program, session, &lookup::path(cmd, session))
-    {
-        diagnostic!("exec: {program}: not found");
-        return if exits {
-            Flow::Exit(127)
-        } else {
-            Flow::Continue(127)
-        };
-    }
-    if (program.contains('/') || matches!(program.as_str(), "." | ".."))
-        && std::path::Path::new(program).is_dir()
-    {
+    let found = if !program.contains('/') && cmd.cached_path(session, program).is_none() {
+        match hash::search_in(program, session, &lookup::path(cmd, session)) {
+            Ok(entry) => entry.map(|e| e.path),
+            Err(hash::Absent) if !std::path::Path::new(program).is_dir() => {
+                diagnostic!("exec: {program}: not found");
+                return if exits {
+                    Flow::Exit(127)
+                } else {
+                    Flow::Continue(127)
+                };
+            }
+            Err(hash::Absent) => Some(std::path::PathBuf::from(program)),
+        }
+    } else {
+        None
+    };
+    let selected = cmd
+        .cached_path(session, program)
+        .or(found.as_deref())
+        .or_else(|| program.contains('/').then(|| std::path::Path::new(program)));
+    if selected.is_some_and(std::path::Path::is_dir) {
         diagnostic!("exec: {program}: cannot execute: Is a directory");
         return if exits {
             Flow::Exit(126)
@@ -645,13 +652,12 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
         };
     }
     let mut normalized;
-    let exec_args = if program.contains('/')
-        && !std::path::Path::new(program).is_absolute()
+    let exec_args = if let Some(selected) = selected.filter(|p| p.is_relative())
         && let Ok(cwd) = std::env::current_dir()
     {
         normalized = args.to_vec();
         normalized[0] = cwd
-            .join(program.trim_start_matches("./").trim_start_matches('/'))
+            .join(selected.strip_prefix(".").unwrap_or(selected))
             .to_string_lossy()
             .into_owned();
         if arg0.is_none() {
@@ -1140,6 +1146,7 @@ fn run_redirected_builtin(
 }
 
 pub(super) fn compound_redirect_failure(session: &mut Session, status: u8, line: usize) -> Flow {
+    session.pipe_status.single(status);
     if session.tested_depth == 0 {
         if session.traps.active() {
             if let Some(location) = &mut session.current_command {
@@ -1150,7 +1157,7 @@ pub(super) fn compound_redirect_failure(session: &mut Session, status: u8, line:
                 return trap;
             }
         }
-        if session.errexit {
+        if session.exit_on_error() {
             return Flow::Exit(status);
         }
     }

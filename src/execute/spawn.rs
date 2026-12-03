@@ -84,6 +84,7 @@ pub(super) fn missing_image(shell: &std::ffi::CStr) -> bool {
 impl External {
     pub(super) fn spawn_redirected(
         &self,
+        session: &crate::Session,
         redirects: &[Redirect],
         opened: Option<(RawFd, &OwnedFd)>,
         input: Option<&OwnedFd>,
@@ -113,13 +114,13 @@ impl External {
             let from = dup_source(r).ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
             dup(from, r.fd)?;
         }
-        self.spawn_resolved(Some(&actions.0), None, Default::default())
+        self.spawn_resolved(Some(&actions.0), session, Default::default())
     }
 
     pub(super) fn spawn_resolved(
         &self,
         actions: Option<&MaybeUninit<libc::posix_spawn_file_actions_t>>,
-        session: Option<&crate::Session>,
+        session: &crate::Session,
         launch: crate::jobs::Launch,
     ) -> io::Result<libc::pid_t> {
         let path = match &self.search_paths {
@@ -147,26 +148,36 @@ impl External {
                 };
             match spawn(path, &self.argv) {
                 Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) => {
-                    self.with_script(path, |shell, args| {
-                        if missing_image(shell) {
-                            // Fork through ordinary stage setup to install the exact
-                            // descriptor and process-group state before reentry.
-                            return Err(io::Error::from_raw_os_error(libc::ENOEXEC));
-                        }
-                        if let Some(session) = session
-                            && let Some(pid) = self.start_script(
-                                session,
-                                path,
-                                shell,
-                                args,
-                                env.cast(),
-                                ScriptProcess::Child,
-                            )
-                        {
-                            return Ok(pid);
-                        }
-                        spawn(shell, args)
-                    })
+                    self.with_script(
+                        path,
+                        || Err(io::Error::from_raw_os_error(libc::ENOEXEC)),
+                        |shell, args| {
+                            if missing_image(shell) {
+                                // Fork through ordinary stage setup to install the exact
+                                // descriptor and process-group state before reentry.
+                                return Err(io::Error::from_raw_os_error(libc::ENOEXEC));
+                            }
+                            if actions.is_none()
+                                && launch.group.is_none()
+                                && !launch.background
+                                && let Some(pid) = self.start_script(
+                                    session,
+                                    path,
+                                    shell,
+                                    args,
+                                    env.cast(),
+                                    ScriptProcess::Child,
+                                )
+                            {
+                                return Ok(pid);
+                            }
+                            let depth = session.subshell_depth
+                                + u32::from(launch.background && launch.single);
+                            super::hash::image::launch(session, depth, args, |argv| {
+                                spawn(shell, argv)
+                            })
+                        },
+                    )
                 }
                 result => result,
             }
@@ -265,10 +276,11 @@ impl External {
             if process == ScriptProcess::Replace {
                 return None;
             }
-            unsafe {
-                libc::execve(shell.as_ptr(), args.as_ptr(), env);
-                libc::_exit(126);
-            }
+            let _ = super::hash::image::launch(session, session.subshell_depth, args, |argv| {
+                unsafe { libc::execve(shell.as_ptr(), argv.as_ptr(), env) };
+                Err::<(), _>(io::Error::last_os_error())
+            });
+            unsafe { libc::_exit(126) }
         }
         REENTERED.set(true);
         if clear {
@@ -301,9 +313,10 @@ impl External {
         );
         // A dedicated externals-only stage adds an implementation fork. The
         // script observes the caller's shell scope, as in ordinary ENOEXEC.
-        let stage = matches!(process, ScriptProcess::Orphaned { forked: true });
+        let stage = matches!(process, ScriptProcess::Orphaned { forked: true })
+            && self.environment != super::external::ChildEnvironment::AsyncCommand;
         let depth = session.subshell_depth.saturating_sub(u32::from(stage));
-        let status = crate::invoke(&mut argv, Some((session, depth)));
+        let status = crate::invoke(&mut argv, Some((session.hashes.clone(), depth)));
         let _ = std::io::stdout().flush();
         unsafe { libc::_exit(i32::from(status)) }
     }

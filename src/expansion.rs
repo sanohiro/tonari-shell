@@ -136,6 +136,9 @@ impl Error {
             }
             Recovery::ArithmeticWord => crate::input::discard_input(session, self.status),
             Recovery::Line | Recovery::Input => crate::Flow::Discard(self.status),
+            Recovery::Exit if session.traps.in_exit_action() && !session.interactive => {
+                crate::Flow::Unwind(self.status)
+            }
             Recovery::Exit if !session.interactive => crate::Flow::Exit(self.status),
             Recovery::Exit => crate::Flow::Discard(self.status),
             _ => crate::Flow::Continue(self.status),
@@ -233,23 +236,33 @@ pub(crate) enum PrefixIfs {
     Command,
 }
 
+#[derive(Default)]
+pub(crate) struct PrefixSettings {
+    separator: PrefixIfs,
+    time_locale: bool,
+}
+
 // A builtin or function activates special-variable handlers as each prefix
 // is accepted. An external command still expands the RHS with the caller's
 // separator and can inspect its existing hash before PATH takes effect.
 pub(crate) fn prefix_setting(
-    ifs: &mut PrefixIfs,
+    ifs: &mut PrefixSettings,
     key: &str,
     words: &[String],
     session: &mut Session,
 ) {
-    if matches!(key, "IFS" | "PATH") {
+    if matches!(key, "IFS" | "PATH" | "LANG" | "LC_ALL" | "LC_TIME") {
         let shell_command = words.first().is_none_or(|name| {
             session.functions.contains_key(name)
                 || crate::execute::builtin_names().contains(&name.as_str())
                     && !session.disabled_builtins.contains(name)
         });
+        if Session::time_locale_variable(key) {
+            ifs.time_locale = shell_command;
+            return;
+        }
         if key == "IFS" {
-            *ifs = if shell_command {
+            ifs.separator = if shell_command {
                 PrefixIfs::Command
             } else {
                 PrefixIfs::Caller
@@ -266,7 +279,7 @@ pub(crate) fn prefix_setting(
                 == key
         })
     {
-        *ifs = PrefixIfs::Caller;
+        ifs.separator = PrefixIfs::Caller;
     }
 }
 
@@ -274,7 +287,7 @@ pub struct Expansion<'a> {
     pub session: &'a mut Session,
     assignments: &'a mut [(String, String)],
     persistent: bool,
-    outer_prefix: Option<(&'a mut crate::session::Bindings, &'a mut PrefixIfs)>,
+    outer_prefix: Option<(&'a mut crate::session::Bindings, &'a mut PrefixSettings)>,
     initial: u8,
     captured: &'a Cell<Option<u8>>,
 }
@@ -304,21 +317,21 @@ impl<'a> Expansion<'a> {
     pub(crate) fn with_staged_bindings<T>(
         &mut self,
         arrays: &mut crate::session::array::PrefixArrays,
-        ifs: &mut PrefixIfs,
+        ifs: &mut PrefixSettings,
         expand: impl FnOnce(&mut Expansion<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         if self.assignments.is_empty() || self.persistent {
             return expand(self);
         }
         let inherited = self.session.prefix_ifs.clone();
-        match ifs {
+        match ifs.separator {
             PrefixIfs::Caller if inherited.is_none() => {
                 self.session.prefix_ifs = Some(self.session.ifs().as_ref().into());
             }
             PrefixIfs::Command => self.session.prefix_ifs = None,
             _ => {}
         }
-        let mut saved = self.session.stage_prefix(self.assignments);
+        let mut saved = self.session.stage_prefix(self.assignments, ifs.time_locale);
         arrays.install(self.session);
         let mut visible = Expansion::new(self.session, self.initial, self.captured);
         visible.outer_prefix = Some((&mut saved, ifs));
@@ -327,7 +340,7 @@ impl<'a> Expansion<'a> {
             arrays.collect(self.session, self.assignments);
         }
         self.session.finish_staging(saved);
-        if *ifs != PrefixIfs::Unaffected {
+        if ifs.separator != PrefixIfs::Unaffected {
             self.session.prefix_ifs = inherited;
         }
         result
@@ -386,7 +399,7 @@ impl<'a> Expansion<'a> {
         &mut self,
         word: Word,
         arrays: &mut crate::session::array::PrefixArrays,
-        ifs: &mut PrefixIfs,
+        ifs: &mut PrefixSettings,
     ) -> Result<String, Error> {
         if self.assignments.is_empty() || self.persistent {
             return self.scalar(word);
@@ -426,7 +439,7 @@ impl<'a> Expansion<'a> {
         if references.is_empty() {
             return self.scalar(word);
         }
-        let saved = self.session.stage_prefix(&references);
+        let saved = self.session.stage_prefix(&references, false);
         let result = self.scalar(word);
         self.session.finish_staging(saved);
         result
@@ -506,7 +519,7 @@ impl<'a> Expansion<'a> {
             || self
                 .outer_prefix
                 .as_ref()
-                .is_some_and(|(_, ifs)| **ifs != PrefixIfs::Unaffected)
+                .is_some_and(|(_, ifs)| ifs.separator != PrefixIfs::Unaffected)
     }
 
     pub(crate) fn has_pending_assignments(&self) -> bool {
@@ -610,7 +623,7 @@ impl<'a> Expansion<'a> {
             return Err(Error::readonly(base));
         }
         let (integer, changes_case) = self.session.assignment_attributes(base);
-        if integer {
+        if integer && (element.is_some() || !self.session.live_text_setter(base)) {
             value = self.arithmetic_value(&value)?.to_string();
         }
         if let Some(element) = &element {
@@ -627,7 +640,17 @@ impl<'a> Expansion<'a> {
         Ok(value)
     }
 
+    fn check_substitution_interrupt(&self) -> Result<(), Error> {
+        if self.session.jobs.foreground_interrupted {
+            return Err(Error::control(crate::Flow::Unwind(
+                crate::traps::signal_status(libc::SIGINT),
+            )));
+        }
+        Ok(())
+    }
+
     pub fn process(&mut self, body: Vec<Statement>, input: bool) -> Result<String, Error> {
+        self.check_substitution_interrupt()?;
         let saved = self.outer_prefix.as_ref().map(|(bindings, _)| &**bindings);
         let status = self.captured.get().unwrap_or(self.initial);
         Ok(self.session.prefix_substitution(saved, |session| {
@@ -642,17 +665,19 @@ impl<'a> Expansion<'a> {
     }
 
     pub fn current_capture(&mut self, body: &[Statement], reply: bool) -> Result<String, Error> {
+        self.check_substitution_interrupt()?;
         let last = self.status();
         // Current-shell substitution operates in the caller even while a later
         // command-prefix operand is being expanded. Preserve its caller writes.
         let result = if let Some((saved, ifs)) = &mut self.outer_prefix {
             let staged = self.session.prefix_ifs.clone();
-            if **ifs != PrefixIfs::Unaffected && staged.is_none() {
+            if ifs.separator != PrefixIfs::Unaffected && staged.is_none() {
                 self.session.prefix_ifs = Some(self.session.ifs().as_ref().into());
             }
             self.session.exchange_prefix(saved);
-            let reference = (**ifs != PrefixIfs::Unaffected && self.session.is_nameref("IFS"))
-                .then(|| self.session.scalar_setting("IFS").map(|v| v.into_owned()));
+            let reference = (ifs.separator != PrefixIfs::Unaffected
+                && self.session.is_nameref("IFS"))
+            .then(|| self.session.scalar_setting("IFS").map(|v| v.into_owned()));
             let result = crate::subshell::current_substitution(self.session, body, last, reply);
             if reference
                 .is_some_and(|v| v.as_deref() != self.session.scalar_setting("IFS").as_deref())
@@ -661,10 +686,10 @@ impl<'a> Expansion<'a> {
             }
             // A write/unset of the caller's IFS clears the saved separator.
             // Keep that write for the rest of this word and later operands.
-            if **ifs != PrefixIfs::Unaffected && self.session.prefix_ifs.is_none() {
-                **ifs = PrefixIfs::Caller;
+            if ifs.separator != PrefixIfs::Unaffected && self.session.prefix_ifs.is_none() {
+                ifs.separator = PrefixIfs::Caller;
                 self.session.prefix_ifs = Some(self.session.ifs().as_ref().into());
-            } else if **ifs != PrefixIfs::Unaffected {
+            } else if ifs.separator != PrefixIfs::Unaffected {
                 self.session.prefix_ifs = staged;
             }
             self.session.exchange_prefix(saved);
@@ -681,27 +706,48 @@ impl<'a> Expansion<'a> {
         &mut self,
         body: &crate::parser::SubstitutionBody,
     ) -> Result<String, Error> {
-        match body.resolve(self.session) {
-            Ok(program) => Ok(self.capture(&program)?),
-            Err(error) => {
-                error.report("command substitution: ");
-                self.captured.set(Some(2));
-                Ok(String::new())
+        let interrupted = crate::traps::signal_status(libc::SIGINT);
+        self.check_substitution_interrupt()?;
+        let _prompt = body.prompt_scope();
+        let script = body.backquote_script(self.session);
+        let program = if script.is_some() {
+            None
+        } else {
+            match body.resolve(self.session) {
+                Ok(program) => Some(program),
+                Err(error) => {
+                    error.report("command substitution: ");
+                    self.captured.set(Some(2));
+                    return Ok(String::new());
+                }
             }
-        }
-    }
-
-    pub fn capture(&mut self, body: &[Statement]) -> Result<String, &'static str> {
+        };
         let status = self.captured.get().unwrap_or(self.initial);
         let bindings = (!self.assignments.is_empty()).then(|| self.session.bind(self.assignments));
         let saved = self.outer_prefix.as_ref().map(|(bindings, _)| &**bindings);
         let result = self.session.prefix_substitution(saved, |session| {
-            crate::capture_substitution(session, body, status)
+            crate::subshell::capture_input(
+                session,
+                program.as_deref().unwrap_or_default(),
+                status,
+                script,
+            )
         });
         if let Some(bindings) = bindings {
             self.session.restore(bindings);
         }
         let (value, status) = result?;
+        if crate::traps::terminating_signal() == Some(libc::SIGINT) {
+            return Err(Error::control(crate::Flow::Exit(interrupted)));
+        }
+        if self.session.interactive && crate::interrupted() {
+            // A standalone assignment retains the bytes already captured.
+            // An interrupted command word must never be passed to its utility.
+            if !self.persistent || self.session.jobs.foreground_interrupted {
+                return Err(Error::control(crate::Flow::Unwind(interrupted)));
+            }
+            self.session.jobs.foreground_interrupted = true;
+        }
         self.captured.set(Some(status));
         Ok(value)
     }
@@ -722,67 +768,12 @@ impl<'a> Expansion<'a> {
     ) -> Result<crate::session::array::ArrayItems, Error> {
         use crate::session::array::{ArrayItems, Index};
         if associative {
-            let pairs = parts
-                .words
-                .first()
-                .is_some_and(|(index, _)| index.is_none());
-            if pairs {
-                let mut sources = parts.pair_sources.into_iter().peekable();
-                let mut words = parts.words.into_iter().enumerate().map(|(i, (_, word))| {
-                    let source = sources
-                        .next_if(|(position, _)| *position == i)
-                        .map(|(_, s)| s);
-                    (word, source)
-                });
-                let mut expand = |(word, source): (Word, Option<std::rc::Rc<str>>),
-                                  assignment_value| {
-                    let word = if let Some(source) = source {
-                        crate::parser::with_subscript_aliases(self.session, &source, || {
-                            crate::parser::associative_pair_word(&source, assignment_value)
-                        })
-                        .map_err(|e| e.message())?
-                    } else {
-                        word
-                    };
-                    self.scalar(word)
-                };
-                let mut items = Vec::with_capacity(words.len().div_ceil(2));
-                while let Some(key) = words.next() {
-                    let key = expand(key, false)?;
-                    let next = words.next();
-                    // A declaration expands its operands before the builtin runs.
-                    // A direct assignment expands a value only after a valid key.
-                    if key.is_empty() && !declaration_operand {
-                        diagnostic!("bad array subscript");
-                        continue;
-                    }
-                    let value = next
-                        .map(|word| expand(word, !declaration_operand))
-                        .transpose()?
-                        .unwrap_or_default();
-                    if key.is_empty() {
-                        diagnostic!("bad array subscript");
-                    } else {
-                        items.push((key, value, false));
-                    }
-                }
-                return Ok(ArrayItems::Associative(items, None));
-            }
-            let mut items = Vec::with_capacity(parts.words.len());
-            let mut error = None;
-            for (index, word) in parts.words {
-                let Some(index) = index else {
-                    error = Some("missing associative array subscript");
-                    break;
-                };
-                let key = self.expanded_key(&index.index)?;
-                let value = self.scalar(word)?;
-                if key.is_empty() {
-                    error = Some("bad array subscript");
-                    break;
-                }
-                items.push((key, value, index.append));
-            }
+            let mut items = Vec::new();
+            let error =
+                self.associative_items(parts, declaration_operand, |_, key, value, append| {
+                    items.push((key, value, append));
+                    Ok(())
+                })?;
             return Ok(ArrayItems::Associative(items, error));
         }
         let mut items = Vec::with_capacity(parts.words.len());
@@ -810,6 +801,76 @@ impl<'a> Expansion<'a> {
             }
         }
         Ok(ArrayItems::Indexed(items))
+    }
+
+    pub(crate) fn associative_items(
+        &mut self,
+        parts: crate::parser::ArrayItems<Word>,
+        declaration_operand: bool,
+        mut put: impl FnMut(&mut Self, String, String, bool) -> Result<(), Error>,
+    ) -> Result<Option<&'static str>, Error> {
+        let pairs = parts
+            .words
+            .first()
+            .is_some_and(|(index, _)| index.is_none());
+        if pairs {
+            let mut sources = parts.pair_sources.into_iter().peekable();
+            let mut words = parts.words.into_iter().enumerate().map(|(i, (_, word))| {
+                let source = sources
+                    .next_if(|(position, _)| *position == i)
+                    .map(|(_, s)| s);
+                (word, source)
+            });
+            let expand = |env: &mut Self,
+                          (word, source): (Word, Option<std::rc::Rc<str>>),
+                          assignment_value| {
+                let word = if let Some(source) = source {
+                    crate::parser::with_subscript_aliases(env.session, &source, || {
+                        crate::parser::associative_pair_word(&source, assignment_value)
+                    })
+                    .map_err(|e| e.message())?
+                } else {
+                    word
+                };
+                env.scalar(word)
+            };
+
+            while let Some(key) = words.next() {
+                let key = expand(self, key, false)?;
+                let next = words.next();
+                // A declaration expands its operands before the builtin runs.
+                // A direct assignment expands a value only after a valid key.
+                if key.is_empty() && !declaration_operand {
+                    diagnostic!("bad array subscript");
+                    continue;
+                }
+                let value = next
+                    .map(|word| expand(self, word, !declaration_operand))
+                    .transpose()?
+                    .unwrap_or_default();
+                if key.is_empty() {
+                    diagnostic!("bad array subscript");
+                } else {
+                    put(self, key, value, false)?;
+                }
+            }
+            return Ok(None);
+        }
+        let mut error = None;
+        for (index, word) in parts.words {
+            let Some(index) = index else {
+                error = Some("missing associative array subscript");
+                break;
+            };
+            let key = self.expanded_key(&index.index)?;
+            let value = self.scalar(word)?;
+            if key.is_empty() {
+                error = Some("bad array subscript");
+                break;
+            }
+            put(self, key, value, index.append)?;
+        }
+        Ok(error)
     }
 
     pub(crate) fn expanded_key(&mut self, source: &str) -> Result<String, Error> {
@@ -853,7 +914,12 @@ impl<'a> Expansion<'a> {
 
     pub fn arithmetic(&mut self, expression: &str) -> Result<i64, Error> {
         let text = self.arithmetic_text(expression)?;
-        self.arithmetic_value(&text)
+        if matches!(text, std::borrow::Cow::Owned(_)) {
+            arithmetic::expanded_keys(&text, expression.contains('['), self)
+                .map_err(|e| e.error(&text, self.session, true))
+        } else {
+            self.arithmetic_value(&text)
+        }
     }
 
     /// Operands that already went through shell expansion must only be parsed as arithmetic.
@@ -865,11 +931,15 @@ impl<'a> Expansion<'a> {
         &mut self,
         expression: &'s str,
     ) -> Result<std::borrow::Cow<'s, str>, Error> {
-        if expression.contains(['$', '`', '"', '\\']) {
+        if expression.contains(['$', '`', '"', '\\', '\'']) {
             let text = if expression.contains('[') {
                 let (keys, tail) =
                     crate::parser::with_subscript_aliases(self.session, expression, || {
-                        crate::parser::arithmetic_segments(expression, self.session)
+                        crate::parser::arithmetic_segments(
+                            expression,
+                            self.session,
+                            self.session.shopt.compat <= 51,
+                        )
                     })
                     .map_err(|e| e.message())?;
                 if keys.is_empty() {
@@ -879,7 +949,9 @@ impl<'a> Expansion<'a> {
                     for (prefix, key) in keys {
                         source.push_str(&self.scalar(prefix)?);
                         let key = self.scalar(key)?;
-                        if key.contains(['[', ']', '\\', '\'', '"', '$', '`']) {
+                        if key.starts_with('~')
+                            || key.contains(['[', ']', '\\', '\'', '"', '$', '`'])
+                        {
                             source.push_str(&crate::word::quote::single_quote(&key));
                         } else {
                             source.push_str(&key);
@@ -1147,7 +1219,7 @@ mod tests {
         let mut prefix = [("a".into(), "4".into())];
         let mut arrays = crate::session::array::PrefixArrays::default();
         let mut env = Expansion::with_assignments(&mut session, 0, &captured, &mut prefix, false);
-        env.with_staged_bindings(&mut arrays, &mut PrefixIfs::default(), |view| {
+        env.with_staged_bindings(&mut arrays, &mut PrefixSettings::default(), |view| {
             view.session.assign_element("a", 2, "7".into());
             view.session.unset(&["a[0]".into()], &[]);
             Ok(())
@@ -1159,7 +1231,7 @@ mod tests {
             let source = format!("p${name}");
             let word = crate::parser::expansion_string(&source).unwrap();
             assert!(
-                env.prefix_scalar_word(word, &mut arrays, &mut PrefixIfs::default())
+                env.prefix_scalar_word(word, &mut arrays, &mut PrefixSettings::default())
                     .is_err()
             );
         }

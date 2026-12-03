@@ -305,6 +305,7 @@ impl External {
     pub(super) fn with_script<T>(
         &self,
         path: &CStr,
+        empty: impl FnOnce() -> io::Result<T>,
         launch: impl FnOnce(&CStr, &[*const libc::c_char]) -> io::Result<T>,
     ) -> io::Result<T> {
         use std::io::Read;
@@ -326,6 +327,9 @@ impl External {
             || crate::input::executable_header(&sample[..length])
         {
             return Err(io::Error::from_raw_os_error(libc::ENOEXEC));
+        }
+        if length == 0 {
+            return empty();
         }
         drop(file);
         // Linux retains a reference to this image across a package update or unlink.
@@ -356,25 +360,34 @@ impl External {
         forked: bool,
         env: *const *const libc::c_char,
     ) -> i32 {
-        self.with_script(path, |shell, args| {
-            let orphaned = spawn::missing_image(shell);
-            if ordinary_reentry || orphaned {
-                self.start_script(
-                    session,
-                    path,
-                    shell,
-                    args,
-                    env,
-                    if orphaned {
-                        spawn::ScriptProcess::Orphaned { forked }
-                    } else {
-                        spawn::ScriptProcess::Replace
-                    },
-                );
-            }
-            unsafe { libc::execve(shell.as_ptr(), args.as_ptr(), env) };
-            Err::<(), _>(io::Error::last_os_error())
-        })
+        self.with_script(
+            path,
+            || unsafe { libc::_exit(0) },
+            |shell, args| {
+                let orphaned = spawn::missing_image(shell);
+                if ordinary_reentry || orphaned {
+                    self.start_script(
+                        session,
+                        path,
+                        shell,
+                        args,
+                        env,
+                        if orphaned {
+                            spawn::ScriptProcess::Orphaned { forked }
+                        } else {
+                            spawn::ScriptProcess::Replace
+                        },
+                    );
+                }
+                let depth = session.subshell_depth.saturating_sub(u32::from(
+                    forked && self.environment != ChildEnvironment::AsyncCommand,
+                ));
+                super::hash::image::launch(session, depth, args, |argv| {
+                    unsafe { libc::execve(shell.as_ptr(), argv.as_ptr(), env) };
+                    Err::<(), _>(io::Error::last_os_error())
+                })
+            },
+        )
         .unwrap_err()
         .raw_os_error()
         .unwrap_or(libc::ENOEXEC)
@@ -409,10 +422,15 @@ impl External {
             }
             match failure {
                 libc::ENOENT | libc::ENOTDIR => {
-                    if self.searching_path && failure == libc::ENOENT {
+                    if !self.searching_path {
+                        error = failure;
+                        break;
+                    }
+                    if failure == libc::ENOENT {
                         let candidate =
                             std::path::Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
                         if candidate.is_file() {
+                            error = failure;
                             failed_path = path;
                             break;
                         }

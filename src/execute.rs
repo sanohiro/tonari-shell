@@ -119,17 +119,13 @@ fn write_diagnostic(prefix: &[u8], name: &[u8], message: &[u8], detail: &[u8]) {
 }
 
 fn exec_status(error: i32) -> u8 {
-    if matches!(error, libc::ENOENT | libc::ENOTDIR) {
-        127
-    } else {
-        126
-    }
+    if error == libc::ENOENT { 127 } else { 126 }
 }
 
 // Pipe setup uses standard streams as destinations. Reserve distinct source
 // numbers even when Tonari starts with a standard stream already closed.
 pub(crate) fn private_fd(fd: OwnedFd) -> io::Result<OwnedFd> {
-    if fd.as_raw_fd() > 2 {
+    if fd.as_raw_fd() >= fd::FIRST_NONSTANDARD {
         return Ok(fd);
     }
     let copy = unsafe {
@@ -213,7 +209,10 @@ fn stage_parameter(name: &str, session: &Session) -> bool {
         return true;
     }
     let name = name.trim_start_matches('#');
-    process_parameter(name) || name.contains('[') || session.is_nameref(name)
+    name == "BASH_SUBSHELL"
+        || process_parameter(name)
+        || name.contains('[')
+        || session.is_nameref(name)
 }
 
 fn stage_expansion(word: &Word, session: &Session) -> bool {
@@ -299,7 +298,7 @@ pub(crate) fn expands_read_redirect(redirects: &[Redirect<Word>]) -> bool {
     })
 }
 
-fn redirection_observable(r: &Redirect<Word>, session: &Session) -> bool {
+pub(crate) fn redirection_observable(r: &Redirect<Word>, session: &Session) -> bool {
     if r.variable.is_some() {
         return true;
     }
@@ -307,7 +306,10 @@ fn redirection_observable(r: &Redirect<Word>, session: &Session) -> bool {
         || matches!(r.target, Target::HereDoc { expand: true })
             && r.word.as_literal().is_some_and(|text| {
                 !plain_here_parts(text, |_, name| {
-                    name.is_none_or(|name| !stage_parameter(name, session))
+                    name.is_none_or(|name| {
+                        !stage_parameter(name, session)
+                            && (!session.nounset || session.stored_scalar(name).is_some())
+                    })
                 })
             })
 }
@@ -369,6 +371,17 @@ fn enter_stage(
     if explicit {
         session.command_string = false;
     }
+}
+
+fn at_enclosing_depth<T>(
+    session: &mut Session,
+    stage: bool,
+    run: impl FnOnce(&mut Session) -> T,
+) -> T {
+    session.subshell_depth -= u32::from(stage);
+    let result = run(session);
+    session.subshell_depth += u32::from(stage);
+    result
 }
 
 // Expansions that can read stdin or observe the stage PID must run after pipe
@@ -439,14 +452,6 @@ fn start_raw(
             input.is_some() || output.is_some(),
         );
         coprocess::after_fork(session);
-        if matches!(
-            raw.compound.as_deref(),
-            Some(crate::parser::Command::Subshell(_))
-        ) && let Some(command) = raw.compound.as_mut().map(std::rc::Rc::make_mut)
-            && let crate::parser::Command::Subshell(body) = command
-        {
-            *command = crate::parser::Command::Group(std::mem::take(body));
-        }
         session.stdin_redirected |= input.is_some();
         let code = if apply(&setup, libc::PIPE_BUF, session) {
             // A foreground pipeline increments BASH_SUBSHELL after word
@@ -454,10 +459,14 @@ fn start_raw(
             let result = if raw.compound.is_some() && !raw.redirects.is_empty() {
                 named_fd::compound_stage(raw, session, last_status)
             } else if raw.compound.is_none() && !needs_ordered_redirects(&raw, session) {
-                let later = u32::from(!launch.background);
-                session.subshell_depth -= later;
-                let prepared = prepare(raw, session, last_status, CommandContext::Child);
-                session.subshell_depth += later;
+                let context = if !launch.background && session.pipeline_subshell {
+                    CommandContext::ForegroundStage
+                } else {
+                    CommandContext::Child
+                };
+                let prepared = at_enclosing_depth(session, !launch.background, |session| {
+                    prepare(raw, session, last_status, context)
+                });
                 match prepared {
                     Ok(mut cmd) => {
                         if launch.single && launch.background {
@@ -470,6 +479,8 @@ fn start_raw(
                         Ok(e.flow(session))
                     }
                 }
+            } else if raw.compound.is_none() && !launch.background && session.pipeline_subshell {
+                run_ordered(raw, None, last_status, true, session, true)
             } else {
                 foreground(std::borrow::Cow::Owned(raw), last_status, true, session)
             };
@@ -598,8 +609,13 @@ fn start(
         && r.word.len() <= here_input::PIPE_LIMIT
         && let Ok(reader) = here_input::open(r.word.as_bytes(), here_input::PIPE_LIMIT, session)
             .and_then(private_fd)
-        && let Ok(pid) =
-            External::new(cmd, session)?.spawn_redirected(&[], None, Some(&reader), output.as_ref())
+        && let Ok(pid) = External::new(cmd, session)?.spawn_redirected(
+            session,
+            &[],
+            None,
+            Some(&reader),
+            output.as_ref(),
+        )
     {
         return Ok(Stage::Child(pid));
     }
@@ -616,9 +632,13 @@ fn start(
         let opened = null.as_ref().map(|(dest, fd)| (*dest, fd));
         if copies || opened.is_some() {
             let external = External::new(cmd, session)?;
-            if let Ok(pid) =
-                external.spawn_redirected(&cmd.redirects, opened, input.as_ref(), output.as_ref())
-            {
+            if let Ok(pid) = external.spawn_redirected(
+                session,
+                &cmd.redirects,
+                opened,
+                input.as_ref(),
+                output.as_ref(),
+            ) {
                 return Ok(Stage::Child(pid));
             }
             if opened.is_some() {
@@ -646,11 +666,7 @@ fn start(
         && output.is_none()
         && cmd.redirects.is_empty()
     {
-        match External::new(cmd, session)?.spawn_resolved(
-            None,
-            (launch.group.is_none() && cmd.assignments.is_empty()).then_some(&*session),
-            launch,
-        ) {
+        match External::new(cmd, session)?.spawn_resolved(None, session, launch) {
             Ok(pid) => {
                 #[cfg(target_os = "macos")]
                 launch.resume_spawned(pid);
@@ -821,6 +837,7 @@ pub(super) fn capture_external(
     last: u8,
     input: Option<OwnedFd>,
 ) -> Result<(String, u8), &'static str> {
+    let raw_redirections_absent = raw.redirects.is_empty();
     let mut cmd = match prepare(raw, session, last, CommandContext::Child) {
         Ok(cmd) => cmd,
         Err(error) => {
@@ -840,7 +857,8 @@ pub(super) fn capture_external(
     }
     // The sole command can replace its substitution shell. A pipeline reader
     // or a command with its own redirections keeps the ordinary child level.
-    if input.is_none() && cmd.redirects.is_empty() && !session.pipeline_subshell {
+    let replaces_shell = input.is_none() && raw_redirections_absent && !session.pipeline_subshell;
+    if replaces_shell {
         cmd.environment = external::ChildEnvironment::ReplaceShell;
     }
     let (reader, writer) = pipe().map_err(|_| "cannot open command substitution pipe")?;
@@ -861,50 +879,62 @@ pub(super) fn capture_external(
         Stage::Child(pid) | Stage::GroupedChild(pid) => pid,
         Stage::Status(code) => return Ok((String::new(), code)),
     };
-    crate::subshell::read_output(std::fs::File::from(reader), pid)
+    crate::subshell::read_output(std::fs::File::from(reader), pid, session, replaces_shell)
 }
 
+#[cfg(test)]
 pub(super) fn wait(pid: libc::pid_t) -> io::Result<u8> {
-    wait_child(pid, |_| {})
+    wait_with_session(pid, &mut Session::default(), false).map(|(status, _)| status)
 }
 
-fn wait_child(pid: libc::pid_t, signaled: impl FnOnce(i32)) -> io::Result<u8> {
-    loop {
-        if let Some(event) = crate::traps::child_event(pid, 0)?
-            && let Some(code) = event.exit_status()
-        {
-            if let crate::traps::ChildEvent::Signaled(signal) = event {
-                signaled(signal);
-            }
-            return Ok(code);
-        }
+pub(crate) fn wait_foreground(pid: libc::pid_t, session: &mut Session) -> io::Result<u8> {
+    let (code, signal) = wait_with_session(pid, session, true)?;
+    // Without job control the terminal signals the shell and child together.
+    // Consume the shell's copy even when the child handles the interrupt.
+    if session.interactive && !session.jobs.controlling() && crate::interrupted() {
+        session.jobs.foreground_interrupted |= signal == Some(libc::SIGINT);
     }
-}
-
-pub(crate) fn wait_foreground(pid: libc::pid_t, session: &Session) -> io::Result<u8> {
-    let report = |signal| {
-        crate::traps::ForegroundInterrupt::child_signaled(signal);
+    if let Some(sig) = signal {
+        crate::traps::ForegroundInterrupt::child_signaled(sig);
         let command = session.current_command.as_ref().map_or("", |c| c.text());
-        session.jobs.report_signal(signal, command);
+        session.jobs.report_signal(sig, command);
+    }
+    Ok(code)
+}
+
+pub(super) fn wait_with_session(
+    pid: libc::pid_t,
+    session: &mut Session,
+    foreground: bool,
+) -> io::Result<(u8, Option<i32>)> {
+    let watch = foreground && session.traps.watches_termination() || session.has_pending_children();
+    let mask = if watch {
+        Some(crate::traps::WaitMask::watch_children(&session.traps)?)
+    } else {
+        None
     };
-    if session.traps.watches_termination() {
-        let mask = crate::traps::WaitMask::watch_children(&session.traps)?;
-        loop {
-            if let Some(signal) = crate::traps::terminating_signal() {
-                return Ok(crate::traps::signal_status(signal));
+    let flags = if watch { libc::WNOHANG } else { 0 };
+    loop {
+        if watch {
+            session.jobs.poll();
+            session.substitutions.reap_pending();
+            if foreground && let Some(signal) = crate::traps::terminating_signal() {
+                return Ok((crate::traps::signal_status(signal), None));
             }
-            if let Some(event) = crate::traps::child_event(pid, libc::WNOHANG)?
-                && let Some(code) = event.exit_status()
-            {
-                if let crate::traps::ChildEvent::Signaled(signal) = event {
-                    report(signal);
+        }
+        match crate::traps::child_event(pid, flags)? {
+            Some(crate::traps::ChildEvent::Signaled(sig)) => {
+                return Ok((crate::traps::signal_status(sig), Some(sig)));
+            }
+            Some(crate::traps::ChildEvent::Exited(code)) => return Ok((code, None)),
+            None => {
+                if let Some(mask) = &mask {
+                    mask.suspend();
                 }
-                return Ok(code);
             }
-            mask.suspend();
+            _ => {}
         }
     }
-    wait_child(pid, report)
 }
 
 pub(crate) fn parameter(session: &Session, last_status: u8, name: &str) -> Option<String> {
@@ -946,8 +976,8 @@ fn trace_prefix(session: &mut Session, status: u8) -> String {
 #[inline(never)]
 fn write_trace(session: &Session, mut data: &[u8]) {
     let fd = session
-        .scalar_setting("BASH_XTRACEFD")
-        .and_then(|v| trace_descriptor(&v))
+        .trace_fd
+        .filter(|&fd| !fd::is_private(fd))
         .unwrap_or(2);
     while !data.is_empty() {
         let n = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
@@ -964,7 +994,11 @@ pub(crate) fn trace_descriptor(value: &str) -> Option<RawFd> {
         .trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b')
         .parse::<RawFd>()
         .ok()?;
-    (fd >= 0 && !fd::is_private(fd) && unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0).then_some(fd)
+    usable_trace_fd(fd).then_some(fd)
+}
+
+pub(crate) fn usable_trace_fd(fd: RawFd) -> bool {
+    fd >= 0 && !fd::is_private(fd) && unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0
 }
 
 pub(crate) fn trace_word(word: &str) -> std::borrow::Cow<'_, str> {
@@ -1084,9 +1118,13 @@ fn run_ordered(
     status: u8,
     replace: bool,
     session: &mut Session,
+    foreground_stage: bool,
 ) -> io::Result<Flow> {
     let captured = Cell::new(None);
-    let (words, marked) = match expand_command_words(&mut raw, session, status, &captured) {
+    let words = at_enclosing_depth(session, foreground_stage, |session| {
+        expand_command_words(&mut raw, session, status, &captured)
+    });
+    let (words, marked) = match words {
         Ok(words) => words,
         Err(e) => {
             e.report("");
@@ -1148,21 +1186,25 @@ fn run_ordered(
         coprocess::after_fork(session);
     }
     let read_redirect_word = session.prefix_ifs.is_some() && expands_read_redirect(&redirects);
-    let result = named_fd::Scope::command(child_redirects).with_redirects(
+    let mut scope = named_fd::Scope::command(child_redirects);
+    scope.enclosing_depth = foreground_stage && child_redirects;
+    let result = scope.with_redirects(
         redirects,
         session,
         status,
         &captured,
         |_, flow, _| flow,
         |session| {
-            let mut cmd = match prepare_expanded(
-                raw,
-                (words, marked),
-                session,
-                status,
-                CommandContext::Shell,
-                &captured,
-            ) {
+            let context = if foreground_stage && !words.first().is_some_and(|w| w.starts_with('%'))
+            {
+                CommandContext::ForegroundStage
+            } else {
+                CommandContext::Shell
+            };
+            let prepared = at_enclosing_depth(session, foreground_stage, |session| {
+                prepare_expanded(raw, (words, marked), session, status, context, &captured)
+            });
+            let mut cmd = match prepared {
                 Ok(cmd) => cmd,
                 Err(e) => {
                     e.report("");
@@ -1297,11 +1339,7 @@ fn run_external(
             }
         }
     }
-    if replace
-        && launch.group.is_none()
-        && !session.traps.child_ignores_chld()
-        && !cmd.prepare_missing_hook(session)
-    {
+    if replace && launch.group.is_none() && !cmd.prepare_missing_hook(session) {
         let environment =
             if cmd.redirects.is_empty() && session.jobs.is_empty() && !session.pipeline_subshell {
                 external::ChildEnvironment::ReplaceShell
@@ -1311,10 +1349,22 @@ fn run_external(
         let executable = External::for_words(cmd, session, &cmd.words, None, environment)?;
         return Ok(Flow::Continue(
             if apply(&actions(cmd), here_input::PIPE_LIMIT, session) {
-                executable.exec(
+                let saved = session
+                    .traps
+                    .child_ignores_chld()
+                    .then(|| crate::traps::disposition(libc::SIGCHLD).ok())
+                    .flatten();
+                session.traps.export_child_dispositions();
+                let code = executable.exec(
                     session,
                     cmd.assignments.is_empty() && cmd.redirects.is_empty(),
-                )
+                );
+                if let Some(action) = saved {
+                    unsafe {
+                        libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut());
+                    }
+                }
+                code
             } else {
                 1
             },
@@ -1372,9 +1422,12 @@ fn prepared_foreground(
     replace: bool,
     session: &mut Session,
 ) -> io::Result<Flow> {
+    // A redirected command in a substitution has its own process. Its
+    // signal status is returned normally by the enclosing substitution.
+    let replace = replace && (!session.substitution_shell || raw.redirects.is_empty());
     let name = job_label(std::slice::from_ref(raw.as_ref()), false, session);
     if needs_ordered_redirects(&raw, session) {
-        return run_ordered(raw.into_owned(), name, last_status, replace, session);
+        return run_ordered(raw.into_owned(), name, last_status, replace, session, false);
     }
     let prepared = match raw {
         std::borrow::Cow::Borrowed(stage)
@@ -1414,7 +1467,9 @@ fn lastpipe(
     drop(incoming);
     let was_redirected = std::mem::replace(&mut session.stdin_redirected, true);
     let was_replaced = std::mem::take(&mut session.stdin_replaced);
+    let outer_wait = std::mem::replace(&mut session.jobs.waiting_lastpipe, true);
     let result = foreground(std::borrow::Cow::Owned(raw), last_status, false, session);
+    session.jobs.waiting_lastpipe = outer_wait;
     if !session.stdin_replaced {
         session.stdin_redirected = was_redirected;
         saved.restore(0)?;
@@ -1517,12 +1572,26 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
             ] if name == key && session.can_append_scalar(key) => {
                 return session.append_plain_scalar(key, suffix);
             }
+            [Part::Parameter { name, .. } | Part::BraceParameter(name)]
+                if session.copy_existing_scalar(key, name) =>
+            {
+                return true;
+            }
             _ => {}
         }
     }
-    word.stored_parameter(session)
-        .map(str::to_owned)
-        .is_some_and(|value| session.assign_existing_text(key, value.into()))
+    let Some(value) = word.stored_parameter(session) else {
+        return false;
+    };
+    // Aliasing assignments can still stage a short RHS across mutable lookup.
+    let mut bytes = [0; 128];
+    if value.len() <= bytes.len() {
+        let len = value.len();
+        bytes[..len].copy_from_slice(value.as_bytes());
+        return session.assign_existing_literal(key, std::str::from_utf8(&bytes[..len]).unwrap());
+    }
+    let value = value.to_owned();
+    session.assign_existing_text(key, value.into())
 }
 
 pub(crate) fn run_single(
@@ -1547,6 +1616,7 @@ pub fn run_pipeline(
     session: &mut Session,
     background: bool,
 ) -> io::Result<Flow> {
+    let pipefail = session.pipefail;
     if pipeline.len() == 1 && !background {
         return run_single(
             std::borrow::Cow::Owned(pipeline.pop().unwrap()),
@@ -1695,7 +1765,7 @@ pub fn run_pipeline(
             processes,
             name.unwrap_or_default(),
             stage_names,
-            session.pipefail,
+            pipefail,
             &mut session.pipe_status,
         )?;
         if background {
@@ -1714,12 +1784,14 @@ pub fn run_pipeline(
             {
                 wait_foreground(pid, session)
             }
-            Stage::Child(pid) | Stage::GroupedChild(pid) => wait(pid),
+            Stage::Child(pid) | Stage::GroupedChild(pid) => {
+                wait_with_session(pid, session, false).map(|(code, _)| code)
+            }
             Stage::Status(code) => Ok(code),
         };
         session.pipe_status.push(*result.as_ref().unwrap_or(&1));
         match result {
-            Ok(code) if !session.pipefail || code != 0 => status = code,
+            Ok(code) if !pipefail || code != 0 => status = code,
             Ok(_) => {}
             Err(error) => wait_error = Some(error),
         }

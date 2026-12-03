@@ -219,6 +219,16 @@ impl Session {
     }
 
     fn set_function_export(&mut self, name: &str, body: Option<String>) {
+        if body.is_none() {
+            let key = format!("BASH_FUNC_{name}%%");
+            if !self
+                .listed_environment()
+                .contains_key(std::ffi::OsStr::new(&key))
+            {
+                self.function_environment.remove(name);
+                return;
+            }
+        }
         if let Some(export) = self.function_environment.get_mut(name) {
             export.body = body;
         } else {

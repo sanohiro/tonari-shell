@@ -237,7 +237,7 @@ impl Input {
         if self.position != self.end || remaining.is_none() && self.seekable {
             return Ok(true);
         }
-        if watch && remaining.is_none() && !self.seekable {
+        if remaining.is_none() && !self.seekable {
             // Data already queued requires no signal-mask change or blocking wait.
             // Check the live byte count; other readers can share this descriptor.
             let mut queued: libc::c_int = 0;
@@ -245,7 +245,7 @@ impl Input {
                 return Ok(true);
             }
         }
-        match crate::traps::wait_readable(self.fd, remaining, watch.then_some(&session.traps)) {
+        match session.wait_for_input(self.fd, remaining, watch) {
             Ok(true) => Ok(true),
             Ok(false) => Err(Flow::Continue(crate::traps::signal_status(libc::SIGALRM))),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
@@ -562,7 +562,9 @@ pub(super) fn run(
             }
         }
         let remaining = started.map(|(start, timeout)| timeout.saturating_sub(start.elapsed()));
-        if edited.is_none() && (watch || remaining.is_some()) {
+        if edited.is_none()
+            && (watch || remaining.is_some() || !input.seekable && session.has_pending_children())
+        {
             let mut dispatch = |session: &mut Session, last| {
                 // A trap can invoke a nested read, change traps or replace the fd.
                 let had_modes = terminal.take().is_some();

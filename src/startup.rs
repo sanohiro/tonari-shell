@@ -37,6 +37,7 @@ pub(crate) struct Environment {
     skip_startup_files: bool,
     pub shell_level: i64,
     pub execution_string: bool,
+    pub argv0: Option<String>,
     pub posix: bool,
     pub posix_pedantic: bool,
     pub ignore_eof: Option<String>,
@@ -87,6 +88,13 @@ impl Environment {
                     }
                     b"POSIXLY_CORRECT" => settings.posix = true,
                     b"POSIX_PEDANTIC" => settings.posix_pedantic = true,
+                    b"BASH_ARGV0" if !invocation.explicit_arg0 => {
+                        settings.argv0 = utf8().map(str::to_owned)
+                    }
+                    b"PS1" | b"PS2" if !invocation.interactive => {
+                        session.mask_imported(if key == b"PS1" { "PS1" } else { "PS2" });
+                    }
+                    b"BASH_XTRACEFD" => session.set_trace_fd(utf8().unwrap_or(""), None),
                     b"BASH_EXECUTION_STRING" => settings.execution_string = true,
                     b"IGNOREEOF" => settings.ignore_eof = Some(utf8().unwrap_or("").into()),
                     b"ignoreeof" => lower_eof = Some(utf8().unwrap_or("").into()),
@@ -197,24 +205,70 @@ fn sourced(
         return Flow::Unwind(1);
     }
     let _reader = crate::input::enter_string_reader();
-    let old = (!args.is_empty())
-        .then(|| std::mem::replace(&mut session.positional, Vec::from(args).into_iter()));
+    let tracked_args = !args.is_empty() && session.shopt.extdebug;
+    if !args.is_empty() && (tracked_args || session.shopt.compat <= 44) {
+        session
+            .debug_base
+            .get_or_init(|| session.positional.as_slice().to_vec());
+    }
+    let old = (!args.is_empty()).then(|| {
+        std::mem::replace(
+            &mut session.positional,
+            crate::session::Positional::Owned(Vec::from(args).into_iter()),
+        )
+    });
     let outer_set_args = std::mem::take(&mut session.source_set_args);
     session.call_lines.push(session.line());
     let callsite = session.current_command.take();
     let caller_signal_line = session.signal_line;
     session.source_depth += 1;
     session.push_source_path(path);
+    if tracked_args {
+        session
+            .debug_args
+            .push(crate::session::DebugArguments::Positional(
+                session.positional.snapshot(),
+            ));
+    } else if args.is_empty() {
+        let path = path.to_string_lossy();
+        let name = session
+            .source_names
+            .last()
+            .filter(|s| s.as_ref() == path)
+            .cloned()
+            .unwrap_or_else(|| path.as_ref().into());
+        session
+            .debug_args
+            .push(crate::session::DebugArguments::Filename(
+                name,
+                Default::default(),
+            ));
+    }
     session.function_names.push("source".into());
     let saved_debug = session.traps.enter_source(session.functrace);
-    let result = input::file_script(session, script.file, Some(script.metadata), status, false);
+    let result = input::file_script(
+        session,
+        script.file,
+        Some(script.metadata),
+        status,
+        false,
+        old.as_ref(),
+    );
     session.signal_line = caller_signal_line;
     session.function_names.pop();
     session.source_names.pop();
     session.source_depth -= 1;
     session.call_lines.pop();
     session.current_command = callsite;
+    // The filename belongs to the input reader. Explicit debug arguments
+    // belong to the source invocation and remain visible to its RETURN trap.
+    if args.is_empty() {
+        session.debug_args.pop();
+    }
     let result = crate::traps::returning(session, result);
+    if tracked_args {
+        session.debug_args.pop();
+    }
     session.traps.leave_source(saved_debug);
     if let Some(old) = old
         && (session.function_depth != 0 || !session.source_set_args)
@@ -519,7 +573,8 @@ pub fn initialize(session: &mut Session, invocation: &Invocation, env: &Environm
                     return Flow::Continue(1);
                 }
             };
-            match crate::eval::expand_case(session, word, status, false) {
+            let mut path_status = status;
+            match crate::eval::expand_case(session, word, &mut path_status, false) {
                 Ok(path) => path,
                 Err(flow) => return flow,
             }

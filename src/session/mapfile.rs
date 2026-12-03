@@ -92,30 +92,29 @@ impl<'a> Options<'a> {
 // termination can stop the builtin. Both are handled after storing the prefix.
 struct BulkInput<'a> {
     fd: RawFd,
-    signals: Option<&'a crate::traps::Traps>,
+    session: &'a mut Session,
+    watch: bool,
 }
 
 impl Read for BulkInput<'_> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let mut read = || {
-            if let Some(traps) = self.signals {
-                crate::traps::wait_readable(self.fd, None, Some(traps))?;
-            }
-            let len = unsafe { libc::read(self.fd, out.as_mut_ptr().cast(), out.len()) };
-            if len < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(len as usize)
-            }
-        };
         loop {
-            let result = read();
+            let result = (|| {
+                if self.watch || self.session.has_pending_children() {
+                    self.session.wait_for_input(self.fd, None, self.watch)?;
+                }
+                let len = unsafe { libc::read(self.fd, out.as_mut_ptr().cast(), out.len()) };
+                if len < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(len as usize)
+                }
+            })();
             if let Err(e) = &result
                 && e.kind() == io::ErrorKind::Interrupted
-                && !self.signals.is_some_and(|t| {
-                    t.read_pending()
-                        || crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
-                })
+                && !(self.watch
+                    && (self.session.traps.read_pending()
+                        || crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)))
             {
                 continue;
             }
@@ -129,7 +128,8 @@ impl Read for BulkInput<'_> {
 fn read_all(
     options: &Options<'_>,
     here: Option<&[u8]>,
-    signals: Option<&crate::traps::Traps>,
+    session: &mut Session,
+    watch: bool,
     store: &mut dyn FnMut(&str),
 ) -> io::Result<()> {
     if let Some(mut bytes) = here {
@@ -141,7 +141,8 @@ fn read_all(
         64 * 1024,
         BulkInput {
             fd: options.fd,
-            signals,
+            session,
+            watch,
         },
     );
     let result = records(&mut reader, options, store);
@@ -295,17 +296,19 @@ pub(super) fn run_parsed(
     }
     let integer = session.integer(name);
     let letter_case = session.variables.get(name).and_then(|v| v.letter_case);
-    let mut watch = session.interactive || session.traps.active();
+    let watch = session.interactive || session.traps.active();
     if options.limit == 0 && options.callback.is_none() && !integer && !session.traps.read_handler()
     {
-        let signals = watch.then_some(&session.traps);
+        // Bulk input has no callbacks. Its case mapping stays fixed while the
+        // reader reaps children and fills the array.
+        let casing = letter_case.map(|mode| (mode, session.character_locale()));
         let result = if live_dirs {
             // Only existing saved directories accept an assignment. Consume and
             // validate every record, including index zero and the unused suffix.
             let last_slot = session.dir_stack.len() as i64;
             let mut index = origin;
             let mut paths = Vec::new();
-            let result = read_all(&options, here, signals, &mut |line| {
+            let result = read_all(&options, here, session, watch, &mut |line| {
                 if (1..=last_slot).contains(&index) {
                     paths.push(line.to_owned());
                 }
@@ -326,8 +329,15 @@ pub(super) fn run_parsed(
             let promoted = var.elements.is_none();
             let elements = var.make_array();
             let mut index = origin;
-            let result = read_all(&options, here, signals, &mut |line| {
-                elements.insert(index, session.convert_case(line.to_owned(), letter_case));
+            let result = read_all(&options, here, session, watch, &mut |line| {
+                let line = line.to_owned();
+                elements.insert(
+                    index,
+                    match casing {
+                        Some((mode, locale)) => mode.convert(line, || locale),
+                        None => line,
+                    },
+                );
                 index += 1;
             });
             session.variables.insert(name.into(), var);
@@ -337,12 +347,8 @@ pub(super) fn run_parsed(
             result
         } else {
             let mut lines = Records::default();
-            let result = read_all(&options, here, signals, &mut |line| {
-                if letter_case.is_some() {
-                    lines.push(&session.convert_case(line.to_owned(), letter_case));
-                } else {
-                    lines.push(line);
-                }
+            let result = read_all(&options, here, session, watch, &mut |line| {
+                lines.push(line, casing);
             });
             session.replace_input_elements(name, Elements::Records(lines));
             result
@@ -362,6 +368,7 @@ pub(super) fn run_parsed(
         };
     }
     let mut input = Input::new(fd);
+    let mut watch = watch;
     if !live_dirs {
         if options.origin.is_none() {
             session.replace_array(name, Vec::new());
@@ -390,13 +397,13 @@ pub(super) fn run_parsed(
         let mut truncated = false;
         let mut delimiter_prefix = 0;
         loop {
-            if watch {
+            if watch || !input.seekable && session.has_pending_children() {
                 match input.wait(
                     session,
                     last,
                     command,
                     None,
-                    true,
+                    watch,
                     &mut crate::traps::dispatch,
                 ) {
                     Ok(true) => {}

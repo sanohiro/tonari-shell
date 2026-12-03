@@ -1,5 +1,183 @@
 # Engineering notes / 開発知見
 
+## 2026-12-03 · Testing published guarantees before release / 公開済みの仕様をリリース前に検証する
+
+The older source review checks independent Tonari guarantees as well as direct GNU comparisons. It exposed three expectations that an audit against Bash alone had overwritten. Unquoted positional parameters in a default operand keep their initial fields. A complete here-document delimiter takes precedence over text that looks like a closing parenthesis and quote. An incomplete prompt date escape remains literal. The same run exposed element removal from the live group list being lost when subsequent lookups fetched the OS list again. Run `python3 tests/compat/source_review.py /path/to/bash /path/to/tonari --runs 0` and the group, prompt and here-document tests in `tests/shell.py`. The wait test gates the slow child on the fast child's CHLD trap so their order cannot invert under CI load. [Measured release controls](benchmarks.md#release-contract-controls)
+
+GNU Bash との一致を確かめる試験だけでは、Tonari が公開済みの仕様を失うことがある。以前のソースレビューを通して、位置引数の分割、ヒアドキュメント終端、未完の日付書式を再確認した。グループ配列は最初の削除時に内容を保存し、以後の添字・件数・列挙に同じ値を使う。待機試験は短いスリープで順序を推測せず、先に終了した子の CHLD トラップから後続の子を解放する。[実測](benchmarks.md#release-contract-controls)
+
+## 2026-12-03 · Reference versions for interrupted command substitutions / コマンド置換の割り込みと参照版
+
+On Debian 12 (Bash 5.2.15) and Ubuntu 24.04 (5.2.21), a POSIX-mode substitution interrupted by its own SIGINT also terminates the caller. In ordinary mode an EXIT trap can see a partial assignment. Bash 5.3.20 and Tonari continue in the POSIX case and preserve the previous assignment in the ordinary case. Check the parent termination signal, stdout and stderr in `test_command_substitution_distinguishes_sigint_from_exit_130` and `test_capture_propagates_only_the_substitution_process_signal`. [Compatibility witnesses](compatibility.md#signal-lifetimes)
+
+Debian 12 の Bash 5.2.15 と Ubuntu 24.04 の 5.2.21 では、POSIX モードのコマンド置換が自身への SIGINT で終了すると親も終了し、通常モードでは EXIT トラップから代入の途中結果が見える。Tonari は Bash 5.3.20 と同じく、前者では後続コマンドへ進み、後者では元の変数値を保つ。上記の2試験で親の終了理由、標準出力、標準エラーを照合できる。[互換表](compatibility.md#signal-lifetimes)
+
+## 2026-12-03 · Backquotes with large alias tables / 多数のエイリアスとバッククォート
+
+A backquote can expand an alias that adds a new shell input line. Determining whether that route is possible used to scan all alias values at each execution. A table now counts replacements containing newlines as definitions are inserted, overwritten or removed. Masked tables and merged POSIX subscript contexts use the same insert/remove operations. Verify the live definitions through `test_backquote_alias_mutations_at_execution`, which changes an alias through `BASH_ALIASES`, clears it in a subshell and calls the same function repeatedly. [Release timings](benchmarks.md#release-alias-timing)
+
+エイリアスの展開に改行が含まれると、バッククォート内で次の行を新たな構文として読む必要がある。置換文字列を実行のたびに全件走査していたため、定義・上書き・削除の時点で改行を含む件数を更新するようにした。子シェルでの全削除、親での再定義、同じ関数の再実行を試験した。
+
+<a id="launch-status-speed"></a>
+
+## 2026-12-03 · Process ownership, exit status and repeated shell work / プロセスの所有・終了状態・反復コスト
+
+For a background pipeline, record `pipefail` when execution starts. A caller can change the option while the job runs. Waiting for a known nonfinal PID must leave the aggregate available for the subsequent wait on `$!`. A blocked final reader makes this observable. With stage statuses 23, 7 and 0, the member yields 23 and the job yields 7 if launched with pipefail, or 0 if launched without it. [FIFO regression](../tests/shell.py) · [Bash comparison](compatibility.md#launch-status-speed)
+
+バックグラウンドパイプの途中段を待った後にも、ジョブ全体の結果を回収できるようにする。最終段を FIFO で止めて途中段の PID を先に待ち、パイプ起動後に `pipefail` を切り替える試験で、待機対象と設定の採用時点を同時に検証できる。
+
+Check three different observations when simplifying a launch. Read the actual parent PID in the external process, capture the shell's pipeline vector before the next command, and collect the exit reason from outside the shell. A redirected external command inside a substitution needs its substitution parent. Eight adjacent parentheses around one command can share one child while incrementing the logical subshell depth eight times. An intervening command can observe a distinct PID. Executing a text file without a shebang also carries the command hash and subshell depth across an interpreter image change. The regression checks cover the returned values, descriptor lifetime and state seen by the next command. [Launch and status contracts](compatibility.md#launch-status-speed)
+
+起動を省くときは、外部コマンドから見える親 PID、次のコマンドで上書きされる前の `PIPESTATUS`、呼び出し元が受け取る終了理由をそれぞれ見る。括弧が直接8個連なる場合は1回の fork で深さ8を保持できた。一方、リダイレクト付きコマンド置換の親を省く案は外部プロセスから検出できた。数値 PID の `wait` は指定した段の終了を返す。後段を FIFO で待機させる試験なら、パイプ全体を誤って待つ実装も見つかる。[終了コード別の入力と結果](compatibility/suite-speed/exit-cases.tsv.gz)
+
+The regular suites and the scaling probes answer different questions. Short `case` scripts cover the expansion rules. Sixteen changing or repeating pattern arms expose compilation cost above the shared cache capacity. Local per-arm reuse and a bounded shared cache cover both steady patterns and alternation. For `eval`, two less-than bytes are necessary for a here-document in the alias-free cache path. Reusing the single-less-than parse still opens the current file on every evaluation. A regular-file `read` refill tuned for short lines slowed alternating short and long records. [Timings, sizes and rejected prototypes](benchmarks.md#launch-status-speed)
+
+短い `case` の正解を確認した後、分岐数・一致位置・パターン変更を別々に動かすと、12件のキャッシュを超えた際の再コンパイルが見えた。同じアームが二種類のパターンを交互に使う場合には共有キャッシュも効く。`eval` は1個の `<` を含む構文を再利用しても、毎回その時点のファイルを開く。`read` は均一な短い行では改善したが、16バイトと4 KiB が交互の入力で遅くなり、既存の読み取り量を維持した。[処理経路別の判断](compatibility/suite-speed/paths.tsv)
+
+OpenCode with local Qwen 3.6 35B supplied four launch/status rounds and nine reviews grouped by source path. A function excerpt, a named operation, a growing input and one control produced testable ideas, including varying the wrapper around the same failing command. Its predictions for bare `wait`, which failing stage `pipefail` selects, and the identity represented by `$$` were wrong. A proposed directory-cache lifetime also missed external creates and renames. Codex derived expected values from the actual shell and child, edited the implementation and measured the result. Qwen's suggestions and independent source review each exposed different controls. No token-savings measurement was made.
+
+Qwen には、関数の抜粋と試験名を渡し、「同じ入力で一条件だけ変える対照」と「この案が間違いだと分かる観測」を頼むと使いやすかった。引数なし `wait` は0、`pipefail` は右端の非ゼロ、実際の子 PID は `$$` では特定できない。これらは Qwen の予測と異なった。ファイルを作成・改名した直後の glob もキャッシュ案の対照になる。期待値・修正・計測・採否は Codex が担当した。トークン節約量は今回の測定対象外。[全件の調査記録](compatibility/suite-speed/)
+
+Three more Qwen prompts covered the 147 published external benchmark cases. Its proposed extra PATH cache overlapped the existing command hash, and the proposed scalar append buffer already exists in `Variable::append_scalar` (`String::push_str`). Its proposed comparison of a sed pipeline and a here-string also changes the process topology. A shorter wall time in that comparison cannot identify an allocation cost. The original ShellSpec, fumiyas and luish cases let us check the operations each hypothesis describes. [Supplemental source and workload ledger](compatibility/suite-speed/external-workloads.tsv.gz)
+
+既存ベンチ147項目も3回に分けて Qwen に渡した。PATH 検索結果と文字列追記用バッファはいずれも実装済みだった。sed のパイプをヒアストリングに変えると起動するプロセスも変わるため、時間差だけで文字列展開のコストとは言えない。改善案には「実装にすでにあるか」「同時に別の処理を変えていないか」の確認が要る。
+
+<a id="invocation-dynamic-variables"></a>
+
+## 2026-12-03 · Shell initialization and dynamic bindings / シェル起動と組み込み変数
+
+The invocation parser, startup files and script reader each own a different part of shell initialization. Preserve an explicit stdin flag alongside a command string, apply named shell options in their startup phase, and install the original file operand as `$0` when the script opens. In a noninteractive shell inherited prompt variables disappear before BASH_ENV runs. Mask those two known environment names directly. Calling the general unset path forced a full copy and sort of environment names just to start a shell. Named startup shopt options now call the same setter as the builtin with a borrowed name. The speed and shipping-size tradeoffs are recorded in the [benchmark record](benchmarks.md#invocation-dynamic-variables).
+
+An attribute declaration can store a sample for printing or exporting. Later reads still need the current frame, PID, directory, or clock. An inherited local retains the special assignment behavior, while ordinary indexed/associative conversion detaches it. Regression witnesses cover the element, joined array, length, environment seen by a child, and observations after returning from the function. Each local trace binding retains its caller's active output descriptor. A global replacement or unset releases the old descriptor, and an invalid assignment leaves the last valid tracer available. See the [compatibility witnesses](compatibility.md#invocation-dynamic-variables).
+
+OpenCode with local Qwen 3.6 35B supplied four rounds of candidate inputs for these two areas. Separate prompts for argv and variable lifetime produced concrete controls. Follow-ups suggested comparing a new process to a parenthesized subshell, and varying a dash-leading shopt operand. Its predicted outcomes were frequently wrong. For example, a parenthesized subshell retains a function's local variable, and `-O -q` is an invalid shopt name. Its quoted/unquoted `echo` example hid word boundaries. Use `printf '<%s>' "$@"` with an empty argument and a spaced argument, a temporary directory with known entries for globbing, and a marker written by BASH_ENV to prove sourcing. Codex ran the probes, chose the expected behavior and made the changes. Qwen output alone did not establish any pass or failure.
+
+起動前後で観測する値を分ける。明示した `-s` は `-c` と同時に指定しても `$-` に残る。ファイルを開く際には名前を元に戻し、BASH_ENV が変更した位置引数は引き継ぐ。PS1・PS2 を隠す処理では、すでに走査中の環境から該当名だけをマスクすると、大きな環境の全件コピーとソートを省ける。組み込み変数は `declare` 後の1回の値だけでなく、関数・サブシェル内の値、配列の要素・結合・要素数、子に渡した環境、関数復帰後の出力先を確認する。
+
+Qwen の4巡では、一条件だけ変えた比較案が役立った。括弧内で親のローカル変数が消えるという予測は実機と異なり、引用の有無を `echo` だけで比べる案では引数の個数を区別できなかった。入力と期待値を別扱いにし、マニュアル、GNU ソース、実機の終了状態と副作用を根拠に採否を決めた。[回帰試験](../tests/shell.py)・[速度とサイズの実測](benchmarks.md#invocation-dynamic-variables)
+
+On the final release, the macOS suite discovered 706 methods and skipped six. All 121 Rust tests passed. On an emulated Linux x86-64 musl build, the full suite retains the baseline failures listed in the benchmark record. The 15 new startup and variable regression methods are included in both runs. The final incremental review covered integer attributes at builtin and loop assignment entry points as well as ordinary scalar and indexed controls.
+
+macOS では全706メソッドのうち環境により6件をスキップし、Rust 試験121件が成功した。Linux の機能試験には x86-64 エミュレーションを使い、今回追加した起動・変数の15メソッドも両環境で実行した。差分レビューでは `printf -v`、`read`、`for` の書き込みと、通常の整数・配列要素を対照に確認した。
+
+<a id="signal-lifetimes"></a>
+
+## 2026-12-03 · Signal ownership across waits / wait とシグナルの寿命
+
+A terminal interrupt and an ordinary exit of 130 need separate tests. With job control off the foreground child and shell receive the same Ctrl-C. Reaping the child consumes the shell's interrupt even if the child handled it successfully. With command substitution, an interrupted standalone assignment retains the bytes already written, while cancellation during argv expansion prevents the utility and its redirections from running. The next prompt sees one pipeline status, 130. A batch of SIGCHLD callbacks holds the installed action until every collected child status has been accounted for. Callback status advances between invocations and the interrupted pipeline's status is restored afterwards.
+
+ジョブ制御が無効な端末では、子が Ctrl-C を処理して正常終了した場合も親の割り込みをその場で消費する。さもないと次の `read` が取り消される。コマンド置換では、単独代入が既に受け取った出力、引数を展開していたコマンドの副作用、次のプロンプトの `PIPESTATUS` を別々に確かめる。CHLD を最初の通知で解除した場合も、既に回収した子の数だけ元の処理を呼び、最後にパイプラインの状態を戻す。
+
+OpenCode/Qwen 3.6 35B supplied four rounds of candidate inputs. Its child-local trap, signal-vs-exit and single-child controls were usable after checking the destination. It twice identified `$$` as the subshell PID even after instructions specified `$BASHPID`. Its predictions for partial reads, EXIT ordering and the process's final wait status also needed correction. Check raw wait status, stdout, files and readiness on the native reference. One Bash command string and one explicit observable per variation were easier to validate than an unconstrained request for expected results.
+
+Qwen を4巡利用した。親子を分けた対照例や単独の子への置き換えは使えたが、`$$` の値、割り込まれた読み取り、EXIT の順序と終了理由の予測には誤りがあった。実行済みの短い入力を一つ渡し、変える条件と確認する出力を指定する方が検証しやすい。期待値は GNU Bash のソース、実機の終了シグナル、ファイルの副作用で決める。[Compatibility / 互換性](compatibility.md#signal-lifetimes) · [Native measurements / 実測](benchmarks.md#signal-lifetimes)
+
+The final release candidate passed the 691-method macOS shell suite (6 skipped), including all ten new methods. Under Linux x86-64 emulation using Debian with Bash 5.3.20, all ten new methods passed. The 29 full-suite failures (8 skipped) matched the starting revision by method and count. The pre-existing edited-read timeout reproduced with the reference build; isolating Tonari passed. The 85-case option/delivery matrix matched Bash on native macOS. Of the other 117 scripts, the only raw difference was whitespace around the printed subshell source in one diagnostic. Separate blocked-read and interrupted-wait checks verified preserved bytes and the later child status of 23.
+
+<a id="arrays-clock-recursion"></a>
+
+## 2026-12-03 · Array mutation, calendar boundaries and observable call frames / 配列・日時・呼び出しフレーム
+
+For associative append, a later item in an ordinary assignment sees writes from earlier items. A declaration expands shell words before installing the initializer. Integer RHS evaluation can also write a sibling while a declaration is being applied. The witnesses read the sibling and the target after the command. For indexed arrays, check the number of arguments, empty elements, holes and an index variable after `[[ -v 'a[i++]' ]]`. A test of just the selected string misses a duplicated increment. A packed array made by `mapfile` also needs replacement, deleting its last row, deleting a missing row and appending after a middle deletion. Two differential runs covered 390 and 588 cases. Nested arithmetic-error recovery added 108 Bash comparisons across command strings, script files, sourced files and functions. Four GNU array scripts (5, 7, 8 and 15) were checked separately.
+
+連想配列の通常の追記と宣言経由の初期化では、後続要素に先行の更新が見える時点が異なる。整数属性の右辺から書き換えた兄弟要素、飛び番と空文字の区別、範囲外のスライスで引数が何個渡ったかを検証した。名前参照を二段つなぎ、削除後に同じ名前へ再代入すると、属性や格納先が誤って残る問題も検出できる。算術エラーでは診断に加え、呼び出し元の同じ行と次の入力のどちらが実行されたかを確認した。
+
+Compare time formatting at fixed instants on both sides of an offset change. Pacific/Apia skipped a calendar day, Australia/Lord_Howe repeats thirty minutes, and Asia/Kathmandu advanced fifteen minutes at the start of 1986. Python zoneinfo independently confirmed the date and offset at each instant. Darwin Bash can pair the old local calendar with a newer offset. The Linux `right/UTC` file has a distinct time scale and must display second 60 at its recorded leap. Formatting uses exported TZ and TZDIR, the effective calendar locale and, for case conversion, the character locale. The same tests exercise the history timestamp, prompt and printf consumers. A failing LC_TIME selection retains the last working value. Entering and returning from a temporary valid locale restores the caller's effective selection. Each platform's format comparison covered 19,760 combinations in the C locale.
+
+日付の期待値は固定した秒数・地域・オフセットを組にして確認した。時刻表記と時差が同じ瞬間を指すこと、夏・冬の切り替え、うるう秒、履歴・プロンプトの表示、一時的な TZDIR とロケールの復元まで調べた。GNU の装飾指定と Darwin で未対応の指定は区別した。和暦や代替数字には Linux の日本語ロケールの実測を使った。
+
+The older nesting defect crossed function, eval and source entries. Commit `b55dcac` introduced guarded evaluator stacks. Finite calls at depths 8, 32, 64 and 128 returned through each entry with the expected status and state. The audit found a debugger defect on the return path. An argumentless source contributes its filename until the reader exits. An explicit source argument frame under extdebug remains visible during its RETURN trap. A nonempty source can establish the top-level invocation even if the first user read of BASH_ARGV follows a later `set --`. Observe the first bytes the reader accepts. File size alone misclassifies pipes and a descriptor positioned at EOF. General tail-call elimination would discard visible FUNCNAME, caller, dynamic locals or FUNCNEST state. We kept those frames and shared the positional snapshot where possible.
+
+以前の再帰問題は関数・eval・source の混在で起きていた。今回は末尾呼び出しも含む216通りと、引数・shift・RETURN トラップを組み合わせた96通りを検証した。上限から復帰した後にもう一度呼び出すと、フレームの後始末も確認できる。BASH_ARGV の修正では、空ファイル、読み切った FD、内容のあるパイプを別々に検査した。末尾呼び出しのフレームはシェルから観測可能なため保持する。
+
+The supplied torture archive revealed two symptoms of one compatibility failure. With BASH_COMPAT=5.1, arithmetic may resolve an associative cell name in two stages. A quoted parameter spelling in the Brainfuck tape selected the wrong cell. The unmodified interpreter now prints A. Recheck the direct arithmetic command, arithmetic expansion, arithmetic for loop, stored expression, let, the expansion-once option and a skipped operand. The archive compares stderr, file contents and the PPM digest as well as stdout. Starting with an explicitly vacant destination matters for FD moves. Under Docker's x86 translation, both shells could inherit a read-only executable on FD 4. Duplicating that FD to a builtin that writes nothing succeeds.
+
+ZIP の brainbash と短い例は、同じ添字処理の不具合だった。Qwen に委ねたのは試験案で、実装・期待値・採否は Codex が確認した。Qwen の飛び番、名前参照、時差境界、FD の対照例は調査に使えた。一方、固定日時の手計算や「引数を渡さない子関数でも親の $1 が見える」という予想は誤りだった。FD の読み取り位置も、Qwen が挙げた外部ツールなしで、移動前後に同じファイルから一行ずつ読むだけで検証できる。別の案件でも、期待値を決められる短い対照例を依頼し、期待値そのものは参照実装・独立した仕様・副作用から確定する。 [Behavior and intentional differences](compatibility.md#arrays-clock-recursion) · [Native measurements](benchmarks.md#arrays-clock-recursion)
+
+The archive SHA-256 begins `4205fb93ff9a7cde`. Native macOS produced 24 matches and one scoped FD difference. The Linux x86-64 Docker run matched all 25 with GNU Bash 5.3.20 from the official musl image. Translation had already opened FD 4. Explicitly closing FD 4 first reproduced the same Bash difference on Linux. The Debian Bash 5.2.15 comparison matched its 24 applicable cases. All runs verified the rendered PPM digest `d91d1e07a3fe9fcfa56f3e526ed00f2ad08bf903ea38d67a2663081216ea4113`. Replay the unpacked archive with `python3 run.py --target /absolute/path/to/tonari --bash /absolute/path/to/bash --real`. The full macOS shell suite ran 681 tests with six skips, and 121 Rust tests passed. The Debian Linux suite had the same 34 failing subcases in 17 test methods as earlier runs, with eight skips. The Linux R3 driver stops on a reference assertion with Debian Bash 5.2 (time precision) or GNU Bash 5.3 built against musl (GNU libc format flags). Tonari's Linux startup and history checks in that driver passed independently.
+
+ZIP を両 OS で再実行し、参照側の FD 4 の初期状態で差分件数が変わることを確認した。`exec 4>&-` を先頭に加えると Linux でも Bash の復元漏れが見える。デバッグ配列や互換算術の効果は修正後の公開入口で繰り返し検証した。Linux 全体試験に残った失敗は既存記録と照合し、名前と件数が一致した。
+
+<a id="loop-allocation-audit"></a>
+
+## 2026-12-03 · Repeated allocation in shell loops / ループ内の確保と解放
+
+An early break in an implicit positional loop used to duplicate every argument before examining the first one. An argv snapshot can share the iterator storage across nested traversals. A live `shift` changes the session view and a different `set --` can replace it, while each active traversal still sees its original fields. A matching replacement can keep sharing. A prefix joined to `"$@"` has different first-field and empty-list rules and goes through full expansion. To check the distinction, run the positional snapshot regression with empty, spaced and replaced arguments, then compare the `for-64`, `for-128`, `for-256` and `for-mixed` workloads. [Measurements and commands](benchmarks.md#loop-allocation-audit)
+
+位置引数を使う `for` では、最初の要素で抜ける場合にも全引数を複製していた。反復開始時の引数列を共有し、実行中の `shift` や `set --` と区別して保持する。空引数・空白入りの引数・入れ子での引数置換も検証した。通常の代入では文字列の格納領域を再利用し、自己代入でも `set -a` による子プロセスへの公開を反映する。[シェルの回帰試験](../tests/shell.py)
+
+A formatted field can write straight into its destination. Keep the previous field boundary so a failing width reservation commits only completed fields. Character conversion for bulk `mapfile` can append into its packed UTF-8 storage. In Turkish and Azerbaijani locales, ASCII uppercase and lowercase take the byte path only when the relevant dotted or dotless letter cannot need locale-specific handling. For cached output builtins, read quoted arguments anew before each call. Check for a function override, disabled builtin or missing later operand before copying large values. [Regression witnesses and timings](benchmarks.md#loop-allocation-audit)
+
+`printf` の引用と桁埋め、`mapfile` の大文字・小文字変換には、出力先へ直接書ける中間文字列があった。書き込み位置を記録すると、桁埋めの確保失敗時にも完成した部分だけを返せる。ロケールを変えた入力、通常とは異なる変数属性、途中で関数を定義する入力も通して、単純な入力だけでは見つからない後戻りを検出した。
+
+Six tool-free OpenCode requests to local Qwen 3.6 35B supplied leads at successive revisions. Its suggestions about padded `%b`, shell quoting and per-record case conversion led to verifiable savings. It also described a stack `Cell` and an `itoa::Buffer` as heap allocations, and described moving an iterator as copying its elements. Its final two sample scripts printed nothing on either shell, although its answer predicted output. Add an explicit observation and compare stdout, stderr and status. A probe with increasing repetition counts distinguishes one allocation for a loop template from allocations on every invocation. [Reproducible driver](../tools/bench_loop_allocations.py)
+
+Qwen には候補と反例を依頼し、Codex が確保を数えて実装・再試験した。Qwen が予想した出力も確認対象になる。`X=1; X=$X` のような代入だけの例では何も表示されないため、`printf '<%s>' "$X"` を追加して状態を観測した。ループを作り直す回数と、同じループ内の反復回数を別々に増やすと、初回だけの準備と各反復での確保を識別できる。 Linux の端末試験では、ファイル作成の直後に検査すると書き込みより先に空ファイルを読む現象も、変更前後の両方で再現した。
+
+<a id="shell-input-qa"></a>
+
+## 2026-12-03 · Who reads a shell word and when / 展開する時点とプロセス
+
+A here-document has two lifetimes. The input reader collects the body even for an uncalled function or a skipped command. Execution expands an unquoted body only after earlier redirections succeed. A marker function that prints `M` on stderr and a value on stdout makes those events independently observable. Compare a direct external utility, a shell function, a pipeline and a capture using the same body. Read back the actual files for both orders of `2>&1`. A filename containing the shell depth exposed a bug that comparing stdout alone missed. [Replay driver](../tools/ci/shell-io-audit.py) · [Compatibility witnesses](compatibility.md#shell-input-qa)
+
+ヒアドキュメントは、読んだ時点で本文を確保し、実行対象になった時点で展開する。未呼び出し関数、短絡、引用した終端語、先行する open の失敗で、本文をどこまで読み、何回展開したかを別々に確認する。パイプではコマンドの引数、代入、リダイレクト先、本文を別々に観測する。外部コマンドと関数で見える `BASH_SUBSHELL` が異なるため、出力先のファイル名も検査する。
+
+For legacy backquotes, a later input line can see an alias or grammar option changed by an earlier line. A later syntax error keeps the earlier stdout. When an alias adds lines inside a prompt, the prompt escape positions must follow the surviving source bytes. For child completion, observing a process disappear and retrieving its exit status are separate checks. A handler can itself wait for the selected child. The interrupted outer wait still owns its result. [Regression tests](../tests/shell.py) · [Timings and sizes](benchmarks.md#shell-input-qa)
+
+バッククォート内では、前の行で設定したエイリアスや `extglob` が次の行に効く。後の行の構文エラーでも先に書いた標準出力は残る。プロンプト中の複数行エイリアスでは、書き換え後も作業ディレクトリなどの展開位置を保つ。子プロセスは、回収時点、トラップ中の wait、外側の wait の PID と終了値をそれぞれ観測する。
+
+Across 15 tool-disabled OpenCode requests, Qwen 3.6 35B proposed selected/skipped controls, separate stdout/stderr markers and repeated function calls with changed variables. Its predictions needed an executable oracle. One proposal labeled `$(...)` as a backquote, another put a here-document on one physical line, and a later response named “Quoted Heredoc” contained no redirect. Verify that a suggestion actually reaches the named feature before counting it. Codex wrote the changes and compared real output, status, files and child ownership. [Replay cases](../tools/ci/shell-io-audit.py)
+
+Qwen には少数の対照例を依頼し、標準出力、標準エラー、作成ファイルと終了値を挙げてもらうと、試験の着想を得やすい。一方、「バッククォート」の案が `$(...)` だったり、「引用したヒアドキュメント」にリダイレクト自体がなかったりした。試験名だけで網羅済みにせず、Codex が対象構文を確かめ、Bash と Tonari の実測で期待値を決めた。
+
+<a id="resource-operand-audit"></a>
+
+## 2026-12-03 · Releasing shell state and checking conditional operands / シェル状態の解放と条件式の監査
+
+A deletion in a shell can mean either “forget the local entry” or “keep an inherited or synthesized value hidden.” Tonari kept an empty binding even for an ordinary global that had never existed in the parent. Exporting and then deleting a shell-only function similarly kept a deletion record for each distinct name. Removing those entries at their owning tables bounds both workloads while preserving local shadowing and masking of inherited variables and function exports. Repeat with distinct names and with one reused name in the same live shell. The table-count regression is more direct than the process RSS alone. [Resource measurements and commands](benchmarks.md#resource-operand-audit)
+
+A kernel child and its shell wait status have different lifetimes. Poll owned PIDs when Tonari is blocked on input, a foreground process or a capture. Save their statuses independently so that a later explicit wait still works. Completed script job rows are compacted in batches once the table reaches twice the 4,096-status limit. Running and stopped jobs and the last asynchronous PID survive compaction. A streamed script can share its pipe with another reader. A queued-byte count is only a hint, and a child can exit while input is still available. The read guard observes child transitions and restores the signal disposition and mask before executing shell code. The native checks covered both reader orders, inherited blocked signals, an explicit trap and status 7 on the subsequent wait. [Source and integration witnesses](../tests/shell.py)
+
+削除後も親の環境値を隠す必要がある変数と、シェルだけで作って捨てられる名前を区別する。関数の export 解除にも同じ区別が必要になる。同名を繰り返す対照と異なる名前を増やす試験を同じプロセスで行い、RSS に加えて内部表の件数を確認した。子プロセスは入力待ちでも回収し、後の `wait` に必要な状態だけを保存する。共有パイプの残りバイトを別の読み手に取られる場合と、入力が残っている間に子が終了する場合の両方を試した。入力が終わった後は呼び出し元のシグナルマスクとトラップも確認した。[実測](benchmarks.md#resource-operand-audit)
+
+For shell-language reviews, record the **number and bytes of the arguments**, the status seen by the next expression, and whether a later operand was evaluated. These distinguish an empty list from one empty field and an inherited status from a substitution's status even when printed output looks identical. The selected `:-` and `:+` operands, quoted arrays in a `case` pattern, and an index containing `$?` in an indirect arithmetic condition all exposed defects. GNU's default and POSIX modes also differ. Test both explicitly. [Behavior and retained differences](compatibility.md#resource-operand-audit)
+
+OpenCode's local `llm-server/align-qwen36-35b` supplied hypotheses only, from selected source excerpts in separate tool-disabled sessions for lifetime, expansion, case, if, safeguards and simplification. It identified the function export table as worth checking, but the retained entries were deletion markers. It suggested testing quoted lists, sparse indices, later arms and empty bodies. Some proposed examples used `echo`, set positional arguments but read a different array, or described branches that were absent from the cited function. The reviewer and executable comparisons supplied the exact status and field-boundary defects. The broad 1,261-case pass surfaced the known single-evaluation difference. Focused tests supplied the new defects. An extra 2,040 comparisons changed positional arguments during the same word and checked both the vector passed to the command and the next value of "$@". A faster trial that kept a live reference lost an earlier empty argument when a later substitution ran `set --`. The revision snapshots the fields before that mutation. For cleanup, Qwen spotted duplicated scalar wrapping. Reusing the existing helper removed the duplicate. Its proposed alarm helper referred to an unverified second caller. Supply both sides of an ownership boundary, ask for a distinguishing input, and treat the answer as a candidate until the ordinary entry point agrees.
+
+Qwen には該当ソースを渡し、観点と反証例を依頼した。関数の export 表や条件分岐の未実行経路への着目は役立った。一方、`echo` の表示だけでは引数の欠落を区別できず、例の変数名や関数の説明にも誤りがあった。Codex が引数の個数・バイト列、次に見える終了値、副作用を確かめた。同じ単語の後半で `set --` や `shift` を実行する2,040件では、展開結果と操作後の引数を別々に検証した。高速化の試作が空引数を落とすこともこの比較で見つけた。共通化は既存のスカラー変換関数と標準 FD の境界定数を再利用した。別の呼び出し元が実在しないヘルパー案は採用しなかった。[互換性の実例](compatibility.md#resource-operand-audit)
+
+The defensive source pass traced temporary creation, here input, capture, history replacement, internal descriptors and startup environment imports. The tests checked independent private inodes, owner-only permissions at creation, close-on-exec, read-only here input, restored stdout, and equal-ID `-p` startup. An existing history file with mode `0640` retained that mode through Tonari's replacement. Bash 5.3.20 recreated it as `0600`. Unequal-ID startup was inspected in source; ACLs, extended attributes and interrupted replacement were outside the measured cases. No new vulnerability was confirmed on these paths.
+
+防御面では、一時ファイル・here 入力・出力の捕捉・履歴の置換・内部 FD・起動時の環境インポートを追跡した。一時ファイルの権限、exec 時の FD 閉鎖、読み込み専用の入力、出力先の復元、通常ユーザーでの `-p` を確認した。指定済み履歴のモードは Tonari が保持し、Bash 5.3.20 は `0600` にした。実効 ID が異なる起動はソースで確認した。この範囲で新規脆弱性は確認されなかった。
+
+<a id="qwen-size-20261203"></a>
+
+## 2026-12-03 · Reducing Linux locale data with local Qwen / Qwen と調べた配布サイズ削減
+
+Tonari's static Linux build includes translated weekday and month names. The build script can store the end of one string and the start of another at the same offset. It first removes strings contained in a longer entry, then joins overlapping strings at UTF-8 character boundaries. The shell still reads each value directly by offset and length. An independent comparison decoded all 16,081 entries across the 336 locales. The complete `printf` comparison also matched on 31,248 outputs. The macOS build uses the system time locale and produced an identical executable with the same PGO profile. [Release sizes, native timings and reproduction](benchmarks.md#qwen-size-20261203)
+
+Two fresh, tool-free OpenCode sessions with `llm-server/align-qwen36-35b` received the option table and locale generator respectively. Qwen identified the per-option function pointers as a possible source of relocations. Two working alternatives saved only 496 and 512 bytes on macOS. Its separate prediction that doubling the locale length block halves the offset table was checkable with the existing data. Every string still requires an offset, and padding at length transitions raises the combined offset and length storage from 13,722 to 13,863 bytes. For a similar review, give Qwen the data layout and ask which section should shrink and how to disprove the prediction. Check its arithmetic against the real entries before prototyping.
+
+Linux の曜日・月名などはビルド時に詰められる。ある文字列の末尾と別の文字列の先頭を共用して、実行時は従来どおり開始位置と長さだけで読めるようにした。336ロケールの全項目と、実際の `printf` 出力を照合した。Qwen の関数ポインタ表への着目は試作に役立った。一方、「ブロック幅を倍にするとオフセットが半減する」という見積もりは、実データで数えると埋め草が増え、表は141バイト大きくなる。次回も Qwen には縮むはずの箇所と反証方法を挙げてもらい、採否には配布ファイル全体と対象操作の実測を使う。[計測条件と採否](benchmarks.md#qwen-size-20261203)
+
+## 2026-12-03 · Delegating test design to local Qwen / 他プロジェクトでの Qwen の使いどころ
+
+Tonari's overnight QA database contains 163 executed Qwen cases and 113 seeded cases. A Qwen sequence exposed one reproducible command-lookup discrepancy. Verify the counts with `SELECT source, verdict, count(*) FROM cases GROUP BY source, verdict`. The generator supplied actions, while the runner checked the actual command, arguments or screen. [Overnight results](#supervised-qa) · [Earlier classification and source-reading trials](#delegation-check--任せられる仕事の検証)
+
+We tried the same division of work on a synthetic two-unit reservation API. Three keys could reserve or cancel. Before requesting cases we prepared a reference and four faulty variants. The model saw only the contract. Eight fresh, tool-free OpenCode 2.4.3 sessions used `llm-server/align-qwen36-35b`, two per prompt. With six inputs of exactly five operations requested, only 3/6 and 0/6 met the format. Allowing a sixth operation in the saved answers made all twelve executable. Each batch exposed three of the four faults, with a different fault missed by each. One sequence reserved A and B, tried C while full, cancelled A and B, then retried C. It exposed a rejection that incorrectly survived a change in stock. Two later runs expressly requested a retry after a rejection and allowed one to six steps. Neither reply included the required transition. A runner can check that the *same key* was denied, capacity returned and the key was retried.
+
+When asked to predict final stock and active keys on six fixed sequences, Qwen got 0/6 and 2/6 correct with abbreviated actions, and 3/6 twice with full operation names. For the control, two independent reference implementations agreed on all 7,776 five-step input traces. This small space fits exhaustive testing. For Tonari, where PTY replays take time, the model can propose short inputs for expensive runs. These results establish neither a general model accuracy nor a Codex token saving.
+
+一晩の Tonari 試験276件のうち Qwen 由来は163件で、再現して修正できた探索の表示差が1件あった。別題材の在庫予約では、「5手ちょうど」を「6手まで」に緩めて再採点すると、Qwen が出した2組の操作列はそれぞれ仕込んだ不具合4種のうち3種を検出した。一方、最終在庫と予約者を当てる問題は、操作名を省略せず渡しても2回とも6問中3問だった。「満杯で断られた予約を空きが出てから再試行する」という明示的な依頼も2回とも達成できなかった。試したい操作列は任せられる。期待値と必須の操作順は実行側で確かめる。全列挙できる小さな状態空間には固定テストや全列挙を使う。
+
+On the trial machine, replay the archived model replies and seeded controls without querying the model again.
+
+```sh
+cd "$HOME/Library/Application Support/TonariQA/experiments/2026-12-03-reservations"
+python3 trial.py evaluate
+python3 guided.py score
+```
+
 ## 2026-12-03 · Merge check for command lookup / コマンド照会のマージ時検証
 
 The native Yash comparison caught an absolute-to-relative output change in `command -v ./q` when Tonari was invoked as sh. GNU Bash 5.3.20 also produced a relative name. POSIX requires an absolute pathname in this case. Direct mode, pipeline and command-substitution witnesses now keep the Bash-mode spelling and the POSIX-mode spelling visible separately. [Compatibility and standard](compatibility.md) · [Regression](../tests/shell.py)

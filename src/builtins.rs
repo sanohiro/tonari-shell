@@ -79,12 +79,16 @@ thread_local! {
     pub(crate) static OUTPUT_BUFFER: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
-pub(crate) fn write_buffered_stdout(name: &str, mut output: Vec<u8>, written: usize) -> u8 {
-    let status = write_stdout_for(name, &output[written..]);
+pub(crate) fn release_output_buffer(mut output: Vec<u8>) {
     if output.capacity() <= 4096 {
         output.clear();
         OUTPUT_BUFFER.set(output);
     }
+}
+
+pub(crate) fn write_buffered_stdout(name: &str, output: Vec<u8>, written: usize) -> u8 {
+    let status = write_stdout_for(name, &output[written..]);
+    release_output_buffer(output);
     status
 }
 
@@ -149,34 +153,58 @@ pub(crate) fn echo_into(args: &[String], out: &mut Vec<u8>, session: &Session) {
     }
 }
 
-pub fn test(words: &[String], session: &mut Session) -> u8 {
-    let mut args = &words[1..];
-    if words[0] == "[" {
-        if args.last().map(String::as_str) != Some("]") {
-            diagnostic!("[: missing ]");
-            return 2;
-        }
-        args = &args[..args.len() - 1];
+pub(crate) enum TestError {
+    Syntax(std::borrow::Cow<'static, str>),
+    Index(&'static str),
+}
+
+impl<T: Into<std::borrow::Cow<'static, str>>> From<T> for TestError {
+    fn from(value: T) -> Self {
+        Self::Syntax(value.into())
     }
-    match test_args(args, session) {
-        Ok(value) => u8::from(!value),
-        Err(msg) => {
-            diagnostic!("{}: {msg}", words[0]);
-            2
+}
+
+impl TestError {
+    pub(crate) fn report(self, command: &str, session: &Session) -> crate::Flow {
+        match self {
+            Self::Syntax(msg) => {
+                diagnostic!("{command}: {msg}");
+                crate::Flow::Continue(2)
+            }
+            Self::Index(msg) => {
+                diagnostic!("{command}: {msg}");
+                if session.command_string && !session.interactive {
+                    crate::Flow::Exit(1)
+                } else {
+                    crate::Flow::Unwind(1)
+                }
+            }
         }
     }
 }
 
-fn test_args(
-    args: &[String],
-    session: &mut Session,
-) -> Result<bool, std::borrow::Cow<'static, str>> {
+pub fn test(words: &[String], session: &mut Session) -> crate::Flow {
+    let mut args = &words[1..];
+    if words[0] == "[" {
+        if args.last().map(String::as_str) != Some("]") {
+            diagnostic!("[: missing ]");
+            return crate::Flow::Continue(2);
+        }
+        args = &args[..args.len() - 1];
+    }
+    match test_args(args, session) {
+        Ok(value) => crate::Flow::Continue(u8::from(!value)),
+        Err(err) => err.report(&words[0], session),
+    }
+}
+
+fn test_args(args: &[String], session: &mut Session) -> Result<bool, TestError> {
     match args {
         [] => return Ok(false),
         [s] => return Ok(!s.is_empty()),
         [op, value] if op == "!" => return Ok(value.is_empty()),
         [op, value] => return unary(op, value, session),
-        [left, op, right] if binary_op(op) => return binary(left, op, right),
+        [left, op, right] if binary_op(op) => return binary(left, op, right).map_err(Into::into),
         [left, op, right] if op == "-a" => return Ok(!left.is_empty() && !right.is_empty()),
         [left, op, right] if op == "-o" => return Ok(!left.is_empty() || !right.is_empty()),
         [first, rest @ ..] if first == "!" && args.len() <= 4 => {
@@ -204,10 +232,7 @@ fn test_args(
     }
 }
 
-fn disjunction(
-    tokens: &mut &[String],
-    session: &mut Session,
-) -> Result<bool, std::borrow::Cow<'static, str>> {
+fn disjunction(tokens: &mut &[String], session: &mut Session) -> Result<bool, TestError> {
     let mut result = conjunction(tokens, session)?;
     while tokens.first().is_some_and(|s| s == "-o") {
         *tokens = &tokens[1..];
@@ -216,10 +241,7 @@ fn disjunction(
     Ok(result)
 }
 
-fn conjunction(
-    tokens: &mut &[String],
-    session: &mut Session,
-) -> Result<bool, std::borrow::Cow<'static, str>> {
+fn conjunction(tokens: &mut &[String], session: &mut Session) -> Result<bool, TestError> {
     let mut result = primary(tokens, session)?;
     while tokens.first().is_some_and(|s| s == "-a") {
         *tokens = &tokens[1..];
@@ -228,10 +250,7 @@ fn conjunction(
     Ok(result)
 }
 
-fn primary(
-    tokens: &mut &[String],
-    session: &mut Session,
-) -> Result<bool, std::borrow::Cow<'static, str>> {
+fn primary(tokens: &mut &[String], session: &mut Session) -> Result<bool, TestError> {
     let mut negate = false;
     while tokens.first().is_some_and(|word| word == "!") {
         *tokens = &tokens[1..];
@@ -240,10 +259,7 @@ fn primary(
     primary_operand(tokens, session).map(|value| value ^ negate)
 }
 
-fn primary_operand(
-    tokens: &mut &[String],
-    session: &mut Session,
-) -> Result<bool, std::borrow::Cow<'static, str>> {
+fn primary_operand(tokens: &mut &[String], session: &mut Session) -> Result<bool, TestError> {
     let (first, rest) = tokens.split_first().ok_or("argument expected")?;
     *tokens = rest;
     if let [op, right, tail @ ..] = rest
@@ -252,7 +268,7 @@ fn primary_operand(
         && binary_op(op)
     {
         *tokens = tail;
-        return binary(first, op, right);
+        return binary(first, op, right).map_err(Into::into);
     }
     if first == "(" {
         if crate::stack_budget_exceeded() {
@@ -371,11 +387,13 @@ pub(crate) fn variable_set(
     session: &mut Session,
     arg: &str,
     literal_key: bool,
-) -> Result<bool, &'static str> {
+) -> Result<bool, TestError> {
     if let Some(n) = integer_operand(arg) {
         return Ok(usize::try_from(n).is_ok_and(|n| n <= session.positional.len()));
     }
     if let Some((name, expr)) = crate::session::array::subscript(arg) {
+        let resolved = session.reference_name(name)?;
+        let name = resolved.as_ref();
         let associative = session.is_associative(name);
         if matches!(expr, "*" | "@") && (!associative || session.shopt.compat <= 51) {
             return Ok(session
@@ -383,7 +401,20 @@ pub(crate) fn variable_set(
                 .map_or_else(|| !session.indices(name).is_empty(), |len| len != 0));
         }
         if !associative {
-            return Ok(session.get(arg).is_some());
+            if !Session::valid_reference_target(arg) {
+                return Ok(false);
+            }
+            let n = crate::arithmetic::data_index(expr, session).map_err(TestError::Index)?;
+            let i = if n < 0 && !session.array_parameter(name) {
+                None
+            } else {
+                session.relative_index(name, n).ok()
+            };
+            let Some(i) = i else {
+                diagnostic!("{arg}: bad array subscript");
+                return Ok(false);
+            };
+            return Ok(session.element(name, i).is_some());
         }
         if literal_key {
             return Ok(!expr.is_empty() && session.assoc_value(name, expr).is_some());
@@ -397,18 +428,14 @@ pub(crate) fn variable_set(
     Ok(session.get(arg).is_some())
 }
 
-pub(crate) fn unary(
-    op: &str,
-    arg: &str,
-    session: &mut Session,
-) -> Result<bool, std::borrow::Cow<'static, str>> {
+pub(crate) fn unary(op: &str, arg: &str, session: &mut Session) -> Result<bool, TestError> {
     match op {
         "-n" => return Ok(!arg.is_empty()),
         "-z" => return Ok(arg.is_empty()),
         "-R" => return Ok(session.is_nameref(arg)),
         "-o" => return Ok(session.set_option_enabled(arg)),
         "-v" => {
-            return variable_set(session, arg, session.shopt.array_expand_once).map_err(Into::into);
+            return variable_set(session, arg, session.shopt.array_expand_once);
         }
         "-t" => {
             let number = match integer_operand(arg) {

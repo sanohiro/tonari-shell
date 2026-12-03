@@ -39,8 +39,11 @@ fn run_statements<'a>(
         if session.noexec {
             return Flow::Continue(0);
         }
-        if session.interactive
-            && session.jobs.notify
+        if !session.interactive {
+            session
+                .jobs
+                .reap_script_jobs(&mut session.traps, session.last_background);
+        } else if session.jobs.notify
             && session.jobs.controlling()
             && !session.jobs.is_empty()
             && session.traps.notification_pending()
@@ -68,6 +71,7 @@ fn run_statements<'a>(
         if !statement.condition.allows(status) {
             continue;
         }
+        session.assigned_lineno = None;
         if !session.traps.in_action() {
             session.current_command = Some(statement.location.clone());
         } else if session
@@ -89,7 +93,9 @@ fn run_statements<'a>(
         // Bash decides whether ERR applies before executing the simple command.
         // A function can install the first handler while that command runs.
         let error_trapped = reports_failure && !tested && session.traps.error_handler();
-        let flow = if let Some(flow) = literal.and_then(|cmd| cmd.run_literal(session, status)) {
+        let flow = if let Some(flow) =
+            literal.and_then(|cmd| cmd.run_literal(&statement, session, status))
+        {
             single_status(session, &flow);
             flow
         } else {
@@ -120,11 +126,17 @@ fn run_statements<'a>(
             && (!session.traps.catches(libc::SIGINT) || session.loop_depth > 0)
             && !session.traps.ignores(libc::SIGINT)
         {
-            return Flow::Unwind(crate::traps::signal_status(libc::SIGINT));
+            let code = crate::traps::signal_status(libc::SIGINT);
+            session.pipe_status.single(code);
+            return Flow::Unwind(code);
         }
         match flow {
-            Flow::CompoundRedirect(code) => status = code,
-            Flow::Discard(code) if session.errexit && !tested && session.tested_depth == 0 => {
+            Flow::CompoundRedirect(code) => {
+                status = if negated { u8::from(code == 0) } else { code }
+            }
+            Flow::Discard(code)
+                if session.exit_on_error() && !tested && session.tested_depth == 0 =>
+            {
                 return Flow::Exit(code);
             }
             Flow::Continue(code) => {
@@ -135,7 +147,7 @@ fn run_statements<'a>(
                             return flow;
                         }
                     }
-                    if session.errexit {
+                    if session.exit_on_error() {
                         return Flow::Exit(code);
                     }
                 }
@@ -182,7 +194,7 @@ fn timed(session: &mut Session, command: Cow<'_, Command>, status: u8, posix: bo
         if has_handler {
             flow = crate::traps::error(session, code);
         }
-        if session.errexit && matches!(flow, Flow::Continue(_)) {
+        if session.exit_on_error() && matches!(flow, Flow::Continue(_)) {
             flow = Flow::Exit(code);
         }
     }
@@ -218,7 +230,7 @@ pub(crate) fn compound(
     stage: bool,
 ) -> Flow {
     if stage && let Command::Subshell(body) = command.as_ref() {
-        return borrowed_program(session, body, status, true);
+        return crate::subshell::explicit_body(session, body, status);
     }
     match std::rc::Rc::try_unwrap(command) {
         Ok(owned) => dispatch(session, Cow::Owned(owned), status, false),
@@ -265,6 +277,11 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
             command.as_ref(),
             Command::Group(_) | Command::Case(_) | Command::If { .. }
         );
+    let fixed_lineno = matches!(
+        command.as_ref(),
+        Command::Test(_) | Command::Arithmetic(_) | Command::ForArithmetic(_)
+    );
+    let previous_fixed = std::mem::replace(&mut session.fixed_lineno, fixed_lineno);
     let result = match command {
         Cow::Borrowed(Command::LiteralAssignment(text, end)) => {
             execute::literal_assignment(session, text, end.get(), status, tail)
@@ -342,6 +359,7 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
         }
         _ => run_command(session, command.into_owned(), status, tail),
     };
+    session.fixed_lineno = previous_fixed;
     if single {
         single_status(session, &result);
     }
@@ -427,11 +445,12 @@ fn run_for(
         return Flow::Continue(1);
     }
     let implicit_words = words.is_none();
+    let quoted_args = matches!(words, Some([crate::word::Word::Expanded(parts)])
+        if matches!(parts.as_slice(), [crate::word::Part::Parameter { name, quoted: true }] if name == "@"));
+    let snapshot = (implicit_words || quoted_args).then(|| session.positional.snapshot());
     let literals = words.filter(|w| !select && w.iter().all(|word| word.as_literal().is_some()));
     let items = match words {
-        Some(_) if literals.is_some() => Vec::new(),
-        None => session.positional.as_slice().to_vec(),
-        Some(words) => {
+        Some(words) if snapshot.is_none() && literals.is_none() => {
             let captured = std::cell::Cell::new(None);
             let mut env = crate::expansion::Expansion::new(session, status, &captured);
             let mut fields = Vec::new();
@@ -443,6 +462,7 @@ fn run_for(
             }
             fields
         }
+        _ => Vec::new(),
     };
     let trace_header = |s: &mut Session, last| {
         if s.traps.debug_handler() {
@@ -461,26 +481,35 @@ fn run_for(
         }
         Ok(())
     };
-    if select {
-        return match trace_header(session, status) {
-            Ok(()) => select::run(session, name, &items, body, status),
+    let items = snapshot
+        .as_ref()
+        .map_or(items.as_slice(), |args| args.as_slice());
+    let flow = if select {
+        match trace_header(session, status) {
+            Ok(()) => select::run(session, name, items, body, status),
             Err(flow) => flow,
-        };
+        }
+    } else {
+        let mut items = items.iter().map(String::as_str).chain(
+            literals
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|word| word.as_literal()),
+        );
+        repeat(session, body, status, |s, last| {
+            let Some(value) = items.next() else {
+                return Ok(None);
+            };
+            trace_header(s, last)?;
+            assign_loop_item(s, name, value, false)?;
+            Ok(Some(last))
+        })
+    };
+    if snapshot.is_some() {
+        drop(snapshot);
+        session.positional.release_shifted();
     }
-    let mut items = items.iter().map(String::as_str).chain(
-        literals
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|word| word.as_literal()),
-    );
-    repeat(session, body, status, |s, last| {
-        let Some(value) = items.next() else {
-            return Ok(None);
-        };
-        trace_header(s, last)?;
-        assign_loop_item(s, name, value, false)?;
-        Ok(Some(last))
-    })
+    flow
 }
 
 fn assign_loop_item(s: &mut Session, name: &str, value: &str, select: bool) -> Result<(), Flow> {
@@ -512,7 +541,7 @@ fn assign_loop_item(s: &mut Session, name: &str, value: &str, select: bool) -> R
         diagnostic!("{name}: {error}");
         return Err(
             if (error == crate::session::READONLY && s.posix && !s.interactive)
-                || s.errexit && s.tested_depth == 0
+                || s.exit_on_error() && s.tested_depth == 0
             {
                 Flow::Exit(1)
             } else {
@@ -608,12 +637,37 @@ fn borrowed_case(pattern: &CasePattern, value: &str, session: &Session) -> Optio
         CasePattern::Extended(source, matcher) => {
             matcher.matches(value, source, session.shopt.glob.extglob, session)
         }
-        CasePattern::Dynamic(word) => {
+        CasePattern::Dynamic(word, matcher) => {
             let pattern = word.stored_parameter(session)?;
-            // A stored string without pattern syntax means the same thing
-            // quoted and unquoted. Recheck the live binding on each visit.
-            if pattern.contains(['*', '?', '[', '\\', '(', '\0']) {
+            if pattern.as_bytes().contains(&0) {
                 return None;
+            }
+            if !word.quoted_parameter() {
+                if pattern.contains(['?', '[', '\\', '(']) {
+                    // Stable complex patterns belong to this arm even when many other arms run.
+                    if !session.shopt.nocasematch {
+                        return Some(matcher.matches_dynamic(
+                            value,
+                            pattern,
+                            session.shopt.glob.extglob,
+                            session,
+                        ));
+                    }
+                    return Some(crate::pattern::extended::session_match(
+                        value,
+                        pattern,
+                        session.shopt.glob.extglob,
+                        session,
+                    ));
+                }
+                if pattern.contains('*') {
+                    let matcher = crate::pattern::Matcher::new(pattern);
+                    return Some(if session.shopt.nocasematch {
+                        matcher.insensitive(value, false, session)
+                    } else {
+                        matcher.matches_session(value, session)
+                    });
+                }
             }
             if session.shopt.nocasematch {
                 crate::pattern::folded_prefix(value, pattern, session.character_locale())
@@ -645,6 +699,7 @@ fn run_case(
     if session.xtrace {
         execute::trace_line(session, status, |line| line.push_str(header.text()));
     }
+    let mut last = status;
     let mut remaining = arms;
     let mut first_pattern = 0;
     let mut fall_through = false;
@@ -675,13 +730,12 @@ fn run_case(
             return Flow::Continue(0);
         }
     } else {
-        match expand_case(session, word.into_owned(), status, false) {
+        match expand_case(session, word.into_owned(), &mut last, false) {
             Ok(value) => value,
             Err(flow) => return flow,
         }
     };
     let mut result = 0;
-    let mut last = status;
     for (patterns, body, end) in remaining {
         let patterns = &patterns[std::mem::take(&mut first_pattern)..];
         let mut matched = fall_through;
@@ -690,10 +744,10 @@ fn run_case(
                 matched = if let Some(hit) = borrowed_case(pattern, &value, session) {
                     hit
                 } else {
-                    let CasePattern::Dynamic(word) = pattern else {
+                    let CasePattern::Dynamic(word, _) = pattern else {
                         unreachable!()
                     };
-                    match expand_case(session, word.clone(), last, true) {
+                    match expand_case(session, word.clone(), &mut last, true) {
                         Ok(glob) => crate::pattern::extended::session_match(
                             &value,
                             &glob,
@@ -868,17 +922,26 @@ fn posix_function_error(name: &str) -> Option<&'static str> {
 
 pub(crate) fn expand_case(
     session: &mut Session,
-    word: crate::word::Word,
-    status: u8,
+    mut word: crate::word::Word,
+    status: &mut u8,
     pattern: bool,
 ) -> Result<String, Flow> {
     let captured = std::cell::Cell::new(None);
-    let mut env = crate::expansion::Expansion::new(session, status, &captured);
+    let mut env = crate::expansion::Expansion::new(session, *status, &captured);
     let result = if pattern {
-        env.pattern(word)
+        let first_field = !env.session.ifs().is_empty();
+        word.resolve_parts(&mut env, false, !first_field).map(|()| {
+            word.case_pattern(
+                &|name| env.lookup(name),
+                env.session.positional.as_slice(),
+                env.session.shopt.glob.extglob,
+                first_field,
+            )
+        })
     } else {
         env.scalar(word)
     };
+    *status = env.status();
     result.map_err(|e| {
         e.report("");
         e.flow(session)
@@ -894,11 +957,15 @@ struct LoopProgram {
 impl LoopProgram {
     fn run(&mut self, session: &mut Session, statements: &[Statement], status: u8) -> Flow {
         if self.visits == 2 {
-            // Shell lookup stays live. Only immutable argument strings are reused.
-            self.commands = statements
-                .iter()
-                .map(|stmt| execute::PreparedCommand::literal_builtin(stmt, session))
-                .collect();
+            for (index, stmt) in statements.iter().enumerate() {
+                if let Some(command) = execute::PreparedCommand::literal_builtin(stmt, session) {
+                    if self.commands.is_empty() {
+                        self.commands.reserve_exact(statements.len());
+                    }
+                    self.commands.resize_with(index, || None);
+                    self.commands.push(Some(command));
+                }
+            }
         }
         self.visits = self.visits.saturating_add(1);
         run_statements(
@@ -1024,12 +1091,21 @@ pub(crate) fn call_with_bindings(
         session
             .debug_base
             .get_or_init(|| session.positional.as_slice().to_vec());
-        session.debug_args.push(arguments.as_slice().to_vec());
     } else if session.shopt.compat <= 44 {
         session.debug_base.get_or_init(Vec::new);
     }
     let outer_set_args = std::mem::take(&mut session.source_set_args);
-    let old = std::mem::replace(&mut session.positional, arguments);
+    let old = std::mem::replace(
+        &mut session.positional,
+        crate::session::Positional::Owned(arguments),
+    );
+    if tracked {
+        session
+            .debug_args
+            .push(crate::session::DebugArguments::Positional(
+                session.positional.snapshot(),
+            ));
+    }
     let hidden = session
         .traps
         .enter_function(session.errtrace, session.functrace || traced);

@@ -108,7 +108,7 @@ pub(crate) fn current_substitution(
         session.remember_literal_argument(&words);
         if code != 0
             && session.shopt.inherit_errexit
-            && session.errexit
+            && session.exit_on_error()
             && session.tested_depth == 0
         {
             return Err(crate::expansion::Error::control(Flow::Exit(code)));
@@ -160,17 +160,25 @@ pub fn capture_substitution(
     body: &[parser::Statement],
     last: u8,
 ) -> Result<(String, u8), &'static str> {
+    capture_input(session, body, last, None)
+}
+
+pub(crate) fn capture_input(
+    session: &mut Session,
+    body: &[parser::Statement],
+    last: u8,
+    script: Option<(&str, usize)>,
+) -> Result<(String, u8), &'static str> {
     #[cfg(target_os = "linux")]
     let mut child_input = None;
     let single = sole_command(body);
     let input = single.and_then(input_only);
     // A literal read of an ordinary file has no substitutions to isolate.
     // Keep streams, virtual files, error reporting and trap execution in the child.
-    if !session.traps.observes_commands()
-        && !session.xtrace
-        && let Some(path) =
-            input.and_then(|word| stored_path(word, session, session.posix && !session.interactive))
-        && let Ok(before) = std::fs::metadata(path)
+    let metadata = input
+        .and_then(|word| stored_path(word, session, session.posix && !session.interactive))
+        .map(|path| (path, std::fs::metadata(path)));
+    if let Some((path, Ok(ref before))) = metadata
         && before.is_file()
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -205,10 +213,21 @@ pub fn capture_substitution(
             return captured_output(output, 0);
         }
     }
-    if let Some(result) = capture_simple(session, body, single, last) {
+    if let Some((path, Err(e))) = metadata
+        && matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        )
+    {
+        diagnostic!("{path}: {}", crate::builtins::os_message(&e));
+        return captured_output(Vec::new(), 1);
+    }
+    if script.is_none()
+        && let Some(result) = capture_simple(session, body, single, last)
+    {
         return result;
     }
-    session.jobs.refresh_snapshot();
+    session.jobs.poll_changes(&mut session.traps);
     let (read, write) = std::io::pipe().map_err(|_| "cannot open command substitution pipe")?;
     let pid = session
         .fork_shell()
@@ -229,8 +248,9 @@ pub fn capture_substitution(
         // fork already isolated the complete session, including shell variables.
         session.enter_subshell();
         session.substitution_shell = true;
+        session.jobs.quiet = true;
         session.trace_depth += 1;
-        crate::execute::coprocess::after_fork(session);
+        session.verbose = false;
         session.jobs.forked(true);
         session.interactive = false;
         session.command_string = false;
@@ -267,27 +287,64 @@ pub fn capture_substitution(
             }
             unsafe { libc::_exit(i32::from(code.is_err())) }
         }
-        let code = crate::eval::borrowed_program(session, body, last, true).child_status();
+        let flow = match script {
+            Some((source, line)) => crate::input::backquote_text(session, source, last, line),
+            None => crate::eval::borrowed_program(session, body, last, true),
+        };
+        let code = flow.child_status();
         crate::subshell::exit_child(session, code)
     }
     // A writer can fill the pipe before it exits. Drain first, then reap even
     // when reading fails. The parent must drop its own writer to observe EOF.
     drop(write);
-    read_output(read, pid)
+    read_output(read, pid, session, true)
 }
 
 pub(super) fn read_output(
     mut read: impl Read + std::os::fd::AsRawFd,
     pid: libc::pid_t,
+    session: &mut Session,
+    substitution_process: bool,
 ) -> Result<(String, u8), &'static str> {
     let mut output = Vec::new();
     let result = if crate::editor::preview::can_wait() {
         crate::editor::preview::read_capture(&mut read, &mut output)
+    } else if session.has_pending_children() {
+        (|| {
+            let mut buffer = [0; 8192];
+            while session.has_pending_children() {
+                match session.wait_for_input(read.as_raw_fd(), None, false) {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    result => {
+                        result?;
+                    }
+                }
+                match read.read(&mut buffer) {
+                    Ok(0) => return Ok(()),
+                    Ok(n) => output.extend_from_slice(&buffer[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            read.read_to_end(&mut output).map(|_| ())
+        })()
     } else {
         read.read_to_end(&mut output).map(|_| ())
     };
     drop(read);
-    let code = crate::execute::wait(pid).map_err(|_| "cannot wait for command substitution")?;
+    let (code, signal) = crate::execute::wait_with_session(pid, session, false)
+        .map_err(|_| "cannot wait for command substitution")?;
+    if session.interactive
+        && !session.jobs.controlling()
+        && crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        session.jobs.foreground_interrupted = true;
+    }
+    if substitution_process && signal == Some(libc::SIGINT) && !session.posix {
+        // A substitution killed by SIGINT interrupts its caller too. An
+        // ordinary exit 130 has the same numeric status but leaves it running.
+        unsafe { libc::raise(libc::SIGINT) };
+    }
     result.map_err(|_| "cannot read command substitution")?;
     captured_output(output, code)
 }
@@ -404,7 +461,10 @@ fn wrapped_capture(
     for argument in arguments {
         env.append_fields(argument.clone(), &mut fields).ok()?;
     }
-    let outer = std::mem::replace(&mut session.positional, fields.into_iter());
+    let outer = std::mem::replace(
+        &mut session.positional,
+        crate::session::Positional::Owned(fields.into_iter()),
+    );
     let result = capture_simple(session, definition.body.statements(), Some(cmd), last);
     session.positional = outer;
     result
@@ -492,7 +552,7 @@ fn inert_parameter(name: &str, session: &Session) -> bool {
         || (!name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()))
         || (parser::is_identifier(name)
             // Eliding the whole substitution also removes a command frame.
-            && !crate::execute::process_parameter(name)
+            && !Session::capture_observes_variable(name)
             && !matches!(
                 name,
                 "BASH_SUBSHELL"
@@ -794,7 +854,7 @@ fn capture_simple(
             // SHELLOPTS lets even a literal external command observe those changes.
             _ if body.len() == 1
                 && crate::execute::can_capture_external(program)
-                && !((session.errexit || session.jobs.controlling())
+                && !((session.verbose || session.errexit || session.jobs.controlling())
                     && session.is_exported("SHELLOPTS")) =>
             {
                 true
@@ -824,21 +884,8 @@ fn capture_simple(
                     && r.target == parser::Target::Write
                     && r.word.as_literal() == Some("/dev/null")
             }
-            [r] if external && r.variable.is_none() => match (r.fd, r.target) {
-                (2, parser::Target::Write) => r.word.as_literal() == Some("/dev/null"),
-                (0, parser::Target::HereString) => {
-                    can_elide_child(session)
-                        && safe_capture_word(&r.word, session, external, plain_line, &capture_line)
-                }
-                (0, parser::Target::HereDoc { expand }) if can_elide_child(session) => {
-                    let text = r.word.as_literal()?;
-                    !expand
-                        || parser::expansion_string(text).is_ok_and(|word| {
-                            safe_capture_word(&word, session, external, plain_line, &capture_line)
-                        })
-                }
-                _ => false,
-            },
+            // A redirected external command has a substitution shell as its
+            // observable parent, including for here-input and /dev/null.
             _ => false,
         };
         safe.then_some(())
@@ -949,8 +996,11 @@ fn input_only(cmd: &parser::SimpleCommand<parser::Word>) -> Option<&parser::Word
     let [redirect] = cmd.redirects.as_slice() else {
         return None;
     };
-    (redirect.fd == 0 && redirect.target == parser::Target::Read && cmd.words.is_empty())
-        .then_some(&redirect.word)
+    (redirect.variable.is_none()
+        && redirect.fd == 0
+        && redirect.target == parser::Target::Read
+        && cmd.words.is_empty())
+    .then_some(&redirect.word)
 }
 
 // Only the final command may write. Until it is validated, the prefix has no
@@ -1068,6 +1118,23 @@ fn foreground_output() -> bool {
     }
 }
 
+pub(crate) fn explicit_body(
+    session: &mut Session,
+    mut body: &[parser::Statement],
+    status: u8,
+) -> Flow {
+    while let [stmt] = body
+        && !stmt.negated
+        && stmt.condition == parser::Condition::Always
+        && let parser::Command::Subshell(inner) = &stmt.command
+        && !session.traps.observes_commands()
+    {
+        session.enter_subshell();
+        body = inner;
+    }
+    crate::eval::borrowed_program(session, body, status, true)
+}
+
 pub fn launch_group(
     session: &mut Session,
     body: Vec<parser::Statement>,
@@ -1079,7 +1146,11 @@ pub fn launch_group(
         return flow;
     }
     launch_list(session, background, parenthesized, |s| {
-        execute_program(s, body, status, true)
+        if parenthesized {
+            explicit_body(s, &body, status)
+        } else {
+            execute_program(s, body, status, true)
+        }
     })
 }
 
@@ -1091,9 +1162,7 @@ pub(crate) fn launch_borrowed(
     if let Some(flow) = foreground_builtin(session, body, status) {
         return flow;
     }
-    launch_list(session, false, true, |s| {
-        crate::eval::borrowed_program(s, body, status, true)
-    })
+    launch_list(session, false, true, |s| explicit_body(s, body, status))
 }
 
 pub(crate) fn launch_list(

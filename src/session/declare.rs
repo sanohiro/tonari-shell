@@ -490,6 +490,16 @@ fn assign_value(
     append: bool,
     global: bool,
 ) -> Result<(), crate::expansion::Error> {
+    if var.dynamic
+        && !append
+        && var.elements.is_none()
+        && subscript.is_none()
+        && Session::listed_dynamic_text(name)
+    {
+        session.assign_special_scalar(name, text);
+        *var.scalar_mut() = Some(text.into());
+        return Ok(());
+    }
     let assoc_key = if var.associative().is_some() {
         Some(match subscript {
             Some(expr) => session.subscript_key(expr)?,
@@ -526,7 +536,19 @@ fn assign_value(
             .and_then(|a| a.get(&index))
             .or(var.value.as_deref())
     };
-    let text = if var.integer {
+    let text = if var.integer
+        && (var.elements.is_some() || subscript.is_some())
+        && (Session::plain_decimal(text).is_none()
+            || append && old.is_some_and(|s| Session::plain_decimal(s).is_none()))
+    {
+        let lhs = append.then(|| old.unwrap_or("0").to_owned());
+        if var.elements.is_none() {
+            var.make_array();
+        }
+        session
+            .array_integer(name, var, global, lhs.as_deref(), text)
+            .map_err(|e| crate::expansion::Error::discard(e).in_expression(text))?
+    } else if var.integer {
         session
             .integer_value(old, text, append)
             .map_err(|error| crate::expansion::Error::discard(error).in_expression(text))?
@@ -560,7 +582,7 @@ fn assign_value(
         var.array_assigned = true;
     } else {
         if var.dynamic {
-            session.set_dynamic(name, &text);
+            session.assign_special_scalar(name, &text);
         }
         *var.scalar_mut() = Some(text);
     }
@@ -647,7 +669,15 @@ impl Session {
             let (base_scope, creates_local) = scope_for(self, base);
             let mut remove_reference = None;
             let resolved;
-            let name = if !creates_local
+            let explicit_ref_element = !attribute
+                && value.is_some()
+                && base != name
+                && flags.nameref.is_none()
+                && self
+                    .scoped_variable(base, flags.global)
+                    .is_some_and(|v| v.nameref);
+            let name = if !explicit_ref_element
+                && !creates_local
                 && (flags.nameref.is_none()
                     || flags.nameref == Some(false)
                         && (flags.global || base_scope.is_none())
@@ -792,9 +822,24 @@ impl Session {
                 continue;
             }
             let new_global = !fresh_local && !var.declared && !self.variables.contains_key(name);
+            if var.revive_dynamic {
+                let converts =
+                    flags.array || flags.associative || target.is_some() || array.is_some();
+                if converts && name == "DIRSTACK" && !flags.associative {
+                    var.revive_dynamic = false;
+                    var.dynamic = true;
+                    var.elements = Some(Rc::new(super::array::Elements::Dense(Vec::new())));
+                } else if converts {
+                    var.revive_dynamic = false;
+                    *var.scalar_mut() = self.inherited_value(name);
+                } else if value.is_some() {
+                    var.revive_dynamic = false;
+                    var.dynamic = true;
+                }
+            }
             var.mark_declared();
             if fresh_local {
-                var.dynamic = false;
+                var.dynamic &= flags.inherit || self.shopt.localvar_inherit;
                 var.nameref = false;
                 if var.origin != super::BindingOrigin::CommandPrefix
                     && !flags.inherit
@@ -815,6 +860,11 @@ impl Session {
                 } else if fresh_local {
                     var.origin = super::BindingOrigin::Ordinary;
                 }
+            }
+            if explicit_ref_element && var.nameref {
+                diagnostic!("warning: {name}: removing nameref attribute");
+                var.nameref = false;
+                *var.scalar_mut() = None;
             }
             let making_array = flags.array || flags.associative || array.is_some();
             if making_array
@@ -889,7 +939,19 @@ impl Session {
                     Some(original) => original,
                     None => self.variables.remove(name),
                 };
+                let locale = Self::time_locale_variable(name).then(|| {
+                    bindings
+                        .time_locale
+                        .clone()
+                        .unwrap_or_else(|| Rc::from(self.time_locale().as_ref()))
+                });
                 let scope = &mut self.locals[scope_index.unwrap()];
+                if name == "BASH_XTRACEFD" {
+                    scope.trace_fd = self.trace_fd;
+                }
+                if scope.time_locale.is_none() {
+                    scope.time_locale = locale;
+                }
                 if name == "IFS" {
                     scope.prefix_ifs = bindings
                         .prefix_ifs
@@ -995,21 +1057,6 @@ impl Session {
                     .locals
                     .iter()
                     .any(|scope| scope.variables.contains_key(name));
-            if name == "BASH_ARGV0"
-                && !self.argv0_unset
-                && value.is_some()
-                && (flags.global
-                    || !self
-                        .locals
-                        .iter()
-                        .any(|scope| scope.variables.contains_key(name)))
-                && let Some(text) = var.value.as_deref()
-            {
-                self.arg0 = text.to_owned();
-            }
-            if visible && name == "BASH_XTRACEFD" && value.is_some() {
-                self.apply_variable_effects(name, var.value.as_deref().unwrap_or(""));
-            }
             if visible
                 && value.is_some()
                 && matches!(name, "HISTSIZE" | "HISTFILESIZE")
@@ -1231,7 +1278,11 @@ impl Session {
             None => Cow::Owned(Variable {
                 declared: true,
                 readonly: Self::builtin_readonly(name),
-                dynamic: super::dynamic::is_dynamic(name) || live_table || live_dirs,
+                dynamic: super::dynamic::is_dynamic(name)
+                    || Self::listed_dynamic_text(name)
+                    || self.protected_array(name)
+                    || live_table
+                    || live_dirs,
                 integer: super::dynamic::integer_attribute(name)
                     || matches!(name, "PPID" | "EUID" | "UID" | "BASHPID" | "HISTCMD"),
                 ..Variable::default()
@@ -1262,7 +1313,7 @@ impl Session {
             var.elements = Some(Rc::new(super::array::Elements::Associative(
                 self.table_snapshot(name),
             )));
-        } else if array && (entry.is_none() || live_dirs) {
+        } else if array && (entry.is_none() || var.dynamic) {
             let values = if listing.is_some() && self.empty_array_listing(name) {
                 Vec::new()
             } else {

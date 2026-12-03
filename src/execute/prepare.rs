@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(crate) struct PreparedCommand {
     pub(super) missing_hook: bool,
+    pub(super) enclosing_redirect_depth: bool,
     pub(super) deferred_redirects: Vec<Redirect<Word>>,
     pub(super) resolved: Option<PathBuf>,
     // Count from the end so removing command/builtin prefixes preserves identity.
@@ -19,6 +20,7 @@ pub(crate) struct PreparedCommand {
     pub(super) read_redirect_word: bool,
     pub(super) literal_has_keywords: bool,
     pub(super) literal_has_braces: bool,
+    refresh_from: usize,
 }
 impl PreparedCommand {
     pub(crate) fn literal_builtin(
@@ -48,9 +50,17 @@ impl PreparedCommand {
         }
         let mut words = Vec::with_capacity(cmd.words.len());
         let mut literal_has_braces = false;
+        let mut refresh_from = 0;
+        let simple_output = matches!(name, "printf" | "echo" | ":") && cmd.redirects.is_empty();
         for word in &cmd.words {
             if let Some(text) = word.as_literal() {
                 words.push(text.to_owned());
+            } else if simple_output && word.stored_quoted_parameter(session).is_some() {
+                // Read these together just before each invocation, including the first.
+                if refresh_from == 0 {
+                    refresh_from = words.len();
+                }
+                words.push(String::new());
             } else if session.shopt.braceexpand
                 && statement.location.text().len() <= 1024
                 && let Word::Expanded(parts) = word
@@ -63,6 +73,10 @@ impl PreparedCommand {
             } else {
                 return None;
             }
+        }
+        // A brace product can change the argv index of subsequent words.
+        if refresh_from != 0 && literal_has_braces {
+            return None;
         }
         let redirects = if cmd.redirects.is_empty() {
             Vec::new()
@@ -89,13 +103,19 @@ impl PreparedCommand {
             read_redirect_word: expands_read_redirect(&cmd.redirects),
             literal_has_keywords: !cmd.keyword_args.is_empty(),
             literal_has_braces,
+            refresh_from,
             words,
             redirects,
             ..Self::default()
         }))
     }
 
-    pub(crate) fn run_literal(&mut self, session: &mut Session, status: u8) -> Option<Flow> {
+    pub(crate) fn run_literal(
+        &mut self,
+        statement: &crate::parser::Statement,
+        session: &mut Session,
+        status: u8,
+    ) -> Option<Flow> {
         if session.pending_path.is_some()
             || self.literal_has_braces && !session.shopt.braceexpand
             || session.keyword && self.literal_has_keywords
@@ -107,6 +127,26 @@ impl PreparedCommand {
         }
         if session.noclobber && self.redirects.iter().any(|r| r.target == Target::Write) {
             return None;
+        }
+        if self.refresh_from != 0 {
+            let name = &self.words[0];
+            if session.functions.contains_key(name) || session.disabled_builtins.contains(name) {
+                return None;
+            }
+            let raw = &statement.single_stage()?.words[self.refresh_from..];
+            // Validate the tail before copying the first value. A late missing
+            // parameter must run normal expansion, which will build its own argv.
+            if raw[1..]
+                .iter()
+                .any(|w| w.as_literal().is_none() && w.stored_quoted_parameter(session).is_none())
+            {
+                return None;
+            }
+            for (word, slot) in raw.iter().zip(&mut self.words[self.refresh_from..]) {
+                if word.as_literal().is_none() {
+                    word.stored_quoted_parameter(session)?.clone_into(slot);
+                }
+            }
         }
         let selected = builtin(self, status, session);
         if selected.is_none() && self.words[0].starts_with('/') && self.redirects.is_empty() {
@@ -128,14 +168,7 @@ impl PreparedCommand {
         if matches!(selected, Builtin::Set) {
             // set -- consumes its argv. Keep the loop template immutable and
             // reuse the storage of the live positional arguments on replacement.
-            let args = &self.words[2..];
-            if session.positional.len() == args.len() {
-                session.positional.as_mut_slice().clone_from_slice(args);
-            } else {
-                let mut values = std::mem::take(&mut session.positional).collect();
-                args.clone_into(&mut values);
-                session.positional = values.into_iter();
-            }
+            session.positional.replace_literals(&self.words[2..]);
             session.source_set_args = true;
             session.remember_literal_argument(&self.words);
             return Some(Flow::Continue(0));
@@ -252,6 +285,7 @@ pub(super) fn borrowed_arguments(
 pub(super) enum CommandContext {
     Shell,
     BackgroundJobSpec,
+    ForegroundStage,
     Child,
     Pipeline,
 }
@@ -435,7 +469,7 @@ pub(super) fn prepare_expanded(
     // Each assignment sees its predecessors, while command arguments saw the
     // outer environment. Standalone assignments persist even on redirect failure.
     let mut prefix_arrays = crate::session::array::PrefixArrays::default();
-    let mut prefix_ifs = crate::expansion::PrefixIfs::default();
+    let mut prefix_ifs = crate::expansion::PrefixSettings::default();
     let typed_assignment = words.is_empty()
         || session.posix
             && words
@@ -509,6 +543,24 @@ pub(super) fn prepare_expanded(
                     continue;
                 }
                 let associative = exp.session.is_associative(&key);
+                if standalone && associative && append {
+                    let target = target.into_owned();
+                    // A direct associative append exposes each completed entry to the
+                    // following key and value expansions.
+                    let error =
+                        exp.with_staged_bindings(&mut prefix_arrays, &mut prefix_ifs, |view| {
+                            view.session.begin_assoc_append(&target);
+                            view.associative_items(parts, false, |env, key, value, concat| {
+                                env.session
+                                    .append_assoc_item(&target, key, value, concat)
+                                    .map_err(crate::expansion::Error::discard_line)
+                            })
+                        })?;
+                    if let Some(error) = error {
+                        return Err(crate::expansion::Error::discard(error));
+                    }
+                    continue;
+                }
                 let items =
                     exp.with_staged_bindings(&mut prefix_arrays, &mut prefix_ifs, |view| {
                         view.array_items(parts, associative, false)
@@ -662,7 +714,10 @@ pub(super) fn prepare_expanded(
                     Some(i) => exp.session.element(base, i),
                     None => exp.lookup(&key),
                 };
-                let value = if (typed_assignment || append) && exp.session.integer(base) {
+                let value = if (typed_assignment || append)
+                    && exp.session.integer(base)
+                    && (append || index.is_some() || !exp.session.live_text_setter(base))
+                {
                     let previous = append.then(|| old(&exp).unwrap_or_default());
                     exp.with_staged_bindings(&mut prefix_arrays, &mut prefix_ifs, |view| {
                         let initial = match previous {
@@ -724,7 +779,9 @@ pub(super) fn prepare_expanded(
         read_redirect_word: session.prefix_ifs.is_some() && expands_read_redirect(&raw.redirects),
         literal_has_keywords: false,
         literal_has_braces: false,
+        refresh_from: 0,
         deferred_redirects: Vec::new(),
+        enclosing_redirect_depth: false,
         resolved: None,
         compound: raw.compound,
         search: lookup::Search::Normal,
@@ -771,7 +828,19 @@ pub(super) fn prepare_expanded(
         cmd.search = lookup::Search::JobSpec;
         return Ok(cmd);
     }
-    expand_prepared_redirects(
+    // Command words expand at the enclosing level. Redirect operands already
+    // belong to the stage for a builtin/function; external redirects retain
+    // the enclosing level even if a later open defers the whole list.
+    let stage_redirects = context == CommandContext::ForegroundStage
+        && !cmd.words.is_empty()
+        && raw
+            .redirects
+            .iter()
+            .any(|r| redirection_observable(r, session));
+    let builtin_stage = stage_redirects && builtin(&cmd, last_status, session).is_some();
+    cmd.enclosing_redirect_depth = stage_redirects && !builtin_stage;
+    session.subshell_depth += u32::from(builtin_stage);
+    let setup = expand_prepared_redirects(
         &mut cmd,
         raw.redirects,
         session,
@@ -779,7 +848,9 @@ pub(super) fn prepare_expanded(
         captured,
         assignment_only,
         standalone,
-    )?;
+    );
+    session.subshell_depth -= u32::from(builtin_stage);
+    setup?;
     if assignment_only {
         cmd.assignments.clear();
     }

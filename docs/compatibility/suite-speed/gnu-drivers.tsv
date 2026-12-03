@@ -1,0 +1,87 @@
+driver	before verdict	after verdict	previous exit	candidate exit	control exit	previous failed diff invocations	candidate failed diff invocations	Tonari timeout	Bash timeout	previous review point	candidate first difference
+run-alias	different	different	1	1	0	1	1	0	0	Invalid syntax and command diagnostics. Alias tables and -p are checked separately for each Bash release.	< tonari: qfoo: command not found
+run-appendop	different	different	1	1	0	1	1	0	0	Assignment and append diagnostics. Check the stored element after each operation.	< tonari: x: readonly variable
+run-arith	different	different	1	1	0	1	1	0	0	Invalid or empty arithmetic operands, quote interpretation and recovery. Check assignment and subscript evaluation order separately.	< tonari: 1 ? 20 : x+=2: attempted assignment to non-variable
+run-arith-for	different	different	1	1	0	1	1	0	0	Syntax diagnostics and printed function bodies containing arithmetic loops. Trace and execution are tested directly.	< {
+run-array	different	different	1	1	0	1	1	0	0	Special-variable array snapshots, element values and declaration rendering. The focused cases check empty elements and index effects.	< ./array.tests: line 34: unexpected token in array assignment
+run-array2	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-assoc	different	different	1	1	0	1	1	0	0	Associative entry order, explicit quoting, declarations and builtin receivers. Test key identity, removed entries, stored values and failure effects separately.	< tonari: missing associative array subscript
+run-attr	different	different	1	1	0	1	1	0	0	Declaration and readonly diagnostics. Check attribute persistence, local scope and partial initializers.	< tonari: readonly: a: readonly variable
+run-braces	different	different	1	1	0	1	1	0	0	A backslash reached by a character range is data and is retained during expansion.	< tonari: unterminated command substitution
+run-builtins	control inconclusive	control inconclusive	1	1	1	1	1	0	0	Builtin configuration, disabled commands, error wording and platform utilities. Loadable C builtins are outside the runtime ABI.	< tonari: enable: unsupported option -d
+run-case	different	different	1	1	0	1	1	0	0	Case syntax diagnostics. Pattern execution and xtrace also have direct controls.	< tonari: xx: readonly variable
+run-casemod	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-complete	different	different	1	1	0	1	1	0	0	Completion specification listing order and shell-provided defaults. PTY tests check the accepted command and its arguments.	< complete -f .
+run-comsub	different	different	1	1	0	1	1	0	0	An alias can supply a closing delimiter that does not appear in the input. See the documented POSIX parsing decision.	< tonari: hijkl: command not found
+run-comsub-eof	different	different	1	1	0	1	1	0	0	Here-document terminators and incomplete substitutions. Check that the complete delimiter line, including its position, is respected.	< tonari: warning: here-document ended at command substitution (wanted 'EOF')
+run-comsub-posix	different	different	1	1	0	1	1	0	0	Printed shell syntax and command substitutions in POSIX mode. Separate cases check field boundaries and status.	< ./comsub-posix1.sub: line 1: unfinished compound command
+run-comsub2	different	different	1	1	0	1	1	0	0	Diagnostics, option listing layout and substitution output. Source-line tests cover nested substitutions.	< tonari: p: command not found
+run-cond	control inconclusive	control inconclusive	1	1	1	1	1	0	0	Diagnostics for invalid grouped expressions. Separate witnesses test POSIX ERE brackets, captures and exit status.	< tonari: [[: X: integer expected
+run-coproc	different	different	1	1	0	1	1	0	0	Numeric pipe descriptors and diagnostics vary. Exchange real data through each end and wait for the named child.	< 64 65
+run-cprint	different	different	1	1	0	1	1	0	0	Canonical formatting of printed compound commands. Reusable definitions and syntax-only output have separate checks.	< {
+run-dbg-support	different	different	1	1	0	1	1	0	0	Debugger stack, source locations and diagnostics. Trace actual nested calls, returns and shell substitutions.	< tonari: caller: -z: invalid option
+run-dbg-support2	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-dirstack	different	different	0	0	0	1	1	0	0	Directory diagnostics. Check long physical paths and the directory reached by pushd, popd and cd.	< tonari: pushd: /tmp/xxx-notthere: No such file or directory
+run-dollars	different	different	1	1	0	1	1	0	0	Initial fields, empty values and IFS around positional expansions. See the documented quoting and splitting cases.	< 1
+run-dynvar	different	different	1	1	0	1	1	0	0	Diagnostics for dynamic or readonly variables. Verify dynamic values in their shell or subshell context.	< tonari: ((: LINENO / 0: division by 0
+run-errors	different	different	1	1	0	1	1	0	0	Exact diagnostic messages, locations and usage text. Independent tests check recovery, exit status and file effects.	< tonari: alias: -x: invalid option
+run-execscript	control inconclusive	control inconclusive	1	1	1	1	1	0	0	Platform binary/script diagnostics and shell identification. Direct checks cover binary files and directories as script operands.	< tonari: notthere: command not found
+run-exp-tests	different	different	1	1	0	1	1	0	0	Quoted empty fields and non-UTF-8 fixtures. UTF-8 source and explicit empty scalar fields have separate assertions.	< argv[1] = <>
+run-extglob	golden match	golden match	0	0	0	0	0	0	0	Option listing and extended patterns. Direct glob and conditional cases inspect actual matches.	""
+run-extglob2	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-extglob3	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-func	different	different	1	1	0	1	1	0	0	Printed function syntax, registered functions and function-name policy in POSIX mode. Check definition round trips and execution.	< {
+run-getopts	different	different	1	1	0	1	1	0	0	Option processing diagnostics. Check OPTARG, OPTIND, status and readonly destinations.	< tonari: getopts: usage: getopts optstring name [arg ...]
+run-glob-bracket	different	different	1	1	0	1	1	0	0	The driver requires the GNU loadable C ABI. Separate shell-level cases exercise pathname separators, brackets and GLOBIGNORE.	> --- $GLOBIGNORE vs fnmatch(3) ---
+run-glob-test	control inconclusive	control inconclusive	1	1	1	1	1	0	0	Locale and invalid-byte cases. Compare supported filenames and bytewise Linux ordering separately.	< argv[1] = <AαB>
+run-globstar	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-heredoc	different	different	1	1	0	1	1	0	0	Rendered compound syntax, quoted delimiters and data bytes. Tests assert the data read and the selected descriptor.	< tonari: warning: here-document reached end of input (wanted '')
+run-herestr	different	different	1	1	0	1	1	0	0	Printed functions containing here-strings. Compare the actual bytes delivered to the command separately.	< {
+run-histexpand	different	different	1	1	0	1	1	0	0	History expansion diagnostics. Test retained commands and which argument the event selects.	< tonari: history: !!:z: history expansion failed
+run-history	different	different	1	1	0	1	1	0	0	Forced interactive pipe output, history recall, replay and timestamps. Read and rewrite multiline records and exercise editor keys in a PTY.	< tonari: history: -x: invalid option
+run-ifs	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-ifs-posix	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-input-test	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-intl	control inconclusive	control inconclusive	1	1	1	1	1	0	0	GNU gettext configuration and non-UTF-8 fixtures. UTF-8 is the supported shell text encoding.	> 1
+run-invert	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-invocation	different	different	1	1	0	1	1	0	0	Program identity, usage, option diagnostics and startup settings. Exercise the installed and missing debugger hooks and no-execute input.	< tonari: cannot run a directory as a script
+run-iquote	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-jobs	different	different	1	1	0	1	1	0	0	Job identifiers, job notices and their ordering. Compare process groups, stopped status, current/previous selection, resume and exit.	< [1] 117
+run-lastpipe	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-mapfile	different	different	1	1	0	1	1	0	0	An invalid UTF-8 text fixture interrupts the combined driver. Direct tests check valid data, array destinations, offsets and callbacks.	< ./mapfile.tests: line 56: quoted bytes are not UTF-8
+run-more-exp	different	different	1	1	0	1	1	0	0	Expansion diagnostics. Compare parameter values and field counts independently.	< tonari: abc=def: command not found
+run-nameref	control inconclusive	control inconclusive	1	1	1	1	1	0	0	Invalid or circular targets, declaration rendering and recovery. Assertions check the retained binding, value and scope.	< tonari: foo: readonly variable
+run-new-exp	different	different	1	1	0	1	1	0	0	Quoted empty fields, rendered functions, prompt identity and nonprinting markers. Verify scalar and array declaration expansion independently.	< tonari: }: invalid arithmetic token
+run-nquote	different	different	1	1	0	1	1	0	0	Alternative printable spelling of quoted bytes. Separate cases check values and replayable output.	< tonari: quux: command not found
+run-nquote1	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-nquote2	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-nquote3	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-nquote4	different	different	1	1	0	1	1	0	0	Non-UTF-8 shell text. Binary data remains valid on file descriptors.	< ./nquote4.tests: line 21: quoted bytes are not UTF-8
+run-nquote5	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-parser	different	different	1	1	0	1	1	0	0	Syntax diagnostics and nested shell delimiters. Separate cases check recovery and command-substitution boundaries.	"< tonari: line 1: expected a command separator near "
+run-posix2	different	different	1	1	0	1	1	0	0	POSIX-mode diagnostics. Each numbered manual rule has a dedicated input.	"< ./posix2.tests: line 199: expected a command separator near "
+run-posixexp	different	different	1	1	0	1	1	0	0	Field preservation in positional-parameter alternatives. Separate assertions check each argument and its boundaries.	< tonari: ${'x1'%'t'}: bad substitution
+run-posixexp2	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-posixpat	different	different	1	1	0	1	1	0	0	Non-UTF-8 input interrupts this driver. Run its later collating-element, equivalence and character-class cases separately.	> ok 1
+run-posixpipe	different	different	1	1	0	1	1	0	0	Formatting of functions containing POSIX pipelines. Jobs and pipeline status have independent controls.	< {
+run-precedence	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-printf	different	different	1	1	0	1	1	0	0	Formatting diagnostics, wide output and out-of-range fields. Separate checks compare generated values, -v destinations and side effects.	< tonari: printf: format required
+run-procsub	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-quote	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-quotearray	control inconclusive	control inconclusive	1	1	1	1	1	0	0	Quote preservation and single evaluation of associative subscripts. Compare key contents and side effects through language and builtin entry points.	< tonari: ((: 'assoc['x],b[$(echo uname >&2)']++': invalid arithmetic token
+run-read	control inconclusive	control inconclusive	1	1	1	1	1	0	0	Preserve escaped trailing whitespace and valid UTF-8 strings. Verify destination arrays and whether failed validation consumed any input.	< -a  b -
+run-redir	different	different	1	1	0	1	1	0	0	Printed redirections, diagnostics and descriptor allocation. Verify data destination, file contents and failure before truncation.	< tonari: /tmp/redir-test: cannot overwrite existing file
+run-rhs-exp	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-rsh	different	different	1	1	0	1	1	0	0	Restricted-shell isolation is outside the project scope.	< tonari: set: -r: invalid option
+run-set-e	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-set-x	control inconclusive	control inconclusive	1	1	1	1	1	0	0	Alternative quoted representations in trace text. Check traced arithmetic, loop headers, case subjects and command locations.	> ./set-x1.sub: line 18: BASH_XTRACEFD: 4: invalid value for trace file descriptor
+run-shopt	different	different	1	1	0	1	1	0	0	Listing order, option settings and excluded GNU facilities. Individual probes change and restore observable settings.	< tonari: shopt: -z: invalid option
+run-strip	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-test	control inconclusive	control inconclusive	1	1	1	1	1	0	0	Test syntax diagnostics and invalid descriptor handling. Check all 41 conditional operators and Bash-mode versus sh-mode descriptor status.	< 1
+run-tilde	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-tilde2	golden match	golden match	0	0	0	0	0	0	0	Full golden transcript matched.	""
+run-trap	different	different	1	1	0	1	1	0	0	Trace prefix and diagnostics. Check actual trap context, nested helper calls and child exit status.	< [1] 124
+run-type	different	different	1	1	0	1	1	0	0	Hashed path listing order, function representations and lookup precedence. Check the command which actually runs.	< tonari: type: unsupported option -r
+run-varenv	different	different	1	1	0	1	1	0	0	A local with export removed hides an exported global. Compare the environment received by a child process and restoration on return.	< tonari: declare: unique: cannot convert indexed to associative array
+run-vredir	control inconclusive	control inconclusive	1	1	1	1	1	0	0	Descriptor numbers, printed syntax and readonly destinations. Assert descriptor functionality and file contents.	< 11
+run-exportfunc	separate	separate								The upstream runner separates import-function security probes from the ordinary driver audit.	""

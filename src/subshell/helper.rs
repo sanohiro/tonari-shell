@@ -200,7 +200,10 @@ pub(super) fn capture(
     for arg in arguments {
         env.append_fields(arg.clone(), &mut args).ok()?;
     }
-    let outer = std::mem::replace(&mut session.positional, args.into_iter());
+    let outer = std::mem::replace(
+        &mut session.positional,
+        crate::session::Positional::Owned(args.into_iter()),
+    );
     let result = (|| {
         let mut locals = Vec::with_capacity(declarations.len());
         for statement in declarations {

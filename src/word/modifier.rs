@@ -68,13 +68,7 @@ impl Values {
     }
     pub(super) fn map(self, quoted: bool, mut f: impl FnMut(String) -> String) -> Part {
         match self {
-            Self::Scalar(s) => {
-                if quoted {
-                    Part::Text(f(s))
-                } else {
-                    Part::Unquoted(f(s))
-                }
-            }
+            Self::Scalar(s) => scalar_part(f(s), quoted),
             Self::Elements(elements, at) => Part::Elements {
                 values: elements.into_iter().map(f).collect(),
                 at,
@@ -567,8 +561,7 @@ impl Modification {
             Self::Slice { offset, length } => {
                 if let Some(subject) = element_subject {
                     let start = as_number(offset, env)?;
-                    let len = length.as_mut().map(|w| as_number(w, env)).transpose()?;
-                    return Ok(scalar(substring(&subject, start, len)?.to_owned()));
+                    return scalar_slice(&subject, start, length, env, None, quoted);
                 }
                 // A constant or stored decimal variable cannot modify the subject.
                 // Its cached character count also establishes a byte offset for ASCII.
@@ -627,25 +620,53 @@ impl Modification {
                         return Err(env.missing(name, "unbound variable"));
                     }
                     let start = as_number(offset, env)?;
-                    let len = length.as_mut().map(|w| as_number(w, env)).transpose()?;
-                    return Ok(scalar(
-                        substring(before.as_deref().unwrap_or(""), start, len)?.to_owned(),
-                    ));
+                    return scalar_slice(
+                        before.as_deref().unwrap_or(""),
+                        start,
+                        length,
+                        env,
+                        None,
+                        quoted,
+                    );
+                }
+                if let Some((base, at, false)) = array_elements_name(name) {
+                    let target = env.session.reference_name(base)?;
+                    if env.shadows(base) || !env.session.array_parameter(&target) {
+                        let text = env.lookup(base);
+                        if let Some(text) = text {
+                            let start = as_number(offset, env)?;
+                            return scalar_slice(&text, start, length, env, Some(at), quoted);
+                        }
+                    }
                 }
                 let start = as_number(offset, env)?;
-                let len = length.as_mut().map(|w| as_number(w, env)).transpose()?;
-                if let Some((base, _, false)) = array_elements_name(name) {
-                    if let Some(text) = env.borrowed_scalar(base) {
-                        return Ok(scalar(substring(text, start, len)?.to_owned()));
-                    }
-                    let target = env.session.reference_name(base)?;
-                    if !env.session.array_parameter(&target)
-                        && let Some(text) = env.lookup(&target)
-                    {
-                        return Ok(scalar(substring(&text, start, len)?.to_owned()));
-                    }
-                }
                 if matches!(name, "@" | "*") || array_elements_name(name).is_some() {
+                    let at = array_elements_name(name).map_or(name == "@", |(_, at, _)| at);
+                    if length.is_some() {
+                        let max = if let Some((base, _, _)) = array_elements_name(name) {
+                            let target = env.session.reference_name(base)?;
+                            if env.session.is_associative(&target) {
+                                env.session.stored_array_len(&target).unwrap_or(0) as i64
+                            } else {
+                                env.session.last_index(&target).unwrap_or(-1)
+                            }
+                        } else {
+                            env.session.positional.len() as i64 + 1
+                        };
+                        let min = if matches!(name, "@" | "*") {
+                            -max
+                        } else {
+                            -max.saturating_add(1)
+                        };
+                        if start < min || start > max {
+                            return Ok(Part::Elements {
+                                values: Vec::new(),
+                                at,
+                                quoted,
+                            });
+                        }
+                    }
+                    let len = length.as_mut().map(|w| as_number(w, env)).transpose()?;
                     if len.is_some_and(|n| n < 0) {
                         return Err(Error::discard_line("negative array slice length"));
                     }
@@ -673,12 +694,12 @@ impl Modification {
                             } else {
                                 start.saturating_sub(1).max(0)
                             };
-                            let values = if offset < 0 {
+                            let values = if offset < -1 {
                                 Vec::new()
                             } else {
                                 values
                                     .into_iter()
-                                    .skip(offset as usize)
+                                    .skip(offset.max(0) as usize)
                                     .take(count)
                                     .collect()
                             };
@@ -726,6 +747,7 @@ impl Modification {
                     };
                     return Ok(Part::Elements { values, at, quoted });
                 }
+                let len = length.as_mut().map(|w| as_number(w, env)).transpose()?;
                 if let Some(text) = env.borrowed_scalar(name) {
                     return Ok(scalar(substring(text, start, len)?.to_owned()));
                 }
@@ -803,10 +825,40 @@ fn character_boundary(s: &str, n: i64) -> Option<usize> {
     }
 }
 
+fn scalar_slice(
+    text: &str,
+    offset: i64,
+    length: &mut Option<Word>,
+    env: &mut Expansion<'_>,
+    list: Option<bool>,
+    quoted: bool,
+) -> Result<Part, Error> {
+    let Some(start) = character_boundary(text, offset) else {
+        return Ok(if let Some(at) = list {
+            Part::Elements {
+                values: Vec::new(),
+                at,
+                quoted,
+            }
+        } else {
+            scalar_part(String::new(), quoted)
+        });
+    };
+    let len = length.as_mut().map(|w| as_number(w, env)).transpose()?;
+    Ok(scalar_part(
+        substring_from(text, start, len)?.to_owned(),
+        quoted,
+    ))
+}
+
 pub(crate) fn substring(v: &str, start: i64, len: Option<i64>) -> Result<&str, Error> {
     let Some(start) = character_boundary(v, start) else {
         return Ok("");
     };
+    substring_from(v, start, len)
+}
+
+fn substring_from(v: &str, start: usize, len: Option<i64>) -> Result<&str, Error> {
     let end = match len {
         None => v.len(),
         Some(n) if n < 0 => character_boundary(v, n)

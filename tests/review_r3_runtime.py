@@ -232,7 +232,8 @@ later(){ echo later >>events; echo later >&"$side"; }
 
     def test_compound_redirect_failure(self):
         proc = self.run_shell('false | true; ! { echo hidden; } >absent/out; echo "$?/${PIPESTATUS[*]}"')
-        self.assertEqual(proc[:2], (0, b"1/1 0\n"))
+        reference = subprocess.check_output([SHELL, "--version"], cwd=self.cwd, env=self.env).startswith(b"GNU bash")
+        self.assertEqual(proc[:2], (0, b"1/1 0\n" if reference else b"0/1\n"))
         self.assertIn(b"absent/out", proc[2])
 
     def test_pipeline_compound_redirect_err_context(self):

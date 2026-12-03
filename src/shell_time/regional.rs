@@ -5,11 +5,12 @@ use tonari_time_locales::{Field, Locale};
 pub(super) fn expand(
     locale: Locale,
     format: &str,
+    turkic: bool,
     tm: &libc::tm,
     single: &dyn Fn(&str) -> Option<String>,
 ) -> String {
     let mut result = String::with_capacity(format.len() + 24);
-    expand_into(&mut result, locale, format, tm, 0, single);
+    expand_into(&mut result, locale, format, turkic, tm, 0, single);
     result
 }
 
@@ -30,6 +31,7 @@ fn expand_into(
     out: &mut String,
     locale: Locale,
     format: &str,
+    turkic: bool,
     tm: &libc::tm,
     depth: u8,
     single: &dyn Fn(&str) -> Option<String>,
@@ -40,8 +42,11 @@ fn expand_into(
         let token = super::directive(after);
         let flags_len = token.flags.len();
         let prefix_len = flags_len + token.width.len();
-        let modifier = token.modifier;
         let spec = token.code;
+        let modifier = token.modifier.filter(|m| {
+            !matches!(spec, Some('R' | 'r' | 'T' | 'n' | 't' | 'p' | 'P' | '%'))
+                && !(*m == 'E' && spec == Some('u'))
+        });
         rest = token.rest;
         let directive = &after[..after.len() - rest.len()];
         if let Some(zone_code @ ('s' | 'z' | 'Z')) = spec {
@@ -54,7 +59,7 @@ fn expand_into(
         }
         let valid = match (modifier, spec) {
             (Some('E'), Some(c)) => "cCxXyY".contains(c),
-            (Some('O'), Some(c)) => "bBhdeHIklmMSuUVwWy".contains(c),
+            (Some('O'), Some(c)) => "bBhCdegGHIjklmMSuUVwWy".contains(c),
             (None, Some(c)) => "aAbBhCcDdeFgGHIjklmMnPprRsStTuUVwWxXyYzZ%".contains(c),
             _ => false,
         };
@@ -71,6 +76,23 @@ fn expand_into(
             {
                 continue;
             }
+            // An era template inherits the padding flag on its numeric year.
+            if modifier == Some('E')
+                && spec == Some('Y')
+                && let Some((_, _, template)) = era(locale, tm)
+                && let Some(flag) = token
+                    .flags
+                    .chars()
+                    .rev()
+                    .find(|c| matches!(c, '_' | '-' | '0'))
+                && template.contains("%Ey")
+            {
+                let template = template.replace("%Ey", &format!("%{flag}Ey"));
+                if let Some(value) = single(&template) {
+                    decorated(out, &value, 'Y', token.flags, token.width, turkic);
+                }
+                continue;
+            }
             let mut plain = String::from("%");
             plain.push_str(&directive[prefix_len..]);
             if let Some(value) = single(&plain) {
@@ -80,6 +102,7 @@ fn expand_into(
                     spec.unwrap(),
                     &after[..flags_len],
                     &after[flags_len..prefix_len],
+                    turkic,
                 );
             }
             continue;
@@ -112,7 +135,7 @@ fn expand_into(
                 }
             }
             (None, Some('p' | 'P')) => locale.get(Field::AmPm, usize::from(tm.tm_hour >= 12)),
-            (Some('O'), Some(c)) if "deHIklmMSuUVwWy".contains(c) => {
+            (Some('O'), Some(c)) if "CdegGHIjklmMSuUVwWy".contains(c) => {
                 numeric_value(tm, c).and_then(|value| locale.get(Field::AltDigits, value))
             }
             _ => None,
@@ -165,7 +188,7 @@ fn expand_into(
             _ => None,
         };
         if let Some(nested) = nested.filter(|_| depth < 8) {
-            expand_into(out, locale, nested, tm, depth + 1, single);
+            expand_into(out, locale, nested, turkic, tm, depth + 1, single);
             continue;
         }
         if modifier == Some('O')
@@ -179,7 +202,7 @@ fn expand_into(
         // no era or alternative digit for the requested value.
         let ordinary = match (modifier, spec) {
             (Some('E'), Some(c)) => "CYy".contains(c),
-            (Some('O'), Some(c)) => "deHIklmMSuUVwWy".contains(c),
+            (Some('O'), Some(c)) => "CdegGHIjklmMSuUVwWy".contains(c),
             _ => false,
         };
         if let Some(m) = modifier.filter(|_| !ordinary) {
@@ -217,11 +240,20 @@ fn short_number(out: &mut String, tm: &libc::tm, flag: u8, spec: char) -> bool {
 }
 
 // Text widths in strftime count bytes, including multibyte month names.
-fn decorated(out: &mut String, value: &str, spec: char, flags: &str, width: &str) {
-    let upper = flags.contains('^') || flags.contains('#') && "aAbBh".contains(spec);
+fn decorated(out: &mut String, value: &str, spec: char, flags: &str, width: &str, turkic: bool) {
+    let upper = spec != 'P' && flags.contains('^') || flags.contains('#') && "aAbBh".contains(spec);
     let lower = flags.contains('#') && spec == 'p';
     let changed;
-    let value = if lower {
+    let value = if turkic && (lower || upper) {
+        changed = crate::pattern::case_chars(
+            value.to_owned(),
+            upper,
+            true,
+            None,
+            crate::session::CharacterLocale::Turkic,
+        );
+        changed.as_str()
+    } else if lower {
         changed = value.to_lowercase();
         changed.as_str()
     } else if upper {

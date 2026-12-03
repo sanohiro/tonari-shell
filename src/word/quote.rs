@@ -52,15 +52,19 @@ pub(crate) fn single_quote(text: &str) -> String {
 }
 
 pub(crate) fn push_single_quote(output: &mut String, text: &str) {
-    output.push('\'');
+    single_quoted_chunks(text, |part| output.push_str(part));
+}
+
+pub(crate) fn single_quoted_chunks(text: &str, mut push: impl FnMut(&str)) {
+    push("'");
     let mut start = 0;
     for at in memchr::memchr_iter(b'\'', text.as_bytes()) {
-        output.push_str(&text[start..at]);
-        output.push_str("'\\''");
+        push(&text[start..at]);
+        push("'\\''");
         start = at + 1;
     }
-    output.push_str(&text[start..]);
-    output.push('\'');
+    push(&text[start..]);
+    push("'");
 }
 
 pub(crate) fn tilde_at(bytes: &[u8], i: usize) -> bool {
@@ -119,6 +123,11 @@ pub(crate) fn needs_ansi(data: &[u8], ascii: bool) -> bool {
 pub(crate) fn ansi_quote(data: &[u8], ascii_locale: bool) -> Vec<u8> {
     let mut out = Vec::new();
 
+    push_ansi_quote(&mut out, data, ascii_locale);
+    out
+}
+
+pub(crate) fn push_ansi_quote(out: &mut Vec<u8>, data: &[u8], ascii_locale: bool) {
     out.extend_from_slice(b"$'");
     let mut bytes = data;
     while let Some((&b, tail)) = bytes.split_first() {
@@ -137,7 +146,7 @@ pub(crate) fn ansi_quote(data: &[u8], ascii_locale: bool) -> Vec<u8> {
             {
                 if escaped_scalar(c) {
                     for &byte in scalar.as_bytes() {
-                        push_octal(&mut out, byte);
+                        push_octal(out, byte);
                     }
                 } else {
                     out.extend_from_slice(scalar.as_bytes());
@@ -158,14 +167,12 @@ pub(crate) fn ansi_quote(data: &[u8], ascii_locale: bool) -> Vec<u8> {
             27 => out.extend_from_slice(b"\\E"),
             b'\'' | b'\\' => out.extend_from_slice(&[b'\\', b]),
             b if b.is_ascii_control() || !b.is_ascii() => {
-                push_octal(&mut out, b);
+                push_octal(out, b);
             }
             _ => out.push(b),
         }
     }
     out.push(b'\'');
-
-    out
 }
 
 fn push_octal(out: &mut Vec<u8>, b: u8) {

@@ -14,12 +14,16 @@ pub(crate) fn single_data_parameter(source: &str) -> Option<&str> {
     crate::word::is_identifier(name).then_some(name)
 }
 
+pub(super) fn plain_key(source: &str) -> bool {
+    !source.is_empty() && !source.starts_with('~') && !source.contains(['$', '`', '\'', '"', '\\'])
+}
+
 pub(super) fn data_key_at(
     source: &str,
     vars: &mut dyn Variables,
     depth: u16,
 ) -> Evaluation<String> {
-    if !source.is_empty() && !source.contains(['$', '`', '\'', '"', '\\']) {
+    if plain_key(source) {
         return Ok(source.to_owned());
     }
     let key = if let Some(name) = single_data_parameter(source) {
@@ -55,7 +59,7 @@ pub(super) fn data_index_at(source: &str, vars: &mut dyn Variables, depth: u16) 
         return calculate(&value, vars, depth);
     }
     let (keys, tail) = if source.contains('[') {
-        crate::parser::arithmetic_segments(source, vars.session())
+        crate::parser::arithmetic_segments(source, vars.session(), false)
     } else {
         crate::parser::arithmetic_word(source).map(|word| (Vec::new(), word))
     }
@@ -207,6 +211,10 @@ fn resolved_word(mut word: Word, vars: &mut dyn Variables, depth: u16) -> Evalua
         let (text, quoted) = match part {
             Part::Text(_) | Part::Pattern(_) | Part::Unquoted(_) => continue,
             Part::BraceParameter(name) => (data_parameter(vars, name, depth + 1)?, false),
+            Part::Tilde(prefix) => (
+                crate::word::tilde_with(prefix, vars.session(), |name| vars.session().get(name)),
+                true,
+            ),
             Part::Parameter { name, quoted } => (data_parameter(vars, name, depth + 1)?, *quoted),
             Part::Alternative {
                 name,

@@ -231,12 +231,32 @@ pub(crate) fn stored_index(source: &str, vars: &mut dyn Variables) -> Evaluation
 }
 
 pub(crate) fn with_variables(source: &str, vars: &mut dyn Variables) -> Evaluation<i64> {
-    if source.contains('[') && source.contains('$') {
+    if source.contains('[') && source.contains(['$', '\'', '"', '\\']) {
         let mut parser = Parser::new(source);
-        parser.expanded = true;
+        parser.expanded = source.contains('$');
         parser.evaluate(vars, 0)
     } else {
         calculate(source, vars, 0)
+    }
+}
+
+// Decode the second legacy subscript only when arithmetic selects this operand.
+pub(crate) fn expanded_keys(
+    source: &str,
+    prepared_keys: bool,
+    vars: &mut dyn Variables,
+) -> Evaluation<i64> {
+    if prepared_keys && vars.session().shopt.compat <= 51 {
+        let mut parser = Parser::new(source);
+        parser.expanded = source.contains('$');
+        parser.keys = if vars.session().shopt.array_expand_once {
+            KeyMode::Prepared
+        } else {
+            KeyMode::LegacyExpanded
+        };
+        parser.evaluate(vars, 0)
+    } else {
+        with_variables(source, vars)
     }
 }
 
@@ -291,18 +311,28 @@ pub fn run(source: &str, session: &mut Session) -> Result<i64> {
     calculate(source, session, 0).map_err(Failure::message)
 }
 
-pub(crate) fn conditional_operand(source: &str, session: &mut Session) -> ShellResult<i64> {
+pub(crate) fn conditional_operand(
+    source: &str,
+    session: &mut Session,
+    status: u8,
+) -> ShellResult<i64> {
+    let _status = crate::ScopedCell::enter(&DATA_STATUS, status);
     calculate(source, session, 0).map_err(|e| shell_error(e, source, session))
 }
 
 fn expanded_operand(source: &str, session: &mut Session, status: u8) -> ShellResult<i64> {
-    if !source.contains(['$', '`', '"', '\\']) {
+    if !source.contains(['$', '`', '"', '\\', '\'']) {
         return with_variables(source, session).map_err(|e| shell_error(e, source, session));
     }
     let captured = std::cell::Cell::new(None);
-    crate::expansion::Expansion::new(session, status, &captured)
-        .arithmetic_text(source)
-        .and_then(|text| with_variables(&text, session).map_err(|e| shell_error(e, &text, session)))
+    let mut env = crate::expansion::Expansion::new(session, status, &captured);
+    let text = env.arithmetic_text(source)?;
+    expanded_keys(
+        &text,
+        source.contains('[') && matches!(text, std::borrow::Cow::Owned(_)),
+        &mut env,
+    )
+    .map_err(|e| shell_error(e, &text, env.session))
 }
 
 // Loop headers are immutable, but their operands can be reassigned on every
@@ -318,7 +348,7 @@ pub(crate) enum Repeated<'a> {
 impl<'a> Repeated<'a> {
     pub(crate) fn new(source: &'a str) -> Self {
         let generic = Self::Other(source, Default::default());
-        if source.contains(['$', '`', '"', '\\']) {
+        if source.contains(['$', '`', '"', '\\', '\'']) {
             let text = source.trim_matches([' ', '\t', '\n', '\r']);
             let (name, rest) = text.split_at(crate::word::name_chars_len(text));
             if crate::word::is_identifier(name) {
@@ -407,6 +437,7 @@ impl<'a> Repeated<'a> {
     }
 
     pub(crate) fn run(&self, session: &mut Session, status: u8) -> ShellResult<i64> {
+        let _status = crate::ScopedCell::enter(&DATA_STATUS, status);
         match *self {
             Self::Other(source, ref plan) => plan
                 .get_or_init(|| plan::Program::compile(source))
@@ -461,7 +492,14 @@ pub fn let_builtin(args: &[String], session: &mut Session) -> Flow {
     }
     let mut last = 0;
     for expr in args {
-        match calculate(expr, session, 0) {
+        let result = if session.shopt.array_expand_once && expr.contains('[') {
+            let mut parser = Parser::new(expr);
+            parser.keys = KeyMode::Literal;
+            parser.evaluate(session, 0)
+        } else {
+            calculate(expr, session, 0)
+        };
+        match result {
             Ok(value) => last = value,
             Err(message) => {
                 let error = shell_error(message, expr, session);
@@ -486,7 +524,7 @@ pub(crate) fn traced(
             line.push_str(" ))");
         });
     }
-    if !source.contains(['$', '`', '"', '\\']) {
+    if !source.contains(['$', '`', '"', '\\', '\'']) {
         write_trace(source, session, status);
         return match compiled {
             Some(header) => header.run(session, status),
@@ -497,7 +535,12 @@ pub(crate) fn traced(
     let mut env = crate::expansion::Expansion::new(session, status, &captured);
     let text = env.arithmetic_text(source)?;
     write_trace(&text, env.session, status);
-    with_variables(&text, &mut env).map_err(|e| shell_error(e, &text, env.session))
+    expanded_keys(
+        &text,
+        source.contains('[') && matches!(text, std::borrow::Cow::Owned(_)),
+        &mut env,
+    )
+    .map_err(|e| shell_error(e, &text, env.session))
 }
 
 #[derive(Debug, Clone)]
@@ -548,7 +591,7 @@ impl Expression {
     }
 
     fn lexemes(&self) -> Option<Box<[Lexeme]>> {
-        if self.source.len() > 64 * 1024 || self.source.contains(['$', '`', '"', '\\']) {
+        if self.source.len() > 64 * 1024 || self.source.contains(['$', '`', '"', '\\', '\'']) {
             return None;
         }
         let mut scanner = Parser::new(&self.source);
@@ -572,6 +615,7 @@ pub(crate) fn command(
     status: u8,
     repeated: bool,
 ) -> Flow {
+    let _status = crate::ScopedCell::enter(&DATA_STATUS, status);
     let source = expr.source.as_str();
     let result = if session.xtrace {
         traced(source, session, status, None)
@@ -583,6 +627,11 @@ pub(crate) fn command(
     {
         Parser {
             expanded: false,
+            keys: if session.shopt.compat <= 51 && session.shopt.array_expand_once {
+                KeyMode::Literal
+            } else {
+                KeyMode::Data
+            },
             source,
             tokens: Some(tokens),
             token: Token::End,
@@ -609,8 +658,17 @@ enum Token<'a> {
     Op(&'a str),
 }
 
+#[derive(Clone, Copy)]
+enum KeyMode {
+    Data,
+    Literal,
+    LegacyExpanded,
+    Prepared,
+}
+
 struct Parser<'a> {
     expanded: bool,
+    keys: KeyMode,
     tokens: Option<&'a [Lexeme]>,
     source: &'a str,
     token: Token<'a>,
@@ -621,6 +679,7 @@ impl<'a> Parser<'a> {
         Self {
             source,
             expanded: false,
+            keys: KeyMode::Data,
             tokens: None,
             token: Token::End,
         }
@@ -743,7 +802,7 @@ impl<'a> Parser<'a> {
                     Value::Variable(name) => name,
                     Value::AssignmentTarget(source) => {
                         let (base, index) = source;
-                        element_name(base, index, variables, depth, self.expanded)?
+                        element_name(base, index, variables, depth, self.expanded, self.keys)?
                     }
                     Value::Number(_) => {
                         return Err("attempted assignment to non-variable".into());
@@ -779,7 +838,14 @@ impl<'a> Parser<'a> {
                     if self.token == Token::Op("=") {
                         Value::AssignmentTarget((base, index))
                     } else {
-                        Value::Variable(element_name(base, index, variables, depth, self.expanded)?)
+                        Value::Variable(element_name(
+                            base,
+                            index,
+                            variables,
+                            depth,
+                            self.expanded,
+                            self.keys,
+                        )?)
                     }
                 } else {
                     Value::Variable(Target::Name(n))
@@ -836,6 +902,7 @@ fn element_name<'a>(
     variables: &mut dyn Variables,
     depth: u16,
     expanded: bool,
+    keys: KeyMode,
 ) -> Evaluation<Target<'a>> {
     if index.is_empty() {
         variables
@@ -844,7 +911,18 @@ fn element_name<'a>(
         return Ok(Target::Unavailable);
     }
     if variables.is_associative(base) {
-        let key = data_key_at(index, variables, depth + 1)?;
+        let key = match keys {
+            KeyMode::Literal => index.to_owned(),
+            KeyMode::Data | KeyMode::Prepared => data_key_at(index, variables, depth + 1)?,
+            KeyMode::LegacyExpanded => {
+                let spelling = data_key_at(index, variables, depth + 1)?;
+                if data::plain_key(&spelling) {
+                    spelling
+                } else {
+                    data_key_at(&spelling, variables, depth + 1)?
+                }
+            }
+        };
         return Ok(Target::Key(base, key));
     }
     if matches!(index, "@" | "*") {
@@ -853,15 +931,22 @@ fn element_name<'a>(
             .bad_read_subscript(format_args!("{base}[{index}]"));
         return Ok(Target::Unavailable);
     }
-    let result = if expanded {
-        if index.contains('$') {
-            Err("invalid arithmetic token".into())
+    let result =
+        if matches!(keys, KeyMode::LegacyExpanded | KeyMode::Prepared) && index.contains('[') {
+            check_depth(depth + 1)?;
+            let mut nested = Parser::new(numeric_subscript(index));
+            nested.keys = keys;
+            nested.expanded = expanded;
+            nested.evaluate(variables, depth + 1)
+        } else if expanded {
+            if index.contains('$') {
+                Err("invalid arithmetic token".into())
+            } else {
+                calculate(numeric_subscript(index), variables, depth + 1)
+            }
         } else {
-            calculate(numeric_subscript(index), variables, depth + 1)
-        }
-    } else {
-        data_index_at(numeric_subscript(index), variables, depth + 1)
-    };
+            data_index_at(numeric_subscript(index), variables, depth + 1)
+        };
     result
         .map(|n| Target::Indexed(base, n))
         .map_err(|e| match e {
@@ -999,7 +1084,11 @@ fn calculate(source: &str, variables: &mut dyn Variables, depth: u16) -> Evaluat
         variables.write_scalar(name, old.wrapping_add(delta))?;
         return Ok(old);
     }
-    Parser::new(source).evaluate(variables, depth)
+    let mut parser = Parser::new(source);
+    if variables.session().shopt.compat <= 51 && variables.session().shopt.array_expand_once {
+        parser.keys = KeyMode::Literal;
+    }
+    parser.evaluate(variables, depth)
 }
 
 impl Parser<'_> {

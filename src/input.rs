@@ -106,7 +106,18 @@ pub fn file_script(
     metadata: Option<std::fs::Metadata>,
     status: u8,
     check: bool,
+    caller_args: Option<&crate::session::Positional>,
 ) -> Flow {
+    let observe_input = |session: &Session| {
+        if session.source_depth != 0 && session.function_depth == 0 {
+            session.debug_base.get_or_init(|| {
+                caller_args
+                    .unwrap_or(&session.positional)
+                    .as_slice()
+                    .to_vec()
+            });
+        }
+    };
     let metadata = metadata.or_else(|| file.metadata().ok());
     if metadata.as_ref().is_some_and(|m| m.is_dir()) {
         return error(
@@ -140,6 +151,7 @@ pub fn file_script(
             if let Ok(source) = std::str::from_utf8(&bytes) {
                 // read_spare has already advanced the shared open file offset.
                 drop(file);
+                observe_input(session);
                 return text(session, source, status, false, check, None);
             }
         }
@@ -169,6 +181,7 @@ pub fn file_script(
         {
             return error(e, 1);
         }
+        observe_input(session);
         let flow = if check {
             Flow::Continue(0)
         } else {
@@ -214,9 +227,19 @@ pub fn file_script(
     match PrivateFile::new(file) {
         Ok(file) => {
             let mut reader = BufReader::with_capacity(capacity, file);
+            if file_len.is_none()
+                && let Err(e) = wait_for_stream(session, reader.get_ref().as_raw_fd())
+            {
+                return error(e, 1);
+            }
             // Reuse the parser's first read. Binary images need no line scan.
-            if reader.fill_buf().is_ok_and(executable_header) {
-                return error("cannot execute binary file", 126);
+            if let Ok(bytes) = reader.fill_buf() {
+                if executable_header(bytes) {
+                    return error("cannot execute binary file", 126);
+                }
+                if !bytes.is_empty() {
+                    observe_input(session);
+                }
             }
             run(
                 session,
@@ -246,7 +269,7 @@ fn syntax_error(session: &Session, problem: parser::Error, first_line: usize) ->
     {
         Flow::Exit(126)
     } else if let parser::Error::ArrayToken(status) = problem
-        && !session.errexit
+        && !session.exit_on_error()
     {
         if session.posix && !session.interactive {
             Flow::Exit(status)
@@ -612,7 +635,7 @@ impl ScriptState {
             }
             Err(parser::Error::Incomplete(_)) if more => Parsed::ReadMore,
             Err(e @ parser::Error::ArrayToken(status @ 1))
-                if !check && !session.posix && !session.errexit && !session.noexec =>
+                if !check && !session.posix && !session.exit_on_error() && !session.noexec =>
             {
                 syntax_error(session, e, line);
                 self.record(status);
@@ -629,6 +652,64 @@ enum InputExtent {
     File(u64),
     // The group already read all remaining bytes. Leave its shared FD alone.
     Buffered,
+}
+
+fn wait_for_stream(session: &mut Session, fd: std::os::fd::RawFd) -> io::Result<()> {
+    while session.has_pending_children() {
+        match session.wait_for_input(fd, None, false) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            ready => return ready.map(|_| ()),
+        }
+    }
+    Ok(())
+}
+
+fn stream_line(
+    reader: &mut BufReader<PrivateFile>,
+    input: &mut Vec<u8>,
+    session: &mut Session,
+) -> io::Result<usize> {
+    let start = input.len();
+    let fd = reader.get_ref().as_raw_fd();
+    let wake = crate::traps::StreamChildWake::new(&mut session.traps);
+    let mut queued = 0;
+    let mut generation = wake.generation();
+    while session.has_pending_children() {
+        let current = wake.generation();
+        if current != generation {
+            session.jobs.poll_changes(&mut session.traps);
+            session.substitutions.reap(&mut session.traps);
+            generation = current;
+            queued = 0;
+        }
+        if generation.is_none() && reader.buffer().is_empty() {
+            wait_for_stream(session, fd)?;
+        } else if queued == 0 && reader.buffer().is_empty() {
+            let mut available: libc::c_int = 0;
+            if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut available) } == 0 && available > 0 {
+                queued = available as usize;
+            } else {
+                wait_for_stream(session, fd)?;
+            }
+        }
+        let bytes = match reader.fill_buf() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                queued = 0;
+                wait_for_stream(session, fd)?;
+                continue;
+            }
+            result => result?,
+        };
+        let end = memchr::memchr(b'\n', bytes);
+        let n = end.map_or(bytes.len(), |i| i + 1);
+        input.extend_from_slice(&bytes[..n]);
+        queued = queued.saturating_sub(n);
+        reader.consume(n);
+        if end.is_some() || n == 0 {
+            return Ok(input.len() - start);
+        }
+    }
+    reader.read_until(b'\n', input).map(|_| input.len() - start)
 }
 
 fn run(
@@ -656,6 +737,8 @@ fn run(
             input.extend_from_slice(&remaining[..n]);
             reader.consume(n);
             Ok(n)
+        } else if matches!(extent, InputExtent::Stream) && session.has_pending_children() {
+            stream_line(&mut reader, &mut input, session)
         } else {
             reader.read_until(b'\n', &mut input)
         };
@@ -898,13 +981,56 @@ pub fn text(
     check: bool,
     eval_line: Option<usize>,
 ) -> Flow {
+    text_units(session, source, status, tail, check, eval_line, None)
+}
+
+pub(crate) fn backquote_text(
+    session: &mut Session,
+    source: &str,
+    mut status: u8,
+    mut line: usize,
+) -> Flow {
+    let mut aliases = parser::BackquoteAliases::default();
+    let mut text = std::borrow::Cow::Borrowed(source);
+    loop {
+        let flow = text_units(
+            session,
+            &text,
+            status,
+            false,
+            false,
+            Some(line),
+            Some(&mut aliases),
+        );
+        let Some((next, first)) = aliases.next.take() else {
+            return flow;
+        };
+        let Flow::Continue(code) = flow else {
+            return flow;
+        };
+        text = std::borrow::Cow::Owned(next);
+        status = code;
+        line = first;
+    }
+}
+
+fn text_units(
+    session: &mut Session,
+    source: &str,
+    status: u8,
+    tail: bool,
+    check: bool,
+    eval_line: Option<usize>,
+    mut backquote: Option<&mut parser::BackquoteAliases>,
+) -> Flow {
     let _reader = enter_string_reader();
     let mut first_line = eval_line.unwrap_or(1);
     let mut source = source;
     let mut state = ScriptState::new(status);
-    if !session.verbose
-        && !session.history_enabled
-        && !session.histexpand
+    if !(session.verbose
+        || session.history_enabled
+        || session.histexpand
+        || backquote.is_some() && session.reads_aliases())
         && let Some((program, end)) = whole_group(session, source, first_line)
     {
         let last = end == source.len();
@@ -1009,7 +1135,18 @@ pub fn text(
                 parser::session_source_at(unit, eof, session, base_line).map(eval::Program::Fresh)
             }
         };
-        let mut result = parse_prefix(session, text, probe, |s| parse(s, text, last));
+        let mut result =
+            if let Some(aliases) = backquote.as_deref_mut().filter(|_| session.reads_aliases()) {
+                let parsed = aliases.read(text, &source[start..], base_line, || {
+                    parse(session, text, last)
+                });
+                if aliases.next.is_some() {
+                    return Flow::Continue(state.status);
+                }
+                parsed
+            } else {
+                parse_prefix(session, text, probe, |s| parse(s, text, last))
+            };
         // Large incomplete compounds can otherwise reparse each growing prefix.
         // With -n there are no command effects between them. Keep short complete
         // lines on their streaming path, and fall back for precise diagnostics.
@@ -1025,7 +1162,10 @@ pub fn text(
                 return Flow::Continue(0);
             }
         }
-        if probe && matches!(result, Err(parser::Error::Incomplete(_))) {
+        if probe
+            && !(backquote.is_some() && session.reads_aliases())
+            && matches!(result, Err(parser::Error::Incomplete(_)))
+        {
             let limit = source
                 .len()
                 .min(end.saturating_add(WINDOW).saturating_add(scan_budget));

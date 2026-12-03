@@ -1,6 +1,8 @@
 pub mod brace;
 mod tilde;
-pub(crate) use tilde::{account_home, account_shell, effective_user, named_home, tilde};
+pub(crate) use tilde::{
+    account_home, account_shell, effective_user, named_home, tilde, tilde_with,
+};
 mod modifier;
 pub(crate) mod quote;
 mod replace;
@@ -329,13 +331,15 @@ impl Word {
         &self,
         session: &'s crate::Session,
     ) -> Option<&'s str> {
-        if let Self::Expanded(parts) = self
-            && matches!(parts.as_slice(), [Part::Parameter { quoted: true, .. }])
-        {
-            self.stored_parameter(session)
-        } else {
-            None
-        }
+        self.quoted_parameter()
+            .then(|| self.stored_parameter(session))
+            .flatten()
+    }
+
+    pub(crate) fn quoted_parameter(&self) -> bool {
+        matches!(self, Self::Expanded(parts) if matches!(parts.as_slice(),
+            [Part::Parameter { quoted: true, .. }]
+            | [Part::Text(_), Part::Parameter { quoted: true, .. }]))
     }
 
     fn fixed_parts(&self) -> bool {
@@ -454,6 +458,15 @@ impl Word {
         &mut self,
         env: &mut crate::expansion::Expansion<'_>,
     ) -> Result<(), crate::expansion::Error> {
+        self.resolve_parts(env, false, false)
+    }
+
+    pub(crate) fn resolve_parts(
+        &mut self,
+        env: &mut crate::expansion::Expansion<'_>,
+        alternative_rhs: bool,
+        joined_case_pattern: bool,
+    ) -> Result<(), crate::expansion::Error> {
         let parts = match self {
             Self::Literal(_) => return Ok(()),
             Self::Expanded(parts) | Self::Declaration(parts) => parts,
@@ -477,8 +490,9 @@ impl Word {
             }
         }
         let literal = modifier::scalar_part;
-        let mixed = parts.len() > 1;
-        for part in parts.iter_mut() {
+        let count = parts.len();
+        let mixed = count > 1;
+        for (index, part) in parts.iter_mut().enumerate() {
             let mut indirect_name = None;
             if let Part::PrefixNames { prefix, at, quoted } = part {
                 *part = Part::Elements {
@@ -496,7 +510,7 @@ impl Word {
             }
             if let Part::BadSubstitution(text) = part {
                 let message = format!("{text}: bad substitution");
-                return Err(if env.session.errexit && !env.session.interactive {
+                return Err(if env.session.exit_on_error() && !env.session.interactive {
                     crate::expansion::Error::fatal(message, 1)
                 } else {
                     crate::expansion::Error::discard(message)
@@ -601,6 +615,80 @@ impl Word {
                     }
                 }
             }
+            if joined_case_pattern
+                && let Part::Parameter { name, quoted: true } = part
+                && (name == "@" || array_elements_name(name).is_some_and(|(_, at, _)| at))
+            {
+                let modifier::Values::Elements(values, _) = modifier::Values::read(name, env)?
+                else {
+                    unreachable!()
+                };
+                *part = joined_case_list(&values, env);
+                continue;
+            }
+            if alternative_rhs
+                && let Part::Parameter {
+                    name,
+                    quoted: false,
+                } = part
+            {
+                if name == "*" && env.session.ifs().is_empty() {
+                    let args = env.session.positional.as_slice();
+                    *part = Part::Elements {
+                        values: args
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, arg)| {
+                                !arg.is_empty()
+                                    || *i == 0 && index > 0
+                                    || *i + 1 == args.len() && index + 1 < count
+                            })
+                            .map(|(_, arg)| arg.clone())
+                            .collect(),
+                        at: false,
+                        quoted: false,
+                    };
+                    continue;
+                }
+                if array_elements_name(name).is_some_and(|(_, at, _)| at) {
+                    let ifs = env.session.ifs();
+                    if !ifs.is_empty() && !ifs.starts_with(' ') {
+                        let split_on_space = ifs.contains(' ');
+                        let modifier::Values::Elements(values, _) =
+                            modifier::Values::read(name, env)?
+                        else {
+                            unreachable!()
+                        };
+                        // A whole Bash array on a selected operand expands
+                        // before outer splitting. Positional $@ below keeps
+                        // one initial field per argument.
+                        *part = if values.is_empty() || split_on_space {
+                            Part::Elements {
+                                values,
+                                at: true,
+                                quoted: true,
+                            }
+                        } else {
+                            Part::Text(values.join(" "))
+                        };
+                        continue;
+                    }
+                }
+            }
+            // Later parts can run a current-shell substitution that changes
+            // the positional arguments. Preserve the list visible here.
+            if (mixed || alternative_rhs)
+                && let Part::Parameter { name, quoted } = part
+                && (name == "@" || name == "*" && !*quoted)
+            {
+                *part = Part::Elements {
+                    values: env.session.positional.as_slice().to_vec(),
+                    at: name == "@",
+                    quoted: *quoted,
+                }
+                .snapshot_staged_join(env);
+                continue;
+            }
             if let Part::Parameter { name, quoted } = part
                 && let Some((base, at, keys)) = array_elements_name(name)
                 && !env.shadows(base)
@@ -631,13 +719,14 @@ impl Word {
                 ),
                 _ => false,
             };
+            let slice = matches!(part, Part::Modify { operation, .. } if matches!(operation.as_ref(), Modification::Slice { .. }));
             if let Part::Trim { name, quoted, .. }
             | Part::Modify {
                 name,
                 operation: _,
                 quoted,
             } = part
-                && !env.session.nounset
+                && (!env.session.nounset || slice)
                 && !env.session.is_nameref(name)
             {
                 // Parameter operators on an absent subject do not expand their
@@ -667,6 +756,9 @@ impl Word {
                     // A dynamic parameter such as RANDOM changes on each read.
                     // Its presence and the operand value must come from the same lookup.
                     let Some(text) = modifier::value(name, env)? else {
+                        if env.session.nounset {
+                            return Err(env.missing(name, "unbound variable"));
+                        }
                         *part = literal(String::new(), *quoted);
                         continue;
                     };
@@ -732,8 +824,13 @@ impl Word {
                         Some(Err(e)) => return Err(e.word_error(expression, env.session)),
                         None => {
                             let text = env.arithmetic_text(expression)?;
-                            crate::arithmetic::with_variables(&text, env)
-                                .map_err(|e| e.word_error(&text, env.session))?
+                            crate::arithmetic::expanded_keys(
+                                &text,
+                                expression.contains('[')
+                                    && matches!(text, std::borrow::Cow::Owned(_)),
+                                env,
+                            )
+                            .map_err(|e| e.word_error(&text, env.session))?
                         }
                     };
                     *part = literal(value.to_string(), *quoted);
@@ -771,8 +868,7 @@ impl Word {
                         && let Some(value) = env.borrowed_scalar(name)
                     {
                         if !*check_empty || !value.is_empty() {
-                            word.resolve(env)?;
-                            *part = resolved_operand(word);
+                            *part = resolved_operand(word, *quoted, env, joined_case_pattern)?;
                         } else {
                             *part = literal(String::new(), *quoted);
                         }
@@ -788,8 +884,7 @@ impl Word {
                         && len > 0
                         && (!*check_empty || len > 1 && (at || !*quoted))
                     {
-                        word.resolve(env)?;
-                        *part = resolved_operand(word);
+                        *part = resolved_operand(word, *quoted, env, joined_case_pattern)?;
                         continue;
                     }
                     let (set, original) =
@@ -826,8 +921,8 @@ impl Word {
                         };
                     let use_word_if_set = *op == Alternative::Alternate;
                     if set == use_word_if_set {
-                        word.resolve(env)?;
                         if matches!(*op, Alternative::Assign | Alternative::Error) {
+                            word.resolve(env)?;
                             let operand = std::mem::take(word.as_mut());
                             let value = operand
                                 .scalar(&|k| env.lookup(k), env.session.positional.as_slice());
@@ -845,7 +940,7 @@ impl Word {
                             *part = literal(value, *quoted);
                             continue;
                         }
-                        *part = resolved_operand(word);
+                        *part = resolved_operand(word, *quoted, env, joined_case_pattern)?;
                     } else {
                         *part = if use_word_if_set {
                             match original {
@@ -859,6 +954,15 @@ impl Word {
                         } else {
                             original
                         };
+                    }
+                    if joined_case_pattern
+                        && let Part::Elements {
+                            values,
+                            at: true,
+                            quoted: true,
+                        } = part
+                    {
+                        *part = joined_case_list(values, env);
                     }
                 }
                 Part::Parameter {
@@ -1022,6 +1126,23 @@ impl Word {
         self.expand_pattern(PatternKind::Glob, lookup, positional)
     }
 
+    pub(crate) fn case_pattern(
+        self,
+        lookup: &dyn Fn(&str) -> Option<String>,
+        positional: &[String],
+        extended: bool,
+        first_field: bool,
+    ) -> String {
+        self.expand_pattern(
+            PatternKind::Case {
+                extended,
+                first_field,
+            },
+            lookup,
+            positional,
+        )
+    }
+
     pub fn extended_pattern(
         self,
         lookup: &dyn Fn(&str) -> Option<String>,
@@ -1101,11 +1222,38 @@ impl Word {
                     quoted,
                     separator,
                 } => {
-                    if matches!(output, Output::Fields(_)) {
-                        output.elements(&values, quoted, ifs);
+                    if matches!(output, Output::Fields(_))
+                        || quoted
+                            && matches!(
+                                output,
+                                Output::Pattern(
+                                    _,
+                                    PatternKind::Case {
+                                        first_field: true,
+                                        ..
+                                    }
+                                )
+                            )
+                    {
+                        if output.elements(&values, quoted, ifs) {
+                            return;
+                        }
                     } else {
                         let mut buf = [0; 4];
-                        let sep = separator.map_or("", |c| c.encode_utf8(&mut buf));
+                        let joined_case = quoted
+                            && matches!(
+                                output,
+                                Output::Pattern(
+                                    _,
+                                    PatternKind::Case {
+                                        first_field: false,
+                                        ..
+                                    }
+                                )
+                            );
+                        let sep = separator.map_or(if joined_case { " " } else { "" }, |c| {
+                            c.encode_utf8(&mut buf)
+                        });
                         for (i, value) in values.iter().enumerate() {
                             if i > 0 {
                                 output.append(sep, quoted, ifs);
@@ -1116,7 +1264,9 @@ impl Word {
                 }
                 Part::Elements { values, at, quoted } => {
                     if at || !quoted && matches!(output, Output::Fields(_)) {
-                        output.elements(&values, quoted, ifs);
+                        if output.elements(&values, quoted, ifs) {
+                            return;
+                        }
                     } else {
                         output.append(&values.join(&ifs_separator(lookup)), quoted, ifs);
                     }
@@ -1152,13 +1302,17 @@ impl Word {
                     if name == "@"
                         || (name == "*" && !quoted && matches!(output, Output::Fields(_))) =>
                 {
-                    output.elements(positional, quoted, ifs);
+                    if output.elements(positional, quoted, ifs) {
+                        return;
+                    }
                 }
                 Part::Parameter { name, quoted } if array_elements_name(&name).is_some() => {
                     let (base, at, keys) = array_elements_name(&name).unwrap();
                     let values = array_elements(base, keys, lookup).unwrap_or_default();
                     if at || (!quoted && matches!(output, Output::Fields(_))) {
-                        output.elements(&values, quoted, ifs);
+                        if output.elements(&values, quoted, ifs) {
+                            return;
+                        }
                     } else {
                         output.append(&values.join(&ifs_separator(lookup)), quoted, ifs);
                     }
@@ -1202,6 +1356,7 @@ impl Word {
 }
 
 enum PatternKind {
+    Case { extended: bool, first_field: bool },
     Replacement,
     Glob,
     Extended,
@@ -1215,7 +1370,25 @@ enum Output<'out, 'fields> {
 }
 
 impl Output<'_, '_> {
-    fn elements(&mut self, values: &[String], quoted: bool, ifs: &str) {
+    // A case arm matches only the first expanded field. All parts were
+    // resolved before rendering, including side effects in later fields.
+    fn elements(&mut self, values: &[String], quoted: bool, ifs: &str) -> bool {
+        if quoted
+            && values.len() > 1
+            && matches!(
+                self,
+                Self::Pattern(
+                    _,
+                    PatternKind::Case {
+                        first_field: true,
+                        ..
+                    }
+                )
+            )
+        {
+            self.append(&values[0], true, ifs);
+            return true;
+        }
         for (i, value) in values.iter().enumerate() {
             if i != 0 {
                 match self {
@@ -1238,6 +1411,7 @@ impl Output<'_, '_> {
             }
             self.append(value, quoted, ifs);
         }
+        false
     }
 
     fn append(&mut self, text: &str, quoted: bool, ifs: &str) {
@@ -1256,10 +1430,17 @@ impl Output<'_, '_> {
                 }
             }
             Self::Pattern(buffer, _) if !quoted => buffer.push_str(text),
-            Self::Pattern(buffer, PatternKind::Extended) => {
-                crate::pattern::quote_pattern(buffer, text, true)
-            }
-            Self::Pattern(buffer, PatternKind::Glob) => quote_into(buffer, text),
+            Self::Pattern(
+                buffer,
+                PatternKind::Extended | PatternKind::Case { extended: true, .. },
+            ) => crate::pattern::quote_pattern(buffer, text, true),
+            Self::Pattern(
+                buffer,
+                PatternKind::Glob
+                | PatternKind::Case {
+                    extended: false, ..
+                },
+            ) => quote_into(buffer, text),
             Self::Pattern(buffer, PatternKind::Regex { scan_from }) => {
                 crate::test_expression::quote_regex(buffer, scan_from, text)
             }
@@ -1525,9 +1706,43 @@ impl WordBuilder {
     }
 }
 
-fn resolved_operand(word: &mut Word) -> Part {
-    match std::mem::take(word) {
+fn joined_case_list(values: &[String], env: &crate::expansion::Expansion<'_>) -> Part {
+    let separator = env.ifs_separator();
+    Part::Text(values.join(if separator.is_empty() {
+        " "
+    } else {
+        &separator
+    }))
+}
+
+fn resolved_operand(
+    word: &mut Word,
+    outer_quoted: bool,
+    env: &mut crate::expansion::Expansion<'_>,
+    joined_case_pattern: bool,
+) -> Result<Part, crate::expansion::Error> {
+    // Snapshot the fields before any later part can run `set --`. The
+    // selected outer quote supplies one empty field for an absent list.
+    if outer_quoted && !joined_case_pattern && word.single_parameter() == Some("@") {
+        let values = env.session.positional.as_slice();
+        return Ok(if values.is_empty() {
+            Part::Text(String::new())
+        } else {
+            Part::Elements {
+                values: values.to_vec(),
+                at: true,
+                quoted: true,
+            }
+        });
+    }
+    word.resolve_parts(env, !outer_quoted, joined_case_pattern)?;
+    if outer_quoted && let Word::Expanded(parts) = word {
+        // A quoted selected operand contributes an argument even if its only
+        // expansion is an empty "$@". An empty suffix preserves live fields.
+        parts.push(Part::Text(String::new()));
+    }
+    Ok(match std::mem::take(word) {
         Word::Literal(text) => Part::Text(text),
         other => Part::Nested(other),
-    }
+    })
 }

@@ -57,6 +57,8 @@ struct Clock {
     #[cfg(target_env = "musl")]
     region: tonari_time_locales::Locale,
     name: Option<String>,
+    directory: Option<String>,
+    labels: Option<[String; 2]>,
     zone: tz::TimeZone,
     locale_name: String,
     #[cfg(not(target_env = "musl"))]
@@ -72,36 +74,122 @@ impl Drop for Clock {
     }
 }
 
+// tz-rs stores abbreviations in seven bytes and requires explicit DST rules.
+// Keep the shell's POSIX names for display and delegate rule/offset validation.
+fn posix_fallback(
+    name: &str,
+    lookup: &tz::TimeZoneSettings,
+) -> Option<(tz::TimeZone, [String; 2])> {
+    fn abbreviation(text: &str) -> Option<(&str, &str)> {
+        let (label, rest) = if let Some(quoted) = text.strip_prefix('<') {
+            let (label, rest) = quoted.split_once('>')?;
+            if !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-'))
+            {
+                return None;
+            }
+            (label, rest)
+        } else {
+            text.split_at(text.bytes().take_while(u8::is_ascii_alphabetic).count())
+        };
+        (label.len() >= 3).then_some((label, rest))
+    }
+    let (standard, rest) = abbreviation(name)?;
+    let end = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b':'))
+        .count();
+    let (offset, rest) = rest.split_at(end);
+    let mut rule = format!("STD{}", if offset.is_empty() { "0" } else { offset });
+    let mut daylight = "";
+    let mut default_rules = false;
+    if !rest.is_empty() {
+        if offset.is_empty() {
+            return None;
+        }
+        let (dst, tail) = abbreviation(rest)?;
+        daylight = dst;
+        rule.push_str("DST");
+        rule.push_str(tail);
+        if !tail.contains(',') {
+            // Use the modern US default for a rule-less POSIX string on all targets.
+            default_rules = true;
+            rule.push_str(",M3.2.0/2,M11.1.0/2");
+        }
+    }
+    let settings = tz::TimeZoneSettings::new(&[], tz::TimeZoneSettings::DEFAULT_READ_FILE_FN);
+    let mut zone = settings.parse_posix_tz(&rule).ok()?;
+    if default_rules && let Ok(history) = lookup.parse_posix_tz(":posixrules") {
+        // Translate the default transitions at their local wall time, using
+        // the requested standard/DST offsets and names on each side.
+        let history = history.as_ref();
+        let types = zone.as_ref().local_time_types();
+        let mut previous = history.local_time_types().first()?;
+        let changes = history
+            .transitions()
+            .iter()
+            .filter_map(|transition| {
+                let next = &history.local_time_types()[transition.local_time_type_index()];
+                let old = std::mem::replace(&mut previous, next);
+                if old.is_dst() == next.is_dst() {
+                    return None;
+                }
+                let delta = i64::from(old.ut_offset())
+                    - i64::from(types[usize::from(old.is_dst())].ut_offset());
+                Some(tz::timezone::Transition::new(
+                    transition.unix_leap_time().saturating_add(delta),
+                    usize::from(next.is_dst()),
+                ))
+            })
+            .collect();
+        if let Ok(historical) =
+            tz::TimeZone::new(changes, types.to_vec(), vec![], *zone.as_ref().extra_rule())
+        {
+            zone = historical;
+        }
+    }
+    Some((zone, [standard.to_owned(), daylight.to_owned()]))
+}
+
 impl Clock {
-    fn new(name: Option<String>, locale_name: String) -> Self {
+    fn new(name: Option<String>, directory: Option<String>, locale_name: String) -> Self {
+        let directories = [directory.as_deref().unwrap_or_default()];
+        let settings = if directory.is_some() {
+            tz::TimeZoneSettings::new(&directories, tz::TimeZoneSettings::DEFAULT_READ_FILE_FN)
+        } else {
+            tz::TimeZoneSettings::DEFAULT
+        };
+        let mut labels = None;
         let zone = match name.as_deref() {
-            None => tz::TimeZone::local(),
-            Some("") => Ok(tz::TimeZone::utc()),
-            Some(name) => tz::TimeZone::from_posix_tz(name).or_else(|error| {
-                // Recent slim zoneinfo installations omit some historical US
-                // names. Prefer their IANA region, including historical rules.
+            None => settings.parse_local().ok(),
+            Some("") => Some(tz::TimeZone::utc()),
+            Some(name) => settings.parse_posix_tz(name).ok().or_else(|| {
+                // Prefer the region's historical transitions for old US aliases
+                // when a slim zoneinfo installation omits the alias itself.
                 let region = match name {
                     "EST5EDT" => "America/New_York",
                     "CST6CDT" => "America/Chicago",
                     "MST7MDT" => "America/Denver",
                     "PST8PDT" => "America/Los_Angeles",
-                    _ => return Err(error),
+                    _ => "",
                 };
-                tz::TimeZone::from_posix_tz(region)
-                    .or_else(|_| tz::TimeZone::from_posix_tz(&format!("{name},M3.2.0/2,M11.1.0/2")))
+                if !region.is_empty()
+                    && let Ok(zone) = settings.parse_posix_tz(region)
+                {
+                    return Some(zone);
+                }
+                let name = if cfg!(target_os = "linux") {
+                    name.strip_prefix(':').unwrap_or(name)
+                } else {
+                    name
+                };
+                let (zone, names) = posix_fallback(name, &settings)?;
+                labels = Some(names);
+                Some(zone)
             }),
         }
-        .or_else(|error| {
-            if let Some(name) = name
-                .as_deref()
-                .filter(|n| n.len() >= 3 && n.bytes().all(|c| c.is_ascii_alphabetic()))
-            {
-                tz::TimeZone::from_posix_tz(&format!("{name}0"))
-            } else {
-                Err(error)
-            }
-        })
-        .unwrap_or_else(|_| tz::TimeZone::utc());
+        .unwrap_or_else(tz::TimeZone::utc);
         #[cfg(not(target_env = "musl"))]
         let locale =
             CString::new(locale_name.as_str())
@@ -114,11 +202,36 @@ impl Clock {
             region: tonari_time_locales::Locale::find(&locale_name)
                 .unwrap_or(tonari_time_locales::POSIX),
             name,
+            directory,
+            labels,
             zone,
             locale_name,
             #[cfg(not(target_env = "musl"))]
             locale,
         }
+    }
+}
+
+pub(crate) fn valid_locale(name: &str) -> bool {
+    if matches!(name, "C" | "POSIX") {
+        return true;
+    }
+    #[cfg(target_env = "musl")]
+    {
+        tonari_time_locales::Locale::find(name).is_some() || matches!(name, "C.UTF-8" | "C.utf8")
+    }
+    #[cfg(not(target_env = "musl"))]
+    {
+        let Ok(name) = CString::new(name) else {
+            return false;
+        };
+        let locale =
+            unsafe { libc::newlocale(libc::LC_TIME_MASK, name.as_ptr(), std::ptr::null_mut()) };
+        if locale.is_null() {
+            return false;
+        }
+        unsafe { libc::freelocale(locale) };
+        true
     }
 }
 
@@ -145,6 +258,9 @@ fn using_clock<T>(
     format: &str,
     run: impl FnOnce(&dyn Fn(i64) -> Option<String>) -> T,
 ) -> T {
+    if !format.as_bytes().contains(&b'%') {
+        return run(&|_| Some(format.to_owned()));
+    }
     let padding = if format.as_bytes().iter().any(u8::is_ascii_digit) {
         let Some(padding) = total_padding(format) else {
             return run(&|_| None);
@@ -157,39 +273,78 @@ fn using_clock<T>(
         .is_exported("TZ")
         .then(|| session.scalar_setting("TZ"))
         .flatten();
-    let locale = session.locale_category("LC_TIME").unwrap_or("C".into());
+    let directory = name.as_ref().and_then(|_| {
+        session
+            .scalar_setting("TZDIR")
+            .filter(|dir| !dir.is_empty() && session.is_exported("TZDIR"))
+    });
+    let locale = session.time_locale();
     thread_local! { static CLOCK: RefCell<Option<Clock>> = const { RefCell::new(None) }; }
     CLOCK.with_borrow_mut(|slot| {
-        if slot
-            .as_ref()
-            .is_none_or(|c| c.name.as_deref() != name.as_deref() || c.locale_name != locale)
-        {
+        if slot.as_ref().is_none_or(|c| {
+            c.name.as_deref() != name.as_deref()
+                || c.directory.as_deref() != directory.as_deref()
+                || c.locale_name != locale
+        }) {
             *slot = Some(Clock::new(
                 name.map(|s| s.into_owned()),
+                directory.map(|s| s.into_owned()),
                 locale.into_owned(),
             ));
         }
         let clock = slot.as_ref().unwrap();
-        run(&|seconds| format_in_zone(clock, format, seconds, padding))
+        let turkic = cfg!(target_env = "musl")
+            && format.contains(['^', '#'])
+            && session.character_locale() == crate::session::CharacterLocale::Turkic;
+        run(&|seconds| format_in_zone(clock, format, seconds, padding, turkic))
     })
 }
 
-fn format_in_zone(clock: &Clock, format: &str, seconds: i64, padding: usize) -> Option<String> {
+fn format_in_zone(
+    clock: &Clock,
+    format: &str,
+    seconds: i64,
+    padding: usize,
+    _turkic: bool,
+) -> Option<String> {
     let calendar = |secs: i64| {
-        let local = clock.zone.find_local_time_type(secs).ok()?;
-        let shifted = secs.checked_add(i64::from(local.ut_offset()))?;
+        let zone = clock.zone.as_ref();
+        let leaps = zone.leap_seconds();
+        let n = leaps.partition_point(|leap| leap.unix_leap_time() <= secs);
+        let (correction, leap) = if n == 0 {
+            (0, false)
+        } else {
+            let last = leaps[n - 1];
+            let previous = n.checked_sub(2).map_or(0, |i| leaps[i].correction());
+            (
+                last.correction(),
+                last.unix_leap_time() == secs && last.correction() > previous,
+            )
+        };
+        let unix = secs.checked_sub(i64::from(correction))?;
+        let local = zone.find_local_time_type(unix).ok().or_else(|| {
+            let last = zone.transitions().last()?;
+            (zone.extra_rule().is_none() && secs >= last.unix_leap_time())
+                .then(|| &zone.local_time_types()[last.local_time_type_index()])
+        })?;
+        let shifted = unix.checked_add(i64::from(local.ut_offset()))?;
         let mut tm = std::mem::MaybeUninit::uninit();
         if unsafe { libc::gmtime_r(&shifted, tm.as_mut_ptr()) }.is_null() {
             return None;
         }
-        Some((secs, local, unsafe { tm.assume_init() }))
+        let mut tm = unsafe { tm.assume_init() };
+        tm.tm_sec += i32::from(leap);
+        Some((secs, local, tm))
     };
     let (seconds, local, mut tm) = calendar(seconds).or_else(|| calendar(0))?;
     let offset = local.ut_offset();
     tm.tm_isdst = i32::from(local.is_dst());
     tm.tm_gmtoff = offset.into();
 
-    let designation = local.time_zone_designation();
+    let designation = clock.labels.as_ref().map_or_else(
+        || local.time_zone_designation(),
+        |names| names[usize::from(local.is_dst())].as_str(),
+    );
     let designation = if designation.is_empty() {
         "UTC"
     } else {
@@ -202,8 +357,8 @@ fn format_in_zone(clock: &Clock, format: &str, seconds: i64, padding: usize) -> 
     let localized;
     #[cfg(target_env = "musl")]
     let format = {
-        localized = regional::expand(clock.region, format, &tm, &|spec| {
-            format_in_zone(clock, spec, seconds, padding)
+        localized = regional::expand(clock.region, format, _turkic, &tm, &|spec| {
+            format_in_zone(clock, spec, seconds, padding, _turkic)
         });
         if !localized.contains('%') {
             return Some(localized);
@@ -254,13 +409,19 @@ fn format_in_zone(clock: &Clock, format: &str, seconds: i64, padding: usize) -> 
                 let pad = width.saturating_sub(value.len());
                 match flag {
                     Some(b'-') | Some(b'_') if flag == Some(b'-') || token.width.is_empty() => {
-                        fmt.push_str(sign);
                         let significant = digits.trim_start_matches('0');
                         let significant = if significant.is_empty() {
                             "0"
                         } else {
                             significant
                         };
+                        if flag == Some(b'-') {
+                            fmt.extend(std::iter::repeat_n(
+                                ' ',
+                                width.saturating_sub(significant.len() + 1),
+                            ));
+                        }
+                        fmt.push_str(sign);
                         if flag == Some(b'_') {
                             fmt.extend(std::iter::repeat_n(' ', digits.len() - significant.len()));
                         }
@@ -292,9 +453,18 @@ fn format_in_zone(clock: &Clock, format: &str, seconds: i64, padding: usize) -> 
                 .bytes()
                 .rev()
                 .find(|c| matches!(c, b'0' | b'-' | b'_'));
+            let negative_epoch =
+                token.code == Some('s') && pad == Some(b'0') && value.starts_with('-');
+            if negative_epoch {
+                fmt.push('-');
+            }
+            let count = size.saturating_sub(value.len());
+            if negative_epoch {
+                value.remove(0);
+            }
             fmt.extend(std::iter::repeat_n(
                 if pad == Some(b'0') { '0' } else { ' ' },
-                size.saturating_sub(value.len()),
+                count,
             ));
         }
         if value.contains('%') {

@@ -52,9 +52,10 @@ fn render_mode(session: &mut Session, mut prompt: String, status: u8, editing: b
         })
     };
     let expand = session.shopt.promptvars || session.posix;
+    let mut prompt_status = status;
     parse(session, expand)
         .ok()
-        .and_then(|word| crate::eval::expand_case(session, word, status, false).ok())
+        .and_then(|word| crate::eval::expand_case(session, word, &mut prompt_status, false).ok())
         .or_else(|| {
             parse(session, false)
                 .ok()

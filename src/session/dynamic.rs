@@ -26,7 +26,7 @@ pub(super) struct Dynamic {
     pub(super) seconds_read: Cell<bool>,
     random: Cell<Random>,
     listed: [Cell<Option<i64>>; 5],
-    pub(super) lineno: Cell<Option<usize>>,
+    pub(super) lineno: Cell<Option<i64>>,
     pub(super) pid: Cell<Option<u32>>,
     pub(super) depth: Cell<Option<i64>>,
     text: std::cell::RefCell<Vec<(&'static str, String)>>,
@@ -78,7 +78,10 @@ pub(super) fn is_dynamic(name: &str) -> bool {
 }
 
 pub(super) fn integer_attribute(name: &str) -> bool {
-    matches!(name, "SECONDS" | "RANDOM" | "SRANDOM" | "OPTIND")
+    matches!(
+        name,
+        "SECONDS" | "RANDOM" | "SRANDOM" | "OPTIND" | "BASHPID"
+    )
 }
 
 fn entropy() -> Option<u32> {
@@ -95,7 +98,10 @@ fn entropy() -> Option<u32> {
 impl Session {
     pub(crate) fn enter_subshell(&mut self) {
         self.subshell_depth += 1;
-        self.substitution_shell = false;
+        if self.substitution_shell {
+            self.jobs.quiet = self.posix;
+            self.substitution_shell = false;
+        }
         if self.shopt.compat > 44 {
             self.parent_loop_in_subshell |= self.loop_depth != 0;
             self.loop_depth = 0;
@@ -151,6 +157,10 @@ impl Session {
         } else {
             self.inherited_value(name).map(Cow::Owned)
         }
+    }
+
+    pub(crate) fn capture_observes_variable(name: &str) -> bool {
+        is_dynamic(name) || Self::listed_dynamic_text(name) || matches!(name, "GROUPS" | "DIRSTACK")
     }
 
     pub(super) fn listed_dynamic_text(name: &str) -> bool {

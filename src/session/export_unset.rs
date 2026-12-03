@@ -121,7 +121,9 @@ impl Session {
                     } else {
                         None
                     };
-                    let value = if self.integer(name) {
+                    let value = if self.integer(name)
+                        && (append || slot.is_some() || !self.live_text_setter(name))
+                    {
                         match self.integer_value(old.as_deref(), text, append) {
                             Ok(number) => Cow::Owned(number),
                             Err(error) => {
@@ -242,18 +244,6 @@ impl Session {
         if name == "HISTSIZE" {
             self.history_capacity = Some(usize::MAX);
         }
-        if name == "COMP_WORDBREAKS" {
-            self.word_breaks_unset = true;
-        }
-        if name == "GROUPS" {
-            self.groups_unset = true;
-        }
-        if name == "BASH_ARGV0" {
-            self.argv0_unset = true;
-        }
-        if name == "FUNCNAME" {
-            self.funcname_unset = true;
-        }
         if name == "OPTIND" {
             self.opt_offset = 0;
         }
@@ -264,6 +254,21 @@ impl Session {
             .locals
             .iter()
             .rposition(|scope| scope.variables.contains_key(name));
+        if scope_index.is_none() {
+            if name == "COMP_WORDBREAKS" {
+                self.word_breaks_unset = true;
+                self.word_breaks = None;
+            }
+            if name == "GROUPS" {
+                self.groups_unset = true;
+            }
+            if name == "BASH_ARGV0" {
+                self.argv0_unset = true;
+            }
+            if name == "FUNCNAME" {
+                self.funcname_unset = true;
+            }
+        }
         let current = self.variables.get(name);
         if let Some(index) = scope_index
             && (current.is_some_and(|v| v.origin == super::BindingOrigin::CommandPrefix)
@@ -292,14 +297,28 @@ impl Session {
         let exported = declared
             && current
                 .is_some_and(|v| v.exported && v.origin == super::BindingOrigin::LocalFromPrefix);
-        self.variables.insert(
-            name.into(),
-            Variable {
-                declared,
-                exported,
-                ..Variable::default()
-            },
-        );
+        let revive_dynamic = declared && current.is_some_and(|v| v.dynamic || v.revive_dynamic);
+        // A global needs an empty binding only to mask an inherited or
+        // synthesized value. Local declarations still shadow their callers.
+        if declared
+            || matches!(name, "BASH_EXECUTION_STRING" | "COMP_WORDBREAKS")
+            || self
+                .inherited_variable_names()
+                .binary_search_by(|key| key.as_str().cmp(name))
+                .is_ok()
+        {
+            self.variables.insert(
+                name.into(),
+                Variable {
+                    declared,
+                    revive_dynamic,
+                    exported,
+                    ..Variable::default()
+                },
+            );
+        } else {
+            self.variables.remove(name);
+        }
         self.refresh_binding_setting(name);
     }
 
@@ -432,13 +451,23 @@ impl Session {
                 continue;
             }
             if !functions_only && let Some((base, index)) = subscript {
+                if self.active_groups(base) && self.variables.get(base).is_none_or(|v| v.dynamic) {
+                    // The first removal turns the OS group list into a sparse
+                    // snapshot. Subsequent reads must see the removed indices.
+                    let mut var = self.declared_variable(base, false).unwrap();
+                    var.dynamic = false;
+                    self.variables.insert(base.into(), var);
+                }
                 if matches!(index, "*" | "@") && self.stored_array(base) {
                     if self.shopt.compat <= 51 {
                         self.unset_variable(base);
                         continue;
                     }
                     if !self.is_associative(base) {
-                        self.replace_array(base, Vec::new());
+                        if let Some(var) = self.variables.get_mut(base) {
+                            var.elements = Some(Rc::new(array::Elements::Dense(Vec::new())));
+                        }
+                        self.refresh_binding_setting(base);
                         continue;
                     }
                 }
@@ -456,10 +485,6 @@ impl Session {
                     }
                     continue;
                 }
-                if self.active_groups(base) && !self.variables.contains_key(base) {
-                    let var = self.declared_variable(base, false).unwrap();
-                    self.variables.insert(base.into(), var);
-                }
                 let variable = self.variables.get(base);
                 if variable.is_some_and(|v| v.nameref && v.value.is_none()) {
                     continue;
@@ -469,6 +494,11 @@ impl Session {
                     && !variable
                         .map_or_else(|| self.inherited_value(base).is_some(), |v| v.declared)
                 {
+                    continue;
+                }
+                if !array && matches!(index, "*" | "@") {
+                    diagnostic!("unset: {base}: not an array variable");
+                    status = 1;
                     continue;
                 }
                 let i = if expanded {
@@ -500,6 +530,8 @@ impl Session {
                 if !array && i != 0 {
                     diagnostic!("unset: {base}: not an array variable");
                     status = 1;
+                } else if !array {
+                    self.unset_variable(base);
                 } else if let Ok(element) = self.relative_index(base, i) {
                     self.unset_element(base, element);
                 } else {

@@ -48,12 +48,13 @@ pub struct SubstitutionBody {
     pub(crate) parsed: std::rc::Rc<[super::Statement]>,
     live: Option<std::rc::Rc<LiveSource>>,
 }
-type WeakTable = std::rc::Weak<std::collections::BTreeMap<String, String>>;
+type WeakTable = std::rc::Weak<crate::alias::Table>;
 #[derive(Debug)]
 struct LiveSource {
     source: std::rc::Rc<str>,
     line: usize,
-    context: AliasRead,
+    context: Option<AliasRead>,
+    prompt: Box<[super::PromptEscape]>,
     replacement: RefCell<Option<(AliasRead, std::rc::Rc<[super::Statement]>)>>,
 }
 
@@ -79,17 +80,131 @@ impl AliasRead {
     }
 }
 
-pub(super) fn dynamic_substitution(source: &str) -> bool {
+pub(super) fn dynamic_substitution(outer_document: bool) -> bool {
     !super::READ_OPTIONS.get().posix
         && !super::SUBSCRIPT_READ.get()
         && !super::PROMPT_READING.get()
         && !REPLACEMENT.get()
-        && !source.contains("<<")
+        && !outer_document
+}
+
+pub(crate) fn multiline_alias(session: &crate::Session, source: &str) -> bool {
+    session.reads_aliases()
+        && session
+            .aliases
+            .0
+            .as_ref()
+            .is_some_and(|t| t.has_multiline())
+        && session.aliases.may_occur(source)
+}
+
+// Read a multiline replacement as shell input. A replacement's own name
+// is disabled only while the parser is reading the bytes it introduced.
+#[derive(Default)]
+pub(crate) struct BackquoteAliases {
+    prompt: Option<super::PromptScope>,
+    masked: Vec<(std::ops::Range<usize>, String)>,
+    next_words: Vec<usize>,
+    pub(crate) next: Option<(String, usize)>,
+}
+
+struct AliasInput {
+    origin: usize,
+    masked: Vec<(std::ops::Range<usize>, String)>,
+    next_words: Vec<usize>,
+    edit: Option<(std::ops::Range<usize>, String, String)>,
+}
+
+thread_local! { static ALIAS_INPUT: RefCell<Option<AliasInput>> = const { RefCell::new(None) }; }
+
+impl BackquoteAliases {
+    pub(crate) fn read<T>(
+        &mut self,
+        text: &str,
+        tail: &str,
+        line: usize,
+        parse: impl FnOnce() -> T,
+    ) -> T {
+        let origin = text.as_ptr().addr();
+        let previous = ALIAS_INPUT.replace(Some(AliasInput {
+            origin,
+            masked: std::mem::take(&mut self.masked),
+            next_words: std::mem::take(&mut self.next_words),
+            edit: None,
+        }));
+        let result = parse();
+        let input = ALIAS_INPUT.replace(previous).unwrap();
+        self.masked = input.masked;
+        self.next_words = input.next_words;
+        if let Some((at, name, value)) = input.edit {
+            let mut next = String::with_capacity(tail.len() + value.len());
+            next.push_str(&tail[..at.start]);
+            next.push_str(&value);
+            next.push_str(&tail[at.end..]);
+            let new_origin = next.as_ptr().addr();
+            let rebase = |p: usize| {
+                let pos = p.saturating_sub(origin);
+                new_origin
+                    + if pos >= at.end {
+                        pos - at.len() + value.len()
+                    } else {
+                        pos
+                    }
+            };
+            self.masked.retain_mut(|(span, _)| {
+                if span.end <= origin {
+                    return false;
+                }
+                *span = rebase(span.start)..rebase(span.end);
+                true
+            });
+            self.next_words.retain_mut(|word| {
+                if *word < origin {
+                    return false;
+                }
+                *word = rebase(*word);
+                true
+            });
+            if value.ends_with([' ', '\t']) {
+                let suffix = tail[at.end..].trim_start_matches([' ', '\t']);
+                self.next_words.push(new_origin + next.len() - suffix.len());
+            }
+            self.masked.push((
+                new_origin + at.start..new_origin + at.start + value.len(),
+                name,
+            ));
+            let prompt = super::PROMPT_ESCAPES.with_borrow(|entries| {
+                entries
+                    .iter()
+                    .filter(|entry| {
+                        (origin..origin + tail.len()).contains(&entry.position)
+                            && !at.contains(&(entry.position - origin))
+                    })
+                    .cloned()
+                    .map(|mut entry| {
+                        entry.position = rebase(entry.position) - new_origin;
+                        entry
+                    })
+                    .collect::<Vec<_>>()
+            });
+            self.prompt.take();
+            if !prompt.is_empty() {
+                self.prompt = Some(super::PromptScope::enter(&next, prompt));
+            }
+            self.next = Some((next, line));
+        }
+        result
+    }
 }
 
 impl SubstitutionBody {
-    pub(super) fn new(parsed: Vec<super::Statement>, source: &str, line: usize) -> Self {
-        let live = dynamic_substitution(source).then(|| {
+    pub(super) fn new(
+        parsed: Vec<super::Statement>,
+        source: &str,
+        line: usize,
+        outer_document: bool,
+    ) -> Self {
+        let live = dynamic_substitution(outer_document).then(|| {
             // The normal statement location already owns precisely this source.
             let text = parsed
                 .first()
@@ -100,10 +215,11 @@ impl SubstitutionBody {
             std::rc::Rc::new(LiveSource {
                 source: text,
                 line,
-                context: AliasRead {
+                prompt: Default::default(),
+                context: Some(AliasRead {
                     table: current().0.as_ref().map(std::rc::Rc::downgrade),
                     options: super::READ_OPTIONS.get(),
-                },
+                }),
                 replacement: RefCell::default(),
             })
         });
@@ -113,10 +229,41 @@ impl SubstitutionBody {
         }
     }
 
+    // Backquotes delimit raw shell input. Its grammar and aliases belong to
+    // the execution that selects the word, including in POSIX mode.
+    pub(super) fn backquote(source: &str, line: usize, prompt: Vec<super::PromptEscape>) -> Self {
+        Self {
+            parsed: Default::default(),
+            live: Some(std::rc::Rc::new(LiveSource {
+                source: source.into(),
+                line,
+                context: None,
+                prompt: prompt.into_boxed_slice(),
+                replacement: RefCell::default(),
+            })),
+        }
+    }
+
+    pub(crate) fn prompt_scope(&self) -> Option<super::PromptScope> {
+        let read = self.live.as_ref()?;
+        (!read.prompt.is_empty())
+            .then(|| super::PromptScope::enter(&read.source, read.prompt.to_vec()))
+    }
+
+    pub(crate) fn backquote_script(&self, session: &crate::Session) -> Option<(&str, usize)> {
+        let read = self.live.as_ref()?;
+        (read.context.is_none()
+            && (read.source.trim_end_matches('\n').contains('\n')
+                || multiline_alias(session, &read.source)))
+        .then_some((&read.source, read.line))
+    }
+
     pub(crate) fn current(&self, session: &crate::Session) -> bool {
-        self.live
-            .as_ref()
-            .is_none_or(|read| read.context.matches(session))
+        self.live.as_ref().is_none_or(|read| {
+            read.context
+                .as_ref()
+                .is_some_and(|context| context.matches(session))
+        })
     }
 
     pub(crate) fn resolve(
@@ -143,7 +290,13 @@ impl SubstitutionBody {
                 .flatten(),
             options: super::ReadOptions::from(session),
         };
-        read.replacement.replace(Some((context, body.clone())));
+        let may_warn = read.source.contains("<<")
+            || read.context.is_none()
+                && session.reads_aliases()
+                && session.aliases.may_occur(&read.source);
+        if !may_warn {
+            read.replacement.replace(Some((context, body.clone())));
+        }
         Ok(body)
     }
 }
@@ -345,7 +498,6 @@ impl Reader {
             }
             Aliases(Some(std::rc::Rc::new(table)))
         };
-        type WeakTable = std::rc::Weak<std::collections::BTreeMap<String, String>>;
         struct Mask {
             table: WeakTable,
             name: String,
@@ -473,7 +625,7 @@ impl Reader {
         let _here_scan = super::here_doc::Scan::enter(&source[start..], self.final_input);
         for &(a, b) in &extents {
             if a >= start && a < b {
-                super::here_doc::preserve(&source[a..b]);
+                super::here_doc::preserve(&source[a..b], 0, 0);
             }
         }
         let parsed = replacement(nested, || {
@@ -574,7 +726,23 @@ impl Reader {
                 after_blank |= frame.next_word && frame.remaining == remaining;
                 enabled |= after_blank;
             }
-            if !enabled {
+            let position = self.position();
+            let physical = match &self.alias_source {
+                Some(source) => position
+                    .checked_sub(source.spans.len())
+                    .map(|index| source.original_token + index),
+                None => Some(position),
+            };
+            let physical = physical.and_then(|index| self.spans.get(index)).copied();
+            if let Some((start, _)) = physical {
+                after_blank |= ALIAS_INPUT.with_borrow(|slot| {
+                    slot.as_ref().is_some_and(|input| {
+                        input.origin == self.original_lex
+                            && input.next_words.contains(&(input.origin + start))
+                    })
+                });
+            }
+            if !enabled && !after_blank {
                 return Ok(());
             }
             let name = match self.peek() {
@@ -602,6 +770,28 @@ impl Reader {
                 return Ok(());
             }
             let name = name.to_string();
+            if let Some((start, end)) = physical {
+                let decision = ALIAS_INPUT.with_borrow_mut(|slot| {
+                    let input = slot.as_mut().filter(|i| i.origin == self.original_lex)?;
+                    if input.masked.iter().any(|(span, alias)| {
+                        alias == &name && span.contains(&(input.origin + start))
+                    }) {
+                        return Some(false);
+                    }
+                    if value.contains('\n') || self.aliases.may_occur(value) {
+                        input.edit = Some((start..end, name.to_owned(), value.to_owned()));
+                        return Some(true);
+                    }
+                    None
+                });
+                match decision {
+                    Some(true) => {
+                        return Err(Error::Invalid("multiline alias continues shell input"));
+                    }
+                    Some(false) => return Ok(()),
+                    None => {}
+                }
+            }
             let next_word = value.ends_with([' ', '\t']);
             if value.ends_with(['<', '>', '\\'])
                 || value.contains("<<")

@@ -1,7 +1,13 @@
 // The upstream crate exposes the LC_TIME values as pointer-rich Rust slices.
 // Intern their strings and lists once so the static PIE only needs offsets.
 use pure_rust_locales::{Locale, locale_match};
-use std::{collections::HashMap, env, fmt::Write, fs, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashMap},
+    env,
+    fmt::Write,
+    fs,
+    path::PathBuf,
+};
 
 const LENGTH_BLOCK: usize = 8;
 
@@ -10,6 +16,43 @@ struct Tables {
     ids: HashMap<&'static str, u16>,
     lists: HashMap<Vec<u16>, u16>,
     entries: Vec<u16>,
+}
+
+// The input is longest first. Keep only words that do not already occur in
+// a longer one, then join words with overlapping UTF-8 suffixes and prefixes.
+fn text_pool(items: &[(&str, u16)]) -> String {
+    let mut suffixes = BTreeSet::new();
+    let mut words = BTreeSet::new();
+    for &(word, _) in items {
+        // A prefix of a suffix of an earlier word occurs inside that word.
+        if word.is_empty()
+            || suffixes
+                .range(word..)
+                .next()
+                .is_some_and(|s: &&str| s.starts_with(word))
+        {
+            continue;
+        }
+        words.insert(word);
+        suffixes.extend(word.char_indices().map(|(i, _)| &word[i..]));
+    }
+
+    let mut text = String::new();
+    while let Some(mut word) = words.pop_first() {
+        text.push_str(word);
+        loop {
+            let next = word.char_indices().skip(1).find_map(|(i, _)| {
+                let suffix = &word[i..];
+                let next = *words.range(suffix..).next()?;
+                next.starts_with(suffix).then_some((next, suffix.len()))
+            });
+            let Some((next, overlap)) = next else { break };
+            words.remove(next);
+            text.push_str(&next[overlap..]);
+            word = next;
+        }
+    }
+    text
 }
 
 impl Tables {
@@ -25,16 +68,12 @@ impl Tables {
         let mut items: Vec<_> = self.ids.iter().map(|(&s, &id)| (s, id)).collect();
         // Longer strings can contain shorter ones. Break ties by ID for reproducible builds.
         items.sort_unstable_by_key(|&(s, id)| (std::cmp::Reverse(s.len()), id));
-        let mut text = String::new();
+        let text = text_pool(&items);
         let mut offsets = Vec::new();
         let mut lengths = Vec::new();
         let mut remap = vec![0; items.len()];
         for (s, id) in items {
-            let start = text.find(s).unwrap_or_else(|| {
-                let at = text.len();
-                text.push_str(s);
-                at
-            });
+            let start = text.find(s).expect("locale string in packed text");
             // IDs in each block share a byte length. Pad only where the length
             // changes, keeping text lookup at two direct table reads.
             let length = u8::try_from(s.len()).expect("locale string length");

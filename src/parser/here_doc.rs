@@ -9,7 +9,7 @@ pub struct HereDocHint {
     quoted: bool,
     strip_tabs: bool,
     continued: bool,
-    substitution: bool,
+    compact: CompactClose,
 }
 
 fn continues(line: &str) -> bool {
@@ -29,8 +29,11 @@ impl HereDocHint {
         let line = physical.strip_suffix('\n').unwrap_or(physical);
         let previous = self.continued;
         self.continued = !self.quoted && physical.ends_with('\n') && continues(line);
-        if self.continued {
+        if self.continued && (self.compact == CompactClose::Disabled || !line.contains(')')) {
             return false;
+        }
+        if !previous && line == self.delimiter {
+            return true;
         }
         let line = if self.strip_tabs {
             line.trim_start_matches('\t')
@@ -39,9 +42,9 @@ impl HereDocHint {
         };
         if previous {
             self.delimiter.ends_with(line)
+                || self.compact != CompactClose::Disabled && line.contains(')')
         } else {
-            self.delimiter == line
-                || self.substitution && line.strip_prefix(&self.delimiter) == Some(")")
+            self.delimiter == line || self.compact.suffix(line, &self.delimiter) == Some(")")
         }
     }
 }
@@ -119,7 +122,7 @@ impl DraftHereDoc {
 
     pub(crate) fn skip_body(&self, source: &str) -> Option<usize> {
         let mut chars = source.chars();
-        body(&mut chars, &self.0, false, false).ok()?;
+        body(&mut chars, &self.0, false, CompactClose::Disabled).ok()?;
         Some(source.len() - chars.as_str().len())
     }
 }
@@ -132,15 +135,121 @@ fn body_token(body: String) -> Token {
     })
 }
 
+// Quote removal is applied to the spelling of the complete word. Quotes in
+// grouped syntax affect its lexical extent before this flat removal pass.
+fn marker_spelling(source: &str, remove: bool) -> Result<String, Error> {
+    let mut marker = String::with_capacity(source.len());
+    let mut chars = source.chars();
+    let mut quote = None;
+    let mut backquoted = false;
+    let mut quoted_parameters = Vec::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quote != Some('\'') => {
+                if let Some(next) = chars.next() {
+                    if next == '\n' {
+                        continue;
+                    }
+                    if !remove || quote == Some('"') && !matches!(next, '$' | '`' | '"' | '\\') {
+                        marker.push(c);
+                    }
+                    marker.push(next);
+                } else {
+                    marker.push(c);
+                }
+            }
+            '$' if !backquoted && quote == Some('"') && chars.as_str().starts_with('{') => {
+                chars.next();
+                let operator = chars
+                    .as_str()
+                    .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+                quoted_parameters.push(operator.starts_with(['#', '%', '/', '^', ',']));
+                marker.push_str("${");
+            }
+            '}' if quote == Some('"') && !quoted_parameters.is_empty() => {
+                quoted_parameters.pop();
+                marker.push(c);
+            }
+            '$' if !backquoted
+                && quote == Some('"')
+                && chars.as_str().starts_with('\'')
+                && let Some(&pattern) = quoted_parameters.last()
+                && (pattern || super::READ_OPTIONS.get().extquote) =>
+            {
+                chars.next();
+                let value = super::ansi::quoted(&mut chars)?;
+                if pattern {
+                    crate::word::quote::push_single_quote(&mut marker, &value);
+                } else {
+                    marker.push_str(&value);
+                }
+            }
+            '$' if !backquoted && quote.is_none() && chars.as_str().starts_with('\'') => {
+                chars.next();
+                let value = super::ansi::quoted(&mut chars)?;
+                if remove {
+                    marker.push_str(&value);
+                } else {
+                    crate::word::quote::push_single_quote(&mut marker, &value);
+                }
+            }
+            '$' if !backquoted && quote.is_none() && chars.as_str().starts_with('"') => {}
+            '`' if quote != Some('\'') => {
+                backquoted = !backquoted;
+                marker.push(c);
+            }
+            '\'' | '"' if quote.is_none() || quote == Some(c) => {
+                quote = if quote.is_none() { Some(c) } else { None };
+                if !remove {
+                    marker.push(c);
+                }
+            }
+            _ => marker.push(c),
+        }
+    }
+    Ok(marker)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CompactClose {
+    Disabled,
+    Bare,
+    DoubleQuoted,
+}
+
+impl CompactClose {
+    fn suffix<'a>(self, line: &'a str, delimiter: &str) -> Option<&'a str> {
+        let tail = line.strip_prefix(delimiter)?;
+        match (self, tail) {
+            (Self::Bare | Self::DoubleQuoted, ")") | (Self::DoubleQuoted, ")\"") => Some(tail),
+            _ => None,
+        }
+    }
+}
+
 // A here-document delimiter undergoes quote removal, but no expansion. Nested
 // command syntax can contain separators that still belong to the same word.
 fn delimiter(chars: &mut Chars<'_>, comments: bool, nested: bool) -> Result<(String, bool), Error> {
+    let start = chars.as_str();
+    let plain = super::lexer::plain_prefix(start);
+    let rest = &start[plain..];
+    if plain != 0
+        && rest.chars().next().is_none_or(separator)
+        && !rest.starts_with("<(")
+        && !rest.starts_with(">(")
+    {
+        *chars = rest.chars();
+        return Ok((start[..plain].to_owned(), false));
+    }
     let mut text = String::new();
     let mut quoted = false;
+    let mut grouped = false;
     let mut started = false;
     let mut quote = None;
     while let Some(c) = chars.clone().next() {
-        if quote.is_none() && (separator(c) || !started && c == '#' && comments) {
+        let process = quote.is_none()
+            && (chars.as_str().starts_with("<(") || chars.as_str().starts_with(">("));
+        if quote.is_none() && (separator(c) && !process || !started && c == '#' && comments) {
             break;
         }
         chars.next();
@@ -171,18 +280,34 @@ fn delimiter(chars: &mut Chars<'_>, comments: bool, nested: bool) -> Result<(Str
             '$' if quote.is_none() && chars.as_str().starts_with('"') => {
                 // The following quote delimits the localized string.
             }
-            '$' if quote.is_none() && chars.as_str().starts_with(['(', '{']) => {
-                let start = chars.as_str();
+            '$' if quote != Some('\'') && chars.as_str().starts_with(['(', '{', '[']) => {
                 if !nested {
                     return Err(Error::Invalid("nested delimiter"));
                 }
-                // The substitution is part of the literal delimiter spelling.
-                // Quotes inside it neither unquote the body nor disappear.
+                grouped = true;
                 super::lexer::dollar(chars, &mut WordBuilder::default(), false)?;
-                text.push('$');
-                text.push_str(&start[..start.len() - chars.as_str().len()]);
             }
-            '`' if quote.is_none() => {
+            _ if process => {
+                if !nested {
+                    return Err(Error::Invalid("nested delimiter"));
+                }
+                grouped = true;
+                chars.next();
+                super::lexer::nested_program(chars)?;
+            }
+            '@' | '+' | '?' | '!' | '*'
+                if quote.is_none()
+                    && super::READ_OPTIONS.get().extglob
+                    && chars.as_str().starts_with('(') =>
+            {
+                if !nested {
+                    return Err(Error::Invalid("nested delimiter"));
+                }
+                grouped = true;
+                super::lexer::pattern_parts(chars, &mut WordBuilder::default(), Some(c))?;
+            }
+            '`' if quote != Some('\'') => {
+                grouped = true;
                 text.push(c);
                 loop {
                     let ch = chars.next().ok_or(Error::incomplete_message(
@@ -211,14 +336,25 @@ fn delimiter(chars: &mut Chars<'_>, comments: bool, nested: bool) -> Result<(Str
     if !started {
         return Err(Error::Invalid("expected a here-document delimiter"));
     }
+    if grouped {
+        text = marker_spelling(&start[..start.len() - chars.as_str().len()], quoted)?;
+    }
     Ok((text, quoted))
 }
 
 // An early substitution closer can place a here-document body after its
 // surrounding word. Keep physical ranges only until the outer lexer returns.
+#[derive(Clone, Copy)]
+struct BodyRange {
+    start: usize,
+    len: usize,
+    header: usize,
+    closer: usize,
+}
+
 thread_local! {
     static INPUT: std::cell::Cell<Option<(usize, usize, bool)>> = const { std::cell::Cell::new(None) };
-    static RANGES: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RANGES: std::cell::RefCell<Vec<BodyRange>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn warn(origin: usize, message: std::fmt::Arguments<'_>) {
@@ -300,7 +436,7 @@ pub(super) fn rewrite_warnings(
 
 pub(super) struct Scan {
     previous: Option<(usize, usize, bool)>,
-    ranges: Option<Vec<(usize, usize)>>,
+    ranges: Option<Vec<BodyRange>>,
 }
 impl Scan {
     pub(super) fn enter(source: &str, final_input: bool) -> Self {
@@ -325,20 +461,26 @@ impl Drop for Scan {
     }
 }
 
-pub(super) fn preserve(body: &str) {
+pub(super) fn preserve(body: &str, header: usize, closer: usize) {
     let start = body.as_ptr().addr();
+    let range = BodyRange {
+        start,
+        len: body.len(),
+        header,
+        closer,
+    };
     RANGES.with_borrow_mut(
-        |ranges| match ranges.binary_search_by_key(&start, |&(at, _)| at) {
-            Ok(i) => ranges[i].1 = body.len(),
-            Err(i) => ranges.insert(i, (start, body.len())),
+        |ranges| match ranges.binary_search_by_key(&start, |r| r.start) {
+            Ok(i) => ranges[i] = range,
+            Err(i) => ranges.insert(i, range),
         },
     );
 }
 
 pub(super) fn skip(chars: &mut Chars<'_>) {
     RANGES.with_borrow(|ranges| {
-        let first = ranges.partition_point(|&(start, _)| start < chars.as_str().as_ptr().addr());
-        for &(start, len) in &ranges[first..] {
+        let first = ranges.partition_point(|r| r.start < chars.as_str().as_ptr().addr());
+        for &BodyRange { start, len, .. } in &ranges[first..] {
             let at = chars.as_str().as_ptr().addr();
             if start > at {
                 break;
@@ -359,6 +501,12 @@ fn ends_at_eof(source: &str) -> bool {
     })
 }
 
+thread_local! { static OUTER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+pub(super) fn outer_reads() -> usize {
+    OUTER_READS.get()
+}
+
 pub(super) fn after_closer(
     source: &str,
     after: &str,
@@ -368,6 +516,7 @@ pub(super) fn after_closer(
     if pending.is_empty() {
         return Ok(());
     }
+    OUTER_READS.set(OUTER_READS.get().wrapping_add(1));
     let final_input = ends_at_eof(source);
     let tail = after.split_once('\n').map_or("", |(_, tail)| tail);
     let mut cursor = tail.chars();
@@ -376,6 +525,7 @@ pub(super) fn after_closer(
     skip(&mut cursor);
     let start = cursor.as_str();
     let count = pending.len();
+    let header = pending[0].origin;
     warn(
         pending[0].origin,
         format_args!("command substitution: {count} unterminated here-document(s)"),
@@ -386,20 +536,56 @@ pub(super) fn after_closer(
         tokens,
         pending,
         final_input,
-        false,
+        CompactClose::Disabled,
     )?;
     let consumed = start.len() - cursor.as_str().len();
     if consumed > 0 {
-        preserve(&start[..consumed]);
+        preserve(&start[..consumed], header, after.as_ptr().addr() - 1);
     }
     Ok(())
+}
+
+// Reinsert external bodies at the closer that claimed them. This lets a
+// later alias read parse even nested substitutions without repeating warnings.
+pub(super) fn complete_source(nested: &str, source: &str) -> Option<String> {
+    let base = nested.as_ptr().addr();
+    let end = base + source.len();
+    RANGES.with_borrow(|ranges| {
+        let mut external: Vec<_> = ranges
+            .iter()
+            .filter(|r| {
+                (base..end).contains(&r.header)
+                    && (base..=end).contains(&r.closer)
+                    && r.start >= end
+                    && r.start + r.len <= base + nested.len()
+            })
+            .collect();
+        if external.is_empty() {
+            return None;
+        }
+        external.sort_by_key(|r| r.closer);
+        let mut complete = String::new();
+        let mut from = 0;
+        for range in external {
+            let closer = range.closer - base;
+            complete.push_str(&source[from..closer]);
+            if !complete.ends_with('\n') {
+                complete.push('\n');
+            }
+            let at = range.start - base;
+            complete.push_str(&nested[at..at + range.len]);
+            from = closer;
+        }
+        complete.push_str(&source[from..]);
+        Some(complete)
+    })
 }
 
 fn body(
     chars: &mut Chars<'_>,
     doc: &Pending,
     final_input: bool,
-    substitution: bool,
+    compact: CompactClose,
 ) -> Result<String, Error> {
     let mut body = String::new();
     if doc.quoted && !doc.strip_tabs {
@@ -409,9 +595,7 @@ fn body(
         let mut bytes = 0;
         for line in source.split_inclusive('\n') {
             let text = line.strip_suffix('\n').unwrap_or(line);
-            if text == doc.delimiter
-                || substitution && text.strip_prefix(&doc.delimiter) == Some(")")
-            {
+            if text == doc.delimiter || compact.suffix(text, &doc.delimiter).is_some() {
                 break;
             }
             bytes += line.len();
@@ -426,7 +610,8 @@ fn body(
     }
     let mut continued = String::new();
     let mut was_continued = false;
-    loop {
+    let mut quoted_fallback = None;
+    let closer = loop {
         let remaining = chars.as_str();
         if remaining.is_empty() {
             if !final_input {
@@ -435,8 +620,12 @@ fn body(
                     quoted: doc.quoted,
                     strip_tabs: doc.strip_tabs,
                     continued: was_continued,
-                    substitution,
+                    compact,
                 }));
+            }
+            if let Some((length, cursor)) = quoted_fallback {
+                body.truncate(length);
+                break Some(cursor);
             }
             warn(
                 doc.origin,
@@ -449,47 +638,68 @@ fn body(
                 body.push_str(&continued);
                 body.push('\n');
             }
-            break;
+            break None;
         }
         let (physical, rest) = remaining.split_once('\n').unwrap_or((remaining, ""));
         *chars = rest.chars();
         let continuation = !doc.quoted && remaining.len() > physical.len() && continues(physical);
         was_continued = continuation;
-        if continuation {
-            continued.push_str(&physical[..physical.len() - 1]);
-            continue;
-        }
-        let line = if continued.is_empty() {
-            physical
+        let fragment = if continuation {
+            &physical[..physical.len() - 1]
         } else {
-            continued.push_str(physical);
-            &continued
+            physical
         };
+        let joined = !continued.is_empty();
+        let line = if joined {
+            continued.push_str(fragment);
+            &continued
+        } else {
+            fragment
+        };
+        if !continuation && line == doc.delimiter {
+            break None;
+        }
         let line = if doc.strip_tabs {
             line.trim_start_matches('\t')
         } else {
             line
         };
-        // Accept a delimiter immediately followed by the substitution closer.
-        // The physical cursor still points into the original source. A body
-        // containing the delimiter prefix plus ordinary text remains data.
-        if substitution && continued.is_empty() && line.strip_prefix(&doc.delimiter) == Some(")") {
-            *chars = remaining[physical.len() - 1..].chars();
-            warn(
-                doc.origin,
-                format_args!(
-                    "here-document ended at command substitution (wanted '{}')",
-                    doc.delimiter
-                ),
-            );
-            break;
+        if !continuation
+            && let Some(closer) = compact.suffix(line, &doc.delimiter)
+            && closer.len() <= fragment.len()
+        {
+            let cursor = &remaining[fragment.len() - closer.len()..];
+            if closer == ")" {
+                break Some(cursor);
+            }
+            // A later complete delimiter makes this quoted suffix body data.
+            // Preserve the cursor so an EOF fallback can replay the outer quote.
+            quoted_fallback.get_or_insert((body.len(), cursor));
+        }
+        if continuation {
+            if !joined {
+                continued.push_str(fragment);
+            }
+            continue;
         }
         if line == doc.delimiter {
-            break;
+            break None;
         }
         body.push_str(line);
-        body.push('\n');
+        if doc.quoted || remaining.len() != physical.len() || !continues(physical) {
+            body.push('\n');
+        }
         continued.clear();
+    };
+    if let Some(cursor) = closer {
+        *chars = cursor.chars();
+        warn(
+            doc.origin,
+            format_args!(
+                "here-document ended at command substitution (wanted '{}')",
+                doc.delimiter
+            ),
+        );
     }
     Ok(body)
 }
@@ -500,7 +710,7 @@ pub(super) fn collect(
     tokens: &mut [Token],
     pending: &mut Vec<Pending>,
     final_input: bool,
-    substitution: bool,
+    compact: CompactClose,
 ) -> Result<(), Error> {
     if pending.is_empty() {
         return Ok(());
@@ -510,7 +720,16 @@ pub(super) fn collect(
     for (i, doc) in pending.drain(..).enumerate() {
         skip(chars);
         let start = source_len - chars.as_str().len();
-        let text = body(chars, &doc, final_input, substitution && i + 1 == count)?;
+        let text = body(
+            chars,
+            &doc,
+            final_input,
+            if i + 1 == count {
+                compact
+            } else {
+                CompactClose::Disabled
+            },
+        )?;
         tokens[doc.index] = Token::HereBody(text, (start, source_len - chars.as_str().len()));
     }
     skip(chars);

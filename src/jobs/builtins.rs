@@ -1,81 +1,89 @@
 use super::*;
 
-fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
-    let number = |s: &str| {
-        if posix && s.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("SIG")) {
-            None
-        } else {
-            crate::traps::number(s)
-        }
-    };
-    if args.first().is_some_and(|s| s == "-l" || s == "-L") {
-        let mut out = crate::builtins::stdout_for("kill");
-        let mut status = 0;
-        if args.len() == 1 || args.get(1).is_some_and(|a| a == "-1") {
-            if posix {
-                static NAMES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-                    let mut text = String::new();
-                    for (name, _) in crate::traps::signals().filter(|s| s.1 > 0) {
-                        if !text.is_empty() {
-                            text.push(' ');
-                        }
-                        text.push_str(name);
+fn list_kill_signals(args: &[String], posix: bool) -> u8 {
+    let mut out = crate::builtins::stdout_for("kill");
+    let mut status = 0;
+    if args.is_empty() {
+        if posix {
+            static NAMES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+                let mut text = String::new();
+                for (name, _) in crate::traps::signals().filter(|s| s.1 > 0) {
+                    if !text.is_empty() {
+                        text.push(' ');
                     }
-                    text.push('\n');
-                    text
-                });
-                return u8::from(out.write_all(NAMES.as_bytes()).is_err());
-            }
-            return u8::from(crate::traps::print_signal_table(&mut out).is_err());
-        } else {
-            for arg in &args[1..] {
-                let result = if let Some(n) = crate::builtins::integer_operand(arg) {
-                    // A shell wait status encodes the signal once as 128 + signal.
-                    let number = if n > 128 { n - 128 } else { n };
-                    crate::traps::signals()
-                        .find(|s| i64::from(s.1) == number)
-                        .map(|(name, _)| writeln!(out, "{name}"))
-                } else {
-                    crate::traps::listed_number(arg).map(|n| writeln!(out, "{n}"))
-                };
-                let Some(result) = result else {
-                    // stderr is unbuffered. Submit the whole diagnostic in one write.
-                    let message = format!("tonari: kill: {arg}: invalid signal specification\n");
-                    let _ = io::stderr().write_all(message.as_bytes());
-                    status = 1;
-                    continue;
-                };
-                if result.is_err() {
-                    return 1;
+                    text.push_str(name);
                 }
-            }
+                text.push('\n');
+                text
+            });
+            return u8::from(out.write_all(NAMES.as_bytes()).is_err());
         }
-        return status;
+        return u8::from(crate::traps::print_signal_table(&mut out).is_err());
     }
-    let choice = match args.first().map(String::as_str) {
-        Some(flag @ ("-s" | "-n")) => {
-            let Some(signal) = args.get(1) else {
-                diagnostic!("kill: {flag}: option requires an argument");
-                return 1;
-            };
-            args = &args[2..];
-            Some(signal.as_str())
+    for arg in args {
+        let result = if let Some(n) = crate::builtins::integer_operand(arg) {
+            // A shell wait status encodes the signal once as 128 + signal.
+            let number = if n > 128 { n - 128 } else { n };
+            crate::traps::signals()
+                .find(|s| i64::from(s.1) == number)
+                .map(|(name, _)| writeln!(out, "{name}"))
+        } else {
+            crate::traps::listed_number(arg, posix).map(|n| writeln!(out, "{n}"))
+        };
+        let Some(result) = result else {
+            // stderr is unbuffered. Submit the whole diagnostic in one write.
+            let message = format!("tonari: kill: {arg}: invalid signal specification\n");
+            let _ = io::stderr().write_all(message.as_bytes());
+            status = 1;
+            continue;
+        };
+        if result.is_err() {
+            return 1;
         }
-        Some(flag)
-            if matches!(flag.as_bytes(), [b'-', b'n', ch, ..] if ch.is_ascii_digit())
-                || matches!(flag.as_bytes(), [b'-', b's', ch, ..] if ch.is_ascii_alphabetic()) =>
-        {
-            args = &args[1..];
-            Some(&flag[2..])
+    }
+    status
+}
+
+fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
+    let mut choice = None;
+    let mut listing = false;
+    while let Some((flag, rest)) = args.split_first() {
+        match flag.as_str() {
+            "-l" | "-L" => listing = true,
+            "--" => {
+                args = rest;
+                break;
+            }
+            "-?" => {
+                diagnostic!("kill: expected signal and PID or job");
+                return 2;
+            }
+            "-s" | "-n" => {
+                let Some((signal, rest)) = rest.split_first() else {
+                    diagnostic!("kill: {flag}: option requires an argument");
+                    return 1;
+                };
+                choice = Some(signal.as_str());
+                args = rest;
+                continue;
+            }
+            s if matches!(s.as_bytes(), [b'-', b'n', ch, ..] if ch.is_ascii_digit())
+                || matches!(s.as_bytes(), [b'-', b's', ch, ..] if ch.is_ascii_alphabetic()) =>
+            {
+                choice = Some(&s[2..]);
+            }
+            s if choice.is_none() && s.starts_with('-') => choice = Some(&s[1..]),
+            _ => break,
         }
-        Some(flag) if flag.starts_with('-') && flag != "--" => {
-            args = &args[1..];
-            Some(&flag[1..])
-        }
-        _ => None,
-    };
+        args = rest;
+    }
+    if listing {
+        return list_kill_signals(args, posix);
+    }
     let sig = if let Some(name) = choice {
-        let Some(sig) = number(name) else {
+        let Some(sig) = crate::traps::number(name)
+            .filter(|_| !posix || !name.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("SIG")))
+        else {
             diagnostic!("kill: {name}: invalid signal specification");
             return 1;
         };
@@ -83,14 +91,12 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
     } else {
         libc::SIGTERM
     };
-    if args.first().is_some_and(|s| s == "--") {
-        args = &args[1..];
-    }
     if args.is_empty() {
         diagnostic!("kill: expected PID or job");
         return 2;
     }
-    let mut status = 0;
+    let mut succeeded = false;
+    let mut failed = false;
     for spec in args {
         let send = |pid| unsafe { libc::kill(pid, sig) == 0 };
         if spec.starts_with('%') {
@@ -98,7 +104,7 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
             let Some(job) = list_position(jobs, spec, markers).and_then(|i| jobs.all_jobs().nth(i))
             else {
                 report_missing("kill", spec, &[&jobs.inherited, &jobs.table]);
-                status = 1;
+                failed = true;
                 continue;
             };
             let terminate = matches!(sig, libc::SIGTERM | libc::SIGHUP);
@@ -108,8 +114,10 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
                         "kill: ({group}) - {}",
                         crate::builtins::os_message(&io::Error::from_raw_os_error(libc::ESRCH))
                     );
-                    status = 1;
+                } else {
+                    diagnostic!("kill: {spec}: job has completed");
                 }
+                failed = true;
                 continue;
             }
             let mut sent = false;
@@ -131,24 +139,28 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
                     }
                 }
             }
-            if !sent {
+            if sent {
+                succeeded = true;
+            } else {
                 diagnostic!("kill: {spec}: could not signal target");
-                status = 1;
+                failed = true;
             }
         } else if let Some(pid) = crate::builtins::integer_in_range::<pid_t>(spec) {
-            if !send(pid) {
+            if send(pid) {
+                succeeded = true;
+            } else {
                 diagnostic!(
                     "kill: ({pid}) - {}",
                     crate::builtins::os_message(&io::Error::last_os_error())
                 );
-                status = 1;
+                failed = true;
             }
         } else {
             diagnostic!("kill: `{spec}': not a pid or valid job spec");
-            status = 1;
+            failed = true;
         }
     }
-    status
+    u8::from(!succeeded || (posix && failed))
 }
 
 #[derive(Default)]
@@ -188,33 +200,87 @@ impl<'a> WaitOptions<'a> {
     }
 }
 
-fn wait_builtin(args: &[String], session: &mut Session) -> u8 {
+fn wait_builtin(args: &[String], session: &mut Session, last: u8) -> crate::Flow {
     let Some((options, ids)) = WaitOptions::parse(args) else {
         diagnostic!("wait: usage: wait [-fn] [-p var] [id ...]");
-        return 2;
+        return crate::Flow::Continue(2);
     };
     if let Some(name) = options.variable
         && let Err(error) = session.prepare_wait_target(name)
     {
         diagnostic!("wait: {name}: {error}");
-        return 1;
+        return crate::Flow::Continue(1);
     }
-    let (code, pid) = if options.next {
-        wait_next(session, ids, options.force)
+    if options.next && session.traps.in_child_trap() {
+        return crate::Flow::Continue(127);
+    }
+    let waited = if options.next {
+        let (selected, substitutions) = next_candidates(session, ids);
+        resume_wait(session, last, |session| {
+            wait_next(
+                session,
+                &selected,
+                &substitutions,
+                ids.is_empty(),
+                options.force,
+            )
+        })
+    } else if ids.is_empty() || !session.traps.catches(libc::SIGCHLD) {
+        resume_wait(session, last, |session| {
+            wait_for_ids(session, ids, options.force)
+        })
     } else {
-        wait_for_ids(session, ids, options.force)
+        let mut result = Ok((0, None));
+        for spec in ids {
+            // A CHLD action can add a new current job. Pin this operand
+            // and keep the cursor on it until it finishes.
+            let pinned = spec
+                .starts_with('%')
+                .then(|| session.jobs.select(spec, None))
+                .flatten()
+                .map(|i| format!("%{}", session.jobs.table[i].id));
+            let operand = std::slice::from_ref(pinned.as_ref().unwrap_or(spec));
+            result = resume_wait(session, last, |session| {
+                wait_for_ids(session, operand, options.force)
+            });
+            if !matches!(result, Ok((0..=128, _)) | Ok((_, Some(_)))) {
+                break;
+            }
+        }
+        result
+    };
+    let (code, pid) = match waited {
+        Ok(pair) => pair,
+        Err(flow) => return flow,
     };
     if let (Some(name), Some(pid)) = (options.variable, pid)
         && let Err(error) = session.assign_wait_pid(name, pid)
     {
         diagnostic!("wait: {name}: {error}");
-        return 1;
+        return crate::Flow::Continue(1);
     }
-    code
+    crate::Flow::Continue(code)
 }
 
-fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<pid_t>) {
-    let jobs = &mut session.jobs;
+fn resume_wait(
+    session: &mut Session,
+    last: u8,
+    mut wait: impl FnMut(&mut Session) -> (u8, Option<pid_t>),
+) -> Result<(u8, Option<pid_t>), crate::Flow> {
+    loop {
+        let result = wait(session);
+        if result != (signal_status(libc::SIGCHLD), None) || session.posix {
+            return Ok(result);
+        }
+        let flow = crate::traps::dispatch(session, last);
+        if !matches!(flow, crate::Flow::Continue(_)) {
+            return Err(flow);
+        }
+    }
+}
+
+fn next_candidates(session: &Session, ids: &[String]) -> (Vec<u32>, Vec<pid_t>) {
+    let jobs = &session.jobs;
     let mut selected = Vec::with_capacity(ids.len());
     let mut substitutions = Vec::new();
     for spec in ids {
@@ -237,9 +303,23 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
         }
     }
     selected.sort_unstable();
+    if ids.is_empty() && session.traps.catches(libc::SIGCHLD) {
+        substitutions.extend_from_slice(session.substitutions.pending_pids());
+    }
+    (selected, substitutions)
+}
+
+fn wait_next(
+    session: &mut Session,
+    selected: &[u32],
+    substitutions: &[pid_t],
+    all: bool,
+    force: bool,
+) -> (u8, Option<pid_t>) {
+    let jobs = &mut session.jobs;
     // Blocking SIGCHLD before polling closes the check/sleep race. Reap
     // only our job PIDs so an unrelated process substitution retains its status.
-    let Ok(mask) = crate::traps::WaitMask::watch_children(&session.traps) else {
+    let Ok(mask) = crate::traps::WaitMask::builtin_wait(&session.traps) else {
         return (1, None);
     };
     loop {
@@ -247,14 +327,12 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
             return (code, None);
         }
         jobs.poll();
-        let (ready, mut running) = session
-            .substitutions
-            .poll_next(&substitutions, ids.is_empty());
-        if let Some((code, pid)) = ready {
-            return (code, Some(pid));
+        if let Some(code) = mask.interrupt_status() {
+            return (code, None);
         }
+        let mut running = false;
         for (i, job) in jobs.table.iter().enumerate() {
-            if !ids.is_empty() && selected.binary_search(&job.id).is_err() {
+            if !all && selected.binary_search(&job.id).is_err() {
                 continue;
             }
             if job.complete() {
@@ -271,7 +349,26 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
             }
             running |= force || job.active();
         }
-        if !running {
+        if all
+            && session.posix
+            && let Some((code, pid)) = session.substitutions.take_unreported()
+        {
+            return (code, Some(pid));
+        }
+        let (ready, substitutions_running) = session.substitutions.poll_next(substitutions, all);
+        if let Some(code) = mask.interrupt_status() {
+            if let Some((_, pid)) = ready {
+                session.substitutions.unreport(pid);
+            }
+            return (code, None);
+        }
+        if let Some((code, pid)) = ready {
+            if session.posix {
+                session.substitutions.forget(pid);
+            }
+            return (code, Some(pid));
+        }
+        if !running && !substitutions_running {
             return (127, None);
         }
         mask.suspend();
@@ -303,9 +400,48 @@ fn report_waited(job: &Job, pid: Option<pid_t>, interactive: bool, posix: bool, 
     }
 }
 
+// While waiting on one job, keep the other owned children waitable by PID
+// without leaving their completed processes in the kernel.
+fn wait_job(
+    jobs: &mut Jobs,
+    index: usize,
+    substitutions: &mut crate::execute::process_substitution::Substitutions,
+    mask: Option<&crate::traps::WaitMask>,
+    force: bool,
+    siblings: bool,
+) -> std::io::Result<Option<u8>> {
+    if let Some(mask) = mask.filter(|_| siblings) {
+        loop {
+            if let Some(code) = mask.interrupt_status() {
+                return Ok(Some(code));
+            }
+            jobs.poll();
+            substitutions.reap_pending();
+            if let Some(code) = mask.interrupt_status() {
+                return Ok(Some(code));
+            }
+            let job = &jobs.table[index];
+            if job.complete() || !force && !job.active() {
+                return Ok(None);
+            }
+            mask.suspend();
+        }
+    }
+    jobs.table[index].wait(mask, force, false)
+}
+
 fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<pid_t>) {
     let force = force || !session.jobs.controlling();
-    let Ok(mask) = crate::traps::WaitMask::new(&session.traps) else {
+    let siblings = session.traps.catches(libc::SIGCHLD)
+        || session.jobs.table.len() > 1
+        || !session.jobs.detached.is_empty()
+        || session.substitutions.has_pending();
+    let mask = if siblings {
+        crate::traps::WaitMask::builtin_wait(&session.traps).map(Some)
+    } else {
+        crate::traps::WaitMask::new(&session.traps)
+    };
+    let Ok(mask) = mask else {
         return (1, None);
     };
     let jobs = &mut session.jobs;
@@ -329,9 +465,18 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
         } else {
             (None, None)
         };
-        for job in &mut jobs.table {
-            let done_at_entry = job.complete();
-            match job.wait(mask.as_ref(), force, false) {
+        for i in 0..jobs.table.len() {
+            let done_at_entry = jobs.table[i].complete();
+            let waited = wait_job(
+                jobs,
+                i,
+                &mut session.substitutions,
+                mask.as_ref(),
+                force,
+                siblings,
+            );
+            let job = &jobs.table[i];
+            match waited {
                 Ok(Some(code)) => return (code, None),
                 Ok(None) if job.stopped() => {
                     diagnostic!(
@@ -351,11 +496,16 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 Err(_) => return (127, None),
             }
         }
-        jobs.table.retain(Job::stopped);
-        jobs.finished.clear();
-        jobs.finished.extend(completed);
+        if !session.traps.in_child_trap() {
+            jobs.table.retain(Job::stopped);
+            jobs.finished.clear();
+            jobs.finished.extend(completed);
+        }
         if let Some(pid) = session.last_background {
-            let _ = session.substitutions.wait(pid, mask.as_ref());
+            let _ =
+                session
+                    .substitutions
+                    .wait(pid, mask.as_ref(), jobs, session.traps.in_child_trap());
             if let Some(code) = mask
                 .as_ref()
                 .and_then(crate::traps::WaitMask::interrupt_status)
@@ -366,7 +516,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
         return (0, None);
     }
     let mut result = (0, None);
-    for spec in ids {
+    'operands: for spec in ids {
         let number = spec
             .as_bytes()
             .first()
@@ -374,11 +524,61 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             .and_then(|_| crate::builtins::integer_in_range::<pid_t>(spec))
             .filter(|&pid| pid > 0);
         if let Some(i) = jobs.select(spec, number) {
+            if let Some(pid) = number.filter(|pid| jobs.table[i].last_pid() != Some(*pid)) {
+                let member_mask;
+                let mask = if let Some(mask) = &mask {
+                    mask
+                } else {
+                    let Ok(new_mask) = crate::traps::WaitMask::builtin_wait(&session.traps) else {
+                        return (1, None);
+                    };
+                    member_mask = new_mask;
+                    &member_mask
+                };
+                let index = jobs.table[i]
+                    .children
+                    .iter()
+                    .position(|p| p.pid == pid)
+                    .unwrap();
+                loop {
+                    jobs.poll();
+                    session.substitutions.reap_pending();
+                    if let Some(code) = mask.interrupt_status() {
+                        return (code, None);
+                    }
+                    let child = &mut jobs.table[i].children[index];
+                    result = match child.state {
+                        _ if child.wait_consumed => {
+                            diagnostic!("wait: pid {pid} is not a child of this shell");
+                            (127, None)
+                        }
+                        State::Done(code) => {
+                            child.wait_consumed = session.posix;
+                            (code, Some(pid))
+                        }
+                        State::Stopped(code) if !force => (code, Some(pid)),
+                        _ => {
+                            mask.suspend();
+                            continue;
+                        }
+                    };
+                    continue 'operands;
+                }
+            }
             let job = &mut jobs.table[i];
             if job.stopped() && !force {
                 diagnostic!("warning: wait_for_job: job {} is stopped", job.id);
             }
-            result = match job.wait(mask.as_ref(), force, false) {
+            let waited = wait_job(
+                jobs,
+                i,
+                &mut session.substitutions,
+                mask.as_ref(),
+                force,
+                siblings,
+            );
+            let job = &jobs.table[i];
+            result = match waited {
                 Ok(Some(code)) => return (code, None),
                 Ok(None) => (job.status(), number.or_else(|| job.last_pid())),
                 Err(_) => {
@@ -386,7 +586,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                     continue;
                 }
             };
-            if !job.stopped() {
+            if !job.stopped() && !session.traps.in_child_trap() {
                 let marker = if session.interactive {
                     job_marker(job.id, marked_jobs(&[&jobs.table]))
                 } else {
@@ -404,7 +604,11 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 if session.posix {
                     jobs.finished.remove(i);
                 }
-            } else if let Some(code) = session.substitutions.wait(pid, mask.as_ref()) {
+            } else if let Some(code) =
+                session
+                    .substitutions
+                    .wait(pid, mask.as_ref(), jobs, !session.posix)
+            {
                 if let Some(interrupted) = mask
                     .as_ref()
                     .and_then(crate::traps::WaitMask::interrupt_status)
@@ -687,17 +891,23 @@ pub fn dispatch(words: &[String], session: &mut Session, last: u8) -> crate::Flo
         return crate::execute::run(vec![command], last, false, session)
             .unwrap_or(crate::Flow::Continue(1));
     }
-    let status = builtin(words, session);
-    if words[0] == "wait" && session.interactive && crate::interrupted() {
-        return crate::Flow::Unwind(signal_status(libc::SIGINT));
+    if words[0] == "wait" {
+        let flow = wait_builtin(&words[1..], session, last);
+        if session.interactive && crate::interrupted() {
+            return crate::Flow::Unwind(signal_status(libc::SIGINT));
+        }
+        return flow;
     }
-    crate::Flow::Continue(status)
+    let code = builtin(words, session);
+    // A completed kill builtin supplies its own status to EXIT cleanup.
+    if words[0] == "kill" && crate::traps::terminating_signal().is_some() {
+        crate::Flow::Exit(code)
+    } else {
+        crate::Flow::Continue(code)
+    }
 }
 
 pub fn builtin(words: &[String], session: &mut Session) -> u8 {
-    if words[0] == "wait" {
-        return wait_builtin(&words[1..], session);
-    }
     let jobs = &mut session.jobs;
     jobs.poll_changes(&mut session.traps);
     match words[0].as_str() {

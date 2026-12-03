@@ -121,8 +121,40 @@ pub(super) struct Records {
 }
 
 impl Records {
-    pub(super) fn push(&mut self, value: &str) {
-        self.text.push_str(value);
+    pub(super) fn push(
+        &mut self,
+        value: &str,
+        casing: Option<(super::LetterCase, super::CharacterLocale)>,
+    ) {
+        use super::{CharacterLocale, LetterCase};
+        use crate::pattern::{self, CaseDirection};
+        if let Some((mode, locale)) = casing {
+            if locale == CharacterLocale::Ascii
+                || value.is_ascii()
+                    && (locale != CharacterLocale::Turkic
+                        || mode.ascii_without_locale(value.as_bytes()))
+            {
+                let start = self.text.len();
+                self.text.push_str(value);
+                let added = &mut self.text[start..];
+                match mode {
+                    LetterCase::Upper => added.make_ascii_uppercase(),
+                    LetterCase::Lower => added.make_ascii_lowercase(),
+                    LetterCase::Capitalize => pattern::capitalize_ascii(added),
+                }
+            } else if mode == LetterCase::Capitalize {
+                pattern::push_capitalized(&mut self.text, value, locale);
+            } else {
+                let direction = if mode == LetterCase::Upper {
+                    CaseDirection::Upper
+                } else {
+                    CaseDirection::Lower
+                };
+                pattern::push_converted(&mut self.text, value, direction, true, None, locale);
+            }
+        } else {
+            self.text.push_str(value);
+        }
         self.ends.push(self.text.len());
     }
 
@@ -238,6 +270,12 @@ impl Elements {
     }
 
     pub(super) fn insert(&mut self, index: i64, value: String) {
+        if let Self::Records(rows) = self
+            && index == rows.ends.len() as i64
+        {
+            rows.push(&value, None);
+            return;
+        }
         self.make_writable();
         if let Self::Associative(map) = self {
             map.insert(index.to_string(), value);
@@ -259,6 +297,19 @@ impl Elements {
     }
 
     fn remove(&mut self, index: i64) {
+        if let Self::Records(rows) = self {
+            let Ok(i) = usize::try_from(index) else {
+                return;
+            };
+            if i >= rows.ends.len() {
+                return;
+            }
+            if i + 1 == rows.ends.len() {
+                rows.ends.pop();
+                rows.text.truncate(rows.ends.last().copied().unwrap_or(0));
+                return;
+            }
+        }
         self.make_writable();
         if let Self::Dense(values) = self {
             if index < 0 || index as usize >= values.len() {
@@ -275,6 +326,10 @@ impl Elements {
 
 impl Variable {
     pub(super) fn make_array(&mut self) -> &mut Elements {
+        if self.elements.is_none() {
+            self.revive_dynamic = false;
+            self.dynamic = false;
+        }
         let initial = self.scalar_mut().take();
         self.array_assigned |= initial.is_some();
         Rc::make_mut(
@@ -433,7 +488,7 @@ impl Session {
             return Err("invalid name reference");
         }
         let number;
-        let value = if self.integer(base) {
+        let value = if self.integer(base) && (element.is_some() || !self.live_text_setter(base)) {
             number = crate::arithmetic::run(value, self)?.to_string();
             number.as_str()
         } else {
@@ -474,12 +529,16 @@ impl Session {
         Ok(())
     }
 
-    fn debug_frames(&self) -> impl DoubleEndedIterator<Item = &Vec<String>> {
+    fn debug_frames(&self) -> impl DoubleEndedIterator<Item = &[String]> {
         if !self.dynamic.withhold_implicit_read() && self.function_depth == 0 {
             self.debug_base
                 .get_or_init(|| self.positional.as_slice().to_vec());
         }
-        self.debug_base.get().into_iter().chain(&self.debug_args)
+        self.debug_base
+            .get()
+            .into_iter()
+            .map(Vec::as_slice)
+            .chain(self.debug_args.iter().map(super::DebugArguments::as_slice))
     }
 
     pub(crate) fn indices(&self, name: &str) -> Vec<i64> {
@@ -491,7 +550,7 @@ impl Session {
             self.dynamic.observe_dirstack();
             return (0..=self.dir_stack.len() as i64).collect();
         }
-        if let Some(v) = self.variables.get(name) {
+        if let Some(v) = self.variables.get(name).filter(|v| !v.dynamic) {
             return v.elements.as_ref().map_or_else(
                 || (v.value.is_some()).then_some(0).into_iter().collect(),
                 |elements| elements.indices(),
@@ -503,7 +562,7 @@ impl Session {
 
     fn implicit_indices_len(&self, name: &str) -> usize {
         match name {
-            "BASH_ARGV" => self.debug_frames().map(Vec::len).sum(),
+            "BASH_ARGV" => self.debug_frames().map(<[String]>::len).sum(),
             "BASH_ARGC" => self.debug_frames().count(),
             "GROUPS" => self.group_ids().len(),
             // The last member is the native machine type.
@@ -530,10 +589,7 @@ impl Session {
             self.dynamic.observe_dirstack();
             return self.stack_entry(index.try_into().ok()?);
         }
-        if let Some(v) = self.variables.get(name) {
-            if v.dynamic && index == 0 {
-                return self.get(name);
-            }
+        if let Some(v) = self.variables.get(name).filter(|v| !v.dynamic) {
             return match v.elements.as_ref() {
                 Some(a) => a.get(&index).map(str::to_owned),
                 None if index == 0 => v.value.clone(),
@@ -593,7 +649,7 @@ impl Session {
             && self
                 .variables
                 .get(name)
-                .is_some_and(|v| !v.nameref && v.elements.is_some())
+                .is_some_and(|v| !v.nameref && !v.dynamic && v.elements.is_some())
     }
 
     pub fn array_names(&self) -> Vec<String> {
@@ -670,7 +726,11 @@ impl Session {
         if self.live_pipeline_status(name) {
             return None;
         }
-        match self.variables.get(name)?.elements.as_deref()? {
+        let var = self.variables.get(name)?;
+        if var.dynamic && self.protected_array(name) {
+            return Some(self.implicit_indices_len(name));
+        }
+        match var.elements.as_deref()? {
             Elements::Dense(values) => Some(values.len()),
             Elements::Sparse(values) => Some(values.len()),
             Elements::Records(records) => Some(records.ends.len()),
@@ -692,7 +752,10 @@ impl Session {
         let map = self.variables.get(name.as_ref())?.associative()?;
         let len = map.len();
         let start = if offset < 0 {
-            usize::try_from((len as i64).saturating_add(offset)).unwrap_or(len)
+            match (len as i64).saturating_add(offset) {
+                -1 => 0,
+                n => usize::try_from(n).unwrap_or(len),
+            }
         } else {
             offset.saturating_sub(1).max(0) as usize
         }
@@ -753,7 +816,11 @@ impl Session {
         if self.live_pipeline_status(&name) || self.live_table(&name) {
             return None;
         }
-        let elements = self.variables.get(name.as_ref())?.elements.as_deref()?;
+        let var = self
+            .variables
+            .get(name.as_ref())
+            .filter(|var| !var.dynamic)?;
+        let elements = var.elements.as_deref()?;
         Some(elements.join(&separator()))
     }
 
@@ -774,7 +841,11 @@ impl Session {
         let elements = if self.live_table(name) {
             snapshot = Elements::Associative(self.table_snapshot(name));
             &snapshot
-        } else if let Some(elements) = self.variables.get(name).and_then(|v| v.elements.as_deref())
+        } else if let Some(elements) = self
+            .variables
+            .get(name)
+            .filter(|v| !v.dynamic)
+            .and_then(|v| v.elements.as_deref())
         {
             elements
         } else {
@@ -1099,7 +1170,7 @@ impl Session {
 
     // Arithmetic can read or modify earlier entries, including through a nameref.
     // Temporarily expose the in-progress value to the ordinary arithmetic evaluator.
-    fn initializer_number(
+    pub(super) fn initializer_number(
         &mut self,
         name: &str,
         var: &Variable,
@@ -1116,6 +1187,7 @@ impl Session {
         }
         if let Some((base, index)) = subscript(expression)
             && base == name
+            && !matches!(map, Elements::Associative(_))
             && let Some(index) = Self::plain_decimal(index)
             && let Some(value) = map.get(&index).and_then(Self::plain_decimal)
         {
@@ -1131,6 +1203,47 @@ impl Session {
             self.variables.insert(name.into(), previous);
         }
         *map = Rc::unwrap_or_clone(current.elements.take().expect("indexed initializer"));
+        result
+    }
+
+    pub(super) fn array_integer(
+        &mut self,
+        name: &str,
+        var: &mut Variable,
+        global: bool,
+        lhs: Option<&str>,
+        expression: &str,
+    ) -> Result<String, &'static str> {
+        if global
+            && self
+                .locals
+                .iter()
+                .any(|scope| scope.variables.contains_key(name))
+        {
+            return self.integer_value(lhs, expression, lhs.is_some());
+        }
+        // The evaluator reads the declaration's attributes and can write other
+        // elements. Release a duplicate reference from the previous live binding
+        // so a scalar RHS or a sibling write need not clone the whole array.
+        let mut active = var.clone();
+        active.elements = var.elements.take();
+        let mut previous = self.variables.insert(name.to_owned(), active);
+        let shared = previous
+            .as_ref()
+            .and_then(|v| v.elements.as_ref())
+            .zip(self.variables.get(name).and_then(|v| v.elements.as_ref()))
+            .is_some_and(|(a, b)| Rc::ptr_eq(a, b));
+        if shared && let Some(previous) = &mut previous {
+            previous.elements.take();
+        }
+        let result = self.integer_value(lhs, expression, lhs.is_some());
+        var.elements = self.variables.remove(name).and_then(|v| v.elements);
+        if let Some(mut previous) = previous {
+            if shared {
+                previous.elements = var.elements.clone();
+            }
+            self.variables.insert(name.into(), previous);
+        }
         result
     }
 
@@ -1204,19 +1317,32 @@ impl Session {
                 let integer = var.integer;
                 let letter_case = var.letter_case;
                 let map = var.make_associative()?;
-                if !append {
-                    *map = Default::default();
-                }
+                let prior = (!append).then(|| std::mem::take(map));
                 for (key, value, concat) in items {
-                    let old = map.get(key).map(String::as_str);
-                    let value = if integer {
+                    let old = if *concat {
+                        var.associative()
+                            .and_then(|map| map.get(key))
+                            .or_else(|| prior.as_ref().and_then(|map| map.get(key)))
+                            .map(String::as_str)
+                    } else {
+                        None
+                    };
+                    let value = if integer
+                        && append
+                        && (Self::plain_decimal(value).is_none()
+                            || old.is_some_and(|s| Self::plain_decimal(s).is_none()))
+                    {
+                        let lhs = old.map(str::to_owned);
+                        self.array_integer(name, var, global, lhs.as_deref(), value)?
+                    } else if integer {
                         self.integer_value(old, value, *concat)?
                     } else if *concat {
                         old.unwrap_or_default().to_owned() + value
                     } else {
                         value.clone()
                     };
-                    map.insert(key.clone(), self.convert_case(value, letter_case));
+                    var.make_associative()?
+                        .insert(key.clone(), self.convert_case(value, letter_case));
                 }
                 return Ok(());
             }
@@ -1506,11 +1632,23 @@ impl Session {
             }
             return;
         }
-        if !self.variables.contains_key(name) {
-            let inherited = self.inherited_value(name);
-            let exported = self.is_exported(name);
-            self.variables
-                .insert(name.into(), Variable::scalar(inherited, exported));
+        match self.variables.get(name) {
+            None => {
+                let mut var = Variable::scalar(self.inherited_value(name), self.is_exported(name));
+                var.integer = super::dynamic::integer_attribute(name);
+                self.variables.insert(name.into(), var);
+            }
+            Some(var) if var.revive_dynamic => {
+                let initial = if name == "DIRSTACK" {
+                    Some(String::new())
+                } else {
+                    self.inherited_value(name)
+                };
+                let var = self.variables.value_mut(name, false).unwrap();
+                var.revive_dynamic = false;
+                *var.scalar_mut() = initial;
+            }
+            _ => {}
         }
         let var = self.variables.value_mut(name, false).unwrap();
         var.mark_declared();

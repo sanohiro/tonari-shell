@@ -94,15 +94,12 @@ pub(crate) fn signals() -> impl Iterator<Item = (&'static str, i32)> {
 pub(crate) fn print_signal_table(out: &mut dyn Write) -> io::Result<()> {
     static TABLE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         use std::fmt::Write;
-        let signals = signals().filter(|s| s.1 != 0).collect::<Vec<_>>();
         let mut table = String::new();
-        for row in signals.chunks(5) {
-            for (i, (name, n)) in row.iter().enumerate() {
-                if i != 0 {
-                    table.push('\t');
-                }
-                write!(table, "{n:2}) SIG{name}").unwrap();
-            }
+        for (i, (name, n)) in signals().filter(|s| s.1 != 0).enumerate() {
+            let separator = if i % 5 == 4 { '\n' } else { '\t' };
+            write!(table, "{n:2}) SIG{name}{separator}").unwrap();
+        }
+        if !table.ends_with('\n') {
             table.push('\n');
         }
         table
@@ -111,6 +108,10 @@ pub(crate) fn print_signal_table(out: &mut dyn Write) -> io::Result<()> {
 }
 
 pub(crate) fn number(s: &str) -> Option<i32> {
+    // kill -0 is a process existence probe and needs no signal table lookup.
+    if s == "0" {
+        return Some(0);
+    }
     if s.eq_ignore_ascii_case("SIGEXIT") {
         return None;
     }

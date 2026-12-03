@@ -51,6 +51,7 @@ pub(crate) fn is_function_name(name: &str) -> bool {
             )
         })
 }
+pub(crate) use aliases::BackquoteAliases;
 pub(crate) use here_doc::{DraftHereDoc, HereDocHint, ReadWarnings, expansion_string};
 pub(crate) use lexer::tilde_prefix;
 use lexer::{LexWord, Token, lex};
@@ -79,6 +80,7 @@ fn prompt_literal(chars: &mut std::str::Chars, word: &mut crate::word::WordBuild
     })
 }
 
+#[derive(Debug, Clone)]
 struct PromptEscape {
     position: usize,
     length: usize,
@@ -94,7 +96,7 @@ impl PromptEscape {
     }
 }
 
-struct PromptScope(Vec<PromptEscape>);
+pub(crate) struct PromptScope(Vec<PromptEscape>);
 impl PromptScope {
     fn enter(source: &str, mut entries: Vec<PromptEscape>) -> Self {
         // Both readers append offsets in source order. Adding the same base
@@ -502,7 +504,7 @@ fn subscript_aliases(session: &crate::Session, source: &str) -> Option<crate::al
     // Names resolved by the earlier read take precedence over later aliases.
     let table = match (frozen, live) {
         (Some(first), Some(second)) if !Rc::ptr_eq(first, second) => {
-            type Table = std::collections::BTreeMap<String, String>;
+            use crate::alias::Table;
             struct Entry {
                 frozen: std::rc::Weak<Table>,
                 live: std::rc::Weak<Table>,
@@ -517,11 +519,9 @@ fn subscript_aliases(session: &crate::Session, source: &str) -> Option<crate::al
                     return entry.merged.clone();
                 }
                 let mut merged = second.as_ref().clone();
-                merged.extend(
-                    first
-                        .iter()
-                        .map(|(key, value)| (key.clone(), value.clone())),
-                );
+                for (name, value) in first.iter() {
+                    merged.insert(name.clone(), value.clone());
+                }
                 let merged = Rc::new(merged);
                 *cache = Some(Entry {
                     frozen: Rc::downgrade(first),
@@ -2062,7 +2062,7 @@ mod tests {
     fn live_substitution_reuses_only_its_current_alias_context() {
         let mut session = crate::Session::default();
         session.shopt.expand_aliases = true;
-        let body = SubstitutionBody::new(parse("q").unwrap(), "q", 1);
+        let body = SubstitutionBody::new(parse("q").unwrap(), "q", 1, false);
         session.aliases.insert("q", "echo old").unwrap();
         let old = body.resolve(&session).unwrap();
         assert!(Rc::ptr_eq(&old, &body.resolve(&session).unwrap()));

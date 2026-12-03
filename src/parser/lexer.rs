@@ -1,5 +1,6 @@
 use super::Incomplete;
-use super::{CaseEnd, Error, Reader, Target, ansi, here_doc, parse_final};
+use super::here_doc::CompactClose;
+use super::{CaseEnd, Error, Reader, Target, ansi, here_doc};
 use crate::word::{Part, Word, WordBuilder, is_identifier, name_chars_len, valid_tilde_user};
 use std::str::Chars;
 
@@ -251,7 +252,7 @@ fn dollar_word(
             }
             // Arithmetic lookahead may already have advanced the cursor.
             *chars = rest[1..].chars();
-            let body = command_substitution(chars)?;
+            let body = command_substitution(chars, quoted)?;
             word.part(Part::Substitution { body, quoted });
             return Ok(());
         }
@@ -294,12 +295,19 @@ fn braced_parameter<'a>(
     if starts_braced_command(content) {
         let reply = content.starts_with('|');
         let nested = if reply { &content[1..] } else { content };
+        let prior = here_doc::outer_reads();
         let (body, after) = substitution_body(nested, true)?;
+        let source = &nested[..nested.len() - after.len() - 1];
+        let outer_document = here_doc::outer_reads() != prior;
+        let replay = outer_document
+            .then(|| here_doc::complete_source(nested, source))
+            .flatten();
         word.part(Part::CurrentSubstitution {
             body: super::SubstitutionBody::new(
                 body,
-                &nested[..nested.len() - after.len() - 1],
+                replay.as_deref().unwrap_or(source),
                 super::source_line(nested),
+                outer_document && replay.is_none(),
             ),
             quoted,
             reply,
@@ -592,48 +600,20 @@ pub(super) fn backquote(
     quoted: bool,
 ) -> Result<(), Error> {
     super::check_expansion_stack()?;
-    if let Some((body, tail)) = chars.as_str().split_once('`')
-        && body.contains('\\')
-        && super::PROMPT_ESCAPES.with_borrow(|e| !e.is_empty())
-        && !body.ends_with('\\')
-        && !body
-            .as_bytes()
-            .windows(2)
-            .any(|p| p[0] == b'\\' && matches!(p[1], b'$' | b'\\' | b'\n' | b'"'))
-    {
-        let body = super::SubstitutionBody::new(parse_final(body)?, body, super::source_line(body));
-        *chars = tail.chars();
-        word.part(Part::Substitution { body, quoted });
-        return Ok(());
-    }
     let mut source = String::new();
     let mut prompt_entries = Vec::new();
     let mut rest = chars.as_str();
     while let Some(at) = memchr::memchr2(b'`', b'\\', rest.as_bytes()) {
         let (literal, after) = rest.split_at(at);
         if let Some(tail) = after.strip_prefix('`') {
-            let body = if source.is_empty() {
-                parse_final(literal)?
+            let line = super::source_line(chars.as_str());
+            let raw = if rest.len() == chars.as_str().len() {
+                literal
             } else {
                 source.push_str(literal);
-                let _line = crate::ScopedCell::enter(
-                    &super::FIRST_LINE,
-                    super::source_line(chars.as_str()),
-                );
-                let _prompt = (!prompt_entries.is_empty()).then(|| {
-                    super::PromptScope::enter(&source, std::mem::take(&mut prompt_entries))
-                });
-                let parsed = parse_final(&source);
-                // The decoded allocation dies here. An enclosing alias can
-                // replace this whole word during its subsequent lexical pass.
-                let origin = source.as_ptr().addr();
-                here_doc::rewrite_warnings(origin..origin + source.len(), &|_| {
-                    Some(chars.as_str().as_ptr().addr())
-                });
-                parsed?
+                &source
             };
-            let raw = if source.is_empty() { literal } else { &source };
-            let body = super::SubstitutionBody::new(body, raw, super::source_line(chars.as_str()));
+            let body = super::SubstitutionBody::backquote(raw, line, prompt_entries);
             *chars = tail.chars();
             word.part(Part::Substitution { body, quoted });
             return Ok(());
@@ -895,28 +875,58 @@ fn double_quoted(
 }
 
 fn substitution_body(nested: &str, brace: bool) -> Result<(Vec<super::Statement>, &str), Error> {
-    let (tokens, spans, after) = lex_words(nested, !brace, false, None, brace)?;
+    let (tokens, spans, after) = lex_words(
+        nested,
+        if brace {
+            CompactClose::Disabled
+        } else {
+            CompactClose::Bare
+        },
+        false,
+        None,
+        brace,
+    )?;
     let source = &nested[..nested.len() - after.len() - 1];
     let body = Reader::new(tokens, spans, source).list(&[])?;
     Ok((body, after))
 }
 
-fn command_substitution(chars: &mut Chars<'_>) -> Result<super::SubstitutionBody, Error> {
+fn command_substitution(
+    chars: &mut Chars<'_>,
+    quoted: bool,
+) -> Result<super::SubstitutionBody, Error> {
     super::check_expansion_stack()?;
     let nested = chars.as_str();
-    let (tokens, spans, after) = lex_words(nested, true, false, None, false)?;
+    let prior = here_doc::outer_reads();
+    let (tokens, spans, after) = lex_words(
+        nested,
+        if quoted {
+            CompactClose::DoubleQuoted
+        } else {
+            CompactClose::Bare
+        },
+        false,
+        None,
+        false,
+    )?;
     let source = &nested[..nested.len() - after.len() - 1];
+    let outer_document = prior != here_doc::outer_reads();
+    let replay = outer_document
+        .then(|| here_doc::complete_source(nested, source))
+        .flatten();
+    let keep_physical = outer_document && replay.is_none();
     let parse = || {
         let parsed = Reader::new(tokens, spans, source).list(&[])?;
         Ok(super::SubstitutionBody::new(
             parsed,
-            source,
+            replay.as_deref().unwrap_or(source),
             super::source_line(source),
+            keep_physical,
         ))
     };
     // Outside POSIX mode, aliases active at execution can change the inner
     // grammar, but cannot change which parenthesis ends the physical word.
-    let body = if super::aliases::dynamic_substitution(source)
+    let body = if super::aliases::dynamic_substitution(keep_physical)
         && super::aliases::current().may_occur(source)
     {
         super::aliases::with(Default::default(), parse)?
@@ -927,7 +937,7 @@ fn command_substitution(chars: &mut Chars<'_>) -> Result<super::SubstitutionBody
     Ok(body)
 }
 
-fn nested_program(chars: &mut Chars<'_>) -> Result<Vec<super::Statement>, Error> {
+pub(super) fn nested_program(chars: &mut Chars<'_>) -> Result<Vec<super::Statement>, Error> {
     super::check_expansion_stack()?;
     let nested = chars.as_str();
     let (body, after) = substitution_body(nested, false)?;
@@ -1035,9 +1045,27 @@ pub(crate) fn subscript_word(source: &str, associative: bool) -> Result<crate::w
 
 // Keep an associative key as one shell word during arithmetic expansion. Its
 // expanded characters are data, even when they include a bracket or backslash.
+fn legacy_key_parameters(word: &Word) -> bool {
+    match word {
+        Word::Literal(_) => true,
+        Word::Expanded(parts) => parts.iter().all(|part| match part {
+            Part::Text(_) | Part::Unquoted(_) | Part::Pattern(_) => true,
+            Part::Parameter { name, .. } | Part::BraceParameter(name) => is_identifier(name),
+            Part::Alternative { name, word, .. } => {
+                is_identifier(name)
+                    && !crate::stack_budget_exceeded()
+                    && legacy_key_parameters(word)
+            }
+            _ => false,
+        }),
+        Word::Declaration(_) => false,
+    }
+}
+
 pub(crate) fn arithmetic_segments(
     source: &str,
     session: &crate::Session,
+    legacy: bool,
 ) -> Result<(Vec<(Word, Word)>, Word), Error> {
     let mut keys = Vec::new();
     let tail = scan_subscript(
@@ -1058,10 +1086,18 @@ pub(crate) fn arithmetic_segments(
             }
             let size = super::index_end(&source[start..])?;
             prefix.push('[');
-            keys.push((
-                std::mem::take(prefix).finish(),
-                subscript_word(&source[start + 1..start + size - 1], true)?,
-            ));
+            let raw = &source[start + 1..start + size - 1];
+            // Older arithmetic syntax removes double quotes in its first pass.
+            // Preserve the ordinary shell quoting boundary around substitutions.
+            let simple = legacy
+                .then(|| arithmetic_word(raw).ok())
+                .flatten()
+                .filter(legacy_key_parameters);
+            let first = match simple {
+                Some(word) => word,
+                None => subscript_word(raw, true)?,
+            };
+            keys.push((std::mem::take(prefix).finish(), first));
             *rest = &source[start + size..];
             prefix.push(']');
             Ok(true)
@@ -1204,7 +1240,7 @@ fn arithmetic_source(chars: &mut Chars<'_>) -> Result<String, Error> {
     ))
 }
 
-fn pattern_parts(
+pub(super) fn pattern_parts(
     chars: &mut Chars<'_>,
     word: &mut WordBuilder,
     group: Option<char>,
@@ -1429,11 +1465,21 @@ fn indexed_assignment_position(
 type Lexed<'a> = (Vec<Token>, Vec<(usize, usize)>, &'a str);
 
 pub(super) fn lex(source: &str, substitution: bool, final_input: bool) -> Result<Lexed<'_>, Error> {
-    lex_words(source, substitution, final_input, None, false)
+    lex_words(
+        source,
+        if substitution {
+            CompactClose::Bare
+        } else {
+            CompactClose::Disabled
+        },
+        final_input,
+        None,
+        false,
+    )
 }
 
 pub(super) fn lex_initializer(source: &str) -> Result<Lexed<'_>, Error> {
-    lex_words(source, false, true, Some(1), false)
+    lex_words(source, CompactClose::Disabled, true, Some(1), false)
 }
 
 pub(super) fn lex_joined(
@@ -1445,7 +1491,7 @@ pub(super) fn lex_joined(
     super::with_source_lines(source, || {
         scan(
             source,
-            false,
+            CompactClose::Disabled,
             final_input,
             None,
             false,
@@ -1456,7 +1502,7 @@ pub(super) fn lex_joined(
 
 fn lex_words(
     source: &str,
-    substitution: bool,
+    compact: CompactClose,
     final_input: bool,
     array_level: Option<usize>,
     brace_substitution: bool,
@@ -1464,7 +1510,7 @@ fn lex_words(
     super::with_source_lines(source, || {
         scan(
             source,
-            substitution,
+            compact,
             final_input,
             array_level,
             brace_substitution,
@@ -1881,12 +1927,13 @@ fn probe_list(tokens: &[Token], spans: &[(usize, usize)], source: &str) -> Resul
 
 fn scan(
     source: &str,
-    substitution: bool,
+    compact: CompactClose,
     final_input: bool,
     mut array_level: Option<usize>,
     brace_substitution: bool,
     mut resume_aliases: Option<(usize, crate::alias::Aliases)>,
 ) -> Result<Lexed<'_>, Error> {
+    let substitution = compact != CompactClose::Disabled;
     let _here_scan = here_doc::Scan::enter(source, final_input);
     let mut chars = source.chars();
     let mut parentheses = 0usize;
@@ -2077,7 +2124,11 @@ fn scan(
                         &mut tokens,
                         &mut pending_docs,
                         final_input,
-                        substitution && parentheses == 0,
+                        if parentheses == 0 {
+                            compact
+                        } else {
+                            CompactClose::Disabled
+                        },
                     )?;
                 }
                 Token::Newline
@@ -2231,7 +2282,11 @@ fn scan(
         &mut tokens,
         &mut pending_docs,
         final_input,
-        substitution && parentheses == 0,
+        if parentheses == 0 {
+            compact
+        } else {
+            CompactClose::Disabled
+        },
     )?;
     if substitution
         && saw_case

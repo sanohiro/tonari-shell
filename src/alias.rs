@@ -5,7 +5,42 @@ use std::rc::Rc;
 use crate::Session;
 
 #[derive(Clone, Debug, Default)]
-pub struct Aliases(pub Option<Rc<BTreeMap<String, String>>>);
+pub struct Aliases(pub(crate) Option<Rc<Table>>);
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Table {
+    entries: BTreeMap<String, String>,
+    multiline: usize,
+}
+
+impl std::ops::Deref for Table {
+    type Target = BTreeMap<String, String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl Table {
+    pub(crate) fn insert(&mut self, name: String, value: String) {
+        self.multiline += usize::from(value.contains('\n'));
+        if let Some(old) = self.entries.insert(name, value) {
+            self.multiline -= usize::from(old.contains('\n'));
+        }
+    }
+
+    pub(crate) fn remove(&mut self, name: &str) -> bool {
+        let Some(old) = self.entries.remove(name) else {
+            return false;
+        };
+        self.multiline -= usize::from(old.contains('\n'));
+        true
+    }
+
+    pub(crate) fn has_multiline(&self) -> bool {
+        self.multiline != 0
+    }
+}
 
 impl Session {
     pub(crate) fn reads_aliases(&self) -> bool {
@@ -173,7 +208,7 @@ pub fn builtin(cmd: &str, mut args: &[String], session: &mut Session) -> u8 {
                 .aliases
                 .0
                 .as_mut()
-                .is_some_and(|map| Rc::make_mut(map).remove(arg).is_some())
+                .is_some_and(|map| Rc::make_mut(map).remove(arg))
         {
             if session.aliases.0.as_ref().is_some_and(|map| map.is_empty()) {
                 session.aliases.0 = None;

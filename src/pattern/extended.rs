@@ -978,15 +978,84 @@ pub(crate) fn session_match(
 }
 
 #[derive(Default, Debug)]
-pub struct StaticMatcher(std::cell::RefCell<Option<Box<StaticEntry>>>);
+pub struct StaticMatcher(std::cell::RefCell<Option<std::rc::Rc<CachedPattern>>>);
 
 #[derive(Debug)]
-struct StaticEntry {
+struct MatchOptions {
     locale: Option<std::rc::Rc<super::PatternLocale>>,
     ascii_ranges: bool,
     extended: bool,
     fold: Option<super::CharacterLocale>,
+}
+
+impl MatchOptions {
+    fn new(
+        source: &str,
+        extended: bool,
+        fold: Option<super::CharacterLocale>,
+        session: &crate::Session,
+    ) -> Self {
+        Self {
+            locale: (source.contains(['[', '?']) || fold.is_some())
+                .then(|| super::session_locale(session))
+                .flatten(),
+            ascii_ranges: session.shopt.globasciiranges,
+            extended,
+            fold,
+        }
+    }
+    fn same(&self, other: &Self) -> bool {
+        self.ascii_ranges == other.ascii_ranges
+            && self.fold == other.fold
+            && self.extended == other.extended
+            && self.locale.as_ref().map(std::rc::Rc::as_ptr)
+                == other.locale.as_ref().map(std::rc::Rc::as_ptr)
+    }
+    fn compile(&self, source: &str) -> Compiled {
+        match self.fold {
+            Some(fold) => Compiled::Extended(Pattern::insensitive(source, self.extended, fold)),
+            None => Compiled::new(source, self.extended),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct CachedPattern {
+    source: Option<Box<str>>,
+    options: MatchOptions,
     matcher: Compiled,
+}
+
+const MAX_CACHED_PATTERN: usize = 4096;
+
+fn with_shared_pattern<R>(
+    source: &str,
+    options: MatchOptions,
+    use_pattern: impl FnOnce(&std::rc::Rc<CachedPattern>) -> R,
+) -> R {
+    const LIMIT: usize = 12;
+    thread_local! {static RECENT: std::cell::RefCell<Vec<std::rc::Rc<CachedPattern>>> = const {std::cell::RefCell::new(Vec::new())};}
+    RECENT.with_borrow_mut(|recent| {
+        if let Some(entry) = recent
+            .iter()
+            .rev()
+            .find(|e| e.source.as_deref() == Some(source) && e.options.same(&options))
+        {
+            return use_pattern(entry);
+        }
+        let matcher = options.compile(source);
+        let entry = std::rc::Rc::new(CachedPattern {
+            source: Some(source.into()),
+            options,
+            matcher,
+        });
+        let result = use_pattern(&entry);
+        if recent.len() == LIMIT {
+            recent.remove(0);
+        }
+        recent.push(entry);
+        result
+    })
 }
 
 impl StaticMatcher {
@@ -997,35 +1066,56 @@ impl StaticMatcher {
         extended: bool,
         session: &crate::Session,
     ) -> bool {
+        self.match_at(value, source, extended, session, false)
+    }
+
+    pub(crate) fn matches_dynamic(
+        &self,
+        value: &str,
+        source: &str,
+        extended: bool,
+        session: &crate::Session,
+    ) -> bool {
+        self.match_at(value, source, extended, session, true)
+    }
+
+    fn match_at(
+        &self,
+        value: &str,
+        source: &str,
+        extended: bool,
+        session: &crate::Session,
+        dynamic: bool,
+    ) -> bool {
         let fold = session
             .shopt
             .nocasematch
             .then(|| session.character_locale());
-        let locale = (source.contains(['[', '?']) || fold.is_some())
-            .then(|| super::session_locale(session))
-            .flatten();
-        let _guard = locale.as_ref().and_then(|l| l.enter());
-        let mut cached = self.0.borrow_mut();
-        if cached.as_ref().is_none_or(|e| {
-            e.ascii_ranges != session.shopt.globasciiranges
-                || e.fold != fold
-                || e.extended != extended
-                || e.locale.as_ref().map(std::rc::Rc::as_ptr)
-                    != locale.as_ref().map(std::rc::Rc::as_ptr)
-        }) {
-            let matcher = match fold {
-                Some(fold) => Compiled::Extended(Pattern::insensitive(source, extended, fold)),
-                None => Compiled::new(source, extended),
-            };
-            *cached = Some(Box::new(StaticEntry {
-                locale,
-                ascii_ranges: session.shopt.globasciiranges,
-                extended,
-                fold,
-                matcher,
-            }));
+        let options = MatchOptions::new(source, extended, fold, session);
+        let _guard = options.locale.as_ref().and_then(|l| l.enter());
+        if dynamic && source.len() > MAX_CACHED_PATTERN {
+            return options.compile(source).accepts(value);
         }
-        cached.as_ref().unwrap().matcher.accepts(value)
+        let mut cached = self.0.borrow_mut();
+        if let Some(entry) = cached.as_ref()
+            && (!dynamic || entry.source.as_deref() == Some(source))
+            && entry.options.same(&options)
+        {
+            return entry.matcher.accepts(value);
+        }
+        let entry = if dynamic {
+            with_shared_pattern(source, options, std::rc::Rc::clone)
+        } else {
+            let matcher = options.compile(source);
+            std::rc::Rc::new(CachedPattern {
+                source: None,
+                options,
+                matcher,
+            })
+        };
+        let yes = entry.matcher.accepts(value);
+        *cached = Some(entry);
+        yes
     }
 }
 
@@ -1040,56 +1130,12 @@ fn cached_match(
     fold: Option<super::CharacterLocale>,
     session: &crate::Session,
 ) -> bool {
-    struct Entry {
-        source: String,
-        extended: bool,
-        fold: Option<super::CharacterLocale>,
-        locale: Option<std::rc::Rc<super::PatternLocale>>,
-        ascii_ranges: bool,
-        matcher: Compiled,
+    let options = MatchOptions::new(source, extended, fold, session);
+    let _guard = options.locale.as_ref().and_then(|l| l.enter());
+    if source.len() > MAX_CACHED_PATTERN {
+        return options.compile(source).accepts(value);
     }
-    const LIMIT: usize = 12;
-    thread_local! {static RECENT: std::cell::RefCell<Vec<Entry>> = const {std::cell::RefCell::new(Vec::new())};}
-    let locale = (source.contains(['[', '?']) || fold.is_some())
-        .then(|| super::session_locale(session))
-        .flatten();
-    let _guard = locale.as_ref().and_then(|l| l.enter());
-    let compile = || {
-        if let Some(fold) = fold {
-            Compiled::Extended(Pattern::insensitive(source, extended, fold))
-        } else {
-            Compiled::new(source, extended)
-        }
-    };
-    if source.len() > 4096 {
-        return compile().accepts(value);
-    }
-    RECENT.with_borrow_mut(|recent| {
-        if let Some(entry) = recent.iter().rev().find(|e| {
-            e.source == source
-                && e.extended == extended
-                && e.fold == fold
-                && e.ascii_ranges == session.shopt.globasciiranges
-                && e.locale.as_ref().map(std::rc::Rc::as_ptr)
-                    == locale.as_ref().map(std::rc::Rc::as_ptr)
-        }) {
-            return entry.matcher.accepts(value);
-        }
-        let matcher = compile();
-        let yes = matcher.accepts(value);
-        if recent.len() == LIMIT {
-            recent.remove(0);
-        }
-        recent.push(Entry {
-            source: source.into(),
-            extended,
-            fold,
-            locale,
-            ascii_ranges: session.shopt.globasciiranges,
-            matcher,
-        });
-        yes
-    })
+    with_shared_pattern(source, options, |entry| entry.matcher.accepts(value))
 }
 
 fn insensitive_match_with(

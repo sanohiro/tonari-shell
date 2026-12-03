@@ -180,6 +180,8 @@ impl Variable {
 
     pub(super) fn make_associative(&mut self) -> Result<&mut Associative, &'static str> {
         if self.elements.is_none() {
+            self.revive_dynamic = false;
+            self.dynamic = false;
             let mut map = Associative::default();
             if let Some(value) = self.scalar_mut().take() {
                 map.insert("0".into(), value);
@@ -244,6 +246,32 @@ impl Session {
             .associative()?
             .get(key)
             .map(String::as_str)
+    }
+
+    pub(crate) fn begin_assoc_append(&mut self, name: &str) {
+        if let Some(var) = self.variables.value_mut(name, false) {
+            var.mark_declared();
+            var.array_assigned = true;
+        }
+    }
+
+    pub(crate) fn append_assoc_item(
+        &mut self,
+        name: &str,
+        key: String,
+        value: String,
+        concat: bool,
+    ) -> Result<(), &'static str> {
+        let old = concat.then(|| self.assoc_value(name, &key)).flatten();
+        let value = if self.integer(name) {
+            let old = old.map(str::to_owned);
+            self.integer_value(old.as_deref(), &value, concat)?
+        } else if let Some(old) = old {
+            old.to_owned() + &value
+        } else {
+            value
+        };
+        self.assign_key(name, key, value)
     }
 
     pub fn assign_key(

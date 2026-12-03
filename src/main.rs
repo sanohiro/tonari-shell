@@ -142,16 +142,20 @@ fn wait_for_job_notice(
     session: &mut Session,
     mut display: impl FnMut(&mut Session) -> io::Result<()>,
 ) -> io::Result<()> {
-    if !session.jobs.awaiting_notification() || editor::poll_readable(0, 0) {
+    let notify = session.jobs.notify && session.jobs.controlling();
+    if !(session.has_pending_children() || notify && session.jobs.awaiting_notification())
+        || editor::poll_readable(0, 0)
+    {
         return Ok(());
     }
     let mask = traps::WaitMask::for_children(0)?;
     loop {
         session.jobs.poll();
-        if session.jobs.has_notification() {
+        session.substitutions.reap_pending();
+        if notify && session.jobs.has_notification() {
             display(session)?;
         }
-        if !session.jobs.awaiting_notification()
+        if !session.has_pending_children()
             || INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
             || traps::input_interrupted()
             || mask.input_or_child(input_timeout().as_ref())?
@@ -178,12 +182,28 @@ fn main() -> ExitCode {
     execute::fd::restore_standard_at_exec();
     traps::enter_process();
     stack::enter_main();
-    invoke(&mut std::env::args_os(), None).into()
+    let mut args = std::env::args_os().peekable();
+    let inherited = if args
+        .peek()
+        .is_some_and(|arg| execute::hash::image::marked(arg))
+    {
+        args.next();
+        match execute::hash::image::read(&mut args) {
+            Ok(state) => Some(state),
+            Err(e) => {
+                diagnostic!("script image: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
+    invoke(&mut args, inherited).into()
 }
 
 fn invoke(
     args: &mut dyn Iterator<Item = std::ffi::OsString>,
-    script_parent: Option<(&Session, u32)>,
+    script_parent: Option<(execute::hash::Table, u32)>,
 ) -> u8 {
     use cli::Action;
     let invocation = match cli::parse(args, shell_terminal) {
@@ -206,7 +226,7 @@ fn invoke(
     let mut session = Session::default();
     if let Some((parent, depth)) = script_parent {
         session.subshell_depth = depth;
-        session.hashes.clone_from(&parent.hashes);
+        session.hashes = parent;
     }
     let code = run_invocation(&mut session, invocation);
     // Both callers exit the process after this invocation. The function table
@@ -223,8 +243,12 @@ fn apply_invocation_options(
 ) -> Result<(), u8> {
     use cli::Input;
     session.initialize_shell_level(env);
-    session.arg0 = std::mem::take(&mut invocation.arg0);
-    session.positional = std::mem::take(&mut invocation.positional).into_iter();
+    session.arg0 = env
+        .argv0
+        .clone()
+        .unwrap_or_else(|| std::mem::take(&mut invocation.arg0));
+    session.positional =
+        crate::session::Positional::Owned(std::mem::take(&mut invocation.positional).into_iter());
     session.allexport = invocation.options.allexport;
     session.jobs.notify = invocation.options.notify;
     session.noexec = invocation.options.check;
@@ -258,6 +282,7 @@ fn apply_invocation_options(
     session.keyword = invocation.options.keyword;
     session.shopt.nolog = invocation.options.nolog;
     session.interactive = invocation.interactive;
+    session.interactive_invocation = invocation.interactive;
     session.login = invocation.login;
     session.history_enabled = invocation.options.history.unwrap_or(invocation.interactive);
     session.histexpand = invocation.options.histexpand.unwrap_or(session.interactive);
@@ -297,7 +322,13 @@ fn apply_invocation_options(
         session.execution_string = Some(std::rc::Rc::new(std::mem::take(text)));
     }
     session.command_history_expansion = invocation.options.histexpand == Some(true);
-    session.stdin_script = matches!(invocation.input, Input::Stdin);
+    session.stdin_script = invocation.stdin_flag || matches!(invocation.input, Input::Stdin);
+    if invocation.options.entered_posix {
+        session.apply_posix_mode(true);
+    }
+    if let Some(comments) = invocation.options.interactive_comments {
+        session.shopt.interactive_comments = comments;
+    }
     let inherited_posix = env.posix || env.posix_pedantic;
     if invocation.options.posix.unwrap_or(inherited_posix) && !env.posix {
         session.set_posix(true);
@@ -305,24 +336,23 @@ fn apply_invocation_options(
         session.apply_posix_mode(inherited_posix);
     }
     session.shopt.progcomp_alias = session.interactive;
-    for (enable, name) in std::mem::take(&mut invocation.options.shopts) {
-        let options = match name {
-            Some(name) => vec![if enable { "-s" } else { "-u" }.into(), name],
-            None if enable => Vec::new(),
-            None => vec!["-p".into()],
+    for request in std::mem::take(&mut invocation.options.requests) {
+        let code = match request {
+            cli::OptionRequest::ListSet(enabled) => {
+                session.set(&mut ["set".into(), if enabled { "-o" } else { "+o" }.into()].into())
+            }
+            cli::OptionRequest::Shopt(enable, Some(name)) => session.startup_shopt(&name, enable),
+            cli::OptionRequest::Shopt(true, None) => session.shopt(&[]),
+            cli::OptionRequest::Shopt(false, None) => session.shopt(&["-p".into()]),
         };
-        if session.shopt(&options) != 0 {
+        if code != 0 {
             return Err(2);
         }
     }
-    session.inherit_options(env);
-    if let Some(enabled) = invocation.options.list_options {
-        let mut args = vec!["set".into(), if enabled { "-o" } else { "+o" }.into()];
-        let status = session.set(&mut args);
-        if status != 0 {
-            return Err(status);
-        }
+    if env.posix {
+        session.apply_posix_mode(true);
     }
+    session.inherit_options(env);
     Ok(())
 }
 
@@ -378,7 +408,10 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
     if session.interactive && traps::listen_for_interrupts().is_err() {
         return 1;
     }
-    let initial = match startup::initialize(session, &invocation, &env) {
+    session.startup_errexit_suspended = session.errexit;
+    let initialized = startup::initialize(session, &invocation, &env);
+    session.startup_errexit_suspended = false;
+    let initial = match initialized {
         Flow::Unwind(status)
         | Flow::NextInput(status)
         | Flow::Discard(status)
@@ -421,15 +454,18 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
         }
         Input::File(path) => match startup::open_main_script(session, &path) {
             Ok((file, resolved)) => {
+                session.arg0 = path.to_string_lossy().into_owned();
                 let path = resolved.unwrap_or(path);
                 session.push_source_path(&path);
                 session.function_names.push("main".into());
                 session.call_lines.push(0);
-                input::file_script(session, file, None, initial, invocation.options.check)
+                input::file_script(session, file, None, initial, invocation.options.check, None)
             }
             Err(e) => {
                 diagnostic!("{}: {}", path.display(), builtins::os_message(&e));
-                Flow::Continue(if e.kind() == io::ErrorKind::NotFound {
+                Flow::Continue(if session.exit_on_error() {
+                    1
+                } else if e.kind() == io::ErrorKind::NotFound {
                     127
                 } else {
                     126

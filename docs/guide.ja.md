@@ -49,6 +49,23 @@ eval "$(starship init bash)"
 
 Starship 1.27.0 では、`eval "$(starship init bash --print-full-init)"` と書くと同じ Bash 用の設定を読み込みつつ、初期化時の Starship 起動が1回減ります。[Starship の実測値](benchmarks.md#starship-filter)
 
+## パイプラインの終了状態と `wait`
+
+`pipefail` は既定でオフです。パイプラインの終了状態には最終段の値を使います。`set -o pipefail` を指定すると、失敗した段のうち右端の終了値を返し、全段が成功すれば 0 を返します。どちらの規則を使うかはパイプラインの起動時に決まります。
+
+```bash
+set -o pipefail
+(exit 19) | (exit 7) | true &
+job=$!
+set +o pipefail
+wait "$job"
+printf '%s\n' "$?"   # 7
+```
+
+バックグラウンドのパイプライン全体の結果を受け取るには、起動直後の `$!` を保存して `wait "$job"` で待ちます。引数なしの `wait` はすべてのバックグラウンドジョブの完了を待ち、正常に待ち終えると 0 を返します。
+
+途中段の PID を指定すると、Tonari はその段の終了時点でその終了値を返します。上の例で先頭段の PID を先に待てば 19、その後に `wait "$job"` を実行すれば 7 です。[Bash との比較と検証](compatibility.md#launch-status-speed)
+
 <a id="build"></a>
 
 ## ビルドとテスト

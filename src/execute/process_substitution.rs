@@ -60,7 +60,11 @@ impl FinishedStatuses {
 
     fn take(&mut self, pid: libc::pid_t) -> Option<u8> {
         let code = self.codes.remove(&pid)?.code;
-        self.order.retain(|&p| p != pid);
+        if self.order.front() == Some(&pid) {
+            self.order.pop_front();
+        } else {
+            self.order.retain(|&p| p != pid);
+        }
         Some(code)
     }
 }
@@ -82,6 +86,12 @@ impl Substitutions {
     }
     pub(crate) fn finish(&mut self, start: usize, traps: &mut crate::traps::Traps) {
         self.active.truncate(start);
+        self.reap(traps);
+    }
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+    pub(crate) fn reap(&mut self, traps: &mut crate::traps::Traps) {
         if self.pending.is_empty() {
             return;
         }
@@ -90,6 +100,9 @@ impl Substitutions {
             return;
         }
         self.last_poll = generation;
+        self.reap_pending();
+    }
+    pub(crate) fn reap_pending(&mut self) {
         self.pending.retain(|&pid| {
             if let Some(code) = status(pid, libc::WNOHANG) {
                 self.finished.insert(pid, code, false);
@@ -98,6 +111,30 @@ impl Substitutions {
                 true
             }
         });
+    }
+
+    pub(crate) fn pending_pids(&self) -> &[libc::pid_t] {
+        &self.pending
+    }
+
+    pub(crate) fn unreport(&mut self, pid: libc::pid_t) {
+        if let Some(entry) = self.finished.codes.get_mut(&pid) {
+            entry.delivered = false;
+        }
+    }
+
+    pub(crate) fn take_unreported(&mut self) -> Option<(u8, libc::pid_t)> {
+        let pid = *self.finished.order.iter().find(|pid| {
+            self.finished
+                .codes
+                .get(pid)
+                .is_some_and(|entry| !entry.delivered)
+        })?;
+        self.finished.take(pid).map(|code| (code, pid))
+    }
+
+    pub(crate) fn forget(&mut self, pid: libc::pid_t) {
+        self.finished.take(pid);
     }
 
     pub(crate) fn knows(&self, pid: libc::pid_t) -> bool {
@@ -109,50 +146,88 @@ impl Substitutions {
         selected: &[libc::pid_t],
         all: bool,
     ) -> (Option<(u8, libc::pid_t)>, bool) {
-        if let Some((pid, code)) = selected
-            .iter()
-            .find_map(|&pid| self.finished.next_event(pid).map(|code| (pid, code)))
-        {
+        if let Some((pid, code)) = selected.iter().find_map(|&pid| {
+            // An explicit PID can retrieve a saved status again. The
+            // unfiltered wait consumes each completion event only once.
+            let code = if all {
+                self.finished.next_event(pid)
+            } else {
+                self.finished.codes.get_mut(&pid).map(|entry| {
+                    entry.delivered = true;
+                    entry.code
+                })
+            };
+            code.map(|code| (pid, code))
+        }) {
             return (Some((code, pid)), false);
         }
         let mut running = false;
-        for (i, &pid) in self.pending.iter().enumerate() {
-            if !all && !selected.contains(&pid) {
-                continue;
+        let mut ready = None;
+        self.pending.retain(|&pid| {
+            let eligible = all || selected.contains(&pid);
+            if eligible && ready.is_some() {
+                return true;
             }
             if let Some(code) = status(pid, libc::WNOHANG) {
-                self.pending.swap_remove(i);
-                self.finished.insert(pid, code, true);
-                return (Some((code, pid)), false);
+                let deliver = eligible;
+                if deliver {
+                    ready = Some((code, pid));
+                }
+                self.finished.insert(pid, code, deliver);
+                false
+            } else {
+                running |= eligible;
+                true
             }
-            running = true;
-        }
-        (None, running)
+        });
+        (ready, running)
     }
 
     pub(crate) fn wait(
         &mut self,
         pid: libc::pid_t,
         mask: Option<&crate::traps::WaitMask>,
+        jobs: &mut crate::jobs::Jobs,
+        keep_status: bool,
     ) -> Option<u8> {
+        if keep_status && let Some(entry) = self.finished.codes.get(&pid) {
+            return Some(entry.code);
+        }
         if let Some(code) = self.finished.take(pid) {
             return Some(code);
         }
         let i = self.pending.iter().position(|&child| child == pid)?;
+        self.pending.swap_remove(i);
         if let Some(mask) = mask {
             loop {
                 if let Some(code) = mask.interrupt_status() {
+                    self.pending.push(pid);
                     return Some(code);
                 }
+                jobs.poll();
+                self.reap_pending();
                 if let Some(code) = status(pid, libc::WNOHANG) {
-                    self.pending.swap_remove(i);
+                    if let Some(signal) = mask.interrupt_status() {
+                        self.finished.insert(pid, code, false);
+                        return Some(signal);
+                    }
+                    if keep_status {
+                        self.finished.insert(pid, code, false);
+                    }
                     return Some(code);
+                }
+                if let Some(signal) = mask.interrupt_status() {
+                    self.pending.push(pid);
+                    return Some(signal);
                 }
                 mask.suspend();
             }
         }
-        self.pending.swap_remove(i);
-        status(pid, 0)
+        let code = status(pid, 0)?;
+        if keep_status {
+            self.finished.insert(pid, code, false);
+        }
+        Some(code)
     }
 
     pub(super) fn replaced(&mut self, fd: RawFd) {
@@ -192,6 +267,7 @@ pub(crate) fn launch(
     } else {
         keep
     };
+    session.jobs.poll_changes(&mut session.traps);
     let pid = session
         .fork_shell()
         .map_err(|_| "cannot fork process substitution")?;
@@ -221,8 +297,10 @@ pub(crate) fn launch(
         drop(child);
         session.enter_subshell();
         session.substitution_shell = true;
-        crate::execute::coprocess::after_fork(session);
-        session.jobs.forked(false);
+        session.jobs.quiet = true;
+        session.trace_depth += 1;
+        session.verbose = false;
+        session.jobs.forked(true);
         session.interactive = false;
         session.bind(assignments);
         let status = crate::execute_program(session, body, prior, true).child_status();

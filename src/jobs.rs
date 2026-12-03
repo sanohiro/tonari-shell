@@ -256,6 +256,7 @@ enum State {
 #[derive(Clone)]
 struct Process {
     pid: pid_t,
+    wait_consumed: bool,
     signal: Option<i32>,
     state: State,
 }
@@ -514,14 +515,59 @@ pub struct Jobs {
     pub(crate) running_prompt_hook: bool,
     exit_warning: Option<usize>,
     last_poll: Option<usize>,
+    // Job IDs are ordered even when wait or disown removes older entries.
+    first_unreaped: Option<u32>,
     pub(crate) foreground_interrupted: bool,
     pub(crate) quiet: bool,
+    pub(crate) waiting_lastpipe: bool,
     tty: Option<Terminal>,
     table: Vec<Job>,
     detached: Vec<pid_t>,
     inherited: Vec<Job>,
     // Bash keeps completed background statuses available to wait by PID.
     finished: std::collections::VecDeque<(pid_t, u8)>,
+}
+
+#[cfg(test)]
+#[test]
+fn script_job_compaction_preserves_live_jobs_and_recent_wait_statuses() {
+    let mut jobs = Jobs::default();
+    let count = 2 * MAX_FINISHED_STATUSES as pid_t;
+    for pid in 1..=count {
+        let state = match pid {
+            1 => State::Running,
+            2 => State::Stopped(147),
+            _ => State::Done(7),
+        };
+        jobs.table.push(Job {
+            id: pid as u32,
+            foreground_notice: false,
+            stopped_at: 0,
+            was_stopped: false,
+            completed_at: None,
+            group: None,
+            children: vec![Process {
+                wait_consumed: false,
+                pid,
+                signal: None,
+                state,
+            }],
+            name: String::new(),
+            stage_names: Box::default(),
+            pipefail: false,
+            modes: None,
+            signaled: false,
+            listed: false,
+            nohup: false,
+        });
+    }
+    jobs.trim_completed(Some(3));
+    assert_eq!(jobs.table.len(), MAX_FINISHED_STATUSES + 2);
+    assert_eq!(jobs.table[0].last_pid(), Some(1));
+    assert_eq!(jobs.table[1].last_pid(), Some(2));
+    assert_eq!(jobs.table[2].last_pid(), Some(3));
+    assert_eq!(jobs.table.last().unwrap().last_pid(), Some(count));
+    assert_eq!(jobs.finished.front(), Some(&(4, 7)));
 }
 
 impl Jobs {
@@ -666,6 +712,7 @@ impl Jobs {
         self.foreground_interrupted = false;
         self.inherited_monitor = self.monitor;
         self.table.clear();
+        self.first_unreaped = None;
         self.detached.clear();
         self.finished.clear();
     }
@@ -706,6 +753,7 @@ impl Jobs {
         // A later segment's setup can fail after earlier processes have begun.
         // Keep reaping those children without waiting for a stopped process.
         self.detached.extend(pids);
+        self.last_poll = None;
     }
     pub fn restore(&self) {
         if let Some(t) = self.terminal() {
@@ -726,11 +774,13 @@ impl Jobs {
             .into_iter()
             .map(|s| match s {
                 Ok(pid) => Process {
+                    wait_consumed: false,
                     signal: None,
                     pid,
                     state: State::Running,
                 },
                 Err(code) => Process {
+                    wait_consumed: false,
                     signal: None,
                     pid: 0,
                     state: State::Done(code),
@@ -820,7 +870,10 @@ impl Jobs {
         // shell does not receive the keystroke itself. Use waitpid's signal
         // information so an explicit exit status of 130 remains an ordinary exit.
         if self.tty.is_some()
-            && job.children.iter().find_map(|child| child.signal) == Some(libc::SIGINT)
+            && job
+                .children
+                .iter()
+                .any(|child| child.signal == Some(libc::SIGINT))
         {
             self.foreground_interrupted = true;
             if !self.quiet
@@ -849,6 +902,7 @@ impl Jobs {
 
     pub(crate) fn report_signal(&self, signal: i32, command: &str) {
         if !self.quiet
+            && !self.waiting_lastpipe
             && !matches!(signal, libc::SIGINT | libc::SIGPIPE)
             && let Some(reason) = signal_description(signal)
         {
@@ -869,11 +923,26 @@ impl Jobs {
     }
 
     fn remember(&mut self, job: &Job) {
-        if let Some(pid) = job.last_pid() {
-            if self.finished.len() == MAX_FINISHED_STATUSES {
-                self.finished.pop_front();
+        Self::save_status(&mut self.finished, job);
+    }
+
+    fn save_status(finished: &mut std::collections::VecDeque<(pid_t, u8)>, job: &Job) {
+        let last = job.last_pid();
+        for process in &job.children {
+            if process.pid <= 0 || process.wait_consumed {
+                continue;
             }
-            self.finished.push_back((pid, job.status()));
+            let status = if Some(process.pid) == last {
+                job.status()
+            } else if let State::Done(code) = process.state {
+                code
+            } else {
+                continue;
+            };
+            if finished.len() == MAX_FINISHED_STATUSES {
+                finished.pop_front();
+            }
+            finished.push_back((process.pid, status));
         }
     }
 
@@ -881,6 +950,7 @@ impl Jobs {
         // New IDs follow both tables. Waiting and disowning preserve their order.
         let id = self.all_jobs().next_back().map_or(1, |last| last.id + 1);
         job.id = id;
+        self.first_unreaped = Some(self.first_unreaped.map_or(id, |old| old.min(id)));
         self.table.push(job);
         self.last_poll = None;
         crate::traps::job_changed();
@@ -1007,11 +1077,15 @@ impl Jobs {
 
     pub(crate) fn has_live_pid(&self, pid: pid_t) -> bool {
         self.detached.contains(&pid)
-            || self.table.iter().any(|job| {
+            || self.table.iter().chain(&self.inherited).any(|job| {
                 job.children
                     .iter()
                     .any(|child| child.pid == pid && !matches!(child.state, State::Done(_)))
             })
+    }
+
+    pub(crate) fn has_children(&self) -> bool {
+        !self.detached.is_empty() || self.first_unreaped.is_some() && !self.table.is_empty()
     }
 
     pub(crate) fn awaiting_notification(&self) -> bool {
@@ -1055,6 +1129,38 @@ impl Jobs {
         self.poll();
         true
     }
+
+    pub(crate) fn reap_script_jobs(
+        &mut self,
+        traps: &mut crate::traps::Traps,
+        last: Option<pid_t>,
+    ) {
+        if self.poll_changes(traps) && self.table.len() >= 2 * MAX_FINISHED_STATUSES {
+            self.trim_completed(last);
+        }
+    }
+
+    fn trim_completed(&mut self, last: Option<pid_t>) {
+        // Scripts may never list jobs. Keep recent listings and the last
+        // asynchronous PID, then retain only the wait status of older jobs.
+        let mut excess = self
+            .table
+            .iter()
+            .filter(|job| job.complete())
+            .count()
+            .saturating_sub(MAX_FINISHED_STATUSES);
+        for job in self.table.extract_if(.., |job| {
+            if excess == 0 || !job.complete() || last.is_some() && job.last_pid() == last {
+                return false;
+            }
+            excess -= 1;
+            true
+        }) {
+            if !job.foreground_notice {
+                Self::save_status(&mut self.finished, &job);
+            }
+        }
+    }
     pub fn poll(&mut self) {
         let mut generation = None;
         self.detached.retain(|pid| {
@@ -1062,7 +1168,11 @@ impl Jobs {
             result == 0
                 || result < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
         });
-        for job in &mut self.table {
+        let Some(first) = self.first_unreaped.take() else {
+            return;
+        };
+        let start = self.table.partition_point(|job| job.id < first);
+        for job in &mut self.table[start..] {
             for i in 0..job.children.len() {
                 let p = &job.children[i];
                 if matches!(p.state, State::Done(_)) {
@@ -1089,6 +1199,9 @@ impl Jobs {
                         *generation.get_or_insert_with(next_job_event),
                     );
                 }
+            }
+            if self.first_unreaped.is_none() && !job.complete() {
+                self.first_unreaped = Some(job.id);
             }
         }
     }

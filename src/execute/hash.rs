@@ -1,3 +1,4 @@
+pub(crate) mod image;
 use crate::Session;
 use std::cell::{Cell, LazyCell};
 use std::collections::BTreeMap;

@@ -246,7 +246,8 @@ pub(super) fn interactive_loop(
             stderr.write_all(prompt.as_bytes())?;
             stderr.flush()?;
             drop(stderr);
-            let ready = if session.jobs.notify && terminal_input {
+            let ready = if terminal_input && (session.jobs.notify || session.has_pending_children())
+            {
                 wait_for_job_notice(session, |session| {
                     let mut out = io::stderr().lock();
                     writeln!(out)?;
