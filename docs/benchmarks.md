@@ -1,5 +1,29 @@
 # Startup and execution / 起動と実行性能
 
+<a id="release-child-notifications"></a>
+
+## 2026-12-04 · v0.2.2 child notifications / 子の終了通知
+
+Physical Apple M1, macOS 27.2.1, GNU Bash 5.3.20, pinned nightly-2026-11-20. Both Tonari builds used the native release script. The worker PR at `63d1e0d` was 2,048,656 B. The release fix at `69e39bf` was 2,048,672 B (SHA-256 `aaf11f46224b1ac4a7216cc1686fac1fc78a188ff0c32342cc7681f076ecb8a4`). The published v0.2.1 macOS executable was 2,131,280 B. Timings include a fresh shell, the children and the final output. Order was shuffled in every round, using `--noprofile --norc -c`, `LC_ALL=C` and `PATH=/usr/bin:/bin`.
+
+| Script, median / p95 ms | Worker PR | Release fix | Bash 5.3.20 | Trials per shell |
+|---|---:|---:|---:|---:|
+| 24 background children with a CHLD counter | 15.084 / 17.990 | 14.957 / 17.907 | 20.198 / 23.815 | 200 |
+| Same 24 children, plain wait with no trap | 14.998 / 18.022 | 15.247 / 18.576 | 20.180 / 24.389 | 91 |
+| 240 sequential foreground children with the counter | 252.802 / 262.071 | 252.152 / 266.455 | 402.197 / 520.506 | 21 |
+
+The background burst printed 24 with empty stderr in 167/200 runs on the worker PR, 200/200 with the fix, and 188/200 with GNU Bash. Two Bash runs also emitted a trap-list warning. Every foreground trial printed 240. To reproduce the first row, pass the following script to each executable. The no-trap control drops the assignment and trap and prints `ok` after `wait`. For the foreground control use 240 iterations and omit the ampersand and final wait.
+
+```bash
+n=0
+trap '((++n))' CHLD
+for ((i=0; i<24; i++)); do /usr/bin/true & done
+wait
+echo "$n"
+```
+
+独立した24個の子を数える試験は修正前 167/200 回、修正後 200/200 回で24回の通知を確認した。順次実行する240個の子はすべてのシェルで全件一致した。トラップの中でさらに子を起動する対照例と、後続の `wait` で得られる終了値も別に確認した。[FIFO で順序を固定した回帰試験](compatibility.md#child-notifications-022)
+
 <a id="worker-distribution-size"></a>
 
 ## 2026-12-04 · Worker notifications and code size / ワーカー通知と配布サイズ

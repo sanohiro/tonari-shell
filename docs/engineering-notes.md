@@ -1,5 +1,11 @@
 # Engineering notes / 開発知見
 
+## 2026-12-04 · Child ownership during CHLD / CHLD 実行中の子の所有者
+
+Shell statement boundaries can reap jobs while a trap runs. Suppressing every reaped status during a CHLD action drops unrelated completions. Counting every passive reap can make a handler that runs `/bin/cat <(printf x)` invoke itself indefinitely. Track children that enter the background-job or process-substitution tables during the action, including stages retained after a partial launch. Only a successful wait status can generate a notification. The regression checks the number of callbacks and the status from a later explicit wait. When testing `jobs -l`, hold every pipeline stage whose state the assertion reads. An `&> log` redirect can let the last reader see EOF while the first command is still waiting. [Witnesses](compatibility.md#child-notifications-022) · [Native measurements](benchmarks.md#release-child-notifications)
+
+トラップ中でも文の境界で子を回収する。すべての通知を抑えると独立した子の終了を落とし、すべてを数えるとトラップ自身が作ったプロセス置換で同じ処理を繰り返す。ジョブ・プロセス置換の登録時に所有者を区別し、後続の `wait` で得られる終了値も試験する。`jobs -l` はパイプの各段の状態を見るので、リダイレクトでパイプが外れる試験では下流の読み手も表示完了まで FIFO で待たせる。[検証方法](benchmarks.md#release-child-notifications)
+
 ## 2026-12-04 · Sharing background completion notifications / バックグラウンド処理の完了通知
 
 Editor filesystem probes, multi-directory Tab and the FIFO child-signal relay each have one waiter. Only the completion count and the wakeup need a shared implementation. Keep the editor result in its original type, publish it before signalling, and count directory workers that actually started. The keyboard must remain responsive while a provider is blocked, and a subsequent fork must wait for that same provider to finish. A child exiting just before FIFO open tests the separate need to wake the opening thread. The linked channel specializations disappeared on the M1. [Sizes, PTY and FIFO measurements](benchmarks.md#worker-distribution-size)

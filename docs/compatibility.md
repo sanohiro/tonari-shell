@@ -1,5 +1,13 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="child-notifications-022"></a>
+
+## v0.2.2 · CHLD during passive collection / CHLD 処理中の子の回収
+
+When the shell collects an independent background job or process substitution during another child's trap, that child keeps its own notification and saved wait status. In the gated regression, the first trap releases a child that exits 19, waits for it to disappear using builtins, then runs a foreground command. GNU Bash 5.3.20 and Tonari 0.2.1 print `1/19` in this ordering. Tonari 0.2.2 prints `2/19`. Both independent children have an observable completion by the time the script prints. An action that starts and collects its own children is excluded from this count. Explicitly reinstalling a trap opts subsequent events into the new action. [Reproduction in the shell tests](../tests/shell.py) · [Timing and burst counts](benchmarks.md#release-child-notifications)
+
+別の子の `CHLD` トラップ実行中に、通常の状態確認でバックグラウンドジョブやプロセス置換を回収しても、その子の通知を届ける。FIFO で終了順を固定した入力では、Bash 5.3.20 と旧 Tonari は通知1回・終了値19、修正版は通知2回・終了値19になる。トラップ自身が起動して実行中に回収した子は、同じアクションを繰り返す理由にならない。
+
 <a id="launch-status-speed"></a>
 
 ## 2026-12-03 · Process launch and exit status / プロセス起動と終了コード
