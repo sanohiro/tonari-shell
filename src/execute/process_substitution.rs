@@ -119,6 +119,10 @@ impl Substitutions {
         }
     }
 
+    pub(crate) fn forget(&mut self, pid: libc::pid_t) {
+        self.finished.take(pid);
+    }
+
     pub(crate) fn knows(&self, pid: libc::pid_t) -> bool {
         self.pending.contains(&pid) || self.finished.codes.contains_key(&pid)
     }
@@ -128,10 +132,19 @@ impl Substitutions {
         selected: &[libc::pid_t],
         all: bool,
     ) -> (Option<(u8, libc::pid_t)>, bool) {
-        if let Some((pid, code)) = selected
-            .iter()
-            .find_map(|&pid| self.finished.next_event(pid).map(|code| (pid, code)))
-        {
+        if let Some((pid, code)) = selected.iter().find_map(|&pid| {
+            // An explicit PID can retrieve a saved status again. The
+            // unfiltered wait consumes each completion event only once.
+            let code = if all {
+                self.finished.next_event(pid)
+            } else {
+                self.finished.codes.get_mut(&pid).map(|entry| {
+                    entry.delivered = true;
+                    entry.code
+                })
+            };
+            code.map(|code| (pid, code))
+        }) {
             return (Some((code, pid)), false);
         }
         let mut running = false;

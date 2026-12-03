@@ -6554,6 +6554,18 @@ echo ready
             else:
                 self.assertEqual(result.stderr, b"")
 
+    def test_selected_process_substitution_status_lifetime(self):
+        for mode in ("", "set -o posix; "):
+            for first in ('wait "$p"', 'wait -n -p got "$p"'):
+                with self.subTest(mode=mode, first=first):
+                    script = (mode + ': <(sleep .04; exit 7); p=$!; ' + first
+                              + '; printf "%s/" "$?"; wait "$p" 2>/dev/null; printf "%s/" "$?"; '
+                              + 'wait -n -p got "$p" 2>/dev/null; printf "%s" "$?"')
+                    for shell in ((TONARI, BASH) if bash_version() >= (5, 3) else (TONARI,)):
+                        result = self.command(shell, script)
+                        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                         (0, b"7/127/127" if mode else b"7/7/7", b""))
+
     def test_heredoc_and_file_substitution(self):
         self.compare("v='two words'; cat <<EOF\n$v $(printf three)\nEOF\n"
                      "cat <<-'END'\n\t$v and `false`\n\tEND\n"
