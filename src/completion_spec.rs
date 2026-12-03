@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;
 use std::rc::Rc;
@@ -1271,7 +1271,7 @@ impl Registry {
             && session.shopt.progcomp_alias
             && let Some(mut name) = command
         {
-            let mut seen = BTreeSet::new();
+            let mut seen = foldhash::HashSet::default();
             while let Some(alias) = session.aliases.get(name) {
                 if seen.len() >= 32 || !seen.insert(name) {
                     return Err(());
@@ -1364,7 +1364,7 @@ pub fn for_tab(
         let mut cursor = ctx.cursor;
         let mut name = command.to_owned();
         let mut at = ctx.command_start;
-        let mut visited = BTreeSet::new();
+        let mut visited = foldhash::HashSet::default();
         while visited.insert(name.clone()) && visited.len() <= 32 {
             let alias = session.aliases.get(&name)?;
             if !line[at..].starts_with(&name) {
