@@ -963,9 +963,14 @@ impl Reader {
         })
     }
 
+    #[inline(never)]
+    fn discard_token(&mut self) {
+        self.tokens.pop_front();
+    }
+
     fn expect(&mut self, keyword: &'static str) -> Result<(), Error> {
         if self.keyword() == Some(keyword) {
-            self.tokens.pop_front();
+            self.discard_token();
             Ok(())
         } else if self.peek().is_none() {
             Err(Error::Incomplete(
@@ -982,7 +987,7 @@ impl Reader {
 
     fn newlines(&mut self) {
         while matches!(self.peek(), Some(Token::Newline)) {
-            self.tokens.pop_front();
+            self.discard_token();
         }
     }
 
@@ -1055,17 +1060,17 @@ impl Reader {
             let mut timing = None;
             while matches!(self.keyword(), Some("!" | "time")) {
                 if self.keyword() == Some("time") {
-                    self.tokens.pop_front();
+                    self.discard_token();
                     let posix = matches!(self.keyword(), Some("-p" | "--"));
                     if self.keyword() == Some("-p") {
-                        self.tokens.pop_front();
+                        self.discard_token();
                     }
                     if self.keyword() == Some("--") {
-                        self.tokens.pop_front();
+                        self.discard_token();
                     }
                     timing = Some(posix);
                 } else {
-                    self.tokens.pop_front();
+                    self.discard_token();
                     inverted = Some(!inverted.unwrap_or(false));
                 }
                 self.expand_alias(true)?;
@@ -1163,7 +1168,7 @@ impl Reader {
                 _ if self.at_stop(stops) => return Ok(statements),
                 _ => return Err(Error::Invalid("expected a command separator")),
             };
-            self.tokens.pop_front();
+            self.discard_token();
         }
     }
 
@@ -1275,7 +1280,7 @@ impl Reader {
             return Ok(Some(Command::Arithmetic(Box::new(expr.into()))));
         }
         if matches!(self.peek(), Some(Token::LeftParen)) {
-            self.tokens.pop_front();
+            self.discard_token();
             let body = self.list(&[")"])?;
             if self.tokens.pop_front().is_none() {
                 return Err(Error::Incomplete(Incomplete::Subshell));
@@ -1287,13 +1292,13 @@ impl Reader {
         self.alias_after_name()?;
         match self.keyword() {
             Some("{") => {
-                self.tokens.pop_front();
+                self.discard_token();
                 let body = self.list(&["}"])?;
                 self.expect("}")?;
                 Ok(Command::Group(body))
             }
             Some("[[") => {
-                self.tokens.pop_front();
+                self.discard_token();
                 let expr = self.test_or()?;
                 self.newlines();
                 self.expect("]]")?;
@@ -1316,7 +1321,7 @@ impl Reader {
     }
 
     fn coproc(&mut self) -> Result<Command, Error> {
-        self.tokens.pop_front();
+        self.discard_token();
         let named = match self.tokens.get(1) {
             Some(Token::LeftParen | Token::Arithmetic(_)) => true,
             Some(w) => matches!(
@@ -1352,7 +1357,7 @@ impl Reader {
 
     fn case_clause(&mut self) -> Result<Command, Error> {
         let start = self.position();
-        self.tokens.pop_front();
+        self.discard_token();
         self.alias_at(false, Some(&[]))?;
         let word = match self.operand() {
             Some(Token::Word(word)) => word.word,
@@ -1372,7 +1377,7 @@ impl Reader {
                 break;
             }
             if matches!(self.peek(), Some(Token::LeftParen)) {
-                self.tokens.pop_front();
+                self.discard_token();
             }
             let alternatives = matches!(self.tokens.get(1), Some(Token::Pipe));
             let mut patterns = Vec::with_capacity(if alternatives { 2 } else { 1 });
@@ -1396,7 +1401,7 @@ impl Reader {
             let body = self.list(&[";;", "esac"])?;
             let end = if let Some(Token::EndArm(end)) = self.peek() {
                 let end = *end;
-                self.tokens.pop_front();
+                self.discard_token();
                 end
             } else {
                 CaseEnd::Stop
@@ -1409,7 +1414,7 @@ impl Reader {
     }
 
     fn if_clause(&mut self) -> Result<Command, Error> {
-        self.tokens.pop_front();
+        self.discard_token();
         let mut branches = Vec::with_capacity(1);
         loop {
             let condition = self.list(&["then"])?;
@@ -1419,10 +1424,10 @@ impl Reader {
             if self.keyword() != Some("elif") {
                 break;
             }
-            self.tokens.pop_front();
+            self.discard_token();
         }
         let otherwise = if self.keyword() == Some("else") {
-            self.tokens.pop_front();
+            self.discard_token();
             self.list(&["fi"])?
         } else {
             Vec::new()
@@ -1436,7 +1441,7 @@ impl Reader {
 
     fn while_clause(&mut self) -> Result<Command, Error> {
         let until = self.keyword() == Some("until");
-        self.tokens.pop_front();
+        self.discard_token();
         let condition = self.list(&["do"])?;
         self.expect("do")?;
         let body = self.list(&["done"])?;
@@ -1463,14 +1468,14 @@ impl Reader {
     fn for_clause(&mut self) -> Result<Command, Error> {
         let select = self.keyword() == Some("select");
         let start = self.position();
-        self.tokens.pop_front();
+        self.discard_token();
         if !select && matches!(self.peek(), Some(Token::Arithmetic(_))) {
             let Some(Token::Arithmetic(header)) = self.tokens.pop_front() else {
                 unreachable!()
             };
             let [init, condition, step] = lexer::arithmetic_clauses(&header)?;
             if matches!(self.peek(), Some(Token::End)) {
-                self.tokens.pop_front();
+                self.discard_token();
             }
             self.alias_newlines(true, &["do", "{"])?;
             let (open, close) = if self.keyword() == Some("{") {
@@ -1500,7 +1505,7 @@ impl Reader {
             return Err(Error::Invalid("unexpected semicolon in loop header"));
         }
         let words = if self.keyword() == Some("in") {
-            self.tokens.pop_front();
+            self.discard_token();
             let mut words = Vec::new();
             loop {
                 self.expand_alias(false)?;
@@ -1520,11 +1525,11 @@ impl Reader {
         };
         let header = self.location(start);
         if matches!(self.peek(), Some(Token::End)) {
-            self.tokens.pop_front();
+            self.discard_token();
         }
         self.alias_newlines(true, &["do", "{"])?;
         let close = if self.keyword() == Some("{") {
-            self.tokens.pop_front();
+            self.discard_token();
             "}"
         } else {
             self.expect("do")?;
@@ -1564,7 +1569,7 @@ impl Reader {
     fn function(&mut self, keyword: bool) -> Result<Command, Error> {
         let first_here = self.here_extents.len();
         if keyword {
-            self.tokens.pop_front();
+            self.discard_token();
         }
         let start_name = self.position();
         let name = self.declaration_name(
@@ -1573,7 +1578,7 @@ impl Reader {
             "invalid function name",
         )?;
         if matches!(self.peek(), Some(Token::LeftParen)) {
-            self.tokens.pop_front();
+            self.discard_token();
             self.alias_at(false, Some(&[]))?;
             match self.tokens.pop_front() {
                 Some(Token::RightParen) => {}
@@ -1781,7 +1786,7 @@ impl Reader {
             self.spans[end - 1].1 == self.spans[end].0
         };
         if adjacent {
-            self.tokens.pop_front();
+            self.discard_token();
         }
         adjacent
     }
