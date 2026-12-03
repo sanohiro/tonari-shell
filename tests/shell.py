@@ -4507,6 +4507,14 @@ hash -r; hash -p /bin/echo q; set -o posix; hash; hash -r; hash
                 self.assertEqual((result.returncode, result.stderr), (0, b""))
                 self.assertIn(b'"zx": "WORKS"', result.stdout.splitlines())
 
+        for path in ("/dev/stdin", "/dev/fd/0"):
+            with self.subTest(path=path):
+                result = subprocess.run([TONARI, "-c", f"bind -f {path} 2>/dev/null && bind -s 2>/dev/null"],
+                                        cwd=self.cwd, env=self.env, input=b'"zx": "WORKS"\n',
+                                        capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+                self.assertIn(b'"zx": "WORKS"', result.stdout.splitlines())
+
     def test_inputrc_mixed_case_action_on_first_key(self):
         path = self.cwd / "inputrc"
         path.write_text('"\\C-]": BaCkWaRd-ChAr\n')

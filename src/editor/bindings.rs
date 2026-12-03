@@ -753,7 +753,11 @@ fn load_file(
     };
     // A descriptor explicitly supplied to bind -f may be a live writer's pipe.
     // Keep automatic configuration and named FIFOs nonblocking.
-    let descriptor = explicit && path.to_str().and_then(crate::execute::path_fd).is_some();
+    let descriptor = explicit
+        && path.to_str().is_some_and(|name| {
+            matches!(name, "/dev/stdin" | "/dev/stdout" | "/dev/stderr")
+                || crate::execute::path_fd(name).is_some()
+        });
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(if descriptor { 0 } else { libc::O_NONBLOCK })

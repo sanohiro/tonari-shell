@@ -12,7 +12,7 @@ macOS で実行中のシェルのファイルを削除した後、標準入出�
 
 GNU Bash 5.3.20 accepts ASCII case variations of Readline function names. With `"\C-]": BaCkWaRd-ChAr` in INPUTRC, typing `aX`, Ctrl-], then `Z` gives the command the argument `aZX`. Earlier Tonari left the binding unknown. The same action catalog supplies key binding, lookup and unbinding. Full listings retain their order and named queries retain the user's spelling.
 
-An explicit `bind -f <(producer)` or `bind -f /dev/fd/7` can read a writer's pipe to EOF. The process-substitution writer can arrive after the reader. File-backed inputrc uses its recorded extent, and automatic configuration ignores pipes. In the same prefilled descriptor witness GNU Bash 5.3.20 on Darwin loaded the macro. Debian Bash 5.2.15 returned zero but omitted it. Tonari loads the supplied macro on both platforms. [Inputrc witnesses](../tests/shell.py)
+An explicit `bind -f <(producer)`, `bind -f /dev/fd/7` or `bind -f /dev/stdin` can read a writer's pipe to EOF. The process-substitution writer can arrive after the reader. File-backed inputrc uses its recorded extent, and automatic configuration ignores pipes. In the same prefilled descriptor witness GNU Bash 5.3.20 on Darwin loaded the macro. Debian Bash 5.2.15 returned zero but omitted it. Tonari loads the supplied macro on both platforms. [Inputrc witnesses](../tests/shell.py)
 
 `bind -f` に明示したプロセス置換や既存のパイプ記述子から、書き手が渡したキー定義を読み込める。起動時の自動読み込みでは、パイプから入力を待たない。
 
