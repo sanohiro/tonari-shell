@@ -44,8 +44,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p results
-          gh run download 47125049026 -n shell-previous -D "$RUNNER_TEMP/before"
-          gh run download 47125049026 -n shell-current -D "$RUNNER_TEMP/after"
+          gh run download 47217350714 -n shell-previous -D "$RUNNER_TEMP/before"
+          gh run download 47217350714 -n shell-current -D "$RUNNER_TEMP/after"
           chmod +x "$RUNNER_TEMP/"{before,after}/tonari
           CONTROL_RUNS=200 python3 tools/ci/check-child-counts.py "$RUNNER_TEMP/before/tonari" "$RUNNER_TEMP/after/tonari" | tee results/counts.txt
       - name: Preserve measurements and host details
