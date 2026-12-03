@@ -11,6 +11,8 @@ mod functions;
 mod getopts;
 pub(crate) mod mapfile;
 mod options;
+mod positional;
+pub(crate) use positional::Positional;
 pub(crate) mod printf;
 mod read;
 
@@ -243,6 +245,41 @@ impl Variable {
         }
         self.mark_assigned();
         self.exported |= allexport;
+        true
+    }
+
+    fn assign_existing(&mut self, value: Cow<'_, str>, append: bool, allexport: bool) -> bool {
+        if self.dynamic || self.letter_case.is_some() || self.readonly || self.elements.is_some() {
+            return false;
+        }
+        let integer = self.integer;
+        if append && !integer {
+            return self.append_scalar(&value, allexport);
+        }
+        let Some(current) = self.scalar_mut().as_mut() else {
+            return false;
+        };
+        if integer {
+            let Some(rhs) = Session::plain_decimal(&value) else {
+                return false;
+            };
+            let result = if append {
+                let Some(lhs) = Session::plain_decimal(current) else {
+                    return false;
+                };
+                lhs.wrapping_add(rhs)
+            } else {
+                rhs
+            };
+            itoa::Buffer::new().format(result).clone_into(current);
+        } else {
+            match value {
+                Cow::Borrowed(s) => s.clone_into(current),
+                Cow::Owned(s) => *current = s,
+            }
+        }
+        self.exported |= allexport;
+        self.mark_assigned();
         true
     }
 
@@ -525,7 +562,7 @@ pub struct Session {
     pub last_background: Option<libc::pid_t>,
     pub arg0: String,
     pub(crate) last_argument: Option<String>,
-    pub positional: std::vec::IntoIter<String>,
+    pub(crate) positional: Positional,
     pub source_depth: u32,
     pub function_depth: u32,
     pub(crate) substitution_scopes: u32,
@@ -981,7 +1018,7 @@ impl Session {
             return 1;
         }
         if count > 0 {
-            self.positional.nth(count as usize - 1);
+            self.positional.advance(count as usize);
         }
         0
     }
@@ -1795,38 +1832,32 @@ impl Session {
             bytes[..len].copy_from_slice(target.as_bytes());
             return self.assign_existing_text(std::str::from_utf8(&bytes[..len]).unwrap(), value);
         }
-        if var.dynamic || var.letter_case.is_some() || var.readonly || var.elements.is_some() {
+        var.assign_existing(value, append, self.allexport)
+    }
+
+    // Both entries stay in the same table while the destination reuses its
+    // allocation. Aliases and synthesized values take the usual lookup path.
+    pub(crate) fn copy_existing_scalar(&mut self, dst: &str, src: &str) -> bool {
+        if dst == src
+            || !Self::plain_prefix_operand(src)
+            || !Self::ordinary_assignment(dst)
+            || Self::builtin_readonly(dst)
+        {
             return false;
         }
-        let integer = var.integer;
-        if append && !integer {
-            return var.append_scalar(&value, self.allexport);
-        }
-        let Some(current) = var.scalar_mut().as_mut() else {
+        let [Some(dst), Some(src)] = self.variables.entries.get_disjoint_mut([dst, src]) else {
             return false;
         };
-        if integer {
-            let Some(rhs) = Self::plain_decimal(&value) else {
-                return false;
-            };
-            let result = if append {
-                let Some(lhs) = Self::plain_decimal(current) else {
-                    return false;
-                };
-                lhs.wrapping_add(rhs)
-            } else {
-                rhs
-            };
-            itoa::Buffer::new().format(result).clone_into(current);
-        } else {
-            match value {
-                Cow::Borrowed(s) => s.clone_into(current),
-                Cow::Owned(s) => *current = s,
-            }
+        if src.dynamic || src.nameref || src.elements.is_some() || dst.nameref {
+            return false;
         }
-        var.exported |= self.allexport;
-        var.mark_assigned();
-        true
+        let Some(value) = src.value.as_deref() else {
+            return false;
+        };
+        if self.allexport && !dst.exported {
+            self.variables.environment_names.take();
+        }
+        dst.assign_existing(Cow::Borrowed(value), false, self.allexport)
     }
 
     pub(crate) fn remember_literal_argument(&mut self, words: &[String]) {

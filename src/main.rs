@@ -228,7 +228,8 @@ fn apply_invocation_options(
     use cli::Input;
     session.initialize_shell_level(env);
     session.arg0 = std::mem::take(&mut invocation.arg0);
-    session.positional = std::mem::take(&mut invocation.positional).into_iter();
+    session.positional =
+        crate::session::Positional::Owned(std::mem::take(&mut invocation.positional).into_iter());
     session.allexport = invocation.options.allexport;
     session.jobs.notify = invocation.options.notify;
     session.noexec = invocation.options.check;

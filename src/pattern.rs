@@ -450,8 +450,8 @@ pub(crate) fn cache_character_filter(
 mod case;
 use case::mapped_char;
 pub(crate) use case::{
-    CaseDirection, capitalize, case_chars, convert_chars, folded_prefix, same_letter,
-    strip_folded_suffix,
+    CaseDirection, capitalize, capitalize_ascii, case_chars, convert_chars, folded_prefix,
+    push_capitalized, push_converted, same_letter, strip_folded_suffix,
 };
 pub(crate) use case::{lower_char, printable_utf8};
 

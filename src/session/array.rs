@@ -121,8 +121,38 @@ pub(super) struct Records {
 }
 
 impl Records {
-    pub(super) fn push(&mut self, value: &str) {
-        self.text.push_str(value);
+    pub(super) fn push(
+        &mut self,
+        value: &str,
+        casing: Option<(super::LetterCase, super::CharacterLocale)>,
+    ) {
+        use super::{CharacterLocale, LetterCase};
+        use crate::pattern::{self, CaseDirection};
+        if let Some((mode, locale)) = casing {
+            if locale == CharacterLocale::Ascii
+                || locale != CharacterLocale::Turkic && value.is_ascii()
+            {
+                let start = self.text.len();
+                self.text.push_str(value);
+                let added = &mut self.text[start..];
+                match mode {
+                    LetterCase::Upper => added.make_ascii_uppercase(),
+                    LetterCase::Lower => added.make_ascii_lowercase(),
+                    LetterCase::Capitalize => pattern::capitalize_ascii(added),
+                }
+            } else if mode == LetterCase::Capitalize {
+                pattern::push_capitalized(&mut self.text, value, locale);
+            } else {
+                let direction = if mode == LetterCase::Upper {
+                    CaseDirection::Upper
+                } else {
+                    CaseDirection::Lower
+                };
+                pattern::push_converted(&mut self.text, value, direction, true, None, locale);
+            }
+        } else {
+            self.text.push_str(value);
+        }
         self.ends.push(self.text.len());
     }
 

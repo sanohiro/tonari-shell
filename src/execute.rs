@@ -1562,6 +1562,11 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
             ] if name == key && session.can_append_scalar(key) => {
                 return session.append_plain_scalar(key, suffix);
             }
+            [Part::Parameter { name, .. } | Part::BraceParameter(name)]
+                if crate::word::is_identifier(name) && session.copy_existing_scalar(key, name) =>
+            {
+                return true;
+            }
             _ => {}
         }
     }

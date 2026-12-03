@@ -79,12 +79,16 @@ thread_local! {
     pub(crate) static OUTPUT_BUFFER: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
-pub(crate) fn write_buffered_stdout(name: &str, mut output: Vec<u8>, written: usize) -> u8 {
-    let status = write_stdout_for(name, &output[written..]);
+pub(crate) fn release_output_buffer(mut output: Vec<u8>) {
     if output.capacity() <= 4096 {
         output.clear();
         OUTPUT_BUFFER.set(output);
     }
+}
+
+pub(crate) fn write_buffered_stdout(name: &str, output: Vec<u8>, written: usize) -> u8 {
+    let status = write_stdout_for(name, &output[written..]);
+    release_output_buffer(output);
     status
 }
 

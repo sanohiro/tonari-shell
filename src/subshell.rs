@@ -443,7 +443,10 @@ fn wrapped_capture(
     for argument in arguments {
         env.append_fields(argument.clone(), &mut fields).ok()?;
     }
-    let outer = std::mem::replace(&mut session.positional, fields.into_iter());
+    let outer = std::mem::replace(
+        &mut session.positional,
+        crate::session::Positional::Owned(fields.into_iter()),
+    );
     let result = capture_simple(session, definition.body.statements(), Some(cmd), last);
     session.positional = outer;
     result

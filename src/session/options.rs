@@ -803,8 +803,8 @@ impl Session {
         }
         if i < args.len() || replace_positionals {
             // Skip the builtin and its options in the owned buffer, keeping the arguments in place.
-            self.positional = std::mem::take(words).into_iter();
-            self.positional.nth(i);
+            self.positional = super::Positional::Owned(std::mem::take(words).into_iter());
+            self.positional.advance(i + 1);
             self.source_set_args = true;
         }
         0

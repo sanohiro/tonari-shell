@@ -129,14 +129,7 @@ impl PreparedCommand {
         if matches!(selected, Builtin::Set) {
             // set -- consumes its argv. Keep the loop template immutable and
             // reuse the storage of the live positional arguments on replacement.
-            let args = &self.words[2..];
-            if session.positional.len() == args.len() {
-                session.positional.as_mut_slice().clone_from_slice(args);
-            } else {
-                let mut values = std::mem::take(&mut session.positional).collect();
-                args.clone_into(&mut values);
-                session.positional = values.into_iter();
-            }
+            session.positional.replace_literals(&self.words[2..]);
             session.source_set_args = true;
             session.remember_literal_argument(&self.words);
             return Some(Flow::Continue(0));

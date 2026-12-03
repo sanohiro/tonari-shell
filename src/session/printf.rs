@@ -1,4 +1,4 @@
-use crate::word::quote::{ansi_quote, needs_ansi};
+use crate::word::quote::{needs_ansi, push_ansi_quote};
 use std::ffi::CString;
 use std::io::Write;
 
@@ -178,7 +178,7 @@ pub(crate) fn execute(
             .any(|s| matches!(s.as_bytes().first(), Some(b'\'' | b'"')))
             && variables.read().ascii_quoting(),
     };
-    let mut output = if args.stdout.is_some() {
+    let mut output = if args.stdout.is_some() || target.is_some() {
         crate::builtins::OUTPUT_BUFFER.take()
     } else {
         Vec::new()
@@ -202,11 +202,14 @@ pub(crate) fn execute(
     }
     if let Some(name) = target {
         let bytes = output.split(|&v| v == 0).next().unwrap_or_default();
-        let Ok(value) = std::str::from_utf8(bytes) else {
+        let result = if let Ok(value) = std::str::from_utf8(bytes) {
+            variables.assign_output(name, value, bindings, args.status)
+        } else {
             diagnostic!("printf: expected UTF-8 variable value");
-            return crate::Flow::Continue(1);
+            crate::Flow::Continue(1)
         };
-        return variables.assign_output(name, value, bindings, args.status);
+        crate::builtins::release_output_buffer(output);
+        return result;
     } else if let Some(capture) = capture {
         if capture.is_empty() {
             *capture = output;
@@ -545,6 +548,25 @@ impl Spec {
         output.extend_from_slice(&value[..len]);
         if self.has(b'-') {
             output.resize(output.len() + padding, b' ');
+        }
+        Ok(())
+    }
+
+    // A decoded or quoted field already occupies the tail of the output.
+    // Precision for %q and %b applies to those bytes, while %Q truncates
+    // its argument before quoting.
+    fn finish_field(&self, out: &mut Vec<u8>, start: usize) -> Result<(), &'static str> {
+        let len = out.len() - start;
+        let len = self.precision.map_or(len, |p| len.min(p as usize));
+        out.truncate(start + len);
+        let pad = (self.width as usize).saturating_sub(len);
+        if pad != 0 {
+            out.try_reserve(pad).map_err(|_| "field too large")?;
+            out.resize(out.len() + pad, b' ');
+            if !self.has(b'-') {
+                out.copy_within(start..start + len, start + pad);
+                out[start..start + pad].fill(b' ');
+            }
         }
         Ok(())
     }
@@ -913,21 +935,12 @@ fn render<'args>(
                     }
                     b'b' => {
                         let value = args.next().as_bytes();
-                        let complete = if spec.width == 0 && spec.precision.is_none() {
-                            // Bash emits warnings before committing any bytes from this field.
-                            let before_field = out.len();
-                            escapes::decode(value, out, Mode::Argument, |bytes| {
-                                args.flush_lines(&bytes[..before_field])
-                            })
-                        } else {
-                            let mut bytes = Vec::new();
-                            let complete =
-                                escapes::decode(value, &mut bytes, Mode::Argument, |_| {
-                                    args.flush_lines(out)
-                                });
-                            spec.bytes(&bytes, out)?;
-                            complete
-                        };
+                        let before_field = out.len();
+                        // Flush only earlier fields when this escape produces a diagnostic.
+                        let complete = escapes::decode(value, out, Mode::Argument, |bytes| {
+                            args.flush_lines(&bytes[..before_field])
+                        });
+                        spec.finish_field(out, before_field)?;
                         if !complete {
                             return Ok(false);
                         }
@@ -939,7 +952,9 @@ fn render<'args>(
                         {
                             data = &data[..data.len().min(p as usize)];
                         }
-                        spec.bytes(&quote(data, variables.read(), spec.has(b'#')), out)?;
+                        let before_field = out.len();
+                        push_quote(out, data, variables.read(), spec.has(b'#'));
+                        spec.finish_field(out, before_field)?;
                     }
                     b'n' => {
                         let name = args.next();
@@ -1010,18 +1025,22 @@ fn render<'args>(
     Ok(true)
 }
 
-fn quote(data: &[u8], session: &Session, single: bool) -> Vec<u8> {
+fn push_quote(out: &mut Vec<u8>, data: &[u8], session: &Session, single: bool) {
     if data.is_empty() {
-        return b"''".to_vec();
+        out.extend_from_slice(b"''");
+        return;
     }
     let ascii_locale = session.ascii_quoting();
     if needs_ansi(data, ascii_locale) {
-        return ansi_quote(data, ascii_locale);
+        push_ansi_quote(out, data, ascii_locale);
+        return;
     }
     if single && let Ok(text) = std::str::from_utf8(data) {
-        return crate::word::quote::single_quote(text).into_bytes();
+        crate::word::quote::single_quoted_chunks(text, |part| {
+            out.extend_from_slice(part.as_bytes())
+        });
+        return;
     }
-    let mut out = Vec::new();
     for (i, &b) in data.iter().enumerate() {
         if b.is_ascii_whitespace()
             || b"!\"$&'()*,;<>?[\\]^`{|}".contains(&b)
@@ -1032,8 +1051,6 @@ fn quote(data: &[u8], session: &Session, single: bool) -> Vec<u8> {
         }
         out.push(b);
     }
-
-    out
 }
 
 #[cfg(test)]

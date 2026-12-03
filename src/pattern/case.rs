@@ -116,18 +116,29 @@ pub(crate) fn strip_folded_suffix<'a>(
 pub(crate) fn capitalize(mut text: String, locale: crate::session::CharacterLocale) -> String {
     use crate::session::CharacterLocale;
     if locale == CharacterLocale::Ascii || (text.is_ascii() && locale != CharacterLocale::Turkic) {
-        text.make_ascii_lowercase();
-        if let Some(first) = text.get_mut(..1) {
-            first.make_ascii_uppercase();
-        }
+        capitalize_ascii(&mut text);
         return text;
     }
+    let mut out = String::with_capacity(text.len());
+    push_capitalized(&mut out, &text, locale);
+    out
+}
+
+pub(crate) fn capitalize_ascii(text: &mut str) {
+    text.make_ascii_lowercase();
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+}
+
+pub(crate) fn push_capitalized(out: &mut String, text: &str, locale: CharacterLocale) {
     localized(|| {
-        text.chars()
-            .enumerate()
-            .map(|(i, c)| mapped_char(c, i == 0, locale))
-            .collect()
-    })
+        out.extend(
+            text.chars()
+                .enumerate()
+                .map(|(i, c)| mapped_char(c, i == 0, locale)),
+        )
+    });
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -196,10 +207,22 @@ fn convert(
         }
         return text.into_owned();
     }
+    let mut out = String::with_capacity(text.len());
+    push_converted(&mut out, &text, direction, all, pattern, locale);
+    out
+}
+
+pub(crate) fn push_converted(
+    out: &mut String,
+    text: &str,
+    direction: CaseDirection,
+    all: bool,
+    pattern: Option<&extended::Compiled>,
+    locale: CharacterLocale,
+) {
     let utf8 = utf8_locale();
     let mut recent = [('\0', '\0'); 16];
     let reuse = all && text.len() >= 256;
-    let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     let mut buf = [0; 4];
     let mut accepts = super::cache_character_filter(reuse && pattern.is_some(), |c| {
@@ -236,5 +259,4 @@ fn convert(
         }
     }
     out.push_str(chars.as_str());
-    out
 }

@@ -348,11 +348,7 @@ pub(super) fn run_parsed(
         } else {
             let mut lines = Records::default();
             let result = read_all(&options, here, session, watch, &mut |line| {
-                if let Some((mode, locale)) = casing {
-                    lines.push(&mode.convert(line.to_owned(), || locale));
-                } else {
-                    lines.push(line);
-                }
+                lines.push(line, casing);
             });
             session.replace_input_elements(name, Elements::Records(lines));
             result

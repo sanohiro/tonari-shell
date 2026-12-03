@@ -430,11 +430,12 @@ fn run_for(
         return Flow::Continue(1);
     }
     let implicit_words = words.is_none();
+    let quoted_args = matches!(words, Some([crate::word::Word::Expanded(parts)])
+        if matches!(parts.as_slice(), [crate::word::Part::Parameter { name, quoted: true }] if name == "@"));
+    let snapshot = (implicit_words || quoted_args).then(|| session.positional.snapshot());
     let literals = words.filter(|w| !select && w.iter().all(|word| word.as_literal().is_some()));
     let items = match words {
-        Some(_) if literals.is_some() => Vec::new(),
-        None => session.positional.as_slice().to_vec(),
-        Some(words) => {
+        Some(words) if snapshot.is_none() && literals.is_none() => {
             let captured = std::cell::Cell::new(None);
             let mut env = crate::expansion::Expansion::new(session, status, &captured);
             let mut fields = Vec::new();
@@ -446,6 +447,7 @@ fn run_for(
             }
             fields
         }
+        _ => Vec::new(),
     };
     let trace_header = |s: &mut Session, last| {
         if s.traps.debug_handler() {
@@ -464,26 +466,35 @@ fn run_for(
         }
         Ok(())
     };
-    if select {
-        return match trace_header(session, status) {
-            Ok(()) => select::run(session, name, &items, body, status),
+    let items = snapshot
+        .as_ref()
+        .map_or(items.as_slice(), |args| args.as_slice());
+    let flow = if select {
+        match trace_header(session, status) {
+            Ok(()) => select::run(session, name, items, body, status),
             Err(flow) => flow,
-        };
+        }
+    } else {
+        let mut items = items.iter().map(String::as_str).chain(
+            literals
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|word| word.as_literal()),
+        );
+        repeat(session, body, status, |s, last| {
+            let Some(value) = items.next() else {
+                return Ok(None);
+            };
+            trace_header(s, last)?;
+            assign_loop_item(s, name, value, false)?;
+            Ok(Some(last))
+        })
+    };
+    if snapshot.is_some() {
+        drop(snapshot);
+        session.positional.release_shifted();
     }
-    let mut items = items.iter().map(String::as_str).chain(
-        literals
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|word| word.as_literal()),
-    );
-    repeat(session, body, status, |s, last| {
-        let Some(value) = items.next() else {
-            return Ok(None);
-        };
-        trace_header(s, last)?;
-        assign_loop_item(s, name, value, false)?;
-        Ok(Some(last))
-    })
+    flow
 }
 
 fn assign_loop_item(s: &mut Session, name: &str, value: &str, select: bool) -> Result<(), Flow> {
@@ -1041,7 +1052,10 @@ pub(crate) fn call_with_bindings(
         session.debug_base.get_or_init(Vec::new);
     }
     let outer_set_args = std::mem::take(&mut session.source_set_args);
-    let old = std::mem::replace(&mut session.positional, arguments);
+    let old = std::mem::replace(
+        &mut session.positional,
+        crate::session::Positional::Owned(arguments),
+    );
     let hidden = session
         .traps
         .enter_function(session.errtrace, session.functrace || traced);
