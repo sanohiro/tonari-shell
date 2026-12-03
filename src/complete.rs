@@ -871,20 +871,15 @@ impl Source {
                 if !list {
                     return Some((Common::from_names(names, prefix)?, Vec::new()));
                 }
-                let mut choices: Vec<_> = names.map(str::to_owned).collect();
-                choices.sort_unstable();
-                choices.dedup();
-                choices
+                crate::pattern::sorted_unique(names.map(str::to_owned).collect())
             }
             Self::Commands | Self::CommandOperand(_) if !prefix.contains('/') => {
                 if !list {
                     return Some((common_command(prefix, session, command_search)?, Vec::new()));
                 }
-                let (mut names, directory) = command_names(prefix, session, false, command_search);
+                let (names, directory) = command_names(prefix, session, false, command_search);
                 bare_directory = directory;
-                names.sort_unstable();
-                names.dedup();
-                names
+                crate::pattern::sorted_unique(names)
             }
             Self::Files | Self::Directories | Self::Commands | Self::CommandOperand(_) => {
                 let filter = match self {
@@ -1253,12 +1248,11 @@ fn ordinary(
         }
         && let Some((user, host)) = prefix.rsplit_once('@')
     {
-        let mut names: Vec<_> = host_names(host, session)
+        let names = host_names(host, session)
             .into_iter()
             .map(|s| format!("{user}@{s}"))
             .collect();
-        names.sort_unstable();
-        names.dedup();
+        let names = crate::pattern::sorted_unique(names);
         if names.is_empty() {
             Source::Files
         } else {
@@ -2499,8 +2493,7 @@ fn abbreviated(
             session.shopt.force_fignore,
         );
     }
-    matches.sort_unstable();
-    matches.dedup();
+    let matches = crate::pattern::sorted_unique(matches);
     let (mut common, matches) = alternatives(matches, prefix)?;
     common.origins = Origins::Uniform(if dirs {
         Origin::Directory

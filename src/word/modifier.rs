@@ -78,6 +78,23 @@ impl Values {
     }
 }
 
+// Count UTF-8 leading bytes eight at a time. Every byte lane holds at most
+// 16 ones and their sum fits in the high byte of the final multiplication.
+fn utf8_count(text: &str) -> usize {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    let (words, tail) = text.as_bytes().as_chunks::<8>();
+    let mut total = 0;
+    for chunk in words.chunks(16) {
+        let mut lanes = 0u64;
+        for word in chunk {
+            let w = u64::from_ne_bytes(*word);
+            lanes += ((!w >> 7) | (w >> 6)) & ONES;
+        }
+        total += (lanes.wrapping_mul(ONES) >> 56) as usize;
+    }
+    total + tail.iter().filter(|&&b| b & 0xc0 != 0x80).count()
+}
+
 // Only ASCII blocks precede the first mixed block, so its start is a UTF-8
 // boundary. A non-ASCII character near the end never forces a second full scan.
 pub(crate) fn character_count(text: &str) -> usize {
@@ -85,7 +102,7 @@ pub(crate) fn character_count(text: &str) -> usize {
     for (i, bytes) in text.as_bytes().chunks(BLOCK).enumerate() {
         if !bytes.is_ascii() {
             let ascii = i * BLOCK;
-            return ascii + text[ascii..].chars().count();
+            return ascii + utf8_count(&text[ascii..]);
         }
     }
     text.len()
@@ -789,7 +806,7 @@ fn character_boundary(s: &str, n: i64) -> Option<usize> {
     }
     let mut rest = s;
     let mut left = magnitude;
-    // chars().count() counts UTF-8 lead bytes in machine words. Consume
+    // Count UTF-8 lead bytes in machine words. Consume
     // whole chunks before resolving the final character boundary.
     const BLOCK: usize = 1024;
     while left >= BLOCK && rest.len() >= BLOCK {
@@ -798,14 +815,14 @@ fn character_boundary(s: &str, n: i64) -> Option<usize> {
             while !rest.is_char_boundary(cut) {
                 cut += 1;
             }
-            left -= rest[cut..].chars().count();
+            left -= utf8_count(&rest[cut..]);
             rest = &rest[..cut];
         } else {
             let mut cut = BLOCK;
             while !rest.is_char_boundary(cut) {
                 cut -= 1;
             }
-            left -= rest[..cut].chars().count();
+            left -= utf8_count(&rest[..cut]);
             rest = &rest[cut..];
         }
     }
@@ -872,6 +889,22 @@ fn substring_from(v: &str, start: usize, len: Option<i64>) -> Result<&str, Error
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utf8_lanes_match_scalar_count_across_block_edges() {
+        let data = "a雪🚀é".repeat(375);
+        for start in 0..10 {
+            let suffix: String = data.chars().skip(start).collect();
+            for n in [0, 1, 7, 8, 15, 16, 31, 127, 128, 129, 511, 1023, 1024] {
+                let end = suffix
+                    .char_indices()
+                    .nth(n)
+                    .map_or(suffix.len(), |(i, _)| i);
+                assert_eq!(character_count(&suffix[..end]), n);
+            }
+        }
+    }
+
     use crate::parser::{Command, parse};
 
     fn expand(source: &str, env: &mut Expansion<'_>) -> Vec<String> {

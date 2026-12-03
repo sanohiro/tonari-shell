@@ -1482,8 +1482,7 @@ fn generate_for_tab(
             words.retain(|_| keep.next().unwrap());
         }
     } else {
-        words.sort_unstable();
-        words.dedup();
+        words = crate::pattern::sorted_unique(words);
     }
     // Only an actual directory can make two distinct callback spellings
     // produce the same marked insertion. Keep its first generator position.

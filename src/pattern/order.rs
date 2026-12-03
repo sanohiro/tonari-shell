@@ -57,8 +57,14 @@ impl PreviousOrder {
 }
 
 fn sort_path_indices(paths: &[impl AsRef<str>], indices: &mut [usize]) {
-    if !indices.is_sorted_by(|&i, &j| paths[i].as_ref() <= paths[j].as_ref()) {
-        indices.sort_unstable_by(|&i, &j| paths[i].as_ref().cmp(paths[j].as_ref()));
+    let compare = |&i: &usize, &j: &usize| paths[i].as_ref().cmp(paths[j].as_ref());
+    if indices.is_sorted_by(|i, j| compare(i, j).is_le()) {
+        return;
+    }
+    if indices.is_sorted_by(|i, j| compare(i, j).is_ge()) {
+        indices.reverse();
+    } else {
+        indices.sort_by(compare);
     }
 }
 
@@ -237,7 +243,9 @@ fn sort_runs(indices: &mut [usize], compare: &impl Fn(&usize, &usize) -> Orderin
     for (index, pair) in indices.windows(2).enumerate() {
         if compare(&pair[0], &pair[1]).is_gt() {
             starts.push(index + 1);
-            if starts.len() > 64 {
+            // The compact standard sort is cheaper when runs average only a
+            // few names. Large directories can have many useful long runs.
+            if starts.len() > indices.len() / 8 {
                 indices.sort_by(compare);
                 return;
             }
@@ -476,6 +484,13 @@ pub(super) fn append(mut paths: Vec<String>, fields: &mut Vec<String>, collation
 
 // Completion lists use byte order and do not retain names between Tab presses.
 pub(crate) fn sorted_names(mut names: Vec<String>) -> Vec<String> {
+    if names.is_sorted() {
+        return names;
+    }
+    if names.is_sorted_by(|a, b| a >= b) {
+        names.reverse();
+        return names;
+    }
     if names.len() < 512 {
         names.sort_unstable();
         return names;
@@ -485,6 +500,12 @@ pub(crate) fn sorted_names(mut names: Vec<String>) -> Vec<String> {
     let mut sorted = Vec::with_capacity(names.len());
     append_in_order(&mut names, &mut sorted, &indices);
     sorted
+}
+
+pub(crate) fn sorted_unique(names: Vec<String>) -> Vec<String> {
+    let mut names = sorted_names(names);
+    names.dedup();
+    names
 }
 
 fn append_in_order(paths: &mut [String], fields: &mut Vec<String>, indices: &[usize]) {
