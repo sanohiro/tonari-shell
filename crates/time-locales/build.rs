@@ -1,7 +1,13 @@
 // The upstream crate exposes the LC_TIME values as pointer-rich Rust slices.
 // Intern their strings and lists once so the static PIE only needs offsets.
 use pure_rust_locales::{Locale, locale_match};
-use std::{collections::{BTreeSet, HashMap}, env, fmt::Write, fs, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashMap},
+    env,
+    fmt::Write,
+    fs,
+    path::PathBuf,
+};
 
 const LENGTH_BLOCK: usize = 8;
 
@@ -15,13 +21,21 @@ struct Tables {
 // The input is longest first. Keep only words that do not already occur in
 // a longer one, then join words with overlapping UTF-8 suffixes and prefixes.
 fn text_pool(items: &[(&str, u16)]) -> String {
-    let mut longest: Vec<&str> = Vec::new();
+    let mut suffixes = BTreeSet::new();
+    let mut words = BTreeSet::new();
     for &(word, _) in items {
-        if !word.is_empty() && !longest.iter().any(|s| s.contains(word)) {
-            longest.push(word);
+        // A prefix of a suffix of an earlier word occurs inside that word.
+        if word.is_empty()
+            || suffixes
+                .range(word..)
+                .next()
+                .is_some_and(|s: &&str| s.starts_with(word))
+        {
+            continue;
         }
+        words.insert(word);
+        suffixes.extend(word.char_indices().map(|(i, _)| &word[i..]));
     }
-    let mut words: BTreeSet<_> = longest.into_iter().collect();
 
     let mut text = String::new();
     while let Some(mut word) = words.pop_first() {
