@@ -168,7 +168,7 @@ pub(crate) struct WordList {
     source: String,
     literal: bool,
     queried: std::cell::Cell<bool>,
-    offsets: std::cell::OnceCell<Vec<(usize, usize)>>,
+    offsets: std::cell::OnceCell<Box<[(usize, usize)]>>,
 }
 
 impl PartialEq for WordList {
@@ -284,14 +284,16 @@ impl WordList {
     }
 
     pub(crate) fn sorted_matches<'a>(&'a self, prefix: &'a str, ifs: &'a str) -> Vec<&'a str> {
-        let mut words: Vec<_> = self.literal_matches(prefix, ifs).collect();
+        let mut previous = None;
+        let mut words: Vec<_> = self
+            .literal_matches(prefix, ifs)
+            .filter(|word| previous.replace(*word) != Some(*word))
+            .collect();
         if words.is_sorted() {
-            words.dedup();
             return words;
         }
         if words.is_sorted_by(|a, b| a >= b) {
             words.reverse();
-            words.dedup();
             return words;
         }
         // A static definition may repeat the same few candidates thousands of times.
