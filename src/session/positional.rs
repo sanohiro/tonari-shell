@@ -77,7 +77,9 @@ impl Positional {
                 values.clone_into(&mut storage);
                 *args = storage.into_iter();
             }
-        } else {
+        } else if self.as_slice() != values {
+            // A live traversal already owns these strings. An identical set --
+            // can keep both views of the same arguments.
             let replacement = values.to_vec();
             *self = Self::Owned(replacement.into_iter());
         }

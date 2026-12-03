@@ -72,6 +72,16 @@ for i in 1 2 3 4 5 6; do
     case $i in 3) unset v;; 4) v=again;; 5) printf(){ out=override; };; esac
 done""", 0, b"<a b><a b>:5\n<5><5>:3\n<3><3>:3\n<><>:2\n<again><again>:7\noverride:7\n")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires a Linux data-segment limit")
+    def test_printf_failed_field_keeps_only_completed_fields(self):
+        for field in ("b", "q", "Q"):
+            src = f"ulimit -d 32768 || exit 77; printf -v v 'prefix%100000000{field}' axy; echo \"$?:$v\""
+            run = self.command(TONARI, src)
+            if run.returncode == 77:
+                self.skipTest("data-segment limit unavailable")
+            self.assertEqual((run.returncode, run.stdout), (0, b"1:prefix\n"))
+            self.assertIn(b"field too large", run.stderr)
+
     def test_loop_scalar_copy_attributes_and_positional_changes(self):
         self.compare(r"""set -- 'one two' ''
 src=warm; dst=x; declare -n ref=src
