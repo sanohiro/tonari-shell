@@ -33,6 +33,7 @@ jobs:
       PREVIOUS_REVISION: ${{ inputs.previous || (startsWith(matrix.suite, 'release-size') && 'b55dcac') || 'HEAD^' }}
       NATIVE_RUNNER: ${{ matrix.runner }}
       TIMING_RUN: ${{ inputs.timing_run }}
+      TONARI_AMD64_BASELINE: generic
       SIZE_VARIANTS: ${{ matrix.variants }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
