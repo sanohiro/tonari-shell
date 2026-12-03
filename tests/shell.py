@@ -6575,6 +6575,13 @@ echo ready
                 expected = f"T7W{128 + signal.SIGCHLD}R127".encode()
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
 
+        script = ('set -o posix; : <(sleep .03; exit 7); p=$!; sleep .12; '
+                  'wait -n -p got; r=$?; [[ $got == "$p" ]]; printf "%s/%s/" "$r" "$?"; '
+                  'wait -n -p got; printf "%s" "$?"')
+        for shell in ((TONARI, BASH) if bash_version() >= (5, 3) else (TONARI,)):
+            result = self.command(shell, script)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"7/0/127", b""))
+
     def test_heredoc_and_file_substitution(self):
         self.compare("v='two words'; cat <<EOF\n$v $(printf three)\nEOF\n"
                      "cat <<-'END'\n\t$v and `false`\n\tEND\n"

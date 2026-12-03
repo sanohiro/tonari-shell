@@ -119,6 +119,13 @@ impl Substitutions {
         }
     }
 
+    pub(crate) fn next_unreported(&mut self) -> Option<(u8, libc::pid_t)> {
+        self.finished.order.iter().find_map(|pid| {
+            let entry = self.finished.codes.get(pid)?;
+            (!entry.delivered).then_some((entry.code, *pid))
+        })
+    }
+
     pub(crate) fn forget(&mut self, pid: libc::pid_t) {
         self.finished.take(pid);
     }

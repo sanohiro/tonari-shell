@@ -337,6 +337,13 @@ fn wait_next(
             }
             running |= force || job.active();
         }
+        if all
+            && session.posix
+            && let Some((code, pid)) = session.substitutions.next_unreported()
+        {
+            session.substitutions.forget(pid);
+            return (code, Some(pid));
+        }
         let (ready, substitutions_running) = session.substitutions.poll_next(substitutions, all);
         if let Some(code) = mask.interrupt_status() {
             if let Some((_, pid)) = ready {
