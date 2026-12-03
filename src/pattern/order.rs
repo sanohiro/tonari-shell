@@ -56,6 +56,11 @@ impl PreviousOrder {
     }
 }
 
+#[inline(never)]
+fn sort_indices_by(indices: &mut [usize], compare: &dyn Fn(&usize, &usize) -> Ordering) {
+    indices.sort_by(compare);
+}
+
 fn sort_path_indices(paths: &[impl AsRef<str>], indices: &mut [usize]) {
     let compare = |&i: &usize, &j: &usize| paths[i].as_ref().cmp(paths[j].as_ref());
     if indices.is_sorted_by(|i, j| compare(i, j).is_le()) {
@@ -64,7 +69,7 @@ fn sort_path_indices(paths: &[impl AsRef<str>], indices: &mut [usize]) {
     if indices.is_sorted_by(|i, j| compare(i, j).is_ge()) {
         indices.reverse();
     } else {
-        indices.sort_by(compare);
+        sort_indices_by(indices, &compare);
     }
 }
 
@@ -176,7 +181,7 @@ fn sort_indices(
         for path in paths.iter_mut() {
             path.push('\0');
         }
-        indices.sort_unstable_by(|&i, &j| unsafe { compare_terminated(&paths[i], &paths[j]) });
+        sort_indices_by(indices, &|&i, &j| unsafe { compare_terminated(&paths[i], &paths[j]) });
         for path in paths {
             path.pop();
         }
@@ -193,7 +198,7 @@ fn sort_large(
     workers: usize,
 ) {
     if workers <= 1 || indices.len() < PARALLEL_SORT_MIN {
-        indices.sort_by(compare);
+        sort_indices_by(indices, &compare);
         return;
     }
     let (left, right) = indices.split_at_mut(indices.len() / 2);
@@ -246,7 +251,7 @@ fn sort_runs(indices: &mut [usize], compare: &impl Fn(&usize, &usize) -> Orderin
             // The compact standard sort is cheaper when runs average only a
             // few names. Large directories can have many useful long runs.
             if starts.len() > indices.len() / 8 {
-                indices.sort_by(compare);
+                sort_indices_by(indices, &compare);
                 return;
             }
         }
@@ -361,7 +366,7 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
             };
             sort_large(indices, &comparator(skip), workers);
             if skip != 0 && !indices.is_sorted_by(|a, b| compare(a, b).is_le()) {
-                indices.sort_by(compare);
+                sort_indices_by(indices, &compare);
             }
             return true;
         }
