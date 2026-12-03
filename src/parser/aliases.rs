@@ -53,7 +53,7 @@ type WeakTable = std::rc::Weak<std::collections::BTreeMap<String, String>>;
 struct LiveSource {
     source: std::rc::Rc<str>,
     line: usize,
-    context: AliasRead,
+    context: Option<AliasRead>,
     replacement: RefCell<Option<(AliasRead, std::rc::Rc<[super::Statement]>)>>,
 }
 
@@ -100,10 +100,10 @@ impl SubstitutionBody {
             std::rc::Rc::new(LiveSource {
                 source: text,
                 line,
-                context: AliasRead {
+                context: Some(AliasRead {
                     table: current().0.as_ref().map(std::rc::Rc::downgrade),
                     options: super::READ_OPTIONS.get(),
-                },
+                }),
                 replacement: RefCell::default(),
             })
         });
@@ -113,10 +113,32 @@ impl SubstitutionBody {
         }
     }
 
+    // Backquotes delimit raw shell input. Its grammar and aliases belong to
+    // the execution that selects the word, including in POSIX mode.
+    pub(super) fn backquote(source: &str, line: usize) -> Self {
+        Self {
+            parsed: Default::default(),
+            live: Some(std::rc::Rc::new(LiveSource {
+                source: source.into(),
+                line,
+                context: None,
+                replacement: RefCell::default(),
+            })),
+        }
+    }
+
+    pub(crate) fn backquote_script(&self) -> Option<(&str, usize)> {
+        let read = self.live.as_ref()?;
+        (read.context.is_none() && (read.source.contains('\n') || read.source.contains("<<")))
+            .then_some((&read.source, read.line))
+    }
+
     pub(crate) fn current(&self, session: &crate::Session) -> bool {
-        self.live
-            .as_ref()
-            .is_none_or(|read| read.context.matches(session))
+        self.live.as_ref().is_none_or(|read| {
+            read.context
+                .as_ref()
+                .is_some_and(|context| context.matches(session))
+        })
     }
 
     pub(crate) fn resolve(

@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(crate) struct PreparedCommand {
     pub(super) missing_hook: bool,
+    pub(super) enclosing_redirect_depth: bool,
     pub(super) deferred_redirects: Vec<Redirect<Word>>,
     pub(super) resolved: Option<PathBuf>,
     // Count from the end so removing command/builtin prefixes preserves identity.
@@ -252,6 +253,7 @@ pub(super) fn borrowed_arguments(
 pub(super) enum CommandContext {
     Shell,
     BackgroundJobSpec,
+    ForegroundStage,
     Child,
     Pipeline,
 }
@@ -725,6 +727,7 @@ pub(super) fn prepare_expanded(
         literal_has_keywords: false,
         literal_has_braces: false,
         deferred_redirects: Vec::new(),
+        enclosing_redirect_depth: false,
         resolved: None,
         compound: raw.compound,
         search: lookup::Search::Normal,
@@ -771,7 +774,19 @@ pub(super) fn prepare_expanded(
         cmd.search = lookup::Search::JobSpec;
         return Ok(cmd);
     }
-    expand_prepared_redirects(
+    // A foreground pipeline expands the command words at the enclosing level.
+    // Its builtin/function sees the new level when setting up here-input; an
+    // external program's redirects still belong to the enclosing level.
+    let stage_here = context == CommandContext::ForegroundStage
+        && !cmd.words.is_empty()
+        && raw.redirects.iter().any(|r| {
+            matches!(r.target, Target::HereDoc { expand: true })
+                && redirection_observable(r, session)
+        });
+    let builtin_here = stage_here && builtin(&cmd, last_status, session).is_some();
+    cmd.enclosing_redirect_depth = stage_here && !builtin_here;
+    session.subshell_depth += u32::from(builtin_here);
+    let setup = expand_prepared_redirects(
         &mut cmd,
         raw.redirects,
         session,
@@ -779,7 +794,9 @@ pub(super) fn prepare_expanded(
         captured,
         assignment_only,
         standalone,
-    )?;
+    );
+    session.subshell_depth -= u32::from(builtin_here);
+    setup?;
     if assignment_only {
         cmd.assignments.clear();
     }

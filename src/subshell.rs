@@ -160,6 +160,15 @@ pub fn capture_substitution(
     body: &[parser::Statement],
     last: u8,
 ) -> Result<(String, u8), &'static str> {
+    capture_input(session, body, last, None)
+}
+
+pub(crate) fn capture_input(
+    session: &mut Session,
+    body: &[parser::Statement],
+    last: u8,
+    script: Option<(&str, usize)>,
+) -> Result<(String, u8), &'static str> {
     #[cfg(target_os = "linux")]
     let mut child_input = None;
     let single = sole_command(body);
@@ -205,7 +214,9 @@ pub fn capture_substitution(
             return captured_output(output, 0);
         }
     }
-    if let Some(result) = capture_simple(session, body, single, last) {
+    if script.is_none()
+        && let Some(result) = capture_simple(session, body, single, last)
+    {
         return result;
     }
     session.jobs.refresh_snapshot();
@@ -267,7 +278,13 @@ pub fn capture_substitution(
             }
             unsafe { libc::_exit(i32::from(code.is_err())) }
         }
-        let code = crate::eval::borrowed_program(session, body, last, true).child_status();
+        let flow = match script {
+            Some((source, line)) => {
+                crate::input::text(session, source, last, true, false, Some(line))
+            }
+            None => crate::eval::borrowed_program(session, body, last, true),
+        };
+        let code = flow.child_status();
         crate::subshell::exit_child(session, code)
     }
     // A writer can fill the pipe before it exits. Drain first, then reap even
@@ -845,21 +862,35 @@ fn capture_simple(
                     && r.target == parser::Target::Write
                     && r.word.as_literal() == Some("/dev/null")
             }
-            [r] if external && r.variable.is_none() => match (r.fd, r.target) {
-                (2, parser::Target::Write) => r.word.as_literal() == Some("/dev/null"),
-                (0, parser::Target::HereString) => {
-                    can_elide_child(session)
-                        && safe_capture_word(&r.word, session, external, plain_line, &capture_line)
+            [r] if external && !crate::execute::redirection_observable(r, session) => {
+                match (r.fd, r.target) {
+                    (2, parser::Target::Write) => r.word.as_literal() == Some("/dev/null"),
+                    (0, parser::Target::HereString) => {
+                        can_elide_child(session)
+                            && safe_capture_word(
+                                &r.word,
+                                session,
+                                external,
+                                plain_line,
+                                &capture_line,
+                            )
+                    }
+                    (0, parser::Target::HereDoc { expand }) if can_elide_child(session) => {
+                        let text = r.word.as_literal()?;
+                        !expand
+                            || parser::expansion_string(text).is_ok_and(|word| {
+                                safe_capture_word(
+                                    &word,
+                                    session,
+                                    external,
+                                    plain_line,
+                                    &capture_line,
+                                )
+                            })
+                    }
+                    _ => false,
                 }
-                (0, parser::Target::HereDoc { expand }) if can_elide_child(session) => {
-                    let text = r.word.as_literal()?;
-                    !expand
-                        || parser::expansion_string(text).is_ok_and(|word| {
-                            safe_capture_word(&word, session, external, plain_line, &capture_line)
-                        })
-                }
-                _ => false,
-            },
+            }
             _ => false,
         };
         safe.then_some(())

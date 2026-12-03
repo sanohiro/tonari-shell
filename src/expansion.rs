@@ -681,22 +681,29 @@ impl<'a> Expansion<'a> {
         &mut self,
         body: &crate::parser::SubstitutionBody,
     ) -> Result<String, Error> {
-        match body.resolve(self.session) {
-            Ok(program) => Ok(self.capture(&program)?),
-            Err(error) => {
-                error.report("command substitution: ");
-                self.captured.set(Some(2));
-                Ok(String::new())
+        let script = body.backquote_script();
+        let program = if script.is_some() {
+            None
+        } else {
+            match body.resolve(self.session) {
+                Ok(program) => Some(program),
+                Err(error) => {
+                    error.report("command substitution: ");
+                    self.captured.set(Some(2));
+                    return Ok(String::new());
+                }
             }
-        }
-    }
-
-    pub fn capture(&mut self, body: &[Statement]) -> Result<String, &'static str> {
+        };
         let status = self.captured.get().unwrap_or(self.initial);
         let bindings = (!self.assignments.is_empty()).then(|| self.session.bind(self.assignments));
         let saved = self.outer_prefix.as_ref().map(|(bindings, _)| &**bindings);
         let result = self.session.prefix_substitution(saved, |session| {
-            crate::capture_substitution(session, body, status)
+            crate::subshell::capture_input(
+                session,
+                program.as_deref().unwrap_or_default(),
+                status,
+                script,
+            )
         });
         if let Some(bindings) = bindings {
             self.session.restore(bindings);

@@ -299,7 +299,7 @@ pub(crate) fn expands_read_redirect(redirects: &[Redirect<Word>]) -> bool {
     })
 }
 
-fn redirection_observable(r: &Redirect<Word>, session: &Session) -> bool {
+pub(crate) fn redirection_observable(r: &Redirect<Word>, session: &Session) -> bool {
     if r.variable.is_some() {
         return true;
     }
@@ -307,7 +307,11 @@ fn redirection_observable(r: &Redirect<Word>, session: &Session) -> bool {
         || matches!(r.target, Target::HereDoc { expand: true })
             && r.word.as_literal().is_some_and(|text| {
                 !plain_here_parts(text, |_, name| {
-                    name.is_none_or(|name| !stage_parameter(name, session))
+                    name.is_none_or(|name| {
+                        name != "BASH_SUBSHELL"
+                            && !stage_parameter(name, session)
+                            && (!session.nounset || session.stored_scalar(name).is_some())
+                    })
                 })
             })
 }
@@ -456,7 +460,12 @@ fn start_raw(
             } else if raw.compound.is_none() && !needs_ordered_redirects(&raw, session) {
                 let later = u32::from(!launch.background);
                 session.subshell_depth -= later;
-                let prepared = prepare(raw, session, last_status, CommandContext::Child);
+                let context = if !launch.background && session.pipeline_subshell {
+                    CommandContext::ForegroundStage
+                } else {
+                    CommandContext::Child
+                };
+                let prepared = prepare(raw, session, last_status, context);
                 session.subshell_depth += later;
                 match prepared {
                     Ok(mut cmd) => {

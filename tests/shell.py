@@ -6315,6 +6315,97 @@ B
                 self.assertEqual((result.returncode, result.stdout), (0, b"read\n"), result.stderr)
                 self.assertEqual(result.stderr.count(b"warning:"), expected, result.stderr)
 
+    def test_heredoc_marker_spelling_and_resume(self):
+        cases = [
+            ("-'\tEND'", "\tEND", b"$v"),
+            ('"$(printf "x y")"', "$(printf x y)", b"$v"),
+            ('P\'Q\'$(printf "x y")', "PQ$(printf x y)", b"$v"),
+            ("<(printf END)", "<(printf END)", b"value"),
+            ("$[1 + 2]", "$[1 + 2]", b"value"),
+            ("@(A|B)", "@(A|B)", b"value"),
+            ("$(printf A\\\nB)", "$(printf AB)", b"value"),
+        ]
+        for header, marker, value in cases:
+            operator = "<<" if header.startswith("-") else "<< "
+            script = f"shopt -s extglob\nv=value\ncat {operator}{header}\n$v\n{marker}\nprintf after"
+            self.compare(script, 0, value + b"\nafter", minimum=5)
+
+        scripts = [
+            ('x="$(cat <<EOF\nbody\nEOF)"\nprintf "<%s>" "$x"', b"<body>"),
+            ("cat <<EOF\nlast\\", b"last\\"),
+        ]
+        for shell in self.shells_for(5):
+            for source, expected in scripts:
+                path = self.cwd / "here-script"
+                path.write_text(source)
+                for argv, data in ((["-c", source], b""), ([path], b""), (["-s"], source.encode())):
+                    with self.subTest(shell=shell, source=source, mode=argv[0]):
+                        result = subprocess.run([shell, *argv], cwd=self.cwd, env=self.env,
+                                                input=data, capture_output=True, timeout=5)
+                        self.assertEqual((result.returncode, result.stdout), (0, expected), result.stderr)
+                        self.assertIn(b"warning:", result.stderr)
+        # A body line with a delimiter prefix and ordinary text is still data.
+        result = self.command(TONARI, 'x=$(cat <<END\nEND text)\nEND\n)\nprintf "<%s>" "$x"')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"<END text)>", b""))
+
+    def test_heredoc_expansion_runs_only_when_the_redirect_is_reached(self):
+        script = """mark() { printf M >&2; printf word; }
+f() { cat <<END
+`mark`
+END
+}
+false && cat <<END
+`mark`
+END
+cat <<'END'
+`mark`
+END
+cat <<FIRST <<SECOND
+`mark`
+FIRST
+`mark`
+SECOND
+printf after
+"""
+        for shell in (BASH, TONARI):
+            result = self.command(shell, script)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, b"`mark`\nword\nafter", b"MM"))
+
+    def test_heredoc_capture_order_and_pipeline_depth(self):
+        self.compare('set -- apple; v=$(cat <<END\n$1\\$\nEND\n); printf "<%s>" "$v"',
+                     0, b"<apple$>")
+        script = 'set -u\n: <missing-tonari <<END\n$absent\nEND\nprintf "after:%s" "$?"'
+        for shell in (BASH, TONARI):
+            result = self.command(shell, script)
+            self.assertEqual((result.returncode, result.stdout), (0, b"after:1"), result.stderr)
+            self.assertIn(b"missing-tonari", result.stderr)
+            self.assertNotIn(b"unbound", result.stderr)
+        for body in ("$BASH_SUBSHELL", "${BASH_SUBSHELL:-}", "$BASH_SUBSHELL\\$"):
+            suffix = b"$" if body.endswith("\\$") else b""
+            script = f"f() {{ cat; }}; f <<E | cat\n{body}\nE\ncat <<E | cat\n{body}\nE\n"
+            self.compare(script, 0, b"1" + suffix + b"\n0" + suffix + b"\n", minimum=5)
+
+    def test_backquotes_read_the_selected_body_at_execution(self):
+        self.compare('false && x=`if`; printf "after:%s" "$?"', 0, b"after:1")
+        self.compare('v=set; printf "%s" "${v:-`if`}"', 0, b"set")
+        self.compare('f() { x=`if`; }; printf ok', 0, b"ok")
+        for shell in (BASH, TONARI):
+            script = 'v=`printf A\nif`; printf "<%s>:%s" "$v" "$?"'
+            result = self.command(shell, script)
+            self.assertEqual((result.returncode, result.stdout), (0, b"<A>:2"), result.stderr)
+            self.assertTrue(result.stderr)
+        self.compare("shopt -s expand_aliases\nv=`alias q='printf yes'\nq`\nprintf %s \"$v\"",
+                     0, b"yes")
+        self.compare("v=`shopt -s extglob\ncase xx in +(x)) printf ok;; esac`\nprintf %s \"$v\"",
+                     0, b"ok", minimum=5)
+        for mode in ("", "set -o posix\n"):
+            self.compare(mode + "shopt -s expand_aliases\nalias q='printf OLD%s'\n"
+                         + 'f() { printf "<%s>" "`q \'<<\'`"; }\n'
+                         + "alias q='printf NEW%s'\nf", 0, b"<NEW<<>", minimum=5)
+        self.compare('printf "<%s>" "`\\\nprintf %s $LINENO`"\n'
+                     'printf "<%s>" "` \\\nprintf %s $LINENO`"', 0, b"<1><3>", minimum=5)
+
     def test_heredoc_and_file_substitution(self):
         self.compare("v='two words'; cat <<EOF\n$v $(printf three)\nEOF\n"
                      "cat <<-'END'\n\t$v and `false`\n\tEND\n"

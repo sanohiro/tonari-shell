@@ -612,28 +612,21 @@ pub(super) fn backquote(
     while let Some(at) = memchr::memchr2(b'`', b'\\', rest.as_bytes()) {
         let (literal, after) = rest.split_at(at);
         if let Some(tail) = after.strip_prefix('`') {
-            let body = if source.is_empty() {
-                parse_final(literal)?
+            let line = super::source_line(chars.as_str());
+            let raw = if rest.len() == chars.as_str().len() {
+                literal
             } else {
                 source.push_str(literal);
-                let _line = crate::ScopedCell::enter(
-                    &super::FIRST_LINE,
-                    super::source_line(chars.as_str()),
-                );
-                let _prompt = (!prompt_entries.is_empty()).then(|| {
-                    super::PromptScope::enter(&source, std::mem::take(&mut prompt_entries))
-                });
-                let parsed = parse_final(&source);
-                // The decoded allocation dies here. An enclosing alias can
-                // replace this whole word during its subsequent lexical pass.
-                let origin = source.as_ptr().addr();
-                here_doc::rewrite_warnings(origin..origin + source.len(), &|_| {
-                    Some(chars.as_str().as_ptr().addr())
-                });
-                parsed?
+                &source
             };
-            let raw = if source.is_empty() { literal } else { &source };
-            let body = super::SubstitutionBody::new(body, raw, super::source_line(chars.as_str()));
+            let body = if super::PROMPT_READING.get() {
+                let _line = crate::ScopedCell::enter(&super::FIRST_LINE, line);
+                let _prompt = (!prompt_entries.is_empty())
+                    .then(|| super::PromptScope::enter(raw, std::mem::take(&mut prompt_entries)));
+                super::SubstitutionBody::new(parse_final(raw)?, raw, line)
+            } else {
+                super::SubstitutionBody::backquote(raw, line)
+            };
             *chars = tail.chars();
             word.part(Part::Substitution { body, quoted });
             return Ok(());
@@ -927,7 +920,7 @@ fn command_substitution(chars: &mut Chars<'_>) -> Result<super::SubstitutionBody
     Ok(body)
 }
 
-fn nested_program(chars: &mut Chars<'_>) -> Result<Vec<super::Statement>, Error> {
+pub(super) fn nested_program(chars: &mut Chars<'_>) -> Result<Vec<super::Statement>, Error> {
     super::check_expansion_stack()?;
     let nested = chars.as_str();
     let (body, after) = substitution_body(nested, false)?;
@@ -1204,7 +1197,7 @@ fn arithmetic_source(chars: &mut Chars<'_>) -> Result<String, Error> {
     ))
 }
 
-fn pattern_parts(
+pub(super) fn pattern_parts(
     chars: &mut Chars<'_>,
     word: &mut WordBuilder,
     group: Option<char>,

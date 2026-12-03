@@ -32,16 +32,19 @@ impl HereDocHint {
         if self.continued {
             return false;
         }
+        if !previous && line == self.delimiter {
+            return true;
+        }
         let line = if self.strip_tabs {
             line.trim_start_matches('\t')
         } else {
             line
         };
         if previous {
-            self.delimiter.ends_with(line)
+            self.delimiter.ends_with(line) || self.substitution && line.contains(')')
         } else {
             self.delimiter == line
-                || self.substitution && line.strip_prefix(&self.delimiter) == Some(")")
+                || self.substitution && compact_closer(line, &self.delimiter).is_some()
         }
     }
 }
@@ -132,15 +135,62 @@ fn body_token(body: String) -> Token {
     })
 }
 
+// Quote removal is applied to the spelling of the complete word. Quotes in
+// grouped syntax affect its lexical extent before this flat removal pass.
+fn marker_spelling(source: &str, remove: bool) -> Result<String, Error> {
+    let mut marker = String::with_capacity(source.len());
+    let mut chars = source.chars();
+    let mut quote = None;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quote != Some('\'') => {
+                if let Some(next) = chars.next() {
+                    if next == '\n' {
+                        continue;
+                    }
+                    if !remove || quote == Some('"') && !matches!(next, '$' | '`' | '"' | '\\') {
+                        marker.push(c);
+                    }
+                    marker.push(next);
+                } else {
+                    marker.push(c);
+                }
+            }
+            '$' if remove && quote.is_none() && chars.as_str().starts_with('\'') => {
+                chars.next();
+                marker.push_str(&super::ansi::quoted(&mut chars)?);
+            }
+            '$' if remove && quote.is_none() && chars.as_str().starts_with('"') => {}
+            '\'' | '"' if quote.is_none() || quote == Some(c) => {
+                quote = if quote.is_none() { Some(c) } else { None };
+                if !remove {
+                    marker.push(c);
+                }
+            }
+            _ => marker.push(c),
+        }
+    }
+    Ok(marker)
+}
+
+fn compact_closer<'a>(line: &'a str, delimiter: &str) -> Option<&'a str> {
+    line.strip_prefix(delimiter)
+        .filter(|tail| tail.starts_with(')'))
+}
+
 // A here-document delimiter undergoes quote removal, but no expansion. Nested
 // command syntax can contain separators that still belong to the same word.
 fn delimiter(chars: &mut Chars<'_>, comments: bool, nested: bool) -> Result<(String, bool), Error> {
     let mut text = String::new();
     let mut quoted = false;
+    let start = chars.as_str();
+    let mut grouped = false;
     let mut started = false;
     let mut quote = None;
     while let Some(c) = chars.clone().next() {
-        if quote.is_none() && (separator(c) || !started && c == '#' && comments) {
+        let process = quote.is_none()
+            && (chars.as_str().starts_with("<(") || chars.as_str().starts_with(">("));
+        if quote.is_none() && (separator(c) && !process || !started && c == '#' && comments) {
             break;
         }
         chars.next();
@@ -171,18 +221,34 @@ fn delimiter(chars: &mut Chars<'_>, comments: bool, nested: bool) -> Result<(Str
             '$' if quote.is_none() && chars.as_str().starts_with('"') => {
                 // The following quote delimits the localized string.
             }
-            '$' if quote.is_none() && chars.as_str().starts_with(['(', '{']) => {
-                let start = chars.as_str();
+            '$' if quote != Some('\'') && chars.as_str().starts_with(['(', '{', '[']) => {
                 if !nested {
                     return Err(Error::Invalid("nested delimiter"));
                 }
-                // The substitution is part of the literal delimiter spelling.
-                // Quotes inside it neither unquote the body nor disappear.
+                grouped = true;
                 super::lexer::dollar(chars, &mut WordBuilder::default(), false)?;
-                text.push('$');
-                text.push_str(&start[..start.len() - chars.as_str().len()]);
             }
-            '`' if quote.is_none() => {
+            _ if process => {
+                if !nested {
+                    return Err(Error::Invalid("nested delimiter"));
+                }
+                grouped = true;
+                chars.next();
+                super::lexer::nested_program(chars)?;
+            }
+            '@' | '+' | '?' | '!' | '*'
+                if quote.is_none()
+                    && super::READ_OPTIONS.get().extglob
+                    && chars.as_str().starts_with('(') =>
+            {
+                if !nested {
+                    return Err(Error::Invalid("nested delimiter"));
+                }
+                grouped = true;
+                super::lexer::pattern_parts(chars, &mut WordBuilder::default(), Some(c))?;
+            }
+            '`' if quote != Some('\'') => {
+                grouped = true;
                 text.push(c);
                 loop {
                     let ch = chars.next().ok_or(Error::incomplete_message(
@@ -210,6 +276,9 @@ fn delimiter(chars: &mut Chars<'_>, comments: bool, nested: bool) -> Result<(Str
     }
     if !started {
         return Err(Error::Invalid("expected a here-document delimiter"));
+    }
+    if grouped {
+        text = marker_spelling(&start[..start.len() - chars.as_str().len()], quoted)?;
     }
     Ok((text, quoted))
 }
@@ -410,7 +479,7 @@ fn body(
         for line in source.split_inclusive('\n') {
             let text = line.strip_suffix('\n').unwrap_or(line);
             if text == doc.delimiter
-                || substitution && text.strip_prefix(&doc.delimiter) == Some(")")
+                || substitution && compact_closer(text, &doc.delimiter).is_some()
             {
                 break;
             }
@@ -465,6 +534,9 @@ fn body(
             continued.push_str(physical);
             &continued
         };
+        if line == doc.delimiter {
+            break;
+        }
         let line = if doc.strip_tabs {
             line.trim_start_matches('\t')
         } else {
@@ -473,8 +545,11 @@ fn body(
         // Accept a delimiter immediately followed by the substitution closer.
         // The physical cursor still points into the original source. A body
         // containing the delimiter prefix plus ordinary text remains data.
-        if substitution && continued.is_empty() && line.strip_prefix(&doc.delimiter) == Some(")") {
-            *chars = remaining[physical.len() - 1..].chars();
+        if substitution
+            && let Some(closer) = compact_closer(line, &doc.delimiter)
+            && closer.len() <= physical.len()
+        {
+            *chars = remaining[physical.len() - closer.len()..].chars();
             warn(
                 doc.origin,
                 format_args!(
@@ -488,7 +563,9 @@ fn body(
             break;
         }
         body.push_str(line);
-        body.push('\n');
+        if !(!doc.quoted && remaining.len() == physical.len() && continues(physical)) {
+            body.push('\n');
+        }
         continued.clear();
     }
     Ok(body)

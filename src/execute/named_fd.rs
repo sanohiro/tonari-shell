@@ -9,6 +9,7 @@ pub(super) struct Scope {
     changed: Vec<RawFd>,
     isolated: bool,
     permanent: bool,
+    enclosing_depth: bool,
 }
 
 impl Scope {
@@ -198,7 +199,9 @@ impl Scope {
         } else {
             None
         };
+        session.subshell_depth -= u32::from(self.enclosing_depth);
         let applied = self.install(redirects, session, status, self.isolated, captured);
+        session.subshell_depth += u32::from(self.enclosing_depth);
         if let Some((flow, line)) = applied {
             if self.permanent && matches!(flow, Flow::Continue(_)) {
                 // GNU ends this stage on a failed open or dup before executing
@@ -239,6 +242,7 @@ fn command(
         cmd.words.is_empty() && !compound && isolated_null_redirects(&cmd.deferred_redirects);
     Scope {
         permanent: stage_owns_redirects(&cmd, session, final_command),
+        enclosing_depth: cmd.enclosing_redirect_depth,
         ..Scope::default()
     }
     .with_redirects(
