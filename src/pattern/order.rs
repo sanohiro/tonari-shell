@@ -56,9 +56,6 @@ impl PreviousOrder {
     }
 }
 
-// A fixed-width prefix keeps comparisons in the sort array. File names
-// cannot contain NUL, so zero padding sorts a shorter name first. Compare
-// the complete strings only within groups that share a prefix. Large inputs leave four bytes for the index.
 fn sort_path_indices(paths: &[impl AsRef<str>], indices: &mut [usize]) {
     if !indices.is_sorted_by(|&i, &j| paths[i].as_ref() <= paths[j].as_ref()) {
         indices.sort_unstable_by(|&i, &j| paths[i].as_ref().cmp(paths[j].as_ref()));
@@ -100,7 +97,10 @@ fn sort_prefixes(keys: &mut Vec<u64>, index_bits: usize) {
     }
 }
 
+// Callers supply the indices 0..paths.len(). Compare a fixed-width byte prefix
+// first, then resolve every equal prefix (including padding) using the full str.
 pub(crate) fn sort_bytes(paths: &[impl AsRef<str>], indices: &mut [usize]) {
+    debug_assert_eq!(indices.len(), paths.len());
     if paths.len() < 256 || paths.len() > u32::MAX as usize {
         sort_path_indices(paths, indices);
         return;

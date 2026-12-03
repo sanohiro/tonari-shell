@@ -1663,6 +1663,26 @@ mod tests {
     }
 
     #[test]
+    fn reused_word_index_sorts_full_words_and_collapses_duplicates() {
+        let mut words = Vec::new();
+        for i in (0..1300).rev() {
+            words.push(format!("雪-common-{i}"));
+        }
+        words.extend(["a", "a\0", "a\0x", "雪-common-42", "é", "雪"].map(str::to_owned));
+        let list = WordList::new(words.join(" "));
+        let ifs = crate::word::DEFAULT_IFS;
+        assert!(list.indexed("", ifs).is_none());
+        let offsets = list.indexed("", ifs).unwrap();
+        let ordered: Vec<_> = offsets
+            .iter()
+            .map(|&(start, len)| &list.source[start..start + len])
+            .collect();
+        words.sort_unstable();
+        words.dedup();
+        assert_eq!(ordered, words);
+    }
+
+    #[test]
     fn fixed_word_lists_read_current_ifs_and_keep_listing_order() {
         let mut session = Session::default();
         let words = "seat😀sea😀seat😀雪";
