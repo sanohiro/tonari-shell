@@ -21,7 +21,7 @@ def workloads(directory):
         yield name, ("set -- " + " ".join(names) + "; for ((j=0;j<40;j++)); do for p in "
                      + word + '; do :; done; done; echo "$p:$#"'), "file00255:256\n"
     yield "for-same", ('set -- a b c; for ((i=0;i<3000;i++)); do for p; do '
-                       'set -- a b c; done; done; echo "$p:$#"'), "c:3\n"
+                       '[[ $p == c ]] && set -- a b c; done; done; echo "$p:$#"'), "c:3\n"
     for name, fmt, arg, result in (
         ("quote", "[%q]", "a b", r"[a\ b]"),
         ("padded-b", "[%12.6b]", r"abc\nEFG", "[      abc\nEF]"),
