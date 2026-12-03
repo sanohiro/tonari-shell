@@ -203,13 +203,6 @@ fn sourced(
             .debug_base
             .get_or_init(|| session.positional.as_slice().to_vec());
     }
-    if tracked_args {
-        session.debug_args.push(args.to_vec());
-    } else if args.is_empty() {
-        session
-            .debug_args
-            .push(vec![path.to_string_lossy().into_owned()]);
-    }
     let old = (!args.is_empty()).then(|| {
         std::mem::replace(
             &mut session.positional,
@@ -222,6 +215,27 @@ fn sourced(
     let caller_signal_line = session.signal_line;
     session.source_depth += 1;
     session.push_source_path(path);
+    if tracked_args {
+        session
+            .debug_args
+            .push(crate::session::DebugArguments::Positional(
+                session.positional.snapshot(),
+            ));
+    } else if args.is_empty() {
+        let path = path.to_string_lossy();
+        let name = session
+            .source_names
+            .last()
+            .filter(|s| s.as_ref() == path)
+            .cloned()
+            .unwrap_or_else(|| path.as_ref().into());
+        session
+            .debug_args
+            .push(crate::session::DebugArguments::Filename(
+                name,
+                Default::default(),
+            ));
+    }
     session.function_names.push("source".into());
     let saved_debug = session.traps.enter_source(session.functrace);
     let result = input::file_script(session, script.file, Some(script.metadata), status, false);

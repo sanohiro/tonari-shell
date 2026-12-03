@@ -1053,7 +1053,6 @@ pub(crate) fn call_with_bindings(
         session
             .debug_base
             .get_or_init(|| session.positional.as_slice().to_vec());
-        session.debug_args.push(arguments.as_slice().to_vec());
     } else if session.shopt.compat <= 44 {
         session.debug_base.get_or_init(Vec::new);
     }
@@ -1062,6 +1061,13 @@ pub(crate) fn call_with_bindings(
         &mut session.positional,
         crate::session::Positional::Owned(arguments),
     );
+    if tracked {
+        session
+            .debug_args
+            .push(crate::session::DebugArguments::Positional(
+                session.positional.snapshot(),
+            ));
+    }
     let hidden = session
         .traps
         .enter_function(session.errtrace, session.functrace || traced);

@@ -525,12 +525,16 @@ impl Session {
         Ok(())
     }
 
-    fn debug_frames(&self) -> impl DoubleEndedIterator<Item = &Vec<String>> {
+    fn debug_frames(&self) -> impl DoubleEndedIterator<Item = &[String]> {
         if !self.dynamic.withhold_implicit_read() && self.function_depth == 0 {
             self.debug_base
                 .get_or_init(|| self.positional.as_slice().to_vec());
         }
-        self.debug_base.get().into_iter().chain(&self.debug_args)
+        self.debug_base
+            .get()
+            .into_iter()
+            .map(Vec::as_slice)
+            .chain(self.debug_args.iter().map(super::DebugArguments::as_slice))
     }
 
     pub(crate) fn indices(&self, name: &str) -> Vec<i64> {
@@ -554,7 +558,7 @@ impl Session {
 
     fn implicit_indices_len(&self, name: &str) -> usize {
         match name {
-            "BASH_ARGV" => self.debug_frames().map(Vec::len).sum(),
+            "BASH_ARGV" => self.debug_frames().map(<[String]>::len).sum(),
             "BASH_ARGC" => self.debug_frames().count(),
             "GROUPS" => self.group_ids().len(),
             // The last member is the native machine type.

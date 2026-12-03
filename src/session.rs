@@ -478,6 +478,23 @@ impl DirectoryVisits {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum DebugArguments {
+    Positional(Positional),
+    // An ordinary argumentless source shares the name already on BASH_SOURCE.
+    // Only expanding a debug array needs its owned string representation.
+    Filename(Rc<str>, std::cell::OnceCell<[String; 1]>),
+}
+
+impl DebugArguments {
+    fn as_slice(&self) -> &[String] {
+        match self {
+            Self::Positional(args) => args.as_slice(),
+            Self::Filename(name, values) => values.get_or_init(|| [name.to_string()]),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Session {
     // Only changed variables are stored here. Simple commands inherit the
@@ -580,7 +597,7 @@ pub struct Session {
     pub source_names: Vec<Rc<str>>,
     default_function_source: Option<Rc<str>>,
     pub current_command: Option<crate::parser::Location>,
-    pub debug_args: Vec<Vec<String>>,
+    pub debug_args: Vec<DebugArguments>,
     pub debug_base: std::cell::OnceCell<Vec<String>>,
     pub traced_functions: std::collections::BTreeSet<String>,
     pub call_lines: Vec<usize>,
