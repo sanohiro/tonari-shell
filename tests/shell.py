@@ -7401,16 +7401,17 @@ wait "$p"; printf '%s/%s\n' "$n" "$?"'''
     def test_chld_wait_collects_unrelated_siblings(self):
         os.mkfifo(self.cwd / "gate")
         os.mkfifo(self.cwd / "member")
-        targets = ("({body}) & q=$!;", ": <({body}); q=$!;",
-                   '(echo "$BASHPID" >member; {body}) | /bin/cat & read -r q <member;')
+        targets = (("({body}) & q=$!;", ""), (": <({body}); q=$!;", ""),
+                   ('(echo "$BASHPID" >member; {body}) | /bin/cat & last=$!; read -r q <member;',
+                    'wait "$last";'))
         for sibling in ("(read -r x <gate; exit 19) &", ": <(read -r x <gate; exit 19);"):
-            for target in targets:
+            for target, finish in targets:
                 with self.subTest(sibling=sibling, target=target):
                     # The handler's child cannot exit until the shell reaps
                     # the independent sibling while waiting for this child.
                     body = '/bin/sleep .03; echo go >gate; while kill -0 "$p" 2>/dev/null; do :; done; exit 27'
                     source = (sibling + ' p=$!; n=0; h(){ if ((++n == 1)); then '
-                              + target.format(body=body) + ' wait "$q"; own=$?; fi; }; '
+                              + target.format(body=body) + ' wait "$q"; own=$?; ' + finish + ' fi; }; '
                               + 'trap h CHLD; /usr/bin/true; wait "$p"; echo "$n/$own/$?"')
                     result = self.command(TONARI, source)
                     self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"2/27/19\n", b""))
