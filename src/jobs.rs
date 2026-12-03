@@ -519,6 +519,7 @@ pub struct Jobs {
     first_unreaped: Option<u32>,
     pub(crate) foreground_interrupted: bool,
     pub(crate) quiet: bool,
+    pub(crate) waiting_lastpipe: bool,
     tty: Option<Terminal>,
     table: Vec<Job>,
     detached: Vec<pid_t>,
@@ -901,6 +902,7 @@ impl Jobs {
 
     pub(crate) fn report_signal(&self, signal: i32, command: &str) {
         if !self.quiet
+            && !self.waiting_lastpipe
             && !matches!(signal, libc::SIGINT | libc::SIGPIPE)
             && let Some(reason) = signal_description(signal)
         {

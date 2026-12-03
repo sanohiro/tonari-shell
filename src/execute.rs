@@ -1467,7 +1467,9 @@ fn lastpipe(
     drop(incoming);
     let was_redirected = std::mem::replace(&mut session.stdin_redirected, true);
     let was_replaced = std::mem::take(&mut session.stdin_replaced);
+    let outer_wait = std::mem::replace(&mut session.jobs.waiting_lastpipe, true);
     let result = foreground(std::borrow::Cow::Owned(raw), last_status, false, session);
+    session.jobs.waiting_lastpipe = outer_wait;
     if !session.stdin_replaced {
         session.stdin_redirected = was_redirected;
         saved.restore(0)?;

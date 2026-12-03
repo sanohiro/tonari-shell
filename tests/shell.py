@@ -131,6 +131,14 @@ class ShellTests(unittest.TestCase):
                                  '; printf "%s/%s/%s" "$value" "$?" "$count"')
                 self.assertEqual((p.returncode, p.stdout), (0, expected))
 
+    def test_lastpipe_terminal_signal_status_and_notification(self):
+        for sh in self.shells_for(5):
+            source = """shopt -s lastpipe; true | { /bin/sh -c 'kill -TERM $$'; }; echo "$?/${PIPESTATUS[*]}" """
+            p = self.command(sh, source)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"143/0 143\n", b""))
+            p = self.command(sh, source + "; /bin/sh -c 'kill -TERM $$'; echo done")
+            self.assertTrue(p.stderr)
+
     def test_substitution_signal_notification_and_status(self):
         for sh in self.shells_for(5):
             p = self.command(sh, """v=$(set +o posix; /bin/sh -c 'kill -TERM $$' <<<x); echo "$?" """)
