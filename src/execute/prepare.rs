@@ -20,7 +20,7 @@ pub(crate) struct PreparedCommand {
     pub(super) read_redirect_word: bool,
     pub(super) literal_has_keywords: bool,
     pub(super) literal_has_braces: bool,
-    refresh_arguments: bool,
+    refresh_from: usize,
 }
 impl PreparedCommand {
     pub(crate) fn literal_builtin(
@@ -50,15 +50,17 @@ impl PreparedCommand {
         }
         let mut words = Vec::with_capacity(cmd.words.len());
         let mut literal_has_braces = false;
-        let mut refresh_arguments = false;
+        let mut refresh_from = 0;
         let simple_output = matches!(name, "printf" | "echo" | ":") && cmd.redirects.is_empty();
         for word in &cmd.words {
             if let Some(text) = word.as_literal() {
                 words.push(text.to_owned());
             } else if simple_output && word.stored_quoted_parameter(session).is_some() {
                 // Read these together just before each invocation, including the first.
+                if refresh_from == 0 {
+                    refresh_from = words.len();
+                }
                 words.push(String::new());
-                refresh_arguments = true;
             } else if session.shopt.braceexpand
                 && statement.location.text().len() <= 1024
                 && let Word::Expanded(parts) = word
@@ -73,7 +75,7 @@ impl PreparedCommand {
             }
         }
         // A brace product can change the argv index of subsequent words.
-        if refresh_arguments && literal_has_braces {
+        if refresh_from != 0 && literal_has_braces {
             return None;
         }
         let redirects = if cmd.redirects.is_empty() {
@@ -101,7 +103,7 @@ impl PreparedCommand {
             read_redirect_word: expands_read_redirect(&cmd.redirects),
             literal_has_keywords: !cmd.keyword_args.is_empty(),
             literal_has_braces,
-            refresh_arguments,
+            refresh_from,
             words,
             redirects,
             ..Self::default()
@@ -126,9 +128,21 @@ impl PreparedCommand {
         if session.noclobber && self.redirects.iter().any(|r| r.target == Target::Write) {
             return None;
         }
-        if self.refresh_arguments {
-            let cmd = statement.single_stage()?;
-            for (word, slot) in cmd.words.iter().zip(&mut self.words) {
+        if self.refresh_from != 0 {
+            let name = &self.words[0];
+            if session.functions.contains_key(name) || session.disabled_builtins.contains(name) {
+                return None;
+            }
+            let raw = &statement.single_stage()?.words[self.refresh_from..];
+            // Validate the tail before copying the first value. A late missing
+            // parameter must run normal expansion, which will build its own argv.
+            if raw[1..]
+                .iter()
+                .any(|w| w.as_literal().is_none() && w.stored_quoted_parameter(session).is_none())
+            {
+                return None;
+            }
+            for (word, slot) in raw.iter().zip(&mut self.words[self.refresh_from..]) {
                 if word.as_literal().is_none() {
                     word.stored_quoted_parameter(session)?.clone_into(slot);
                 }
@@ -744,7 +758,7 @@ pub(super) fn prepare_expanded(
         read_redirect_word: session.prefix_ifs.is_some() && expands_read_redirect(&raw.redirects),
         literal_has_keywords: false,
         literal_has_braces: false,
-        refresh_arguments: false,
+        refresh_from: 0,
         deferred_redirects: Vec::new(),
         enclosing_redirect_depth: false,
         resolved: None,

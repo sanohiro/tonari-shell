@@ -75,7 +75,10 @@ done""", 0, b"<a b><a b>:5\n<5><5>:3\n<3><3>:3\n<><>:2\n<again><again>:7\noverri
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires a Linux data-segment limit")
     def test_printf_failed_field_keeps_only_completed_fields(self):
         for field in ("b", "q", "Q"):
-            src = f"ulimit -d 32768 || exit 77; printf -v v 'prefix%100000000{field}' axy; echo \"$?:$v\""
+            src = ('while read -r key kib unit; do [[ $key == VmData: ]] && break; '
+                   'done </proc/self/status; [[ $key == VmData: ]] || exit 77; '
+                   'ulimit -d "$((kib + 32768))" || exit 77; '
+                   f"printf -v v 'prefix%100000000{field}' axy; echo \"$?:$v\"")
             run = self.command(TONARI, src)
             if run.returncode == 77:
                 self.skipTest("data-segment limit unavailable")
