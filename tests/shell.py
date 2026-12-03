@@ -3143,6 +3143,10 @@ HISTFILE=entries; HISTFILESIZE=2; cat entries""")
         if not any("fr_fr.utf8" == s.lower().replace("-", "") for s in
                    subprocess.check_output(["locale", "-a"], text=True).splitlines()):
             self.skipTest("requires an installed French UTF-8 locale")
+        self.env.pop("LC_ALL")
+        self.env["LANG"] = "C"
+        self.compare(r"""LC_TIME=fr_FR.UTF-8 ans=$(TZ=UTC0 printf '%(%B)T' 0) env | grep '^ans='""",
+                     0, b"ans=January\n", minimum=5)
         result = self.command(TONARI, r"""unset LC_ALL; export TZ=UTC0 LC_TIME=fr_FR.UTF-8
 LC_TIME=unavailable_locale; printf '%(%B)T\n' 0
 LC_TIME=C printf '%(%B)T\n' 0

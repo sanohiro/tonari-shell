@@ -2268,6 +2268,11 @@ impl Session {
     pub(crate) fn stage_prefix(&mut self, assignments: &[(String, String)]) -> Bindings {
         let mut saved = Bindings::default();
         for (name, value) in assignments {
+            // RHS command substitutions inherit the caller's active locale.
+            // Staged assignment words become effective when the builtin runs.
+            if Self::time_locale_variable(name) && self.effective_time_locale.is_none() {
+                self.effective_time_locale = Some(Rc::from(self.time_locale().as_ref()));
+            }
             let previous = self.variables.insert(
                 name.clone(),
                 Variable {
