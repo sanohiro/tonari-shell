@@ -284,15 +284,28 @@ impl WordList {
     }
 
     pub(crate) fn sorted_matches<'a>(&'a self, prefix: &'a str, ifs: &'a str) -> Vec<&'a str> {
-        let mut previous = None;
-        let mut words: Vec<_> = self
-            .literal_matches(prefix, ifs)
-            .filter(|word| previous.replace(*word) != Some(*word))
-            .collect();
-        if words.is_sorted() {
+        let mut matches = self.literal_matches(prefix, ifs);
+        let Some(mut previous) = matches.next() else {
+            return Vec::new();
+        };
+        let mut words = vec![previous];
+        let mut ascending = true;
+        let mut descending = true;
+        for word in matches {
+            if ascending || descending {
+                match previous.cmp(word) {
+                    std::cmp::Ordering::Equal => continue,
+                    std::cmp::Ordering::Greater => ascending = false,
+                    std::cmp::Ordering::Less => descending = false,
+                }
+                previous = word;
+            }
+            words.push(word);
+        }
+        if ascending {
             return words;
         }
-        if words.is_sorted_by(|a, b| a >= b) {
+        if descending {
             words.reverse();
             return words;
         }
