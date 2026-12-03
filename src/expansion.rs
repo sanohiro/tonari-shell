@@ -681,7 +681,7 @@ impl<'a> Expansion<'a> {
         &mut self,
         body: &crate::parser::SubstitutionBody,
     ) -> Result<String, Error> {
-        let script = body.backquote_script();
+        let script = body.backquote_script(self.session);
         let program = if script.is_some() {
             None
         } else {

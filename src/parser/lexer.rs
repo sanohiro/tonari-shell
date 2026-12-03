@@ -619,7 +619,7 @@ pub(super) fn backquote(
                 source.push_str(literal);
                 &source
             };
-            let body = if super::PROMPT_READING.get() {
+            let body = if !prompt_entries.is_empty() {
                 let _line = crate::ScopedCell::enter(&super::FIRST_LINE, line);
                 let _prompt = (!prompt_entries.is_empty())
                     .then(|| super::PromptScope::enter(raw, std::mem::take(&mut prompt_entries)));

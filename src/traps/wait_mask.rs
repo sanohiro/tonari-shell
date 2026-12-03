@@ -123,6 +123,7 @@ pub(crate) struct WaitMask {
     previous: SignalMask,
     child: libc::sigaction,
     running: u64,
+    child_action: bool,
 }
 
 extern "C" fn wake(_: i32) {}
@@ -155,6 +156,12 @@ impl WaitMask {
         Self::watch_children(traps).map(Some)
     }
 
+    pub(crate) fn builtin_wait(traps: &Traps) -> io::Result<Self> {
+        let mut mask = Self::watch_children(traps)?;
+        mask.child_action = traps.catches(libc::SIGCHLD);
+        Ok(mask)
+    }
+
     pub fn watch_children(traps: &Traps) -> io::Result<Self> {
         Self::for_children(traps.running)
     }
@@ -171,6 +178,7 @@ impl WaitMask {
             previous,
             child,
             running,
+            child_action: false,
         })
     }
 
@@ -182,7 +190,10 @@ impl WaitMask {
         if sig != 0 {
             return Some(crate::traps::signal_status(sig));
         }
-        let bits = PENDING.load(Relaxed) & !(self.running | (signal_bit(libc::SIGCHLD)));
+        let mut bits = PENDING.load(Relaxed) & !self.running;
+        if !self.child_action || CHILD_EVENTS.load(Relaxed) == 0 {
+            bits &= !signal_bit(libc::SIGCHLD);
+        }
         (bits != 0).then(|| 129 + bits.trailing_zeros() as u8)
     }
 

@@ -30,7 +30,9 @@ impl HereDocHint {
         let previous = self.continued;
         self.continued = !self.quoted && physical.ends_with('\n') && continues(line);
         if self.continued {
-            return false;
+            if !self.substitution || !line.contains(')') {
+                return false;
+            }
         }
         if !previous && line == self.delimiter {
             return true;
@@ -156,11 +158,16 @@ fn marker_spelling(source: &str, remove: bool) -> Result<String, Error> {
                     marker.push(c);
                 }
             }
-            '$' if remove && quote.is_none() && chars.as_str().starts_with('\'') => {
+            '$' if quote.is_none() && chars.as_str().starts_with('\'') => {
                 chars.next();
-                marker.push_str(&super::ansi::quoted(&mut chars)?);
+                let value = super::ansi::quoted(&mut chars)?;
+                if remove {
+                    marker.push_str(&value);
+                } else {
+                    crate::word::quote::push_single_quote(&mut marker, &value);
+                }
             }
-            '$' if remove && quote.is_none() && chars.as_str().starts_with('"') => {}
+            '$' if quote.is_none() && chars.as_str().starts_with('"') => {}
             '\'' | '"' if quote.is_none() || quote == Some(c) => {
                 quote = if quote.is_none() { Some(c) } else { None };
                 if !remove {
@@ -524,17 +531,19 @@ fn body(
         *chars = rest.chars();
         let continuation = !doc.quoted && remaining.len() > physical.len() && continues(physical);
         was_continued = continuation;
-        if continuation {
-            continued.push_str(&physical[..physical.len() - 1]);
-            continue;
-        }
-        let line = if continued.is_empty() {
-            physical
+        let fragment = if continuation {
+            &physical[..physical.len() - 1]
         } else {
-            continued.push_str(physical);
-            &continued
+            physical
         };
-        if line == doc.delimiter {
+        let joined = !continued.is_empty();
+        let line = if joined {
+            continued.push_str(fragment);
+            &continued
+        } else {
+            fragment
+        };
+        if !continuation && line == doc.delimiter {
             break;
         }
         let line = if doc.strip_tabs {
@@ -547,9 +556,9 @@ fn body(
         // containing the delimiter prefix plus ordinary text remains data.
         if substitution
             && let Some(closer) = compact_closer(line, &doc.delimiter)
-            && closer.len() <= physical.len()
+            && closer.len() <= fragment.len()
         {
-            *chars = remaining[physical.len() - closer.len()..].chars();
+            *chars = remaining[fragment.len() - closer.len()..].chars();
             warn(
                 doc.origin,
                 format_args!(
@@ -559,11 +568,17 @@ fn body(
             );
             break;
         }
+        if continuation {
+            if !joined {
+                continued.push_str(fragment);
+            }
+            continue;
+        }
         if line == doc.delimiter {
             break;
         }
         body.push_str(line);
-        if !(!doc.quoted && remaining.len() == physical.len() && continues(physical)) {
+        if doc.quoted || remaining.len() != physical.len() || !continues(physical) {
             body.push('\n');
         }
         continued.clear();

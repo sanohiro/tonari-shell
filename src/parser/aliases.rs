@@ -87,6 +87,16 @@ pub(super) fn dynamic_substitution(source: &str) -> bool {
         && !source.contains("<<")
 }
 
+pub(crate) fn multiline_alias(session: &crate::Session, source: &str) -> bool {
+    session.reads_aliases()
+        && session.aliases.may_occur(source)
+        && session
+            .aliases
+            .0
+            .as_ref()
+            .is_some_and(|table| table.values().any(|value| value.contains('\n')))
+}
+
 impl SubstitutionBody {
     pub(super) fn new(parsed: Vec<super::Statement>, source: &str, line: usize) -> Self {
         let live = dynamic_substitution(source).then(|| {
@@ -127,10 +137,12 @@ impl SubstitutionBody {
         }
     }
 
-    pub(crate) fn backquote_script(&self) -> Option<(&str, usize)> {
+    pub(crate) fn backquote_script(&self, session: &crate::Session) -> Option<(&str, usize)> {
         let read = self.live.as_ref()?;
-        (read.context.is_none() && (read.source.contains('\n') || read.source.contains("<<")))
-            .then_some((&read.source, read.line))
+        (read.context.is_none()
+            && (read.source.trim_end_matches('\n').contains('\n')
+                || multiline_alias(session, &read.source)))
+        .then_some((&read.source, read.line))
     }
 
     pub(crate) fn current(&self, session: &crate::Session) -> bool {
@@ -165,7 +177,13 @@ impl SubstitutionBody {
                 .flatten(),
             options: super::ReadOptions::from(session),
         };
-        read.replacement.replace(Some((context, body.clone())));
+        if !read.source.contains("<<")
+            && !(read.context.is_none()
+                && session.reads_aliases()
+                && session.aliases.may_occur(&read.source))
+        {
+            read.replacement.replace(Some((context, body.clone())));
+        }
         Ok(body)
     }
 }

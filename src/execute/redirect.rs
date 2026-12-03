@@ -254,8 +254,37 @@ pub(super) fn open_redirect(
 ) -> Result<Option<OwnedFd>, Flow> {
     loop {
         let mut interrupted = false;
-        let opened = open_redirect_once(path, flags, &mut interrupted);
-        if !interrupted || session.traps.in_action() {
+        use std::os::unix::fs::FileTypeExt;
+        let fifo = session.has_pending_children()
+            && std::fs::metadata(path).is_ok_and(|m| m.file_type().is_fifo());
+        let opened = if fifo {
+            let wake = crate::traps::StreamChildWake::new(&mut session.traps);
+            let generation = wake.generation();
+            session.jobs.poll_changes(&mut session.traps);
+            session.substitutions.reap(&mut session.traps);
+            if let Some(generation) = generation
+                && session.has_pending_children()
+            {
+                wake.blocking_open(generation, || {
+                    open_redirect_once(path, flags, true, &mut interrupted)
+                })
+            } else {
+                open_redirect_once(path, flags, false, &mut interrupted)
+            }
+        } else {
+            open_redirect_once(path, flags, false, &mut interrupted)
+        };
+        if !interrupted {
+            return Ok(opened);
+        }
+        if fifo {
+            session.jobs.poll_changes(&mut session.traps);
+            session.substitutions.reap(&mut session.traps);
+        }
+        if session.traps.in_action() {
+            if fifo {
+                continue;
+            }
             return Ok(opened);
         }
         match crate::traps::dispatch(session, status) {
@@ -265,7 +294,12 @@ pub(super) fn open_redirect(
     }
 }
 
-fn open_redirect_once(path: &str, flags: i32, interrupted: &mut bool) -> Option<OwnedFd> {
+fn open_redirect_once(
+    path: &str,
+    flags: i32,
+    child_wake: bool,
+    interrupted: &mut bool,
+) -> Option<OwnedFd> {
     let bytes = path.as_bytes();
     let mut short = [0u8; 256];
     let owned;
@@ -291,6 +325,7 @@ fn open_redirect_once(path: &str, flags: i32, interrupted: &mut bool) -> Option<
     let open = |flags| loop {
         let fd = unsafe { libc::open(path.as_ptr(), flags, 0o666 as libc::c_int) };
         if fd >= 0
+            || child_wake
             || errno() != libc::EINTR
             || crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
             || crate::traps::input_interrupted()
@@ -316,7 +351,7 @@ fn open_redirect_once(path: &str, flags: i32, interrupted: &mut bool) -> Option<
         }
     }
     if fd < 0 {
-        if errno() == libc::EINTR && crate::traps::input_interrupted() {
+        if errno() == libc::EINTR && (child_wake || crate::traps::input_interrupted()) {
             *interrupted = true;
             return None;
         }

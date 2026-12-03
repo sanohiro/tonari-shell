@@ -9,7 +9,7 @@ pub(super) struct Scope {
     changed: Vec<RawFd>,
     isolated: bool,
     permanent: bool,
-    enclosing_depth: bool,
+    pub(super) enclosing_depth: bool,
 }
 
 impl Scope {

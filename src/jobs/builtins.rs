@@ -188,29 +188,43 @@ impl<'a> WaitOptions<'a> {
     }
 }
 
-fn wait_builtin(args: &[String], session: &mut Session) -> u8 {
+fn wait_builtin(args: &[String], session: &mut Session, last: u8) -> crate::Flow {
     let Some((options, ids)) = WaitOptions::parse(args) else {
         diagnostic!("wait: usage: wait [-fn] [-p var] [id ...]");
-        return 2;
+        return crate::Flow::Continue(2);
     };
     if let Some(name) = options.variable
         && let Err(error) = session.prepare_wait_target(name)
     {
         diagnostic!("wait: {name}: {error}");
-        return 1;
+        return crate::Flow::Continue(1);
     }
-    let (code, pid) = if options.next {
-        wait_next(session, ids, options.force)
-    } else {
-        wait_for_ids(session, ids, options.force)
+    if options.next && session.traps.in_child_trap() {
+        return crate::Flow::Continue(127);
+    }
+    let (code, pid) = loop {
+        let result = if options.next {
+            wait_next(session, ids, options.force)
+        } else {
+            wait_for_ids(session, ids, options.force)
+        };
+        if result != (signal_status(libc::SIGCHLD), None) || session.posix {
+            break result;
+        }
+        // No job-table borrow or signal mask survives arbitrary trap code.
+        // A nested wait can remove a row, so reselect by the original operand.
+        let flow = crate::traps::dispatch(session, last);
+        if !matches!(flow, crate::Flow::Continue(_)) {
+            return flow;
+        }
     };
     if let (Some(name), Some(pid)) = (options.variable, pid)
         && let Err(error) = session.assign_wait_pid(name, pid)
     {
         diagnostic!("wait: {name}: {error}");
-        return 1;
+        return crate::Flow::Continue(1);
     }
-    code
+    crate::Flow::Continue(code)
 }
 
 fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<pid_t>) {
@@ -239,7 +253,7 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
     selected.sort_unstable();
     // Blocking SIGCHLD before polling closes the check/sleep race. Reap
     // only our job PIDs so an unrelated process substitution retains its status.
-    let Ok(mask) = crate::traps::WaitMask::watch_children(&session.traps) else {
+    let Ok(mask) = crate::traps::WaitMask::builtin_wait(&session.traps) else {
         return (1, None);
     };
     loop {
@@ -247,6 +261,9 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
             return (code, None);
         }
         jobs.poll();
+        if let Some(code) = mask.interrupt_status() {
+            return (code, None);
+        }
         let (ready, mut running) = session
             .substitutions
             .poll_next(&substitutions, ids.is_empty());
@@ -320,6 +337,9 @@ fn wait_job(
             }
             jobs.poll();
             substitutions.reap_pending();
+            if let Some(code) = mask.interrupt_status() {
+                return Ok(Some(code));
+            }
             let job = &jobs.table[index];
             if job.complete() || !force && !job.active() {
                 return Ok(None);
@@ -332,11 +352,12 @@ fn wait_job(
 
 fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<pid_t>) {
     let force = force || !session.jobs.controlling();
-    let siblings = session.jobs.table.len() > 1
+    let siblings = session.traps.catches(libc::SIGCHLD)
+        || session.jobs.table.len() > 1
         || !session.jobs.detached.is_empty()
         || session.substitutions.has_pending();
     let mask = if siblings {
-        crate::traps::WaitMask::watch_children(&session.traps).map(Some)
+        crate::traps::WaitMask::builtin_wait(&session.traps).map(Some)
     } else {
         crate::traps::WaitMask::new(&session.traps)
     };
@@ -395,9 +416,11 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 Err(_) => return (127, None),
             }
         }
-        jobs.table.retain(Job::stopped);
-        jobs.finished.clear();
-        jobs.finished.extend(completed);
+        if !session.traps.in_child_trap() {
+            jobs.table.retain(Job::stopped);
+            jobs.finished.clear();
+            jobs.finished.extend(completed);
+        }
         if let Some(pid) = session.last_background {
             let _ = session.substitutions.wait(pid, mask.as_ref(), jobs);
             if let Some(code) = mask
@@ -439,7 +462,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                     continue;
                 }
             };
-            if !job.stopped() {
+            if !job.stopped() && !session.traps.in_child_trap() {
                 let marker = if session.interactive {
                     job_marker(job.id, marked_jobs(&[&jobs.table]))
                 } else {
@@ -740,17 +763,17 @@ pub fn dispatch(words: &[String], session: &mut Session, last: u8) -> crate::Flo
         return crate::execute::run(vec![command], last, false, session)
             .unwrap_or(crate::Flow::Continue(1));
     }
-    let status = builtin(words, session);
-    if words[0] == "wait" && session.interactive && crate::interrupted() {
-        return crate::Flow::Unwind(signal_status(libc::SIGINT));
+    if words[0] == "wait" {
+        let flow = wait_builtin(&words[1..], session, last);
+        if session.interactive && crate::interrupted() {
+            return crate::Flow::Unwind(signal_status(libc::SIGINT));
+        }
+        return flow;
     }
-    crate::Flow::Continue(status)
+    crate::Flow::Continue(builtin(words, session))
 }
 
 pub fn builtin(words: &[String], session: &mut Session) -> u8 {
-    if words[0] == "wait" {
-        return wait_builtin(&words[1..], session);
-    }
     let jobs = &mut session.jobs;
     jobs.poll_changes(&mut session.traps);
     match words[0].as_str() {

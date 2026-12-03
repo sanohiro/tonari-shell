@@ -316,6 +316,35 @@ impl StreamChildWake {
         guard
     }
 
+    // FIFO open has no pselect equivalent. A child can exit between the
+    // last poll and open(2), or its signal can reach a different thread.
+    // Relay an observed transition until the opening thread leaves the syscall.
+    // Join before running any shell code or changing a signal disposition.
+    pub(crate) fn blocking_open<T>(&self, before: usize, open: impl FnOnce() -> T) -> T {
+        let thread = unsafe { libc::pthread_self() } as usize;
+        std::thread::scope(|scope| {
+            let (done, finished) = std::sync::mpsc::channel::<()>();
+            let relay = std::thread::Builder::new().spawn_scoped(scope, move || {
+                use std::sync::mpsc::RecvTimeoutError;
+                while let Err(RecvTimeoutError::Timeout) =
+                    finished.recv_timeout(std::time::Duration::from_millis(40))
+                {
+                    if CHILD_GENERATION.load(Relaxed) != before {
+                        unsafe {
+                            libc::pthread_kill(thread as libc::pthread_t, libc::SIGCHLD);
+                        }
+                    }
+                }
+            });
+            let result = open();
+            drop(done);
+            if let Ok(relay) = relay {
+                let _ = relay.join();
+            }
+            result
+        })
+    }
+
     pub(crate) fn generation(&self) -> Option<usize> {
         self.watched.then(|| CHILD_GENERATION.load(Relaxed))
     }
@@ -814,6 +843,10 @@ impl Traps {
             // would let the kernel discard statuses from other live children.
             unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
         }
+    }
+
+    pub(crate) fn in_child_trap(&self) -> bool {
+        self.running & signal_bit(libc::SIGCHLD) != 0
     }
 
     pub fn catches(&self, signal: i32) -> bool {

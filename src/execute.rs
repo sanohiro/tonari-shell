@@ -479,6 +479,8 @@ fn start_raw(
                         Ok(e.flow(session))
                     }
                 }
+            } else if raw.compound.is_none() && !launch.background && session.pipeline_subshell {
+                run_ordered(raw, None, last_status, true, session, true)
             } else {
                 foreground(std::borrow::Cow::Owned(raw), last_status, true, session)
             };
@@ -1107,6 +1109,7 @@ fn run_ordered(
     status: u8,
     replace: bool,
     session: &mut Session,
+    foreground_stage: bool,
 ) -> io::Result<Flow> {
     let captured = Cell::new(None);
     let (words, marked) = match expand_command_words(&mut raw, session, status, &captured) {
@@ -1171,7 +1174,13 @@ fn run_ordered(
         coprocess::after_fork(session);
     }
     let read_redirect_word = session.prefix_ifs.is_some() && expands_read_redirect(&redirects);
-    let result = named_fd::Scope::command(child_redirects).with_redirects(
+    let mut scope = named_fd::Scope::command(child_redirects);
+    scope.enclosing_depth = foreground_stage
+        && child_redirects
+        && redirects
+            .iter()
+            .any(|r| matches!(r.target, Target::HereDoc { expand: true }));
+    let result = scope.with_redirects(
         redirects,
         session,
         status,
@@ -1397,7 +1406,7 @@ fn prepared_foreground(
 ) -> io::Result<Flow> {
     let name = job_label(std::slice::from_ref(raw.as_ref()), false, session);
     if needs_ordered_redirects(&raw, session) {
-        return run_ordered(raw.into_owned(), name, last_status, replace, session);
+        return run_ordered(raw.into_owned(), name, last_status, replace, session, false);
     }
     let prepared = match raw {
         std::borrow::Cow::Borrowed(stage)
@@ -1570,6 +1579,7 @@ pub fn run_pipeline(
     session: &mut Session,
     background: bool,
 ) -> io::Result<Flow> {
+    let pipefail = session.pipefail;
     if pipeline.len() == 1 && !background {
         return run_single(
             std::borrow::Cow::Owned(pipeline.pop().unwrap()),
@@ -1718,7 +1728,7 @@ pub fn run_pipeline(
             processes,
             name.unwrap_or_default(),
             stage_names,
-            session.pipefail,
+            pipefail,
             &mut session.pipe_status,
         )?;
         if background {
@@ -1742,7 +1752,7 @@ pub fn run_pipeline(
         };
         session.pipe_status.push(*result.as_ref().unwrap_or(&1));
         match result {
-            Ok(code) if !session.pipefail || code != 0 => status = code,
+            Ok(code) if !pipefail || code != 0 => status = code,
             Ok(_) => {}
             Err(error) => wait_error = Some(error),
         }
