@@ -202,21 +202,44 @@ fn wait_builtin(args: &[String], session: &mut Session, last: u8) -> crate::Flow
     if options.next && session.traps.in_child_trap() {
         return crate::Flow::Continue(127);
     }
-    let (code, pid) = loop {
-        let result = if options.next {
-            wait_next(session, ids, options.force)
-        } else {
+    let waited = if options.next {
+        let (selected, substitutions) = next_candidates(session, ids);
+        resume_wait(session, last, |session| {
+            wait_next(
+                session,
+                &selected,
+                &substitutions,
+                ids.is_empty(),
+                options.force,
+            )
+        })
+    } else if ids.is_empty() || !session.traps.catches(libc::SIGCHLD) {
+        resume_wait(session, last, |session| {
             wait_for_ids(session, ids, options.force)
-        };
-        if result != (signal_status(libc::SIGCHLD), None) || session.posix {
-            break result;
+        })
+    } else {
+        let mut result = Ok((0, None));
+        for spec in ids {
+            // A CHLD action can add a new current job. Pin this operand
+            // and keep the cursor on it until it finishes.
+            let pinned = spec
+                .starts_with('%')
+                .then(|| session.jobs.select(spec, None))
+                .flatten()
+                .map(|i| format!("%{}", session.jobs.table[i].id));
+            let operand = std::slice::from_ref(pinned.as_ref().unwrap_or(spec));
+            result = resume_wait(session, last, |session| {
+                wait_for_ids(session, operand, options.force)
+            });
+            if !matches!(result, Ok((0..=128, _)) | Ok((_, Some(_)))) {
+                break;
+            }
         }
-        // No job-table borrow or signal mask survives arbitrary trap code.
-        // A nested wait can remove a row, so reselect by the original operand.
-        let flow = crate::traps::dispatch(session, last);
-        if !matches!(flow, crate::Flow::Continue(_)) {
-            return flow;
-        }
+        result
+    };
+    let (code, pid) = match waited {
+        Ok(pair) => pair,
+        Err(flow) => return flow,
     };
     if let (Some(name), Some(pid)) = (options.variable, pid)
         && let Err(error) = session.assign_wait_pid(name, pid)
@@ -227,8 +250,25 @@ fn wait_builtin(args: &[String], session: &mut Session, last: u8) -> crate::Flow
     crate::Flow::Continue(code)
 }
 
-fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<pid_t>) {
-    let jobs = &mut session.jobs;
+fn resume_wait(
+    session: &mut Session,
+    last: u8,
+    mut wait: impl FnMut(&mut Session) -> (u8, Option<pid_t>),
+) -> Result<(u8, Option<pid_t>), crate::Flow> {
+    loop {
+        let result = wait(session);
+        if result != (signal_status(libc::SIGCHLD), None) || session.posix {
+            return Ok(result);
+        }
+        let flow = crate::traps::dispatch(session, last);
+        if !matches!(flow, crate::Flow::Continue(_)) {
+            return Err(flow);
+        }
+    }
+}
+
+fn next_candidates(session: &Session, ids: &[String]) -> (Vec<u32>, Vec<pid_t>) {
+    let jobs = &session.jobs;
     let mut selected = Vec::with_capacity(ids.len());
     let mut substitutions = Vec::new();
     for spec in ids {
@@ -251,6 +291,20 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
         }
     }
     selected.sort_unstable();
+    if ids.is_empty() && session.traps.catches(libc::SIGCHLD) {
+        substitutions.extend_from_slice(session.substitutions.pending_pids());
+    }
+    (selected, substitutions)
+}
+
+fn wait_next(
+    session: &mut Session,
+    selected: &[u32],
+    substitutions: &[pid_t],
+    all: bool,
+    force: bool,
+) -> (u8, Option<pid_t>) {
+    let jobs = &mut session.jobs;
     // Blocking SIGCHLD before polling closes the check/sleep race. Reap
     // only our job PIDs so an unrelated process substitution retains its status.
     let Ok(mask) = crate::traps::WaitMask::builtin_wait(&session.traps) else {
@@ -264,14 +318,18 @@ fn wait_next(session: &mut Session, ids: &[String], force: bool) -> (u8, Option<
         if let Some(code) = mask.interrupt_status() {
             return (code, None);
         }
-        let (ready, mut running) = session
-            .substitutions
-            .poll_next(&substitutions, ids.is_empty());
+        let (ready, mut running) = session.substitutions.poll_next(substitutions, all);
+        if let Some(code) = mask.interrupt_status() {
+            if let Some((_, pid)) = ready {
+                session.substitutions.unreport(pid);
+            }
+            return (code, None);
+        }
         if let Some((code, pid)) = ready {
             return (code, Some(pid));
         }
         for (i, job) in jobs.table.iter().enumerate() {
-            if !ids.is_empty() && selected.binary_search(&job.id).is_err() {
+            if !all && selected.binary_search(&job.id).is_err() {
                 continue;
             }
             if job.complete() {

@@ -281,7 +281,7 @@ pub(crate) fn capture_input(
         let flow = match script {
             Some((source, line)) => {
                 session.verbose = false;
-                parser::backquote_text(session, source, last, line)
+                crate::input::backquote_text(session, source, last, line)
             }
             None => crate::eval::borrowed_program(session, body, last, true),
         };

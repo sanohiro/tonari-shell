@@ -963,6 +963,48 @@ pub fn text(
     check: bool,
     eval_line: Option<usize>,
 ) -> Flow {
+    text_units(session, source, status, tail, check, eval_line, None)
+}
+
+pub(crate) fn backquote_text(
+    session: &mut Session,
+    source: &str,
+    mut status: u8,
+    mut line: usize,
+) -> Flow {
+    let mut aliases = parser::BackquoteAliases::default();
+    let mut text = std::borrow::Cow::Borrowed(source);
+    loop {
+        let flow = text_units(
+            session,
+            &text,
+            status,
+            false,
+            false,
+            Some(line),
+            Some(&mut aliases),
+        );
+        let Some((next, first)) = aliases.next.take() else {
+            return flow;
+        };
+        let Flow::Continue(code) = flow else {
+            return flow;
+        };
+        text = std::borrow::Cow::Owned(next);
+        status = code;
+        line = first;
+    }
+}
+
+fn text_units(
+    session: &mut Session,
+    source: &str,
+    status: u8,
+    tail: bool,
+    check: bool,
+    eval_line: Option<usize>,
+    mut backquote: Option<&mut parser::BackquoteAliases>,
+) -> Flow {
     let _reader = enter_string_reader();
     let mut first_line = eval_line.unwrap_or(1);
     let mut source = source;
@@ -970,6 +1012,7 @@ pub fn text(
     if !session.verbose
         && !session.history_enabled
         && !session.histexpand
+        && !(backquote.is_some() && session.reads_aliases())
         && let Some((program, end)) = whole_group(session, source, first_line)
     {
         let last = end == source.len();
@@ -1074,7 +1117,18 @@ pub fn text(
                 parser::session_source_at(unit, eof, session, base_line).map(eval::Program::Fresh)
             }
         };
-        let mut result = parse_prefix(session, text, probe, |s| parse(s, text, last));
+        let mut result =
+            if let Some(aliases) = backquote.as_deref_mut().filter(|_| session.reads_aliases()) {
+                let parsed = aliases.read(text, &source[start..], base_line, || {
+                    parse(session, text, last)
+                });
+                if aliases.next.is_some() {
+                    return Flow::Continue(state.status);
+                }
+                parsed
+            } else {
+                parse_prefix(session, text, probe, |s| parse(s, text, last))
+            };
         // Large incomplete compounds can otherwise reparse each growing prefix.
         // With -n there are no command effects between them. Keep short complete
         // lines on their streaming path, and fall back for precise diagnostics.
@@ -1090,7 +1144,10 @@ pub fn text(
                 return Flow::Continue(0);
             }
         }
-        if probe && matches!(result, Err(parser::Error::Incomplete(_))) {
+        if probe
+            && !(backquote.is_some() && session.reads_aliases())
+            && matches!(result, Err(parser::Error::Incomplete(_)))
+        {
             let limit = source
                 .len()
                 .min(end.saturating_add(WINDOW).saturating_add(scan_budget));

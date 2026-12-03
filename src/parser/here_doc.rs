@@ -29,10 +29,8 @@ impl HereDocHint {
         let line = physical.strip_suffix('\n').unwrap_or(physical);
         let previous = self.continued;
         self.continued = !self.quoted && physical.ends_with('\n') && continues(line);
-        if self.continued {
-            if !self.substitution || !line.contains(')') {
-                return false;
-            }
+        if self.continued && (!self.substitution || !line.contains(')')) {
+            return false;
         }
         if !previous && line == self.delimiter {
             return true;
@@ -143,6 +141,8 @@ fn marker_spelling(source: &str, remove: bool) -> Result<String, Error> {
     let mut marker = String::with_capacity(source.len());
     let mut chars = source.chars();
     let mut quote = None;
+    let mut backquoted = false;
+    let mut quoted_parameters = Vec::new();
     while let Some(c) = chars.next() {
         match c {
             '\\' if quote != Some('\'') => {
@@ -158,7 +158,33 @@ fn marker_spelling(source: &str, remove: bool) -> Result<String, Error> {
                     marker.push(c);
                 }
             }
-            '$' if quote.is_none() && chars.as_str().starts_with('\'') => {
+            '$' if !backquoted && quote == Some('"') && chars.as_str().starts_with('{') => {
+                chars.next();
+                let operator = chars
+                    .as_str()
+                    .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+                quoted_parameters.push(operator.starts_with(['#', '%', '/', '^', ',']));
+                marker.push_str("${");
+            }
+            '}' if quote == Some('"') && !quoted_parameters.is_empty() => {
+                quoted_parameters.pop();
+                marker.push(c);
+            }
+            '$' if !backquoted
+                && quote == Some('"')
+                && chars.as_str().starts_with('\'')
+                && let Some(&pattern) = quoted_parameters.last()
+                && (pattern || super::READ_OPTIONS.get().extquote) =>
+            {
+                chars.next();
+                let value = super::ansi::quoted(&mut chars)?;
+                if pattern {
+                    crate::word::quote::push_single_quote(&mut marker, &value);
+                } else {
+                    marker.push_str(&value);
+                }
+            }
+            '$' if !backquoted && quote.is_none() && chars.as_str().starts_with('\'') => {
                 chars.next();
                 let value = super::ansi::quoted(&mut chars)?;
                 if remove {
@@ -167,7 +193,11 @@ fn marker_spelling(source: &str, remove: bool) -> Result<String, Error> {
                     crate::word::quote::push_single_quote(&mut marker, &value);
                 }
             }
-            '$' if quote.is_none() && chars.as_str().starts_with('"') => {}
+            '$' if !backquoted && quote.is_none() && chars.as_str().starts_with('"') => {}
+            '`' if quote != Some('\'') => {
+                backquoted = !backquoted;
+                marker.push(c);
+            }
             '\'' | '"' if quote.is_none() || quote == Some(c) => {
                 quote = if quote.is_none() { Some(c) } else { None };
                 if !remove {
@@ -435,6 +465,12 @@ fn ends_at_eof(source: &str) -> bool {
     })
 }
 
+thread_local! { static OUTER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+pub(super) fn outer_reads() -> usize {
+    OUTER_READS.get()
+}
+
 pub(super) fn after_closer(
     source: &str,
     after: &str,
@@ -444,6 +480,7 @@ pub(super) fn after_closer(
     if pending.is_empty() {
         return Ok(());
     }
+    OUTER_READS.set(OUTER_READS.get().wrapping_add(1));
     let final_input = ends_at_eof(source);
     let tail = after.split_once('\n').map_or("", |(_, tail)| tail);
     let mut cursor = tail.chars();

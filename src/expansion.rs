@@ -681,6 +681,7 @@ impl<'a> Expansion<'a> {
         &mut self,
         body: &crate::parser::SubstitutionBody,
     ) -> Result<String, Error> {
+        let _prompt = body.prompt_scope();
         let script = body.backquote_script(self.session);
         let program = if script.is_some() {
             None

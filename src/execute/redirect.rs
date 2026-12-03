@@ -282,7 +282,7 @@ pub(super) fn open_redirect(
             session.substitutions.reap(&mut session.traps);
         }
         if session.traps.in_action() {
-            if fifo {
+            if fifo && !crate::traps::non_child_input_interrupted() {
                 continue;
             }
             return Ok(opened);

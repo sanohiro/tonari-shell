@@ -1313,6 +1313,12 @@ pub fn hanging_up() -> bool {
     TERMINATING.load(Relaxed) == libc::SIGHUP
 }
 
+pub(crate) fn non_child_input_interrupted() -> bool {
+    TERMINATING.load(Relaxed) != 0
+        || PENDING.load(Relaxed) & !signal_bit(libc::SIGCHLD) != 0
+        || TERMINAL_STOP.load(Relaxed)
+}
+
 pub(crate) fn input_interrupted() -> bool {
     TERMINATING.load(Relaxed) != 0 || PENDING.load(Relaxed) != 0 || TERMINAL_STOP.load(Relaxed)
 }

@@ -3479,6 +3479,36 @@ line=$(complete -p probe); complete -r probe; eval "$line"; complete -p probe"""
                                 parent.kill()
                                 parent.communicate()
 
+    def test_blocked_fifo_open_collects_other_children(self):
+        for name in ("gate", "release"):
+            os.mkfifo(self.cwd / name)
+        for redirect in ("<gate", ">gate"):
+            with self.subTest(redirect=redirect), open(self.cwd / "release", "r+b", buffering=0) as gate:
+                script = '(read line <release; exit 7) & p=$!; echo "$p"; : ' + redirect + '; wait "$p"; echo "$?"'
+                with subprocess.Popen([TONARI, "-c", script], cwd=self.cwd, env=self.env, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, start_new_session=True) as proc:
+                    try:
+                        self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                        pid = int(proc.stdout.readline())
+                        gate.write(b"go\n")
+                        deadline = time.monotonic() + 3
+                        while time.monotonic() < deadline:
+                            try:
+                                os.kill(pid, 0)
+                            except ProcessLookupError:
+                                break
+                            time.sleep(.01)
+                        else:
+                            self.fail("child remained in the process table before the FIFO peer connected")
+                        peer = os.open(self.cwd / "gate", os.O_RDWR | os.O_NONBLOCK)
+                        try:
+                            self.assertEqual(proc.communicate(timeout=5), (b"7\n", b""))
+                        finally:
+                            os.close(peer)
+                    finally:
+                        if proc.poll() is None:
+                            os.killpg(proc.pid, signal.SIGKILL)
+
     def test_debug_wait_preserves_child_status(self):
         self.compare("trap ':' DEBUG; (exit 37) & wait $!; echo $?", 0, b"37\n")
 
@@ -6322,6 +6352,9 @@ B
             ('P\'Q\'$(printf "x y")', "PQ$(printf x y)", b"$v"),
             ("<(printf END)", "<(printf END)", b"value"),
             ("$[1 + 2]", "$[1 + 2]", b"value"),
+            ("`printf $'ok'`", "`printf $'ok'`", b"value"),
+            ("<(printf $'ok')", "<(printf 'ok')", b"value"),
+            ("""$(printf "${x:-$'ok'}")""", '$(printf "${x:-ok}")', b"value"),
             ("@(A|B)", "@(A|B)", b"value"),
             ("$(printf A\\\nB)", "$(printf AB)", b"value"),
         ]
@@ -6405,6 +6438,60 @@ printf after
                          + "alias q='printf NEW%s'\nf", 0, b"<NEW<<>", minimum=5)
         self.compare('printf "<%s>" "`\\\nprintf %s $LINENO`"\n'
                      'printf "<%s>" "` \\\nprintf %s $LINENO`"', 0, b"<1><3>", minimum=5)
+
+    def test_backquote_read_units_and_prompt_literals(self):
+        for command, expected in (("printf A\\nprintf \"", b"<A>:2"),
+                                  ("shopt -s extglob\\ncase x in +(x)) printf OK;; esac", b"<OK>:0")):
+            script = ("shopt -s expand_aliases\nalias q=$'" + command
+                      + "'\nv=`q`; printf '<%s>:%s' \"$v\" \"$?\"")
+            for shell in self.shells_for(5):
+                result = self.command(shell, script)
+                self.assertEqual((result.returncode, result.stdout), (0, expected), result.stderr)
+                self.assertEqual(bool(result.stderr), expected.endswith(b"2"))
+        self.compare("printf ABC > 'x<<y'; v=`< 'x<<y'`; printf '<%s>' \"$v\"\n"
+                     "v=`< 'x<<y'\n`; printf '<%s>' \"$v\"", 0, b"<ABC><ABC>", minimum=5)
+        self.compare('cd /tmp; x=OK; p=\'start${x:-`if \\W`}end\'; printf "<%s>" "${p@P}"',
+                     0, b"<startOKend>", minimum=5)
+        for shell in self.shells_for(5):
+            result = self.command(shell, "set -v\nv=`printf A\nprintf B`\nprintf '<%s>' \"$v\"")
+            self.assertEqual((result.returncode, result.stdout), (0, b"<AB>"), result.stderr)
+            self.assertEqual(result.stderr.count(b"printf A"), 1, result.stderr)
+
+    def test_lastpipe_uses_pipefail_at_pipeline_entry(self):
+        self.compare('shopt -s lastpipe; set +o pipefail\n'
+                     'false | set -o pipefail; printf "%s/<%s>\\n" "$?" "${PIPESTATUS[*]}"\n'
+                     'false | set +o pipefail; printf "%s/<%s>\\n" "$?" "${PIPESTATUS[*]}"',
+                     0, b"0/<1 0>\n1/<1 0>\n", minimum=5)
+
+    def test_explicit_wait_runs_chld_before_publishing_result(self):
+        for wait in ('wait "$s"', 'wait -n -p got "$s"'):
+            with self.subTest(wait=wait):
+                for fifo in ("slow", "fast"):
+                    os.mkfifo(self.cwd / fifo)
+                fds = [os.open(self.cwd / name, os.O_RDWR | os.O_NONBLOCK) for name in ("slow", "fast")]
+                script = """calls=0; trap 'if ((++calls == 1)); then printf "release\\n" >slow; fi' CHLD
+(read -r x <slow; exit 19) & s=$!
+(read -r x <fast; exit 7) & f=$!
+echo ready
+""" + wait + '; printf "slow:%s/" "$?"; wait "$f"; printf "fast:%s" "$?"'
+                try:
+                    with subprocess.Popen([TONARI, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                          cwd=self.cwd, env=self.env, start_new_session=True) as proc:
+                        try:
+                            self.assertEqual(proc.stdout.readline(), b"ready\n")
+                            os.write(fds[1], b"go\n")
+                            out, err = proc.communicate(timeout=5)
+                            self.assertEqual((proc.returncode, out, err), (0, b"slow:19/fast:7", b""))
+                        finally:
+                            if proc.poll() is None:
+                                os.killpg(proc.pid, signal.SIGKILL)
+                finally:
+                    for fd in fds:
+                        os.close(fd)
+                    for name in ("slow", "fast"):
+                        (self.cwd / name).unlink()
+        self.compare(': <(/bin/sh -c "sleep .06; exit 7"); p=$!; trap : CHLD; '
+                     'wait "$p"; printf %s "$?"', 0, b"7", minimum=5)
 
     def test_heredoc_and_file_substitution(self):
         self.compare("v='two words'; cat <<EOF\n$v $(printf three)\nEOF\n"

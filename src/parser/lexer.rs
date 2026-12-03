@@ -1,5 +1,5 @@
 use super::Incomplete;
-use super::{CaseEnd, Error, Reader, Target, ansi, here_doc, parse_final};
+use super::{CaseEnd, Error, Reader, Target, ansi, here_doc};
 use crate::word::{Part, Word, WordBuilder, is_identifier, name_chars_len, valid_tilde_user};
 use std::str::Chars;
 
@@ -294,12 +294,14 @@ fn braced_parameter<'a>(
     if starts_braced_command(content) {
         let reply = content.starts_with('|');
         let nested = if reply { &content[1..] } else { content };
+        let prior = here_doc::outer_reads();
         let (body, after) = substitution_body(nested, true)?;
         word.part(Part::CurrentSubstitution {
             body: super::SubstitutionBody::new(
                 body,
                 &nested[..nested.len() - after.len() - 1],
                 super::source_line(nested),
+                here_doc::outer_reads() != prior,
             ),
             quoted,
             reply,
@@ -592,20 +594,6 @@ pub(super) fn backquote(
     quoted: bool,
 ) -> Result<(), Error> {
     super::check_expansion_stack()?;
-    if let Some((body, tail)) = chars.as_str().split_once('`')
-        && body.contains('\\')
-        && super::PROMPT_ESCAPES.with_borrow(|e| !e.is_empty())
-        && !body.ends_with('\\')
-        && !body
-            .as_bytes()
-            .windows(2)
-            .any(|p| p[0] == b'\\' && matches!(p[1], b'$' | b'\\' | b'\n' | b'"'))
-    {
-        let body = super::SubstitutionBody::new(parse_final(body)?, body, super::source_line(body));
-        *chars = tail.chars();
-        word.part(Part::Substitution { body, quoted });
-        return Ok(());
-    }
     let mut source = String::new();
     let mut prompt_entries = Vec::new();
     let mut rest = chars.as_str();
@@ -619,14 +607,7 @@ pub(super) fn backquote(
                 source.push_str(literal);
                 &source
             };
-            let body = if !prompt_entries.is_empty() {
-                let _line = crate::ScopedCell::enter(&super::FIRST_LINE, line);
-                let _prompt = (!prompt_entries.is_empty())
-                    .then(|| super::PromptScope::enter(raw, std::mem::take(&mut prompt_entries)));
-                super::SubstitutionBody::new(parse_final(raw)?, raw, line)
-            } else {
-                super::SubstitutionBody::backquote(raw, line)
-            };
+            let body = super::SubstitutionBody::backquote(raw, line, prompt_entries);
             *chars = tail.chars();
             word.part(Part::Substitution { body, quoted });
             return Ok(());
@@ -897,19 +878,22 @@ fn substitution_body(nested: &str, brace: bool) -> Result<(Vec<super::Statement>
 fn command_substitution(chars: &mut Chars<'_>) -> Result<super::SubstitutionBody, Error> {
     super::check_expansion_stack()?;
     let nested = chars.as_str();
+    let prior = here_doc::outer_reads();
     let (tokens, spans, after) = lex_words(nested, true, false, None, false)?;
     let source = &nested[..nested.len() - after.len() - 1];
+    let outer_document = prior != here_doc::outer_reads();
     let parse = || {
         let parsed = Reader::new(tokens, spans, source).list(&[])?;
         Ok(super::SubstitutionBody::new(
             parsed,
             source,
             super::source_line(source),
+            outer_document,
         ))
     };
     // Outside POSIX mode, aliases active at execution can change the inner
     // grammar, but cannot change which parenthesis ends the physical word.
-    let body = if super::aliases::dynamic_substitution(source)
+    let body = if super::aliases::dynamic_substitution(outer_document)
         && super::aliases::current().may_occur(source)
     {
         super::aliases::with(Default::default(), parse)?

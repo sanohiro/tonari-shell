@@ -51,6 +51,7 @@ pub(crate) fn is_function_name(name: &str) -> bool {
             )
         })
 }
+pub(crate) use aliases::BackquoteAliases;
 pub(crate) use here_doc::{DraftHereDoc, HereDocHint, ReadWarnings, expansion_string};
 pub(crate) use lexer::tilde_prefix;
 use lexer::{LexWord, Token, lex};
@@ -79,6 +80,7 @@ fn prompt_literal(chars: &mut std::str::Chars, word: &mut crate::word::WordBuild
     })
 }
 
+#[derive(Debug, Clone)]
 struct PromptEscape {
     position: usize,
     length: usize,
@@ -94,7 +96,7 @@ impl PromptEscape {
     }
 }
 
-struct PromptScope(Vec<PromptEscape>);
+pub(crate) struct PromptScope(Vec<PromptEscape>);
 impl PromptScope {
     fn enter(source: &str, mut entries: Vec<PromptEscape>) -> Self {
         // Both readers append offsets in source order. Adding the same base
@@ -397,55 +399,6 @@ pub fn session_source_at(
     })
 }
 
-// A newline introduced by an alias also separates complete shell input
-// units. Preserve the remaining tokens and release the parser options before
-// evaluating each unit, so earlier output survives an error in the next one.
-pub(crate) fn backquote_text(
-    session: &mut crate::Session,
-    source: &str,
-    mut status: u8,
-    line: usize,
-) -> crate::Flow {
-    if !aliases::multiline_alias(session, source) {
-        return crate::input::text(session, source, status, false, false, Some(line));
-    }
-    let parsed = with_read_options(session, line, || {
-        let (tokens, spans, _) = lex(source, false, true)?;
-        Ok::<_, Error>(Reader::new(tokens, spans, source))
-    });
-    let mut reader = match parsed {
-        Ok(reader) => reader,
-        Err(e) => {
-            diagnostic!("command substitution: {}", e.message());
-            return crate::Flow::Continue(2);
-        }
-    };
-    reader.final_input = true;
-    while !reader.tokens.is_empty() {
-        reader.aliases = if session.reads_aliases() {
-            session.aliases.clone()
-        } else {
-            Default::default()
-        };
-        let result = with_read_options(session, line, || {
-            reader.nested(|r| r.read_list(&[], false, true))
-        });
-        match result {
-            Ok(unit) => {
-                match crate::execute_program(session, unit, status, false).finish_input_unit() {
-                    crate::Flow::Continue(next) => status = next,
-                    other => return other,
-                }
-            }
-            Err(e) => {
-                diagnostic!("command substitution: {}", e.message());
-                return crate::Flow::Continue(2);
-            }
-        }
-    }
-    crate::Flow::Continue(status)
-}
-
 // A speculative read must finish on the last physical line of its input.
 // Check the token offsets before discarding the reader's alias edit map.
 pub(crate) fn compound_source(
@@ -471,7 +424,7 @@ pub(crate) fn validate_tail(
             return false;
         };
         let mut reader = Reader::new(tokens, spans, source);
-        reader.read_list(&[], true, false).is_ok() && reader.invalid_array_end.is_none()
+        reader.read_list(&[], true).is_ok() && reader.invalid_array_end.is_none()
     });
     if valid && report {
         warnings.accept();
@@ -1044,7 +997,7 @@ impl Reader {
     }
 
     fn list(&mut self, stops: &[&str]) -> Result<Vec<Statement>, Error> {
-        let statements = self.nested(|r| r.read_list(stops, false, false))?;
+        let statements = self.nested(|r| r.read_list(stops, false))?;
         if self.depth == 0
             && let Some(end) = self.invalid_array_end
         {
@@ -1065,7 +1018,6 @@ impl Reader {
         &mut self,
         stops: &[&str],
         discard_complete: bool,
-        one_unit: bool,
     ) -> Result<Vec<Statement>, Error> {
         let mut statements = Vec::new();
         let mut condition = Condition::Always;
@@ -1191,10 +1143,6 @@ impl Reader {
             condition = match self.peek() {
                 None => return Ok(statements),
                 Some(Token::EndArm(_) | Token::RightParen) if self.at_stop(stops) => {
-                    return Ok(statements);
-                }
-                Some(Token::Newline) if one_unit => {
-                    self.tokens.pop_front();
                     return Ok(statements);
                 }
                 Some(Token::End | Token::Newline) => {
@@ -2116,7 +2064,7 @@ mod tests {
     fn live_substitution_reuses_only_its_current_alias_context() {
         let mut session = crate::Session::default();
         session.shopt.expand_aliases = true;
-        let body = SubstitutionBody::new(parse("q").unwrap(), "q", 1);
+        let body = SubstitutionBody::new(parse("q").unwrap(), "q", 1, false);
         session.aliases.insert("q", "echo old").unwrap();
         let old = body.resolve(&session).unwrap();
         assert!(Rc::ptr_eq(&old, &body.resolve(&session).unwrap()));

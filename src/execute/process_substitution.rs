@@ -109,6 +109,16 @@ impl Substitutions {
         });
     }
 
+    pub(crate) fn pending_pids(&self) -> &[libc::pid_t] {
+        &self.pending
+    }
+
+    pub(crate) fn unreport(&mut self, pid: libc::pid_t) {
+        if let Some(entry) = self.finished.codes.get_mut(&pid) {
+            entry.delivered = false;
+        }
+    }
+
     pub(crate) fn knows(&self, pid: libc::pid_t) -> bool {
         self.pending.contains(&pid) || self.finished.codes.contains_key(&pid)
     }
@@ -166,6 +176,10 @@ impl Substitutions {
                 jobs.poll();
                 self.reap_pending();
                 if let Some(code) = status(pid, libc::WNOHANG) {
+                    if let Some(signal) = mask.interrupt_status() {
+                        self.finished.insert(pid, code, false);
+                        return Some(signal);
+                    }
                     return Some(code);
                 }
                 mask.suspend();
