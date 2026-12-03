@@ -273,21 +273,42 @@ pub fn capture_substitution(
     // A writer can fill the pipe before it exits. Drain first, then reap even
     // when reading fails. The parent must drop its own writer to observe EOF.
     drop(write);
-    read_output(read, pid)
+    read_output(read, pid, session)
 }
 
 pub(super) fn read_output(
     mut read: impl Read + std::os::fd::AsRawFd,
     pid: libc::pid_t,
+    session: &mut Session,
 ) -> Result<(String, u8), &'static str> {
     let mut output = Vec::new();
     let result = if crate::editor::preview::can_wait() {
         crate::editor::preview::read_capture(&mut read, &mut output)
+    } else if session.has_pending_children() {
+        (|| {
+            let mut buffer = [0; 8192];
+            while session.has_pending_children() {
+                match session.wait_for_input(read.as_raw_fd(), None, false) {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    result => {
+                        result?;
+                    }
+                }
+                match read.read(&mut buffer) {
+                    Ok(0) => return Ok(()),
+                    Ok(n) => output.extend_from_slice(&buffer[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            read.read_to_end(&mut output).map(|_| ())
+        })()
     } else {
         read.read_to_end(&mut output).map(|_| ())
     };
     drop(read);
-    let code = crate::execute::wait(pid).map_err(|_| "cannot wait for command substitution")?;
+    let code = crate::execute::wait_with_session(pid, session, false)
+        .map_err(|_| "cannot wait for command substitution")?;
     result.map_err(|_| "cannot read command substitution")?;
     captured_output(output, code)
 }

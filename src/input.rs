@@ -637,7 +637,7 @@ enum InputExtent {
 }
 
 fn wait_for_stream(session: &mut Session, fd: std::os::fd::RawFd) -> io::Result<()> {
-    while session.has_input_children() {
+    while session.has_pending_children() {
         match session.wait_for_input(fd, None, false) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             ready => return ready.map(|_| ()),
@@ -651,27 +651,18 @@ fn stream_line(
     input: &mut Vec<u8>,
     session: &mut Session,
 ) -> io::Result<usize> {
-    use std::io::Read;
     let start = input.len();
     let fd = reader.get_ref().as_raw_fd();
-    while session.has_input_children() {
-        let mut available = reader.buffer().len();
-        if available == 0 {
-            // A streamed script shares stdin with its commands. Consume only
-            // through this newline, servicing children before a blocking read.
-            let mut queued: libc::c_int = 0;
-            if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut queued) } == 0 && queued > 0 {
-                available = queued as usize;
-            } else {
-                wait_for_stream(session, fd)?;
-                available = 1;
-            }
+    while session.has_pending_children() {
+        if reader.buffer().is_empty() && !crate::editor::poll_readable(fd, 0) {
+            wait_for_stream(session, fd)?;
         }
-        let n = reader
-            .by_ref()
-            .take(available as u64)
-            .read_until(b'\n', input)?;
-        if n < available || input.last() == Some(&b'\n') {
+        let bytes = reader.fill_buf()?;
+        let end = memchr::memchr(b'\n', bytes);
+        let n = end.map_or(bytes.len(), |i| i + 1);
+        input.extend_from_slice(&bytes[..n]);
+        reader.consume(n);
+        if end.is_some() || n == 0 {
             return Ok(input.len() - start);
         }
     }
@@ -703,7 +694,7 @@ fn run(
             input.extend_from_slice(&remaining[..n]);
             reader.consume(n);
             Ok(n)
-        } else if matches!(extent, InputExtent::Stream) && session.has_input_children() {
+        } else if matches!(extent, InputExtent::Stream) && session.has_pending_children() {
             stream_line(&mut reader, &mut input, session)
         } else {
             reader.read_until(b'\n', &mut input)

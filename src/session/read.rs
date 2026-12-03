@@ -237,7 +237,7 @@ impl Input {
         if self.position != self.end || remaining.is_none() && self.seekable {
             return Ok(true);
         }
-        if watch && remaining.is_none() && !self.seekable {
+        if remaining.is_none() && !self.seekable {
             // Data already queued requires no signal-mask change or blocking wait.
             // Check the live byte count; other readers can share this descriptor.
             let mut queued: libc::c_int = 0;
@@ -551,10 +551,7 @@ pub(super) fn run(
                 .find(data)
                 .map_or(data.len(), |n| n + opts.delimiter.bytes().len())
         });
-    let mut watch = terminal.is_some()
-        || session.interactive
-        || session.traps.active()
-        || !input.seekable && session.has_input_children();
+    let mut watch = terminal.is_some() || session.interactive || session.traps.active();
     let status = loop {
         if let Some(limit) = opts.max_chars {
             match std::str::from_utf8(&line[validated..]) {
@@ -565,7 +562,9 @@ pub(super) fn run(
             }
         }
         let remaining = started.map(|(start, timeout)| timeout.saturating_sub(start.elapsed()));
-        if edited.is_none() && (watch || remaining.is_some()) {
+        if edited.is_none()
+            && (watch || remaining.is_some() || !input.seekable && session.has_pending_children())
+        {
             let mut dispatch = |session: &mut Session, last| {
                 // A trap can invoke a nested read, change traps or replace the fd.
                 let had_modes = terminal.take().is_some();
@@ -579,10 +578,7 @@ pub(super) fn run(
                 Ok(true) => {}
                 Ok(false) => {
                     known_prefix = 0;
-                    watch = terminal.is_some()
-                        || session.interactive
-                        || session.traps.active()
-                        || !input.seekable && session.has_input_children();
+                    watch = terminal.is_some() || session.interactive || session.traps.active();
                     continue;
                 }
                 Err(Flow::Continue(code)) if code > 128 => break code,

@@ -1172,7 +1172,7 @@ pub fn line(
         };
         let mut page_drawn = draw_page(&mut screen, session)?;
         if keys.queued.is_empty()
-            && (session.has_input_children()
+            && (session.has_pending_children()
                 || session.jobs.notify && session.jobs.awaiting_notification())
         {
             let visible = correction

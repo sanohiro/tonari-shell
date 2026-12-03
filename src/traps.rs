@@ -267,7 +267,7 @@ extern "C" fn record(sig: i32) {
 static CHILD_GENERATION: AtomicUsize = AtomicUsize::new(1);
 
 impl Session {
-    pub(crate) fn has_input_children(&self) -> bool {
+    pub(crate) fn has_pending_children(&self) -> bool {
         self.substitutions.has_pending() || self.jobs.has_children()
     }
 
@@ -277,7 +277,7 @@ impl Session {
         timeout: Option<std::time::Duration>,
         watch_traps: bool,
     ) -> io::Result<bool> {
-        let has_children = self.has_input_children();
+        let has_children = self.has_pending_children();
         let generation = if has_children {
             // Snapshot before collecting statuses. pselect rechecks this value
             // under the signal mask so a child cannot exit in the sleep window.
@@ -290,10 +290,10 @@ impl Session {
         };
         // A child watch alone must not turn the caller's nonblocking
         // descriptor into a blocking one. A read deadline requests a wait.
-        if has_children
-            && timeout.is_none()
-            && (!watch_traps || !self.interactive && !self.traps.active())
-        {
+        if timeout.is_none() && !watch_traps {
+            if !self.has_pending_children() {
+                return Ok(true);
+            }
             let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
             if flags >= 0 && flags & libc::O_NONBLOCK != 0 {
                 return Ok(true);

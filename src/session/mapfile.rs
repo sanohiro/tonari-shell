@@ -100,8 +100,8 @@ impl Read for BulkInput<'_> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         loop {
             let result = (|| {
-                if self.watch {
-                    self.session.wait_for_input(self.fd, None, true)?;
+                if self.watch || self.session.has_pending_children() {
+                    self.session.wait_for_input(self.fd, None, self.watch)?;
                 }
                 let len = unsafe { libc::read(self.fd, out.as_mut_ptr().cast(), out.len()) };
                 if len < 0 {
@@ -301,7 +301,6 @@ pub(super) fn run_parsed(
     {
         // Bulk input has no callbacks. Its case mapping stays fixed while the
         // reader reaps children and fills the array.
-        let watch = watch || here.is_none() && session.has_input_children();
         let casing = letter_case.map(|mode| (mode, session.character_locale()));
         let result = if live_dirs {
             // Only existing saved directories accept an assignment. Consume and
@@ -373,7 +372,7 @@ pub(super) fn run_parsed(
         };
     }
     let mut input = Input::new(fd);
-    let mut watch = watch || !input.seekable && session.has_input_children();
+    let mut watch = watch;
     if !live_dirs {
         if options.origin.is_none() {
             session.replace_array(name, Vec::new());
@@ -402,20 +401,18 @@ pub(super) fn run_parsed(
         let mut truncated = false;
         let mut delimiter_prefix = 0;
         loop {
-            if watch {
+            if watch || !input.seekable && session.has_pending_children() {
                 match input.wait(
                     session,
                     last,
                     command,
                     None,
-                    true,
+                    watch,
                     &mut crate::traps::dispatch,
                 ) {
                     Ok(true) => {}
                     Ok(false) => {
-                        watch = session.interactive
-                            || session.traps.active()
-                            || !input.seekable && session.has_input_children();
+                        watch = session.interactive || session.traps.active();
                         continue;
                     }
                     Err(flow) => return flow,
@@ -515,9 +512,7 @@ pub(super) fn run_parsed(
                 }
             };
             input = Input::new(fd);
-            watch = session.interactive
-                || session.traps.active()
-                || !input.seekable && session.has_input_children();
+            watch = session.interactive || session.traps.active();
         }
         if let Err(error) = session.assign_input_element(&target, index, line) {
             diagnostic!("{command}: {error}");

@@ -125,18 +125,25 @@ impl Substitutions {
             return (Some((code, pid)), false);
         }
         let mut running = false;
-        for (i, &pid) in self.pending.iter().enumerate() {
-            if !all && !selected.contains(&pid) {
-                continue;
+        let mut ready = None;
+        self.pending.retain(|&pid| {
+            let eligible = all || selected.contains(&pid);
+            if eligible && ready.is_some() {
+                return true;
             }
             if let Some(code) = status(pid, libc::WNOHANG) {
-                self.pending.swap_remove(i);
-                self.finished.insert(pid, code, true);
-                return (Some((code, pid)), false);
+                let deliver = eligible;
+                if deliver {
+                    ready = Some((code, pid));
+                }
+                self.finished.insert(pid, code, deliver);
+                false
+            } else {
+                running |= eligible;
+                true
             }
-            running = true;
-        }
-        (None, running)
+        });
+        (ready, running)
     }
 
     pub(crate) fn wait(
@@ -149,20 +156,21 @@ impl Substitutions {
             return Some(code);
         }
         let i = self.pending.iter().position(|&child| child == pid)?;
+        self.pending.swap_remove(i);
         if let Some(mask) = mask {
             loop {
                 if let Some(code) = mask.interrupt_status() {
+                    self.pending.push(pid);
                     return Some(code);
                 }
                 jobs.poll();
                 self.reap_pending();
-                if let Some(code) = self.finished.take(pid) {
+                if let Some(code) = status(pid, libc::WNOHANG) {
                     return Some(code);
                 }
                 mask.suspend();
             }
         }
-        self.pending.swap_remove(i);
         status(pid, 0)
     }
 

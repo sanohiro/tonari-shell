@@ -143,7 +143,7 @@ fn wait_for_job_notice(
     mut display: impl FnMut(&mut Session) -> io::Result<()>,
 ) -> io::Result<()> {
     let notify = session.jobs.notify && session.jobs.controlling();
-    if (!session.has_input_children() && !(notify && session.jobs.awaiting_notification()))
+    if !(session.has_pending_children() || notify && session.jobs.awaiting_notification())
         || editor::poll_readable(0, 0)
     {
         return Ok(());
@@ -155,7 +155,7 @@ fn wait_for_job_notice(
         if notify && session.jobs.has_notification() {
             display(session)?;
         }
-        if !session.has_input_children()
+        if !session.has_pending_children()
             || INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
             || traps::input_interrupted()
             || mask.input_or_child(input_timeout().as_ref())?
