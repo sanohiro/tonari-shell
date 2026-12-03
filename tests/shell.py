@@ -3166,6 +3166,21 @@ printf '%(%B)T\n' 0""")
                                     env=self.env, capture_output=True)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
 
+    def test_streamed_source_observes_bytes_at_current_offset(self):
+        (self.cwd / "main").write_text('. <(echo :)\nset -- changed\necho "${BASH_ARGV[*]}"\n')
+        for shell in self.shells_for(5):
+            result = subprocess.run([shell, "main", "top", "end"], cwd=self.cwd, env=self.env,
+                                    capture_output=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"end top\n", b""))
+        if sys.platform == "darwin":
+            (self.cwd / "consumed").write_text(":\n")
+            (self.cwd / "main").write_text('exec 7<consumed; read -r row <&7; . /dev/fd/7\n'
+                                          'set -- changed; echo "${BASH_ARGV[*]}"\n')
+            for shell in self.shells_for(5):
+                result = subprocess.run([shell, "main", "top", "end"], cwd=self.cwd,
+                                        env=self.env, capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"changed\n", b""))
+
     def test_recursive_source_debug_arguments_and_return(self):
         (self.cwd / "inner").write_text('printf "inner=%s|%s\\n" "${BASH_ARGC[*]}" "${BASH_ARGV[*]}"\n')
         (self.cwd / "outer").write_text("eval '. ./inner a b'\n. ./inner\n")

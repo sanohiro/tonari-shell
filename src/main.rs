@@ -430,7 +430,7 @@ fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 
                 session.push_source_path(&path);
                 session.function_names.push("main".into());
                 session.call_lines.push(0);
-                input::file_script(session, file, None, initial, invocation.options.check)
+                input::file_script(session, file, None, initial, invocation.options.check, None)
             }
             Err(e) => {
                 diagnostic!("{}: {}", path.display(), builtins::os_message(&e));

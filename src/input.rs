@@ -106,7 +106,18 @@ pub fn file_script(
     metadata: Option<std::fs::Metadata>,
     status: u8,
     check: bool,
+    caller_args: Option<&crate::session::Positional>,
 ) -> Flow {
+    let observe_input = |session: &Session| {
+        if session.source_depth != 0 && session.function_depth == 0 {
+            session.debug_base.get_or_init(|| {
+                caller_args
+                    .unwrap_or(&session.positional)
+                    .as_slice()
+                    .to_vec()
+            });
+        }
+    };
     let metadata = metadata.or_else(|| file.metadata().ok());
     if metadata.as_ref().is_some_and(|m| m.is_dir()) {
         return error(
@@ -140,6 +151,7 @@ pub fn file_script(
             if let Ok(source) = std::str::from_utf8(&bytes) {
                 // read_spare has already advanced the shared open file offset.
                 drop(file);
+                observe_input(session);
                 return text(session, source, status, false, check, None);
             }
         }
@@ -169,6 +181,7 @@ pub fn file_script(
         {
             return error(e, 1);
         }
+        observe_input(session);
         let flow = if check {
             Flow::Continue(0)
         } else {
@@ -220,8 +233,13 @@ pub fn file_script(
                 return error(e, 1);
             }
             // Reuse the parser's first read. Binary images need no line scan.
-            if reader.fill_buf().is_ok_and(executable_header) {
-                return error("cannot execute binary file", 126);
+            if let Ok(bytes) = reader.fill_buf() {
+                if executable_header(bytes) {
+                    return error("cannot execute binary file", 126);
+                }
+                if !bytes.is_empty() {
+                    observe_input(session);
+                }
             }
             run(
                 session,
