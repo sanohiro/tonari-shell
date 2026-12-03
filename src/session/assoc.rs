@@ -180,6 +180,7 @@ impl Variable {
 
     pub(super) fn make_associative(&mut self) -> Result<&mut Associative, &'static str> {
         if self.elements.is_none() {
+            self.revive_dynamic = false;
             self.dynamic = false;
             let mut map = Associative::default();
             if let Some(value) = self.scalar_mut().take() {

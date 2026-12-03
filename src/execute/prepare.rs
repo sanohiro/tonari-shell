@@ -714,7 +714,10 @@ pub(super) fn prepare_expanded(
                     Some(i) => exp.session.element(base, i),
                     None => exp.lookup(&key),
                 };
-                let value = if (typed_assignment || append) && exp.session.integer(base) {
+                let value = if (typed_assignment || append)
+                    && exp.session.integer(base)
+                    && (append || index.is_some() || !exp.session.live_text_setter(base))
+                {
                     let previous = append.then(|| old(&exp).unwrap_or_default());
                     exp.with_staged_bindings(&mut prefix_arrays, &mut prefix_ifs, |view| {
                         let initial = match previous {

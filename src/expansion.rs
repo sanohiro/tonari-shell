@@ -620,7 +620,7 @@ impl<'a> Expansion<'a> {
             return Err(Error::readonly(base));
         }
         let (integer, changes_case) = self.session.assignment_attributes(base);
-        if integer {
+        if integer && (element.is_some() || !self.session.live_text_setter(base)) {
             value = self.arithmetic_value(&value)?.to_string();
         }
         if let Some(element) = &element {

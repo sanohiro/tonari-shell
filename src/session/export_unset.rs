@@ -121,7 +121,9 @@ impl Session {
                     } else {
                         None
                     };
-                    let value = if self.integer(name) {
+                    let value = if self.integer(name)
+                        && (append || slot.is_some() || !self.live_text_setter(name))
+                    {
                         match self.integer_value(old.as_deref(), text, append) {
                             Ok(number) => Cow::Owned(number),
                             Err(error) => {

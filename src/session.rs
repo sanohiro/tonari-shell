@@ -179,7 +179,7 @@ impl BindingSetting {
             Self::IgnoreEof => session.set_eof_variable(value),
             Self::Posix => session.apply_posix_mode(value.is_some()),
             Self::Compatibility => session.apply_compat(value.unwrap_or("")),
-            Self::TraceFd => session.set_trace_fd(value.unwrap_or("")),
+            Self::TraceFd => session.set_trace_fd(value.unwrap_or(""), None),
         }
     }
 }
@@ -641,6 +641,8 @@ pub(crate) struct SubstitutionPath {
 
 #[derive(Clone, Default)]
 pub struct Bindings {
+    // A shadowed outer tracer retains ownership until its scope is restored.
+    trace_fd: Option<std::os::fd::RawFd>,
     time_locale: Option<Rc<str>>,
     variables: HashMap<String, Option<Variable>>,
     prefix_ifs: Option<Rc<str>>,
@@ -1754,7 +1756,7 @@ impl Session {
         }
     }
 
-    pub(crate) fn set_trace_fd(&mut self, value: &str) {
+    pub(crate) fn set_trace_fd(&mut self, value: &str, saved: Option<std::os::fd::RawFd>) {
         let next = if value.is_empty() {
             None
         } else if let Some(fd) = crate::execute::trace_descriptor(value) {
@@ -1763,8 +1765,21 @@ impl Session {
             diagnostic!("BASH_XTRACEFD: {value}: invalid value for trace file descriptor");
             return;
         };
+        self.switch_trace_fd(next, saved);
+    }
+
+    fn switch_trace_fd(
+        &mut self,
+        next: Option<std::os::fd::RawFd>,
+        saved: Option<std::os::fd::RawFd>,
+    ) {
         if self.trace_fd != next
             && let Some(previous) = std::mem::replace(&mut self.trace_fd, next)
+            && saved != Some(previous)
+            && !self
+                .locals
+                .iter()
+                .any(|scope| scope.trace_fd == Some(previous))
             && !crate::execute::fd::is_private(previous)
         {
             // Bash transfers ownership of an explicitly selected descriptor.
@@ -1859,11 +1874,15 @@ impl Session {
         if self.live_dirstack(name) || self.protected_array(name) {
             return;
         }
-        if let Some(var) = self.variables.value_mut(name, false)
-            && std::mem::take(&mut var.revive_dynamic)
-        {
-            var.dynamic = true;
+        if self.variables.get(name).is_some_and(|v| v.revive_dynamic) {
+            let var = self.variables.value_mut(name, false).unwrap();
             var.mark_assigned();
+            if name == "DIRSTACK" {
+                *var.scalar_mut() = Some(String::new());
+                return;
+            }
+            var.revive_dynamic = false;
+            var.dynamic = true;
         }
         let special = self.variables.get(name).is_none_or(|v| v.dynamic);
         if special && self.assign_special_scalar(name, &value) {
@@ -2142,6 +2161,14 @@ impl Session {
         )
     }
 
+    pub(crate) fn live_text_setter(&self, name: &str) -> bool {
+        Self::listed_dynamic_text(name)
+            && self
+                .variables
+                .get(name)
+                .is_none_or(|v| v.dynamic || v.revive_dynamic)
+    }
+
     pub fn integer(&self, name: &str) -> bool {
         self.variables
             .get(name)
@@ -2307,7 +2334,12 @@ impl Session {
                 saved.prefix_ifs = self.prefix_ifs.take();
             }
             self.apply_variable_effects(name, value);
-            if let Some(setting) = BindingSetting::named(name) {
+            if name == "BASH_XTRACEFD" {
+                if !saved.variables.contains_key(name) {
+                    saved.trace_fd = self.trace_fd;
+                }
+                self.set_trace_fd(value, saved.trace_fd);
+            } else if let Some(setting) = BindingSetting::named(name) {
                 setting.apply(self, Some(value), false);
             }
             if Self::time_locale_variable(name) && saved.time_locale.is_none() {
@@ -2507,6 +2539,13 @@ impl Session {
         }
         changed.sort_unstable();
         for name in changed {
+            if name == "BASH_XTRACEFD" {
+                let target = bindings
+                    .trace_fd
+                    .filter(|&fd| crate::execute::usable_trace_fd(fd));
+                self.switch_trace_fd(target, None);
+                continue;
+            }
             if let Some(setting) = BindingSetting::named(&name) {
                 setting.refresh(self, &name);
                 if let BindingSetting::Posix = setting

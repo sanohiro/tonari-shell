@@ -327,6 +327,7 @@ impl Elements {
 impl Variable {
     pub(super) fn make_array(&mut self) -> &mut Elements {
         if self.elements.is_none() {
+            self.revive_dynamic = false;
             self.dynamic = false;
         }
         let initial = self.scalar_mut().take();
@@ -1631,11 +1632,23 @@ impl Session {
             }
             return;
         }
-        if !self.variables.contains_key(name) {
-            let inherited = self.inherited_value(name);
-            let exported = self.is_exported(name);
-            self.variables
-                .insert(name.into(), Variable::scalar(inherited, exported));
+        match self.variables.get(name) {
+            None => {
+                let mut var = Variable::scalar(self.inherited_value(name), self.is_exported(name));
+                var.integer = super::dynamic::integer_attribute(name);
+                self.variables.insert(name.into(), var);
+            }
+            Some(var) if var.revive_dynamic => {
+                let initial = if name == "DIRSTACK" {
+                    Some(String::new())
+                } else {
+                    self.inherited_value(name)
+                };
+                let var = self.variables.value_mut(name, false).unwrap();
+                var.revive_dynamic = false;
+                *var.scalar_mut() = initial;
+            }
+            _ => {}
         }
         let var = self.variables.value_mut(name, false).unwrap();
         var.mark_declared();

@@ -1001,7 +1001,11 @@ pub(crate) fn trace_descriptor(value: &str) -> Option<RawFd> {
         .trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b')
         .parse::<RawFd>()
         .ok()?;
-    (fd >= 0 && !fd::is_private(fd) && unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0).then_some(fd)
+    usable_trace_fd(fd).then_some(fd)
+}
+
+pub(crate) fn usable_trace_fd(fd: RawFd) -> bool {
+    fd >= 0 && !fd::is_private(fd) && unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0
 }
 
 pub(crate) fn trace_word(word: &str) -> std::borrow::Cow<'_, str> {

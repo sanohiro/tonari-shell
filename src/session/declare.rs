@@ -490,6 +490,16 @@ fn assign_value(
     append: bool,
     global: bool,
 ) -> Result<(), crate::expansion::Error> {
+    if var.dynamic
+        && !append
+        && var.elements.is_none()
+        && subscript.is_none()
+        && Session::listed_dynamic_text(name)
+    {
+        session.assign_special_scalar(name, text);
+        *var.scalar_mut() = Some(text.into());
+        return Ok(());
+    }
     let assoc_key = if var.associative().is_some() {
         Some(match subscript {
             Some(expr) => session.subscript_key(expr)?,
@@ -812,8 +822,20 @@ impl Session {
                 continue;
             }
             let new_global = !fresh_local && !var.declared && !self.variables.contains_key(name);
-            if value.is_some() && std::mem::take(&mut var.revive_dynamic) {
-                var.dynamic = true;
+            if var.revive_dynamic {
+                let converts =
+                    flags.array || flags.associative || target.is_some() || array.is_some();
+                if converts && name == "DIRSTACK" && !flags.associative {
+                    var.revive_dynamic = false;
+                    var.dynamic = true;
+                    var.elements = Some(Rc::new(super::array::Elements::Dense(Vec::new())));
+                } else if converts {
+                    var.revive_dynamic = false;
+                    *var.scalar_mut() = self.inherited_value(name);
+                } else if value.is_some() {
+                    var.revive_dynamic = false;
+                    var.dynamic = true;
+                }
             }
             var.mark_declared();
             if fresh_local {
@@ -924,6 +946,9 @@ impl Session {
                         .unwrap_or_else(|| Rc::from(self.time_locale().as_ref()))
                 });
                 let scope = &mut self.locals[scope_index.unwrap()];
+                if name == "BASH_XTRACEFD" {
+                    scope.trace_fd = self.trace_fd;
+                }
                 if scope.time_locale.is_none() {
                     scope.time_locale = locale;
                 }

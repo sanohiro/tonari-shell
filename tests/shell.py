@@ -169,6 +169,28 @@ unset BASH_XTRACEFD; { : >&8; } 2>/dev/null; echo "$?" """)
         self.assertEqual((self.cwd / "first").read_bytes(), b"")
         self.assertIn(b": marker", (self.cwd / "second").read_bytes())
 
+    def test_trace_scope_keeps_outer_sink_and_releases_local_sink(self):
+        for binding in ["f(){ local BASH_XTRACEFD=9; }; f", "BASH_XTRACEFD=9 :",
+                        "f(){ :; }; BASH_XTRACEFD=9 f"]:
+            p = self.command(TONARI, "exec 8>outer 9>inner; BASH_XTRACEFD=8; " + binding +
+                             '; set -x; : outer-marker; set +x; { : >&9; } 2>/dev/null; echo "$?"')
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"1\n", b""))
+            self.assertIn(b": outer-marker", (self.cwd / "outer").read_bytes())
+            self.assertEqual((self.cwd / "inner").read_bytes(), b"")
+
+    def test_dynamic_setters_use_raw_rhs_and_array_conversion_uses_attributes(self):
+        self.compare("""declare -u BASH_ARGV0=hello; echo "$0"; BASH_ARGV0=hello; echo "$0"
+declare -i BASH_SUBSHELL=2+3; echo "$BASH_SUBSHELL"; BASH_SUBSHELL=2+3; echo "$BASH_SUBSHELL"
+BASHPID[2]=two; BASHPID[4]=three; echo "${BASHPID[2]}/${BASHPID[4]}" """,
+                     0, b"hello\nhello\n0\n0\n0/0\n", minimum=5)
+
+    def test_array_conversion_after_unsetting_inherited_local(self):
+        for convert, initial in [("BASH_ARGV0[1]=one", b"MAIN one"),
+                                 ("declare -a BASH_ARGV0; BASH_ARGV0[1]=one", b"one")]:
+            p = self.command(TONARI, "f(){ local -I BASH_ARGV0; unset BASH_ARGV0; " + convert +
+                             '; echo "${BASH_ARGV0[*]}"; BASH_ARGV0=2; echo "$0:${BASH_ARGV0[*]}"; }; f', "MAIN")
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, initial + b"\nMAIN:2 one\n", b""))
+
     def test_compat_arithmetic_associative_key_passes(self):
         script = r"""declare -A a; ptr=0; k='$ptr'; BASH_COMPAT=5.1
 (( ++a['$ptr'] )); (( ++a[$k] )); printf '%s:%s\n' "${a[0]}" "${a['$ptr']-}"
