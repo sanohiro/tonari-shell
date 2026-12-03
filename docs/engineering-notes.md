@@ -10,6 +10,10 @@ Reviewing the compact library also identified uses outside pathname expansion. C
 
 小型の標準ライブラリに替えると、パス名展開以外にも影響が及ぶ。`${#value}` は UTF-8 の先頭バイトをマシンワード単位で数える。補完では、初めて候補が見える Tab と、永続索引を作る Tab を別々に測る。16 語を数千回繰り返す定義では、読み取りと同時に昇順・降順を判定する。整列済みなら隣接する重複を除き、順序が混在する場合は異なる語だけを整列する。64 ビット環境で 16,384 件に異なる語が 16 個あれば、索引は 256 バイトで済む。macOS のマニュアルディレクトリには整列済み区間が多数あり、その長さでマージの採否を決めると速度が戻った。[独立レビューと実測](benchmarks.md#v021-compact-distribution)
 
+The persistent completion index is eligible only under default IFS. Calling the whitespace iterator directly bypasses the general prefix filter and iterator selection. The generic amd64 10,000-word sorted indexing median returned to the release value of 0.258 ms. Keep the live-IFS path for first-use completion. [Final native results](benchmarks.md#v021-compact-distribution)
+
+永続補完索引は既定の `IFS` でのみ作る。この入口から専用の区切り処理を呼ぶことで、一般の接頭辞フィルターと区切り処理の切り替えを省いた。整列済み 1 万語の索引作成は amd64 で公開版相当と同じ中央値 0.258 ms。初回表示では現在の `IFS` を参照する。[最終実測](benchmarks.md#v021-compact-distribution)
+
 Qwen 3.6 35B via OpenCode was asked first for size hypotheses, then shown symbol names and byte counts, and finally asked about the locale tables. It pointed to duplicated sort specializations. A map entry for a Rust comparator does not establish an indirect call; check the caller and generated code. Its suggestion to mark symbols `#[used]` would retain them. Variable-length offsets would change lookup cost. Direct list and text ranges removed indirection while preserving every bundled locale field. A separate build-only experiment prioritized the longest overlaps globally and saved just 928 B of text pool for additional generator complexity. [Measurements](benchmarks.md#v021-compact-distribution)
 
 OpenCode の Qwen 3.6 35B にはまず仮説を頼み、その後に実際の関数名とバイト数、最後にロケール表の構造を渡した。整列コードの重複に目を向ける用途で役立った。比較関数のシンボル名だけで間接呼び出しとは判断できず、呼び出し元と生成コードの確認が要る。提案にあった `#[used]` はシンボルを保持し、可変長オフセットは検索コストを変える。文字列とリストの開始位置・長さを直接持たせる方式は、全ロケールの内容を保ったまま参照を減らせた。別案で重なりの長い順に文字列をつなぐと、生成処理を増やして縮んだ文字列領域は 928 B だった。[計測記録](benchmarks.md#v021-compact-distribution)
