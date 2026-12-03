@@ -40,6 +40,10 @@ if [[ $SUITE == release-size ]]; then
         pty-picker)
           python3 tools/bench_history_fields.py "$bin/baseline" "$bin/$label" --runs "$runs" \
             --entries 100000 > "$out/size/$label-picker.txt" ;;
+        pty-words)
+          python3 tools/bench_completion.py "$bin/baseline" "$bin/$label" --bash "$ref" --runs "$runs" --reuse-words > "$out/size/$label-ordered.txt"
+          python3 tools/bench_completion.py "$bin/baseline" "$bin/$label" --bash "$ref" --runs "$runs" --reuse-words --shuffled > "$out/size/$label-words.txt"
+          python3 tools/ci/size-duplicate-words.py "$bin/baseline" "$bin/$label" --mode literal --shape dupes --runs "$runs" --sizes 8192 > "$out/size/$label-duplicates.txt" ;;
         pty-ignored)
           python3 tools/bench_completion.py "$bin/baseline" "$bin/$label" --bash "$ref" --runs "$runs" \
             --ignored-fallback > "$out/size/$label-ignored.txt" ;;
