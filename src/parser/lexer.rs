@@ -1,4 +1,5 @@
 use super::Incomplete;
+use super::here_doc::CompactClose;
 use super::{CaseEnd, Error, Reader, Target, ansi, here_doc};
 use crate::word::{Part, Word, WordBuilder, is_identifier, name_chars_len, valid_tilde_user};
 use std::str::Chars;
@@ -251,7 +252,7 @@ fn dollar_word(
             }
             // Arithmetic lookahead may already have advanced the cursor.
             *chars = rest[1..].chars();
-            let body = command_substitution(chars)?;
+            let body = command_substitution(chars, quoted)?;
             word.part(Part::Substitution { body, quoted });
             return Ok(());
         }
@@ -874,17 +875,40 @@ fn double_quoted(
 }
 
 fn substitution_body(nested: &str, brace: bool) -> Result<(Vec<super::Statement>, &str), Error> {
-    let (tokens, spans, after) = lex_words(nested, !brace, false, None, brace)?;
+    let (tokens, spans, after) = lex_words(
+        nested,
+        if brace {
+            CompactClose::Disabled
+        } else {
+            CompactClose::Bare
+        },
+        false,
+        None,
+        brace,
+    )?;
     let source = &nested[..nested.len() - after.len() - 1];
     let body = Reader::new(tokens, spans, source).list(&[])?;
     Ok((body, after))
 }
 
-fn command_substitution(chars: &mut Chars<'_>) -> Result<super::SubstitutionBody, Error> {
+fn command_substitution(
+    chars: &mut Chars<'_>,
+    quoted: bool,
+) -> Result<super::SubstitutionBody, Error> {
     super::check_expansion_stack()?;
     let nested = chars.as_str();
     let prior = here_doc::outer_reads();
-    let (tokens, spans, after) = lex_words(nested, true, false, None, false)?;
+    let (tokens, spans, after) = lex_words(
+        nested,
+        if quoted {
+            CompactClose::DoubleQuoted
+        } else {
+            CompactClose::Bare
+        },
+        false,
+        None,
+        false,
+    )?;
     let source = &nested[..nested.len() - after.len() - 1];
     let outer_document = prior != here_doc::outer_reads();
     let replay = outer_document
@@ -1441,11 +1465,21 @@ fn indexed_assignment_position(
 type Lexed<'a> = (Vec<Token>, Vec<(usize, usize)>, &'a str);
 
 pub(super) fn lex(source: &str, substitution: bool, final_input: bool) -> Result<Lexed<'_>, Error> {
-    lex_words(source, substitution, final_input, None, false)
+    lex_words(
+        source,
+        if substitution {
+            CompactClose::Bare
+        } else {
+            CompactClose::Disabled
+        },
+        final_input,
+        None,
+        false,
+    )
 }
 
 pub(super) fn lex_initializer(source: &str) -> Result<Lexed<'_>, Error> {
-    lex_words(source, false, true, Some(1), false)
+    lex_words(source, CompactClose::Disabled, true, Some(1), false)
 }
 
 pub(super) fn lex_joined(
@@ -1457,7 +1491,7 @@ pub(super) fn lex_joined(
     super::with_source_lines(source, || {
         scan(
             source,
-            false,
+            CompactClose::Disabled,
             final_input,
             None,
             false,
@@ -1468,7 +1502,7 @@ pub(super) fn lex_joined(
 
 fn lex_words(
     source: &str,
-    substitution: bool,
+    compact: CompactClose,
     final_input: bool,
     array_level: Option<usize>,
     brace_substitution: bool,
@@ -1476,7 +1510,7 @@ fn lex_words(
     super::with_source_lines(source, || {
         scan(
             source,
-            substitution,
+            compact,
             final_input,
             array_level,
             brace_substitution,
@@ -1893,12 +1927,13 @@ fn probe_list(tokens: &[Token], spans: &[(usize, usize)], source: &str) -> Resul
 
 fn scan(
     source: &str,
-    substitution: bool,
+    compact: CompactClose,
     final_input: bool,
     mut array_level: Option<usize>,
     brace_substitution: bool,
     mut resume_aliases: Option<(usize, crate::alias::Aliases)>,
 ) -> Result<Lexed<'_>, Error> {
+    let substitution = compact != CompactClose::Disabled;
     let _here_scan = here_doc::Scan::enter(source, final_input);
     let mut chars = source.chars();
     let mut parentheses = 0usize;
@@ -2089,7 +2124,11 @@ fn scan(
                         &mut tokens,
                         &mut pending_docs,
                         final_input,
-                        substitution && parentheses == 0,
+                        if parentheses == 0 {
+                            compact
+                        } else {
+                            CompactClose::Disabled
+                        },
                     )?;
                 }
                 Token::Newline
@@ -2243,7 +2282,11 @@ fn scan(
         &mut tokens,
         &mut pending_docs,
         final_input,
-        substitution && parentheses == 0,
+        if parentheses == 0 {
+            compact
+        } else {
+            CompactClose::Disabled
+        },
     )?;
     if substitution
         && saw_case

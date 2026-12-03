@@ -1,5 +1,22 @@
 # Startup and execution / 起動と実行性能
 
+<a id="release-contract-controls"></a>
+
+## 2026-12-03 · Public behavior controls / 公開済みの挙動の確認
+
+Apple M1, macOS 27.2.1, arm64. The previous release candidate and the corrected candidate used the same profile from native training at `a7b8f50`. GNU Bash was 5.3.20. Times are milliseconds for a fresh process including the indicated workload. One warmup preceded nine shuffled blocks.
+
+| Workload | Earlier candidate | Corrected candidate | Bash |
+|---|---:|---:|---:|
+| Unquoted positional operand, 2,000 iterations | 4.902 | 5.155 | 11.319 |
+| Quoted here-document, 512 lines | 4.194 | 3.916 | 7.000 |
+| Read group count 2,000 times | 4.571 | 4.503 | 9.695 |
+| Expand a complete date prompt 512 times | 4.542 | 4.373 | 8.621 |
+
+Run each executable with `--noprofile --norc -c`. The first workload sets `IFS=:; set -- 'a:b' 'c d'; unset v` and repeats `: ${v:-$@}`. A function that counts its arguments verifies that the corrected shell produces three fields. The here-document uses `: <<'MARK'` with 512 copies of the line `0123456789abcdefghij`. The group loop assigns `n=${#GROUPS[@]}`; the prompt loop uses `p='\D{literal %%}'; x=${p@P}`. We retained the positional change to preserve the published field boundaries. The local macOS executable changed from 2,147,808 to 2,131,296 bytes.
+
+位置引数は実際の引数境界を優先した。512行の通常のヒアドキュメント、グループ件数、閉じた日付書式も同じ実機で起動から終了まで計測した。未完の書式、本文中に閉じ括弧を含む行、グループ要素を削除した後の動作は別の回帰試験で確認した。
+
 <a id="release-alias-timing"></a>
 
 ## 2026-12-03 · Backquote alias lookup in the 0.2.1 candidate / 0.2.1 候補のエイリアス検索

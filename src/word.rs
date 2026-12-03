@@ -650,7 +650,7 @@ impl Word {
                     };
                     continue;
                 }
-                if name == "@" || array_elements_name(name).is_some_and(|(_, at, _)| at) {
+                if array_elements_name(name).is_some_and(|(_, at, _)| at) {
                     let ifs = env.session.ifs();
                     if !ifs.is_empty() && !ifs.starts_with(' ') {
                         let split_on_space = ifs.contains(' ');
@@ -659,9 +659,9 @@ impl Word {
                         else {
                             unreachable!()
                         };
-                        // A plain @ on a selected operand is expanded before
-                        // outer splitting. A slice or transformation has its
-                        // own quoting semantics, even with the same values.
+                        // A whole Bash array on a selected operand expands
+                        // before outer splitting. Positional $@ below keeps
+                        // one initial field per argument.
                         *part = if values.is_empty() || split_on_space {
                             Part::Elements {
                                 values,

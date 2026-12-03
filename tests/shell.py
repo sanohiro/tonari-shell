@@ -3151,8 +3151,14 @@ show ${v:-$@}; show ${v:-${a[@]}}; show ${v:-"$@"}; show p${v:-$@}s
 IFS=; set -- '' ''; show x${v:-$*}y; show x$*y
 set -- '' x; show ${v:-p$*}
 IFS=': '; set -- 'a:b' 'a b'; show ${v:-${@:1:2}}'''
-        self.compare(source, 0, b"0\n1<>\n1<>\n1<>\n1<a:b c d>\n1<a:b c d>\n"
-                     b"2<a:b><c d>\n1<pa:b c ds>\n1<xy>\n2<x><y>\n2<p><x>\n4<a><b><a><b>\n", minimum=5)
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                plain, affixed = ((b"3<a><b><c d>", b"3<pa><b><c ds>") if shell == TONARI else
+                                  (b"1<a:b c d>", b"1<pa:b c ds>"))
+                expected = (b"0\n1<>\n1<>\n1<>\n" + plain + b"\n1<a:b c d>\n2<a:b><c d>\n" +
+                            affixed + b"\n1<xy>\n2<x><y>\n2<p><x>\n4<a><b><a><b>\n")
+                result = self.command(shell, source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
 
     def test_positional_lists_precede_current_shell_argument_changes(self):
         source = r'''show() { printf '%s' "$#"; for x; do printf '<%s>' "$x"; done; echo; }
@@ -3228,7 +3234,7 @@ IFS=; a=('a b' z); show ${a[@]#q}
 set -- '' bb; case ' bb' in "$@") echo matched;; esac'''
         p = self.command(TONARI, source)
         self.assertEqual((p.returncode, p.stderr, p.stdout),
-                         (0, b"", b"3<one><two:one><two>\n2<one two><one two>\n2<a b><z>\nmatched\n"))
+                         (0, b"", b"3<one><two:one><two>\n4<one><two><one><two>\n2<a b><z>\nmatched\n"))
 
     def test_nested_subscript_error_preserves_parameter_assignment_flow(self):
         for declaration, expr, error in (
@@ -3596,13 +3602,29 @@ printf '%(%B)T\n' 0""")
                         self.assertEqual(result.stdout, expected)
                     self.assertEqual((result.returncode, result.stderr), (0, b""))
 
+    def test_unclosed_prompt_date_escape_remains_literal(self):
+        source = r"""p='\D{literal %% end'; printf '%s' "${p@P}" """
+        for shell in self.shells_for(5):
+            expected = br"\D{literal %% end" if shell == TONARI else b"literal % end"
+            with self.subTest(shell=shell):
+                p = self.command(shell, source)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))
+
+    def test_unset_group_indices_keep_the_materialized_snapshot(self):
+        for declaration in ("", "declare -a GROUPS; "):
+            source = declaration + """n=${#GROUPS[@]}; unset 'GROUPS[0]'; GROUPS[0]=ignored
+printf '%s %s\n' "${GROUPS[0]-unset}" "$((n - ${#GROUPS[@]}))"
+unset 'GROUPS[@]'; printf '%s %s\n' "${GROUPS[0]-unset}" "${#GROUPS[@]}"
+unset GROUPS; GROUPS=(user); echo "${GROUPS[*]}" """
+            self.compare(source, 0, b"unset 1\nunset 0\nuser\n", minimum=5)
+
     def test_clock_prefix_history_and_prompt(self):
         (self.cwd / "rows").write_text("#1704067200\nwinter\n#1719792000\nsummer\n")
         self.env["TZ"] = "CET-1CEST"
         self.compare(r"""export HISTTIMEFORMAT='%F %Z %z '
 history -r rows; history
 TZ=ABCDEFGH8 printf '%(%Z %z)T\n' 0
-p='\D{literal %% end'; printf '%s\n' "${p@P}"
+p='\D{literal %% end}'; printf '%s\n' "${p@P}"
 TZ=UTC0 printf '%(%Z)T\n' 0
 printf '%(%Z)T\n' 1719792000""",
                      0, b"    1  2024-01-01 CET +0100 winter\n    2  2024-07-01 CEST +0200 summer\n"
@@ -6943,6 +6965,20 @@ B
                 self.assertEqual((result.returncode, result.stdout), (0, b"read\n"), result.stderr)
                 self.assertEqual(result.stderr.count(b"warning:"), expected, result.stderr)
 
+    def test_heredoc_closer_prefix_is_body_data(self):
+        for delimiter, line in (("<<E", "E) middle"), ("<<'E'", 'E)"'), ("<<-E", "\tE) middle")):
+            for quote in ("", '"'):
+                body = "first\n" + line + "\nlast"
+                source = f'x={quote}$(cat {delimiter}\n{body}\nE\n){quote}\nprintf "%s" "$x"'
+                expected = body.replace("\t", "").encode()
+                path = self.cwd / "here-script"
+                path.write_text(source)
+                for argv, data in ((["-c", source], b""), ([path], b""), (["-s"], source.encode())):
+                    with self.subTest(delimiter=delimiter, line=line, quote=quote, mode=argv[0]):
+                        p = subprocess.run([TONARI, *argv], cwd=self.cwd, env=self.env,
+                                           input=data, capture_output=True, timeout=5)
+                        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))
+
     def test_heredoc_marker_spelling_and_resume(self):
         cases = [
             ("-'\tEND'", "\tEND", b"$v"),
@@ -7157,16 +7193,40 @@ echo ready
                     result = self.command(shell, source)
                     self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"42", b""))
 
-        source = ("/bin/sh -c 'sleep .05; exit 3' & fast=$!; : <(sleep .18; exit 42); slow=$!; "
-                  "trap 'wait \"$slow\"; printf T%s \"$?\"' CHLD; wait -n -p got; r=$?; "
-                  "[[ $got = \"$fast\" ]]; printf 'W%s/isfast%s' \"$r\" \"$?\"")
+        # The slow process can exit only after the fast job triggers CHLD.
+        source = """exec 3<&0
+(IFS= read -r line <&3; exit 3) & fast=$!
+: <(IFS= read -r line <release; exit 42); slow=$!
+trap 'printf "go\\n" >release; wait "$slow"; printf T%s "$?"' CHLD
+printf 'ready\\n'
+wait -n -p got; r=$?; [[ $got = "$fast" ]]; printf 'W%s/isfast%s' "$r" "$?" """
+        gate = self.cwd / "release"
+        os.mkfifo(gate)
         for shell in ((TONARI, BASH) if bash_version() >= (5, 1) else (TONARI,)):
-            result = self.command(shell, source)
-            self.assertEqual((result.returncode, result.stdout), (0, b"T42W3/isfast0"), result.stderr)
-            if shell == BASH and result.stderr:
-                self.assertRegex(result.stderr, rb"^[^\n]+warning: run_pending_traps: bad value in trap_list\[\d+\]: 0x[0-9a-f]+\n$")
-            else:
-                self.assertEqual(result.stderr, b"")
+            with self.subTest(shell=shell), os.fdopen(os.open(gate, os.O_RDWR), "rb"):
+                with subprocess.Popen([shell, "-c", source], cwd=self.cwd, env=self.env,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                    try:
+                        self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+                        self.assertEqual(child.stdout.readline(), b"ready\n")
+                        # Bash 5.2 can drop an already finished job from wait -n.
+                        # Both children are gated, so this sleep state is the outer wait.
+                        deadline = time.monotonic() + 5
+                        while time.monotonic() < deadline:
+                            state = subprocess.check_output(["ps", "-o", "state=", "-p", str(child.pid)])
+                            if state.lstrip().startswith(b"S"):
+                                break
+                        else:
+                            self.fail("shell did not enter wait -n")
+                        out, err = child.communicate(b"go\n", timeout=5)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                    self.assertEqual((child.returncode, out), (0, b"T42W3/isfast0"), err)
+                    if shell == BASH and err:
+                        self.assertRegex(err, rb"^[^\n]+warning: run_pending_traps: bad value in trap_list\[\d+\]: 0x[0-9a-f]+\n$")
+                    else:
+                        self.assertEqual(err, b"")
 
     def test_selected_process_substitution_status_lifetime(self):
         for mode in ("", "set -o posix; "):
@@ -7332,8 +7392,11 @@ kill -USR1 "$BASHPID"; echo "after:$n" """, 0,
                     self.assertEqual((p.returncode, p.stdout, p.stderr), (-signal.SIGINT, b"", b""))
             self.compare(f"""trap 'echo trap:$?' INT; v={form}; echo "after:$?:$v" """,
                          0, b"trap:130\nafter:130:p\n", minimum=5)
-        self.compare('set -o posix; v=$(kill -INT "$BASHPID"); echo "after:$?"',
-                     0, b"after:130\n", minimum=5)
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell, mode="posix"):
+                result = self.command(shell, 'set -o posix; v=$(kill -INT "$BASHPID"); echo "after:$?"')
+                expected = (-signal.SIGINT, b"") if shell == BASH and self.bash_before_53() else (0, b"after:130\n")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (*expected, b""))
 
     def test_capture_propagates_only_the_substitution_process_signal(self):
         command = "/bin/sh -c 'kill -INT $$'"
@@ -7341,11 +7404,12 @@ kill -USR1 "$BASHPID"; echo "after:$n" """, 0,
                      "echo row | " + command, "/usr/bin/true | " + command]:
             self.compare(f'x=$({body}); echo "next:$?"', 0, b"next:130\n", minimum=5)
         for sh in self.shells_for(5):
-            for script in ['x=$(printf part; kill -INT "$BASHPID")',
-                           'printf invoked "$(kill -INT "$BASHPID")"']:
+            assigned = b"part" if sh == BASH and self.bash_before_53() else b"orig"
+            for script, value in [('x=$(printf part; kill -INT "$BASHPID")', assigned),
+                                  ('printf invoked "$(kill -INT "$BASHPID")"', b"orig")]:
                 with self.subTest(shell=sh, script=script):
                     p = self.command(sh, """x=orig; trap 'echo "$?:$x"' EXIT; """ + script)
-                    self.assertEqual((p.returncode, p.stdout, p.stderr), (-signal.SIGINT, b"130:orig\n", b""))
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), (-signal.SIGINT, b"130:" + value + b"\n", b""))
 
     def test_reinstalled_chld_and_deferred_terminal_resize(self):
         p = self.command(TONARI, """h(){ echo first; trap 'echo new' CHLD; /usr/bin/true; }

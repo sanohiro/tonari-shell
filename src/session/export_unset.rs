@@ -451,6 +451,13 @@ impl Session {
                 continue;
             }
             if !functions_only && let Some((base, index)) = subscript {
+                if self.active_groups(base) && self.variables.get(base).is_none_or(|v| v.dynamic) {
+                    // The first removal turns the OS group list into a sparse
+                    // snapshot. Subsequent reads must see the removed indices.
+                    let mut var = self.declared_variable(base, false).unwrap();
+                    var.dynamic = false;
+                    self.variables.insert(base.into(), var);
+                }
                 if matches!(index, "*" | "@") && self.stored_array(base) {
                     if self.shopt.compat <= 51 {
                         self.unset_variable(base);
@@ -477,10 +484,6 @@ impl Session {
                         }
                     }
                     continue;
-                }
-                if self.active_groups(base) && !self.variables.contains_key(base) {
-                    let var = self.declared_variable(base, false).unwrap();
-                    self.variables.insert(base.into(), var);
                 }
                 let variable = self.variables.get(base);
                 if variable.is_some_and(|v| v.nameref && v.value.is_none()) {

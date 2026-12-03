@@ -9,7 +9,7 @@ pub struct HereDocHint {
     quoted: bool,
     strip_tabs: bool,
     continued: bool,
-    substitution: bool,
+    compact: CompactClose,
 }
 
 fn continues(line: &str) -> bool {
@@ -29,7 +29,7 @@ impl HereDocHint {
         let line = physical.strip_suffix('\n').unwrap_or(physical);
         let previous = self.continued;
         self.continued = !self.quoted && physical.ends_with('\n') && continues(line);
-        if self.continued && (!self.substitution || !line.contains(')')) {
+        if self.continued && (self.compact == CompactClose::Disabled || !line.contains(')')) {
             return false;
         }
         if !previous && line == self.delimiter {
@@ -41,10 +41,10 @@ impl HereDocHint {
             line
         };
         if previous {
-            self.delimiter.ends_with(line) || self.substitution && line.contains(')')
+            self.delimiter.ends_with(line)
+                || self.compact != CompactClose::Disabled && line.contains(')')
         } else {
-            self.delimiter == line
-                || self.substitution && compact_closer(line, &self.delimiter).is_some()
+            self.delimiter == line || self.compact.suffix(line, &self.delimiter) == Some(")")
         }
     }
 }
@@ -122,7 +122,7 @@ impl DraftHereDoc {
 
     pub(crate) fn skip_body(&self, source: &str) -> Option<usize> {
         let mut chars = source.chars();
-        body(&mut chars, &self.0, false, false).ok()?;
+        body(&mut chars, &self.0, false, CompactClose::Disabled).ok()?;
         Some(source.len() - chars.as_str().len())
     }
 }
@@ -210,9 +210,21 @@ fn marker_spelling(source: &str, remove: bool) -> Result<String, Error> {
     Ok(marker)
 }
 
-fn compact_closer<'a>(line: &'a str, delimiter: &str) -> Option<&'a str> {
-    line.strip_prefix(delimiter)
-        .filter(|tail| tail.starts_with(')'))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CompactClose {
+    Disabled,
+    Bare,
+    DoubleQuoted,
+}
+
+impl CompactClose {
+    fn suffix<'a>(self, line: &'a str, delimiter: &str) -> Option<&'a str> {
+        let tail = line.strip_prefix(delimiter)?;
+        match (self, tail) {
+            (Self::Bare | Self::DoubleQuoted, ")") | (Self::DoubleQuoted, ")\"") => Some(tail),
+            _ => None,
+        }
+    }
 }
 
 // A here-document delimiter undergoes quote removal, but no expansion. Nested
@@ -524,7 +536,7 @@ pub(super) fn after_closer(
         tokens,
         pending,
         final_input,
-        false,
+        CompactClose::Disabled,
     )?;
     let consumed = start.len() - cursor.as_str().len();
     if consumed > 0 {
@@ -573,7 +585,7 @@ fn body(
     chars: &mut Chars<'_>,
     doc: &Pending,
     final_input: bool,
-    substitution: bool,
+    compact: CompactClose,
 ) -> Result<String, Error> {
     let mut body = String::new();
     if doc.quoted && !doc.strip_tabs {
@@ -583,9 +595,7 @@ fn body(
         let mut bytes = 0;
         for line in source.split_inclusive('\n') {
             let text = line.strip_suffix('\n').unwrap_or(line);
-            if text == doc.delimiter
-                || substitution && compact_closer(text, &doc.delimiter).is_some()
-            {
+            if text == doc.delimiter || compact.suffix(text, &doc.delimiter).is_some() {
                 break;
             }
             bytes += line.len();
@@ -600,7 +610,8 @@ fn body(
     }
     let mut continued = String::new();
     let mut was_continued = false;
-    loop {
+    let mut quoted_fallback = None;
+    let closer = loop {
         let remaining = chars.as_str();
         if remaining.is_empty() {
             if !final_input {
@@ -609,8 +620,12 @@ fn body(
                     quoted: doc.quoted,
                     strip_tabs: doc.strip_tabs,
                     continued: was_continued,
-                    substitution,
+                    compact,
                 }));
+            }
+            if let Some((length, cursor)) = quoted_fallback {
+                body.truncate(length);
+                break Some(cursor);
             }
             warn(
                 doc.origin,
@@ -623,7 +638,7 @@ fn body(
                 body.push_str(&continued);
                 body.push('\n');
             }
-            break;
+            break None;
         }
         let (physical, rest) = remaining.split_once('\n').unwrap_or((remaining, ""));
         *chars = rest.chars();
@@ -642,29 +657,24 @@ fn body(
             fragment
         };
         if !continuation && line == doc.delimiter {
-            break;
+            break None;
         }
         let line = if doc.strip_tabs {
             line.trim_start_matches('\t')
         } else {
             line
         };
-        // Accept a delimiter immediately followed by the substitution closer.
-        // The physical cursor still points into the original source. A body
-        // containing the delimiter prefix plus ordinary text remains data.
-        if substitution
-            && let Some(closer) = compact_closer(line, &doc.delimiter)
+        if !continuation
+            && let Some(closer) = compact.suffix(line, &doc.delimiter)
             && closer.len() <= fragment.len()
         {
-            *chars = remaining[fragment.len() - closer.len()..].chars();
-            warn(
-                doc.origin,
-                format_args!(
-                    "here-document ended at command substitution (wanted '{}')",
-                    doc.delimiter
-                ),
-            );
-            break;
+            let cursor = &remaining[fragment.len() - closer.len()..];
+            if closer == ")" {
+                break Some(cursor);
+            }
+            // A later complete delimiter makes this quoted suffix body data.
+            // Preserve the cursor so an EOF fallback can replay the outer quote.
+            quoted_fallback.get_or_insert((body.len(), cursor));
         }
         if continuation {
             if !joined {
@@ -673,13 +683,23 @@ fn body(
             continue;
         }
         if line == doc.delimiter {
-            break;
+            break None;
         }
         body.push_str(line);
         if doc.quoted || remaining.len() != physical.len() || !continues(physical) {
             body.push('\n');
         }
         continued.clear();
+    };
+    if let Some(cursor) = closer {
+        *chars = cursor.chars();
+        warn(
+            doc.origin,
+            format_args!(
+                "here-document ended at command substitution (wanted '{}')",
+                doc.delimiter
+            ),
+        );
     }
     Ok(body)
 }
@@ -690,7 +710,7 @@ pub(super) fn collect(
     tokens: &mut [Token],
     pending: &mut Vec<Pending>,
     final_input: bool,
-    substitution: bool,
+    compact: CompactClose,
 ) -> Result<(), Error> {
     if pending.is_empty() {
         return Ok(());
@@ -700,7 +720,16 @@ pub(super) fn collect(
     for (i, doc) in pending.drain(..).enumerate() {
         skip(chars);
         let start = source_len - chars.as_str().len();
-        let text = body(chars, &doc, final_input, substitution && i + 1 == count)?;
+        let text = body(
+            chars,
+            &doc,
+            final_input,
+            if i + 1 == count {
+                compact
+            } else {
+                CompactClose::Disabled
+            },
+        )?;
         tokens[doc.index] = Token::HereBody(text, (start, source_len - chars.as_str().len()));
     }
     skip(chars);

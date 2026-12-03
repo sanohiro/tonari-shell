@@ -1,5 +1,17 @@
 # Engineering notes / 開発知見
 
+## 2026-12-03 · Testing published guarantees before release / 公開済みの仕様をリリース前に検証する
+
+The older source review checks independent Tonari guarantees as well as direct GNU comparisons. It exposed three expectations that an audit against Bash alone had overwritten. Unquoted positional parameters in a default operand keep their initial fields. A complete here-document delimiter takes precedence over text that looks like a closing parenthesis and quote. An incomplete prompt date escape remains literal. The same run exposed element removal from the live group list being lost when subsequent lookups fetched the OS list again. Run `python3 tests/compat/source_review.py /path/to/bash /path/to/tonari --runs 0` and the group, prompt and here-document tests in `tests/shell.py`. The wait test gates the slow child on the fast child's CHLD trap so their order cannot invert under CI load. [Measured release controls](benchmarks.md#release-contract-controls)
+
+GNU Bash との一致を確かめる試験だけでは、Tonari が公開済みの仕様を失うことがある。以前のソースレビューを通して、位置引数の分割、ヒアドキュメント終端、未完の日付書式を再確認した。グループ配列は最初の削除時に内容を保存し、以後の添字・件数・列挙に同じ値を使う。待機試験は短いスリープで順序を推測せず、先に終了した子の CHLD トラップから後続の子を解放する。[実測](benchmarks.md#release-contract-controls)
+
+## 2026-12-03 · Reference versions for interrupted command substitutions / コマンド置換の割り込みと参照版
+
+On Debian 12 (Bash 5.2.15) and Ubuntu 24.04 (5.2.21), a POSIX-mode substitution interrupted by its own SIGINT also terminates the caller. In ordinary mode an EXIT trap can see a partial assignment. Bash 5.3.20 and Tonari continue in the POSIX case and preserve the previous assignment in the ordinary case. Check the parent termination signal, stdout and stderr in `test_command_substitution_distinguishes_sigint_from_exit_130` and `test_capture_propagates_only_the_substitution_process_signal`. [Compatibility witnesses](compatibility.md#signal-lifetimes)
+
+Debian 12 の Bash 5.2.15 と Ubuntu 24.04 の 5.2.21 では、POSIX モードのコマンド置換が自身への SIGINT で終了すると親も終了し、通常モードでは EXIT トラップから代入の途中結果が見える。Tonari は Bash 5.3.20 と同じく、前者では後続コマンドへ進み、後者では元の変数値を保つ。上記の2試験で親の終了理由、標準出力、標準エラーを照合できる。[互換表](compatibility.md#signal-lifetimes)
+
 ## 2026-12-03 · Backquotes with large alias tables / 多数のエイリアスとバッククォート
 
 A backquote can expand an alias that adds a new shell input line. Determining whether that route is possible used to scan all alias values at each execution. A table now counts replacements containing newlines as definitions are inserted, overwritten or removed. Masked tables and merged POSIX subscript contexts use the same insert/remove operations. Verify the live definitions through `test_backquote_alias_mutations_at_execution`, which changes an alias through `BASH_ALIASES`, clears it in a subshell and calls the same function repeatedly. [Release timings](benchmarks.md#release-alias-timing)
