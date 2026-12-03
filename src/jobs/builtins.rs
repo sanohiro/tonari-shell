@@ -1,81 +1,89 @@
 use super::*;
 
-fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
-    let number = |s: &str| {
-        if posix && s.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("SIG")) {
-            None
-        } else {
-            crate::traps::number(s)
-        }
-    };
-    if args.first().is_some_and(|s| s == "-l" || s == "-L") {
-        let mut out = crate::builtins::stdout_for("kill");
-        let mut status = 0;
-        if args.len() == 1 || args.get(1).is_some_and(|a| a == "-1") {
-            if posix {
-                static NAMES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-                    let mut text = String::new();
-                    for (name, _) in crate::traps::signals().filter(|s| s.1 > 0) {
-                        if !text.is_empty() {
-                            text.push(' ');
-                        }
-                        text.push_str(name);
+fn list_kill_signals(args: &[String], posix: bool) -> u8 {
+    let mut out = crate::builtins::stdout_for("kill");
+    let mut status = 0;
+    if args.is_empty() {
+        if posix {
+            static NAMES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+                let mut text = String::new();
+                for (name, _) in crate::traps::signals().filter(|s| s.1 > 0) {
+                    if !text.is_empty() {
+                        text.push(' ');
                     }
-                    text.push('\n');
-                    text
-                });
-                return u8::from(out.write_all(NAMES.as_bytes()).is_err());
-            }
-            return u8::from(crate::traps::print_signal_table(&mut out).is_err());
-        } else {
-            for arg in &args[1..] {
-                let result = if let Some(n) = crate::builtins::integer_operand(arg) {
-                    // A shell wait status encodes the signal once as 128 + signal.
-                    let number = if n > 128 { n - 128 } else { n };
-                    crate::traps::signals()
-                        .find(|s| i64::from(s.1) == number)
-                        .map(|(name, _)| writeln!(out, "{name}"))
-                } else {
-                    crate::traps::listed_number(arg).map(|n| writeln!(out, "{n}"))
-                };
-                let Some(result) = result else {
-                    // stderr is unbuffered. Submit the whole diagnostic in one write.
-                    let message = format!("tonari: kill: {arg}: invalid signal specification\n");
-                    let _ = io::stderr().write_all(message.as_bytes());
-                    status = 1;
-                    continue;
-                };
-                if result.is_err() {
-                    return 1;
+                    text.push_str(name);
                 }
-            }
+                text.push('\n');
+                text
+            });
+            return u8::from(out.write_all(NAMES.as_bytes()).is_err());
         }
-        return status;
+        return u8::from(crate::traps::print_signal_table(&mut out).is_err());
     }
-    let choice = match args.first().map(String::as_str) {
-        Some(flag @ ("-s" | "-n")) => {
-            let Some(signal) = args.get(1) else {
-                diagnostic!("kill: {flag}: option requires an argument");
-                return 1;
-            };
-            args = &args[2..];
-            Some(signal.as_str())
+    for arg in args {
+        let result = if let Some(n) = crate::builtins::integer_operand(arg) {
+            // A shell wait status encodes the signal once as 128 + signal.
+            let number = if n > 128 { n - 128 } else { n };
+            crate::traps::signals()
+                .find(|s| i64::from(s.1) == number)
+                .map(|(name, _)| writeln!(out, "{name}"))
+        } else {
+            crate::traps::listed_number(arg, posix).map(|n| writeln!(out, "{n}"))
+        };
+        let Some(result) = result else {
+            // stderr is unbuffered. Submit the whole diagnostic in one write.
+            let message = format!("tonari: kill: {arg}: invalid signal specification\n");
+            let _ = io::stderr().write_all(message.as_bytes());
+            status = 1;
+            continue;
+        };
+        if result.is_err() {
+            return 1;
         }
-        Some(flag)
-            if matches!(flag.as_bytes(), [b'-', b'n', ch, ..] if ch.is_ascii_digit())
-                || matches!(flag.as_bytes(), [b'-', b's', ch, ..] if ch.is_ascii_alphabetic()) =>
-        {
-            args = &args[1..];
-            Some(&flag[2..])
+    }
+    status
+}
+
+fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
+    let mut choice = None;
+    let mut listing = false;
+    while let Some((flag, rest)) = args.split_first() {
+        match flag.as_str() {
+            "-l" | "-L" => listing = true,
+            "--" => {
+                args = rest;
+                break;
+            }
+            "-?" => {
+                diagnostic!("kill: expected signal and PID or job");
+                return 2;
+            }
+            "-s" | "-n" => {
+                let Some((signal, rest)) = rest.split_first() else {
+                    diagnostic!("kill: {flag}: option requires an argument");
+                    return 1;
+                };
+                choice = Some(signal.as_str());
+                args = rest;
+                continue;
+            }
+            s if matches!(s.as_bytes(), [b'-', b'n', ch, ..] if ch.is_ascii_digit())
+                || matches!(s.as_bytes(), [b'-', b's', ch, ..] if ch.is_ascii_alphabetic()) =>
+            {
+                choice = Some(&s[2..]);
+            }
+            s if choice.is_none() && s.starts_with('-') => choice = Some(&s[1..]),
+            _ => break,
         }
-        Some(flag) if flag.starts_with('-') && flag != "--" => {
-            args = &args[1..];
-            Some(&flag[1..])
-        }
-        _ => None,
-    };
+        args = rest;
+    }
+    if listing {
+        return list_kill_signals(args, posix);
+    }
     let sig = if let Some(name) = choice {
-        let Some(sig) = number(name) else {
+        let Some(sig) = crate::traps::number(name)
+            .filter(|_| !posix || !name.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("SIG")))
+        else {
             diagnostic!("kill: {name}: invalid signal specification");
             return 1;
         };
@@ -83,14 +91,12 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
     } else {
         libc::SIGTERM
     };
-    if args.first().is_some_and(|s| s == "--") {
-        args = &args[1..];
-    }
     if args.is_empty() {
         diagnostic!("kill: expected PID or job");
         return 2;
     }
-    let mut status = 0;
+    let mut succeeded = false;
+    let mut failed = false;
     for spec in args {
         let send = |pid| unsafe { libc::kill(pid, sig) == 0 };
         if spec.starts_with('%') {
@@ -98,7 +104,7 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
             let Some(job) = list_position(jobs, spec, markers).and_then(|i| jobs.all_jobs().nth(i))
             else {
                 report_missing("kill", spec, &[&jobs.inherited, &jobs.table]);
-                status = 1;
+                failed = true;
                 continue;
             };
             let terminate = matches!(sig, libc::SIGTERM | libc::SIGHUP);
@@ -108,8 +114,10 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
                         "kill: ({group}) - {}",
                         crate::builtins::os_message(&io::Error::from_raw_os_error(libc::ESRCH))
                     );
-                    status = 1;
+                } else {
+                    diagnostic!("kill: {spec}: job has completed");
                 }
+                failed = true;
                 continue;
             }
             let mut sent = false;
@@ -131,24 +139,28 @@ fn kill(jobs: &Jobs, mut args: &[String], posix: bool) -> u8 {
                     }
                 }
             }
-            if !sent {
+            if sent {
+                succeeded = true;
+            } else {
                 diagnostic!("kill: {spec}: could not signal target");
-                status = 1;
+                failed = true;
             }
         } else if let Some(pid) = crate::builtins::integer_in_range::<pid_t>(spec) {
-            if !send(pid) {
+            if send(pid) {
+                succeeded = true;
+            } else {
                 diagnostic!(
                     "kill: ({pid}) - {}",
                     crate::builtins::os_message(&io::Error::last_os_error())
                 );
-                status = 1;
+                failed = true;
             }
         } else {
             diagnostic!("kill: `{spec}': not a pid or valid job spec");
-            status = 1;
+            failed = true;
         }
     }
-    status
+    u8::from(!succeeded || (posix && failed))
 }
 
 #[derive(Default)]

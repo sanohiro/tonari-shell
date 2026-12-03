@@ -889,59 +889,57 @@ pub(super) fn capture_external(
 
 #[cfg(test)]
 pub(super) fn wait(pid: libc::pid_t) -> io::Result<u8> {
-    wait_child(pid, |_| {})
-}
-
-fn wait_child(pid: libc::pid_t, signaled: impl FnOnce(i32)) -> io::Result<u8> {
-    loop {
-        if let Some(event) = crate::traps::child_event(pid, 0)?
-            && let Some(code) = event.exit_status()
-        {
-            if let crate::traps::ChildEvent::Signaled(signal) = event {
-                signaled(signal);
-            }
-            return Ok(code);
-        }
-    }
+    wait_with_session(pid, &mut Session::default(), false).map(|(status, _)| status)
 }
 
 pub(crate) fn wait_foreground(pid: libc::pid_t, session: &mut Session) -> io::Result<u8> {
-    wait_with_session(pid, session, true)
+    let (code, signal) = wait_with_session(pid, session, true)?;
+    // Without job control the terminal signals the shell and child together.
+    // Consume the shell's copy even when the child handles the interrupt.
+    if session.interactive && !session.jobs.controlling() && crate::interrupted() {
+        session.jobs.foreground_interrupted |= signal == Some(libc::SIGINT);
+    }
+    if let Some(sig) = signal {
+        crate::traps::ForegroundInterrupt::child_signaled(sig);
+        let command = session.current_command.as_ref().map_or("", |c| c.text());
+        session.jobs.report_signal(sig, command);
+    }
+    Ok(code)
 }
 
 pub(super) fn wait_with_session(
     pid: libc::pid_t,
     session: &mut Session,
     foreground: bool,
-) -> io::Result<u8> {
-    let report = |session: &Session, signal| {
-        if !foreground {
-            return;
-        }
-        crate::traps::ForegroundInterrupt::child_signaled(signal);
-        let command = session.current_command.as_ref().map_or("", |c| c.text());
-        session.jobs.report_signal(signal, command);
+) -> io::Result<(u8, Option<i32>)> {
+    let watch = foreground && session.traps.watches_termination() || session.has_pending_children();
+    let mask = if watch {
+        Some(crate::traps::WaitMask::watch_children(&session.traps)?)
+    } else {
+        None
     };
-    if foreground && session.traps.watches_termination() || session.has_pending_children() {
-        let mask = crate::traps::WaitMask::watch_children(&session.traps)?;
-        loop {
+    let flags = if watch { libc::WNOHANG } else { 0 };
+    loop {
+        if watch {
             session.jobs.poll();
             session.substitutions.reap_pending();
             if foreground && let Some(signal) = crate::traps::terminating_signal() {
-                return Ok(crate::traps::signal_status(signal));
+                return Ok((crate::traps::signal_status(signal), None));
             }
-            if let Some(event) = crate::traps::child_event(pid, libc::WNOHANG)?
-                && let Some(code) = event.exit_status()
-            {
-                if let crate::traps::ChildEvent::Signaled(signal) = event {
-                    report(session, signal);
+        }
+        match crate::traps::child_event(pid, flags)? {
+            Some(crate::traps::ChildEvent::Signaled(sig)) => {
+                return Ok((crate::traps::signal_status(sig), Some(sig)));
+            }
+            Some(crate::traps::ChildEvent::Exited(code)) => return Ok((code, None)),
+            None => {
+                if let Some(mask) = &mask {
+                    mask.suspend();
                 }
-                return Ok(code);
             }
-            mask.suspend();
+            _ => {}
         }
     }
-    wait_child(pid, |signal| report(session, signal))
 }
 
 pub(crate) fn parameter(session: &Session, last_status: u8, name: &str) -> Option<String> {
@@ -1774,7 +1772,9 @@ pub fn run_pipeline(
             {
                 wait_foreground(pid, session)
             }
-            Stage::Child(pid) | Stage::GroupedChild(pid) => wait_with_session(pid, session, false),
+            Stage::Child(pid) | Stage::GroupedChild(pid) => {
+                wait_with_session(pid, session, false).map(|(code, _)| code)
+            }
             Stage::Status(code) => Ok(code),
         };
         session.pipe_status.push(*result.as_ref().unwrap_or(&1));

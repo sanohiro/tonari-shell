@@ -482,7 +482,10 @@ const DEBUG: i32 = i32::MAX - 2;
 const ERR: i32 = i32::MAX - 1;
 const RETURN: i32 = i32::MAX;
 pub(crate) const PSEUDO_SIGNALS: [&str; 3] = ["DEBUG", "ERR", "RETURN"];
-pub(crate) fn listed_number(name: &str) -> Option<i32> {
+pub(crate) fn listed_number(name: &str, posix: bool) -> Option<i32> {
+    if posix && name.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("SIG")) {
+        return None;
+    }
     let signal = trap_number(name)?;
     Some(exposed_number(signal))
 }
@@ -891,6 +894,9 @@ impl Traps {
                 libc::SIGUSR1,
                 libc::SIGUSR2,
                 libc::SIGALRM,
+                libc::SIGVTALRM,
+                libc::SIGXCPU,
+                libc::SIGXFSZ,
                 libc::SIGPIPE,
             ] {
                 let entry = self.entries.get(sig);
@@ -1445,19 +1451,23 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
                 1
             };
             // Reserve the rest of this pending batch for the outer dispatcher.
-            // A different signal arriving during the action may still nest.
+            // A newly delivered signal can interrupt an action at its next
+            // command boundary, even when it has the same number. CHLD
+            // callbacks instead drain the statuses already reaped as a batch.
             let previous_running = session.traps.running;
-            session.traps.running |= pending;
+            session.traps.running |= if sig == libc::SIGCHLD {
+                pending
+            } else {
+                pending & !bit
+            };
             let previous = session.pipe_status.clone();
             let previous_line = session.signal_line.replace(1);
             let mut flow = Flow::Continue(status);
             for _ in 0..count {
-                flow = with_trapsig(session, sig, status, |session| {
-                    crate::input::trap_text(session, &command, status)
+                let Flow::Continue(last) = flow else { break };
+                flow = with_trapsig(session, sig, last, |session| {
+                    crate::input::trap_text(session, &command, last)
                 });
-                if !matches!(flow, Flow::Continue(_)) || count > 1 && !session.traps.catches(sig) {
-                    break;
-                }
             }
             session.signal_line = previous_line;
             session.pipe_status = previous;
@@ -1497,7 +1507,7 @@ pub(crate) fn exit_action(session: &mut Session, code: u8) -> u8 {
     let outcome = with_trapsig(session, 0, code, |session| {
         crate::eval_text(session, &exit.command, code)
     });
-    if terminating != 0 && !matches!(outcome, Flow::Exit(_)) {
+    if terminating != 0 {
         let _ = TERMINATING.compare_exchange(0, terminating, Relaxed, Relaxed);
     }
     session.traps.handling_exit = false;

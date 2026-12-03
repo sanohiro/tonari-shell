@@ -865,7 +865,10 @@ impl Jobs {
         // shell does not receive the keystroke itself. Use waitpid's signal
         // information so an explicit exit status of 130 remains an ordinary exit.
         if self.tty.is_some()
-            && job.children.iter().find_map(|child| child.signal) == Some(libc::SIGINT)
+            && job
+                .children
+                .iter()
+                .any(|child| child.signal == Some(libc::SIGINT))
         {
             self.foreground_interrupted = true;
             if !self.quiet

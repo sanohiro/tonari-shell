@@ -721,6 +721,16 @@ impl<'a> Expansion<'a> {
             self.session.restore(bindings);
         }
         let (value, status) = result?;
+        if self.session.interactive && crate::interrupted() {
+            // A standalone assignment retains the bytes already captured.
+            // An interrupted command word must never be passed to its utility.
+            if !self.persistent {
+                return Err(Error::control(crate::Flow::Unwind(
+                    crate::traps::signal_status(libc::SIGINT),
+                )));
+            }
+            self.session.jobs.foreground_interrupted = true;
+        }
         self.captured.set(Some(status));
         Ok(value)
     }

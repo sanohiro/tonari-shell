@@ -325,8 +325,13 @@ pub(super) fn read_output(
         read.read_to_end(&mut output).map(|_| ())
     };
     drop(read);
-    let code = crate::execute::wait_with_session(pid, session, false)
+    let (code, signal) = crate::execute::wait_with_session(pid, session, false)
         .map_err(|_| "cannot wait for command substitution")?;
+    if signal == Some(libc::SIGINT) && !session.posix {
+        // A substitution killed by SIGINT interrupts its caller too. An
+        // ordinary exit 130 has the same numeric status but leaves it running.
+        unsafe { libc::raise(libc::SIGINT) };
+    }
     result.map_err(|_| "cannot read command substitution")?;
     captured_output(output, code)
 }
