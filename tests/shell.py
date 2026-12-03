@@ -85,6 +85,11 @@ done""", 0, b"<a b><a b>:5\n<5><5>:3\n<3><3>:3\n<><>:2\n<again><again>:7\noverri
             self.assertEqual((run.returncode, run.stdout), (0, b"1:prefix\n"))
             self.assertIn(b"field too large", run.stderr)
 
+    def test_loop_self_assignment_exports_the_existing_value(self):
+        self.compare(r"""x=ordinary; printf -v long '%32768s' x; set -a
+for i in 1 2 3 4; do x=$x; long=$long; done
+/bin/sh -c 'echo "$x:${#long}"' """, 0, b"ordinary:32768\n")
+
     def test_loop_scalar_copy_attributes_and_positional_changes(self):
         self.compare(r"""set -- 'one two' ''
 src=warm; dst=x; declare -n ref=src

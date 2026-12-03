@@ -72,12 +72,21 @@ enum LetterCase {
 }
 
 impl LetterCase {
+    // Upper/lowercasing ASCII may need the Turkic mapping for i/I.
+    fn ascii_without_locale(self, bytes: &[u8]) -> bool {
+        match self {
+            Self::Upper => !bytes.contains(&b'i'),
+            Self::Lower => !bytes.contains(&b'I'),
+            Self::Capitalize => false,
+        }
+    }
+
     fn convert(self, mut text: String, locale: impl FnOnce() -> CharacterLocale) -> String {
         if self == LetterCase::Capitalize {
             return crate::pattern::capitalize(text, locale());
         }
         let upper = self == LetterCase::Upper;
-        if text.is_ascii() && !text.as_bytes().contains(&if upper { b'i' } else { b'I' }) {
+        if text.is_ascii() && self.ascii_without_locale(text.as_bytes()) {
             if upper {
                 text.make_ascii_uppercase();
             } else {
@@ -1851,7 +1860,14 @@ impl Session {
                     !var.nameref && var.assign_existing(Cow::Borrowed(value), false, self.allexport)
                 });
         }
-        if dst == src || !is_identifier(src) || !Self::plain_prefix_operand(src) {
+        if dst == src {
+            // An empty append marks the ordinary scalar assigned and honors
+            // allexport while preserving its bytes and cached character count.
+            return Self::plain_prefix_operand(src)
+                && self.can_append_scalar(dst)
+                && self.append_plain_scalar(dst, "");
+        }
+        if !is_identifier(src) || !Self::plain_prefix_operand(src) {
             return false;
         }
         let [Some(dst), Some(src)] = self.variables.entries.get_disjoint_mut([dst, src]) else {

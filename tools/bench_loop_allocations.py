@@ -38,6 +38,8 @@ def workloads(directory):
     yield "copy", 'src=ordinary; dst=X; for ((i=0;i<12000;i++)); do dst=$src; done; echo "$dst"', "ordinary\n"
     yield "copy-large", ('printf -v src "%2048s" x; dst=X; for ((i=0;i<4000;i++)); do dst=$src; '
                          'done; echo "${#dst}"'), "2048\n"
+    yield "copy-self", ('printf -v src "%32768s" x; for ((i=0;i<6000;i++)); do src=$src; '
+                        'done; echo "${#src}"'), "32768\n"
     yield "copy-changing", ('set -- short "two words" z; dst=X; for ((i=0;i<3000;i++)); do '
                             'for src; do dst=$src; done; done; echo "$dst"'), "z\n"
     yield "copy-positional", ('set -- "two words"; dst=X; for ((i=0;i<12000;i++)); do '

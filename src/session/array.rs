@@ -132,11 +132,7 @@ impl Records {
             if locale == CharacterLocale::Ascii
                 || value.is_ascii()
                     && (locale != CharacterLocale::Turkic
-                        || match mode {
-                            LetterCase::Upper => !value.as_bytes().contains(&b'i'),
-                            LetterCase::Lower => !value.as_bytes().contains(&b'I'),
-                            LetterCase::Capitalize => false,
-                        })
+                        || mode.ascii_without_locale(value.as_bytes()))
             {
                 let start = self.text.len();
                 self.text.push_str(value);
