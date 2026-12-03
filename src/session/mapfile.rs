@@ -296,11 +296,12 @@ pub(super) fn run_parsed(
     }
     let integer = session.integer(name);
     let letter_case = session.variables.get(name).and_then(|v| v.letter_case);
-    let mut watch = session.interactive || session.traps.active() || session.has_input_children();
+    let watch = session.interactive || session.traps.active();
     if options.limit == 0 && options.callback.is_none() && !integer && !session.traps.read_handler()
     {
         // Bulk input has no callbacks. Its case mapping stays fixed while the
         // reader reaps children and fills the array.
+        let watch = watch || here.is_none() && session.has_input_children();
         let casing = letter_case.map(|mode| (mode, session.character_locale()));
         let result = if live_dirs {
             // Only existing saved directories accept an assignment. Consume and
@@ -372,6 +373,7 @@ pub(super) fn run_parsed(
         };
     }
     let mut input = Input::new(fd);
+    let mut watch = watch || !input.seekable && session.has_input_children();
     if !live_dirs {
         if options.origin.is_none() {
             session.replace_array(name, Vec::new());
@@ -413,7 +415,7 @@ pub(super) fn run_parsed(
                     Ok(false) => {
                         watch = session.interactive
                             || session.traps.active()
-                            || session.has_input_children();
+                            || !input.seekable && session.has_input_children();
                         continue;
                     }
                     Err(flow) => return flow,
@@ -513,7 +515,9 @@ pub(super) fn run_parsed(
                 }
             };
             input = Input::new(fd);
-            watch = session.interactive || session.traps.active() || session.has_input_children();
+            watch = session.interactive
+                || session.traps.active()
+                || !input.seekable && session.has_input_children();
         }
         if let Err(error) = session.assign_input_element(&target, index, line) {
             diagnostic!("{command}: {error}");

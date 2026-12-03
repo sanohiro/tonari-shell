@@ -514,6 +514,8 @@ pub struct Jobs {
     pub(crate) running_prompt_hook: bool,
     exit_warning: Option<usize>,
     last_poll: Option<usize>,
+    // Job IDs are ordered even when wait or disown removes older entries.
+    first_unreaped: Option<u32>,
     pub(crate) foreground_interrupted: bool,
     pub(crate) quiet: bool,
     tty: Option<Terminal>,
@@ -707,6 +709,7 @@ impl Jobs {
         self.foreground_interrupted = false;
         self.inherited_monitor = self.monitor;
         self.table.clear();
+        self.first_unreaped = None;
         self.detached.clear();
         self.finished.clear();
     }
@@ -747,6 +750,7 @@ impl Jobs {
         // A later segment's setup can fail after earlier processes have begun.
         // Keep reaping those children without waiting for a stopped process.
         self.detached.extend(pids);
+        self.last_poll = None;
     }
     pub fn restore(&self) {
         if let Some(t) = self.terminal() {
@@ -926,6 +930,7 @@ impl Jobs {
         // New IDs follow both tables. Waiting and disowning preserve their order.
         let id = self.all_jobs().next_back().map_or(1, |last| last.id + 1);
         job.id = id;
+        self.first_unreaped = Some(self.first_unreaped.map_or(id, |old| old.min(id)));
         self.table.push(job);
         self.last_poll = None;
         crate::traps::job_changed();
@@ -1060,7 +1065,7 @@ impl Jobs {
     }
 
     pub(crate) fn has_children(&self) -> bool {
-        !self.detached.is_empty() || self.table.iter().any(|job| !job.complete())
+        !self.detached.is_empty() || self.first_unreaped.is_some() && !self.table.is_empty()
     }
 
     pub(crate) fn awaiting_notification(&self) -> bool {
@@ -1143,7 +1148,11 @@ impl Jobs {
             result == 0
                 || result < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
         });
-        for job in &mut self.table {
+        let Some(first) = self.first_unreaped.take() else {
+            return;
+        };
+        let start = self.table.partition_point(|job| job.id < first);
+        for job in &mut self.table[start..] {
             for i in 0..job.children.len() {
                 let p = &job.children[i];
                 if matches!(p.state, State::Done(_)) {
@@ -1170,6 +1179,9 @@ impl Jobs {
                         *generation.get_or_insert_with(next_job_event),
                     );
                 }
+            }
+            if self.first_unreaped.is_none() && !job.complete() {
+                self.first_unreaped = Some(job.id);
             }
         }
     }

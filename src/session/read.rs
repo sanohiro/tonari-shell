@@ -554,7 +554,7 @@ pub(super) fn run(
     let mut watch = terminal.is_some()
         || session.interactive
         || session.traps.active()
-        || session.has_input_children();
+        || !input.seekable && session.has_input_children();
     let status = loop {
         if let Some(limit) = opts.max_chars {
             match std::str::from_utf8(&line[validated..]) {
@@ -582,7 +582,7 @@ pub(super) fn run(
                     watch = terminal.is_some()
                         || session.interactive
                         || session.traps.active()
-                        || session.has_input_children();
+                        || !input.seekable && session.has_input_children();
                     continue;
                 }
                 Err(Flow::Continue(code)) if code > 128 => break code,

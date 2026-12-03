@@ -214,6 +214,11 @@ pub fn file_script(
     match PrivateFile::new(file) {
         Ok(file) => {
             let mut reader = BufReader::with_capacity(capacity, file);
+            if file_len.is_none()
+                && let Err(e) = wait_for_stream(session, reader.get_ref().as_raw_fd())
+            {
+                return error(e, 1);
+            }
             // Reuse the parser's first read. Binary images need no line scan.
             if reader.fill_buf().is_ok_and(executable_header) {
                 return error("cannot execute binary file", 126);
@@ -631,39 +636,46 @@ enum InputExtent {
     Buffered,
 }
 
+fn wait_for_stream(session: &mut Session, fd: std::os::fd::RawFd) -> io::Result<()> {
+    while session.has_input_children() {
+        match session.wait_for_input(fd, None, false) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            ready => return ready.map(|_| ()),
+        }
+    }
+    Ok(())
+}
+
 fn stream_line(
     reader: &mut BufReader<PrivateFile>,
     input: &mut Vec<u8>,
     session: &mut Session,
 ) -> io::Result<usize> {
+    use std::io::Read;
     let start = input.len();
-    loop {
-        if reader.buffer().is_empty() {
-            if !session.has_input_children() {
-                return reader.read_until(b'\n', input).map(|_| input.len() - start);
-            }
-            if let Err(error) = session.wait_for_input(reader.get_ref().as_raw_fd(), None, false) {
-                if error.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(error);
+    let fd = reader.get_ref().as_raw_fd();
+    while session.has_input_children() {
+        let mut available = reader.buffer().len();
+        if available == 0 {
+            // A streamed script shares stdin with its commands. Consume only
+            // through this newline, servicing children before a blocking read.
+            let mut queued: libc::c_int = 0;
+            if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut queued) } == 0 && queued > 0 {
+                available = queued as usize;
+            } else {
+                wait_for_stream(session, fd)?;
+                available = 1;
             }
         }
-        let bytes = match reader.fill_buf() {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            result => result?,
-        };
-        if bytes.is_empty() {
-            return Ok(input.len() - start);
-        }
-        let end = memchr::memchr(b'\n', bytes);
-        let n = end.map_or(bytes.len(), |i| i + 1);
-        input.extend_from_slice(&bytes[..n]);
-        reader.consume(n);
-        if end.is_some() {
+        let n = reader
+            .by_ref()
+            .take(available as u64)
+            .read_until(b'\n', input)?;
+        if n < available || input.last() == Some(&b'\n') {
             return Ok(input.len() - start);
         }
     }
+    reader.read_until(b'\n', input).map(|_| input.len() - start)
 }
 
 fn run(
