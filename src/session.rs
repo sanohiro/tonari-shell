@@ -725,7 +725,7 @@ impl Session {
             .unwrap_or("C".into())
     }
 
-    fn refresh_time_locale(&mut self) {
+    fn refresh_time_locale(&mut self, changed_lang: bool) {
         let selected = self.locale_category("LC_TIME").unwrap_or("C".into());
         if self.effective_time_locale.as_deref() == Some(selected.as_ref()) {
             return;
@@ -733,6 +733,16 @@ impl Session {
         if crate::shell_time::valid_locale(&selected) {
             self.effective_time_locale = Some(Rc::from(selected.as_ref()));
         } else {
+            // LANG establishes a new base before a category override is retried.
+            if changed_lang
+                && self.scalar_setting("LC_ALL").is_none_or(|s| s.is_empty())
+                && let Some(base) = self
+                    .scalar_setting("LANG")
+                    .filter(|s| crate::shell_time::valid_locale(s))
+            {
+                self.effective_time_locale = Some(Rc::from(base.as_ref()));
+                return;
+            }
             diagnostic!("warning: setlocale: LC_TIME: cannot change locale ({selected})");
             if self.effective_time_locale.is_none() {
                 let inherited = ["LC_ALL", "LC_TIME", "LANG"]
@@ -1709,7 +1719,7 @@ impl Session {
 
     fn refresh_binding_setting(&mut self, name: &str) {
         if Self::time_locale_variable(name) {
-            self.refresh_time_locale();
+            self.refresh_time_locale(name == "LANG");
         }
         if name == "IFS" {
             self.prefix_ifs = None;
@@ -2171,6 +2181,7 @@ impl Session {
                 self.arg0.clone_from(&value);
             }
             let time_locale = Self::time_locale_variable(&name);
+            let changed_lang = name == "LANG";
             let var = self.variables.entry(name).or_default();
             var.exported = true;
             var.mark_assigned();
@@ -2184,7 +2195,7 @@ impl Session {
                 *var.scalar_mut() = Some(value);
             }
             if time_locale {
-                self.refresh_time_locale();
+                self.refresh_time_locale(changed_lang);
             }
         }
     }
@@ -2246,7 +2257,7 @@ impl Session {
             );
             saved.variables.entry(name.clone()).or_insert(original);
             if Self::time_locale_variable(name) {
-                self.refresh_time_locale();
+                self.refresh_time_locale(name == "LANG");
             }
         }
         saved
@@ -2406,7 +2417,7 @@ impl Session {
             if let Some(saved) = bindings.time_locale {
                 self.effective_time_locale = Some(saved);
             }
-            self.refresh_time_locale();
+            self.refresh_time_locale(changed.iter().any(|name| name == "LANG"));
         }
         changed.sort_unstable();
         for name in changed {

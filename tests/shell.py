@@ -3139,6 +3139,17 @@ HISTFILE=entries; HISTFILESIZE=2; cat entries""")
         result = self.command(TONARI, "history -r; history 1")
         self.assertIn((fields[1] + " echo record-epoch >marker\n").encode(), result.stdout)
 
+    def test_clock_invalid_locale_retains_last_working_locale(self):
+        if not any("fr_fr.utf8" == s.lower().replace("-", "") for s in
+                   subprocess.check_output(["locale", "-a"], text=True).splitlines()):
+            self.skipTest("requires an installed French UTF-8 locale")
+        result = self.command(TONARI, r"""unset LC_ALL; export TZ=UTC0 LC_TIME=fr_FR.UTF-8
+LC_TIME=unavailable_locale; printf '%(%B)T\n' 0
+LC_TIME=C printf '%(%B)T\n' 0
+printf '%(%B)T\n' 0""")
+        self.assertEqual((result.returncode, result.stdout), (0, b"janvier\nJanuary\njanvier\n"))
+        self.assertIn(b"unavailable_locale", result.stderr)
+
     def test_clock_crosses_skipped_date_and_half_hour_fold(self):
         for zone, stamp, expected in (
             ("Pacific/Apia", 1325239200, b"2011-12-29 23:59:59 -1000\n2011-12-31 00:00:00 +1400\n"),
@@ -3269,6 +3280,9 @@ done
             self.compare("export TZ=UTC0; printf '%(%EC|%Ey|%EY|%Od)T\\n' 0 1556668800 1700000000",
                          0, "昭和|45|昭和45年|一\n令和|01|令和元年|一\n令和|05|令和05年|十四\n".encode(),
                          minimum=5)
+
+            self.compare("TZ=UTC0 printf '%(%OC|%Oj|%Og|%OG|%EY|%_EY|%-EY)T' 1709424000",
+                         0, "二十|六十三|二十四|2024|令和06年|令和 6年|令和6年".encode(), minimum=5)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "GNU strftime flag semantics")
     def test_printf_time_flags_and_unknown_directives(self):
