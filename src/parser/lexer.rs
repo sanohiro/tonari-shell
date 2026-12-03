@@ -1021,6 +1021,23 @@ pub(crate) fn subscript_word(source: &str, associative: bool) -> Result<crate::w
 
 // Keep an associative key as one shell word during arithmetic expansion. Its
 // expanded characters are data, even when they include a bracket or backslash.
+fn legacy_key_parameters(word: &Word) -> bool {
+    match word {
+        Word::Literal(_) => true,
+        Word::Expanded(parts) => parts.iter().all(|part| match part {
+            Part::Text(_) | Part::Unquoted(_) | Part::Pattern(_) => true,
+            Part::Parameter { name, .. } | Part::BraceParameter(name) => is_identifier(name),
+            Part::Alternative { name, word, .. } => {
+                is_identifier(name)
+                    && !crate::stack_budget_exceeded()
+                    && legacy_key_parameters(word)
+            }
+            _ => false,
+        }),
+        Word::Declaration(_) => false,
+    }
+}
+
 pub(crate) fn arithmetic_segments(
     source: &str,
     session: &crate::Session,
@@ -1051,17 +1068,7 @@ pub(crate) fn arithmetic_segments(
             let simple = legacy
                 .then(|| arithmetic_word(raw).ok())
                 .flatten()
-                .filter(|word| match word {
-                    Word::Literal(_) => true,
-                    Word::Expanded(parts) => parts.iter().all(|part| match part {
-                        Part::Text(_) | Part::Unquoted(_) | Part::Pattern(_) => true,
-                        Part::Parameter { name, .. } | Part::BraceParameter(name) => {
-                            is_identifier(name)
-                        }
-                        _ => false,
-                    }),
-                    Word::Declaration(_) => false,
-                });
+                .filter(legacy_key_parameters);
             let first = match simple {
                 Some(word) => word,
                 None => subscript_word(raw, true)?,

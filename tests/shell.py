@@ -65,10 +65,22 @@ printf '%s/%s/%s\n' "$((a['word']))" "$((i[a['word']]))" "$((i[a[word]]))"
 (( 1 || ++a['$missing'] )); echo "$?"
 (( 0 ? a['$missing'] : 8 )); echo "$?" """, 0, b"1/44/44\n0\n0\n", minimum=5)
 
+    def test_legacy_arithmetic_authored_parameter_error_precedes_short_circuit(self):
+        script = """BASH_COMPAT=5.1; declare -A a; echo $(( 1 || a['${missing?missing}'] ))"""
+        for shell in self.shells_for(5):
+            proc = self.command(shell, script)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(proc.stdout, b"")
+            self.assertIn(b"missing", proc.stderr)
+
     def test_arithmetic_tilde_key_through_public_entries(self):
-        self.compare(r"""declare -A a; k='~'; a[$k]=3; a[$HOME]=6; zero=0
+        script = r"""declare -A a; k='~'; a[$k]=3; a[$HOME]=6; zero=0
 printf '%s/%s/%s/%s\n' "$((a[~]))" "$((a[~]+$zero))" "$((a['~']))" "$((a[$k]))"
-let 'a[~]+=1'; echo "${a[$HOME]}" """, 0, b"6/6/3/3\n7\n", minimum=5)
+let 'a[~]+=1'; echo "${a[$HOME]}" """
+        for shell in self.shells_for(5):
+            result = self.command(shell, script)
+            expected = b"3/3/3/3\n6\n" if shell == BASH and self.bash_before_53() else b"6/6/3/3\n7\n"
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
 
     def test_temporary_fd_move_restores_vacant_and_open_destinations(self):
         (self.cwd / "in").write_text("one\ntwo\n")
