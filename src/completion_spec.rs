@@ -308,14 +308,14 @@ impl WordList {
                 }
                 words.push(word);
             }
-            if !sorted {
-                words.sort_unstable();
-                words.dedup();
+            let offset = |word: &str| (word.as_ptr() as usize - base, word.len());
+            if sorted {
+                return words.into_iter().map(offset).collect();
             }
-            words
-                .into_iter()
-                .map(|word| (word.as_ptr() as usize - base, word.len()))
-                .collect()
+            let mut indices: Vec<_> = (0..words.len()).collect();
+            crate::pattern::sort_bytes(&words, &mut indices);
+            indices.dedup_by(|a, b| words[*a] == words[*b]);
+            indices.into_iter().map(|i| offset(words[i])).collect()
         });
         let start = index.partition_point(|&r| self.word(r) < prefix);
         let matches = &index[start..];

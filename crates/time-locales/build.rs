@@ -9,13 +9,23 @@ use std::{
     path::PathBuf,
 };
 
-const LENGTH_BLOCK: usize = 8;
-
 #[derive(Default)]
 struct Tables {
     ids: HashMap<&'static str, u16>,
     lists: HashMap<Vec<u16>, u16>,
-    entries: Vec<u16>,
+}
+
+struct Packed {
+    text: String,
+    entries: Vec<[u8; 3]>,
+    lists: Vec<[u8; 3]>,
+}
+
+fn span(start: usize, len: usize) -> [u8; 3] {
+    let [lo, hi] = u16::try_from(start)
+        .expect("locale table offset")
+        .to_le_bytes();
+    [lo, hi, u8::try_from(len).expect("locale span length")]
 }
 
 // The input is longest first. Keep only words that do not already occur in
@@ -64,47 +74,55 @@ impl Tables {
             .or_insert_with(|| u16::try_from(next).unwrap())
     }
 
-    fn pack_text(&mut self) -> (String, Vec<u16>, Vec<u8>) {
+    fn pack(&self) -> Packed {
         let mut items: Vec<_> = self.ids.iter().map(|(&s, &id)| (s, id)).collect();
-        // Longer strings can contain shorter ones. Break ties by ID for reproducible builds.
         items.sort_unstable_by_key(|&(s, id)| (std::cmp::Reverse(s.len()), id));
         let text = text_pool(&items);
-        let mut offsets = Vec::new();
-        let mut lengths = Vec::new();
-        let mut remap = vec![0; items.len()];
-        for (s, id) in items {
-            let start = text.find(s).expect("locale string in packed text");
-            // IDs in each block share a byte length. Pad only where the length
-            // changes, keeping text lookup at two direct table reads.
-            let length = u8::try_from(s.len()).expect("locale string length");
-            if lengths.last() != Some(&length) {
-                offsets.resize(offsets.len().next_multiple_of(LENGTH_BLOCK), 0);
-            }
-            if offsets.len() % LENGTH_BLOCK == 0 {
-                lengths.push(length);
-            }
-            remap[usize::from(id)] = u16::try_from(offsets.len()).expect("locale text id");
-            offsets.push(u16::try_from(start).expect("locale text offset"));
+        let mut slices = vec![[0; 3]; items.len()];
+        for (word, id) in items {
+            let start = text.find(word).expect("locale string in packed text");
+            slices[usize::from(id)] = span(start, word.len());
         }
-        let mut lists = self.entries.as_mut_slice();
-        while let Some((count, rest)) = lists.split_first_mut() {
-            let (ids, next) = rest.split_at_mut(usize::from(*count));
-            for id in ids {
-                *id = remap[usize::from(*id)];
-            }
-            lists = next;
+        // Short weekday/month/format lists can be slices of longer lists.
+        // Pack longest first and leave a start and length for each distinct list.
+        let mut lists: Vec<_> = self.lists.iter().collect();
+        lists.sort_unstable_by_key(|&(ids, &id)| (std::cmp::Reverse(ids.len()), id));
+        let mut packed = Vec::new();
+        let mut ranges = vec![[0; 3]; lists.len()];
+        for (ids, &id) in lists {
+            let start = if ids.is_empty() {
+                0
+            } else if let Some(start) = packed.windows(ids.len()).position(|w| w == ids) {
+                start
+            } else {
+                let overlap = (1..=ids.len().min(packed.len()))
+                    .rev()
+                    .find(|&n| packed.ends_with(&ids[..n]))
+                    .unwrap_or(0);
+                let start = packed.len() - overlap;
+                packed.extend_from_slice(&ids[overlap..]);
+                start
+            };
+            ranges[usize::from(id)] = span(start, ids.len());
         }
-        (text, offsets, lengths)
+        let entries = packed
+            .into_iter()
+            .map(|id| slices[usize::from(id)])
+            .collect();
+        Packed {
+            text,
+            entries,
+            lists: ranges,
+        }
     }
 
     fn list(&mut self, values: &[&'static str]) -> u16 {
-        let ids: Vec<_> = values.iter().map(|s| self.intern(s)).collect();
-        *self.lists.entry(ids.clone()).or_insert_with(|| {
-            let start = u16::try_from(self.entries.len()).unwrap();
-            self.entries.push(u16::try_from(ids.len()).unwrap());
-            self.entries.extend(ids);
-            start
-        })
+        let ids = values.iter().map(|s| self.intern(s)).collect();
+        let next = self.lists.len();
+        *self
+            .lists
+            .entry(ids)
+            .or_insert_with(|| u16::try_from(next).expect("locale list id"))
     }
 }
 
@@ -199,7 +217,11 @@ fn main() {
         });
         locale_rows.push(u16::try_from(index).unwrap());
     }
-    let (text, offsets, lengths) = tables.pack_text();
+    let Packed {
+        text,
+        entries,
+        lists: ranges,
+    } = tables.pack();
     fs::write(out.join("text"), text).unwrap();
     let mut code = String::new();
     let posix = include_str!("names.txt")
@@ -213,11 +235,11 @@ fn main() {
         fields.join(", ")
     )
     .unwrap();
-    let mut list_ids = Vec::new();
+    let mut lists = Vec::new();
     let mut field_offsets = Vec::new();
     let mut compact = vec![Vec::with_capacity(fields.len()); records.len()];
     for column in 0..fields.len() {
-        field_offsets.push(u16::try_from(list_ids.len()).unwrap());
+        field_offsets.push(u16::try_from(lists.len()).unwrap());
         let mut column_lists = Vec::new();
         for (i, record) in records.iter().enumerate() {
             let list = record[column];
@@ -230,7 +252,7 @@ fn main() {
                 });
             compact[i].push(u8::try_from(id).expect("too many distinct lists for one field"));
         }
-        list_ids.extend(column_lists);
+        lists.extend(column_lists.into_iter().map(|id| ranges[usize::from(id)]));
     }
     writeln!(
         code,
@@ -239,12 +261,9 @@ fn main() {
     )
     .unwrap();
     writeln!(code, "static FIELD_OFFSETS: &[u16] = &{field_offsets:?};").unwrap();
-    writeln!(code, "static LIST_IDS: &[u16] = &{list_ids:?};").unwrap();
+    writeln!(code, "static LISTS: &[[u8; 3]] = &{lists:?};").unwrap();
     writeln!(code, "static LOCALE_ROWS: &[u16] = &{locale_rows:?};").unwrap();
-    writeln!(code, "static ENTRIES: &[u16] = &{:?};", tables.entries).unwrap();
-    writeln!(code, "static OFFSETS: &[u16] = &{offsets:?};").unwrap();
-    writeln!(code, "const LENGTH_BLOCK: usize = {LENGTH_BLOCK};").unwrap();
-    writeln!(code, "static LENGTHS: &[u8] = &{lengths:?};").unwrap();
+    writeln!(code, "static ENTRIES: &[[u8; 3]] = &{entries:?};").unwrap();
     fs::write(out.join("tables.rs"), code).unwrap();
     let mut numeric = format!(
         "const NAMES: &str = {numeric_names:?};\nconst OFFSETS: &[u16] = &{numeric_offsets:?};\nconst KINDS: &[u8] = &{numeric_kinds:?};\nconst PROFILES: &[Numeric] = &[\n"

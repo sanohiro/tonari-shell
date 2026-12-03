@@ -69,7 +69,7 @@ mod order;
 use crate::session::CharacterLocale;
 use directory::visit_names;
 use order::Collation;
-pub(crate) use order::sorted_names;
+pub(crate) use order::{sort_bytes, sorted_names};
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::sync::OnceLock;

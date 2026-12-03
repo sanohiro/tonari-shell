@@ -59,20 +59,57 @@ impl PreviousOrder {
 // A fixed-width prefix keeps comparisons in the sort array. File names
 // cannot contain NUL, so zero padding sorts a shorter name first. Compare
 // the complete strings only within groups that share a prefix. Large inputs leave four bytes for the index.
-fn sort_path_indices(paths: &[String], indices: &mut [usize]) {
-    indices.sort_unstable_by(|&i, &j| paths[i].cmp(&paths[j]));
+fn sort_path_indices(paths: &[impl AsRef<str>], indices: &mut [usize]) {
+    if !indices.is_sorted_by(|&i, &j| paths[i].as_ref() <= paths[j].as_ref()) {
+        indices.sort_unstable_by(|&i, &j| paths[i].as_ref().cmp(paths[j].as_ref()));
+    }
 }
 
-fn sort_bytes(paths: &[String], indices: &mut [usize]) {
+// The low bits are increasing input indices. A stable byte pass on each
+// prefix byte keeps those indices ordered within equal prefixes.
+fn sort_prefixes(keys: &mut Vec<u64>, index_bits: usize) {
+    if keys.is_sorted() {
+        return;
+    }
+    if keys.len() < 1024 {
+        keys.sort_unstable();
+        return;
+    }
+    let mut scratch = vec![0; keys.len()];
+    for shift in (index_bits..64).step_by(8) {
+        let digit = |key: u64| ((key >> shift) & 255) as usize;
+        let mut counts = [0; 256];
+        for &key in keys.iter() {
+            counts[digit(key)] += 1;
+        }
+        if counts[digit(keys[0])] == keys.len() {
+            continue;
+        }
+        let mut start = 0;
+        for count in &mut counts {
+            let length = *count;
+            *count = start;
+            start += length;
+        }
+        for &key in keys.iter() {
+            let at = &mut counts[digit(key)];
+            scratch[*at] = key;
+            *at += 1;
+        }
+        std::mem::swap(keys, &mut scratch);
+    }
+}
+
+pub(crate) fn sort_bytes(paths: &[impl AsRef<str>], indices: &mut [usize]) {
     if paths.len() < 256 || paths.len() > u32::MAX as usize {
         sort_path_indices(paths, indices);
         return;
     }
     // The known directory prefix is usually identical across this expansion.
-    let first = paths[0].as_bytes();
+    let first = paths[0].as_ref().as_bytes();
     let mut common = first.len();
     for path in &paths[1..] {
-        let bytes = path.as_bytes();
+        let bytes = path.as_ref().as_bytes();
         common = common.min(bytes.len());
         if first[..common] != bytes[..common] {
             common = first[..common]
@@ -95,12 +132,12 @@ fn sort_bytes(paths: &[String], indices: &mut [usize]) {
     let mut keys = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
         let mut key = [0; 8];
-        let bytes = &path.as_bytes()[common..];
+        let bytes = &path.as_ref().as_bytes()[common..];
         let take = bytes.len().min(prefix_len);
         key[..take].copy_from_slice(&bytes[..take]);
         keys.push(u64::from_be_bytes(key) | index as u64);
     }
-    keys.sort_unstable();
+    sort_prefixes(&mut keys, index_bits);
     let mut tail = indices;
     for group in keys.chunk_by(|a, b| a >> index_bits == b >> index_bits) {
         let (range, rest) = tail.split_at_mut(group.len());
@@ -150,7 +187,7 @@ fn sort_large(
     workers: usize,
 ) {
     if workers <= 1 || indices.len() < PARALLEL_SORT_MIN {
-        indices.sort_unstable_by(compare);
+        indices.sort_by(compare);
         return;
     }
     let (left, right) = indices.split_at_mut(indices.len() / 2);
@@ -170,7 +207,17 @@ fn sort_large(
         sort_large(left, compare, workers / 2);
     }
     let mut result = Vec::with_capacity(left.len() + right.len());
-    let (mut a, mut b) = (&left[..], &right[..]);
+    merge_indices(left, right, &mut result, compare);
+    indices.copy_from_slice(&result);
+}
+
+#[cfg(target_os = "macos")]
+fn merge_indices(
+    mut a: &[usize],
+    mut b: &[usize],
+    result: &mut Vec<usize>,
+    compare: &impl Fn(&usize, &usize) -> Ordering,
+) {
     while !a.is_empty() && !b.is_empty() {
         if compare(&a[0], &b[0]) != Ordering::Greater {
             result.push(a[0]);
@@ -182,7 +229,43 @@ fn sort_large(
     }
     result.extend_from_slice(a);
     result.extend_from_slice(b);
-    indices.copy_from_slice(&result);
+}
+
+#[cfg(target_os = "macos")]
+fn sort_runs(indices: &mut [usize], compare: &impl Fn(&usize, &usize) -> Ordering) {
+    let mut starts = Vec::new();
+    for (index, pair) in indices.windows(2).enumerate() {
+        if compare(&pair[0], &pair[1]).is_gt() {
+            starts.push(index + 1);
+            if starts.len() > 64 {
+                indices.sort_by(compare);
+                return;
+            }
+        }
+    }
+    if starts.is_empty() {
+        return;
+    }
+    starts.insert(0, 0);
+    starts.push(indices.len());
+    let mut scratch = Vec::with_capacity(indices.len());
+    let mut width = 1;
+    while width + 1 < starts.len() {
+        for pair in (0..starts.len() - width - 1).step_by(2 * width) {
+            let (a, mid, b) = (
+                starts[pair],
+                starts[pair + width],
+                starts[(pair + 2 * width).min(starts.len() - 1)],
+            );
+            if compare(&indices[mid - 1], &indices[mid]).is_le() {
+                continue;
+            }
+            scratch.clear();
+            merge_indices(&indices[a..mid], &indices[mid..b], &mut scratch, compare);
+            indices[a..b].copy_from_slice(&scratch);
+        }
+        width *= 2;
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -276,7 +359,7 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
         }
     }
     sort_bytes(paths, indices);
-    indices.sort_by(compare);
+    sort_runs(indices, compare);
     true
 }
 
