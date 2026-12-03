@@ -14,15 +14,16 @@ pub(crate) fn single_data_parameter(source: &str) -> Option<&str> {
     crate::word::is_identifier(name).then_some(name)
 }
 
+pub(super) fn plain_key(source: &str) -> bool {
+    !source.is_empty() && !source.starts_with('~') && !source.contains(['$', '`', '\'', '"', '\\'])
+}
+
 pub(super) fn data_key_at(
     source: &str,
     vars: &mut dyn Variables,
     depth: u16,
 ) -> Evaluation<String> {
-    if !source.is_empty()
-        && !source.starts_with('~')
-        && !source.contains(['$', '`', '\'', '"', '\\'])
-    {
+    if plain_key(source) {
         return Ok(source.to_owned());
     }
     let key = if let Some(name) = single_data_parameter(source) {

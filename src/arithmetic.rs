@@ -900,7 +900,11 @@ fn element_name<'a>(
             KeyMode::Data => data_key_at(index, variables, depth + 1)?,
             KeyMode::LegacyExpanded => {
                 let spelling = data_key_at(index, variables, depth + 1)?;
-                data_key_at(&spelling, variables, depth + 1)?
+                if data::plain_key(&spelling) {
+                    spelling
+                } else {
+                    data_key_at(&spelling, variables, depth + 1)?
+                }
             }
         };
         return Ok(Target::Key(base, key));
