@@ -1563,16 +1563,25 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
                 return session.append_plain_scalar(key, suffix);
             }
             [Part::Parameter { name, .. } | Part::BraceParameter(name)]
-                if crate::word::is_identifier(name) && session.copy_existing_scalar(key, name) =>
+                if session.copy_existing_scalar(key, name) =>
             {
                 return true;
             }
             _ => {}
         }
     }
-    word.stored_parameter(session)
-        .map(str::to_owned)
-        .is_some_and(|value| session.assign_existing_text(key, value.into()))
+    let Some(value) = word.stored_parameter(session) else {
+        return false;
+    };
+    // Aliasing assignments can still stage a short RHS across mutable lookup.
+    let mut bytes = [0; 128];
+    if value.len() <= bytes.len() {
+        let len = value.len();
+        bytes[..len].copy_from_slice(value.as_bytes());
+        return session.assign_existing_literal(key, std::str::from_utf8(&bytes[..len]).unwrap());
+    }
+    let value = value.to_owned();
+    session.assign_existing_text(key, value.into())
 }
 
 pub(crate) fn run_single(

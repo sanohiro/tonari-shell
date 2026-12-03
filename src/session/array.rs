@@ -130,7 +130,13 @@ impl Records {
         use crate::pattern::{self, CaseDirection};
         if let Some((mode, locale)) = casing {
             if locale == CharacterLocale::Ascii
-                || locale != CharacterLocale::Turkic && value.is_ascii()
+                || value.is_ascii()
+                    && (locale != CharacterLocale::Turkic
+                        || match mode {
+                            LetterCase::Upper => !value.as_bytes().contains(&b'i'),
+                            LetterCase::Lower => !value.as_bytes().contains(&b'I'),
+                            LetterCase::Capitalize => false,
+                        })
             {
                 let start = self.text.len();
                 self.text.push_str(value);

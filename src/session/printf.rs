@@ -561,7 +561,10 @@ impl Spec {
         out.truncate(start + len);
         let pad = (self.width as usize).saturating_sub(len);
         if pad != 0 {
-            out.try_reserve(pad).map_err(|_| "field too large")?;
+            if out.try_reserve(pad).is_err() {
+                out.truncate(start);
+                return Err("field too large");
+            }
             out.resize(out.len() + pad, b' ');
             if !self.has(b'-') {
                 out.copy_within(start..start + len, start + pad);

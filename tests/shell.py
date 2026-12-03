@@ -51,6 +51,38 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_loop_positional_snapshot_survives_replacement_and_shift(self):
+        self.compare(r"""set -- 'a b' '' z
+for p; do
+    printf '<%s>' "$p"
+    if [[ $p == 'a b' ]]; then
+        shift
+        for q in "$@"; do printf '[%s]' "$q"; set -- x y; done
+    fi
+done
+printf '/%s:%s:%s\n' "$#" "$1" "$2"
+for p in "$@"; do set --; break; done
+printf '/%s:%s\n' "$p" "$#" """, 0, b"<a b>[][z]<><z>/2:x:y\n/x:0\n")
+
+    def test_loop_printf_refreshes_argv_before_builtin_and_fallback(self):
+        self.compare(r"""v='a b'
+for i in 1 2 3 4 5 6; do
+    printf -v out '<%s>%n<%s>' "$v" v "$v"
+    echo "$out:$v"
+    case $i in 3) unset v;; 4) v=again;; 5) printf(){ out=override; };; esac
+done""", 0, b"<a b><a b>:5\n<5><5>:3\n<3><3>:3\n<><>:2\n<again><again>:7\noverride:7\n")
+
+    def test_loop_scalar_copy_attributes_and_positional_changes(self):
+        self.compare(r"""set -- 'one two' ''
+src=warm; dst=x; declare -n ref=src
+for i in 1 2 3 4; do
+    dst=$ref; dst=$dst; first=$1
+    printf '[%s,%s,%s]\n' "$dst" "${#dst}" "$first"
+    case $i in 1) src=ab; shift;; 2) declare -u dst; set -- next;; 3) ref=end;; esac
+done
+set -a; out=before; out=$ref; /bin/sh -c 'echo "$out"' """,
+                     0, b"[warm,4,one two]\n[ab,2,]\n[AB,2,next]\n[END,3,next]\nend\n", minimum=4)
+
     def test_post64_staged_read_only_scalars(self):
         source = r'''q=6; n=outer; declare -n link=n
 f() { printf '%s|%s|%s|%s|%s|%s|%s\n' "$v" "$w" "$x" "$y" "$z" "$q" "${n[2]}"; }

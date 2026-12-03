@@ -78,7 +78,8 @@ impl Positional {
                 *args = storage.into_iter();
             }
         } else {
-            *self = Self::Owned(values.to_vec().into_iter());
+            let replacement = values.to_vec();
+            *self = Self::Owned(replacement.into_iter());
         }
     }
 }

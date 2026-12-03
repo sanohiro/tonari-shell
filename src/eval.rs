@@ -92,7 +92,9 @@ fn run_statements<'a>(
         // Bash decides whether ERR applies before executing the simple command.
         // A function can install the first handler while that command runs.
         let error_trapped = reports_failure && !tested && session.traps.error_handler();
-        let flow = if let Some(flow) = literal.and_then(|cmd| cmd.run_literal(session, status)) {
+        let flow = if let Some(flow) =
+            literal.and_then(|cmd| cmd.run_literal(&statement, session, status))
+        {
             single_status(session, &flow);
             flow
         } else {
@@ -917,11 +919,15 @@ struct LoopProgram {
 impl LoopProgram {
     fn run(&mut self, session: &mut Session, statements: &[Statement], status: u8) -> Flow {
         if self.visits == 2 {
-            // Shell lookup stays live. Only immutable argument strings are reused.
-            self.commands = statements
-                .iter()
-                .map(|stmt| execute::PreparedCommand::literal_builtin(stmt, session))
-                .collect();
+            for (index, stmt) in statements.iter().enumerate() {
+                if let Some(command) = execute::PreparedCommand::literal_builtin(stmt, session) {
+                    if self.commands.is_empty() {
+                        self.commands.reserve_exact(statements.len());
+                    }
+                    self.commands.resize_with(index, || None);
+                    self.commands.push(Some(command));
+                }
+            }
         }
         self.visits = self.visits.saturating_add(1);
         run_statements(

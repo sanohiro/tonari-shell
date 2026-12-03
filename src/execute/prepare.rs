@@ -20,6 +20,7 @@ pub(crate) struct PreparedCommand {
     pub(super) read_redirect_word: bool,
     pub(super) literal_has_keywords: bool,
     pub(super) literal_has_braces: bool,
+    refresh_arguments: bool,
 }
 impl PreparedCommand {
     pub(crate) fn literal_builtin(
@@ -49,9 +50,15 @@ impl PreparedCommand {
         }
         let mut words = Vec::with_capacity(cmd.words.len());
         let mut literal_has_braces = false;
+        let mut refresh_arguments = false;
+        let simple_output = matches!(name, "printf" | "echo" | ":") && cmd.redirects.is_empty();
         for word in &cmd.words {
             if let Some(text) = word.as_literal() {
                 words.push(text.to_owned());
+            } else if simple_output && word.stored_quoted_parameter(session).is_some() {
+                // Read these together just before each invocation, including the first.
+                words.push(String::new());
+                refresh_arguments = true;
             } else if session.shopt.braceexpand
                 && statement.location.text().len() <= 1024
                 && let Word::Expanded(parts) = word
@@ -64,6 +71,10 @@ impl PreparedCommand {
             } else {
                 return None;
             }
+        }
+        // A brace product can change the argv index of subsequent words.
+        if refresh_arguments && literal_has_braces {
+            return None;
         }
         let redirects = if cmd.redirects.is_empty() {
             Vec::new()
@@ -90,13 +101,19 @@ impl PreparedCommand {
             read_redirect_word: expands_read_redirect(&cmd.redirects),
             literal_has_keywords: !cmd.keyword_args.is_empty(),
             literal_has_braces,
+            refresh_arguments,
             words,
             redirects,
             ..Self::default()
         }))
     }
 
-    pub(crate) fn run_literal(&mut self, session: &mut Session, status: u8) -> Option<Flow> {
+    pub(crate) fn run_literal(
+        &mut self,
+        statement: &crate::parser::Statement,
+        session: &mut Session,
+        status: u8,
+    ) -> Option<Flow> {
         if session.pending_path.is_some()
             || self.literal_has_braces && !session.shopt.braceexpand
             || session.keyword && self.literal_has_keywords
@@ -108,6 +125,14 @@ impl PreparedCommand {
         }
         if session.noclobber && self.redirects.iter().any(|r| r.target == Target::Write) {
             return None;
+        }
+        if self.refresh_arguments {
+            let cmd = statement.single_stage()?;
+            for (word, slot) in cmd.words.iter().zip(&mut self.words) {
+                if word.as_literal().is_none() {
+                    word.stored_quoted_parameter(session)?.clone_into(slot);
+                }
+            }
         }
         let selected = builtin(self, status, session);
         if selected.is_none() && self.words[0].starts_with('/') && self.redirects.is_empty() {
@@ -719,6 +744,7 @@ pub(super) fn prepare_expanded(
         read_redirect_word: session.prefix_ifs.is_some() && expands_read_redirect(&raw.redirects),
         literal_has_keywords: false,
         literal_has_braces: false,
+        refresh_arguments: false,
         deferred_redirects: Vec::new(),
         enclosing_redirect_depth: false,
         resolved: None,

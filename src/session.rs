@@ -1838,11 +1838,20 @@ impl Session {
     // Both entries stay in the same table while the destination reuses its
     // allocation. Aliases and synthesized values take the usual lookup path.
     pub(crate) fn copy_existing_scalar(&mut self, dst: &str, src: &str) -> bool {
-        if dst == src
-            || !Self::plain_prefix_operand(src)
-            || !Self::ordinary_assignment(dst)
-            || Self::builtin_readonly(dst)
-        {
+        if !Self::ordinary_assignment(dst) || Self::builtin_readonly(dst) {
+            return false;
+        }
+        if let [digit @ b'1'..=b'9'] = src.as_bytes() {
+            return self
+                .positional
+                .as_slice()
+                .get(usize::from(digit - b'1'))
+                .zip(self.variables.value_mut(dst, self.allexport))
+                .is_some_and(|(value, var)| {
+                    !var.nameref && var.assign_existing(Cow::Borrowed(value), false, self.allexport)
+                });
+        }
+        if dst == src || !is_identifier(src) || !Self::plain_prefix_operand(src) {
             return false;
         }
         let [Some(dst), Some(src)] = self.variables.entries.get_disjoint_mut([dst, src]) else {
