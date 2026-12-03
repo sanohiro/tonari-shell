@@ -888,7 +888,7 @@ impl<'a> Expansion<'a> {
     pub fn arithmetic(&mut self, expression: &str) -> Result<i64, Error> {
         let text = self.arithmetic_text(expression)?;
         if matches!(text, std::borrow::Cow::Owned(_)) {
-            arithmetic::expanded_keys(&text, expression, self)
+            arithmetic::expanded_keys(&text, expression.contains('['), self)
                 .map_err(|e| e.error(&text, self.session, true))
         } else {
             self.arithmetic_value(&text)

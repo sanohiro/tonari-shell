@@ -822,8 +822,13 @@ impl Word {
                         Some(Err(e)) => return Err(e.word_error(expression, env.session)),
                         None => {
                             let text = env.arithmetic_text(expression)?;
-                            crate::arithmetic::expanded_keys(&text, expression, env)
-                                .map_err(|e| e.word_error(&text, env.session))?
+                            crate::arithmetic::expanded_keys(
+                                &text,
+                                expression.contains('[')
+                                    && matches!(text, std::borrow::Cow::Owned(_)),
+                                env,
+                            )
+                            .map_err(|e| e.word_error(&text, env.session))?
                         }
                     };
                     *part = literal(value.to_string(), *quoted);

@@ -243,10 +243,10 @@ pub(crate) fn with_variables(source: &str, vars: &mut dyn Variables) -> Evaluati
 // Decode the second legacy subscript only when arithmetic selects this operand.
 pub(crate) fn expanded_keys(
     source: &str,
-    syntax: &str,
+    prepared_keys: bool,
     vars: &mut dyn Variables,
 ) -> Evaluation<i64> {
-    if vars.session().shopt.compat <= 51 && syntax.contains('[') && source != syntax {
+    if prepared_keys && vars.session().shopt.compat <= 51 {
         let mut parser = Parser::new(source);
         parser.expanded = source.contains('$');
         parser.keys = if vars.session().shopt.array_expand_once {
@@ -327,7 +327,12 @@ fn expanded_operand(source: &str, session: &mut Session, status: u8) -> ShellRes
     let captured = std::cell::Cell::new(None);
     let mut env = crate::expansion::Expansion::new(session, status, &captured);
     let text = env.arithmetic_text(source)?;
-    expanded_keys(&text, source, &mut env).map_err(|e| shell_error(e, &text, env.session))
+    expanded_keys(
+        &text,
+        source.contains('[') && matches!(text, std::borrow::Cow::Owned(_)),
+        &mut env,
+    )
+    .map_err(|e| shell_error(e, &text, env.session))
 }
 
 // Loop headers are immutable, but their operands can be reassigned on every
@@ -530,7 +535,12 @@ pub(crate) fn traced(
     let mut env = crate::expansion::Expansion::new(session, status, &captured);
     let text = env.arithmetic_text(source)?;
     write_trace(&text, env.session, status);
-    expanded_keys(&text, source, &mut env).map_err(|e| shell_error(e, &text, env.session))
+    expanded_keys(
+        &text,
+        source.contains('[') && matches!(text, std::borrow::Cow::Owned(_)),
+        &mut env,
+    )
+    .map_err(|e| shell_error(e, &text, env.session))
 }
 
 #[derive(Debug, Clone)]
