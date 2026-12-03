@@ -3157,6 +3157,15 @@ printf '%(%B)T\n' 0""")
         self.assertEqual((result.returncode, result.stdout), (0, b"janvier\nJanuary\njanvier\n"))
         self.assertIn(b"unavailable_locale", result.stderr)
 
+    def test_source_captures_top_level_debug_arguments(self):
+        for content, args, expected in ((":", "", b"2|end top"), (":", " X Y", b"2|end top"),
+                                        ("", " X Y", b"1|changed")):
+            (self.cwd / "src").write_text(content)
+            (self.cwd / "main").write_text('. ./src' + args + '\nset -- changed\nprintf "%s|%s" "${BASH_ARGC[*]}" "${BASH_ARGV[*]}"\n')
+            result = subprocess.run([TONARI, "main", "top", "end"], cwd=self.cwd,
+                                    env=self.env, capture_output=True)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
     def test_recursive_source_debug_arguments_and_return(self):
         (self.cwd / "inner").write_text('printf "inner=%s|%s\\n" "${BASH_ARGC[*]}" "${BASH_ARGV[*]}"\n')
         (self.cwd / "outer").write_text("eval '. ./inner a b'\n. ./inner\n")

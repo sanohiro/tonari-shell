@@ -198,7 +198,11 @@ fn sourced(
     }
     let _reader = crate::input::enter_string_reader();
     let tracked_args = !args.is_empty() && session.shopt.extdebug;
-    if !args.is_empty() && (tracked_args || session.shopt.compat <= 44) {
+    // A nonempty top-level source observes the original invocation, even if
+    // the user first reads BASH_ARGV after replacing the positional arguments.
+    if (session.function_depth == 0 && script.metadata.len() != 0)
+        || !args.is_empty() && (tracked_args || session.shopt.compat <= 44)
+    {
         session
             .debug_base
             .get_or_init(|| session.positional.as_slice().to_vec());
