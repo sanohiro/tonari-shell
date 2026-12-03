@@ -15,15 +15,13 @@ struct Tables {
 // The input is longest first. Keep only words that do not already occur in
 // a longer one, then join words with overlapping UTF-8 suffixes and prefixes.
 fn text_pool(items: &[(&str, u16)]) -> String {
-    let mut separate = String::new();
-    let mut words = BTreeSet::new();
+    let mut longest: Vec<&str> = Vec::new();
     for &(word, _) in items {
-        if !separate.contains(word) {
-            separate.push_str(word);
-            separate.push('\0');
-            words.insert(word);
+        if !word.is_empty() && !longest.iter().any(|s| s.contains(word)) {
+            longest.push(word);
         }
     }
+    let mut words: BTreeSet<_> = longest.into_iter().collect();
 
     let mut text = String::new();
     while let Some(mut word) = words.pop_first() {
