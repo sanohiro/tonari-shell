@@ -713,7 +713,7 @@ impl Session {
             .find_map(|key| self.scalar_setting(key).filter(|s| !s.is_empty()))
     }
 
-    fn time_locale_variable(name: &str) -> bool {
+    pub(crate) fn time_locale_variable(name: &str) -> bool {
         matches!(name, "LANG" | "LC_ALL" | "LC_TIME")
     }
 
@@ -2265,13 +2265,20 @@ impl Session {
 
     // Pending RHS operands can read and update these values before the command
     // starts. Installing them must not run PATH, HISTSIZE or option handlers.
-    pub(crate) fn stage_prefix(&mut self, assignments: &[(String, String)]) -> Bindings {
+    pub(crate) fn stage_prefix(
+        &mut self,
+        assignments: &[(String, String)],
+        activate_locale: bool,
+    ) -> Bindings {
         let mut saved = Bindings::default();
         for (name, value) in assignments {
             // RHS command substitutions inherit the caller's active locale.
             // Staged assignment words become effective when the builtin runs.
             if Self::time_locale_variable(name) && self.effective_time_locale.is_none() {
                 self.effective_time_locale = Some(Rc::from(self.time_locale().as_ref()));
+            }
+            if activate_locale && Self::time_locale_variable(name) && saved.time_locale.is_none() {
+                saved.time_locale = self.effective_time_locale.clone();
             }
             let previous = self.variables.insert(
                 name.clone(),
@@ -2281,11 +2288,17 @@ impl Session {
                 },
             );
             saved.variables.entry(name.clone()).or_insert(previous);
+            if activate_locale && Self::time_locale_variable(name) {
+                self.refresh_time_locale(name == "LANG");
+            }
         }
         saved
     }
 
     pub(crate) fn finish_staging(&mut self, saved: Bindings) {
+        if let Some(locale) = saved.time_locale {
+            self.effective_time_locale = Some(locale);
+        }
         for (name, previous) in saved.variables {
             self.restore_binding(name, previous);
         }

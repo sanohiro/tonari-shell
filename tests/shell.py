@@ -3145,6 +3145,9 @@ HISTFILE=entries; HISTFILESIZE=2; cat entries""")
             self.skipTest("requires an installed French UTF-8 locale")
         self.env.pop("LC_ALL")
         self.env["LANG"] = "C"
+        self.compare(r"""f(){ echo "$ans"; }; LANG=C
+LC_TIME=fr_FR.UTF-8 ans=$(printf '%(%B)T' 0) f; printf '%(%B)T' 0""",
+                     0, b"janvier\nJanuary", minimum=5)
         self.compare(r"""LC_TIME=fr_FR.UTF-8 ans=$(TZ=UTC0 printf '%(%B)T' 0) env | grep '^ans='""",
                      0, b"ans=January\n", minimum=5)
         result = self.command(TONARI, r"""unset LC_ALL; export TZ=UTC0 LC_TIME=fr_FR.UTF-8

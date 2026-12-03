@@ -233,23 +233,33 @@ pub(crate) enum PrefixIfs {
     Command,
 }
 
+#[derive(Default)]
+pub(crate) struct PrefixSettings {
+    separator: PrefixIfs,
+    time_locale: bool,
+}
+
 // A builtin or function activates special-variable handlers as each prefix
 // is accepted. An external command still expands the RHS with the caller's
 // separator and can inspect its existing hash before PATH takes effect.
 pub(crate) fn prefix_setting(
-    ifs: &mut PrefixIfs,
+    ifs: &mut PrefixSettings,
     key: &str,
     words: &[String],
     session: &mut Session,
 ) {
-    if matches!(key, "IFS" | "PATH") {
+    if matches!(key, "IFS" | "PATH" | "LANG" | "LC_ALL" | "LC_TIME") {
         let shell_command = words.first().is_none_or(|name| {
             session.functions.contains_key(name)
                 || crate::execute::builtin_names().contains(&name.as_str())
                     && !session.disabled_builtins.contains(name)
         });
+        if Session::time_locale_variable(key) {
+            ifs.time_locale = shell_command;
+            return;
+        }
         if key == "IFS" {
-            *ifs = if shell_command {
+            ifs.separator = if shell_command {
                 PrefixIfs::Command
             } else {
                 PrefixIfs::Caller
@@ -266,7 +276,7 @@ pub(crate) fn prefix_setting(
                 == key
         })
     {
-        *ifs = PrefixIfs::Caller;
+        ifs.separator = PrefixIfs::Caller;
     }
 }
 
@@ -274,7 +284,7 @@ pub struct Expansion<'a> {
     pub session: &'a mut Session,
     assignments: &'a mut [(String, String)],
     persistent: bool,
-    outer_prefix: Option<(&'a mut crate::session::Bindings, &'a mut PrefixIfs)>,
+    outer_prefix: Option<(&'a mut crate::session::Bindings, &'a mut PrefixSettings)>,
     initial: u8,
     captured: &'a Cell<Option<u8>>,
 }
@@ -304,21 +314,21 @@ impl<'a> Expansion<'a> {
     pub(crate) fn with_staged_bindings<T>(
         &mut self,
         arrays: &mut crate::session::array::PrefixArrays,
-        ifs: &mut PrefixIfs,
+        ifs: &mut PrefixSettings,
         expand: impl FnOnce(&mut Expansion<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         if self.assignments.is_empty() || self.persistent {
             return expand(self);
         }
         let inherited = self.session.prefix_ifs.clone();
-        match ifs {
+        match ifs.separator {
             PrefixIfs::Caller if inherited.is_none() => {
                 self.session.prefix_ifs = Some(self.session.ifs().as_ref().into());
             }
             PrefixIfs::Command => self.session.prefix_ifs = None,
             _ => {}
         }
-        let mut saved = self.session.stage_prefix(self.assignments);
+        let mut saved = self.session.stage_prefix(self.assignments, ifs.time_locale);
         arrays.install(self.session);
         let mut visible = Expansion::new(self.session, self.initial, self.captured);
         visible.outer_prefix = Some((&mut saved, ifs));
@@ -327,7 +337,7 @@ impl<'a> Expansion<'a> {
             arrays.collect(self.session, self.assignments);
         }
         self.session.finish_staging(saved);
-        if *ifs != PrefixIfs::Unaffected {
+        if ifs.separator != PrefixIfs::Unaffected {
             self.session.prefix_ifs = inherited;
         }
         result
@@ -386,7 +396,7 @@ impl<'a> Expansion<'a> {
         &mut self,
         word: Word,
         arrays: &mut crate::session::array::PrefixArrays,
-        ifs: &mut PrefixIfs,
+        ifs: &mut PrefixSettings,
     ) -> Result<String, Error> {
         if self.assignments.is_empty() || self.persistent {
             return self.scalar(word);
@@ -426,7 +436,7 @@ impl<'a> Expansion<'a> {
         if references.is_empty() {
             return self.scalar(word);
         }
-        let saved = self.session.stage_prefix(&references);
+        let saved = self.session.stage_prefix(&references, false);
         let result = self.scalar(word);
         self.session.finish_staging(saved);
         result
@@ -506,7 +516,7 @@ impl<'a> Expansion<'a> {
             || self
                 .outer_prefix
                 .as_ref()
-                .is_some_and(|(_, ifs)| **ifs != PrefixIfs::Unaffected)
+                .is_some_and(|(_, ifs)| ifs.separator != PrefixIfs::Unaffected)
     }
 
     pub(crate) fn has_pending_assignments(&self) -> bool {
@@ -647,12 +657,13 @@ impl<'a> Expansion<'a> {
         // command-prefix operand is being expanded. Preserve its caller writes.
         let result = if let Some((saved, ifs)) = &mut self.outer_prefix {
             let staged = self.session.prefix_ifs.clone();
-            if **ifs != PrefixIfs::Unaffected && staged.is_none() {
+            if ifs.separator != PrefixIfs::Unaffected && staged.is_none() {
                 self.session.prefix_ifs = Some(self.session.ifs().as_ref().into());
             }
             self.session.exchange_prefix(saved);
-            let reference = (**ifs != PrefixIfs::Unaffected && self.session.is_nameref("IFS"))
-                .then(|| self.session.scalar_setting("IFS").map(|v| v.into_owned()));
+            let reference = (ifs.separator != PrefixIfs::Unaffected
+                && self.session.is_nameref("IFS"))
+            .then(|| self.session.scalar_setting("IFS").map(|v| v.into_owned()));
             let result = crate::subshell::current_substitution(self.session, body, last, reply);
             if reference
                 .is_some_and(|v| v.as_deref() != self.session.scalar_setting("IFS").as_deref())
@@ -661,10 +672,10 @@ impl<'a> Expansion<'a> {
             }
             // A write/unset of the caller's IFS clears the saved separator.
             // Keep that write for the rest of this word and later operands.
-            if **ifs != PrefixIfs::Unaffected && self.session.prefix_ifs.is_none() {
-                **ifs = PrefixIfs::Caller;
+            if ifs.separator != PrefixIfs::Unaffected && self.session.prefix_ifs.is_none() {
+                ifs.separator = PrefixIfs::Caller;
                 self.session.prefix_ifs = Some(self.session.ifs().as_ref().into());
-            } else if **ifs != PrefixIfs::Unaffected {
+            } else if ifs.separator != PrefixIfs::Unaffected {
                 self.session.prefix_ifs = staged;
             }
             self.session.exchange_prefix(saved);
@@ -1170,7 +1181,7 @@ mod tests {
         let mut prefix = [("a".into(), "4".into())];
         let mut arrays = crate::session::array::PrefixArrays::default();
         let mut env = Expansion::with_assignments(&mut session, 0, &captured, &mut prefix, false);
-        env.with_staged_bindings(&mut arrays, &mut PrefixIfs::default(), |view| {
+        env.with_staged_bindings(&mut arrays, &mut PrefixSettings::default(), |view| {
             view.session.assign_element("a", 2, "7".into());
             view.session.unset(&["a[0]".into()], &[]);
             Ok(())
@@ -1182,7 +1193,7 @@ mod tests {
             let source = format!("p${name}");
             let word = crate::parser::expansion_string(&source).unwrap();
             assert!(
-                env.prefix_scalar_word(word, &mut arrays, &mut PrefixIfs::default())
+                env.prefix_scalar_word(word, &mut arrays, &mut PrefixSettings::default())
                     .is_err()
             );
         }

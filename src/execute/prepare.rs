@@ -469,7 +469,7 @@ pub(super) fn prepare_expanded(
     // Each assignment sees its predecessors, while command arguments saw the
     // outer environment. Standalone assignments persist even on redirect failure.
     let mut prefix_arrays = crate::session::array::PrefixArrays::default();
-    let mut prefix_ifs = crate::expansion::PrefixIfs::default();
+    let mut prefix_ifs = crate::expansion::PrefixSettings::default();
     let typed_assignment = words.is_empty()
         || session.posix
             && words
