@@ -169,11 +169,18 @@ impl Records {
             return false;
         };
         let start = if i == 0 { 0 } else { self.ends[i - 1] };
-        if end - start != value.len() && i + 1 != self.ends.len() {
+        if end - start == value.len() {
+            // SAFETY: Both ends are UTF-8 record boundaries. Replacing this whole
+            // record with an equally long str preserves valid UTF-8.
+            unsafe { self.text.as_bytes_mut()[start..end].copy_from_slice(value.as_bytes()) };
+            return true;
+        }
+        if i + 1 != self.ends.len() {
             return false;
         }
-        self.text.replace_range(start..end, value);
-        self.ends[i] = start + value.len();
+        self.text.truncate(start);
+        self.text.push_str(value);
+        self.ends[i] = self.text.len();
         if end - start > value.len() {
             self.trim_large_slack();
         }
