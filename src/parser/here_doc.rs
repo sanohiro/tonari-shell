@@ -807,15 +807,11 @@ mod tests {
             "hi there"
         );
         assert!(matches!(parse("cat <<END\nsome\n"), Err(Error::HereDoc(_))));
-        let Command::Pipeline(pipeline) =
-            parse_final("cat <<END\nsome").unwrap().remove(0).command
+        let Command::Pipeline(pipeline) = parse_final("cat <<END\nsome").unwrap().remove(0).command
         else {
             panic!()
         };
-        assert_eq!(
-            pipeline[0].redirects[0].word.as_literal(),
-            Some("some\n")
-        );
+        assert_eq!(pipeline[0].redirects[0].word.as_literal(), Some("some\n"));
     }
 
     #[test]

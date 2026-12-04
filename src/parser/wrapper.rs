@@ -1,9 +1,7 @@
 // A one-command brace function is common in rc files. Build the ordinary AST
 // directly when its word boundaries are unambiguous. The full grammar handles
 // aliases, lists, redirections, assignments and compound or concatenated words.
-use super::{
-    Command, Condition, Location, Statement, Word, aliases, lexer, reserved,
-};
+use super::{Command, Condition, Location, Statement, Word, aliases, lexer, reserved};
 use crate::word::{WordBuilder, is_identifier};
 use std::rc::Rc;
 
@@ -95,7 +93,8 @@ pub(super) fn parse(source: &str) -> Option<Statement> {
     } else {
         (source_unit.clone(), 0)
     };
-    let location = |start, end, line| Location::new(body_unit.clone(), start - base, end - base, line);
+    let location =
+        |start, end, line| Location::new(body_unit.clone(), start - base, end - base, line);
     let layout = command.len() - command.trim_start_matches([' ', '\t', '\n']).len();
     let start = open + 1 + layout;
     let line_number = super::source_line(source);

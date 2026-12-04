@@ -72,42 +72,32 @@ fn replacement<T>(aliases: Aliases, work: impl FnOnce() -> T) -> T {
 #[derive(Debug, Clone)]
 pub struct SubstitutionBody {
     pub(crate) parsed: std::rc::Rc<[super::Statement]>,
-    live: LiveState,
-}
-
-#[derive(Debug, Clone)]
-enum LiveState {
-    Static,
-    Plain {
-        shared_line: bool,
-        options: super::ReadOptions,
-        line: u32,
-    },
-    Full(std::rc::Rc<LiveSource>),
+    live: Option<std::rc::Rc<LiveSource>>,
 }
 mod template;
 pub(super) use template::{Probe, probe_command, remember_command};
 
 type ParsedReplacement = (AliasRead, std::rc::Rc<[super::Statement]>);
-type PlainReplacement = (
-    std::rc::Weak<[super::Statement]>,
-    u32,
-    AliasRead,
-    std::rc::Rc<[super::Statement]>,
-);
 type WeakTable = std::rc::Weak<crate::alias::Table>;
-
-thread_local! {
-    static PLAIN_REPLACEMENTS: RefCell<Vec<PlainReplacement>> = const { RefCell::new(Vec::new()) };
-}
 #[derive(Debug)]
 struct LiveSource {
-    shared_line: bool,
-    source: std::rc::Rc<str>,
     line: usize,
+    shared_line: bool,
+    read: ReadSource,
+    replacement: RefCell<Option<Box<ParsedReplacement>>>,
+}
+
+#[derive(Debug)]
+enum ReadSource {
+    Parsed(super::ReadOptions),
+    Original(Box<OriginalRead>),
+}
+
+#[derive(Debug)]
+struct OriginalRead {
+    source: std::rc::Rc<str>,
     context: Option<AliasRead>,
     prompt: Box<[super::PromptEscape]>,
-    replacement: RefCell<Option<Box<ParsedReplacement>>>,
 }
 
 #[derive(Debug)]
@@ -256,38 +246,29 @@ impl SubstitutionBody {
         line: usize,
         outer_document: bool,
     ) -> Self {
-        let live = if !dynamic_substitution(outer_document) {
-            LiveState::Static
-        } else {
+        let live = dynamic_substitution(outer_document).then(|| {
             let options = super::READ_OPTIONS.get();
             let table = current().0.as_ref().map(std::rc::Rc::downgrade);
-            let same_source = parsed
+            let text = parsed
                 .first()
-                .is_some_and(|s| s.location.full_source().as_ref() == source);
-            if table.is_none() && same_source && let Ok(line) = u32::try_from(line) {
-                LiveState::Plain {
-                    shared_line: false,
-                    options,
-                    line,
-                }
+                .map(|s| s.location.full_source())
+                .filter(|s| s.as_ref() == source);
+            let read = if table.is_none() && text.is_some() {
+                ReadSource::Parsed(options)
             } else {
-                // The normal statement location already owns precisely this source.
-                let text = parsed
-                    .first()
-                    .map(|s| s.location.full_source())
-                    .filter(|s| s.as_ref() == source)
-                    .cloned()
-                    .unwrap_or_else(|| source.into());
-                LiveState::Full(std::rc::Rc::new(LiveSource {
-                    shared_line: false,
-                    source: text,
-                    line,
-                    prompt: Default::default(),
+                ReadSource::Original(Box::new(OriginalRead {
+                    source: text.cloned().unwrap_or_else(|| source.into()),
                     context: Some(AliasRead { table, options }),
-                    replacement: RefCell::default(),
+                    prompt: Default::default(),
                 }))
-            }
-        };
+            };
+            std::rc::Rc::new(LiveSource {
+                read,
+                line,
+                shared_line: false,
+                replacement: Default::default(),
+            })
+        });
         Self {
             parsed: parsed.into(),
             live,
@@ -299,19 +280,21 @@ impl SubstitutionBody {
     pub(super) fn backquote(source: &str, line: usize, prompt: Vec<super::PromptEscape>) -> Self {
         Self {
             parsed: Default::default(),
-            live: LiveState::Full(std::rc::Rc::new(LiveSource {
+            live: Some(std::rc::Rc::new(LiveSource {
                 shared_line: false,
-                source: source.into(),
                 line,
-                context: None,
-                prompt: prompt.into_boxed_slice(),
-                replacement: RefCell::default(),
+                read: ReadSource::Original(Box::new(OriginalRead {
+                    source: source.into(),
+                    context: None,
+                    prompt: prompt.into_boxed_slice(),
+                })),
+                replacement: Default::default(),
             })),
         }
     }
 
     pub(crate) fn prompt_scope(&self) -> Option<super::PromptScope> {
-        let LiveState::Full(read) = &self.live else {
+        let ReadSource::Original(read) = &self.live.as_ref()?.read else {
             return None;
         };
         (!read.prompt.is_empty())
@@ -319,44 +302,32 @@ impl SubstitutionBody {
     }
 
     pub(crate) fn backquote_script(&self, session: &crate::Session) -> Option<(&str, usize)> {
-        let LiveState::Full(read) = &self.live else {
+        let live = self.live.as_ref()?;
+        let ReadSource::Original(read) = &live.read else {
             return None;
         };
         (read.context.is_none()
             && (read.source.trim_end_matches('\n').contains('\n')
                 || multiline_alias(session, &read.source)))
-        .then_some((&read.source, read.line))
+        .then_some((&read.source, live.line))
     }
 
     pub(crate) fn current(&self, session: &crate::Session) -> bool {
-        match &self.live {
-            LiveState::Static => true,
-            LiveState::Plain { options, .. } => {
+        self.live.as_ref().is_none_or(|live| match &live.read {
+            ReadSource::Parsed(options) => {
                 *options == super::ReadOptions::from(session)
                     && !(session.reads_aliases() && session.aliases.0.is_some())
             }
-            LiveState::Full(read) => read
+            ReadSource::Original(read) => read
                 .context
                 .as_ref()
                 .is_some_and(|context| context.matches(session)),
-        }
+        })
     }
 
-    // The live alias fallback parses with this site's line already. Only the
-    // original, shared one-command tree needs a location override at execution.
     pub(crate) fn capture_line(&self, program: &std::rc::Rc<[super::Statement]>) -> Option<usize> {
-        match &self.live {
-            LiveState::Static => None,
-            LiveState::Plain {
-                shared_line: true,
-                line,
-                ..
-            } => std::rc::Rc::ptr_eq(program, &self.parsed).then_some(*line as usize),
-            LiveState::Plain { .. } => None,
-            LiveState::Full(read) => {
-                (read.shared_line && std::rc::Rc::ptr_eq(program, &self.parsed)).then_some(read.line)
-            }
-        }
+        let read = self.live.as_ref()?;
+        (read.shared_line && std::rc::Rc::ptr_eq(program, &self.parsed)).then_some(read.line)
     }
 
     pub(crate) fn resolve(
@@ -366,56 +337,18 @@ impl SubstitutionBody {
         if self.current(session) {
             return Ok(self.parsed.clone());
         }
-        let read = match &self.live {
-            LiveState::Plain { line, .. } => {
-                let ptr = std::rc::Rc::as_ptr(&self.parsed);
-                if let Some(hit) = PLAIN_REPLACEMENTS.with_borrow(|cache| {
-                    cache.iter().find_map(|(owner, cached_line, context, body)| {
-                        (owner.strong_count() != 0
-                            && std::ptr::addr_eq(owner.as_ptr(), ptr)
-                            && *cached_line == *line
-                            && context.matches(session))
-                        .then(|| body.clone())
-                    })
-                }) {
-                    return Ok(hit);
-                }
-                let source = self.parsed[0].location.full_source();
-                let body: std::rc::Rc<[super::Statement]> =
-                    super::session_source_at(source, true, session, *line as usize)
-                        .map(Into::into)
-                        .map_err(|e| crate::expansion::Error::discard(e.message()))?;
-                if !source.contains("<<") {
-                    let context = AliasRead {
-                        table: session
-                            .reads_aliases()
-                            .then(|| session.aliases.0.as_ref().map(std::rc::Rc::downgrade))
-                            .flatten(),
-                        options: super::ReadOptions::from(session),
-                    };
-                    PLAIN_REPLACEMENTS.with_borrow_mut(|cache| {
-                        cache.retain(|(owner, cached_line, _, _)| {
-                            owner.strong_count() != 0
-                                && !(std::ptr::addr_eq(owner.as_ptr(), ptr) && *cached_line == *line)
-                        });
-                        if cache.len() >= 8 {
-                            cache.remove(0);
-                        }
-                        cache.push((std::rc::Rc::downgrade(&self.parsed), *line, context, body.clone()));
-                    });
-                }
-                return Ok(body);
-            }
-            LiveState::Full(read) => read,
-            LiveState::Static => unreachable!(),
-        };
+        let read = self.live.as_ref().unwrap();
         if let Some((context, body)) = read.replacement.borrow().as_deref()
             && context.matches(session)
         {
             return Ok(body.clone());
         }
+        let (source, backquote) = match &read.read {
+            ReadSource::Parsed(_) => (self.parsed[0].location.full_source(), false),
+            ReadSource::Original(origin) => (&origin.source, origin.context.is_none()),
+        };
         let body: std::rc::Rc<[super::Statement]> =
-            super::session_source_at(&read.source, true, session, read.line)
+            super::session_source_at(source, true, session, read.line)
                 .map(Into::into)
                 .map_err(|e| crate::expansion::Error::discard(e.message()))?;
         let context = AliasRead {
@@ -425,10 +358,8 @@ impl SubstitutionBody {
                 .flatten(),
             options: super::ReadOptions::from(session),
         };
-        let may_warn = read.source.contains("<<")
-            || read.context.is_none()
-                && session.reads_aliases()
-                && session.aliases.may_occur(&read.source);
+        let may_warn = source.contains("<<")
+            || backquote && session.reads_aliases() && session.aliases.may_occur(source);
         if !may_warn {
             read.replacement
                 .replace(Some(Box::new((context, body.clone()))));
@@ -574,13 +505,7 @@ impl Expanded {
         let physical_start = self.physical_offset(start);
         let lines = reader.newlines.partition_point(|&n| n < physical_start);
         let len = text.len();
-        super::Location::from_source(
-            text,
-            Default::default(),
-            0,
-            len,
-            reader.first_line + lines,
-        )
+        super::Location::from_source(text, Default::default(), 0, len, reader.first_line + lines)
     }
 }
 
@@ -677,7 +602,6 @@ pub(crate) fn forget_alias_table(table: &crate::alias::Table) {
 pub(crate) fn clear_alias_caches() {
     MASKS.with_borrow_mut(Vec::clear);
     MERGED.take();
-    PLAIN_REPLACEMENTS.with_borrow_mut(Vec::clear);
 }
 
 #[test]

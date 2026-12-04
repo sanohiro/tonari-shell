@@ -310,10 +310,11 @@ impl Function {
                         && statements.iter().all(|s| {
                             s.condition == crate::parser::Condition::Always
                                 && !s.negated
-                                && matches!(&s.command, Command::Simple(_) | Command::Pipeline(_))
                                 && match &s.command {
                                     Command::Simple(_) => true,
-                                    Command::Pipeline(stages) => stages.iter().all(|c| c.compound.is_none() && c.redirects.is_empty()),
+                                    Command::Pipeline(stages) => stages
+                                        .iter()
+                                        .all(|c| c.compound.is_none() && c.redirects.is_empty()),
                                     _ => false,
                                 }
                                 && !s.location.text().contains('\n')

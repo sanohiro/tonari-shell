@@ -82,7 +82,7 @@ fn run_statements<'a>(
                 .in_action_child(session.function_depth + session.source_depth)
                 || session.signal_line.is_some() && !session.traps.in_nested_action()
             {
-                session.signal_line = Some(statement.location.line as usize);
+                session.signal_line = Some(statement.location.line);
             }
             Some(statement.location.enter_trap_statement())
         } else {
@@ -303,8 +303,7 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
                 .unwrap_or_else(execution_error)
         }
         Cow::Borrowed(Command::Simple(words)) => {
-            execute::run_simple_words(words, status, tail, session)
-                .unwrap_or_else(execution_error)
+            execute::run_simple_words(words, status, tail, session).unwrap_or_else(execution_error)
         }
         Cow::Borrowed(Command::Pipeline(stages)) if stages.len() == 1 => {
             execute::run_single(Cow::Borrowed(&stages[0]), status, tail, session)
@@ -338,9 +337,13 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
         {
             Flow::Continue(0)
         }
-        Cow::Borrowed(Command::While(clause)) => {
-            run_while(session, clause.until, &clause.condition, &clause.body, status)
-        }
+        Cow::Borrowed(Command::While(clause)) => run_while(
+            session,
+            clause.until,
+            &clause.condition,
+            &clause.body,
+            status,
+        ),
         Cow::Borrowed(Command::For(c)) => run_for(
             session,
             c.select,
@@ -703,7 +706,7 @@ fn run_case(
     if session.traps.debug_handler() {
         session.current_command = Some(crate::parser::Location::label(
             format!("{} ", header.text()),
-            header.line as usize,
+            header.line,
         ));
         if let Some(flow) = crate::traps::debug(session, status) {
             return flow;
@@ -806,8 +809,16 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
         }
         Command::Scalar(pair) => execute::run_scalar(Cow::Owned(*pair), status, tail, session)
             .unwrap_or_else(execution_error),
-        Command::Simple(words) => execute::run_simple_words(&words, status, tail, session)
-            .unwrap_or_else(execution_error),
+        Command::Simple(words) => execute::run_single(
+            Cow::Owned(crate::parser::SimpleCommand {
+                words: words.into_vec(),
+                ..Default::default()
+            }),
+            status,
+            tail,
+            session,
+        )
+        .unwrap_or_else(execution_error),
         Command::Timed {
             posix,
             command: inner,
@@ -827,9 +838,13 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
             tail,
             execute_program,
         ),
-        Command::While(clause) => {
-            run_while(session, clause.until, &clause.condition, &clause.body, status)
-        }
+        Command::While(clause) => run_while(
+            session,
+            clause.until,
+            &clause.condition,
+            &clause.body,
+            status,
+        ),
         Command::For(c) => run_for(
             session,
             c.select,
@@ -888,9 +903,9 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
                         Command::Pipeline(stages) => {
                             stages.iter().any(|stage| stage.compound.is_none())
                         }
-                        Command::Simple(_) | Command::Scalar(_) | Command::LiteralAssignment(..) => {
-                            true
-                        }
+                        Command::Simple(_)
+                        | Command::Scalar(_)
+                        | Command::LiteralAssignment(..) => true,
                         _ => false,
                     };
                 // The child needs its own scope between stages. The parent
@@ -1143,7 +1158,7 @@ pub(crate) fn call_with_bindings(
     let entry = if session.traps.debug_handler() {
         let old = session
             .signal_line
-            .replace(function.definition.location.line as usize);
+            .replace(function.definition.location.line);
         let flow = crate::traps::debug(session, status);
         session.signal_line = old;
         flow
@@ -1165,7 +1180,7 @@ pub(crate) fn call_with_bindings(
         )
     });
     if matches!(flow, Flow::Continue(_)) && session.traps.return_handler() {
-        session.signal_line = Some(function.definition.location.line as usize);
+        session.signal_line = Some(function.definition.location.line);
     }
     let flow = crate::traps::leaving_scope(session, flow);
     let flow = crate::traps::returning(session, flow);

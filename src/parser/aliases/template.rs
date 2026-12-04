@@ -1,5 +1,5 @@
 //! Repeated short command substitutions in generated shell functions.
-use super::{AliasRead, LiveSource, SubstitutionBody};
+use super::{LiveSource, ReadSource, SubstitutionBody};
 use crate::parser::{self, ReadOptions, Statement};
 use std::cell::{Cell, RefCell};
 use std::hash::BuildHasher;
@@ -56,25 +56,12 @@ pub(in crate::parser) fn probe_command(input: &str, quoted: bool) -> Probe<'_> {
             {
                 let location = &program[0].location;
                 let line = parser::source_line(source);
-                let live = if let Ok(line32) = u32::try_from(line) {
-                    super::LiveState::Plain {
-                        shared_line: line != location.line as usize,
-                        options,
-                        line: line32,
-                    }
-                } else {
-                    super::LiveState::Full(Rc::new(LiveSource {
-                        shared_line: line != location.line as usize,
-                        source: location.full_source().clone(),
-                        line,
-                        context: Some(AliasRead {
-                            table: None,
-                            options,
-                        }),
-                        prompt: Default::default(),
-                        replacement: RefCell::default(),
-                    }))
-                };
+                let live = Some(Rc::new(LiveSource {
+                    shared_line: line != location.line,
+                    read: ReadSource::Parsed(options),
+                    line,
+                    replacement: Default::default(),
+                }));
                 return Probe::Hit(
                     SubstitutionBody {
                         parsed: program,
@@ -119,9 +106,9 @@ pub(in crate::parser) fn remember_command(hash: u64, source: &str, body: &Substi
     if statement.condition != parser::Condition::Always
         || statement.negated
         || loc.start != 0
-        || loc.end as usize != source.len()
+        || loc.end != source.len()
         || loc.full_source().as_ref() != source
-        || loc.line as usize != parser::source_line(source)
+        || loc.line != parser::source_line(source)
         || loc.subscript_aliases().0.is_some()
     {
         return;

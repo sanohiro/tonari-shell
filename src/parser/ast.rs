@@ -134,22 +134,17 @@ pub(super) struct SourceUnit {
 #[derive(Debug, Clone)]
 pub struct Location {
     pub(super) unit: Rc<SourceUnit>,
-    pub(super) start: u32,
-    pub(crate) end: u32,
-    pub line: u32,
+    pub(super) start: usize,
+    pub(crate) end: usize,
+    pub line: usize,
 }
 impl Location {
-    pub(super) fn new(
-        unit: Rc<SourceUnit>,
-        start: usize,
-        end: usize,
-        line: usize,
-    ) -> Self {
+    pub(super) fn new(unit: Rc<SourceUnit>, start: usize, end: usize, line: usize) -> Self {
         Self {
             unit,
-            start: start as u32,
-            end: end as u32,
-            line: line as u32,
+            start,
+            end,
+            line,
         }
     }
     pub(super) fn from_source(
@@ -189,11 +184,11 @@ impl Location {
         });
     }
     pub fn text(&self) -> &str {
-        &self.unit.text[self.start as usize..self.end as usize]
+        &self.unit.text[self.start..self.end]
     }
 
     pub(crate) fn compact_idle_source(&mut self) {
-        let len = (self.end - self.start) as usize;
+        let len = self.end - self.start;
         if self.unit.text.len() > 64 * 1024 && len < self.unit.text.len() / 4 {
             let text: Rc<str> = self.text().into();
             self.unit = Rc::new(SourceUnit {
@@ -201,7 +196,7 @@ impl Location {
                 subscript_aliases: self.unit.subscript_aliases.clone(),
             });
             self.start = 0;
-            self.end = len as u32;
+            self.end = len;
         }
     }
 }
@@ -213,12 +208,6 @@ pub struct Statement {
     pub negated: bool,
     pub command: Command,
 }
-
-const _: () = {
-    assert!(std::mem::size_of::<Location>() == 24);
-    assert!(std::mem::size_of::<Command>() == 24);
-    assert!(std::mem::size_of::<Statement>() == 56);
-};
 
 impl Statement {
     pub(crate) fn single_stage(&self) -> Option<&SimpleCommand<Word>> {
@@ -318,9 +307,11 @@ pub struct CaseClause {
     pub arms: Box<[CaseArm]>,
 }
 
+pub type IfBranch = (Box<[Statement]>, Box<[Statement]>);
+
 #[derive(Debug, Clone)]
 pub struct IfClause {
-    pub branches: Box<[(Box<[Statement]>, Box<[Statement]>)]>,
+    pub branches: Box<[IfBranch]>,
     pub otherwise: Box<[Statement]>,
 }
 
@@ -338,10 +329,7 @@ pub enum Command {
     Simple(Box<[Word]>),
     Pipeline(Pipeline<Word>),
     Group(Box<[Statement]>),
-    Timed {
-        posix: bool,
-        command: Box<Command>,
-    },
+    Timed { posix: bool, command: Box<Command> },
     Test(Box<Expr>),
     Arithmetic(Box<crate::arithmetic::Expression>),
     ForArithmetic(Box<ArithmeticForClause>),

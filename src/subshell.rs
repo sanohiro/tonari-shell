@@ -297,7 +297,7 @@ pub(crate) fn capture_input(
                 // The child runs the ordinary evaluator with its physical call
                 // site. Parent-side builtin capture can borrow the shared words.
                 let mut statement = body[0].clone();
-                statement.location.line = line as u32;
+                statement.location.line = line;
                 crate::eval::borrowed_program(session, std::slice::from_ref(&statement), last, true)
             }
             None => crate::eval::borrowed_program(session, body, last, true),
@@ -472,10 +472,8 @@ fn sole_command(body: &[parser::Statement]) -> Option<SimpleRef<'_>> {
         return None;
     };
     let cmd = SimpleRef::from_statement(statement)?;
-    (!statement.negated
-        && statement.condition == parser::Condition::Always
-        && cmd.is_plain_stage())
-    .then_some(cmd)
+    (!statement.negated && statement.condition == parser::Condition::Always && cmd.is_plain_stage())
+        .then_some(cmd)
 }
 
 // A single builtin helper can borrow the caller's variables when neither its
@@ -897,7 +895,7 @@ fn capture_simple(
     {
         return Some(result);
     }
-    let plain_line = plain.map(|_| site_line.unwrap_or(body[0].location.line as usize));
+    let plain_line = plain.map(|_| site_line.unwrap_or(body[0].location.line));
     let capture_line = std::cell::Cell::new(None);
     let command = |cmd: SimpleRef<'_>| {
         if session.keyword && cmd.has_keyword_args() {
