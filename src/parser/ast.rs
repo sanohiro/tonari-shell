@@ -358,6 +358,18 @@ impl CaseArmHead {
         }
     }
 
+    #[inline]
+    pub(crate) fn short_literal_misses(&self, value: &[u8]) -> bool {
+        match self {
+            Self::ShortLiteral(ShortCaseLiteral { len, bytes }, _) => {
+                let len = usize::from(*len);
+                value.len() != len
+                    || (len > 0 && (bytes[0] != value[0] || bytes[len - 1] != value[len - 1]))
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn literal(&self) -> Option<&str> {
         match self {
             Self::ShortLiteral(ShortCaseLiteral { len, bytes }, _) => {
@@ -369,13 +381,18 @@ impl CaseArmHead {
         }
     }
 
-    pub(crate) fn fixed_match(&self, value: &str, session: &crate::Session) -> Option<bool> {
+    #[inline]
+    pub(crate) fn fixed_match(
+        &self,
+        value: &str,
+        case_locale: impl FnOnce() -> Option<crate::session::CharacterLocale>,
+    ) -> Option<bool> {
         if matches!(self, Self::Star(_)) {
             return Some(memchr::memchr(0, value.as_bytes()).is_none());
         }
         let text = self.literal()?;
-        Some(if session.shopt.nocasematch {
-            Matcher::Literal(text).insensitive(value, false, session)
+        Some(if let Some(locale) = case_locale() {
+            crate::pattern::folded_prefix(value, text, locale) == Some(value.len())
         } else {
             text == value && !value.as_bytes().contains(&0)
         })

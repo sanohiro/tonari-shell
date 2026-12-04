@@ -92,7 +92,10 @@ fn output_arm<'a>(statement: &'a Statement, env: &mut Expansion<'_>) -> Option<&
                 if arm.head.end() != CaseEnd::Stop {
                     return None;
                 }
-                if let Some(hit) = arm.head.fixed_match(&value, env.session) {
+                if let Some(hit) = arm
+                    .head
+                    .fixed_match(&value, || env.session.case_match_locale())
+                {
                     if hit {
                         return Some(&arm.body);
                     }

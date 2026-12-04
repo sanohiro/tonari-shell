@@ -702,6 +702,24 @@ fn borrowed_case(pattern: &CasePattern, value: &str, session: &Session) -> Optio
     })
 }
 
+// The index identifies where to resume if a pattern requires expansion.
+fn borrowed_arm_match(
+    head: &crate::parser::CaseArmHead,
+    value: &str,
+    session: &Session,
+    locale: Option<crate::session::CharacterLocale>,
+) -> Option<(usize, bool)> {
+    if let Some(hit) = head.fixed_match(value, || locale) {
+        return hit.then_some((0, true));
+    }
+    head.patterns().iter().enumerate().find_map(|(i, pattern)| {
+        match borrowed_case(pattern, value, session) {
+            Some(false) => None,
+            matched => Some((i, matched.is_some())),
+        }
+    })
+}
+
 fn run_case(
     session: &mut Session,
     header: &crate::parser::Location,
@@ -730,42 +748,27 @@ fn run_case(
         // Keep borrowing for pure matches. At the first expansion or continuing
         // arm, snapshot the subject and resume at that exact pattern.
         'borrowed: {
+            let locale = session.case_match_locale();
             for (arm_index, arm) in arms.iter().enumerate() {
-                let end = arm.head.end();
-                if let Some(hit) = arm.head.fixed_match(value, session) {
-                    if !hit {
-                        continue;
-                    }
-                    if end == crate::parser::CaseEnd::Stop {
-                        return if arm.body.is_empty() {
-                            Flow::Continue(0)
-                        } else {
-                            borrowed_program(session, &arm.body, status, tail)
-                        };
-                    }
-                    remaining = &arms[arm_index..];
-                    first_pattern = 0;
-                    fall_through = true;
-                    break 'borrowed value.to_owned();
+                if locale.is_none() && arm.head.short_literal_misses(value.as_bytes()) {
+                    continue;
                 }
-                for (pattern_index, pattern) in arm.head.patterns().iter().enumerate() {
-                    match borrowed_case(pattern, value, session) {
-                        Some(false) => continue,
-                        Some(true) if end == crate::parser::CaseEnd::Stop => {
-                            return if arm.body.is_empty() {
-                                Flow::Continue(0)
-                            } else {
-                                borrowed_program(session, &arm.body, status, tail)
-                            };
-                        }
-                        matched => {
-                            remaining = &arms[arm_index..];
-                            first_pattern = pattern_index;
-                            fall_through = matched == Some(true);
-                            break 'borrowed value.to_owned();
-                        }
-                    }
+                let Some((pattern_index, matched)) =
+                    borrowed_arm_match(&arm.head, value, session, locale)
+                else {
+                    continue;
+                };
+                if matched && arm.head.end() == crate::parser::CaseEnd::Stop {
+                    return if arm.body.is_empty() {
+                        Flow::Continue(0)
+                    } else {
+                        borrowed_program(session, &arm.body, status, tail)
+                    };
                 }
+                remaining = &arms[arm_index..];
+                first_pattern = pattern_index;
+                fall_through = matched;
+                break 'borrowed value.to_owned();
             }
             return Flow::Continue(0);
         }
@@ -781,7 +784,7 @@ fn run_case(
         let skip = std::mem::take(&mut first_pattern);
         let mut matched = fall_through;
         if !matched {
-            if let Some(hit) = arm.head.fixed_match(&value, session) {
+            if let Some(hit) = arm.head.fixed_match(&value, || session.case_match_locale()) {
                 matched = hit;
             } else {
                 for pattern in &arm.head.patterns()[skip..] {

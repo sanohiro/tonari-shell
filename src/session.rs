@@ -924,6 +924,10 @@ impl Session {
             .any(|key| self.variables.contains_key(*key))
     }
 
+    pub(crate) fn case_match_locale(&self) -> Option<CharacterLocale> {
+        self.shopt.nocasematch.then(|| self.character_locale())
+    }
+
     pub(crate) fn character_locale(&self) -> CharacterLocale {
         const NAMES: [&str; 3] = ["LC_ALL", "LC_CTYPE", "LANG"];
         if !NAMES.iter().any(|name| self.variables.contains_key(*name)) {

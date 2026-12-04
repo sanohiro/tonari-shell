@@ -5050,6 +5050,19 @@ n=9
 sh -c 'printf "%s" "$n"'
 """, 0, b"one02 29 31 start8 end 9", minimum=4)
 
+    def test_case_retest_observes_pattern_and_nocasematch_changes(self):
+        script = r'''match() {
+    case $1 in
+        (hello) printf first; pattern=HELLO; shopt -s nocasematch ;;&
+        (other|$pattern) printf second ;&
+        (never) printf third; shopt -u nocasematch ;;&
+        (HELLO) printf wrong ;;
+        (hello) printf fourth ;;
+    esac
+}
+match hello'''
+        self.compare(script, 0, b"firstsecondthirdfourth", minimum=5)
+
     def test_nocasematch_across_shell_contexts(self):
         self.env["LC_ALL"] = "en_US.UTF-8"
         script = r"""shopt -s extglob
