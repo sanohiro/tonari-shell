@@ -9952,6 +9952,23 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"g or\t@")
         self.read_until(fd, PROMPT + b"g or@")
 
+    def test_completion_loader_retry_can_follow_an_alias(self):
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"shopt -s progcomp_alias; alias g=real; "
+                         b"real(){ printf '<%s>' \"$@\" > argv; }; "
+                         b"load(){ COMPREPLY=(fooBAD); return 124; }; "
+                         b"cb(){ COMPREPLY=(foobar); }; complete -D -F load; "
+                         b"complete -F cb real; echo rea''dy\r")
+                self.read_until(fd, b"ready\r\n")
+                os.write(fd, b"g fo\t")
+                self.read_until(fd, b"bar ")
+                os.write(fd, b"@\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "argv").read_bytes(), b"<foobar><@>")
+                (self.cwd / "argv").unlink()
+
     def test_long_line_appends_without_reprinting_the_paste(self):
         fd = self.terminal_session(editing=True)
         payload = b"x" * 4080

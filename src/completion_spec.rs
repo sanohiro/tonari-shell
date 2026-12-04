@@ -1384,70 +1384,58 @@ pub fn for_tab(
     if !session.shopt.progcomp || session.completions.specs.is_empty() {
         return None;
     }
-    if session.completions.lookup(command, prefix).is_none()
-        && session.shopt.progcomp_alias
-        && let (Some(command), Some(ctx)) = (command, context)
-        && session.aliases.get(command).is_some()
-    {
-        let mut line = ctx.line.to_owned();
-        let mut cursor = ctx.cursor;
-        let mut name = command.to_owned();
-        let mut at = ctx.command_start;
-        let mut visited = BTreeSet::new();
-        while visited.insert(name.clone()) && visited.len() <= 32 {
-            let alias = session.aliases.get(&name)?;
-            if !line[at..].starts_with(&name) {
-                return None;
-            }
-            line.replace_range(at..at + name.len(), alias);
-            cursor = cursor - name.len() + alias.len();
-            let mut expanded = complete::Context::scan(&line, cursor)?;
-            expanded.key = ctx.key;
-            expanded.tab = ctx.tab;
-            name = expanded.words.first()?.clone();
-            at = expanded.command_start;
-            if session.completions.lookup(Some(&name), prefix).is_some() {
-                let expanded =
-                    expanded.programmable(&session.completion_breaks(), session.shopt.hostcomplete);
-                return generate_for_tab(
-                    session,
-                    Some(&name),
-                    prefix,
-                    Some(&expanded),
-                    list,
-                    status,
-                );
-            }
-        }
-        return None;
-    }
-    generate_for_tab(session, command, prefix, context, list, status)
-}
-
-fn generate_for_tab(
-    session: &mut Session,
-    command: Option<&str>,
-    prefix: &str,
-    context: Option<&complete::Context<'_>>,
-    list: bool,
-    status: u8,
-) -> Option<Generated> {
-    let (target, initial) = session.completions.lookup(command, prefix)?;
-    if let Some(generated) = initial.definition.native_generator(initial.options) {
-        return Some(generated);
-    }
-    let mut callback_target = initial
-        .definition
-        .function
-        .is_some()
-        .then(|| target.argument());
-    let mut original = initial.clone();
+    let mut previous = None;
     let mut retries = 0;
+    let mut alias_line = None::<(String, usize)>;
+    let mut visited = BTreeSet::new();
     let mut types = foldhash::HashMap::default();
     let (spec, options, mut words) = loop {
+        let (scanned, expanded);
+        let (name, ctx) = if let Some((line, cursor)) = &alias_line {
+            let original = context?;
+            let mut current = complete::Context::scan(line, *cursor)?;
+            current.key = original.key;
+            current.tab = original.tab;
+            scanned = current;
+            expanded =
+                scanned.programmable(&session.completion_breaks(), session.shopt.hostcomplete);
+            (scanned.words.first().map(String::as_str), Some(&expanded))
+        } else {
+            (command, context)
+        };
+        let Some((target, registered)) =
+            session
+                .completions
+                .lookup_except(name, prefix, previous.as_ref())
+        else {
+            let (name, ctx) = (name?, ctx?);
+            if !session.shopt.progcomp_alias
+                || visited.len() >= 32
+                || !visited.insert(name.to_owned())
+            {
+                return None;
+            }
+            let alias = session.aliases.get(name)?;
+            let at = ctx.command_start;
+            if !ctx.line[at..].starts_with(name) {
+                return None;
+            }
+            let mut line = ctx.line.to_owned();
+            line.replace_range(at..at + name.len(), alias);
+            alias_line = Some((line, ctx.cursor - name.len() + alias.len()));
+            continue;
+        };
+        if let Some(generated) = registered.definition.native_generator(registered.options) {
+            return Some(generated);
+        }
+        let callback_target = registered
+            .definition
+            .function
+            .is_some()
+            .then(|| target.argument());
+        let spec = Rc::clone(&registered.definition);
+        let mut options = registered.options;
         types.clear();
-        let spec = &original.definition;
-        let mut options = original.options;
         let scripted = spec.function.is_some()
             || spec.command.is_some()
             || spec.words.as_ref().is_some_and(|w| !w.literal);
@@ -1459,8 +1447,8 @@ fn generate_for_tab(
                     session,
                     prefix,
                     status,
-                    context,
-                    Some((&mut options, callback_target.take())),
+                    ctx,
+                    Some((&mut options, callback_target)),
                     collect.then_some(&mut types),
                 )
             },
@@ -1470,7 +1458,7 @@ fn generate_for_tab(
             (Vec::new(), false)
         });
         if !reload {
-            break (original.definition, options, words);
+            break (spec, options, words);
         }
         // Bash completion loaders return 124 after installing the real spec.
         retries += 1;
@@ -1478,16 +1466,7 @@ fn generate_for_tab(
             diagnostic!("completion: possible retry loop");
             return None;
         }
-        let (target, current) =
-            session
-                .completions
-                .lookup_except(command, prefix, Some(&original.definition))?;
-        callback_target = current
-            .definition
-            .function
-            .is_some()
-            .then(|| target.argument());
-        original = current.clone();
+        previous = Some(spec);
     };
     let allows_default =
         options.contains(CompOption::Default) || options.contains(CompOption::Bashdefault);
