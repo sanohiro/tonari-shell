@@ -5128,6 +5128,14 @@ v='*'; f""", 0, ("<3:二 語>\n<4:二 語>\n<5:二 語>\n"
         (self.cwd / "lines").write_text(source)
         self.compare(". ./lines", 0, b"3\n4\n5\n6\n" * 2)
 
+    def test_shared_substitutions_read_current_directory_matches(self):
+        source = ("f() {\n#" + "x" * 4500 + "\n"
+                  + '  echo "$(printf %s, $pattern)"\n' * 4 + "}\n")
+        (self.cwd / "globs").write_text(source)
+        self.compare('. ./globs; cd "$(mktemp -d ./glob-run.XXXXXX)" || exit 1; '
+                     "pattern='*.item'; >a.item; f; "
+                     "rm a.item; >b.item; >c.item; f", 0, b"a.item,\n" * 4 + b"b.item,c.item,\n" * 4)
+
     def test_large_startup_function_preserves_alias_and_heredoc_boundaries(self):
         profile = self.cwd / "startup"
         self.env["BASH_ENV"] = str(profile)

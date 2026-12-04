@@ -1192,6 +1192,13 @@ impl Word {
         lookup: &dyn Fn(&str) -> Option<String>,
         positional: &[String],
     ) -> String {
+        // All pattern renderers copy an unquoted fragment verbatim. Borrow it
+        // from the stored word instead of cloning and consuming its part list.
+        if let Self::Expanded(parts) | Self::Declaration(parts) = &self
+            && let [Part::Unquoted(text) | Part::Pattern(text)] = parts.as_slice()
+        {
+            return text.clone();
+        }
         let mut text = String::new();
         self.expand_into(
             &mut Output::Pattern(&mut text, kind),

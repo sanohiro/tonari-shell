@@ -1,7 +1,7 @@
 //! Repeated short command substitutions in generated shell functions.
 use super::{AliasRead, LiveSource, SubstitutionBody};
 use crate::parser::{self, ReadOptions, Statement};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::hash::BuildHasher;
 use std::rc::{Rc, Weak};
 
@@ -17,6 +17,9 @@ struct Entry {
 }
 
 thread_local! {
+    // After eight misses, inspect every eighth site until a spelling repeats.
+    // Large generated functions with distinct arguments need only the ordinary parser.
+    static MISSES: Cell<u8> = const { Cell::new(0) };
     static ENTRIES: RefCell<[Option<Entry>; SLOTS]> =
         const { RefCell::new([const { None }; SLOTS]) };
 }
@@ -28,8 +31,14 @@ pub(in crate::parser) enum Probe<'a> {
 }
 
 pub(in crate::parser) fn probe_command(input: &str, quoted: bool) -> Probe<'_> {
+    let misses = MISSES.get();
+    if (8..15).contains(&misses) {
+        MISSES.set(misses + 1);
+        return Probe::Miss;
+    }
     let Some(end) = memchr::memchr(b')', &input.as_bytes()[..input.len().min(MAX_BYTES + 1)])
     else {
+        MISSES.set((misses + 1).min(8));
         return Probe::Miss;
     };
     let source = &input[..end];
@@ -42,6 +51,7 @@ pub(in crate::parser) fn probe_command(input: &str, quoted: bool) -> Probe<'_> {
             && old.quoted == quoted
             && old.options == options
         {
+            MISSES.set(0);
             if let Some(program) = old.program.as_ref().and_then(Weak::upgrade)
                 && program[0].location.source.as_ref() == source
             {
@@ -68,6 +78,7 @@ pub(in crate::parser) fn probe_command(input: &str, quoted: bool) -> Probe<'_> {
             }
             return Probe::Repeated(hash);
         }
+        MISSES.set((misses + 1).min(8));
         *entry = Some(Entry {
             hash,
             options,
