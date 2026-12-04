@@ -1,5 +1,11 @@
 # Engineering notes / 開発知見
 
+## 2026-12-04 · Hard release size limits / 配布サイズの絶対上限
+
+The release limit applies to the installed `libexec/tonari/bash` before compression. The v0.2.2 Linux amd64 executable occupies 2,752,888 bytes even though its Debian package occupies only 1,288,188 bytes. Check the staged file before archiving on every target. Run `python3 tests/compat/test_release_size.py` to verify that the exact limit passes and one extra byte fails. [Limits by target](../AGENTS.md#distribution-size--配布サイズ) · [v0.2.2 release measurements](https://github.com/sanohiro/tonari-shell/releases/tag/v0.2.2)
+
+v0.2.2 の Linux amd64 版は、deb が 1,288,188 B、インストールされる実行ファイルが 2,752,888 B。圧縮率で判定が変わらないよう、全対象でパッケージに収める直前の実行ファイルを測る。上限ちょうどと 1 B 超過は上記の境界試験で確認できる。
+
 ## 2026-12-04 · Child ownership during CHLD / CHLD 実行中の子の所有者
 
 Shell statement boundaries can reap jobs while a trap runs. Suppressing every reaped status during a CHLD action drops unrelated completions. Counting every passive reap can make a handler that runs `/bin/cat <(printf x)` invoke itself indefinitely. Track children that enter the background-job or process-substitution tables during the action, including stages retained after a partial launch. Only a successful wait status can generate a notification. The regression checks the number of callbacks and the status from a later explicit wait. When testing `jobs -l`, hold every pipeline stage whose state the assertion reads. An `&> log` redirect can let the last reader see EOF while the first command is still waiting. [Witnesses](compatibility.md#child-notifications-022) · [Native measurements](benchmarks.md#release-child-notifications)

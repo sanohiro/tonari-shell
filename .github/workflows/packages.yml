@@ -7,6 +7,7 @@ on:
       - 'Cargo.toml'
       - '.github/workflows/packages.yml'
       - 'tools/packaging/**'
+      - 'tools/ci/release-size.py'
       - 'tools/build-release.sh'
       - 'tools/stage.sh'
   push:

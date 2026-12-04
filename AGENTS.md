@@ -10,10 +10,15 @@ Use the Rust standard library or a pure Rust crate for individual algorithms, in
 
 # Distribution size / 配布サイズ
 
-| Native release | Maintenance guideline (bytes) | Next reduction target (bytes) |
-|---|---:|---:|
-| macOS arm64 | 2,000,000 | 1,900,000 |
-| Linux x86-64 static PIE | 2,700,000 | 2,500,000 |
+| Native release | Hard release limit (bytes) | Maintenance guideline (bytes) | Next reduction target (bytes) |
+|---|---:|---:|---:|
+| macOS arm64 | 2,500,000 | 2,000,000 | 1,900,000 |
+| Linux x86-64 static PIE | 3,000,000 | 2,700,000 | 2,500,000 |
+| Linux arm64 static PIE | 3,000,000 | — | — |
+
+Every shipped executable must fit within its hard release limit, inclusive, measured in decimal bytes before compression. Packaging must fail if any target exceeds its limit, even by one byte.
+
+出荷する実行ファイルは、圧縮前のファイル全体を十進バイトで測る。macOS は 2,500,000 B 以下、Linux は amd64・arm64 とも 3,000,000 B 以下を必須とし、1 B でも超えたらリリースを止める。
 
 For PRs affecting the distribution, review the native CI comparison of the target branch and proposed merge, including whole-file and machine-code bytes. The guideline applies to the complete file, including growth accumulated across PRs. When merging above it, record what grew and what improved in the PR. Give native timings for a speed gain or the case fixed for a compatibility change. Keep the faster implementation when shrinking it slows input, history, completion or startup. An overage does not raise the guideline.
 
