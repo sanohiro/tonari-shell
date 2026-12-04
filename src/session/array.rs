@@ -1607,7 +1607,12 @@ impl Session {
     }
 
     pub(crate) fn replace_indexed_decimal(&mut self, name: &str, index: i64, value: i64) -> bool {
-        if index < 0 || Self::builtin_readonly(name) || self.protected_array(name) {
+        if index < 0
+            || !Self::ordinary_assignment(name)
+            || self.allexport
+            || Self::builtin_readonly(name)
+            || self.protected_array(name)
+        {
             return false;
         }
         let Some(var) = self.variables.entries.get_mut(name) else {

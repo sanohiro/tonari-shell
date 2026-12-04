@@ -4072,6 +4072,13 @@ for ((i=0;i<800;i++)); do r[2]+=x; done
 printf '<%s>' "${r[@]}"
 """, 0, b"<><10><100>", minimum=4)
 
+    def test_packed_arithmetic_write_refreshes_globignore(self):
+        (self.cwd / "10").touch()
+        (self.cwd / "11").touch()
+        source = "mapfile -t GLOBIGNORE <<< 10; printf '[%s]' *; ((GLOBIGNORE[0]++)); printf '<%s>' *"
+        p = self.command(TONARI, source)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"[11]<10>", b""))
+
     def test_mapfile_callback_readonly_names_invoked_builtin(self):
         for name in ("mapfile", "readarray"):
             result = self.command(TONARI, "lock(){ readonly -a ary; }; "
