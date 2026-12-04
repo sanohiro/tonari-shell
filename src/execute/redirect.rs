@@ -255,8 +255,31 @@ pub(super) fn open_redirect(
     loop {
         let mut interrupted = false;
         use std::os::unix::fs::FileTypeExt;
-        let fifo = session.has_pending_children()
-            && std::fs::metadata(path).is_ok_and(|m| m.file_type().is_fifo());
+        let watch =
+            session.has_pending_children() || cfg!(target_os = "macos") && session.traps.active();
+        let fifo = watch
+            && std::fs::metadata(path).is_ok_and(|m| {
+                if !m.file_type().is_fifo() {
+                    return false;
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    // devfs duplicates an existing descriptor, even for links to
+                    // /dev/fd/N that stat as a FIFO. It must open in this process.
+                    static DEVFS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+                    if *DEVFS.get_or_init(|| std::fs::metadata("/dev/fd").ok().map(|m| m.dev()))
+                        == Some(m.dev())
+                    {
+                        return false;
+                    }
+                }
+                true
+            });
+        #[cfg(target_os = "macos")]
+        if fifo && let Some(result) = super::fifo::open(path, flags, session, status) {
+            return result;
+        }
         let opened = if fifo {
             let wake = crate::traps::StreamChildWake::new(&mut session.traps);
             let generation = wake.generation();

@@ -1,0 +1,214 @@
+// Darwin can publish a blocked FIFO opener to its peer, then roll it back on
+// EINTR. Keep that one open alive while the shell collects children or runs
+// traps. A private socket carries the descriptor into the shell on completion.
+use super::*;
+use std::os::unix::net::UnixStream;
+
+#[repr(C)]
+struct Rights {
+    header: libc::cmsghdr,
+    fd: RawFd,
+}
+
+fn message(code: &mut i32, data: &mut libc::iovec, rights: &mut Rights) -> libc::msghdr {
+    data.iov_base = std::ptr::from_mut(code).cast();
+    data.iov_len = size_of::<i32>();
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = data;
+    msg.msg_iovlen = 1;
+    msg.msg_control = std::ptr::from_mut(rights).cast();
+    msg.msg_controllen = size_of::<Rights>() as _;
+    msg
+}
+
+fn rights() -> Rights {
+    Rights {
+        header: libc::cmsghdr {
+            cmsg_len: unsafe { libc::CMSG_LEN(size_of::<RawFd>() as _) },
+            cmsg_level: libc::SOL_SOCKET,
+            cmsg_type: libc::SCM_RIGHTS,
+        },
+        fd: -1,
+    }
+}
+
+static CONTROL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+fn transfer(socket: RawFd, path: &CStr, flags: i32) -> ! {
+    // The parent never sends data. A disconnect ends an outstanding open
+    // even if the shell was killed before it could reap this private child.
+    unsafe {
+        if libc::setpgid(0, 0) < 0 {
+            libc::_exit(1);
+        }
+        CONTROL.store(socket, std::sync::atomic::Ordering::Relaxed);
+        libc::signal(libc::SIGIO, stop_if_disconnected as *const () as usize);
+        if libc::fcntl(socket, libc::F_SETOWN, libc::getpid()) < 0
+            || libc::fcntl(socket, libc::F_SETFL, libc::O_ASYNC) < 0
+        {
+            libc::_exit(1);
+        }
+        let mut mask = std::mem::zeroed();
+        libc::sigfillset(&mut mask);
+        libc::sigdelset(&mut mask, libc::SIGIO);
+        libc::sigprocmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut());
+        stop_if_disconnected(0);
+        let mut code = 0;
+        let mut fd = libc::open(path.as_ptr(), flags, 0o666 as libc::c_int);
+        if fd < 0 && flags & libc::O_EXCL != 0 && errno() == libc::EEXIST {
+            fd = libc::open(path.as_ptr(), libc::O_WRONLY);
+            if fd >= 0 {
+                let mut st = std::mem::zeroed();
+                if libc::fstat(fd, &mut st) < 0 || st.st_mode & libc::S_IFMT == libc::S_IFREG {
+                    libc::close(fd);
+                    fd = -1;
+                    code = libc::EEXIST;
+                }
+            }
+        }
+        if fd < 0 && code == 0 {
+            code = errno();
+        }
+        let mut ancillary = rights();
+        ancillary.fd = fd;
+        let mut data = std::mem::zeroed();
+        let mut msg = message(&mut code, &mut data, &mut ancillary);
+        if fd < 0 {
+            msg.msg_control = std::ptr::null_mut();
+            msg.msg_controllen = 0;
+        }
+        libc::sendmsg(socket, &msg, 0);
+        libc::_exit(0);
+    }
+}
+
+extern "C" fn stop_if_disconnected(_: libc::c_int) {
+    unsafe {
+        let saved = *libc::__error();
+        let mut byte = 0u8;
+        if libc::recv(
+            CONTROL.load(std::sync::atomic::Ordering::Relaxed),
+            std::ptr::from_mut(&mut byte).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        ) == 0
+        {
+            libc::_exit(0);
+        }
+        *libc::__error() = saved;
+    }
+}
+
+fn receive(socket: RawFd) -> io::Result<OwnedFd> {
+    let mut code = 0;
+    let mut ancillary = rights();
+    let mut data = unsafe { std::mem::zeroed() };
+    let mut msg = message(&mut code, &mut data, &mut ancillary);
+    let n = unsafe { libc::recvmsg(socket, &mut msg, 0) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if code != 0 {
+        return Err(io::Error::from_raw_os_error(code));
+    }
+    if n == size_of::<i32>() as isize
+        && msg.msg_controllen as usize == size_of::<Rights>()
+        && ancillary.fd >= 0
+    {
+        return Ok(unsafe { OwnedFd::from_raw_fd(ancillary.fd) });
+    }
+    Err(io::Error::other("FIFO opener closed without a descriptor"))
+}
+
+struct Opener {
+    pid: libc::pid_t,
+    channel: fd::PrivateFile,
+}
+impl Drop for Opener {
+    fn drop(&mut self) {
+        self.channel
+            .with_file(|file| unsafe { libc::shutdown(file.as_raw_fd(), libc::SHUT_RDWR) });
+        while unsafe { libc::waitpid(self.pid, std::ptr::null_mut(), 0) } < 0
+            && errno() == libc::EINTR
+        {}
+    }
+}
+
+pub(super) fn open(
+    path: &str,
+    flags: i32,
+    session: &mut Session,
+    status: u8,
+) -> Option<Result<Option<OwnedFd>, Flow>> {
+    let setup = || -> io::Result<_> {
+        let (reader, peer) = UnixStream::pair()?;
+        let reader = fd::PrivateFile::new(OwnedFd::from(reader).into())?;
+        // Close inherited pipe endpoints too. A retained writer would postpone
+        // EOF for an unrelated command while this helper waits on its FIFO.
+        crate::editor::probe::join_workers();
+        let files: Vec<i32> = std::fs::read_dir("/dev/fd")?
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+            .collect();
+        let path = CString::new(path)?;
+        let mut all = unsafe { std::mem::zeroed() };
+        unsafe { libc::sigfillset(&mut all) };
+        let _mask = crate::traps::SignalMask::block(&all)?;
+        let pid = unsafe { libc::fork() };
+        if pid < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if pid == 0 {
+            let socket = peer.as_raw_fd();
+            for fd in files {
+                if fd != socket {
+                    unsafe { libc::close(fd) };
+                }
+            }
+            transfer(socket, &path, flags);
+        }
+        Ok(Opener {
+            pid,
+            channel: reader,
+        })
+    };
+    let result = match setup() {
+        Ok(opener) => loop {
+            let socket = opener.channel.with_file(AsRawFd::as_raw_fd);
+            match session.wait_for_input(socket, None, true) {
+                Ok(true) => match receive(socket) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    result => break result,
+                },
+                Ok(false) => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    if session.traps.in_action() {
+                        if crate::traps::non_child_input_interrupted() {
+                            return Some(Ok(None));
+                        }
+                    } else if let flow = crate::traps::dispatch(session, status)
+                        && !matches!(flow, Flow::Continue(_))
+                    {
+                        return Some(Err(flow));
+                    }
+                }
+                Err(e) => break Err(e),
+            }
+        },
+        Err(_) => return None,
+    };
+    match result {
+        Ok(fd) => Some(Ok(Some(fd))),
+        Err(e) => {
+            if flags & libc::O_EXCL != 0 && e.raw_os_error() == Some(libc::EEXIST) {
+                write_error(path.as_bytes(), b": cannot overwrite existing file");
+            } else {
+                write_error_detail(
+                    path.as_bytes(),
+                    b": ",
+                    crate::builtins::os_message(&e).as_bytes(),
+                );
+            }
+            Some(Ok(None))
+        }
+    }
+}

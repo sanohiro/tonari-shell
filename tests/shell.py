@@ -205,6 +205,20 @@ for x in first second; do echo "$x" >file; eval 'read -r v <file; echo "$v"'; do
         p = self.command(TONARI, 'true | true; ! { :; } <missing; echo "$?/${PIPESTATUS[*]}"')
         self.assertEqual((p.returncode, p.stdout), (0, b"0/1\n"))
 
+    def test_fifo_transfers_with_another_child_exiting(self):
+        os.mkfifo(self.cwd / "gate")
+        # The peer must see the data or a genuine end-of-file. A lost
+        # connection can also leave the shell waiting for a second peer.
+        for source in [
+            '(printf "message\\n" >gate) & peer=$!; read -r x <gate; a=$?; wait "$peer"; b=$?',
+            '(read -r x <gate && printf "%s" "$x" >received) & peer=$!; '
+            'printf "message\\n" >gate; a=$?; wait "$peer"; b=$?; x=$(<received)',
+        ]:
+            script = ('for ((i=0;i<32;i++)); do (exit 7) & other=$!; ' + source +
+                      '; wait "$other"; [[ $? == 7 && $a == 0 && $b == 0 && $x == message ]] || exit 1; done')
+            proc = self.command(TONARI, script)
+            self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"", b""))
+
     def test_exit_cleanup_status_sources(self):
         for sh in self.shells_for(5):
             for source, expected in [
@@ -3446,6 +3460,17 @@ set +o posix
 shopt -s expand_aliases
 alias picked='echo 4' later='echo 3'
 f; echo "${!a[@]}" """, 0, b"2 3\n", minimum=5)
+
+    def test_posix_file_capture_keeps_the_subscript_alias(self):
+        (self.cwd / "one").write_text("first")
+        (self.cwd / "two").write_text("second")
+        self.compare("""set -o posix
+shopt -s expand_aliases
+files=(unused one two)
+pick(){ echo 2; }; alias pick='echo 1'
+f(){ printf '%s\\n' "$( < "${files[$(pick)]}" )"; }
+alias pick='echo 2'
+f""", 0, b"first\n", minimum=5)
 
     def test_function_parentheses_from_trailing_space_alias(self):
         self.compare(r"""shopt -s expand_aliases
