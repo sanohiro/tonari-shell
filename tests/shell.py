@@ -3414,6 +3414,12 @@ f""", 0, b"one\nthree\n", minimum=5)
             script = f"f() {{ {body}; }}\nalias pick='echo 2'\nset {option}\ntrap '{action}' {kind}\nf"
             self.compare(before + script, 0, b"two\n", minimum=5)
 
+        for action in (
+                'printf "%s/%s\\n" "$BASH_COMMAND" "${a[$(pick)]}" | cat',
+                'printf "%s/%s\\n" "$BASH_COMMAND" "${a[$(pick)]}" > result & wait; cat result'):
+            script = f"f() {{ false; :; }}\nalias pick='echo 2'\nset -E\ntrap '{action}' ERR\nf"
+            self.compare(before + script, 0, b"false/two\n", minimum=5)
+
     def test_alias_in_a_source_array_subscript(self):
         for posix in (False, True):
             for late in (False, True):

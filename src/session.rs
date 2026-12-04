@@ -700,6 +700,13 @@ impl Session {
         match unsafe { libc::fork() } {
             -1 => Err(io::Error::last_os_error()),
             0 => {
+                // The child can expand the current word before reading another
+                // statement. Keep its syntax context as trap execution ends.
+                if self.traps.in_action()
+                    && let Some(command) = &mut self.current_command
+                {
+                    command.inherit_trap_aliases();
+                }
                 self.traps.after_fork(self.errtrace, self.functrace);
                 self.substitutions.after_fork();
                 Ok(0)

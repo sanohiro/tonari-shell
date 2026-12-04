@@ -45,6 +45,10 @@ impl super::Location {
     pub(crate) fn enter_trap_statement(&self) -> Scope {
         Scope::replace(&TRAP_STATEMENT, self.subscript_aliases.clone())
     }
+
+    pub(crate) fn inherit_trap_aliases(&mut self) {
+        self.subscript_aliases = trap_statement();
+    }
 }
 
 pub(super) fn trap_statement() -> Aliases {
