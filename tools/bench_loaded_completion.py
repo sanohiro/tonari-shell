@@ -41,7 +41,7 @@ def sample(shell, identity, home, inspect_heap, repeats):
         return phase, round(elapsed, 4), rss, pss, footprint, heap
 
     try:
-        boot = read_until(fd, PROMPT)
+        boot = read_until(fd, PROMPT, timeout=60)
         if f"login={identity}/-bash\r\n".encode() not in boot:
             raise ValueError(f"unexpected login identity or profile: {boot[-200:]!r}")
         points = [point("login", start)]

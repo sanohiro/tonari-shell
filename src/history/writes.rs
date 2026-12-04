@@ -78,17 +78,35 @@ impl Disk {
         })
     }
 
-    fn read(&self, mut visit: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
+    fn any_block(&self, mut visit: impl FnMut(&[u8]) -> io::Result<bool>) -> io::Result<bool> {
         let mut buf = [0; RECORD * BATCH];
         let mut pos = 0;
         while pos < self.end {
             let n = (self.end - pos).min(buf.len() as u64) as usize;
             self.file
                 .with_file(|f| f.read_exact_at(&mut buf[..n], pos))?;
-            visit(&buf[..n])?;
+            if visit(&buf[..n])? {
+                return Ok(true);
+            }
             pos += n as u64;
         }
-        Ok(())
+        Ok(false)
+    }
+
+    fn contains(&self, (dev, ino): (u64, u64)) -> io::Result<bool> {
+        self.any_block(|bytes| {
+            Ok(bytes
+                .chunks_exact(RECORD)
+                .any(|r| r[..8] == dev.to_ne_bytes() && r[8..16] == ino.to_ne_bytes()))
+        })
+    }
+
+    fn read(&self, mut visit: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
+        self.any_block(|bytes| {
+            visit(bytes)?;
+            Ok(false)
+        })
+        .map(|_| ())
     }
 
     fn entries(&self, mut visit: impl FnMut(Entry) -> io::Result<()>) -> io::Result<()> {
@@ -150,19 +168,17 @@ impl Writes {
         id: (u64, u64),
         mut keep: impl FnMut(&mut Entry) -> bool,
     ) -> io::Result<()> {
-        if let Some(disk) = self.archive_for(id) {
+        if let Some(disk) = self.archive_for(id)
+            && disk.contains(id)?
+        {
             let mut entries = Vec::new();
-            let mut found = false;
             disk.entries(|entry| {
-                found |= entry.0 == id;
                 entries.push(entry);
                 Ok(())
             })?;
-            if found {
-                entries.append(&mut self.tail);
-                self.tail = entries;
-                self.saved = None;
-            }
+            entries.append(&mut self.tail);
+            self.tail = entries;
+            self.saved = None;
         }
         self.tail.retain_mut(|entry| entry.0 != id || keep(entry));
         if self.tail.len() >= BATCH {
@@ -241,6 +257,8 @@ mod tests {
         }
         let inode = |w: &Writes| w.saved.as_ref().unwrap().file.metadata().unwrap().ino();
         let before = inode(&writes);
+        // A saturated summary sends even an unrelated file through the exact check.
+        writes.saved.as_mut().unwrap().files = u64::MAX;
         writes
             .retain_file((1, 4), |_| panic!("unrelated owner"))
             .unwrap();
