@@ -746,6 +746,17 @@ struct Reader {
     tokens: std::collections::VecDeque<Token>,
 }
 
+// The lexer borrows these two empty buffers together. After a large startup
+// file, keep short-command scratch and release oversized pairs at the prompt.
+pub(crate) fn finish_startup() {
+    let buffers = TOKEN_BUFFERS.take();
+    let bytes = buffers.0.capacity() * size_of::<Token>()
+        + buffers.1.capacity() * size_of::<(usize, usize)>();
+    if bytes <= 64 * 1024 {
+        TOKEN_BUFFERS.set(buffers);
+    }
+}
+
 fn cache_token_buffers(mut tokens: Vec<Token>, mut spans: Vec<(usize, usize)>) {
     if tokens.capacity().max(spans.capacity()) <= MAX_CACHED_TOKENS {
         tokens.clear();

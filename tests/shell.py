@@ -75,7 +75,7 @@ pairs<a b><paired><present>/<3>
 <7>/<>/<yes>
 <0>
 <2><><a b>
-""", minimum=4)
+""", minimum=(5, 1))
 
     def test_stored_parameter_words_keep_quoting_and_read_current_values(self):
         source = r'''
@@ -3375,7 +3375,9 @@ set -- '' bb; case ' bb' in "$@") echo matched;; esac'''
                     self.assertIn(b"bad array subscript", ref.stderr)
 
     def shells_for(self, minimum=0):
-        if minimum and bash_version()[0] < minimum:
+        if isinstance(minimum, int):
+            minimum = (minimum, 0)
+        if minimum != (0, 0) and bash_version() < minimum:
             return (TONARI,)
         return (BASH, TONARI)
 
