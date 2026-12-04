@@ -1503,7 +1503,7 @@ impl Reader {
             let condition = self.list(&["then"])?;
             self.expect("then")?;
             let body = self.list(&["else", "elif", "fi"])?;
-            branches.push((condition, body));
+            branches.push((condition.into_boxed_slice(), body.into_boxed_slice()));
             if self.keyword() != Some("elif") {
                 break;
             }
@@ -1517,8 +1517,8 @@ impl Reader {
         };
         self.expect("fi")?;
         Ok(Command::If {
-            branches,
-            otherwise,
+            branches: branches.into_boxed_slice(),
+            otherwise: otherwise.into_boxed_slice(),
         })
     }
 
@@ -1531,8 +1531,8 @@ impl Reader {
         self.expect("done")?;
         Ok(Command::While {
             until,
-            condition,
-            body,
+            condition: condition.into_boxed_slice(),
+            body: body.into_boxed_slice(),
         })
     }
 
@@ -2015,6 +2015,9 @@ impl Reader {
                             items.declaration_options.clone_from(&declaration_options);
                             cmd.words
                                 .push(Word::Literal(name.trim_end_matches('+').into()));
+                        }
+                        if cmd.assignments.is_empty() {
+                            cmd.assignments.reserve_exact(1);
                         }
                         cmd.assignments.push((
                             name,

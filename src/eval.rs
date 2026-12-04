@@ -316,8 +316,8 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
             session,
             branches
                 .iter()
-                .map(|(condition, body)| (condition.as_slice(), body.as_slice())),
-            otherwise.as_slice(),
+                .map(|(condition, body)| (condition.as_ref(), body.as_ref())),
+            otherwise.as_ref(),
             status,
             tail,
             borrowed_program,
@@ -811,7 +811,14 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
         Command::If {
             branches,
             otherwise,
-        } => run_if(session, branches, otherwise, status, tail, execute_program),
+        } => run_if(
+            session,
+            branches,
+            otherwise,
+            status,
+            tail,
+            |s, body, code, tail| execute_program(s, body.into_vec(), code, tail),
+        ),
         Command::While {
             until,
             condition,

@@ -88,6 +88,30 @@ impl From<Vec<Part>> for WordParts {
         Self(std::rc::Rc::new(PartList(parts)))
     }
 }
+
+// Generated functions often repeat the same quoted parameter hundreds of times.
+// Only share its syntax. Each expansion still looks up the current value, and
+// the weak entries cannot keep a removed function's data alive.
+fn parsed_parts(parts: Vec<Part>) -> WordParts {
+    let [Part::Parameter { name, quoted }] = parts.as_slice() else {
+        return parts.into();
+    };
+    thread_local! {
+        static PARAMETERS: std::cell::RefCell<[std::rc::Weak<PartList>; 64]> =
+            const { std::cell::RefCell::new([const { std::rc::Weak::new() }; 64]) };
+    }
+    use std::hash::BuildHasher;
+    let slot =
+        foldhash::fast::FixedState::default().hash_one((name.as_ref(), quoted)) as usize % 64;
+    if let Some(shared) = PARAMETERS.with_borrow(|entries| entries[slot].upgrade())
+        && matches!(&shared.0[..], [Part::Parameter { name: old, quoted: q }] if old == name && q == quoted)
+    {
+        return WordParts(shared);
+    }
+    let value = WordParts::from(parts);
+    PARAMETERS.with_borrow_mut(|entries| entries[slot] = std::rc::Rc::downgrade(&value.0));
+    value
+}
 impl std::ops::Deref for WordParts {
     type Target = Vec<Part>;
     fn deref(&self) -> &Self::Target {
@@ -1673,9 +1697,8 @@ impl WordBuilder {
     }
 
     pub fn part(&mut self, part: Part) {
-        // A parameter with adjacent literal text commonly needs only two parts.
         if self.parts.is_empty() {
-            self.parts.reserve_exact(2);
+            self.parts.reserve_exact(1 + usize::from(self.literal));
         }
         self.flush();
         self.parts.push(part);
@@ -1701,7 +1724,7 @@ impl WordBuilder {
             Word::Literal(self.text)
         } else {
             self.flush();
-            Word::Expanded(self.parts.into())
+            Word::Expanded(parsed_parts(self.parts))
         }
     }
 }

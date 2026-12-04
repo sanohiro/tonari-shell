@@ -155,6 +155,9 @@ impl Reader {
                         .filter(|k| k.starts_with('[') && (k.ends_with(']') || k.ends_with("]+")));
                     if items.words.is_empty() {
                         possible_pairs = index.is_none();
+                        if matches!(self.peek(), Some(Token::RightParen)) {
+                            items.words.reserve_exact(1);
+                        }
                     }
                     if possible_pairs && pair_needs_source(index.as_deref(), &word) {
                         let source = self.location(self.position() - 1);
