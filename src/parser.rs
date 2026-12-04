@@ -2399,6 +2399,46 @@ mod tests {
     }
 
     #[test]
+    fn reparsed_substitutions_belong_to_each_live_site() {
+        let sites: Vec<_> = (0..16)
+            .map(|i| {
+                let text = format!("echo {i}");
+                SubstitutionBody::new(parse(&text).unwrap(), &text, i + 1, false)
+            })
+            .collect();
+        let mut session = crate::Session::default();
+        session.shopt.glob.extglob = true;
+        let replacements: Vec<_> = sites
+            .iter()
+            .map(|s| Rc::downgrade(&s.resolve(&session).unwrap()))
+            .collect();
+        for (site, weak) in sites.iter().zip(&replacements) {
+            let next = site.clone().resolve(&session).unwrap();
+            assert!(weak.ptr_eq(&Rc::downgrade(&next)));
+        }
+        drop(sites);
+        assert!(replacements.iter().all(|weak| weak.strong_count() == 0));
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn stored_statement_keeps_full_physical_line() {
+        let first = u32::MAX as usize + 2;
+        let body = session_source_at(
+            "echo one\necho two",
+            true,
+            &crate::Session::default(),
+            first,
+        )
+        .unwrap();
+        assert_eq!(
+            (body[0].location.line, body[1].location.line),
+            (first, first + 1)
+        );
+        assert_eq!(body[1].location.text(), "echo two");
+    }
+
+    #[test]
     fn unset_distinguishes_source_array_words_from_stored_references() {
         let ast = parse(r#"command unset -v map[blue] "map[blue]" "$target""#).unwrap();
         let pipeline = ast[0].clone().pipeline();
