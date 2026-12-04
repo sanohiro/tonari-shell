@@ -25,7 +25,7 @@ The allocation trial reduced the live heap from 11.48 MB to 10.23 MB. Sharing id
 
 分岐も圧縮するとさらに約0.41 MB削減できたが、4,000回のループでは遅くなった。算術式の一部をループ外に移す試作も計測し、条件分岐には従来の表現を採用した。
 
-A separate history check recorded 2,048 local writes to file A, then timed 40 appends and incremental imports of peer file B. Median times were 18.30/2.12/2.29 ms for the first release candidate, the fixed candidate and Bash (seven interleaved runs). A saturated identity filter also preserves the existing spill inode on an unrelated refresh; 513 surviving records remain archived. Run `cargo test unrelated_import_keeps_archive` for that boundary and `tests/shell.py "$AFTER" -k history_import_checks_owner` for UTF-8 split across two appends.
+A separate history check recorded 2,048 local writes to file A, then timed 40 appends and incremental imports of peer file B. Median times were 18.30/2.12/2.29 ms for the first release candidate, the fixed candidate and Bash (seven interleaved runs). A saturated identity filter also preserves the existing spill inode on an unrelated refresh; 513 surviving records remain archived. Run `cargo test unrelated_import_keeps_archive` for that boundary and `python3 tests/shell.py "$AFTER" -k history_import_checks_owner` for UTF-8 split across two appends.
 
 ```sh
 python3 tools/bench_loaded_completion.py "$BEFORE" "$AFTER" "$BASH5" --bash-completion "$CORE" --compat-dir "$SITE" --runs 31
