@@ -123,7 +123,7 @@ def main():
     parser.add_argument("--shard", type=int, default=0)
     parser.add_argument("--shards", type=int, default=1)
     parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--memory", action="store_true", help="record wait4 peak RSS in KiB for each measured run")
+    parser.add_argument("--memory", action="store_true", help="record per-run wait4 peak RSS in KiB (Linux includes launcher memory before exec)")
     parser.add_argument("--suite")
     args = parser.parse_args()
     signal.signal(signal.SIGALRM, expired)

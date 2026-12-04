@@ -1,4 +1,4 @@
-"""Record the peak of reaped child processes for each shell.py unittest."""
+"""Record per-test peaks of reaped children, including pre-exec launcher RSS on Linux."""
 import argparse
 import csv
 import os

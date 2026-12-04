@@ -62,16 +62,19 @@ def login(shell, name, root, cycles, prefill=False, operation="mixed", no_histor
     try:
         read_until(fd, PROMPT)
 
-        def command(keys, expected):
+        def command(keys, expected, job_notices=False):
             os.write(fd, keys + b"\r")
             # Both editors disable bracketed paste before executing the line.
             # Ignore editor echoes, which can themselves contain the result.
             executed = read_until(fd, b"\x1b[?2004l").split(b"\x1b[?2004l", 1)[1]
-            output = read_until(fd, expected + b"\r\n", initial=executed)
-            if not re.search(rb"(?:^|\n)\r*" + re.escape(expected) + rb"\r\n", output):
-                raise ValueError(f"expected a complete output line {expected!r}, got {output!r}")
-            after = output.split(expected + b"\r\n", 1)[1]
-            read_until(fd, PROMPT, initial=after)
+            screen = read_until(fd, PROMPT, initial=executed)
+            output, enabled, _ = screen.partition(b"\x1b[?2004h")
+            lines = bytes(output).removeprefix(b"\r").split(b"\r\n")
+            if job_notices:
+                notice = rb"\[\d+\](?: \d+|\+\s+Exit 7\s+\(\s*exit 7\s*\))"
+                lines = [line for line in lines if not re.fullmatch(notice, line)]
+            if not enabled or lines != [expected, b""]:
+                raise ValueError(f"expected {expected!r} before the next prompt, got {screen!r}")
 
         command(b'shopt -q login_shell && case $BASH_VERSION in *-tonari) id=tonari;; *) id=bash;; esac; '
                 b'printf "%s/%s/%s/%s\\n" "$QA_PROFILE" "$$" "$0" "$id"',
@@ -84,7 +87,7 @@ def login(shell, name, root, cycles, prefill=False, operation="mixed", no_histor
             "recall": (b"\x1b[A", b"surface-unique"),
             "edit": (b"printf '%s\\n' oXk\x1b[D\x7f\x1b[C", b"ok"),
             "paste": (b"\x1b[200~printf '%s\\n' paste | /bin/cat\x1b[201~", b"paste"),
-            "wait": (b"(exit 7) & q=$!; wait \"$q\"; printf 'wait=%s\\n' \"$?\"", b"wait=7"),
+            "wait": (b"(exit 7) & q=$!; wait \"$q\"; printf 'wait=%s\\n' \"$?\"", b"wait=7", True),
         }
         if operation == "recall":
             command(*actions["complete"])
@@ -95,8 +98,8 @@ def login(shell, name, root, cycles, prefill=False, operation="mixed", no_histor
         for cycle in range(1, cycles + 1):
             # Completion, accepted history, cursor/delete, bracketed paste and
             # a child pipeline all have a distinct observable result.
-            for keys, result in (actions.values() if operation == "mixed" else (actions[operation],)):
-                command(keys, result)
+            for action in (actions.values() if operation == "mixed" else (actions[operation],)):
+                command(*action)
             if cycle & (cycle - 1) == 0 or cycle == cycles:
                 checkpoint(pid, cycle, root)
         os.write(fd, b"exit 0\r")

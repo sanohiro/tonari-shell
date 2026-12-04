@@ -239,7 +239,7 @@ def main():
     parser.add_argument("--previous", type=Path, help="previous Tonari build on the same host")
     parser.add_argument("--opt3", type=Path, help="same source built with opt-level=3")
     parser.add_argument("--raw", type=Path, help="write per-shell samples in command-line order")
-    parser.add_argument("--peak-results", type=Path, help="write per-trial wait4 peak RSS in KiB")
+    parser.add_argument("--peak-results", type=Path, help="write validated per-trial wait4 peak KiB (Linux includes launcher memory before exec)")
     args = parser.parse_args()
     args.peaks = {} if args.peak_results else None
     args.case = set(args.case)

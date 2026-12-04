@@ -308,7 +308,7 @@ def main():
     for arg in ("bash", "tonari", "source"):
         cli.add_argument("--" + arg, type=Path, required=True)
     cli.add_argument("--upstream", type=Path)
-    cli.add_argument("--memory", action="store_true", help="record native peak RSS alongside paired process witnesses")
+    cli.add_argument("--memory", action="store_true", help="record per-child wait4 peak RSS (Linux includes launcher memory before exec) and live PTY RSS")
     args = cli.parse_args()
     with tempfile.TemporaryDirectory() as work:
         a = Audit(args.bash.resolve(), args.tonari.resolve(), Path(work), memory=args.memory)
