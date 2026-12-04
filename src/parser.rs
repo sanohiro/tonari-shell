@@ -482,10 +482,18 @@ pub(crate) fn with_subscript_aliases<T>(
 }
 
 fn subscript_aliases(session: &crate::Session, source: &str) -> Option<crate::alias::Aliases> {
-    let frozen = session
-        .current_command
-        .as_ref()
-        .and_then(|s| s.subscript_aliases.0.as_ref());
+    // BASH_COMMAND continues to identify the interrupted command during a
+    // trap. Deferred syntax belongs to the statement actually being executed.
+    let action;
+    let frozen = if session.traps.in_action() {
+        action = aliases::trap_statement();
+        action.0.as_ref()
+    } else {
+        session
+            .current_command
+            .as_ref()
+            .and_then(|s| s.subscript_aliases.0.as_ref())
+    };
     let live = if !session.posix && session.shopt.expand_aliases {
         session.aliases.0.as_ref()
     } else {
@@ -878,12 +886,18 @@ impl Reader {
     }
     // Only a location installed as the executing command can supply the alias
     // context for a deferred subscript. Display and export need its text alone.
-    fn execution_location(&self, from: usize, deferred_document: bool) -> Location {
+    fn execution_location(&self, from: usize, redirects: &[Redirect<Word>]) -> Location {
         let mut location = self.location(from);
         if READ_OPTIONS.get().posix && self.aliases.0.is_some() {
-            let text = location.text();
-            // A pipeline stage's here-document body can lie beyond its spelling.
-            if aliases::may_read_nested_command(text) || deferred_document && text.contains('<') {
+            // A stage's here-document body can lie beyond the location's text.
+            if aliases::may_read_nested_command(location.text())
+                || redirects.iter().any(|r| {
+                    matches!(r.target, Target::HereDoc { expand: true })
+                        && r.word
+                            .as_literal()
+                            .is_some_and(aliases::may_read_nested_command)
+                })
+            {
                 location.subscript_aliases = self.aliases.clone();
             }
         }
@@ -1142,7 +1156,7 @@ impl Reader {
                 });
                 statements.reserve_exact(if more { 3 } else { 1 });
             }
-            let mut location = self.execution_location(start, false);
+            let mut location = self.execution_location(start, &[]);
             if self.depth == 1 && self.compact_source.is_some() && self.alias_source.is_none() {
                 // The outer statement also identifies the complete input for eval and editing.
                 location.source = self.source.clone();
@@ -1225,7 +1239,7 @@ impl Reader {
             None => self.simple()?,
         };
         if self.has_pipe() {
-            first.location = Some(Box::new(self.execution_location(start, true)));
+            first.location = Some(Box::new(self.execution_location(start, &first.redirects)));
         }
         let mut pipeline = vec![first];
         while self.has_pipe() {
@@ -1249,7 +1263,7 @@ impl Reader {
                 Some(compound) => self.compound_stage(compound)?,
                 None => self.simple()?,
             };
-            stage.location = Some(Box::new(self.execution_location(start, true)));
+            stage.location = Some(Box::new(self.execution_location(start, &stage.redirects)));
             pipeline.push(stage);
         }
         Ok(Command::Pipeline(pipeline))
@@ -1550,7 +1564,7 @@ impl Reader {
         } else {
             None
         };
-        let header = self.execution_location(start, true);
+        let header = self.execution_location(start, &[]);
         if matches!(self.peek(), Some(Token::End)) {
             self.tokens.pop_front();
         }
@@ -1637,7 +1651,7 @@ impl Reader {
             // Function redirections are applied when the function is invoked.
             let stage = self.compound_stage(compound)?;
             vec![Statement {
-                location: self.execution_location(start, true),
+                location: self.execution_location(start, &stage.redirects),
                 condition: Condition::Always,
                 negated: false,
                 command: Command::Pipeline(vec![stage]),
@@ -1646,7 +1660,7 @@ impl Reader {
             body
         } else {
             vec![Statement {
-                location: self.execution_location(start, true),
+                location: self.execution_location(start, &[]),
                 condition: Condition::Always,
                 negated: false,
                 command: compound,
@@ -2124,9 +2138,16 @@ mod tests {
             "f() { : | :; }",
             "f() { for x in one; do :; done; }",
             "f() (:)",
+            "f() { : < /dev/null | :; }",
+            "f() { for x in '<'; do :; done; }",
+            "f() { cat <<'END' | cat\n$(pick)\nEND\n}",
         ] {
-            let _program = session_source(source, true, &session).unwrap();
+            let mut program = session_source(source, true, &session).unwrap();
+            let Command::Function { definition, .. } = program.pop().unwrap().command else {
+                panic!()
+            };
             assert_eq!(Rc::strong_count(table), 1, "{source}");
+            drop(definition);
         }
 
         let program = session_source("f() { a[$(pick)]=x; }", true, &session).unwrap();

@@ -72,15 +72,19 @@ fn run_statements<'a>(
             continue;
         }
         session.assigned_lineno = None;
-        if !session.traps.in_action() {
+        let _action_aliases = if session.traps.in_action() {
+            if session
+                .traps
+                .in_action_child(session.function_depth + session.source_depth)
+                || session.signal_line.is_some() && !session.traps.in_nested_action()
+            {
+                session.signal_line = Some(statement.location.line);
+            }
+            Some(statement.location.enter_trap_statement())
+        } else {
             session.current_command = Some(statement.location.clone());
-        } else if session
-            .traps
-            .in_action_child(session.function_depth + session.source_depth)
-            || session.signal_line.is_some() && !session.traps.in_nested_action()
-        {
-            session.signal_line = Some(statement.location.line);
-        }
+            None
+        };
         let negated = statement.negated;
         let tested = negated
             || statements

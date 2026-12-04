@@ -3398,6 +3398,22 @@ for f in lit parsed; do
     body=$(declare -f "$f") && unset -f "$f" && eval "$body" && "$f" || exit 1
 done""", 0, "arg\u00a0\none\narg\u00a0\n".encode())
 
+    def test_trap_subscripts_use_the_aliases_read_with_the_action(self):
+        before = """set -o posix
+shopt -s expand_aliases
+pick(){ echo 4; }; alias pick='echo 1'
+a=(zero one two three four)
+"""
+        self.compare(before + r"""f(){ : | :; }
+set -T
+trap 'if [[ $BASH_COMMAND == : ]]; then alias pick="echo 3"; printf "%s\n" "${a[$(pick)]}"; fi' DEBUG
+f""", 0, b"one\nthree\n", minimum=5)
+        for kind, option, body, action in (
+                ("ERR", "-E", "false | false; :", '[[ $BASH_COMMAND == false ]] && echo "${a[$(pick)]}"'),
+                ("RETURN", "-T", ": | :", 'echo "${a[$(pick)]}"')):
+            script = f"f() {{ {body}; }}\nalias pick='echo 2'\nset {option}\ntrap '{action}' {kind}\nf"
+            self.compare(before + script, 0, b"two\n", minimum=5)
+
     def test_alias_in_a_source_array_subscript(self):
         for posix in (False, True):
             for late in (False, True):

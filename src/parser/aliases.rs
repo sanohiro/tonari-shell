@@ -7,6 +7,7 @@ thread_local! {
     // command is being read. They inherit that read's alias definitions.
     static REPLACEMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CONTEXT: RefCell<Aliases> = const { RefCell::new(Aliases(None)) };
+    static TRAP_STATEMENT: RefCell<Aliases> = const { RefCell::new(Aliases(None)) };
 }
 
 pub(super) fn resume(aliases: Aliases) {
@@ -18,15 +19,36 @@ pub(super) fn current() -> Aliases {
     CONTEXT.with_borrow(Clone::clone)
 }
 
-pub(super) struct Scope(Aliases);
+pub(crate) struct Scope {
+    slot: &'static std::thread::LocalKey<RefCell<Aliases>>,
+    previous: Aliases,
+}
+impl Scope {
+    fn replace(slot: &'static std::thread::LocalKey<RefCell<Aliases>>, aliases: Aliases) -> Self {
+        Self {
+            slot,
+            previous: slot.replace(aliases),
+        }
+    }
+}
 impl Drop for Scope {
     fn drop(&mut self) {
-        CONTEXT.replace(std::mem::take(&mut self.0));
+        self.slot.replace(std::mem::take(&mut self.previous));
     }
 }
 
 pub(super) fn enter(aliases: Aliases) -> Scope {
-    Scope(CONTEXT.replace(aliases))
+    Scope::replace(&CONTEXT, aliases)
+}
+
+impl super::Location {
+    pub(crate) fn enter_trap_statement(&self) -> Scope {
+        Scope::replace(&TRAP_STATEMENT, self.subscript_aliases.clone())
+    }
+}
+
+pub(super) fn trap_statement() -> Aliases {
+    TRAP_STATEMENT.with_borrow(Clone::clone)
 }
 
 pub(super) fn with<T>(aliases: Aliases, work: impl FnOnce() -> T) -> T {
