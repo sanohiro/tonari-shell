@@ -5050,6 +5050,19 @@ n=9
 sh -c 'printf "%s" "$n"'
 """, 0, b"one02 29 31 start8 end 9", minimum=4)
 
+    def test_case_looks_up_folding_locale_only_when_matching_a_literal(self):
+        script = r'''unset LC_ALL
+shopt -s nocasematch
+names=(C C)
+declare -n LC_CTYPE='names[RANDOM%2]'
+RANDOM=1; first=$RANDOM
+subject=$first
+RANDOM=1
+case $subject in esac
+case $subject in *) : ;; esac
+case $subject in $RANDOM) echo match ;; *) echo miss ;; esac'''
+        self.compare(script, 0, b"match\n", minimum=5)
+
     def test_case_retest_observes_pattern_and_nocasematch_changes(self):
         script = r'''match() {
     case $1 in

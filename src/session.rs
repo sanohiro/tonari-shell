@@ -66,6 +66,8 @@ use std::rc::Rc;
 
 use crate::parser::{FunctionDefinition, is_identifier};
 
+const CHARACTER_LOCALE_NAMES: [&str; 3] = ["LC_ALL", "LC_CTYPE", "LANG"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CharacterLocale {
     Ascii,
@@ -928,17 +930,31 @@ impl Session {
         self.shopt.nocasematch.then(|| self.character_locale())
     }
 
+    pub(crate) fn stable_character_locale(&self) -> Option<CharacterLocale> {
+        // A nameref subscript may read RANDOM or refer to another dynamic value.
+        CHARACTER_LOCALE_NAMES
+            .iter()
+            .all(|name| {
+                self.variables
+                    .get(*name)
+                    .is_none_or(|v| !v.nameref && !v.dynamic && v.elements.is_none())
+            })
+            .then(|| self.character_locale())
+    }
+
     pub(crate) fn character_locale(&self) -> CharacterLocale {
-        const NAMES: [&str; 3] = ["LC_ALL", "LC_CTYPE", "LANG"];
-        if !NAMES.iter().any(|name| self.variables.contains_key(*name)) {
+        if !CHARACTER_LOCALE_NAMES
+            .iter()
+            .any(|name| self.variables.contains_key(*name))
+        {
             return *self.inherited_characters.get_or_init(|| {
-                let name = NAMES
+                let name = CHARACTER_LOCALE_NAMES
                     .iter()
                     .find_map(|k| std::env::var(k).ok().filter(|s| !s.is_empty()));
                 CharacterLocale::from_name(name.as_deref().unwrap_or(""))
             });
         }
-        let name = NAMES
+        let name = CHARACTER_LOCALE_NAMES
             .iter()
             .find_map(|name| self.scalar_setting(name).filter(|s| !s.is_empty()));
         CharacterLocale::from_name(name.as_deref().unwrap_or(""))

@@ -707,9 +707,9 @@ fn borrowed_arm_match(
     head: &crate::parser::CaseArmHead,
     value: &str,
     session: &Session,
-    locale: Option<crate::session::CharacterLocale>,
+    locale: impl FnOnce() -> Option<crate::session::CharacterLocale>,
 ) -> Option<(usize, bool)> {
-    if let Some(hit) = head.fixed_match(value, || locale) {
+    if let Some(hit) = head.fixed_match(value, locale) {
         return hit.then_some((0, true));
     }
     head.patterns().iter().enumerate().find_map(|(i, pattern)| {
@@ -748,9 +748,15 @@ fn run_case(
         // Keep borrowing for pure matches. At the first expansion or continuing
         // arm, snapshot the subject and resume at that exact pattern.
         'borrowed: {
-            let locale = session.case_match_locale();
+            let stable_locale = std::cell::LazyCell::new(|| session.stable_character_locale());
+            let locale = || {
+                session
+                    .shopt
+                    .nocasematch
+                    .then(|| stable_locale.unwrap_or_else(|| session.character_locale()))
+            };
             for (arm_index, arm) in arms.iter().enumerate() {
-                if locale.is_none() && arm.head.short_literal_misses(value.as_bytes()) {
+                if !session.shopt.nocasematch && arm.head.short_literal_misses(value.as_bytes()) {
                     continue;
                 }
                 let Some((pattern_index, matched)) =
