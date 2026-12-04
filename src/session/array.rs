@@ -188,6 +188,7 @@ impl Records {
     }
 
     fn trim_large_slack(&mut self) {
+        super::trim_vec(&mut self.ends);
         if self.text.capacity() > 256 * 1024 && self.text.len() < self.text.capacity() / 4 {
             self.text.shrink_to_fit();
         }
@@ -352,6 +353,7 @@ impl Elements {
             }
             if index as usize + 1 == values.len() {
                 values.pop();
+                super::trim_vec(values);
                 return;
             }
         }

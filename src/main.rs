@@ -46,6 +46,8 @@ mod expansion;
 mod history;
 mod input;
 mod jobs;
+#[cfg(target_os = "macos")]
+mod macos_allocator;
 mod parser;
 mod pattern;
 mod prompt;

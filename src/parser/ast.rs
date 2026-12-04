@@ -275,3 +275,70 @@ pub enum Command {
         definition: Rc<FunctionDefinition>,
     },
 }
+
+pub(super) fn visit_locations(body: &mut [Statement], visit: &impl Fn(&mut Location)) {
+    fn command(node: &mut Command, visit: &impl Fn(&mut Location)) {
+        match node {
+            Command::Pipeline(stages) => {
+                for stage in stages {
+                    if let Some(location) = stage.location.as_deref_mut() {
+                        visit(location);
+                    }
+                    for (_, value) in &mut stage.assignments {
+                        if let Assignment::Array(_, array) = value {
+                            visit(&mut array.1);
+                        }
+                    }
+                    if let Some(part) = stage.compound.as_mut().and_then(Rc::get_mut) {
+                        command(part, visit);
+                    }
+                }
+            }
+            Command::Timed { command: part, .. } | Command::Coprocess { body: part, .. } => {
+                command(part, visit)
+            }
+            Command::Group(rows) | Command::Subshell(rows) | Command::Background(rows) => {
+                visit_locations(rows, visit)
+            }
+            Command::For(clause) => {
+                visit(&mut clause.header);
+                visit_locations(&mut clause.body, visit);
+            }
+            Command::ForArithmetic(clause) => visit_locations(&mut clause.body, visit),
+            Command::While {
+                condition, body, ..
+            } => {
+                visit_locations(condition, visit);
+                visit_locations(body, visit);
+            }
+            Command::If {
+                branches,
+                otherwise,
+            } => {
+                for (condition, body) in branches {
+                    visit_locations(condition, visit);
+                    visit_locations(body, visit);
+                }
+                visit_locations(otherwise, visit);
+            }
+            Command::Case(clause) => {
+                if let Some(clause) = Rc::get_mut(clause) {
+                    visit(&mut clause.header);
+                    for (_, body, _) in &mut clause.arms {
+                        visit_locations(body, visit);
+                    }
+                }
+            }
+            // Nested function definitions have already compacted their own locations.
+            Command::Function { .. }
+            | Command::Scalar(_)
+            | Command::LiteralAssignment(..)
+            | Command::Test(_)
+            | Command::Arithmetic(_) => {}
+        }
+    }
+    for row in body {
+        visit(&mut row.location);
+        command(&mut row.command, visit);
+    }
+}

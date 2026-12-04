@@ -158,7 +158,7 @@ impl EditorState {
         if text.is_empty() {
             return;
         }
-        history.ensure(session, view, false, &|| false);
+        history.ensure(session, view, &|| false);
         if let Some(suffix) = self
             .history_check
             .select(history, session, view, text, &|| false)
@@ -233,6 +233,7 @@ impl EditorState {
                 cursor = lo;
             }
         }
+        session.editor_kill.finish_kill();
         self.killing = true;
         cursor
     }

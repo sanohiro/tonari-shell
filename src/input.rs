@@ -37,7 +37,11 @@ pub(crate) fn discard_input(session: &Session, status: u8) -> Flow {
 }
 
 // Append at most one read to an already reserved buffer.
-pub(crate) fn read_spare(file: &File, output: &mut Vec<u8>, limit: usize) -> io::Result<usize> {
+pub(crate) fn read_spare(
+    file: &impl AsRawFd,
+    output: &mut Vec<u8>,
+    limit: usize,
+) -> io::Result<usize> {
     let tail = output.spare_capacity_mut();
     let count = tail.len().min(limit);
     debug_assert_ne!(count, 0);
@@ -375,8 +379,12 @@ fn assign_buffered_scalar(session: &mut Session, command: &str, scratch: &mut St
     let Some(value) = session.stored_scalar(source) else {
         return false;
     };
-    value.clone_into(scratch);
-    session.assign_existing_literal(target, scratch)
+    crate::session::copy_text(scratch, value);
+    let assigned = session.assign_existing_literal(target, scratch);
+    if scratch.capacity() > 64 * 1024 {
+        *scratch = String::new();
+    }
+    assigned
 }
 
 // A single assignment cannot close the surrounding body. Recognize the
@@ -744,6 +752,12 @@ fn run(
         state.record(status);
     }
     loop {
+        if input.is_empty() {
+            crate::session::trim_vec(&mut input);
+            if fragment.text.is_empty() && fragment.text.capacity() > 64 * 1024 {
+                fragment.text = String::new();
+            }
+        }
         let line_start = input.len();
         let read = if matches!(extent, InputExtent::Buffered) {
             let remaining = reader.buffer();

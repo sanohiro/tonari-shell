@@ -144,7 +144,7 @@ impl PreparedCommand {
             }
             for (word, slot) in raw.iter().zip(&mut self.words[self.refresh_from..]) {
                 if word.as_literal().is_none() {
-                    word.stored_quoted_parameter(session)?.clone_into(slot);
+                    crate::session::copy_text(slot, word.stored_quoted_parameter(session)?);
                 }
             }
         }

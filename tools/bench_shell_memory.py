@@ -158,7 +158,17 @@ for ((i=0;i<8192;i++)); do [[ ${a[$p$i]} == "v$i" ]] || exit 1; done
         raise ValueError(f"{shell}: incorrect output for {name} (status {proc.returncode}, {proc.stderr[:300]})")
 
 
-def sample(shell, root, case, completion, compat_dir):
+def growth_workloads(root):
+    row = "x" * 29
+    (root / "large-lines").write_text((row + "\n") * 300000)
+    return {
+        "capture-release": ("", 'v=$(/bin/cat large-lines) && answer=${#v}; unset v', "8999999"),
+        "mapfile-release": ("", 'mapfile -t a < large-lines && answer=${#a[@]}/${a[-1]}; unset a', "300000/" + row),
+        "array-release": ("", 'a=(); for ((i=0;i<150000;i++)); do a+=("$i"); done; answer=${#a[@]}/${a[-1]}; unset a', "150000/149999"),
+    }
+
+
+def sample(shell, root, case, completion, compat_dir, count=2):
     setup, body, expected = case
     script = ('work(){\n' + body + '\n}\n' + setup +
               '\nprintf "READY\\n"; while IFS= read -r phase; do answer=MISSING; '
@@ -179,9 +189,9 @@ def sample(shell, root, case, completion, compat_dir):
                     raise ValueError((shell, expected, value))
             read("READY")
             rows = [(*memory(p.pid), 0.)]
-            for phase in ("first", "repeat"):
+            for _ in range(count):
                 t = time.perf_counter_ns()
-                p.stdin.write((phase + "\n").encode())
+                p.stdin.write(b"go\n")
                 p.stdin.flush()
                 read("RESULT|" + expected)
                 elapsed = (time.perf_counter_ns() - t) / 1e6
@@ -271,6 +281,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--probes", action="store_true", help="compare existing named builtin probes in fresh shells")
     mode.add_argument("--caches", action="store_true", help="measure associative keys and stored functions")
+    mode.add_argument("--growth", action="store_true", help="measure eight allocate/use/release cycles in the same shell")
     mode.add_argument("--pty", action="store_true", help="measure the editor with empty and imported history")
     parser.add_argument("--only", action="append", default=[])
     parser.add_argument("--bash-completion", type=Path)
@@ -298,6 +309,8 @@ def main():
             cases = {"empty-editor": 0, "saved-editor": 50000}
         elif args.caches:
             cases = cache_workloads(root)
+        elif args.growth:
+            cases = growth_workloads(root)
         else:
             cases = workloads(root, completion, compat)
         missing = set(args.only) - cases.keys()
@@ -315,11 +328,13 @@ def main():
                         with tempfile.TemporaryDirectory(dir=root) as home:
                             rows = interactive(shell, Path(home), cases[name])
                     else:
-                        rows = sample(shell, root, cases[name], completion, compat)
+                        rows = sample(shell, root, cases[name], completion, compat, 8 if args.growth else 2)
                     results[shell].append(rows)
             for shell, runs in results.items():
                 phases = ("ready", "search", "tab") if name == "saved-editor" else (
                     ("ready", "tab") if args.pty else ("ready", "first", "repeat"))
+                if args.growth:
+                    phases = ("ready", *(f"cycle-{i}" for i in range(1, 9)))
                 for phase, measurements in zip(phases, zip(*runs)):
                     cols = list(zip(*measurements))
                     values = [round(statistics.median(c), 3) if c[0] is not None else "" for c in cols]

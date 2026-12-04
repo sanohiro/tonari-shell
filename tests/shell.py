@@ -8974,6 +8974,55 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
                 os.write(fd, b"printf '<%s>\\n' $TNR_UNI\t\r")
                 self.read_until(fd, b"<>\r\n")
 
+    def test_quiet_prompt_reaps_jobs_and_preserves_wait_status(self):
+        for shell in self.shells_for(5):
+            commands = [b"set +m", b"(exit 23) & last=$!; /bin/sleep .08",
+                        b"jobs > listing; wait \"$last\"; echo code-$?"]
+            with self.subTest(shell=shell, mode="tty"):
+                fd = self.terminal_session(shell=shell)
+                for line in commands[:-1]:
+                    os.write(fd, line + b"\n")
+                    self.read_until(fd, PROMPT)
+                os.write(fd, commands[-1] + b"\n")
+                self.read_until(fd, b"code-23\r\n")
+                self.assertEqual((self.cwd / "listing").read_bytes(), b"")
+            with self.subTest(shell=shell, mode="pipe"):
+                p = subprocess.run([shell, "--noprofile", "--norc", "-i"],
+                                   cwd=self.cwd, env=self.env, input=b"\n".join(commands) + b"\nexit\n",
+                                   capture_output=True, timeout=5)
+                self.assertEqual(p.stdout, b"code-23\n")
+                self.assertEqual((self.cwd / "listing").read_bytes(), b"")
+
+    def test_unbind_custom_sequence_preserves_ordinary_input_and_prefixes(self):
+        for shell in self.shells_for(5):
+            fd = self.terminal_session(editing=True, shell=shell)
+            for setup, typed, expected in [
+                ("bind -r zb", b"azb", b"azb"),
+                ("""bind '"zb": beginning-of-line'; bind -u beginning-of-line""", b"azb", b"azb"),
+                ("""bind '"zbc": beginning-of-line'; bind -r zb""", b"azbX", b"aX"),
+                (":", b"azbcX", b"Xa"),
+                (r"bind -r '\C-a'", b"az\x01b", b"azb"),
+            ]:
+                with self.subTest(shell=shell, setup=setup, typed=typed):
+                    os.write(fd, setup.encode() + b"; read -er -p 'read''OK ' reply; printf '<%s>\\n' \"$reply\"\r")
+                    self.read_until(fd, b"readOK ")
+                    os.write(fd, typed + b"\r")
+                    self.read_until(fd, b"<" + expected + b">\r\n")
+
+    def test_history_import_with_many_interleaved_writer_ranges(self):
+        script = """history -s anchor; history -w log
+        for ((i=0;i<800;i++)); do
+            echo peer-$i >> log; history -s mine-$i; history -a log || exit 11
+        done
+        (history -n log; history -w child) || exit 12
+        history -n log; history -w parent
+        """
+        p = self.command(TONARI, script)
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+        for name in ("child", "parent"):
+            self.assertEqual((self.cwd / name).read_text().splitlines()[-500:],
+                             [f"peer-{i}" for i in range(300, 800)])
+
     def test_resize_during_edit_affects_the_command_being_entered(self):
         import struct
         import termios

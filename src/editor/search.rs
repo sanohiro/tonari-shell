@@ -10,6 +10,7 @@ pub(super) struct ReverseSearch {
     index: usize,
     local: Option<LocalSearch>,
     journal_rows: Option<Vec<String>>,
+    journal_cursor: Option<crate::history::direction::Cursor>,
     journal_start: u64,
     outside: Option<(String, usize)>,
     forward_anchor: Option<(String, usize, String)>,
@@ -153,7 +154,10 @@ impl ReverseSearch {
         let was_prompt = self.from_prompt;
         self.from_prompt = false;
         self.forward_anchor = None;
-        if forward && (self.local.is_none() || self.outside.is_some()) {
+        if let Some(cursor) = &mut self.journal_cursor {
+            cursor.turn();
+            self.set_origin(0, forward);
+        } else if forward && (self.local.is_none() || self.outside.is_some()) {
             let (needle, rank) = self
                 .outside
                 .take()
@@ -217,7 +221,16 @@ impl ReverseSearch {
     }
 
     fn expand_journal(&mut self, session: &Session) {
-        let snapshot = History::directional_rows(session, None, self.journal_start, &|| false);
+        let disk = self.journal_cursor.take();
+        let start = disk.as_ref().map_or(self.journal_start, |c| c.origin.start);
+        let selected = disk.as_ref().map_or(0, |c| c.selected.start);
+        let snapshot = History::directional_rows(session, None, start, selected, &|| false);
+        if disk.is_some()
+            && let (Some(full), Some(local)) = (&snapshot, &mut self.local)
+        {
+            local.start = full.preceding + usize::from(!local.forward);
+            local.selected = Some(full.selected);
+        }
         if self.journal_start != 0
             && let (Some(old), Some(full), Some(search)) =
                 (&self.journal_rows, &snapshot, &mut self.local)
@@ -252,8 +265,16 @@ impl ReverseSearch {
             if waiting() {
                 return Err(());
             }
-            let snapshot =
-                History::directional_rows(session, Some((needle, *rank, displayed)), 0, waiting);
+            let cursor =
+                crate::history::direction::Cursor::open(session, needle, *rank, displayed, waiting);
+            if waiting() {
+                return Err(());
+            }
+            let snapshot = if cursor.is_some() {
+                None
+            } else {
+                History::directional_rows(session, Some((needle, *rank, displayed)), 0, 0, waiting)
+            };
             if waiting() {
                 return Err(());
             }
@@ -262,6 +283,7 @@ impl ReverseSearch {
                 self.journal_rows = Some(snapshot.rows);
             }
             let position = self.direction_position(session, needle, *rank, displayed);
+            self.journal_cursor = cursor;
             self.set_origin(position, true);
             self.forward_anchor = None;
         }
@@ -320,6 +342,11 @@ impl ReverseSearch {
         let Some(search) = &mut self.local else {
             return history.find_command(session, view, &self.pending, None, waiting);
         };
+        if let Some(cursor) = &mut self.journal_cursor {
+            return History::best_match(&self.pending, &mut |needle, skip| {
+                cursor.find(needle, skip, search.forward, waiting)
+            });
+        }
         let lines = self
             .journal_rows
             .as_deref()
@@ -383,7 +410,7 @@ impl ReverseSearch {
         }
         *view = View::Unread;
         self.outside = None;
-        if self.journal_rows.is_some() {
+        if self.journal_rows.is_some() || self.journal_cursor.is_some() {
             self.expand_journal(session);
         }
         if self.reselect.is_none()

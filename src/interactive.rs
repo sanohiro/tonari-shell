@@ -145,6 +145,7 @@ pub(super) fn interactive_loop(
     let mut paste_recorded = false;
     loop {
         if source.is_empty() {
+            crate::session::trim_vec(&mut source);
             incomplete = None;
             history_quote = None;
             here_doc = None;
@@ -157,10 +158,12 @@ pub(super) fn interactive_loop(
         session.jobs.poll();
         if session.jobs.monitor {
             session.jobs.report_changes(session.posix);
+        } else {
+            session.jobs.remove_completed(true);
         }
         let queued = paste_offset < paste.len();
         if !queued && source.is_empty() {
-            paste.clear();
+            crate::session::copy_text(&mut paste, "");
             paste_offset = 0;
             paste_recorded = false;
         }

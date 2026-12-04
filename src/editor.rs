@@ -676,14 +676,24 @@ impl KillRing {
         self.selected = 0;
         if self.entries.is_empty() || !continuing {
             const MAX_ENTRIES: usize = 16;
-            const MAX_RETAINED_BYTES: usize = 4 * 1024 * 1024;
-            let mut bytes: usize = self.entries.iter().map(String::len).sum();
-            while self.entries.len() >= MAX_ENTRIES || bytes > MAX_RETAINED_BYTES {
-                bytes -= self.entries.pop_back().unwrap().len();
+            if self.entries.len() == MAX_ENTRIES {
+                self.entries.pop_back();
             }
             self.entries.push_front(String::new());
         }
         self.entries.front_mut().unwrap()
+    }
+
+    fn finish_kill(&mut self) {
+        let newest = self.entries.front_mut().unwrap();
+        if newest.capacity() > 64 * 1024 && newest.len() < newest.capacity() / 4 {
+            newest.shrink_to_fit();
+        }
+        let mut bytes: usize = self.entries.iter().map(String::capacity).sum();
+        // Even a single large kill must be available in full for the next yank.
+        while bytes > 4 * 1024 * 1024 && self.entries.len() > 1 {
+            bytes -= self.entries.pop_back().unwrap().capacity();
+        }
     }
 }
 
@@ -1094,7 +1104,7 @@ pub fn line(
             if needs_hint
                 && !(recall.on_match(session.history_lines().len())
                     && (!keys.queued.is_empty() || poll_readable(0, 1)))
-                && history.ensure(session, &mut view, false, &input_ready)
+                && history.ensure(session, &mut view, &input_ready)
                 && let Some(hint) =
                     edit.history_check
                         .select(history, session, &mut view, &text, &input_ready)

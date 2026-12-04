@@ -16,6 +16,29 @@ pub(crate) use positional::Positional;
 pub(crate) mod printf;
 mod read;
 
+// Keep ordinary reusable buffers hot and return a one-off large allocation
+// once the next value is much smaller.
+pub(crate) fn copy_text(slot: &mut String, value: &str) {
+    if slot.capacity() > 64 * 1024 && value.len() < slot.capacity() / 4 {
+        *slot = value.to_owned();
+    } else {
+        value.clone_into(slot);
+    }
+}
+
+pub(crate) fn trim_vec<T>(values: &mut Vec<T>) {
+    if values.capacity() > 64 * 1024 / size_of::<T>().max(1) && values.len() < values.capacity() / 4
+    {
+        values.shrink_to_fit();
+    }
+}
+
+fn trim_name_table<V>(table: &mut HashMap<String, V>) {
+    if table.capacity() >= 512 && table.len() < table.capacity() / 4 {
+        table.shrink_to_fit();
+    }
+}
+
 macro_rules! bash_version {
     ($major:literal, $minor:literal, $patch:literal, $build:literal, $vendor:literal) => {
         pub(crate) const BASH_SERIES: &str = concat!($major, ".", $minor);
@@ -288,7 +311,7 @@ impl Variable {
             itoa::Buffer::new().format(result).clone_into(current);
         } else {
             match value {
-                Cow::Borrowed(s) => s.clone_into(current),
+                Cow::Borrowed(s) => copy_text(current, s),
                 Cow::Owned(s) => *current = s,
             }
         }
@@ -338,6 +361,14 @@ impl std::ops::DerefMut for Variables {
 }
 
 impl Variables {
+    fn remove(&mut self, name: &str) -> Option<Variable> {
+        let value = std::ops::DerefMut::deref_mut(self).remove(name);
+        if value.is_some() {
+            trim_name_table(&mut self.entries);
+        }
+        value
+    }
+
     fn value_mut(&mut self, name: &str, allexport: bool) -> Option<&mut Variable> {
         let var = self.entries.get_mut(name)?;
         if allexport && !var.exported {
@@ -1907,7 +1938,7 @@ impl Session {
                 elements.insert(0, value.into_owned());
                 var.array_assigned = true;
             } else if let (Some(current), Cow::Borrowed(text)) = (var.scalar_mut(), &value) {
-                (*text).clone_into(current);
+                copy_text(current, text);
             } else {
                 *var.scalar_mut() = Some(value.into_owned());
             }
@@ -2039,8 +2070,7 @@ impl Session {
     pub(crate) fn remember_argument(&mut self, arg: &str) {
         if self.last_argument.as_deref() != Some(arg) {
             let slot = self.last_argument.get_or_insert_with(String::new);
-            slot.clear();
-            slot.push_str(arg);
+            copy_text(slot, arg);
         }
     }
 

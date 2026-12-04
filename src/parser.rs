@@ -5,7 +5,7 @@ pub(crate) use history::{
     history_command, history_designator_spans, last_history_argument, recall_tokens, suggestion_end,
 };
 mod aliases;
-pub(crate) use aliases::SubstitutionBody;
+pub(crate) use aliases::{SubstitutionBody, clear_alias_masks};
 mod array;
 pub(crate) mod pretty;
 mod test_expr;
@@ -1156,7 +1156,30 @@ impl Reader {
                 });
                 statements.reserve_exact(if more { 3 } else { 1 });
             }
-            let mut location = self.execution_location(start, &[]);
+            let mut location = self.location(start);
+            if READ_OPTIONS.get().posix && self.aliases.0.is_some() {
+                // Group bodies install the location of the executing child.
+                // A plain scalar capture already owns its parsed substitution.
+                let deferred = match &command {
+                    Command::Group(_)
+                    | Command::If { .. }
+                    | Command::While { .. }
+                    | Command::Background(_)
+                    | Command::Subshell(_)
+                    | Command::Function { .. } => false,
+                    Command::Scalar(pair)
+                        if crate::word::is_identifier(&pair.0)
+                            && matches!(&pair.1, Word::Expanded(parts) if matches!(parts.as_slice(), [crate::word::Part::Substitution { .. }]))
+                            && !location.text().contains('[') =>
+                    {
+                        false
+                    }
+                    _ => aliases::may_read_nested_command(location.text()),
+                };
+                if deferred {
+                    location.subscript_aliases = self.aliases.clone();
+                }
+            }
             if self.depth == 1 && self.compact_source.is_some() && self.alias_source.is_none() {
                 // The outer statement also identifies the complete input for eval and editing.
                 location.source = self.source.clone();
@@ -1647,7 +1670,7 @@ impl Reader {
         if matches!(compound, Command::Function { .. }) {
             return Err(Error::Invalid("expected a compound function body"));
         }
-        let body = if self.has_redirect() {
+        let mut body = if self.has_redirect() {
             // Function redirections are applied when the function is invoked.
             let stage = self.compound_stage(compound)?;
             vec![Statement {
@@ -1688,6 +1711,28 @@ impl Reader {
                 });
                 text.push_str(raw);
             }
+        }
+        // Persistent function locations need only their body, even when a
+        // sibling statement or a leading comment made the parse unit large.
+        if self.alias_source.is_none()
+            && location.source.len() >= 16 * 1024
+            && location.text().len() <= location.source.len() / 4
+        {
+            let original = location.source.clone();
+            let start = location.start;
+            let compact: Rc<str> = location.text().into();
+            let relocate = |loc: &mut Location| {
+                if Rc::ptr_eq(&loc.source, &original)
+                    && loc.start >= start
+                    && loc.end <= start + compact.len()
+                {
+                    loc.source = compact.clone();
+                    loc.start -= start;
+                    loc.end -= start;
+                }
+            };
+            relocate(&mut location);
+            ast::visit_locations(&mut body, &relocate);
         }
         if let Some(text) = rendered {
             location.start = 0;

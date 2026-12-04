@@ -5,6 +5,7 @@ use std::ffi::CString;
 
 #[derive(Debug)]
 pub(crate) struct Cached {
+    pub(super) id: u64,
     characters: CharacterLocale,
     pub(super) collate: String,
     pub(super) handle: libc::locale_t,
@@ -19,23 +20,41 @@ impl Drop for Cached {
 impl Cached {
     fn new(ctype: String, collate: String) -> Option<Self> {
         let characters = CString::new(ctype.as_str()).ok()?;
-        let ordering = CString::new(collate.as_str()).ok()?;
-        let base = unsafe {
-            libc::newlocale(
-                libc::LC_CTYPE_MASK,
-                characters.as_ptr(),
-                std::ptr::null_mut(),
-            )
+        let handle = if ctype == collate {
+            unsafe {
+                libc::newlocale(
+                    libc::LC_CTYPE_MASK | libc::LC_COLLATE_MASK,
+                    characters.as_ptr(),
+                    std::ptr::null_mut(),
+                )
+            }
+        } else {
+            let ordering = CString::new(collate.as_str()).ok()?;
+            let base = unsafe {
+                libc::newlocale(
+                    libc::LC_CTYPE_MASK,
+                    characters.as_ptr(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if base.is_null() {
+                return None;
+            }
+            let handle = unsafe { libc::newlocale(libc::LC_COLLATE_MASK, ordering.as_ptr(), base) };
+            // Apple's newlocale duplicates its base even on success. musl may
+            // consume the base on success. Both leave it to us on failure.
+            if cfg!(target_os = "macos") || handle.is_null() {
+                unsafe { libc::freelocale(base) };
+            }
+            handle
         };
-        if base.is_null() {
-            return None;
-        }
-        let handle = unsafe { libc::newlocale(libc::LC_COLLATE_MASK, ordering.as_ptr(), base) };
         if handle.is_null() {
-            unsafe { libc::freelocale(base) };
             return None;
         }
+        // Matchers are thread-local and only need an identity for invalidation.
+        thread_local! { static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) }; }
         Some(Self {
+            id: NEXT.replace(NEXT.get() + 1),
             characters: CharacterLocale::from_name(&ctype),
             collate,
             handle,

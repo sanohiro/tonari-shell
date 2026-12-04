@@ -112,7 +112,7 @@ impl Session {
     pub(super) fn observe_text(&self, name: &'static str, value: String) -> String {
         let mut entries = self.dynamic.text.borrow_mut();
         if let Some((_, old)) = entries.iter_mut().find(|(key, _)| *key == name) {
-            value.clone_into(old);
+            super::copy_text(old, &value);
         } else {
             entries.push((name, value.clone()));
         }

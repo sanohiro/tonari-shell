@@ -42,6 +42,10 @@ impl Positional {
         if count == 0 {
             return;
         }
+        if count == self.len() {
+            *self = Self::default();
+            return;
+        }
         match self {
             Self::Owned(args) => {
                 args.nth(count - 1);
@@ -71,10 +75,13 @@ impl Positional {
         };
         if let Some(args) = args {
             if args.len() == values.len() {
-                args.as_mut_slice().clone_from_slice(values);
+                for (slot, value) in args.as_mut_slice().iter_mut().zip(values) {
+                    super::copy_text(slot, value);
+                }
             } else {
                 let mut storage = std::mem::take(args).collect();
                 values.clone_into(&mut storage);
+                super::trim_vec(&mut storage);
                 *args = storage.into_iter();
             }
         } else if self.as_slice() != values {

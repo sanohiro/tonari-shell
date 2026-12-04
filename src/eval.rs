@@ -39,17 +39,18 @@ fn run_statements<'a>(
         if session.noexec {
             return Flow::Continue(0);
         }
-        if !session.interactive {
-            session
-                .jobs
-                .reap_script_jobs(&mut session.traps, session.last_background);
-        } else if session.jobs.notify
+        if session.interactive
+            && session.jobs.notify
             && session.jobs.controlling()
             && !session.jobs.is_empty()
             && session.traps.notification_pending()
         {
             session.jobs.poll();
             session.jobs.report_changes(session.posix);
+        } else {
+            session
+                .jobs
+                .reap_jobs(&mut session.traps, session.last_background);
         }
         session.refresh_referenced_globignore();
         if !session.shopt.globasciiranges {

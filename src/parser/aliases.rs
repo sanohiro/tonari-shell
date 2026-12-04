@@ -486,6 +486,19 @@ pub(super) fn may_read_nested_command(value: &str) -> bool {
             }))
 }
 
+struct Mask {
+    table: WeakTable,
+    name: String,
+    active: Vec<String>,
+    aliases: Aliases,
+}
+
+thread_local! { static MASKS: RefCell<Vec<Mask>> = const { RefCell::new(Vec::new()) }; }
+
+pub(crate) fn clear_alias_masks() {
+    MASKS.with_borrow_mut(Vec::clear);
+}
+
 impl Reader {
     fn push_alias(&mut self, frame: Frame) {
         if self.active_aliases.is_none() && self.alias_frames.len() == 16 {
@@ -524,16 +537,6 @@ impl Reader {
             }
             Aliases(Some(std::rc::Rc::new(table)))
         };
-        struct Mask {
-            table: WeakTable,
-            name: String,
-            active: Vec<String>,
-            aliases: Aliases,
-        }
-        // Alternating aliases frequently parse their own command
-        // substitutions. Bound both the number of masks and underlying
-        // tables retained, and discard old table generations immediately.
-        thread_local! { static MASKS: RefCell<Vec<Mask>> = const { RefCell::new(Vec::new()) }; }
         MASKS.with_borrow_mut(|cache| {
             cache.retain(|m| m.table.as_ptr() == std::rc::Rc::as_ptr(original));
             if let Some(previous) = cache.iter().find(|m| {

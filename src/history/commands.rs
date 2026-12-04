@@ -355,13 +355,13 @@ pub(super) fn limit_plain_file(
             seen.len = seen.len.saturating_sub(pos);
             seen.modified = (new.mtime(), new.mtime_nsec());
         }
-        history.local_writes.retain_mut(|(id, span)| {
+        history.local_writes.retain(|(id, span)| {
             if *id == identity {
                 *id = new_identity;
                 *span = span.start.saturating_sub(pos)..span.end.saturating_sub(pos);
             }
             !span.is_empty()
-        });
+        })?;
     }
     Ok(())
 }
@@ -606,6 +606,14 @@ fn read_history_file(
     };
     let meta = file.metadata()?;
     let identity = (meta.dev(), meta.ino());
+    if !private
+        && meta.is_file()
+        && let Some(history) = &mut session.history
+    {
+        std::rc::Rc::make_mut(history)
+            .local_writes
+            .check_file(&meta)?;
+    }
     if op == 'n'
         && meta.is_file()
         && session
@@ -638,12 +646,31 @@ fn read_history_file(
         0
     };
     let mut skip = skip;
+    if skip > 0 && skip < meta.len() && op == 'n' {
+        let mut boundary = [0];
+        file.read_exact_at(&mut boundary, skip - 1)?;
+        if boundary != [b'\n']
+            && session
+                .history
+                .as_ref()
+                .and_then(|h| h.imported.as_ref())
+                .is_some_and(|seen| seen.identity == identity)
+        {
+            file.seek(SeekFrom::Start(skip))?;
+            skip += BufReader::new(&file).skip_until(b'\n')? as u64;
+        }
+    }
     let mut local = Vec::new();
     if op == 'n'
         && !private
         && let Some(h) = &session.history
     {
-        for (_, span) in h.local_writes.iter().filter(|(id, _)| *id == identity) {
+        for (_, span) in h
+            .local_writes
+            .entries()?
+            .iter()
+            .filter(|(id, _)| *id == identity)
+        {
             if span.end <= meta.len() {
                 if span.start <= skip {
                     skip = skip.max(span.end);
@@ -800,7 +827,7 @@ fn read_history_file(
         h.incomplete_files.retain(|id| *id != identity);
     }
     h.local_writes
-        .retain(|(id, span)| *id != identity || span.end > offset && span.end <= meta.len());
+        .retain(|(id, span)| *id != identity || span.end > offset && span.end <= meta.len())?;
     h.imported = Some(InitialJournal {
         path,
         identity,
@@ -843,6 +870,7 @@ fn write_history_file(
     if op == 'w' && h.incomplete_files.contains(&(meta.dev(), meta.ino())) {
         return Err(error("refusing to overwrite incompletely read history"));
     }
+    h.local_writes.check_file(&meta)?;
     let first = if op == 'a' { h.written } else { 0 };
     let write = |target: &File| -> io::Result<()> {
         let mut output = io::BufWriter::new(target);
@@ -884,7 +912,7 @@ fn write_history_file(
         let target = std::fs::canonicalize(path)?;
         let new = replace_history(&target, &meta, |file| write(file))?;
         h.local_writes
-            .retain(|(id, _)| *id != (meta.dev(), meta.ino()));
+            .retain(|(id, _)| *id != (meta.dev(), meta.ino()))?;
         Some((new, 0))
     } else {
         write(&file)?;
@@ -906,13 +934,8 @@ fn write_history_file(
                 len: new.len(),
                 modified: (new.mtime(), new.mtime_nsec()),
             });
-        } else if let Some((id, last)) = h.local_writes.last_mut()
-            && *id == identity
-            && last.end == start
-        {
-            last.end = new.len();
         } else if start < new.len() {
-            h.local_writes.push((identity, start..new.len()));
+            h.local_writes.record(&new, start);
         }
     }
     for state in &mut h.state[first..] {

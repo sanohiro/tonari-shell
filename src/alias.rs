@@ -57,6 +57,7 @@ impl Aliases {
         {
             return Err("invalid alias name");
         }
+        crate::parser::clear_alias_masks();
         Rc::make_mut(self.0.get_or_insert_with(Rc::default)).insert(name.into(), value.into());
         Ok(())
     }
@@ -153,6 +154,7 @@ pub fn builtin(cmd: &str, mut args: &[String], session: &mut Session) -> u8 {
         }
     }
     if clear {
+        crate::parser::clear_alias_masks();
         session.aliases.0 = None;
         return 0;
     }
@@ -210,6 +212,7 @@ pub fn builtin(cmd: &str, mut args: &[String], session: &mut Session) -> u8 {
                 .as_mut()
                 .is_some_and(|map| Rc::make_mut(map).remove(arg))
         {
+            crate::parser::clear_alias_masks();
             if session.aliases.0.as_ref().is_some_and(|map| map.is_empty()) {
                 session.aliases.0 = None;
             }

@@ -753,7 +753,7 @@ struct IgnorePattern {
 }
 
 struct IgnoreMatcher {
-    locale: Option<std::rc::Rc<PatternLocale>>,
+    locale: Option<u64>,
     extglob: bool,
     nocase: bool,
     ranges: bool,
@@ -1101,10 +1101,10 @@ fn filter_ignored(
                 m.extglob == options.extglob
                     && m.nocase == options.nocaseglob
                     && m.ranges == ranges
-                    && m.locale.as_ref().map(std::rc::Rc::as_ptr) == cached.map(std::rc::Rc::as_ptr)
+                    && m.locale == cached.map(|l| l.id)
             }) {
                 *slot = Some(IgnoreMatcher {
-                    locale: cached.cloned(),
+                    locale: cached.map(|l| l.id),
                     extglob: options.extglob,
                     nocase: options.nocaseglob,
                     ranges,

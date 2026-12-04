@@ -23,7 +23,12 @@ thread_local! {
 }
 
 pub(super) fn invalidate() {
-    PREVIOUS.with_borrow_mut(|order| order.indices.clear());
+    PREVIOUS.with_borrow_mut(|order| {
+        order.indices.clear();
+        order.names.clear();
+        crate::session::trim_vec(&mut order.indices);
+        crate::session::trim_vec(&mut order.names);
+    });
 }
 
 impl PreviousOrder {

@@ -913,15 +913,19 @@ impl Jobs {
     }
 
     fn remove_reported(&mut self) {
-        for i in (0..self.table.len()).rev() {
-            let job = &self.table[i];
-            if job.listed && job.complete() {
-                let done = self.table.remove(i);
-                if !done.foreground_notice {
-                    self.remember(&done);
-                }
+        self.remove_completed(false);
+    }
+
+    pub(crate) fn remove_completed(&mut self, quiet_prompt: bool) {
+        for job in self
+            .table
+            .extract_if(.., |job| (quiet_prompt || job.listed) && job.complete())
+        {
+            if !job.foreground_notice {
+                Self::save_status(&mut self.finished, &job);
             }
         }
+        crate::session::trim_vec(&mut self.table);
     }
 
     fn remember(&mut self, job: &Job) {
@@ -1138,11 +1142,7 @@ impl Jobs {
         true
     }
 
-    pub(crate) fn reap_script_jobs(
-        &mut self,
-        traps: &mut crate::traps::Traps,
-        last: Option<pid_t>,
-    ) {
+    pub(crate) fn reap_jobs(&mut self, traps: &mut crate::traps::Traps, last: Option<pid_t>) {
         if self.poll_changes(traps) && self.table.len() >= 2 * MAX_FINISHED_STATUSES {
             self.trim_completed(last);
         }
@@ -1180,6 +1180,7 @@ impl Jobs {
             result == 0
                 || result < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
         });
+        crate::session::trim_vec(&mut self.detached);
         let Some(first) = self.first_unreaped.take() else {
             return;
         };

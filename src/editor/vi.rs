@@ -295,6 +295,7 @@ impl State {
             let register = session.editor_kill.entry(continuing_kill);
             register.clear();
             register.push_str(&text[range.clone()]);
+            session.editor_kill.finish_kill();
             editor.killing = true;
             if operator != Some(ViYank) {
                 editor.undo.record(

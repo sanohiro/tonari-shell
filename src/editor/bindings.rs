@@ -336,6 +336,46 @@ impl Bindings {
         Rc::make_mut(self.keys[self.map as usize].get_or_insert_with(Default::default))
             .set(key, binding);
     }
+    fn unbind(&mut self, key: Vec<u8>) {
+        if key.is_empty() {
+            return;
+        }
+        // An implicit self-insert binding also needs an explicit override.
+        let (current, prefix) = self.lookup(&key);
+        if prefix
+            || matches!(current, Some(Binding::Removed))
+            || matches!(key.as_slice(), [32..=126 | 128..=255]) && self.map != Keymap::Command
+            || current.is_some()
+                && ACTIONS.iter().any(|&(action, _, keys)| {
+                    self.map.defaults(action, keys).contains(&key.as_slice())
+                })
+        {
+            self.set(key, Binding::Removed);
+            return;
+        }
+        let slot = &mut self.keys[self.map as usize];
+        let Some(table) = slot
+            .as_mut()
+            .filter(|table| table.sequences.contains_key(&key))
+        else {
+            return;
+        };
+        let table = Rc::make_mut(table);
+        table.sequences.remove(&key);
+        if table.sequences.is_empty() {
+            *slot = None;
+        } else if let Some(&first) = key.first() {
+            use std::ops::Bound::{Included, Unbounded};
+            let next = table
+                .sequences
+                .range::<[u8], _>((Included(&[first][..]), Unbounded))
+                .next();
+            if next.is_none_or(|(k, _)| k.first() != Some(&first)) {
+                let (word, bit) = KeyTable::prefix_bit(first);
+                table.first_bytes[word] &= !bit;
+            }
+        }
+    }
     pub(super) fn literal_byte(&self, byte: u8) -> bool {
         byte >= b' ' && byte != 0x7f && !self.custom_start(byte)
     }
@@ -932,7 +972,7 @@ fn run(session: &mut Session, args: &[String], temporary_map: &mut bool) -> Resu
             'f' => load_file(session, Path::new(value), &mut Vec::new(), true)?,
             'x' => configure(&mut session.bindings, value, true)?,
             'r' => {
-                session.bindings.set(decode(value)?, Binding::Removed);
+                session.bindings.unbind(decode(value)?);
                 return Ok(0);
             }
             'q' | 'u' | 'p' | 'P' => {
@@ -974,7 +1014,7 @@ fn run(session: &mut Session, args: &[String], temporary_map: &mut bool) -> Resu
                     }
                     if flag == 'u' {
                         for key in keys {
-                            session.bindings.set(key, Binding::Removed);
+                            session.bindings.unbind(key);
                         }
                         continue;
                     }

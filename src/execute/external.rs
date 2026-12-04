@@ -200,7 +200,15 @@ impl Environment {
         } else {
             &session.external_command_env
         };
-        *cache.borrow_mut() = Some(env.clone());
+        // Prefix values exist only for this launch. A very large one should
+        // not survive in the shell merely because no later prefix was used.
+        if cacheable
+            || !assignments
+                .iter()
+                .any(|(_, value)| value.len() > 256 * 1024)
+        {
+            *cache.borrow_mut() = Some(env.clone());
+        }
         Ok(env)
     }
 }

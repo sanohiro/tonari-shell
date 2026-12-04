@@ -28,6 +28,7 @@ impl FunctionTable {
 
     fn remove(&mut self, name: &str) {
         if self.entries.remove(name).is_some() {
+            super::trim_name_table(&mut self.entries);
             self.names.take();
         }
     }
@@ -225,7 +226,9 @@ impl Session {
                 .listed_environment()
                 .contains_key(std::ffi::OsStr::new(&key))
             {
-                self.function_environment.remove(name);
+                if self.function_environment.remove(name).is_some() {
+                    super::trim_name_table(&mut self.function_environment);
+                }
                 return;
             }
         }
