@@ -1,5 +1,19 @@
 # Engineering notes / 開発知見
 
+## 2026-12-04 · Memory while completion stays loaded / 補完を有効にしたままの常駐量
+
+The installed Zellij completion repeatedly assigns a one-word array to `COMPREPLY`. Darwin allocation stacks showed 1,728 assignment buffers and 1,340 item buffers at 256 B each in this script alone. One entry fits in the 64 B class. Size the first allocation from the actual syntax and share single-parameter words only when their name and quoting match. The denser branch representation slowed the arithmetic-loop control and was discarded. The 64 weak slots release the parsed data with the last word. Each use still looks up the current value. The sorted function-name index is useful on command-name Tab and stays stable after its first use. [Login PTY measurements and reproduction](benchmarks.md#loaded-completion-023)
+
+Zellij が `COMPREPLY` に1語の配列を代入するとき、代入と配列要素の両方で4枠ずつ確保していた。1枠で足りる場合は初回から適量を確保する。分岐の構文木を詰める試作は算術ループが遅くなったため見送った。同じ引用状態の単独変数参照は構文だけを共有し、値は呼ぶたびに取得する。実機では空の履歴、読み込み済みの全定義、初回・再試行・別の候補を実際のTabとEnterで確認した。コマンド名一覧のキャッシュは初回の構築後に安定したため維持した。
+
+Qwen 3.6 35B via OpenCode suggested interning repeated strings and changing variables between calls. The mutation control helped check quoting and copy-on-write. A global string pool would retain arbitrary inputs; the measured implementation shares only a bounded number of weak references. Its suggestion to inline four statements would enlarge recursive syntax nodes. Attribute live allocations to the installed workload before selecting a representation.
+
+Qwen の「変数を変えてもう一度補完する」という案を、値・引用・引数境界の検証に使った。文字列を全体で共有する案と文を4個埋め込む案は、それぞれ寿命と再帰構造への影響がある。実際の割り当て元を調べ、短い構文に限定して採否を決めた。
+
+When importing a peer's history, use the recorded device and inode to rule out unrelated archived writes before opening or rebuilding their private range file. The fixed-size summary permits false positives; an exact identity comparison controls every update. Retain a partial final UTF-8 character until the next incremental read completes its line. A completed invalid line still blocks a destructive rewrite. [History and login checks](benchmarks.md#loaded-completion-023)
+
+別ファイルの `history -n` で自分の追記範囲を読み戻すコストは、書き込んだファイルの識別子で回避できる。絞り込み後もデバイスとinodeを直接照合する。日本語の途中まで書かれた最終行は次の追記で読み直し、壊れた行が改行まで確定した場合は上書き防止を維持する。
+
 ## 2026-12-04 · Login-shell memory across compatibility suites / ログインシェルと既存試験のメモリ監査
 
 On macOS arm64, replacing one 512 KiB positional argument with two short literals in a compiled loop left the old allocation attached to the first argument. Check the overlapping strings when the argument count changes, including inside an active traversal. Variable completion has two independent high-water marks. Narrowing 16,384 names to one previously kept 393,120 B of empty slots. A query with no matches also held on to the entire query string. Ordinary queries now retain only their exact matches and trim a large narrowed vector. For a file-sized query, length and a bounded number of mismatching bytes can rule out longer names. A possible exact match still checks the current binding and visibility. Mutating the name table discards the evidence. The same namespace containing 512 long, similar names distinguishes a true miss from a costly cache of unrelated names.

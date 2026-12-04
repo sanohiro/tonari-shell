@@ -1,5 +1,38 @@
 # Startup and execution / 起動と実行性能
 
+<a id="loaded-completion-023"></a>
+
+## 2026-12-04 · v0.2.3 loaded completion / 補完を有効にしたログインシェル
+
+Apple M1, macOS 27.2.1, Homebrew bash-completion 2.18.0 with the complete local site directory and GNU Bash 5.3.20. Each fresh login ran as `-bash` in a real PTY with an isolated home. The harness checked the implementation, registered Zellij callback and the external command's actual argument after each Tab and Enter. All three shells kept 437 functions and 165 completion specs. Medians of 31 interleaved sessions for time and resident pages, three separate sessions for Darwin live heap. The “before” runtime is the implementation at `6fdd539`, immediately before the loaded-syntax changes; the v0.2.3 runtime is `247862c`. Both used the distribution build. The local final executable measured 2,098,704 B. [Per-session measurements](native-2026-12-04-memory/loaded-completion-023.csv.gz)
+
+| Workload | Before | v0.2.3 | Bash |
+|---|---:|---:|---:|
+| Live heap at the first prompt (B) | 11,481,664 | 9,661,168 | 4,010,016 |
+| RSS at the first prompt (KiB) | 20,848 | 18,560 | 14,496 |
+| Physical footprint at the first prompt (KiB) | 18,512 | 16,192 | 8,784 |
+| Login through first prompt (ms) | 31.407 | 31.755 | 52.578 |
+| First Tab through visible `attach` (ms) | 0.146 | 0.148 | 2.192 |
+| Repeated Tab through visible `attach` (ms) | 0.157 | 0.158 | 2.844 |
+| Changed prefix through visible `watch` (ms) | 0.130 | 0.119 | 2.548 |
+| Debian arm64 PSS at the first prompt (KiB) | 16,228 | 13,892 | 14,146 |
+
+The last row used the same completion definitions in native arm64 Debian 13 in Docker on the M1 and Debian's Bash 5.2.37 (15 rounds). PSS apportions shared pages. On macOS the candidate reached 9,664,352 live bytes after 256 repeated completions and 9,664,352 after selecting a different argument. On the same Mac, the published v0.2.2 package used 12,631,936 live bytes in three additional sessions; its median full-site login took 11,546.845 ms. The earlier named-source reader change accounts for the large startup difference across releases.
+
+macOS の前回記録から、補完を読み込んだままの生存ヒープと常駐ページの両方が減った。初回Tab・再試行・別候補とも、入力した接頭辞から表示までを測り、Enterで渡った引数を照合した。MacではBashの方が引き続き省メモリで、Debian arm64では今回の組み合わせでTonariのPSSが小さかった。両OSでの差を比較する際は、ページの集計方法とBashの版も異なる。
+
+The allocation trial reduced the live heap from 11.48 MB to 10.23 MB. Sharing identical single-parameter syntax reduced it further. An additional prototype packed if/while lists, reaching 9.25 MB. In 51 interleaved rounds of 4,000 arithmetic-loop iterations with `if` and `case`, the warm medians were 0.629 ms before, 0.628 ms with the selected representation and 0.652 ms with packed branches. Moving two invariant string scans out of the loop recovered only part of the difference in an earlier trial (0.682 to 0.676 ms); a fresh comparison measured 0.644 ms for this trial. Each final comparison candidate used new training for its own v0.2.3 build. We kept the faster branch layout. After 64 load/remove cycles the adopted implementation held 9,661,488 B loaded and 380,096 B cleared, with four FDs in both states. Removing definitions can leave allocator pages resident.
+
+分岐も圧縮するとさらに約0.41 MB削減できたが、4,000回のループでは遅くなった。算術式の一部をループ外に移す試作も計測し、条件分岐には従来の表現を採用した。
+
+A separate history check recorded 2,048 local writes to file A, then timed 40 appends and incremental imports of peer file B. Median times were 18.30/2.12/2.29 ms for the first release candidate, the fixed candidate and Bash (seven interleaved runs). A saturated identity filter also preserves the existing spill inode on an unrelated refresh; 513 surviving records remain archived. Run `cargo test unrelated_import_keeps_archive` for that boundary and `tests/shell.py "$AFTER" -k history_import_checks_owner` for UTF-8 split across two appends.
+
+```sh
+python3 tools/bench_loaded_completion.py "$BEFORE" "$AFTER" "$BASH5" --bash-completion "$CORE" --compat-dir "$SITE" --runs 31
+python3 tools/bench_loaded_completion.py "$BEFORE" "$AFTER" "$BASH5" --bash-completion "$CORE" --compat-dir "$SITE" --runs 3 --heap
+python3 tools/bench_loaded_completion.py "$AFTER" "$BASH5" --bash-completion "$CORE" --compat-dir "$SITE" --runs 1 --heap --repeats 256
+```
+
 <a id="login-suite-memory"></a>
 
 ## 2026-12-04 · Long-lived login shells and the published suites / ログインシェルと全試験台帳
