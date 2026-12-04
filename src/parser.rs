@@ -2138,21 +2138,9 @@ impl Reader {
                     if cmd.words.is_empty() {
                         if let Some(name) = assignment.filter(|name| !name.starts_with('[')) {
                             if cmd.assignments.is_empty() {
-                                let more = self
-                                    .tokens
-                                    .iter()
-                                    .take(4)
-                                    .take_while(|t| {
-                                        matches!(
-                                            t,
-                                            Token::Word(LexWord {
-                                                assignment: Some(_),
-                                                ..
-                                            })
-                                        )
-                                    })
-                                    .count();
-                                cmd.assignments.reserve_exact(1 + more);
+                                let pair = matches!(self.peek(), Some(Token::Word(next))
+                                    if next.assignment.is_some());
+                                cmd.assignments.reserve_exact(if pair { 2 } else { 1 });
                             }
                             cmd.assignments
                                 .push(scalar_assignment(name.to_owned(), word)?);
