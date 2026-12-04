@@ -350,6 +350,7 @@ struct Variables {
     entries: HashMap<String, Variable>,
     environment_names: std::cell::OnceCell<Option<Rc<[String]>>>,
     prefix_names: std::cell::RefCell<Option<(String, Vec<String>)>>,
+    longest_name: std::cell::OnceCell<usize>,
 }
 
 impl std::ops::Deref for Variables {
@@ -363,6 +364,7 @@ impl std::ops::DerefMut for Variables {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.environment_names.take();
         *self.prefix_names.get_mut() = None;
+        self.longest_name.take();
         &mut self.entries
     }
 }
@@ -385,7 +387,25 @@ impl Variables {
     }
 
     fn append_visible<'a>(&'a self, prefix: &str, listing: NameList, names: &mut Vec<&'a str>) {
-        if prefix.is_empty() || self.entries.len() < 32 {
+        let oversized = prefix.len() > 64 * 1024;
+        if oversized {
+            self.prefix_names.borrow_mut().take();
+            // A script can supply file-sized prefixes. Cache one length, so
+            // repeated impossible queries do not scan the table or own keys.
+            let max = *self
+                .longest_name
+                .get_or_init(|| self.entries.keys().map(String::len).max().unwrap_or(0));
+            if prefix.len() >= max {
+                if prefix.len() == max
+                    && let Some((key, var)) = self.entries.get_key_value(prefix)
+                    && var.visible_in(listing)
+                {
+                    names.push(key);
+                }
+                return;
+            }
+        }
+        if prefix.is_empty() || self.entries.len() < 32 || oversized {
             names.extend(self.entries.iter().filter_map(|(key, var)| {
                 (var.visible_in(listing) && key.starts_with(prefix)).then_some(key.as_str())
             }));
@@ -393,31 +413,27 @@ impl Variables {
         }
         // Typing another character narrows the preceding match set. Keep keys
         // for just that prefix and check declaration visibility on every query.
-        // A script may pass an entire file as a prefix. Cache a bounded prefix
-        // and check the complete query on the remaining candidates.
-        let cached_prefix = &prefix[..prefix.floor_char_boundary(256)];
         let mut cache = self.prefix_names.borrow_mut();
         if cache
             .as_ref()
-            .is_none_or(|(old, _)| !cached_prefix.starts_with(old.as_str()))
+            .is_none_or(|(old, _)| !prefix.starts_with(old.as_str()))
         {
             let keys = self
                 .entries
                 .keys()
-                .filter(|key| key.starts_with(cached_prefix))
+                .filter(|key| key.starts_with(prefix))
                 .cloned()
                 .collect();
-            *cache = Some((cached_prefix.to_owned(), keys));
+            *cache = Some((prefix.to_owned(), keys));
         }
         let (old, keys) = cache.as_mut().unwrap();
-        if old.len() < cached_prefix.len() {
-            keys.retain(|key| key.starts_with(cached_prefix));
+        if old.len() < prefix.len() {
+            keys.retain(|key| key.starts_with(prefix));
             trim_vec(keys);
-            cached_prefix.clone_into(old);
+            prefix.clone_into(old);
         }
         for key in keys.iter() {
-            if (cached_prefix.len() == prefix.len() || key.starts_with(prefix))
-                && let Some((key, var)) = self.entries.get_key_value(key)
+            if let Some((key, var)) = self.entries.get_key_value(key)
                 && var.visible_in(listing)
             {
                 names.push(key.as_str());
