@@ -36,7 +36,7 @@ impl ArrayItems<Word> {
 #[derive(Debug, Clone)]
 pub enum Assignment<W> {
     Scalar(W),
-    Array(Option<usize>, ArrayItems<W>, super::Location),
+    Array(Option<usize>, Box<(ArrayItems<W>, super::Location)>),
 }
 
 // Keep subscripts intact while lexing the assignment name. They are arithmetic

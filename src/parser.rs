@@ -1893,7 +1893,10 @@ impl Reader {
                         }
                         cmd.assignments.push((
                             name,
-                            Assignment::Array(operand, items, self.location(source_start)),
+                            Assignment::Array(
+                                operand,
+                                Box::new((items, self.location(source_start))),
+                            ),
                         ));
                         continue;
                     }

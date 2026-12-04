@@ -145,7 +145,7 @@ impl CompOptions {
 
 #[derive(Clone, Default)]
 pub struct Registry {
-    specs: BTreeMap<Target<'static>, Spec>,
+    specs: BTreeMap<Target<'static>, Rc<Spec>>,
     // GNU's first registration changes how removal of an absent name is reported.
     initialized: bool,
     active: Option<(CompOptions, String)>,
@@ -1139,14 +1139,17 @@ fn apply(
         diagnostic!("compopt: not currently executing completion function");
         return Ok(1);
     }
+    if builtin == CompBuiltin::Complete && !(request.print || request.remove) {
+        session.completions.initialized = true;
+        let spec = Rc::new(request.spec);
+        for key in targets {
+            registry.insert(key, Rc::clone(&spec));
+        }
+        return Ok(0);
+    }
     let mut status = 0;
     let mut line = String::new();
     for key in targets {
-        if builtin == CompBuiltin::Complete && !(request.print || request.remove) {
-            session.completions.initialized = true;
-            registry.insert(key, request.spec.clone());
-            continue;
-        }
         let Some(spec) = registry.get_mut(&key) else {
             let name = builtin.name();
             diagnostic!(
@@ -1161,7 +1164,11 @@ fn apply(
         } else if builtin == CompBuiltin::Complete {
             spec.write_definition(&key, &mut line, out)?;
         } else {
-            set_options(&mut spec.options, &request.options, &key.argument(), out)?;
+            let mut options = spec.options;
+            set_options(&mut options, &request.options, &key.argument(), out)?;
+            if options != spec.options {
+                Rc::make_mut(spec).options = options;
+            }
         }
     }
     Ok(status)
@@ -1326,7 +1333,7 @@ impl Registry {
         &'a self,
         command: Option<&'a str>,
         prefix: &str,
-    ) -> Option<(&'a Target<'a>, &'a Spec)> {
+    ) -> Option<(&'a Target<'a>, &'a Rc<Spec>)> {
         let registry = &self.specs;
         match command {
             Some(cmd) => registry
@@ -1408,12 +1415,12 @@ fn generate_for_tab(
         return Some(generated);
     }
     let mut callback_target = initial.function.is_some().then(|| target.argument());
-    let mut original = initial.clone();
+    let mut original = Rc::clone(initial);
     let mut seen = Vec::new();
     let mut types = foldhash::HashMap::default();
     let (spec, mut words) = loop {
         types.clear();
-        let mut spec = original.clone();
+        let mut spec = (*original).clone();
         let scripted = spec.function.is_some()
             || spec.command.is_some()
             || spec.words.as_ref().is_some_and(|w| !w.literal);
@@ -1446,7 +1453,7 @@ fn generate_for_tab(
         }
         let (target, current) = session.completions.lookup(command, prefix)?;
         callback_target = current.function.is_some().then(|| target.argument());
-        original = current.clone();
+        original = Rc::clone(current);
         if seen.contains(&original) {
             break (spec, words);
         }
@@ -1750,7 +1757,7 @@ mod tests {
         invoke(
             &mut session,
             "complete",
-            &["-W", "'two words' test", "demo"],
+            &["-W", "'two words' test", "demo", "sibling"],
         );
         let line = "printf x | demo tw";
         let c = complete::at(line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
@@ -1769,6 +1776,12 @@ mod tests {
                 .contains(" -o nospace ")
         );
         invoke(&mut session, "complete", &["-r", "demo"]);
+        assert_eq!(
+            complete::at("sibling tw", 10, &mut session, (Insert, 9), false, 0)
+                .unwrap()
+                .replacement,
+            "two\\ words "
+        );
         assert!(for_tab(&mut session, Some("demo"), "tw", None, true, 0).is_none());
     }
 
