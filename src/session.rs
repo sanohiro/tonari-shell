@@ -385,10 +385,7 @@ impl Variables {
     }
 
     fn append_visible<'a>(&'a self, prefix: &str, listing: NameList, names: &mut Vec<&'a str>) {
-        if prefix.is_empty() || self.entries.len() < 32 || prefix.len() > 64 * 1024 {
-            if prefix.len() > 64 * 1024 {
-                self.prefix_names.borrow_mut().take();
-            }
+        if prefix.is_empty() || self.entries.len() < 32 {
             names.extend(self.entries.iter().filter_map(|(key, var)| {
                 (var.visible_in(listing) && key.starts_with(prefix)).then_some(key.as_str())
             }));
@@ -396,27 +393,31 @@ impl Variables {
         }
         // Typing another character narrows the preceding match set. Keep keys
         // for just that prefix and check declaration visibility on every query.
+        // A script may pass an entire file as a prefix. Cache a bounded prefix
+        // and check the complete query on the remaining candidates.
+        let cached_prefix = &prefix[..prefix.floor_char_boundary(256)];
         let mut cache = self.prefix_names.borrow_mut();
         if cache
             .as_ref()
-            .is_none_or(|(old, _)| !prefix.starts_with(old.as_str()))
+            .is_none_or(|(old, _)| !cached_prefix.starts_with(old.as_str()))
         {
             let keys = self
                 .entries
                 .keys()
-                .filter(|key| key.starts_with(prefix))
+                .filter(|key| key.starts_with(cached_prefix))
                 .cloned()
                 .collect();
-            *cache = Some((prefix.to_owned(), keys));
+            *cache = Some((cached_prefix.to_owned(), keys));
         }
         let (old, keys) = cache.as_mut().unwrap();
-        if old.len() < prefix.len() {
-            keys.retain(|key| key.starts_with(prefix));
+        if old.len() < cached_prefix.len() {
+            keys.retain(|key| key.starts_with(cached_prefix));
             trim_vec(keys);
-            prefix.clone_into(old);
+            cached_prefix.clone_into(old);
         }
         for key in keys.iter() {
-            if let Some((key, var)) = self.entries.get_key_value(key)
+            if (cached_prefix.len() == prefix.len() || key.starts_with(prefix))
+                && let Some((key, var)) = self.entries.get_key_value(key)
                 && var.visible_in(listing)
             {
                 names.push(key.as_str());
