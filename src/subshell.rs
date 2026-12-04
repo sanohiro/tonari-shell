@@ -377,7 +377,12 @@ pub(super) fn read_output(
 }
 
 fn captured_output(mut output: Vec<u8>, code: u8) -> Result<(String, u8), &'static str> {
-    if memchr::memchr(0, &output).is_some() {
+    // On static musl the standard slice search wins for large pipe captures.
+    #[cfg(target_os = "macos")]
+    let contains_nul = memchr::memchr(0, &output).is_some();
+    #[cfg(not(target_os = "macos"))]
+    let contains_nul = output.contains(&0);
+    if contains_nul {
         diagnostic!("warning: command substitution: ignored null byte in input");
         output.retain(|&b| b != 0);
     }
