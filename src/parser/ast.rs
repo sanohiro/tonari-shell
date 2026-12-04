@@ -216,7 +216,6 @@ pub enum CaseEnd {
 }
 
 pub type CaseArm = (Box<[CasePattern]>, Box<[Statement]>, CaseEnd);
-pub type IfBranch = (Box<[Statement]>, Box<[Statement]>);
 
 #[derive(Debug)]
 pub struct FunctionDefinition {
@@ -271,13 +270,13 @@ pub enum Command {
     Background(Vec<Statement>),
     Case(Rc<CaseClause>),
     If {
-        branches: Box<[IfBranch]>,
-        otherwise: Box<[Statement]>,
+        branches: Vec<(Vec<Statement>, Vec<Statement>)>,
+        otherwise: Vec<Statement>,
     },
     While {
         until: bool,
-        condition: Box<[Statement]>,
-        body: Box<[Statement]>,
+        condition: Vec<Statement>,
+        body: Vec<Statement>,
     },
     For(Box<ForClause>),
     Function {

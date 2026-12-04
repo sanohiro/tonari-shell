@@ -1503,7 +1503,7 @@ impl Reader {
             let condition = self.list(&["then"])?;
             self.expect("then")?;
             let body = self.list(&["else", "elif", "fi"])?;
-            branches.push((condition.into_boxed_slice(), body.into_boxed_slice()));
+            branches.push((condition, body));
             if self.keyword() != Some("elif") {
                 break;
             }
@@ -1517,8 +1517,8 @@ impl Reader {
         };
         self.expect("fi")?;
         Ok(Command::If {
-            branches: branches.into_boxed_slice(),
-            otherwise: otherwise.into_boxed_slice(),
+            branches,
+            otherwise,
         })
     }
 
@@ -1531,8 +1531,8 @@ impl Reader {
         self.expect("done")?;
         Ok(Command::While {
             until,
-            condition: condition.into_boxed_slice(),
-            body: body.into_boxed_slice(),
+            condition,
+            body,
         })
     }
 

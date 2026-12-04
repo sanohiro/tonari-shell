@@ -316,8 +316,8 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
             session,
             branches
                 .iter()
-                .map(|(condition, body)| (condition.as_ref(), body.as_ref())),
-            otherwise.as_ref(),
+                .map(|(condition, body)| (condition.as_slice(), body.as_slice())),
+            otherwise.as_slice(),
             status,
             tail,
             borrowed_program,
@@ -617,19 +617,17 @@ fn run_arithmetic_loop(
     }
     let test = crate::arithmetic::Repeated::new(condition);
     let update = crate::arithmetic::Repeated::new(step);
-    let empty_condition = condition.trim().is_empty();
-    let has_step = !step.trim().is_empty();
     let condition_label = Default::default();
     let step_label = Default::default();
     repeat(session, body, status, |s, last| {
         if !first && !s.traps.debug_handler() {
             s.current_command.clone_from(&header);
         }
-        if !first && (s.xtrace || has_step) {
+        if !first && (s.xtrace || !step.trim().is_empty()) {
             arithmetic(s, step, &update, &step_label, last)?;
         }
         first = false;
-        Ok(((!s.xtrace && empty_condition)
+        Ok(((!s.xtrace && condition.trim().is_empty())
             || arithmetic(s, condition, &test, &condition_label, last)? != 0)
             .then_some(last))
     })
@@ -813,14 +811,7 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
         Command::If {
             branches,
             otherwise,
-        } => run_if(
-            session,
-            branches,
-            otherwise,
-            status,
-            tail,
-            |s, body, code, tail| execute_program(s, body.into_vec(), code, tail),
-        ),
+        } => run_if(session, branches, otherwise, status, tail, execute_program),
         Command::While {
             until,
             condition,

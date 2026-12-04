@@ -109,7 +109,7 @@ fn output_arm<'a>(statement: &'a Statement, env: &mut Expansion<'_>) -> Option<&
             otherwise,
         } => {
             for (condition, body) in branches {
-                if let [test] = condition.as_ref()
+                if let [test] = condition.as_slice()
                     && let Command::Test(expr) = &test.command
                 {
                     if test.negated || test.condition != Condition::Always || !positional_test(expr)
