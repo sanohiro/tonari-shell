@@ -221,6 +221,37 @@ for x in first second; do echo "$x" >file; eval 'read -r v <file; echo "$v"'; do
                     proc = self.command(TONARI, setup + script)
                     self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"", b""))
 
+    def test_fifo_read_in_a_trap_keeps_a_previously_queued_signal(self):
+        for name in ("front", "child", "gate"):
+            os.mkfifo(self.cwd / name)
+        script = """trap 'echo handling; read -r v <gate; echo "read:$?:$v"' USR1
+trap 'echo second' USR2
+(read x <child; exit 7) & p=$!
+/bin/sh -c 'echo ready; read x <front'
+wait "$p"; echo "job:$?" """
+        with open(self.cwd / "front", "r+b", buffering=0) as front, \
+             open(self.cwd / "child", "r+b", buffering=0) as child, \
+             subprocess.Popen([TONARI, "-c", script], cwd=self.cwd, env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as proc:
+            try:
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                self.assertEqual(proc.stdout.readline(), b"ready\n")
+                os.kill(proc.pid, signal.SIGUSR1)
+                os.kill(proc.pid, signal.SIGUSR2)
+                front.write(b"go\n")
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                self.assertEqual(proc.stdout.readline(), b"handling\n")
+                # USR2 was already held for the next callback when USR1 began.
+                self.assertFalse(select.select([proc.stdout], [], [], .1)[0])
+                with open(self.cwd / "gate", "r+b", buffering=0) as gate:
+                    gate.write(b"msg\n")
+                    child.write(b"go\n")
+                    self.assertEqual(proc.communicate(timeout=5), (b"read:0:msg\nsecond\njob:7\n", b""))
+                self.assertEqual(proc.returncode, 0)
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+
     def test_exit_cleanup_status_sources(self):
         for sh in self.shells_for(5):
             for source, expected in [
