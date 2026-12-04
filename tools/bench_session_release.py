@@ -80,12 +80,21 @@ def cases(root):
     }
 
 
-def sample(shell, root, name, steps, repeats):
+def sample(shell, root, name, steps, repeats, resident=False):
     marker = 'printf "READY\\n"; IFS= read -r barrier || exit 2'
-    blocks = [marker]
-    for _ in range(repeats):
-        for action in steps:
-            blocks.extend([action + ' || exit 3', marker])
+    if resident:
+        checkpoints = [0]
+        checkpoints.extend(i for i in range(1, repeats + 1) if i & (i - 1) == 0 or i == repeats)
+        blocks = [marker, f"for ((sweep_cycle=1;sweep_cycle<={repeats};sweep_cycle++)); do",
+                  *(step + " || exit 3" for step in steps),
+                  f"if (( (sweep_cycle & (sweep_cycle-1)) == 0 || sweep_cycle == {repeats} )); then",
+                  marker, "fi", "done"]
+    else:
+        checkpoints = range(1 + repeats * len(steps))
+        blocks = [marker]
+        for _ in range(repeats):
+            for action in steps:
+                blocks.extend([action + ' || exit 3', marker])
     script = root / "witness"
     script.write_text("\n".join([*blocks, "exit 0"]))
     env = dict(PATH="/usr/bin:/bin", HOME=str(root), LC_ALL="C", HISTFILE="/dev/null")
@@ -94,13 +103,13 @@ def sample(shell, root, name, steps, repeats):
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
     ) as child:
         try:
-            for index in range(1 + repeats * len(steps)):
+            for index in checkpoints:
                 if not select.select([child.stdout], [], [], 90)[0] or child.stdout.readline() != b"READY\n":
                     errors.seek(0)
                     raise RuntimeError((shell, name, index, errors.read().decode()))
                 rss, pss, footprint, _ = memory(child.pid)
                 allocated = None
-                if sys.platform == "darwin":
+                if sys.platform == "darwin" and not resident:
                     report = subprocess.check_output(["/usr/bin/heap", "--noContent", str(child.pid)], timeout=15)
                     allocated = int(re.search(rb"All zones:\s*[\d,]+ nodes \(([\d,]+) bytes\)", report)[1].replace(b",", b""))
                 print(shell, name, index, allocated, rss, pss, footprint, sep="\t", flush=True)
@@ -170,6 +179,7 @@ def main():
     parser.add_argument("shell", type=Path, nargs="+")
     parser.add_argument("--case", action="append")
     parser.add_argument("--repeats", type=int, default=2)
+    parser.add_argument("--resident", action="store_true", help="sample resident memory after 1, 2, 4, … cycles without attaching a heap inspector")
     parser.add_argument("--timings", type=int, metavar="RUNS", help="time checked workloads, rotating the shells after warmup")
     args = parser.parse_args()
     if args.repeats < 1:
@@ -186,7 +196,7 @@ def main():
             root = Path(tmp)
             workloads = cases(root)
             for name in args.case or workloads:
-                sample(shell.resolve(), root, name, workloads[name], args.repeats)
+                sample(shell.resolve(), root, name, workloads[name], args.repeats, args.resident)
 
 
 if __name__ == "__main__":

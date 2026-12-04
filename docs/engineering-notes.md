@@ -1,5 +1,20 @@
 # Engineering notes / 開発知見
 
+## 2026-12-04 · State released inside a running shell / シェルを使い続けたときの解放
+
+Each time a handler fires, its installed action owns the parsed program, including single-line commands and multiline actions that fall back to the ordinary reader. Replacing or removing a handler releases its cached programs. Alternating active signals share a bounded working set. History word selection has a different owner. The row's immutable string storage identifies its token spans, so deleting a newer duplicate preserves the index for the surviving row. Current-line `!#` spans last for one expansion. The saved search word and substitution remain available according to shell history semantics. Check `trap-fallback`, `trap-self`, `event-equal` and `event-current` in the release benchmark.
+
+トラップは通常の読み取り処理に戻る場合も含め、登録されたアクション単位で解析結果を解放する。交互に呼ぶシグナルは上限付きで解析結果を再利用する。履歴の単語位置は元の行の文字列に紐づく。同じ内容の別の行を削除しても元の行の索引は引き続き使え、入力中の行を表す `!#` は展開が終わると解放される。直前の検索語や置換指定は次の履歴操作から参照できるので保持する。
+
+Measure partial deletion as well as a final clear. Bulk and individual `shift` must free old argument slots while preserving a running loop's view. Shrink the slot vector only after most of a large original list has been consumed. Arithmetic assignment to a scalar or indexed element can replace half a megabyte with one digit. History deduplication and directory stacks can likewise discard backing storage after deletion. Count both strings and the pointer and entry arrays when deciding whether to cache a child's environment. Check inherited, local, prefixed and indirectly selected `EXECIGNORE` values separately. Use `tools/bench_session_release.py` to replay the release and subsequent use in the same process. [Native timings and live-memory measurements](benchmarks.md#session-release-audit)
+
+一括クリアに加え、1個だけ残す経路と、何回にも分けて減らす経路を試す。位置引数は実行中のループが参照している間は保持し、大きな引数列の大半を消費した時点で残った分に詰め直す。数値代入ではスカラと配列、履歴では重複索引、ディレクトリスタックでは個別の `popd` が解放の入口になる。子プロセスの環境キャッシュには文字列のほかにポインタ列・項目配列の容量も算入する。`EXECIGNORE` は親から継承した値・ローカル・コマンド限定・間接参照で所有期間が異なる。[実機での検証手順と測定値](benchmarks.md#session-release-audit)
+
+Qwen 3.6 35B in read-only OpenCode identified history word selection, `shift`, and executable lookup as candidates. Asking for a release and a second use in the same process produced better controls than asking for a list of leaks. It also inferred a reference cycle from an `Rc`, suggested observing Rust references in FD listings, and expected deleting one of two identical history entries to remove both. Validate the expected result and storage owner before running a proposal. A bounded second round with concrete code and witnesses is more productive than asking it to keep inventing topics.
+
+読み取り専用の OpenCode で Qwen 3.6 35B に候補を出してもらうと、履歴の単語指定・`shift`・実行ファイル探索の着眼点が得られた。「同じプロセスで解放し、もう一度使う」という指定が有効だった。一方、`Rc` があるだけで循環参照と判断したり、同じ履歴を2件入れて1件消せば両方消えると予想したりした。試験案は、期待する出力とソース上の所有者を人手で確定してから採用する。追加調査では実際のソースと既に通った試験を渡す。
+
+
 ## 2026-12-04 · Independent long-session audit / 長時間使用の再監査
 
 A saved POSIX function can retain the aliases used in an array subscript. When that snapshot differs from the live table, the lookup cache must release the merged table as soon as either input disappears. Also check masking an alias, an alias-expanded function beside a large literal, and a filename inside an optimized `$(<...)` capture. The latter must still use the definition-time subscript. Unwinding 1,024 function calls released the variables but used to leave their empty frame and call-site vectors allocated. Both normal return and eval return now trim oversized spare capacity. The measurements sample a running shell after `unset`. [Memory witnesses and timings](benchmarks.md#second-long-session)

@@ -1,5 +1,71 @@
 # Startup and execution / 起動と実行性能
 
+<a id="session-release-audit"></a>
+
+## 2026-12-04 · Memory after an operation ends / 操作終了後のメモリ再監査
+
+Compared code at `41e943c` with the reviewed runtime `1f4093b`. Each of 27 witnesses used a private home and a fresh shell, ran twice in that process, and checked shell state after cleanup and reuse. For macOS 27.2.1 arm64 on an M1, the table gives **all live malloc bytes** after the second release, sampled at a blocked shell with `heap --noContent`. The reference was GNU Bash 5.3.20. Each row is a separate process. [All 27 cases, including idle, occupied and released heap, physical footprint and Linux PSS](native-2026-12-04-memory/session-release.csv)
+
+| Operation completed | Tonari before (B) | Tonari after (B) | Bash (B) |
+|---|---:|---:|---:|
+| Remove a delivered 4,096-line USR1 trap | 1,545,440 | 27,904 | 145,840 |
+| Remove a twice-delivered single-line trap with 4,096 commands | 1,391,824 | 27,920 | 168,896 |
+| Return from a local EXECIGNORE lookup with 4,000 exclusions | 1,641,328 | 33,536 | 146,800 |
+| Reduce a nameref's exclusion list to one small value | 1,698,864 | 91,072 | 144,080 |
+| Select the last word of a 32,768-word history event and delete the event | 1,160,960 | 30,336 | 148,528 |
+| Reduce erasedups history from 16,384 entries to one | 600,288 | 26,992 | 293,552 |
+| Shift 16,383 of 16,384 positional arguments | 437,104 | 27,536 | 146,288 |
+| Replace a 512 KiB scalar with the arithmetic result 2 | 548,640 | 24,368 | 142,080 |
+| Return from a function with 16,384 short exported locals after launching a child | 1,119,072 | 53,888 | 557,264 |
+
+The selected builtin operations previously retained one old allocation or cache at its high-water mark. With the final build the released heap at cycles 2 and 10 was identical in six cases. The values were 27,920 B for a fallback trap, 30,336 B for event deletion, 34,368 B for a local indirect exclusion list, 27,488 B for a temporary exported environment, 27,632 B for shifting during a traversal, and 26,992 B for erasedups. Alias, command hash and completion registry removal, FD reuse, regex captures and the caller's positional arguments passed their state checks.
+
+In a separate run without attaching `heap`, the macOS physical footprint at cycles 128 and 256 was identical within each of five workloads. For event deletion, local indirect exclusions, command prefixes, traversal/shift and fallback traps, the final readings were 2,592, 1,824, 2,224, 3,440 and 3,584 KiB respectively. Freed malloc blocks can remain resident. Removing the multiline trap changed the two-cycle footprint from 2,800 to 2,896 KiB while reducing live allocations by 1.52 MB. Returning from a local exclusion lookup reduced the footprint from 3,328 to 1,616 KiB. [Resident measurements across 256 cycles](native-2026-12-04-memory/session-release-resident.csv)
+
+Linux arm64 ran the equivalent cases in a native-architecture Debian 13 VM with static musl Tonari and GNU Bash 5.2.37. PSS after a local exclusion lookup was 4,668 / 2,692 / 2,768 KiB (before / after / Bash), and after history deletion it was 3,396 / 2,964 / 2,576 KiB. Some cases still use more resident memory than Bash. For short-lived command prefixes, Tonari's two-cycle PSS changed from 3,136 to 3,212 KiB despite the reduction in live Mac allocations. The Linux amd64 executable also passed all 27 two-cycle functional witnesses under translation.
+
+速度は同じ M1 上で旧版・修正版・Bash の順を回しながら各操作を17回計測した。2,000回の短い位置引数操作は 4.456 → 4.412 ms、40,000回の数値代入は 14.348 → 14.305 ms、2種類のトラップの交互配送は 8.597 → 8.622 ms。同じ内容の別の履歴行を100回消して元の行から選ぶ操作は 9.023 → 8.826 ms だった。通常の外部起動36回は 43.877 → 44.362 ms、大きな環境を継承する起動は 67.803 → 68.703 ms。後者の Bash は 99.571 ms だった。500個の一時除外規則を毎回再コンパイルする試作は棄却した。最後の案は、単純な除外リストの末尾に一致し得ない候補を早く落とす。別の19回交互計測では、一時指定100回が旧版 10.083、直前案 13.055、採用版 9.859、Bash 28.225 ms。ワイルドカード末尾・Unicode・トルコ語の大文字小文字を含めて照合した。[時間の中央値・最小・最大](native-2026-12-04-memory/session-release-timing.csv)
+
+On Linux arm64 the 47-run recheck for 1,500 word-only multiline handlers gave 7.032 → 7.012 ms and fallback handlers gave 7.535 → 7.735 ms. In a running shell we also timed 15,000 deliveries per batch after warmup (12 rotating samples). The word-only path took 26.459 → 27.133 ms, or 45 ns extra per delivery. The arithmetic fallback took 29.108 → 30.287 ms, or 79 ns extra per delivery. Bash took 110.346 and 112.598 ms. The owner checks and cache handoff release the handler's parser storage on removal. This remaining cost is confined to delivering a trap. A running-shell batch of 15,000 ordinary `type -P sh` searches took 20.952 → 21.066 ms (observed ranges 20.639–21.670 and 20.601–21.459 ms). On this VM, ordinary 36-process launches in the 47-run recheck took 11.460 → 11.097 ms, Bash 9.481 ms. The process launch benchmark remains above the Bash target on this platform.
+
+Linux arm64 では、1回の操作に時間がかからない経路を起動済みのシェルでも再計測した。実際にトラップを15,000回配送すると、通常の複数行で約2.5%、算術を含む経路で約4.1%遅くなった。1回あたり45～79 nsで、シグナルを配送してハンドラーの寿命を追跡する経路に限られる。通常のコマンド探索の実測範囲は前後で重なった。
+
+Clean exec to first prompt (13 runs) was 3.136 → 3.176 ms, Bash 8.096 ms. With an 8 MiB journal it was 3.933 → 3.994 ms. In nine PTY runs, median saved-history search was 0.075 → 0.076 ms and saved-history Tab was 0.048 → 0.048 ms. An independent PTY control completed a candidate with Tab, executed it, checked its argv and removed the specification. Lookup through a nameref to an indexed `EXECIGNORE` binding remains an observable version difference. With `rules=("*/sh" "*/never"); index=0`, a function doing `local -n EXECIGNORE="rules[index]"; type -P sh` returns 1 in both Tonari builds and 0 in GNU Bash 5.3.20. Both find `sh` after switching to index 1 and after returning.
+
+| Distribution | Whole file before → after (B) | Machine code before → after (B) |
+|---|---:|---:|
+| macOS arm64 | 2,082,176 → 2,098,688 | 1,890,388 → 1,895,848 |
+| Linux amd64 static PIE | 2,575,256 → 2,582,264 | 2,341,461 → 2,348,482 |
+| Linux arm64 static PIE | 2,709,464 → 2,715,952 | 2,485,824 → 2,492,304 |
+
+The Mac release used the distribution build and native PGO. It links libSystem and passed strict code-signature verification. The extra parser ownership and lookup code crossed a Mac file page boundary. The file is 98,688 B over the maintenance guideline and 401,312 B under the hard limit. Both Linux cross-builds passed static PIE checks for absence of an interpreter and shared dependencies. Linux amd64 used a previously collected native profile. Native amd64 timings and retraining were unavailable.
+
+Reproduce with `python3 tools/bench_session_release.py BASE FINAL BASH` for memory and `--timings 17` for latency. Use `--repeats 10` for the longer heap runs, or `--resident --repeats 256` with individual `--case` selections for low-interference resident sampling. For prompt and terminal interaction, run `python3 tools/bench_startup.py --runs 13 --bash BASH BASE FINAL` and `python3 tools/bench_shell_memory.py --pty --runs 9 BASE FINAL`. 同じシェル内で2回目と10回目、別計測で128回目と256回目を比較した。OSの常駐量とシェルがなお所有している割り当ては別々に記録した。
+
+
+The independent source pass covered the starting runtime. Incremental diff reviews of `04a8166`, `a9397da`, `47ee71e` and `1f4093b` covered the corrections and their callers. The last review compared 53,100 executable searches across C, US English UTF-8 and Turkish UTF-8. The final release passed the 747-case shell suite (six platform skips), 134 Rust unit tests and three additional Cargo tests. To reproduce the running-shell signal measurements, execute the following in the Linux arm64 environment with the baseline, final and reference shell paths in `BASE`, `FINAL` and `BASH_REF`.
+
+```sh
+PYTHONPATH=tools python3 - "$BASE" "$FINAL" "$BASH_REF" <<'PYBENCH'
+import statistics, sys, tempfile
+from pathlib import Path
+from bench_shell_memory import sample
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    shells = sys.argv[1:]
+    for action, expected in [(": one\nseen=yes", "yes"), (": one\n((seen++))", "15000")]:
+        case = (f"trap '{action}' USR1", "seen=0; for ((j=0;j<15000;j++)); do kill -USR1 $$; done; answer=$seen", expected)
+        times = {shell: [] for shell in shells}
+        for i in range(13):
+            start = i % len(shells)
+            for shell in shells[start:] + shells[:start]:
+                ms = sample(shell, root, case, None, root, 2)[-1][-1]
+                if i:
+                    times[shell].append(ms)
+        print(action, {s: statistics.median(v) for s, v in times.items()})
+PYBENCH
+```
+
 <a id="second-long-session"></a>
 
 ## 2026-12-04 · Independent memory audit and FIFO transfers / メモリ再監査と FIFO 転送
