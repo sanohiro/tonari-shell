@@ -363,19 +363,24 @@ fn open_fifo_while_reaping(
         libc::sigaddset(&mut child, libc::SIGCHLD);
     }
     std::thread::scope(|scope| {
-        let mask = crate::traps::SignalMask::block(&child).ok()?;
         let finished = done.on_drop();
         let worker_id = &opener;
         let worker = std::thread::Builder::new()
             .spawn_scoped(scope, move || {
                 let _finished = finished;
+                // Only the thread entering open needs this mask. Earlier
+                // delivery cannot retract an endpoint it has yet to publish.
+                if unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &child, std::ptr::null_mut()) }
+                    != 0
+                {
+                    return None;
+                }
                 if watch {
                     worker_id.store(unsafe { libc::pthread_self() } as usize, relaxed);
                 }
-                open_redirect_once(path, flags, true, interrupted)
+                Some(open_redirect_once(path, flags, true, interrupted))
             })
             .ok()?;
-        drop(mask);
         while (watch || session.has_pending_children())
             && !done.wait(1, std::time::Duration::from_millis(10))
         {
@@ -392,7 +397,7 @@ fn open_fifo_while_reaping(
                 unsafe { libc::pthread_kill(id as libc::pthread_t, sig) };
             }
         }
-        Some(worker.join().expect("FIFO opener panicked"))
+        worker.join().expect("FIFO opener panicked")
     })
 }
 
