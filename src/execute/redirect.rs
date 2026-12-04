@@ -262,11 +262,16 @@ pub(super) fn open_redirect(
         {
             fifo = true;
             #[cfg(target_os = "macos")]
-            if let Some(result) = open_fifo_while_reaping(path, flags, &meta, session) {
+            if let Some(result) =
+                open_fifo_while_reaping(path, flags, &meta, session, &mut interrupted)
+                && !interrupted
+            {
                 return Ok(result);
             }
         }
-        let opened = if fifo {
+        let opened = if interrupted {
+            None
+        } else if fifo {
             let wake = crate::traps::StreamChildWake::new(&mut session.traps);
             let generation = wake.generation();
             session.jobs.poll_changes(&mut session.traps);
@@ -285,6 +290,10 @@ pub(super) fn open_redirect(
         };
         if !interrupted {
             return Ok(opened);
+        }
+        #[cfg(target_os = "macos")]
+        if fifo && session.interactive && crate::interrupted() {
+            return Err(Flow::Unwind(crate::traps::signal_status(libc::SIGINT)));
         }
         if fifo {
             session.jobs.poll_changes(&mut session.traps);
@@ -309,6 +318,7 @@ fn open_fifo_while_reaping(
     flags: i32,
     meta: &std::fs::Metadata,
     session: &mut Session,
+    interrupted: &mut bool,
 ) -> Option<Option<OwnedFd>> {
     // devfs duplicates descriptors. Changing blocking mode on that duplicate
     // would also change the caller's original descriptor.
@@ -337,30 +347,50 @@ fn open_fifo_while_reaping(
             return Some(None);
         }
     }
-    // A trap can supply the peer, change descriptors or exit. The interpreter
-    // must be able to interrupt its own open before running that action.
-    if session.interactive || session.traps.read_handler() || session.traps.watches_termination() {
+    // An explicit CHLD action must run while the shell waits. Other child
+    // exits are bookkeeping and must not roll back a published FIFO endpoint.
+    if session.traps.catches(libc::SIGCHLD) {
         return None;
     }
-    // Darwin publishes a blocking opener before an unrelated child signal
-    // can roll it back. Keep that syscall alive while the parent reaps jobs.
+    let watch =
+        session.interactive || session.traps.read_handler() || session.traps.watches_termination();
     let done = crate::thread_completion::Completion::default();
-    let mut all = unsafe { std::mem::zeroed() };
-    unsafe { libc::sigfillset(&mut all) };
+    let opener = std::sync::atomic::AtomicUsize::new(0);
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    let mut child = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::sigemptyset(&mut child);
+        libc::sigaddset(&mut child, libc::SIGCHLD);
+    }
     std::thread::scope(|scope| {
-        let mask = crate::traps::SignalMask::block(&all).ok()?;
+        let mask = crate::traps::SignalMask::block(&child).ok()?;
         let finished = done.on_drop();
+        let worker_id = &opener;
         let worker = std::thread::Builder::new()
             .spawn_scoped(scope, move || {
                 let _finished = finished;
-                open_redirect_once(path, flags, false, &mut false)
+                if watch {
+                    worker_id.store(unsafe { libc::pthread_self() } as usize, relaxed);
+                }
+                open_redirect_once(path, flags, true, interrupted)
             })
             .ok()?;
         drop(mask);
-        while session.has_pending_children() && !done.wait(1, std::time::Duration::from_millis(10))
+        while (watch || session.has_pending_children())
+            && !done.wait(1, std::time::Duration::from_millis(10))
         {
             session.jobs.poll_changes(&mut session.traps);
             session.substitutions.reap(&mut session.traps);
+            // A process signal may have gone to the interpreter just before
+            // open. Relay only the signal already pending, and join before
+            // executing the callback that can change shell descriptors.
+            if watch
+                && let Some(sig) = crate::traps::fifo_interrupt()
+                && let id = opener.load(relaxed)
+                && id != 0
+            {
+                unsafe { libc::pthread_kill(id as libc::pthread_t, sig) };
+            }
         }
         Some(worker.join().expect("FIFO opener panicked"))
     })

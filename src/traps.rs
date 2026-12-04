@@ -1376,6 +1376,21 @@ pub fn hanging_up() -> bool {
     TERMINATING.load(Relaxed) == libc::SIGHUP
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn fifo_interrupt() -> Option<i32> {
+    if let Some(sig) = terminating_signal() {
+        return Some(sig);
+    }
+    if TERMINAL_STOP.load(Relaxed) {
+        return Some(libc::SIGTSTP);
+    }
+    if crate::INTERRUPTED.load(Relaxed) {
+        return Some(libc::SIGINT);
+    }
+    let pending = PENDING.load(Relaxed) & !signal_bit(libc::SIGCHLD);
+    (pending != 0).then(|| 1 + pending.trailing_zeros() as i32)
+}
+
 pub(crate) fn non_child_input_interrupted() -> bool {
     TERMINATING.load(Relaxed) != 0
         || PENDING.load(Relaxed) & !signal_bit(libc::SIGCHLD) != 0
