@@ -786,6 +786,21 @@ impl Traps {
             .any(|(sig, entry)| wait_mask::is_os_signal(*sig) && !entry.command.is_empty())
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn fifo_interrupt(&self) -> Option<i32> {
+        if let Some(sig) = terminating_signal() {
+            return Some(sig);
+        }
+        if TERMINAL_STOP.load(Relaxed) {
+            return Some(libc::SIGTSTP);
+        }
+        if crate::INTERRUPTED.load(Relaxed) {
+            return Some(libc::SIGINT);
+        }
+        let pending = PENDING.load(Relaxed) & !self.running & !signal_bit(libc::SIGCHLD);
+        (pending != 0).then(|| 1 + pending.trailing_zeros() as i32)
+    }
+
     pub(crate) fn terminal_pending(&self) -> bool {
         self.read_pending() || TERMINAL_STOP.load(Relaxed)
     }
@@ -1374,21 +1389,6 @@ fn invalid(s: &str) -> u8 {
 
 pub fn hanging_up() -> bool {
     TERMINATING.load(Relaxed) == libc::SIGHUP
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn fifo_interrupt() -> Option<i32> {
-    if let Some(sig) = terminating_signal() {
-        return Some(sig);
-    }
-    if TERMINAL_STOP.load(Relaxed) {
-        return Some(libc::SIGTSTP);
-    }
-    if crate::INTERRUPTED.load(Relaxed) {
-        return Some(libc::SIGINT);
-    }
-    let pending = PENDING.load(Relaxed) & !signal_bit(libc::SIGCHLD);
-    (pending != 0).then(|| 1 + pending.trailing_zeros() as i32)
 }
 
 pub(crate) fn non_child_input_interrupted() -> bool {

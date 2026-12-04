@@ -385,7 +385,7 @@ fn open_fifo_while_reaping(
             // open. Relay only the signal already pending, and join before
             // executing the callback that can change shell descriptors.
             if watch
-                && let Some(sig) = crate::traps::fifo_interrupt()
+                && let Some(sig) = session.traps.fifo_interrupt()
                 && let id = opener.load(relaxed)
                 && id != 0
             {
