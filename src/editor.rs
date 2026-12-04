@@ -910,6 +910,7 @@ pub fn line(
     primary_prompt: bool,
     terminal_size: Option<(u16, u16)>,
 ) -> io::Result<Input> {
+    history.begin_edit();
     bindings::initialize(session);
     session.bindings.map = if session.vi {
         Keymap::Insert

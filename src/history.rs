@@ -45,6 +45,8 @@ enum Hint {
     Older,
 }
 
+const MAX_HINT_PREFIX: usize = 64 * 1024;
+
 #[derive(Clone, Default)]
 struct PrefixHint {
     query: String,
@@ -89,7 +91,7 @@ impl PrefixHint {
         }
         // A large pasted draft can disappear at Ctrl-C without a history edit.
         // The previous, shorter query is still valid for the same population.
-        if prefix.len() <= 64 * 1024 {
+        if prefix.len() <= MAX_HINT_PREFIX {
             crate::session::copy_text(&mut self.query, prefix);
             self.matched = found;
         }
@@ -1236,6 +1238,18 @@ impl History {
         }
     }
 
+    pub(crate) fn begin_edit(&mut self) {
+        if self
+            .older_match
+            .as_ref()
+            .is_some_and(|s| s.capacity() > MAX_HINT_PREFIX)
+        {
+            self.older_match = None;
+            self.older_prefix.clear();
+            self.displayed = None;
+        }
+    }
+
     pub fn prepare_search(&mut self, session: &Session, waiting: &dyn Fn() -> bool) {
         if session
             .history
@@ -1559,7 +1573,12 @@ impl History {
                     }
                 };
             self.older_match = found;
-            crate::session::copy_text(&mut self.older_prefix, prefix);
+            let key = if prefix.len() <= MAX_HINT_PREFIX {
+                prefix
+            } else {
+                ""
+            };
+            crate::session::copy_text(&mut self.older_prefix, key);
         }
         self.displayed = Some(Hint::Older);
         self.older_match.as_deref().map(|s| &s[prefix.len()..])

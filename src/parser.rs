@@ -905,9 +905,19 @@ impl Reader {
         };
         operands.iter().all(|word| match word {
             Word::Literal(_) => true,
-            Word::Expanded(parts) => parts
-                .iter()
-                .all(|p| matches!(p, Part::Text(_) | Part::Substitution { .. })),
+            Word::Expanded(parts) => parts.iter().all(|p| match p {
+                Part::Text(_) => true,
+                Part::Substitution { body, .. } => body.parsed.iter().all(|stmt| {
+                    stmt.single_stage().is_some_and(|stage| {
+                        stage.compound.is_none()
+                            && stage.assignments.is_empty()
+                            && stage.redirects.is_empty()
+                            && !stage.words.is_empty()
+                            && stage.words.iter().all(|w| w.as_literal().is_some())
+                    })
+                }),
+                _ => false,
+            }),
             _ => false,
         })
     }
@@ -1671,6 +1681,7 @@ impl Reader {
         let start = self.position();
         // Locations read before the first alias expansion still refer to this
         // physical source, even when the displayed function is later rewritten.
+        let original_prefix = self.compact_source.clone();
         let physical_start = if self.alias_source.is_none() {
             self.spans.get(start).map(|s| s.0)
         } else {
@@ -1743,7 +1754,10 @@ impl Reader {
             let original = original.clone();
             let compact: Rc<str> = text.into();
             let relocate = |loc: &mut Location| {
-                if Rc::ptr_eq(&loc.source, &original)
+                if (Rc::ptr_eq(&loc.source, &original)
+                    || original_prefix
+                        .as_ref()
+                        .is_some_and(|p| Rc::ptr_eq(&loc.source, p)))
                     && loc.start >= start
                     && loc.end <= start + compact.len()
                 {
