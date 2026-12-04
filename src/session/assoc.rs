@@ -362,13 +362,13 @@ mod tests {
     fn oversized_key_buffers_are_released_on_insert_and_overwrite() {
         let mut map = Associative::default();
         let mut key = String::with_capacity(32768);
-        key.push_str("短");
+        key.push('短');
         map.insert(key, "second".into());
         let (name, _) = map.entries.get_key_value("短").unwrap();
         assert!(name.capacity() < 64);
         let _ = map.ordered_keys();
         let mut same = String::with_capacity(32768);
-        same.push_str("短");
+        same.push('短');
         map.insert(same, "third".into());
         assert_eq!(map.ordered().collect::<Vec<_>>(), [("短", "third")]);
     }

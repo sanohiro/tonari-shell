@@ -90,6 +90,9 @@ def workloads(root, completion, compat_dir):
     return cases
 
 
+WRAPPER_ARGS = " ".join(f"arg{j}" for j in range(20))
+
+
 def cache_workloads(root):
     """Fixtures for key presentation and function metadata ownership."""
     aliases = [f"alias a{i}=true\n" for i in range(400)]
@@ -97,7 +100,7 @@ def cache_workloads(root):
     (root / "alternating").write_text("".join(a + f for a, f in zip(aliases, funcs)))
     (root / "grouped").write_text("".join(aliases + funcs))
     (root / "wrappers").write_text("".join(
-        f"wf{i}() {{ : " + " ".join(f"arg{j}" for j in range(20)) + "; }\n"
+        f"wf{i}() {{ : {WRAPPER_ARGS}; }}\n"
         for i in range(2048)))
     (root / "cases").write_text("".join(
         f"cf{i}() {{ case $1 in\n" + "".join(
@@ -113,6 +116,13 @@ def cache_workloads(root):
         cases["alias-" + file] = ("set -o posix", f". ./{file} && af399 && alias a399 >/dev/null && answer=ok", "ok")
     for file in ("adjacent", "separate"):
         cases["comment-" + file] = ("", f". ./{file} && pf31 && answer=$result", "31")
+    for file, body in (("pipelines", ": | :"), ("loops", "for v in word; do :; done")):
+        (root / file).write_text("".join(
+            f"{alias}af{i}() {{ {body}; }}\n" for i, alias in enumerate(aliases)))
+        cases["alias-" + file] = ("set -o posix", f". ./{file} && af399 && answer=ok", "ok")
+    (root / "padded").write_text("".join(
+        f"pf{i}() {{ :; }}" + " " * 131072 + "\n" for i in range(32)))
+    cases["whitespace-wrappers"] = ("", ". ./padded && pf31 && answer=ok", "ok")
     cases["stored-cases"] = ("", ". ./cases && cf199 alt15 && answer=$result", "15")
     cases["case-calls"] = (". ./cases", "for ((i=0;i<10000;i++)); do cf199 alt15; done; answer=$result", "15")
     cases["print-wrappers"] = (". ./wrappers", "declare -f > printed && wf2047 && answer=ok", "ok")
@@ -122,6 +132,30 @@ def cache_workloads(root):
         cases["keys-" + size] = (setup, 'declare -p a > /dev/null && answer=${#a[@]}/${a[${p}8191]}', "8192/v8191")
         cases["update-" + size] = (setup, 'for ((i=0;i<8192;i++)); do a[$p$i]="x$i"; done; answer=${a[${p}8191]}', "x8191")
     return cases
+
+
+def verify_cache_output(shell, root, name, setup):
+    # Check large redirected results in a separate shell, outside all timing
+    # and memory samples. Empty or incomplete listings must fail the benchmark.
+    env = dict(PATH="/usr/bin:/bin", HOME=str(root), LC_ALL="C", HISTFILE="/dev/null")
+    if name == "print-wrappers":
+        script = ". ./wrappers && declare -f"
+        expected = "".join(
+            f"{fn} () \n{{ \n    : {WRAPPER_ARGS}\n}}\n"
+            for fn in sorted(f"wf{i}" for i in range(2048)))
+    elif name in ("keys-short", "keys-long"):
+        script = setup + """
+declare -p a > printed-array && unset a && . ./printed-array || exit 1
+[[ ${#a[@]} == 8192 ]] || exit 1
+for ((i=0;i<8192;i++)); do [[ ${a[$p$i]} == "v$i" ]] || exit 1; done
+"""
+        expected = ""
+    else:
+        return
+    proc = subprocess.run([shell, "--noprofile", "--norc", "-c", script], cwd=root,
+                          env=env, text=True, capture_output=True, timeout=30)
+    if proc.returncode or proc.stderr or proc.stdout != expected:
+        raise ValueError(f"{shell}: incorrect output for {name} (status {proc.returncode}, {proc.stderr[:300]})")
 
 
 def sample(shell, root, case, completion, compat_dir):
@@ -270,6 +304,9 @@ def main():
         if missing:
             parser.error(f"unknown cases: {sorted(missing)}")
         for name in args.only or cases:
+            if args.caches:
+                for shell in shells:
+                    verify_cache_output(shell, root, name, cases[name][0])
             results = defaultdict(list)
             for i in range(args.runs):
                 index = i % len(shells)
