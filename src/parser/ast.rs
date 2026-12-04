@@ -358,7 +358,7 @@ impl CaseArmHead {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn short_literal_misses(&self, value: &[u8]) -> bool {
         match self {
             Self::ShortLiteral(ShortCaseLiteral { len, bytes }, _) => {

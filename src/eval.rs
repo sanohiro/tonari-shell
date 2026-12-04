@@ -755,13 +755,22 @@ fn run_case(
                     .nocasematch
                     .then(|| stable_locale.unwrap_or_else(|| session.character_locale()))
             };
-            for (arm_index, arm) in arms.iter().enumerate() {
-                if !session.shopt.nocasematch && arm.head.short_literal_misses(value.as_bytes()) {
-                    continue;
+            let mut pending = arms;
+            loop {
+                if !session.shopt.nocasematch {
+                    let skipped = pending
+                        .iter()
+                        .take_while(|arm| arm.head.short_literal_misses(value.as_bytes()))
+                        .count();
+                    pending = &pending[skipped..];
                 }
+                let Some((arm, later)) = pending.split_first() else {
+                    return Flow::Continue(0);
+                };
                 let Some((pattern_index, matched)) =
                     borrowed_arm_match(&arm.head, value, session, locale)
                 else {
+                    pending = later;
                     continue;
                 };
                 if matched && arm.head.end() == crate::parser::CaseEnd::Stop {
@@ -771,12 +780,11 @@ fn run_case(
                         borrowed_program(session, &arm.body, status, tail)
                     };
                 }
-                remaining = &arms[arm_index..];
+                remaining = pending;
                 first_pattern = pattern_index;
                 fall_through = matched;
                 break 'borrowed value.to_owned();
             }
-            return Flow::Continue(0);
         }
     } else {
         match expand_case(session, word.into_owned(), &mut last, false) {
