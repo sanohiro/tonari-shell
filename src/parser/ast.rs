@@ -206,14 +206,14 @@ pub enum CaseEnd {
     Retest,
 }
 
-pub type CaseArm = (Vec<CasePattern>, Vec<Statement>, CaseEnd);
+pub type CaseArm = (Box<[CasePattern]>, Box<[Statement]>, CaseEnd);
 
 #[derive(Debug)]
 pub struct FunctionDefinition {
     pub declaration_line: usize,
     pub location: Location,
     pub body: wrapper::FunctionBody,
-    pub rendered_body: std::cell::OnceCell<String>,
+    pub rendered_body: std::cell::OnceCell<Option<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -237,7 +237,7 @@ pub struct ArithmeticForClause {
 pub struct CaseClause {
     pub header: Location,
     pub word: Word,
-    pub arms: Vec<CaseArm>,
+    pub arms: Box<[CaseArm]>,
 }
 
 #[derive(Debug, Clone)]

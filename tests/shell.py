@@ -3372,6 +3372,13 @@ set +x; cat calls; echo "$a" """
             self.assertIn(b"+ [[ -d / ]]\n", trace)
             self.assertIn(b" a = 42 ", trace)
 
+    def test_printed_functions_keep_nonbreaking_spaces_in_arguments(self):
+        self.compare("""lit() { echo arg\u00a0; }
+parsed() { echo one; echo arg\u00a0; }
+for f in lit parsed; do
+    body=$(declare -f "$f") && unset -f "$f" && eval "$body" && "$f" || exit 1
+done""", 0, "arg\u00a0\none\narg\u00a0\n".encode())
+
     def test_alias_in_a_source_array_subscript(self):
         for posix in (False, True):
             for late in (False, True):

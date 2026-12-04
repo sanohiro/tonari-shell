@@ -440,7 +440,7 @@ impl Expanded {
         super::Location {
             start: 0,
             end: text.len(),
-            subscript_aliases: reader.subscript_aliases(),
+            subscript_aliases: Default::default(),
             source: text,
             line: reader.first_line + lines,
         }
@@ -671,6 +671,7 @@ impl Reader {
         self.alias_source = None;
         self.newlines = newlines;
         self.relexed = true;
+        self.compact_source = None;
         self.source = source;
         Ok(())
     }

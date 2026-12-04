@@ -26,7 +26,7 @@ mod lexer;
 mod modifier;
 mod wrapper;
 pub use crate::word::{Word, is_identifier};
-pub(crate) use wrapper::opens_function;
+pub(crate) use wrapper::{FunctionBody, opens_function};
 
 pub(crate) fn is_function_name(name: &str) -> bool {
     !name.is_empty()
@@ -747,6 +747,7 @@ struct Reader {
     depth: usize,
     first_line: usize,
     source: Rc<str>,
+    compact_source: Option<Rc<str>>,
     alias_source: Option<Box<aliases::Expanded>>,
     spans: Vec<(usize, usize)>,
     newlines: Vec<usize>,
@@ -817,7 +818,20 @@ impl Reader {
                 newlines.extend(memchr::memchr_iter(b'\n', source.as_bytes()));
             }
         });
+        // A stored function can outlive its read unit by hours. Share a short
+        // prefix across its locations when the lexer skipped a large suffix.
+        let compact_source = if source.len() >= 16 * 1024 {
+            tokens
+                .iter()
+                .rposition(|t| !matches!(t, Token::Newline))
+                .map(|i| spans[i].1)
+                .filter(|&end| end <= source.len() / 4)
+                .map(|end| Rc::from(&source[..end]))
+        } else {
+            None
+        };
         Self {
+            compact_source,
             original_lex: source.as_ptr().addr(),
             relexed: false,
             first_line: source_line(source),
@@ -858,12 +872,14 @@ impl Reader {
             .map_or(self.spans.len(), |s| s.token_count(self.spans.len()));
         count - self.tokens.len()
     }
-    fn subscript_aliases(&self) -> crate::alias::Aliases {
+    // Only a location installed as the executing command can supply the alias
+    // context for a deferred subscript. Display and export need its text alone.
+    fn execution_location(&self, from: usize) -> Location {
+        let mut location = self.location(from);
         if READ_OPTIONS.get().posix {
-            self.aliases.clone()
-        } else {
-            Default::default()
+            location.subscript_aliases = self.aliases.clone();
         }
+        location
     }
 
     fn location(&self, from: usize) -> Location {
@@ -888,8 +904,13 @@ impl Reader {
         }
         self.line_index.set(line);
         Location {
-            source: self.source.clone(),
-            subscript_aliases: self.subscript_aliases(),
+            source: self
+                .compact_source
+                .as_ref()
+                .filter(|s| end <= s.len())
+                .unwrap_or(&self.source)
+                .clone(),
+            subscript_aliases: Default::default(),
             start,
             end,
             line: self.first_line + line,
@@ -1113,7 +1134,11 @@ impl Reader {
                 });
                 statements.reserve_exact(if more { 3 } else { 1 });
             }
-            let mut location = self.location(start);
+            let mut location = self.execution_location(start);
+            if self.depth == 1 && self.compact_source.is_some() && self.alias_source.is_none() {
+                // The outer statement also identifies the complete input for eval and editing.
+                location.source = self.source.clone();
+            }
             if self.single_read && self.depth == 1 && statements.is_empty() {
                 let end = self.alias_source.as_ref().map_or(location.end, |expanded| {
                     expanded.physical_end(self.position() - 1, self)
@@ -1197,7 +1222,7 @@ impl Reader {
             None => self.simple()?,
         };
         if self.has_pipe() {
-            first.location = Some(Box::new(self.location(start)));
+            first.location = Some(Box::new(self.execution_location(start)));
         }
         let mut pipeline = vec![first];
         while self.has_pipe() {
@@ -1221,7 +1246,7 @@ impl Reader {
                 Some(compound) => self.compound_stage(compound)?,
                 None => self.simple()?,
             };
-            stage.location = Some(Box::new(self.location(start)));
+            stage.location = Some(Box::new(self.execution_location(start)));
             pipeline.push(stage);
         }
         Ok(Command::Pipeline(pipeline))
@@ -1401,11 +1426,15 @@ impl Reader {
             } else {
                 CaseEnd::Stop
             };
-            arms.push((patterns, body, end));
+            arms.push((patterns.into_boxed_slice(), body.into_boxed_slice(), end));
             self.newlines();
         }
         self.expect("esac")?;
-        Ok(Command::Case(Rc::new(CaseClause { header, word, arms })))
+        Ok(Command::Case(Rc::new(CaseClause {
+            header,
+            word,
+            arms: arms.into_boxed_slice(),
+        })))
     }
 
     fn if_clause(&mut self) -> Result<Command, Error> {
@@ -1518,7 +1547,7 @@ impl Reader {
         } else {
             None
         };
-        let header = self.location(start);
+        let header = self.execution_location(start);
         if matches!(self.peek(), Some(Token::End)) {
             self.tokens.pop_front();
         }
@@ -1605,7 +1634,7 @@ impl Reader {
             // Function redirections are applied when the function is invoked.
             let stage = self.compound_stage(compound)?;
             vec![Statement {
-                location: self.location(start),
+                location: self.execution_location(start),
                 condition: Condition::Always,
                 negated: false,
                 command: Command::Pipeline(vec![stage]),
@@ -1614,20 +1643,19 @@ impl Reader {
             body
         } else {
             vec![Statement {
-                location: self.location(start),
+                location: self.execution_location(start),
                 condition: Condition::Always,
                 negated: false,
                 command: compound,
             }]
         };
-        let location = self.location(start);
+        let mut location = self.location(start);
         let declaration_line = if self.alias_source.is_none() {
             let header = &self.source.as_bytes()[self.spans[start_name].0..location.start];
             location.line - memchr::memchr_iter(b'\n', header).count()
         } else {
             self.location(start_name).line
         };
-        let mut location = location;
         let physical_end = self.alias_source.as_ref().map_or(location.end, |expanded| {
             expanded.physical_end(self.position() - 1, self)
         });
@@ -2058,6 +2086,72 @@ mod tests {
             session_source(": <<END\n", false, &session)
                 .unwrap_err()
                 .incomplete()
+        );
+    }
+
+    #[test]
+    fn stored_function_keeps_its_spelling_and_only_needed_aliases() {
+        let mut session = crate::Session::default();
+        session.posix = true;
+        session.shopt.expand_aliases = true;
+        session.aliases.insert("pick", "echo 2").unwrap();
+        let table = session.aliases.0.as_ref().unwrap();
+        let source = format!(
+            "f() {{ a=(x); case x in x) :;; esac; }} #{}\n",
+            "雪".repeat(8192)
+        );
+        let program = session_source(&source, true, &session).unwrap();
+        let Command::Function { definition, .. } = &program[0].command else {
+            panic!()
+        };
+        assert_eq!(program[0].location.full_source().as_ref(), source);
+        assert_eq!(
+            definition.location.text(),
+            "{ a=(x); case x in x) :;; esac; }"
+        );
+        assert!(definition.location.full_source().len() < 100);
+        for statement in definition.body.statements() {
+            assert!(Rc::ptr_eq(
+                statement.location.full_source(),
+                definition.location.full_source()
+            ));
+        }
+        assert_eq!(Rc::strong_count(table), 1);
+
+        let program = session_source("f() { a[$(pick)]=x; }", true, &session).unwrap();
+        let Command::Function { definition, .. } = &program[0].command else {
+            panic!()
+        };
+        assert!(Rc::ptr_eq(
+            definition.body.statements()[0]
+                .location
+                .subscript_aliases
+                .0
+                .as_ref()
+                .unwrap(),
+            table
+        ));
+    }
+
+    #[test]
+    fn displaying_a_literal_function_preserves_its_lazy_body() {
+        let mut session = crate::Session::default();
+        let mut program = parse("f() { :  first last; }").unwrap();
+        let Command::Function { name, definition } = program.pop().unwrap().command else {
+            panic!()
+        };
+        session.define_function(name, definition.clone());
+        let mut out = Vec::new();
+        session.print_function(&mut out, "f", true).unwrap();
+        assert_eq!(out, b"f () \n{ \n    :  first last\n}\n");
+        let FunctionBody::Literals { parsed, .. } = &definition.body else {
+            panic!()
+        };
+        assert!(parsed.get().is_none());
+        assert!(definition.rendered_body.get().is_none());
+        assert_eq!(
+            literals(definition.body.statements()[0].single_stage().unwrap()),
+            [":", "first", "last"]
         );
     }
 

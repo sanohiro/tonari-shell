@@ -90,6 +90,40 @@ def workloads(root, completion, compat_dir):
     return cases
 
 
+def cache_workloads(root):
+    """Fixtures for key presentation and function metadata ownership."""
+    aliases = [f"alias a{i}=true\n" for i in range(400)]
+    funcs = [f"af{i}() {{ :; }}\n" for i in range(400)]
+    (root / "alternating").write_text("".join(a + f for a, f in zip(aliases, funcs)))
+    (root / "grouped").write_text("".join(aliases + funcs))
+    (root / "wrappers").write_text("".join(
+        f"wf{i}() {{ : " + " ".join(f"arg{j}" for j in range(20)) + "; }\n"
+        for i in range(2048)))
+    (root / "cases").write_text("".join(
+        f"cf{i}() {{ case $1 in\n" + "".join(
+            f"k{j}|alt{j}) result={j};;\n" for j in range(16)) + "esac; }\n"
+        for i in range(200)))
+    comment = "#" + "x" * 131072 + "\n"
+    for separate in (False, True):
+        (root / ("separate" if separate else "adjacent")).write_text("".join(
+            f"pf{i}() {{ result={i}; }}"+ ("\n" if separate else " ") + comment
+            for i in range(32)))
+    cases = {}
+    for file in ("alternating", "grouped"):
+        cases["alias-" + file] = ("set -o posix", f". ./{file} && af399 && alias a399 >/dev/null && answer=ok", "ok")
+    for file in ("adjacent", "separate"):
+        cases["comment-" + file] = ("", f". ./{file} && pf31 && answer=$result", "31")
+    cases["stored-cases"] = ("", ". ./cases && cf199 alt15 && answer=$result", "15")
+    cases["case-calls"] = (". ./cases", "for ((i=0;i<10000;i++)); do cf199 alt15; done; answer=$result", "15")
+    cases["print-wrappers"] = (". ./wrappers", "declare -f > printed && wf2047 && answer=ok", "ok")
+    for size, prefix in (("short", "k"), ("long", "k" * 256)):
+        setup = (f"p={prefix}; declare -A a; "
+                 'for ((i=0;i<8192;i++)); do a[$p$i]="v$i"; done')
+        cases["keys-" + size] = (setup, 'declare -p a > /dev/null && answer=${#a[@]}/${a[${p}8191]}', "8192/v8191")
+        cases["update-" + size] = (setup, 'for ((i=0;i<8192;i++)); do a[$p$i]="x$i"; done; answer=${a[${p}8191]}', "x8191")
+    return cases
+
+
 def sample(shell, root, case, completion, compat_dir):
     setup, body, expected = case
     script = ('work(){\n' + body + '\n}\n' + setup +
@@ -202,6 +236,7 @@ def main():
     parser.add_argument("--runs", type=int, default=7)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--probes", action="store_true", help="compare existing named builtin probes in fresh shells")
+    mode.add_argument("--caches", action="store_true", help="measure associative keys and stored functions")
     mode.add_argument("--pty", action="store_true", help="measure the editor with empty and imported history")
     parser.add_argument("--only", action="append", default=[])
     parser.add_argument("--bash-completion", type=Path)
@@ -225,7 +260,12 @@ def main():
                 parser.error(f"unknown builtin probes: {sorted(missing)}")
             builtin_probes(shells, root, args.runs, args.only or names, writer)
             return
-        cases = {"empty-editor": 0, "saved-editor": 50000} if args.pty else workloads(root, completion, compat)
+        if args.pty:
+            cases = {"empty-editor": 0, "saved-editor": 50000}
+        elif args.caches:
+            cases = cache_workloads(root)
+        else:
+            cases = workloads(root, completion, compat)
         missing = set(args.only) - cases.keys()
         if missing:
             parser.error(f"unknown cases: {sorted(missing)}")
