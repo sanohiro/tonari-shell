@@ -1,5 +1,29 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="darwin-fifo-child-exit"></a>
+
+## 2026-12-04 · Waiting for a member while the last stage reads a FIFO / 途中段の wait と FIFO
+
+On macOS, start a background three-stage pipeline with pipefail off. The first stage publishes its PID and exits 23, the middle exits 7, and the last reads a named FIFO. Enable pipefail, wait for the first PID, write `release` to the FIFO, then wait for the last PID. The expected statuses are 23 and 0, and the final reader must receive `release`. A second regression transfers a message in both directions with another child exiting 7, including an unused USR1 trap and an EXIT action. GNU Bash 5.3.20 on this Mac can lose this rendezvous as well. [Shell witnesses](../tests/shell.py) · [Trials](benchmarks.md#second-long-session)
+
+macOS の 3 段パイプでは、起動後に pipefail を切り替えても途中段とジョブ全体をそれぞれ待てる。読み手に実データが届くことも必要になる。別の子が終了する間に FIFO を読み書きする試験では、何も登録しない場合、受信しない USR1 のトラップ、EXIT 処理をそれぞれ確認した。
+
+An explicit, nonempty `trap ... CHLD` can observe an unrelated child's exit **before** the FIFO peer connects. Its interruptible wait still has a Darwin race if the peer connects and leaves at that moment. With an external peer, this can lose the message or leave the writer waiting. Separately, a synchronous USR1 trap that is itself the only writer for the interrupted read can wait indefinitely in both shells. An explicit non-child exit trap and a terminating signal with EXIT cleanup must still interrupt before any peer arrives. [Measurements and rejected prototype](benchmarks.md#second-long-session)
+
+`trap ... CHLD` を明示し、FIFO の接続より先に別の子の終了を処理する経路には未解決の競合がある。外部の相手が同時に接続してすぐ閉じると、データ消失または待ち続ける現象が残る。別の例として、中断された読み取りに対して同期実行中の USR1 トラップ自身が唯一の書き手になる場合も、両シェルが待ち続ける。
+
+
+A minimal reader-side input for the remaining CHLD race is below. Run it under a timeout in a fresh directory with a named FIFO `gate`. Repeat in separate shells. The expected output is `0/msg/0/7`. The two waits verify the producer and unrelated child respectively.
+
+```sh
+trap : CHLD
+(exit 7) & other=$!
+(printf 'msg\n' >gate) & producer=$!
+IFS= read -r payload <gate; read_status=$?
+wait "$producer"; producer_status=$?
+wait "$other"; printf '%s/%s/%s/%s\n' "$read_status" "$payload" "$producer_status" "$?"
+```
+
 ## 2026-12-04 · Job waits, unbound keys and shared history / ジョブ・キー解除・共有履歴
 
 With GNU Bash 5.3.20 and Tonari, start an interactive shell, run `set +m`, then `(exit 23) & p=$!; /bin/sleep .08`. At the next prompt, `jobs` prints no completed listing and `wait "$p"` returns 23. The suite checks a real terminal and piped `-i`. Under both line editors, after `bind -r zb`, typing `azb` in `read -e` returns all three characters. Removing a real prefix or default binding still suppresses that key. [Shell regression tests](../tests/shell.py)

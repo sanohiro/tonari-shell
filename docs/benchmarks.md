@@ -1,5 +1,53 @@
 # Startup and execution / 起動と実行性能
 
+<a id="second-long-session"></a>
+
+## 2026-12-04 · Independent memory audit and FIFO transfers / メモリ再監査と FIFO 転送
+
+Apple M1, macOS 27.2.1, warm APFS, GNU Bash 5.3.20, `LC_ALL=C`, temporary homes and separately trained Tonari distribution builds. The baseline is the runtime at `a3802ca`; the final runtime is `ff7f4fa`. Each shell paused on a separate input after validating its output and releasing the tested objects. Live bytes come from `heap --noContent PID`; physical footprint comes from Darwin rusage. [All memory checkpoints](native-2026-12-04-memory/independent-heap.csv)
+
+| After release in the same shell | Baseline live B | Final live B | Bash live B | Physical footprint, baseline → final KiB |
+|---|---:|---:|---:|---:|
+| Discard 2,048 aliases and their saved subscript function | 2,361,296 | 28,960 | 149,200 | 8,224 → 8,240 |
+| Unwind 1,024 function frames, then undefine the function | 354,592 | 28,192 | 178,080 | 4,400 → 4,544 |
+| Format epoch zero with a 1 MiB TZ, then unset TZ | 1,101,136 | 50,992 | 164,592 | 5,472 → 5,472 |
+
+The alias workload defines 2,048 aliases with 1,024-byte values under `set -o posix; shopt -s expand_aliases`, defines `f(){ a[$(picked)]=ok; }` while `picked='echo 2'`, switches off POSIX mode, re-enables alias expansion and changes `picked` to `echo 4`. Call `f`, verify `${a[2]}`, then `unset -f f; unalias -a; unset pad a`. A frozen-only control ended at 29,760 B in both Tonari builds. For time zones use `printf -v TZ '%01048576d' 0; export TZ; printf -v h '%(%H)T' 0; unset TZ` and measure before the next date call. New York and London separately returned 19 and 01 for epoch zero.
+
+2,048 個のエイリアスを破棄した場合と深い再帰から復帰した場合は、生存ヒープが減った。macOS がプロセスに計上するページは同じ程度残った。巨大な TZ の効果は、次の時刻表示でキャッシュを置き換える前に測る。Qwen が挙げた他の候補では、64 ディレクトリを切り替えるコマンド検索は 32・64 個目の両方で 117,808 B、ヒアドキュメント警告は 128・256・512 回とも 26,864 B だった。変数・関数・補完登録を作って消す操作、プロセス置換と wait、動的正規表現と eval も反復した。[各段階の値](native-2026-12-04-memory/independent-heap.csv)
+
+In a separate PTY with 16,000 saved rows, cancelling 128 and 256 KiB drafts left 563,872 live bytes, equal to the starting checkpoint. Comparing a 262,148-character `read -er -i` across seven prompts on the baseline also returned to 34,976 B each time. Masking a merged alias left 29,904 B against 29,648 B for the literal control. Compacting the prefix shared with a tiny function left 30,576 vs 30,512 B. These independent controls distinguish live shell state from allocator-retained pages.
+
+Executable sizes were 2,082,080 → **2,082,176 B** on macOS arm64 (machine code 1,885,184 → 1,890,388 B), 2,570,904 → **2,575,256 B** on Linux amd64 (2,337,131 → 2,341,461 B of code), and 2,705,176 → **2,709,464 B** on Linux arm64 (2,481,536 → 2,485,824 B). The Mac links only libSystem and passes strict signature verification. Both Linux cross-builds are static PIE without a dynamic interpreter or shared libraries. Linux amd64 reused its native PGO profile and ran functional tests under translation; native amd64 retraining and timings were unavailable. The Mac exceeds its maintenance guideline by 82,176 B and fits its hard release limit. The Linux files fit their 3,000,000 B limits.
+
+初回の独立プロセス案は不採用。CHLD トラップを登録し、相手がすでに接続済みで、測定ループ中に子が終了しない読み取り 128 回でも、旧版 12.94 ms に対して試作は 101.18 ms かかった。各反復で子を実際に終了させ、コールバックが 128 回以上走ったことを検証する場合も 96.59 → 145.86 ms だった。独立プロセス案は、FD 上限 8 でトラップが FD 3～5 を使う場合に残り 1 枠で結果を受け取れなかった。
+
+A process per open kept both FIFO directions alive across arbitrary callbacks but made an idle CHLD registration observable in timing and required an extra receive descriptor. It is excluded from the final runtime. With an explicit CHLD action on the retained path, an independent 180-trial run observed 13 failed reader transfers and six writer hangs. Shipping Tonari and Bash 5.3.20 reproduced both outcomes. [Compatibility and scope](compatibility.md#darwin-fifo-child-exit)
+
+The following are elapsed medians in ms on the same M1. Run `python3 tools/bench_pipe_controls.py --fifo --runs 17 BASELINE FINAL BASH`. The driver rotates the three binaries after warmup and checks every payload. All 17 final-series samples per shell and case completed. A preceding four-binary run timed out on the **baseline** during the fresh-peer loop; its incomplete series is excluded. [Median and p95 for every mode](native-2026-12-04-memory/independent-fifo.csv)
+
+| User operation | Baseline | Final | Bash |
+|---|---:|---:|---:|
+| 32 ordinary external pipelines | 50.485 | 50.383 | 81.309 |
+| 160 regular-file write/read pairs | 12.894 | 13.219 | 19.140 |
+| 160 connected FIFO writes, no child | 6.404 | 6.419 | 12.488 |
+| 160 connected FIFO reads, no child | 6.504 | 6.590 | 12.698 |
+| 160 connected FIFO writes, child alive | 13.519 | 7.882 | 13.357 |
+| 160 connected FIFO reads, child alive | 13.006 | 12.893 | 13.539 |
+| 160 connected FIFO reads, unused USR1 trap | 13.062 | 12.789 | 13.723 |
+| 160 connected FIFO reads, EXIT cleanup | 13.039 | 12.958 | 13.617 |
+| 80 transfers, each with a new peer | 56.555 | 57.397 | 69.203 |
+| 80 new peers, unused USR1 trap | 57.144 | 58.241 | 69.026 |
+| 80 new peers, EXIT cleanup | 57.294 | 57.545 | 69.096 |
+
+新しい相手を毎回起動する場合の増加は、通常で 80 回あたり 0.842 ms、USR1 を登録して受け取らない場合は 1.097 ms。後者は 1 回あたり約 14 µs で、旧版の p95 は 58.375 ms、修正版は 59.617 ms。通常ファイルや子のいない FIFO も個別に掲載した。接続済み書き込みで回避したスレッド作成は、子のいない経路にはもともと存在しない。
+
+For the memory changes, 11 interleaved timing rounds gave **15.460 / 15.456 / 106.750 ms** (baseline/final/Bash) for 40,000 shallow function calls, **23.783 / 24.235 / 726.163 ms** for 12 descents to depth 1,024, and **24.858 / 16.535 / 51.462 ms** for 24 alternating alias changes with a 2,048-entry table. The two Tonari ranges for deep calls were 23.269–24.492 and 23.467–24.530 ms. The frozen alias continued to win in every timed run.
+
+The payload-instrumented three-stage input previously timed out **27/5,000** times; each stopped reader recorded status 1 with an empty string. In the final run all 5,000 received `release` and returned member/job status `23/0`. Another 2,600 trials of the original uninstrumented input finished within 600 ms. Forced child-exit and peer-connection orderings passed in both directions (6 schedules × 25). The suite ran 747 macOS shell tests, with 741 passes and six platform skips; Rust passed 133 unit and three allocator tests. Both Linux architectures passed six focused cases. Mac executable SHA-256 `40574e031106624e602d006969073eb13c6ec77889abe4692774f2384212cc22`.
+
+以前の「途中段を待つと停止する」試験は、本文を観測する 5,000 回と元の入力 2,600 回を通過した。読み書きと順序を変えた別の 150 回でも、本文・子の終了値・シェルの終了を確認した。保留済みの USR2 が USR1 トラップ内の FIFO を誤って中断する入力は、途中版で失敗し修正版で通ることを確かめた。[回帰試験](../tests/shell.py)
+
 <a id="long-session-growth"></a>
 
 ## 2026-12-04 · Memory after repeated releases / 解放後のメモリ

@@ -4,6 +4,8 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
+import sys
 import statistics
 import subprocess
 import tempfile
@@ -64,17 +66,37 @@ def main():
                 offset = turn % len(shells)
                 for shell in shells[offset:] + shells[:offset]:
                     start = time.monotonic_ns()
-                    proc = subprocess.run([shell, "--noprofile", "--norc", "-o", "pipefail", "-c", script],
-                                          cwd=home, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                                          timeout=30, check=True)
+                    with subprocess.Popen([shell, "--noprofile", "--norc", "-o", "pipefail", "-c", script],
+                                          cwd=home, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, start_new_session=args.fifo) as proc:
+                        try:
+                            stdout, stderr = proc.communicate(timeout=3 if args.fifo else 30)
+                        except subprocess.TimeoutExpired:
+                            if not args.fifo:
+                                proc.kill()
+                                proc.communicate()
+                                raise
+                            try:
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            proc.communicate()
+                            print(f"{label}, {shell}, round {turn - 2}: timeout", file=sys.stderr, flush=True)
+                            continue
                     elapsed = (time.monotonic_ns() - start) / 1e6
-                    counted = re.findall(rb"^(\d+) bytes\b.*(?:copied|transferred)", proc.stderr, re.M)
-                    stderr_ok = not proc.stderr if count is None else counted == [str(count).encode()]
-                    if proc.stdout.strip() != expected or not stderr_ok:
-                        raise ValueError((shell, label, proc.stdout, proc.stderr))
+                    counted = re.findall(rb"^(\d+) bytes\b.*(?:copied|transferred)", stderr, re.M)
+                    stderr_ok = not stderr if count is None else counted == [str(count).encode()]
+                    if proc.returncode or stdout.strip() != expected or not stderr_ok:
+                        if not args.fifo:
+                            raise ValueError((shell, label, stdout, stderr))
+                        print(f"{label}, {shell}, round {turn - 2}: status {proc.returncode}, "
+                              f"stdout={stdout!r}, stderr={stderr!r}", file=sys.stderr, flush=True)
+                        continue
                     if turn >= 3:
                         times[shell].append(elapsed)
             for shell, values in times.items():
+                if not values:
+                    raise ValueError(f"{label}, {shell}: no verified result")
                 print(label, shell.name, f"{statistics.median(values):.3f}", f"{sorted(values)[math.ceil(.95*len(values))-1]:.3f}",
                       sep=" | ", flush=True)
 

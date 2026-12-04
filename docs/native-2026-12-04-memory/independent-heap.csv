@@ -1,0 +1,193 @@
+workload,shell,checkpoint,live_malloc_bytes,physical_footprint_KiB
+alias-both,a3802ca,0,23440,1136
+alias-both,a3802ca,1,2359520,3568
+alias-both,a3802ca,2,2360144,3568
+alias-both,a3802ca,3,4694432,5856
+alias-both,a3802ca,4,7027728,8192
+alias-both,a3802ca,5,2361296,8208
+alias-both,a3802ca,6,2361296,8224
+alias-frozen,a3802ca,0,23440,1136
+alias-frozen,a3802ca,1,2359520,3568
+alias-frozen,a3802ca,2,2360144,3568
+alias-frozen,a3802ca,3,2360144,3568
+alias-frozen,a3802ca,4,2361968,3600
+alias-frozen,a3802ca,5,29760,3600
+alias-frozen,a3802ca,6,29760,3600
+alias-unused,a3802ca,0,23440,1136
+alias-unused,a3802ca,1,2359520,3568
+alias-unused,a3802ca,2,2360144,3568
+alias-unused,a3802ca,3,4694432,5888
+alias-unused,a3802ca,4,4694432,5888
+alias-unused,a3802ca,5,28512,5904
+alias-unused,a3802ca,6,28512,5920
+depth,a3802ca,0,26544,1136
+depth,a3802ca,1,49504,1856
+depth,a3802ca,2,119136,3552
+depth,a3802ca,3,356704,4336
+depth,a3802ca,4,356704,4400
+depth,a3802ca,5,356704,4400
+depth,a3802ca,6,354592,4400
+churn,a3802ca,0,23440,1136
+churn,a3802ca,1,157632,1824
+churn,a3802ca,2,90048,2384
+churn,a3802ca,3,157888,3104
+churn,a3802ca,4,157888,3120
+fd,a3802ca,0,23440,1136
+fd,a3802ca,1,25584,1440
+fd,a3802ca,2,25584,1440
+fd,a3802ca,3,25584,1440
+fd,a3802ca,4,25584,1440
+fd,a3802ca,5,25584,1472
+compiled,a3802ca,0,23440,1136
+compiled,a3802ca,1,101872,1568
+compiled,a3802ca,2,101872,1568
+compiled,a3802ca,3,101872,1584
+compiled,a3802ca,4,101872,1600
+alias-both,GNU Bash 5.3.20,0,140384,1824
+alias-both,GNU Bash 5.3.20,1,3000464,4880
+alias-both,GNU Bash 5.3.20,2,3000880,4880
+alias-both,GNU Bash 5.3.20,3,3000752,4880
+alias-both,GNU Bash 5.3.20,4,3002208,4944
+alias-both,GNU Bash 5.3.20,5,149376,4944
+alias-both,GNU Bash 5.3.20,6,149200,4960
+alias-frozen,GNU Bash 5.3.20,0,140256,1824
+alias-frozen,GNU Bash 5.3.20,1,3000336,4880
+alias-frozen,GNU Bash 5.3.20,2,3000752,4880
+alias-frozen,GNU Bash 5.3.20,3,3000752,4880
+alias-frozen,GNU Bash 5.3.20,4,3002208,4944
+alias-frozen,GNU Bash 5.3.20,5,149376,4944
+alias-frozen,GNU Bash 5.3.20,6,149200,4944
+alias-unused,GNU Bash 5.3.20,0,140384,1840
+alias-unused,GNU Bash 5.3.20,1,3000464,4912
+alias-unused,GNU Bash 5.3.20,2,3000880,4912
+alias-unused,GNU Bash 5.3.20,3,3000752,4912
+alias-unused,GNU Bash 5.3.20,4,3000752,4912
+alias-unused,GNU Bash 5.3.20,5,148160,4912
+alias-unused,GNU Bash 5.3.20,6,148176,4912
+depth,GNU Bash 5.3.20,0,141440,1808
+depth,GNU Bash 5.3.20,1,152192,2064
+depth,GNU Bash 5.3.20,2,157568,2816
+depth,GNU Bash 5.3.20,3,179072,6000
+depth,GNU Bash 5.3.20,4,179072,6000
+depth,GNU Bash 5.3.20,5,179072,6000
+depth,GNU Bash 5.3.20,6,178080,6000
+churn,GNU Bash 5.3.20,0,141024,1824
+churn,GNU Bash 5.3.20,1,199360,2064
+churn,GNU Bash 5.3.20,2,244224,2256
+churn,GNU Bash 5.3.20,3,334336,2656
+churn,GNU Bash 5.3.20,4,334336,2656
+fd,GNU Bash 5.3.20,0,140512,1824
+fd,GNU Bash 5.3.20,1,147456,2112
+fd,GNU Bash 5.3.20,2,147456,2112
+fd,GNU Bash 5.3.20,3,147456,2112
+fd,GNU Bash 5.3.20,4,147456,2112
+fd,GNU Bash 5.3.20,5,147456,2112
+compiled,GNU Bash 5.3.20,0,140512,1824
+compiled,GNU Bash 5.3.20,1,146816,2080
+compiled,GNU Bash 5.3.20,2,146816,2112
+compiled,GNU Bash 5.3.20,3,146816,2128
+compiled,GNU Bash 5.3.20,4,146816,2128
+alias-both,ff7f4fa,0,23440,1136
+alias-both,ff7f4fa,1,2359520,3552
+alias-both,ff7f4fa,2,2360144,3552
+alias-both,ff7f4fa,3,4694432,5888
+alias-both,ff7f4fa,4,7027728,8224
+alias-both,ff7f4fa,5,28960,8240
+alias-both,ff7f4fa,6,28960,8240
+alias-frozen,ff7f4fa,0,23440,1136
+alias-frozen,ff7f4fa,1,2359520,3568
+alias-frozen,ff7f4fa,2,2360144,3568
+alias-frozen,ff7f4fa,3,2360144,3568
+alias-frozen,ff7f4fa,4,2361968,3632
+alias-frozen,ff7f4fa,5,29760,3664
+alias-frozen,ff7f4fa,6,29760,3664
+alias-unused,ff7f4fa,0,23440,1136
+alias-unused,ff7f4fa,1,2359520,3552
+alias-unused,ff7f4fa,2,2360144,3552
+alias-unused,ff7f4fa,3,4694432,5856
+alias-unused,ff7f4fa,4,4694432,5872
+alias-unused,ff7f4fa,5,28512,5872
+alias-unused,ff7f4fa,6,28512,5888
+depth,ff7f4fa,0,26544,1136
+depth,ff7f4fa,1,49504,1824
+depth,ff7f4fa,2,119136,3536
+depth,ff7f4fa,3,30304,4400
+depth,ff7f4fa,4,30304,4544
+depth,ff7f4fa,5,30304,4544
+depth,ff7f4fa,6,28192,4544
+churn,ff7f4fa,0,23440,1136
+churn,ff7f4fa,1,157632,1808
+churn,ff7f4fa,2,90048,2416
+churn,ff7f4fa,3,157888,3120
+churn,ff7f4fa,4,157888,3152
+fd,ff7f4fa,0,23440,1136
+fd,ff7f4fa,1,25584,1472
+fd,ff7f4fa,2,25584,1472
+fd,ff7f4fa,3,25584,1504
+fd,ff7f4fa,4,25584,1504
+fd,ff7f4fa,5,25584,1520
+compiled,ff7f4fa,0,23440,1136
+compiled,ff7f4fa,1,101872,1584
+compiled,ff7f4fa,2,101872,1584
+compiled,ff7f4fa,3,101872,1632
+compiled,ff7f4fa,4,101872,1632
+zone,a3802ca,0,23440,1136
+zone,a3802ca,1,56896,1408
+zone,a3802ca,2,56896,1520
+zone,a3802ca,3,56896,1536
+zone,a3802ca,4,57088,1552
+zone-key,a3802ca,0,23440,1136
+zone-key,a3802ca,1,1101136,5472
+zone-key,a3802ca,2,1101136,5472
+zone-key,a3802ca,3,52640,5472
+warnings,a3802ca,0,23440,1136
+warnings,a3802ca,1,25056,1312
+warnings,a3802ca,2,26864,1344
+warnings,a3802ca,3,26864,1344
+warnings,a3802ca,4,26864,1344
+cmdcache,a3802ca,0,23856,1136
+cmdcache,a3802ca,1,48496,1264
+cmdcache,a3802ca,2,71728,1456
+cmdcache,a3802ca,3,117808,1600
+cmdcache,a3802ca,4,117808,1648
+cmdcache,a3802ca,5,117744,1664
+zone,GNU Bash 5.3.20,0,140640,1840
+zone,GNU Bash 5.3.20,1,168080,2128
+zone,GNU Bash 5.3.20,2,168080,2144
+zone,GNU Bash 5.3.20,3,168080,2144
+zone,GNU Bash 5.3.20,4,168080,2144
+zone-key,GNU Bash 5.3.20,0,140128,1824
+zone-key,GNU Bash 5.3.20,1,164256,6160
+zone-key,GNU Bash 5.3.20,2,164592,6160
+zone-key,GNU Bash 5.3.20,3,165152,6176
+warnings,GNU Bash 5.3.20,0,140256,1824
+warnings,GNU Bash 5.3.20,1,145600,1872
+warnings,GNU Bash 5.3.20,2,145584,1872
+warnings,GNU Bash 5.3.20,3,145584,1872
+warnings,GNU Bash 5.3.20,4,145584,1888
+cmdcache,GNU Bash 5.3.20,0,141136,1840
+cmdcache,GNU Bash 5.3.20,1,144176,2112
+cmdcache,GNU Bash 5.3.20,2,146192,2160
+cmdcache,GNU Bash 5.3.20,3,146352,2176
+cmdcache,GNU Bash 5.3.20,4,146352,2176
+cmdcache,GNU Bash 5.3.20,5,146336,2176
+zone,ff7f4fa,0,23440,1136
+zone,ff7f4fa,1,56896,1376
+zone,ff7f4fa,2,56896,1504
+zone,ff7f4fa,3,56896,1568
+zone,ff7f4fa,4,57088,1568
+zone-key,ff7f4fa,0,23440,1136
+zone-key,ff7f4fa,1,50992,5472
+zone-key,ff7f4fa,2,50992,5472
+zone-key,ff7f4fa,3,52640,5472
+warnings,ff7f4fa,0,23440,1136
+warnings,ff7f4fa,1,25056,1344
+warnings,ff7f4fa,2,26864,1392
+warnings,ff7f4fa,3,26864,1408
+warnings,ff7f4fa,4,26864,1408
+cmdcache,ff7f4fa,0,23856,1136
+cmdcache,ff7f4fa,1,48496,1280
+cmdcache,ff7f4fa,2,71728,1408
+cmdcache,ff7f4fa,3,117808,1600
+cmdcache,ff7f4fa,4,117808,1664
+cmdcache,ff7f4fa,5,117744,1664

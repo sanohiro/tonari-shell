@@ -1,0 +1,40 @@
+workload,shell,verified_samples,median_ms,p95_ms
+regular file,a3802ca,17,12.894,37.051
+regular file,ff7f4fa,17,13.219,18.264
+regular file,GNU Bash 5.3.20,17,19.140,20.019
+32 short pipes,a3802ca,17,50.485,51.175
+32 short pipes,ff7f4fa,17,50.383,52.044
+32 short pipes,GNU Bash 5.3.20,17,81.309,84.912
+"writer, no child",a3802ca,17,6.404,6.968
+"writer, no child",ff7f4fa,17,6.419,6.872
+"writer, no child",GNU Bash 5.3.20,17,12.488,12.907
+"reader, no child",a3802ca,17,6.504,6.851
+"reader, no child",ff7f4fa,17,6.590,7.123
+"reader, no child",GNU Bash 5.3.20,17,12.698,13.085
+"connected writer, plain",a3802ca,17,13.519,14.199
+"connected writer, plain",ff7f4fa,17,7.882,8.604
+"connected writer, plain",GNU Bash 5.3.20,17,13.357,13.735
+"connected writer, idle USR1",a3802ca,17,13.632,13.869
+"connected writer, idle USR1",ff7f4fa,17,8.118,8.662
+"connected writer, idle USR1",GNU Bash 5.3.20,17,13.262,14.032
+"connected writer, EXIT",a3802ca,17,13.371,14.161
+"connected writer, EXIT",ff7f4fa,17,7.907,8.415
+"connected writer, EXIT",GNU Bash 5.3.20,17,13.549,14.110
+"connected reader, plain",a3802ca,17,13.006,13.432
+"connected reader, plain",ff7f4fa,17,12.893,13.603
+"connected reader, plain",GNU Bash 5.3.20,17,13.539,14.127
+"connected reader, idle USR1",a3802ca,17,13.062,13.465
+"connected reader, idle USR1",ff7f4fa,17,12.789,13.603
+"connected reader, idle USR1",GNU Bash 5.3.20,17,13.723,14.464
+"connected reader, EXIT",a3802ca,17,13.039,13.742
+"connected reader, EXIT",ff7f4fa,17,12.958,13.477
+"connected reader, EXIT",GNU Bash 5.3.20,17,13.617,14.168
+"new peer, plain",a3802ca,17,56.555,57.613
+"new peer, plain",ff7f4fa,17,57.397,59.045
+"new peer, plain",GNU Bash 5.3.20,17,69.203,70.058
+"new peer, idle USR1",a3802ca,17,57.144,58.375
+"new peer, idle USR1",ff7f4fa,17,58.241,59.617
+"new peer, idle USR1",GNU Bash 5.3.20,17,69.026,70.522
+"new peer, EXIT",a3802ca,17,57.294,58.719
+"new peer, EXIT",ff7f4fa,17,57.545,59.384
+"new peer, EXIT",GNU Bash 5.3.20,17,69.096,71.085

@@ -1,5 +1,24 @@
 # Engineering notes / 開発知見
 
+## 2026-12-04 · Independent long-session audit / 長時間使用の再監査
+
+A saved POSIX function can retain the aliases used in an array subscript. When that snapshot differs from the live table, the lookup cache must release the merged table as soon as either input disappears. Also check masking an alias, an alias-expanded function beside a large literal, and a filename inside an optimized `$(<...)` capture. The latter must still use the definition-time subscript. Unwinding 1,024 function calls released the variables but used to leave their empty frame and call-site vectors allocated. Both normal return and eval return now trim oversized spare capacity. The measurements sample a running shell after `unset`. [Memory witnesses and timings](benchmarks.md#second-long-session)
+
+POSIX 関数が定義時のエイリアスを配列添字に使う場合、現在の表と合成した結果は、元のどちらかを破棄した時点で解放する。エイリアスの一時無効化、巨大リテラルの隣で定義した関数、`$(<...)` のファイル名に含む添字でも確認した。1,024 段の再帰では、変数が消えても呼び出し枠の空き容量が残っていた。通常の関数復帰と eval からの復帰の両方を対象にした。macOS ではヒープ上の生存バイトとプロセスの physical footprint を別々に記録している。
+
+Cancelling a large terminal draft can leave its prefix in archived history search, or its visible match in the idle hint. Check the next edit with a journal large enough to reach the archived rows. OpenCode's local Qwen 3.6 35B proposed alternating time zones, command directories and malformed here-documents. Its suggested external `date` would have measured another process. Tonari's builtin `printf -v h "%(%H)T" 0` exposed an oversized TZ key retained until the next date operation. With ordinary-sized keys, exhaustive command directory listings and repeated warning input, the measured caches levelled off. [Measurements](benchmarks.md#second-long-session)
+
+長い入力の取り消し後は、過去の履歴検索のプレフィックスと、画面に残っていた候補を次の編集まで確認する。Qwen はタイムゾーン、コマンド検索ディレクトリ、ヒアドキュメント警告の反復を提案した。外部の `date` を組み込み `printf` に置き換え、時刻の出力も確認すると、巨大な TZ を解除しても次の日付処理まで保持する箇所を検出できた。通常長のキーや警告の反復では、試験範囲で増え続ける現象はなかった。
+
+When repairing a slow exceptional path, measure the same operation with the feature absent, registered but idle, and actually invoked. A small cost on invocation is acceptable only when it is confined to that user-visible case. Try to recover it in the same operation and report the remaining difference. The FIFO benchmark times a regular file, a connected pair and a new peer separately. [FIFO benchmark](../tools/bench_pipe_controls.py)
+
+まれな経路の修正では、同じ処理を機能なし・登録だけ・実際に発動の条件で測る。わずかな負担を認める場合も、その機能を実際に使う処理に限る。まず同じ操作の中で取り戻せるかを試し、残った差を示す。今回の FIFO では通常ファイル、接続済みの相手、毎回新しい相手を別々に測る。
+
+The earlier three-stage timeout was reproduced with an EOF at the FIFO reader, after the member PID had already returned 23. Darwin publishes the provisional endpoint before its blocking sleep and can withdraw it on a child signal. Tonari keeps an ordinary macOS FIFO open alive across unrelated child exits. A connected writer can open immediately, and a waiting reader shares its resulting descriptor with the shell. A real pending non-child signal can interrupt the opener before its callback runs. A callback already reserved behind the currently executing trap must stay queued. Compare an unused USR1 or EXIT action with an actual CHLD action, and inspect the peer's payload as well as the two wait statuses. [Darwin FIFO implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/miscfs/fifofs/fifo_vnops.c) · [Compatibility and remaining case](compatibility.md#darwin-fifo-child-exit)
+
+前回未解明だった 3 段パイプの停止では、途中段はすでに 23 で終了し、読み手が FIFO から早すぎる EOF を受け取っていた。macOS では無関係な子の終了で接続待ちを取り消さないようにした。相手がいる書き込みはその場で接続できる。実際のシグナル処理のために待機を中断する場合は、既に実行中のトラップの後に予約されたシグナルと、新しく届いたものを区別する。終了コード、読み手に届いた本文、スクリプトが最後まで終了したことの三つを確かめる。[比較記録](benchmarks.md#second-long-session)
+
+
 ## 2026-12-04 · Memory growth across commands / コマンドを繰り返したときのメモリ
 
 The Gemini and Claude reports used af574a7. Measure the same process after the command releases its value. On macOS, physical footprint catches freed Darwin malloc pages still charged to the process, while `heap --noContent PID` counts live malloc objects and excludes direct VM mappings. Linux PSS measures a different quantity. Run the growth driver in a temporary HOME and verify the number of rows, last value and child status before sampling. [Measurements and reproduction](benchmarks.md#long-session-growth)
@@ -26,9 +45,9 @@ POSIX モードの上記の整数代入は配布版 Tonari 0.2.2 と変更前の
 
 The interactive job-retention review also exposed an existing POSIX-mode difference. With `set -o posix; (/bin/sleep .02; exit 23) & p=$!; wait -n "$p"; echo $?; wait "$p"; echo $?`, baseline Tonari and the revised shell print 23 twice. GNU Bash 5.3.20 prints 23 then 127. Repeating `wait -n "$p"` returns 127 on both. This is a separate status-consumption issue from collecting finished children. / POSIX モードで `wait -n "$p"` の後に通常の `wait "$p"` を行うと、変更前・変更後の Tonari はどちらも 23 をもう一度返す。Bash は 127。ジョブのメモリ回収と別の、既存の終了状態の消費差として記録する。
 
-The final macOS shell suite timed out once in `test_nonfinal_wait_and_compound_negation` and passed on an unchanged rerun. In its three-stage pipeline the first process writes its PID and exits 23, the middle exits 7, and the last reads a FIFO. The parent waits on the first PID, writes to the FIFO, then waits on the last PID. The expected output is `23/0`. In 2,600 interleaved isolated repetitions per build with a 600 ms deadline, the baseline timed out twice and the candidate twelve times. Sampling found a shell blocked in `open` in both builds. The cause and the difference in frequency remain unresolved. [Shell suite](../tests/shell.py)
+The final macOS shell suite timed out once in `test_nonfinal_wait_and_compound_negation` and passed on an unchanged rerun. In its three-stage pipeline the first process writes its PID and exits 23, the middle exits 7, and the last reads a FIFO. The parent waits on the first PID, writes to the FIFO, then waits on the last PID. The expected output is `23/0`. In 2,600 interleaved isolated repetitions per build with a 600 ms deadline, the baseline timed out twice and the candidate twelve times. Sampling found a shell blocked in `open` in both builds. At that checkpoint, the cause and the frequency difference were unresolved. The subsequent FIFO audit identifies the ordinary-path cause. [Later result](benchmarks.md#second-long-session) [Shell suite](../tests/shell.py)
 
-3 段パイプの途中の PID を待ち、FIFO に書いてから最後の PID を待つ試験で、最初の全体試験が一度タイムアウトした。同じ配布用バイナリの再試験は完走した。各版を交互に 2,600 回、制限を 600 ms として試すと、変更前に 2 回、変更後に 12 回タイムアウトした。両版でシェルが `open` 内で待機する標本を採取した。発生条件と頻度差は未解明。
+3 段パイプの途中の PID を待ち、FIFO に書いてから最後の PID を待つ試験で、最初の全体試験が一度タイムアウトした。同じ配布用バイナリの再試験は完走した。各版を交互に 2,600 回、制限を 600 ms として試すと、変更前に 2 回、変更後に 12 回タイムアウトした。両版でシェルが `open` 内で待機する標本を採取した。当時は発生条件と頻度差が未解明だった。後続の監査で通常経路の原因を特定した。[修正と再試験](benchmarks.md#second-long-session)
 
 During a documentation edit, Python reported invalid UTF-8 starting at byte `0xe4` in a quoted here-document containing Japanese. The active shell reported `BASH_VERSION=5.2.0(1)-tonari`, and the installed Tonari was 0.2.2. In isolated tests, a Python print statement with 80, 1,000, 4,093, 8,192 or 15,000 ASCII characters followed by Japanese survived the same kind of here-document byte-for-byte under both Tonari and GNU Bash. The origin of the original error is unknown. / 開発作業中、日本語を含む引用付きヒアドキュメントを Python に渡すと UTF-8 エラーが一度出た。実行中のシェルは Tonari と確認した。長さを変えた 5 例は Tonari・Bash ともバイト単位で一致し、原因は特定できなかった。
 
