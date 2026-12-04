@@ -577,7 +577,7 @@ pub(crate) struct Entries {
     written: usize,
     lost_pending: bool,
     edited_in_memory: bool,
-    incomplete_files: Vec<(u64, u64)>,
+    incomplete_files: Vec<((u64, u64), bool)>,
     imported: Option<InitialJournal>,
     // Local appends beyond an unread prefix must be skipped by history -n.
     local_writes: writes::Writes,
@@ -911,15 +911,25 @@ impl Session {
 }
 
 impl Entries {
-    fn mark_incomplete(&mut self, identity: (u64, u64)) {
-        if !self.incomplete_files.contains(&identity) {
-            self.incomplete_files.push(identity);
+    fn mark_incomplete(&mut self, identity: (u64, u64), hard: bool) {
+        if let Some((_, prior)) = self
+            .incomplete_files
+            .iter_mut()
+            .find(|(id, _)| *id == identity)
+        {
+            *prior |= hard;
+        } else {
+            self.incomplete_files.push((identity, hard));
         }
+    }
+
+    fn incomplete_inode(&self, identity: (u64, u64)) -> bool {
+        self.incomplete_files.iter().any(|(id, _)| *id == identity)
     }
 
     fn incomplete(&self, path: &std::path::Path) -> bool {
         !self.incomplete_files.is_empty()
-            && fs::metadata(path).is_ok_and(|m| self.incomplete_files.contains(&(m.dev(), m.ino())))
+            && fs::metadata(path).is_ok_and(|m| self.incomplete_inode((m.dev(), m.ino())))
     }
 
     fn mark_journaled(&mut self, i: usize, position: JournalPosition) {

@@ -361,6 +361,9 @@ pub(super) fn limit_plain_file(
         history.local_writes.retain(|(id, span, digest)| {
             if *id == identity {
                 if span.start < pos && pos < span.end {
+                    if super::writes::file_hash(&source, span.clone()).ok() != Some(*digest) {
+                        return false;
+                    }
                     let Ok(hash) = super::writes::file_hash(&source, pos..span.end) else {
                         return false;
                     };
@@ -608,7 +611,7 @@ fn read_history_file(
             {
                 session
                     .history_mut()
-                    .mark_incomplete((meta.dev(), meta.ino()));
+                    .mark_incomplete((meta.dev(), meta.ino()), true);
             }
             return Err(e);
         }
@@ -669,6 +672,9 @@ fn read_history_file(
                 }
             }
         }
+    }
+    if !local.is_sorted_by_key(|span| span.start) {
+        local.sort_unstable_by_key(|span| span.start);
     }
     const PLAIN_BLOCK: usize = 64 * 1024;
     // A full block cannot contain more than one nonempty command per two bytes.
@@ -812,9 +818,10 @@ fn read_history_file(
     }
     h.trim_to(limit);
     if result.is_err() || !private && meta.is_file() && offset < meta.len() {
-        h.mark_incomplete(identity);
-    } else if op == 'r' {
-        h.incomplete_files.retain(|id| *id != identity);
+        h.mark_incomplete(identity, result.is_err());
+    } else {
+        h.incomplete_files
+            .retain(|(id, hard)| *id != identity || *hard && op != 'r');
     }
     h.local_writes
         .retain(|(id, span, _)| *id != identity || span.end > offset && span.end <= meta.len())?;
@@ -857,7 +864,7 @@ fn write_history_file(
     } else {
         op
     };
-    if op == 'w' && h.incomplete_files.contains(&(meta.dev(), meta.ino())) {
+    if op == 'w' && h.incomplete_inode((meta.dev(), meta.ino())) {
         return Err(error("refusing to overwrite incompletely read history"));
     }
     let previous = (meta.dev(), meta.ino());
@@ -866,12 +873,14 @@ fn write_history_file(
         && !h.imported.as_ref().map_or(meta.len() == 0, |seen| {
             seen.identity == previous && (meta.len() == 0 || seen.len == meta.len())
         });
-    let adjacent = tracked.then(|| h.local_writes.adjacent(&meta)).flatten();
-    let mut hash = tracked.then(|| adjacent.unwrap_or(0));
+    let mut recorded = Vec::new();
     let first = if op == 'a' { h.written } else { 0 };
     let mut write = |target: &File| -> io::Result<()> {
-        let mut writer = super::writes::Writer { file: target, hash };
-        let mut output = io::BufWriter::new(&mut writer);
+        let mut output = super::writes::Writer {
+            output: io::BufWriter::new(target),
+            hash: tracked.then_some(0),
+            pos: meta.len(),
+        };
         if op == 'a'
             && meta.is_file()
             && meta.len() > 0
@@ -898,16 +907,20 @@ fn write_history_file(
             if op == 'a' && !h.state[i].pending {
                 continue;
             }
+            let start = output.pos;
+            if tracked {
+                output.hash = Some(0);
+            }
             let time = h.timestamps[i];
             if timestamped && time != super::UNKNOWN_TIME {
                 writeln!(output, "#{time}")?;
             }
             writeln!(output, "{}", h.lines[i])?;
+            if let Some(hash) = output.hash {
+                recorded.push((start..output.pos, hash));
+            }
         }
-        output.flush()?;
-        drop(output);
-        hash = writer.hash;
-        Ok(())
+        output.flush()
     };
     let completed = if op == 'w' && meta.is_file() {
         let target = std::fs::canonicalize(path)?;
@@ -936,8 +949,9 @@ fn write_history_file(
                 modified: (new.mtime(), new.mtime_nsec()),
             });
         } else if start < new.len() {
-            h.local_writes
-                .record(&new, start, hash.unwrap_or(0), adjacent.is_some());
+            for (span, hash) in recorded {
+                h.local_writes.record(identity, span, hash);
+            }
         }
     }
     for state in &mut h.state[first..] {

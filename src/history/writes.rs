@@ -4,7 +4,7 @@ use crate::execute::fd::PrivateFile;
 use std::borrow::Cow;
 use std::io;
 use std::ops::Range;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::FileExt;
 
 type Entry = ((u64, u64), Range<u64>, u64);
 const BATCH: usize = 256;
@@ -33,20 +33,22 @@ pub(super) fn file_hash(file: &std::fs::File, span: Range<u64>) -> io::Result<u6
 }
 
 pub(super) struct Writer<'a> {
-    pub file: &'a std::fs::File,
+    pub output: io::BufWriter<&'a std::fs::File>,
     pub hash: Option<u64>,
+    pub pos: u64,
 }
 
 impl io::Write for Writer<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        let n = self.file.write(data)?;
+        let n = self.output.write(data)?;
         if let Some(hash) = &mut self.hash {
             *hash = extend_hash(*hash, &data[..n]);
+            self.pos += n as u64;
         }
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        self.output.flush()
     }
 }
 
@@ -91,7 +93,6 @@ impl Disk {
 pub(super) struct Writes {
     saved: Option<Disk>,
     tail: Vec<Entry>,
-    modified: (i64, i64),
 }
 
 impl Writes {
@@ -130,7 +131,7 @@ impl Writes {
     }
 
     fn spill(&mut self) -> io::Result<()> {
-        let count = self.tail.len() - 1; // The latest interval can still coalesce.
+        let count = self.tail.len();
         let end = self.saved.as_ref().map_or(0, |disk| disk.end);
         if !crate::temp::fits_file_limit(
             end.saturating_add((count as u64).saturating_mul(RECORD as u64)),
@@ -168,42 +169,13 @@ impl Writes {
 
     fn flush_large(&mut self) {
         // If the private file is unavailable, keep every interval in memory.
-        if self.tail.len() > BATCH && (self.tail.len() - 1).is_multiple_of(BATCH) {
+        if !self.tail.is_empty() && self.tail.len().is_multiple_of(BATCH) {
             let _ = self.spill();
         }
     }
 
-    pub(super) fn adjacent(&self, meta: &std::fs::Metadata) -> Option<u64> {
-        if self.modified != (meta.mtime(), meta.mtime_nsec()) {
-            return None;
-        }
-        let id = (meta.dev(), meta.ino());
-        let start = meta.len();
-        self.tail
-            .last()
-            .filter(|(prev, span, _)| *prev == id && span.end == start)
-            .map(|entry| entry.2)
-    }
-
-    pub(super) fn record(
-        &mut self,
-        meta: &std::fs::Metadata,
-        start: u64,
-        hash: u64,
-        adjacent: bool,
-    ) {
-        let id = (meta.dev(), meta.ino());
-        self.modified = (meta.mtime(), meta.mtime_nsec());
-        if let Some((prev, span, digest)) = self.tail.last_mut()
-            && adjacent
-            && *prev == id
-            && start == span.end
-        {
-            span.end = meta.len();
-            *digest = hash;
-        } else {
-            self.tail.push((id, start..meta.len(), hash));
-            self.flush_large();
-        }
+    pub(super) fn record(&mut self, id: (u64, u64), span: Range<u64>, hash: u64) {
+        self.tail.push((id, span, hash));
+        self.flush_large();
     }
 }

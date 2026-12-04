@@ -8995,7 +8995,13 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
                  touch -t 202401010000 log; history -n log""", ["anchor", "mine", "peer"]),
             (r"""echo old >a; echo old >b; history -s loc; history -a a; history -s aux; history -a b
                  printf 'one\ntwo\n' >a; history -n a""", ["loc", "aux", "one", "two"]),
-            (r"""printf abcdef >a; history -r a; printf 'ghi\njkl\n' >>a; history -n a; history -n a""",
+            (r"""echo old >a; history -s aa; history -s bb; history -a a
+                 printf cc | dd of=a bs=1 seek=7 conv=notrunc 2>/dev/null; history -n a""",
+             ["aa", "bb", "old", "cc"]),
+            (r"""echo old >a; history -s aa; history -a a; history -s bb; history -a a
+                 printf cc | dd of=a bs=1 seek=7 conv=notrunc 2>/dev/null
+                 HISTFILE="$PWD/a"; HISTFILESIZE=1; history -n a""", ["aa", "bb", "cc"]),
+            (r"""printf abcdef >a; history -r a; printf 'ghi\njkl\n' >>a; history -n a; history -n a; history -w a || exit 9""",
              ["abcdefghi", "jkl"]),
         ]
         for script, expected in cases:
@@ -9013,9 +9019,11 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
         inputrc = self.cwd / "inputrc"
         inputrc.write_text('"\\C-xf": forward-search-history\n')
         self.env["INPUTRC"] = str(inputrc)
-        for suffix, handler, truncate in [(b"", "history -d -1", False), (pad, "history -s filler", False),
+        for suffix, handler, truncate in [(b"", "history -d -1", False), (pad, "history -d -1", False),
+                                          (pad, "history -s filler", False),
                                           (pad, "", True)]:
             with self.subTest(large_tail=bool(suffix), handler=handler):
+                self.env["HISTSIZE"] = "40000" if suffix and handler == "history -d -1" else "40"
                 journal.write_bytes(pad + rows + suffix)
                 (self.cwd / "setup").write_text(f"trap '{handler or ':'}; echo CHANGED' USR1\n")
                 pid, fd = self.terminal_session(editing=True, with_pid=True)

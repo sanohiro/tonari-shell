@@ -234,10 +234,14 @@ impl ReverseSearch {
         {
             local.start = full.preceding + usize::from(!local.forward);
             local.selected = Some(full.selected);
-            if let Some((query, skip)) = disk.and_then(|c| c.previous.as_ref()) {
-                query.clone_into(&mut local.last_query);
-                local.last_skip = *skip;
-            }
+        }
+        // An in-memory deletion can remove the journal view altogether. The
+        // selected text will be relocated in the remaining local rows.
+        if let (Some((query, skip)), Some(local)) =
+            (disk.and_then(|c| c.previous.as_ref()), &mut self.local)
+        {
+            query.clone_into(&mut local.last_query);
+            local.last_skip = *skip;
         }
         if self.journal_start != 0
             && let (Some(old), Some(full), Some(search)) =
