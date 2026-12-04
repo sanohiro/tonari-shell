@@ -741,6 +741,10 @@ On `fc25e76` we compared `nocasematch` in `case`, `[[ == ]]`, `[[ =~ ]]`, parame
 
 ## Session controls and script execution / 対話操作とスクリプト
 
+With a leading dash in `argv[0]`, Tonari reads the login profile for both a terminal session and a noninteractive `-c` invocation. In a temporary home with `QA_PROFILE=loaded` in `.bash_profile`, macOS Homebrew Bash 5.3.20 reported an unset variable for noninteractive `argv[0]=-bash`; both shells read the profile with explicit `--login`. GNU `shell.c` makes the name-only, noninteractive case depend on `NON_INTERACTIVE_LOGIN_SHELLS`. Both recognize the login flag in `shopt`, and `--noprofile` suppresses the file. See `test_login_flags_and_plain_command_startup` and `test_terminal_login_argv0_and_control_d`.
+
+Tonariは起動名が `-bash` などで始まるログインシェルでは、非対話の `-c` でもログインプロファイルを読む。GNU Bashではこの組み合わせだけがビルド設定に依存し、Homebrew 5.3.20では読まなかった。端末からのログイン、明示的な `--login`、`--noprofile` の動作は両方で一致した。
+
 The primary checks for all 61 builtins match on Debian, Ubuntu and macOS. The new checks exercise `bind` with a key assignment and a query, `caller` in nested functions, `enable` through command lookup, `help` through a synopsis and `suspend` through an actual stop and resume. Bash and Tonari also inherited exported functions in all four parent/child combinations. Further cases cover `DEBUG` and function tracing, history expansion, `select` with invalid input and EOF, `time` on pipelines, and bidirectional `coproc` communication followed by `wait`. [Integration suite](../tests/shell.py) · [Feature timings](compatibility-2026-11-23-shell/matrix.md)
 
 ログイン時は `/etc/profile` を先に読み、続いて `~/.bash_profile`、`~/.bash_login`、`~/.profile` の順で最初に読める一つを実行します。引数 `--noprofile` でこれを省略できます。通常の非ログイン対話端末では Bash の rc を読み、非対話の `-c` では設定済みの `BASH_ENV` を読みます。実際の Debian・Ubuntu の標準設定と macOS のログイン設定を一時ホームで比較しました。61件は組み込みごとの代表テスト数です。Readline の個々の操作や Bash の各オプションは別の行で検証しています。[最新の機能別判定](compatibility/current.tsv) · [GNU 試験の差分](compatibility/gnu.tsv)

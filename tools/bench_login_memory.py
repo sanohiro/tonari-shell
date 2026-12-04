@@ -34,7 +34,8 @@ def checkpoint(pid, cycle, root):
           journal.stat().st_size if journal.exists() else 0, sep="\t", flush=True)
 
 
-def login(shell, name, root, cycles, prefill=False, operation="mixed", no_history=False, completion=None):
+def login(shell, name, root, cycles, prefill=False, operation="mixed", no_history=False, completion=None,
+          argv0=None):
     # A leading dash in argv[0] is what login(1) passes. Startup must source
     # the private profile, and the shell must also recognize shopt login_shell.
     profile = "PS1='login-qa$ '; QA_PROFILE=loaded; HISTSIZE=64; HISTFILESIZE=64\n"
@@ -51,11 +52,12 @@ def login(shell, name, root, cycles, prefill=False, operation="mixed", no_histor
                 entry = f": saved-{i:05d}-".encode() + b"x" * 80 + b"\n"
                 shared.write(b"1\t1\t0\t/tmp\t" + entry)
                 plain.write(entry)
+    argv0 = argv0 or "-" + name
     pid, fd = pty.fork()
     if not pid:
         try:
             os.chdir(root)
-            os.execve(shell, ["-" + name], dict(HOME=str(root), PATH="/usr/bin:/bin",
+            os.execve(shell, [argv0], dict(HOME=str(root), PATH="/usr/bin:/bin",
                       TERM="xterm-256color", INPUTRC="/dev/null", LC_ALL="C"))
         finally:
             os._exit(125)
@@ -78,7 +80,7 @@ def login(shell, name, root, cycles, prefill=False, operation="mixed", no_histor
 
         command(b'shopt -q login_shell && case $BASH_VERSION in *-tonari) id=tonari;; *) id=bash;; esac; '
                 b'printf "%s/%s/%s/%s\\n" "$QA_PROFILE" "$$" "$0" "$id"',
-                f"loaded/{pid}/-{name}/{name}".encode())
+                f"loaded/{pid}/{argv0}/{name}".encode())
         if completion:
             command(b"declare -F _comp_command >/dev/null && complete -p talk >/dev/null && echo definitions-loaded",
                     b"definitions-loaded")
@@ -142,6 +144,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("shell", type=Path)
     cli.add_argument("--name", choices=["tonari", "bash"], required=True)
+    cli.add_argument("--argv0", choices=["-tonari", "-bash"], help="login invocation name, independent of the verified shell implementation")
     cli.add_argument("--cycles", type=int, default=256)
     cli.add_argument("--prefill", action="store_true", help="start with 50,000 saved commands in both history formats")
     cli.add_argument("--operation", choices="mixed complete recall edit paste wait history-time".split(), default="mixed")
@@ -153,4 +156,4 @@ if __name__ == "__main__":
     print("cycle\tpid\tallocated_B\trss_KiB\tpss_KiB\tfootprint_KiB\tfds\tjournal_B")
     with tempfile.TemporaryDirectory() as tmp:
         login(args.shell.resolve(), args.name, Path(tmp), args.cycles, args.prefill, args.operation,
-              args.no_history, args.bash_completion.resolve() if args.bash_completion else None)
+              args.no_history, args.bash_completion.resolve() if args.bash_completion else None, args.argv0)

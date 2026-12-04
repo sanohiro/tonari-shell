@@ -8866,6 +8866,13 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
                                        capture_output=True, timeout=5)
                     self.assertEqual((p.stdout, p.returncode), (expected, code), p.stderr)
 
+        # A noninteractive launcher can supply a login name without -l.
+        # GNU's profile setting for this form is a build-time option.
+        for flags, expected in (([], b"on/off/on:"), (["--noprofile"], b"off/off/on:")):
+            p = subprocess.run(["-bash", *flags, "-c", cmd], executable=TONARI,
+                               cwd=self.cwd, env=env, capture_output=True, timeout=5)
+            self.assertEqual((p.stdout, p.stderr, p.returncode), (expected, b"", 0))
+
     def test_terminal_login_argv0_and_control_d(self):
         (self.cwd / ".bash_profile").write_text(
             'shopt -q login_shell && echo "$0 $SHLVL" >> login-seen\nPS1="tonari$ "\n')
