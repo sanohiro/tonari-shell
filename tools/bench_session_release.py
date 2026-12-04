@@ -2,6 +2,8 @@
 import argparse
 import re
 import select
+import statistics
+import time
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,7 @@ from bench_shell_memory import memory
 
 def cases(root):
     (root / "args").write_text("word\n" * 16384)
+    (root / "replace-action").write_text("trap 'next=yes' USR1\n" + ":\n" * 4096)
     (root / "action").write_text(":\n" * 4096 + "seen=yes\n")
     (root / "single").write_text(":;" * 4096 + "seen=yes")
     (root / "fallback").write_text(":;" * 4096 + "\nseen=yes")
@@ -29,6 +32,10 @@ def cases(root):
         "shift-single": (args, 'while (( $# > 1 )); do shift; done; [[ $1 == word ]]'),
         "trap-remove": (fired, 'trap - USR1 && trap -p USR1 >out && [[ ! -s out ]]'),
         "trap-replace": (fired, 'trap "seen=next" USR1 && kill -USR1 $$ && [[ $seen == next ]]'),
+        "trap-self": ('body=$(<replace-action); trap "$body" USR1; unset body next; kill -USR1 $$',
+                      'kill -USR1 $$ && [[ $next == yes ]] && trap - USR1'),
+        "function-shift": ('set -- caller; mapfile -t rows <args; f(){ for arg do shift 16383; break; done; [[ $#/$1 == 1/word ]]; }',
+                           'f "${rows[@]}" && unset rows && [[ $#/$1 == 1/caller ]]'),
         "trap-single": (fired.replace("<action", "<single") + ' && kill -USR1 $$',
                         'trap - USR1 && trap -p USR1 >out && [[ ! -s out ]]'),
         "trap-fallback": (fired.replace("<action", "<fallback") + ' && kill -USR1 $$',
@@ -103,14 +110,70 @@ def sample(shell, root, name, steps, repeats):
                 child.kill()
 
 
+def timings():
+    return {
+        'shift-small': 'for ((j=0;j<2000;j++)); do set -- a b c d; shift; [[ $1 == b ]] || exit 3; done',
+        'arithmetic': 'a=(0 1); x=0; for ((i=0;i<40000;i++)); do (( x=i, a[1]=i )); done; [[ $x/${a[1]} == 39999/39999 ]]',
+        'directories': 'for ((j=0;j<1000;j++)); do pushd -n . && popd -n; done >/dev/null',
+        'event-hot': 'IFS= read -r row <event; history -s "$row"; for ((j=0;j<150;j++)); do history -p "!!:$" >out; done; read -r x <out; [[ $x == x ]]',
+        'event-delete-other': """IFS= read -r row <event; history -s "$row"; for ((j=0;j<100;j++)); do history -s filler; history -d -1; history -p '!echo:$' >out; done; read -r x <out; [[ $x == x ]]""",
+        'trap-hot': """seen=0; trap $': one\n((seen++))' USR1; for ((j=0;j<1500;j++)); do kill -USR1 $$; done; (( seen == 1500 ))""",
+        'trap-lines': """seen=0; trap $': one\nseen=yes' USR1; for ((j=0;j<1500;j++)); do kill -USR1 $$; done; [[ $seen == yes ]]""",
+        'trap-alternate': """a=0; b=0; trap '((a++))' USR1; trap '((b++))' USR2; for ((j=0;j<800;j++)); do kill -USR1 $$; kill -USR2 $$; done; (( a==800 && b==800 ))""",
+        'event-delete-equal': """IFS= read -r row <event; history -s "$row"; for ((j=0;j<100;j++)); do history -s "$row"; history -d -1; history -p '!echo:$' >out; done; read -r x <out; [[ $x == x ]]""",
+        'ignore-prefix-glob': 'IFS= read -r pat <wildcards; for ((j=0;j<100;j++)); do EXECIGNORE=$pat type -P sh || exit 3; done >/dev/null',
+        'ignore-inherited': 'for ((j=0;j<100;j++)); do type -P sh || exit 3; done >/dev/null',
+        'lookup': 'for ((j=0;j<1500;j++)); do type -P sh; done >/dev/null',
+        'ignore-set': 'IFS= read -r EXECIGNORE <patterns; for ((j=0;j<100;j++)); do EXECIGNORE=$EXECIGNORE; type -P sh || exit 3; done >/dev/null',
+        'ignore-ref': 'IFS= read -r pat <patterns; declare -n EXECIGNORE=pat; for ((j=0;j<100;j++)); do type -P sh || exit 3; done >/dev/null',
+        'spawn': 'for ((j=0;j<36;j++)); do /usr/bin/true || exit 3; done',
+        'spawn-export': """printf -v v '%080000d' 0; export A=$v B=$v C=$v D=$v; for ((j=0;j<36;j++)); do /usr/bin/true || exit 3; done""",
+        'spawn-prefix': """printf -v v '%080000d' 0; for ((j=0;j<36;j++)); do A=$v B=$v C=$v D=$v /usr/bin/true || exit 3; done""",
+    }
+
+
+def time_operations(shells, root, names, runs):
+    (root / "event").write_text("echo" + " x" * 10000 + "\n")
+    (root / "patterns").write_text(":".join(f"zzignore{i}" for i in range(500)) + "\n")
+    env = dict(PATH="/usr/bin:/bin", HOME=str(root), HISTFILE="/dev/null", LC_ALL="C")
+    wildcards = ":".join(f"/*/unused{i}" for i in range(500))
+    (root / "wildcards").write_text(wildcards + "\n")
+    jobs = timings()
+    print("case\tshell\tmedian_ms\tmin_ms\tmax_ms")
+    for name in names or jobs:
+        active_env = dict(env, EXECIGNORE=wildcards) if name == "ignore-inherited" else env
+        data = {shell: [] for shell in shells}
+        for run in range(runs + 1):
+            first = run % len(shells)
+            for shell in shells[first:] + shells[:first]:
+                start = time.perf_counter_ns()
+                result = subprocess.run([shell, "--noprofile", "--norc", "-c", jobs[name]],
+                                        cwd=root, env=active_env, capture_output=True, timeout=90)
+                elapsed = (time.perf_counter_ns() - start) / 1e6
+                if result.returncode or result.stderr:
+                    raise RuntimeError((shell, name, result.returncode, result.stderr))
+                if run:
+                    data[shell].append(elapsed)
+        for shell, samples in data.items():
+            print(name, shell, *(round(n, 3) for n in
+                  (statistics.median(samples), min(samples), max(samples))), sep="\t", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shell", type=Path, nargs="+")
     parser.add_argument("--case", action="append")
     parser.add_argument("--repeats", type=int, default=2)
+    parser.add_argument("--timings", type=int, metavar="RUNS", help="time checked workloads, rotating the shells after warmup")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
+    if args.timings is not None:
+        if args.timings < 1:
+            parser.error("--timings must be positive")
+        with tempfile.TemporaryDirectory() as tmp:
+            time_operations([s.resolve() for s in args.shell], Path(tmp), args.case, args.timings)
+        return
     print("shell\tcase\tcheckpoint\tallocated_B\trss_KiB\tpss_KiB\tfootprint_KiB")
     for shell in args.shell:
         with tempfile.TemporaryDirectory() as tmp:

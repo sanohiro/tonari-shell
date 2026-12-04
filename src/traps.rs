@@ -608,7 +608,7 @@ impl Actions {
 #[derive(Default, Clone)]
 pub struct Traps {
     entries: Actions,
-    pub(crate) parsed_action: Option<(i32, Box<crate::input::EvalCache>)>,
+    pub(crate) parsed_actions: crate::input::TrapPrograms,
     inherited_listing: Option<std::rc::Rc<Actions>>,
     notification_watch: Option<bool>,
     notification_generation: usize,
@@ -1063,13 +1063,7 @@ impl Traps {
             // Explicit reinstallation opts subsequent child events into the next batch.
             CHILD_TRAP.store(u8::from(watch), Relaxed);
         }
-        if self
-            .parsed_action
-            .as_ref()
-            .is_some_and(|(owner, _)| *owner == sig)
-        {
-            self.parsed_action = None;
-        }
+        self.parsed_actions.forget(sig);
         if command == "-" {
             self.entries.remove(sig);
         } else {
@@ -1159,7 +1153,7 @@ impl Traps {
         }
         self.queried_dispositions.set(0);
         self.handling_exit = false;
-        self.parsed_action = None;
+        self.parsed_actions = Default::default();
         self.notification_watch = None;
         self.current_action = None;
         // A still-running inherited handler must not re-enter itself.

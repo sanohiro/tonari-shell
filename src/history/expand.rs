@@ -1,9 +1,9 @@
 use crate::Session;
 use std::{borrow::Cow, io};
 
-#[derive(Clone)]
 struct CachedWords {
-    line: String,
+    address: usize,
+    len: usize,
     extglob: bool,
     spans: Vec<(usize, usize)>,
 }
@@ -15,8 +15,15 @@ pub(crate) struct Memory {
     matched_word: Option<String>,
 }
 
-#[derive(Default, Clone)]
-pub(super) struct WordCache(std::cell::RefCell<Option<std::rc::Rc<CachedWords>>>);
+#[derive(Default)]
+pub(super) struct WordCache(std::cell::RefCell<Option<CachedWords>>);
+
+impl Clone for WordCache {
+    fn clone(&self) -> Self {
+        // Cloning the history rows gives their strings new backing storage.
+        Self::default()
+    }
+}
 
 impl WordCache {
     pub(super) fn clear(&mut self) {
@@ -24,28 +31,27 @@ impl WordCache {
     }
 
     pub(super) fn forget(&mut self, removed: &[String]) {
-        if self
-            .0
-            .get_mut()
-            .as_ref()
-            .is_some_and(|saved| removed.iter().any(|line| *line == saved.line))
-        {
+        if self.0.get_mut().as_ref().is_some_and(|saved| {
+            removed
+                .iter()
+                .any(|line| line.as_ptr().addr() == saved.address)
+        }) {
             self.clear();
         }
     }
 
     fn words(&self, line: &str, extglob: bool) -> std::cell::Ref<'_, [(usize, usize)]> {
-        if self
-            .0
-            .borrow()
-            .as_ref()
-            .is_none_or(|saved| saved.extglob != extglob || saved.line != line)
-        {
-            *self.0.borrow_mut() = Some(std::rc::Rc::new(CachedWords {
-                line: line.to_owned(),
+        if self.0.borrow().as_ref().is_none_or(|saved| {
+            saved.extglob != extglob
+                || saved.address != line.as_ptr().addr()
+                || saved.len != line.len()
+        }) {
+            *self.0.borrow_mut() = Some(CachedWords {
+                address: line.as_ptr().addr(),
+                len: line.len(),
                 extglob,
                 spans: crate::parser::history_designator_spans(line, extglob),
-            }));
+            });
         }
         std::cell::Ref::map(self.0.borrow(), |saved| {
             saved.as_ref().unwrap().spans.as_slice()

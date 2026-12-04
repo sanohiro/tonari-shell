@@ -384,7 +384,7 @@ pub(crate) fn describe_words(
 pub(crate) enum IgnoredExecutables {
     #[default]
     None,
-    Literals(std::rc::Rc<str>, crate::session::CharacterLocale),
+    Simple(std::rc::Rc<str>, crate::session::CharacterLocale),
     Patterns(std::rc::Rc<[crate::pattern::extended::Pattern]>),
 }
 
@@ -425,6 +425,13 @@ impl IgnoredExecutables {
             Self::retain(None);
             return Self::None;
         };
+        if !session.is_nameref("EXECIGNORE") && !session.array_parameter("EXECIGNORE") {
+            return Self::for_value(
+                &value,
+                session.shopt.glob.extglob,
+                session.character_locale(),
+            );
+        }
         Self::compile(
             value.into(),
             session.shopt.glob.extglob,
@@ -440,8 +447,13 @@ impl IgnoredExecutables {
         if value.bytes().all(|b| b == b':') {
             return Self::None;
         }
-        if !value.contains(['*', '?', '[', '(', '\\']) {
-            return Self::Literals(value, locale);
+        if !value.contains(['?', '[', '(', '\\'])
+            && value.split(':').all(|p| {
+                p.split_once('*')
+                    .is_none_or(|(_, tail)| !tail.contains('*'))
+            })
+        {
+            return Self::Simple(value, locale);
         }
         Self::Patterns(
             value
@@ -486,16 +498,23 @@ impl IgnoredExecutables {
     }
 
     pub(crate) fn contains(&self, path: &Path) -> bool {
-        let Some(path) = path.to_str() else {
-            return false;
-        };
         match self {
             Self::None => false,
-            Self::Literals(text, locale) => text.split(':').any(|literal| {
-                !literal.is_empty()
-                    && crate::pattern::folded_prefix(path, literal, *locale) == Some(path.len())
+            Self::Simple(text, locale) => path.to_str().is_some_and(|path| {
+                text.split(':').filter(|s| !s.is_empty()).any(|pattern| {
+                    if let Some((head, tail)) = pattern.split_once('*') {
+                        crate::pattern::folded_prefix(path, head, *locale).is_some_and(|at| {
+                            crate::pattern::strip_folded_suffix(&path[at..], tail, *locale)
+                                .is_some()
+                        })
+                    } else {
+                        crate::pattern::folded_prefix(path, pattern, *locale) == Some(path.len())
+                    }
+                })
             }),
-            Self::Patterns(patterns) => patterns.iter().any(|p| p.accepts(path, false)),
+            Self::Patterns(patterns) => path
+                .to_str()
+                .is_some_and(|path| patterns.iter().any(|p| p.accepts(path, false))),
         }
     }
 }
