@@ -1,5 +1,88 @@
 # Startup and execution / 起動と実行性能
 
+<a id="function-storage"></a>
+
+## 2026-12-05 · Array initializers, case assignments and idle lexer buffers / 配列・case・ログイン後の作業領域
+
+Apple M1, macOS 27.2.1, Homebrew bash-completion 2.18.0 and Bash 5.3.20. Both Tonari executables were built with fresh native distribution PGO. The candidate runtime is `e18d002`. A PTY started each shell with login argv[0] `-bash`, loaded the same 437 functions and 165 specs, and checked the submitted argument after each visible completion. The comparison starts at `14ab86c`, which includes the preceding substitution changes. After the other benchmarks finished, the timing run rotated all three shells for 61 sessions each. Separate `heap --noContent` runs sampled three sessions. Debian 13 arm64 used the same files and Bash 5.2.37 in a native arm64 container on the M1, with 23 rotating sessions per shell. [Samples and trial comparisons](native-2026-12-04-memory/function-storage.csv.gz)
+
+| Checkpoint | Previous Tonari | Candidate | GNU Bash |
+|---|---:|---:|---:|
+| Live heap, B | 8,403,376 | 7,921,520 | 4,010,016 |
+| RSS, KiB | 16,480 | 16,416 | 14,496 |
+| Physical footprint, KiB | 14,128 | 14,080 | 8,784 |
+| Login to first prompt, ms | 30.739 | 30.457 | 53.667 |
+| First Tab to visible `attach`, ms | 0.157 | 0.155 | 2.313 |
+| Repeated Tab, ms | 0.156 | 0.154 | 2.571 |
+| Changed prefix to visible `watch`, ms | 0.136 | 0.135 | 2.368 |
+| Linux arm64 first-prompt PSS, KiB | 12,252 | 11,852 | 14,150 |
+
+The candidate held 7,925,040 B after 256 repeated completions and 7,925,040 B after changing prefix. GNU Bash and Tonari returned the expected argv. A bounded lexer scratch pair above 64 KiB is now released once on entering interactive input. At 2,048 short arguments the earlier parser retained 196,608 token bytes plus 65,536 span bytes, even after a subsequent short command. A same-length quoted word or many short commands did not reproduce that allocation. Shell scripts continue to reuse both buffers across reads.
+
+| Stored function workload | Previous heap, B | Candidate heap, B | Previous 512 calls, ms | Candidate, ms | Bash, ms |
+|---|---:|---:|---:|---:|---:|
+| 128 ordinary array words | 216,832 | 151,296 | 3.776 | 2.449 | 27.349 |
+| 128 explicitly subscripted entries | 262,816 | 262,816 | 5.622 | 5.597 | 47.487 |
+| One explicit subscript among 128 words | 217,088 | 217,088 | 6.499 | 5.038 | 28.041 |
+| 65 words, newline before closing parenthesis | 184,960 | 98,944 | 2.462 | 1.714 | 14.045 |
+| 49 scalar statements | 252,064 | 153,760 | 1.185 | 1.193 | 13.474 |
+| 128 inline case alternatives | 1,004,288 | 611,840 | 0.482 | 0.487 | 15.023 |
+
+Sixteen separately named functions stay defined at the heap checkpoint. The call loop varies the last argument and checks its value after 512 invocations. A 128-word ordinary assignment previously required 281 malloc/calloc calls per invocation, and the candidate requires 154. The argv control remained at 139. Counts use the difference between four and eight invocations in native arm64 processes.
+
+| Warm running-shell control, ms | Previous Tonari | Candidate | Bash |
+|---|---:|---:|---:|
+| `dense-array` | 22.720 | 21.889 | 93.994 |
+| `loop-if-case` | 0.644 | 0.618 | 6.108 |
+| `printf` | 4.950 | 4.897 | 10.163 |
+| `eval` | 0.476 | 0.471 | 4.935 |
+| `expand` | 3.207 | 3.002 | 9.106 |
+| `zellij-completion` | 0.034 | 0.034 | 2.163 |
+| `bash-completion` | 23.668 | 23.256 | 38.232 |
+| `stored-cases` | 1.761 | 1.369 | 3.314 |
+| `case-calls` | 3.512 | 3.483 | 68.298 |
+
+To test the first use of scratch space, the rc file sources a line containing `check a0 … aN`. The function verifies the number of arguments and the exact last argument. The PTY pretypes `. "$HOME/words" && echo ok-$?` and measures Enter to the next prompt, including the expected `ok-0`. The next invocation uses the same file. Medians use 51 rotating sessions.
+
+| Words | Previous first / repeat, ms | Candidate first / repeat, ms |
+|---:|---:|---:|
+| 16 | 0.103 / 0.075 | 0.105 / 0.075 |
+| 512 | 0.152 / 0.087 | 0.153 / 0.089 |
+| 1800 | 0.245 / 0.117 | 0.266 / 0.121 |
+
+With 16 functions, going from 48 to 49 scalar statements used an extra 99,200 B on the base. Completed nested lists can return their spare slots without changing the execution layout. At a case-arm terminator, the lexer has already identified standalone assignments. A body such as `k) result=ok;;` can use the same assignment executor as when a newline precedes the terminator.
+
+The first array trial used a separate sparse metadata vector. It saved 65,536 B on sixteen 128-word ordinary initializers but added 49,152 B on explicitly indexed ones. The selected representation keeps the original mixed-entry layout when a subscript first occurs. Both the direct and multiline single-word forms keep that word inline. In a subsequent trial, 32 stored 129-word initializers still retained 81,920 B of allocator slack after `Vec::shrink_to_fit()`. Darwin's `malloc_size` for shrinking from 256 to 129 word slots remained 6,144 B. A fresh allocation needed 3,584 B. The candidate moves the entries once when more than a quarter of the original capacity is spare. A literal element can be moved into the expansion result without constructing a separate vector for that word.
+
+The independent case control also found a separate time-memory tradeoff. Under `shopt -s nocasematch`, misses across 12, 13 and 24 distinct fixed `keyNN?` patterns needed 4, 56 and 100 allocations per function call on the base. The 12-entry shared cache bounds resident matcher storage. First-arm hits and case-sensitive controls took four allocations per call. Above 12 distinct patterns, rotating misses trigger repeated matcher construction.
+
+Run `tools/bench_loaded_completion.py BEFORE AFTER BASH --bash-completion CORE --compat-dir SITE --runs 61` with Python, then add `--heap --runs 3` to sample live memory separately. For stored definitions use `python3 tools/bench_function_storage.py BEFORE AFTER BASH --runs 21`. Select `--shape multiline --width 1 --width 33 --width 65 --width 129 --heap --runs 1` for allocator boundaries. Run `python3 tests/shell.py AFTER -k stored_array_words` with `REFERENCE_BASH` set to the reference executable for the indexed/associative and fall-through cases.
+
+The array-storage candidate at `ceaa474` slowed the warm `loop-if-case` control by about 7% in two opposite starting orders. The final 151-session rotation gave 0.644 ms at `14ab86c`, 0.692 ms at `ceaa474`, 0.629 ms at `e18d002` and 6.170 ms in Bash. The final version decodes comparisons once in an arithmetic loop header and checks for empty clauses once while preserving the original spelling for DEBUG and xtrace. To compare this path, run `python3 tools/bench_shell_memory.py BEFORE ARRAY_CANDIDATE FINAL BASH --only loop-if-case --runs 151`.
+
+To isolate the cost of scanning the header, set `limit=5000` and call a function containing `for ((i=0; i<limit; i++)); do :; done; echo "$i"` twice in the same shell. Vary the number of spaces after each semicolon in the arithmetic expression. Each call must print 5000. The table shows medians for the second call, timed to its output in 12 rotating sessions after a warmup.
+
+| Spaces before each clause | Array candidate, ms | Final, ms | Bash, ms |
+|---:|---:|---:|---:|
+| 0 | 0.568 | 0.488 | 7.002 |
+| 256 | 2.403 | 0.489 | 6.948 |
+| 512 | 4.114 | 0.491 | 7.032 |
+| 1,024 | 7.721 | 0.509 | 7.171 |
+
+An independent review found an external-command regression in a trial that attempted the decimal scalar write before resolving namerefs. Create 65,536 private scalar variables with `printf -v "data$i" %s 1`, then run `export actual=0; declare -n r=actual; j=0; set -a; /usr/bin/true; times; for ((j=0;j<48;j++)); do ((r+=1)); /usr/bin/true; done; times; echo "$actual/$r"`. All runs produced `48/48`. Across five interleaved native sessions, median parent-shell CPU for the 48 launches was 17 ms at `ceaa474`, 44 ms in the trial and 17 ms after retaining the original write order. Updating `actual` directly took 17, 17 and 16 ms. The candidate also matched Bash on body and DEBUG mutations, namerefs, integer wrap, xtrace, readonly errors, nounset and export.
+
+The macOS release suite ran 752 shell tests (six skipped) and all 142 Rust tests passed. In a translated x86-64 Linux container, the GNU 5.3 `run-array2` driver matched its golden output. Five GNU drivers (`run-array`, `run-assoc`, `run-case`, `run-arith`, `run-arith-for`) retained the exact same golden-file differences as the starting Tonari, including the diagnostic prefix on a readonly variable in `run-case`. The Bash 5.3.20 control passed all six drivers. Each before/after diff-output digest is in the measurement archive.
+
+| Distribution executable | Previous bytes | Candidate bytes | Previous machine code, B | Candidate machine code, B |
+|---|---:|---:|---:|---:|
+| macOS arm64 | 2,082,208 | 2,082,208 | 1,888,316 | 1,888,484 |
+| Linux arm64 static PIE | 2,730,304 | 2,735,728 | 2,505,088 | 2,510,384 |
+| Linux x86-64 static PIE | 2,593,560 | 2,595,960 | 2,358,070 | 2,360,466 |
+
+The M1 build retained only libSystem as a dynamic dependency. Both ELF files passed the static PIE, interpreter and shared-dependency checks. The x86-64 cross-build used the same previously collected native PGO profile as its baseline. Native x86-64 timings were unavailable. All three executables are within their hard limits. The M1 file is 82,208 B above its maintenance guideline. This change saves 481,856 B of live heap after loading the installed completions with the same whole-file size.
+
+macOS の生存ヒープは前回比で 5.7%、v0.2.3 比で 18.0% 減った。補完を読み込んだ状態では Bash の約1.98倍で、ヒープ・RSS・物理 footprint の差はそれぞれ異なる。補完を256回使った後と、別の接頭辞で使った後にも生存ヒープを採取した。配列を使わない混在ループと、参照変数への代入に外部起動が続く場合の速度も確認した。Bash との差のうち、初回補完で構文を再利用する効果は[前回の対照試験](#retained-substitutions)で測定している。
+
 <a id="retained-substitutions"></a>
 
 ## 2026-12-04 · Storage and first use of installed completion functions / 補完関数の常駐量と初回Tab
