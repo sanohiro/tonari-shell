@@ -61,25 +61,23 @@ fn open_while_reaping(
     flags: i32,
     session: &mut Session,
 ) -> Option<io::Result<OwnedFd>> {
-    let (done, notify) = io::pipe().ok()?;
+    let done = crate::thread_completion::Completion::default();
     let mut all = unsafe { std::mem::zeroed() };
     unsafe { libc::sigfillset(&mut all) };
     std::thread::scope(|scope| {
         let mask = crate::traps::SignalMask::block(&all).ok()?;
+        let finished = done.on_drop();
         let worker = std::thread::Builder::new()
             .spawn_scoped(scope, move || {
-                let result = open_file(path, flags);
-                drop(notify);
-                result
+                let _finished = finished;
+                open_file(path, flags)
             })
             .ok()?;
         drop(mask);
-        while session.has_pending_children() && !worker.is_finished() {
-            match session.wait_for_input(done.as_raw_fd(), None, false) {
-                Ok(true) => break,
-                Err(err) if err.kind() != io::ErrorKind::Interrupted => break,
-                _ => {}
-            }
+        while session.has_pending_children() && !done.wait(1, std::time::Duration::from_millis(10))
+        {
+            session.jobs.poll_changes(&mut session.traps);
+            session.substitutions.reap(&mut session.traps);
         }
         Some(worker.join().expect("FIFO opener panicked"))
     })
@@ -270,7 +268,9 @@ pub(super) fn open(
             channel: Some(channel),
         })
     };
-    let ordinary = !session.interactive && !session.traps.read_handler();
+    let ordinary = !session.interactive
+        && !session.traps.read_handler()
+        && !session.traps.watches_termination();
     let result = if ordinary {
         open_while_reaping(&c_path, flags, session)?
     } else {
