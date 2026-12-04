@@ -239,6 +239,42 @@ def interactive(shell, root, saved):
         return rows
 
 
+def journal_turns(shell, home):
+    """Measure Tonari's persisted journal through two visible Ctrl-S results."""
+    version = subprocess.check_output([shell, "--norc", "-c", 'printf %s "$BASH_VERSION"'],
+                                      env={"PATH": "/usr/bin:/bin", "HOME": str(home)})
+    if not version.endswith(b"-tonari"):
+        raise ValueError(f"{shell} does not read Tonari's shared journal")
+    journal = home / ".local/state/tonari/history"
+    journal.parent.mkdir(parents=True)
+    record = b"1\t4\t0\t/tmp\t"
+    padding = (record + b": filler " + b"x" * 119 + b"\n") * 1000
+    with journal.open("wb") as file:
+        file.write(record + b": NEEDLE-OLDEST\n")
+        for _ in range(200):
+            file.write(padding)
+        file.write(record + b": NEEDLE-NEWEST\n")
+    rc = home / "rc"
+    rc.write_text("TONARI_SYNTAX_HIGHLIGHT=0; stty -ixon\n")
+    with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT, with_pid=True) as (pid, fd):
+        yield ("ready", *memory(pid), 0.)
+        for i in range(1, 13):
+            os.write(fd, b"\x12NEEDLE")
+            read_until(fd, b"NEEDLE': : NEEDLE-NEWEST")
+            os.write(fd, b"\x12")
+            read_until(fd, b"NEEDLE': : NEEDLE-OLDEST")
+            start = time.perf_counter_ns()
+            os.write(fd, b"\x13")
+            read_until(fd, b"(i-search) `NEEDLE': : NEEDLE-OLDEST")
+            os.write(fd, b"\x13")
+            read_until(fd, b"NEEDLE': : NEEDLE-NEWEST")
+            elapsed = (time.perf_counter_ns() - start) / 1e6
+            yield (f"selected-{i}", *memory(pid), elapsed)
+            os.write(fd, b"\x07")
+            read_until(fd, PROMPT)
+            yield (f"released-{i}", *memory(pid), 0.)
+
+
 def builtin_probes(shells, root, runs, names, writer):
     catalog = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/compat/cases.py"))["BUILTINS"]
     env = dict(HOME=str(root), PATH="/usr/bin:/bin", LC_ALL="C", HISTFILE="/dev/null")
@@ -281,6 +317,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--probes", action="store_true", help="compare existing named builtin probes in fresh shells")
     mode.add_argument("--caches", action="store_true", help="measure associative keys and stored functions")
+    mode.add_argument("--journal-turns", action="store_true", help="repeat Ctrl-R/Ctrl-S on a 28 MB Tonari journal")
     mode.add_argument("--growth", action="store_true", help="measure eight allocate/use/release cycles in the same shell")
     mode.add_argument("--pty", action="store_true", help="measure the editor with empty and imported history")
     parser.add_argument("--only", action="append", default=[])
@@ -305,7 +342,9 @@ def main():
                 parser.error(f"unknown builtin probes: {sorted(missing)}")
             builtin_probes(shells, root, args.runs, args.only or names, writer)
             return
-        if args.pty:
+        if args.journal_turns:
+            cases = {"journal-direction": None}
+        elif args.pty:
             cases = {"empty-editor": 0, "saved-editor": 50000}
         elif args.caches:
             cases = cache_workloads(root)
@@ -324,7 +363,12 @@ def main():
             for i in range(args.runs):
                 index = i % len(shells)
                 for shell in shells[index:] + shells[:index]:
-                    if args.pty:
+                    if args.journal_turns:
+                        with tempfile.TemporaryDirectory(dir=root) as home:
+                            samples = list(journal_turns(shell, Path(home)))
+                            journal_phases = [row[0] for row in samples]
+                            rows = [row[1:] for row in samples]
+                    elif args.pty:
                         with tempfile.TemporaryDirectory(dir=root) as home:
                             rows = interactive(shell, Path(home), cases[name])
                     else:
@@ -333,7 +377,9 @@ def main():
             for shell, runs in results.items():
                 phases = ("ready", "search", "tab") if name == "saved-editor" else (
                     ("ready", "tab") if args.pty else ("ready", "first", "repeat"))
-                if args.growth:
+                if args.journal_turns:
+                    phases = journal_phases
+                elif args.growth:
                     phases = ("ready", *(f"cycle-{i}" for i in range(1, 9)))
                 for phase, measurements in zip(phases, zip(*runs)):
                     cols = list(zip(*measurements))

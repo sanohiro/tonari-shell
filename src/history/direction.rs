@@ -136,48 +136,81 @@ fn record_range(mut file: &fs::File, pos: u64, limit: u64) -> std::io::Result<Ra
 }
 
 fn scan_forward(
-    mut file: &fs::File,
+    file: &fs::File,
     range: Range<u64>,
     needle: &str,
     mut skip: usize,
     waiting: &dyn Fn() -> bool,
 ) -> Result<Option<(String, Range<u64>)>, ()> {
-    file.seek(SeekFrom::Start(range.start)).map_err(|_| ())?;
-    let mut reader = BufReader::new(file.take(range.end - range.start));
-    let mut pos = range.start;
-    let mut row = Vec::new();
-    let mut text = String::new();
     let encoded = encoded_fragment(needle);
     let finder = memchr::memmem::Finder::new(encoded.as_bytes());
-    let mut check_at = pos;
-    while pos < range.end {
-        if pos >= check_at {
-            if waiting() {
-                return Err(());
+    let mut block = Vec::new();
+    let mut start = range.start;
+    let mut width = SEARCH_BLOCK as u64;
+    while start < range.end {
+        if waiting() {
+            return Err(());
+        }
+        let size = width.min(range.end - start) as usize;
+        block.resize(size, 0);
+        file.read_exact_at(&mut block, start).map_err(|_| ())?;
+        let Some(last) = memchr::memrchr(b'\n', &block) else {
+            if size as u64 == range.end - start {
+                break;
             }
-            check_at = pos.saturating_add(16 * 1024);
-        }
-        row.clear();
-        let size = reader.read_until(b'\n', &mut row).map_err(|_| ())?;
-        if size == 0 {
-            break;
-        }
-        let start = pos;
-        pos += size as u64;
-        text.clear();
-        if finder.find(&row).is_some()
-            && let Some(command) = row
-                .strip_suffix(b"\n")
-                .and_then(|r| std::str::from_utf8(r).ok())
+            width = width.saturating_mul(2);
+            continue;
+        };
+        let complete = &block[..=last];
+        let mut pos = 0;
+        while pos < complete.len() {
+            let Some(hit) = finder.find(&complete[pos..]) else {
+                break;
+            };
+            let hit = pos + hit;
+            let row = memchr::memrchr(b'\n', &complete[pos..hit]).map_or(pos, |n| pos + n + 1);
+            let end = hit + memchr::memchr(b'\n', &complete[hit..]).unwrap();
+            if let Some(command) = std::str::from_utf8(&complete[row..end])
+                .ok()
                 .and_then(command_field)
-            && decode_into(command, &mut text)
-            && text.contains(needle)
-        {
-            if skip == 0 {
-                return Ok(Some((text, start..pos)));
+                .and_then(decode)
+                && command.contains(needle)
+            {
+                if skip == 0 {
+                    return Ok(Some((command, start + row as u64..start + end as u64 + 1)));
+                }
+                skip -= 1;
             }
-            skip -= 1;
+            pos = end + 1;
         }
+        start += complete.len() as u64;
+        width = SEARCH_BLOCK as u64;
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forward_blocks_match_each_command_once_across_boundaries() {
+        let mut file =
+            crate::temp::anonymous(std::path::Path::new("/tmp/tonari-search-test-XXXXXX")).unwrap();
+        writeln!(file, "1\t4\t0\t/needle\t: metadata only").unwrap();
+        let wide = "x".repeat(SEARCH_BLOCK + 19);
+        writeln!(file, "1\t4\t0\t/\t{wide} needle needle").unwrap();
+        let start = file.stream_position().unwrap();
+        writeln!(file, "1\t4\t0\t/\tlast needle").unwrap();
+        let end = file.stream_position().unwrap();
+        assert_eq!(
+            scan_forward(&file, 0..end, "needle", 1, &|| false).unwrap(),
+            Some(("last needle".into(), start..end))
+        );
+        assert_eq!(
+            scan_forward(&file, start..end, "absent", 0, &|| false).unwrap(),
+            None
+        );
+        assert!(scan_forward(&file, 0..end, "needle", 0, &|| true).is_err());
+    }
 }
