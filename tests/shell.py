@@ -4075,7 +4075,7 @@ printf '<%s>' "${r[@]}"
     def test_packed_arithmetic_write_refreshes_globignore(self):
         (self.cwd / "10").touch()
         (self.cwd / "11").touch()
-        source = "mapfile -t GLOBIGNORE <<< 10; printf '[%s]' *; ((GLOBIGNORE[0]++)); printf '<%s>' *"
+        source = "mapfile -t GLOBIGNORE <<< 10; printf '[%s]' 1*; ((GLOBIGNORE[0]++)); printf '<%s>' 1*"
         p = self.command(TONARI, source)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"[11]<10>", b""))
 
@@ -4494,6 +4494,34 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
             run = self.command(shell, "shopt -s expand_aliases\nalias skip=''\n" + '. "$1"', "sh", path)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"CHANGED\n", b""))
 
+    def test_large_sourced_function_preserves_read_boundaries(self):
+        path = self.cwd / "definitions"
+        source = ("large() {\n: <<'END'\n}\nEND\n" + "# padded\n" * 16000
+                  + 'echo "$LINENO:$1"\n}\nlarge inside\n'
+                  + 'echo "$LINENO:outside"\n'
+                  + """printf '%s\\n' 'echo appended' >>"$1"\n""")
+        for shell in self.shells_for():
+            path.write_text(source)
+            p = self.command(shell, '. "$1"', "sh", path)
+            # Tonari follows a growing large named source, like its normal file reader.
+            appended = b"appended\n" if shell == TONARI else b""
+            self.assertEqual((p.returncode, p.stdout, p.stderr),
+                             (0, b"16005:inside\n16008:outside\n" + appended, b""))
+
+    def test_large_function_keeps_later_script_writes_visible(self):
+        path = self.cwd / "commands"
+        prefix = ('f(){\n#' + 'x' * 35000 + '\na="' + 'x' * 40000 + '\n'
+                  + 'x' * 84000 + '"\n}\n'
+                  + '''"$1" -c 'import os,sys; os.pwrite(os.open(sys.argv[1],os.O_WRONLY),b"echo NEW\\n",220000)' "$0"\n''')
+        for shell in self.shells_for():
+            for growing in (False, True):
+                head = ('cat "$0.tail" >> "$0"\n' if growing else '') + prefix
+                footer = '#' + 'x' * (220000 - len(head) - 2) + '\necho OLD\n#' + 'x' * 86000
+                path.write_text(head if growing else head + footer)
+                path.with_suffix(".tail").write_text(footer)
+                p = subprocess.run([shell, path, sys.executable], env=self.env, capture_output=True)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"NEW\n", b""))
+
     def test_large_group_reads_footer_with_current_options(self):
         path = self.cwd / "commands"
         for pad in (34 * 1024, 132 * 1024):
@@ -4528,6 +4556,19 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
         for shell in self.shells_for():
             run = self.command(shell, 'exec 9<"$1"; . /dev/fd/9', "sh", path)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"<>\n", b""))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin /dev/fd shares the file offset")
+    def test_rewound_sourced_fd_before_large_function(self):
+        path = self.cwd / "commands"
+        (self.cwd / "shared").symlink_to("/dev/fd/9")
+        path.write_text('if [[ -z $once ]]; then once=1; "$2" -c '
+                        "'import os; os.lseek(9, 0, 0)'; fi\n"
+                        + 'f(){\n:\n#' + 'p' * 164000 + '\n}\nf\n')
+        for shell in self.shells_for():
+            p = self.command(shell, 'exec 9<"$1"; . ./shared', "sh", path, sys.executable)
+            # The rewind makes an incomplete definition in Tonari's streaming reader.
+            self.assertEqual(p.returncode, 2 if shell == TONARI else 0)
+            self.assertEqual(p.stdout, b"")
 
     @unittest.skipUnless(sys.platform == "darwin", "Darwin /dev/fd shares the file offset")
     def test_sourced_group_does_not_replay_after_shared_fd_rewind(self):
@@ -9975,7 +10016,8 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, PROMPT + b"g or@")
 
     def test_completion_loader_retry_can_follow_an_alias(self):
-        for shell in self.shells_for(5):
+        # GNU 5.2.15 rings the bell on this alias after the default loader returns 124.
+        for shell in ((TONARI,) if self.bash_before_53() else (BASH, TONARI)):
             with self.subTest(shell=shell):
                 fd = self.terminal_session(editing=True, shell=shell)
                 os.write(fd, b"shopt -s progcomp_alias; alias g=real; "
@@ -9983,7 +10025,8 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                          b"load(){ COMPREPLY=(fooBAD); return 124; }; "
                          b"cb(){ COMPREPLY=(foobar); }; complete -D -F load; "
                          b"complete -F cb real; echo rea''dy\r")
-                self.read_until(fd, b"ready\r\n")
+                ready = self.read_until(fd, b"ready\r\n")
+                self.read_until(fd, PROMPT, initial=ready.split(b"ready\r\n", 1)[1])
                 os.write(fd, b"g fo\t")
                 self.read_until(fd, b"bar ")
                 os.write(fd, b"@\r")

@@ -117,6 +117,85 @@ pub(super) fn shared_compound(
     Some((program, lines))
 }
 
+// Generated completion functions can span several read buffers. Probe one
+// larger window only after the regular parser has exhausted the current one.
+pub(super) fn file_function(
+    reader: &mut std::io::BufReader<crate::execute::fd::PrivateFile>,
+    first: &str,
+    session: &Session,
+    line: usize,
+    file_len: u64,
+) -> std::io::Result<Option<(Vec<parser::Statement>, usize)>> {
+    use std::io::{BufRead, Seek, SeekFrom};
+
+    if !parser::opens_function(first) || reader.buffer().len() < 64 * 1024 {
+        return Ok(None);
+    }
+    let offset = reader.stream_position()?;
+    let buffered = reader.buffer().len();
+    let remaining = file_len.saturating_sub(offset);
+    if remaining <= buffered as u64 || remaining > 512 * 1024 {
+        return Ok(None);
+    }
+    let window = remaining as usize;
+    // Earlier commands can append to the same file after its initial stat.
+    let mut bytes = Vec::with_capacity(window + 1);
+    bytes.extend_from_slice(reader.buffer());
+    bytes.resize(window + 1, 0);
+    let Ok(n) = reader
+        .get_ref()
+        .read_at(&mut bytes[buffered..], offset + buffered as u64)
+    else {
+        return Ok(None);
+    };
+    if n != window - buffered {
+        return Ok(None);
+    }
+    bytes.truncate(window);
+    let warnings = parser::ReadWarnings::begin();
+    let Ok((program, consumed, lines)) =
+        buffered_compound(first, &bytes, false, session.reads_aliases(), |end| {
+            parse_buffered(first, &bytes[..end], session, line)
+        })
+    else {
+        return Ok(None);
+    };
+    // A footer can overwrite its own later commands. Only commit this probe if
+    // the ordinary reader would have buffered the whole footer in every case.
+    // Besides normal block boundaries, run() may refill at a physical line end
+    // where the accumulated input crossed a power of two.
+    let reaches_eof = |start: usize| {
+        start >= consumed
+            || start + (consumed - start).div_ceil(reader.capacity()) * reader.capacity() >= window
+    };
+    if consumed <= buffered || !reaches_eof(buffered) {
+        return Ok(None);
+    }
+    for power in 10..=(first.len() + consumed).ilog2() {
+        if let Some(at) = (1usize << power).checked_sub(first.len() + 1)
+            && let Some(n) = memchr::memchr(b'\n', &bytes[at..consumed])
+            && !reaches_eof(at + n + 1)
+        {
+            return Ok(None);
+        }
+    }
+    // Consume the same physical blocks as normal input. This preserves the
+    // unread footer and the offset seen by a duplicate of the sourced fd.
+    let mut pending = &bytes[..consumed];
+    while !pending.is_empty() {
+        let block = reader.fill_buf()?;
+        let count = block.len().min(pending.len());
+        if count == 0 || block[..count] != pending[..count] {
+            reader.seek(SeekFrom::Start(offset))?;
+            return Ok(None);
+        }
+        reader.consume(count);
+        pending = &pending[count..];
+    }
+    warnings.accept();
+    Ok(Some((program, lines)))
+}
+
 // Adjacent function declarations can share one source buffer. Only commit
 // a batch after the normal parser has verified every top-level statement.
 pub(super) fn function_run(
