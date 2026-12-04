@@ -53,6 +53,10 @@ python3 tools/bench_startup.py --runs 41 "$BEFORE" "$AFTER" --bash "$BASH5"
 python3 tools/bench_shell_memory.py --pty --runs 9 "$BEFORE" "$AFTER" "$BASH5"
 ```
 
+Final macOS validation passed 132 Rust unit tests, three allocator integration tests and strict Clippy. Of 744 shell-suite cases, six were platform skips and the other 738 passed on the second full run. The first run timed out on one pipeline/FIFO case. The same timeout was observed on the baseline in repetition. Both Linux architectures passed six focused shell cases and checks for output, warnings and status with NUL-containing command substitutions. [Pipeline observations](engineering-notes.md)
+
+macOS では Rust 単体試験 132 件、アロケータ結合試験 3 件、Clippy を通過。シェル試験 744 件のうち 6 件は環境条件でスキップし、同じバイナリでの全体再試験は 738 件が成功した。初回に停止したパイプと FIFO のケースは変更前でも再現した。Linux の両アーキテクチャでは対象を絞った 6 件と、NUL を含むコマンド置換の出力・警告・終了値を確認した。[反復回数と未解明の点](engineering-notes.md)
+
 <a id="qwen-function-memory"></a>
 
 ## 2026-12-04 · Qwen-assisted memory review / Qwen を使ったメモリ再調査
