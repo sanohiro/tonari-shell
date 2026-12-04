@@ -163,7 +163,14 @@ fn scan_forward(
         };
         let complete = &block[..=last];
         let mut pos = 0;
+        let mut next_check = window::PAGE;
         while pos < complete.len() {
+            if pos >= next_check {
+                if waiting() {
+                    return Err(());
+                }
+                next_check = pos.saturating_add(window::PAGE);
+            }
             let Some(hit) = finder.find(&complete[pos..]) else {
                 break;
             };
@@ -173,6 +180,7 @@ fn scan_forward(
             if let Some(command) = std::str::from_utf8(&complete[row..end])
                 .ok()
                 .and_then(command_field)
+                .filter(|word| finder.find(word.as_bytes()).is_some())
                 .and_then(decode)
                 && command.contains(needle)
             {
@@ -212,5 +220,18 @@ mod tests {
             None
         );
         assert!(scan_forward(&file, 0..end, "needle", 0, &|| true).is_err());
+        let start = file.stream_position().unwrap();
+        for _ in 0..2048 {
+            writeln!(file, "1\t4\t0\t/needle\tmetadata only").unwrap();
+        }
+        let end = file.stream_position().unwrap();
+        let calls = std::cell::Cell::new(0);
+        assert!(
+            scan_forward(&file, start..end, "needle", 0, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == 2
+            })
+            .is_err()
+        );
     }
 }
