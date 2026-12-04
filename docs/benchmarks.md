@@ -1,5 +1,67 @@
 # Startup and execution / 起動と実行性能
 
+<a id="login-suite-memory"></a>
+
+## 2026-12-04 · Long-lived login shells and the published suites / ログインシェルと全試験台帳
+
+Measured the runtime at `5850979` against `387e759` on an Apple M1, macOS 27.2.1, using GNU Bash 5.3.20. The two-cycle workload now covers 39 cases. Each process checks the result after allocating, releasing and reusing the state. Sampling the process from outside also catches retention while the shell is waiting for the next input. Linux arm64 measurements use a Debian VM with static musl Tonari. [All 39 cases, including macOS live allocations, RSS and footprint, and Linux PSS for Tonari and Bash](native-2026-12-04-memory/repeated-session-memory.tsv.gz)
+
+| State at the next input or barrier | Before, live B | After, live B | Bash, live B |
+|---|---:|---:|---:|
+| Replace a 512 KiB positional argument with two short literals | 551,680 | 27,408 | 141,312 |
+| Narrow a list of 16,384 variable names to one | 943,680 | 550,496 | 2,775,136 |
+| Complete a 512 KiB variable prefix with zero matches | 565,904 | 41,616 | 155,776 |
+| Restore the locale after an invalid 512 KiB collating locale | 552,880 | 28,608 | 316,528 |
+| Read a 256 KiB physical line ending in a short command, then wait on stdin | 303,344 | 24,848 | 970,832 |
+| Wait at the editor prompt after evaluating that line | 583,648 | 305,168 | 1,668,912 |
+
+The variable table itself remains live after narrowing. Querying just the one matching name directly used 550,560 B. A separate control with 512 names of more than 4,000 bytes each caught an intermediate version that copied 2,636,096 B on a miss. The final version added 2,432 B. With 2,000 repeated queries that exactly match a 65,537-byte variable, the immediate predecessor consumed 87–102 ms of shell CPU time and the accepted version consumed 30–34 ms. Rare nonmatching cases also exercise the bounded fallback and declared, invisible, exported, local and removed variables. Reusing one counted POSIX regex used 43,024 B. Trying 64, 128 and 256 different counted regexes used 713,104, 713,552 and 714,112 B respectively. The cache retains up to 64 compiled patterns, and their working size depends on the pattern.
+
+**ログイン状態。** 一時ホーム・実PTY・先頭がハイフンの `argv[0]` で起動し、プロファイル、`shopt login_shell`、PID、`BASH_VERSION`、ログアウト時のファイルを確認した。5万件の保存履歴とHomebrew bash-completion 2.18.0を読み込むと、実際の登録数は両者とも関数437個・補完定義165個。補完・履歴・カーソル編集・貼り付け・パイプ・waitを256巡した後の生存ヒープはTonari **11,532,144 B**、Bash **4,088,048 B**、FDは各4本だった。Bashの一部の試行はパイプ実行中に `child setpgid: Operation not permitted` の診断が加わり、出力照合で失格になった。表には256巡すべての出力とログアウトを確認できた試行を収録した。[ログイン状態の推移](native-2026-12-04-memory/login-memory.tsv.gz)
+
+We also launched the candidate as `-bash` with the executable exposed under the name `bash`. The harness required `$0` to report `-bash` and `BASH_VERSION` to identify Tonari. This installation shape completed 1,024 mixed cycles with the installed completion definitions and ran the private logout file. The separate wait-only run measured exactly 74,768 live bytes and four FDs at all three checkpoints from 4,096 through 16,384. A negative control expecting GNU Bash rejected that same executable.
+
+With a mature journal, waiting for children that exit with status 7 left **74,768 B, 5,904 KiB physical footprint and 4 FDs** at each of 4,096, 8,192 and 16,384 waits. The running shell can retrieve a recent PID's exit status again. Its status history is bounded at 4,096. With shell history disabled the corresponding 4,096 and 8,192 readings were 61,520 B and four FDs. A new disk journal also has a growing in-memory window during warmup. These histories have different lifetimes. A native Linux arm64 control sent `printf value > >(cat >out); wait; cat out` 16,384 times in one shell. Each iteration returned `value`. Tonari had 2,372 KiB PSS and four FDs from the second sample through the last. The Debian Bash 5.2.37 control ended at 2,526 KiB and three FDs.
+
+In a separate login PTY with `HISTSIZE=0` and `HISTFILE=/dev/null`, we sourced the same completion file, counted the 437 functions and 165 specs, cleared them with `complete -r` and `unset -f`, confirmed both counts were zero, and repeated 2,048 times. From cycle 2 through the end, every Tonari sample gave 11,482,032 B when loaded and 376,512 B after clearing; Bash gave 4,029,136 B and 720,064 B. File descriptors stayed at four. Darwin's allocator kept pages resident after the objects were released. At the last cleared sample Tonari's RSS was 24,544 KiB with an 11,248 KiB physical footprint. `vmmap -summary` showed 603 allocations totaling 364 KiB in the default malloc zone at both 64 and 2,048 cycles. The latter still had 20.7 MiB resident in that zone. This is a measurable steady-state cost on this Mac. [All sampled load and release cycles](native-2026-12-04-memory/completion-reload-memory.tsv.gz)
+
+**試験範囲。** 公開済み台帳の各行に元の判定と計測結果を対応付けた。プロセスが終了する試験は終了時の高水位、PTY試験は動作直後の生存プロセスを観測する。前者だけでは長時間使用時のリークを判定できない。空欄は未観測を表す。
+
+| Original suite / workload | Inventory | Rows with Tonari measurement | Method and case results |
+|---|---:|---:|---|
+| Yash POSIX | 11,079 | 11,065 | Existing controller's per-case wait4, 14 skips. [Case ledger](native-2026-12-04-memory/upstream-memory.tsv.gz) |
+| Oils | 2,770 | 2,770 | Original code and grader, per-case wait4. [Case ledger](native-2026-12-04-memory/upstream-memory.tsv.gz) |
+| bensch builtins / PTY | 875 / 1,014 | 875 / 1,011 | wait4 / RSS of the live terminal shell. [Case ledger](native-2026-12-04-memory/upstream-memory.tsv.gz) |
+| Bash manual and interface index | 1,438 | 1,123 | 1,066 paired process witnesses, 58 PTY rows, other rows include indices and unavailable interfaces. [Original and repeated observations](native-2026-12-04-memory/feature-memory.tsv.gz) |
+| GNU regression groups | 85 plus one separately catalogued probe | 65 with native arm64 shell-image samples | Sampled the tested executable's inode. Short-lived processes can escape polling. The amd64 translation layer identifies its own executable in procfs. Its shell-image samples were empty. Linux wait4 includes inherited launcher RSS. [Both architectures and separate driver-tree readings](native-2026-12-04-memory/gnu-memory.tsv.gz) |
+| Local shell tests | 747 | 741 | 741 passed, six platform skips. Peak of children reaped by the test, including helpers and reference shells. [Per test](native-2026-12-04-memory/local-test-memory.tsv.gz) |
+| Exit codes | 342 | 342 | Checked process status, stdout and presence of stderr with file, stdin and command-line delivery. [Per invocation](native-2026-12-04-memory/exit-memory.tsv.gz) |
+| ShellSpec and external workloads | 147 | 146 | Native macOS lacks the literal `/bin/true` in one original. The separately listed `/usr/bin/true` run completed. [Per workload](native-2026-12-04-memory/external-workload-memory.tsv.gz) |
+
+The Linux manual replay sent each eligible script eight times to the same shell. Of 916 executable witnesses in the final inventory, Tonari reproduced its fresh status and output across all eight in 771 cases. In 128 the sourced or repeated context changed the observation, 15 exited or changed stdout, and two did not return to the sampling point. All 771 had the same FD count at observations 1 and 8. In five cases the fresh Linux Bash and Tonari observations themselves differed (two locale and three signal names). The remaining 522 inventory rows had no reusable command-line witness. The ledger keeps fresh cross-shell agreement, agreement with the macOS inventory and within-shell stability individually. An earlier replay from a different inventory included two extra coprocess rows.
+
+Upstream verdicts include existing differences. Across the first and last sweeps all 11,079 Yash, 2,770 Oils and 1,014 bensch PTY verdicts for Tonari were unchanged. The bensch fortsh extension `defun say echo; say hello world` changed from FAIL to TIMEOUT in both shells. Its second command invokes the host's `say`. With a private executable recording its two arguments, both builds and Bash reported the missing `defun` and invoked that executable. The 85 GNU amd64 driver verdicts were unchanged (26 golden matches, 48 differences, 11 inconclusive controls). Two POSIX job-notice witnesses were sensitive to stop timing in Bash. A fast coprocess can also exit before the parent reads its shell-owned descriptors, affecting two index rows. Duplicating the read FD before sending input gave the expected bytes both before and after an explicit wait, 48 times in each shell. Under load three local command-correction checks missed their interactive deadline. The subsequent full run passed, as did eight focused rounds. Rust passed 136 primary and three additional tests. Clippy and formatting passed.
+
+**速度と配布サイズ。** 同じM1で新旧とBashを交互に17回計測した。短い位置引数の置換12,000回は5.617 → 5.619 ms、変数補完1,000回は6.618 → 5.956 ms、ロケール比較12,000回は4.896 → 4.556 ms、外部起動の試験は40.508 → 40.328 ms。新規PTYの初回プロンプトは19回の中央値で2.948 → 2.747 ms、8 MiBの履歴では3.707 → 3.741 ms。1万件の履歴でTabまでの合計は0.139 → 0.144 ms、ヒント描画は0.164 → 0.158 msだった。[スクリプト時間の中央値・最小・最大](native-2026-12-04-memory/session-throughput.tsv.gz)
+
+| Executable | Whole file before → after (bytes) | Machine code before → after (bytes) |
+|---|---:|---:|
+| macOS arm64 | 2,098,688 → 2,098,688 | 1,895,848 → 1,898,588 |
+| Linux amd64 static PIE | 2,582,264 → 2,584,120 | 2,348,482 → 2,350,334 |
+| Linux arm64 static PIE | 2,715,952 → 2,720,128 | 2,492,304 → 2,496,480 |
+
+The macOS distribution build reused the immediately preceding native PGO profile. LLVM reported a changed hash for `append_visible` with up to zero counts discarded. Its SHA-256 was `d1081581088f980ee9e2212963acdfaa684f3e603e734e8ffdd7ffe8c2b8e6f7`. Strict code signing passed and `otool -L` showed only libSystem. Mac remains 98,688 B above its maintenance guideline. The bounded name lookup and ownership fixes increased code size. Both Linux cross-builds passed static PIE and dependency checks. Linux amd64 reused an existing native profile and was available here only under translation.
+
+```sh
+python3 tools/bench_login_memory.py "$FINAL" --name tonari --argv0=-bash --prefill --cycles 256 --bash-completion "$CORE"
+python3 tools/bench_login_memory.py "$FINAL" --name tonari --prefill --operation wait --cycles 16384
+python3 tools/bench_session_release.py "$FINAL" "$BASH5" --repeats 2
+python3 tools/bench_session_release.py "$BASE" "$FINAL" "$BASH5" --timings 17 --case visible-hot
+python3 tools/bench_history.py "$BASE" "$FINAL" --entries 10000 --runs 17
+```
+
+Add `--memory` to the existing Yash (with `--prepare` on a fresh checkout), spec-pairs, bensch PTY, manual audit and GNU driver commands. Run `python3 tests/compat/reuse_memory.py INVENTORY BASH TONARI --cycles 8` in a disposable non-root Linux container. `tools/bench_unittest_memory.py FINAL results.tsv` runs the local shell suite with child-resource accounting. The independent runtime review closed at `5850979` and the measurement-harness review closed at `c273a88`, including the name-only login case.
+
 <a id="session-release-audit"></a>
 
 ## 2026-12-04 · Memory after an operation ends / 操作終了後のメモリ再監査
