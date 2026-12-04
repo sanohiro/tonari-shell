@@ -1,4 +1,6 @@
 """Inventory and differentially probe an installed GNU Bash and Tonari. See docs/compatibility.md."""
+from __future__ import annotations
+
 import argparse
 from dataclasses import dataclass
 import json
@@ -17,7 +19,7 @@ import sys
 import tempfile
 
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from bench_io import stop_group
+from bench_io import MeasuredProcess, stop_group
 
 from cases import (PRINTF, ARITHMETIC, BUILTINS, CONDITIONS, INVOCATION, KEYWORDS, LANGUAGE,
                    PARAMETERS, REDIRS, SETOPT, SHOPT, VARIABLES)
@@ -30,6 +32,7 @@ class Outcome:
     err: bytes
     timeout: bool = False
     ns: int = 0
+    peak_kib: int | None = None
 
     def digest(self):
         value = [self.code, self.out.hex(), self.err.hex(), self.timeout]
@@ -41,11 +44,12 @@ class Outcome:
 
 
 class Audit:
-    def __init__(self, bash, tonari, root, *, absolute_argv0=False):
+    def __init__(self, bash, tonari, root, *, absolute_argv0=False, memory=False):
         self.shells = (bash, tonari)
         self.absolute_argv0 = absolute_argv0
         self.root = root
         self.rows = {}
+        self.memory = memory
 
     def call(self, index, args, stdin="", fixture=False, timing=None, before_ready=""):
         cwd = self.root / "work"
@@ -69,7 +73,8 @@ class Audit:
             args = [*args[:-1], prefix + "printf '__READY__\\n'; IFS= read -r _tonari_gate\n" + args[-1]]
             stdin = "\n" + stdin
         started = time.perf_counter_ns()
-        proc = subprocess.Popen([str(path) if self.absolute_argv0 else "bash", *args], executable=path, cwd=cwd, env=env,
+        launch = MeasuredProcess if self.memory else subprocess.Popen
+        proc = launch([str(path) if self.absolute_argv0 else "bash", *args], executable=path, cwd=cwd, env=env,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 start_new_session=True)
         timeout = False
@@ -108,13 +113,15 @@ class Audit:
 
         def normalize(data):
             return data.replace(os.fsencode(cwd), b"$WORK").replace(os.fsencode(path), b"$SHELL")
-        return Outcome(proc.returncode, normalize(out), normalize(err), timeout, elapsed)
+        return Outcome(proc.returncode, normalize(out), normalize(err), timeout, elapsed, getattr(proc, "peak_kib", None))
 
     def script(self, index, source, fixture=False):
         return self.call(index, ["--noprofile", "--norc", "-c", source], fixture=fixture)
 
     def add(self, group, name, status, witness="", outcomes=None):
         row = dict(status=status, witness=witness)
+        if self.memory and outcomes and len(outcomes) == 2:
+            row["peak_kib"] = [o.peak_kib for o in outcomes]
         if outcomes is not None and status not in ("match", "interface only"):
             row["observed"] = [o.brief() for o in outcomes]
         self.rows.setdefault(group, {})[name] = row
@@ -301,9 +308,10 @@ def main():
     for arg in ("bash", "tonari", "source"):
         cli.add_argument("--" + arg, type=Path, required=True)
     cli.add_argument("--upstream", type=Path)
+    cli.add_argument("--memory", action="store_true", help="record native peak RSS alongside paired process witnesses")
     args = cli.parse_args()
     with tempfile.TemporaryDirectory() as work:
-        a = Audit(args.bash.resolve(), args.tonari.resolve(), Path(work))
+        a = Audit(args.bash.resolve(), args.tonari.resolve(), Path(work), memory=args.memory)
         editing_cases = (
             ("repeat last argument", "test_last_arg_repeats_and_preserves_quoting"),
             ("undo line edits", "test_undo_paste_delete_and_last_arg_against_bash"),

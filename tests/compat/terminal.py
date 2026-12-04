@@ -22,7 +22,16 @@ def stop(proc, master):
     proc.wait()
 
 
-def prompt(shell, cwd, text):
+def live_rss(proc, samples):
+    if samples is not None:
+        from bench_shell_memory import memory
+        try:
+            samples.append(memory(proc.pid)[0])
+        except (OSError, StopIteration):
+            samples.append(None)
+
+
+def prompt(shell, cwd, text, samples=None):
     master, slave = pty.openpty()
     tty_name = os.fsencode(os.path.basename(os.ttyname(slave)))
     def attach():
@@ -47,7 +56,10 @@ def prompt(shell, cwd, text):
         value = data.split(b"PROMPTBEGIN", 1)[1].split(b"PROMPTEND", 1)[0]
         return b"<tty>" if text == r"\l" and value == tty_name else value
     finally:
-        stop(p, master)
+        try:
+            live_rss(p, samples)
+        finally:
+            stop(p, master)
 
 
 def audit_prompts(a):
@@ -63,7 +75,8 @@ def audit_prompts(a):
     }
     for code, shape in values.items():
         source = "\\" + code
-        ref, candidate = [prompt(sh, root, source) for sh in a.shells]
+        rss = [] if a.memory else None
+        ref, candidate = [prompt(sh, root, source, rss) for sh in a.shells]
         if ref is None or shape and not re.fullmatch(shape, ref, re.I):
             status = "control inconclusive"
         elif candidate is None:
@@ -73,6 +86,8 @@ def audit_prompts(a):
         else:
             status = "different"
         a.add("Prompt escape", source, status, "interactive PS1 " + source)
+        if rss is not None:
+            a.rows["Prompt escape"][source]["rss_kib"] = rss
         if status == "match":
             a.rows["Prompt escape"][source]["workload"] = dict(prompt=source, shape=shape.decode() if shape else "", expected=ref.hex())
         if status != "match":
@@ -129,7 +144,7 @@ def dialogue_field(value, group, index, item):
     return b"\0".join(fields[index:]) if item == "COMP_WORDS" else fields[index]
 
 
-def dialogue(shell, root, name):
+def dialogue(shell, root, name, samples=None):
     observed = root / "capture"
     observed.unlink(missing_ok=True)
     edits = name in ("completion", "FIGNORE", "EMACS", "INSIDE_EMACS", "read -e", "read -E", "read -i", "READLINE")
@@ -234,4 +249,7 @@ def dialogue(shell, root, name):
                     break
         return b"no capture"
     finally:
-        t.close()
+        try:
+            live_rss(t.proc, samples)
+        finally:
+            t.close()

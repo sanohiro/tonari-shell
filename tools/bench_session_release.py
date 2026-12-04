@@ -21,12 +21,38 @@ def cases(root):
     (root / "event").write_text("echo" + " x" * 32768 + "\n")
     (root / "large").write_text("x" * 524288 + "\n")
     (root / "patterns").write_text(":".join(f"zzprefix{i}" for i in range(4000)) + "\n")
+    (root / "library").write_text('library_check(){ case "$1" in one) answer=ok;; *) return 3;; esac; }\n')
     args = 'mapfile -t rows <args && set -- "${rows[@]}" && unset rows'
     event = 'IFS= read -r row <event && history -s "$row" && unset row'
     select_word = """history -p '!!:$' >out && read -r x <out && [[ $x == x ]]"""
     fired = 'body=$(<action) && trap "$body" USR1 && unset body seen && kill -USR1 $$ && [[ $seen == yes ]]'
     ignore = 'type -P sh >out && read -r path <out && [[ $path == */sh ]]'
     return {
+        "literal-arity": ('IFS= read -r big <large; for i in 1 2 3; do set -- "$big"; set -- x y; done',
+                          'unset big; [[ $#/$1/$2 == 2/x/y ]]'),
+        "visible-narrow": ('for ((i=0;i<4096;i++)); do printf -v "surface$i" x; done; compgen -v surface >out',
+                           'compgen -v surface4095 >out && [[ $(<out) == surface4095 ]]'),
+        "visible-miss": ('for ((i=0;i<40;i++)); do printf -v "surface$i" x; done',
+                         'compgen -v "$(<large)" >out; [[ $? == 1 && ! -s out ]]'),
+        "locale-restore": ('unset LC_ALL; { LC_COLLATE="$(<large)"; [[ a < b ]]; } 2>/dev/null',
+                           'unset LC_COLLATE; [[ -z ${LC_COLLATE+x} ]]'),
+        "source-eval": ('. ./library && library_check one && eval \'case $answer in ok) :;; *) false;; esac\'',
+                        'unset -f library_check && unset answer && ! declare -F library_check'),
+        "heredoc-pipe": ('IFS= read -r big <large; n=$(/usr/bin/wc -c <<EOF\n$big\nEOF\n); (( n == 524289 ))',
+                         'unset n big; x=`printf ok | /bin/cat`; [[ $x == ok ]]'),
+        "array-scope": ('f(){ local -A table; local -a input; mapfile -t input <args; '
+                        'table[key]=${input[-1]}; unset "input[0]"; [[ ${#input[@]}/${table[key]} == 16383/word ]]; }; f',
+                        'unset -f f && [[ -z ${table+x}${input+x} ]]'),
+        "parameter-case": ('LC_ALL=en_US.UTF-8; v=あいあい; w=${v//あ/X}; case $w in XいXい) answer=${v:1:2};; *) false;; esac',
+                           '[[ $answer == いあ ]] && unset v w answer'),
+        "child-status": ('(exit 7) & p=$!; wait "$p"; [[ $? == 7 ]]',
+                         'unset p; set -o pipefail; false | true; [[ $?/${PIPESTATUS[*]} == "1/1 0" ]] && set +o pipefail'),
+        "dynamic-fd": ('exec {fd}>output && printf ok >&"$fd" && exec {fd}>&-',
+                       '[[ $(<output) == ok && ! -e /dev/fd/$fd ]]'),
+        "date-format": ('TZ=UTC0 printf -v stamp "%(%Y-%m-%d)T" 0 && [[ $stamp == 1970-01-01 ]]',
+                        'unset stamp; TZ=UTC0 printf -v stamp "%(%H:%M)T" 0 && [[ $stamp == 00:00 ]] && unset stamp'),
+        "return-action": ('seen=; f(){ trap "seen=done" RETURN; :; }; f && [[ $seen == done ]]',
+                          'trap - RETURN && unset -f f && unset seen'),
         "shift": (args, 'shift 16383 && [[ $#/$1 == 1/word ]]'),
         "shift-loop": (args, 'for v do shift 16383; break; done; [[ $#/$1 == 1/word ]]'),
         "shift-single": (args, 'while (( $# > 1 )); do shift; done; [[ $1 == word ]]'),
@@ -127,6 +153,12 @@ def sample(shell, root, name, steps, repeats, resident=False):
 
 def timings():
     return {
+        'literal-arity': 'for ((j=0;j<12000;j++)); do set -- a; set -- x y; done; [[ $#/$1/$2 == 2/x/y ]]',
+        'visible-hot': 'for ((i=0;i<1024;i++)); do printf -v "surface$i" x; done; for ((j=0;j<1000;j++)); do compgen -v surface999; done >/dev/null',
+        'locale-hot': 'for ((j=0;j<12000;j++)); do [[ a < b ]] || exit 3; done',
+        'long-locale': 'IFS= read -r LC_ALL <long-locale 2>/dev/null; for ((j=0;j<5000;j++)); do [[ a < b ]] || exit 3; done',
+        'long-prefix': 'for ((i=0;i<10000;i++)); do printf -v "v$i" x; done; IFS= read -r query <long-prefix; '
+                       'for ((j=0;j<500;j++)); do compgen -v "$query" >/dev/null && exit 3; done; :',
         'shift-small': 'for ((j=0;j<2000;j++)); do set -- a b c d; shift; [[ $1 == b ]] || exit 3; done',
         'arithmetic': 'a=(0 1); x=0; for ((i=0;i<40000;i++)); do (( x=i, a[1]=i )); done; [[ $x/${a[1]} == 39999/39999 ]]',
         'directories': 'for ((j=0;j<1000;j++)); do pushd -n . && popd -n; done >/dev/null',
@@ -153,6 +185,8 @@ def time_operations(shells, root, names, runs):
     env = dict(PATH="/usr/bin:/bin", HOME=str(root), HISTFILE="/dev/null", LC_ALL="C")
     wildcards = ":".join(f"/*/unused{i}" for i in range(500))
     (root / "wildcards").write_text(wildcards + "\n")
+    (root / "long-locale").write_text("z" * 4097 + "\n")
+    (root / "long-prefix").write_text("N" * 65537 + "\n")
     jobs = timings()
     print("case\tshell\tmedian_ms\tmin_ms\tmax_ms")
     for name in names or jobs:

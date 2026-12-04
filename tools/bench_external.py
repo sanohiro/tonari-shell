@@ -13,10 +13,13 @@ import sys
 import tempfile
 import time
 
+from bench_io import MeasuredProcess
 
-def run(argv, cwd, env, timeout):
+
+def run(argv, cwd, env, timeout, peaks=None):
     start = time.monotonic_ns()
-    with subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+    launch = MeasuredProcess if peaks is not None else subprocess.Popen
+    with launch(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as proc:
         try:
             out, err = proc.communicate(timeout=timeout)
@@ -24,13 +27,18 @@ def run(argv, cwd, env, timeout):
             os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
             raise
+        if peaks is not None:
+            peaks.append(proc.peak_kib)
         return (time.monotonic_ns() - start) / 1e6, proc.returncode, out, err
 
 
-def measure(label, commands, runs, check, internal_clock=False, *, samples, invalid=()):
+def measure(label, commands, runs, check, internal_clock=False, *, samples, peaks=None, invalid=()):
     # Preserve failures in the artifact while letting the other cases run.
     samples[label] = None
     times = [[] for _ in commands]
+    if peaks is not None:
+        peaks[label] = None
+    trial_peaks = [[] for _ in commands]
     for trial in range(runs + 1):
         outputs = []
         for offset in range(len(commands)):
@@ -38,7 +46,7 @@ def measure(label, commands, runs, check, internal_clock=False, *, samples, inva
             if index in invalid:
                 continue
             try:
-                ms, rc, out, err = run(*commands[index])
+                ms, rc, out, err = run(*commands[index], peaks=trial_peaks[index] if peaks is not None and trial else None)
             except subprocess.TimeoutExpired:
                 print(f"{label}\tTIMEOUT shell {index + 1}", flush=True)
                 return
@@ -61,6 +69,8 @@ def measure(label, commands, runs, check, internal_clock=False, *, samples, inva
             print(f"{label}\tOUTPUT DIFF: {outputs[0][-160:]!r} / {different[-160:]!r}", flush=True)
             return
     samples[label] = times
+    if peaks is not None:
+        peaks[label] = trial_peaks
     medians = [statistics.median(t) if t else None for t in times]
     a, b = medians[:2]
     extra = "".join(f"\t{v:.3f}" if v is not None else "\tINVALID" for v in medians[2:])
@@ -163,7 +173,7 @@ def unixwin(args, root, env):
             if len(valid) >= 3 and not valid[2]:
                 print(f"Previous output differs for {case.id}", file=sys.stderr)
                 invalid.append(2)
-        measure(case.id, commands, args.runs, verify, samples=args.samples, invalid=invalid)
+        measure(case.id, commands, args.runs, verify, samples=args.samples, peaks=args.peaks, invalid=invalid)
 
 
 def gnu_hello(args, root, env):
@@ -176,7 +186,7 @@ def gnu_hello(args, root, env):
         if args.case and label not in args.case:
             continue
         commands = [([sh, *flags], root, {**env, "CONFIG_SHELL": sh}, 60) for sh in args.shells]
-        measure(label, commands, args.runs, checked, samples=args.samples)
+        measure(label, commands, args.runs, checked, samples=args.samples, peaks=args.peaks)
     if args.case and "GNU Hello configure" not in args.case:
         return
     for trial in range(args.runs + 1):
@@ -188,7 +198,8 @@ def gnu_hello(args, root, env):
             with tempfile.TemporaryDirectory(dir=root) as directory:
                 build = Path(directory)
                 cmd = [shell, str(args.source / "configure"), "--disable-nls", "--cache-file=/dev/null"]
-                ms, rc, out, err = run(cmd, build, build_env, 180)
+                peak = args.peaks.setdefault("GNU Hello configure", [[] for _ in shells])[i] if args.peaks is not None and trial else None
+                ms, rc, out, err = run(cmd, build, build_env, 180, peaks=peak)
                 if rc:
                     raise RuntimeError(f"configure exited {rc}: {(out + err)[-1000:]!r}")
                 config = (build / "config.h").read_bytes()
@@ -228,7 +239,9 @@ def main():
     parser.add_argument("--previous", type=Path, help="previous Tonari build on the same host")
     parser.add_argument("--opt3", type=Path, help="same source built with opt-level=3")
     parser.add_argument("--raw", type=Path, help="write per-shell samples in command-line order")
+    parser.add_argument("--peak-results", type=Path, help="write per-trial wait4 peak RSS in KiB")
     args = parser.parse_args()
+    args.peaks = {} if args.peak_results else None
     args.case = set(args.case)
     args.samples = {}
     if args.opt3 and not args.previous:
@@ -254,7 +267,7 @@ def main():
                 if args.case and script.stem not in args.case:
                     continue
                 commands = [([sh, str(script), "1"], root, {**env, "SH": sh}, 90) for sh in args.shells]
-                measure(script.stem, commands, args.runs, checked, samples=args.samples)
+                measure(script.stem, commands, args.runs, checked, samples=args.samples, peaks=args.peaks)
         else:
             for line in args.source.read_text().splitlines():
                 if line.startswith("## "):
@@ -272,8 +285,10 @@ def main():
                         continue
                     code = "TIMEFORMAT='wall %3R'; " + line
                     commands = [([sh, "-c", code], root, env, 180) for sh in args.shells]
-                    measure(label, commands, args.runs, checked, internal_clock=True, samples=args.samples)
+                    measure(label, commands, args.runs, checked, internal_clock=True, samples=args.samples, peaks=args.peaks)
 
+    if args.peak_results:
+        args.peak_results.write_text(json.dumps(args.peaks) + "\n")
     if args.raw:
         args.raw.write_text(json.dumps(dict(shells=args.shells, milliseconds=args.samples)) + "\n")
     missing = args.case.difference(args.samples)

@@ -41,7 +41,8 @@ def audit_dialogues(a):
             a.add("Builtin option", key, "not in reference", a.rows["Builtin"]["read"]["synopsis"])
             continue
         with tempfile.TemporaryDirectory(dir=a.root) as temp:
-            pair = [dialogue(sh, Path(temp), key) for sh in a.shells]
+            rss = [] if a.memory else None
+            pair = [dialogue(sh, Path(temp), key, rss) for sh in a.shells]
         for idx, name in enumerate(names):
             left, right = (dialogue_field(value, key, idx, name) for value in pair)
             expected = {"read -p": b"asked", "read -s": b"secret", "read -e": b"Xtail",
@@ -57,6 +58,8 @@ def audit_dialogues(a):
             if group == "Variable" and name not in a.rows["Variable"]:
                 continue
             a.add(group, name, status, "PTY dialogue / " + key)
+            if rss is not None:
+                a.rows[group][name]["rss_kib"] = rss
             if status == "match": a.rows[group][name]["workload"] = dict(dialogue=key, expected=left.hex(), field=idx, item=name)
             if status != "match": a.rows[group][name]["samples"] = [repr(left),repr(right)]
 

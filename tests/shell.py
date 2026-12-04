@@ -10364,9 +10364,23 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         # visible neighbourhood even when there are thousands of hard breaks.
         text = "BEGIN " + ("日本🌱 xyz\n" * 3000) + "last Ω"
         packet = b"\x1b[200~" + text.encode() + b"\x1b[201~"
-        while packet:
-            packet = packet[os.write(fd, packet[:2048]):]
-        drawn = self.read_until(fd, "Ω".encode())
+        # A terminal emulator drains redraws while delivering a paste. If both
+        # ends fill their output queue, a write-only test driver deadlocks.
+        drawn = bytearray()
+        deadline = time.monotonic() + 10
+        os.set_blocking(fd, False)
+        try:
+            while packet:
+                remaining = deadline - time.monotonic()
+                self.assertGreater(remaining, 0, "paste delivery stalled")
+                readable, writable, _ = select.select([fd], [fd], [], remaining)
+                if readable:
+                    drawn.extend(os.read(fd, 65536))
+                if writable:
+                    packet = packet[os.write(fd, packet[:2048]):]
+        finally:
+            os.set_blocking(fd, True)
+        drawn = self.read_until(fd, "Ω".encode(), initial=bytes(drawn))
         self.assertLess(max(map(len, drawn.split(b"\x1b[J"))), 4096)
         os.write(fd, b"\x01")
         # Home finishes its redraw by positioning the caret after the ASCII
