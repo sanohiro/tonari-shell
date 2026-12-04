@@ -1,0 +1,16 @@
+case,shell,phase,rss_KiB,pss_KiB,footprint_KiB,peak_KiB,ms,p95_ms
+empty-editor,Tonari-7834bdd,ready,3120,,1168,1168,0.0,0.0
+empty-editor,Tonari-7834bdd,tab,3232,,1168,1168,0.123,0.204
+empty-editor,Tonari-82f1673,ready,3104,,1152,1152,0.0,0.0
+empty-editor,Tonari-82f1673,tab,3232,,1152,1152,0.119,0.184
+empty-editor,GNU-Bash-5.3.20,ready,8640,,2768,2768,0.0,0.0
+empty-editor,GNU-Bash-5.3.20,tab,8656,,2768,2768,0.08,0.09
+saved-editor,Tonari-7834bdd,ready,8544,,6608,6608,0.0,0.0
+saved-editor,Tonari-7834bdd,search,8608,,6608,6608,0.123,0.235
+saved-editor,Tonari-7834bdd,tab,8816,,6608,6608,0.091,0.121
+saved-editor,Tonari-82f1673,ready,8544,,6608,6608,0.0,0.0
+saved-editor,Tonari-82f1673,search,8608,,6608,6608,0.12,0.133
+saved-editor,Tonari-82f1673,tab,8784,,6608,6608,0.082,0.098
+saved-editor,GNU-Bash-5.3.20,ready,14672,,8816,8816,0.0,0.0
+saved-editor,GNU-Bash-5.3.20,search,14672,,8816,8816,0.226,0.342
+saved-editor,GNU-Bash-5.3.20,tab,14720,,8832,8832,0.075,0.094

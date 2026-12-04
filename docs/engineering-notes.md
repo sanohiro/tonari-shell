@@ -1,5 +1,23 @@
 # Engineering notes / 開発知見
 
+## 2026-12-04 · Memory retained by a running shell / 常用時に残るメモリ
+
+A second terminal can append indefinitely to the shared history journal. Bound the decoded suffix by the bytes added since the last refresh. When refreshing, find a complete row boundary even if the newest row alone is wider than the normal suffix. Keep the raw 4 MiB search window and the reverse scan of earlier disk blocks. A 256 KiB raw window reduced startup RSS but doubled first Ctrl-R latency for an old entry. A PTY with four appends, a fresh shell on the same journal, and a 16 KiB last row distinguishes retained history from allocator high-water marks. [Native measurements and commands](benchmarks.md#retained-shell-memory)
+
+別端末から履歴が増えても、入力候補としてデコードしたまま保持するのは末尾の一部で足りる。最後の1行が幅広い場合も境界を確かめ、過去の行は生バイトのキャッシュとファイルの逆走査で検索する。検索用先読みを 256 KiB にすると古い履歴の初回 Ctrl-R が遅くなったため、4 MiB を維持した。消去直後の RSS にはアロケータが保持したページも含まれる。別端末からの追記、同じファイルでの再起動、長い最終行を分けて測る。[実機計測](benchmarks.md#retained-shell-memory)
+
+Bulk completion registration can own one copy of the callback, words, prefix and suffix. Keep the options of each registered name separately and identify a newly installed definition when a loader returns 124. Ordinary scalar assignments are common in persisted function syntax trees, so only the array initializer needs a boxed payload. A child launch can share the same immutable, NUL-terminated export bytes for comparison and exec. Service names fit in one newline-delimited string with a maximum name length to reject impossible prefixes. Check a second lookup and the first lookup after mutation in addition to construction. [Completion behavior](compatibility.md#retained-history-completion) · [Measurements](benchmarks.md#retained-shell-memory)
+
+複数名で登録した補完は語リストや接頭辞を共有できる。名前別のオプションと、ローダーの再登録を判定するための同一性は個別に扱う。読み込んだ関数ではスカラー代入が多いため、配列初期化だけを別領域に置いた。子プロセスの環境は比較と起動に同じバイト列を使い、サービス名補完は名前を連続して格納する。最大長を超える入力、接頭辞の再検索、エクスポート値の変更・解除も試験する。[比較結果](benchmarks.md#retained-shell-memory)
+
+Packed `mapfile` rows support equal-width replacement and a variable-width last row without materializing the other strings. Test zero-byte rows, UTF-8 byte lengths, numeric updates with `set -a`, repeated tail concatenation, and shrink after a single very large row. Special variable writes must still refresh settings such as GLOBIGNORE and PATH. An equal-width write can copy the complete replacement bytes between two existing UTF-8 record boundaries, even when the number of characters changes. For repeated numeric writes, up to eight records totaling at most 128 content bytes are cheaper to update as individual strings. A length-changing interior edit uses the general representation. [Behavior witnesses](../tests/shell.py) · [Comparison](benchmarks.md#retained-shell-memory)
+
+`mapfile` の中央行はバイト長が同じならその場で更新でき、末尾行は後続の位置を直す必要がない。空行・日本語・末尾への連続追記・大きな行を縮める場合を分けて測る。高速な数値更新でも GLOBIGNORE や PATH の設定変更は反映する。文字数が変わってもバイト長が同じなら、行の UTF-8 境界間だけを置き換えられる。数値を繰り返し更新する小配列は、8行以下かつ合計128 B以下なら通常の連続配列に移す方が速かった。途中の行のバイト長が変わる場合は従来どおり一般の配列へ移す。[再現試験と計測](benchmarks.md#retained-shell-memory)
+
+Installed site files can dominate both RSS and source time. The first function in Homebrew's Zellij completion spans several 128 KiB read buffers. A wider speculative read on a named regular file lets the existing parser accept one complete unit. It must preserve the normal reader's observable footer and file position. Test a script that overwrites a later command, a footer appended after the initial stat, a rewound Darwin /dev/fd descriptor, an embedded here-document and the first returned completion. A giant function alone does not predict a slowdown. [Regressions](../tests/shell.py) · [Site and first-use measurements](benchmarks.md#retained-shell-memory)
+
+実際の bash-completion は同じ本体でも、追加で読み込むファイルで挙動が大きく違う。この Mac では Zellij の補完関数が通常のバッファをまたぎ、読み進めるたびに途中までの構文解析を繰り返していた。大きな関数は通常のパーサーで一度に確認できる場合だけ先読みする。共有 FD の巻き戻し、先読み先にあるコマンドの書き換え、起動後の追記、最初に返る候補も検証する。[実測結果](benchmarks.md#retained-shell-memory)
+
 ## 2026-12-04 · Hard release size limits / 配布サイズの絶対上限
 
 The release limit applies to the installed `libexec/tonari/bash` before compression. The v0.2.2 Linux amd64 executable occupies 2,752,888 bytes even though its Debian package occupies only 1,288,188 bytes. Check the staged file before archiving on every target. Run `python3 tests/compat/test_release_size.py` to verify that the exact limit passes and one extra byte fails. [Limits by target](../AGENTS.md#distribution-size--配布サイズ) · [v0.2.2 release measurements](https://github.com/sanohiro/tonari-shell/releases/tag/v0.2.2)

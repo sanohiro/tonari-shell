@@ -1,0 +1,10 @@
+case,shell,phase,rss_KiB,pss_KiB,footprint_KiB,peak_KiB,ms,p95_ms
+zellij-completion,Tonari-7834bdd,ready,23072,,20848,20848,0.0,0.0
+zellij-completion,Tonari-7834bdd,first,23072,,20848,20848,0.075,0.075
+zellij-completion,Tonari-7834bdd,repeat,23072,,20848,20848,0.035,0.053
+zellij-completion,Tonari-82f1673,ready,20672,,18480,18480,0.0,0.0
+zellij-completion,Tonari-82f1673,first,20672,,18480,18480,0.066,0.066
+zellij-completion,Tonari-82f1673,repeat,20672,,18480,18480,0.034,0.034
+zellij-completion,GNU-Bash-5.3.20,ready,14080,,8480,8480,0.0,0.0
+zellij-completion,GNU-Bash-5.3.20,first,14144,,8544,8544,2.073,2.099
+zellij-completion,GNU-Bash-5.3.20,repeat,14144,,8544,8544,2.006,2.032

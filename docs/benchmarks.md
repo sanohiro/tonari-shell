@@ -1,5 +1,101 @@
 # Startup and execution / 起動と実行性能
 
+<a id="retained-shell-memory"></a>
+
+## 2026-12-04 · Shell memory, cold and repeated operations / シェルの使用メモリと速度
+
+Compared runtime revisions `7834bdd` and `82f1673` against GNU Bash. Each script workload ran in a fresh shell, paused after setup, then ran twice in that shell. Execution order rotated across rounds and the driver verified each result. Time starts when the parent releases the shell and stops at its reply, before memory sampling. In the editor, time starts at the key and ends at the visible response. The driver accepts the result and verifies the executed command or argv. Builtin probes run the original repository inputs and compare stdout, stderr and status including binary output. Measurements cover the shell process itself. External child memory, OS filesystem cache, and a sum across all open terminals are outside these counters.
+
+macOS 27.2.1, physical Apple M1, 16 KiB pages, Homebrew GNU Bash 5.3.20 and bash-completion 2.18.0. Both Tonari executables used nightly-2026-11-20 and the native distribution build including PGO. The CSVs report RSS, current physical footprint and lifetime peak physical footprint from Darwin rusage_info_v4. The following table uses median **current physical footprint in KiB** after the first operation. The service database and collation are those of this host. Nine samples per shell.
+
+| Operation | Before KiB | After KiB | Bash KiB | Median ms, before / after / Bash |
+|---|---:|---:|---:|---:|
+| Idle control | 1,152 | 1,136 | 1,872 | 0.051 / 0.058 / 0.066 |
+| 50,000 dense elements | 3,504 | 3,488 | 4,336 | 30.351 / 24.250 / 127.270 |
+| 10,000 sparse elements | 2,096 | 2,096 | 2,432 | 8.875 / 10.201 / 25.915 |
+| 50,000 associative keys | 7,456 | 7,424 | 5,744 | 25.497 / 25.322 / 105.167 |
+| Enumerate 50,000 keys | 11,936 | 11,968 | 11,712 | 14.447 / 13.987 / 54.920 |
+| 10,000 scalar variables | 4,352 | 4,272 | 3,376 | 6.528 / 6.410 / 26.710 |
+| 50,000 mapfile rows | 2,688 | 2,704 | 4,224 | 1.214 / 1.208 / 4.295 |
+| Edit middle and final mapfile rows | 4,688 | 2,688 | 4,224 | 0.901 / 0.051 / 0.216 |
+| Load 2,000 functions | 4,304 | 3,488 | 3,008 | 2.357 / 2.291 / 3.608 |
+| Load the bash-completion core | 4,304 | 4,112 | 3,392 | 4.438 / 4.390 / 11.149 |
+| Import 50,000 history lines | 6,656 | 6,656 | 6,160 | 3.660 / 3.734 / 8.126 |
+| First lookup of ssh services | 2,336 | 2,016 | 3,360 | 1.746 / 1.566 / 6.201 |
+| 200 service lookups | 2,400 | 2,112 | 4,176 | 21.721 / 14.058 / 1092.718 |
+| Children with eight 64 KiB exports | 4,032 | 3,056 | 3,952 | 17.516 / 17.247 / 19.770 |
+
+The complete records include ready, first and repeat states, median and p95 time, 25 script workloads and 35 named builtin probes. For the two editor fixtures, eleven samples per shell include an empty session and a fresh session with 50,000 saved lines. Each shell imports the same plain file. The separate shared-journal test below covers Tonari's default cross-terminal history. [Script cases](native-2026-12-04-memory/common.csv) · [PTY cases](native-2026-12-04-memory/editor.csv) · [Builtin cases, seven samples per shell](native-2026-12-04-memory/probes.csv)
+
+| PTY checkpoint | Before KiB | After KiB | Bash KiB | Median ms, before / after / Bash |
+|---|---:|---:|---:|---:|
+| Empty prompt | 1,168 | 1,152 | 2,768 | — |
+| Empty session, Tab visible | 1,168 | 1,152 | 2,768 | 0.123 / 0.119 / 0.080 |
+| Imported history, Ctrl-R result | 6,608 | 6,608 | 8,816 | 0.123 / 0.120 / 0.226 |
+| Following Tab, verified argv on Enter | 6,608 | 6,608 | 8,832 | 0.091 / 0.082 / 0.075 |
+
+Debian 13.8 arm64, Docker Linux VM on the same physical M1, native AArch64 execution, GNU Bash 5.2.37. Tonari used the locked Cargo release profile cross-built for aarch64-unknown-linux-musl for both revisions. These binaries provide a Linux runtime comparison separate from native distribution CI. The first three columns below are median **PSS in KiB**, which apportions shared pages. Linux RSS and PSS come from smaps_rollup. Linux peak is the kernel's VmHWM, which uses different accounting and can read below smaps RSS for small processes. Compare within each OS. On the first-operation checkpoints Tonari used less memory than Bash in 19 of 25 macOS cases (physical footprint) and 5 of 24 Debian cases (PSS). All 35 separate builtin probes used less physical footprint on macOS. The installed Debian service file is also much smaller. Seven samples per shell. [All 24 Linux workloads](native-2026-12-04-memory/linux.csv)
+
+| Operation | Before KiB | After KiB | Bash KiB | Median ms, before / after / Bash |
+|---|---:|---:|---:|---:|
+| Idle control | 2,680 | 2,776 | 2,244 | 0.126 / 0.198 / 0.055 |
+| 50,000 dense elements | 5,624 | 5,544 | 6,164 | 30.103 / 30.372 / 141.371 |
+| 50,000 associative keys | 9,696 | 9,676 | 8,240 | 29.165 / 30.282 / 154.629 |
+| 10,000 scalar variables | 4,740 | 4,732 | 4,420 | 7.875 / 8.091 / 40.132 |
+| Edit middle and final mapfile rows | 5,604 | 4,268 | 6,164 | 0.987 / 0.065 / 0.289 |
+| Load 2,000 functions | 5,680 | 5,148 | 4,876 | 3.029 / 2.950 / 4.818 |
+| Children with eight 64 KiB exports | 5,948 | 4,800 | 3,860 | 2.032 / 1.694 / 2.558 |
+
+起動直後・初回・同じシェルでの再実行を分けた。macOS の表は現在の物理フットプリント、Linux の表は共有ページを按分した PSS。RSS とピークは各 CSV に別列で残した。配列の編集や関数の保持量は両 OS で改善した一方、連想配列と多数の変数は引き続き Bash より大きい。Linux の空シェルの大小関係も macOS と異なる。全テストの親プロセスをひとまとめに測ると、これらの差は分からない。
+
+### Shared history, installed completions and cache decisions / 履歴・補完・キャッシュの採否
+
+The next table uses **live RSS in KiB** after each operation, from a separate PTY or a shell waiting immediately after top-level source. Measurements used synthetic homes and journals. The first history row is the last of four external append checkpoints, ending with 12,532,124 bytes. A fresh terminal on exactly the same file used 7,200 KiB before and 7,184 KiB after. Five samples per shell. Older commands remain searchable from disk.
+
+| Workload | Before RSS | After RSS | Bash RSS | Median ms, before / after / Bash |
+|---|---:|---:|---:|---:|
+| Long-lived terminal observing another writer | 16,592 | 7,184 | — | — |
+| Latest journal row wider than 16 KiB, older suggestion visible | 23,056 | 7,120 | — | — |
+| 1,024 functions with 16 scalar prefixes each | 7,296 | 5,504 | 7,968 | 2.966 / 2.808 / 5.720 |
+| One 4 KiB prefix shared by 2,048 completion names | 12,160 | 3,424 | 7,232 | 1.559 / 0.598 / 0.875 |
+| 256 calls building a 128-element array | 3,168 | 3,200 | 6,704 | 2.077 / 2.061 / 12.606 |
+| Unmodified bash-completion with empty site directory | 6,448 | 6,240 | 9,024 | 4.273 / 4.271 / 10.657 |
+| Same core with the actual Homebrew site directory | 23,232 | 20,560 | 14,064 | 10,843.288 / 24.157 / 38.547 |
+
+The loading microbenchmarks used eleven rounds, or five with the actual Homebrew site directory. The installed 351,614-byte Zellij script accounted for the slow source. The standard reader could repeatedly parse an unfinished inner compound across its 128 KiB buffer. The wider probe verifies the complete unit and that an ordinary reader would have reached the same footer. A blanket 512 KiB source snapshot changed the behavior of self-modifying files. On the accepted path a 302 kB self-writing direct script still prints the replacement `NEW`, including when it appends the footer before the function definition. The full site's source p95 was 11,718.409 / 26.261 / 41.420 ms. On first use, all three returned exactly `attach` for `zellij att`. Median first/repeat callback times were 0.075/0.035 ms before, 0.066/0.034 ms after, and 2.073/2.006 ms for Bash (three rounds). [First-use checkpoints](native-2026-12-04-memory/site-first-use.csv)
+
+On 100,000 entries the retained raw history window gave an old Ctrl-R hit in 0.541 ms median / 0.564 ms p95, versus 0.547/0.663 ms before. A rejected 256 KiB window on the same workload changed 0.620/0.744 to 1.277/1.442 ms in its own run. Recent hits changed from 0.124 to 0.803 ms with that prototype. Clean exec to visible prompt was 2.871/2.949 ms before, 2.676/2.876 ms after and 7.496/7.695 ms in Bash (31 rounds). First key echo was 0.027/0.028, 0.025/0.029 and 0.028/0.031 ms. With a 4 MiB journal the Tonari prompt medians were 3.592 and 3.610 ms.
+
+Repeated arithmetic on very small packed arrays exposed a throughput cost that a single-edit memory sample missed. In 15 interleaved rounds, incrementing the middle of a three-record array 40,000 times under `set -a` took 13.677 ms on the baseline, 14.225 ms with in-place packed updates, 13.359 ms when converting only small numeric arrays to dense storage, and 78.722 ms in Bash. With `set +a`, the medians were 13.622 / 14.224 / 13.385 / 78.873 ms. A one-row counter and a two-row tail counter followed the same pattern. Every run printed 1040000. The size cutoff was exercised at 7/8/9 rows and 127/128/129 content bytes. Reproduce with the following script.
+
+```bash
+mapfile -t r < <(printf '%s\n' a 1000000 b)
+set -a
+for ((i=0; i<40000; i++)); do ((r[1]++)); done
+printf '%s' "${r[1]}"
+```
+
+- Preserve the directory-completion cache and eval cache. Under mutation the directory cache discovers a new executable on the next lookup. Eval admits repeated short sources and caps the working set at 16 entries. For eight repeatedly evaluated strings with 2,048 commands each, promotion took about 3.5 ms and reuse about 1.4 ms. Bypassing those caches would move work back into typing or execution.
+- Preserve the service-name order and duplicate aliases while pooling the strings. A maximum-length check avoids scanning even a very long unmatched prefix. The complete macOS list has 9,898 entries in both Tonari builds. GNU Bash reports 9,869 on this host. The shared `ssh` workload verifies its match. Environment-cache trials cover unchanged export bytes, a command prefix and a changed or unset export.
+- The general associative array remains larger than Bash at 50,000 keys on both systems. Before enumeration Tonari holds one owned key per entry. Building the ordering cache can retain a second copy. Scalar variable tables and large sets of parsed functions also remain above Bash's footprint on these inputs. Custom small-string storage, a new hash table, 32-bit AST locations, paste/token buffer policies, and eliminating the lazy session copy for printf %n need separate evidence. The cache measurements here concern repeated shell operations and retained pages. They do not establish hardware L1/L2 hit rates. The figures above do not assume those proposals save memory.
+
+長時間開いた端末の履歴、同じ定義を共有する補完、mapfile の局所更新では、保持量の削減を実測した。4 MiB の履歴先読みを小さくする試作は初回検索が遅いため見送った。Zellij は補完ファイルの読み込みと初回の候補取得を別々に測った。大量の連想配列や読み込んだ関数の常駐量は依然として改善対象である。
+
+Native M1 executable size was 2,048,672 → 2,048,704 B (machine code 1,853,092 → 1,854,284 B). The revised file exceeds the 2,000,000 B maintenance guideline by 48,704 B and fits the 2,500,000 B hard limit. It links only libSystem and passes strict signature verification. SHA-256 is `385284c30db3855106786a8a3bf0a57145c835e71d08d65e75965731bd042a51`. The Linux amd64 cross-build passed static PIE and shared dependency checks and eight focused tests under translation. Linux distribution size and native amd64 performance were not measured here.
+
+To reproduce, point `BEFORE` and `AFTER` at release-script executables built in separate worktrees and `REFERENCE` at the reference Bash. Set `CORE` to the installed bash-completion script and `SITE` to its supplemental completion directory. Omit the site directory to measure core initialization alone in the load harness.
+
+```sh
+python3 tools/bench_shell_memory.py "$BEFORE" "$AFTER" "$REFERENCE" --bash-completion "$CORE" --runs 9
+python3 tools/bench_shell_memory.py "$BEFORE" "$AFTER" "$REFERENCE" --pty --runs 11
+python3 tools/bench_shell_memory.py "$BEFORE" "$AFTER" "$REFERENCE" --probes --runs 7
+python3 tools/bench_retained_memory.py "$BEFORE" "$AFTER" --history --runs 5
+python3 tools/bench_retained_memory.py "$BEFORE" "$AFTER" "$REFERENCE" --bash-completion "$CORE" --compat-dir "$SITE" --runs 5
+python3 tools/bench_shell_memory.py "$BEFORE" "$AFTER" "$REFERENCE" --bash-completion "$CORE" --compat-dir "$SITE" --only zellij-completion --runs 3
+python3 tools/bench_history.py "$BEFORE" "$AFTER" --escaped --entries 100000 --runs 31
+python3 tools/bench_startup.py "$BEFORE" "$AFTER" --bash "$REFERENCE" --runs 31
+```
+
 <a id="release-child-notifications"></a>
 
 ## 2026-12-04 · v0.2.2 child notifications / 子の終了通知

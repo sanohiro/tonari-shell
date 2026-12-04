@@ -1,5 +1,21 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="retained-history-completion"></a>
+
+## 2026-12-04 · History, completion and array updates / 履歴・補完・配列更新
+
+A visible autosuggestion read from the shared journal can outlive its underlying row if `bind -x` or a programmable Tab callback runs `history -c`. After that callback, Right and Enter must execute only the remaining edited line. The PTY test waits for the original suggestion and checks the resulting filesystem effect. A completion loader returning 124 drops its old COMPREPLY, recognizes a newly installed definition even if its fields compare equal, and can retry via an alias. The alias witness checks both resulting argv elements on Enter. [Integration witnesses](../tests/shell.py)
+
+履歴消去前の薄い候補を、消去後の右矢印で確定できないことを確認した。補完関数の終了値124による再試行では、古い候補を捨てて再登録やエイリアスを反映し、Enter で実際に渡す引数まで確認する。
+
+With `complete -W word a b; compopt -o nospace a; complete -p b`, GNU Bash 5.3.20 prints `-o nospace` for b as well. GNU installs the same completion-specification pointer for both names. Tonari applies the option to the name given to compopt, as described by the builtin help, and b retains its original trailing space. Removing a leaves b's words intact. An indexed arithmetic update of GLOBIGNORE continues to refresh Tonari's glob filter, including when its initial contents came from mapfile. [Separate completion options](../src/completion_spec.rs) · [Indexed update witness](../tests/shell.py)
+
+同時登録した a、b のうち a だけに `compopt` を指定したとき、Bash 5.3.20 では b の空白も消える。Tonari は明示された名前に変更を限定しており、両者で語リストを共有しても b の後続空白は維持する。
+
+On Darwin, a large named source can observe subsequent appends. Bash 5.3.20 takes a snapshot when sourcing that file. The regression writes one command after the original end and verifies that Tonari runs it exactly once with correct line numbers. A directly executed script that overwrites a later unread command runs the replacement in both shells. Sourcing a duplicate fd that a command rewinds can expose an unfinished input unit in Tonari. The same witness exits 2 with the original and revised Tonari and exits 0 with Bash. GNU Bash 5.2.15 also differs from 5.3.20 on the default completion loader's alias retry and rings the terminal bell. [Script and PTY regressions](../tests/shell.py)
+
+大きな名前付きファイルを source した後の追記は Tonari が読み、Bash 5.3.20 は読み込み時点の内容を使う。直接実行したファイルの未読部分を書き換える試験では、両シェルとも新しいコマンドを実行する。macOS の共有 FD を途中で巻き戻す試験では Tonari は従来どおり構文エラーで終了し、Bash は元の内容で完了する。
+
 <a id="child-notifications-022"></a>
 
 ## v0.2.2 · CHLD during passive collection / CHLD 処理中の子の回収
