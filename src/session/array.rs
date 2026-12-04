@@ -1633,7 +1633,13 @@ impl Session {
         };
         let mut buffer = itoa::Buffer::new();
         let digits = buffer.format(value);
-        match Rc::make_mut(elements) {
+        let storage = Rc::make_mut(elements);
+        // With only a handful of short mutable counters, separate strings
+        // have lower arithmetic update cost and little storage overhead.
+        if matches!(storage, Elements::Records(r) if r.ends.len() <= 8 && r.text.len() <= 128) {
+            storage.make_writable();
+        }
+        match storage {
             Elements::Records(rows) => {
                 if !rows.overwrite(index as usize, digits) {
                     return false;
