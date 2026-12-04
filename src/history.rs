@@ -328,11 +328,6 @@ struct JournalEntries {
 }
 
 impl JournalEntries {
-    fn clear(&mut self) {
-        self.text.clear();
-        self.ends.clear();
-    }
-
     fn get(&self, index: usize) -> &str {
         let start = index.checked_sub(1).map_or(0, |i| self.ends[i]);
         &self.text[start..self.ends[index]]
@@ -1136,6 +1131,8 @@ fn journal_matcher<'a>(
     }
 }
 
+const SEARCH_BLOCK: usize = 240 * 1024;
+
 struct JournalSearch<'a> {
     file: &'a fs::File,
     window: Option<&'a window::Window>,
@@ -1162,13 +1159,12 @@ impl JournalSearch<'_> {
         prefix: bool,
         occurrence: &mut Occurrence<'_>,
     ) -> Result<Option<(String, u64)>, ()> {
-        const BLOCK: usize = 240 * 1024;
         let encoded = encoded_fragment(needle);
         let unicode = !encoded.is_ascii();
         let matches = journal_matcher(needle, prefix, &encoded);
         let mut end = range.end;
         let block = &mut self.buffer;
-        let mut width = BLOCK as u64;
+        let mut width = SEARCH_BLOCK as u64;
         while end > range.start {
             if (self.waiting)() {
                 return Err(());
@@ -1193,7 +1189,7 @@ impl JournalSearch<'_> {
                 width = width.saturating_mul(2);
                 continue;
             }
-            width = BLOCK as u64;
+            width = SEARCH_BLOCK as u64;
             let rows = &buf[boundary..];
             if possible && let Some((hit, i)) = matches(rows, occurrence) {
                 return Ok(Some((hit, start + boundary as u64 + i as u64)));
@@ -1225,6 +1221,10 @@ impl History {
             .is_some_and(|h| h.edited_in_memory)
         {
             self.reset_journal(None);
+            return;
+        }
+        if self.search_buffer.capacity() > 2 * SEARCH_BLOCK {
+            self.search_buffer = Vec::new();
         }
         self.window.prepare(session, waiting);
     }
@@ -1329,7 +1329,21 @@ impl History {
     }
 
     fn reset_journal(&mut self, identity: Option<(u64, u64)>) {
-        self.shared.clear();
+        const REUSE_BYTES: usize = 64 * 1024;
+        if identity.is_none()
+            || self.shared.text.capacity() > REUSE_BYTES
+            || self.shared.ends.capacity() > REUSE_BYTES / size_of::<usize>()
+        {
+            self.shared = JournalEntries::default();
+        } else {
+            self.shared.text.clear();
+            self.shared.ends.clear();
+        }
+        if identity.is_none() {
+            self.window = window::Window::default();
+            self.search_buffer = Vec::new();
+            self.journal_cursor = None;
+        }
         self.shared_hint.query.clear();
         self.displayed = None;
         self.journal = identity;
@@ -1357,40 +1371,45 @@ impl History {
         let snapshot = (metadata.len(), metadata.mtime(), metadata.mtime_nsec());
         let rewritten = snapshot.0 < self.snapshot.0
             || snapshot.0 == self.snapshot.0 && snapshot != self.snapshot;
-        self.snapshot = snapshot;
+        const RECENT: u64 = 16 * 1024;
+        let mut end = metadata.len();
         if self.journal != Some(identity)
             || rewritten
-            || metadata.len() < self.offset
+            || end < self.offset
             || self.tail_start != 0 && !recent_first
+            || recent_first && end.saturating_sub(self.tail_start) > 4 * RECENT
         {
-            self.reset_journal(Some(identity));
-            // Recent matches are authoritative even before reading the older prefix.
-            // Skip the first possibly split UTF-8 record, including its newline.
-            const WINDOW: u64 = 16 * 1024;
-            let end = metadata.len();
-            if recent_first
-                && end > 2 * WINDOW
-                && journal.seek(SeekFrom::Start(end - WINDOW)).is_ok()
-            {
-                let mut tail = BufReader::new((&mut journal).take(WINDOW));
-                if let Ok(n) = tail.skip_until(b'\n')
-                    && (n as u64) < WINDOW
-                    && n > 0
-                {
-                    self.offset = end - WINDOW + n as u64;
-                    self.tail_start = self.offset;
+            // Keep a bounded decoded suffix across appends from other shells.
+            // Older rows remain searchable at their original file offsets.
+            let mut start = 0;
+            if recent_first && end > 2 * RECENT {
+                let Ok(last) = complete_journal_end(&journal, end, input_ready) else {
+                    return false;
+                };
+                end = last;
+                if last > RECENT {
+                    let from = last - RECENT;
+                    if journal.seek(SeekFrom::Start(from)).is_err() {
+                        return false;
+                    }
+                    let Ok(n) = BufReader::new((&mut journal).take(RECENT)).skip_until(b'\n')
+                    else {
+                        return false;
+                    };
+                    start = from + n as u64;
                 }
             }
+            self.reset_journal(Some(identity));
+            self.offset = start;
+            self.tail_start = start;
         }
-        if metadata.len() == self.offset || journal.seek(SeekFrom::Start(self.offset)).is_err() {
+        self.snapshot = snapshot;
+        if end == self.offset || journal.seek(SeekFrom::Start(self.offset)).is_err() {
             return true;
         }
         // Writers append under an exclusive lock. Reading up to this snapshot
         // and accepting only newline-terminated rows also works mid-append.
-        self.read_records(
-            BufReader::new(journal.take(metadata.len() - self.offset)),
-            input_ready,
-        )
+        self.read_records(BufReader::new(journal.take(end - self.offset)), input_ready)
     }
 
     fn read_records(
@@ -1703,7 +1722,7 @@ impl History {
                     if waiting() {
                         return Err(());
                     }
-                    let split = end.saturating_sub(240 * 1024);
+                    let split = end.saturating_sub(SEARCH_BLOCK);
                     let start = if split == 0 {
                         0
                     } else {
@@ -1729,18 +1748,19 @@ impl History {
             return Err(());
         }
         if *view == View::Recent {
-            if !self.shared.ends.is_empty() {
-                // Refinements can all miss. Keep the raw reverse search available
-                // for their shorter prefixes instead of decoding the entire journal.
-                let result = choose(&mut |query, occurrence| {
-                    if let Some(hit) = self.search_query(&[], query, occurrence, waiting)? {
-                        return Ok(Some(hit.to_owned()));
-                    }
-                    self.older_match(session, query, false, occurrence, waiting)
-                });
-                if result.is_ok() || waiting() {
-                    return result;
+            // The last row can span the whole decoded suffix. Search the older
+            // file range even when the suffix has no entries.
+            let result = choose(&mut |query, occurrence| {
+                if let Some(hit) = self.search_query(&[], query, occurrence, waiting)? {
+                    return Ok(Some(hit.to_owned()));
                 }
+                self.older_match(session, query, false, occurrence, waiting)
+            });
+            if result.as_ref().is_ok_and(|hit| {
+                hit.is_some() || !self.shared.ends.is_empty() || session.history_lines().is_empty()
+            }) || waiting()
+            {
+                return result;
             }
             if !self.ensure(session, view, true, waiting) {
                 return Err(());
@@ -2278,6 +2298,67 @@ mod tests {
         assert!(lookup(&mut history, "🌱", 0).is_none());
         assert!(lookup(&mut history, "needle", 0).is_none());
         assert_eq!(lookup(&mut history, "text", 0).as_deref(), Some("new text"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refreshed_hint_suffix_stays_bounded_and_preserves_long_and_unfinished_rows() {
+        let root = std::env::temp_dir().join(format!("tonari-suffix-{}", std::process::id()));
+        fs::create_dir_all(root.join("tonari")).unwrap();
+        let mut session = Session::default();
+        session.assign("HOME", root.to_str().unwrap());
+        session.assign("XDG_STATE_HOME", root.to_str().unwrap());
+        session.assign("HISTFILE", root.join(".bash_history").to_str().unwrap());
+        let path = file(&session).unwrap();
+        fs::write(&path, b"1\t1\t0\t/\toriginal\n").unwrap();
+        let mut writer = OpenOptions::new().append(true).open(&path).unwrap();
+        let mut history = History::default();
+        let refresh = |h: &mut History| assert!(h.refresh_unless(&session, true, &|| false));
+        refresh(&mut history);
+        let pad = "1\t1\t0\t/\tpadded command\n".repeat(5000);
+        for _ in 0..3 {
+            writer.write_all(pad.as_bytes()).unwrap();
+            refresh(&mut history);
+            assert!(history.shared.text.len() < 16 * 1024);
+        }
+        let long = "x".repeat(20000);
+        writeln!(writer, "1\t1\t0\t/\tlong {long}").unwrap();
+        writer.write_all(b"1\t1\t0\t/\tpartial").unwrap();
+        // Force a recenter with the long command as the last complete row.
+        let mut history = History::default();
+        refresh(&mut history);
+        assert!(history.shared.ends.is_empty());
+        assert_eq!(history.tail_start, history.offset);
+        let search = |h: &mut History, text: &str| {
+            h.find_command(
+                &session,
+                &mut View::Unread,
+                &[SearchQuery {
+                    text: text.into(),
+                    skip: 0,
+                    shortest: text.len(),
+                    atomic: Vec::new(),
+                }],
+                None,
+                &|| false,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            search(&mut history, "long ").unwrap(),
+            format!("long {long}")
+        );
+        assert_eq!(
+            search(&mut history, "original").as_deref(),
+            Some("original")
+        );
+        assert_eq!(search(&mut history, "partial"), None);
+        assert!(history.shared.ends.is_empty());
+        writer.write_all(b"-done\n").unwrap();
+        assert_eq!(
+            search(&mut history, "partial").as_deref(),
+            Some("partial-done")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -939,6 +939,7 @@ pub fn line(
     }
     'editing: loop {
         if session.traps.terminal_pending() {
+            view = View::Unread;
             correction = None;
             edit.history_check = Default::default();
             token_recall = None;
@@ -1013,6 +1014,7 @@ pub fn line(
                                     cursor,
                                 };
                                 if session.traps.terminal_pending() {
+                                    view = View::Unread;
                                     correction = None;
                                     edit.history_check = Default::default();
                                     token_recall = None;
@@ -1310,6 +1312,7 @@ pub fn line(
                 edit.killing = false;
                 edit.yank = None;
                 recall = recall::Recall::new(session.history_lines().len());
+                view = View::Unread;
                 edit.history_check = Default::default();
                 if let crate::Flow::Exit(_) = flow {
                     session.editor_queue = std::mem::take(&mut keys.queued);
