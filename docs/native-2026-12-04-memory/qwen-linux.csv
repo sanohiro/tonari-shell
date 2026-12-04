@@ -1,0 +1,214 @@
+series,case,shell,phase,rss_KiB,pss_KiB,footprint_KiB,peak_KiB,ms,p95_ms
+focused,alias-alternating,before,ready,2424,2412,,2204,0.0,0.0
+focused,alias-alternating,before,first,14784,14772,,14676,6.79,9.06
+focused,alias-alternating,before,repeat,26860,26848,,26708,14.084,19.464
+focused,alias-alternating,after,ready,2376,2364,,2268,0.0,0.0
+focused,alias-alternating,after,first,2928,2916,,2792,2.343,3.285
+focused,alias-alternating,after,repeat,2928,2916,,2792,2.008,3.088
+focused,alias-alternating,bash,ready,2908,2240,,2724,0.0,0.0
+focused,alias-alternating,bash,first,3372,2704,,3236,2.131,4.368
+focused,alias-alternating,bash,repeat,3384,2716,,3236,1.527,3.393
+focused,alias-grouped,before,ready,2424,2412,,2204,0.0,0.0
+focused,alias-grouped,before,first,2908,2896,,2772,1.257,2.614
+focused,alias-grouped,before,repeat,2968,2956,,2900,1.147,2.241
+focused,alias-grouped,after,ready,2380,2368,,2268,0.0,0.0
+focused,alias-grouped,after,first,2928,2916,,2792,1.293,2.187
+focused,alias-grouped,after,repeat,2928,2916,,2792,0.996,2.132
+focused,alias-grouped,bash,ready,2908,2240,,2724,0.0,0.0
+focused,alias-grouped,bash,first,3368,2700,,3236,2.378,5.144
+focused,alias-grouped,bash,repeat,3380,2712,,3236,2.824,2.885
+focused,comment-adjacent,before,ready,2372,2360,,2208,0.0,0.0
+focused,comment-adjacent,before,first,6764,6752,,6816,5.882,9.035
+focused,comment-adjacent,before,repeat,8804,8792,,8864,3.993,5.108
+focused,comment-adjacent,after,ready,2312,2300,,2208,0.0,0.0
+focused,comment-adjacent,after,first,2812,2800,,2848,4.285,6.536
+focused,comment-adjacent,after,repeat,2860,2848,,2848,3.432,4.377
+focused,comment-adjacent,bash,ready,2912,2244,,2724,0.0,0.0
+focused,comment-adjacent,bash,first,3312,2644,,7272,35.233,51.73
+focused,comment-adjacent,bash,repeat,7536,6868,,7420,38.131,48.501
+focused,comment-separate,before,ready,2372,2360,,2208,0.0,0.0
+focused,comment-separate,before,first,2808,2796,,2720,5.44,7.678
+focused,comment-separate,before,repeat,2928,2916,,2848,5.391,6.145
+focused,comment-separate,after,ready,2312,2300,,2208,0.0,0.0
+focused,comment-separate,after,first,2816,2804,,2720,5.74,8.271
+focused,comment-separate,after,repeat,2936,2924,,2848,5.93,7.726
+focused,comment-separate,bash,ready,2908,2240,,2724,0.0,0.0
+focused,comment-separate,bash,first,3208,2540,,7196,35.287,38.755
+focused,comment-separate,bash,repeat,7436,6768,,7304,34.462,44.566
+focused,alias-pipelines,before,ready,2420,2408,,2204,0.0,0.0
+focused,alias-pipelines,before,first,14968,14956,,14932,5.637,6.63
+focused,alias-pipelines,before,repeat,27064,27052,,26964,11.056,15.558
+focused,alias-pipelines,after,ready,2372,2360,,2268,0.0,0.0
+focused,alias-pipelines,after,first,3120,3108,,3048,1.352,3.076
+focused,alias-pipelines,after,repeat,3124,3112,,3048,1.139,2.915
+focused,alias-pipelines,bash,ready,2908,2240,,2724,0.0,0.0
+focused,alias-pipelines,bash,first,3584,2916,,3492,2.537,25.541
+focused,alias-pipelines,bash,repeat,3596,2928,,3492,3.05,9.561
+focused,alias-loops,before,ready,2420,2408,,2204,0.0,0.0
+focused,alias-loops,before,first,14924,14912,,14804,6.976,11.127
+focused,alias-loops,before,repeat,26992,26980,,26964,11.391,12.813
+focused,alias-loops,after,ready,2376,2364,,2268,0.0,0.0
+focused,alias-loops,after,first,3072,3060,,3048,1.923,2.686
+focused,alias-loops,after,repeat,3072,3060,,3048,2.491,3.895
+focused,alias-loops,bash,ready,2912,2244,,2724,0.0,0.0
+focused,alias-loops,bash,first,3576,2908,,3492,2.004,2.411
+focused,alias-loops,bash,repeat,3600,2932,,3492,1.711,2.933
+focused,whitespace-wrappers,before,ready,2360,2348,,2208,0.0,0.0
+focused,whitespace-wrappers,before,first,6808,6796,,6688,8.224,11.573
+focused,whitespace-wrappers,before,repeat,8856,8844,,8856,8.064,9.952
+focused,whitespace-wrappers,after,ready,2252,2240,,2076,0.0,0.0
+focused,whitespace-wrappers,after,first,2864,2852,,2988,8.185,12.061
+focused,whitespace-wrappers,after,repeat,2916,2904,,2988,8.8,11.155
+focused,whitespace-wrappers,bash,ready,2908,2240,,2724,0.0,0.0
+focused,whitespace-wrappers,bash,first,3312,2644,,7272,34.854,39.822
+focused,whitespace-wrappers,bash,repeat,7536,6868,,7452,36.749,40.75
+focused,stored-cases,before,ready,2372,2360,,2208,0.0,0.0
+focused,stored-cases,before,first,4784,4772,,4640,3.785,5.097
+focused,stored-cases,before,repeat,4804,4792,,4640,2.512,4.078
+focused,stored-cases,after,ready,2312,2300,,2208,0.0,0.0
+focused,stored-cases,after,first,4712,4700,,4640,2.68,5.985
+focused,stored-cases,after,repeat,4732,4720,,4640,2.645,4.175
+focused,stored-cases,bash,ready,2912,2244,,2724,0.0,0.0
+focused,stored-cases,bash,first,5768,5100,,5668,6.353,10.565
+focused,stored-cases,bash,repeat,5840,5172,,5668,4.716,6.456
+focused,case-calls,before,ready,4776,4764,,4640,0.0,0.0
+focused,case-calls,before,first,4916,4904,,4772,7.495,11.044
+focused,case-calls,before,repeat,4916,4904,,4772,7.421,8.978
+focused,case-calls,after,ready,4708,4696,,4692,0.0,0.0
+focused,case-calls,after,first,4840,4828,,4828,7.929,10.232
+focused,case-calls,after,repeat,4840,4828,,4828,7.172,13.109
+focused,case-calls,bash,ready,5752,5084,,5668,0.0,0.0
+focused,case-calls,bash,first,5752,5084,,5668,136.69,138.882
+focused,case-calls,bash,repeat,5752,5084,,5668,130.874,146.471
+focused,print-wrappers,before,ready,3692,3680,,3488,0.0,0.0
+focused,print-wrappers,before,first,7424,7412,,7328,2.448,3.889
+focused,print-wrappers,before,repeat,7432,7420,,7328,0.462,0.58
+focused,print-wrappers,after,ready,3644,3632,,3552,0.0,0.0
+focused,print-wrappers,after,first,3720,3708,,3552,0.749,1.338
+focused,print-wrappers,after,repeat,3720,3708,,3552,0.48,0.695
+focused,print-wrappers,bash,ready,12444,11776,,12580,0.0,0.0
+focused,print-wrappers,bash,first,12476,11808,,12580,13.871,18.64
+focused,print-wrappers,bash,repeat,12496,11828,,12580,13.946,16.171
+focused,keys-short,before,ready,3984,3972,,4068,0.0,0.0
+focused,keys-short,before,first,4524,4512,,4392,1.828,3.224
+focused,keys-short,before,repeat,4536,4524,,4392,0.746,3.421
+focused,keys-short,after,ready,3924,3912,,4000,0.0,0.0
+focused,keys-short,after,first,4536,4524,,4472,2.146,3.417
+focused,keys-short,after,repeat,4544,4532,,4472,0.684,1.058
+focused,keys-short,bash,ready,3840,3172,,3748,0.0,0.0
+focused,keys-short,bash,first,3972,3304,,3876,1.658,2.499
+focused,keys-short,bash,repeat,3972,3304,,3876,1.464,2.482
+focused,update-short,before,ready,3984,3972,,4068,0.0,0.0
+focused,update-short,before,first,3988,3976,,4068,6.693,8.733
+focused,update-short,before,repeat,3992,3980,,4068,6.732,9.076
+focused,update-short,after,ready,3924,3912,,3936,0.0,0.0
+focused,update-short,after,first,3928,3916,,3936,7.842,13.772
+focused,update-short,after,repeat,3928,3916,,3936,9.74,11.297
+focused,update-short,bash,ready,3836,3168,,3748,0.0,0.0
+focused,update-short,bash,first,3844,3176,,3748,34.725,48.437
+focused,update-short,bash,repeat,3844,3176,,3748,31.764,33.817
+focused,keys-long,before,ready,7840,7828,,7688,0.0,0.0
+focused,keys-long,before,first,11456,11444,,11272,9.415,15.046
+focused,keys-long,before,repeat,11468,11456,,11272,4.087,4.84
+focused,keys-long,after,ready,6756,6744,,6596,0.0,0.0
+focused,keys-long,after,first,10440,10428,,10328,8.781,13.873
+focused,keys-long,after,repeat,10448,10436,,10328,3.836,4.256
+focused,keys-long,bash,ready,5768,5100,,5668,0.0,0.0
+focused,keys-long,bash,first,5836,5168,,7844,12.671,16.068
+focused,keys-long,bash,repeat,9992,9324,,9808,12.453,13.24
+focused,update-long,before,ready,7840,7828,,7692,0.0,0.0
+focused,update-long,before,first,7848,7836,,7692,8.223,9.302
+focused,update-long,before,repeat,7852,7840,,7692,8.586,9.696
+focused,update-long,after,ready,6756,6744,,6676,0.0,0.0
+focused,update-long,after,first,6764,6752,,6676,9.135,16.17
+focused,update-long,after,repeat,6764,6752,,6676,9.39,11.163
+focused,update-long,bash,ready,5768,5100,,5668,0.0,0.0
+focused,update-long,bash,first,5772,5104,,5668,41.857,43.235
+focused,update-long,bash,repeat,5772,5104,,5668,41.077,44.262
+common,assoc-index,before,ready,2448,2436,,2280,0.0,0.0
+common,assoc-index,before,first,9384,9372,,9236,34.794,51.804
+common,assoc-index,before,repeat,9444,9432,,9764,36.108,51.52
+common,assoc-index,after,ready,2448,2436,,2272,0.0,0.0
+common,assoc-index,after,first,9324,9312,,9236,34.056,66.185
+common,assoc-index,after,repeat,9380,9368,,9764,33.905,66.482
+common,assoc-index,bash,ready,2920,2260,,2852,0.0,0.0
+common,assoc-index,bash,first,8904,8244,,8740,170.292,298.582
+common,assoc-index,bash,repeat,8904,8244,,9252,161.845,235.632
+common,assoc-list,before,ready,9376,9364,,9224,0.0,0.0
+common,assoc-list,before,first,14468,14456,,15512,15.952,17.735
+common,assoc-list,before,repeat,14472,14460,,15540,7.258,8.255
+common,assoc-list,after,ready,9316,9304,,9228,0.0,0.0
+common,assoc-list,after,first,14400,14388,,15520,15.782,17.515
+common,assoc-list,after,repeat,14404,14392,,15548,7.051,8.018
+common,assoc-list,bash,ready,8896,8236,,8736,0.0,0.0
+common,assoc-list,bash,first,18276,17616,,18132,96.701,100.865
+common,assoc-list,bash,repeat,18276,17616,,18132,94.754,97.779
+common,functions,before,ready,2360,2348,,2208,0.0,0.0
+common,functions,before,first,4716,4704,,4640,2.907,3.01
+common,functions,before,repeat,4720,4708,,4640,2.349,2.55
+common,functions,after,ready,2256,2244,,2076,0.0,0.0
+common,functions,after,first,4660,4648,,4644,2.95,3.151
+common,functions,after,repeat,4724,4712,,4644,2.358,2.609
+common,functions,bash,ready,2912,2252,,2724,0.0,0.0
+common,functions,bash,first,5536,4876,,5412,4.965,5.282
+common,functions,bash,repeat,5592,4932,,5412,3.656,3.908
+31-round recheck,update-short,before,ready,3984,3972,,4068,0.0,0.0
+31-round recheck,update-short,before,first,3988,3976,,4068,5.539,6.072
+31-round recheck,update-short,before,repeat,3992,3980,,4068,5.504,5.912
+31-round recheck,update-short,after,ready,3924,3912,,3936,0.0,0.0
+31-round recheck,update-short,after,first,3928,3916,,3936,5.521,5.887
+31-round recheck,update-short,after,repeat,3928,3916,,3936,5.496,5.767
+31-round recheck,update-short,bash,ready,3836,3168,,3748,0.0,0.0
+31-round recheck,update-short,bash,first,3844,3176,,3748,25.194,25.61
+31-round recheck,update-short,bash,repeat,3844,3176,,3748,25.22,25.868
+31-round recheck,update-long,before,ready,7840,7828,,7688,0.0,0.0
+31-round recheck,update-long,before,first,7848,7836,,7688,6.957,7.429
+31-round recheck,update-long,before,repeat,7852,7840,,7688,6.975,7.628
+31-round recheck,update-long,after,ready,6756,6744,,6672,0.0,0.0
+31-round recheck,update-long,after,first,6764,6752,,6672,7.012,7.256
+31-round recheck,update-long,after,repeat,6764,6752,,6672,7.059,7.424
+31-round recheck,update-long,bash,ready,5764,5096,,5668,0.0,0.0
+31-round recheck,update-long,bash,first,5772,5104,,5668,36.79,37.374
+31-round recheck,update-long,bash,repeat,5772,5104,,5668,37.018,38.041
+31-round recheck,keys-short,before,ready,3984,3972,,4068,0.0,0.0
+31-round recheck,keys-short,before,first,4524,4512,,4392,1.297,1.423
+31-round recheck,keys-short,before,repeat,4536,4524,,4392,0.491,0.541
+31-round recheck,keys-short,after,ready,3924,3912,,4000,0.0,0.0
+31-round recheck,keys-short,after,first,4536,4524,,4472,1.319,1.473
+31-round recheck,keys-short,after,repeat,4544,4532,,4472,0.484,0.55
+31-round recheck,keys-short,bash,ready,3836,3168,,3748,0.0,0.0
+31-round recheck,keys-short,bash,first,3972,3304,,3876,1.194,1.306
+31-round recheck,keys-short,bash,repeat,3972,3304,,3876,1.126,1.223
+31-round recheck,keys-long,before,ready,7840,7828,,7688,0.0,0.0
+31-round recheck,keys-long,before,first,11456,11444,,11272,6.753,7.194
+31-round recheck,keys-long,before,repeat,11468,11456,,11272,2.555,3.233
+31-round recheck,keys-long,after,ready,6756,6744,,6596,0.0,0.0
+31-round recheck,keys-long,after,first,10440,10428,,10328,6.523,7.001
+31-round recheck,keys-long,after,repeat,10448,10436,,10328,2.679,3.154
+31-round recheck,keys-long,bash,ready,5768,5100,,5668,0.0,0.0
+31-round recheck,keys-long,bash,first,5836,5168,,7844,10.355,10.923
+31-round recheck,keys-long,bash,repeat,9980,9320,,9800,10.175,10.722
+31-round recheck,case-calls,before,ready,4776,4764,,4640,0.0,0.0
+31-round recheck,case-calls,before,first,4916,4904,,4772,6.262,6.655
+31-round recheck,case-calls,before,repeat,4916,4904,,4772,6.226,6.616
+31-round recheck,case-calls,after,ready,4708,4696,,4692,0.0,0.0
+31-round recheck,case-calls,after,first,4840,4828,,4828,6.308,6.575
+31-round recheck,case-calls,after,repeat,4840,4828,,4828,6.223,6.47
+31-round recheck,case-calls,bash,ready,5752,5084,,5668,0.0,0.0
+31-round recheck,case-calls,bash,first,5752,5084,,5668,105.975,107.553
+31-round recheck,case-calls,bash,repeat,5752,5084,,5668,105.836,107.513
+31-round recheck,stored-cases,before,ready,2372,2360,,2208,0.0,0.0
+31-round recheck,stored-cases,before,first,4784,4772,,4640,2.428,2.524
+31-round recheck,stored-cases,before,repeat,4804,4792,,4640,2.147,2.214
+31-round recheck,stored-cases,after,ready,2312,2300,,2208,0.0,0.0
+31-round recheck,stored-cases,after,first,4712,4700,,4640,2.413,2.572
+31-round recheck,stored-cases,after,repeat,4732,4720,,4640,2.13,2.347
+31-round recheck,stored-cases,bash,ready,2908,2240,,2724,0.0,0.0
+31-round recheck,stored-cases,bash,first,5768,5100,,5668,5.009,5.184
+31-round recheck,stored-cases,bash,repeat,5840,5172,,5668,4.03,4.123
+reverse order,keys-long,after,ready,6756,6744,,6596,0.0,0.0
+reverse order,keys-long,after,first,10440,10428,,10328,6.364,6.789
+reverse order,keys-long,after,repeat,10448,10436,,10328,2.473,3.0
+reverse order,keys-long,before,ready,7840,7828,,7688,0.0,0.0
+reverse order,keys-long,before,first,11456,11444,,11272,6.585,7.155
+reverse order,keys-long,before,repeat,11468,11456,,11272,2.546,2.904

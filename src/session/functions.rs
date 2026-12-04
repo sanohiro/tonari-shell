@@ -1,5 +1,5 @@
 use super::{Function, Session};
-use crate::parser::{Command, FunctionDefinition, is_function_name, parse_final};
+use crate::parser::{Command, FunctionBody, FunctionDefinition, is_function_name, parse_final};
 use std::{
     io::{self, Write},
     rc::Rc,
@@ -28,6 +28,7 @@ impl FunctionTable {
 
     fn remove(&mut self, name: &str) {
         if self.entries.remove(name).is_some() {
+            super::trim_name_table(&mut self.entries);
             self.names.take();
         }
     }
@@ -225,7 +226,9 @@ impl Session {
                 .listed_environment()
                 .contains_key(std::ffi::OsStr::new(&key))
             {
-                self.function_environment.remove(name);
+                if self.function_environment.remove(name).is_some() {
+                    super::trim_name_table(&mut self.function_environment);
+                }
                 return;
             }
         }
@@ -299,24 +302,38 @@ impl Function {
         {
             write!(out, "function ")?;
         }
-        let rendered = definition.rendered_body.get_or_init(|| {
-            let statements = definition.body.statements();
-            let simple = body.starts_with('{') && body.ends_with('}') && statements.iter().all(|s|
-                s.condition == crate::parser::Condition::Always && !s.negated
-                && matches!(&s.command, Command::Pipeline(stages) if stages.iter().all(|c| c.compound.is_none() && c.redirects.is_empty()))
-                && !s.location.text().contains('\n'));
-            if !simple { return body.to_owned(); }
-            let mut result = String::with_capacity(body.len() + 4 * statements.len());
-            result.push_str("{ \n");
-            for statement in statements {
-                result.push_str("    ");
-                result.push_str(statement.location.text().trim());
-                result.push('\n');
+        match &definition.body {
+            FunctionBody::Literals { command, .. } => {
+                writeln!(out, "{name} () \n{{ \n    {}\n}}", command.text())?;
             }
-            result.push('}');
-            result
-        });
-        writeln!(out, "{name} () \n{rendered}")?;
+            FunctionBody::Parsed(statements) => {
+                let rendered = definition.rendered_body.get_or_init(|| {
+                    let simple = body.starts_with('{')
+                        && body.ends_with('}')
+                        && statements.iter().all(|s| {
+                            s.condition == crate::parser::Condition::Always
+                                && !s.negated
+                                && matches!(&s.command, Command::Pipeline(stages)
+                                    if stages.iter().all(|c| c.compound.is_none() && c.redirects.is_empty()))
+                                && !s.location.text().contains('\n')
+                        });
+                    if !simple {
+                        return None;
+                    }
+                    let mut result = String::with_capacity(body.len() + 4 * statements.len());
+                    result.push_str("{ \n");
+                    for statement in statements {
+                        result.push_str("    ");
+                        result.push_str(statement.location.text());
+                        result.push('\n');
+                    }
+                    result.push('}');
+                    Some(result)
+                });
+                let rendered = rendered.as_deref().unwrap_or(body);
+                writeln!(out, "{name} () \n{rendered}")?;
+            }
+        }
         if flags.len() > 1 {
             writeln!(out, "declare -{flags} {name}")?;
         }

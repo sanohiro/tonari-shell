@@ -355,13 +355,22 @@ pub(super) fn limit_plain_file(
             seen.len = seen.len.saturating_sub(pos);
             seen.modified = (new.mtime(), new.mtime_nsec());
         }
-        history.local_writes.retain_mut(|(id, span)| {
-            if *id == identity {
+        history
+            .local_writes
+            .retain_file(identity, |(id, span, digest)| {
+                if span.start < pos && pos < span.end {
+                    if super::writes::file_hash(&source, span.clone()).ok() != Some(*digest) {
+                        return false;
+                    }
+                    let Ok(hash) = super::writes::file_hash(&source, pos..span.end) else {
+                        return false;
+                    };
+                    *digest = hash;
+                }
                 *id = new_identity;
                 *span = span.start.saturating_sub(pos)..span.end.saturating_sub(pos);
-            }
-            !span.is_empty()
-        });
+                !span.is_empty()
+            })?;
     }
     Ok(())
 }
@@ -444,7 +453,7 @@ fn read_history_blocks(
     private: bool,
     mut visit: impl FnMut(&str),
 ) -> io::Result<()> {
-    let mut spill = String::new();
+    let mut spill = Vec::new();
     loop {
         let bytes = reader.fill_buf()?;
         if bytes.is_empty() {
@@ -465,11 +474,19 @@ fn read_history_blocks(
             }
         }
         spill.clear();
-        reader.read_line(&mut spill)?;
-        if private && !spill.ends_with('\n') {
-            return Ok(());
+        reader.read_until(b'\n', &mut spill)?;
+        let partial = private && !spill.ends_with(b"\n");
+        match std::str::from_utf8(&spill) {
+            Ok(_) if partial => return Ok(()),
+            Ok(line) => visit(line),
+            Err(e) if partial && e.error_len().is_none() => return Ok(()),
+            Err(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "stream did not contain valid UTF-8",
+                ));
+            }
         }
-        visit(&spill);
     }
 }
 
@@ -495,7 +512,7 @@ fn read_bounded_plain(
     after: &Option<std::rc::Rc<super::JournalPosition>>,
     offset: &mut u64,
 ) -> io::Result<()> {
-    read_history_blocks(reader, false, |block| {
+    read_history_blocks(reader, true, |block| {
         *offset += block.len() as u64;
         if limit == 0 {
             return;
@@ -599,7 +616,7 @@ fn read_history_file(
             {
                 session
                     .history_mut()
-                    .mark_incomplete((meta.dev(), meta.ino()));
+                    .mark_incomplete((meta.dev(), meta.ino()), true);
             }
             return Err(e);
         }
@@ -643,15 +660,22 @@ fn read_history_file(
         && !private
         && let Some(h) = &session.history
     {
-        for (_, span) in h.local_writes.iter().filter(|(id, _)| *id == identity) {
-            if span.end <= meta.len() {
+        h.local_writes.visit_file(identity, |(_, span, digest)| {
+            if span.end <= meta.len()
+                && span.end > skip
+                && super::writes::file_hash(&file, span.clone())? == *digest
+            {
                 if span.start <= skip {
                     skip = skip.max(span.end);
                 } else {
                     local.push(span.clone());
                 }
             }
-        }
+            Ok(())
+        })?;
+    }
+    if !local.is_sorted_by_key(|span| span.start) {
+        local.sort_unstable_by_key(|span| span.start);
     }
     const PLAIN_BLOCK: usize = 64 * 1024;
     // A full block cannot contain more than one nonempty command per two bytes.
@@ -788,19 +812,21 @@ fn read_history_file(
     let result = if bounded_plain && !marked && reader.buffer().len() >= 2 {
         read_bounded_plain(&mut reader, h, limit, &after, &mut offset)
     } else {
-        read_history_lines(&mut reader, private, visit)
+        read_history_lines(&mut reader, private || meta.is_file(), visit)
     };
     if let Some((value, time)) = pending {
         import_entry(h, value, time, limit, private, &after);
     }
     h.trim_to(limit);
-    if result.is_err() {
-        h.mark_incomplete(identity);
-    } else if op == 'r' {
-        h.incomplete_files.retain(|id| *id != identity);
+    if result.is_err() || !private && meta.is_file() && offset < meta.len() {
+        h.mark_incomplete(identity, result.is_err());
+    } else {
+        h.incomplete_files
+            .retain(|(id, hard)| *id != identity || *hard && op != 'r');
     }
-    h.local_writes
-        .retain(|(id, span)| *id != identity || span.end > offset && span.end <= meta.len());
+    h.local_writes.retain_file(identity, |(_, span, _)| {
+        span.end > offset && span.end <= meta.len()
+    })?;
     h.imported = Some(InitialJournal {
         path,
         identity,
@@ -840,12 +866,23 @@ fn write_history_file(
     } else {
         op
     };
-    if op == 'w' && h.incomplete_files.contains(&(meta.dev(), meta.ino())) {
+    if op == 'w' && h.incomplete_inode((meta.dev(), meta.ino())) {
         return Err(error("refusing to overwrite incompletely read history"));
     }
+    let previous = (meta.dev(), meta.ino());
+    let tracked = op == 'a'
+        && meta.is_file()
+        && !h.imported.as_ref().map_or(meta.len() == 0, |seen| {
+            seen.identity == previous && (meta.len() == 0 || seen.len == meta.len())
+        });
+    let mut recorded = Vec::new();
     let first = if op == 'a' { h.written } else { 0 };
-    let write = |target: &File| -> io::Result<()> {
-        let mut output = io::BufWriter::new(target);
+    let mut write = |target: &File| -> io::Result<()> {
+        let mut output = super::writes::Writer {
+            output: io::BufWriter::new(target),
+            hash: tracked.then_some(0),
+            pos: meta.len(),
+        };
         if op == 'a'
             && meta.is_file()
             && meta.len() > 0
@@ -872,11 +909,18 @@ fn write_history_file(
             if op == 'a' && !h.state[i].pending {
                 continue;
             }
+            let start = output.pos;
+            if tracked {
+                output.hash = Some(0);
+            }
             let time = h.timestamps[i];
             if timestamped && time != super::UNKNOWN_TIME {
                 writeln!(output, "#{time}")?;
             }
             writeln!(output, "{}", h.lines[i])?;
+            if let Some(hash) = output.hash {
+                recorded.push((start..output.pos, hash));
+            }
         }
         output.flush()
     };
@@ -884,7 +928,7 @@ fn write_history_file(
         let target = std::fs::canonicalize(path)?;
         let new = replace_history(&target, &meta, |file| write(file))?;
         h.local_writes
-            .retain(|(id, _)| *id != (meta.dev(), meta.ino()));
+            .retain_file((meta.dev(), meta.ino()), |_| false)?;
         Some((new, 0))
     } else {
         write(&file)?;
@@ -906,13 +950,10 @@ fn write_history_file(
                 len: new.len(),
                 modified: (new.mtime(), new.mtime_nsec()),
             });
-        } else if let Some((id, last)) = h.local_writes.last_mut()
-            && *id == identity
-            && last.end == start
-        {
-            last.end = new.len();
         } else if start < new.len() {
-            h.local_writes.push((identity, start..new.len()));
+            for (span, hash) in recorded {
+                h.local_writes.record(identity, span, hash);
+            }
         }
     }
     for state in &mut h.state[first..] {

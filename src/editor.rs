@@ -676,14 +676,24 @@ impl KillRing {
         self.selected = 0;
         if self.entries.is_empty() || !continuing {
             const MAX_ENTRIES: usize = 16;
-            const MAX_RETAINED_BYTES: usize = 4 * 1024 * 1024;
-            let mut bytes: usize = self.entries.iter().map(String::len).sum();
-            while self.entries.len() >= MAX_ENTRIES || bytes > MAX_RETAINED_BYTES {
-                bytes -= self.entries.pop_back().unwrap().len();
+            if self.entries.len() == MAX_ENTRIES {
+                self.entries.pop_back();
             }
             self.entries.push_front(String::new());
         }
         self.entries.front_mut().unwrap()
+    }
+
+    fn finish_kill(&mut self) {
+        let newest = self.entries.front_mut().unwrap();
+        if newest.capacity() > 64 * 1024 && newest.len() < newest.capacity() / 4 {
+            newest.shrink_to_fit();
+        }
+        let mut bytes: usize = self.entries.iter().map(String::capacity).sum();
+        // Even a single large kill must be available in full for the next yank.
+        while bytes > 4 * 1024 * 1024 && self.entries.len() > 1 {
+            bytes -= self.entries.pop_back().unwrap().capacity();
+        }
     }
 }
 
@@ -900,6 +910,7 @@ pub fn line(
     primary_prompt: bool,
     terminal_size: Option<(u16, u16)>,
 ) -> io::Result<Input> {
+    history.begin_edit();
     bindings::initialize(session);
     session.bindings.map = if session.vi {
         Keymap::Insert
@@ -939,6 +950,7 @@ pub fn line(
     }
     'editing: loop {
         if session.traps.terminal_pending() {
+            view = View::Unread;
             correction = None;
             edit.history_check = Default::default();
             token_recall = None;
@@ -1013,6 +1025,7 @@ pub fn line(
                                     cursor,
                                 };
                                 if session.traps.terminal_pending() {
+                                    view = View::Unread;
                                     correction = None;
                                     edit.history_check = Default::default();
                                     token_recall = None;
@@ -1066,7 +1079,7 @@ pub fn line(
                 search.update(&text, history, session, &mut view, &|| keys.input_pending())
         {
             if !search.query.is_empty() {
-                history.last_search.clone_from(&search.query);
+                crate::session::copy_text(&mut history.last_search, &search.query);
             }
             text = found;
             cursor = text.len();
@@ -1092,7 +1105,7 @@ pub fn line(
             if needs_hint
                 && !(recall.on_match(session.history_lines().len())
                     && (!keys.queued.is_empty() || poll_readable(0, 1)))
-                && history.ensure(session, &mut view, false, &input_ready)
+                && history.ensure(session, &mut view, &input_ready)
                 && let Some(hint) =
                     edit.history_check
                         .select(history, session, &mut view, &text, &input_ready)
@@ -1310,6 +1323,7 @@ pub fn line(
                 edit.killing = false;
                 edit.yank = None;
                 recall = recall::Recall::new(session.history_lines().len());
+                view = View::Unread;
                 edit.history_check = Default::default();
                 if let crate::Flow::Exit(_) = flow {
                     session.editor_queue = std::mem::take(&mut keys.queued);
@@ -1459,7 +1473,7 @@ pub fn line(
                         &mut cursor,
                     );
                     if !state.query.is_empty() {
-                        history.last_search.clone_from(&state.query);
+                        crate::session::copy_text(&mut history.last_search, &state.query);
                     }
                     search = None;
                     continue;
@@ -1871,6 +1885,7 @@ pub fn line(
                         },
                     )
                 };
+                view = View::Unread;
                 screen.syntax.refresh(session);
                 edit.history_check = Default::default();
                 replaying = !keys.queued.is_empty();

@@ -51,6 +51,27 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_stored_parameter_words_keep_quoting_and_read_current_values(self):
+        source = r'''
+f() {
+    local IFS=:
+    local -a one=("$v") many=($v)
+    if [[ $1 == yes ]]; then
+        printf '<%s>' "$v" $v "${one[@]}" "${many[@]}" "$v!" "=$v"
+    elif [[ -n $v ]]; then
+        printf 'other=<%s>' "$v"
+    fi
+    echo
+}
+v=a:b; f yes
+v=c; f no
+v=; f yes
+'''
+        for shell in self.shells_for(4):
+            result = self.command(shell, source)
+            self.assertEqual((result.stdout, result.stderr, result.returncode),
+                             (b"<a:b><a><b><a:b><a><b><a:b!><=a:b>\nother=<c>\n<><><!><=>\n", b"", 0))
+
     def test_script_image_inherits_hash_and_depth(self):
         script = self.cwd / "plain"
         script.write_text('bound "$BASH_SUBSHELL/$1"; exit 29\n')
@@ -204,6 +225,53 @@ for x in first second; do echo "$x" >file; eval 'read -r v <file; echo "$v"'; do
             self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"39\n", b""))
         p = self.command(TONARI, 'true | true; ! { :; } <missing; echo "$?/${PIPESTATUS[*]}"')
         self.assertEqual((p.returncode, p.stdout), (0, b"0/1\n"))
+
+    def test_fifo_transfers_with_another_child_exiting(self):
+        os.mkfifo(self.cwd / "gate")
+        # The peer must see the data or a genuine end-of-file. A lost
+        # connection can also leave the shell waiting for a second peer.
+        for source in [
+            '(printf "message\\n" >gate) & peer=$!; read -r x <gate; a=$?; wait "$peer"; b=$?',
+            '(read -r x <gate && printf "%s" "$x" >received) & peer=$!; '
+            'printf "message\\n" >gate; a=$?; wait "$peer"; b=$?; x=$(<received)',
+        ]:
+            script = ('for ((i=0;i<32;i++)); do (exit 7) & other=$!; ' + source +
+                      '; wait "$other"; [[ $? == 7 && $a == 0 && $b == 0 && $x == message ]] || exit 1; done')
+            for setup in ("", "trap : USR1; ", "trap : EXIT; "):
+                with self.subTest(source=source, setup=setup):
+                    proc = self.command(TONARI, setup + script)
+                    self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"", b""))
+
+    def test_fifo_read_in_a_trap_keeps_a_previously_queued_signal(self):
+        for name in ("front", "child", "gate"):
+            os.mkfifo(self.cwd / name)
+        script = """trap 'echo handling; read -r v <gate; echo "read:$?:$v"' USR1
+trap 'echo second' USR2
+(read x <child; exit 7) & p=$!
+/bin/sh -c 'echo ready; read x <front'
+wait "$p"; echo "job:$?" """
+        with open(self.cwd / "front", "r+b", buffering=0) as front, \
+             open(self.cwd / "child", "r+b", buffering=0) as child, \
+             subprocess.Popen([TONARI, "-c", script], cwd=self.cwd, env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as proc:
+            try:
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                self.assertEqual(proc.stdout.readline(), b"ready\n")
+                os.kill(proc.pid, signal.SIGUSR1)
+                os.kill(proc.pid, signal.SIGUSR2)
+                front.write(b"go\n")
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                self.assertEqual(proc.stdout.readline(), b"handling\n")
+                # USR2 was already held for the next callback when USR1 began.
+                self.assertFalse(select.select([proc.stdout], [], [], .1)[0])
+                with open(self.cwd / "gate", "r+b", buffering=0) as gate:
+                    gate.write(b"msg\n")
+                    child.write(b"go\n")
+                    self.assertEqual(proc.communicate(timeout=5), (b"read:0:msg\nsecond\njob:7\n", b""))
+                self.assertEqual(proc.returncode, 0)
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
 
     def test_exit_cleanup_status_sources(self):
         for sh in self.shells_for(5):
@@ -1671,6 +1739,25 @@ emit'''
         expected = (original * 2 + "three|two雪|one/key-6655|key-2130|key-0/three|two雪\n"
                     + updated + "sub|new|three/key-0|key-2130|key-6655/sub|new\n" + updated)
         self.compare(source, 0, expected.encode(), minimum=4)
+
+    def test_associative_key_and_value_order_after_mixed_length_edits(self):
+        self.compare(r"""declare -A m
+a=ééééééé; b=${a}雪
+m[k0]=one; m[k237]=two; m[k642]=three
+emit() { local IFS='|'; printf '%s/%s\n' "${!m[*]}" "${m[*]}"; }
+emit
+m[k0]=ONE; emit
+unset 'm[k0]'; m[k0]=again; emit
+m["$a"]=short; m["$b"]=long
+for ((i=0;i<400;i++)); do m[tmp$i]=$i; done
+for ((i=0;i<400;i++)); do unset "m[tmp$i]"; done
+keys=("${!m[@]}"); vals=("${m[@]}")
+for i in "${!keys[@]}"; do [[ ${m[${keys[i]}]} == "${vals[i]}" ]] || exit 1; done
+printf '%s/%s/%s\n' "${#keys[@]}" "${m[$a]}" "${m[$b]}"
+( unset 'm[$a]'; m["$b"]=child; [[ ${#m[@]} == 4 && ${m[$b]} == child ]] ) || exit 1
+printf '%s/%s\n' "${m[$a]}" "${m[$b]}" """, 0,
+                     b"k642|k237|k0/three|two|one\nk642|k237|k0/three|two|ONE\n"
+                     b"k0|k642|k237/again|three|two\n5/short/long\nshort/long\n", minimum=4)
 
     def test_second_review_posix_function_prefix(self):
         for shell in (BASH, TONARI):
@@ -3372,6 +3459,35 @@ set +x; cat calls; echo "$a" """
             self.assertIn(b"+ [[ -d / ]]\n", trace)
             self.assertIn(b" a = 42 ", trace)
 
+    def test_printed_functions_keep_nonbreaking_spaces_in_arguments(self):
+        self.compare("""lit() { echo arg\u00a0; }
+parsed() { echo one; echo arg\u00a0; }
+for f in lit parsed; do
+    body=$(declare -f "$f") && unset -f "$f" && eval "$body" && "$f" || exit 1
+done""", 0, "arg\u00a0\none\narg\u00a0\n".encode())
+
+    def test_trap_subscripts_use_the_aliases_read_with_the_action(self):
+        before = """set -o posix
+shopt -s expand_aliases
+pick(){ echo 4; }; alias pick='echo 1'
+a=(zero one two three four)
+"""
+        self.compare(before + r"""f(){ : | :; }
+set -T
+trap 'if [[ $BASH_COMMAND == : ]]; then alias pick="echo 3"; printf "%s\n" "${a[$(pick)]}"; fi' DEBUG
+f""", 0, b"one\nthree\n", minimum=5)
+        for kind, option, body, action in (
+                ("ERR", "-E", "false | false; :", '[[ $BASH_COMMAND == false ]] && echo "${a[$(pick)]}"'),
+                ("RETURN", "-T", ": | :", 'echo "${a[$(pick)]}"')):
+            script = f"f() {{ {body}; }}\nalias pick='echo 2'\nset {option}\ntrap '{action}' {kind}\nf"
+            self.compare(before + script, 0, b"two\n", minimum=5)
+
+        for action in (
+                'printf "%s/%s\\n" "$BASH_COMMAND" "${a[$(pick)]}" | cat',
+                'printf "%s/%s\\n" "$BASH_COMMAND" "${a[$(pick)]}" > result & wait; cat result'):
+            script = f"f() {{ false; :; }}\nalias pick='echo 2'\nset -E\ntrap '{action}' ERR\nf"
+            self.compare(before + script, 0, b"false/two\n", minimum=5)
+
     def test_alias_in_a_source_array_subscript(self):
         for posix in (False, True):
             for late in (False, True):
@@ -3398,6 +3514,17 @@ set +o posix
 shopt -s expand_aliases
 alias picked='echo 4' later='echo 3'
 f; echo "${!a[@]}" """, 0, b"2 3\n", minimum=5)
+
+    def test_posix_file_capture_keeps_the_subscript_alias(self):
+        (self.cwd / "one").write_text("first")
+        (self.cwd / "two").write_text("second")
+        self.compare("""set -o posix
+shopt -s expand_aliases
+files=(unused one two)
+pick(){ echo 2; }; alias pick='echo 1'
+f(){ printf '%s\\n' "$( < "${files[$(pick)]}" )"; }
+alias pick='echo 2'
+f""", 0, b"first\n", minimum=5)
 
     def test_function_parentheses_from_trailing_space_alias(self):
         self.compare(r"""shopt -s expand_aliases
@@ -4057,6 +4184,28 @@ line=$(complete -p probe); complete -r probe; eval "$line"; complete -p probe"""
                          (0, reference.stdout, b""))
         self.assertIn(b"-A binding", result.stdout)
 
+    def test_mapfile_overwrites_keep_utf8_and_adjacent_empty_records(self):
+        self.compare("""mapfile -t r < <(printf '%s\\n' é ab '' '')
+r[0]=xy; printf -v 'r[1]' %s ü; r[-1]=終わり
+printf '<%s>' "${r[@]}"; echo
+r[-1]=''; r[1]=x; r[2]=more; unset 'r[0]'; r+=(fresh)
+printf '<%s>' "${!r[@]}"; echo; printf '<%s>' "${r[@]}"; echo
+""", 0, "<xy><ü><><終わり>\n<1><2><3><4>\n<x><more><><fresh>\n".encode(), minimum=4)
+
+    def test_appends_and_arithmetic_at_the_end_of_packed_records(self):
+        self.compare("""mapfile -t r < <(printf '%s\\n' '' 9 '')
+for ((i=0;i<800;i++)); do r[2]+=x; done
+((r[1]++)); r[2]=99; ((r[2]++))
+printf '<%s>' "${r[@]}"
+""", 0, b"<><10><100>", minimum=4)
+
+    def test_packed_arithmetic_write_refreshes_globignore(self):
+        (self.cwd / "10").touch()
+        (self.cwd / "11").touch()
+        source = "mapfile -t GLOBIGNORE <<< 10; printf '[%s]' 1*; ((GLOBIGNORE[0]++)); printf '<%s>' 1*"
+        p = self.command(TONARI, source)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"[11]<10>", b""))
+
     def test_mapfile_callback_readonly_names_invoked_builtin(self):
         for name in ("mapfile", "readarray"):
             result = self.command(TONARI, "lock(){ readonly -a ary; }; "
@@ -4472,6 +4621,34 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
             run = self.command(shell, "shopt -s expand_aliases\nalias skip=''\n" + '. "$1"', "sh", path)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"CHANGED\n", b""))
 
+    def test_large_sourced_function_preserves_read_boundaries(self):
+        path = self.cwd / "definitions"
+        source = ("large() {\n: <<'END'\n}\nEND\n" + "# padded\n" * 16000
+                  + 'echo "$LINENO:$1"\n}\nlarge inside\n'
+                  + 'echo "$LINENO:outside"\n'
+                  + """printf '%s\\n' 'echo appended' >>"$1"\n""")
+        for shell in self.shells_for():
+            path.write_text(source)
+            p = self.command(shell, '. "$1"', "sh", path)
+            # Tonari follows a growing large named source, like its normal file reader.
+            appended = b"appended\n" if shell == TONARI else b""
+            self.assertEqual((p.returncode, p.stdout, p.stderr),
+                             (0, b"16005:inside\n16008:outside\n" + appended, b""))
+
+    def test_large_function_keeps_later_script_writes_visible(self):
+        path = self.cwd / "commands"
+        prefix = ('f(){\n#' + 'x' * 35000 + '\na="' + 'x' * 40000 + '\n'
+                  + 'x' * 84000 + '"\n}\n'
+                  + '''"$1" -c 'import os,sys; os.pwrite(os.open(sys.argv[1],os.O_WRONLY),b"echo NEW\\n",220000)' "$0"\n''')
+        for shell in self.shells_for():
+            for growing in (False, True):
+                head = ('cat "$0.tail" >> "$0"\n' if growing else '') + prefix
+                footer = '#' + 'x' * (220000 - len(head) - 2) + '\necho OLD\n#' + 'x' * 86000
+                path.write_text(head if growing else head + footer)
+                path.with_suffix(".tail").write_text(footer)
+                p = subprocess.run([shell, path, sys.executable], env=self.env, capture_output=True)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"NEW\n", b""))
+
     def test_large_group_reads_footer_with_current_options(self):
         path = self.cwd / "commands"
         for pad in (34 * 1024, 132 * 1024):
@@ -4506,6 +4683,19 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
         for shell in self.shells_for():
             run = self.command(shell, 'exec 9<"$1"; . /dev/fd/9', "sh", path)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"<>\n", b""))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin /dev/fd shares the file offset")
+    def test_rewound_sourced_fd_before_large_function(self):
+        path = self.cwd / "commands"
+        (self.cwd / "shared").symlink_to("/dev/fd/9")
+        path.write_text('if [[ -z $once ]]; then once=1; "$2" -c '
+                        "'import os; os.lseek(9, 0, 0)'; fi\n"
+                        + 'f(){\n:\n#' + 'p' * 164000 + '\n}\nf\n')
+        for shell in self.shells_for():
+            p = self.command(shell, 'exec 9<"$1"; . ./shared', "sh", path, sys.executable)
+            # The rewind makes an incomplete definition in Tonari's streaming reader.
+            self.assertEqual(p.returncode, 2 if shell == TONARI else 0)
+            self.assertEqual(p.stdout, b"")
 
     @unittest.skipUnless(sys.platform == "darwin", "Darwin /dev/fd shares the file offset")
     def test_sourced_group_does_not_replay_after_shared_fd_rewind(self):
@@ -8697,6 +8887,13 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
                                        capture_output=True, timeout=5)
                     self.assertEqual((p.stdout, p.returncode), (expected, code), p.stderr)
 
+        # A noninteractive launcher can supply a login name without -l.
+        # GNU's profile setting for this form is a build-time option.
+        for flags, expected in (([], b"on/off/on:"), (["--noprofile"], b"off/off/on:")):
+            p = subprocess.run(["-bash", *flags, "-c", cmd], executable=TONARI,
+                               cwd=self.cwd, env=env, capture_output=True, timeout=5)
+            self.assertEqual((p.stdout, p.stderr, p.returncode), (expected, b"", 0))
+
     def test_terminal_login_argv0_and_control_d(self):
         (self.cwd / ".bash_profile").write_text(
             'shopt -q login_shell && echo "$0 $SHLVL" >> login-seen\nPS1="tonari$ "\n')
@@ -8862,6 +9059,130 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
                 self.read_until(fd, b"specOK\r\n")
                 os.write(fd, b"printf '<%s>\\n' $TNR_UNI\t\r")
                 self.read_until(fd, b"<>\r\n")
+
+    def test_private_history_spill_respects_shell_file_limit(self):
+        # Both real files fit. The bookkeeping file would exceed the limit.
+        source = """ulimit -f 1; sig=0; trap '((sig++))' XFSZ
+        echo a >a; echo b >b
+        for ((i=0;i<265;i++)); do
+            if ((i%2)); then f=a; else f=b; fi
+            history -s x; history -a "$f" || exit 1
+        done
+        echo "signals=$sig"
+        """
+        for shell in self.shells_for(5):
+            result = self.command(shell, source)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"signals=0\n", b""))
+            self.assertEqual([(self.cwd / f).stat().st_size for f in ("a", "b")], [266, 268])
+
+    def test_history_import_checks_owner_bytes_and_partial_peer_rows(self):
+        cases = [
+            (r"""history -s anchor; history -w log; echo peer >> log; history -s mine; history -a log
+                 touch -t 202401010000 log; history -n log""", ["anchor", "mine", "peer"]),
+            (r"""echo old >a; echo old >b; history -s loc; history -a a; history -s aux; history -a b
+                 printf 'one\ntwo\n' >a; history -n a""", ["loc", "aux", "one", "two"]),
+            (r"""echo old >a; history -s aa; history -s bb; history -a a
+                 printf cc | dd of=a bs=1 seek=7 conv=notrunc 2>/dev/null; history -n a""",
+             ["aa", "bb", "old", "cc"]),
+            (r"""echo old >a; history -s aa; history -a a; history -s bb; history -a a
+                 printf cc | dd of=a bs=1 seek=7 conv=notrunc 2>/dev/null
+                 HISTFILE="$PWD/a"; HISTFILESIZE=1; history -n a""", ["aa", "bb", "cc"]),
+            (r"""printf abcdef >a; history -r a; printf 'ghi\njkl\n' >>a; history -n a; history -n a; history -w a || exit 9""",
+             ["abcdefghi", "jkl"]),
+            (r"""printf 'old\n\343' >a; history -r a || exit 7
+                 printf '\201\202\n' >>a; history -n a || exit 8; history -w a || exit 9""",
+             ["old", "あ"]),
+        ]
+        for script, expected in cases:
+            with self.subTest(expected=expected):
+                p = self.command(TONARI, script + "; history -w result")
+                self.assertEqual((p.returncode, p.stderr), (0, b""))
+                self.assertEqual((self.cwd / "result").read_text().splitlines(), expected)
+
+    def test_directional_search_preserves_the_selected_journal_occurrence(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        pad = b"1\t1\t0\t/\t: padding\n" * 16000
+        rows = b"".join(b"1\t1\t0\t/\tv=needle" + c + b"\n" for c in (b"A", b"B", b"C", b"D", b"E"))
+        self.env["HISTSIZE"] = "40"
+        inputrc = self.cwd / "inputrc"
+        inputrc.write_text('"\\C-xf": forward-search-history\n')
+        self.env["INPUTRC"] = str(inputrc)
+        for suffix, handler, truncate in [(b"", "history -d -1", False), (pad, "history -d -1", False),
+                                          (pad, "history -s filler", False),
+                                          (pad, "", True)]:
+            with self.subTest(large_tail=bool(suffix), handler=handler):
+                self.env["HISTSIZE"] = "40000" if suffix and handler == "history -d -1" else "40"
+                journal.write_bytes(pad + rows + suffix)
+                (self.cwd / "setup").write_text(f"trap '{handler or ':'}; echo CHANGED' USR1\n")
+                pid, fd = self.terminal_session(editing=True, with_pid=True)
+                os.write(fd, b". ./setup; echo BE''GIN\r")
+                self.read_until(fd, b"BEGIN\r\n\x1b[?2004h")
+                for keys, hit in [(b"\x12needle", b"E"), (b"\x12\x12\x12", b"B"), (b"\x18f", b"B"),
+                                  (b"\x18f", b"C"), (b"\x18f", b"D")]:
+                    os.write(fd, keys)
+                    self.read_until(fd, b"needle': v=needle" + hit)
+                if truncate:
+                    journal.write_bytes(b"")
+                else:
+                    os.kill(pid, signal.SIGUSR1)
+                    self.read_until(fd, b"CHANGED\r\n")
+                os.write(fd, b"\x18f")
+                self.read_until(fd, b"needle': v=needleE")
+                os.write(fd, b"\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, b'printf %s "$v" >chosen\r')
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "chosen").read_bytes(), b"needleE")
+
+    def test_quiet_prompt_reaps_jobs_and_preserves_wait_status(self):
+        for shell in self.shells_for(5):
+            commands = [b"set +m", b"(exit 23) & last=$!; /bin/sleep .08",
+                        b"jobs > listing; wait \"$last\"; echo code-$?"]
+            with self.subTest(shell=shell, mode="tty"):
+                fd = self.terminal_session(shell=shell)
+                for line in commands[:-1]:
+                    os.write(fd, line + b"\n")
+                    self.read_until(fd, PROMPT)
+                os.write(fd, commands[-1] + b"\n")
+                self.read_until(fd, b"code-23\r\n")
+                self.assertEqual((self.cwd / "listing").read_bytes(), b"")
+            with self.subTest(shell=shell, mode="pipe"):
+                p = subprocess.run([shell, "--noprofile", "--norc", "-i"],
+                                   cwd=self.cwd, env=self.env, input=b"\n".join(commands) + b"\nexit\n",
+                                   capture_output=True, timeout=5)
+                self.assertEqual(p.stdout, b"code-23\n")
+                self.assertEqual((self.cwd / "listing").read_bytes(), b"")
+
+    def test_unbind_custom_sequence_preserves_ordinary_input_and_prefixes(self):
+        for shell in self.shells_for(5):
+            fd = self.terminal_session(editing=True, shell=shell)
+            for setup, typed, expected in [
+                ("bind -r zb", b"azb", b"azb"),
+                ("""bind '"zb": beginning-of-line'; bind -u beginning-of-line""", b"azb", b"azb"),
+                ("""bind '"zbc": beginning-of-line'; bind -r zb""", b"azbX", b"aX"),
+                (":", b"azbcX", b"Xa"),
+                (r"bind -r '\C-a'", b"az\x01b", b"azb"),
+            ]:
+                with self.subTest(shell=shell, setup=setup, typed=typed):
+                    os.write(fd, setup.encode() + b"; read -er -p 'read''OK ' reply; printf '<%s>\\n' \"$reply\"\r")
+                    self.read_until(fd, b"readOK ")
+                    os.write(fd, typed + b"\r")
+                    self.read_until(fd, b"<" + expected + b">\r\n")
+
+    def test_history_import_with_many_interleaved_writer_ranges(self):
+        script = """history -s anchor; history -w log
+        for ((i=0;i<800;i++)); do
+            echo peer-$i >> log; history -s mine-$i; history -a log || exit 11
+        done
+        (history -n log; history -w child) || exit 12
+        history -n log; history -w parent
+        """
+        p = self.command(TONARI, script)
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+        for name in ("child", "parent"):
+            self.assertEqual((self.cwd / name).read_text().splitlines()[-500:],
+                             [f"peer-{i}" for i in range(300, 800)])
 
     def test_resize_during_edit_affects_the_command_being_entered(self):
         import struct
@@ -9952,6 +10273,25 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"g or\t@")
         self.read_until(fd, PROMPT + b"g or@")
 
+    def test_completion_loader_retry_can_follow_an_alias(self):
+        # GNU 5.2.15 rings the bell on this alias after the default loader returns 124.
+        for shell in ((TONARI,) if self.bash_before_53() else (BASH, TONARI)):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"shopt -s progcomp_alias; alias g=real; "
+                         b"real(){ printf '<%s>' \"$@\" > argv; }; "
+                         b"load(){ COMPREPLY=(fooBAD); return 124; }; "
+                         b"cb(){ COMPREPLY=(foobar); }; complete -D -F load; "
+                         b"complete -F cb real; echo rea''dy\r")
+                ready = self.read_until(fd, b"ready\r\n")
+                self.read_until(fd, PROMPT, initial=ready.split(b"ready\r\n", 1)[1])
+                os.write(fd, b"g fo\t")
+                self.read_until(fd, b"bar ")
+                os.write(fd, b"@\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "argv").read_bytes(), b"<foobar><@>")
+                (self.cwd / "argv").unlink()
+
     def test_long_line_appends_without_reprinting_the_paste(self):
         fd = self.terminal_session(editing=True)
         payload = b"x" * 4080
@@ -10055,9 +10395,23 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         # visible neighbourhood even when there are thousands of hard breaks.
         text = "BEGIN " + ("日本🌱 xyz\n" * 3000) + "last Ω"
         packet = b"\x1b[200~" + text.encode() + b"\x1b[201~"
-        while packet:
-            packet = packet[os.write(fd, packet[:2048]):]
-        drawn = self.read_until(fd, "Ω".encode())
+        # A terminal emulator drains redraws while delivering a paste. If both
+        # ends fill their output queue, a write-only test driver deadlocks.
+        drawn = bytearray()
+        deadline = time.monotonic() + 10
+        os.set_blocking(fd, False)
+        try:
+            while packet:
+                remaining = deadline - time.monotonic()
+                self.assertGreater(remaining, 0, "paste delivery stalled")
+                readable, writable, _ = select.select([fd], [fd], [], remaining)
+                if readable:
+                    drawn.extend(os.read(fd, 65536))
+                if writable:
+                    packet = packet[os.write(fd, packet[:2048]):]
+        finally:
+            os.set_blocking(fd, True)
+        drawn = self.read_until(fd, "Ω".encode(), initial=bytes(drawn))
         self.assertLess(max(map(len, drawn.split(b"\x1b[J"))), 4096)
         os.write(fd, b"\x01")
         # Home finishes its redraw by positioning the caret after the ASCII
@@ -11493,6 +11847,27 @@ trap change_history USR1
                 os.write(fd, b"\x1b[200~" + b" " * padding + child + b"\x1b[201~\r" + value + b"\n")
                 self.read_until(fd, b"\x1b[?2004h")
                 self.assertEqual((self.cwd / "child").read_bytes(), value)
+
+    def test_history_clear_discards_the_displayed_shared_suggestion(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="0", HISTFILESIZE="200000")
+        for setup, keys in [
+            (b"""bind -x '"\\C-x\\C-z":history -c; : > fired'""", b"\x18\x1a"),
+            (b"reset_cb(){ history -c; : > fired; COMPREPLY=(); }; complete -F reset_cb :", b"\t"),
+        ]:
+            with self.subTest(keys=keys):
+                journal.write_bytes(b"1\t1\t0\t/tmp\t: token-clear > observed-effect\n")
+                fd = self.terminal_session(editing=True)
+                os.write(fd, setup + b"; echo rea''dy\r")
+                self.read_until(fd, b"ready\r\n")
+                os.write(fd, b": token-cl")
+                self.read_until(fd, b"ear > observed-effect")
+                os.write(fd, keys + b"\x1b[C\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertTrue((self.cwd / "fired").exists())
+                self.assertFalse((self.cwd / "observed-effect").exists())
+                (self.cwd / "fired").unlink()
 
     def test_editor_reads_complete_history_rows_while_a_writer_appends(self):
         journal = self.cwd / ".local/state/tonari/history"

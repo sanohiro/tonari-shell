@@ -5,7 +5,29 @@ import re
 import select
 import signal
 import subprocess
+import sys
 import time
+
+
+class MeasuredProcess(subprocess.Popen):
+    """Keep communicate() and its pipe/timeout semantics; collect rusage at reap."""
+    peak_kib = None
+
+    def poll(self):
+        # Popen.poll's separate waitpid path would consume the rusage.
+        try:
+            return self.wait(timeout=0)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def _try_wait(self, wait_flags):
+        try:
+            pid, status, usage = os.wait4(self.pid, wait_flags)
+        except ChildProcessError:
+            return self.pid, 0  # Same convention as Popen when already reaped.
+        if pid:
+            self.peak_kib = usage.ru_maxrss // (1024 if sys.platform == "darwin" else 1)
+        return pid, status
 
 
 # Benchmarks wait for visible command text as well as raw terminal protocol

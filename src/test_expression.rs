@@ -324,27 +324,38 @@ fn regex_search(
     let ignore_case = session.shopt.nocasematch;
     let bank = usize::from(ignore_case);
     let recent = &mut session.regex[bank];
-    let index = if let Some(index) = recent.iter().rposition(|r| {
+    let uncached;
+    let hit = recent.iter().rposition(|r| {
         r.pattern == expression
             && r.locale.as_ref().map(std::rc::Rc::as_ptr)
                 == locale.as_ref().map(std::rc::Rc::as_ptr)
-    }) {
-        // Repeated expressions should survive a stream of one-off regexes.
+    });
+    if let Some(index) = hit {
         if index + 1 < recent.len() {
             recent[index..].rotate_left(1);
         }
-        recent.len() - 1
+        uncached = None;
     } else {
         let compiled = Compiled::new(expression.into_owned(), ignore_case, locale)
             .map_err(|()| Flow::Continue(2))?;
-        const CAPACITY: usize = 64;
-        if recent.len() == CAPACITY {
-            recent.remove(0);
+        if compiled.regex.is_err() || compiled.pattern.len() > 4096 {
+            uncached = Some(compiled);
+        } else {
+            // Native compiled expressions can occupy many times their source size.
+            if compiled.pattern.len() > 512 {
+                recent.retain(|entry| entry.pattern.len() <= 512);
+            }
+            if recent.len() == 64 {
+                recent.remove(0);
+            }
+            recent.push(std::rc::Rc::new(compiled));
+            uncached = None;
         }
-        recent.push(std::rc::Rc::new(compiled));
-        recent.len() - 1
-    };
-    let result = search(&session.regex[bank][index], session).map_err(|()| Flow::Continue(2))?;
+    }
+    let compiled = uncached
+        .as_ref()
+        .unwrap_or_else(|| session.regex[bank].last().unwrap());
+    let result = search(compiled, session).map_err(|()| Flow::Continue(2))?;
     let matched = result.is_some();
     session.replace_array("BASH_REMATCH", result.unwrap_or_default());
     Ok(matched)

@@ -16,6 +16,29 @@ pub(crate) use positional::Positional;
 pub(crate) mod printf;
 mod read;
 
+// Keep ordinary reusable buffers hot and return a one-off large allocation
+// once the next value is much smaller.
+pub(crate) fn copy_text(slot: &mut String, value: &str) {
+    if slot.capacity() > 64 * 1024 && value.len() < slot.capacity() / 4 {
+        *slot = value.to_owned();
+    } else {
+        value.clone_into(slot);
+    }
+}
+
+pub(crate) fn trim_vec<T>(values: &mut Vec<T>) {
+    if values.capacity() > 64 * 1024 / size_of::<T>().max(1) && values.len() < values.capacity() / 4
+    {
+        values.shrink_to_fit();
+    }
+}
+
+fn trim_name_table<V>(table: &mut HashMap<String, V>) {
+    if table.capacity() >= 512 && table.len() < table.capacity() / 4 {
+        table.shrink_to_fit();
+    }
+}
+
 macro_rules! bash_version {
     ($major:literal, $minor:literal, $patch:literal, $build:literal, $vendor:literal) => {
         pub(crate) const BASH_SERIES: &str = concat!($major, ".", $minor);
@@ -113,6 +136,7 @@ enum BindingOrigin {
 #[derive(Clone, Copy)]
 enum BindingSetting {
     GlobIgnore,
+    ExecIgnore,
     IgnoreEof,
     Posix,
     Compatibility,
@@ -127,6 +151,7 @@ struct ReferencedGlobIgnore {
 impl BindingSetting {
     fn named(name: &str) -> Option<Self> {
         match name {
+            "EXECIGNORE" => Some(Self::ExecIgnore),
             "GLOBIGNORE" => Some(Self::GlobIgnore),
             "IGNOREEOF" | "ignoreeof" => Some(Self::IgnoreEof),
             "POSIXLY_CORRECT" => Some(Self::Posix),
@@ -137,6 +162,10 @@ impl BindingSetting {
     }
 
     fn refresh(self, session: &mut Session, name: &str) {
+        if let Self::ExecIgnore = self {
+            crate::execute::IgnoredExecutables::retain(session.stored_scalar(name));
+            return;
+        }
         if let Self::GlobIgnore = self
             && let Some(var) = session.variables.get(name)
             && !var.nameref
@@ -176,6 +205,7 @@ impl BindingSetting {
                 session.shopt.glob.set_ignore(value);
                 session.referenced_globignore = None;
             }
+            Self::ExecIgnore => crate::execute::IgnoredExecutables::retain(value),
             Self::IgnoreEof => session.set_eof_variable(value),
             Self::Posix => session.apply_posix_mode(value.is_some()),
             Self::Compatibility => session.apply_compat(value.unwrap_or("")),
@@ -285,10 +315,10 @@ impl Variable {
             } else {
                 rhs
             };
-            itoa::Buffer::new().format(result).clone_into(current);
+            copy_text(current, itoa::Buffer::new().format(result));
         } else {
             match value {
-                Cow::Borrowed(s) => s.clone_into(current),
+                Cow::Borrowed(s) => copy_text(current, s),
                 Cow::Owned(s) => *current = s,
             }
         }
@@ -320,6 +350,22 @@ struct Variables {
     entries: HashMap<String, Variable>,
     environment_names: std::cell::OnceCell<Option<Rc<[String]>>>,
     prefix_names: std::cell::RefCell<Option<(String, Vec<String>)>>,
+    long_miss: std::cell::RefCell<Option<NoLongerMatch>>,
+}
+
+// Every name is either at most min_len bytes long or differs at a recorded
+// byte. At min_len an exact hash lookup can still match. Longer queries
+// have no matches. The proof stays valid until a key changes.
+#[derive(Default, Clone)]
+struct NoLongerMatch {
+    min_len: usize,
+    bytes: Vec<(usize, u8)>,
+}
+
+impl NoLongerMatch {
+    fn covers(&self, query: &[u8]) -> bool {
+        query.len() >= self.min_len && self.bytes.iter().all(|&(i, b)| query.get(i) == Some(&b))
+    }
 }
 
 impl std::ops::Deref for Variables {
@@ -333,11 +379,20 @@ impl std::ops::DerefMut for Variables {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.environment_names.take();
         *self.prefix_names.get_mut() = None;
+        self.long_miss.get_mut().take();
         &mut self.entries
     }
 }
 
 impl Variables {
+    fn remove(&mut self, name: &str) -> Option<Variable> {
+        let value = std::ops::DerefMut::deref_mut(self).remove(name);
+        if value.is_some() {
+            trim_name_table(&mut self.entries);
+        }
+        value
+    }
+
     fn value_mut(&mut self, name: &str, allexport: bool) -> Option<&mut Variable> {
         let var = self.entries.get_mut(name)?;
         if allexport && !var.exported {
@@ -347,6 +402,11 @@ impl Variables {
     }
 
     fn append_visible<'a>(&'a self, prefix: &str, listing: NameList, names: &mut Vec<&'a str>) {
+        if prefix.len() > 64 * 1024 {
+            self.prefix_names.borrow_mut().take();
+            self.append_long_visible(prefix, listing, names);
+            return;
+        }
         if prefix.is_empty() || self.entries.len() < 32 {
             names.extend(self.entries.iter().filter_map(|(key, var)| {
                 (var.visible_in(listing) && key.starts_with(prefix)).then_some(key.as_str())
@@ -371,6 +431,7 @@ impl Variables {
         let (old, keys) = cache.as_mut().unwrap();
         if old.len() < prefix.len() {
             keys.retain(|key| key.starts_with(prefix));
+            trim_vec(keys);
             prefix.clone_into(old);
         }
         for key in keys.iter() {
@@ -379,6 +440,56 @@ impl Variables {
             {
                 names.push(key.as_str());
             }
+        }
+    }
+
+    fn append_long_visible<'a>(
+        &'a self,
+        prefix: &str,
+        listing: NameList,
+        names: &mut Vec<&'a str>,
+    ) {
+        let query = prefix.as_bytes();
+        if let Some(miss) = self.long_miss.borrow().as_ref()
+            && miss.covers(query)
+        {
+            if query.len() == miss.min_len
+                && let Some((key, variable)) = self.entries.get_key_value(prefix)
+                && variable.visible_in(listing)
+            {
+                names.push(key);
+            }
+            return;
+        }
+        let mut miss = Some(NoLongerMatch::default());
+        for (key, variable) in &self.entries {
+            let bytes = key.as_bytes();
+            if bytes.len() <= query.len() {
+                if let Some(miss) = &mut miss {
+                    miss.min_len = miss.min_len.max(bytes.len());
+                }
+                if bytes == query && variable.visible_in(listing) {
+                    names.push(key);
+                }
+            } else if bytes.starts_with(query) {
+                miss = None;
+                if variable.visible_in(listing) {
+                    names.push(key);
+                }
+            } else if let Some(proof) = &mut miss
+                && proof.bytes.iter().all(|&(i, b)| bytes[i] == b)
+            {
+                // Bound the proof even if long keys differ at many positions.
+                if proof.bytes.len() == 16 {
+                    miss = None;
+                } else {
+                    let i = bytes.iter().zip(query).position(|(a, b)| a != b).unwrap();
+                    proof.bytes.push((i, query[i]));
+                }
+            }
+        }
+        if miss.is_some() {
+            *self.long_miss.borrow_mut() = miss;
         }
     }
 
@@ -700,6 +811,13 @@ impl Session {
         match unsafe { libc::fork() } {
             -1 => Err(io::Error::last_os_error()),
             0 => {
+                // The child can expand the current word before reading another
+                // statement. Keep its syntax context as trap execution ends.
+                if self.traps.in_action()
+                    && let Some(command) = &mut self.current_command
+                {
+                    command.inherit_trap_aliases();
+                }
                 self.traps.after_fork(self.errtrace, self.functrace);
                 self.substitutions.after_fork();
                 Ok(0)
@@ -1900,7 +2018,7 @@ impl Session {
                 elements.insert(0, value.into_owned());
                 var.array_assigned = true;
             } else if let (Some(current), Cow::Borrowed(text)) = (var.scalar_mut(), &value) {
-                (*text).clone_into(current);
+                copy_text(current, text);
             } else {
                 *var.scalar_mut() = Some(value.into_owned());
             }
@@ -1942,7 +2060,7 @@ impl Session {
             return Some(Err(crate::session::READONLY));
         }
         let text = var.scalar_mut().as_mut()?;
-        itoa::Buffer::new().format(value).clone_into(text);
+        copy_text(text, itoa::Buffer::new().format(value));
         var.mark_assigned();
         var.exported |= self.allexport;
         Some(Ok(()))
@@ -2032,8 +2150,7 @@ impl Session {
     pub(crate) fn remember_argument(&mut self, arg: &str) {
         if self.last_argument.as_deref() != Some(arg) {
             let slot = self.last_argument.get_or_insert_with(String::new);
-            slot.clear();
-            slot.push_str(arg);
+            copy_text(slot, arg);
         }
     }
 
@@ -2722,10 +2839,27 @@ impl Session {
 
     pub fn leave_scope(&mut self) {
         let scope = self.locals.pop().expect("variable scope");
+        if self.locals.is_empty() && self.locals.capacity() > 512 {
+            self.locals.shrink_to(8);
+        }
         let saved_options = scope.set_options;
         self.restore(scope);
         if let Some(bits) = saved_options {
             self.restore_set_options(bits);
+        }
+    }
+
+    pub(crate) fn pop_call_site(&mut self) {
+        self.call_lines.pop();
+        self.function_names.pop();
+        self.source_names.pop();
+        // A script can keep its synthetic main frame until exit. Trim once
+        // after a deep call chain, preserving space for ordinary nested calls.
+        if self.function_names.len() <= 1 && self.function_names.capacity() > 512 {
+            self.call_lines.shrink_to(8);
+            self.function_names.shrink_to(8);
+            self.source_names.shrink_to(8);
+            self.debug_args.shrink_to(8);
         }
     }
 
@@ -2780,6 +2914,57 @@ pub(crate) fn hostname() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variable_prefix_misses_respect_long_name_insert_and_remove() {
+        let mut vars = Variables::default();
+        for i in 0..4096 {
+            vars.insert(
+                format!("v{i}"),
+                Variable {
+                    declared: true,
+                    ..Default::default()
+                },
+            );
+        }
+        let mut names = Vec::new();
+        vars.append_visible("v", NameList::Declared, &mut names);
+        assert_eq!(names.len(), 4096);
+        names.clear();
+        vars.append_visible("v4095", NameList::Declared, &mut names);
+        assert_eq!(names, ["v4095"]);
+        assert!(vars.prefix_names.borrow().as_ref().unwrap().1.capacity() < 32);
+        let huge = "v".repeat(65537);
+        vars.append_visible(&huge, NameList::Declared, &mut Vec::new());
+        let sibling = format!("{huge}x");
+        vars.insert(
+            sibling.clone(),
+            Variable {
+                declared: true,
+                ..Default::default()
+            },
+        );
+        let mut names = Vec::new();
+        vars.append_visible(&format!("{huge}a"), NameList::Declared, &mut names);
+        assert!(names.is_empty());
+        vars.append_visible(&sibling, NameList::Declared, &mut names);
+        assert_eq!(names, [sibling.as_str()]);
+        vars.remove(&sibling);
+        vars.insert(
+            huge.clone(),
+            Variable {
+                declared: true,
+                ..Default::default()
+            },
+        );
+        let mut names = Vec::new();
+        vars.append_visible(&huge, NameList::Declared, &mut names);
+        assert_eq!(names, [huge.as_str()]);
+        vars.remove(&huge);
+        let mut names = Vec::new();
+        vars.append_visible(&huge, NameList::Declared, &mut names);
+        assert!(names.is_empty());
+    }
 
     #[test]
     fn removing_shell_only_names_releases_their_bindings_and_export_changes() {

@@ -57,6 +57,10 @@ thread_local! {
 pub(crate) struct PrivateFile(Rc<FileSlot>);
 
 impl PrivateFile {
+    pub(crate) fn with_file<T>(&self, f: impl FnOnce(&File) -> T) -> T {
+        f(self.0.borrow().as_ref().unwrap())
+    }
+
     pub(crate) fn read_at(&self, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
         use std::os::unix::fs::FileExt;
         self.0.borrow().as_ref().unwrap().read_at(buffer, offset)

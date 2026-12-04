@@ -4,16 +4,31 @@ When an investigation produces a reusable finding or changes a design decision, 
 
 Keep benchmark tables and run conditions in [the benchmark record](docs/benchmarks.md). Link to the relevant evidence from the notes. When new evidence changes a conclusion, date the update and explain what changed.
 
+## Unexpected shell behavior during development / 作業中に見つけたシェルの異常
+
+Whenever a shell behaves unexpectedly during ordinary work, identify the interpreter that handled the input. In the affected shell, run `printf '%s\n' "${BASH_VERSION-}"`. Tonari's built-in value ends in `-tonari` even when the login executable is named `bash` and `$0` is `-bash`. A nested shell can inherit `$SHELL`. If the interpreter is uncertain, check the affected process's executable or the runner's actual invocation, including the script interpreter.
+
+If Tonari handled the input, promptly record a dated observation in [the engineering notes](docs/engineering-notes.md), even if it happened only once. Include the executable path and Tonari release (`--version`) or commit when known, the input or keystrokes with sensitive values redacted, the expected and observed result, and whether it reproduces. Mark the cause as unconfirmed until verified.
+
+普段の作業中にシェルが予想と違う動きをしたら、その入力を処理したシェルで `printf '%s\n' "${BASH_VERSION-}"` を実行する。Tonari の組み込み値は、ログイン用の実行ファイル名が `bash`、`$0` が `-bash` のときも末尾が `-tonari` になる。`$SHELL` は子シェルにも引き継がれる。判定が曖昧なら、該当プロセスの実行ファイルか、ランナーやスクリプトが実際に起動したインタープリターを確認する。
+
+Tonari で起きたら、一度きりでもその時点で[開発ノート](docs/engineering-notes.md)に日付付きで記録する。分かる範囲で実行ファイルのパスと Tonari の版（`--version`）またはコミット、機密値を伏せたコマンドやキー操作、期待した結果と実際の結果、再現状況を残す。原因を確認するまでは「原因未確認」とする。
+
 # Runtime dependencies
 
 Use the Rust standard library or a pure Rust crate for individual algorithms, including editing, Unicode processing, history, completion and expansion. Use native APIs for OS facilities such as process control and terminal I/O. Additional native dependencies need a concrete functional or measured performance reason. Check behavior, latency, binary size and transitive native dependencies when adding a crate. Ship one executable per target. The Linux releases use static musl and must pass the build script’s static PIE and shared dependency checks. Inspect macOS linkage with `otool -L`. Sort Linux pathname expansions by UTF-8 byte order in all locales. Preserve macOS locale collation and explicit completion order such as `complete -o nosort`.
 
 # Distribution size / 配布サイズ
 
-| Native release | Maintenance guideline (bytes) | Next reduction target (bytes) |
-|---|---:|---:|
-| macOS arm64 | 2,000,000 | 1,900,000 |
-| Linux x86-64 static PIE | 2,700,000 | 2,500,000 |
+| Native release | Hard release limit (bytes) | Maintenance guideline (bytes) | Next reduction target (bytes) |
+|---|---:|---:|---:|
+| macOS arm64 | 2,500,000 | 2,000,000 | 1,900,000 |
+| Linux x86-64 static PIE | 3,000,000 | 2,700,000 | 2,500,000 |
+| Linux arm64 static PIE | 3,000,000 | — | — |
+
+Every shipped executable must fit within its hard release limit, inclusive, measured in decimal bytes before compression. Packaging must fail if any target exceeds its limit, even by one byte.
+
+出荷する実行ファイルは、圧縮前のファイル全体を十進バイトで測る。macOS は 2,500,000 B 以下、Linux は amd64・arm64 とも 3,000,000 B 以下を必須とし、1 B でも超えたらリリースを止める。
 
 For PRs affecting the distribution, review the native CI comparison of the target branch and proposed merge, including whole-file and machine-code bytes. The guideline applies to the complete file, including growth accumulated across PRs. When merging above it, record what grew and what improved in the PR. Give native timings for a speed gain or the case fixed for a compatibility change. Keep the faster implementation when shrinking it slows input, history, completion or startup. An overage does not raise the guideline.
 

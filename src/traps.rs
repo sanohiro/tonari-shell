@@ -608,6 +608,7 @@ impl Actions {
 #[derive(Default, Clone)]
 pub struct Traps {
     entries: Actions,
+    pub(crate) parsed_actions: crate::input::TrapPrograms,
     inherited_listing: Option<std::rc::Rc<Actions>>,
     notification_watch: Option<bool>,
     notification_generation: usize,
@@ -786,6 +787,21 @@ impl Traps {
             .any(|(sig, entry)| wait_mask::is_os_signal(*sig) && !entry.command.is_empty())
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn fifo_interrupt(&self) -> Option<i32> {
+        if let Some(sig) = terminating_signal() {
+            return Some(sig);
+        }
+        if TERMINAL_STOP.load(Relaxed) {
+            return Some(libc::SIGTSTP);
+        }
+        if crate::INTERRUPTED.load(Relaxed) {
+            return Some(libc::SIGINT);
+        }
+        let pending = PENDING.load(Relaxed) & !self.running & !signal_bit(libc::SIGCHLD);
+        (pending != 0).then(|| 1 + pending.trailing_zeros() as i32)
+    }
+
     pub(crate) fn terminal_pending(&self) -> bool {
         self.read_pending() || TERMINAL_STOP.load(Relaxed)
     }
@@ -906,6 +922,12 @@ impl Traps {
 
     pub(crate) fn in_child_trap(&self) -> bool {
         self.running & signal_bit(libc::SIGCHLD) != 0
+    }
+
+    pub(crate) fn owns_action(&self, sig: i32, source: &std::rc::Rc<str>) -> bool {
+        self.entries
+            .get(sig)
+            .is_some_and(|entry| std::rc::Rc::ptr_eq(&entry.command, source))
     }
 
     pub fn catches(&self, signal: i32) -> bool {
@@ -1041,6 +1063,7 @@ impl Traps {
             // Explicit reinstallation opts subsequent child events into the next batch.
             CHILD_TRAP.store(u8::from(watch), Relaxed);
         }
+        self.parsed_actions.forget(sig);
         if command == "-" {
             self.entries.remove(sig);
         } else {
@@ -1130,6 +1153,7 @@ impl Traps {
         }
         self.queried_dispositions.set(0);
         self.handling_exit = false;
+        self.parsed_actions = Default::default();
         self.notification_watch = None;
         self.current_action = None;
         // A still-running inherited handler must not re-enter itself.
@@ -1469,7 +1493,7 @@ fn action_text(session: &mut Session, sig: i32, status: u8) -> Flow {
     let command = session.traps.entries.get(sig).unwrap().command.clone();
     let previous = session.pipe_status.clone();
     let flow = with_trapsig(session, sig, status, |session| {
-        crate::input::trap_text(session, &command, status)
+        crate::input::trap_text(session, sig, &command, status)
     });
     session.pipe_status = previous;
     flow
@@ -1524,7 +1548,7 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
             for _ in 0..count {
                 let Flow::Continue(last) = flow else { break };
                 flow = with_trapsig(session, sig, last, |session| {
-                    crate::input::trap_text(session, &command, last)
+                    crate::input::trap_text(session, sig, &command, last)
                 });
             }
             session.signal_line = previous_line;

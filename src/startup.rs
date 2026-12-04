@@ -214,7 +214,7 @@ fn sourced(
     let old = (!args.is_empty()).then(|| {
         std::mem::replace(
             &mut session.positional,
-            crate::session::Positional::Owned(Vec::from(args).into_iter()),
+            crate::session::Positional::owned(Vec::from(args).into_iter()),
         )
     });
     let outer_set_args = std::mem::take(&mut session.source_set_args);
@@ -255,10 +255,8 @@ fn sourced(
         old.as_ref(),
     );
     session.signal_line = caller_signal_line;
-    session.function_names.pop();
-    session.source_names.pop();
+    session.pop_call_site();
     session.source_depth -= 1;
-    session.call_lines.pop();
     session.current_command = callsite;
     // The filename belongs to the input reader. Explicit debug arguments
     // belong to the source invocation and remain visible to its RETURN trap.

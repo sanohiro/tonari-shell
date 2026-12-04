@@ -1,5 +1,65 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="darwin-fifo-child-exit"></a>
+
+## 2026-12-04 · Waiting for a member while the last stage reads a FIFO / 途中段の wait と FIFO
+
+On macOS, start a background three-stage pipeline with pipefail off. The first stage publishes its PID and exits 23, the middle exits 7, and the last reads a named FIFO. Enable pipefail, wait for the first PID, write `release` to the FIFO, then wait for the last PID. The expected statuses are 23 and 0, and the final reader must receive `release`. A second regression transfers a message in both directions with another child exiting 7, including an unused USR1 trap and an EXIT action. GNU Bash 5.3.20 on this Mac can lose this rendezvous as well. [Shell witnesses](../tests/shell.py) · [Trials](benchmarks.md#second-long-session)
+
+macOS の 3 段パイプでは、起動後に pipefail を切り替えても途中段とジョブ全体をそれぞれ待てる。読み手に実データが届くことも必要になる。別の子が終了する間に FIFO を読み書きする試験では、何も登録しない場合、受信しない USR1 のトラップ、EXIT 処理をそれぞれ確認した。
+
+An explicit, nonempty `trap ... CHLD` can observe an unrelated child's exit **before** the FIFO peer connects. Its interruptible wait still has a Darwin race if the peer connects and leaves at that moment. With an external peer, this can lose the message or leave the writer waiting. Separately, a synchronous USR1 trap that is itself the only writer for the interrupted read can wait indefinitely in both shells. An explicit non-child exit trap and a terminating signal with EXIT cleanup must still interrupt before any peer arrives. [Measurements and rejected prototype](benchmarks.md#second-long-session)
+
+`trap ... CHLD` を明示し、FIFO の接続より先に別の子の終了を処理する経路には未解決の競合がある。外部の相手が同時に接続してすぐ閉じると、データ消失または待ち続ける現象が残る。別の例として、中断された読み取りに対して同期実行中の USR1 トラップ自身が唯一の書き手になる場合も、両シェルが待ち続ける。
+
+
+A minimal reader-side input for the remaining CHLD race is below. Run it under a timeout in a fresh directory with a named FIFO `gate`. Repeat in separate shells. The expected output is `0/msg/0/7`. The two waits verify the producer and unrelated child respectively.
+
+```sh
+trap : CHLD
+(exit 7) & other=$!
+(printf 'msg\n' >gate) & producer=$!
+IFS= read -r payload <gate; read_status=$?
+wait "$producer"; producer_status=$?
+wait "$other"; printf '%s/%s/%s/%s\n' "$read_status" "$payload" "$producer_status" "$?"
+```
+
+## 2026-12-04 · Job waits, unbound keys and shared history / ジョブ・キー解除・共有履歴
+
+With GNU Bash 5.3.20 and Tonari, start an interactive shell, run `set +m`, then `(exit 23) & p=$!; /bin/sleep .08`. At the next prompt, `jobs` prints no completed listing and `wait "$p"` returns 23. The suite checks a real terminal and piped `-i`. Under both line editors, after `bind -r zb`, typing `azb` in `read -e` returns all three characters. Removing a real prefix or default binding still suppresses that key. [Shell regression tests](../tests/shell.py)
+
+GNU Bash 5.3.20 と Tonari で、ジョブ制御を無効にして子を終了させた。次のプロンプトでは一覧から消え、PID を指定した `wait` は 23 を返す。実端末とパイプ経由の `-i` の両方で確認した。未登録の `zb` を解除した後の通常入力も `azb` のまま返る。有効なプレフィックスや既定キーの解除は引き続き効く。[回帰試験](../tests/shell.py)
+
+In regular plain history, `printf abcdef >a; history -r a; printf 'ghi\njkl\n' >>a; history -n a` imports `abcdefghi` and `jkl`. Tonari protects the partial input from overwrite until the completed rows have been read. An incremental import of a shared file skips verified local rows, includes peer edits, and ignores an mtime-only touch. The private Tonari journal also preserves which duplicate was selected across Ctrl-R, Ctrl-S, a concurrent truncate and a trap that changes local history. The terminal test presses Enter and checks the selected command's effect. [History and PTY witnesses](../tests/shell.py)
+
+通常形式の履歴を改行の途中まで読んだ場合、追記後の `history -n` で完成した行を読み込む。読み終えた後は同じファイルにも保存できる。共有履歴では他セッションによる編集を反映し、`touch` だけで自分の行が増えることはない。Tonari 独自ジャーナルの検索は方向転換、元ファイルの切り詰め、トラップでの編集後も、表示から Enter で実行した結果まで確かめた。[試験](../tests/shell.py)
+
+## 2026-12-04 · Printing function arguments / 関数定義の再表示
+
+A nonbreaking space (U+00A0) at the end of an unquoted argument is part of that argument. Printing `f() { echo arg ; }` with `declare -f`, unsetting it and evaluating the printed definition must still emit `61 72 67 c2 a0 0a` in hex. GNU Bash 5.3.20 preserves those bytes. Earlier Tonari trimmed the Unicode space when rendering the command. The regression covers both a literal wrapper and a multi-command function. [Shell witness](../tests/shell.py)
+
+関数の未引用引数の末尾にある U+00A0 は引数の一部。定義を表示して読み直した後も UTF-8 の `c2 a0` が残ることを、単一コマンドの関数と複数コマンドの関数の両方で確認する。
+
+During a trap, `BASH_COMMAND` names the interrupted command. A POSIX subscript in the action uses the aliases read with the action. A DEBUG action that changes `pick` from `echo 1` to `echo 3` and then expands `"${a[$(pick)]}"` in the same read unit prints `one` on its first invocation and `three` on its second. With ERR, a piped or background `printf` in the action still sees `false` as the interrupted command while resolving the action's alias. GNU Bash 5.3's `trap.c` enters `parse_and_execute` from `_run_trap_internal`. Tonari's signal, DEBUG, ERR and RETURN paths were checked through nested execution and shell forks. [Bash and Tonari regression](../tests/shell.py)
+
+トラップ中の `BASH_COMMAND` は割り込み元を指し、アクション内の配列添字はアクションを読んだ時点の alias を使う。次のアクション呼び出しでは更新後の alias が見える。パイプやバックグラウンドの子でも二つの情報が混ざらないことを確認した。
+
+<a id="retained-history-completion"></a>
+
+## 2026-12-04 · History, completion and array updates / 履歴・補完・配列更新
+
+A visible autosuggestion read from the shared journal can outlive its underlying row if `bind -x` or a programmable Tab callback runs `history -c`. After that callback, Right and Enter must execute only the remaining edited line. The PTY test waits for the original suggestion and checks the resulting filesystem effect. A completion loader returning 124 drops its old COMPREPLY, recognizes a newly installed definition even if its fields compare equal, and can retry via an alias. The alias witness checks both resulting argv elements on Enter. [Integration witnesses](../tests/shell.py)
+
+履歴消去前の薄い候補を、消去後の右矢印で確定できないことを確認した。補完関数の終了値124による再試行では、古い候補を捨てて再登録やエイリアスを反映し、Enter で実際に渡す引数まで確認する。
+
+With `complete -W word a b; compopt -o nospace a; complete -p b`, GNU Bash 5.3.20 prints `-o nospace` for b as well. GNU installs the same completion-specification pointer for both names. Tonari applies the option to the name given to compopt, as described by the builtin help, and b retains its original trailing space. Removing a leaves b's words intact. An indexed arithmetic update of GLOBIGNORE continues to refresh Tonari's glob filter, including when its initial contents came from mapfile. [Separate completion options](../src/completion_spec.rs) · [Indexed update witness](../tests/shell.py)
+
+同時登録した a、b のうち a だけに `compopt` を指定したとき、Bash 5.3.20 では b の空白も消える。Tonari は明示された名前に変更を限定しており、両者で語リストを共有しても b の後続空白は維持する。
+
+On Darwin, a large named source can observe subsequent appends. Bash 5.3.20 takes a snapshot when sourcing that file. The regression writes one command after the original end and verifies that Tonari runs it exactly once with correct line numbers. A directly executed script that overwrites a later unread command runs the replacement in both shells. Sourcing a duplicate fd that a command rewinds can expose an unfinished input unit in Tonari. The same witness exits 2 with the original and revised Tonari and exits 0 with Bash. GNU Bash 5.2.15 also differs from 5.3.20 on the default completion loader's alias retry and rings the terminal bell. [Script and PTY regressions](../tests/shell.py)
+
+大きな名前付きファイルを source した後の追記は Tonari が読み、Bash 5.3.20 は読み込み時点の内容を使う。直接実行したファイルの未読部分を書き換える試験では、両シェルとも新しいコマンドを実行する。macOS の共有 FD を途中で巻き戻す試験では Tonari は従来どおり構文エラーで終了し、Bash は元の内容で完了する。
+
 <a id="child-notifications-022"></a>
 
 ## v0.2.2 · CHLD during passive collection / CHLD 処理中の子の回収
@@ -680,6 +740,10 @@ On `fc25e76` we compared `nocasematch` in `case`, `[[ == ]]`, `[[ =~ ]]`, parame
 直接の動作照合は Debian 761件、Ubuntu 759件、macOS 757件が一致しました。Debian と Ubuntu の arm64、および QEMU の Debian x86-64-v3 は統合テスト117件を通過し、macOS は116件通過と Linux 専用の1件スキップでした。Linux の一時アカウントでは最終配布ファイルをログインシェルに登録し、ログアウト後の終了値まで確認しました。GNU の試験群の完全一致は Debian 16/83、Ubuntu 14/86 です。[現在の機能別判定](compatibility/current.tsv) · [GNU グループごとの出力差](compatibility/gnu.tsv) · [全項目の速度](compatibility-2026-11-23-nocasematch/matrix.md)
 
 ## Session controls and script execution / 対話操作とスクリプト
+
+With a leading dash in `argv[0]`, Tonari reads the login profile for both a terminal session and a noninteractive `-c` invocation. In a temporary home with `QA_PROFILE=loaded` in `.bash_profile`, macOS Homebrew Bash 5.3.20 reported an unset variable for noninteractive `argv[0]=-bash`; both shells read the profile with explicit `--login`. GNU `shell.c` makes the name-only, noninteractive case depend on `NON_INTERACTIVE_LOGIN_SHELLS`. Both recognize the login flag in `shopt`, and `--noprofile` suppresses the file. See `test_login_flags_and_plain_command_startup` and `test_terminal_login_argv0_and_control_d`.
+
+Tonariは起動名が `-bash` などで始まるログインシェルでは、非対話の `-c` でもログインプロファイルを読む。GNU Bashではこの組み合わせだけがビルド設定に依存し、Homebrew 5.3.20では読まなかった。端末からのログイン、明示的な `--login`、`--noprofile` の動作は両方で一致した。
 
 The primary checks for all 61 builtins match on Debian, Ubuntu and macOS. The new checks exercise `bind` with a key assignment and a query, `caller` in nested functions, `enable` through command lookup, `help` through a synopsis and `suspend` through an actual stop and resume. Bash and Tonari also inherited exported functions in all four parent/child combinations. Further cases cover `DEBUG` and function tracing, history expansion, `select` with invalid input and EOF, `time` on pipelines, and bidirectional `coproc` communication followed by `wait`. [Integration suite](../tests/shell.py) · [Feature timings](compatibility-2026-11-23-shell/matrix.md)
 

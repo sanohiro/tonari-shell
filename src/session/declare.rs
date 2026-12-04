@@ -1213,7 +1213,7 @@ impl Session {
         {
             for (index, slot) in self.dir_stack.iter_mut().rev().enumerate() {
                 if let Some(value) = values.get(&(index as i64 + 1)) {
-                    value.clone_into(slot);
+                    super::copy_text(slot, value);
                 }
             }
         }

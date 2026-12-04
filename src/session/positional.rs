@@ -6,21 +6,50 @@ use std::vec::IntoIter;
 // or replace the live argv. Nested traversals share the same backing storage.
 #[derive(Clone)]
 pub(crate) enum Positional {
-    Owned(IntoIter<String>),
-    Shared(Rc<IntoIter<String>>, usize),
+    Owned(Arguments),
+    Shared(Rc<Arguments>, usize),
 }
 
 impl Default for Positional {
     fn default() -> Self {
-        Self::Owned(IntoIter::default())
+        Self::Owned(Arguments::default())
+    }
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct Arguments {
+    values: IntoIter<String>,
+    // Size when installed or compacted. Consuming a single leading operand
+    // must stay O(1), even when the original count is near a power of two.
+    original: usize,
+}
+
+impl Arguments {
+    fn new(values: IntoIter<String>) -> Self {
+        Self {
+            original: values.len(),
+            values,
+        }
+    }
+
+    fn shift(&mut self, count: usize) {
+        self.values.nth(count - 1);
+        if self.original > 2048 && self.values.len() < self.original / 4 {
+            let rest: Vec<_> = std::mem::take(&mut self.values).collect();
+            *self = Self::new(rest.into_boxed_slice().into_vec().into_iter());
+        }
     }
 }
 
 impl Positional {
+    pub(crate) fn owned(values: IntoIter<String>) -> Self {
+        Self::Owned(Arguments::new(values))
+    }
+
     pub(crate) fn as_slice(&self) -> &[String] {
         match self {
-            Self::Owned(args) => args.as_slice(),
-            Self::Shared(args, offset) => &args.as_slice()[*offset..],
+            Self::Owned(args) => args.values.as_slice(),
+            Self::Shared(args, offset) => &args.values.as_slice()[*offset..],
         }
     }
 
@@ -30,7 +59,7 @@ impl Positional {
 
     pub(crate) fn snapshot(&mut self) -> Self {
         if let Self::Owned(args) = self {
-            if args.as_slice().is_empty() {
+            if args.values.as_slice().is_empty() {
                 return Self::default();
             }
             *self = Self::Shared(Rc::new(std::mem::take(args)), 0);
@@ -42,9 +71,13 @@ impl Positional {
         if count == 0 {
             return;
         }
+        if count == self.len() {
+            *self = Self::default();
+            return;
+        }
         match self {
             Self::Owned(args) => {
-                args.nth(count - 1);
+                args.shift(count);
             }
             Self::Shared(_, offset) => {
                 *offset += count;
@@ -58,7 +91,7 @@ impl Positional {
             && *offset != 0
             && let Some(args) = Rc::get_mut(args)
         {
-            args.nth(*offset - 1);
+            args.shift(*offset);
             *offset = 0;
         }
     }
@@ -70,18 +103,40 @@ impl Positional {
             Self::Shared(args, _) => Rc::get_mut(args),
         };
         if let Some(args) = args {
-            if args.len() == values.len() {
-                args.as_mut_slice().clone_from_slice(values);
-            } else {
-                let mut storage = std::mem::take(args).collect();
-                values.clone_into(&mut storage);
-                *args = storage.into_iter();
+            let overlap = args.values.len().min(values.len());
+            for (slot, value) in args.values.as_mut_slice().iter_mut().zip(values) {
+                super::copy_text(slot, value);
+            }
+            if args.values.len() != values.len() {
+                let mut storage: Vec<_> = std::mem::take(&mut args.values).collect();
+                storage.truncate(overlap);
+                storage.extend_from_slice(&values[overlap..]);
+                super::trim_vec(&mut storage);
+                *args = Arguments::new(storage.into_iter());
             }
         } else if self.as_slice() != values {
             // A live traversal already owns these strings. An identical set --
             // can keep both views of the same arguments.
             let replacement = values.to_vec();
-            *self = Self::Owned(replacement.into_iter());
+            *self = Self::owned(replacement.into_iter());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_literal_count_releases_large_arguments_and_preserves_snapshots() {
+        let mut args = Positional::owned(vec!["x".repeat(512 * 1024)].into_iter());
+        args.replace_literals(&["one".into(), "two".into()]);
+        assert_eq!(args.as_slice(), ["one", "two"]);
+        assert!(args.as_slice()[0].capacity() < 1024);
+        let snapshot = args.snapshot();
+        args.advance(1);
+        args.replace_literals(&["new".into()]);
+        assert_eq!(snapshot.as_slice(), ["one", "two"]);
+        assert_eq!(args.as_slice(), ["new"]);
     }
 }

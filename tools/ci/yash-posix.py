@@ -11,6 +11,7 @@ import shutil
 import signal
 import resource
 import subprocess
+import sys
 import time
 
 REVISION = "1cdb509a617894ed96a12c33b43bcd7adb6f1ff5"
@@ -25,7 +26,7 @@ def issue8_return_matches(report):
     block = report.read_text(errors="replace").partition("%%% START: " + RETURN_IN_TRAP + "\n")[2]
     block = block.partition("%%% ")[0]
     result = [line for line in block.splitlines() if line and not
-              line.startswith(("@clock ", "--- ", "+++ ", "@@ "))]
+              line.startswith(("@clock ", "@peak ", "--- ", "+++ ", "@@ "))]
     return result == [
         "% exit status: expected=0 actual=0",
         "% standard output diff:", "-trapped 19", "+trapped 0", "% standard error diff:",
@@ -54,13 +55,30 @@ def replace(path, original, new):
     path.write_text(source.replace(original, new))
 
 
-def prepare(root):
+def prepare(root, memory=False):
     if subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip() != REVISION:
         raise ValueError("unexpected yash revision")
     path = root / "exec.c"
     replace(path, "#include <sys/times.h>", "#include <sys/times.h>\n#include <time.h>")
     signature = "int times_builtin(int argc __attribute__((unused)), void **argv)\n{"
-    replace(path, signature, signature + CLOCK)
+    clock = CLOCK
+    if memory:
+        # Measure inside the existing controller. A wrapper would change PPID
+        # and foreground signal delivery. Reset the maximum for every test.
+        jobs = root / "job.c"
+        replace(jobs, "#include <sys/wait.h>", "#include <sys/wait.h>\n#include <sys/resource.h>\nlong test_peak_rss;")
+        replace(jobs, "pid = waitpid(-1, &status, waitpidoption);",
+                "{ struct rusage usage; pid = wait4(-1, &status, waitpidoption, &usage);\n"
+                "if (pid > 0 && (WIFEXITED(status) || WIFSIGNALED(status)) && usage.ru_maxrss > test_peak_rss) "
+                "test_peak_rss = usage.ru_maxrss; }")
+        clock = clock.replace("struct timespec now;", """
+        extern long test_peak_rss;
+        if (wcscmp(ARGV(1), L"__test_begin") == 0)
+            test_peak_rss = 0;
+        else
+            dprintf(1, "@peak %ld\\n", test_peak_rss);
+        struct timespec now;""")
+    replace(path, signature, signature + clock)
     subprocess.run(["/bin/sh", "./configure", "--disable-nls"], cwd=root, check=True)
     subprocess.run(["make", "-j3", "yash"], cwd=root, check=True)
     subprocess.run(["make", "-C", "tests", "tester"], cwd=root, check=True)
@@ -207,6 +225,18 @@ def measure(tests, subject, fixture, environment, timeout, keep):
     return rows, time.monotonic() - started, report
 
 
+def read_peaks(report, cases):
+    peaks = dict.fromkeys(cases)
+    active = None
+    for line in report.read_text(errors="replace").splitlines():
+        if match := VERDICT.match(line):
+            active = match[2] if match[1] == "START" else None
+        elif active is not None and line.startswith("@peak "):
+            value = int(line.split()[1])
+            peaks[active] = (value // 1024 if sys.platform == "darwin" else value) if value else None
+    return peaks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="disposable checkout of yash 2.60")
@@ -216,6 +246,7 @@ def main():
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--trace-shell", type=Path, help="separate diagnostic binary for untimed replay")
     parser.add_argument("--prepare", action="store_true")
+    parser.add_argument("--memory", action="store_true", help="prepare the controller to emit per-case native wait4 ru_maxrss in .trs reports")
     parser.add_argument("--require-bash-passes", action="store_true", help="fail when any Bash pass is missing in Tonari")
     parser.add_argument("--inventory", type=Path, help="published case table for validating each shell's coverage")
     parser.add_argument("--runs", type=int, default=3)
@@ -227,7 +258,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / "paths.jsonl").unlink(missing_ok=True)
     if args.prepare:
-        prepare(root)
+        prepare(root, args.memory)
+    if args.memory and b"@peak " not in (root / "yash").read_bytes():
+        parser.error("use --prepare --memory on a fresh checkout to build the memory controller")
     shard, count = map(int, args.shard.split("/"))
     if not 0 <= shard < count or args.runs < 1:
         parser.error("invalid shard or run count")
@@ -291,8 +324,10 @@ def main():
                             subprocess.run(["chmod", "-R", "u+rwX", directory], check=True)
                             shutil.rmtree(directory)
                         shutil.rmtree(argv_dir)
-                    records.write(json.dumps(dict(fixture=fixture, shell=label, trial=trial,
-                                                  wall=wall, cases=obs)) + "\n")
+                    sample = dict(fixture=fixture, shell=label, trial=trial, wall=wall, cases=obs)
+                    if args.memory:
+                        sample["peak_kib"] = read_peaks(report, obs)
+                    records.write(json.dumps(sample) + "\n")
                     records.flush()
                     if trial == 0:
                         dest = out / label

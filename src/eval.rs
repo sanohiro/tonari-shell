@@ -39,17 +39,21 @@ fn run_statements<'a>(
         if session.noexec {
             return Flow::Continue(0);
         }
-        if !session.interactive {
-            session
-                .jobs
-                .reap_script_jobs(&mut session.traps, session.last_background);
-        } else if session.jobs.notify
+        if session.interactive
+            && session.jobs.notify
             && session.jobs.controlling()
             && !session.jobs.is_empty()
             && session.traps.notification_pending()
         {
             session.jobs.poll();
             session.jobs.report_changes(session.posix);
+        } else if session.interactive && session.jobs.controlling() {
+            // Keep names of unreported jobs until the next visible prompt.
+            session.jobs.poll_changes(&mut session.traps);
+        } else {
+            session
+                .jobs
+                .reap_jobs(&mut session.traps, session.last_background);
         }
         session.refresh_referenced_globignore();
         if !session.shopt.globasciiranges {
@@ -72,15 +76,19 @@ fn run_statements<'a>(
             continue;
         }
         session.assigned_lineno = None;
-        if !session.traps.in_action() {
+        let _action_aliases = if session.traps.in_action() {
+            if session
+                .traps
+                .in_action_child(session.function_depth + session.source_depth)
+                || session.signal_line.is_some() && !session.traps.in_nested_action()
+            {
+                session.signal_line = Some(statement.location.line);
+            }
+            Some(statement.location.enter_trap_statement())
+        } else {
             session.current_command = Some(statement.location.clone());
-        } else if session
-            .traps
-            .in_action_child(session.function_depth + session.source_depth)
-            || session.signal_line.is_some() && !session.traps.in_nested_action()
-        {
-            session.signal_line = Some(statement.location.line);
-        }
+            None
+        };
         let negated = statement.negated;
         let tested = negated
             || statements
@@ -1097,7 +1105,7 @@ pub(crate) fn call_with_bindings(
     let outer_set_args = std::mem::take(&mut session.source_set_args);
     let old = std::mem::replace(
         &mut session.positional,
-        crate::session::Positional::Owned(arguments),
+        crate::session::Positional::owned(arguments),
     );
     if tracked {
         session
@@ -1161,9 +1169,7 @@ pub(crate) fn call_with_bindings(
     } else {
         session.current_command = callsite;
     }
-    session.call_lines.pop();
-    session.function_names.pop();
-    session.source_names.pop();
+    session.pop_call_site();
     match flow {
         Flow::Return(code) => Flow::Continue(code),
         other => other,

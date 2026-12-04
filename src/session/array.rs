@@ -113,7 +113,7 @@ impl ArrayItems {
 }
 
 // A full mapfile read produces consecutive UTF-8 records. Keep their storage
-// together until the first indexed write needs independently owned strings.
+// together for appends and overwrites that preserve subsequent record offsets.
 #[derive(Clone, Default)]
 pub(super) struct Records {
     text: String,
@@ -162,6 +162,36 @@ impl Records {
         let end = *self.ends.get(index)?;
         let start = if index == 0 { 0 } else { self.ends[index - 1] };
         Some(&self.text[start..end])
+    }
+
+    fn overwrite(&mut self, i: usize, value: &str) -> bool {
+        let Some(&end) = self.ends.get(i) else {
+            return false;
+        };
+        let start = if i == 0 { 0 } else { self.ends[i - 1] };
+        if end - start == value.len() {
+            // SAFETY: Both ends are UTF-8 record boundaries. Replacing this whole
+            // record with an equally long str preserves valid UTF-8.
+            unsafe { self.text.as_bytes_mut()[start..end].copy_from_slice(value.as_bytes()) };
+            return true;
+        }
+        if i + 1 != self.ends.len() {
+            return false;
+        }
+        self.text.truncate(start);
+        self.text.push_str(value);
+        self.ends[i] = self.text.len();
+        if end - start > value.len() {
+            self.trim_large_slack();
+        }
+        true
+    }
+
+    fn trim_large_slack(&mut self) {
+        super::trim_vec(&mut self.ends);
+        if self.text.capacity() > 256 * 1024 && self.text.len() < self.text.capacity() / 4 {
+            self.text.shrink_to_fit();
+        }
     }
 
     fn values(&self) -> impl Iterator<Item = &str> {
@@ -271,10 +301,15 @@ impl Elements {
 
     pub(super) fn insert(&mut self, index: i64, value: String) {
         if let Self::Records(rows) = self
-            && index == rows.ends.len() as i64
+            && let Ok(i) = usize::try_from(index)
         {
-            rows.push(&value, None);
-            return;
+            if i == rows.ends.len() {
+                rows.push(&value, None);
+                return;
+            }
+            if rows.overwrite(i, &value) {
+                return;
+            }
         }
         self.make_writable();
         if let Self::Associative(map) = self {
@@ -307,6 +342,7 @@ impl Elements {
             if i + 1 == rows.ends.len() {
                 rows.ends.pop();
                 rows.text.truncate(rows.ends.last().copied().unwrap_or(0));
+                rows.trim_large_slack();
                 return;
             }
         }
@@ -317,6 +353,7 @@ impl Elements {
             }
             if index as usize + 1 == values.len() {
                 values.pop();
+                super::trim_vec(values);
                 return;
             }
         }
@@ -986,6 +1023,19 @@ impl Session {
             return false;
         };
         let element = match (Rc::make_mut(elements), element) {
+            (Elements::Records(rows), Element::Indexed(i))
+                if i >= 0 && (i as usize) < rows.ends.len() =>
+            {
+                if suffix.is_empty() {
+                    return true;
+                }
+                if i as usize + 1 != rows.ends.len() {
+                    return false;
+                }
+                rows.text.push_str(suffix);
+                rows.ends[i as usize] = rows.text.len();
+                return true;
+            }
             (Elements::Associative(map), Element::Key(key)) => map.get_mut(key),
             (Elements::Dense(values), Element::Indexed(i)) => {
                 usize::try_from(i).ok().and_then(|i| values.get_mut(i))
@@ -1556,6 +1606,7 @@ impl Session {
             return None;
         }
         match var.elements.as_deref()? {
+            Elements::Records(rows) => Self::plain_decimal(rows.get(usize::try_from(index).ok()?)?),
             Elements::Dense(values) => {
                 Self::plain_decimal(values.get(usize::try_from(index).ok()?)?)
             }
@@ -1565,7 +1616,11 @@ impl Session {
     }
 
     pub(crate) fn replace_indexed_decimal(&mut self, name: &str, index: i64, value: i64) -> bool {
-        if index < 0 || Self::builtin_readonly(name) || self.protected_array(name) {
+        if index < 0
+            || !Self::ordinary_assignment(name)
+            || Self::builtin_readonly(name)
+            || self.protected_array(name)
+        {
             return false;
         }
         let Some(var) = self.variables.entries.get_mut(name) else {
@@ -1578,13 +1633,34 @@ impl Session {
         let Some(elements) = var.elements.as_mut() else {
             return false;
         };
-        let slot = match Rc::make_mut(elements) {
-            Elements::Dense(values) => values.get_mut(index as usize),
-            Elements::Sparse(values) => values.get_mut(&index),
-            _ => None,
-        };
-        let Some(slot) = slot else { return false };
-        itoa::Buffer::new().format(value).clone_into(slot);
+        let mut buffer = itoa::Buffer::new();
+        let digits = buffer.format(value);
+        let storage = Rc::make_mut(elements);
+        // With only a handful of short mutable counters, separate strings
+        // have lower arithmetic update cost and little storage overhead.
+        if matches!(storage, Elements::Records(r) if r.ends.len() <= 8 && r.text.len() <= 128) {
+            storage.make_writable();
+        }
+        match storage {
+            Elements::Records(rows) => {
+                if !rows.overwrite(index as usize, digits) {
+                    return false;
+                }
+            }
+            Elements::Dense(values) => {
+                let Some(slot) = values.get_mut(index as usize) else {
+                    return false;
+                };
+                super::copy_text(slot, digits);
+            }
+            Elements::Sparse(values) => {
+                let Some(slot) = values.get_mut(&index) else {
+                    return false;
+                };
+                super::copy_text(slot, digits);
+            }
+            Elements::Associative(_) => return false,
+        }
         var.array_assigned = true;
         var.mark_declared();
         true
@@ -1679,6 +1755,16 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overwriting_a_large_final_record_releases_its_excess_capacity() {
+        let mut rows = Records::default();
+        rows.push("first", None);
+        rows.push(&"x".repeat(2 * 1024 * 1024), None);
+        assert!(rows.overwrite(1, "終"));
+        assert_eq!(rows.values().collect::<Vec<_>>(), ["first", "終"]);
+        assert!(rows.text.capacity() < 256 * 1024);
+    }
 
     #[test]
     fn sparse_arrays_survive_scope_changes_and_restore_the_outer_scalar() {

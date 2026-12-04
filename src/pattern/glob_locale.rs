@@ -5,6 +5,7 @@ use std::ffi::CString;
 
 #[derive(Debug)]
 pub(crate) struct Cached {
+    pub(super) id: u64,
     characters: CharacterLocale,
     pub(super) collate: String,
     pub(super) handle: libc::locale_t,
@@ -17,27 +18,45 @@ impl Drop for Cached {
 }
 
 impl Cached {
-    fn new(ctype: String, collate: String) -> Option<Self> {
-        let characters = CString::new(ctype.as_str()).ok()?;
-        let ordering = CString::new(collate.as_str()).ok()?;
-        let base = unsafe {
-            libc::newlocale(
-                libc::LC_CTYPE_MASK,
-                characters.as_ptr(),
-                std::ptr::null_mut(),
-            )
+    fn new(ctype: &str, collate: &str) -> Option<Self> {
+        let characters = CString::new(ctype).ok()?;
+        let handle = if ctype == collate {
+            unsafe {
+                libc::newlocale(
+                    libc::LC_CTYPE_MASK | libc::LC_COLLATE_MASK,
+                    characters.as_ptr(),
+                    std::ptr::null_mut(),
+                )
+            }
+        } else {
+            let ordering = CString::new(collate).ok()?;
+            let base = unsafe {
+                libc::newlocale(
+                    libc::LC_CTYPE_MASK,
+                    characters.as_ptr(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if base.is_null() {
+                return None;
+            }
+            let handle = unsafe { libc::newlocale(libc::LC_COLLATE_MASK, ordering.as_ptr(), base) };
+            // Apple's newlocale duplicates its base even on success. musl may
+            // consume the base on success. Both leave it to us on failure.
+            if cfg!(target_os = "macos") || handle.is_null() {
+                unsafe { libc::freelocale(base) };
+            }
+            handle
         };
-        if base.is_null() {
-            return None;
-        }
-        let handle = unsafe { libc::newlocale(libc::LC_COLLATE_MASK, ordering.as_ptr(), base) };
         if handle.is_null() {
-            unsafe { libc::freelocale(base) };
             return None;
         }
+        // Matchers are thread-local and only need an identity for invalidation.
+        thread_local! { static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) }; }
         Some(Self {
-            characters: CharacterLocale::from_name(&ctype),
-            collate,
+            id: NEXT.replace(NEXT.get() + 1),
+            characters: CharacterLocale::from_name(ctype),
+            collate: collate.into(),
             handle,
         })
     }
@@ -87,6 +106,24 @@ pub(crate) fn resolve(lookup: &dyn Fn(&str) -> Option<String>) -> Option<std::rc
     resolve_names(&ctype, &collate)
 }
 
+// Darwin rejects overlong locale names; musl maps them to its built-in
+// C.UTF-8 locale. A slash has the same native result on both. Keep the
+// shell's Turkic case mapping and CString's rejection of embedded NUL.
+fn cache_name(name: &str) -> &str {
+    if !(cfg!(target_os = "macos") || cfg!(target_env = "musl")) || name.len() <= 4096 {
+        return name;
+    }
+    if memchr::memchr(0, name.as_bytes()).is_some() {
+        "\0"
+    } else if (name.starts_with("tr") || name.starts_with("az"))
+        && CharacterLocale::from_name(name) == CharacterLocale::Turkic
+    {
+        "tr_/"
+    } else {
+        "/"
+    }
+}
+
 pub(super) fn resolve_names(ctype: &str, collate: &str) -> Option<std::rc::Rc<Cached>> {
     struct Entry {
         ctype: String,
@@ -94,6 +131,7 @@ pub(super) fn resolve_names(ctype: &str, collate: &str) -> Option<std::rc::Rc<Ca
         locale: Option<std::rc::Rc<Cached>>,
     }
     thread_local! { static LAST: RefCell<Option<Entry>> = const { RefCell::new(None) }; }
+    let (ctype, collate) = (cache_name(ctype), cache_name(collate));
     LAST.with_borrow_mut(|slot| {
         if let Some(entry) = slot
             && entry.ctype == ctype
@@ -101,10 +139,12 @@ pub(super) fn resolve_names(ctype: &str, collate: &str) -> Option<std::rc::Rc<Ca
         {
             return entry.locale.clone();
         }
-        let locale = Cached::new(ctype.into(), collate.into())
-            .or_else(|| Cached::new("C".into(), "C".into()))
+        let locale = Cached::new(ctype, collate)
+            .or_else(|| Cached::new("C", "C"))
             .map(std::rc::Rc::new);
-        *slot = Some(Entry {
+        // Still ask libc about unusual names, but do not pin a script-sized
+        // lookup key in the thread after the shell restores its locale.
+        *slot = (ctype.len().max(collate.len()) <= 4096).then(|| Entry {
             ctype: ctype.into(),
             collate: collate.into(),
             locale: locale.clone(),
@@ -131,15 +171,15 @@ pub(crate) fn sync_ranges(session: &crate::Session) {
         return;
     }
     let name = session.locale_category("LC_COLLATE").unwrap_or_default();
-    if matches!(name.as_ref(), "" | "C" | "POSIX" | "C.UTF-8" | "C.utf8") {
+    let name = cache_name(&name);
+    if matches!(name, "" | "C" | "POSIX" | "C.UTF-8" | "C.utf8") {
         RANGE_HANDLE.set(std::ptr::null_mut());
         return;
     }
     RANGE_CACHE.with_borrow_mut(|cached| {
         if cached.as_ref().is_none_or(|x| x.collate != name) {
             RANGE_HANDLE.set(std::ptr::null_mut());
-            let owned = name.into_owned();
-            *cached = Cached::new(owned.clone(), owned);
+            *cached = Cached::new(name, name);
         }
         RANGE_HANDLE.set(cached.as_ref().map_or(std::ptr::null_mut(), |x| x.handle));
     });

@@ -8,6 +8,7 @@ import selectors
 import shutil
 import signal
 import subprocess
+import sys
 import time
 
 MAX_OUTPUT = 1024 * 1024
@@ -17,7 +18,7 @@ def expired(*_):
     raise TimeoutError()
 
 
-def execute(binary, code, script, cwd, env, timeout):
+def execute(binary, code, script, cwd, env, timeout, memory=False):
     args = [str(binary)] if script else [str(binary), "-c", code]
     start = time.perf_counter_ns()
     proc = subprocess.Popen(args, env=env, cwd=cwd, start_new_session=True,
@@ -73,12 +74,18 @@ def execute(binary, code, script, cwd, env, timeout):
             # Preserve the error if the leader itself still requires stopping.
             if not exited:
                 proc.kill()
-        proc.wait()
+        peak = None
+        if memory and proc.returncode is None:
+            _, status, usage = os.wait4(proc.pid, 0)
+            proc.returncode = os.waitstatus_to_exitcode(status)
+            peak = usage.ru_maxrss // (1024 if sys.platform == "darwin" else 1)
+        else:
+            proc.wait()
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             if stream:
                 stream.close()
     return dict(status=proc.returncode, stdout=base64.b64encode(stdout).decode(),
-                stderr=base64.b64encode(stderr).decode(), limit=limit), ms
+                stderr=base64.b64encode(stderr).decode(), limit=limit), ms, peak
 
 
 def grade_builtin(case, actual, bash):
@@ -116,6 +123,7 @@ def main():
     parser.add_argument("--shard", type=int, default=0)
     parser.add_argument("--shards", type=int, default=1)
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--memory", action="store_true", help="record per-run wait4 peak RSS in KiB (Linux includes launcher memory before exec)")
     parser.add_argument("--suite")
     args = parser.parse_args()
     signal.signal(signal.SIGALRM, expired)
@@ -155,6 +163,8 @@ def main():
             code = base64.b64decode(case["code"])
             row = {k: case[k] for k in ("key", "name", "suite", "index")}
             row.update(actual={}, ms={"bash": [], "tonari": []}, unstable=[], sites=[])
+            if args.memory:
+                row["peak_kib"] = {"bash": [], "tonari": []}
             ref = {"bash": args.bash, "tonari": args.tonari}
             if args.observer:
                 ref["observer"] = args.observer
@@ -187,7 +197,7 @@ def main():
                     if label == "observer":
                         trace.write_bytes(b"")
                         env["TONARI_CASE_TRACE"] = str(trace)
-                    result, ms = execute(entry, cmd, script, cwd, env, timeout=6)
+                    result, ms, peak = execute(entry, cmd, script, cwd, env, timeout=6, memory=args.memory)
                     if label == "observer":
                         row["sites"] = sorted(set(trace.read_bytes()))
                     else:
@@ -196,6 +206,8 @@ def main():
                         elif row["actual"][label] != result and label not in row["unstable"]:
                             row["unstable"].append(label)
                         row["ms"][label].append(ms)
+                        if args.memory:
+                            row["peak_kib"][label].append(peak)
                 # A timeout or oversized output is a functional result. Repeating
                 # it does not supply comparable performance samples.
                 if any(v["limit"] for v in row["actual"].values()):

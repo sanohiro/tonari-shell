@@ -144,7 +144,7 @@ impl PreparedCommand {
             }
             for (word, slot) in raw.iter().zip(&mut self.words[self.refresh_from..]) {
                 if word.as_literal().is_none() {
-                    word.stored_quoted_parameter(session)?.clone_into(slot);
+                    crate::session::copy_text(slot, word.stored_quoted_parameter(session)?);
                 }
             }
         }
@@ -332,11 +332,11 @@ pub(super) fn separate_keyword_arguments(raw: &mut SimpleCommand<Word>) {
             let value = std::mem::take(word);
             raw.assignments.push((key, Assignment::Scalar(value)));
             false
-        } else if let Some((key, Assignment::Array(_, parts, source))) =
+        } else if let Some((key, Assignment::Array(_, payload))) =
             arrays.next_if(|(_, a)| matches!(a, Assignment::Array(Some(pos), ..) if *pos == index))
         {
             raw.assignments
-                .push((key, Assignment::Array(None, parts, source)));
+                .push((key, Assignment::Array(None, payload)));
             false
         } else {
             true
@@ -370,7 +370,8 @@ pub(super) fn expand_command_words(
         .assignments
         .iter_mut()
         .filter_map(|(name, assignment)| match assignment {
-            Assignment::Array(Some(position), parts, source) => {
+            Assignment::Array(Some(position), data) => {
+                let (parts, source) = data.as_mut();
                 Some((name, position, parts, source))
             }
             _ => None,
@@ -488,7 +489,8 @@ pub(super) fn prepare_expanded(
             key.pop();
         }
         match word {
-            Assignment::Array(operand, parts, source) => {
+            Assignment::Array(operand, data) => {
+                let (parts, source) = *data;
                 if let Some(index) = operand {
                     if exp.session.xtrace {
                         traced_operands.push((index, source));

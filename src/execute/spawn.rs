@@ -233,14 +233,13 @@ impl External {
         {
             return None;
         }
-        let changes = &self.env.changes;
         let clear = self.environment == super::external::ChildEnvironment::Empty;
         let loader = |name: &[u8]| name.starts_with(b"DYLD_") || name.starts_with(b"LD_");
-        if changes.iter().any(|(name, _)| {
+        if self.env.changes().any(|(name, _)| {
             if orphaned {
                 loader(name.as_bytes())
             } else {
-                !matches!(name.as_str(), "SHLVL" | "PATH" | "PWD" | "OLDPWD")
+                !matches!(name, "SHLVL" | "PATH" | "PWD" | "OLDPWD")
             }
         }) || (clear
             && (!orphaned || std::env::vars_os().any(|(name, _)| loader(name.as_bytes()))))
@@ -290,7 +289,7 @@ impl External {
         }
         // These variables are read by the fresh interpreter. Other changes
         // may need the dynamic loader or a new native runtime.
-        for (name, value) in changes {
+        for (name, value) in self.env.changes() {
             match value {
                 Some(value) => unsafe { std::env::set_var(name, value) },
                 None => unsafe { std::env::remove_var(name) },

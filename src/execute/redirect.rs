@@ -255,9 +255,23 @@ pub(super) fn open_redirect(
     loop {
         let mut interrupted = false;
         use std::os::unix::fs::FileTypeExt;
-        let fifo = session.has_pending_children()
-            && std::fs::metadata(path).is_ok_and(|m| m.file_type().is_fifo());
-        let opened = if fifo {
+        let mut fifo = false;
+        if session.has_pending_children()
+            && let Ok(meta) = std::fs::metadata(path)
+            && meta.file_type().is_fifo()
+        {
+            fifo = true;
+            #[cfg(target_os = "macos")]
+            if let Some(result) =
+                open_fifo_while_reaping(path, flags, &meta, session, &mut interrupted)
+                && !interrupted
+            {
+                return Ok(result);
+            }
+        }
+        let opened = if interrupted {
+            None
+        } else if fifo {
             let wake = crate::traps::StreamChildWake::new(&mut session.traps);
             let generation = wake.generation();
             session.jobs.poll_changes(&mut session.traps);
@@ -277,6 +291,10 @@ pub(super) fn open_redirect(
         if !interrupted {
             return Ok(opened);
         }
+        #[cfg(target_os = "macos")]
+        if fifo && session.interactive && crate::interrupted() {
+            return Err(Flow::Unwind(crate::traps::signal_status(libc::SIGINT)));
+        }
         if fifo {
             session.jobs.poll_changes(&mut session.traps);
             session.substitutions.reap(&mut session.traps);
@@ -292,6 +310,95 @@ pub(super) fn open_redirect(
             flow => return Err(flow),
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn open_fifo_while_reaping(
+    path: &str,
+    flags: i32,
+    meta: &std::fs::Metadata,
+    session: &mut Session,
+    interrupted: &mut bool,
+) -> Option<Option<OwnedFd>> {
+    // devfs duplicates descriptors. Changing blocking mode on that duplicate
+    // would also change the caller's original descriptor.
+    use std::os::unix::fs::MetadataExt;
+    static DEVFS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    if flags & libc::O_ACCMODE != libc::O_RDONLY && flags & libc::O_EXCL == 0 {
+        let devfs = DEVFS.get_or_init(|| std::fs::metadata("/dev/fd").ok().map(|m| m.dev()));
+        if Some(meta.dev()) == *devfs {
+            return None;
+        }
+        // A nonblocking writer sees a real peer or fails without leaving an
+        // endpoint behind. A speculative read could wake a waiting writer.
+        let name = CString::new(path).ok()?;
+        let fd = unsafe { libc::open(name.as_ptr(), flags | libc::O_NONBLOCK, 0o666) };
+        if fd >= 0 {
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags) } == 0 {
+                return Some(Some(fd));
+            }
+            let err = io::Error::last_os_error();
+            write_error_detail(
+                path.as_bytes(),
+                b": ",
+                crate::builtins::os_message(&err).as_bytes(),
+            );
+            return Some(None);
+        }
+    }
+    // An explicit CHLD action must run while the shell waits. Other child
+    // exits are bookkeeping and must not roll back a published FIFO endpoint.
+    if session.traps.catches(libc::SIGCHLD) {
+        return None;
+    }
+    let watch =
+        session.interactive || session.traps.read_handler() || session.traps.watches_termination();
+    let done = crate::thread_completion::Completion::default();
+    let opener = std::sync::atomic::AtomicUsize::new(0);
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    let mut child = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::sigemptyset(&mut child);
+        libc::sigaddset(&mut child, libc::SIGCHLD);
+    }
+    std::thread::scope(|scope| {
+        let finished = done.on_drop();
+        let worker_id = &opener;
+        let worker = std::thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                let _finished = finished;
+                // Only the thread entering open needs this mask. Earlier
+                // delivery cannot retract an endpoint it has yet to publish.
+                if unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &child, std::ptr::null_mut()) }
+                    != 0
+                {
+                    return None;
+                }
+                if watch {
+                    worker_id.store(unsafe { libc::pthread_self() } as usize, relaxed);
+                }
+                Some(open_redirect_once(path, flags, true, interrupted))
+            })
+            .ok()?;
+        while (watch || session.has_pending_children())
+            && !done.wait(1, std::time::Duration::from_millis(10))
+        {
+            session.jobs.poll_changes(&mut session.traps);
+            session.substitutions.reap(&mut session.traps);
+            // A process signal may have gone to the interpreter just before
+            // open. Relay only the signal already pending, and join before
+            // executing the callback that can change shell descriptors.
+            if watch
+                && let Some(sig) = session.traps.fifo_interrupt()
+                && let id = opener.load(relaxed)
+                && id != 0
+            {
+                unsafe { libc::pthread_kill(id as libc::pthread_t, sig) };
+            }
+        }
+        worker.join().expect("FIFO opener panicked")
+    })
 }
 
 fn open_redirect_once(

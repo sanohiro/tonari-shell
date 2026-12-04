@@ -1945,7 +1945,29 @@ pub(crate) fn service_names(prefix: &str) -> Vec<String> {
     use std::os::unix::fs::MetadataExt;
     struct Previous {
         file: (u64, u64, i64, i64, u64),
-        names: Vec<String>,
+        // Each service starts with a newline, including the first. Whitespace
+        // cannot occur in a name in /etc/services.
+        names: String,
+        longest: usize,
+    }
+    impl Previous {
+        fn matching(&self, prefix: &str) -> Vec<String> {
+            if prefix.is_empty() {
+                return self.names.lines().skip(1).map(str::to_owned).collect();
+            }
+            if prefix.len() > self.longest || prefix.contains('\n') {
+                return Vec::new();
+            }
+            let needle = format!("\n{prefix}");
+            memchr::memmem::find_iter(self.names.as_bytes(), needle.as_bytes())
+                .map(|at| {
+                    let name = &self.names[at + 1..];
+                    name.split_once('\n')
+                        .map_or(name, |(first, _)| first)
+                        .to_owned()
+                })
+                .collect()
+        }
     }
     thread_local! { static PREVIOUS: std::cell::RefCell<Option<Previous>> = const { std::cell::RefCell::new(None) }; }
     let path = "/etc/services";
@@ -1963,34 +1985,33 @@ pub(crate) fn service_names(prefix: &str) -> Vec<String> {
         if let Some(entry) = last
             && entry.file == key
         {
-            return entry
-                .names
-                .iter()
-                .filter(|name| name.starts_with(prefix))
-                .cloned()
-                .collect();
+            return entry.matching(prefix);
         }
         let Ok(text) = std::fs::read_to_string(path) else {
             return Vec::new();
         };
-        let names: Vec<_> = text
-            .lines()
-            .filter_map(|line| {
-                let mut fields = line.split('#').next()?.split_ascii_whitespace();
-                let primary = fields.next()?;
-                fields.next()?;
-                Some(std::iter::once(primary).chain(fields))
-            })
-            .flatten()
-            .map(str::to_owned)
-            .collect();
-        let matching = names
-            .iter()
-            .filter(|name| name.starts_with(prefix))
-            .cloned()
-            .collect();
-        *last = Some(Previous { file: key, names });
-        matching
+        let mut names = String::new();
+        let mut longest = 0;
+        for line in text.lines() {
+            let mut fields = line
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .split_ascii_whitespace();
+            if let (Some(primary), Some(_port)) = (fields.next(), fields.next()) {
+                for name in std::iter::once(primary).chain(fields) {
+                    longest = longest.max(name.len());
+                    names.push('\n');
+                    names.push_str(name);
+                }
+            }
+        }
+        let entry = last.insert(Previous {
+            file: key,
+            names,
+            longest,
+        });
+        entry.matching(prefix)
     })
 }
 

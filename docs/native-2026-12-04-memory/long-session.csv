@@ -1,0 +1,228 @@
+system,case,shell,phase,rss_KiB,pss_KiB,footprint_KiB,peak_KiB,ms,p95_ms
+macOS,capture-release,before,ready,2960,,1152,1152,0.0,0.0
+macOS,capture-release,before,cycle-1,23056,,20960,20960,6.009,6.972
+macOS,capture-release,before,cycle-2,31920,,29856,29856,5.883,6.446
+macOS,capture-release,before,cycle-3,40736,,38672,38672,5.904,6.095
+macOS,capture-release,before,cycle-4,49568,,47520,47520,5.992,6.41
+macOS,capture-release,before,cycle-5,58400,,56352,56352,5.817,6.453
+macOS,capture-release,before,cycle-6,67216,,65184,65184,5.94,6.536
+macOS,capture-release,before,cycle-7,76048,,74000,74000,5.986,6.307
+macOS,capture-release,before,cycle-8,84880,,82864,82864,5.906,5.98
+macOS,capture-release,after,ready,2928,,1136,1136,0.0,0.0
+macOS,capture-release,after,cycle-1,4448,,2352,19968,5.854,20.276
+macOS,capture-release,after,cycle-2,4544,,2464,20080,6.255,15.502
+macOS,capture-release,after,cycle-3,4560,,2464,20080,6.182,11.386
+macOS,capture-release,after,cycle-4,4592,,2496,20096,6.078,10.232
+macOS,capture-release,after,cycle-5,4592,,2496,20112,6.179,9.315
+macOS,capture-release,after,cycle-6,4592,,2496,20112,6.189,8.31
+macOS,capture-release,after,cycle-7,4592,,2496,20112,6.13,7.124
+macOS,capture-release,after,cycle-8,4608,,2512,20112,6.087,6.576
+macOS,capture-release,Bash,ready,6480,,1824,1824,0.0,0.0
+macOS,capture-release,Bash,cycle-1,26480,,21856,21856,37.065,37.985
+macOS,capture-release,Bash,cycle-2,35408,,30800,30800,38.003,38.171
+macOS,capture-release,Bash,cycle-3,44240,,39632,39632,38.186,38.258
+macOS,capture-release,Bash,cycle-4,53104,,48496,48496,38.302,38.644
+macOS,capture-release,Bash,cycle-5,61952,,57360,57360,38.434,38.743
+macOS,capture-release,Bash,cycle-6,70784,,66192,66192,38.722,38.808
+macOS,capture-release,Bash,cycle-7,79616,,75040,75040,38.916,39.003
+macOS,capture-release,Bash,cycle-8,88432,,83856,83856,39.022,39.846
+macOS,mapfile-release,before,ready,2912,,1152,1152,0.0,0.0
+macOS,mapfile-release,before,cycle-1,17360,,15456,15456,9.074,9.59
+macOS,mapfile-release,before,cycle-2,25952,,24064,24064,8.689,8.776
+macOS,mapfile-release,before,cycle-3,34480,,32592,32592,8.621,8.69
+macOS,mapfile-release,before,cycle-4,43008,,41136,41136,8.652,8.687
+macOS,mapfile-release,before,cycle-5,51584,,49712,49712,8.596,8.684
+macOS,mapfile-release,before,cycle-6,60128,,58272,58272,8.619,8.712
+macOS,mapfile-release,before,cycle-7,68672,,66816,66816,8.615,8.685
+macOS,mapfile-release,before,cycle-8,77216,,75376,75376,8.627,8.702
+macOS,mapfile-release,after,ready,2880,,1136,1136,0.0,0.0
+macOS,mapfile-release,after,cycle-1,6512,,4544,11168,8.759,8.888
+macOS,mapfile-release,after,cycle-2,6592,,4624,11232,8.582,8.741
+macOS,mapfile-release,after,cycle-3,6592,,4624,11232,8.53,8.721
+macOS,mapfile-release,after,cycle-4,6608,,4640,11264,8.544,8.638
+macOS,mapfile-release,after,cycle-5,6656,,4688,11296,8.519,8.665
+macOS,mapfile-release,after,cycle-6,6656,,4688,11296,8.509,8.724
+macOS,mapfile-release,after,cycle-7,6656,,4688,11312,8.52,8.714
+macOS,mapfile-release,after,cycle-8,6672,,4704,11328,8.591,8.921
+macOS,mapfile-release,Bash,ready,6496,,1840,1840,0.0,0.0
+macOS,mapfile-release,Bash,cycle-1,25408,,4464,20704,48.01,48.055
+macOS,mapfile-release,Bash,cycle-2,25424,,4496,20704,46.954,46.982
+macOS,mapfile-release,Bash,cycle-3,25440,,4512,20704,46.087,46.45
+macOS,mapfile-release,Bash,cycle-4,25456,,4528,20704,46.051,46.141
+macOS,mapfile-release,Bash,cycle-5,25456,,4528,20704,46.089,46.349
+macOS,mapfile-release,Bash,cycle-6,25472,,4544,20704,46.127,46.265
+macOS,mapfile-release,Bash,cycle-7,25472,,4544,20704,46.111,46.358
+macOS,mapfile-release,Bash,cycle-8,25472,,4544,20704,46.076,46.932
+macOS,array-release,before,ready,2912,,1152,1152,0.0,0.0
+macOS,array-release,before,cycle-1,10720,,8832,8832,49.071,49.867
+macOS,array-release,before,cycle-2,14304,,12432,12432,47.723,48.359
+macOS,array-release,before,cycle-3,17840,,15968,15968,47.718,48.546
+macOS,array-release,before,cycle-4,21376,,19504,19504,47.697,48.356
+macOS,array-release,before,cycle-5,24912,,23056,23056,47.776,48.347
+macOS,array-release,before,cycle-6,28480,,26624,26624,48.046,48.645
+macOS,array-release,before,cycle-7,32032,,30176,30176,47.879,48.335
+macOS,array-release,before,cycle-8,35584,,33728,33728,47.756,49.165
+macOS,array-release,after,ready,2880,,1136,1136,0.0,0.0
+macOS,array-release,after,cycle-1,7216,,5344,8864,50.13,51.508
+macOS,array-release,after,cycle-2,7264,,5408,8928,48.209,49.396
+macOS,array-release,after,cycle-3,7280,,5408,8928,48.154,50.202
+macOS,array-release,after,cycle-4,7280,,5408,8928,48.164,49.63
+macOS,array-release,after,cycle-5,7280,,5408,8928,48.211,49.836
+macOS,array-release,after,cycle-6,7328,,5456,8976,48.296,50.932
+macOS,array-release,after,cycle-7,7328,,5456,8976,48.289,49.2
+macOS,array-release,after,cycle-8,7328,,5456,8976,48.251,48.765
+macOS,array-release,Bash,ready,6480,,1808,1808,0.0,0.0
+macOS,array-release,Bash,cycle-1,13664,,8976,8976,266.63,279.461
+macOS,array-release,Bash,cycle-2,13680,,9008,9008,264.977,278.241
+macOS,array-release,Bash,cycle-3,13680,,9008,9008,265.748,276.94
+macOS,array-release,Bash,cycle-4,13712,,9040,9040,265.746,277.377
+macOS,array-release,Bash,cycle-5,13712,,9040,9040,265.06,277.487
+macOS,array-release,Bash,cycle-6,13728,,9056,9056,265.504,277.505
+macOS,array-release,Bash,cycle-7,13744,,9072,9072,265.326,277.763
+macOS,array-release,Bash,cycle-8,13744,,9072,9072,265.112,289.294
+Linux arm64,capture-release,before,ready,2312,2300,,2140,0.0,0.0
+Linux arm64,capture-release,before,cycle-1,2768,2756,,20168,9.156,11.792
+Linux arm64,capture-release,before,cycle-2,2768,2756,,20168,9.118,10.387
+Linux arm64,capture-release,before,cycle-3,2768,2756,,20168,9.254,10.433
+Linux arm64,capture-release,before,cycle-4,2768,2756,,20168,8.878,10.288
+Linux arm64,capture-release,before,cycle-5,2768,2756,,20168,9.039,10.524
+Linux arm64,capture-release,before,cycle-6,2768,2756,,20168,8.87,10.548
+Linux arm64,capture-release,before,cycle-7,2768,2756,,20168,8.833,10.538
+Linux arm64,capture-release,before,cycle-8,2768,2756,,20168,9.015,10.93
+Linux arm64,capture-release,after,ready,2372,2360,,2276,0.0,0.0
+Linux arm64,capture-release,after,cycle-1,2644,2632,,21696,9.493,10.78
+Linux arm64,capture-release,after,cycle-2,2644,2632,,21700,9.01,10.933
+Linux arm64,capture-release,after,cycle-3,2644,2632,,21700,9.083,10.516
+Linux arm64,capture-release,after,cycle-4,2644,2632,,21700,9.052,10.11
+Linux arm64,capture-release,after,cycle-5,2644,2632,,21700,9.387,9.891
+Linux arm64,capture-release,after,cycle-6,2644,2632,,21700,9.056,9.347
+Linux arm64,capture-release,after,cycle-7,2644,2632,,21700,9.188,10.432
+Linux arm64,capture-release,after,cycle-8,2644,2632,,21700,9.164,10.03
+Linux arm64,capture-release,Bash,ready,2920,2262,,2852,0.0,0.0
+Linux arm64,capture-release,Bash,cycle-1,3060,2402,,20516,52.184,53.877
+Linux arm64,capture-release,Bash,cycle-2,3064,2406,,20516,50.428,54.438
+Linux arm64,capture-release,Bash,cycle-3,3068,2410,,20516,50.314,50.777
+Linux arm64,capture-release,Bash,cycle-4,3068,2410,,20516,50.386,52.689
+Linux arm64,capture-release,Bash,cycle-5,3072,2414,,20516,50.231,53.054
+Linux arm64,capture-release,Bash,cycle-6,3072,2414,,20516,50.109,52.808
+Linux arm64,capture-release,Bash,cycle-7,3072,2414,,20516,50.444,51.496
+Linux arm64,capture-release,Bash,cycle-8,3072,2414,,20516,49.935,54.038
+Linux arm64,mapfile-release,before,ready,2312,2300,,2140,0.0,0.0
+Linux arm64,mapfile-release,before,cycle-1,3084,3072,,13788,10.025,10.437
+Linux arm64,mapfile-release,before,cycle-2,3096,3084,,13804,9.476,9.912
+Linux arm64,mapfile-release,before,cycle-3,3100,3088,,13804,9.548,9.857
+Linux arm64,mapfile-release,before,cycle-4,3100,3088,,13932,9.542,9.716
+Linux arm64,mapfile-release,before,cycle-5,3100,3088,,13932,9.57,10.059
+Linux arm64,mapfile-release,before,cycle-6,3100,3088,,13932,9.661,10.057
+Linux arm64,mapfile-release,before,cycle-7,3100,3088,,13932,9.654,10.166
+Linux arm64,mapfile-release,before,cycle-8,3100,3088,,13932,9.633,10.118
+Linux arm64,mapfile-release,after,ready,2372,2360,,2216,0.0,0.0
+Linux arm64,mapfile-release,after,cycle-1,3016,3004,,15004,9.927,11.339
+Linux arm64,mapfile-release,after,cycle-2,3028,3016,,15016,9.568,10.149
+Linux arm64,mapfile-release,after,cycle-3,3032,3020,,15016,9.606,9.973
+Linux arm64,mapfile-release,after,cycle-4,3032,3020,,15016,9.575,10.051
+Linux arm64,mapfile-release,after,cycle-5,3032,3020,,15016,9.569,9.948
+Linux arm64,mapfile-release,after,cycle-6,3032,3020,,15016,9.526,10.102
+Linux arm64,mapfile-release,after,cycle-7,3032,3020,,15016,9.596,9.969
+Linux arm64,mapfile-release,after,cycle-8,3032,3020,,15016,9.568,10.364
+Linux arm64,mapfile-release,Bash,ready,2916,2258,,2732,0.0,0.0
+Linux arm64,mapfile-release,Bash,cycle-1,31052,30394,,30892,66.023,68.129
+Linux arm64,mapfile-release,Bash,cycle-2,31052,30394,,30892,58.247,59.35
+Linux arm64,mapfile-release,Bash,cycle-3,31052,30394,,30892,58.769,67.453
+Linux arm64,mapfile-release,Bash,cycle-4,31056,30398,,30892,58.373,67.788
+Linux arm64,mapfile-release,Bash,cycle-5,31056,30398,,30892,58.101,58.55
+Linux arm64,mapfile-release,Bash,cycle-6,31056,30398,,30892,58.305,58.641
+Linux arm64,mapfile-release,Bash,cycle-7,31056,30398,,30892,57.713,58.024
+Linux arm64,mapfile-release,Bash,cycle-8,31056,30398,,30892,58.283,58.469
+Linux arm64,array-release,before,ready,2316,2304,,2140,0.0,0.0
+Linux arm64,array-release,before,cycle-1,7216,7204,,10612,73.868,77.617
+Linux arm64,array-release,before,cycle-2,7244,7232,,10668,72.752,77.558
+Linux arm64,array-release,before,cycle-3,7244,7232,,10696,73.651,77.008
+Linux arm64,array-release,before,cycle-4,7244,7232,,10696,72.566,76.954
+Linux arm64,array-release,before,cycle-5,7244,7232,,10696,72.577,77.0
+Linux arm64,array-release,before,cycle-6,7244,7232,,10696,72.496,78.325
+Linux arm64,array-release,before,cycle-7,7244,7232,,10696,72.795,76.749
+Linux arm64,array-release,before,cycle-8,7244,7232,,10696,72.575,76.665
+Linux arm64,array-release,after,ready,2376,2364,,2216,0.0,0.0
+Linux arm64,array-release,after,cycle-1,7092,7080,,10408,74.32,76.182
+Linux arm64,array-release,after,cycle-2,7120,7108,,12248,73.376,83.456
+Linux arm64,array-release,after,cycle-3,7124,7112,,12248,73.141,75.293
+Linux arm64,array-release,after,cycle-4,7124,7112,,12248,73.452,75.163
+Linux arm64,array-release,after,cycle-5,7124,7112,,12248,73.636,75.082
+Linux arm64,array-release,after,cycle-6,7124,7112,,12248,73.259,75.123
+Linux arm64,array-release,after,cycle-7,7124,7112,,12248,73.695,76.382
+Linux arm64,array-release,after,cycle-8,7124,7112,,12248,73.421,75.575
+Linux arm64,array-release,Bash,ready,2916,2258,,2732,0.0,0.0
+Linux arm64,array-release,Bash,cycle-1,14648,13990,,14508,424.079,426.336
+Linux arm64,array-release,Bash,cycle-2,14648,13990,,14508,424.579,431.41
+Linux arm64,array-release,Bash,cycle-3,14648,13990,,14508,423.721,425.526
+Linux arm64,array-release,Bash,cycle-4,14648,13990,,14508,424.192,426.387
+Linux arm64,array-release,Bash,cycle-5,14652,13994,,14508,423.875,426.657
+Linux arm64,array-release,Bash,cycle-6,14652,13994,,14508,424.116,484.753
+Linux arm64,array-release,Bash,cycle-7,14652,13994,,14508,425.791,478.851
+Linux arm64,array-release,Bash,cycle-8,14652,13994,,14508,423.655,443.309
+macOS,journal-direction,before,ready,7248,,5264,5264,0.0,0.0
+macOS,journal-direction,before,selected-1,38960,,37008,37008,47.049,47.512
+macOS,journal-direction,before,released-1,38976,,19248,37008,0.0,0.0
+macOS,journal-direction,before,selected-2,43712,,23984,37008,45.978,47.182
+macOS,journal-direction,before,released-2,43712,,23984,37008,0.0,0.0
+macOS,journal-direction,before,selected-3,48432,,28704,37008,45.878,46.045
+macOS,journal-direction,before,released-3,48432,,28704,37008,0.0,0.0
+macOS,journal-direction,before,selected-4,53152,,33440,37008,45.275,47.135
+macOS,journal-direction,before,released-4,53152,,33440,37008,0.0,0.0
+macOS,journal-direction,before,selected-5,57872,,38160,38160,46.162,46.742
+macOS,journal-direction,before,released-5,57872,,38160,38160,0.0,0.0
+macOS,journal-direction,before,selected-6,62576,,42864,42864,45.577,46.857
+macOS,journal-direction,before,released-6,62576,,42864,42864,0.0,0.0
+macOS,journal-direction,before,selected-7,67280,,47568,47568,45.388,46.463
+macOS,journal-direction,before,released-7,67280,,47568,47568,0.0,0.0
+macOS,journal-direction,before,selected-8,72000,,52304,52304,45.266,46.756
+macOS,journal-direction,before,released-8,72000,,52304,52304,0.0,0.0
+macOS,journal-direction,before,selected-9,76736,,57040,57040,45.069,46.358
+macOS,journal-direction,before,released-9,76736,,57040,57040,0.0,0.0
+macOS,journal-direction,before,selected-10,81456,,61760,61760,45.861,46.218
+macOS,journal-direction,before,released-10,81456,,61760,61760,0.0,0.0
+macOS,journal-direction,before,selected-11,86192,,66496,66496,45.822,46.143
+macOS,journal-direction,before,released-11,86192,,66496,66496,0.0,0.0
+macOS,journal-direction,before,selected-12,90896,,71216,71216,45.507,45.63
+macOS,journal-direction,before,released-12,90896,,71216,71216,0.0,0.0
+macOS,journal-direction,after,ready,7296,,5232,5232,0.0,0.0
+macOS,journal-direction,after,selected-1,7872,,5808,5808,15.91,20.13
+macOS,journal-direction,after,released-1,7872,,5808,5808,0.0,0.0
+macOS,journal-direction,after,selected-2,7872,,5808,5808,16.133,23.198
+macOS,journal-direction,after,released-2,7872,,5808,5808,0.0,0.0
+macOS,journal-direction,after,selected-3,7872,,5808,5808,15.596,20.854
+macOS,journal-direction,after,released-3,7872,,5808,5808,0.0,0.0
+macOS,journal-direction,after,selected-4,7920,,5856,5856,15.924,21.098
+macOS,journal-direction,after,released-4,7920,,5856,5856,0.0,0.0
+macOS,journal-direction,after,selected-5,7920,,5856,5856,15.646,21.012
+macOS,journal-direction,after,released-5,7920,,5856,5856,0.0,0.0
+macOS,journal-direction,after,selected-6,7920,,5856,5856,16.014,20.835
+macOS,journal-direction,after,released-6,7920,,5856,5856,0.0,0.0
+macOS,journal-direction,after,selected-7,7920,,5856,5856,15.996,21.462
+macOS,journal-direction,after,released-7,7920,,5856,5856,0.0,0.0
+macOS,journal-direction,after,selected-8,7936,,5872,5872,15.796,20.809
+macOS,journal-direction,after,released-8,7936,,5872,5872,0.0,0.0
+macOS,journal-direction,after,selected-9,7968,,5904,5904,15.871,21.623
+macOS,journal-direction,after,released-9,7968,,5904,5904,0.0,0.0
+macOS,journal-direction,after,selected-10,7968,,5904,5904,15.621,37.137
+macOS,journal-direction,after,released-10,7968,,5904,5904,0.0,0.0
+macOS,journal-direction,after,selected-11,7968,,5904,5904,15.479,20.926
+macOS,journal-direction,after,released-11,7968,,5904,5904,0.0,0.0
+macOS,journal-direction,after,selected-12,7984,,5920,5920,16.148,19.872
+macOS,journal-direction,after,released-12,7984,,5920,5920,0.0,0.0
+macOS,empty-editor,before,ready,3120,,1168,1168,0.0,0.0
+macOS,empty-editor,before,tab,3264,,1168,1168,0.069,0.08
+macOS,empty-editor,after,ready,3168,,1168,1168,0.0,0.0
+macOS,empty-editor,after,tab,3344,,1168,1168,0.068,0.078
+macOS,empty-editor,Bash,ready,8624,,2752,2752,0.0,0.0
+macOS,empty-editor,Bash,tab,8640,,2752,2752,0.049,0.065
+macOS,saved-editor,before,ready,8544,,6608,6608,0.0,0.0
+macOS,saved-editor,before,search,8592,,6608,6608,0.072,0.083
+macOS,saved-editor,before,tab,8784,,6608,6608,0.05,0.061
+macOS,saved-editor,after,ready,8608,,6624,6624,0.0,0.0
+macOS,saved-editor,after,search,8704,,6624,6624,0.074,0.091
+macOS,saved-editor,after,tab,8880,,6624,6624,0.05,0.052
+macOS,saved-editor,Bash,ready,14656,,8800,8800,0.0,0.0
+macOS,saved-editor,Bash,search,14656,,8800,8800,0.132,0.14
+macOS,saved-editor,Bash,tab,14704,,8816,8816,0.045,0.049

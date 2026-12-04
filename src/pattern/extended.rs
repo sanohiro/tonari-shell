@@ -980,9 +980,9 @@ pub(crate) fn session_match(
 #[derive(Default, Debug)]
 pub struct StaticMatcher(std::cell::RefCell<Option<std::rc::Rc<CachedPattern>>>);
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct MatchOptions {
-    locale: Option<std::rc::Rc<super::PatternLocale>>,
+    locale: Option<u64>,
     ascii_ranges: bool,
     extended: bool,
     fold: Option<super::CharacterLocale>,
@@ -994,22 +994,19 @@ impl MatchOptions {
         extended: bool,
         fold: Option<super::CharacterLocale>,
         session: &crate::Session,
-    ) -> Self {
-        Self {
-            locale: (source.contains(['[', '?']) || fold.is_some())
-                .then(|| super::session_locale(session))
-                .flatten(),
-            ascii_ranges: session.shopt.globasciiranges,
-            extended,
-            fold,
-        }
-    }
-    fn same(&self, other: &Self) -> bool {
-        self.ascii_ranges == other.ascii_ranges
-            && self.fold == other.fold
-            && self.extended == other.extended
-            && self.locale.as_ref().map(std::rc::Rc::as_ptr)
-                == other.locale.as_ref().map(std::rc::Rc::as_ptr)
+    ) -> (Self, Option<std::rc::Rc<super::PatternLocale>>) {
+        let locale = (source.contains(['[', '?']) || fold.is_some())
+            .then(|| super::session_locale(session))
+            .flatten();
+        (
+            Self {
+                locale: locale.as_ref().map(|l| l.id),
+                ascii_ranges: session.shopt.globasciiranges,
+                extended,
+                fold,
+            },
+            locale,
+        )
     }
     fn compile(&self, source: &str) -> Compiled {
         match self.fold {
@@ -1039,7 +1036,7 @@ fn with_shared_pattern<R>(
         if let Some(entry) = recent
             .iter()
             .rev()
-            .find(|e| e.source.as_deref() == Some(source) && e.options.same(&options))
+            .find(|e| e.source.as_deref() == Some(source) && e.options == options)
         {
             return use_pattern(entry);
         }
@@ -1091,15 +1088,15 @@ impl StaticMatcher {
             .shopt
             .nocasematch
             .then(|| session.character_locale());
-        let options = MatchOptions::new(source, extended, fold, session);
-        let _guard = options.locale.as_ref().and_then(|l| l.enter());
+        let (options, locale) = MatchOptions::new(source, extended, fold, session);
+        let _guard = locale.as_ref().and_then(|l| l.enter());
         if dynamic && source.len() > MAX_CACHED_PATTERN {
             return options.compile(source).accepts(value);
         }
         let mut cached = self.0.borrow_mut();
         if let Some(entry) = cached.as_ref()
             && (!dynamic || entry.source.as_deref() == Some(source))
-            && entry.options.same(&options)
+            && entry.options == options
         {
             return entry.matcher.accepts(value);
         }
@@ -1130,8 +1127,8 @@ fn cached_match(
     fold: Option<super::CharacterLocale>,
     session: &crate::Session,
 ) -> bool {
-    let options = MatchOptions::new(source, extended, fold, session);
-    let _guard = options.locale.as_ref().and_then(|l| l.enter());
+    let (options, locale) = MatchOptions::new(source, extended, fold, session);
+    let _guard = locale.as_ref().and_then(|l| l.enter());
     if source.len() > MAX_CACHED_PATTERN {
         return options.compile(source).accepts(value);
     }

@@ -1,6 +1,6 @@
 mod eval;
 mod lookahead;
-pub(crate) use eval::{EvalCache, builtin as eval_builtin, trap_text};
+pub(crate) use eval::{EvalCache, TrapPrograms, builtin as eval_builtin, trap_text};
 pub(crate) use lookahead::buffered_compound;
 use lookahead::{file_group, whole_group};
 
@@ -37,7 +37,11 @@ pub(crate) fn discard_input(session: &Session, status: u8) -> Flow {
 }
 
 // Append at most one read to an already reserved buffer.
-pub(crate) fn read_spare(file: &File, output: &mut Vec<u8>, limit: usize) -> io::Result<usize> {
+pub(crate) fn read_spare(
+    file: &impl AsRawFd,
+    output: &mut Vec<u8>,
+    limit: usize,
+) -> io::Result<usize> {
     let tail = output.spare_capacity_mut();
     let count = tail.len().min(limit);
     debug_assert_ne!(count, 0);
@@ -222,7 +226,18 @@ pub fn file_script(
     }
     // Keep large compound commands in view across the usual 8 KiB boundary.
     // Verbose mode must still report each line as it is read.
-    let file_len = metadata.filter(|m| m.is_file()).map(|m| m.len());
+    let extent = metadata.filter(|m| m.is_file()).map(|meta| {
+        use std::os::unix::fs::MetadataExt;
+        // On Darwin, stat of /dev/fd/N (also through a symlink) names devfs,
+        // while fstat names the backing file. A duplicate can observe refills.
+        let named = meta.len() > 128 * 1024
+            && session.source_names.last().is_some_and(|name| {
+                std::fs::metadata(name.as_ref())
+                    .is_ok_and(|path| (path.dev(), path.ino()) == (meta.dev(), meta.ino()))
+            });
+        (meta.len(), named)
+    });
+    let file_len = extent.map(|(len, _)| len);
     let capacity = file_len.unwrap_or(8192).clamp(8192, 128 * 1024) as usize;
     match PrivateFile::new(file) {
         Ok(file) => {
@@ -246,7 +261,10 @@ pub fn file_script(
                 reader,
                 false,
                 false,
-                file_len.map_or(InputExtent::Stream, InputExtent::File),
+                extent.map_or(InputExtent::Stream, |(len, named)| InputExtent::File {
+                    len,
+                    named,
+                }),
                 (status, 1),
                 check,
             )
@@ -361,8 +379,12 @@ fn assign_buffered_scalar(session: &mut Session, command: &str, scratch: &mut St
     let Some(value) = session.stored_scalar(source) else {
         return false;
     };
-    value.clone_into(scratch);
-    session.assign_existing_literal(target, scratch)
+    crate::session::copy_text(scratch, value);
+    let assigned = session.assign_existing_literal(target, scratch);
+    if scratch.capacity() > 64 * 1024 {
+        *scratch = String::new();
+    }
+    assigned
 }
 
 // A single assignment cannot close the surrounding body. Recognize the
@@ -649,7 +671,7 @@ impl ScriptState {
 
 enum InputExtent {
     Stream,
-    File(u64),
+    File { len: u64, named: bool },
     // The group already read all remaining bytes. Leave its shared FD alone.
     Buffered,
 }
@@ -730,6 +752,17 @@ fn run(
         state.record(status);
     }
     loop {
+        if input.is_empty() {
+            crate::session::trim_vec(&mut input);
+            if matches!(extent, InputExtent::Stream)
+                && let Some(command) = &mut session.current_command
+            {
+                command.compact_idle_source();
+            }
+            if fragment.text.is_empty() && fragment.text.capacity() > 64 * 1024 {
+                fragment.text = String::new();
+            }
+        }
         let line_start = input.len();
         let read = if matches!(extent, InputExtent::Buffered) {
             let remaining = reader.buffer();
@@ -876,7 +909,7 @@ fn run(
             // This avoids reparsing the entire old window one line at a time.
             if retry
                 && reader.buffer().len() < reader.capacity() / 2
-                && let InputExtent::File(len) = extent
+                && let InputExtent::File { len, .. } = extent
                 && let Ok(pos) = reader.stream_position()
                 && pos.saturating_add(reader.buffer().len() as u64) < len
                 && reader.seek(io::SeekFrom::Start(pos)).is_ok()
@@ -909,6 +942,17 @@ fn run(
                 reader.consume(consumed);
                 base_line += lines;
                 result = Ok(program);
+            } else if line_start == 0
+                && let InputExtent::File { len, named: true } = extent
+            {
+                match lookahead::file_function(&mut reader, text, session, base_line, len) {
+                    Ok(Some((program, lines))) => {
+                        base_line += lines;
+                        result = Ok(program);
+                    }
+                    Ok(None) => {}
+                    Err(e) => return error(e, 1),
+                }
             } else if shared_offset
                 && line_start == 0
                 && matches!(

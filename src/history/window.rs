@@ -38,10 +38,10 @@ pub(super) struct Window {
 
 impl Window {
     pub(super) fn prepare(&mut self, session: &crate::Session, waiting: &dyn Fn() -> bool) {
-        let Some(path) = super::recall_file(session) else {
-            return;
-        };
-        let Ok((mut file, meta)) = super::open_journal(&path) else {
+        let Some((mut file, meta)) =
+            super::recall_file(session).and_then(|p| super::open_journal(&p).ok())
+        else {
+            *self = Self::default();
             return;
         };
         let stamp = Stamp::from(&meta);
@@ -51,13 +51,20 @@ impl Window {
         self.stamp = None;
         self.interrupted = false;
         self.bytes.clear();
-        if stamp.len < 32 * 1024 || waiting() {
+        if stamp.len < 32 * 1024 {
+            *self = Self::default();
+            return;
+        }
+        if waiting() {
             return;
         }
         let count = stamp.len.min(CAPACITY as u64);
         self.start = stamp.len - count;
         if self.start != 0 && file.seek(SeekFrom::Start(self.start)).is_err() {
             return;
+        }
+        if self.bytes.capacity() / 2 > count as usize {
+            self.bytes = Vec::new();
         }
         self.bytes.reserve_exact(count as usize);
         self.unicode_pages.clear();

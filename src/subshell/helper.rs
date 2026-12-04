@@ -202,7 +202,7 @@ pub(super) fn capture(
     }
     let outer = std::mem::replace(
         &mut session.positional,
-        crate::session::Positional::Owned(args.into_iter()),
+        crate::session::Positional::owned(args.into_iter()),
     );
     let result = (|| {
         let mut locals = Vec::with_capacity(declarations.len());

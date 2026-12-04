@@ -45,6 +45,8 @@ enum Hint {
     Older,
 }
 
+const MAX_HINT_PREFIX: usize = 64 * 1024;
+
 #[derive(Clone, Default)]
 struct PrefixHint {
     query: String,
@@ -87,9 +89,12 @@ impl PrefixHint {
             }
             end = start;
         }
-        self.query.clear();
-        self.query.push_str(prefix);
-        self.matched = found;
+        // A large pasted draft can disappear at Ctrl-C without a history edit.
+        // The previous, shorter query is still valid for the same population.
+        if prefix.len() <= MAX_HINT_PREFIX {
+            crate::session::copy_text(&mut self.query, prefix);
+            self.matched = found;
+        }
         Ok(found)
     }
 }
@@ -97,6 +102,7 @@ impl PrefixHint {
 pub(crate) struct DirectionalRows {
     pub start: u64,
     pub preceding: usize,
+    pub selected: usize,
     pub rows: Vec<String>,
 }
 
@@ -110,6 +116,7 @@ pub struct History {
     shared_hint: PrefixHint,
     journal: Option<(u64, u64)>,
     snapshot: (u64, i64, i64),
+    pending_tail: bool,
     offset: u64,
     tail_start: u64,
     older_prefix: String,
@@ -328,11 +335,6 @@ struct JournalEntries {
 }
 
 impl JournalEntries {
-    fn clear(&mut self) {
-        self.text.clear();
-        self.ends.clear();
-    }
-
     fn get(&self, index: usize) -> &str {
         let start = index.checked_sub(1).map_or(0, |i| self.ends[i]);
         &self.text[start..self.ends[index]]
@@ -414,8 +416,10 @@ pub(crate) mod arguments;
 mod filter;
 pub(crate) use filter::{Filter, fragments};
 pub(crate) mod commands;
+pub(crate) mod direction;
 pub(crate) mod expand;
 mod window;
+mod writes;
 
 // Keep the live window contiguous for prefix and reverse searches. Dropping
 // an entry frees its string immediately, but moves the live suffix in batches.
@@ -449,6 +453,7 @@ impl<T: Default> HistoryWindow<T> {
             self.discard(end);
         } else {
             self.values.drain(self.head + start..self.head + end);
+            crate::session::trim_vec(&mut self.values);
         }
     }
 
@@ -456,6 +461,7 @@ impl<T: Default> HistoryWindow<T> {
         self.head += count;
         if self.head >= self.len() || self.head >= 256 && self.head >= self.len() / 4 {
             self.values.drain(..self.head);
+            crate::session::trim_vec(&mut self.values);
             self.head = 0;
         } else {
             self.values[self.head - count..self.head].fill_with(T::default);
@@ -530,6 +536,7 @@ struct RecordState {
 #[derive(Clone, Default)]
 struct LocalLines {
     rows: HistoryWindow<String>,
+    words: expand::WordCache,
     revision: u64,
     last_nonappend: u64,
     hint: std::cell::RefCell<PrefixHint>,
@@ -538,7 +545,14 @@ struct LocalLines {
 impl LocalLines {
     fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        self.hint.get_mut().query.clear();
+        crate::session::copy_text(&mut self.hint.get_mut().query, "");
+    }
+
+    fn remove(&mut self, start: usize, end: usize) {
+        self.changed();
+        self.last_nonappend = self.revision;
+        self.words.forget(&self.rows[start..end]);
+        self.rows.remove(start, end);
     }
 
     fn push(&mut self, line: String) {
@@ -559,6 +573,7 @@ impl std::ops::DerefMut for LocalLines {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.changed();
         self.last_nonappend = self.revision;
+        self.words.clear();
         &mut self.rows
     }
 }
@@ -577,10 +592,10 @@ pub(crate) struct Entries {
     written: usize,
     lost_pending: bool,
     edited_in_memory: bool,
-    incomplete_files: Vec<(u64, u64)>,
+    incomplete_files: Vec<((u64, u64), bool)>,
     imported: Option<InitialJournal>,
     // Local appends beyond an unread prefix must be skipped by history -n.
-    local_writes: Vec<((u64, u64), std::ops::Range<u64>)>,
+    local_writes: writes::Writes,
 }
 
 #[derive(Clone)]
@@ -802,6 +817,9 @@ impl Session {
             return;
         }
         let h = self.history_mut();
+        if !policy.erase_duplicates {
+            h.erase_counts = None;
+        }
         h.append_line(text.into(), policy.erase_duplicates, true, true);
         h.timestamps
             .push(unsafe { libc::time(std::ptr::null_mut()) });
@@ -908,15 +926,25 @@ impl Session {
 }
 
 impl Entries {
-    fn mark_incomplete(&mut self, identity: (u64, u64)) {
-        if !self.incomplete_files.contains(&identity) {
-            self.incomplete_files.push(identity);
+    fn mark_incomplete(&mut self, identity: (u64, u64), hard: bool) {
+        if let Some((_, prior)) = self
+            .incomplete_files
+            .iter_mut()
+            .find(|(id, _)| *id == identity)
+        {
+            *prior |= hard;
+        } else {
+            self.incomplete_files.push((identity, hard));
         }
+    }
+
+    fn incomplete_inode(&self, identity: (u64, u64)) -> bool {
+        self.incomplete_files.iter().any(|(id, _)| *id == identity)
     }
 
     fn incomplete(&self, path: &std::path::Path) -> bool {
         !self.incomplete_files.is_empty()
-            && fs::metadata(path).is_ok_and(|m| self.incomplete_files.contains(&(m.dev(), m.ino())))
+            && fs::metadata(path).is_ok_and(|m| self.incomplete_inode((m.dev(), m.ino())))
     }
 
     fn mark_journaled(&mut self, i: usize, position: JournalPosition) {
@@ -977,27 +1005,28 @@ impl Entries {
         self.memory_only += usize::from(memory_only);
         self.lines.push(line);
     }
-    fn forget_line(&mut self, i: usize) {
+    fn forget_lines(&mut self, start: usize, end: usize) {
         use std::hash::BuildHasher;
         if let Some(counts) = &mut self.erase_counts {
-            let key = counts.hasher().hash_one(&self.lines[i]);
-            if let std::collections::hash_map::Entry::Occupied(mut entry) = counts.entry(key) {
-                *entry.get_mut() -= 1;
-                if *entry.get() == 0 {
-                    entry.remove();
+            for line in &self.lines[start..end] {
+                let key = counts.hasher().hash_one(line);
+                if let std::collections::hash_map::Entry::Occupied(mut entry) = counts.entry(key) {
+                    *entry.get_mut() -= 1;
+                    if *entry.get() == 0 {
+                        entry.remove();
+                    }
                 }
+            }
+            if counts.capacity() >= 512 && counts.len() < counts.capacity() / 4 {
+                counts.shrink_to_fit();
             }
         }
     }
     fn trim_to(&mut self, limit: usize) {
         if self.lines.len() > limit {
             let count = self.lines.len() - limit;
-            if self.erase_counts.is_some() {
-                for i in 0..count {
-                    self.forget_line(i);
-                }
-            }
-            self.lines.discard(count);
+            self.forget_lines(0, count);
+            self.lines.remove(0, count);
             self.timestamps.discard(count);
             self.lost_pending |= self.state[..count].iter().any(|s| s.pending);
             self.memory_only -= self.state[..count].iter().filter(|s| s.memory_only).count();
@@ -1013,11 +1042,7 @@ impl Entries {
     }
 
     fn remove_range(&mut self, start: usize, end: usize) {
-        if self.erase_counts.is_some() {
-            for i in start..end {
-                self.forget_line(i);
-            }
-        }
+        self.forget_lines(start, end);
         self.lines.remove(start, end);
         self.timestamps.remove(start, end);
         self.memory_only -= self.state[start..end]
@@ -1136,6 +1161,8 @@ fn journal_matcher<'a>(
     }
 }
 
+const SEARCH_BLOCK: usize = 240 * 1024;
+
 struct JournalSearch<'a> {
     file: &'a fs::File,
     window: Option<&'a window::Window>,
@@ -1162,13 +1189,12 @@ impl JournalSearch<'_> {
         prefix: bool,
         occurrence: &mut Occurrence<'_>,
     ) -> Result<Option<(String, u64)>, ()> {
-        const BLOCK: usize = 240 * 1024;
         let encoded = encoded_fragment(needle);
         let unicode = !encoded.is_ascii();
         let matches = journal_matcher(needle, prefix, &encoded);
         let mut end = range.end;
         let block = &mut self.buffer;
-        let mut width = BLOCK as u64;
+        let mut width = SEARCH_BLOCK as u64;
         while end > range.start {
             if (self.waiting)() {
                 return Err(());
@@ -1193,7 +1219,7 @@ impl JournalSearch<'_> {
                 width = width.saturating_mul(2);
                 continue;
             }
-            width = BLOCK as u64;
+            width = SEARCH_BLOCK as u64;
             let rows = &buf[boundary..];
             if possible && let Some((hit, i)) = matches(rows, occurrence) {
                 return Ok(Some((hit, start + boundary as u64 + i as u64)));
@@ -1218,6 +1244,18 @@ impl History {
         }
     }
 
+    pub(crate) fn begin_edit(&mut self) {
+        if self
+            .older_match
+            .as_ref()
+            .is_some_and(|s| s.capacity() > MAX_HINT_PREFIX)
+        {
+            self.older_match = None;
+            self.older_prefix.clear();
+            self.displayed = None;
+        }
+    }
+
     pub fn prepare_search(&mut self, session: &Session, waiting: &dyn Fn() -> bool) {
         if session
             .history
@@ -1225,6 +1263,10 @@ impl History {
             .is_some_and(|h| h.edited_in_memory)
         {
             self.reset_journal(None);
+            return;
+        }
+        if self.search_buffer.capacity() > 2 * SEARCH_BLOCK {
+            self.search_buffer = Vec::new();
         }
         self.window.prepare(session, waiting);
     }
@@ -1310,14 +1352,13 @@ impl History {
         &mut self,
         session: &Session,
         view: &mut View,
-        all: bool,
         waiting: &dyn Fn() -> bool,
     ) -> bool {
-        if *view == View::All || *view == View::Recent && !all {
+        if *view != View::Unread {
             return true;
         }
         *view = View::Unread;
-        if !self.refresh_unless(session, !all, waiting) {
+        if !self.refresh_unless(session, waiting) {
             return false;
         }
         *view = if self.tail_start != 0 {
@@ -1329,22 +1370,32 @@ impl History {
     }
 
     fn reset_journal(&mut self, identity: Option<(u64, u64)>) {
-        self.shared.clear();
-        self.shared_hint.query.clear();
+        const REUSE_BYTES: usize = 64 * 1024;
+        if identity.is_none()
+            || self.shared.text.capacity() > REUSE_BYTES
+            || self.shared.ends.capacity() > REUSE_BYTES / size_of::<usize>()
+        {
+            self.shared = JournalEntries::default();
+        } else {
+            self.shared.text.clear();
+            self.shared.ends.clear();
+        }
+        if identity.is_none() {
+            self.window = window::Window::default();
+            self.search_buffer = Vec::new();
+        }
+        crate::session::copy_text(&mut self.shared_hint.query, "");
         self.displayed = None;
+        self.journal_cursor = None;
         self.journal = identity;
+        self.pending_tail = false;
         self.tail_start = 0;
-        self.older_prefix.clear();
+        crate::session::copy_text(&mut self.older_prefix, "");
         self.older_match = None;
         self.offset = 0;
     }
 
-    fn refresh_unless(
-        &mut self,
-        session: &Session,
-        recent_first: bool,
-        input_ready: &dyn Fn() -> bool,
-    ) -> bool {
+    fn refresh_unless(&mut self, session: &Session, input_ready: &dyn Fn() -> bool) -> bool {
         if input_ready() {
             return false;
         }
@@ -1357,40 +1408,54 @@ impl History {
         let snapshot = (metadata.len(), metadata.mtime(), metadata.mtime_nsec());
         let rewritten = snapshot.0 < self.snapshot.0
             || snapshot.0 == self.snapshot.0 && snapshot != self.snapshot;
-        self.snapshot = snapshot;
+        if self.pending_tail && self.journal == Some(identity) && snapshot == self.snapshot {
+            return true;
+        }
+        self.pending_tail = false;
+        const RECENT: u64 = 16 * 1024;
+        let mut end = metadata.len();
         if self.journal != Some(identity)
             || rewritten
-            || metadata.len() < self.offset
-            || self.tail_start != 0 && !recent_first
+            || end < self.offset
+            || end.saturating_sub(self.tail_start) > 4 * RECENT
         {
-            self.reset_journal(Some(identity));
-            // Recent matches are authoritative even before reading the older prefix.
-            // Skip the first possibly split UTF-8 record, including its newline.
-            const WINDOW: u64 = 16 * 1024;
-            let end = metadata.len();
-            if recent_first
-                && end > 2 * WINDOW
-                && journal.seek(SeekFrom::Start(end - WINDOW)).is_ok()
-            {
-                let mut tail = BufReader::new((&mut journal).take(WINDOW));
-                if let Ok(n) = tail.skip_until(b'\n')
-                    && (n as u64) < WINDOW
-                    && n > 0
-                {
-                    self.offset = end - WINDOW + n as u64;
-                    self.tail_start = self.offset;
+            // Keep a bounded decoded suffix across appends from other shells.
+            // Older rows remain searchable at their original file offsets.
+            let mut start = 0;
+            if end > 2 * RECENT {
+                let Ok(last) = complete_journal_end(&journal, end, input_ready) else {
+                    return false;
+                };
+                end = last;
+                if last > RECENT {
+                    let from = last - RECENT;
+                    if journal.seek(SeekFrom::Start(from)).is_err() {
+                        return false;
+                    }
+                    let Ok(n) = BufReader::new((&mut journal).take(RECENT)).skip_until(b'\n')
+                    else {
+                        return false;
+                    };
+                    start = from + n as u64;
                 }
             }
+            self.reset_journal(Some(identity));
+            self.offset = start;
+            self.tail_start = start;
         }
-        if metadata.len() == self.offset || journal.seek(SeekFrom::Start(self.offset)).is_err() {
+        self.snapshot = snapshot;
+        if end == self.offset {
+            self.pending_tail = end < metadata.len();
             return true;
+        }
+        if journal.seek(SeekFrom::Start(self.offset)).is_err() {
+            return false;
         }
         // Writers append under an exclusive lock. Reading up to this snapshot
         // and accepting only newline-terminated rows also works mid-append.
-        self.read_records(
-            BufReader::new(journal.take(metadata.len() - self.offset)),
-            input_ready,
-        )
+        let done = self.read_records(BufReader::new(journal.take(end - self.offset)), input_ready);
+        self.pending_tail = done && self.offset == end && end < metadata.len();
+        done
     }
 
     fn read_records(
@@ -1398,7 +1463,7 @@ impl History {
         mut reader: impl BufRead,
         mut input_ready: impl FnMut() -> bool,
     ) -> bool {
-        self.shared_hint.query.clear();
+        crate::session::copy_text(&mut self.shared_hint.query, "");
         let mut partial = Vec::new();
         loop {
             if input_ready() {
@@ -1483,8 +1548,8 @@ impl History {
                 });
             if !unchanged {
                 *view = View::Unread;
-                self.older_prefix.clear();
-                if !self.ensure(session, view, false, waiting) {
+                crate::session::copy_text(&mut self.older_prefix, "");
+                if !self.ensure(session, view, waiting) {
                     return None;
                 }
                 let _ = self.suggestion(None, prefix, true, || !waiting());
@@ -1497,18 +1562,29 @@ impl History {
             }
         }
         if !reusable || self.older_prefix.is_empty() {
-            if let Ok(result) =
-                self.older_match(session, prefix, true, &mut Occurrence::Nth(0), waiting)
-            {
-                self.older_match = result;
-                self.older_prefix.clear();
-                self.older_prefix.push_str(prefix);
+            let found =
+                match self.older_match(session, prefix, true, &mut Occurrence::Nth(0), waiting) {
+                    Ok(found) => found,
+                    Err(()) => {
+                        *view = View::Unread;
+                        if !self.ensure(session, view, waiting) {
+                            return None;
+                        }
+                        let _ = self.suggestion(None, prefix, true, || !waiting());
+                        if self.displayed.is_some() || *view != View::Recent {
+                            return self.displayed(&[]).and_then(|s| s.strip_prefix(prefix));
+                        }
+                        self.older_match(session, prefix, true, &mut Occurrence::Nth(0), waiting)
+                            .ok()?
+                    }
+                };
+            self.older_match = found;
+            let key = if prefix.len() <= MAX_HINT_PREFIX {
+                prefix
             } else {
-                if !self.ensure(session, view, true, waiting) {
-                    return None;
-                }
-                return self.suggestion(None, prefix, true, || !waiting());
-            }
+                ""
+            };
+            crate::session::copy_text(&mut self.older_prefix, key);
         }
         self.displayed = Some(Hint::Older);
         self.older_match.as_deref().map(|s| &s[prefix.len()..])
@@ -1520,6 +1596,7 @@ impl History {
         session: &Session,
         anchor: Option<(&str, usize, &str)>,
         prior_start: u64,
+        selected_start: u64,
         waiting: &dyn Fn() -> bool,
     ) -> Option<DirectionalRows> {
         let (mut file, meta) = open_journal(&recall_file(session)?).ok()?;
@@ -1572,6 +1649,7 @@ impl History {
         file.seek(SeekFrom::Start(start)).ok()?;
         let mut rows = Vec::new();
         let mut preceding = 0;
+        let mut selected = 0;
         let mut record = Vec::new();
         let mut input = BufReader::new(file.take(length - start));
         let mut records = 0usize;
@@ -1582,6 +1660,9 @@ impl History {
             records += 1;
             while imports.last().is_some_and(|(i, _)| *i <= position) {
                 rows.push(imports.pop().unwrap().1.clone());
+            }
+            if position == selected_start {
+                selected = rows.len();
             }
             if position == prior_start {
                 preceding = rows.len();
@@ -1604,6 +1685,7 @@ impl History {
         Some(DirectionalRows {
             start,
             preceding,
+            selected,
             rows,
         })
     }
@@ -1703,7 +1785,7 @@ impl History {
                     if waiting() {
                         return Err(());
                     }
-                    let split = end.saturating_sub(240 * 1024);
+                    let split = end.saturating_sub(SEARCH_BLOCK);
                     let start = if split == 0 {
                         0
                     } else {
@@ -1725,25 +1807,44 @@ impl History {
             })?;
             return Ok(result);
         }
-        if !self.ensure(session, view, false, waiting) {
+        if !self.ensure(session, view, waiting) {
             return Err(());
         }
-        if *view == View::Recent {
-            if !self.shared.ends.is_empty() {
-                // Refinements can all miss. Keep the raw reverse search available
-                // for their shorter prefixes instead of decoding the entire journal.
-                let result = choose(&mut |query, occurrence| {
-                    if let Some(hit) = self.search_query(&[], query, occurrence, waiting)? {
-                        return Ok(Some(hit.to_owned()));
-                    }
-                    self.older_match(session, query, false, occurrence, waiting)
-                });
-                if result.is_ok() || waiting() {
-                    return result;
-                }
+        for attempt in 0..2 {
+            if *view != View::Recent {
+                break;
             }
-            if !self.ensure(session, view, true, waiting) {
-                return Err(());
+            let result = choose(&mut |query, occurrence| {
+                if let Some(hit) = self.search_query(&[], query, occurrence, waiting)? {
+                    return Ok(Some(hit.to_owned()));
+                }
+                self.older_match(session, query, false, occurrence, waiting)
+            });
+            match result {
+                Ok(hit) => {
+                    if hit.is_some()
+                        || !self.shared.ends.is_empty()
+                        || session.history_lines().is_empty()
+                    {
+                        return Ok(hit);
+                    }
+                    // An empty decoded tail can follow an unusually long last
+                    // command. Prefer the journal if it contains any valid row.
+                    if self
+                        .older_match(session, "", false, &mut Occurrence::Nth(0), waiting)?
+                        .is_some()
+                    {
+                        return Ok(None);
+                    }
+                    break;
+                }
+                Err(()) if attempt == 0 && !waiting() => {
+                    *view = View::Unread;
+                    if !self.ensure(session, view, waiting) {
+                        return Err(());
+                    }
+                }
+                Err(()) => return Err(()),
             }
         }
         choose(&mut |query, occurrence| {
@@ -1900,7 +2001,7 @@ impl History {
                 self.older_match = Some(line);
                 // A replacement may cease to be the newest eligible row after a
                 // callback or a new prompt. Repeat validation on the next lookup.
-                self.older_prefix.clear();
+                crate::session::copy_text(&mut self.older_prefix, "");
                 selected = Some(Hint::Older);
             }
         }
@@ -2282,6 +2383,67 @@ mod tests {
     }
 
     #[test]
+    fn refreshed_hint_suffix_stays_bounded_and_preserves_long_and_unfinished_rows() {
+        let root = std::env::temp_dir().join(format!("tonari-suffix-{}", std::process::id()));
+        fs::create_dir_all(root.join("tonari")).unwrap();
+        let mut session = Session::default();
+        session.assign("HOME", root.to_str().unwrap());
+        session.assign("XDG_STATE_HOME", root.to_str().unwrap());
+        session.assign("HISTFILE", root.join(".bash_history").to_str().unwrap());
+        let path = file(&session).unwrap();
+        fs::write(&path, b"1\t1\t0\t/\toriginal\n").unwrap();
+        let mut writer = OpenOptions::new().append(true).open(&path).unwrap();
+        let mut history = History::default();
+        let refresh = |h: &mut History| assert!(h.refresh_unless(&session, &|| false));
+        refresh(&mut history);
+        let pad = "1\t1\t0\t/\tpadded command\n".repeat(5000);
+        for _ in 0..3 {
+            writer.write_all(pad.as_bytes()).unwrap();
+            refresh(&mut history);
+            assert!(history.shared.text.len() < 16 * 1024);
+        }
+        let long = "x".repeat(20000);
+        writeln!(writer, "1\t1\t0\t/\tlong {long}").unwrap();
+        writer.write_all(b"1\t1\t0\t/\tpartial").unwrap();
+        // Force a recenter with the long command as the last complete row.
+        let mut history = History::default();
+        refresh(&mut history);
+        assert!(history.shared.ends.is_empty());
+        assert_eq!(history.tail_start, history.offset);
+        let search = |h: &mut History, text: &str| {
+            h.find_command(
+                &session,
+                &mut View::Unread,
+                &[SearchQuery {
+                    text: text.into(),
+                    skip: 0,
+                    shortest: text.len(),
+                    atomic: Vec::new(),
+                }],
+                None,
+                &|| false,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            search(&mut history, "long ").unwrap(),
+            format!("long {long}")
+        );
+        assert_eq!(
+            search(&mut history, "original").as_deref(),
+            Some("original")
+        );
+        assert_eq!(search(&mut history, "partial"), None);
+        assert!(history.shared.ends.is_empty());
+        writer.write_all(b"-done\n").unwrap();
+        assert_eq!(
+            search(&mut history, "partial").as_deref(),
+            Some("partial-done")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn older_hint_refreshes_when_the_journal_changes_during_an_edit() {
         let root = std::env::temp_dir().join(format!("tonari-hint-replace-{}", std::process::id()));
         fs::create_dir_all(root.join("tonari")).unwrap();
@@ -2294,7 +2456,7 @@ mod tests {
         fs::write(&path, format!("1\t1\t0\t/\tlookup first\n{pad}")).unwrap();
         let mut h = History::default();
         let mut view = View::Unread;
-        assert!(h.ensure(&session, &mut view, false, &|| false));
+        assert!(h.ensure(&session, &mut view, &|| false));
         assert_eq!(
             h.older_suggestion(&session, &mut view, "look", &|| false),
             Some("up first")

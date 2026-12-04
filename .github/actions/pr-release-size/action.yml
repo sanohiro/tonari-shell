@@ -20,7 +20,8 @@ runs:
           cd "$1"
           toolchain=$(sed -n 's/^ *toolchain=//p' tools/build-release.sh)
           rustup toolchain install "$toolchain" --profile minimal --component rust-src --component llvm-tools-preview --target "$target"
-          binary=$(tools/build-release.sh)
+          # Compare the generic amd64 executable installed by the Debian package.
+          binary=$(TONARI_AMD64_BASELINE=generic tools/build-release.sh)
           mkdir -p "$RUNNER_TEMP/shell-$2"
           cp "$binary" "$RUNNER_TEMP/shell-$2/tonari"
         )

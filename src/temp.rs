@@ -53,6 +53,23 @@ pub(crate) fn named(template: &Path) -> io::Result<(File, CString)> {
     }))
 }
 
+// Internal temporary storage must never deliver SIGXFSZ to the shell.
+pub(crate) fn fits_file_limit(size: u64) -> bool {
+    let mut limit = std::mem::MaybeUninit::uninit();
+    unsafe {
+        libc::getrlimit(libc::RLIMIT_FSIZE, limit.as_mut_ptr()) == 0
+            && size <= limit.assume_init().rlim_cur
+    }
+}
+
+pub(crate) fn anonymous(template: &Path) -> io::Result<File> {
+    let (file, name) = named(template)?;
+    if unsafe { libc::unlink(name.as_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

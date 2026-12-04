@@ -1,0 +1,235 @@
+series,case,shell,phase,rss_KiB,pss_KiB,footprint_KiB,peak_KiB,ms,p95_ms
+Box and Rc,keys-short,before,ready,4688,,2864,2864,0.0,0.0
+Box and Rc,keys-short,before,first,5184,,3200,3200,1.526,1.725
+Box and Rc,keys-short,before,repeat,5184,,3200,3200,0.511,0.617
+Box and Rc,keys-short,boxed,ready,4816,,2960,2960,0.0,0.0
+Box and Rc,keys-short,boxed,first,5120,,3104,3104,1.592,1.867
+Box and Rc,keys-short,boxed,repeat,5136,,3120,3120,0.548,0.749
+Box and Rc,keys-short,shared,ready,4928,,3120,3120,0.0,0.0
+Box and Rc,keys-short,shared,first,5088,,3120,3120,1.362,1.993
+Box and Rc,keys-short,shared,repeat,5104,,3136,3136,0.518,0.919
+Box and Rc,keys-short,bash,ready,7168,,2496,2496,0.0,0.0
+Box and Rc,keys-short,bash,first,7392,,2688,2688,0.849,0.97
+Box and Rc,keys-short,bash,repeat,7424,,2736,2736,0.735,0.966
+Box and Rc,keys-long,before,ready,8720,,6896,6896,0.0,0.0
+Box and Rc,keys-long,before,first,11664,,9680,9680,7.011,8.097
+Box and Rc,keys-long,before,repeat,11680,,9696,9696,2.963,4.344
+Box and Rc,keys-long,boxed,ready,8832,,6976,6976,0.0,0.0
+Box and Rc,keys-long,boxed,first,11584,,9568,9568,7.46,7.894
+Box and Rc,keys-long,boxed,repeat,11584,,9568,9568,3.086,3.743
+Box and Rc,keys-long,shared,ready,7264,,5456,5456,0.0,0.0
+Box and Rc,keys-long,shared,first,7424,,5456,5456,6.169,6.605
+Box and Rc,keys-long,shared,repeat,7440,,5472,5472,2.825,2.997
+Box and Rc,keys-long,bash,ready,9632,,4960,4960,0.0,0.0
+Box and Rc,keys-long,bash,first,13984,,9280,9280,8.771,9.334
+Box and Rc,keys-long,bash,repeat,14032,,9344,9344,8.23,8.389
+Box and Rc,update-short,before,ready,4688,,2880,2880,0.0,0.0
+Box and Rc,update-short,before,first,4832,,2976,2976,5.983,6.501
+Box and Rc,update-short,before,repeat,4832,,2976,2976,5.391,6.187
+Box and Rc,update-short,boxed,ready,4800,,2960,2960,0.0,0.0
+Box and Rc,update-short,boxed,first,4960,,3072,3072,6.234,7.865
+Box and Rc,update-short,boxed,repeat,4960,,3072,3072,5.704,6.667
+Box and Rc,update-short,shared,ready,4912,,3120,3120,0.0,0.0
+Box and Rc,update-short,shared,first,5040,,3200,3200,6.095,7.014
+Box and Rc,update-short,shared,repeat,5040,,3200,3200,5.303,6.109
+Box and Rc,update-short,bash,ready,7168,,2496,2496,0.0,0.0
+Box and Rc,update-short,bash,first,7184,,2496,2496,15.028,15.832
+Box and Rc,update-short,bash,repeat,7184,,2496,2496,15.207,16.772
+Box and Rc,update-long,before,ready,8704,,6896,6896,0.0,0.0
+Box and Rc,update-long,before,first,8880,,7024,7024,7.99,8.578
+Box and Rc,update-long,before,repeat,8880,,7024,7024,6.755,7.773
+Box and Rc,update-long,boxed,ready,8816,,6976,6976,0.0,0.0
+Box and Rc,update-long,boxed,first,8960,,7072,7072,7.529,7.854
+Box and Rc,update-long,boxed,repeat,8960,,7072,7072,6.931,7.159
+Box and Rc,update-long,shared,ready,7248,,5456,5456,0.0,0.0
+Box and Rc,update-long,shared,first,7376,,5536,5536,6.923,7.817
+Box and Rc,update-long,shared,repeat,7376,,5536,5536,6.439,7.577
+Box and Rc,update-long,bash,ready,9632,,4960,4960,0.0,0.0
+Box and Rc,update-long,bash,first,9664,,4976,4976,22.789,23.425
+Box and Rc,update-long,bash,repeat,9664,,4976,4976,22.306,22.754
+inline and dense index,keys-short,before,ready,4720,,2896,2896,0.0,0.0
+inline and dense index,keys-short,before,first,5216,,3232,3232,1.337,1.609
+inline and dense index,keys-short,before,repeat,5216,,3232,3232,0.467,0.528
+inline and dense index,keys-short,inline,ready,4624,,2736,2736,0.0,0.0
+inline and dense index,keys-short,inline,first,4912,,2928,2928,1.29,2.581
+inline and dense index,keys-short,inline,repeat,4928,,2944,2944,0.525,0.881
+inline and dense index,keys-short,index,ready,4832,,2992,2992,0.0,0.0
+inline and dense index,keys-short,index,first,4992,,2992,2992,1.319,2.274
+inline and dense index,keys-short,index,repeat,5008,,3008,3008,0.494,0.825
+inline and dense index,keys-short,bash,ready,7136,,2464,2464,0.0,0.0
+inline and dense index,keys-short,bash,first,7392,,2688,2688,0.741,0.794
+inline and dense index,keys-short,bash,repeat,7440,,2752,2752,0.688,0.754
+inline and dense index,keys-long,before,ready,8720,,6896,6896,0.0,0.0
+inline and dense index,keys-long,before,first,11664,,9680,9680,6.202,6.848
+inline and dense index,keys-long,before,repeat,11664,,9680,9680,2.636,2.837
+inline and dense index,keys-long,inline,ready,7264,,5360,5360,0.0,0.0
+inline and dense index,keys-long,inline,first,7536,,5552,5552,5.851,6.212
+inline and dense index,keys-long,inline,repeat,7552,,5568,5568,2.693,2.963
+inline and dense index,keys-long,index,ready,8848,,7008,7008,0.0,0.0
+inline and dense index,keys-long,index,first,9008,,7008,7008,5.867,6.25
+inline and dense index,keys-long,index,repeat,9024,,7024,7024,2.754,3.02
+inline and dense index,keys-long,bash,ready,9632,,4960,4960,0.0,0.0
+inline and dense index,keys-long,bash,first,13984,,9280,9280,8.149,8.379
+inline and dense index,keys-long,bash,repeat,14032,,9344,9344,7.805,8.119
+inline and dense index,update-short,before,ready,4688,,2880,2880,0.0,0.0
+inline and dense index,update-short,before,first,4816,,2960,2960,5.596,5.753
+inline and dense index,update-short,before,repeat,4816,,2960,2960,5.026,5.224
+inline and dense index,update-short,inline,ready,4608,,2736,2736,0.0,0.0
+inline and dense index,update-short,inline,first,4752,,2848,2848,5.61,5.792
+inline and dense index,update-short,inline,repeat,4752,,2848,2848,4.963,5.238
+inline and dense index,update-short,index,ready,4816,,2992,2992,0.0,0.0
+inline and dense index,update-short,index,first,4944,,3072,3072,5.378,5.643
+inline and dense index,update-short,index,repeat,4944,,3072,3072,4.961,5.688
+inline and dense index,update-short,bash,ready,7152,,2480,2480,0.0,0.0
+inline and dense index,update-short,bash,first,7168,,2480,2480,14.262,14.457
+inline and dense index,update-short,bash,repeat,7184,,2496,2496,14.301,14.529
+inline and dense index,update-long,before,ready,8704,,6896,6896,0.0,0.0
+inline and dense index,update-long,before,first,8864,,7008,7008,6.68,7.222
+inline and dense index,update-long,before,repeat,8864,,7008,7008,5.774,6.798
+inline and dense index,update-long,inline,ready,7248,,5360,5360,0.0,0.0
+inline and dense index,update-long,inline,first,7392,,5472,5472,6.837,7.411
+inline and dense index,update-long,inline,repeat,7392,,5472,5472,6.009,6.147
+inline and dense index,update-long,index,ready,8848,,7024,7024,0.0,0.0
+inline and dense index,update-long,index,first,8992,,7120,7120,6.405,7.052
+inline and dense index,update-long,index,repeat,8992,,7120,7120,5.901,6.23
+inline and dense index,update-long,bash,ready,9648,,4976,4976,0.0,0.0
+inline and dense index,update-long,bash,first,9680,,4992,4992,21.089,21.268
+inline and dense index,update-long,bash,repeat,9680,,4992,4992,20.949,21.214
+50k keys,assoc-index,before,ready,2880,,1136,1136,0.0,0.0
+50k keys,assoc-index,before,first,9296,,7424,7424,23.029,24.277
+50k keys,assoc-index,before,repeat,9344,,7472,7472,22.217,23.86
+50k keys,assoc-index,inline,ready,2960,,1152,1152,0.0,0.0
+50k keys,assoc-index,inline,first,8528,,6640,6640,23.866,24.745
+50k keys,assoc-index,inline,repeat,8592,,6704,6704,22.359,47.334
+50k keys,assoc-index,index,ready,2896,,1152,1152,0.0,0.0
+50k keys,assoc-index,index,first,11248,,9360,9360,23.334,24.287
+50k keys,assoc-index,index,repeat,11312,,9424,9424,22.197,23.44
+50k keys,assoc-index,shared,ready,2896,,1152,1152,0.0,0.0
+50k keys,assoc-index,shared,first,9392,,7536,7536,23.562,24.667
+50k keys,assoc-index,shared,repeat,9456,,7600,7600,22.584,24.038
+50k keys,assoc-index,bash,ready,6528,,1856,1856,0.0,0.0
+50k keys,assoc-index,bash,first,10432,,5744,5744,86.412,89.131
+50k keys,assoc-index,bash,repeat,10976,,6304,6304,87.195,89.648
+50k keys,assoc-list,before,ready,9200,,7392,7392,0.0,0.0
+50k keys,assoc-list,before,first,13824,,11936,11936,12.67,13.273
+50k keys,assoc-list,before,repeat,13824,,11936,11936,5.511,5.644
+50k keys,assoc-list,inline,ready,8496,,6624,6624,0.0,0.0
+50k keys,assoc-list,inline,first,12288,,10384,10384,12.501,12.899
+50k keys,assoc-list,inline,repeat,12288,,10384,10384,5.876,6.026
+50k keys,assoc-list,index,ready,11168,,9344,9344,0.0,0.0
+50k keys,assoc-list,index,first,12800,,10896,10896,13.769,15.283
+50k keys,assoc-list,index,repeat,12800,,10896,10896,6.255,6.918
+50k keys,assoc-list,shared,ready,9328,,7536,7536,0.0,0.0
+50k keys,assoc-list,shared,first,13392,,11504,11504,12.254,12.85
+50k keys,assoc-list,shared,repeat,13392,,11504,11504,5.865,6.192
+50k keys,assoc-list,bash,ready,10384,,5712,5712,0.0,0.0
+50k keys,assoc-list,bash,first,16368,,11712,11712,52.498,53.799
+50k keys,assoc-list,bash,repeat,16384,,11728,11728,52.223,53.582
+primary keys,keys-short,before,ready,4672,,2848,2848,0.0,0.0
+primary keys,keys-short,before,first,5168,,3184,3184,1.487,1.786
+primary keys,keys-short,before,repeat,5168,,3184,3184,0.503,0.566
+primary keys,keys-short,primary,ready,4608,,2768,2768,0.0,0.0
+primary keys,keys-short,primary,first,5088,,3104,3104,1.534,1.59
+primary keys,keys-short,primary,repeat,5088,,3104,3104,0.517,0.561
+primary keys,keys-short,spare,ready,4704,,2864,2864,0.0,0.0
+primary keys,keys-short,spare,first,5152,,3184,3184,1.456,1.571
+primary keys,keys-short,spare,repeat,5168,,3200,3200,0.505,0.549
+primary keys,keys-short,bash,ready,7136,,2464,2464,0.0,0.0
+primary keys,keys-short,bash,first,7392,,2688,2688,0.852,0.946
+primary keys,keys-short,bash,repeat,7440,,2752,2752,0.751,0.88
+primary keys,keys-long,before,ready,8720,,6896,6896,0.0,0.0
+primary keys,keys-long,before,first,11680,,9696,9696,6.945,15.642
+primary keys,keys-long,before,repeat,11680,,9696,9696,3.128,10.109
+primary keys,keys-long,primary,ready,7248,,5376,5376,0.0,0.0
+primary keys,keys-long,primary,first,10160,,8176,8176,6.835,13.472
+primary keys,keys-long,primary,repeat,10160,,8176,8176,2.966,6.178
+primary keys,keys-long,spare,ready,7200,,5360,5360,0.0,0.0
+primary keys,keys-long,spare,first,10112,,8144,8144,6.724,13.037
+primary keys,keys-long,spare,repeat,10128,,8160,8160,2.942,4.324
+primary keys,keys-long,bash,ready,9648,,4976,4976,0.0,0.0
+primary keys,keys-long,bash,first,14000,,9296,9296,8.789,10.933
+primary keys,keys-long,bash,repeat,14048,,9360,9360,8.409,11.816
+primary keys,update-long,before,ready,8688,,6880,6880,0.0,0.0
+primary keys,update-long,before,first,8848,,6992,6992,7.684,8.134
+primary keys,update-long,before,repeat,8848,,6992,6992,7.038,7.751
+primary keys,update-long,primary,ready,7232,,5376,5376,0.0,0.0
+primary keys,update-long,primary,first,7376,,5488,5488,7.075,19.611
+primary keys,update-long,primary,repeat,7376,,5488,5488,6.34,9.342
+primary keys,update-long,spare,ready,7184,,5360,5360,0.0,0.0
+primary keys,update-long,spare,first,7248,,5408,5408,6.407,6.53
+primary keys,update-long,spare,repeat,7248,,5408,5408,6.087,6.922
+primary keys,update-long,bash,ready,9632,,4960,4960,0.0,0.0
+primary keys,update-long,bash,first,9664,,4976,4976,22.014,22.48
+primary keys,update-long,bash,repeat,9680,,4992,4992,21.939,22.217
+primary 50k,assoc-index,before,ready,2880,,1136,1136,0.0,0.0
+primary 50k,assoc-index,before,first,9296,,7424,7424,24.358,42.235
+primary 50k,assoc-index,before,repeat,9344,,7472,7472,23.837,49.773
+primary 50k,assoc-index,primary,ready,2928,,1136,1136,0.0,0.0
+primary 50k,assoc-index,primary,first,8528,,6672,6672,25.005,40.246
+primary 50k,assoc-index,primary,repeat,8592,,6736,6736,23.747,40.503
+primary 50k,assoc-index,spare,ready,2896,,1136,1136,0.0,0.0
+primary 50k,assoc-index,spare,first,9248,,7392,7392,23.863,31.122
+primary 50k,assoc-index,spare,repeat,9312,,7456,7456,23.356,35.513
+primary 50k,assoc-list,before,ready,9216,,7408,7408,0.0,0.0
+primary 50k,assoc-list,before,first,13840,,11952,11952,13.371,13.744
+primary 50k,assoc-list,before,repeat,13840,,11952,11952,5.752,5.871
+primary 50k,assoc-list,primary,ready,8432,,6592,6592,0.0,0.0
+primary 50k,assoc-list,primary,first,13024,,11136,11136,13.712,13.824
+primary 50k,assoc-list,primary,repeat,13024,,11136,11136,5.785,5.844
+primary 50k,assoc-list,spare,ready,9200,,7376,7376,0.0,0.0
+primary 50k,assoc-list,spare,first,13824,,11936,11936,13.411,44.551
+primary 50k,assoc-list,spare,repeat,13824,,11936,11936,5.765,5.814
+case arms,stored-cases,before,ready,2800,,1136,1136,0.0,0.0
+case arms,stored-cases,before,first,5120,,3344,3344,1.646,1.996
+case arms,stored-cases,before,repeat,5152,,3392,3392,1.739,1.929
+case arms,stored-cases,syntax,ready,2832,,1136,1136,0.0,0.0
+case arms,stored-cases,syntax,first,4992,,3216,3216,1.679,3.257
+case arms,stored-cases,syntax,repeat,5040,,3280,3280,1.702,2.756
+case arms,stored-cases,bash,ready,6480,,1824,1824,0.0,0.0
+case arms,stored-cases,bash,first,7488,,2800,2800,3.558,4.373
+case arms,stored-cases,bash,repeat,7520,,2848,2848,3.335,3.681
+case arms,case-calls,before,ready,5040,,3312,3312,0.0,0.0
+case arms,case-calls,before,first,5152,,3376,3376,3.626,3.787
+case arms,case-calls,before,repeat,5184,,3408,3408,3.42,3.489
+case arms,case-calls,syntax,ready,4976,,3216,3216,0.0,0.0
+case arms,case-calls,syntax,first,5072,,3280,3280,3.712,3.814
+case arms,case-calls,syntax,repeat,5088,,3296,3296,3.456,3.523
+case arms,case-calls,bash,ready,7472,,2800,2800,0.0,0.0
+case arms,case-calls,bash,first,7600,,2912,2912,68.232,68.376
+case arms,case-calls,bash,repeat,7632,,2944,2944,67.393,67.882
+case representation recheck,stored-cases,before,ready,2800,,1136,1136,0.0,0.0
+case representation recheck,stored-cases,before,first,5120,,3344,3344,1.646,1.748
+case representation recheck,stored-cases,before,repeat,5152,,3392,3392,1.731,1.806
+case representation recheck,stored-cases,vecarms,ready,2912,,1152,1152,0.0,0.0
+case representation recheck,stored-cases,vecarms,first,5200,,3344,3344,1.645,2.105
+case representation recheck,stored-cases,vecarms,repeat,5232,,3392,3392,1.735,2.11
+case representation recheck,stored-cases,after,ready,2896,,1152,1152,0.0,0.0
+case representation recheck,stored-cases,after,first,5120,,3280,3280,1.658,2.393
+case representation recheck,stored-cases,after,repeat,5152,,3328,3328,1.74,2.005
+case representation recheck,case-calls,before,ready,5040,,3312,3312,0.0,0.0
+case representation recheck,case-calls,before,first,5152,,3376,3376,3.676,3.778
+case representation recheck,case-calls,before,repeat,5184,,3408,3408,3.418,3.548
+case representation recheck,case-calls,vecarms,ready,5136,,3312,3312,0.0,0.0
+case representation recheck,case-calls,vecarms,first,5232,,3376,3376,3.671,3.882
+case representation recheck,case-calls,vecarms,repeat,5248,,3392,3392,3.435,3.602
+case representation recheck,case-calls,after,ready,5088,,3280,3280,0.0,0.0
+case representation recheck,case-calls,after,first,5152,,3312,3312,3.609,3.721
+case representation recheck,case-calls,after,repeat,5168,,3328,3328,3.393,3.563
+case representation recheck,comment-adjacent,before,ready,2800,,1136,1136,0.0,0.0
+case representation recheck,comment-adjacent,before,first,7872,,6128,6128,3.291,3.439
+case representation recheck,comment-adjacent,before,repeat,8016,,6272,6272,2.876,3.069
+case representation recheck,comment-adjacent,vecarms,ready,2912,,1152,1152,0.0,0.0
+case representation recheck,comment-adjacent,vecarms,first,3616,,1792,1792,3.009,3.136
+case representation recheck,comment-adjacent,vecarms,repeat,3648,,1824,1824,2.86,3.027
+case representation recheck,comment-adjacent,after,ready,2896,,1152,1152,0.0,0.0
+case representation recheck,comment-adjacent,after,first,3600,,1792,1792,3.041,3.151
+case representation recheck,comment-adjacent,after,repeat,3632,,1824,1824,2.871,2.994
+case representation recheck,whitespace-wrappers,before,ready,2800,,1136,1136,0.0,0.0
+case representation recheck,whitespace-wrappers,before,first,7888,,6128,6128,8.213,8.48
+case representation recheck,whitespace-wrappers,before,repeat,8032,,6272,6272,7.831,8.065
+case representation recheck,whitespace-wrappers,vecarms,ready,2896,,1152,1152,0.0,0.0
+case representation recheck,whitespace-wrappers,vecarms,first,3632,,1792,1792,7.917,8.108
+case representation recheck,whitespace-wrappers,vecarms,repeat,3648,,1808,1808,7.822,8.059
+case representation recheck,whitespace-wrappers,after,ready,2880,,1152,1152,0.0,0.0
+case representation recheck,whitespace-wrappers,after,first,3616,,1792,1792,7.891,8.132
+case representation recheck,whitespace-wrappers,after,repeat,3632,,1808,1808,7.811,8.129

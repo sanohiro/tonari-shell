@@ -1677,11 +1677,16 @@ pub fn run_pipeline(
     let mut stages: Vec<Stage> = Vec::with_capacity(length);
     let mut last_flow = None;
     for (i, mut raw) in pipeline.into_iter().enumerate() {
-        if !session.traps.in_action()
-            && let Some(loc) = raw.location.take()
-        {
-            session.current_command = Some(*loc);
-        }
+        let _action_aliases = if session.traps.in_action() {
+            raw.location
+                .as_deref()
+                .map(crate::parser::Location::enter_trap_statement)
+        } else {
+            if let Some(loc) = raw.location.take() {
+                session.current_command = Some(*loc);
+            }
+            None
+        };
         let simple = raw.compound.is_none();
         let path = if simple {
             session.pending_path.take()

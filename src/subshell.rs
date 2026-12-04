@@ -300,6 +300,33 @@ pub(crate) fn capture_input(
     read_output(read, pid, session, true)
 }
 
+// Keep the standard short-read path for ordinary substitutions. A producer
+// that fills the first page can feed larger reads directly into spare capacity.
+#[cfg(not(target_os = "macos"))]
+fn drain_capture(read: &mut impl Read, output: &mut Vec<u8>) -> io::Result<()> {
+    read.read_to_end(output).map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+fn drain_capture(read: &mut (impl Read + AsRawFd), output: &mut Vec<u8>) -> io::Result<()> {
+    let first = read.take(8192).read_to_end(output)?;
+    if first == 8192 {
+        loop {
+            if (1024 * 1024..2 * 1024 * 1024).contains(&output.capacity())
+                && output.capacity() - output.len() < 64 * 1024
+            {
+                // An anonymous mapping commits only the pages read from the pipe.
+                let _ = output.try_reserve_exact(16 * 1024 * 1024 - output.len());
+            }
+            output.try_reserve(64 * 1024)?;
+            if crate::input::read_spare(read, output, 1024 * 1024)? == 0 {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn read_output(
     mut read: impl Read + std::os::fd::AsRawFd,
     pid: libc::pid_t,
@@ -326,10 +353,10 @@ pub(super) fn read_output(
                     Err(e) => return Err(e),
                 }
             }
-            read.read_to_end(&mut output).map(|_| ())
+            drain_capture(&mut read, &mut output)
         })()
     } else {
-        read.read_to_end(&mut output).map(|_| ())
+        drain_capture(&mut read, &mut output)
     };
     drop(read);
     let (code, signal) = crate::execute::wait_with_session(pid, session, false)
@@ -350,7 +377,12 @@ pub(super) fn read_output(
 }
 
 fn captured_output(mut output: Vec<u8>, code: u8) -> Result<(String, u8), &'static str> {
-    if output.contains(&0) {
+    // On static musl the standard slice search wins for large pipe captures.
+    #[cfg(target_os = "macos")]
+    let contains_nul = memchr::memchr(0, &output).is_some();
+    #[cfg(not(target_os = "macos"))]
+    let contains_nul = output.contains(&0);
+    if contains_nul {
         diagnostic!("warning: command substitution: ignored null byte in input");
         output.retain(|&b| b != 0);
     }
@@ -463,7 +495,7 @@ fn wrapped_capture(
     }
     let outer = std::mem::replace(
         &mut session.positional,
-        crate::session::Positional::Owned(fields.into_iter()),
+        crate::session::Positional::owned(fields.into_iter()),
     );
     let result = capture_simple(session, definition.body.statements(), Some(cmd), last);
     session.positional = outer;

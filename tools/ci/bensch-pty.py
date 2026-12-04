@@ -68,6 +68,9 @@ class ObservedSpawn(pexpect.spawn):
 
 
 def run(args):
+    if args.memory:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from bench_shell_memory import memory
     sys.path.insert(0, str(args.source / "framework"))
     from profile import load_profile
     from runner import YAMLTestRunner
@@ -135,6 +138,15 @@ def run(args):
                                            seconds=result.duration,
                                            first_byte_us=[None if delay is None else delay / 1000
                                                           for _, delay in runner.events])
+                                if args.memory:
+                                    session = runner._current_session
+                                    child = session.child if session else None
+                                    row["rss_kib"] = None
+                                    if child and child.isalive():
+                                        try:
+                                            row["rss_kib"] = memory(child.pid)[0]
+                                        except (OSError, StopIteration):
+                                            pass  # The case can exit its own shell.
                                 if label == "observer":
                                     row["sites"] = sorted(set(trace.read_bytes()))
                                 print(json.dumps(row), file=output)
@@ -148,6 +160,7 @@ if __name__ == "__main__":
     for name in ("source", "output", "bash", "tonari"):
         parser.add_argument(name, type=lambda s: Path(s).absolute())
     parser.add_argument("--observer", type=lambda s: Path(s).absolute())
+    parser.add_argument("--memory", action="store_true", help="sample the live PTY shell at the end of each case")
     parser.add_argument("--shard", type=int, required=True)
     parser.add_argument("--shards", type=int, required=True)
     parser.add_argument("--review", type=Path, help="directory holding the two previous native inventories")

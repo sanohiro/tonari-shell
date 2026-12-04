@@ -7,6 +7,7 @@ thread_local! {
     // command is being read. They inherit that read's alias definitions.
     static REPLACEMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CONTEXT: RefCell<Aliases> = const { RefCell::new(Aliases(None)) };
+    static TRAP_STATEMENT: RefCell<Aliases> = const { RefCell::new(Aliases(None)) };
 }
 
 pub(super) fn resume(aliases: Aliases) {
@@ -18,15 +19,40 @@ pub(super) fn current() -> Aliases {
     CONTEXT.with_borrow(Clone::clone)
 }
 
-pub(super) struct Scope(Aliases);
+pub(crate) struct Scope {
+    slot: &'static std::thread::LocalKey<RefCell<Aliases>>,
+    previous: Aliases,
+}
+impl Scope {
+    fn replace(slot: &'static std::thread::LocalKey<RefCell<Aliases>>, aliases: Aliases) -> Self {
+        Self {
+            slot,
+            previous: slot.replace(aliases),
+        }
+    }
+}
 impl Drop for Scope {
     fn drop(&mut self) {
-        CONTEXT.replace(std::mem::take(&mut self.0));
+        self.slot.replace(std::mem::take(&mut self.previous));
     }
 }
 
 pub(super) fn enter(aliases: Aliases) -> Scope {
-    Scope(CONTEXT.replace(aliases))
+    Scope::replace(&CONTEXT, aliases)
+}
+
+impl super::Location {
+    pub(crate) fn enter_trap_statement(&self) -> Scope {
+        Scope::replace(&TRAP_STATEMENT, self.subscript_aliases.clone())
+    }
+
+    pub(crate) fn inherit_trap_aliases(&mut self) {
+        self.subscript_aliases = trap_statement();
+    }
+}
+
+pub(super) fn trap_statement() -> Aliases {
+    TRAP_STATEMENT.with_borrow(Clone::clone)
 }
 
 pub(super) fn with<T>(aliases: Aliases, work: impl FnOnce() -> T) -> T {
@@ -440,7 +466,7 @@ impl Expanded {
         super::Location {
             start: 0,
             end: text.len(),
-            subscript_aliases: reader.subscript_aliases(),
+            subscript_aliases: Default::default(),
             source: text,
             line: reader.first_line + lines,
         }
@@ -458,6 +484,112 @@ pub(super) fn may_read_nested_command(value: &str) -> bool {
             || memchr::memchr_iter(b'{', value.as_bytes()).any(|i| {
                 super::lexer::starts_braced_command(super::lexer::joined(&value[i + 1..]))
             }))
+}
+
+struct Mask {
+    table: WeakTable,
+    name: String,
+    active: Vec<String>,
+    aliases: Aliases,
+}
+
+thread_local! { static MASKS: RefCell<Vec<Mask>> = const { RefCell::new(Vec::new()) }; }
+
+struct MergedAliases {
+    frozen: WeakTable,
+    live: WeakTable,
+    table: std::rc::Rc<crate::alias::Table>,
+}
+
+thread_local! {
+    static MERGED: RefCell<Option<MergedAliases>> = const { RefCell::new(None) };
+}
+
+pub(super) fn merged(
+    frozen: &std::rc::Rc<crate::alias::Table>,
+    live: &std::rc::Rc<crate::alias::Table>,
+) -> std::rc::Rc<crate::alias::Table> {
+    use std::rc::Rc;
+    MERGED.with_borrow_mut(|slot| {
+        if let Some(entry) = slot
+            && entry.frozen.as_ptr() == Rc::as_ptr(frozen)
+            && entry.live.as_ptr() == Rc::as_ptr(live)
+        {
+            return entry.table.clone();
+        }
+        let live_larger = live.len() > frozen.len();
+        let (base, extra) = if live_larger {
+            (live, frozen)
+        } else {
+            (frozen, live)
+        };
+        let mut table = base.as_ref().clone();
+        for (name, value) in extra.iter() {
+            if live_larger || !table.contains_key(name) {
+                table.insert(name.clone(), value.clone());
+            }
+        }
+        let table = Rc::new(table);
+        *slot = Some(MergedAliases {
+            frozen: Rc::downgrade(frozen),
+            live: Rc::downgrade(live),
+            table: table.clone(),
+        });
+        table
+    })
+}
+
+// A merged table can outlive both the function and the current shell aliases.
+// Dropping the previous cached result while replacing it can reenter this hook.
+pub(crate) fn forget_alias_table(table: &crate::alias::Table) {
+    let _ = MASKS.try_with(|slot| {
+        if let Ok(mut entries) = slot.try_borrow_mut()
+            && entries
+                .first()
+                .is_some_and(|m| std::ptr::eq(m.table.as_ptr(), table))
+        {
+            // All masks in this batch belong to the same original table.
+            entries.clear();
+        }
+    });
+    let _ = MERGED.try_with(|slot| {
+        if let Ok(mut entry) = slot.try_borrow_mut()
+            && entry.as_ref().is_some_and(|e| {
+                std::ptr::eq(e.frozen.as_ptr(), table) || std::ptr::eq(e.live.as_ptr(), table)
+            })
+        {
+            entry.take();
+        }
+    });
+}
+
+pub(crate) fn clear_alias_caches() {
+    MASKS.with_borrow_mut(Vec::clear);
+    MERGED.take();
+}
+
+#[test]
+fn merged_cache_needs_both_alias_tables() {
+    use crate::alias::Table;
+    use std::rc::Rc;
+
+    for drop_frozen in [true, false] {
+        let frozen = Rc::new(Table::default());
+        let live = Rc::new(Table::default());
+        let result = merged(&frozen, &live);
+        assert!(Rc::ptr_eq(&result, &merged(&frozen, &live)));
+        let cached = Rc::downgrade(&result);
+        drop(result);
+        assert_eq!(cached.strong_count(), 1);
+        let (first, remaining) = if drop_frozen {
+            (frozen, live)
+        } else {
+            (live, frozen)
+        };
+        drop(first);
+        assert_eq!(cached.strong_count(), 0);
+        drop(remaining);
+    }
 }
 
 impl Reader {
@@ -498,16 +630,6 @@ impl Reader {
             }
             Aliases(Some(std::rc::Rc::new(table)))
         };
-        struct Mask {
-            table: WeakTable,
-            name: String,
-            active: Vec<String>,
-            aliases: Aliases,
-        }
-        // Alternating aliases frequently parse their own command
-        // substitutions. Bound both the number of masks and underlying
-        // tables retained, and discard old table generations immediately.
-        thread_local! { static MASKS: RefCell<Vec<Mask>> = const { RefCell::new(Vec::new()) }; }
         MASKS.with_borrow_mut(|cache| {
             cache.retain(|m| m.table.as_ptr() == std::rc::Rc::as_ptr(original));
             if let Some(previous) = cache.iter().find(|m| {
@@ -671,6 +793,7 @@ impl Reader {
         self.alias_source = None;
         self.newlines = newlines;
         self.relexed = true;
+        self.compact_source = None;
         self.source = source;
         Ok(())
     }

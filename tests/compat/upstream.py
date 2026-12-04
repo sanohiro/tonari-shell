@@ -14,7 +14,31 @@ import subprocess
 import tempfile
 
 
-def run(driver, shell, root, source, helpers, timeout):
+def sample_shells(driver, image, observer):
+    """Sample only live processes that have exec'd the fixture's shell image."""
+    pending = [driver]
+    visited = set()
+    while pending:
+        pid = pending.pop()
+        if pid in visited:
+            continue
+        visited.add(pid)
+        task = Path(f"/proc/{pid}")
+        try:
+            children = (task / f"task/{pid}/children").read_text()
+            pending.extend(map(int, children.split()))
+            if not os.path.samestat((task / "exe").stat(), image):
+                continue
+            for line in (task / "status").read_text().splitlines():
+                if line.startswith("VmRSS:"):
+                    observer["samples"] += 1
+                    observer["max_kib"] = max(observer["max_kib"] or 0, int(line.split()[1]))
+                    break
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+
+
+def run(driver, shell, root, source, helpers, timeout, memory=False):
     # Drivers use relative paths and create files under both HOME and TMPDIR.
     shutil.copytree(source / "tests", root / "tests")
     shutil.copy2(source / "y.tab.c", root / "y.tab.c")
@@ -44,6 +68,8 @@ exit "$code"
                TMPDIR=str(root / "tmp"), LC_ALL="C", TERM="dumb", BUILD_DIR=str(root),
                BASH_TSTOUT=str(root / "tmp/output"), THIS_SH=str(root / "bin/bash"), DIFF_LOG=str(log))
     timed_out = False
+    peak = None
+    observed = dict(samples=0, max_kib=None)
     with (root / "output").open("wb") as output:
         master, slave = pty.openpty()
         def attach_terminal():
@@ -58,8 +84,20 @@ exit "$code"
         try:
             fd = os.pidfd_open(proc.pid)
             try:
-                timed_out = not select.select([fd], [], [], timeout)[0]
-                if not timed_out:
+                if memory:
+                    deadline = time.monotonic() + timeout
+                    image = (root / "bin/bash").stat()
+                    while True:
+                        sample_shells(proc.pid, image, observed)
+                        remaining = max(0, deadline - time.monotonic())
+                        if select.select([fd], [], [], min(.01, remaining))[0]:
+                            break
+                        if not remaining:
+                            timed_out = True
+                            break
+                else:
+                    timed_out = not select.select([fd], [], [], timeout)[0]
+                if not timed_out and not memory:
                     proc.wait()
             finally:
                 os.close(fd)
@@ -70,13 +108,21 @@ exit "$code"
             except ProcessLookupError:
                 pass
             os.close(master)
-            proc.wait()
+            if memory:
+                _, status, usage = os.wait4(proc.pid, 0)
+                proc.returncode = os.waitstatus_to_exitcode(status)
+                peak = usage.ru_maxrss  # Linux; includes waited descendants.
+            else:
+                proc.wait()
     counts = [int(n) for n in log.read_text().splitlines()]
     with (root / "output").open("rb") as f:
         lines = f.read(128 * 1024).decode("utf-8", "replace").replace(str(root), "$WORK").splitlines()
     detail = next((s[:160] for s in lines if s.startswith(("< ", "> ", "diff:"))), "")
     skips = [s[:160] for s in lines if "skipping" in s.lower() and not s.startswith(("< ", "> "))]
     outcome = dict(ns=elapsed, exit=proc.returncode, timeout=timed_out, diffs=counts, skip=skips, example=detail)
+    if memory:
+        outcome["driver_tree_peak_kib"] = peak
+        outcome["tested_shell_rss"] = observed
     if any(counts) or proc.returncode:
         outcome["output"] = "\n".join(lines)
     return outcome
@@ -88,6 +134,7 @@ def main():
         cli.add_argument("--" + name, type=Path, required=True)
     cli.add_argument("--timeout", type=int, default=110)
     cli.add_argument("--only", help="run one named regression group")
+    cli.add_argument("--memory", action="store_true", help="sample Linux RSS of tested shell images and record launcher-inclusive driver-tree peak")
     args = cli.parse_args()
     if os.getuid() == 0 or not Path("/.dockerenv").exists():
         cli.error("use a disposable non-root Docker container for the upstream test drivers")
@@ -106,7 +153,7 @@ def main():
             pair = []
             for shell in (args.bash, args.tonari):
                 root.mkdir()
-                pair.append(run(name, shell.resolve(), root, args.source, args.helpers, args.timeout))
+                pair.append(run(name, shell.resolve(), root, args.source, args.helpers, args.timeout, args.memory))
                 shutil.rmtree(root)
             ref, target = pair
             if any(x["timeout"] for x in pair):

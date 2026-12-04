@@ -72,14 +72,26 @@ pub(super) fn parse(source: &str) -> Option<Statement> {
         Some(super::with_source_lines(source, || words(text))?)
     };
     let source_text: Rc<str> = source.into();
+    let open = header.len();
+    let compact_body = source.len() >= 16 * 1024 && line.len() - open <= source.len() / 4;
+    let (body_source, base) = if compact_body {
+        let base = header.len() - header.trim_start_matches([' ', '\t']).len();
+        let base = if line.len() - base <= source.len() / 4 {
+            base
+        } else {
+            open
+        };
+        (Rc::from(&source[base..line.len()]), base)
+    } else {
+        (source_text.clone(), 0)
+    };
     let location = |start, end, line| Location {
-        source: source_text.clone(),
+        source: body_source.clone(),
         subscript_aliases: Default::default(),
-        start,
-        end,
+        start: start - base,
+        end: end - base,
         line,
     };
-    let open = header.len();
     let layout = command.len() - command.trim_start_matches([' ', '\t', '\n']).len();
     let start = open + 1 + layout;
     let line_number = super::source_line(source);
@@ -93,12 +105,15 @@ pub(super) fn parse(source: &str) -> Option<Statement> {
             parsed: std::cell::OnceCell::new(),
         },
     };
+    let outer = Location {
+        source: source_text,
+        start: header.len() - header.trim_start_matches([' ', '\t']).len(),
+        end: line.len(),
+        line: line_number,
+        subscript_aliases: Default::default(),
+    };
     Some(Statement {
-        location: location(
-            header.len() - header.trim_start_matches([' ', '\t']).len(),
-            line.len(),
-            line_number,
-        ),
+        location: outer,
         condition: Condition::Always,
         negated: false,
         command: Command::Function {
@@ -217,6 +232,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn whitespace_after_a_wrapper_stays_with_the_submitted_line() {
+        let source = format!("f() {{ echo ok; }}{}\n", " ".repeat(16384));
+        let statement = parse(&source).unwrap();
+        assert_eq!(statement.location.full_source().as_ref(), source);
+        let Command::Function { definition, .. } = statement.command else {
+            panic!()
+        };
+        assert_eq!(
+            definition.location.full_source().as_ref(),
+            "f() { echo ok; }"
+        );
+        assert_eq!(definition.body.statements()[0].location.text(), "echo ok");
     }
 
     #[test]

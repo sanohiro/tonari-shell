@@ -197,11 +197,21 @@ def compare(before, after):
                 print(f"{k}\t{a}\t{b}\t{diff:+d}")
 
 
-# Whole-file byte thresholds for the two measured distribution targets.
+# Whole-file limits for native packages, in decimal bytes.
+RELEASE_LIMITS = {"Darwin": 2_500_000, "Linux": 3_000_000}
+
+# The two targets with native before/after PR measurements.
 SIZE_TARGETS = {
-    "aarch64-apple-darwin": {"cap": 2_000_000, "goal": 1_900_000},
-    "x86_64-unknown-linux-musl": {"cap": 2_700_000, "goal": 2_500_000},
+    "aarch64-apple-darwin": {"system": "Darwin", "cap": 2_000_000, "goal": 1_900_000},
+    "x86_64-unknown-linux-musl": {"system": "Linux", "cap": 2_700_000, "goal": 2_500_000},
 }
+
+
+def check_release_size(system, size):
+    limit = RELEASE_LIMITS[system]
+    if size > limit:
+        raise SystemExit(f"{system} executable is {size:,} bytes, exceeding the "
+                         f"{limit:,}-byte release limit by {size - limit:,} B.")
 
 
 def shipping_sizes(binary):
@@ -219,11 +229,14 @@ def pr_size_report(before, after, base_sha, merge_sha):
     new_target, new_file, new_text = after
     if new_target != target:
         raise ValueError("base and merge executables target different platforms")
-    cap, goal = SIZE_TARGETS[target]["cap"], SIZE_TARGETS[target]["goal"]
+    limits = SIZE_TARGETS[target]
+    cap, goal = limits["cap"], limits["goal"]
+    release_limit = RELEASE_LIMITS[limits["system"]]
     text_section = "__TEXT,__text" if target == "aarch64-apple-darwin" else ".text"
     rows = [
         ("Whole executable", old_file, new_file),
         (f"`{text_section}`", old_text, new_text),
+        (f"Headroom to {release_limit:,}-byte release limit", release_limit - old_file, release_limit - new_file),
         (f"Headroom to {cap:,}-byte guideline (negative = over)", cap - old_file, cap - new_file),
         (f"Remaining reduction to {goal:,}-byte goal", max(0, old_file - goal), max(0, new_file - goal)),
     ]
@@ -244,6 +257,9 @@ def pr_size_report(before, after, base_sha, merge_sha):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser("check", help="enforce the release limit on the staged executable")
+    check.add_argument("system", choices=RELEASE_LIMITS)
+    check.add_argument("binary", type=Path)
     for name in ("capture", "compare", "report"):
         command = commands.add_parser(name)
         command.add_argument("first", type=Path)
@@ -253,16 +269,20 @@ if __name__ == "__main__":
             command.add_argument("--merge-sha", required=True)
             command.add_argument("--summary", type=Path)
     args = parser.parse_args()
-    if args.command == "capture":
+    if args.command == "check":
+        check_release_size(args.system, args.binary.stat().st_size)
+    elif args.command == "capture":
         print(json.dumps(capture(args.first, args.second), sort_keys=True, indent=2))
     elif args.command == "compare":
         compare(*(json.loads(path.read_text()) for path in (args.first, args.second)))
     else:
-        report, warning = pr_size_report(shipping_sizes(args.first), shipping_sizes(args.second),
-                                         args.base_sha, args.merge_sha)
+        candidate = shipping_sizes(args.second)
+        report, warning = pr_size_report(shipping_sizes(args.first), candidate, args.base_sha, args.merge_sha)
         print(report)
         if args.summary:
             with args.summary.open("a") as summary:
                 print(report, file=summary)
         if warning:
             print("::warning title=Shipping size exceeds maintenance cap::" + warning)
+        target, size, _ = candidate
+        check_release_size(SIZE_TARGETS[target]["system"], size)

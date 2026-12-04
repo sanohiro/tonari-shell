@@ -270,6 +270,12 @@ impl Session {
             }
         }
         let current = self.variables.get(name);
+        if current
+            .is_some_and(|v| v.exported && v.value.as_ref().is_some_and(|s| s.len() > 256 * 1024))
+        {
+            self.external_env.get_mut().take();
+            self.external_command_env.get_mut().take();
+        }
         if let Some(index) = scope_index
             && (current.is_some_and(|v| v.origin == super::BindingOrigin::CommandPrefix)
                 || !self.shopt.localvar_unset && index + 1 < self.locals.len())
