@@ -1061,7 +1061,7 @@ impl Reader {
     }
 
     fn list(&mut self, stops: &[&str]) -> Result<Vec<Statement>, Error> {
-        let statements = self.nested(|r| r.read_list(stops, false))?;
+        let mut statements = self.nested(|r| r.read_list(stops, false))?;
         if self.depth == 0
             && let Some(end) = self.invalid_array_end
         {
@@ -1074,6 +1074,9 @@ impl Reader {
                 .is_some_and(|rest| rest.as_bytes().contains(&b'\n'));
             Err(Error::ArrayToken(if multiline { 2 } else { 1 }))
         } else {
+            if self.depth != 0 {
+                statements.shrink_to_fit();
+            }
             Ok(statements)
         }
     }
@@ -1260,7 +1263,10 @@ impl Reader {
         // The lexer already identified the assignment. A following separator
         // rules out a command, redirection or compound array initializer.
         if matches!(self.peek(), Some(Token::Word(w)) if w.assignment.is_some_and(|len| w.word.assignment_name(len).is_some_and(|n| !n.starts_with('['))))
-            && matches!(self.tokens.get(1), None | Some(Token::Newline | Token::End))
+            && matches!(
+                self.tokens.get(1),
+                None | Some(Token::Newline | Token::End | Token::EndArm(_))
+            )
         {
             let Some(Token::Word(LexWord {
                 assignment: Some(name),

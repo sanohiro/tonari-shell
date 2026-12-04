@@ -10,19 +10,76 @@ pub struct Subscript<T> {
 
 #[derive(Debug, Clone, Default)]
 pub struct ArrayItems<W> {
-    pub words: Vec<(Option<Subscript<String>>, W)>,
+    pub(crate) words: ArrayWords<W>,
     pub(crate) declaration_options: Option<std::rc::Rc<Vec<String>>>,
     // A bare first word can introduce either indexed entries or associative
     // pairs. Only keep alternate spellings where those interpretations differ.
     pub pair_sources: Vec<(usize, std::rc::Rc<str>)>,
 }
 
+type Entry<W> = (Option<Subscript<String>>, W);
+
+#[derive(Debug, Clone)]
+pub(crate) enum ArrayWords<W> {
+    One(W),
+    Plain(Box<[W]>),
+    Subscripted(Box<[Entry<W>]>),
+}
+
+impl<W> Default for ArrayWords<W> {
+    fn default() -> Self {
+        Self::Plain(Box::default())
+    }
+}
+
+impl<W> ArrayWords<W> {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::One(_) => 1,
+            Self::Plain(words) => words.len(),
+            Self::Subscripted(words) => words.len(),
+        }
+    }
+
+    pub(crate) fn starts_with_pair(&self) -> bool {
+        match self {
+            Self::One(_) => true,
+            Self::Plain(words) => !words.is_empty(),
+            Self::Subscripted(words) => words.first().is_some_and(|(i, _)| i.is_none()),
+        }
+    }
+
+    // A mixed initializer keeps both interpretations of [key]=value. Most
+    // completion functions only need an ordered list of unsubscripted words.
+    fn finish(mut entries: Vec<Entry<W>>) -> Self {
+        if entries.iter().any(|(index, _)| index.is_some()) {
+            return Self::Subscripted(entries.into_boxed_slice());
+        }
+        if entries.len() == 1 {
+            return Self::One(entries.pop().unwrap().1);
+        }
+        Self::Plain(entries.into_iter().map(|(_, word)| word).collect())
+    }
+
+    pub(crate) fn entries(self) -> impl Iterator<Item = Entry<W>> {
+        let (one, plain, subscripted) = match self {
+            Self::One(word) => (Some(word), Vec::new(), Vec::new()),
+            Self::Plain(words) => (None, words.into_vec(), Vec::new()),
+            Self::Subscripted(words) => (None, Vec::new(), words.into_vec()),
+        };
+        one.into_iter()
+            .chain(plain)
+            .map(|w| (None, w))
+            .chain(subscripted)
+    }
+}
+
 impl ArrayItems<Word> {
     pub(crate) fn indexed_words(
         self,
     ) -> impl Iterator<Item = Result<(Option<Subscript<String>>, Word), &'static str>> {
-        let possible_pairs = self.words.first().is_some_and(|(index, _)| index.is_none());
-        self.words.into_iter().map(move |(index, mut word)| {
+        let possible_pairs = self.words.starts_with_pair();
+        self.words.entries().map(move |(index, mut word)| {
             if possible_pairs && let Some(index) = &index {
                 // The lexer retained the prefix for either interpretation.
                 word.remove_assignment_prefix(index.index.len() + 3 + usize::from(index.append))
@@ -91,10 +148,11 @@ pub(crate) fn quoted_initializer(source: &str) -> Result<ArrayItems<Word>, Error
         })
     {
         return Ok(ArrayItems {
-            words: body
-                .split_ascii_whitespace()
-                .map(|word| (None, Word::Literal(word.into())))
-                .collect(),
+            words: ArrayWords::Plain(
+                body.split_ascii_whitespace()
+                    .map(|word| Word::Literal(word.into()))
+                    .collect(),
+            ),
             pair_sources: Vec::new(),
             declaration_options: None,
         });
@@ -131,11 +189,17 @@ fn pair_needs_source(index: Option<&str>, word: &Word) -> bool {
 impl Reader {
     pub(super) fn array_items<const COLLECT: bool>(&mut self) -> Result<ArrayItems<Word>, Error> {
         self.tokens.pop_front();
-        let mut items = ArrayItems::default();
+        let mut entries = Vec::new();
+        let mut pair_sources = Vec::new();
+        let finish = |entries, pair_sources| ArrayItems {
+            words: ArrayWords::finish(entries),
+            declaration_options: None,
+            pair_sources,
+        };
         let mut possible_pairs = true;
         loop {
             match self.operand() {
-                Some(Token::RightParen) => return Ok(items),
+                Some(Token::RightParen) => return Ok(finish(entries, pair_sources)),
                 Some(Token::Newline) => {}
                 Some(Token::Word(LexWord {
                     mut word,
@@ -153,23 +217,21 @@ impl Reader {
                         })
                         .transpose()?
                         .filter(|k| k.starts_with('[') && (k.ends_with(']') || k.ends_with("]+")));
-                    if items.words.is_empty() {
+                    if entries.is_empty() {
                         possible_pairs = index.is_none();
                         if matches!(self.peek(), Some(Token::RightParen)) {
-                            items.words.reserve_exact(1);
+                            entries.reserve_exact(1);
                         }
                     }
                     if possible_pairs && pair_needs_source(index.as_deref(), &word) {
                         let source = self.location(self.position() - 1);
-                        items
-                            .pair_sources
-                            .push((items.words.len(), source.text().into()));
+                        pair_sources.push((entries.len(), source.text().into()));
                     }
                     if !possible_pairs && let Some(name) = &index {
                         word.remove_assignment_prefix(name.len() + 1)
                             .ok_or(Error::Invalid("invalid assignment prefix"))?;
                     }
-                    items.words.push((
+                    entries.push((
                         index.map(|s| {
                             let append = s.ends_with('+');
                             Subscript {
@@ -196,7 +258,7 @@ impl Reader {
                                 if depth == 0 {
                                     self.invalid_array_end =
                                         Some(self.location(self.position() - 1).end);
-                                    return Ok(items);
+                                    return Ok(finish(entries, pair_sources));
                                 }
                             }
                             _ => {}

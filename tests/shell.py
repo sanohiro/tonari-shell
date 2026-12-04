@@ -51,6 +51,32 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_stored_array_words_and_case_terminators(self):
+        source = r'''
+k=6
+fill() { target=(first "$1" [$k]="$1" paired end); }
+fill 'a b'
+printf 'indexed'; printf '<%s>' "${!target[@]}" "${target[@]}"; echo
+unset target
+declare -A target
+fill 'a b'
+printf 'pairs<%s><%s><%s>/<%s>\n' "${target[first]}" "${target['[6]=a b']}" "${target[end]+present}" "${#target[@]}"
+endings() {
+    case $1 in start) v="$2";& never) a[2]=$v;;& start) v=$(printf yes; exit 7);; esac
+    printf '<%s>/<%s>/<%s>\n' "$?" "${a[2]}" "$v"
+}
+endings start 'x y'; endings start ''
+single() { one=("$@"); printf '<%s>' "${#one[@]}" "${one[@]}"; echo; }
+single; single '' 'a b'
+'''
+        self.compare(source, 0, b"""indexed<0><1><6><7><8><first><a b><a b><paired><end>
+pairs<a b><paired><present>/<3>
+<7>/<x y>/<yes>
+<7>/<>/<yes>
+<0>
+<2><><a b>
+""", minimum=4)
+
     def test_stored_parameter_words_keep_quoting_and_read_current_values(self):
         source = r'''
 f() {

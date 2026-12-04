@@ -799,6 +799,11 @@ impl<'a> Expansion<'a> {
                     Some(crate::parser::Subscript { index, append }),
                     self.scalar(word)?,
                 ));
+            } else if let Word::Literal(text) = word {
+                if !self.session.noglob {
+                    self.session.refresh_referenced_globignore();
+                }
+                items.push((None, text));
             } else {
                 items.extend(self.fields(word)?.into_iter().map(|s| (None, s)));
             }
@@ -812,13 +817,10 @@ impl<'a> Expansion<'a> {
         declaration_operand: bool,
         mut put: impl FnMut(&mut Self, String, String, bool) -> Result<(), Error>,
     ) -> Result<Option<&'static str>, Error> {
-        let pairs = parts
-            .words
-            .first()
-            .is_some_and(|(index, _)| index.is_none());
+        let pairs = parts.words.starts_with_pair();
         if pairs {
             let mut sources = parts.pair_sources.into_iter().peekable();
-            let mut words = parts.words.into_iter().enumerate().map(|(i, (_, word))| {
+            let mut words = parts.words.entries().enumerate().map(|(i, (_, word))| {
                 let source = sources
                     .next_if(|(position, _)| *position == i)
                     .map(|(_, s)| s);
@@ -860,7 +862,7 @@ impl<'a> Expansion<'a> {
             return Ok(None);
         }
         let mut error = None;
-        for (index, word) in parts.words {
+        for (index, word) in parts.words.entries() {
             let Some(index) = index else {
                 error = Some("missing associative array subscript");
                 break;
