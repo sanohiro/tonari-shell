@@ -350,7 +350,21 @@ struct Variables {
     entries: HashMap<String, Variable>,
     environment_names: std::cell::OnceCell<Option<Rc<[String]>>>,
     prefix_names: std::cell::RefCell<Option<(String, Vec<String>)>>,
-    longest_name: std::cell::OnceCell<usize>,
+    long_miss: std::cell::RefCell<Option<AbsentPrefix>>,
+}
+
+// A long query is absent if every variable name is either too short or
+// differs at a recorded byte. This proof stays valid until a key changes.
+#[derive(Default, Clone)]
+struct AbsentPrefix {
+    min_len: usize,
+    bytes: Vec<(usize, u8)>,
+}
+
+impl AbsentPrefix {
+    fn covers(&self, query: &[u8]) -> bool {
+        query.len() >= self.min_len && self.bytes.iter().all(|&(i, b)| query.get(i) == Some(&b))
+    }
 }
 
 impl std::ops::Deref for Variables {
@@ -364,7 +378,7 @@ impl std::ops::DerefMut for Variables {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.environment_names.take();
         *self.prefix_names.get_mut() = None;
-        self.longest_name.take();
+        self.long_miss.get_mut().take();
         &mut self.entries
     }
 }
@@ -387,25 +401,12 @@ impl Variables {
     }
 
     fn append_visible<'a>(&'a self, prefix: &str, listing: NameList, names: &mut Vec<&'a str>) {
-        let oversized = prefix.len() > 64 * 1024;
-        if oversized {
+        if prefix.len() > 64 * 1024 {
             self.prefix_names.borrow_mut().take();
-            // A script can supply file-sized prefixes. Cache one length, so
-            // repeated impossible queries do not scan the table or own keys.
-            let max = *self
-                .longest_name
-                .get_or_init(|| self.entries.keys().map(String::len).max().unwrap_or(0));
-            if prefix.len() >= max {
-                if prefix.len() == max
-                    && let Some((key, var)) = self.entries.get_key_value(prefix)
-                    && var.visible_in(listing)
-                {
-                    names.push(key);
-                }
-                return;
-            }
+            self.append_long_visible(prefix, listing, names);
+            return;
         }
-        if prefix.is_empty() || self.entries.len() < 32 || oversized {
+        if prefix.is_empty() || self.entries.len() < 32 {
             names.extend(self.entries.iter().filter_map(|(key, var)| {
                 (var.visible_in(listing) && key.starts_with(prefix)).then_some(key.as_str())
             }));
@@ -438,6 +439,50 @@ impl Variables {
             {
                 names.push(key.as_str());
             }
+        }
+    }
+
+    fn append_long_visible<'a>(
+        &'a self,
+        prefix: &str,
+        listing: NameList,
+        names: &mut Vec<&'a str>,
+    ) {
+        let query = prefix.as_bytes();
+        if self
+            .long_miss
+            .borrow()
+            .as_ref()
+            .is_some_and(|miss| miss.covers(query))
+        {
+            return;
+        }
+        let mut miss = Some(AbsentPrefix::default());
+        for (key, variable) in &self.entries {
+            let bytes = key.as_bytes();
+            if bytes.len() < query.len() {
+                if let Some(miss) = &mut miss {
+                    miss.min_len = miss.min_len.max(bytes.len() + 1);
+                }
+            } else if bytes.starts_with(query) {
+                miss = None;
+                if variable.visible_in(listing) {
+                    names.push(key);
+                }
+            } else if let Some(proof) = &mut miss
+                && proof.bytes.iter().all(|&(i, b)| bytes[i] == b)
+            {
+                // Bound the proof even if long keys differ at many positions.
+                if proof.bytes.len() == 16 {
+                    miss = None;
+                } else {
+                    let i = bytes.iter().zip(query).position(|(a, b)| a != b).unwrap();
+                    proof.bytes.push((i, query[i]));
+                }
+            }
+        }
+        if miss.is_some() {
+            *self.long_miss.borrow_mut() = miss;
         }
     }
 
@@ -2862,6 +2907,57 @@ pub(crate) fn hostname() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variable_prefix_misses_respect_long_name_insert_and_remove() {
+        let mut vars = Variables::default();
+        for i in 0..4096 {
+            vars.insert(
+                format!("v{i}"),
+                Variable {
+                    declared: true,
+                    ..Default::default()
+                },
+            );
+        }
+        let mut names = Vec::new();
+        vars.append_visible("v", NameList::Declared, &mut names);
+        assert_eq!(names.len(), 4096);
+        names.clear();
+        vars.append_visible("v4095", NameList::Declared, &mut names);
+        assert_eq!(names, ["v4095"]);
+        assert!(vars.prefix_names.borrow().as_ref().unwrap().1.capacity() < 32);
+        let huge = "v".repeat(65537);
+        vars.append_visible(&huge, NameList::Declared, &mut Vec::new());
+        let sibling = format!("{huge}x");
+        vars.insert(
+            sibling.clone(),
+            Variable {
+                declared: true,
+                ..Default::default()
+            },
+        );
+        let mut names = Vec::new();
+        vars.append_visible(&format!("{huge}a"), NameList::Declared, &mut names);
+        assert!(names.is_empty());
+        vars.append_visible(&sibling, NameList::Declared, &mut names);
+        assert_eq!(names, [sibling.as_str()]);
+        vars.remove(&sibling);
+        vars.insert(
+            huge.clone(),
+            Variable {
+                declared: true,
+                ..Default::default()
+            },
+        );
+        let mut names = Vec::new();
+        vars.append_visible(&huge, NameList::Declared, &mut names);
+        assert_eq!(names, [huge.as_str()]);
+        vars.remove(&huge);
+        let mut names = Vec::new();
+        vars.append_visible(&huge, NameList::Declared, &mut names);
+        assert!(names.is_empty());
+    }
 
     #[test]
     fn removing_shell_only_names_releases_their_bindings_and_export_changes() {

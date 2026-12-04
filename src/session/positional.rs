@@ -122,3 +122,21 @@ impl Positional {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_literal_count_releases_large_arguments_and_preserves_snapshots() {
+        let mut args = Positional::owned(vec!["x".repeat(512 * 1024)].into_iter());
+        args.replace_literals(&["one".into(), "two".into()]);
+        assert_eq!(args.as_slice(), ["one", "two"]);
+        assert!(args.as_slice()[0].capacity() < 1024);
+        let snapshot = args.snapshot();
+        args.advance(1);
+        args.replace_literals(&["new".into()]);
+        assert_eq!(snapshot.as_slice(), ["one", "two"]);
+        assert_eq!(args.as_slice(), ["new"]);
+    }
+}
