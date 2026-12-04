@@ -174,7 +174,14 @@ pub(super) fn open(
     let result = match setup() {
         Ok(opener) => loop {
             let socket = opener.channel.with_file(AsRawFd::as_raw_fd);
-            match session.wait_for_input(socket, None, true) {
+            let in_action = session.traps.in_action();
+            if in_action && crate::traps::non_child_input_interrupted() {
+                return Some(Ok(None));
+            }
+            // A CHLD callback queued during another trap runs after that trap.
+            // It must not repeatedly interrupt a wait for the ready descriptor.
+            let timeout = in_action.then(|| std::time::Duration::from_millis(50));
+            match session.wait_for_input(socket, timeout, !in_action) {
                 Ok(true) => match receive(socket) {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     result => break result,
