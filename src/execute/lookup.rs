@@ -384,7 +384,11 @@ pub(crate) fn describe_words(
 pub(crate) enum IgnoredExecutables {
     #[default]
     None,
-    Simple(std::rc::Rc<str>, crate::session::CharacterLocale),
+    Simple {
+        rules: std::rc::Rc<str>,
+        locale: crate::session::CharacterLocale,
+        endings: u64,
+    },
     Patterns(std::rc::Rc<[crate::pattern::extended::Pattern]>),
 }
 
@@ -447,13 +451,28 @@ impl IgnoredExecutables {
         if value.bytes().all(|b| b == b':') {
             return Self::None;
         }
-        if !value.contains(['?', '[', '(', '\\'])
-            && value.split(':').all(|p| {
-                p.split_once('*')
+        // A PATH candidate must end like one of these literal or single-star
+        // rules. Colliding bits only cause a full comparison. A trailing star
+        // or non-ASCII character can match too broadly for this filter.
+        let mut endings = 0;
+        if !value.contains(['?', '[', '(', '\\', '\0'])
+            && value.split(':').all(|rule| {
+                if let Some(&last) = rule.as_bytes().last() {
+                    endings |= if last.is_ascii() && last != b'*' {
+                        Self::ending_bit(last)
+                    } else {
+                        u64::MAX
+                    };
+                }
+                rule.split_once('*')
                     .is_none_or(|(_, tail)| !tail.contains('*'))
             })
         {
-            return Self::Simple(value, locale);
+            return Self::Simple {
+                rules: value,
+                locale,
+                endings,
+            };
         }
         Self::Patterns(
             value
@@ -493,6 +512,10 @@ impl IgnoredExecutables {
         })
     }
 
+    fn ending_bit(byte: u8) -> u64 {
+        1 << (byte.to_ascii_lowercase() % 64)
+    }
+
     pub(crate) fn active(&self) -> bool {
         !matches!(self, Self::None)
     }
@@ -500,8 +523,18 @@ impl IgnoredExecutables {
     pub(crate) fn contains(&self, path: &Path) -> bool {
         match self {
             Self::None => false,
-            Self::Simple(text, locale) => path.to_str().is_some_and(|path| {
-                text.split(':').filter(|s| !s.is_empty()).any(|pattern| {
+            Self::Simple {
+                rules,
+                locale,
+                endings,
+            } => path.to_str().is_some_and(|path| {
+                if let Some(&last) = path.as_bytes().last()
+                    && last.is_ascii()
+                    && *endings & Self::ending_bit(last) == 0
+                {
+                    return false;
+                }
+                rules.split(':').filter(|s| !s.is_empty()).any(|pattern| {
                     if let Some((head, tail)) = pattern.split_once('*') {
                         crate::pattern::folded_prefix(path, head, *locale).is_some_and(|at| {
                             crate::pattern::strip_folded_suffix(&path[at..], tail, *locale)
@@ -592,4 +625,53 @@ pub(crate) fn check_executable(path: &Path) -> std::io::Result<bool> {
         return Ok(false);
     };
     check_candidate(&path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::CharacterLocale::{Ascii, Turkic, Utf8};
+
+    #[test]
+    fn executable_rule_endings_preserve_case_folding_and_wildcards() {
+        for locale in [Ascii, Utf8, Turkic] {
+            for rules in [
+                "::",
+                ":/BIN/SH:*/teSt:/p*End:",
+                "*/i:*/K",
+                "*/İ:*/K",
+                "x*:*",
+                "*x*y:[AB]",
+                r"x\*",
+            ] {
+                let fast = IgnoredExecutables::compile(rules.into(), true, locale);
+                for path in [
+                    "/bin/sh",
+                    "/tmp/test",
+                    "/pEnd",
+                    "/p-enD",
+                    "/i",
+                    "/I",
+                    "/İ",
+                    "/ı",
+                    "/K",
+                    "/K",
+                    "xxY",
+                    "A",
+                    "x*",
+                    "other",
+                ] {
+                    let expected = rules.split(':').filter(|p| !p.is_empty()).any(|rule| {
+                        crate::pattern::extended::Pattern::insensitive(rule, true, locale)
+                            .accepts(path, false)
+                    });
+                    assert_eq!(
+                        fast.contains(Path::new(path)),
+                        expected,
+                        "{rules} -> {path} in {locale:?}"
+                    );
+                }
+            }
+        }
+    }
 }

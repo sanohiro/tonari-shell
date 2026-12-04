@@ -61,6 +61,12 @@ def cases(root):
                        """A=$v B=$v C=$v /bin/sh -c 'test "${#A}/${#B}/${#C}" = 98304/98304/98304' && unset v && [[ -z ${A+x} ]]"""),
         "ignore-local": ('IFS= read -r pat <patterns; f(){ local EXECIGNORE=$pat; ' + ignore + '; }',
                          'f && unset pat && [[ -z ${EXECIGNORE+x} ]]'),
+        "ignore-local-array": ('IFS= read -r pat <patterns; rules=("$pat:*/missing" "none"); '
+                               'f(){ local -n EXECIGNORE="rules[index]"; index=0; ' + ignore + '; }',
+                               'f && unset pat rules && [[ -z ${EXECIGNORE+x} ]] && ' + ignore),
+        "event-equal": (event + ' && ' + select_word + ' && IFS= read -r row <event && history -s "$row" && unset row',
+                        """history -d -1 && history -p '!!:$' >out && read -r x <out && [[ $x == x ]] && history -d -1 && history >out && [[ ! -s out ]]"""),
+        "fd-cycle": ('f(){ : >&3; }; exec 3>fd-out; f', 'exec 3>&-; ! { : >&3; } 2>/dev/null'),
         "ignore-indirect": ('declare -n EXECIGNORE=pat; IFS= read -r pat <patterns && ' + ignore,
                             'pat=tiny; [[ $EXECIGNORE == tiny ]]'),
         "export-many": ('f(){ local i; for ((i=0;i<16384;i++)); do local -x "v$i=x"; done; '
