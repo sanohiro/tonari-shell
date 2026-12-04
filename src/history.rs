@@ -548,6 +548,13 @@ impl LocalLines {
         crate::session::copy_text(&mut self.hint.get_mut().query, "");
     }
 
+    fn remove(&mut self, start: usize, end: usize) {
+        self.changed();
+        self.last_nonappend = self.revision;
+        self.words.forget(&self.rows[start..end]);
+        self.rows.remove(start, end);
+    }
+
     fn push(&mut self, line: String) {
         self.changed();
         self.rows.push(line);
@@ -1019,7 +1026,7 @@ impl Entries {
         if self.lines.len() > limit {
             let count = self.lines.len() - limit;
             self.forget_lines(0, count);
-            self.lines.discard(count);
+            self.lines.remove(0, count);
             self.timestamps.discard(count);
             self.lost_pending |= self.state[..count].iter().any(|s| s.pending);
             self.memory_only -= self.state[..count].iter().filter(|s| s.memory_only).count();

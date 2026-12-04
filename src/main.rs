@@ -251,7 +251,7 @@ fn apply_invocation_options(
         .clone()
         .unwrap_or_else(|| std::mem::take(&mut invocation.arg0));
     session.positional =
-        crate::session::Positional::Owned(std::mem::take(&mut invocation.positional).into_iter());
+        crate::session::Positional::owned(std::mem::take(&mut invocation.positional).into_iter());
     session.allexport = invocation.options.allexport;
     session.jobs.notify = invocation.options.notify;
     session.noexec = invocation.options.check;

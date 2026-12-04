@@ -47,6 +47,7 @@ pub(crate) fn builtin(session: &mut Session, args: &[String], status: u8) -> Flo
 pub(crate) struct EvalCache {
     seen: Vec<Rc<str>>,
     parsed: Vec<Rc<Entry>>,
+    trap_lines: Option<Rc<TrapLines>>,
 }
 
 pub(super) struct Entry {
@@ -159,17 +160,16 @@ fn cached(session: &mut Session, source: &str, eof: bool, line: usize) -> Option
     Some(Program::Cached(entries.last().unwrap().clone()))
 }
 
-pub(crate) struct TrapLines {
+struct TrapLines {
     source: Rc<str>,
     options: parser::ReadOptions,
     lines: Vec<(usize, Vec<Statement>)>,
 }
 
 impl TrapLines {
-    fn prepare(session: &mut Session, sig: i32, source: &Rc<str>) -> Option<Rc<Self>> {
+    fn prepare(session: &mut Session, source: &Rc<str>) -> Option<Rc<Self>> {
         let options = parser::ReadOptions::from(&*session);
-        if let Some((owner, cached)) = &session.traps.parsed_action
-            && *owner == sig
+        if let Some(cached) = &session.eval_cache.trap_lines
             && cached.options == options
             && Rc::ptr_eq(&cached.source, source)
         {
@@ -221,9 +221,7 @@ impl TrapLines {
             options,
             lines,
         });
-        if session.traps.owns_action(sig, source) {
-            session.traps.parsed_action = Some((sig, prepared.clone()));
-        }
+        session.eval_cache.trap_lines = Some(prepared.clone());
         Some(prepared)
     }
 
@@ -263,10 +261,27 @@ fn trap_cache_allowed(session: &Session) -> bool {
 // A previously parsed single-line trap can execute its cached program directly.
 // Changes to aliases, parser options or verbose input use the normal reader.
 pub(crate) fn trap_text(session: &mut Session, sig: i32, source: &Rc<str>, status: u8) -> Flow {
+    let mut action = session
+        .traps
+        .parsed_action
+        .take()
+        .filter(|(owner, _)| *owner == sig)
+        .map(|(_, cache)| cache)
+        .unwrap_or_default();
+    std::mem::swap(&mut session.eval_cache, &mut action);
+    let result = run_trap_text(session, source, status);
+    std::mem::swap(&mut session.eval_cache, &mut action);
+    if session.traps.owns_action(sig, source) {
+        session.traps.parsed_action = Some((sig, action));
+    }
+    result
+}
+
+fn run_trap_text(session: &mut Session, source: &Rc<str>, status: u8) -> Flow {
     let _reader = super::enter_string_reader();
     if source.contains('\n')
         && trap_cache_allowed(session)
-        && let Some(prepared) = TrapLines::prepare(session, sig, source)
+        && let Some(prepared) = TrapLines::prepare(session, source)
     {
         return prepared.run(session, status);
     }

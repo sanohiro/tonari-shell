@@ -202,13 +202,14 @@ impl Environment {
         };
         // Bound the snapshot as a whole. Several ordinary exported strings or
         // command prefixes can together exceed a single oversized value.
-        if env
-            .changes
-            .iter()
-            .map(|entry| entry.text.len())
-            .sum::<usize>()
-            <= 256 * 1024
-        {
+        let retained = env.changes.capacity() * size_of::<EnvironmentEntry>()
+            + env.launch.borrow().pointers.capacity() * size_of::<*const libc::c_char>()
+            + env
+                .changes
+                .iter()
+                .map(|entry| entry.text.capacity())
+                .sum::<usize>();
+        if retained <= 256 * 1024 {
             *cache.borrow_mut() = Some(env.clone());
         }
         Ok(env)

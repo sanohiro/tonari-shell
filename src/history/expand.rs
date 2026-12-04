@@ -23,6 +23,17 @@ impl WordCache {
         *self.0.get_mut() = None;
     }
 
+    pub(super) fn forget(&mut self, removed: &[String]) {
+        if self
+            .0
+            .get_mut()
+            .as_ref()
+            .is_some_and(|saved| removed.iter().any(|line| *line == saved.line))
+        {
+            self.clear();
+        }
+    }
+
     fn words(&self, line: &str, extglob: bool) -> std::cell::Ref<'_, [(usize, usize)]> {
         if self
             .0

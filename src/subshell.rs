@@ -495,7 +495,7 @@ fn wrapped_capture(
     }
     let outer = std::mem::replace(
         &mut session.positional,
-        crate::session::Positional::Owned(fields.into_iter()),
+        crate::session::Positional::owned(fields.into_iter()),
     );
     let result = capture_simple(session, definition.body.statements(), Some(cmd), last);
     session.positional = outer;

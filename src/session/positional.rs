@@ -6,32 +6,50 @@ use std::vec::IntoIter;
 // or replace the live argv. Nested traversals share the same backing storage.
 #[derive(Clone)]
 pub(crate) enum Positional {
-    Owned(IntoIter<String>),
-    Shared(Rc<IntoIter<String>>, usize),
+    Owned(Arguments),
+    Shared(Rc<Arguments>, usize),
 }
 
 impl Default for Positional {
     fn default() -> Self {
-        Self::Owned(IntoIter::default())
+        Self::Owned(Arguments::default())
     }
 }
 
-// IntoIter frees each consumed String but holds its original slot array. Move
-// the surviving tail only when a large argument list crosses a power of two.
-fn shift(args: &mut IntoIter<String>, count: usize) {
-    let before = args.len();
-    args.nth(count - 1);
-    if before > 2048 && args.len().next_power_of_two() < before {
-        let remaining: Vec<_> = std::mem::take(args).collect();
-        *args = remaining.into_boxed_slice().into_vec().into_iter();
+#[derive(Default, Clone)]
+pub(crate) struct Arguments {
+    values: IntoIter<String>,
+    // Size when installed or compacted. Consuming a single leading operand
+    // must stay O(1), even when the original count is near a power of two.
+    original: usize,
+}
+
+impl Arguments {
+    fn new(values: IntoIter<String>) -> Self {
+        Self {
+            original: values.len(),
+            values,
+        }
+    }
+
+    fn shift(&mut self, count: usize) {
+        self.values.nth(count - 1);
+        if self.original > 2048 && self.values.len() < self.original / 4 {
+            let rest: Vec<_> = std::mem::take(&mut self.values).collect();
+            *self = Self::new(rest.into_boxed_slice().into_vec().into_iter());
+        }
     }
 }
 
 impl Positional {
+    pub(crate) fn owned(values: IntoIter<String>) -> Self {
+        Self::Owned(Arguments::new(values))
+    }
+
     pub(crate) fn as_slice(&self) -> &[String] {
         match self {
-            Self::Owned(args) => args.as_slice(),
-            Self::Shared(args, offset) => &args.as_slice()[*offset..],
+            Self::Owned(args) => args.values.as_slice(),
+            Self::Shared(args, offset) => &args.values.as_slice()[*offset..],
         }
     }
 
@@ -41,7 +59,7 @@ impl Positional {
 
     pub(crate) fn snapshot(&mut self) -> Self {
         if let Self::Owned(args) = self {
-            if args.as_slice().is_empty() {
+            if args.values.as_slice().is_empty() {
                 return Self::default();
             }
             *self = Self::Shared(Rc::new(std::mem::take(args)), 0);
@@ -59,7 +77,7 @@ impl Positional {
         }
         match self {
             Self::Owned(args) => {
-                shift(args, count);
+                args.shift(count);
             }
             Self::Shared(_, offset) => {
                 *offset += count;
@@ -73,7 +91,7 @@ impl Positional {
             && *offset != 0
             && let Some(args) = Rc::get_mut(args)
         {
-            shift(args, *offset);
+            args.shift(*offset);
             *offset = 0;
         }
     }
@@ -85,21 +103,21 @@ impl Positional {
             Self::Shared(args, _) => Rc::get_mut(args),
         };
         if let Some(args) = args {
-            if args.len() == values.len() {
-                for (slot, value) in args.as_mut_slice().iter_mut().zip(values) {
+            if args.values.len() == values.len() {
+                for (slot, value) in args.values.as_mut_slice().iter_mut().zip(values) {
                     super::copy_text(slot, value);
                 }
             } else {
-                let mut storage = std::mem::take(args).collect();
+                let mut storage = std::mem::take(&mut args.values).collect();
                 values.clone_into(&mut storage);
                 super::trim_vec(&mut storage);
-                *args = storage.into_iter();
+                *args = Arguments::new(storage.into_iter());
             }
         } else if self.as_slice() != values {
             // A live traversal already owns these strings. An identical set --
             // can keep both views of the same arguments.
             let replacement = values.to_vec();
-            *self = Self::Owned(replacement.into_iter());
+            *self = Self::owned(replacement.into_iter());
         }
     }
 }

@@ -380,16 +380,19 @@ pub(crate) fn describe_words(
     )
 }
 
-#[derive(Default)]
-pub(crate) struct IgnoredExecutables {
-    patterns: Option<std::rc::Rc<[crate::pattern::extended::Pattern]>>,
+#[derive(Clone, Default)]
+pub(crate) enum IgnoredExecutables {
+    #[default]
+    None,
+    Literals(std::rc::Rc<str>, crate::session::CharacterLocale),
+    Patterns(std::rc::Rc<[crate::pattern::extended::Pattern]>),
 }
 
 struct IgnoreCache {
-    value: String,
+    value: std::rc::Rc<str>,
     extended: bool,
     locale: crate::session::CharacterLocale,
-    patterns: std::rc::Rc<[crate::pattern::extended::Pattern]>,
+    patterns: IgnoredExecutables,
 }
 
 thread_local! {
@@ -397,27 +400,55 @@ thread_local! {
 }
 
 impl IgnoredExecutables {
-    pub(crate) fn clear() {
-        IGNORE_CACHE.with_borrow_mut(|cache| *cache = None);
+    pub(crate) fn retain(value: Option<&str>) {
+        IGNORE_CACHE.with_borrow_mut(|cache| {
+            if cache
+                .as_ref()
+                .is_some_and(|prev| Some(prev.value.as_ref()) != value)
+            {
+                *cache = None;
+            }
+        });
     }
 
     pub(crate) fn new(session: &Session) -> Self {
-        let owned;
-        let value = match session.stored_scalar("EXECIGNORE") {
-            Some(value) => value,
-            None => {
-                owned = session.get("EXECIGNORE");
-                owned.as_deref().unwrap_or("")
-            }
-        };
-        if value.is_empty() {
-            Self::clear();
-            return Self::default();
+        if let Some(value) = session.stored_scalar("EXECIGNORE") {
+            return Self::for_value(
+                value,
+                session.shopt.glob.extglob,
+                session.character_locale(),
+            );
         }
-        Self::for_value(
-            value,
+        // An indirect binding may change when its target, array index or scope
+        // changes. Its matcher lives only for the current PATH search.
+        let Some(value) = session.get("EXECIGNORE").filter(|v| !v.is_empty()) else {
+            Self::retain(None);
+            return Self::None;
+        };
+        Self::compile(
+            value.into(),
             session.shopt.glob.extglob,
             session.character_locale(),
+        )
+    }
+
+    fn compile(
+        value: std::rc::Rc<str>,
+        extended: bool,
+        locale: crate::session::CharacterLocale,
+    ) -> Self {
+        if value.bytes().all(|b| b == b':') {
+            return Self::None;
+        }
+        if !value.contains(['*', '?', '[', '(', '\\']) {
+            return Self::Literals(value, locale);
+        }
+        Self::Patterns(
+            value
+                .split(':')
+                .filter(|p| !p.is_empty())
+                .map(|p| crate::pattern::extended::Pattern::insensitive(p, extended, locale))
+                .collect(),
         )
     }
 
@@ -427,45 +458,45 @@ impl IgnoredExecutables {
         locale: crate::session::CharacterLocale,
     ) -> Self {
         if value.is_empty() {
-            Self::clear();
-            return Self::default();
+            Self::retain(None);
+            return Self::None;
         }
         IGNORE_CACHE.with_borrow_mut(|cache| {
             if let Some(prev) = cache
                 && prev.extended == extended
                 && prev.locale == locale
-                && prev.value == value
+                && prev.value.as_ref() == value
             {
-                return Self {
-                    patterns: Some(prev.patterns.clone()),
-                };
+                return prev.patterns.clone();
             }
-            let patterns = value
-                .split(':')
-                .filter(|p| !p.is_empty())
-                .map(|p| crate::pattern::extended::Pattern::insensitive(p, extended, locale))
-                .collect::<std::rc::Rc<[_]>>();
+            let value = std::rc::Rc::<str>::from(value);
+            let patterns = Self::compile(value.clone(), extended, locale);
             *cache = Some(IgnoreCache {
-                value: value.into(),
+                value,
                 extended,
                 locale,
                 patterns: patterns.clone(),
             });
-            Self {
-                patterns: Some(patterns),
-            }
+            patterns
         })
     }
 
     pub(crate) fn active(&self) -> bool {
-        self.patterns.as_ref().is_some_and(|p| !p.is_empty())
+        !matches!(self, Self::None)
     }
 
     pub(crate) fn contains(&self, path: &Path) -> bool {
-        self.patterns.as_ref().is_some_and(|patterns| {
-            path.to_str()
-                .is_some_and(|s| patterns.iter().any(|p| p.accepts(s, false)))
-        })
+        let Some(path) = path.to_str() else {
+            return false;
+        };
+        match self {
+            Self::None => false,
+            Self::Literals(text, locale) => text.split(':').any(|literal| {
+                !literal.is_empty()
+                    && crate::pattern::folded_prefix(path, literal, *locale) == Some(path.len())
+            }),
+            Self::Patterns(patterns) => patterns.iter().any(|p| p.accepts(path, false)),
+        }
     }
 }
 

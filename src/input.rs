@@ -1,6 +1,6 @@
 mod eval;
 mod lookahead;
-pub(crate) use eval::{EvalCache, TrapLines, builtin as eval_builtin, trap_text};
+pub(crate) use eval::{EvalCache, builtin as eval_builtin, trap_text};
 pub(crate) use lookahead::buffered_compound;
 use lookahead::{file_group, whole_group};
 

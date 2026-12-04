@@ -214,7 +214,7 @@ fn sourced(
     let old = (!args.is_empty()).then(|| {
         std::mem::replace(
             &mut session.positional,
-            crate::session::Positional::Owned(Vec::from(args).into_iter()),
+            crate::session::Positional::owned(Vec::from(args).into_iter()),
         )
     });
     let outer_set_args = std::mem::take(&mut session.source_set_args);

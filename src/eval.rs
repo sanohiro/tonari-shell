@@ -1105,7 +1105,7 @@ pub(crate) fn call_with_bindings(
     let outer_set_args = std::mem::take(&mut session.source_set_args);
     let old = std::mem::replace(
         &mut session.positional,
-        crate::session::Positional::Owned(arguments),
+        crate::session::Positional::owned(arguments),
     );
     if tracked {
         session

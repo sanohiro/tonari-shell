@@ -163,7 +163,7 @@ impl BindingSetting {
 
     fn refresh(self, session: &mut Session, name: &str) {
         if let Self::ExecIgnore = self {
-            crate::execute::IgnoredExecutables::clear();
+            crate::execute::IgnoredExecutables::retain(session.stored_scalar(name));
             return;
         }
         if let Self::GlobIgnore = self
@@ -205,7 +205,7 @@ impl BindingSetting {
                 session.shopt.glob.set_ignore(value);
                 session.referenced_globignore = None;
             }
-            Self::ExecIgnore => crate::execute::IgnoredExecutables::clear(),
+            Self::ExecIgnore => crate::execute::IgnoredExecutables::retain(value),
             Self::IgnoreEof => session.set_eof_variable(value),
             Self::Posix => session.apply_posix_mode(value.is_some()),
             Self::Compatibility => session.apply_compat(value.unwrap_or("")),

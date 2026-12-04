@@ -608,7 +608,7 @@ impl Actions {
 #[derive(Default, Clone)]
 pub struct Traps {
     entries: Actions,
-    pub(crate) parsed_action: Option<(i32, std::rc::Rc<crate::input::TrapLines>)>,
+    pub(crate) parsed_action: Option<(i32, Box<crate::input::EvalCache>)>,
     inherited_listing: Option<std::rc::Rc<Actions>>,
     notification_watch: Option<bool>,
     notification_generation: usize,
