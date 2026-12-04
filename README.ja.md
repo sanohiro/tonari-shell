@@ -50,23 +50,33 @@ apt の amd64 版は汎用 x86-64、手元で作る最適化版は既定で x86-
 
 ## ログインシェルにする
 
-インストール方法に合わせて、使うシェルのパスを選びます。
+元に戻せるよう、まず `echo "$SHELL"` で現在のログインシェルのパスを控えます。次に、インストール方法に合う行を1つ実行し、以降の手順も同じ端末で進めます。
 
-| インストール方法 | 設定する値 |
+| インストール方法 | 実行するコマンド |
 |---|---|
 | Homebrew | `login_shell="$(brew --prefix tonari)/libexec/tonari/bash"` |
 | apt | `login_shell=/usr/libexec/tonari/bash` |
 | `sudo ./tools/stage.sh target/release/tonari /usr/local` | `login_shell=/usr/local/libexec/tonari/bash` |
 
-下の確認が通ったら、管理者権限で表示されたパスを `/etc/shells` に1行追加し、自分のアカウントで `chsh` を実行します。
+Tonari のバージョンと、登録する絶対パスを確認します。
 
 ```sh
-"$login_shell" --noprofile --norc -c : && printf '%s\n' "$login_shell"
-# 上のパスを /etc/shells に登録してから実行
-chsh -s "$login_shell"
+"$login_shell" --version && printf '%s\n' "$login_shell"
 ```
 
-ログインし直すと、`$SHELL` の末尾で判定するツールには `bash` と見えます。スクリプトは `BASH_VERSION` も参照できます。いつもの Bash 設定から `nvm.sh` を読み込めば `nvm use` が使えます。GitHub CLI の Bash 用補完を読み込むと、`gh iss` で Tab を押して `gh issue` を補完できます。別のシェルで `tonari` と打って起動した場合、`$SHELL` は親の設定を引き継ぎます。ログインシェルを元に戻すには、元のパスを `chsh -s` に指定してログインし直してください。[ツール連携の検証結果](docs/benchmarks.md#tool-hooks)
+`tonari` のバージョンが表示されたら、その絶対パスを **`/etc/shells` に1行追記**します。Apple Silicon の標準の Homebrew なら `/opt/homebrew/opt/tonari/libexec/tonari/bash`、apt なら `/usr/libexec/tonari/bash` です。次のコマンドは同じ行がすでにあれば追記を省きます。
+
+```sh
+grep -Fxq "$login_shell" /etc/shells || printf '%s\n' "$login_shell" | sudo tee -a /etc/shells
+```
+
+登録した行を確認し、自分のユーザーでログインシェルを切り替えます。
+
+```sh
+grep -Fx "$login_shell" /etc/shells && chsh -s "$login_shell"
+```
+
+ログインし直し、`echo "$SHELL"` が登録したパスを表示すれば完了です。`$SHELL` の末尾で判定するツールには `bash` と見えます。スクリプトは `BASH_VERSION` も参照できます。いつもの Bash 設定から `nvm.sh` を読み込めば `nvm use` が使えます。GitHub CLI の Bash 用補完を読み込むと、`gh iss` で Tab を押して `gh issue` を補完できます。別のシェルで `tonari` と打って起動した場合、`$SHELL` は親の設定を引き継ぎます。ログインシェルを元に戻すには、元のパスを `chsh -s` に指定してログインし直してください。[ツール連携の検証結果](docs/benchmarks.md#tool-hooks)
 
 ### Bash の設定を引き継ぐ
 
@@ -86,17 +96,27 @@ fi
 ./tools/stage.sh target/release/tonari "$HOME/.local"
 ```
 
-Homebrew 版なら `$(brew --prefix tonari)/libexec/tonari`、apt 版なら `/usr/libexec/tonari` が `bash` のあるディレクトリです。下の PATH 例では、そのパスを `$HOME/.local/libexec/tonari` の代わりに使えます。
-
-**Tonari の端末でだけこの設定を使う場合**は、`~/.config/tonari/rc` を作り、次の1行を書きます。`XDG_CONFIG_HOME` に絶対パスを設定している場合の保存先は `$XDG_CONFIG_HOME/tonari/rc` です。Tonari は対話起動時に通常の Bash 用設定を読んだあと、このファイルをシェルスクリプトとして1回読みます。
+**Tonari の端末でだけこの設定を使う場合**は、`~/.config/tonari/rc` に次の例を追記し、インストール方法に合う `export` 行を1つだけ選んで先頭の `# ` を外します。ファイルがなければ作成してください。`XDG_CONFIG_HOME` が絶対パスなら、保存先は `$XDG_CONFIG_HOME/tonari/rc` です。Tonari は対話起動時に通常の Bash 用設定を読んだあと、このファイルを1回読みます。
 
 ```sh
-export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"
+# Homebrew（Apple Silicon の標準インストール先）
+# export PATH="/opt/homebrew/opt/tonari/libexec/tonari:$PATH"
+
+# apt（Debian・Ubuntu）
+# export PATH="/usr/libexec/tonari:$PATH"
+
+# ソースから $HOME/.local にインストールした場合
+# export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"
+
+# ソースから /usr/local にインストールした場合
+# export PATH="/usr/local/libexec/tonari:$PATH"
 ```
+
+Homebrew のインストール先を変えている場合は、`brew --prefix tonari` を一度実行し、例の `/opt/homebrew/opt/tonari` を表示されたパスに置き換えます。
 
 `tonari`（ホームにインストールした場合は `~/.local/bin/tonari`）を起動して `command -v bash` を実行し、末尾が `/libexec/tonari/bash` なら設定完了です。その端末から起動する `#!/usr/bin/env bash` や `bash` はこの `PATH` を引き継ぎます。別に開いた zsh や Bash の端末では、それぞれの設定が使われます。`#!/bin/bash` は絶対パスでシステムの Bash を指定します。
 
-自分の zsh や Bash のログインセッションにも適用するなら、同じ行を zsh の `~/.zprofile`、または Bash が読むログインプロファイルに書けます。`/usr/local` にインストールした場合の設定行は `export PATH="/usr/local/libexec/tonari:$PATH"` です。
+自分の zsh や Bash のログインセッションにも適用するなら、選んだ `export` 行を zsh の `~/.zprofile`、または Bash が読むログインプロファイルに書けます。
 
 ホームディレクトリにインストールした Tonari を CI のビルド1回だけで使う場合は、ジョブに `PATH="$HOME/.local/libexec/tonari:$PATH" ./build.sh` と書けます。
 
