@@ -82,7 +82,7 @@ fn run_statements<'a>(
                 .in_action_child(session.function_depth + session.source_depth)
                 || session.signal_line.is_some() && !session.traps.in_nested_action()
             {
-                session.signal_line = Some(statement.location.line);
+                session.signal_line = Some(statement.location.line as usize);
             }
             Some(statement.location.enter_trap_statement())
         } else {
@@ -180,10 +180,11 @@ fn reports_failure(command: &Command) -> bool {
                     None | Some(Command::Subshell(_))
                 )
         }
-        Command::LiteralAssignment(..)
+        Command::Simple(_)
+        | Command::LiteralAssignment(..)
         | Command::Scalar(_)
         | Command::Subshell(_)
-        | Command::Function { .. }
+        | Command::Function(_)
         | Command::Test(_)
         | Command::Arithmetic(_) => true,
         _ => false,
@@ -251,11 +252,12 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
     // its redirection frame, including when the body will run in a child.
     let recursive = match command.as_ref() {
         Command::Pipeline(stages) => stages.len() != 1 || stages[0].compound.is_some(),
-        Command::LiteralAssignment(..)
+        Command::Simple(_)
+        | Command::LiteralAssignment(..)
         | Command::Scalar(_)
         | Command::Arithmetic(_)
         | Command::Test(_)
-        | Command::Function { .. } => false,
+        | Command::Function(_) => false,
         _ => true,
     };
     if recursive && crate::stack_budget_exceeded() {
@@ -271,7 +273,8 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
     let outer_scope = std::mem::replace(&mut session.substitutions.current_scope, scope);
     let single = match command.as_ref() {
         Command::Pipeline(stages) => stages.len() == 1,
-        Command::LiteralAssignment(..)
+        Command::Simple(_)
+        | Command::LiteralAssignment(..)
         | Command::Scalar(_)
         | Command::Subshell(_)
         | Command::Test(_)
@@ -283,7 +286,7 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
     let tail = tail
         && !matches!(
             command.as_ref(),
-            Command::Group(_) | Command::Case(_) | Command::If { .. }
+            Command::Group(_) | Command::Case(_) | Command::If(_)
         );
     let fixed_lineno = matches!(
         command.as_ref(),
@@ -292,11 +295,15 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
     let previous_fixed = std::mem::replace(&mut session.fixed_lineno, fixed_lineno);
     let result = match command {
         Cow::Borrowed(Command::LiteralAssignment(text, end)) => {
-            execute::literal_assignment(session, text, end.get(), status, tail)
+            execute::literal_assignment(session, text, end.get() as usize, status, tail)
                 .unwrap_or_else(execution_error)
         }
         Cow::Borrowed(Command::Scalar(pair)) => {
             execute::run_scalar(Cow::Borrowed(pair.as_ref()), status, tail, session)
+                .unwrap_or_else(execution_error)
+        }
+        Cow::Borrowed(Command::Simple(words)) => {
+            execute::run_simple_words(words, status, tail, session)
                 .unwrap_or_else(execution_error)
         }
         Cow::Borrowed(Command::Pipeline(stages)) if stages.len() == 1 => {
@@ -309,35 +316,31 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
         Cow::Borrowed(Command::Subshell(body)) => {
             crate::subshell::launch_borrowed(session, body, status)
         }
-        Cow::Borrowed(Command::If {
-            branches,
-            otherwise,
-        }) => run_if(
+        Cow::Borrowed(Command::If(clause)) => run_if(
             session,
-            branches
+            clause
+                .branches
                 .iter()
-                .map(|(condition, body)| (condition.as_slice(), body.as_slice())),
-            otherwise.as_slice(),
+                .map(|(condition, body)| (condition.as_ref(), body.as_ref())),
+            clause.otherwise.as_ref(),
             status,
             tail,
             borrowed_program,
         ),
-        Cow::Borrowed(Command::Function { name, definition })
+        Cow::Borrowed(Command::Function(pair))
             if !(session.allexport
-                || session.readonly_functions.contains(name)
-                || session.posix && posix_function_error(name).is_some())
-                && session.functions.get(name).is_some_and(|old| {
-                    std::rc::Rc::ptr_eq(&old.definition, definition)
+                || session.readonly_functions.contains(&pair.0)
+                || session.posix && posix_function_error(&pair.0).is_some())
+                && session.functions.get(&pair.0).is_some_and(|old| {
+                    std::rc::Rc::ptr_eq(&old.definition, &pair.1)
                         && old.source.as_ref() == session.function_source()
                 }) =>
         {
             Flow::Continue(0)
         }
-        Cow::Borrowed(Command::While {
-            until,
-            condition,
-            body,
-        }) => run_while(session, *until, condition, body, status),
+        Cow::Borrowed(Command::While(clause)) => {
+            run_while(session, clause.until, &clause.condition, &clause.body, status)
+        }
         Cow::Borrowed(Command::For(c)) => run_for(
             session,
             c.select,
@@ -700,7 +703,7 @@ fn run_case(
     if session.traps.debug_handler() {
         session.current_command = Some(crate::parser::Location::label(
             format!("{} ", header.text()),
-            header.line,
+            header.line as usize,
         ));
         if let Some(flow) = crate::traps::debug(session, status) {
             return flow;
@@ -798,10 +801,12 @@ fn run_case(
 fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) -> Flow {
     match command {
         Command::LiteralAssignment(text, end) => {
-            execute::literal_assignment(session, &text, end.get(), status, tail)
+            execute::literal_assignment(session, &text, end.get() as usize, status, tail)
                 .unwrap_or_else(execution_error)
         }
         Command::Scalar(pair) => execute::run_scalar(Cow::Owned(*pair), status, tail, session)
+            .unwrap_or_else(execution_error),
+        Command::Simple(words) => execute::run_simple_words(&words, status, tail, session)
             .unwrap_or_else(execution_error),
         Command::Timed {
             posix,
@@ -810,15 +815,21 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
         Command::Pipeline(stages) => {
             execute::run(stages, status, tail, session).unwrap_or_else(execution_error)
         }
-        Command::If {
-            branches,
-            otherwise,
-        } => run_if(session, branches, otherwise, status, tail, execute_program),
-        Command::While {
-            until,
-            condition,
-            body,
-        } => run_while(session, until, &condition, &body, status),
+        Command::If(clause) => run_if(
+            session,
+            clause
+                .branches
+                .into_vec()
+                .into_iter()
+                .map(|(c, b)| (c.into_vec(), b.into_vec())),
+            clause.otherwise.into_vec(),
+            status,
+            tail,
+            execute_program,
+        ),
+        Command::While(clause) => {
+            run_while(session, clause.until, &clause.condition, &clause.body, status)
+        }
         Command::For(c) => run_for(
             session,
             c.select,
@@ -833,19 +844,26 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
         Command::ForArithmetic(c) => {
             run_arithmetic_loop(session, &c.init, &c.condition, &c.step, &c.body, status)
         }
-        Command::Coprocess { name, body } => {
-            crate::execute::coprocess::launch(session, name, *body, status).unwrap_or_else(|e| {
+        Command::Coprocess(pair) => {
+            let (name, body) = *pair;
+            crate::execute::coprocess::launch(session, name, body, status).unwrap_or_else(|e| {
                 diagnostic!("coproc: {}", crate::builtins::os_message(&e));
                 Flow::Continue(1)
             })
         }
-        Command::Background(mut body) => {
+        Command::Background(body) => {
+            let mut body = body.into_vec();
             if body.len() == 1
                 && !body[0].negated
-                && matches!(body[0].command, Command::Pipeline(_))
+                && matches!(body[0].command, Command::Pipeline(_) | Command::Simple(_))
             {
-                let Command::Pipeline(stages) = body.pop().unwrap().command else {
-                    unreachable!()
+                let stages = match body.pop().unwrap().command {
+                    Command::Pipeline(stages) => stages,
+                    Command::Simple(words) => Box::new([crate::parser::SimpleCommand {
+                        words: words.into_vec(),
+                        ..Default::default()
+                    }]),
+                    _ => unreachable!(),
                 };
                 execute::run_pipeline(stages, status, false, session, true).unwrap_or_else(|e| {
                     diagnostic!("{e}");
@@ -861,7 +879,7 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
                     let Command::Subshell(group) = body.pop().unwrap().command else {
                         unreachable!()
                     };
-                    body = group;
+                    body = group.into_vec();
                 }
                 let ends_path = session.pending_path.is_some()
                     && !parenthesized
@@ -870,7 +888,9 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
                         Command::Pipeline(stages) => {
                             stages.iter().any(|stage| stage.compound.is_none())
                         }
-                        Command::Scalar(_) | Command::LiteralAssignment(..) => true,
+                        Command::Simple(_) | Command::Scalar(_) | Command::LiteralAssignment(..) => {
+                            true
+                        }
                         _ => false,
                     };
                 // The child needs its own scope between stages. The parent
@@ -884,9 +904,9 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
                 flow
             }
         }
-        Command::Group(body) => execute_program(session, body, status, tail),
+        Command::Group(body) => execute_program(session, body.into_vec(), status, tail),
         Command::Subshell(body) => {
-            crate::subshell::launch_group(session, body, status, false, true)
+            crate::subshell::launch_group(session, body.into_vec(), status, false, true)
         }
         Command::Case(c) => run_case(
             session,
@@ -896,7 +916,8 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
             status,
             tail,
         ),
-        Command::Function { name, definition } => {
+        Command::Function(pair) => {
+            let (name, definition) = *pair;
             if session.posix {
                 if let Some(reason) = posix_function_error(&name) {
                     diagnostic!("{name}: {reason}");
@@ -1122,7 +1143,7 @@ pub(crate) fn call_with_bindings(
     let entry = if session.traps.debug_handler() {
         let old = session
             .signal_line
-            .replace(function.definition.location.line);
+            .replace(function.definition.location.line as usize);
         let flow = crate::traps::debug(session, status);
         session.signal_line = old;
         flow
@@ -1144,7 +1165,7 @@ pub(crate) fn call_with_bindings(
         )
     });
     if matches!(flow, Flow::Continue(_)) && session.traps.return_handler() {
-        session.signal_line = Some(function.definition.location.line);
+        session.signal_line = Some(function.definition.location.line as usize);
     }
     let flow = crate::traps::leaving_scope(session, flow);
     let flow = crate::traps::returning(session, flow);

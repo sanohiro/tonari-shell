@@ -192,16 +192,13 @@ impl Session {
             && parsed.len() == 1
             && let Some(statement) = parsed.pop()
             && !statement.negated
-            && let Command::Function {
-                name: actual,
-                definition,
-            } = statement.command
-            && actual == "__tonari_import"
+            && let Command::Function(pair) = statement.command
+            && pair.0 == "__tonari_import"
         {
             self.functions.insert(
                 name.to_owned(),
                 Function {
-                    definition,
+                    definition: pair.1,
                     source: "environment".into(),
                 },
             );
@@ -313,8 +310,12 @@ impl Function {
                         && statements.iter().all(|s| {
                             s.condition == crate::parser::Condition::Always
                                 && !s.negated
-                                && matches!(&s.command, Command::Pipeline(stages)
-                                    if stages.iter().all(|c| c.compound.is_none() && c.redirects.is_empty()))
+                                && matches!(&s.command, Command::Simple(_) | Command::Pipeline(_))
+                                && match &s.command {
+                                    Command::Simple(_) => true,
+                                    Command::Pipeline(stages) => stages.iter().all(|c| c.compound.is_none() && c.redirects.is_empty()),
+                                    _ => false,
+                                }
                                 && !s.location.text().contains('\n')
                         });
                     if !simple {

@@ -908,12 +908,12 @@ mod tests {
     use crate::parser::{Command, parse};
 
     fn expand(source: &str, env: &mut Expansion<'_>) -> Vec<String> {
-        let Command::Pipeline(mut pipeline) = parse(source).unwrap().remove(0).command else {
-            panic!()
+        let words = match parse(source).unwrap().remove(0).command {
+            Command::Simple(words) => words.into_vec(),
+            Command::Pipeline(pipeline) => pipeline.into_vec().remove(0).words,
+            _ => panic!(),
         };
-        pipeline
-            .remove(0)
-            .words
+        words
             .into_iter()
             .flat_map(|w| env.fields(w).unwrap())
             .collect()

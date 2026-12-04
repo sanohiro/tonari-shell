@@ -43,11 +43,11 @@ pub(super) fn enter(aliases: Aliases) -> Scope {
 
 impl super::Location {
     pub(crate) fn enter_trap_statement(&self) -> Scope {
-        Scope::replace(&TRAP_STATEMENT, self.subscript_aliases.clone())
+        Scope::replace(&TRAP_STATEMENT, self.subscript_aliases().clone())
     }
 
     pub(crate) fn inherit_trap_aliases(&mut self) {
-        self.subscript_aliases = trap_statement();
+        self.set_subscript_aliases(trap_statement());
     }
 }
 
@@ -72,13 +72,34 @@ fn replacement<T>(aliases: Aliases, work: impl FnOnce() -> T) -> T {
 #[derive(Debug, Clone)]
 pub struct SubstitutionBody {
     pub(crate) parsed: std::rc::Rc<[super::Statement]>,
-    live: Option<std::rc::Rc<LiveSource>>,
+    live: LiveState,
+}
+
+#[derive(Debug, Clone)]
+enum LiveState {
+    Static,
+    Plain {
+        shared_line: bool,
+        options: super::ReadOptions,
+        line: u32,
+    },
+    Full(std::rc::Rc<LiveSource>),
 }
 mod template;
 pub(super) use template::{Probe, probe_command, remember_command};
 
 type ParsedReplacement = (AliasRead, std::rc::Rc<[super::Statement]>);
+type PlainReplacement = (
+    std::rc::Weak<[super::Statement]>,
+    u32,
+    AliasRead,
+    std::rc::Rc<[super::Statement]>,
+);
 type WeakTable = std::rc::Weak<crate::alias::Table>;
+
+thread_local! {
+    static PLAIN_REPLACEMENTS: RefCell<Vec<PlainReplacement>> = const { RefCell::new(Vec::new()) };
+}
 #[derive(Debug)]
 struct LiveSource {
     shared_line: bool,
@@ -235,26 +256,38 @@ impl SubstitutionBody {
         line: usize,
         outer_document: bool,
     ) -> Self {
-        let live = dynamic_substitution(outer_document).then(|| {
-            // The normal statement location already owns precisely this source.
-            let text = parsed
+        let live = if !dynamic_substitution(outer_document) {
+            LiveState::Static
+        } else {
+            let options = super::READ_OPTIONS.get();
+            let table = current().0.as_ref().map(std::rc::Rc::downgrade);
+            let same_source = parsed
                 .first()
-                .map(|s| &s.location.source)
-                .filter(|s| s.as_ref() == source)
-                .cloned()
-                .unwrap_or_else(|| source.into());
-            std::rc::Rc::new(LiveSource {
-                shared_line: false,
-                source: text,
-                line,
-                prompt: Default::default(),
-                context: Some(AliasRead {
-                    table: current().0.as_ref().map(std::rc::Rc::downgrade),
-                    options: super::READ_OPTIONS.get(),
-                }),
-                replacement: RefCell::default(),
-            })
-        });
+                .is_some_and(|s| s.location.full_source().as_ref() == source);
+            if table.is_none() && same_source && let Ok(line) = u32::try_from(line) {
+                LiveState::Plain {
+                    shared_line: false,
+                    options,
+                    line,
+                }
+            } else {
+                // The normal statement location already owns precisely this source.
+                let text = parsed
+                    .first()
+                    .map(|s| s.location.full_source())
+                    .filter(|s| s.as_ref() == source)
+                    .cloned()
+                    .unwrap_or_else(|| source.into());
+                LiveState::Full(std::rc::Rc::new(LiveSource {
+                    shared_line: false,
+                    source: text,
+                    line,
+                    prompt: Default::default(),
+                    context: Some(AliasRead { table, options }),
+                    replacement: RefCell::default(),
+                }))
+            }
+        };
         Self {
             parsed: parsed.into(),
             live,
@@ -266,7 +299,7 @@ impl SubstitutionBody {
     pub(super) fn backquote(source: &str, line: usize, prompt: Vec<super::PromptEscape>) -> Self {
         Self {
             parsed: Default::default(),
-            live: Some(std::rc::Rc::new(LiveSource {
+            live: LiveState::Full(std::rc::Rc::new(LiveSource {
                 shared_line: false,
                 source: source.into(),
                 line,
@@ -278,13 +311,17 @@ impl SubstitutionBody {
     }
 
     pub(crate) fn prompt_scope(&self) -> Option<super::PromptScope> {
-        let read = self.live.as_ref()?;
+        let LiveState::Full(read) = &self.live else {
+            return None;
+        };
         (!read.prompt.is_empty())
             .then(|| super::PromptScope::enter(&read.source, read.prompt.to_vec()))
     }
 
     pub(crate) fn backquote_script(&self, session: &crate::Session) -> Option<(&str, usize)> {
-        let read = self.live.as_ref()?;
+        let LiveState::Full(read) = &self.live else {
+            return None;
+        };
         (read.context.is_none()
             && (read.source.trim_end_matches('\n').contains('\n')
                 || multiline_alias(session, &read.source)))
@@ -292,18 +329,34 @@ impl SubstitutionBody {
     }
 
     pub(crate) fn current(&self, session: &crate::Session) -> bool {
-        self.live.as_ref().is_none_or(|read| {
-            read.context
+        match &self.live {
+            LiveState::Static => true,
+            LiveState::Plain { options, .. } => {
+                *options == super::ReadOptions::from(session)
+                    && !(session.reads_aliases() && session.aliases.0.is_some())
+            }
+            LiveState::Full(read) => read
+                .context
                 .as_ref()
-                .is_some_and(|context| context.matches(session))
-        })
+                .is_some_and(|context| context.matches(session)),
+        }
     }
 
     // The live alias fallback parses with this site's line already. Only the
     // original, shared one-command tree needs a location override at execution.
     pub(crate) fn capture_line(&self, program: &std::rc::Rc<[super::Statement]>) -> Option<usize> {
-        let read = self.live.as_ref()?;
-        (read.shared_line && std::rc::Rc::ptr_eq(program, &self.parsed)).then_some(read.line)
+        match &self.live {
+            LiveState::Static => None,
+            LiveState::Plain {
+                shared_line: true,
+                line,
+                ..
+            } => std::rc::Rc::ptr_eq(program, &self.parsed).then_some(*line as usize),
+            LiveState::Plain { .. } => None,
+            LiveState::Full(read) => {
+                (read.shared_line && std::rc::Rc::ptr_eq(program, &self.parsed)).then_some(read.line)
+            }
+        }
     }
 
     pub(crate) fn resolve(
@@ -313,7 +366,49 @@ impl SubstitutionBody {
         if self.current(session) {
             return Ok(self.parsed.clone());
         }
-        let read = self.live.as_ref().unwrap();
+        let read = match &self.live {
+            LiveState::Plain { line, .. } => {
+                let ptr = std::rc::Rc::as_ptr(&self.parsed);
+                if let Some(hit) = PLAIN_REPLACEMENTS.with_borrow(|cache| {
+                    cache.iter().find_map(|(owner, cached_line, context, body)| {
+                        (owner.strong_count() != 0
+                            && std::ptr::addr_eq(owner.as_ptr(), ptr)
+                            && *cached_line == *line
+                            && context.matches(session))
+                        .then(|| body.clone())
+                    })
+                }) {
+                    return Ok(hit);
+                }
+                let source = self.parsed[0].location.full_source();
+                let body: std::rc::Rc<[super::Statement]> =
+                    super::session_source_at(source, true, session, *line as usize)
+                        .map(Into::into)
+                        .map_err(|e| crate::expansion::Error::discard(e.message()))?;
+                if !source.contains("<<") {
+                    let context = AliasRead {
+                        table: session
+                            .reads_aliases()
+                            .then(|| session.aliases.0.as_ref().map(std::rc::Rc::downgrade))
+                            .flatten(),
+                        options: super::ReadOptions::from(session),
+                    };
+                    PLAIN_REPLACEMENTS.with_borrow_mut(|cache| {
+                        cache.retain(|(owner, cached_line, _, _)| {
+                            owner.strong_count() != 0
+                                && !(std::ptr::addr_eq(owner.as_ptr(), ptr) && *cached_line == *line)
+                        });
+                        if cache.len() >= 8 {
+                            cache.remove(0);
+                        }
+                        cache.push((std::rc::Rc::downgrade(&self.parsed), *line, context, body.clone()));
+                    });
+                }
+                return Ok(body);
+            }
+            LiveState::Full(read) => read,
+            LiveState::Static => unreachable!(),
+        };
         if let Some((context, body)) = read.replacement.borrow().as_deref()
             && context.matches(session)
         {
@@ -478,13 +573,14 @@ impl Expanded {
         };
         let physical_start = self.physical_offset(start);
         let lines = reader.newlines.partition_point(|&n| n < physical_start);
-        super::Location {
-            start: 0,
-            end: text.len(),
-            subscript_aliases: Default::default(),
-            source: text,
-            line: reader.first_line + lines,
-        }
+        let len = text.len();
+        super::Location::from_source(
+            text,
+            Default::default(),
+            0,
+            len,
+            reader.first_line + lines,
+        )
     }
 }
 
@@ -581,6 +677,7 @@ pub(crate) fn forget_alias_table(table: &crate::alias::Table) {
 pub(crate) fn clear_alias_caches() {
     MASKS.with_borrow_mut(Vec::clear);
     MERGED.take();
+    PLAIN_REPLACEMENTS.with_borrow_mut(Vec::clear);
 }
 
 #[test]
@@ -809,6 +906,11 @@ impl Reader {
         self.newlines = newlines;
         self.relexed = true;
         self.compact_source = None;
+        self.compact_unit = None;
+        self.unit = std::rc::Rc::new(super::SourceUnit {
+            text: source.clone(),
+            subscript_aliases: Default::default(),
+        });
         self.source = source;
         Ok(())
     }

@@ -2793,7 +2793,7 @@ impl Session {
 
     pub fn line(&self) -> usize {
         self.signal_line
-            .unwrap_or_else(|| self.current_command.as_ref().map_or(1, |c| c.line))
+            .unwrap_or_else(|| self.current_command.as_ref().map_or(1, |c| c.line as usize))
     }
 
     pub(crate) fn declaration_inherits_type(

@@ -27,32 +27,38 @@ impl PreparedCommand {
         statement: &crate::parser::Statement,
         session: &mut Session,
     ) -> Option<Box<Self>> {
-        let cmd = statement.single_stage()?;
-        if cmd.compound.is_some() || !cmd.assignments.is_empty() {
-            return None;
-        }
-        let name = cmd.words.first()?.as_literal()?;
-        let command_query = cmd
-            .words
+        let (raw_words, raw_redirects, has_keywords): (&[Word], &[Redirect<Word>], bool) =
+            match &statement.command {
+                crate::parser::Command::Simple(words) => (words, &[], false),
+                _ => {
+                    let cmd = statement.single_stage()?;
+                    if cmd.compound.is_some() || !cmd.assignments.is_empty() {
+                        return None;
+                    }
+                    (&cmd.words, &cmd.redirects, !cmd.keyword_args.is_empty())
+                }
+            };
+        let name = raw_words.first()?.as_literal()?;
+        let command_query = raw_words
             .get(1)
             .and_then(Word::as_literal)
             .is_some_and(|flag| matches!(flag, "-v" | "-V"));
         let set_args = name == "set"
-            && cmd.words.get(1).and_then(Word::as_literal) == Some("--")
-            && cmd.redirects.is_empty();
+            && raw_words.get(1).and_then(Word::as_literal) == Some("--")
+            && raw_redirects.is_empty();
         if name == "builtin"
             || name == "set" && !set_args
             || name == "command" && !command_query
             || !(builtin_names().contains(&name)
-                || name.starts_with('/') && cmd.redirects.is_empty())
+                || name.starts_with('/') && raw_redirects.is_empty())
         {
             return None;
         }
-        let mut words = Vec::with_capacity(cmd.words.len());
+        let mut words = Vec::with_capacity(raw_words.len());
         let mut literal_has_braces = false;
         let mut refresh_from = 0;
-        let simple_output = matches!(name, "printf" | "echo" | ":") && cmd.redirects.is_empty();
-        for word in &cmd.words {
+        let simple_output = matches!(name, "printf" | "echo" | ":") && raw_redirects.is_empty();
+        for word in raw_words {
             if let Some(text) = word.as_literal() {
                 words.push(text.to_owned());
             } else if simple_output && word.stored_quoted_parameter(session).is_some() {
@@ -78,13 +84,13 @@ impl PreparedCommand {
         if refresh_from != 0 && literal_has_braces {
             return None;
         }
-        let redirects = if cmd.redirects.is_empty() {
+        let redirects = if raw_redirects.is_empty() {
             Vec::new()
         } else {
             // A literal redirect can reuse its parsed path or fd, but its open,
             // duplicate, move or close must still happen on every iteration.
             if session.noclobber
-                || cmd.redirects.iter().any(|r| {
+                || raw_redirects.iter().any(|r| {
                     r.variable.is_some()
                         || r.word.as_literal().is_none()
                         || matches!(r.target, Target::HereDoc { expand: true })
@@ -94,14 +100,14 @@ impl PreparedCommand {
             }
             let captured = std::cell::Cell::new(None);
             prepare_redirects(
-                cmd.redirects.clone(),
+                raw_redirects.to_vec(),
                 &mut Expansion::new(session, 0, &captured),
             )
             .ok()?
         };
         Some(Box::new(Self {
-            read_redirect_word: expands_read_redirect(&cmd.redirects),
-            literal_has_keywords: !cmd.keyword_args.is_empty(),
+            read_redirect_word: expands_read_redirect(raw_redirects),
+            literal_has_keywords: has_keywords,
             literal_has_braces,
             refresh_from,
             words,
@@ -133,7 +139,7 @@ impl PreparedCommand {
             if session.functions.contains_key(name) || session.disabled_builtins.contains(name) {
                 return None;
             }
-            let raw = &statement.single_stage()?.words[self.refresh_from..];
+            let raw = &statement.plain_words()?[self.refresh_from..];
             // Validate the tail before copying the first value. A late missing
             // parameter must run normal expansion, which will build its own argv.
             if raw[1..]

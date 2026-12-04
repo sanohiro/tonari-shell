@@ -769,10 +769,11 @@ mod tests {
     use crate::parser::{Command, parse, parse_final};
 
     fn redirects(source: &str) -> Vec<(Target, Word)> {
-        let Command::Pipeline(mut pipeline) = parse(source).unwrap().remove(0).command else {
+        let Command::Pipeline(pipeline) = parse(source).unwrap().remove(0).command else {
             panic!()
         };
         pipeline
+            .into_vec()
             .remove(0)
             .redirects
             .into_iter()
@@ -806,13 +807,13 @@ mod tests {
             "hi there"
         );
         assert!(matches!(parse("cat <<END\nsome\n"), Err(Error::HereDoc(_))));
-        let Command::Pipeline(mut pipeline) =
+        let Command::Pipeline(pipeline) =
             parse_final("cat <<END\nsome").unwrap().remove(0).command
         else {
             panic!()
         };
         assert_eq!(
-            pipeline.remove(0).redirects[0].word.as_literal(),
+            pipeline[0].redirects[0].word.as_literal(),
             Some("some\n")
         );
     }

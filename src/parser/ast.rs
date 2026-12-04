@@ -106,7 +106,7 @@ impl<W> SimpleCommand<W> {
     }
 }
 
-pub type Pipeline<W = String> = Vec<SimpleCommand<W>>;
+pub type Pipeline<W = String> = Box<[SimpleCommand<W>]>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Condition {
@@ -125,37 +125,83 @@ impl Condition {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct SourceUnit {
+    pub(super) text: Rc<str>,
+    pub(super) subscript_aliases: crate::alias::Aliases,
+}
+
 #[derive(Debug, Clone)]
 pub struct Location {
-    pub(super) source: Rc<str>,
-    pub(super) subscript_aliases: crate::alias::Aliases,
-    pub(super) start: usize,
-    pub(crate) end: usize,
-    pub line: usize,
+    pub(super) unit: Rc<SourceUnit>,
+    pub(super) start: u32,
+    pub(crate) end: u32,
+    pub line: u32,
 }
 impl Location {
-    pub(crate) fn label(source: String, line: usize) -> Self {
+    pub(super) fn new(
+        unit: Rc<SourceUnit>,
+        start: usize,
+        end: usize,
+        line: usize,
+    ) -> Self {
         Self {
-            start: 0,
-            end: source.len(),
-            source: source.into(),
-            subscript_aliases: Default::default(),
-            line,
+            unit,
+            start: start as u32,
+            end: end as u32,
+            line: line as u32,
         }
     }
+    pub(super) fn from_source(
+        source: Rc<str>,
+        subscript_aliases: crate::alias::Aliases,
+        start: usize,
+        end: usize,
+        line: usize,
+    ) -> Self {
+        Self::new(
+            Rc::new(SourceUnit {
+                text: source,
+                subscript_aliases,
+            }),
+            start,
+            end,
+            line,
+        )
+    }
+    pub(crate) fn label(source: String, line: usize) -> Self {
+        let len = source.len();
+        Self::from_source(source.into(), Default::default(), 0, len, line)
+    }
     pub(crate) fn full_source(&self) -> &Rc<str> {
-        &self.source
+        &self.unit.text
+    }
+    pub(super) fn subscript_aliases(&self) -> &crate::alias::Aliases {
+        &self.unit.subscript_aliases
+    }
+    pub(super) fn set_subscript_aliases(&mut self, aliases: crate::alias::Aliases) {
+        if self.unit.subscript_aliases.0.is_none() && aliases.0.is_none() {
+            return;
+        }
+        self.unit = Rc::new(SourceUnit {
+            text: self.unit.text.clone(),
+            subscript_aliases: aliases,
+        });
     }
     pub fn text(&self) -> &str {
-        &self.source[self.start..self.end]
+        &self.unit.text[self.start as usize..self.end as usize]
     }
 
     pub(crate) fn compact_idle_source(&mut self) {
-        let len = self.end - self.start;
-        if self.source.len() > 64 * 1024 && len < self.source.len() / 4 {
-            self.source = self.text().into();
+        let len = (self.end - self.start) as usize;
+        if self.unit.text.len() > 64 * 1024 && len < self.unit.text.len() / 4 {
+            let text: Rc<str> = self.text().into();
+            self.unit = Rc::new(SourceUnit {
+                text,
+                subscript_aliases: self.unit.subscript_aliases.clone(),
+            });
             self.start = 0;
-            self.end = len;
+            self.end = len as u32;
         }
     }
 }
@@ -168,13 +214,36 @@ pub struct Statement {
     pub command: Command,
 }
 
+const _: () = {
+    assert!(std::mem::size_of::<Location>() == 24);
+    assert!(std::mem::size_of::<Command>() == 24);
+    assert!(std::mem::size_of::<Statement>() == 56);
+};
+
 impl Statement {
     pub(crate) fn single_stage(&self) -> Option<&SimpleCommand<Word>> {
         let Command::Pipeline(stages) = &self.command else {
             return None;
         };
-        match stages.as_slice() {
+        match stages.as_ref() {
             [cmd] => Some(cmd),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn plain_words(&self) -> Option<&[Word]> {
+        match &self.command {
+            Command::Simple(words) => Some(words),
+            Command::Pipeline(stages) => match stages.as_ref() {
+                [cmd]
+                    if cmd.compound.is_none()
+                        && cmd.assignments.is_empty()
+                        && cmd.redirects.is_empty() =>
+                {
+                    Some(&cmd.words)
+                }
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -250,11 +319,25 @@ pub struct CaseClause {
 }
 
 #[derive(Debug, Clone)]
+pub struct IfClause {
+    pub branches: Box<[(Box<[Statement]>, Box<[Statement]>)]>,
+    pub otherwise: Box<[Statement]>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WhileClause {
+    pub until: bool,
+    pub condition: Box<[Statement]>,
+    pub body: Box<[Statement]>,
+}
+
+#[derive(Debug, Clone)]
 pub enum Command {
     Scalar(Box<(String, Word)>),
-    LiteralAssignment(String, std::num::NonZeroUsize),
+    LiteralAssignment(Box<str>, std::num::NonZeroU32),
+    Simple(Box<[Word]>),
     Pipeline(Pipeline<Word>),
-    Group(Vec<Statement>),
+    Group(Box<[Statement]>),
     Timed {
         posix: bool,
         command: Box<Command>,
@@ -262,34 +345,21 @@ pub enum Command {
     Test(Box<Expr>),
     Arithmetic(Box<crate::arithmetic::Expression>),
     ForArithmetic(Box<ArithmeticForClause>),
-    Subshell(Vec<Statement>),
-    Coprocess {
-        name: String,
-        body: Box<Command>,
-    },
-    Background(Vec<Statement>),
+    Subshell(Box<[Statement]>),
+    Coprocess(Box<(String, Command)>),
+    Background(Box<[Statement]>),
     Case(Rc<CaseClause>),
-    If {
-        branches: Vec<(Vec<Statement>, Vec<Statement>)>,
-        otherwise: Vec<Statement>,
-    },
-    While {
-        until: bool,
-        condition: Vec<Statement>,
-        body: Vec<Statement>,
-    },
+    If(Box<IfClause>),
+    While(Box<WhileClause>),
     For(Box<ForClause>),
-    Function {
-        name: String,
-        definition: Rc<FunctionDefinition>,
-    },
+    Function(Box<(String, Rc<FunctionDefinition>)>),
 }
 
 pub(super) fn visit_locations(body: &mut [Statement], visit: &impl Fn(&mut Location)) {
     fn command(node: &mut Command, visit: &impl Fn(&mut Location)) {
         match node {
             Command::Pipeline(stages) => {
-                for stage in stages {
+                for stage in stages.iter_mut() {
                     if let Some(location) = stage.location.as_deref_mut() {
                         visit(location);
                     }
@@ -303,9 +373,8 @@ pub(super) fn visit_locations(body: &mut [Statement], visit: &impl Fn(&mut Locat
                     }
                 }
             }
-            Command::Timed { command: part, .. } | Command::Coprocess { body: part, .. } => {
-                command(part, visit)
-            }
+            Command::Timed { command: part, .. } => command(part, visit),
+            Command::Coprocess(pair) => command(&mut pair.1, visit),
             Command::Group(rows) | Command::Subshell(rows) | Command::Background(rows) => {
                 visit_locations(rows, visit)
             }
@@ -314,21 +383,16 @@ pub(super) fn visit_locations(body: &mut [Statement], visit: &impl Fn(&mut Locat
                 visit_locations(&mut clause.body, visit);
             }
             Command::ForArithmetic(clause) => visit_locations(&mut clause.body, visit),
-            Command::While {
-                condition, body, ..
-            } => {
-                visit_locations(condition, visit);
-                visit_locations(body, visit);
+            Command::While(clause) => {
+                visit_locations(&mut clause.condition, visit);
+                visit_locations(&mut clause.body, visit);
             }
-            Command::If {
-                branches,
-                otherwise,
-            } => {
-                for (condition, body) in branches {
+            Command::If(clause) => {
+                for (condition, body) in clause.branches.iter_mut() {
                     visit_locations(condition, visit);
                     visit_locations(body, visit);
                 }
-                visit_locations(otherwise, visit);
+                visit_locations(&mut clause.otherwise, visit);
             }
             Command::Case(clause) => {
                 if let Some(clause) = Rc::get_mut(clause) {
@@ -339,7 +403,8 @@ pub(super) fn visit_locations(body: &mut [Statement], visit: &impl Fn(&mut Locat
                 }
             }
             // Nested function definitions have already compacted their own locations.
-            Command::Function { .. }
+            Command::Function(_)
+            | Command::Simple(_)
             | Command::Scalar(_)
             | Command::LiteralAssignment(..)
             | Command::Test(_)

@@ -52,25 +52,33 @@ pub(in crate::parser) fn probe_command(input: &str, quoted: bool) -> Probe<'_> {
         {
             MISSES.set(0);
             if let Some(program) = old.program.as_ref().and_then(Weak::upgrade)
-                && program[0].location.source.as_ref() == source
+                && program[0].location.full_source().as_ref() == source
             {
                 let location = &program[0].location;
                 let line = parser::source_line(source);
-                let live = LiveSource {
-                    shared_line: line != location.line,
-                    source: location.source.clone(),
-                    line,
-                    context: Some(AliasRead {
-                        table: None,
+                let live = if let Ok(line32) = u32::try_from(line) {
+                    super::LiveState::Plain {
+                        shared_line: line != location.line as usize,
                         options,
-                    }),
-                    prompt: Default::default(),
-                    replacement: RefCell::default(),
+                        line: line32,
+                    }
+                } else {
+                    super::LiveState::Full(Rc::new(LiveSource {
+                        shared_line: line != location.line as usize,
+                        source: location.full_source().clone(),
+                        line,
+                        context: Some(AliasRead {
+                            table: None,
+                            options,
+                        }),
+                        prompt: Default::default(),
+                        replacement: RefCell::default(),
+                    }))
                 };
                 return Probe::Hit(
                     SubstitutionBody {
                         parsed: program,
-                        live: Some(Rc::new(live)),
+                        live,
                     },
                     &input[end + 1..],
                 );
@@ -111,26 +119,26 @@ pub(in crate::parser) fn remember_command(hash: u64, source: &str, body: &Substi
     if statement.condition != parser::Condition::Always
         || statement.negated
         || loc.start != 0
-        || loc.end != source.len()
-        || loc.source.as_ref() != source
-        || loc.line != parser::source_line(source)
-        || loc.subscript_aliases.0.is_some()
+        || loc.end as usize != source.len()
+        || loc.full_source().as_ref() != source
+        || loc.line as usize != parser::source_line(source)
+        || loc.subscript_aliases().0.is_some()
     {
         return;
     }
-    let Some(stage) = statement.single_stage() else {
+    let Some(words) = statement.plain_words() else {
         return;
     };
-    if stage.location.is_some()
-        || stage.direct_exec
-        || stage.pipe_stderr
-        || stage.compound.is_some()
-        || !stage.redirects.is_empty()
-        || !stage.assignments.is_empty()
-        || !stage.keyword_args.is_empty()
-        || stage.words.is_empty()
-        || !stage
-            .words
+    if let Some(stage) = statement.single_stage()
+        && (stage.location.is_some()
+            || stage.direct_exec
+            || stage.pipe_stderr
+            || !stage.keyword_args.is_empty())
+    {
+        return;
+    }
+    if words.is_empty()
+        || !words
             .iter()
             .all(|w| w.as_literal().is_some() || w.single_parameter().is_some())
     {

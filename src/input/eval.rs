@@ -37,7 +37,7 @@ pub(crate) fn builtin(session: &mut Session, args: &[String], status: u8) -> Flo
         .map_or(1, |location| location.line);
     let previous = std::mem::replace(&mut session.evaluating, true);
     session.trace_depth += 1;
-    let flow = super::text(session, source, status, false, false, Some(line));
+    let flow = super::text(session, source, status, false, false, Some(line as usize));
     session.trace_depth -= 1;
     session.evaluating = previous;
     flow

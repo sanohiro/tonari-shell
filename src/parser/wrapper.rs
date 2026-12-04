@@ -2,7 +2,7 @@
 // directly when its word boundaries are unambiguous. The full grammar handles
 // aliases, lists, redirections, assignments and compound or concatenated words.
 use super::{
-    Command, Condition, Location, SimpleCommand, Statement, Word, aliases, lexer, reserved,
+    Command, Condition, Location, Statement, Word, aliases, lexer, reserved,
 };
 use crate::word::{WordBuilder, is_identifier};
 use std::rc::Rc;
@@ -72,26 +72,30 @@ pub(super) fn parse(source: &str) -> Option<Statement> {
         Some(super::with_source_lines(source, || words(text))?)
     };
     let source_text: Rc<str> = source.into();
+    let source_unit = Rc::new(super::SourceUnit {
+        text: source_text.clone(),
+        subscript_aliases: Default::default(),
+    });
     let open = header.len();
     let compact_body = source.len() >= 16 * 1024 && line.len() - open <= source.len() / 4;
-    let (body_source, base) = if compact_body {
+    let (body_unit, base) = if compact_body {
         let base = header.len() - header.trim_start_matches([' ', '\t']).len();
         let base = if line.len() - base <= source.len() / 4 {
             base
         } else {
             open
         };
-        (Rc::from(&source[base..line.len()]), base)
+        (
+            Rc::new(super::SourceUnit {
+                text: Rc::from(&source[base..line.len()]),
+                subscript_aliases: Default::default(),
+            }),
+            base,
+        )
     } else {
-        (source_text.clone(), 0)
+        (source_unit.clone(), 0)
     };
-    let location = |start, end, line| Location {
-        source: body_source.clone(),
-        subscript_aliases: Default::default(),
-        start: start - base,
-        end: end - base,
-        line,
-    };
+    let location = |start, end, line| Location::new(body_unit.clone(), start - base, end - base, line);
     let layout = command.len() - command.trim_start_matches([' ', '\t', '\n']).len();
     let start = open + 1 + layout;
     let line_number = super::source_line(source);
@@ -105,26 +109,25 @@ pub(super) fn parse(source: &str) -> Option<Statement> {
             parsed: std::cell::OnceCell::new(),
         },
     };
-    let outer = Location {
-        source: source_text,
-        start: header.len() - header.trim_start_matches([' ', '\t']).len(),
-        end: line.len(),
-        line: line_number,
-        subscript_aliases: Default::default(),
-    };
+    let outer = Location::new(
+        source_unit,
+        header.len() - header.trim_start_matches([' ', '\t']).len(),
+        line.len(),
+        line_number,
+    );
     Some(Statement {
         location: outer,
         condition: Condition::Always,
         negated: false,
-        command: Command::Function {
-            name: name.to_owned(),
-            definition: Rc::new(super::FunctionDefinition {
+        command: Command::Function(Box::new((
+            name.to_owned(),
+            Rc::new(super::FunctionDefinition {
                 declaration_line: line_number,
                 body,
                 location: location(open, line.len(), line_number),
                 rendered_body: Default::default(),
             }),
-        },
+        ))),
     })
 }
 
@@ -160,10 +163,7 @@ fn simple_command(location: Location, words: Vec<Word>) -> Vec<Statement> {
         location,
         condition: Condition::Always,
         negated: false,
-        command: Command::Pipeline(vec![SimpleCommand {
-            words,
-            ..Default::default()
-        }]),
+        command: Command::Simple(words.into_boxed_slice()),
     }]
 }
 
@@ -216,9 +216,10 @@ mod tests {
             ] {
                 let source = format!("{header} {{ {body}}}\t\n");
                 let mut fast = parse(&source).unwrap();
-                let Command::Function { definition, .. } = &mut fast.command else {
+                let Command::Function(pair) = &mut fast.command else {
                     unreachable!()
                 };
+                let definition = &mut pair.1;
                 let syntax = Rc::get_mut(definition).unwrap();
                 syntax.body = FunctionBody::Parsed(syntax.body.statements().to_vec());
                 let (tokens, spans, _) = lexer::lex(&source, false, true).unwrap();
@@ -239,9 +240,10 @@ mod tests {
         let source = format!("f() {{ echo ok; }}{}\n", " ".repeat(16384));
         let statement = parse(&source).unwrap();
         assert_eq!(statement.location.full_source().as_ref(), source);
-        let Command::Function { definition, .. } = statement.command else {
+        let Command::Function(pair) = statement.command else {
             panic!()
         };
+        let definition = pair.1;
         assert_eq!(
             definition.location.full_source().as_ref(),
             "f() { echo ok; }"

@@ -16,16 +16,11 @@ pub(crate) struct Watch {
 impl Watch {
     pub(crate) fn submitted(program: &[parser::Statement], line: &str) -> Option<Self> {
         let [statement] = program else { return None };
-        let stage = statement.single_stage()?;
-        if statement.negated
-            || stage.compound.is_some()
-            || !stage.redirects.is_empty()
-            || !stage.assignments.is_empty()
-            || !stage.words.iter().all(|w| w.as_literal().is_some())
-        {
+        let words = statement.plain_words()?;
+        if statement.negated || !words.iter().all(|w| w.as_literal().is_some()) {
             return None;
         }
-        let name = stage.words.first()?.as_literal()?;
+        let name = words.first()?.as_literal()?;
         let source = statement.location.full_source();
         let raw = line.strip_suffix('\n').unwrap_or(line);
         let command = raw.trim_start_matches([' ', '\t']);

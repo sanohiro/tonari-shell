@@ -1,5 +1,6 @@
 mod ast;
 pub use ast::*;
+use ast::SourceUnit;
 mod history;
 pub(crate) use history::{
     history_command, history_designator_spans, last_history_argument, recall_tokens, suggestion_end,
@@ -492,7 +493,7 @@ fn subscript_aliases(session: &crate::Session, source: &str) -> Option<crate::al
         session
             .current_command
             .as_ref()
-            .and_then(|s| s.subscript_aliases.0.as_ref())
+            .and_then(|s| s.subscript_aliases().0.as_ref())
     };
     let live = if !session.posix && session.shopt.expand_aliases {
         session.aliases.0.as_ref()
@@ -565,18 +566,21 @@ pub(crate) fn literal_assignment(source: &str, line: usize) -> Option<Statement>
     } else {
         return None;
     };
-    let location = Location {
-        source: source.into(),
-        subscript_aliases: Default::default(),
-        start: 0,
-        end: command.len(),
+    let location = Location::from_source(
+        source.into(),
+        Default::default(),
+        0,
+        command.len(),
         line,
-    };
+    );
     Some(Statement {
         location,
         condition: Condition::Always,
         negated: false,
-        command: Command::LiteralAssignment(spelling, std::num::NonZeroUsize::new(name.len())?),
+        command: Command::LiteralAssignment(
+            spelling.into_boxed_str(),
+            std::num::NonZeroU32::new(u32::try_from(name.len()).ok()?)?,
+        ),
     })
 }
 
@@ -733,6 +737,8 @@ struct Reader {
     depth: usize,
     first_line: usize,
     source: Rc<str>,
+    unit: Rc<SourceUnit>,
+    compact_unit: Option<Rc<SourceUnit>>,
     compact_source: Option<Rc<str>>,
     alias_source: Option<Box<aliases::Expanded>>,
     spans: Vec<(usize, usize)>,
@@ -802,6 +808,25 @@ fn duplicate_stdout(line: usize) -> Redirect<Word> {
     }
 }
 
+fn exact_box<T>(mut v: Vec<T>) -> Box<[T]> {
+    if v.capacity() - v.len() > v.capacity() / 4 {
+        let mut exact = Vec::with_capacity(v.len());
+        exact.append(&mut v);
+        v = exact;
+    }
+    v.into_boxed_slice()
+}
+
+fn exact_vec<T>(mut v: Vec<T>) -> Vec<T> {
+    if v.capacity() - v.len() > v.capacity() / 4 {
+        let mut exact = Vec::with_capacity(v.len());
+        exact.append(&mut v);
+        return exact;
+    }
+    v.shrink_to_fit();
+    v
+}
+
 // Keep a separate prefix only when a long-lived location can release at least
 // three quarters of a substantial parse unit, including skipped comments.
 fn compact_source(source: &str, end: impl FnOnce() -> usize) -> Option<Rc<str>> {
@@ -831,11 +856,25 @@ impl Reader {
                 .rposition(|t| !matches!(t, Token::Newline))
                 .map_or(source.len(), |i| spans[i].1)
         });
+        let original_lex = source.as_ptr().addr();
+        let first_line = source_line(source);
+        let source: Rc<str> = source.into();
+        let unit = Rc::new(SourceUnit {
+            text: source.clone(),
+            subscript_aliases: Default::default(),
+        });
+        let compact_unit = compact_source.as_ref().map(|text| {
+            Rc::new(SourceUnit {
+                text: text.clone(),
+                subscript_aliases: Default::default(),
+            })
+        });
         Self {
             compact_source,
-            original_lex: source.as_ptr().addr(),
+            compact_unit,
+            original_lex,
             relexed: false,
-            first_line: source_line(source),
+            first_line,
             line_index: std::cell::Cell::new(0),
             here_extents: Vec::new(),
             invalid_array_end: None,
@@ -843,7 +882,8 @@ impl Reader {
             spans,
             alias_source: None,
             newlines,
-            source: source.into(),
+            source,
+            unit,
             tokens: tokens.into(),
             aliases: aliases::current(),
             alias_frames: Vec::new(),
@@ -887,7 +927,7 @@ impl Reader {
                             .is_some_and(aliases::may_read_nested_command)
                 })
             {
-                location.subscript_aliases = self.aliases.clone();
+                location.set_subscript_aliases(self.aliases.clone());
             }
         }
         location
@@ -902,12 +942,15 @@ impl Reader {
     }
 
     fn plain_output(stage: &SimpleCommand<Word>) -> bool {
-        use crate::word::Part;
         if stage.compound.is_some() || !stage.assignments.is_empty() || !stage.redirects.is_empty()
         {
             return false;
         }
-        let words = &stage.words;
+        Self::plain_words_output(&stage.words)
+    }
+
+    fn plain_words_output(words: &[Word]) -> bool {
+        use crate::word::Part;
         let operands = match words.first().and_then(Word::as_literal) {
             Some(":" | "echo") => &words[1..],
             Some("printf")
@@ -924,12 +967,8 @@ impl Reader {
             Word::Expanded(parts) => parts.iter().all(|p| match p {
                 Part::Text(_) => true,
                 Part::Substitution { body, .. } => body.parsed.iter().all(|stmt| {
-                    stmt.single_stage().is_some_and(|stage| {
-                        stage.compound.is_none()
-                            && stage.assignments.is_empty()
-                            && stage.redirects.is_empty()
-                            && !stage.words.is_empty()
-                            && stage.words.iter().all(|w| w.as_literal().is_some())
+                    stmt.plain_words().is_some_and(|words| {
+                        !words.is_empty() && words.iter().all(|w| w.as_literal().is_some())
                     })
                 }),
                 _ => false,
@@ -959,24 +998,19 @@ impl Reader {
             }
         }
         self.line_index.set(line);
-        Location {
-            source: self
-                .compact_source
-                .as_ref()
-                .filter(|s| end <= s.len())
-                .unwrap_or(&self.source)
-                .clone(),
-            subscript_aliases: Default::default(),
-            start,
-            end,
-            line: self.first_line + line,
-        }
+        let unit = self
+            .compact_unit
+            .as_ref()
+            .filter(|u| end <= u.text.len())
+            .unwrap_or(&self.unit)
+            .clone();
+        Location::new(unit, start, end, self.first_line + line)
     }
 
     fn previous_line(&self) -> usize {
         let i = self.position().saturating_sub(1);
         if self.alias_source.is_some() {
-            return self.location(i).line;
+            return self.location(i).line as usize;
         }
         let start = self.spans.get(i).map_or(self.source.len(), |span| span.0);
         self.first_line + self.newlines.partition_point(|&n| n < start)
@@ -1011,7 +1045,7 @@ impl Reader {
             {
                 let position = self.position();
                 let line = if let Some(expanded) = &self.alias_source {
-                    expanded.location(self, position, position).line
+                    expanded.location(self, position, position).line as usize
                 } else {
                     let start = self.spans.get(position).map_or(self.source.len(), |s| s.0);
                     self.first_line + self.newlines.partition_point(|&n| n < start)
@@ -1080,13 +1114,13 @@ impl Reader {
             // gives a compound syntax error. Same-line recovery returns 1.
             let multiline = statements
                 .iter()
-                .find(|s| s.location.start < end && end <= s.location.end)
-                .and_then(|s| s.location.source.get(end..s.location.end))
+                .find(|s| (s.location.start as usize) < end && end <= s.location.end as usize)
+                .and_then(|s| s.location.full_source().get(end..s.location.end as usize))
                 .is_some_and(|rest| rest.as_bytes().contains(&b'\n'));
             Err(Error::ArrayToken(if multiline { 2 } else { 1 }))
         } else {
             if self.depth != 0 {
-                statements.shrink_to_fit();
+                statements = exact_vec(statements);
             }
             Ok(statements)
         }
@@ -1156,14 +1190,14 @@ impl Reader {
                     self.peek(),
                     None | Some(Token::End | Token::Newline | Token::Background)
                 ) {
-                Command::Pipeline(vec![SimpleCommand::default()])
+                Command::Pipeline(Box::new([SimpleCommand::default()]))
             } else {
                 self.command()?
             };
             let command = if let Some(posix) = timing {
                 // A timed single command needs a process to collect its usage.
                 let timed = match &mut command {
-                    Command::Pipeline(stages) => match stages.as_mut_slice() {
+                    Command::Pipeline(stages) => match stages.as_mut() {
                         [stage] => stage.compound.as_mut().and_then(std::rc::Rc::get_mut),
                         _ => None,
                     },
@@ -1191,7 +1225,7 @@ impl Reader {
                     !matches!(t, Token::RightParen | Token::EndArm(_))
                         && !t.keyword().is_some_and(|s| stops.contains(&s))
                 });
-                statements.reserve_exact(if more { 3 } else { 1 });
+                statements.reserve_exact(if more { 2 } else { 1 });
             }
             let mut location = self.location(start);
             if READ_OPTIONS.get().posix && self.aliases.0.is_some() {
@@ -1199,11 +1233,12 @@ impl Reader {
                 // A plain scalar capture already owns its parsed substitution.
                 let deferred = match &command {
                     Command::Group(_)
-                    | Command::If { .. }
-                    | Command::While { .. }
+                    | Command::If(_)
+                    | Command::While(_)
                     | Command::Background(_)
                     | Command::Subshell(_)
-                    | Command::Function { .. } => false,
+                    | Command::Function(_) => false,
+                    Command::Simple(words) if Self::plain_words_output(words) => false,
                     Command::Pipeline(stages) if stages.iter().all(Self::plain_output) => false,
                     Command::Scalar(pair)
                         if crate::word::is_identifier(&pair.0)
@@ -1215,15 +1250,22 @@ impl Reader {
                     _ => aliases::may_read_nested_command(location.text()),
                 };
                 if deferred {
-                    location.subscript_aliases = self.aliases.clone();
+                    location.set_subscript_aliases(self.aliases.clone());
                 }
             }
             if self.depth == 1 && self.compact_source.is_some() && self.alias_source.is_none() {
                 // The outer statement also identifies the complete input for eval and editing.
-                location.source = self.source.clone();
+                if location.subscript_aliases().0.is_none() {
+                    location.unit = self.unit.clone();
+                } else {
+                    location.unit = Rc::new(SourceUnit {
+                        text: self.source.clone(),
+                        subscript_aliases: location.subscript_aliases().clone(),
+                    });
+                }
             }
             if self.single_read && self.depth == 1 && statements.is_empty() {
-                let end = self.alias_source.as_ref().map_or(location.end, |expanded| {
+                let end = self.alias_source.as_ref().map_or(location.end as usize, |expanded| {
                     expanded.physical_end(self.position() - 1, self)
                 });
                 // The next physical line must see changes made by this command,
@@ -1256,7 +1298,7 @@ impl Reader {
                         location: group[0].location.clone(),
                         condition: Condition::Always,
                         negated: false,
-                        command: Command::Background(group),
+                        command: Command::Background(exact_box(group)),
                     });
                     and_or_start = statements.len();
                     Condition::Always
@@ -1287,8 +1329,14 @@ impl Reader {
             else {
                 unreachable!()
             };
-            if let Word::Literal(text) = word {
-                return Ok(Command::LiteralAssignment(text, name));
+            if matches!(word, Word::Literal(_))
+                && let Ok(name32) = u32::try_from(name.get())
+                && let Some(name32) = std::num::NonZeroU32::new(name32)
+            {
+                let Word::Literal(text) = word else {
+                    unreachable!()
+                };
+                return Ok(Command::LiteralAssignment(text.into_boxed_str(), name32));
             }
             let mut word = word;
             let key = word
@@ -1302,10 +1350,22 @@ impl Reader {
             Some(compound) => self.compound_stage(compound)?,
             None => self.simple()?,
         };
+        if !self.has_pipe()
+            && first.location.is_none()
+            && !first.direct_exec
+            && !first.pipe_stderr
+            && first.compound.is_none()
+            && first.redirects.is_empty()
+            && first.assignments.is_empty()
+            && first.keyword_args.is_empty()
+        {
+            return Ok(Command::Simple(exact_box(first.words)));
+        }
         if self.has_pipe() {
             first.location = Some(Box::new(self.stage_location(start, &first)));
         }
-        let mut pipeline = vec![first];
+        let mut pipeline = Vec::with_capacity(if self.has_pipe() { 2 } else { 1 });
+        pipeline.push(first);
         while self.has_pipe() {
             if matches!(self.tokens.pop_front(), Some(Token::PipeBoth)) {
                 let stage = pipeline.last_mut().unwrap();
@@ -1330,7 +1390,7 @@ impl Reader {
             stage.location = Some(Box::new(self.stage_location(start, &stage)));
             pipeline.push(stage);
         }
-        Ok(Command::Pipeline(pipeline))
+        Ok(Command::Pipeline(exact_box(pipeline)))
     }
 
     fn has_redirect(&self) -> bool {
@@ -1358,18 +1418,30 @@ impl Reader {
 
     fn mark_direct_exec(command: &mut Command, direct: bool) {
         let inner = match command {
-            Command::Subshell(body) => match body.as_mut_slice() {
+            Command::Subshell(body) => match body.as_mut() {
                 [statement] if !statement.negated => &mut statement.command,
                 _ => return,
             },
-            Command::Coprocess { body, .. } => body.as_mut(),
+            Command::Coprocess(pair) => &mut pair.1,
             _ => return,
         };
-        if let Command::Pipeline(stages) = inner
-            && let [stage] = stages.as_mut_slice()
-            && stage.compound.is_none()
-        {
-            stage.direct_exec = direct;
+        match inner {
+            Command::Pipeline(stages) => {
+                if let [stage] = stages.as_mut()
+                    && stage.compound.is_none()
+                {
+                    stage.direct_exec = direct;
+                }
+            }
+            Command::Simple(words) if direct => {
+                let words = std::mem::take(words).into_vec();
+                *inner = Command::Pipeline(Box::new([SimpleCommand {
+                    words,
+                    direct_exec: true,
+                    ..Default::default()
+                }]));
+            }
+            _ => {}
         }
     }
 
@@ -1386,7 +1458,7 @@ impl Reader {
             if self.tokens.pop_front().is_none() {
                 return Err(Error::Incomplete(Incomplete::Subshell));
             }
-            let mut command = Command::Subshell(body);
+            let mut command = Command::Subshell(exact_box(body));
             Self::mark_direct_exec(&mut command, true);
             return Ok(Some(command));
         }
@@ -1396,7 +1468,7 @@ impl Reader {
                 self.tokens.pop_front();
                 let body = self.list(&["}"])?;
                 self.expect("}")?;
-                Ok(Command::Group(body))
+                Ok(Command::Group(exact_box(body)))
             }
             Some("[[") => {
                 self.tokens.pop_front();
@@ -1441,17 +1513,14 @@ impl Reader {
         }
         let command = if let Some(compound) = self.nested(Self::compound)? {
             if self.has_redirect() {
-                Command::Pipeline(vec![self.compound_stage(compound)?])
+                Command::Pipeline(Box::new([self.compound_stage(compound)?]))
             } else {
                 compound
             }
         } else {
-            Command::Pipeline(vec![self.simple()?])
+            Command::Pipeline(Box::new([self.simple()?]))
         };
-        let mut command = Command::Coprocess {
-            name,
-            body: Box::new(command),
-        };
+        let mut command = Command::Coprocess(Box::new((name, command)));
         Self::mark_direct_exec(&mut command, true);
         Ok(command)
     }
@@ -1507,14 +1576,14 @@ impl Reader {
             } else {
                 CaseEnd::Stop
             };
-            arms.push((patterns.into_boxed_slice(), body.into_boxed_slice(), end));
+            arms.push((exact_box(patterns), exact_box(body), end));
             self.newlines();
         }
         self.expect("esac")?;
         Ok(Command::Case(Rc::new(CaseClause {
             header,
             word,
-            arms: arms.into_boxed_slice(),
+            arms: exact_box(arms),
         })))
     }
 
@@ -1525,7 +1594,7 @@ impl Reader {
             let condition = self.list(&["then"])?;
             self.expect("then")?;
             let body = self.list(&["else", "elif", "fi"])?;
-            branches.push((condition, body));
+            branches.push((exact_box(condition), exact_box(body)));
             if self.keyword() != Some("elif") {
                 break;
             }
@@ -1533,15 +1602,15 @@ impl Reader {
         }
         let otherwise = if self.keyword() == Some("else") {
             self.tokens.pop_front();
-            self.list(&["fi"])?
+            exact_box(self.list(&["fi"])?)
         } else {
-            Vec::new()
+            Box::default()
         };
         self.expect("fi")?;
-        Ok(Command::If {
-            branches,
+        Ok(Command::If(Box::new(IfClause {
+            branches: exact_box(branches),
             otherwise,
-        })
+        })))
     }
 
     fn while_clause(&mut self) -> Result<Command, Error> {
@@ -1551,11 +1620,11 @@ impl Reader {
         self.expect("do")?;
         let body = self.list(&["done"])?;
         self.expect("done")?;
-        Ok(Command::While {
+        Ok(Command::While(Box::new(WhileClause {
             until,
-            condition,
-            body,
-        })
+            condition: exact_box(condition),
+            body: exact_box(body),
+        })))
     }
 
     fn name(&mut self) -> Result<String, Error> {
@@ -1716,7 +1785,7 @@ impl Reader {
                 Error::Invalid("expected a compound function body")
             }
         })?;
-        if matches!(compound, Command::Function { .. }) {
+        if matches!(compound, Command::Function(_)) {
             return Err(Error::Invalid("expected a compound function body"));
         }
         let mut body = if self.has_redirect() {
@@ -1726,10 +1795,10 @@ impl Reader {
                 location: self.stage_location(start, &stage),
                 condition: Condition::Always,
                 negated: false,
-                command: Command::Pipeline(vec![stage]),
+                command: Command::Pipeline(Box::new([stage])),
             }]
         } else if let Command::Group(body) = compound {
-            body
+            body.into_vec()
         } else {
             vec![Statement {
                 location: self.execution_location(start, &[]),
@@ -1740,14 +1809,17 @@ impl Reader {
         };
         let mut location = self.location(start);
         let declaration_line = if self.alias_source.is_none() {
-            let header = &self.source.as_bytes()[self.spans[start_name].0..location.start];
-            location.line - memchr::memchr_iter(b'\n', header).count()
+            let header = &self.source.as_bytes()[self.spans[start_name].0..location.start as usize];
+            location.line as usize - memchr::memchr_iter(b'\n', header).count()
         } else {
-            self.location(start_name).line
+            self.location(start_name).line as usize
         };
-        let physical_end = self.alias_source.as_ref().map_or(location.end, |expanded| {
-            expanded.physical_end(self.position() - 1, self)
-        });
+        let physical_end = self
+            .alias_source
+            .as_ref()
+            .map_or(location.end as usize, |expanded| {
+                expanded.physical_end(self.position() - 1, self)
+            });
         let mut rendered = None;
         for &(start, end) in &self.here_extents[first_here..] {
             if start >= physical_end
@@ -1764,47 +1836,67 @@ impl Reader {
         // Persistent function locations need only their body, even when a
         // sibling statement or a leading comment made the parse unit large.
         let owner = if self.alias_source.is_none() {
-            Some((&location.source, location.start, location.end))
+            Some((
+                location.full_source().clone(),
+                location.start as usize,
+                location.end as usize,
+            ))
         } else {
-            physical_start.map(|start| (&self.source, start, physical_end))
+            physical_start.map(|start| (self.source.clone(), start, physical_end))
         };
         if let Some((original, start, end)) = owner
             && original.len() >= 16 * 1024
             && end.saturating_sub(start) <= original.len() / 4
             && let Some(text) = original.get(start..end)
         {
-            let original = original.clone();
             let compact: Rc<str> = text.into();
+            let compact_unit = Rc::new(SourceUnit {
+                text: compact.clone(),
+                subscript_aliases: Default::default(),
+            });
             let relocate = |loc: &mut Location| {
-                if (Rc::ptr_eq(&loc.source, &original)
+                let loc_start = loc.start as usize;
+                let loc_end = loc.end as usize;
+                if (Rc::ptr_eq(loc.full_source(), &original)
                     || original_prefix
                         .as_ref()
-                        .is_some_and(|p| Rc::ptr_eq(&loc.source, p)))
-                    && loc.start >= start
-                    && loc.end <= start + compact.len()
+                        .is_some_and(|p| Rc::ptr_eq(loc.full_source(), p)))
+                    && loc_start >= start
+                    && loc_end <= start + compact.len()
                 {
-                    loc.source = compact.clone();
-                    loc.start -= start;
-                    loc.end -= start;
+                    if loc.subscript_aliases().0.is_none() {
+                        loc.unit = compact_unit.clone();
+                    } else {
+                        loc.unit = Rc::new(SourceUnit {
+                            text: compact.clone(),
+                            subscript_aliases: loc.subscript_aliases().clone(),
+                        });
+                    }
+                    loc.start = (loc_start - start) as u32;
+                    loc.end = (loc_end - start) as u32;
                 }
             };
             relocate(&mut location);
             ast::visit_locations(&mut body, &relocate);
         }
         if let Some(text) = rendered {
+            let trimmed = text.trim_end_matches('\n').len();
             location.start = 0;
-            location.end = text.trim_end_matches('\n').len();
-            location.source = text.into();
+            location.end = trimmed as u32;
+            location.unit = Rc::new(SourceUnit {
+                text: text.into(),
+                subscript_aliases: location.subscript_aliases().clone(),
+            });
         }
-        Ok(Command::Function {
+        Ok(Command::Function(Box::new((
             name,
-            definition: Rc::new(FunctionDefinition {
+            Rc::new(FunctionDefinition {
                 rendered_body: Default::default(),
                 declaration_line,
                 body: wrapper::FunctionBody::Parsed(body),
                 location,
             }),
-        })
+        ))))
     }
 
     fn redirect_spelling(&self, start: usize, word: &Word) -> Option<Rc<str>> {
@@ -1819,6 +1911,9 @@ impl Reader {
         redirects: &mut Vec<Redirect<Word>>,
     ) -> Result<(), Error> {
         let line = self.previous_line();
+        if redirects.is_empty() {
+            redirects.reserve_exact(1);
+        }
         if matches!(token, Token::Redirect(..) | Token::BothRedirect(_)) {
             self.alias_at(false, Some(&[]))?;
         }
@@ -2179,11 +2274,15 @@ mod tests {
     use super::*;
 
     impl Statement {
-        fn pipeline(self) -> Pipeline<Word> {
-            let Command::Pipeline(stages) = self.command else {
-                panic!("expected pipeline")
-            };
-            stages
+        fn pipeline(self) -> Vec<SimpleCommand<Word>> {
+            match self.command {
+                Command::Pipeline(stages) => stages.into_vec(),
+                Command::Simple(words) => vec![SimpleCommand {
+                    words: words.into_vec(),
+                    ..Default::default()
+                }],
+                _ => panic!("expected pipeline"),
+            }
         }
     }
 
@@ -2223,9 +2322,10 @@ mod tests {
             "雪".repeat(8192)
         );
         let program = session_source(&source, true, &session).unwrap();
-        let Command::Function { definition, .. } = &program[0].command else {
+        let Command::Function(pair) = &program[0].command else {
             panic!()
         };
+        let definition = &pair.1;
         assert_eq!(program[0].location.full_source().as_ref(), source);
         assert_eq!(
             definition.location.text(),
@@ -2250,21 +2350,23 @@ mod tests {
             "f() { cat <<'END' | cat\n$(pick)\nEND\n}",
         ] {
             let mut program = session_source(source, true, &session).unwrap();
-            let Command::Function { definition, .. } = program.pop().unwrap().command else {
+            let Command::Function(pair) = program.pop().unwrap().command else {
                 panic!()
             };
+            let definition = pair.1;
             assert_eq!(Rc::strong_count(table), 1, "{source}");
             drop(definition);
         }
 
         let program = session_source("f() { a[$(pick)]=x; }", true, &session).unwrap();
-        let Command::Function { definition, .. } = &program[0].command else {
+        let Command::Function(pair) = &program[0].command else {
             panic!()
         };
+        let definition = &pair.1;
         assert!(Rc::ptr_eq(
             definition.body.statements()[0]
                 .location
-                .subscript_aliases
+                .subscript_aliases()
                 .0
                 .as_ref()
                 .unwrap(),
@@ -2276,9 +2378,10 @@ mod tests {
     fn displaying_a_literal_function_preserves_its_lazy_body() {
         let mut session = crate::Session::default();
         let mut program = parse("f() { :  first last; }").unwrap();
-        let Command::Function { name, definition } = program.pop().unwrap().command else {
+        let Command::Function(pair) = program.pop().unwrap().command else {
             panic!()
         };
+        let (name, definition) = *pair;
         session.define_function(name, definition.clone());
         let mut out = Vec::new();
         session.print_function(&mut out, "f", true).unwrap();
@@ -2289,7 +2392,12 @@ mod tests {
         assert!(parsed.get().is_none());
         assert!(definition.rendered_body.get().is_none());
         assert_eq!(
-            literals(definition.body.statements()[0].single_stage().unwrap()),
+            definition.body.statements()[0]
+                .plain_words()
+                .unwrap()
+                .iter()
+                .map(|w| w.as_literal().unwrap())
+                .collect::<Vec<_>>(),
             [":", "first", "last"]
         );
     }
@@ -2510,9 +2618,10 @@ mod tests {
     fn compounds_nest_and_preserve_commands_that_look_like_keywords() {
         let source = "f() { for x in a 'do'; do if false; then echo else; elif true; then echo \"$x\"; else :; fi; done; }; function g { while true; do :; done; }";
         let program = parse(source).unwrap();
-        let Command::Function { name, definition } = &program[0].command else {
+        let Command::Function(pair) = &program[0].command else {
             panic!()
         };
+        let (name, definition) = pair.as_ref();
         assert_eq!(name, "f");
         let Command::For(clause) = &definition.body.statements()[0].command else {
             panic!()
@@ -2520,21 +2629,18 @@ mod tests {
         let Some(words) = &clause.words else { panic!() };
         let body = &clause.body;
         assert_eq!(words[1].as_literal(), Some("do"));
-        let Command::If {
-            branches,
-            otherwise,
-        } = &body[0].command
-        else {
+        let Command::If(clause) = &body[0].command else {
             panic!()
         };
-        assert_eq!((branches.len(), otherwise.len()), (2, 1));
-        let Command::Function { name, definition } = &program[1].command else {
+        assert_eq!((clause.branches.len(), clause.otherwise.len()), (2, 1));
+        let Command::Function(pair) = &program[1].command else {
             panic!()
         };
+        let (name, definition) = pair.as_ref();
         assert_eq!(name, "g");
         assert!(matches!(
-            definition.body.statements()[0].command,
-            Command::While { until: false, .. }
+            &definition.body.statements()[0].command,
+            Command::While(c) if !c.until
         ));
         for incomplete in ["if true; then echo ok\n", "for i in a; do\n", "fn() {\n"] {
             assert!(matches!(parse(incomplete), Err(Error::Incomplete(_))));
@@ -2596,15 +2702,11 @@ mod tests {
     #[test]
     fn process_substitutions_are_words_and_preserve_adjacent_text() {
         use crate::word::Part;
-        let Command::Pipeline(mut pipeline) =
-            parse(r#"emit pre<(printf data)post ">(literal)" > >(read x)"#)
-                .unwrap()
-                .remove(0)
-                .command
-        else {
-            panic!()
-        };
-        let cmd = pipeline.remove(0);
+        let cmd = parse(r#"emit pre<(printf data)post ">(literal)" > >(read x)"#)
+            .unwrap()
+            .remove(0)
+            .pipeline()
+            .remove(0);
         let Word::Expanded(parts) = &cmd.words[1] else {
             panic!()
         };

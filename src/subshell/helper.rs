@@ -28,7 +28,7 @@ fn scalar(word: &Word, known_local: &impl Fn(&str) -> bool, quoted: bool) -> boo
 
 fn builtin<'a>(body: &'a [Statement], session: &Session) -> Option<(&'a str, &'a [Word])> {
     let cmd = super::sole_plain_command(body)?;
-    let (name, args) = cmd.words.split_first()?;
+    let (name, args) = cmd.words().split_first()?;
     let name = name.as_literal()?;
     (!session.disabled_builtins.contains(name) && !session.functions.contains_key(name))
         .then_some((name, args))
@@ -104,12 +104,9 @@ fn output_arm<'a>(statement: &'a Statement, env: &mut Expansion<'_>) -> Option<&
             }
             Some(&[])
         }
-        Command::If {
-            branches,
-            otherwise,
-        } => {
-            for (condition, body) in branches {
-                if let [test] = condition.as_slice()
+        Command::If(clause) => {
+            for (condition, body) in clause.branches.iter() {
+                if let [test] = condition.as_ref()
                     && let Command::Test(expr) = &test.command
                 {
                     if test.negated || test.condition != Condition::Always || !positional_test(expr)
@@ -164,9 +161,9 @@ fn output_arm<'a>(statement: &'a Statement, env: &mut Expansion<'_>) -> Option<&
                     return Some(body);
                 }
             }
-            Some(otherwise)
+            Some(&clause.otherwise)
         }
-        Command::Pipeline(_) => Some(std::slice::from_ref(statement)),
+        Command::Pipeline(_) | Command::Simple(_) => Some(std::slice::from_ref(statement)),
         _ => None,
     }
 }
