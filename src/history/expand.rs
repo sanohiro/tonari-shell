@@ -13,27 +13,32 @@ pub(crate) struct Memory {
     substitution: Option<(String, String)>,
     search: String,
     matched_word: Option<String>,
-    words: Option<std::rc::Rc<CachedWords>>,
 }
 
-impl Memory {
-    pub(super) fn clear_words(&mut self) {
-        self.words = None;
+#[derive(Default, Clone)]
+pub(super) struct WordCache(std::cell::RefCell<Option<std::rc::Rc<CachedWords>>>);
+
+impl WordCache {
+    pub(super) fn clear(&mut self) {
+        *self.0.get_mut() = None;
     }
 
-    fn words(&mut self, line: &str, extglob: bool) -> &[(usize, usize)] {
+    fn words(&self, line: &str, extglob: bool) -> std::cell::Ref<'_, [(usize, usize)]> {
         if self
-            .words
+            .0
+            .borrow()
             .as_ref()
             .is_none_or(|saved| saved.extglob != extglob || saved.line != line)
         {
-            self.words = Some(std::rc::Rc::new(CachedWords {
+            *self.0.borrow_mut() = Some(std::rc::Rc::new(CachedWords {
                 line: line.to_owned(),
                 extglob,
                 spans: crate::parser::history_designator_spans(line, extglob),
             }));
         }
-        &self.words.as_ref().unwrap().spans
+        std::cell::Ref::map(self.0.borrow(), |saved| {
+            saved.as_ref().unwrap().spans.as_slice()
+        })
     }
 }
 
@@ -214,6 +219,7 @@ fn expand_event(
     value: &str,
     rest: &mut &str,
     memory: &mut Option<Box<Memory>>,
+    words: &WordCache,
     extglob: bool,
     print: &mut bool,
 ) -> io::Result<String> {
@@ -245,13 +251,7 @@ fn expand_event(
                 .and_then(|m| m.matched_word.clone())
                 .unwrap_or_default()
         } else {
-            select(
-                value,
-                spec,
-                memory
-                    .get_or_insert_with(Default::default)
-                    .words(value, extglob),
-            )?
+            select(value, spec, &words.words(value, extglob))?
         }
     } else {
         value.to_owned()
@@ -367,6 +367,8 @@ fn expand_markers<'a>(
     }
     session.load_initial_history();
     let history = session.history.as_deref();
+    let transient_words = WordCache::default();
+    let saved_words = history.map_or(&transient_words, |h| &h.lines.words);
     let mut out = String::with_capacity(line.len());
     let mut input = line;
     let mut print = false;
@@ -471,6 +473,7 @@ fn expand_markers<'a>(
         let hist = history.map_or(&[][..], |h| &h.lines[..]);
         let prev = || hist.last().map(String::as_str);
         let event_start = input;
+        let mut words = saved_words;
         let value = if input.starts_with(['^', '$', '*', '%']) {
             prev()
         } else if input.starts_with(event) {
@@ -478,6 +481,7 @@ fn expand_markers<'a>(
             prev()
         } else if let Some(tail) = input.strip_prefix('#') {
             input = tail;
+            words = &transient_words;
             Some(out.as_str())
         } else if input.starts_with(':') {
             prev()
@@ -504,9 +508,9 @@ fn expand_markers<'a>(
                 .find_map(|s| s.rfind(needle).map(|at| (s.as_str(), at)));
             if let Some((entry, at)) = result {
                 if !search.is_empty() && search != memory.search {
-                    search.clone_into(&mut memory.search);
+                    crate::session::copy_text(&mut memory.search, search);
                 }
-                memory.matched_word = memory
+                memory.matched_word = words
                     .words(entry, session.shopt.glob.extglob)
                     .iter()
                     .copied()
@@ -580,6 +584,7 @@ fn expand_markers<'a>(
             })?,
             &mut input,
             &mut session.history_expansion,
+            words,
             session.shopt.glob.extglob,
             &mut print,
         )?;

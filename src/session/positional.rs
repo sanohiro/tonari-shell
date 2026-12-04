@@ -16,6 +16,17 @@ impl Default for Positional {
     }
 }
 
+// IntoIter frees each consumed String but holds its original slot array. Move
+// the surviving tail only when a large argument list crosses a power of two.
+fn shift(args: &mut IntoIter<String>, count: usize) {
+    let before = args.len();
+    args.nth(count - 1);
+    if before > 2048 && args.len().next_power_of_two() < before {
+        let remaining: Vec<_> = std::mem::take(args).collect();
+        *args = remaining.into_boxed_slice().into_vec().into_iter();
+    }
+}
+
 impl Positional {
     pub(crate) fn as_slice(&self) -> &[String] {
         match self {
@@ -48,7 +59,7 @@ impl Positional {
         }
         match self {
             Self::Owned(args) => {
-                args.nth(count - 1);
+                shift(args, count);
             }
             Self::Shared(_, offset) => {
                 *offset += count;
@@ -62,7 +73,7 @@ impl Positional {
             && *offset != 0
             && let Some(args) = Rc::get_mut(args)
         {
-            args.nth(*offset - 1);
+            shift(args, *offset);
             *offset = 0;
         }
     }

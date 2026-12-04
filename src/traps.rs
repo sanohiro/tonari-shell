@@ -608,6 +608,7 @@ impl Actions {
 #[derive(Default, Clone)]
 pub struct Traps {
     entries: Actions,
+    pub(crate) parsed_action: Option<(i32, std::rc::Rc<crate::input::TrapLines>)>,
     inherited_listing: Option<std::rc::Rc<Actions>>,
     notification_watch: Option<bool>,
     notification_generation: usize,
@@ -923,6 +924,12 @@ impl Traps {
         self.running & signal_bit(libc::SIGCHLD) != 0
     }
 
+    pub(crate) fn owns_action(&self, sig: i32, source: &std::rc::Rc<str>) -> bool {
+        self.entries
+            .get(sig)
+            .is_some_and(|entry| std::rc::Rc::ptr_eq(&entry.command, source))
+    }
+
     pub fn catches(&self, signal: i32) -> bool {
         self.entries
             .get(signal)
@@ -1056,6 +1063,13 @@ impl Traps {
             // Explicit reinstallation opts subsequent child events into the next batch.
             CHILD_TRAP.store(u8::from(watch), Relaxed);
         }
+        if self
+            .parsed_action
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == sig)
+        {
+            self.parsed_action = None;
+        }
         if command == "-" {
             self.entries.remove(sig);
         } else {
@@ -1145,6 +1159,7 @@ impl Traps {
         }
         self.queried_dispositions.set(0);
         self.handling_exit = false;
+        self.parsed_action = None;
         self.notification_watch = None;
         self.current_action = None;
         // A still-running inherited handler must not re-enter itself.
@@ -1484,7 +1499,7 @@ fn action_text(session: &mut Session, sig: i32, status: u8) -> Flow {
     let command = session.traps.entries.get(sig).unwrap().command.clone();
     let previous = session.pipe_status.clone();
     let flow = with_trapsig(session, sig, status, |session| {
-        crate::input::trap_text(session, &command, status)
+        crate::input::trap_text(session, sig, &command, status)
     });
     session.pipe_status = previous;
     flow
@@ -1539,7 +1554,7 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
             for _ in 0..count {
                 let Flow::Continue(last) = flow else { break };
                 flow = with_trapsig(session, sig, last, |session| {
-                    crate::input::trap_text(session, &command, last)
+                    crate::input::trap_text(session, sig, &command, last)
                 });
             }
             session.signal_line = previous_line;

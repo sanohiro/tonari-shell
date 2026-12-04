@@ -200,12 +200,14 @@ impl Environment {
         } else {
             &session.external_command_env
         };
-        // Prefix values exist only for this launch. A very large one should
-        // not survive in the shell merely because no later prefix was used.
-        if cacheable
-            || !assignments
-                .iter()
-                .any(|(_, value)| value.len() > 256 * 1024)
+        // Bound the snapshot as a whole. Several ordinary exported strings or
+        // command prefixes can together exceed a single oversized value.
+        if env
+            .changes
+            .iter()
+            .map(|entry| entry.text.len())
+            .sum::<usize>()
+            <= 256 * 1024
         {
             *cache.borrow_mut() = Some(env.clone());
         }

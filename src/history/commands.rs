@@ -84,9 +84,6 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
         }
     }
     if clear {
-        if let Some(memory) = &mut session.history_expansion {
-            memory.clear_words();
-        }
         let h = session.history_mut();
         let revision = h.lines.revision.wrapping_add(1);
         *h = Entries {

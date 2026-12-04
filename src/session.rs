@@ -136,6 +136,7 @@ enum BindingOrigin {
 #[derive(Clone, Copy)]
 enum BindingSetting {
     GlobIgnore,
+    ExecIgnore,
     IgnoreEof,
     Posix,
     Compatibility,
@@ -150,6 +151,7 @@ struct ReferencedGlobIgnore {
 impl BindingSetting {
     fn named(name: &str) -> Option<Self> {
         match name {
+            "EXECIGNORE" => Some(Self::ExecIgnore),
             "GLOBIGNORE" => Some(Self::GlobIgnore),
             "IGNOREEOF" | "ignoreeof" => Some(Self::IgnoreEof),
             "POSIXLY_CORRECT" => Some(Self::Posix),
@@ -160,6 +162,10 @@ impl BindingSetting {
     }
 
     fn refresh(self, session: &mut Session, name: &str) {
+        if let Self::ExecIgnore = self {
+            crate::execute::IgnoredExecutables::clear();
+            return;
+        }
         if let Self::GlobIgnore = self
             && let Some(var) = session.variables.get(name)
             && !var.nameref
@@ -199,6 +205,7 @@ impl BindingSetting {
                 session.shopt.glob.set_ignore(value);
                 session.referenced_globignore = None;
             }
+            Self::ExecIgnore => crate::execute::IgnoredExecutables::clear(),
             Self::IgnoreEof => session.set_eof_variable(value),
             Self::Posix => session.apply_posix_mode(value.is_some()),
             Self::Compatibility => session.apply_compat(value.unwrap_or("")),
@@ -308,7 +315,7 @@ impl Variable {
             } else {
                 rhs
             };
-            itoa::Buffer::new().format(result).clone_into(current);
+            copy_text(current, itoa::Buffer::new().format(result));
         } else {
             match value {
                 Cow::Borrowed(s) => copy_text(current, s),
@@ -1980,7 +1987,7 @@ impl Session {
             return Some(Err(crate::session::READONLY));
         }
         let text = var.scalar_mut().as_mut()?;
-        itoa::Buffer::new().format(value).clone_into(text);
+        copy_text(text, itoa::Buffer::new().format(value));
         var.mark_assigned();
         var.exported |= self.allexport;
         Some(Ok(()))

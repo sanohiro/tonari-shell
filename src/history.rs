@@ -536,6 +536,7 @@ struct RecordState {
 #[derive(Clone, Default)]
 struct LocalLines {
     rows: HistoryWindow<String>,
+    words: expand::WordCache,
     revision: u64,
     last_nonappend: u64,
     hint: std::cell::RefCell<PrefixHint>,
@@ -565,6 +566,7 @@ impl std::ops::DerefMut for LocalLines {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.changed();
         self.last_nonappend = self.revision;
+        self.words.clear();
         &mut self.rows
     }
 }
@@ -996,26 +998,27 @@ impl Entries {
         self.memory_only += usize::from(memory_only);
         self.lines.push(line);
     }
-    fn forget_line(&mut self, i: usize) {
+    fn forget_lines(&mut self, start: usize, end: usize) {
         use std::hash::BuildHasher;
         if let Some(counts) = &mut self.erase_counts {
-            let key = counts.hasher().hash_one(&self.lines[i]);
-            if let std::collections::hash_map::Entry::Occupied(mut entry) = counts.entry(key) {
-                *entry.get_mut() -= 1;
-                if *entry.get() == 0 {
-                    entry.remove();
+            for line in &self.lines[start..end] {
+                let key = counts.hasher().hash_one(line);
+                if let std::collections::hash_map::Entry::Occupied(mut entry) = counts.entry(key) {
+                    *entry.get_mut() -= 1;
+                    if *entry.get() == 0 {
+                        entry.remove();
+                    }
                 }
+            }
+            if counts.capacity() >= 512 && counts.len() < counts.capacity() / 4 {
+                counts.shrink_to_fit();
             }
         }
     }
     fn trim_to(&mut self, limit: usize) {
         if self.lines.len() > limit {
             let count = self.lines.len() - limit;
-            if self.erase_counts.is_some() {
-                for i in 0..count {
-                    self.forget_line(i);
-                }
-            }
+            self.forget_lines(0, count);
             self.lines.discard(count);
             self.timestamps.discard(count);
             self.lost_pending |= self.state[..count].iter().any(|s| s.pending);
@@ -1032,11 +1035,7 @@ impl Entries {
     }
 
     fn remove_range(&mut self, start: usize, end: usize) {
-        if self.erase_counts.is_some() {
-            for i in start..end {
-                self.forget_line(i);
-            }
-        }
+        self.forget_lines(start, end);
         self.lines.remove(start, end);
         self.timestamps.remove(start, end);
         self.memory_only -= self.state[start..end]

@@ -47,7 +47,6 @@ pub(crate) fn builtin(session: &mut Session, args: &[String], status: u8) -> Flo
 pub(crate) struct EvalCache {
     seen: Vec<Rc<str>>,
     parsed: Vec<Rc<Entry>>,
-    trap_lines: Option<Rc<TrapLines>>,
 }
 
 pub(super) struct Entry {
@@ -160,18 +159,19 @@ fn cached(session: &mut Session, source: &str, eof: bool, line: usize) -> Option
     Some(Program::Cached(entries.last().unwrap().clone()))
 }
 
-struct TrapLines {
+pub(crate) struct TrapLines {
     source: Rc<str>,
     options: parser::ReadOptions,
     lines: Vec<(usize, Vec<Statement>)>,
 }
 
 impl TrapLines {
-    fn prepare(session: &mut Session, source: &str) -> Option<Rc<Self>> {
+    fn prepare(session: &mut Session, sig: i32, source: &Rc<str>) -> Option<Rc<Self>> {
         let options = parser::ReadOptions::from(&*session);
-        if let Some(cached) = &session.eval_cache.trap_lines
+        if let Some((owner, cached)) = &session.traps.parsed_action
+            && *owner == sig
             && cached.options == options
-            && &*cached.source == source
+            && Rc::ptr_eq(&cached.source, source)
         {
             return Some(cached.clone());
         }
@@ -217,11 +217,13 @@ impl TrapLines {
             start = end;
         }
         let prepared = Rc::new(Self {
-            source: source.into(),
+            source: source.clone(),
             options,
             lines,
         });
-        session.eval_cache.trap_lines = Some(prepared.clone());
+        if session.traps.owns_action(sig, source) {
+            session.traps.parsed_action = Some((sig, prepared.clone()));
+        }
         Some(prepared)
     }
 
@@ -260,11 +262,11 @@ fn trap_cache_allowed(session: &Session) -> bool {
 
 // A previously parsed single-line trap can execute its cached program directly.
 // Changes to aliases, parser options or verbose input use the normal reader.
-pub(crate) fn trap_text(session: &mut Session, source: &str, status: u8) -> Flow {
+pub(crate) fn trap_text(session: &mut Session, sig: i32, source: &Rc<str>, status: u8) -> Flow {
     let _reader = super::enter_string_reader();
     if source.contains('\n')
         && trap_cache_allowed(session)
-        && let Some(prepared) = TrapLines::prepare(session, source)
+        && let Some(prepared) = TrapLines::prepare(session, sig, source)
     {
         return prepared.run(session, status);
     }

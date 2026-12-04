@@ -1651,13 +1651,13 @@ impl Session {
                 let Some(slot) = values.get_mut(index as usize) else {
                     return false;
                 };
-                digits.clone_into(slot);
+                super::copy_text(slot, digits);
             }
             Elements::Sparse(values) => {
                 let Some(slot) = values.get_mut(&index) else {
                     return false;
                 };
-                digits.clone_into(slot);
+                super::copy_text(slot, digits);
             }
             Elements::Associative(_) => return false,
         }

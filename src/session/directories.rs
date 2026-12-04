@@ -366,6 +366,7 @@ impl Session {
                 } else {
                     self.dir_stack.remove(len - 1 - i);
                 }
+                super::trim_vec(&mut self.dir_stack);
             } else if let Some(i) = slot {
                 if !no_cd || i != 0 {
                     let cwd = self
