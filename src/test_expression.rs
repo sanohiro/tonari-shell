@@ -9,8 +9,8 @@ pub enum Expr {
     StaticGlob(Word, &'static str, std::rc::Rc<StaticGlob>),
     StaticRegex(Word, String, Option<String>),
     Not(Box<Expr>),
-    And(Vec<Expr>),
-    Or(Vec<Expr>),
+    And(Box<[Expr]>),
+    Or(Box<[Expr]>),
 }
 
 #[derive(Debug)]
