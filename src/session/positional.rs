@@ -103,13 +103,14 @@ impl Positional {
             Self::Shared(args, _) => Rc::get_mut(args),
         };
         if let Some(args) = args {
-            if args.values.len() == values.len() {
-                for (slot, value) in args.values.as_mut_slice().iter_mut().zip(values) {
-                    super::copy_text(slot, value);
-                }
-            } else {
-                let mut storage = std::mem::take(&mut args.values).collect();
-                values.clone_into(&mut storage);
+            let overlap = args.values.len().min(values.len());
+            for (slot, value) in args.values.as_mut_slice().iter_mut().zip(values) {
+                super::copy_text(slot, value);
+            }
+            if args.values.len() != values.len() {
+                let mut storage: Vec<_> = std::mem::take(&mut args.values).collect();
+                storage.truncate(overlap);
+                storage.extend_from_slice(&values[overlap..]);
                 super::trim_vec(&mut storage);
                 *args = Arguments::new(storage.into_iter());
             }

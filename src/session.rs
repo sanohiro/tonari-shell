@@ -385,7 +385,10 @@ impl Variables {
     }
 
     fn append_visible<'a>(&'a self, prefix: &str, listing: NameList, names: &mut Vec<&'a str>) {
-        if prefix.is_empty() || self.entries.len() < 32 {
+        if prefix.is_empty() || self.entries.len() < 32 || prefix.len() > 64 * 1024 {
+            if prefix.len() > 64 * 1024 {
+                self.prefix_names.borrow_mut().take();
+            }
             names.extend(self.entries.iter().filter_map(|(key, var)| {
                 (var.visible_in(listing) && key.starts_with(prefix)).then_some(key.as_str())
             }));
@@ -409,6 +412,7 @@ impl Variables {
         let (old, keys) = cache.as_mut().unwrap();
         if old.len() < prefix.len() {
             keys.retain(|key| key.starts_with(prefix));
+            trim_vec(keys);
             prefix.clone_into(old);
         }
         for key in keys.iter() {

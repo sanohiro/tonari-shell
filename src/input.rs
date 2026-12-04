@@ -754,6 +754,11 @@ fn run(
     loop {
         if input.is_empty() {
             crate::session::trim_vec(&mut input);
+            if matches!(extent, InputExtent::Stream)
+                && let Some(command) = &mut session.current_command
+            {
+                command.compact_idle_source();
+            }
             if fragment.text.is_empty() && fragment.text.capacity() > 64 * 1024 {
                 fragment.text = String::new();
             }

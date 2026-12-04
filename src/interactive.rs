@@ -146,6 +146,9 @@ pub(super) fn interactive_loop(
     loop {
         if source.is_empty() {
             crate::session::trim_vec(&mut source);
+            if let Some(command) = &mut session.current_command {
+                command.compact_idle_source();
+            }
             incomplete = None;
             history_quote = None;
             here_doc = None;

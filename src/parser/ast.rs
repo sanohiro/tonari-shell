@@ -149,6 +149,15 @@ impl Location {
     pub fn text(&self) -> &str {
         &self.source[self.start..self.end]
     }
+
+    pub(crate) fn compact_idle_source(&mut self) {
+        let len = self.end - self.start;
+        if self.source.len() > 64 * 1024 && len < self.source.len() / 4 {
+            self.source = self.text().into();
+            self.start = 0;
+            self.end = len;
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

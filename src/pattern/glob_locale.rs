@@ -123,7 +123,9 @@ pub(super) fn resolve_names(ctype: &str, collate: &str) -> Option<std::rc::Rc<Ca
         let locale = Cached::new(ctype.into(), collate.into())
             .or_else(|| Cached::new("C".into(), "C".into()))
             .map(std::rc::Rc::new);
-        *slot = Some(Entry {
+        // Still ask libc about unusual names, but do not pin a script-sized
+        // lookup key in the thread after the shell restores its locale.
+        *slot = (ctype.len().max(collate.len()) <= 4096).then(|| Entry {
             ctype: ctype.into(),
             collate: collate.into(),
             locale: locale.clone(),
