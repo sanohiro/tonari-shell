@@ -33,15 +33,6 @@ impl<W> Default for ArrayWords<W> {
 }
 
 impl<W> ArrayWords<W> {
-    fn plain(mut words: Vec<W>) -> Self {
-        if words.len() == 1 {
-            Self::One(words.pop().unwrap())
-        } else {
-            words.shrink_to_fit();
-            Self::Plain(words)
-        }
-    }
-
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::One(_) => 1,
@@ -55,6 +46,43 @@ impl<W> ArrayWords<W> {
             Self::One(_) => true,
             Self::Plain(words) => !words.is_empty(),
             Self::Subscripted(words) => words.first().is_some_and(|(i, _)| i.is_none()),
+        }
+    }
+
+    fn push(&mut self, index: Option<Subscript<String>>, word: W) {
+        if index.is_some()
+            && let Self::Plain(words) = self
+        {
+            // Keep geometric growth when an explicit index follows ordinary words.
+            // Reserving just len + 1 can double an almost full mixed initializer.
+            let capacity = (words.len() + 1).next_power_of_two();
+            let mut entries = Vec::with_capacity(capacity);
+            entries.extend(std::mem::take(words).into_iter().map(|w| (None, w)));
+            *self = Self::Subscripted(entries);
+        }
+        match self {
+            Self::One(_) => unreachable!("one word followed by the closing parenthesis"),
+            Self::Plain(words) => words.push(word),
+            Self::Subscripted(words) => words.push((index, word)),
+        }
+    }
+
+    fn finish(&mut self) {
+        // Darwin can satisfy a shrinking realloc in the original malloc size
+        // class. Move substantially overallocated immutable lists into a new
+        // allocation while the old one is still live.
+        fn fit<T>(words: &mut Vec<T>) {
+            if words.capacity() - words.len() > words.capacity() / 4 {
+                let mut exact = Vec::with_capacity(words.len());
+                exact.append(words);
+                *words = exact;
+            }
+        }
+        match self {
+            Self::Plain(words) if words.len() == 1 => *self = Self::One(words.pop().unwrap()),
+            Self::Plain(words) => fit(words),
+            Self::Subscripted(words) => fit(words),
+            Self::One(_) => {}
         }
     }
 
@@ -145,7 +173,7 @@ pub(crate) fn quoted_initializer(source: &str) -> Result<ArrayItems<Word>, Error
         })
     {
         return Ok(ArrayItems {
-            words: ArrayWords::plain(
+            words: ArrayWords::Plain(
                 body.split_ascii_whitespace()
                     .map(|word| Word::Literal(word.into()))
                     .collect(),
@@ -186,9 +214,7 @@ fn pair_needs_source(index: Option<&str>, word: &Word) -> bool {
 impl Reader {
     pub(super) fn array_items<const COLLECT: bool>(&mut self) -> Result<ArrayItems<Word>, Error> {
         self.tokens.pop_front();
-        let mut plain = Vec::new();
-        let mut indexed = Vec::new();
-        let mut pair_sources = Vec::new();
+        let mut items = ArrayItems::default();
         let mut possible_pairs = true;
         'initializer: loop {
             match self.operand() {
@@ -210,35 +236,27 @@ impl Reader {
                         })
                         .transpose()?
                         .filter(|k| k.starts_with('[') && (k.ends_with(']') || k.ends_with("]+")));
-                    let position = plain.len() + indexed.len();
-                    if position == 0 {
+                    let single =
+                        items.words.len() == 0 && matches!(self.peek(), Some(Token::RightParen));
+                    if items.words.len() == 0 {
                         possible_pairs = index.is_none();
                     }
                     if possible_pairs && pair_needs_source(index.as_deref(), &word) {
                         let source = self.location(self.position() - 1);
-                        pair_sources.push((position, source.text().into()));
+                        items
+                            .pair_sources
+                            .push((items.words.len(), source.text().into()));
                     }
                     if !possible_pairs && let Some(name) = &index {
                         word.remove_assignment_prefix(name.len() + 1)
                             .ok_or(Error::Invalid("invalid assignment prefix"))?;
                     }
-                    if indexed.is_empty() && index.is_none() {
-                        if position == 0 && matches!(self.peek(), Some(Token::RightParen)) {
-                            self.tokens.pop_front();
-                            return Ok(ArrayItems {
-                                words: ArrayWords::One(word),
-                                declaration_options: None,
-                                pair_sources,
-                            });
-                        }
-                        plain.push(word);
-                        continue;
+                    if single && index.is_none() {
+                        items.words = ArrayWords::One(word);
+                        self.tokens.pop_front();
+                        return Ok(items);
                     }
-                    if indexed.is_empty() {
-                        indexed.reserve_exact((plain.len() + 1).next_power_of_two());
-                        indexed.extend(std::mem::take(&mut plain).into_iter().map(|w| (None, w)));
-                    }
-                    indexed.push((
+                    items.words.push(
                         index.map(|s| {
                             let append = s.ends_with('+');
                             Subscript {
@@ -247,7 +265,7 @@ impl Reader {
                             }
                         }),
                         word,
-                    ));
+                    );
                 }
                 None => {
                     return Err(Error::incomplete_message("unfinished array assignment"));
@@ -280,16 +298,7 @@ impl Reader {
                 }
             }
         }
-        let words = if indexed.is_empty() {
-            ArrayWords::plain(plain)
-        } else {
-            indexed.shrink_to_fit();
-            ArrayWords::Subscripted(indexed)
-        };
-        Ok(ArrayItems {
-            words,
-            declaration_options: None,
-            pair_sources,
-        })
+        items.words.finish();
+        Ok(items)
     }
 }
