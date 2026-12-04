@@ -350,18 +350,19 @@ struct Variables {
     entries: HashMap<String, Variable>,
     environment_names: std::cell::OnceCell<Option<Rc<[String]>>>,
     prefix_names: std::cell::RefCell<Option<(String, Vec<String>)>>,
-    long_miss: std::cell::RefCell<Option<AbsentPrefix>>,
+    long_miss: std::cell::RefCell<Option<NoLongerMatch>>,
 }
 
-// A long query is absent if every variable name is either too short or
-// differs at a recorded byte. This proof stays valid until a key changes.
+// Every name is either at most min_len bytes long or differs at a recorded
+// byte. At min_len an exact hash lookup can still match. Longer queries
+// have no matches. The proof stays valid until a key changes.
 #[derive(Default, Clone)]
-struct AbsentPrefix {
+struct NoLongerMatch {
     min_len: usize,
     bytes: Vec<(usize, u8)>,
 }
 
-impl AbsentPrefix {
+impl NoLongerMatch {
     fn covers(&self, query: &[u8]) -> bool {
         query.len() >= self.min_len && self.bytes.iter().all(|&(i, b)| query.get(i) == Some(&b))
     }
@@ -449,20 +450,26 @@ impl Variables {
         names: &mut Vec<&'a str>,
     ) {
         let query = prefix.as_bytes();
-        if self
-            .long_miss
-            .borrow()
-            .as_ref()
-            .is_some_and(|miss| miss.covers(query))
+        if let Some(miss) = self.long_miss.borrow().as_ref()
+            && miss.covers(query)
         {
+            if query.len() == miss.min_len
+                && let Some((key, variable)) = self.entries.get_key_value(prefix)
+                && variable.visible_in(listing)
+            {
+                names.push(key);
+            }
             return;
         }
-        let mut miss = Some(AbsentPrefix::default());
+        let mut miss = Some(NoLongerMatch::default());
         for (key, variable) in &self.entries {
             let bytes = key.as_bytes();
-            if bytes.len() < query.len() {
+            if bytes.len() <= query.len() {
                 if let Some(miss) = &mut miss {
-                    miss.min_len = miss.min_len.max(bytes.len() + 1);
+                    miss.min_len = miss.min_len.max(bytes.len());
+                }
+                if bytes == query && variable.visible_in(listing) {
+                    names.push(key);
                 }
             } else if bytes.starts_with(query) {
                 miss = None;
