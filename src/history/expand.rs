@@ -13,21 +13,25 @@ pub(crate) struct Memory {
     substitution: Option<(String, String)>,
     search: String,
     matched_word: Option<String>,
-    words: Option<CachedWords>,
+    words: Option<std::rc::Rc<CachedWords>>,
 }
 
 impl Memory {
+    pub(super) fn clear_words(&mut self) {
+        self.words = None;
+    }
+
     fn words(&mut self, line: &str, extglob: bool) -> &[(usize, usize)] {
         if self
             .words
             .as_ref()
             .is_none_or(|saved| saved.extglob != extglob || saved.line != line)
         {
-            self.words = Some(CachedWords {
+            self.words = Some(std::rc::Rc::new(CachedWords {
                 line: line.to_owned(),
                 extglob,
                 spans: crate::parser::history_designator_spans(line, extglob),
-            });
+            }));
         }
         &self.words.as_ref().unwrap().spans
     }

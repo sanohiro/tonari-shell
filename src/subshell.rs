@@ -302,10 +302,22 @@ pub(crate) fn capture_input(
 
 // Keep the standard short-read path for ordinary substitutions. A producer
 // that fills the first page can feed larger reads directly into spare capacity.
+#[cfg(not(target_os = "macos"))]
+fn drain_capture(read: &mut impl Read, output: &mut Vec<u8>) -> io::Result<()> {
+    read.read_to_end(output).map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
 fn drain_capture(read: &mut (impl Read + AsRawFd), output: &mut Vec<u8>) -> io::Result<()> {
     let first = read.take(8192).read_to_end(output)?;
     if first == 8192 {
         loop {
+            if (1024 * 1024..2 * 1024 * 1024).contains(&output.capacity())
+                && output.capacity() - output.len() < 64 * 1024
+            {
+                // An anonymous mapping commits only the pages read from the pipe.
+                let _ = output.try_reserve_exact(16 * 1024 * 1024 - output.len());
+            }
             output.try_reserve(64 * 1024)?;
             if crate::input::read_spare(read, output, 1024 * 1024)? == 0 {
                 break;

@@ -12,6 +12,7 @@ pub(super) struct ReverseSearch {
     journal_rows: Option<Vec<String>>,
     journal_cursor: Option<crate::history::direction::Cursor>,
     journal_start: u64,
+    refresh_journal: bool,
     outside: Option<(String, usize)>,
     forward_anchor: Option<(String, usize, String)>,
     from_prompt: bool,
@@ -220,16 +221,23 @@ impl ReverseSearch {
             .unwrap_or(lines.len())
     }
 
-    fn expand_journal(&mut self, session: &Session) {
-        let disk = self.journal_cursor.take();
+    fn expand_journal(&mut self, session: &Session, waiting: &dyn Fn() -> bool) -> Result<(), ()> {
+        let disk = self.journal_cursor.as_ref();
         let start = disk.as_ref().map_or(self.journal_start, |c| c.origin.start);
         let selected = disk.as_ref().map_or(0, |c| c.selected.start);
-        let snapshot = History::directional_rows(session, None, start, selected, &|| false);
+        let snapshot = History::directional_rows(session, None, start, selected, waiting);
+        if waiting() {
+            return Err(());
+        }
         if disk.is_some()
             && let (Some(full), Some(local)) = (&snapshot, &mut self.local)
         {
             local.start = full.preceding + usize::from(!local.forward);
             local.selected = Some(full.selected);
+            if let Some((query, skip)) = disk.and_then(|c| c.previous.as_ref()) {
+                query.clone_into(&mut local.last_query);
+                local.last_skip = *skip;
+            }
         }
         if self.journal_start != 0
             && let (Some(old), Some(full), Some(search)) =
@@ -251,7 +259,9 @@ impl ReverseSearch {
             }
         }
         self.journal_start = 0;
+        self.journal_cursor = None;
         self.journal_rows = snapshot.map(|s| s.rows);
+        Ok(())
     }
 
     fn find(
@@ -261,6 +271,10 @@ impl ReverseSearch {
         view: &mut View,
         waiting: &dyn Fn() -> bool,
     ) -> Result<Option<String>, ()> {
+        if self.refresh_journal {
+            self.expand_journal(session, waiting)?;
+            self.refresh_journal = false;
+        }
         if let Some((needle, rank, displayed)) = &self.forward_anchor {
             if waiting() {
                 return Err(());
@@ -411,7 +425,7 @@ impl ReverseSearch {
         *view = View::Unread;
         self.outside = None;
         if self.journal_rows.is_some() || self.journal_cursor.is_some() {
-            self.expand_journal(session);
+            self.refresh_journal = true;
         }
         if self.reselect.is_none()
             && let Some((needle, Some(rank))) = &self.matched
@@ -467,7 +481,7 @@ impl ReverseSearch {
             && let Ok(Some(found)) = self.find(history, session, view, &|| false)
         {
             if !self.query.is_empty() {
-                history.last_search.clone_from(&self.query);
+                crate::session::copy_text(&mut history.last_search, &self.query);
             }
             *text = found;
             *cursor = text.len();

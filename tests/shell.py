@@ -8974,6 +8974,70 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
                 os.write(fd, b"printf '<%s>\\n' $TNR_UNI\t\r")
                 self.read_until(fd, b"<>\r\n")
 
+    def test_private_history_spill_respects_shell_file_limit(self):
+        # Both real files fit. The bookkeeping file would exceed the limit.
+        source = """ulimit -f 1; sig=0; trap '((sig++))' XFSZ
+        echo a >a; echo b >b
+        for ((i=0;i<265;i++)); do
+            if ((i%2)); then f=a; else f=b; fi
+            history -s x; history -a "$f" || exit 1
+        done
+        echo "signals=$sig"
+        """
+        for shell in self.shells_for(5):
+            result = self.command(shell, source)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"signals=0\n", b""))
+            self.assertEqual([(self.cwd / f).stat().st_size for f in ("a", "b")], [266, 268])
+
+    def test_history_import_checks_owner_bytes_and_partial_peer_rows(self):
+        cases = [
+            (r"""history -s anchor; history -w log; echo peer >> log; history -s mine; history -a log
+                 touch -t 202401010000 log; history -n log""", ["anchor", "mine", "peer"]),
+            (r"""echo old >a; echo old >b; history -s loc; history -a a; history -s aux; history -a b
+                 printf 'one\ntwo\n' >a; history -n a""", ["loc", "aux", "one", "two"]),
+            (r"""printf abcdef >a; history -r a; printf 'ghi\njkl\n' >>a; history -n a; history -n a""",
+             ["abcdefghi", "jkl"]),
+        ]
+        for script, expected in cases:
+            with self.subTest(expected=expected):
+                p = self.command(TONARI, script + "; history -w result")
+                self.assertEqual((p.returncode, p.stderr), (0, b""))
+                self.assertEqual((self.cwd / "result").read_text().splitlines(), expected)
+
+    def test_directional_search_preserves_the_selected_journal_occurrence(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        pad = b"1\t1\t0\t/\t: padding\n" * 16000
+        rows = b"".join(b"1\t1\t0\t/\tv=needle" + c + b"\n" for c in (b"A", b"B", b"C", b"D", b"E"))
+        self.env["HISTSIZE"] = "40"
+        inputrc = self.cwd / "inputrc"
+        inputrc.write_text('"\\C-xf": forward-search-history\n')
+        self.env["INPUTRC"] = str(inputrc)
+        for suffix, handler, truncate in [(b"", "history -d -1", False), (pad, "history -s filler", False),
+                                          (pad, "", True)]:
+            with self.subTest(large_tail=bool(suffix), handler=handler):
+                journal.write_bytes(pad + rows + suffix)
+                (self.cwd / "setup").write_text(f"trap '{handler or ':'}; echo CHANGED' USR1\n")
+                pid, fd = self.terminal_session(editing=True, with_pid=True)
+                os.write(fd, b". ./setup; echo BE''GIN\r")
+                self.read_until(fd, b"BEGIN\r\n\x1b[?2004h")
+                for keys, hit in [(b"\x12needle", b"E"), (b"\x12\x12\x12", b"B"), (b"\x18f", b"B"),
+                                  (b"\x18f", b"C"), (b"\x18f", b"D")]:
+                    os.write(fd, keys)
+                    self.read_until(fd, b"needle': v=needle" + hit)
+                if truncate:
+                    journal.write_bytes(b"")
+                else:
+                    os.kill(pid, signal.SIGUSR1)
+                    self.read_until(fd, b"CHANGED\r\n")
+                os.write(fd, b"\x18f")
+                self.read_until(fd, b"needle': v=needleE")
+                os.write(fd, b"\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, b'printf %s "$v" >chosen\r')
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "chosen").read_bytes(), b"needleE")
+
     def test_quiet_prompt_reaps_jobs_and_preserves_wait_status(self):
         for shell in self.shells_for(5):
             commands = [b"set +m", b"(exit 23) & last=$!; /bin/sleep .08",

@@ -1078,7 +1078,7 @@ pub fn line(
                 search.update(&text, history, session, &mut view, &|| keys.input_pending())
         {
             if !search.query.is_empty() {
-                history.last_search.clone_from(&search.query);
+                crate::session::copy_text(&mut history.last_search, &search.query);
             }
             text = found;
             cursor = text.len();
@@ -1472,7 +1472,7 @@ pub fn line(
                         &mut cursor,
                     );
                     if !state.query.is_empty() {
-                        history.last_search.clone_from(&state.query);
+                        crate::session::copy_text(&mut history.last_search, &state.query);
                     }
                     search = None;
                     continue;

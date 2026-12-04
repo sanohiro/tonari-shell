@@ -9,7 +9,7 @@ pub(crate) struct Cursor {
     limit: u64,
     pub(crate) origin: Range<u64>,
     pub(crate) selected: Range<u64>,
-    previous: Option<(String, usize)>,
+    pub(crate) previous: Option<(String, usize)>,
 }
 
 impl Cursor {
@@ -39,6 +39,30 @@ impl Cursor {
         if word != selected {
             return None;
         }
+        // A short tail is cheaper to keep as decoded rows. For a long tail,
+        // take an immutable snapshot so a peer truncating the live inode
+        // cannot change the command executed by a search already on screen.
+        if limit - pos <= SEARCH_BLOCK as u64 || !crate::temp::fits_file_limit(limit) {
+            return None;
+        }
+        let stamp = window::Stamp::from(&meta);
+        let mut snapshot =
+            crate::temp::anonymous(std::path::Path::new("/tmp/tonari-search-XXXXXX")).ok()?;
+        let mut buf = vec![0; 256 * 1024];
+        let mut copied = 0;
+        while copied < limit {
+            if waiting() {
+                return None;
+            }
+            let n = (limit - copied).min(buf.len() as u64) as usize;
+            file.read_exact_at(&mut buf[..n], copied).ok()?;
+            snapshot.write_all(&buf[..n]).ok()?;
+            copied += n as u64;
+        }
+        if stamp != window::Stamp::from(&file.metadata().ok()?) {
+            return None;
+        }
+        let file = snapshot;
         let range = record_range(&file, pos, limit).ok()?;
         Some(Self {
             file: PrivateFile::new(file).ok()?,

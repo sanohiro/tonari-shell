@@ -84,6 +84,9 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
         }
     }
     if clear {
+        if let Some(memory) = &mut session.history_expansion {
+            memory.clear_words();
+        }
         let h = session.history_mut();
         let revision = h.lines.revision.wrapping_add(1);
         *h = Entries {
@@ -355,8 +358,14 @@ pub(super) fn limit_plain_file(
             seen.len = seen.len.saturating_sub(pos);
             seen.modified = (new.mtime(), new.mtime_nsec());
         }
-        history.local_writes.retain(|(id, span)| {
+        history.local_writes.retain(|(id, span, digest)| {
             if *id == identity {
+                if span.start < pos && pos < span.end {
+                    let Ok(hash) = super::writes::file_hash(&source, pos..span.end) else {
+                        return false;
+                    };
+                    *digest = hash;
+                }
                 *id = new_identity;
                 *span = span.start.saturating_sub(pos)..span.end.saturating_sub(pos);
             }
@@ -495,7 +504,7 @@ fn read_bounded_plain(
     after: &Option<std::rc::Rc<super::JournalPosition>>,
     offset: &mut u64,
 ) -> io::Result<()> {
-    read_history_blocks(reader, false, |block| {
+    read_history_blocks(reader, true, |block| {
         *offset += block.len() as u64;
         if limit == 0 {
             return;
@@ -606,14 +615,6 @@ fn read_history_file(
     };
     let meta = file.metadata()?;
     let identity = (meta.dev(), meta.ino());
-    if !private
-        && meta.is_file()
-        && let Some(history) = &mut session.history
-    {
-        std::rc::Rc::make_mut(history)
-            .local_writes
-            .check_file(&meta)?;
-    }
     if op == 'n'
         && meta.is_file()
         && session
@@ -646,32 +647,21 @@ fn read_history_file(
         0
     };
     let mut skip = skip;
-    if skip > 0 && skip < meta.len() && op == 'n' {
-        let mut boundary = [0];
-        file.read_exact_at(&mut boundary, skip - 1)?;
-        if boundary != [b'\n']
-            && session
-                .history
-                .as_ref()
-                .and_then(|h| h.imported.as_ref())
-                .is_some_and(|seen| seen.identity == identity)
-        {
-            file.seek(SeekFrom::Start(skip))?;
-            skip += BufReader::new(&file).skip_until(b'\n')? as u64;
-        }
-    }
     let mut local = Vec::new();
     if op == 'n'
         && !private
         && let Some(h) = &session.history
     {
-        for (_, span) in h
+        for (_, span, digest) in h
             .local_writes
             .entries()?
             .iter()
-            .filter(|(id, _)| *id == identity)
+            .filter(|(id, _, _)| *id == identity)
         {
-            if span.end <= meta.len() {
+            if span.end <= meta.len()
+                && span.end > skip
+                && super::writes::file_hash(&file, span.clone())? == *digest
+            {
                 if span.start <= skip {
                     skip = skip.max(span.end);
                 } else {
@@ -815,19 +805,19 @@ fn read_history_file(
     let result = if bounded_plain && !marked && reader.buffer().len() >= 2 {
         read_bounded_plain(&mut reader, h, limit, &after, &mut offset)
     } else {
-        read_history_lines(&mut reader, private, visit)
+        read_history_lines(&mut reader, private || meta.is_file(), visit)
     };
     if let Some((value, time)) = pending {
         import_entry(h, value, time, limit, private, &after);
     }
     h.trim_to(limit);
-    if result.is_err() {
+    if result.is_err() || !private && meta.is_file() && offset < meta.len() {
         h.mark_incomplete(identity);
     } else if op == 'r' {
         h.incomplete_files.retain(|id| *id != identity);
     }
     h.local_writes
-        .retain(|(id, span)| *id != identity || span.end > offset && span.end <= meta.len())?;
+        .retain(|(id, span, _)| *id != identity || span.end > offset && span.end <= meta.len())?;
     h.imported = Some(InitialJournal {
         path,
         identity,
@@ -870,10 +860,18 @@ fn write_history_file(
     if op == 'w' && h.incomplete_files.contains(&(meta.dev(), meta.ino())) {
         return Err(error("refusing to overwrite incompletely read history"));
     }
-    h.local_writes.check_file(&meta)?;
+    let previous = (meta.dev(), meta.ino());
+    let tracked = op == 'a'
+        && meta.is_file()
+        && !h.imported.as_ref().map_or(meta.len() == 0, |seen| {
+            seen.identity == previous && (meta.len() == 0 || seen.len == meta.len())
+        });
+    let adjacent = tracked.then(|| h.local_writes.adjacent(&meta)).flatten();
+    let mut hash = tracked.then(|| adjacent.unwrap_or(0));
     let first = if op == 'a' { h.written } else { 0 };
-    let write = |target: &File| -> io::Result<()> {
-        let mut output = io::BufWriter::new(target);
+    let mut write = |target: &File| -> io::Result<()> {
+        let mut writer = super::writes::Writer { file: target, hash };
+        let mut output = io::BufWriter::new(&mut writer);
         if op == 'a'
             && meta.is_file()
             && meta.len() > 0
@@ -906,13 +904,16 @@ fn write_history_file(
             }
             writeln!(output, "{}", h.lines[i])?;
         }
-        output.flush()
+        output.flush()?;
+        drop(output);
+        hash = writer.hash;
+        Ok(())
     };
     let completed = if op == 'w' && meta.is_file() {
         let target = std::fs::canonicalize(path)?;
         let new = replace_history(&target, &meta, |file| write(file))?;
         h.local_writes
-            .retain(|(id, _)| *id != (meta.dev(), meta.ino()))?;
+            .retain(|(id, _, _)| *id != (meta.dev(), meta.ino()))?;
         Some((new, 0))
     } else {
         write(&file)?;
@@ -935,7 +936,8 @@ fn write_history_file(
                 modified: (new.mtime(), new.mtime_nsec()),
             });
         } else if start < new.len() {
-            h.local_writes.record(&new, start);
+            h.local_writes
+                .record(&new, start, hash.unwrap_or(0), adjacent.is_some());
         }
     }
     for state in &mut h.state[first..] {

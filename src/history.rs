@@ -538,7 +538,7 @@ struct LocalLines {
 impl LocalLines {
     fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        self.hint.get_mut().query.clear();
+        crate::session::copy_text(&mut self.hint.get_mut().query, "");
     }
 
     fn push(&mut self, line: String) {
@@ -802,6 +802,9 @@ impl Session {
             return;
         }
         let h = self.history_mut();
+        if !policy.erase_duplicates {
+            h.erase_counts = None;
+        }
         h.append_line(text.into(), policy.erase_duplicates, true, true);
         h.timestamps
             .push(unsafe { libc::time(std::ptr::null_mut()) });
@@ -962,8 +965,9 @@ impl Entries {
                 }
             }
             *self.erase_counts.as_mut().unwrap().entry(hash).or_default() += 1;
-        } else {
-            self.erase_counts = None;
+        } else if let Some(counts) = &mut self.erase_counts {
+            let hash = counts.hasher().hash_one(&line);
+            *counts.entry(hash).or_default() += 1;
         }
         if !pending && self.written == self.lines.len() {
             self.written += 1;
@@ -1345,15 +1349,14 @@ impl History {
         if identity.is_none() {
             self.window = window::Window::default();
             self.search_buffer = Vec::new();
-            self.journal_cursor = None;
         }
-        self.shared_hint.query.clear();
+        crate::session::copy_text(&mut self.shared_hint.query, "");
         self.displayed = None;
         self.journal_cursor = None;
         self.journal = identity;
         self.pending_tail = false;
         self.tail_start = 0;
-        self.older_prefix.clear();
+        crate::session::copy_text(&mut self.older_prefix, "");
         self.older_match = None;
         self.offset = 0;
     }
@@ -1426,7 +1429,7 @@ impl History {
         mut reader: impl BufRead,
         mut input_ready: impl FnMut() -> bool,
     ) -> bool {
-        self.shared_hint.query.clear();
+        crate::session::copy_text(&mut self.shared_hint.query, "");
         let mut partial = Vec::new();
         loop {
             if input_ready() {
@@ -1511,7 +1514,7 @@ impl History {
                 });
             if !unchanged {
                 *view = View::Unread;
-                self.older_prefix.clear();
+                crate::session::copy_text(&mut self.older_prefix, "");
                 if !self.ensure(session, view, waiting) {
                     return None;
                 }
@@ -1959,7 +1962,7 @@ impl History {
                 self.older_match = Some(line);
                 // A replacement may cease to be the newest eligible row after a
                 // callback or a new prompt. Repeat validation on the next lookup.
-                self.older_prefix.clear();
+                crate::session::copy_text(&mut self.older_prefix, "");
                 selected = Some(Hint::Older);
             }
         }

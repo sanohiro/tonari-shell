@@ -244,6 +244,9 @@ impl Session {
         if name == "HISTSIZE" {
             self.history_capacity = Some(usize::MAX);
         }
+        if name == "EXECIGNORE" {
+            crate::execute::IgnoredExecutables::clear();
+        }
         if name == "OPTIND" {
             self.opt_offset = 0;
         }

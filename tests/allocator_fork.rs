@@ -1,6 +1,7 @@
-#![cfg(all(target_os = "linux", target_env = "musl"))]
+#![cfg(any(target_os = "macos", all(target_os = "linux", target_env = "musl")))]
 
-#[path = "../src/allocator.rs"]
+#[cfg_attr(target_os = "macos", path = "../src/macos_allocator.rs")]
+#[cfg_attr(target_os = "linux", path = "../src/allocator.rs")]
 mod allocator;
 
 use std::sync::Barrier;
@@ -12,7 +13,8 @@ fn aligned_buffers_keep_their_bytes_when_resized_across_heaps() {
 
     let small = Layout::from_size_align(64 * 1024, 8192).unwrap();
     let large = Layout::from_size_align(2 * 1024 * 1024, 8192).unwrap();
-    for (from, to) in [(small, large), (large, small)] {
+    let odd = Layout::from_size_align(large.size() + 16389, large.align()).unwrap();
+    for (from, to) in [(small, large), (large, odd), (odd, large), (large, small)] {
         unsafe {
             let ptr = alloc_zeroed(from);
             assert!(!ptr.is_null());

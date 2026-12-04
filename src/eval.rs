@@ -47,6 +47,9 @@ fn run_statements<'a>(
         {
             session.jobs.poll();
             session.jobs.report_changes(session.posix);
+        } else if session.interactive && session.jobs.controlling() {
+            // Keep names of unreported jobs until the next visible prompt.
+            session.jobs.poll_changes(&mut session.traps);
         } else {
             session
                 .jobs
