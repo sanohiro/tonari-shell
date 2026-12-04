@@ -183,6 +183,7 @@ fn reports_failure(command: &Command) -> bool {
         Command::Simple(_)
         | Command::LiteralAssignment(..)
         | Command::Scalar(_)
+        | Command::ArrayAssignment(..)
         | Command::Subshell(_)
         | Command::Function(_)
         | Command::Test(_)
@@ -255,6 +256,7 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
         Command::Simple(_)
         | Command::LiteralAssignment(..)
         | Command::Scalar(_)
+        | Command::ArrayAssignment(..)
         | Command::Arithmetic(_)
         | Command::Test(_)
         | Command::Function(_) => false,
@@ -276,6 +278,7 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
         Command::Simple(_)
         | Command::LiteralAssignment(..)
         | Command::Scalar(_)
+        | Command::ArrayAssignment(..)
         | Command::Subshell(_)
         | Command::Test(_)
         | Command::Arithmetic(_) => true,
@@ -300,6 +303,10 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
         }
         Cow::Borrowed(Command::Scalar(pair)) => {
             execute::run_scalar(Cow::Borrowed(pair.as_ref()), status, tail, session)
+                .unwrap_or_else(execution_error)
+        }
+        Cow::Borrowed(Command::ArrayAssignment(name_len, pair)) => {
+            execute::run_array_assignment(*name_len, Cow::Borrowed(pair.as_ref()), status, session)
                 .unwrap_or_else(execution_error)
         }
         Cow::Borrowed(Command::Simple(words)) => {
@@ -723,15 +730,32 @@ fn run_case(
         // Keep borrowing for pure matches. At the first expansion or continuing
         // arm, snapshot the subject and resume at that exact pattern.
         'borrowed: {
-            for (arm_index, (patterns, body, end)) in arms.iter().enumerate() {
-                for (pattern_index, pattern) in patterns.iter().enumerate() {
+            for (arm_index, arm) in arms.iter().enumerate() {
+                let end = arm.head.end();
+                if let Some(hit) = arm.head.fixed_match(value, session) {
+                    if !hit {
+                        continue;
+                    }
+                    if end == crate::parser::CaseEnd::Stop {
+                        return if arm.body.is_empty() {
+                            Flow::Continue(0)
+                        } else {
+                            borrowed_program(session, &arm.body, status, tail)
+                        };
+                    }
+                    remaining = &arms[arm_index..];
+                    first_pattern = 0;
+                    fall_through = true;
+                    break 'borrowed value.to_owned();
+                }
+                for (pattern_index, pattern) in arm.head.patterns().iter().enumerate() {
                     match borrowed_case(pattern, value, session) {
                         Some(false) => continue,
-                        Some(true) if *end == crate::parser::CaseEnd::Stop => {
-                            return if body.is_empty() {
+                        Some(true) if end == crate::parser::CaseEnd::Stop => {
+                            return if arm.body.is_empty() {
                                 Flow::Continue(0)
                             } else {
-                                borrowed_program(session, body, status, tail)
+                                borrowed_program(session, &arm.body, status, tail)
                             };
                         }
                         matched => {
@@ -752,39 +776,44 @@ fn run_case(
         }
     };
     let mut result = 0;
-    for (patterns, body, end) in remaining {
-        let patterns = &patterns[std::mem::take(&mut first_pattern)..];
+    for arm in remaining {
+        let end = arm.head.end();
+        let skip = std::mem::take(&mut first_pattern);
         let mut matched = fall_through;
         if !matched {
-            for pattern in patterns {
-                matched = if let Some(hit) = borrowed_case(pattern, &value, session) {
-                    hit
-                } else {
-                    let CasePattern::Dynamic(word, _) = pattern else {
-                        unreachable!()
+            if let Some(hit) = arm.head.fixed_match(&value, session) {
+                matched = hit;
+            } else {
+                for pattern in &arm.head.patterns()[skip..] {
+                    matched = if let Some(hit) = borrowed_case(pattern, &value, session) {
+                        hit
+                    } else {
+                        let CasePattern::Dynamic(word, _) = pattern else {
+                            unreachable!()
+                        };
+                        match expand_case(session, word.clone(), &mut last, true) {
+                            Ok(glob) => crate::pattern::extended::session_match(
+                                &value,
+                                &glob,
+                                session.shopt.glob.extglob,
+                                session,
+                            ),
+                            Err(f) => return f,
+                        }
                     };
-                    match expand_case(session, word.clone(), &mut last, true) {
-                        Ok(glob) => crate::pattern::extended::session_match(
-                            &value,
-                            &glob,
-                            session.shopt.glob.extglob,
-                            session,
-                        ),
-                        Err(f) => return f,
+                    if matched {
+                        break;
                     }
-                };
-                if matched {
-                    break;
                 }
             }
         }
         if matched {
-            let stop = *end == crate::parser::CaseEnd::Stop;
-            if body.is_empty() {
+            let stop = end == crate::parser::CaseEnd::Stop;
+            if arm.body.is_empty() {
                 // An empty match succeeds without changing $? for a later arm.
                 result = 0;
             } else {
-                match borrowed_program(session, body, last, tail && stop) {
+                match borrowed_program(session, &arm.body, last, tail && stop) {
                     Flow::Continue(code) => {
                         result = code;
                         last = code;
@@ -795,7 +824,7 @@ fn run_case(
             if stop {
                 break;
             }
-            fall_through = *end == crate::parser::CaseEnd::FallThrough;
+            fall_through = end == crate::parser::CaseEnd::FallThrough;
         }
     }
     Flow::Continue(result)
@@ -809,6 +838,10 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
         }
         Command::Scalar(pair) => execute::run_scalar(Cow::Owned(*pair), status, tail, session)
             .unwrap_or_else(execution_error),
+        Command::ArrayAssignment(name_len, pair) => {
+            execute::run_array_assignment(name_len, Cow::Owned(*pair), status, session)
+                .unwrap_or_else(execution_error)
+        }
         Command::Simple(words) => execute::run_single(
             Cow::Owned(crate::parser::SimpleCommand {
                 words: words.into_vec(),
@@ -870,7 +903,10 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
             let mut body = body.into_vec();
             if body.len() == 1
                 && !body[0].negated
-                && matches!(body[0].command, Command::Pipeline(_) | Command::Simple(_))
+                && matches!(
+                    body[0].command,
+                    Command::Pipeline(_) | Command::Simple(_) | Command::ArrayAssignment(..)
+                )
             {
                 let stages = match body.pop().unwrap().command {
                     Command::Pipeline(stages) => stages,
@@ -878,6 +914,13 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
                         words: words.into_vec(),
                         ..Default::default()
                     }]),
+                    Command::ArrayAssignment(name_len, init) => {
+                        let name = init.1.text()[..name_len].to_owned();
+                        Box::new([crate::parser::SimpleCommand {
+                            assignments: vec![(name, crate::parser::Assignment::Array(None, init))],
+                            ..Default::default()
+                        }])
+                    }
                     _ => unreachable!(),
                 };
                 execute::run_pipeline(stages, status, false, session, true).unwrap_or_else(|e| {
@@ -905,6 +948,7 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
                         }
                         Command::Simple(_)
                         | Command::Scalar(_)
+                        | Command::ArrayAssignment(..)
                         | Command::LiteralAssignment(..) => true,
                         _ => false,
                     };

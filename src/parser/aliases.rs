@@ -79,25 +79,94 @@ pub(super) use template::{Probe, probe_command, remember_command};
 
 type ParsedReplacement = (AliasRead, std::rc::Rc<[super::Statement]>);
 type WeakTable = std::rc::Weak<crate::alias::Table>;
-#[derive(Debug)]
 struct LiveSource {
-    line: usize,
+    line: u32,
+    options_bits: u8,
     shared_line: bool,
-    read: ReadSource,
-    replacement: RefCell<Option<Box<ParsedReplacement>>>,
+    has_original: bool,
+    extra: std::cell::OnceCell<Box<LiveExtra>>,
 }
 
-#[derive(Debug)]
-enum ReadSource {
-    Parsed(super::ReadOptions),
-    Original(Box<OriginalRead>),
+#[cfg(all(test, target_pointer_width = "64"))]
+const _: () = assert!(std::mem::size_of::<LiveSource>() == 16);
+
+impl std::fmt::Debug for LiveSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveSource")
+            .field("line", &self.line)
+            .field("options_bits", &self.options_bits)
+            .field("shared_line", &self.shared_line)
+            .field("has_original", &self.has_original)
+            .finish()
+    }
+}
+
+#[derive(Debug, Default)]
+struct LiveExtra {
+    original: Option<OriginalRead>,
+    replacement: RefCell<Option<ParsedReplacement>>,
 }
 
 #[derive(Debug)]
 struct OriginalRead {
     source: std::rc::Rc<str>,
+    line: usize,
     context: Option<AliasRead>,
     prompt: Box<[super::PromptEscape]>,
+}
+
+impl LiveSource {
+    fn parsed(
+        line: usize,
+        shared_line: bool,
+        options: super::ReadOptions,
+        fallback_source: impl FnOnce() -> std::rc::Rc<str>,
+    ) -> Self {
+        if let Ok(line32) = u32::try_from(line) {
+            Self {
+                line: line32,
+                options_bits: options.to_bits(),
+                shared_line,
+                has_original: false,
+                extra: Default::default(),
+            }
+        } else {
+            Self::original(
+                shared_line,
+                OriginalRead {
+                    source: fallback_source(),
+                    line,
+                    context: Some(AliasRead {
+                        table: None,
+                        options,
+                    }),
+                    prompt: Default::default(),
+                },
+            )
+        }
+    }
+
+    fn original(shared_line: bool, read: OriginalRead) -> Self {
+        Self {
+            line: 0, // OriginalRead owns the full physical line.
+            options_bits: 0,
+            shared_line,
+            has_original: true,
+            extra: std::cell::OnceCell::from(Box::new(LiveExtra {
+                original: Some(read),
+                replacement: Default::default(),
+            })),
+        }
+    }
+
+    fn original_read(&self) -> Option<&OriginalRead> {
+        self.extra.get()?.original.as_ref()
+    }
+
+    fn physical_line(&self) -> usize {
+        self.original_read()
+            .map_or(self.line as usize, |read| read.line)
+    }
 }
 
 #[derive(Debug)]
@@ -253,21 +322,22 @@ impl SubstitutionBody {
                 .first()
                 .map(|s| s.location.full_source())
                 .filter(|s| s.as_ref() == source);
-            let read = if table.is_none() && text.is_some() {
-                ReadSource::Parsed(options)
+            let live = if table.is_none()
+                && let Some(text) = text
+            {
+                LiveSource::parsed(line, false, options, || text.clone())
             } else {
-                ReadSource::Original(Box::new(OriginalRead {
-                    source: text.cloned().unwrap_or_else(|| source.into()),
-                    context: Some(AliasRead { table, options }),
-                    prompt: Default::default(),
-                }))
+                LiveSource::original(
+                    false,
+                    OriginalRead {
+                        source: text.cloned().unwrap_or_else(|| source.into()),
+                        line,
+                        context: Some(AliasRead { table, options }),
+                        prompt: Default::default(),
+                    },
+                )
             };
-            std::rc::Rc::new(LiveSource {
-                read,
-                line,
-                shared_line: false,
-                replacement: Default::default(),
-            })
+            std::rc::Rc::new(live)
         });
         Self {
             parsed: parsed.into(),
@@ -280,54 +350,49 @@ impl SubstitutionBody {
     pub(super) fn backquote(source: &str, line: usize, prompt: Vec<super::PromptEscape>) -> Self {
         Self {
             parsed: Default::default(),
-            live: Some(std::rc::Rc::new(LiveSource {
-                shared_line: false,
-                line,
-                read: ReadSource::Original(Box::new(OriginalRead {
+            live: Some(std::rc::Rc::new(LiveSource::original(
+                false,
+                OriginalRead {
                     source: source.into(),
+                    line,
                     context: None,
                     prompt: prompt.into_boxed_slice(),
-                })),
-                replacement: Default::default(),
-            })),
+                },
+            ))),
         }
     }
 
     pub(crate) fn prompt_scope(&self) -> Option<super::PromptScope> {
-        let ReadSource::Original(read) = &self.live.as_ref()?.read else {
-            return None;
-        };
+        let read = self.live.as_ref()?.original_read()?;
         (!read.prompt.is_empty())
             .then(|| super::PromptScope::enter(&read.source, read.prompt.to_vec()))
     }
 
     pub(crate) fn backquote_script(&self, session: &crate::Session) -> Option<(&str, usize)> {
-        let live = self.live.as_ref()?;
-        let ReadSource::Original(read) = &live.read else {
-            return None;
-        };
+        let read = self.live.as_ref()?.original_read()?;
         (read.context.is_none()
             && (read.source.trim_end_matches('\n').contains('\n')
                 || multiline_alias(session, &read.source)))
-        .then_some((&read.source, live.line))
+        .then_some((&*read.source, read.line))
     }
 
     pub(crate) fn current(&self, session: &crate::Session) -> bool {
-        self.live.as_ref().is_none_or(|live| match &live.read {
-            ReadSource::Parsed(options) => {
-                *options == super::ReadOptions::from(session)
+        self.live.as_ref().is_none_or(|live| {
+            if live.has_original {
+                live.original_read()
+                    .and_then(|r| r.context.as_ref())
+                    .is_some_and(|context| context.matches(session))
+            } else {
+                live.options_bits == super::ReadOptions::from(session).to_bits()
                     && !(session.reads_aliases() && session.aliases.0.is_some())
             }
-            ReadSource::Original(read) => read
-                .context
-                .as_ref()
-                .is_some_and(|context| context.matches(session)),
         })
     }
 
     pub(crate) fn capture_line(&self, program: &std::rc::Rc<[super::Statement]>) -> Option<usize> {
         let read = self.live.as_ref()?;
-        (read.shared_line && std::rc::Rc::ptr_eq(program, &self.parsed)).then_some(read.line)
+        (read.shared_line && std::rc::Rc::ptr_eq(program, &self.parsed))
+            .then(|| read.physical_line())
     }
 
     pub(crate) fn resolve(
@@ -338,17 +403,27 @@ impl SubstitutionBody {
             return Ok(self.parsed.clone());
         }
         let read = self.live.as_ref().unwrap();
-        if let Some((context, body)) = read.replacement.borrow().as_deref()
+        if let Some(extra) = read.extra.get()
+            && let Some((context, body)) = extra.replacement.borrow().as_ref()
             && context.matches(session)
         {
             return Ok(body.clone());
         }
-        let (source, backquote) = match &read.read {
-            ReadSource::Parsed(_) => (self.parsed[0].location.full_source(), false),
-            ReadSource::Original(origin) => (&origin.source, origin.context.is_none()),
+        let (source, line, backquote) = if let Some(original) = read.original_read() {
+            (
+                original.source.as_ref(),
+                original.line,
+                original.context.is_none(),
+            )
+        } else {
+            (
+                self.parsed[0].location.full_source().as_ref(),
+                read.line as usize,
+                false,
+            )
         };
         let body: std::rc::Rc<[super::Statement]> =
-            super::session_source_at(source, true, session, read.line)
+            super::session_source_at(source, true, session, line)
                 .map(Into::into)
                 .map_err(|e| crate::expansion::Error::discard(e.message()))?;
         let context = AliasRead {
@@ -361,8 +436,10 @@ impl SubstitutionBody {
         let may_warn = source.contains("<<")
             || backquote && session.reads_aliases() && session.aliases.may_occur(source);
         if !may_warn {
-            read.replacement
-                .replace(Some(Box::new((context, body.clone()))));
+            read.extra
+                .get_or_init(Default::default)
+                .replacement
+                .replace(Some((context, body.clone())));
         }
         Ok(body)
     }

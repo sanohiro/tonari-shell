@@ -57,7 +57,7 @@ impl Token {
                 assignment: None,
             }),
             Self::Reserved(s) => Self::Word(LexWord {
-                word: Word::Literal(s.to_owned()),
+                word: Word::Literal(s.into()),
                 protected: false,
                 assignment: None,
             }),
@@ -439,15 +439,15 @@ fn braced_parameter<'a>(
             } else {
                 Word::Literal(String::new())
             };
-            word.part(Part::Modify {
+            word.part(Part::Modify(Box::new(crate::word::ModifyPart {
                 name: parameter_name(name),
-                operation: Box::new(crate::word::Modification::Replace {
+                operation: crate::word::Modification::Replace {
                     pattern,
                     replacement,
                     mode,
-                }),
+                },
                 quoted,
-            });
+            })));
             return Ok(());
         }
         if let [
@@ -477,20 +477,20 @@ fn braced_parameter<'a>(
                     pattern: crate::word::Word::Literal(String::new()),
                 },
             };
-            word.part(Part::Modify {
+            word.part(Part::Modify(Box::new(crate::word::ModifyPart {
                 name: parameter_name(name),
-                operation: Box::new(operation),
+                operation,
                 quoted,
-            });
+            })));
             return Ok(());
         }
         if chars.as_str().starts_with("@P}") {
             chars.advance_bytes(3);
-            word.part(Part::Modify {
+            word.part(Part::Modify(Box::new(crate::word::ModifyPart {
                 name: parameter_name(name),
-                operation: Box::new(crate::word::Modification::Prompt),
+                operation: crate::word::Modification::Prompt,
                 quoted,
-            });
+            })));
             return Ok(());
         }
         if chars.as_str().starts_with(':') && !chars.as_str()[1..].starts_with(['-', '+', '=', '?'])
@@ -502,11 +502,11 @@ fn braced_parameter<'a>(
                 return Ok(());
             }
             let (offset, length) = super::modifier::slice(chars)?;
-            word.part(Part::Modify {
+            word.part(Part::Modify(Box::new(crate::word::ModifyPart {
                 name: parameter_name(name),
-                operation: Box::new(crate::word::Modification::Slice { offset, length }),
+                operation: crate::word::Modification::Slice { offset, length },
                 quoted,
-            });
+            })));
             return Ok(());
         }
         if let Some(op @ ('^' | ',' | '~')) = chars.peek() {
@@ -516,9 +516,9 @@ fn braced_parameter<'a>(
                 chars.next();
             }
             let pattern = parameter_word(chars, OperandMode::Plain, quoted_name)?.0;
-            word.part(Part::Modify {
+            word.part(Part::Modify(Box::new(crate::word::ModifyPart {
                 name: parameter_name(name),
-                operation: Box::new(crate::word::Modification::Case {
+                operation: crate::word::Modification::Case {
                     direction: match op {
                         '^' => crate::pattern::CaseDirection::Upper,
                         '~' => crate::pattern::CaseDirection::Toggle,
@@ -526,9 +526,9 @@ fn braced_parameter<'a>(
                     },
                     all,
                     pattern,
-                }),
+                },
                 quoted,
-            });
+            })));
             return Ok(());
         }
         if let Some(op @ ('%' | '#')) = chars.peek() {
@@ -538,26 +538,26 @@ fn braced_parameter<'a>(
                 chars.next();
             }
             let pattern = parameter_word(chars, OperandMode::Plain, quoted_name)?.0;
-            word.part(Part::Trim {
+            word.part(Part::Trim(Box::new(crate::word::TrimPart {
                 name: parameter_name(name),
-                pattern: Box::new(pattern),
+                pattern,
                 prefix: op == '#',
                 longest,
                 quoted,
-            });
+            })));
             return Ok(());
         }
         if chars.as_str().starts_with('@') {
             alternative_word(chars, quoted)?;
             let end = content.len() - chars.as_str().len();
-            word.part(Part::Modify {
+            word.part(Part::Modify(Box::new(crate::word::ModifyPart {
                 name: parameter_name(name),
-                operation: Box::new(crate::word::Modification::InvalidTransform(format!(
+                operation: crate::word::Modification::InvalidTransform(format!(
                     "${{{}",
                     &content[..end]
-                ))),
+                )),
                 quoted,
-            });
+            })));
             return Ok(());
         }
         let check_empty = chars.as_str().starts_with(':');
@@ -582,14 +582,14 @@ fn braced_parameter<'a>(
             OperandMode::Alternative { quoted, assignment },
             quoted_name,
         )?;
-        word.part(Part::Alternative {
+        word.part(Part::Alternative(Box::new(crate::word::AlternativePart {
             name: parameter_name(name),
             check_empty,
             op,
             supplied,
-            word: Box::new(alternative),
+            word: alternative,
             quoted,
-        });
+        })));
         Ok(())
     }
 }
@@ -1071,10 +1071,10 @@ fn legacy_key_parameters(word: &Word) -> bool {
         Word::Expanded(parts) => parts.iter().all(|part| match part {
             Part::Text(_) | Part::Unquoted(_) | Part::Pattern(_) => true,
             Part::Parameter { name, .. } | Part::BraceParameter(name) => is_identifier(name),
-            Part::Alternative { name, word, .. } => {
-                is_identifier(name)
+            Part::Alternative(alt) => {
+                is_identifier(&alt.name)
                     && !crate::stack_budget_exceeded()
-                    && legacy_key_parameters(word)
+                    && legacy_key_parameters(&alt.word)
             }
             _ => false,
         }),
@@ -1661,7 +1661,7 @@ fn scan_word(
         if start.as_bytes().get(end).is_none_or(plain_word_end) {
             *chars = start[end..].chars();
             return Ok(Some(Token::Word(LexWord {
-                word: Word::Literal(start[..end].to_owned()),
+                word: Word::Literal(start[..end].into()),
                 assignment: std::num::NonZeroUsize::new(plain),
                 protected: false,
             })));
@@ -1692,7 +1692,7 @@ fn scan_word(
         }
         *chars = start[plain..].chars();
         return Ok(Some(Token::Word(LexWord {
-            word: Word::Literal(literal.to_owned()),
+            word: Word::Literal(literal.into()),
             protected: false,
             assignment: None,
         })));
@@ -2053,7 +2053,7 @@ fn scan(
         {
             chars.next();
             tokens.push(Token::Word(LexWord {
-                word: Word::Literal("-".to_owned()),
+                word: Word::Literal("-".into()),
                 protected: false,
                 assignment: None,
             }));

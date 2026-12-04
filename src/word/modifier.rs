@@ -449,7 +449,7 @@ impl Modification {
                         .transpose()?,
                 };
                 let pattern = match std::mem::take(pattern) {
-                    Word::Literal(text) if text.is_empty() => text,
+                    Word::Literal(text) if text.is_empty() => String::new(),
                     word => env.pattern(word)?,
                 };
                 let _locale = crate::pattern::parameter_locale(env.session, &pattern);

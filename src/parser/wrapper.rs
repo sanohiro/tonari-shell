@@ -189,7 +189,7 @@ fn words(text: &str) -> Option<Vec<Word>> {
                 return None;
             }
             rest = tail;
-            Word::Literal(word.to_owned())
+            Word::Literal(word.into())
         };
         if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
             return None;

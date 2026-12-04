@@ -79,7 +79,7 @@ impl Reader {
         }
         if let Some(op) = unary_test_operator(self.keyword()) {
             self.tokens.pop_front();
-            return Ok(Expr::Unary(op, self.test_word()?));
+            return Ok(Expr::unary(op, self.test_word()?));
         }
         let left = self.test_word()?;
         let op = match self.peek() {

@@ -227,26 +227,31 @@ fn stage_expansion(word: &Word, session: &Session) -> bool {
                     | Part::Substitution { .. }
                     | Part::Process { .. }
                     | Part::Arithmetic { .. }
-                    | Part::Modify { .. } => return true,
+                    | Part::Modify(_) => return true,
                     Part::Parameter { name, .. } | Part::BraceParameter(name)
                         if stage_parameter(name, session) =>
                     {
                         return true;
                     }
-                    Part::Alternative { name, op, .. }
-                        if *op == crate::word::Alternative::Assign
-                            || stage_parameter(name, session) =>
+                    Part::Alternative(alt)
+                        if alt.op == crate::word::Alternative::Assign
+                            || stage_parameter(&alt.name, session) =>
                     {
                         return true;
                     }
-                    Part::Trim { name, .. } if stage_parameter(name, session) => return true,
+                    Part::Trim(t) if stage_parameter(&t.name, session) => return true,
                     Part::Nested(child) => {
                         if let Some(previous) = next.replace(child) {
                             pending.push(previous);
                         }
                     }
-                    Part::Trim { pattern, .. } | Part::Alternative { word: pattern, .. } => {
-                        if let Some(previous) = next.replace(pattern) {
+                    Part::Trim(t) => {
+                        if let Some(previous) = next.replace(&t.pattern) {
+                            pending.push(previous);
+                        }
+                    }
+                    Part::Alternative(alt) => {
+                        if let Some(previous) = next.replace(&alt.word) {
                             pending.push(previous);
                         }
                     }
@@ -1502,6 +1507,37 @@ pub(crate) fn literal_assignment(
             tail,
             session,
         )
+    })
+}
+
+pub(crate) fn run_array_assignment(
+    name_len: usize,
+    init: std::borrow::Cow<'_, (crate::parser::ArrayItems<Word>, crate::parser::Location)>,
+    last_status: u8,
+    session: &mut Session,
+) -> io::Result<Flow> {
+    session.with_substitution_path(true, |session| {
+        if let Some(flow) = crate::traps::debug(session, last_status) {
+            return Ok(flow);
+        }
+        let (items, source) = init.into_owned();
+        if session.xtrace {
+            trace_line(session, last_status, |out| out.push_str(source.text()));
+        }
+        let name = &source.text()[..name_len];
+        let key = name.strip_suffix('+').unwrap_or(name);
+        let captured = std::cell::Cell::new(None);
+        let mut exp = Expansion::with_assignments(session, last_status, &captured, &mut [], true);
+        match exp.assign_array(key, key.len() != name.len(), items) {
+            Ok(()) => {
+                session.last_argument = Some(String::new());
+                Ok(Flow::Continue(captured.get().unwrap_or(0)))
+            }
+            Err(error) => {
+                error.report("");
+                Ok(error.flow(session))
+            }
+        }
     })
 }
 

@@ -51,15 +51,15 @@ impl KeywordArgs {
     pub(crate) fn key<'a>(&'a self, index: usize, word: &'a Word) -> Option<&'a str> {
         if index < u64::BITS as usize && self.plain & (1 << index) != 0 {
             let text = match word {
-                Word::Literal(text) => text,
+                Word::Literal(text) => text.as_str(),
                 Word::Expanded(parts) | Word::Declaration(parts) => {
                     let crate::word::Part::Text(text) = parts.first()? else {
                         return None;
                     };
-                    text
+                    text.as_str()
                 }
             };
-            return Some(text.split_once('=').map_or(text.as_str(), |(name, _)| name));
+            return Some(text.split_once('=').map_or(text, |(name, _)| name));
         }
         let other = self.other.as_ref()?;
         let pos = other.binary_search_by_key(&index, |(i, _)| *i).ok()?;
@@ -306,7 +306,101 @@ pub enum CaseEnd {
     Retest,
 }
 
-pub type CaseArm = (Box<[CasePattern]>, Box<[Statement]>, CaseEnd);
+#[derive(Debug)]
+pub struct ShortCaseLiteral {
+    len: u8,
+    bytes: [u8; 21],
+}
+
+#[derive(Debug)]
+pub enum CaseArmHead {
+    Star(CaseEnd),
+    ShortLiteral(ShortCaseLiteral, CaseEnd),
+    LongLiteral(Box<str>, CaseEnd),
+    One(Box<CasePattern>, CaseEnd),
+    Many(Box<[CasePattern]>, CaseEnd),
+}
+
+impl CaseArmHead {
+    pub(crate) fn from_single(pattern: CasePattern, end: CaseEnd) -> Self {
+        match pattern {
+            CasePattern::Fixed(Matcher::Star(ref s, 0)) if s == "*" => Self::Star(end),
+            CasePattern::Fixed(Matcher::Literal(text)) => {
+                if text.len() <= 21 {
+                    let mut bytes = [0u8; 21];
+                    bytes[..text.len()].copy_from_slice(text.as_bytes());
+                    Self::ShortLiteral(
+                        ShortCaseLiteral {
+                            len: text.len() as u8,
+                            bytes,
+                        },
+                        end,
+                    )
+                } else {
+                    Self::LongLiteral(text.into_boxed_str(), end)
+                }
+            }
+            other => Self::One(Box::new(other), end),
+        }
+    }
+
+    pub(crate) fn from_many(patterns: Box<[CasePattern]>, end: CaseEnd) -> Self {
+        Self::Many(patterns, end)
+    }
+
+    pub(crate) fn end(&self) -> CaseEnd {
+        match *self {
+            Self::Star(end)
+            | Self::ShortLiteral(_, end)
+            | Self::LongLiteral(_, end)
+            | Self::One(_, end)
+            | Self::Many(_, end) => end,
+        }
+    }
+
+    pub(crate) fn literal(&self) -> Option<&str> {
+        match self {
+            Self::ShortLiteral(ShortCaseLiteral { len, bytes }, _) => {
+                // SAFETY: bytes[..*len as usize] is populated from valid UTF-8 String.
+                Some(unsafe { std::str::from_utf8_unchecked(&bytes[..*len as usize]) })
+            }
+            Self::LongLiteral(text, _) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn fixed_match(&self, value: &str, session: &crate::Session) -> Option<bool> {
+        if matches!(self, Self::Star(_)) {
+            return Some(memchr::memchr(0, value.as_bytes()).is_none());
+        }
+        let text = self.literal()?;
+        Some(if session.shopt.nocasematch {
+            Matcher::Literal(text).insensitive(value, false, session)
+        } else {
+            text == value && !value.as_bytes().contains(&0)
+        })
+    }
+
+    pub(crate) fn patterns(&self) -> &[CasePattern] {
+        match self {
+            Self::One(pat, _) => std::slice::from_ref(pat),
+            Self::Many(pats, _) => pats,
+            Self::Star(_) | Self::ShortLiteral(..) | Self::LongLiteral(..) => &[],
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct CaseArm {
+    pub head: CaseArmHead,
+    pub body: Box<[Statement]>,
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+const _: () = {
+    assert!(std::mem::size_of::<CaseArmHead>() == 24);
+    assert!(std::mem::size_of::<CaseArm>() == 40);
+};
 
 #[derive(Debug)]
 pub struct FunctionDefinition {
@@ -359,6 +453,8 @@ pub struct WhileClause {
 pub enum Command {
     Scalar(Box<(String, Word)>),
     LiteralAssignment(Box<str>, std::num::NonZeroU32),
+    // The name (including any '+') is the verified prefix of the initializer's source.
+    ArrayAssignment(usize, Box<(ArrayItems<Word>, Location)>),
     Simple(Box<[Word]>),
     Pipeline(Pipeline<Word>),
     Group(Box<[Statement]>),
@@ -418,11 +514,12 @@ pub(super) fn visit_locations(body: &mut [Statement], visit: &impl Fn(&mut Locat
             Command::Case(clause) => {
                 if let Some(clause) = Rc::get_mut(clause) {
                     visit(&mut clause.header);
-                    for (_, body, _) in &mut clause.arms {
-                        visit_locations(body, visit);
+                    for arm in &mut clause.arms {
+                        visit_locations(&mut arm.body, visit);
                     }
                 }
             }
+            Command::ArrayAssignment(_, init) => visit(&mut init.1),
             // Nested function definitions have already compacted their own locations.
             Command::Function(_)
             | Command::Simple(_)

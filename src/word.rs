@@ -28,20 +28,27 @@ pub enum Word {
 // Share the parts until expansion mutates them. Iteratively release the last
 // reference so removing a stored function also uses bounded native stack.
 #[derive(Clone, Debug)]
-pub struct WordParts(std::rc::Rc<PartList>);
+pub struct WordParts(Option<std::rc::Rc<[Part]>>);
 
-#[derive(Clone, Debug)]
-struct PartList(Vec<Part>);
+#[cfg(all(test, target_pointer_width = "64"))]
+const _: () = {
+    assert!(std::mem::size_of::<WordParts>() == 16);
+    assert!(std::mem::size_of::<Word>() == 24);
+    assert!(std::mem::size_of::<Part>() == 32);
+};
 
-impl Drop for PartList {
+impl Drop for WordParts {
     fn drop(&mut self) {
-        if !self.0.iter().any(|p| {
+        let Some(rc) = self.0.as_mut().and_then(std::rc::Rc::get_mut) else {
+            return;
+        };
+        if !rc.iter().any(|p| {
             matches!(
                 p,
                 Part::Nested(_)
-                    | Part::Alternative { .. }
-                    | Part::Trim { .. }
-                    | Part::Modify { .. }
+                    | Part::Alternative(_)
+                    | Part::Trim(_)
+                    | Part::Modify(_)
                     | Part::Substitution { .. }
                     | Part::CurrentSubstitution { .. }
                     | Part::Process { .. }
@@ -49,25 +56,26 @@ impl Drop for PartList {
         }) {
             return;
         }
+        // Drop each slice normally. A nested destructor adds its own slice
+        // to this queue so releasing a deep expression uses bounded stack.
         thread_local! {
-            static PENDING: std::cell::RefCell<Option<Vec<Vec<Part>>>> = const {
-                std::cell::RefCell::new(None)
-            };
+            static PENDING: std::cell::RefCell<Option<Vec<std::rc::Rc<[Part]>>>> =
+                const { std::cell::RefCell::new(None) };
         }
-        let mut parts = std::mem::take(&mut self.0);
-        let nested = PENDING.with_borrow_mut(|pending| match pending {
+        let slice = self.0.take().unwrap();
+        let first = PENDING.with_borrow_mut(|queue| match queue {
             Some(queue) => {
-                queue.push(std::mem::take(&mut parts));
-                true
+                queue.push(slice);
+                None
             }
             None => {
-                *pending = Some(Vec::new());
-                false
+                *queue = Some(Vec::new());
+                Some(slice)
             }
         });
-        if !nested {
+        if let Some(mut slice) = first {
             loop {
-                drop(parts);
+                drop(slice);
                 match PENDING.with_borrow_mut(|pending| {
                     let next = pending.as_mut()?.pop();
                     if next.is_none() {
@@ -75,7 +83,7 @@ impl Drop for PartList {
                     }
                     next
                 }) {
-                    Some(next) => parts = next,
+                    Some(next) => slice = next,
                     None => break,
                 }
             }
@@ -83,9 +91,30 @@ impl Drop for PartList {
     }
 }
 
+impl WordParts {
+    pub fn as_slice(&self) -> &[Part] {
+        self.0.as_deref().unwrap_or(&[])
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [Part] {
+        &mut *self
+    }
+
+    pub fn push(&mut self, part: Part) {
+        let mut parts = Vec::with_capacity(self.len() + 1);
+        parts.extend(WordParts(self.0.take()));
+        parts.push(part);
+        self.0 = Some(std::rc::Rc::from(parts));
+    }
+}
+
 impl From<Vec<Part>> for WordParts {
     fn from(parts: Vec<Part>) -> Self {
-        Self(std::rc::Rc::new(PartList(parts)))
+        if parts.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(std::rc::Rc::from(parts)))
+        }
     }
 }
 
@@ -97,37 +126,89 @@ fn parsed_parts(parts: Vec<Part>) -> WordParts {
         return parts.into();
     };
     thread_local! {
-        static PARAMETERS: std::cell::RefCell<[std::rc::Weak<PartList>; 64]> =
-            const { std::cell::RefCell::new([const { std::rc::Weak::new() }; 64]) };
+        static PARAMETERS: std::cell::RefCell<[Option<std::rc::Weak<[Part]>>; 64]> =
+            const { std::cell::RefCell::new([const { None }; 64]) };
     }
     use std::hash::BuildHasher;
     let slot =
         foldhash::fast::FixedState::default().hash_one((name.as_ref(), quoted)) as usize % 64;
-    if let Some(shared) = PARAMETERS.with_borrow(|entries| entries[slot].upgrade())
-        && matches!(&shared.0[..], [Part::Parameter { name: old, quoted: q }] if old == name && q == quoted)
+    if let Some(shared) =
+        PARAMETERS.with_borrow(|entries| entries[slot].as_ref().and_then(std::rc::Weak::upgrade))
+        && matches!(&shared[..], [Part::Parameter { name: old, quoted: q }] if old == name && q == quoted)
     {
-        return WordParts(shared);
+        return WordParts(Some(shared));
     }
     let value = WordParts::from(parts);
-    PARAMETERS.with_borrow_mut(|entries| entries[slot] = std::rc::Rc::downgrade(&value.0));
+    if let Some(rc) = value.0.as_ref() {
+        PARAMETERS.with_borrow_mut(|entries| entries[slot] = Some(std::rc::Rc::downgrade(rc)));
+    }
     value
 }
 impl std::ops::Deref for WordParts {
-    type Target = Vec<Part>;
+    type Target = [Part];
     fn deref(&self) -> &Self::Target {
-        &self.0.0
+        self.as_slice()
     }
 }
 impl std::ops::DerefMut for WordParts {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut std::rc::Rc::make_mut(&mut self.0).0
+        let Some(rc) = self.0.as_mut() else {
+            return &mut [];
+        };
+        std::rc::Rc::make_mut(rc)
     }
 }
+
+pub struct WordPartsIter {
+    parts: WordParts,
+    index: usize,
+}
+
+impl WordPartsIter {
+    fn empty() -> Self {
+        Self {
+            parts: WordParts(None),
+            index: 0,
+        }
+    }
+}
+
+impl Iterator for WordPartsIter {
+    type Item = Part;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let rc = self.parts.0.as_mut()?;
+        if self.index >= rc.len() {
+            return None;
+        }
+        let i = self.index;
+        self.index += 1;
+        if let Some(slice) = std::rc::Rc::get_mut(rc) {
+            Some(std::mem::replace(
+                &mut slice[i],
+                Part::InvalidCommandSubstitution,
+            ))
+        } else {
+            Some(rc[i].clone())
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let rem = self.parts.len() - self.index;
+        (rem, Some(rem))
+    }
+}
+
+impl ExactSizeIterator for WordPartsIter {}
+
 impl IntoIterator for WordParts {
     type Item = Part;
-    type IntoIter = std::vec::IntoIter<Part>;
+    type IntoIter = WordPartsIter;
     fn into_iter(self) -> Self::IntoIter {
-        std::mem::take(&mut std::rc::Rc::unwrap_or_clone(self.0).0).into_iter()
+        WordPartsIter {
+            parts: self,
+            index: 0,
+        }
     }
 }
 
@@ -186,6 +267,32 @@ pub enum Alternative {
 }
 
 #[derive(Clone, Debug)]
+pub struct ModifyPart {
+    pub name: std::borrow::Cow<'static, str>,
+    pub operation: Modification,
+    pub quoted: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct TrimPart {
+    pub name: std::borrow::Cow<'static, str>,
+    pub pattern: Word,
+    pub prefix: bool,
+    pub longest: bool,
+    pub quoted: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct AlternativePart {
+    pub name: std::borrow::Cow<'static, str>,
+    pub check_empty: bool,
+    pub op: Alternative,
+    pub supplied: bool,
+    pub word: Word,
+    pub quoted: bool,
+}
+
+#[derive(Clone, Debug)]
 pub enum Part {
     ArrayReferenceArgument,
     BadSubstitution(String),
@@ -212,18 +319,8 @@ pub enum Part {
         quoted: bool,
         separator: Option<char>,
     },
-    Modify {
-        name: std::borrow::Cow<'static, str>,
-        operation: Box<Modification>,
-        quoted: bool,
-    },
-    Trim {
-        name: std::borrow::Cow<'static, str>,
-        pattern: Box<Word>,
-        prefix: bool,
-        longest: bool,
-        quoted: bool,
-    },
+    Modify(Box<ModifyPart>),
+    Trim(Box<TrimPart>),
     Arithmetic {
         expression: std::rc::Rc<crate::arithmetic::Expression>,
         quoted: bool,
@@ -247,14 +344,7 @@ pub enum Part {
         body: crate::parser::SubstitutionBody,
         quoted: bool,
     },
-    Alternative {
-        name: std::borrow::Cow<'static, str>,
-        check_empty: bool,
-        op: Alternative,
-        supplied: bool,
-        word: Box<Word>,
-        quoted: bool,
-    },
+    Alternative(Box<AlternativePart>),
 }
 
 pub(crate) fn is_name_start(byte: u8) -> bool {
@@ -316,6 +406,7 @@ impl Word {
         matches!(self, Self::Expanded(parts) if matches!(parts.last(), Some(Part::ArrayReferenceArgument)))
     }
 
+    #[inline]
     pub fn as_literal(&self) -> Option<&str> {
         match self {
             Self::Literal(s) => Some(s),
@@ -361,7 +452,7 @@ impl Word {
     }
 
     pub(crate) fn quoted_parameter(&self) -> bool {
-        matches!(self, Self::Expanded(parts) if matches!(parts.as_slice(),
+        matches!(self, Self::Expanded(parts) if matches!(&parts[..],
             [Part::Parameter { quoted: true, .. }]
             | [Part::Text(_), Part::Parameter { quoted: true, .. }]))
     }
@@ -436,7 +527,7 @@ impl Word {
         let Self::Expanded(parts) = self else {
             return None;
         };
-        let parts = match parts.as_slice() {
+        let parts = match &parts[..] {
             [Part::Text(empty), rest @ ..] if empty.is_empty() => rest,
             rest => rest,
         };
@@ -577,11 +668,14 @@ impl Word {
                 Part::Parameter { quoted, .. } => Some(*quoted),
                 _ => None,
             };
-            if let Part::Parameter { name, .. }
-            | Part::Alternative { name, .. }
-            | Part::Trim { name, .. }
-            | Part::Modify { name, .. } = part
-            {
+            let name = match part {
+                Part::Parameter { name, .. } => Some(name),
+                Part::Alternative(alt) => Some(&mut alt.name),
+                Part::Trim(trim) => Some(&mut trim.name),
+                Part::Modify(modify) => Some(&mut modify.name),
+                _ => None,
+            };
+            if let Some(name) = name {
                 // A prefix assignment to a nameref's target shadows the full
                 // stored array. Read the temporary scalar as an array of one.
                 if env.has_pending_assignments()
@@ -734,22 +828,22 @@ impl Word {
             }
             let mut element_subject = None;
             let uses_subject = match &*part {
-                Part::Trim { .. } => true,
-                Part::Modify { operation, .. } => matches!(
-                    operation.as_ref(),
+                Part::Trim(_) => true,
+                Part::Modify(m) => matches!(
+                    m.operation,
                     Modification::Case { .. }
                         | Modification::Replace { .. }
                         | Modification::Slice { .. }
                 ),
                 _ => false,
             };
-            let slice = matches!(part, Part::Modify { operation, .. } if matches!(operation.as_ref(), Modification::Slice { .. }));
-            if let Part::Trim { name, quoted, .. }
-            | Part::Modify {
-                name,
-                operation: _,
-                quoted,
-            } = part
+            let slice = matches!(part, Part::Modify(m) if matches!(m.operation, Modification::Slice { .. }));
+            let subject_info = match &*part {
+                Part::Trim(t) => Some((t.name.as_ref(), t.quoted)),
+                Part::Modify(m) => Some((m.name.as_ref(), m.quoted)),
+                _ => None,
+            };
+            if let Some((name, quoted)) = subject_info
                 && (!env.session.nounset || slice)
                 && !env.session.is_nameref(name)
             {
@@ -768,7 +862,7 @@ impl Word {
                     *part = Part::Elements {
                         values: Vec::new(),
                         at,
-                        quoted: *quoted,
+                        quoted,
                     };
                     continue;
                 }
@@ -783,7 +877,7 @@ impl Word {
                         if env.session.nounset {
                             return Err(env.missing(name, "unbound variable"));
                         }
-                        *part = literal(String::new(), *quoted);
+                        *part = literal(String::new(), quoted);
                         continue;
                     };
                     element_subject = Some(text);
@@ -791,45 +885,37 @@ impl Word {
             }
             match part {
                 Part::Tilde(s) => *part = Part::Text(tilde(s, env)),
-                Part::Modify {
-                    name,
-                    operation,
-                    quoted,
-                } => {
-                    let join_at = *quoted || matches!(operation.as_ref(), Modification::Quote);
-                    *part = operation
-                        .evaluate(name, *quoted, env, element_subject)?
+                Part::Modify(m) => {
+                    let join_at = m.quoted || matches!(m.operation, Modification::Quote);
+                    *part = m
+                        .operation
+                        .evaluate(&m.name, m.quoted, env, element_subject)?
                         .with_scalar_join(env, join_at);
                 }
-                Part::Trim {
-                    name,
-                    pattern,
-                    prefix,
-                    longest,
-                    quoted,
-                } => {
-                    if pattern.fixed_parts()
-                        && let Some(text) = env.borrowed_scalar(name)
+                Part::Trim(t) => {
+                    if t.pattern.fixed_parts()
+                        && let Some(text) = env.borrowed_scalar(&t.name)
                     {
                         let extended = env.session.shopt.glob.extglob;
-                        let source = std::mem::take(pattern.as_mut()).fixed_pattern(extended);
+                        let source = std::mem::take(&mut t.pattern).fixed_pattern(extended);
                         let _locale = crate::pattern::parameter_locale(env.session, &source);
                         let compiled =
                             crate::pattern::ParameterPattern::new(&source, extended, None);
-                        let cut = crate::pattern::trim_boundary(text, &compiled, *prefix, *longest);
+                        let cut =
+                            crate::pattern::trim_boundary(text, &compiled, t.prefix, t.longest);
                         let result = match cut {
-                            Some(index) if *prefix => &text[index..],
+                            Some(index) if t.prefix => &text[index..],
                             Some(index) => &text[..index],
                             None => text,
                         };
-                        *part = literal(result.to_owned(), *quoted);
+                        *part = literal(result.to_owned(), t.quoted);
                         continue;
                     }
                     let values = match element_subject {
                         Some(text) => modifier::Values::Scalar(text),
-                        None => modifier::Values::read(name, env)?,
+                        None => modifier::Values::read(&t.name, env)?,
                     };
-                    let pattern = env.pattern(std::mem::take(pattern.as_mut()))?;
+                    let pattern = env.pattern(std::mem::take(&mut t.pattern))?;
                     let _locale = crate::pattern::parameter_locale(env.session, &pattern);
                     let compiled = crate::pattern::ParameterPattern::new(
                         &pattern,
@@ -837,8 +923,8 @@ impl Word {
                         None,
                     );
                     *part = values
-                        .map(*quoted, |v| {
-                            crate::pattern::trim(v, &compiled, *prefix, *longest)
+                        .map(t.quoted, |v| {
+                            crate::pattern::trim(v, &compiled, t.prefix, t.longest)
                         })
                         .with_scalar_join(env, true);
                 }
@@ -875,14 +961,15 @@ impl Word {
                 Part::Substitution { body, quoted } => {
                     *part = literal(env.capture_substitution(body)?, *quoted);
                 }
-                Part::Alternative {
-                    name,
-                    check_empty,
-                    op,
-                    supplied,
-                    word,
-                    quoted,
-                } => {
+                Part::Alternative(alt) => {
+                    let AlternativePart {
+                        name,
+                        check_empty,
+                        op,
+                        supplied,
+                        word,
+                        quoted,
+                    } = alt.as_mut();
                     let element = if *op == Alternative::Assign {
                         env.assignment_element(name)?
                     } else {
@@ -947,7 +1034,7 @@ impl Word {
                     if set == use_word_if_set {
                         if matches!(*op, Alternative::Assign | Alternative::Error) {
                             word.resolve(env)?;
-                            let operand = std::mem::take(word.as_mut());
+                            let operand = std::mem::take(word);
                             let value = operand
                                 .scalar(&|k| env.lookup(k), env.session.positional.as_slice());
                             if *op == Alternative::Error {
@@ -1219,11 +1306,11 @@ impl Word {
         let parts = |word: Word, output: &mut Output| match word {
             Self::Literal(s) => {
                 output.append(&s, true, ifs);
-                Vec::new().into_iter()
+                WordPartsIter::empty()
             }
             Self::Declaration(_) if matches!(output, Output::Fields(_)) => {
                 output.append(&word.scalar(lookup, positional), true, ifs);
-                Vec::new().into_iter()
+                WordPartsIter::empty()
             }
             Self::Expanded(p) | Self::Declaration(p) => p.into_iter(),
         };
@@ -1245,7 +1332,7 @@ impl Word {
             match part {
                 Part::ArrayReferenceArgument => {}
                 Part::BraceParameter(_) => unreachable!(),
-                Part::Modify { .. } => {
+                Part::Modify(_) => {
                     unreachable!("parameter modifiers resolve before field splitting")
                 }
                 Part::ModifiedElements {
@@ -1309,7 +1396,7 @@ impl Word {
                 | Part::Substitution { .. }
                 | Part::Process { .. }
                 | Part::Arithmetic { .. }
-                | Part::Trim { .. }
+                | Part::Trim(_)
                 | Part::Tilde(_) => {
                     unreachable!(
                         "command and arithmetic substitutions are resolved before field splitting"
@@ -1358,14 +1445,15 @@ impl Word {
                     });
                     output.append(&value, quoted, ifs);
                 }
-                Part::Alternative {
-                    name,
-                    check_empty,
-                    op,
-                    supplied: _,
-                    word,
-                    quoted,
-                } => {
+                Part::Alternative(alt) => {
+                    let AlternativePart {
+                        name,
+                        check_empty,
+                        op,
+                        supplied: _,
+                        word,
+                        quoted,
+                    } = *alt;
                     let value = parameter(&name, lookup, positional);
                     let set = value
                         .as_ref()
@@ -1375,7 +1463,7 @@ impl Word {
                         if cursor.len() != 0 {
                             parents.push(cursor);
                         }
-                        cursor = parts(*word, output);
+                        cursor = parts(word, output);
                     } else {
                         let original = if use_word_if_set { None } else { value };
                         output.append(original.as_deref().unwrap_or(""), quoted, ifs);

@@ -15,12 +15,7 @@ fn scalar(word: &Word, known_local: &impl Fn(&str) -> bool, quoted: bool) -> boo
         Word::Expanded(parts) | Word::Declaration(parts) => parts.iter().all(|part| match part {
             Part::Text(_) => true,
             Part::Parameter { name, quoted: q } => (!quoted || *q) && known(name),
-            Part::Trim {
-                name,
-                quoted: q,
-                pattern,
-                ..
-            } => (!quoted || *q) && known(name) && (pattern.as_literal().is_some() || matches!(pattern.as_ref(), Word::Expanded(parts) if parts.iter().all(|p| matches!(p, Part::Text(_) | Part::Unquoted(_) | Part::Pattern(_))))),
+            Part::Trim(t) => (!quoted || t.quoted) && known(&t.name) && (t.pattern.as_literal().is_some() || matches!(&t.pattern, Word::Expanded(parts) if parts.iter().all(|p| matches!(p, Part::Text(_) | Part::Unquoted(_) | Part::Pattern(_))))),
             _ => false,
         }),
     }
@@ -39,8 +34,12 @@ fn positional_test(expr: &crate::test_expression::Expr) -> bool {
     use crate::test_expression::Expr;
     let pure = |word: &Word| scalar(word, &|_| false, false);
     match expr {
-        Expr::Word(w) | Expr::Unary("-n" | "-z", w) | Expr::StaticGlob(w, _, _) => pure(w),
-        Expr::Binary(left, "=" | "==" | "!=", right) => pure(left) && right.as_literal().is_some(),
+        Expr::Word(w) => pure(w),
+        Expr::Unary(pair) if matches!(pair.0, "-n" | "-z") => pure(&pair.1),
+        Expr::StaticGlob(glob) => pure(&glob.left),
+        Expr::Binary(triple) if matches!(triple.1, "=" | "==" | "!=") => {
+            pure(&triple.0) && triple.2.as_literal().is_some()
+        }
         Expr::Not(inner) => positional_test(inner),
         Expr::And(terms) | Expr::Or(terms) => terms.iter().all(positional_test),
         _ => false,
@@ -89,16 +88,22 @@ fn output_arm<'a>(statement: &'a Statement, env: &mut Expansion<'_>) -> Option<&
     match &statement.command {
         Command::Case(case) if scalar(&case.word, &|key| env.shadows(key), false) => {
             let value = env.scalar(case.word.clone()).ok()?;
-            for (patterns, body, end) in case.arms.iter() {
-                if *end != CaseEnd::Stop {
+            for arm in case.arms.iter() {
+                if arm.head.end() != CaseEnd::Stop {
                     return None;
                 }
-                for pattern in patterns {
+                if let Some(hit) = arm.head.fixed_match(&value, env.session) {
+                    if hit {
+                        return Some(&arm.body);
+                    }
+                    continue;
+                }
+                for pattern in arm.head.patterns() {
                     let CasePattern::Fixed(matcher) = pattern else {
                         return None;
                     };
                     if matcher.matches_session(&value, env.session) {
-                        return Some(body);
+                        return Some(&arm.body);
                     }
                 }
             }
@@ -214,9 +219,9 @@ pub(super) fn capture(
                 return None;
             }
             let first = match word {
-                Word::Literal(text) => text,
+                Word::Literal(text) => text.as_str(),
                 Word::Declaration(parts) => match parts.first()? {
-                    Part::Text(text) => text,
+                    Part::Text(text) => text.as_str(),
                     _ => return None,
                 },
                 _ => return None,

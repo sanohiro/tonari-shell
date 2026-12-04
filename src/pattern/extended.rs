@@ -977,8 +977,17 @@ pub(crate) fn session_match(
     cached_match(value, source, extended, None, session)
 }
 
-#[derive(Default, Debug)]
-pub struct StaticMatcher(std::cell::RefCell<Option<std::rc::Rc<CachedPattern>>>);
+#[derive(Default)]
+pub struct StaticMatcher(std::cell::Cell<Option<std::rc::Rc<CachedPattern>>>);
+
+#[cfg(all(test, target_pointer_width = "64"))]
+const _: () = assert!(std::mem::size_of::<StaticMatcher>() == 8);
+
+impl std::fmt::Debug for StaticMatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StaticMatcher").finish()
+    }
+}
 
 #[derive(Debug, PartialEq)]
 struct MatchOptions {
@@ -1093,12 +1102,14 @@ impl StaticMatcher {
         if dynamic && source.len() > MAX_CACHED_PATTERN {
             return options.compile(source).accepts(value);
         }
-        let mut cached = self.0.borrow_mut();
+        let mut cached = self.0.take();
         if let Some(entry) = cached.as_ref()
             && (!dynamic || entry.source.as_deref() == Some(source))
             && entry.options == options
         {
-            return entry.matcher.accepts(value);
+            let yes = entry.matcher.accepts(value);
+            self.0.set(cached);
+            return yes;
         }
         let entry = if dynamic {
             with_shared_pattern(source, options, std::rc::Rc::clone)
@@ -1111,7 +1122,8 @@ impl StaticMatcher {
             })
         };
         let yes = entry.matcher.accepts(value);
-        *cached = Some(entry);
+        cached = Some(entry);
+        self.0.set(cached);
         yes
     }
 }

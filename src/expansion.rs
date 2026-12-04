@@ -763,6 +763,40 @@ impl<'a> Expansion<'a> {
         }
     }
 
+    pub(crate) fn assign_array(
+        &mut self,
+        key: &str,
+        append: bool,
+        parts: crate::parser::ArrayItems<Word>,
+    ) -> Result<(), Error> {
+        let target = self
+            .session
+            .reference_name(key)
+            .map_err(|e| Error::from(e).in_expression(key))?;
+        if self.session.readonly(&target) {
+            return Err(Error::readonly(key));
+        }
+        let associative = self.session.is_associative(key);
+        let error = if associative && append {
+            // Each completed entry is visible to the next key and value.
+            let target = target.into_owned();
+            self.session.begin_assoc_append(&target);
+            self.associative_items(parts, false, |env, key, value, concat| {
+                env.session
+                    .append_assoc_item(&target, key, value, concat)
+                    .map_err(Error::discard_line)
+            })?
+        } else {
+            let items = self.array_items(parts, associative, false)?;
+            let error = items.initializer_error();
+            self.session
+                .assign_expanded_array(key, append, items)
+                .map_err(Error::discard_line)?;
+            error
+        };
+        error.map_or(Ok(()), |message| Err(Error::discard(message)))
+    }
+
     pub fn array_items(
         &mut self,
         parts: crate::parser::ArrayItems<Word>,
@@ -813,13 +847,13 @@ impl<'a> Expansion<'a> {
 
     pub(crate) fn associative_items(
         &mut self,
-        parts: crate::parser::ArrayItems<Word>,
+        mut parts: crate::parser::ArrayItems<Word>,
         declaration_operand: bool,
         mut put: impl FnMut(&mut Self, String, String, bool) -> Result<(), Error>,
     ) -> Result<Option<&'static str>, Error> {
         let pairs = parts.words.starts_with_pair();
         if pairs {
-            let mut sources = parts.pair_sources.into_iter().peekable();
+            let mut sources = parts.take_pair_sources().into_iter().peekable();
             let mut words = parts.words.entries().enumerate().map(|(i, (_, word))| {
                 let source = sources
                     .next_if(|(position, _)| *position == i)
@@ -1036,28 +1070,47 @@ impl<'a> Expansion<'a> {
         glob: bool,
         fields: &mut Vec<String>,
     ) -> Result<(), Error> {
+        if !self.has_pending_assignments()
+            && let Word::Expanded(parts) = &word
+        {
+            match parts.as_slice() {
+                [crate::word::Part::Parameter { name, quoted: true }]
+                    if let Some(value) = self.borrowed_scalar(name) =>
+                {
+                    fields.push(value.to_owned());
+                    if glob {
+                        self.session.refresh_referenced_globignore();
+                    }
+                    return Ok(());
+                }
+                [crate::word::Part::Substitution { body, quoted: true }] => {
+                    crate::parser::check_expansion_stack()
+                        .map_err(|e| Error::discard(e.message()))?;
+                    let text = self.capture_substitution(body)?;
+                    fields.push(text);
+                    if glob {
+                        self.session.refresh_referenced_globignore();
+                    }
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         word.resolve(self)?;
         if !self.has_pending_assignments()
             && let Word::Expanded(parts) = &mut word
-            && let [part] = parts.as_mut_slice()
+            && let [crate::word::Part::Parameter { name, quoted }] = parts.as_slice()
+            && let Some((base, at, keys)) = crate::word::array_elements_name(name)
         {
-            use crate::word::Part;
-            let parameter = match &*part {
-                Part::Parameter { name, quoted } => Some((name.as_ref(), *quoted)),
-                _ => None,
-            };
-            if let Some((name, quoted)) = parameter
-                && let Some((base, at, keys)) = crate::word::array_elements_name(name)
-            {
-                if quoted && at && self.session.append_array_fields(base, keys, fields) {
-                    return Ok(());
-                }
-                if !quoted && self.session.is_associative(base) {
-                    // Feed the stored elements to ordinary IFS splitting and globbing.
-                    let mut values = Vec::new();
-                    if self.session.append_array_fields(base, keys, &mut values) {
-                        *part = Part::Elements { values, at, quoted };
-                    }
+            let quoted = *quoted;
+            if quoted && at && self.session.append_array_fields(base, keys, fields) {
+                return Ok(());
+            }
+            if !quoted && self.session.is_associative(base) {
+                // Feed the stored elements to ordinary IFS splitting and globbing.
+                let mut values = Vec::new();
+                if self.session.append_array_fields(base, keys, &mut values) {
+                    parts.as_mut_slice()[0] = crate::word::Part::Elements { values, at, quoted };
                 }
             }
         }

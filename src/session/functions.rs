@@ -311,7 +311,7 @@ impl Function {
                             s.condition == crate::parser::Condition::Always
                                 && !s.negated
                                 && match &s.command {
-                                    Command::Simple(_) => true,
+                                    Command::Simple(_) | Command::ArrayAssignment(..) => true,
                                     Command::Pipeline(stages) => stages
                                         .iter()
                                         .all(|c| c.compound.is_none() && c.redirects.is_empty()),

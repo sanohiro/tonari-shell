@@ -263,6 +263,15 @@ pub(super) fn borrowed_arguments(
             && let Some(s) = word.stored_parameter(exp.session)
         {
             words.push(s.to_owned());
+        } else if let Word::Expanded(parts) = word
+            && let [crate::word::Part::Substitution { body, quoted: true }] = parts.as_slice()
+        {
+            crate::parser::check_expansion_stack()
+                .map_err(|e| crate::expansion::Error::discard(e.message()))?;
+            words.push(exp.capture_substitution(body)?);
+            if !exp.session.noglob {
+                exp.session.refresh_referenced_globignore();
+            }
         } else {
             if exp.session.shopt.braceexpand
                 && let Word::Expanded(parts) = word
@@ -404,7 +413,7 @@ pub(super) fn expand_command_words(
             }
             let append = name.ends_with('+');
             let key = name.strip_suffix('+').unwrap_or(name);
-            let options = parts.declaration_options.take();
+            let options = parts.take_declaration_options();
             let options = options.as_deref().map(Vec::as_slice).unwrap_or_default();
             let associative = original
                 .session
@@ -506,6 +515,10 @@ pub(super) fn prepare_expanded(
                 if exp.session.xtrace {
                     trace_line(exp.session, last_status, |out| out.push_str(source.text()));
                 }
+                if standalone && words.is_empty() {
+                    exp.assign_array(&key, append, parts)?;
+                    continue;
+                }
                 let target = exp
                     .session
                     .reference_name(&key)
@@ -551,37 +564,9 @@ pub(super) fn prepare_expanded(
                     continue;
                 }
                 let associative = exp.session.is_associative(&key);
-                if standalone && associative && append {
-                    let target = target.into_owned();
-                    // A direct associative append exposes each completed entry to the
-                    // following key and value expansions.
-                    let error =
-                        exp.with_staged_bindings(&mut prefix_arrays, &mut prefix_ifs, |view| {
-                            view.session.begin_assoc_append(&target);
-                            view.associative_items(parts, false, |env, key, value, concat| {
-                                env.session
-                                    .append_assoc_item(&target, key, value, concat)
-                                    .map_err(crate::expansion::Error::discard_line)
-                            })
-                        })?;
-                    if let Some(error) = error {
-                        return Err(crate::expansion::Error::discard(error));
-                    }
-                    continue;
-                }
-                let items =
-                    exp.with_staged_bindings(&mut prefix_arrays, &mut prefix_ifs, |view| {
-                        view.array_items(parts, associative, false)
-                    })?;
-                if standalone {
-                    let error = items.initializer_error();
-                    session
-                        .assign_expanded_array(&key, append, items)
-                        .map_err(crate::expansion::Error::discard_line)?;
-                    if let Some(error) = error {
-                        return Err(crate::expansion::Error::discard(error));
-                    }
-                }
+                exp.with_staged_bindings(&mut prefix_arrays, &mut prefix_ifs, |view| {
+                    view.array_items(parts, associative, false)
+                })?;
             }
             Assignment::Scalar(mut word) => {
                 if direct_assignment && key.ends_with(']') {

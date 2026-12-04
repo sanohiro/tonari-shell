@@ -9,12 +9,45 @@ pub struct Subscript<T> {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct ArrayItems<W> {
-    pub(crate) words: ArrayWords<W>,
+pub(crate) struct ArrayMeta {
     pub(crate) declaration_options: Option<std::rc::Rc<Vec<String>>>,
     // A bare first word can introduce either indexed entries or associative
     // pairs. Only keep alternate spellings where those interpretations differ.
-    pub pair_sources: Vec<(usize, std::rc::Rc<str>)>,
+    pub(crate) pair_sources: Vec<(usize, std::rc::Rc<str>)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ArrayItems<W> {
+    pub(crate) words: ArrayWords<W>,
+    pub(crate) meta: Option<Box<ArrayMeta>>,
+}
+
+impl<W> ArrayItems<W> {
+    pub(crate) fn set_declaration_options(&mut self, options: &Option<std::rc::Rc<Vec<String>>>) {
+        if let Some(options) = options {
+            self.meta
+                .get_or_insert_with(Default::default)
+                .declaration_options = Some(options.clone());
+        }
+    }
+
+    pub(crate) fn take_declaration_options(&mut self) -> Option<std::rc::Rc<Vec<String>>> {
+        self.meta.as_mut()?.declaration_options.take()
+    }
+
+    pub(crate) fn push_pair_source(&mut self, index: usize, source: std::rc::Rc<str>) {
+        self.meta
+            .get_or_insert_with(Default::default)
+            .pair_sources
+            .push((index, source));
+    }
+
+    pub(crate) fn take_pair_sources(&mut self) -> Vec<(usize, std::rc::Rc<str>)> {
+        self.meta
+            .as_mut()
+            .map(|m| std::mem::take(&mut m.pair_sources))
+            .unwrap_or_default()
+    }
 }
 
 type Entry<W> = (Option<Subscript<String>>, W);
@@ -178,8 +211,7 @@ pub(crate) fn quoted_initializer(source: &str) -> Result<ArrayItems<Word>, Error
                     .map(|word| Word::Literal(word.into()))
                     .collect(),
             ),
-            pair_sources: Vec::new(),
-            declaration_options: None,
+            meta: None,
         });
     }
     let (tokens, spans, _) = super::lexer::lex_initializer(source)?;
@@ -243,9 +275,7 @@ impl Reader {
                     }
                     if possible_pairs && pair_needs_source(index.as_deref(), &word) {
                         let source = self.location(self.position() - 1);
-                        items
-                            .pair_sources
-                            .push((items.words.len(), source.text().into()));
+                        items.push_pair_source(items.words.len(), source.text().into());
                     }
                     if !possible_pairs && let Some(name) = &index {
                         word.remove_assignment_prefix(name.len() + 1)

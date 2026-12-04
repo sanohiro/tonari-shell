@@ -675,16 +675,13 @@ fn inert_operand(word: &parser::Word, session: &Session, operand: bool) -> bool 
         Part::Text(_) => true,
         Part::Pattern(_) | Part::Unquoted(_) => operand,
         Part::Parameter { name, .. } => inert_parameter(name, session),
-        Part::Trim { name, pattern, .. } => inert_parameter(name, session) && inner(pattern),
-        Part::Alternative {
-            name,
-            op: Alternative::Default | Alternative::Alternate,
-            word,
-            ..
-        } => inert_parameter(name, session) && inner(word),
-        Part::Modify {
-            name, operation, ..
-        } if inert_parameter(name, session) => match operation.as_ref() {
+        Part::Trim(t) => inert_parameter(&t.name, session) && inner(&t.pattern),
+        Part::Alternative(alt)
+            if matches!(alt.op, Alternative::Default | Alternative::Alternate) =>
+        {
+            inert_parameter(&alt.name, session) && inner(&alt.word)
+        }
+        Part::Modify(m) if inert_parameter(&m.name, session) => match &m.operation {
             Modification::Replace {
                 pattern,
                 replacement,

@@ -348,6 +348,17 @@ pub(crate) struct ReadOptions {
     extquote: bool,
     extglob: bool,
 }
+impl ReadOptions {
+    pub(super) fn to_bits(self) -> u8 {
+        u8::from(self.interactive)
+            | (u8::from(self.comments) << 1)
+            | (u8::from(self.posix) << 2)
+            | (u8::from(self.time_options_external) << 3)
+            | (u8::from(self.extquote) << 4)
+            | (u8::from(self.extglob) << 5)
+    }
+}
+
 impl From<&crate::Session> for ReadOptions {
     fn from(session: &crate::Session) -> Self {
         ReadOptions {
@@ -1348,10 +1359,26 @@ impl Reader {
                 && !first.pipe_stderr
                 && first.compound.is_none()
                 && first.redirects.is_empty()
-                && first.assignments.is_empty()
                 && first.keyword_args.is_empty()
             {
-                return Ok(Command::Simple(exact_box(first.words)));
+                if first.assignments.is_empty() {
+                    return Ok(Command::Simple(exact_box(first.words)));
+                }
+                if first.words.is_empty()
+                    && first.assignments.len() == 1
+                    && let (name, Assignment::Array(None, init)) = &first.assignments[0]
+                    && init
+                        .1
+                        .text()
+                        .strip_prefix(name.as_str())
+                        .is_some_and(|s| s.starts_with('='))
+                {
+                    let (name, Assignment::Array(None, array)) = first.assignments.pop().unwrap()
+                    else {
+                        unreachable!()
+                    };
+                    return Ok(Command::ArrayAssignment(name.len(), array));
+                }
             }
             return Ok(Command::Pipeline(Box::new([first])));
         }
@@ -1517,6 +1544,17 @@ impl Reader {
         Ok(command)
     }
 
+    fn case_pattern(&mut self) -> Result<CasePattern, Error> {
+        self.alias_at(false, Some(&[]))?;
+        let pattern = match self.operand() {
+            Some(Token::Word(word)) => CasePattern::new(word.word),
+            None => return Err(Error::Incomplete(Incomplete::CompoundEnd("esac"))),
+            _ => return Err(Error::Invalid("expected a case pattern")),
+        };
+        self.alias_at(false, Some(&[]))?;
+        Ok(pattern)
+    }
+
     fn case_clause(&mut self) -> Result<Command, Error> {
         let start = self.position();
         self.tokens.pop_front();
@@ -1541,24 +1579,20 @@ impl Reader {
             if matches!(self.peek(), Some(Token::LeftParen)) {
                 self.tokens.pop_front();
             }
-            let alternatives = matches!(self.tokens.get(1), Some(Token::Pipe));
-            let mut patterns = Vec::with_capacity(if alternatives { 2 } else { 1 });
-            loop {
-                self.alias_at(false, Some(&[]))?;
-                match self.operand() {
-                    Some(Token::Word(word)) => patterns.push(CasePattern::new(word.word)),
-                    None => {
-                        return Err(Error::Incomplete(Incomplete::CompoundEnd("esac")));
-                    }
-                    _ => return Err(Error::Invalid("expected a case pattern")),
+            let mut first = Some(self.case_pattern()?);
+            let mut rest = Vec::new();
+            while matches!(self.peek(), Some(Token::Pipe)) {
+                self.tokens.pop_front();
+                if let Some(pattern) = first.take() {
+                    rest.reserve_exact(2);
+                    rest.push(pattern);
                 }
-                self.alias_at(false, Some(&[]))?;
-                match self.tokens.pop_front() {
-                    Some(Token::RightParen) => break,
-                    Some(Token::Pipe) => {}
-                    None => return Err(Error::Incomplete(Incomplete::CasePattern)),
-                    _ => return Err(Error::Invalid("expected ')' after case pattern")),
-                }
+                rest.push(self.case_pattern()?);
+            }
+            match self.tokens.pop_front() {
+                Some(Token::RightParen) => {}
+                None => return Err(Error::Incomplete(Incomplete::CasePattern)),
+                _ => return Err(Error::Invalid("expected ')' after case pattern")),
             }
             let body = self.list(&[";;", "esac"])?;
             let end = if let Some(Token::EndArm(end)) = self.peek() {
@@ -1568,7 +1602,15 @@ impl Reader {
             } else {
                 CaseEnd::Stop
             };
-            arms.push((exact_box(patterns), exact_box(body), end));
+            let head = if let Some(pattern) = first {
+                CaseArmHead::from_single(pattern, end)
+            } else {
+                CaseArmHead::from_many(exact_box(rest), end)
+            };
+            arms.push(CaseArm {
+                head,
+                body: exact_box(body),
+            });
             self.newlines();
         }
         self.expect("esac")?;
@@ -2119,7 +2161,7 @@ impl Reader {
                         }
                         let operand = declaration.then_some(cmd.words.len());
                         if declaration {
-                            items.declaration_options.clone_from(&declaration_options);
+                            items.set_declaration_options(&declaration_options);
                             cmd.words
                                 .push(Word::Literal(name.trim_end_matches('+').into()));
                         }
@@ -2153,9 +2195,9 @@ impl Reader {
                             return Err(Error::Invalid("unexpected reserved word"));
                         }
                         let prefix = match &word {
-                            Word::Literal(text) => Some(text),
+                            Word::Literal(text) => Some(text.as_str()),
                             Word::Expanded(parts) => match parts.first() {
-                                Some(crate::word::Part::Text(text)) => Some(text),
+                                Some(crate::word::Part::Text(text)) => Some(text.as_str()),
                                 _ => None,
                             },
                             _ => None,
@@ -2450,6 +2492,22 @@ mod tests {
 
     #[test]
     #[cfg(target_pointer_width = "64")]
+    fn substitution_reparse_keeps_full_physical_line() {
+        let first = u32::MAX as usize + 7;
+        let text = "echo line";
+        let mut session = crate::Session::default();
+        let original = session_source_at(text, true, &session, first).unwrap();
+        let site = SubstitutionBody::new(original, text, first, false);
+        session.shopt.glob.extglob = true;
+        for body in [site, SubstitutionBody::backquote(text, first, Vec::new())] {
+            let parsed = body.resolve(&session).unwrap();
+            assert_eq!(parsed[0].location.line(), first);
+            assert!(Rc::ptr_eq(&parsed, &body.resolve(&session).unwrap()));
+        }
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
     fn large_spans_and_lines_round_trip_independently() {
         let high = u32::MAX as usize + 9;
         let mut loc = Location::label("short".into(), 1);
@@ -2724,8 +2782,8 @@ mod tests {
         let Command::Case(clause) = &program[1].command else {
             panic!()
         };
-        assert_eq!(clause.arms[0].0.len(), 2);
-        assert!(clause.arms[1].1.is_empty());
+        assert_eq!(clause.arms[0].head.patterns().len(), 2);
+        assert!(clause.arms[1].body.is_empty());
         assert!(parse(r#"echo "$(case a in a) echo ok;; esac)" "#).is_ok());
         assert!(matches!(parse("case x in name"), Err(Error::Incomplete(_))));
         assert!(parse("{ :; } (echo invalid)").is_err());

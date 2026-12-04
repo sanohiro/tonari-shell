@@ -51,6 +51,38 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_array_assignment_traces_its_own_source_in_traps(self):
+        source = """PS4='+ '; trap 'a=(d e)' EXIT; set -x; echo before"""
+        for shell in (BASH, TONARI):
+            result = self.command(shell, source)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, b"before\n", b"+ echo before\n+ a=(d e)\n"))
+
+    def test_background_array_assignment_keeps_simple_command_semantics(self):
+        for shell in self.shells_for(5):
+            source = """n=0
+trap '[[ $BASH_COMMAND == a=* ]] && n=$((n+1))' DEBUG
+a=(one) & wait "$!"
+printf '%s\\n' "$n"
+set -u
+a=("$missing") & wait "$!"
+echo "$?" """
+            result = self.command(shell, source)
+            self.assertEqual((result.stdout, result.returncode), (b"1\n127\n", 0), result.stderr)
+
+    def test_interrupt_keeps_captured_array_value(self):
+        for shell in self.shells_for(5):
+            for operator, expected in ((b"=", b"<130:captured>"), (b"+=", b"<130:old captured>")):
+                with self.subTest(shell=shell, operator=operator):
+                    fd = self.terminal_session(shell=shell)
+                    os.write(fd, b"a=(old); a" + operator +
+                             b"""("$(printf captured; /bin/sh -c 'printf mark%s ready >&2; exec /bin/sleep 10')")\n""")
+                    self.read_until(fd, b"markready")
+                    os.write(fd, b"\x03")
+                    self.read_until(fd, PROMPT)
+                    os.write(fd, b"""printf '<%s:%s>\\n' "$?" "${a[*]}"\n""")
+                    self.assertIn(expected, self.read_until(fd, PROMPT))
+
     def test_stored_array_words_and_case_terminators(self):
         source = r'''
 k=6

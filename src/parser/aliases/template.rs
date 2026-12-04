@@ -1,5 +1,5 @@
 //! Repeated short command substitutions in generated shell functions.
-use super::{LiveSource, ReadSource, SubstitutionBody};
+use super::{LiveSource, SubstitutionBody};
 use crate::parser::{self, ReadOptions, Statement};
 use std::cell::{Cell, RefCell};
 use std::hash::BuildHasher;
@@ -56,12 +56,12 @@ pub(in crate::parser) fn probe_command(input: &str, quoted: bool) -> Probe<'_> {
             {
                 let location = &program[0].location;
                 let line = parser::source_line(source);
-                let live = Some(Rc::new(LiveSource {
-                    shared_line: line != location.line(),
-                    read: ReadSource::Parsed(options),
+                let live = Some(Rc::new(LiveSource::parsed(
                     line,
-                    replacement: Default::default(),
-                }));
+                    line != location.line(),
+                    options,
+                    || location.full_source().clone(),
+                )));
                 return Probe::Hit(
                     SubstitutionBody {
                         parsed: program,
