@@ -216,8 +216,10 @@ for x in first second; do echo "$x" >file; eval 'read -r v <file; echo "$v"'; do
         ]:
             script = ('for ((i=0;i<32;i++)); do (exit 7) & other=$!; ' + source +
                       '; wait "$other"; [[ $? == 7 && $a == 0 && $b == 0 && $x == message ]] || exit 1; done')
-            proc = self.command(TONARI, script)
-            self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"", b""))
+            for setup in ("", "trap : USR1; ", "trap : EXIT; "):
+                with self.subTest(source=source, setup=setup):
+                    proc = self.command(TONARI, setup + script)
+                    self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"", b""))
 
     def test_exit_cleanup_status_sources(self):
         for sh in self.shells_for(5):

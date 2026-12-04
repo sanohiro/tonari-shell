@@ -1,6 +1,7 @@
 """Measure external pipe endpoints, checking byte counts and early-close statuses."""
 import argparse
 import math
+import os
 from pathlib import Path
 import re
 import statistics
@@ -9,10 +10,29 @@ import tempfile
 import time
 
 
+def fifo_cases():
+    repeat = "for ((i=0;i<160;i++)); do "
+    peer = 'exec 8<>gate; /bin/sleep 20 & p=$!; '
+    close = '; done; kill "$p"; wait "$p" 2>/dev/null; echo OK'
+    actions = {
+        "connected writer": peer + repeat + 'echo hi >gate; read -ru 8 x; [[ $x == hi ]] || exit 2' + close,
+        "connected reader": peer + repeat + 'echo hi >&8; read -r x <gate; [[ $x == hi ]] || exit 2' + close,
+        "new peer": 'for ((i=0;i<80;i++)); do (echo hi >gate) & p=$!; read -r x <gate; '
+                    'wait "$p" && [[ $x == hi ]] || exit 2; done; echo OK',
+    }
+    cases = [("regular file", repeat + 'echo hi >plain; read -r x <plain; [[ $x == hi ]] || exit 2; done; echo OK',
+              b"OK", None)]
+    for label, script in actions.items():
+        for mode, setup in (("plain", ""), ("idle USR1", "trap : USR1; "), ("EXIT", "trap : EXIT; ")):
+            cases.append((f"{label}, {mode}", setup + script, b"OK", None))
+    return cases
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shells", nargs="+", type=Path)
     parser.add_argument("--runs", type=int, default=31)
+    parser.add_argument("--fifo", action="store_true", help="time named FIFO redirections and a regular-file control")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("runs must be positive")
@@ -27,6 +47,9 @@ def main():
         cases.append((f"{size} bytes dd", f"{producer} | /bin/dd of=/dev/null bs={block}", b"", size))
         cases.append((f"{size} bytes wc", f"{producer} | /usr/bin/wc -c", str(size).encode(), None))
     with tempfile.TemporaryDirectory() as home:
+        if args.fifo:
+            os.mkfifo(Path(home) / "gate")
+            cases = fifo_cases()
         env = dict(PATH="/usr/bin:/bin", LC_ALL="C", HOME=home)
         for label, script, expected, count in cases:
             times = {s: [] for s in shells}
