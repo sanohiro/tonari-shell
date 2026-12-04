@@ -1342,21 +1342,21 @@ impl Reader {
             Some(compound) => self.compound_stage(compound)?,
             None => self.simple()?,
         };
-        if !self.has_pipe()
-            && first.location.is_none()
-            && !first.direct_exec
-            && !first.pipe_stderr
-            && first.compound.is_none()
-            && first.redirects.is_empty()
-            && first.assignments.is_empty()
-            && first.keyword_args.is_empty()
-        {
-            return Ok(Command::Simple(exact_box(first.words)));
+        if !self.has_pipe() {
+            if first.location.is_none()
+                && !first.direct_exec
+                && !first.pipe_stderr
+                && first.compound.is_none()
+                && first.redirects.is_empty()
+                && first.assignments.is_empty()
+                && first.keyword_args.is_empty()
+            {
+                return Ok(Command::Simple(exact_box(first.words)));
+            }
+            return Ok(Command::Pipeline(Box::new([first])));
         }
-        if self.has_pipe() {
-            first.location = Some(Box::new(self.stage_location(start, &first)));
-        }
-        let mut pipeline = Vec::with_capacity(if self.has_pipe() { 2 } else { 1 });
+        first.location = Some(Box::new(self.stage_location(start, &first)));
+        let mut pipeline = Vec::with_capacity(2);
         pipeline.push(first);
         while self.has_pipe() {
             if matches!(self.tokens.pop_front(), Some(Token::PipeBoth)) {
@@ -2138,7 +2138,21 @@ impl Reader {
                     if cmd.words.is_empty() {
                         if let Some(name) = assignment.filter(|name| !name.starts_with('[')) {
                             if cmd.assignments.is_empty() {
-                                cmd.assignments.reserve_exact(1);
+                                let more = self
+                                    .tokens
+                                    .iter()
+                                    .take(4)
+                                    .take_while(|t| {
+                                        matches!(
+                                            t,
+                                            Token::Word(LexWord {
+                                                assignment: Some(_),
+                                                ..
+                                            })
+                                        )
+                                    })
+                                    .count();
+                                cmd.assignments.reserve_exact(1 + more);
                             }
                             cmd.assignments
                                 .push(scalar_assignment(name.to_owned(), word)?);
