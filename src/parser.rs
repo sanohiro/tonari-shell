@@ -5,7 +5,7 @@ pub(crate) use history::{
     history_command, history_designator_spans, last_history_argument, recall_tokens, suggestion_end,
 };
 mod aliases;
-pub(crate) use aliases::{SubstitutionBody, clear_alias_masks};
+pub(crate) use aliases::{SubstitutionBody, clear_alias_masks, forget_merged_aliases};
 mod array;
 pub(crate) mod pretty;
 mod test_expr;
@@ -511,34 +511,7 @@ fn subscript_aliases(session: &crate::Session, source: &str) -> Option<crate::al
     // A function may be read in POSIX mode and called after switching back.
     // Names resolved by the earlier read take precedence over later aliases.
     let table = match (frozen, live) {
-        (Some(first), Some(second)) if !Rc::ptr_eq(first, second) => {
-            use crate::alias::Table;
-            struct Entry {
-                frozen: std::rc::Weak<Table>,
-                live: std::rc::Weak<Table>,
-                merged: Rc<Table>,
-            }
-            thread_local! { static LAST: std::cell::RefCell<Option<Entry>>=const {std::cell::RefCell::new(None)};}
-            LAST.with_borrow_mut(|cache| {
-                if let Some(entry) = cache
-                    && entry.frozen.as_ptr() == Rc::as_ptr(first)
-                    && entry.live.as_ptr() == Rc::as_ptr(second)
-                {
-                    return entry.merged.clone();
-                }
-                let mut merged = second.as_ref().clone();
-                for (name, value) in first.iter() {
-                    merged.insert(name.clone(), value.clone());
-                }
-                let merged = Rc::new(merged);
-                *cache = Some(Entry {
-                    frozen: Rc::downgrade(first),
-                    live: Rc::downgrade(second),
-                    merged: merged.clone(),
-                });
-                merged
-            })
-        }
+        (Some(first), Some(second)) if !Rc::ptr_eq(first, second) => aliases::merged(first, second),
         _ => Rc::clone(table),
     };
     Some(crate::alias::Aliases(Some(table)))

@@ -2766,6 +2766,21 @@ impl Session {
         }
     }
 
+    pub(crate) fn pop_call_site(&mut self) {
+        self.call_lines.pop();
+        self.function_names.pop();
+        self.source_names.pop();
+        // A script can keep its synthetic main frame until exit. Trim once
+        // after a deep call chain, preserving space for ordinary nested calls.
+        if self.function_names.len() <= 1 && self.function_names.capacity() > 512 {
+            self.call_lines.shrink_to(8);
+            self.function_names.shrink_to(8);
+            self.source_names.shrink_to(8);
+            self.debug_args.shrink_to(8);
+            self.locals.shrink_to(8);
+        }
+    }
+
     pub fn enter_function(&mut self, bindings: &mut Bindings) {
         self.enter_scope(bindings, false);
         self.function_depth += 1;

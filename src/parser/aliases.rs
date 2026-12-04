@@ -495,8 +495,85 @@ struct Mask {
 
 thread_local! { static MASKS: RefCell<Vec<Mask>> = const { RefCell::new(Vec::new()) }; }
 
+struct MergedAliases {
+    frozen: WeakTable,
+    live: WeakTable,
+    table: std::rc::Rc<crate::alias::Table>,
+}
+
+thread_local! {
+    static MERGED: RefCell<Option<MergedAliases>> = const { RefCell::new(None) };
+}
+
+pub(super) fn merged(
+    frozen: &std::rc::Rc<crate::alias::Table>,
+    live: &std::rc::Rc<crate::alias::Table>,
+) -> std::rc::Rc<crate::alias::Table> {
+    use std::rc::Rc;
+    MERGED.with_borrow_mut(|slot| {
+        if let Some(entry) = slot
+            && entry.frozen.as_ptr() == Rc::as_ptr(frozen)
+            && entry.live.as_ptr() == Rc::as_ptr(live)
+        {
+            return entry.table.clone();
+        }
+        let mut table = frozen.as_ref().clone();
+        for (name, value) in live.iter() {
+            if !table.contains_key(name) {
+                table.insert(name.clone(), value.clone());
+            }
+        }
+        let table = Rc::new(table);
+        *slot = Some(MergedAliases {
+            frozen: Rc::downgrade(frozen),
+            live: Rc::downgrade(live),
+            table: table.clone(),
+        });
+        table
+    })
+}
+
+// A merged table can outlive both the function and the current shell aliases.
+// Dropping the previous cached result while replacing it can reenter this hook.
+pub(crate) fn forget_merged_aliases(table: &crate::alias::Table) {
+    let _ = MERGED.try_with(|slot| {
+        if let Ok(mut entry) = slot.try_borrow_mut()
+            && entry.as_ref().is_some_and(|e| {
+                std::ptr::eq(e.frozen.as_ptr(), table) || std::ptr::eq(e.live.as_ptr(), table)
+            })
+        {
+            entry.take();
+        }
+    });
+}
+
 pub(crate) fn clear_alias_masks() {
     MASKS.with_borrow_mut(Vec::clear);
+    MERGED.take();
+}
+
+#[test]
+fn merged_cache_needs_both_alias_tables() {
+    use crate::alias::Table;
+    use std::rc::Rc;
+
+    for drop_frozen in [true, false] {
+        let frozen = Rc::new(Table::default());
+        let live = Rc::new(Table::default());
+        let result = merged(&frozen, &live);
+        assert!(Rc::ptr_eq(&result, &merged(&frozen, &live)));
+        let cached = Rc::downgrade(&result);
+        drop(result);
+        assert_eq!(cached.strong_count(), 1);
+        let (first, remaining) = if drop_frozen {
+            (frozen, live)
+        } else {
+            (live, frozen)
+        };
+        drop(first);
+        assert_eq!(cached.strong_count(), 0);
+        drop(remaining);
+    }
 }
 
 impl Reader {

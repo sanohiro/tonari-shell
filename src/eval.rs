@@ -1169,9 +1169,7 @@ pub(crate) fn call_with_bindings(
     } else {
         session.current_command = callsite;
     }
-    session.call_lines.pop();
-    session.function_names.pop();
-    session.source_names.pop();
+    session.pop_call_site();
     match flow {
         Flow::Return(code) => Flow::Continue(code),
         other => other,

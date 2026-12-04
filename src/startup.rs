@@ -255,10 +255,8 @@ fn sourced(
         old.as_ref(),
     );
     session.signal_line = caller_signal_line;
-    session.function_names.pop();
-    session.source_names.pop();
+    session.pop_call_site();
     session.source_depth -= 1;
-    session.call_lines.pop();
     session.current_command = callsite;
     // The filename belongs to the input reader. Explicit debug arguments
     // belong to the source invocation and remain visible to its RETURN trap.

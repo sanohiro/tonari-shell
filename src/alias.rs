@@ -13,6 +13,12 @@ pub(crate) struct Table {
     multiline: usize,
 }
 
+impl Drop for Table {
+    fn drop(&mut self) {
+        crate::parser::forget_merged_aliases(self);
+    }
+}
+
 impl std::ops::Deref for Table {
     type Target = BTreeMap<String, String>;
 
