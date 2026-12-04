@@ -255,30 +255,11 @@ pub(super) fn open_redirect(
     loop {
         let mut interrupted = false;
         use std::os::unix::fs::FileTypeExt;
-        let watch = session.has_pending_children()
-            || cfg!(target_os = "macos") && session.traps.read_handler();
-        let fifo = watch
-            && std::fs::metadata(path).is_ok_and(|m| {
-                if !m.file_type().is_fifo() {
-                    return false;
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    // devfs duplicates an existing descriptor, even for links to
-                    // /dev/fd/N that stat as a FIFO. It must open in this process.
-                    static DEVFS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-                    if *DEVFS.get_or_init(|| std::fs::metadata("/dev/fd").ok().map(|m| m.dev()))
-                        == Some(m.dev())
-                    {
-                        return false;
-                    }
-                }
-                true
-            });
+        let fifo = session.has_pending_children()
+            && std::fs::metadata(path).is_ok_and(|m| m.file_type().is_fifo());
         #[cfg(target_os = "macos")]
-        if fifo && let Some(result) = super::fifo::open(path, flags, session, status) {
-            return result;
+        if fifo && let Some(result) = open_fifo_while_reaping(path, flags, session) {
+            return Ok(result);
         }
         let opened = if fifo {
             let wake = crate::traps::StreamChildWake::new(&mut session.traps);
@@ -315,6 +296,68 @@ pub(super) fn open_redirect(
             flow => return Err(flow),
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn open_fifo_while_reaping(
+    path: &str,
+    flags: i32,
+    session: &mut Session,
+) -> Option<Option<OwnedFd>> {
+    // devfs duplicates descriptors. Changing blocking mode on that duplicate
+    // would also change the caller's original descriptor.
+    use std::os::unix::fs::MetadataExt;
+    static DEVFS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    if flags & libc::O_ACCMODE != libc::O_RDONLY && flags & libc::O_EXCL == 0 {
+        let devfs = DEVFS.get_or_init(|| std::fs::metadata("/dev/fd").ok().map(|m| m.dev()));
+        if std::fs::metadata(path).ok().map(|m| m.dev()) == *devfs {
+            return None;
+        }
+        // A nonblocking writer sees a real peer or fails without leaving an
+        // endpoint behind. A speculative read could wake a waiting writer.
+        let name = CString::new(path).ok()?;
+        let fd = unsafe { libc::open(name.as_ptr(), flags | libc::O_NONBLOCK, 0o666) };
+        if fd >= 0 {
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags) } == 0 {
+                return Some(Some(fd));
+            }
+            let err = io::Error::last_os_error();
+            write_error_detail(
+                path.as_bytes(),
+                b": ",
+                crate::builtins::os_message(&err).as_bytes(),
+            );
+            return Some(None);
+        }
+    }
+    // A trap can supply the peer, change descriptors or exit. The interpreter
+    // must be able to interrupt its own open before running that action.
+    if session.interactive || session.traps.read_handler() || session.traps.watches_termination() {
+        return None;
+    }
+    // Darwin publishes a blocking opener before an unrelated child signal
+    // can roll it back. Keep that syscall alive while the parent reaps jobs.
+    let done = crate::thread_completion::Completion::default();
+    let mut all = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigfillset(&mut all) };
+    std::thread::scope(|scope| {
+        let mask = crate::traps::SignalMask::block(&all).ok()?;
+        let finished = done.on_drop();
+        let worker = std::thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                let _finished = finished;
+                open_redirect_once(path, flags, false, &mut false)
+            })
+            .ok()?;
+        drop(mask);
+        while session.has_pending_children() && !done.wait(1, std::time::Duration::from_millis(10))
+        {
+            session.jobs.poll_changes(&mut session.traps);
+            session.substitutions.reap(&mut session.traps);
+        }
+        Some(worker.join().expect("FIFO opener panicked"))
+    })
 }
 
 fn open_redirect_once(

@@ -1,5 +1,3 @@
-#[cfg(target_os = "macos")]
-mod fifo;
 mod redirect;
 use redirect::*;
 pub(crate) use redirect::{capture_stdout, open_null_device, path_fd};
