@@ -160,7 +160,7 @@ pub fn capture_substitution(
     body: &[parser::Statement],
     last: u8,
 ) -> Result<(String, u8), &'static str> {
-    capture_input(session, body, last, None)
+    capture_input(session, body, last, None, None)
 }
 
 pub(crate) fn capture_input(
@@ -168,6 +168,7 @@ pub(crate) fn capture_input(
     body: &[parser::Statement],
     last: u8,
     script: Option<(&str, usize)>,
+    site_line: Option<usize>,
 ) -> Result<(String, u8), &'static str> {
     #[cfg(target_os = "linux")]
     let mut child_input = None;
@@ -223,7 +224,7 @@ pub(crate) fn capture_input(
         return captured_output(Vec::new(), 1);
     }
     if script.is_none()
-        && let Some(result) = capture_simple(session, body, single, last)
+        && let Some(result) = capture_simple(session, body, single, last, site_line)
     {
         return result;
     }
@@ -289,6 +290,13 @@ pub(crate) fn capture_input(
         }
         let flow = match script {
             Some((source, line)) => crate::input::backquote_text(session, source, last, line),
+            None if let Some(line) = site_line => {
+                // The child runs the ordinary evaluator with its physical call
+                // site. Parent-side builtin capture can borrow the shared words.
+                let mut statement = body[0].clone();
+                statement.location.line = line;
+                crate::eval::borrowed_program(session, std::slice::from_ref(&statement), last, true)
+            }
             None => crate::eval::borrowed_program(session, body, last, true),
         };
         let code = flow.child_status();
@@ -497,7 +505,7 @@ fn wrapped_capture(
         &mut session.positional,
         crate::session::Positional::owned(fields.into_iter()),
     );
-    let result = capture_simple(session, definition.body.statements(), Some(cmd), last);
+    let result = capture_simple(session, definition.body.statements(), Some(cmd), last, None);
     session.positional = outer;
     result
 }
@@ -561,7 +569,7 @@ fn nested_output(word: &parser::Word, session: &Session, depth: usize) -> bool {
         Word::Expanded(parts) => parts.iter().all(|part| match part {
             Part::Text(_) => true,
             Part::Substitution { body, .. } if depth < 8 && body.current(session) => {
-                sole_plain_command(body.parsed()).is_some_and(|cmd| {
+                sole_plain_command(&body.parsed).is_some_and(|cmd| {
                     cmd.words.split_first().is_some_and(|(program, args)| {
                         program.as_literal().is_some_and(|name| {
                             matches!(name, "echo" | ":" | "true" | "false")
@@ -793,6 +801,7 @@ fn capture_simple(
     body: &[parser::Statement],
     single: Option<&parser::SimpleCommand<parser::Word>>,
     last: u8,
+    site_line: Option<usize>,
 ) -> Option<Result<(String, u8), &'static str>> {
     use crate::word::Word;
     if body.is_empty()
@@ -833,7 +842,7 @@ fn capture_simple(
     {
         return Some(result);
     }
-    let plain_line = plain.map(|_| body[0].location.line);
+    let plain_line = plain.map(|_| site_line.unwrap_or(body[0].location.line));
     let capture_line = std::cell::Cell::new(None);
     let command = |cmd: &parser::SimpleCommand<Word>| {
         if session.keyword && !cmd.keyword_args.is_empty() {

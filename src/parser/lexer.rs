@@ -900,10 +900,18 @@ fn command_substitution(
     let use_template = super::LARGE_READ.get()
         && super::aliases::dynamic_substitution(false)
         && super::aliases::current().0.is_none();
-    if use_template && let Some((body, after)) = super::aliases::cached_command(nested, quoted) {
-        *chars = after.chars();
-        return Ok(body);
-    }
+    let repeated = if use_template {
+        match super::aliases::probe_command(nested, quoted) {
+            super::aliases::Probe::Hit(body, after) => {
+                *chars = after.chars();
+                return Ok(body);
+            }
+            super::aliases::Probe::Repeated(hash) => Some(hash),
+            super::aliases::Probe::Miss => None,
+        }
+    } else {
+        None
+    };
     let prior = here_doc::outer_reads();
     let (tokens, spans, after) = lex_words(
         nested,
@@ -924,14 +932,6 @@ fn command_substitution(
     let keep_physical = outer_document && replay.is_none();
     let parse = || {
         let parsed = Reader::new(tokens, spans, source).list(&[])?;
-        if use_template && !outer_document {
-            return Ok(super::SubstitutionBody::remember_command(
-                parsed,
-                source,
-                super::source_line(source),
-                quoted,
-            ));
-        }
         Ok(super::SubstitutionBody::new(
             parsed,
             replay.as_deref().unwrap_or(source),
@@ -948,6 +948,11 @@ fn command_substitution(
     } else {
         parse()?
     };
+    if let Some(hash) = repeated
+        && !outer_document
+    {
+        super::aliases::remember_command(hash, source, &body);
+    }
     *chars = after.chars();
     Ok(body)
 }

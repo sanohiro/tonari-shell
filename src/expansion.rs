@@ -731,6 +731,9 @@ impl<'a> Expansion<'a> {
                 program.as_deref().unwrap_or_default(),
                 status,
                 script,
+                program
+                    .as_ref()
+                    .and_then(|program| body.capture_line(program)),
             )
         });
         if let Some(bindings) = bindings {

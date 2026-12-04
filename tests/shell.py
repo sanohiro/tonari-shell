@@ -5107,6 +5107,27 @@ cat メモ- 3- six
             'greet\nf(){\n echo "$LINENO"\n}\nf\n')
         self.compare(":", 0, b"ok\n7\n")
 
+    def test_repeated_substitution_keeps_its_invocation_and_source_line(self):
+        body = ('f() {\n#' + 'x' * 4500 + '\n'
+                + '  printf "<%s>\\n" "$(emit "$LINENO" "$v")"\n' * 3 + '}\n')
+        (self.cwd / "repeated").write_text(body)
+        self.compare("""shopt -s expand_aliases
+emit() { printf '%s:%s' "$1" "$2"; }
+. ./repeated
+v='二 語'; f
+alias emit='printf changed-%s-%s'
+v=''; f
+unalias emit
+v='*'; f""", 0, ("<3:二 語>\n<4:二 語>\n<5:二 語>\n"
+                         "<changed-3->\n<changed-4->\n<changed-5->\n"
+                         "<3:*>\n<4:*>\n<5:*>\n").encode(), minimum=5)
+
+    def test_repeated_builtin_substitution_keeps_physical_lines(self):
+        source = ("f() {\n#" + "x" * 4500 + "\n"
+                  + '  echo "$(echo "$LINENO")"\n' * 4 + "}\nf\nf\n")
+        (self.cwd / "lines").write_text(source)
+        self.compare(". ./lines", 0, b"3\n4\n5\n6\n" * 2)
+
     def test_large_startup_function_preserves_alias_and_heredoc_boundaries(self):
         profile = self.cwd / "startup"
         self.env["BASH_ENV"] = str(profile)
