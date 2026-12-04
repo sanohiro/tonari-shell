@@ -4065,6 +4065,13 @@ r[-1]=''; r[1]=x; r[2]=more; unset 'r[0]'; r+=(fresh)
 printf '<%s>' "${!r[@]}"; echo; printf '<%s>' "${r[@]}"; echo
 """, 0, "<xy><ü><><終わり>\n<1><2><3><4>\n<x><more><><fresh>\n".encode(), minimum=4)
 
+    def test_appends_and_arithmetic_at_the_end_of_packed_records(self):
+        self.compare("""mapfile -t r < <(printf '%s\\n' '' 9 '')
+for ((i=0;i<800;i++)); do r[2]+=x; done
+((r[1]++)); r[2]=99; ((r[2]++))
+printf '<%s>' "${r[@]}"
+""", 0, b"<><10><100>", minimum=4)
+
     def test_mapfile_callback_readonly_names_invoked_builtin(self):
         for name in ("mapfile", "readarray"):
             result = self.command(TONARI, "lock(){ readonly -a ary; }; "

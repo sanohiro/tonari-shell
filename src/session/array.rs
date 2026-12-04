@@ -164,6 +164,19 @@ impl Records {
         Some(&self.text[start..end])
     }
 
+    fn overwrite(&mut self, i: usize, value: &str) -> bool {
+        let Some(&end) = self.ends.get(i) else {
+            return false;
+        };
+        let start = if i == 0 { 0 } else { self.ends[i - 1] };
+        if end - start != value.len() && i + 1 != self.ends.len() {
+            return false;
+        }
+        self.text.replace_range(start..end, value);
+        self.ends[i] = start + value.len();
+        true
+    }
+
     fn values(&self) -> impl Iterator<Item = &str> {
         let mut start = 0;
         self.ends.iter().map(move |&end| {
@@ -277,13 +290,8 @@ impl Elements {
                 rows.push(&value, None);
                 return;
             }
-            if let Some(&end) = rows.ends.get(i) {
-                let start = if i == 0 { 0 } else { rows.ends[i - 1] };
-                if end - start == value.len() || i + 1 == rows.ends.len() {
-                    rows.text.replace_range(start..end, &value);
-                    rows.ends[i] = start + value.len();
-                    return;
-                }
+            if rows.overwrite(i, &value) {
+                return;
             }
         }
         self.make_writable();
@@ -996,6 +1004,13 @@ impl Session {
             return false;
         };
         let element = match (Rc::make_mut(elements), element) {
+            (Elements::Records(rows), Element::Indexed(i))
+                if i >= 0 && rows.ends.len().checked_sub(1) == Some(i as usize) =>
+            {
+                rows.text.push_str(suffix);
+                *rows.ends.last_mut().unwrap() = rows.text.len();
+                return true;
+            }
             (Elements::Associative(map), Element::Key(key)) => map.get_mut(key),
             (Elements::Dense(values), Element::Indexed(i)) => {
                 usize::try_from(i).ok().and_then(|i| values.get_mut(i))
@@ -1566,6 +1581,7 @@ impl Session {
             return None;
         }
         match var.elements.as_deref()? {
+            Elements::Records(rows) => Self::plain_decimal(rows.get(usize::try_from(index).ok()?)?),
             Elements::Dense(values) => {
                 Self::plain_decimal(values.get(usize::try_from(index).ok()?)?)
             }
@@ -1588,13 +1604,28 @@ impl Session {
         let Some(elements) = var.elements.as_mut() else {
             return false;
         };
-        let slot = match Rc::make_mut(elements) {
-            Elements::Dense(values) => values.get_mut(index as usize),
-            Elements::Sparse(values) => values.get_mut(&index),
-            _ => None,
-        };
-        let Some(slot) = slot else { return false };
-        itoa::Buffer::new().format(value).clone_into(slot);
+        let mut buffer = itoa::Buffer::new();
+        let digits = buffer.format(value);
+        match Rc::make_mut(elements) {
+            Elements::Records(rows) => {
+                if !rows.overwrite(index as usize, digits) {
+                    return false;
+                }
+            }
+            Elements::Dense(values) => {
+                let Some(slot) = values.get_mut(index as usize) else {
+                    return false;
+                };
+                digits.clone_into(slot);
+            }
+            Elements::Sparse(values) => {
+                let Some(slot) = values.get_mut(&index) else {
+                    return false;
+                };
+                digits.clone_into(slot);
+            }
+            Elements::Associative(_) => return false,
+        }
         var.array_assigned = true;
         var.mark_declared();
         true
