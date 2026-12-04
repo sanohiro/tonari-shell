@@ -561,7 +561,7 @@ fn nested_output(word: &parser::Word, session: &Session, depth: usize) -> bool {
         Word::Expanded(parts) => parts.iter().all(|part| match part {
             Part::Text(_) => true,
             Part::Substitution { body, .. } if depth < 8 && body.current(session) => {
-                sole_plain_command(&body.parsed).is_some_and(|cmd| {
+                sole_plain_command(body.parsed()).is_some_and(|cmd| {
                     cmd.words.split_first().is_some_and(|(program, args)| {
                         program.as_literal().is_some_and(|name| {
                             matches!(name, "echo" | ":" | "true" | "false")

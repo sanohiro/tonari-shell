@@ -580,6 +580,10 @@ pub(crate) fn literal_assignment(source: &str, line: usize) -> Option<Statement>
     })
 }
 
+thread_local! {
+    static LARGE_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn parse_source(
     source: &str,
     final_input: bool,
@@ -591,6 +595,7 @@ fn parse_source(
     if let Some(function) = wrapper::parse(source) {
         return Ok(vec![function]);
     }
+    let _large = (source.len() >= 4096).then(|| crate::ScopedCell::enter(&LARGE_READ, true));
     let warnings = ReadWarnings::begin();
     let result = match lex(source, false, final_input) {
         Ok((tokens, spans, _)) => {
@@ -907,7 +912,7 @@ impl Reader {
             Word::Literal(_) => true,
             Word::Expanded(parts) => parts.iter().all(|p| match p {
                 Part::Text(_) => true,
-                Part::Substitution { body, .. } => body.parsed.iter().all(|stmt| {
+                Part::Substitution { body, .. } => body.parsed().iter().all(|stmt| {
                     stmt.single_stage().is_some_and(|stage| {
                         stage.compound.is_none()
                             && stage.assignments.is_empty()

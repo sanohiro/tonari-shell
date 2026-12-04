@@ -897,6 +897,13 @@ fn command_substitution(
 ) -> Result<super::SubstitutionBody, Error> {
     super::check_expansion_stack()?;
     let nested = chars.as_str();
+    let use_template = super::LARGE_READ.get()
+        && super::aliases::dynamic_substitution(false)
+        && super::aliases::current().0.is_none();
+    if use_template && let Some((body, after)) = super::aliases::cached_command(nested, quoted) {
+        *chars = after.chars();
+        return Ok(body);
+    }
     let prior = here_doc::outer_reads();
     let (tokens, spans, after) = lex_words(
         nested,
@@ -917,6 +924,14 @@ fn command_substitution(
     let keep_physical = outer_document && replay.is_none();
     let parse = || {
         let parsed = Reader::new(tokens, spans, source).list(&[])?;
+        if use_template && !outer_document {
+            return Ok(super::SubstitutionBody::remember_command(
+                parsed,
+                source,
+                super::source_line(source),
+                quoted,
+            ));
+        }
         Ok(super::SubstitutionBody::new(
             parsed,
             replay.as_deref().unwrap_or(source),

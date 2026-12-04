@@ -1,6 +1,7 @@
 use super::{Error, Reader, Token, lex, reserved};
 use crate::alias::Aliases;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
 
 thread_local! {
     // Substitutions and backquotes start nested parsers while their outer
@@ -70,18 +71,68 @@ fn replacement<T>(aliases: Aliases, work: impl FnOnce() -> T) -> T {
 // A replacement's masked alias context and an outer-collected here-document
 // belong to that physical read and must stay with their parsed tree.
 #[derive(Debug, Clone)]
-pub struct SubstitutionBody {
-    pub(crate) parsed: std::rc::Rc<[super::Statement]>,
-    live: Option<std::rc::Rc<LiveSource>>,
+pub struct SubstitutionBody(Body);
+#[derive(Debug, Clone)]
+enum Body {
+    Fixed(Rc<[super::Statement]>),
+    Live(Rc<LiveSource>),
 }
+
+#[derive(Debug)]
+enum Program {
+    Parsed(Rc<[super::Statement]>),
+    Words(Rc<Template>, OnceCell<Rc<[super::Statement]>>),
+}
+
+// Only the immutable argument syntax is common. Each occurrence still has its
+// own source line, live alias context and initialized statement.
+#[derive(Debug)]
+struct Template {
+    text: Rc<str>,
+    words: Vec<super::Word>,
+    options: super::ReadOptions,
+    quoted: bool,
+}
+
+const TEMPLATE_LIMIT: usize = 192;
+thread_local! {
+    static TEMPLATES: RefCell<[std::rc::Weak<Template>; 32]> =
+        const { RefCell::new([const { std::rc::Weak::new() }; 32]) };
+}
+
+fn slot(text: &str) -> usize {
+    use std::hash::BuildHasher;
+    foldhash::fast::FixedState::default().hash_one(text) as usize % 32
+}
+
+pub(super) fn cached_command(input: &str, quoted: bool) -> Option<(SubstitutionBody, &str)> {
+    let end = memchr::memchr(
+        b')',
+        &input.as_bytes()[..input.len().min(TEMPLATE_LIMIT + 1)],
+    )?;
+    let text = &input[..end];
+    let template = TEMPLATES.with_borrow(|slots| slots[slot(text)].upgrade())?;
+    if template.text.as_ref() != text
+        || template.quoted != quoted
+        || template.options != super::READ_OPTIONS.get()
+    {
+        return None;
+    }
+    Some((
+        SubstitutionBody::from_template(template, super::source_line(text)),
+        &input[end + 1..],
+    ))
+}
+
 type WeakTable = std::rc::Weak<crate::alias::Table>;
 #[derive(Debug)]
 struct LiveSource {
+    initial: Program,
     source: std::rc::Rc<str>,
     line: usize,
     context: Option<AliasRead>,
     prompt: Box<[super::PromptEscape]>,
-    replacement: RefCell<Option<(AliasRead, std::rc::Rc<[super::Statement]>)>>,
+    replacement: RefCell<Option<Box<(AliasRead, Rc<[super::Statement]>)>>>,
 }
 
 #[derive(Debug)]
@@ -223,6 +274,28 @@ impl BackquoteAliases {
     }
 }
 
+fn plain_command(parsed: &[super::Statement], source: &str, line: usize) -> bool {
+    let [statement] = parsed else { return false };
+    let loc = &statement.location;
+    statement.condition == super::Condition::Always
+        && !statement.negated
+        && loc.line == line
+        && loc.start == 0
+        && loc.end == source.len()
+        && loc.text() == source
+        && loc.subscript_aliases.0.is_none()
+        && statement.single_stage().is_some_and(|stage| {
+            !stage.words.is_empty()
+                && stage.location.is_none()
+                && stage.compound.is_none()
+                && !stage.direct_exec
+                && !stage.pipe_stderr
+                && stage.keyword_args.is_empty()
+                && stage.redirects.is_empty()
+                && stage.assignments.is_empty()
+        })
+}
+
 impl SubstitutionBody {
     pub(super) fn new(
         parsed: Vec<super::Statement>,
@@ -230,54 +303,127 @@ impl SubstitutionBody {
         line: usize,
         outer_document: bool,
     ) -> Self {
-        let live = dynamic_substitution(outer_document).then(|| {
-            // The normal statement location already owns precisely this source.
-            let text = parsed
-                .first()
-                .map(|s| &s.location.source)
-                .filter(|s| s.as_ref() == source)
-                .cloned()
-                .unwrap_or_else(|| source.into());
-            std::rc::Rc::new(LiveSource {
-                source: text,
-                line,
-                prompt: Default::default(),
-                context: Some(AliasRead {
-                    table: current().0.as_ref().map(std::rc::Rc::downgrade),
-                    options: super::READ_OPTIONS.get(),
-                }),
-                replacement: RefCell::default(),
-            })
+        if !dynamic_substitution(outer_document) {
+            return Self(Body::Fixed(parsed.into()));
+        }
+        let text = parsed
+            .first()
+            .map(|s| &s.location.source)
+            .filter(|s| s.as_ref() == source)
+            .cloned()
+            .unwrap_or_else(|| source.into());
+        Self::live_program(Program::Parsed(parsed.into()), text, line)
+    }
+
+    fn live_program(initial: Program, text: Rc<str>, line: usize) -> Self {
+        Self(Body::Live(Rc::new(LiveSource {
+            initial,
+            source: text,
+            line,
+            prompt: Default::default(),
+            context: Some(AliasRead {
+                table: current().0.as_ref().map(Rc::downgrade),
+                options: super::READ_OPTIONS.get(),
+            }),
+            replacement: RefCell::default(),
+        })))
+    }
+
+    fn from_template(template: Rc<Template>, line: usize) -> Self {
+        let text = template.text.clone();
+        Self::live_program(Program::Words(template, OnceCell::new()), text, line)
+    }
+
+    pub(super) fn remember_command(
+        parsed: Vec<super::Statement>,
+        source: &str,
+        line: usize,
+        quoted: bool,
+    ) -> Self {
+        if source.len() > TEMPLATE_LIMIT
+            || !plain_command(&parsed, source, line)
+            || !source
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" _-/.$\"{}".contains(&b))
+            || !parsed[0]
+                .single_stage()
+                .unwrap()
+                .words
+                .iter()
+                .all(|w| w.as_literal().is_some() || w.single_parameter().is_some())
+        {
+            return Self::new(parsed, source, line, false);
+        }
+        let mut parsed = parsed;
+        let stmt = parsed.pop().unwrap();
+        let super::Command::Pipeline(mut stages) = stmt.command else {
+            unreachable!()
+        };
+        let template = Rc::new(Template {
+            text: stmt.location.source,
+            words: stages.pop().unwrap().words,
+            options: super::READ_OPTIONS.get(),
+            quoted,
         });
-        Self {
-            parsed: parsed.into(),
-            live,
+        TEMPLATES.with_borrow_mut(|slots| slots[slot(source)] = Rc::downgrade(&template));
+        Self::from_template(template, line)
+    }
+
+    fn live(&self) -> Option<&LiveSource> {
+        match &self.0 {
+            Body::Fixed(_) => None,
+            Body::Live(read) => Some(read),
+        }
+    }
+
+    pub(crate) fn parsed(&self) -> &Rc<[super::Statement]> {
+        let read = match &self.0 {
+            Body::Fixed(program) => return program,
+            Body::Live(read) => read,
+        };
+        match &read.initial {
+            Program::Parsed(program) => program,
+            Program::Words(template, cached) => cached.get_or_init(|| {
+                Rc::new([super::Statement {
+                    location: super::Location {
+                        source: read.source.clone(),
+                        start: 0,
+                        end: read.source.len(),
+                        line: read.line,
+                        subscript_aliases: Default::default(),
+                    },
+                    condition: super::Condition::Always,
+                    negated: false,
+                    command: super::Command::Pipeline(vec![super::SimpleCommand {
+                        words: template.words.clone(),
+                        ..Default::default()
+                    }]),
+                }])
+            }),
         }
     }
 
     // Backquotes delimit raw shell input. Its grammar and aliases belong to
     // the execution that selects the word, including in POSIX mode.
     pub(super) fn backquote(source: &str, line: usize, prompt: Vec<super::PromptEscape>) -> Self {
-        Self {
-            parsed: Default::default(),
-            live: Some(std::rc::Rc::new(LiveSource {
-                source: source.into(),
-                line,
-                context: None,
-                prompt: prompt.into_boxed_slice(),
-                replacement: RefCell::default(),
-            })),
-        }
+        Self(Body::Live(Rc::new(LiveSource {
+            initial: Program::Parsed(Default::default()),
+            source: source.into(),
+            line,
+            context: None,
+            prompt: prompt.into_boxed_slice(),
+            replacement: RefCell::default(),
+        })))
     }
 
     pub(crate) fn prompt_scope(&self) -> Option<super::PromptScope> {
-        let read = self.live.as_ref()?;
+        let read = self.live()?;
         (!read.prompt.is_empty())
             .then(|| super::PromptScope::enter(&read.source, read.prompt.to_vec()))
     }
 
     pub(crate) fn backquote_script(&self, session: &crate::Session) -> Option<(&str, usize)> {
-        let read = self.live.as_ref()?;
+        let read = self.live()?;
         (read.context.is_none()
             && (read.source.trim_end_matches('\n').contains('\n')
                 || multiline_alias(session, &read.source)))
@@ -285,7 +431,7 @@ impl SubstitutionBody {
     }
 
     pub(crate) fn current(&self, session: &crate::Session) -> bool {
-        self.live.as_ref().is_none_or(|read| {
+        self.live().is_none_or(|read| {
             read.context
                 .as_ref()
                 .is_some_and(|context| context.matches(session))
@@ -297,10 +443,10 @@ impl SubstitutionBody {
         session: &crate::Session,
     ) -> Result<std::rc::Rc<[super::Statement]>, crate::expansion::Error> {
         if self.current(session) {
-            return Ok(self.parsed.clone());
+            return Ok(self.parsed().clone());
         }
-        let read = self.live.as_ref().unwrap();
-        if let Some((context, body)) = read.replacement.borrow().as_ref()
+        let read = self.live().unwrap();
+        if let Some((context, body)) = read.replacement.borrow().as_deref()
             && context.matches(session)
         {
             return Ok(body.clone());
@@ -321,7 +467,8 @@ impl SubstitutionBody {
                 && session.reads_aliases()
                 && session.aliases.may_occur(&read.source);
         if !may_warn {
-            read.replacement.replace(Some((context, body.clone())));
+            read.replacement
+                .replace(Some(Box::new((context, body.clone()))));
         }
         Ok(body)
     }
