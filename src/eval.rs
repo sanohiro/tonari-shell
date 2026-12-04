@@ -82,7 +82,7 @@ fn run_statements<'a>(
                 .in_action_child(session.function_depth + session.source_depth)
                 || session.signal_line.is_some() && !session.traps.in_nested_action()
             {
-                session.signal_line = Some(statement.location.line);
+                session.signal_line = Some(statement.location.line());
             }
             Some(statement.location.enter_trap_statement())
         } else {
@@ -706,7 +706,7 @@ fn run_case(
     if session.traps.debug_handler() {
         session.current_command = Some(crate::parser::Location::label(
             format!("{} ", header.text()),
-            header.line,
+            header.line(),
         ));
         if let Some(flow) = crate::traps::debug(session, status) {
             return flow;
@@ -1158,7 +1158,7 @@ pub(crate) fn call_with_bindings(
     let entry = if session.traps.debug_handler() {
         let old = session
             .signal_line
-            .replace(function.definition.location.line);
+            .replace(function.definition.location.line());
         let flow = crate::traps::debug(session, status);
         session.signal_line = old;
         flow
@@ -1180,7 +1180,7 @@ pub(crate) fn call_with_bindings(
         )
     });
     if matches!(flow, Flow::Continue(_)) && session.traps.return_handler() {
-        session.signal_line = Some(function.definition.location.line);
+        session.signal_line = Some(function.definition.location.line());
     }
     let flow = crate::traps::leaving_scope(session, flow);
     let flow = crate::traps::returning(session, flow);
@@ -1203,7 +1203,7 @@ pub(crate) fn call_with_bindings(
         && let (Some(inner), Some(caller)) = (&mut session.current_command, &callsite)
     {
         // ERR sees the failed command's text, with LINENO at the call site.
-        inner.line = caller.line;
+        inner.set_line(caller.line());
     } else {
         session.current_command = callsite;
     }

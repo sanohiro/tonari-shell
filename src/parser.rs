@@ -999,7 +999,7 @@ impl Reader {
     fn previous_line(&self) -> usize {
         let i = self.position().saturating_sub(1);
         if self.alias_source.is_some() {
-            return self.location(i).line;
+            return self.location(i).line();
         }
         let start = self.spans.get(i).map_or(self.source.len(), |span| span.0);
         self.first_line + self.newlines.partition_point(|&n| n < start)
@@ -1034,7 +1034,7 @@ impl Reader {
             {
                 let position = self.position();
                 let line = if let Some(expanded) = &self.alias_source {
-                    expanded.location(self, position, position).line
+                    expanded.location(self, position, position).line()
                 } else {
                     let start = self.spans.get(position).map_or(self.source.len(), |s| s.0);
                     self.first_line + self.newlines.partition_point(|&n| n < start)
@@ -1103,8 +1103,8 @@ impl Reader {
             // gives a compound syntax error. Same-line recovery returns 1.
             let multiline = statements
                 .iter()
-                .find(|s| s.location.start < end && end <= s.location.end)
-                .and_then(|s| s.location.full_source().get(end..s.location.end))
+                .find(|s| s.location.range().start < end && end <= s.location.range().end)
+                .and_then(|s| s.location.full_source().get(end..s.location.range().end))
                 .is_some_and(|rest| rest.as_bytes().contains(&b'\n'));
             Err(Error::ArrayToken(if multiline { 2 } else { 1 }))
         } else {
@@ -1254,9 +1254,12 @@ impl Reader {
                 }
             }
             if self.single_read && self.depth == 1 && statements.is_empty() {
-                let end = self.alias_source.as_ref().map_or(location.end, |expanded| {
-                    expanded.physical_end(self.position() - 1, self)
-                });
+                let end = self
+                    .alias_source
+                    .as_ref()
+                    .map_or(location.range().end, |expanded| {
+                        expanded.physical_end(self.position() - 1, self)
+                    });
                 // The next physical line must see changes made by this command,
                 // even when its old aliases expand to no statements.
                 let suffix = &self.source.as_bytes()[end..];
@@ -1798,14 +1801,17 @@ impl Reader {
         };
         let mut location = self.location(start);
         let declaration_line = if self.alias_source.is_none() {
-            let header = &self.source.as_bytes()[self.spans[start_name].0..location.start];
-            location.line - memchr::memchr_iter(b'\n', header).count()
+            let header = &self.source.as_bytes()[self.spans[start_name].0..location.range().start];
+            location.line() - memchr::memchr_iter(b'\n', header).count()
         } else {
-            self.location(start_name).line
+            self.location(start_name).line()
         };
-        let physical_end = self.alias_source.as_ref().map_or(location.end, |expanded| {
-            expanded.physical_end(self.position() - 1, self)
-        });
+        let physical_end = self
+            .alias_source
+            .as_ref()
+            .map_or(location.range().end, |expanded| {
+                expanded.physical_end(self.position() - 1, self)
+            });
         let mut rendered = None;
         for &(start, end) in &self.here_extents[first_here..] {
             if start >= physical_end
@@ -1822,7 +1828,11 @@ impl Reader {
         // Persistent function locations need only their body, even when a
         // sibling statement or a leading comment made the parse unit large.
         let owner = if self.alias_source.is_none() {
-            Some((location.full_source().clone(), location.start, location.end))
+            Some((
+                location.full_source().clone(),
+                location.range().start,
+                location.range().end,
+            ))
         } else {
             physical_start.map(|start| (self.source.clone(), start, physical_end))
         };
@@ -1837,8 +1847,8 @@ impl Reader {
                 subscript_aliases: Default::default(),
             });
             let relocate = |loc: &mut Location| {
-                let loc_start = loc.start;
-                let loc_end = loc.end;
+                let loc_start = loc.range().start;
+                let loc_end = loc.range().end;
                 if (Rc::ptr_eq(loc.full_source(), &original)
                     || original_prefix
                         .as_ref()
@@ -1854,8 +1864,7 @@ impl Reader {
                             subscript_aliases: loc.subscript_aliases().clone(),
                         });
                     }
-                    loc.start = loc_start - start;
-                    loc.end = loc_end - start;
+                    loc.set_range(loc_start - start..loc_end - start);
                 }
             };
             relocate(&mut location);
@@ -1863,8 +1872,7 @@ impl Reader {
         }
         if let Some(text) = rendered {
             let trimmed = text.trim_end_matches('\n').len();
-            location.start = 0;
-            location.end = trimmed;
+            location.set_range(0..trimmed);
             location.unit = Rc::new(SourceUnit {
                 text: text.into(),
                 subscript_aliases: location.subscript_aliases().clone(),
@@ -2432,10 +2440,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            (body[0].location.line, body[1].location.line),
+            (body[0].location.line(), body[1].location.line()),
             (first, first + 1)
         );
         assert_eq!(body[1].location.text(), "echo two");
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn large_spans_and_lines_round_trip_independently() {
+        let high = u32::MAX as usize + 9;
+        let mut loc = Location::label("short".into(), 1);
+        loc.set_range(high..high + 10);
+        loc.set_line(high + 2);
+        assert_eq!(loc.range(), high..high + 10);
+        let copy = loc.clone();
+        loc.set_range(0..5);
+        assert_eq!(loc.line(), high + 2);
+        assert_eq!(loc.text(), "short");
+        loc.set_line(2);
+        assert_eq!(loc.line(), 2);
+        assert_eq!(copy.range(), high..high + 10);
+        assert_eq!(copy.line(), high + 2);
     }
 
     #[test]

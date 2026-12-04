@@ -1151,7 +1151,7 @@ pub(super) fn compound_redirect_failure(session: &mut Session, status: u8, line:
     if session.tested_depth == 0 {
         if session.traps.active() {
             if let Some(location) = &mut session.current_command {
-                location.line = line;
+                location.set_line(line);
             }
             let trap = crate::traps::error(session, status);
             if !matches!(trap, Flow::Continue(_)) {

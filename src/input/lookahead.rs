@@ -360,7 +360,7 @@ fn compound_boundary(
                 // A command reading shared stdin must see those trailing bytes.
                 let end = program
                     .first()
-                    .and_then(|s| s.location.end.checked_sub(first.len()))
+                    .and_then(|s| s.location.range().end.checked_sub(first.len()))
                     .filter(|&end| end > 0 && end <= size)
                     .ok_or(size)?;
                 let boundary = memchr::memchr(b'\n', &buffered[end..size])
@@ -374,7 +374,7 @@ fn compound_boundary(
                 let unit = parser.probe(boundary).map_err(|_| size)?;
                 if unit
                     .first()
-                    .is_none_or(|s| s.location.end != first.len() + end)
+                    .is_none_or(|s| s.location.range().end != first.len() + end)
                 {
                     return Err(size);
                 }

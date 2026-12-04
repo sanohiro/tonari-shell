@@ -57,7 +57,7 @@ pub(in crate::parser) fn probe_command(input: &str, quoted: bool) -> Probe<'_> {
                 let location = &program[0].location;
                 let line = parser::source_line(source);
                 let live = Some(Rc::new(LiveSource {
-                    shared_line: line != location.line,
+                    shared_line: line != location.line(),
                     read: ReadSource::Parsed(options),
                     line,
                     replacement: Default::default(),
@@ -105,10 +105,10 @@ pub(in crate::parser) fn remember_command(hash: u64, source: &str, body: &Substi
     let loc = &statement.location;
     if statement.condition != parser::Condition::Always
         || statement.negated
-        || loc.start != 0
-        || loc.end != source.len()
+        || loc.range().start != 0
+        || loc.range().end != source.len()
         || loc.full_source().as_ref() != source
-        || loc.line != parser::source_line(source)
+        || loc.line() != parser::source_line(source)
         || loc.subscript_aliases().0.is_some()
     {
         return;

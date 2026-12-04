@@ -132,20 +132,54 @@ pub(super) struct SourceUnit {
 }
 
 #[derive(Debug, Clone)]
+enum Coordinates {
+    Inline { start: u32, end: u32, line: u32 },
+    Wide(Rc<(std::ops::Range<usize>, usize)>),
+}
+
+impl Coordinates {
+    fn new(range: std::ops::Range<usize>, line: usize) -> Self {
+        if let (Ok(start), Ok(end), Ok(line)) = (
+            u32::try_from(range.start),
+            u32::try_from(range.end),
+            u32::try_from(line),
+        ) {
+            Self::Inline { start, end, line }
+        } else {
+            Self::Wide(Rc::new((range, line)))
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Location {
     pub(super) unit: Rc<SourceUnit>,
-    pub(super) start: usize,
-    pub(crate) end: usize,
-    pub line: usize,
+    coordinates: Coordinates,
 }
 impl Location {
     pub(super) fn new(unit: Rc<SourceUnit>, start: usize, end: usize, line: usize) -> Self {
         Self {
             unit,
-            start,
-            end,
-            line,
+            coordinates: Coordinates::new(start..end, line),
         }
+    }
+    pub(crate) fn range(&self) -> std::ops::Range<usize> {
+        match &self.coordinates {
+            Coordinates::Inline { start, end, .. } => *start as usize..*end as usize,
+            Coordinates::Wide(loc) => loc.0.clone(),
+        }
+    }
+    pub(crate) fn line(&self) -> usize {
+        match &self.coordinates {
+            Coordinates::Inline { line, .. } => *line as usize,
+            Coordinates::Wide(loc) => loc.1,
+        }
+    }
+    pub(crate) fn set_line(&mut self, line: usize) {
+        self.coordinates = Coordinates::new(self.range(), line);
+    }
+    pub(super) fn set_range(&mut self, range: std::ops::Range<usize>) {
+        self.coordinates = Coordinates::new(range, self.line());
     }
     pub(super) fn from_source(
         source: Rc<str>,
@@ -184,19 +218,18 @@ impl Location {
         });
     }
     pub fn text(&self) -> &str {
-        &self.unit.text[self.start..self.end]
+        &self.unit.text[self.range()]
     }
 
     pub(crate) fn compact_idle_source(&mut self) {
-        let len = self.end - self.start;
+        let len = self.range().len();
         if self.unit.text.len() > 64 * 1024 && len < self.unit.text.len() / 4 {
             let text: Rc<str> = self.text().into();
             self.unit = Rc::new(SourceUnit {
                 text,
                 subscript_aliases: self.unit.subscript_aliases.clone(),
             });
-            self.start = 0;
-            self.end = len;
+            self.set_range(0..len);
         }
     }
 }

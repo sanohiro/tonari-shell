@@ -282,7 +282,7 @@ impl Reader {
                                 depth -= 1;
                                 if depth == 0 {
                                     self.invalid_array_end =
-                                        Some(self.location(self.position() - 1).end);
+                                        Some(self.location(self.position() - 1).range().end);
                                     break 'initializer;
                                 }
                             }
