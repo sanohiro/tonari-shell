@@ -1,5 +1,58 @@
 # Startup and execution / 起動と実行性能
 
+<a id="long-session-growth"></a>
+
+## 2026-12-04 · Memory after repeated releases / 解放後のメモリ
+
+The baseline runtime was `ea4b5ea` (unchanged through `7b2626a`, including the reports' `af574a7`), and the final runtime was `3ed3b8e`. Apple M1, macOS 27.2.1, independently trained release PGO binaries and GNU Bash 5.3.20. Debian 13 arm64 ran natively in a VM on the same M1, using static musl builds and Bash 5.2.37. Each sample verified the result in the original shell before measuring it. Nine rounds on macOS and seven on Linux rotated the shell order. The time includes creation, verification of length/last element in the shell, and unset. Captures still invoke `/bin/cat`.
+
+表は **変更前 / 変更後 / Bash** の順。8 回目の処理で値を破棄した直後の中央値を示す。macOS の physical footprint と Linux の PSS は別の指標。初回・各反復・p95・ピークも保存した。[全チェックポイント](native-2026-12-04-memory/long-session.csv)
+
+| System | Input per cycle | Memory after cycle 8 (KiB) | Cycle 1 (ms) | Cycle 8 (ms) |
+|---|---|---:|---:|---:|
+| macOS | 9,000,000-byte command substitution | 82,864 / 2,512 / 83,856 | 6.009 / 5.854 / 37.065 | 5.906 / 6.087 / 39.022 |
+| macOS | mapfile, 300,000 lines | 75,376 / 4,704 / 4,544 | 9.074 / 8.759 / 48.010 | 8.627 / 8.591 / 46.076 |
+| macOS | 150,000 array appends | 33,728 / 5,456 / 9,072 | 49.071 / 50.130 / 266.630 | 47.756 / 48.251 / 265.112 |
+| Linux arm64 | 9,000,000-byte command substitution | 2,756 / 2,632 / 2,414 | 9.156 / 9.493 / 52.184 | 9.015 / 9.164 / 49.935 |
+| Linux arm64 | mapfile, 300,000 lines | 3,088 / 3,020 / 30,398 | 10.025 / 9.927 / 66.023 | 9.633 / 9.568 / 58.283 |
+| Linux arm64 | 150,000 array appends | 7,232 / 7,112 / 13,994 | 73.868 / 74.320 / 424.079 | 72.575 / 73.421 / 423.655 |
+
+A separate 160-cycle M1 run on the final build gave the same post-release footprint at cycles 64, 128 and 160 for each of the three operations (2,768, 5,072 and 5,568 KiB). The large Darwin malloc control allocated 4 MiB, touched it, reallocated to 8 MiB, touched the extension and freed it twenty times. The final footprint rose ~160 MiB. Large anonymous mappings stopped the per-cycle growth. The smaller allocator classes still retain reusable pages. A one-million-byte scalar shrink reduced live malloc bytes from 1,042,672 to 26,880, while physical footprint after shrinking measured 4,176 KiB for **both** binaries. Direct VM mappings are absent from the malloc object count.
+
+160 回連続の別測定では、上記 3 操作とも 64・128・160 回目で同じ使用量になった。小さいサイズの割り当てやアロケータが再利用する領域まで起動直後に戻るわけではない。100 万バイトの変数を短くした場合、生きている malloc 領域は減ったが、OS が計上する使用量は同じだった。
+
+**History and prompt.** A 28,000,054-byte Tonari journal contains 200,000 padding records between two matching commands. Five interleaved PTY rounds each selected the oldest matching row with Ctrl-R, turned with Ctrl-S, selected the newer row with a second Ctrl-S, checked its displayed text, and cancelled. At cycle 12, selecting the newer row took 45.507 → 16.148 ms. Footprint after cancelling fell from 71,216 to 5,920 KiB. The full interactive tests also execute a selected assignment after concurrent history changes. A first correct immutable-snapshot build took 20.23 ms across the twelve cycle medians. Skipping blocks without a match in a prototype took 18.13 ms under the same profile. The final scanner additionally polls for typeahead inside candidate-dense blocks. Short suffixes keep the in-memory fast path.
+
+28 MB の履歴は合成データを使い、プロンプトに戻った後も同じプロセスを測った。通常のカーソル移動だけでは検出できないため、古い一致から新しい一致へ検索方向を変えて確認した。入力が届いた場合は検索を中断できる。[PTY の条件と実装](../tools/bench_shell_memory.py)
+
+With HISTSIZE=20, alternate `echo peer-$i >> log` and `history -s mine-$i; history -a log` for 100,000 commands in one shell. At 50,000 / 100,000 writes the baseline footprint was 3,072 / 6,704 KiB. The release measured 1,536 / 1,536 KiB. After `history -n log; history -w checked`, the file contained the last twenty peer commands in order in both versions. / 共有する通常形式の履歴に自分と相手が交互に書いた。変更後は 5 万回・10 万回で同じ使用量となり、未読の行を取り込んだ後の内容も一致した。
+
+**Other retention witnesses.** After 64 switches between `en_US.UTF-8` and `de_DE.UTF-8` with `[[ x == [[:lower:]] ]]`, live malloc bytes were 7,696,288 / 146,848 / 262,320. After 64 distinct regexes of about 1 KiB each they were 8,533,808 / 165,392 / 145,936. For 16,384 distinct unbound `bind -r` sequences, Tonari fell from 1,908,144 to 24,800 bytes. Defining 64 tiny functions, each with an unrelated 32 KiB literal in the same eval, then discarding the input variables used 3,211,952 / 68,272 / 273,408 bytes. Use `/usr/bin/heap --noContent PID` while the process is blocked on a separate `read`. In a pipe-fed interactive shell under `set +m`, starting 4,000 background jobs in eight batches took footprint to 2,336 / 1,760 / 2,480 KiB. All three returned 23 for a final `wait "$p"`. The after-build remained at 1,760 KiB between 3,500 and 4,000 jobs. These source-specific checks were taken on the reviewed implementation preceding the forward-search scan tuning.
+
+ロケール切替と正規表現の測定には生存ヒープを使い、ジョブ制御のない対話シェルではプロセス全体の footprint を使った。無制限のリークと、上限まで温まるキャッシュは別々に記録した。入力・補完・起動の比較には通常の端末操作を使った。[関連する互換試験](compatibility.md)
+
+Fresh exec to a clean prompt took 2.916 / 2.739 / 7.603 ms in 41 interleaved rounds. The first Tab with empty history took 0.069 / 0.068 / 0.049 ms. With 50,000 saved rows, the first search took 0.072 / 0.074 / 0.132 ms. / 起動時間は新しいプロンプトが見えるまで、補完と検索はキー入力から表示までを測った。
+
+A 27-round native Linux arm64 trial isolated the NUL scan of a 9 MB capture. The median of the seven repeat-cycle medians was 8.330 ms on the baseline, 9.933 ms with the memchr crate and 8.374 ms with the standard slice search. On macOS the corresponding 31-round values were 5.908, 6.163 and 6.369 ms. Keep the standard scan on Linux and the memchr scan on macOS. Empty, NUL-containing, and plain captures preserved their output, warning count and exit status. / 大きなコマンド置換の NUL 検索だけを切り分け、計測の速い方式を各 OS で選んだ。
+
+| Target | Executable B, before → after | Machine code B, before → after | Hard limit B |
+|---|---:|---:|---:|
+| macOS arm64 | 2,048,704 → 2,082,080 | 1,858,620 → 1,885,184 | 2,500,000 |
+| Linux arm64 | 2,685,368 → 2,705,176 | 2,461,952 → 2,481,536 | 3,000,000 |
+| Linux x86-64 | 2,549,144 → 2,570,904 | 2,315,595 → 2,337,131 | 3,000,000 |
+
+The larger code includes large VM allocations on macOS, history snapshots, write ownership and cache cleanup. The macOS file exceeds the 2,000,000-byte maintenance guideline. macOS links only libSystem and passes signature verification. Both Linux binaries passed the static PIE/no-interpreter/no-NEEDED checks. Linux amd64 used the existing native PGO profile and translated functional checks. Native amd64 timing and fresh training require an amd64 runner. Linux arm64 uses the regular no-PGO release configuration.
+
+macOS の維持目安超過と、Linux amd64 の実機計測が未実施であることを残す。ハード上限は 3 ターゲットとも確認した。メモリ対策はすべての操作を速くするものではない。速度の近い項目は中央値と p95 の両方で読める。[計測の全行](native-2026-12-04-memory/long-session.csv)
+
+```sh
+python3 tools/bench_shell_memory.py --growth --runs 9 "$BEFORE" "$AFTER" "$BASH5"
+python3 tools/bench_shell_memory.py --growth --runs 1 --cycles 160 "$AFTER"
+python3 tools/bench_shell_memory.py --journal-turns --runs 5 "$BEFORE" "$AFTER"
+python3 tools/bench_startup.py --runs 41 "$BEFORE" "$AFTER" --bash "$BASH5"
+python3 tools/bench_shell_memory.py --pty --runs 9 "$BEFORE" "$AFTER" "$BASH5"
+```
+
 <a id="qwen-function-memory"></a>
 
 ## 2026-12-04 · Qwen-assisted memory review / Qwen を使ったメモリ再調査

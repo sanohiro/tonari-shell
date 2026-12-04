@@ -318,12 +318,15 @@ def main():
     mode.add_argument("--probes", action="store_true", help="compare existing named builtin probes in fresh shells")
     mode.add_argument("--caches", action="store_true", help="measure associative keys and stored functions")
     mode.add_argument("--journal-turns", action="store_true", help="repeat Ctrl-R/Ctrl-S on a 28 MB Tonari journal")
-    mode.add_argument("--growth", action="store_true", help="measure eight allocate/use/release cycles in the same shell")
+    mode.add_argument("--growth", action="store_true", help="measure allocate/use/release cycles in the same shell")
     mode.add_argument("--pty", action="store_true", help="measure the editor with empty and imported history")
+    parser.add_argument("--cycles", type=int, default=8, help="cycles per shell with --growth (default 8)")
     parser.add_argument("--only", action="append", default=[])
     parser.add_argument("--bash-completion", type=Path)
     parser.add_argument("--compat-dir", type=Path)
     args = parser.parse_args()
+    if args.cycles < 1 or (args.cycles != 8 and not args.growth):
+        parser.error("--cycles needs a positive count and --growth")
     if args.runs < 1:
         parser.error("runs must be positive")
     shells = [p.resolve() for p in args.shell]
@@ -372,7 +375,7 @@ def main():
                         with tempfile.TemporaryDirectory(dir=root) as home:
                             rows = interactive(shell, Path(home), cases[name])
                     else:
-                        rows = sample(shell, root, cases[name], completion, compat, 8 if args.growth else 2)
+                        rows = sample(shell, root, cases[name], completion, compat, args.cycles if args.growth else 2)
                     results[shell].append(rows)
             for shell, runs in results.items():
                 phases = ("ready", "search", "tab") if name == "saved-editor" else (
@@ -380,7 +383,7 @@ def main():
                 if args.journal_turns:
                     phases = journal_phases
                 elif args.growth:
-                    phases = ("ready", *(f"cycle-{i}" for i in range(1, 9)))
+                    phases = ("ready", *(f"cycle-{i}" for i in range(1, args.cycles + 1)))
                 for phase, measurements in zip(phases, zip(*runs)):
                     cols = list(zip(*measurements))
                     values = [round(statistics.median(c), 3) if c[0] is not None else "" for c in cols]

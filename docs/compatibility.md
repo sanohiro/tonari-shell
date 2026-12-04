@@ -1,5 +1,15 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-04 · Job waits, unbound keys and shared history / ジョブ・キー解除・共有履歴
+
+With GNU Bash 5.3.20 and Tonari, start an interactive shell, run `set +m`, then `(exit 23) & p=$!; /bin/sleep .08`. At the next prompt, `jobs` prints no completed listing and `wait "$p"` returns 23. The suite checks a real terminal and piped `-i`. Under both line editors, after `bind -r zb`, typing `azb` in `read -e` returns all three characters. Removing a real prefix or default binding still suppresses that key. [Shell regression tests](../tests/shell.py)
+
+GNU Bash 5.3.20 と Tonari で、ジョブ制御を無効にして子を終了させた。次のプロンプトでは一覧から消え、PID を指定した `wait` は 23 を返す。実端末とパイプ経由の `-i` の両方で確認した。未登録の `zb` を解除した後の通常入力も `azb` のまま返る。有効なプレフィックスや既定キーの解除は引き続き効く。[回帰試験](../tests/shell.py)
+
+In regular plain history, `printf abcdef >a; history -r a; printf 'ghi\njkl\n' >>a; history -n a` imports `abcdefghi` and `jkl`. Tonari protects the partial input from overwrite until the completed rows have been read. An incremental import of a shared file skips verified local rows, includes peer edits, and ignores an mtime-only touch. The private Tonari journal also preserves which duplicate was selected across Ctrl-R, Ctrl-S, a concurrent truncate and a trap that changes local history. The terminal test presses Enter and checks the selected command's effect. [History and PTY witnesses](../tests/shell.py)
+
+通常形式の履歴を改行の途中まで読んだ場合、追記後の `history -n` で完成した行を読み込む。読み終えた後は同じファイルにも保存できる。共有履歴では他セッションによる編集を反映し、`touch` だけで自分の行が増えることはない。Tonari 独自ジャーナルの検索は方向転換、元ファイルの切り詰め、トラップでの編集後も、表示から Enter で実行した結果まで確かめた。[試験](../tests/shell.py)
+
 ## 2026-12-04 · Printing function arguments / 関数定義の再表示
 
 A nonbreaking space (U+00A0) at the end of an unquoted argument is part of that argument. Printing `f() { echo arg ; }` with `declare -f`, unsetting it and evaluating the printed definition must still emit `61 72 67 c2 a0 0a` in hex. GNU Bash 5.3.20 preserves those bytes. Earlier Tonari trimmed the Unicode space when rendering the command. The regression covers both a literal wrapper and a multi-command function. [Shell witness](../tests/shell.py)
