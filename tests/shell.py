@@ -1672,6 +1672,25 @@ emit'''
                     + updated + "sub|new|three/key-0|key-2130|key-6655/sub|new\n" + updated)
         self.compare(source, 0, expected.encode(), minimum=4)
 
+    def test_associative_key_and_value_order_after_mixed_length_edits(self):
+        self.compare(r"""declare -A m
+a=ééééééé; b=${a}雪
+m[k0]=one; m[k237]=two; m[k642]=three
+emit() { local IFS='|'; printf '%s/%s\n' "${!m[*]}" "${m[*]}"; }
+emit
+m[k0]=ONE; emit
+unset 'm[k0]'; m[k0]=again; emit
+m["$a"]=short; m["$b"]=long
+for ((i=0;i<400;i++)); do m[tmp$i]=$i; done
+for ((i=0;i<400;i++)); do unset "m[tmp$i]"; done
+keys=("${!m[@]}"); vals=("${m[@]}")
+for i in "${!keys[@]}"; do [[ ${m[${keys[i]}]} == "${vals[i]}" ]] || exit 1; done
+printf '%s/%s/%s\n' "${#keys[@]}" "${m[$a]}" "${m[$b]}"
+( unset 'm[$a]'; m["$b"]=child; [[ ${#m[@]} == 4 && ${m[$b]} == child ]] ) || exit 1
+printf '%s/%s\n' "${m[$a]}" "${m[$b]}" """, 0,
+                     b"k642|k237|k0/three|two|one\nk642|k237|k0/three|two|ONE\n"
+                     b"k0|k642|k237/again|three|two\n5/short/long\nshort/long\n", minimum=4)
+
     def test_second_review_posix_function_prefix(self):
         for shell in (BASH, TONARI):
             for builtin, expected in [('eval :', 'g'), ('. /dev/null', 'g'), (':', 'p')]:

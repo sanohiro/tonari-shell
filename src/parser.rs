@@ -805,6 +805,16 @@ fn duplicate_stdout(line: usize) -> Redirect<Word> {
     }
 }
 
+// Keep a separate prefix only when a long-lived location can release at least
+// three quarters of a substantial parse unit, including skipped comments.
+fn compact_source(source: &str, end: impl FnOnce() -> usize) -> Option<Rc<str>> {
+    if source.len() < 16 * 1024 {
+        return None;
+    }
+    let end = end();
+    (end <= source.len() / 4).then(|| Rc::from(&source[..end]))
+}
+
 impl Reader {
     fn new(tokens: Vec<Token>, spans: Vec<(usize, usize)>, source: &str) -> Self {
         let mut newlines = READER_NEWLINES.take();
@@ -818,18 +828,12 @@ impl Reader {
                 newlines.extend(memchr::memchr_iter(b'\n', source.as_bytes()));
             }
         });
-        // A stored function can outlive its read unit by hours. Share a short
-        // prefix across its locations when the lexer skipped a large suffix.
-        let compact_source = if source.len() >= 16 * 1024 {
+        let compact_source = compact_source(source, || {
             tokens
                 .iter()
                 .rposition(|t| !matches!(t, Token::Newline))
-                .map(|i| spans[i].1)
-                .filter(|&end| end <= source.len() / 4)
-                .map(|end| Rc::from(&source[..end]))
-        } else {
-            None
-        };
+                .map_or(source.len(), |i| spans[i].1)
+        });
         Self {
             compact_source,
             original_lex: source.as_ptr().addr(),
@@ -874,10 +878,14 @@ impl Reader {
     }
     // Only a location installed as the executing command can supply the alias
     // context for a deferred subscript. Display and export need its text alone.
-    fn execution_location(&self, from: usize) -> Location {
+    fn execution_location(&self, from: usize, deferred_document: bool) -> Location {
         let mut location = self.location(from);
-        if READ_OPTIONS.get().posix {
-            location.subscript_aliases = self.aliases.clone();
+        if READ_OPTIONS.get().posix && self.aliases.0.is_some() {
+            let text = location.text();
+            // A pipeline stage's here-document body can lie beyond its spelling.
+            if aliases::may_read_nested_command(text) || deferred_document && text.contains('<') {
+                location.subscript_aliases = self.aliases.clone();
+            }
         }
         location
     }
@@ -1134,7 +1142,7 @@ impl Reader {
                 });
                 statements.reserve_exact(if more { 3 } else { 1 });
             }
-            let mut location = self.execution_location(start);
+            let mut location = self.execution_location(start, false);
             if self.depth == 1 && self.compact_source.is_some() && self.alias_source.is_none() {
                 // The outer statement also identifies the complete input for eval and editing.
                 location.source = self.source.clone();
@@ -1151,11 +1159,6 @@ impl Reader {
                         "speculative input spans multiple read units",
                     ));
                 }
-            }
-            if location.subscript_aliases.0.is_some()
-                && !aliases::may_read_nested_command(location.text())
-            {
-                location.subscript_aliases = Default::default();
             }
             statements.push(Statement {
                 location,
@@ -1222,7 +1225,7 @@ impl Reader {
             None => self.simple()?,
         };
         if self.has_pipe() {
-            first.location = Some(Box::new(self.execution_location(start)));
+            first.location = Some(Box::new(self.execution_location(start, true)));
         }
         let mut pipeline = vec![first];
         while self.has_pipe() {
@@ -1246,7 +1249,7 @@ impl Reader {
                 Some(compound) => self.compound_stage(compound)?,
                 None => self.simple()?,
             };
-            stage.location = Some(Box::new(self.execution_location(start)));
+            stage.location = Some(Box::new(self.execution_location(start, true)));
             pipeline.push(stage);
         }
         Ok(Command::Pipeline(pipeline))
@@ -1547,7 +1550,7 @@ impl Reader {
         } else {
             None
         };
-        let header = self.execution_location(start);
+        let header = self.execution_location(start, true);
         if matches!(self.peek(), Some(Token::End)) {
             self.tokens.pop_front();
         }
@@ -1634,7 +1637,7 @@ impl Reader {
             // Function redirections are applied when the function is invoked.
             let stage = self.compound_stage(compound)?;
             vec![Statement {
-                location: self.execution_location(start),
+                location: self.execution_location(start, true),
                 condition: Condition::Always,
                 negated: false,
                 command: Command::Pipeline(vec![stage]),
@@ -1643,7 +1646,7 @@ impl Reader {
             body
         } else {
             vec![Statement {
-                location: self.execution_location(start),
+                location: self.execution_location(start, true),
                 condition: Condition::Always,
                 negated: false,
                 command: compound,
@@ -2117,6 +2120,14 @@ mod tests {
             ));
         }
         assert_eq!(Rc::strong_count(table), 1);
+        for source in [
+            "f() { : | :; }",
+            "f() { for x in one; do :; done; }",
+            "f() (:)",
+        ] {
+            let _program = session_source(source, true, &session).unwrap();
+            assert_eq!(Rc::strong_count(table), 1, "{source}");
+        }
 
         let program = session_source("f() { a[$(pick)]=x; }", true, &session).unwrap();
         let Command::Function { definition, .. } = &program[0].command else {

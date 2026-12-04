@@ -60,6 +60,18 @@ impl Associative {
 
     pub(super) fn insert(&mut self, key: String, value: String) {
         use std::collections::hash_map::Entry;
+        // Expanding a long prefix followed by a short suffix can double the
+        // String's capacity. A stored key is immutable for its entire lifetime.
+        let spare = key.capacity() - key.len();
+        let key = if spare >= 64 && spare >= key.len() / 2 {
+            if let Some(stored) = self.get_mut(&key) {
+                *stored = value;
+                return;
+            }
+            key.as_str().to_owned()
+        } else {
+            key
+        };
         match self.entries.entry(key) {
             Entry::Occupied(entry) => self.values[*entry.get()].0 = value,
             Entry::Vacant(entry) => {
@@ -345,6 +357,21 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::Associative;
+
+    #[test]
+    fn oversized_key_buffers_are_released_on_insert_and_overwrite() {
+        let mut map = Associative::default();
+        let mut key = String::with_capacity(32768);
+        key.push_str("短");
+        map.insert(key, "second".into());
+        let (name, _) = map.entries.get_key_value("短").unwrap();
+        assert!(name.capacity() < 64);
+        let _ = map.ordered_keys();
+        let mut same = String::with_capacity(32768);
+        same.push_str("短");
+        map.insert(same, "third".into());
+        assert_eq!(map.ordered().collect::<Vec<_>>(), [("短", "third")]);
+    }
 
     #[test]
     fn bulk_removal_releases_the_key_table_alongside_value_slots() {

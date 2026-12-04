@@ -72,8 +72,9 @@ pub(super) fn parse(source: &str) -> Option<Statement> {
         Some(super::with_source_lines(source, || words(text))?)
     };
     let source_text: Rc<str> = source.into();
+    let compact = super::compact_source(source, || line.len());
     let location = |start, end, line| Location {
-        source: source_text.clone(),
+        source: compact.as_ref().unwrap_or(&source_text).clone(),
         subscript_aliases: Default::default(),
         start,
         end,
@@ -93,12 +94,16 @@ pub(super) fn parse(source: &str) -> Option<Statement> {
             parsed: std::cell::OnceCell::new(),
         },
     };
+    let mut outer = location(
+        header.len() - header.trim_start_matches([' ', '\t']).len(),
+        line.len(),
+        line_number,
+    );
+    if compact.is_some() {
+        outer.source = source_text.clone();
+    }
     Some(Statement {
-        location: location(
-            header.len() - header.trim_start_matches([' ', '\t']).len(),
-            line.len(),
-            line_number,
-        ),
+        location: outer,
         condition: Condition::Always,
         negated: false,
         command: Command::Function {
@@ -217,6 +222,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn whitespace_after_a_wrapper_stays_with_the_submitted_line() {
+        let source = format!("f() {{ echo ok; }}{}\n", " ".repeat(16384));
+        let statement = parse(&source).unwrap();
+        assert_eq!(statement.location.full_source().as_ref(), source);
+        let Command::Function { definition, .. } = statement.command else {
+            panic!()
+        };
+        assert_eq!(
+            definition.location.full_source().as_ref(),
+            "f() { echo ok; }"
+        );
+        assert_eq!(definition.body.statements()[0].location.text(), "echo ok");
     }
 
     #[test]
