@@ -10,18 +10,25 @@ import tempfile
 import time
 
 
+SHORT_PIPES = ("32 short pipes", "for ((i=0;i<32;i++)); do /usr/bin/printf x | /bin/cat || exit; done", b"x"*32, None)
+
+
 def fifo_cases():
     repeat = "for ((i=0;i<160;i++)); do "
     peer = 'exec 8<>gate; /bin/sleep 20 & p=$!; '
     close = '; done; kill "$p"; wait "$p" 2>/dev/null; echo OK'
+    writer = 'echo hi >gate; read -ru 8 x; [[ $x == hi ]] || exit 2'
+    reader = 'echo hi >&8; read -r x <gate; [[ $x == hi ]] || exit 2'
     actions = {
-        "connected writer": peer + repeat + 'echo hi >gate; read -ru 8 x; [[ $x == hi ]] || exit 2' + close,
-        "connected reader": peer + repeat + 'echo hi >&8; read -r x <gate; [[ $x == hi ]] || exit 2' + close,
+        "connected writer": peer + repeat + writer + close,
+        "connected reader": peer + repeat + reader + close,
         "new peer": 'for ((i=0;i<80;i++)); do (echo hi >gate) & p=$!; read -r x <gate; '
                     'wait "$p" && [[ $x == hi ]] || exit 2; done; echo OK',
     }
     cases = [("regular file", repeat + 'echo hi >plain; read -r x <plain; [[ $x == hi ]] || exit 2; done; echo OK',
-              b"OK", None)]
+              b"OK", None), SHORT_PIPES]
+    for name, action in (("writer", writer), ("reader", reader)):
+        cases.append((f"{name}, no child", 'exec 8<>gate; ' + repeat + action + '; done; echo OK', b"OK", None))
     for label, script in actions.items():
         for mode, setup in (("plain", ""), ("idle USR1", "trap : USR1; "), ("EXIT", "trap : EXIT; ")):
             cases.append((f"{label}, {mode}", setup + script, b"OK", None))
@@ -38,7 +45,7 @@ def main():
         parser.error("runs must be positive")
     shells = [p.resolve() for p in args.shells]
     cases = [
-        ("32 short pipes", "for ((i=0;i<32;i++)); do /usr/bin/printf x | /bin/cat || exit; done", b"x"*32, None),
+        SHORT_PIPES,
         ("early close", "/usr/bin/yes | /usr/bin/head -n 1; printf '%s:%s' \"$?\" \"${PIPESTATUS[*]}\"", b"y\n141:141 0", None),
     ]
     for size in (64, 262144, 4194304, 268435456):
