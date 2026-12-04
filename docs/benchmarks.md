@@ -1,5 +1,81 @@
 # Startup and execution / 起動と実行性能
 
+<a id="compact-live-functions"></a>
+
+## 2026-12-05 · Compact stored functions and the lifetime of reparsed substitutions / 補完関数の構文と再解析結果の寿命
+
+Apple M1, macOS 27.2.1, Homebrew bash-completion 2.18.0, GNU Bash 5.3.20. The baseline was `e42e590` (runtime `e18d002`). Gemini supplied a Trial 3 patch for this tree. The corrected prototypes each used fresh native macOS distribution PGO. The selected runtime commit is `b76afa6`. The PTY used login argv[0] `-bash`, loaded the original 437 functions and 165 completion definitions, and checked both the displayed completion and the external command's submitted argv. Timing medians use 61 rotating runs per executable after the other workloads exited. Darwin live bytes use three separate instrumented sessions. Debian 13 arm64 used the same scripts, static musl Tonari and Bash 5.2.37 in a native arm64 container, with 21 rotating sessions. [Measurements for all candidates](native-2026-12-04-memory/compact-syntax.csv.gz)
+
+| Checkpoint | Previous Tonari | Selected Tonari | GNU Bash |
+|---|---:|---:|---:|
+| Darwin first-prompt live heap, B | 7,921,520 | 5,772,288 | 4,010,016 |
+| Darwin RSS, KiB | 16,448 | 14,464 | 14,512 |
+| Darwin physical footprint, KiB | 14,112 | 12,080 | 8,800 |
+| Login to prompt, ms | 34.465 | 34.570 | 60.713 |
+| First Tab to attach, ms | 0.162 | 0.153 | 2.502 |
+| Repeated Tab, ms | 0.161 | 0.171 | 2.923 |
+| Changed prefix to watch, ms | 0.144 | 0.155 | 2.689 |
+| Linux arm64 first-prompt PSS, KiB | 11,856 | 10,160 | 14,174 |
+
+The selected candidate held 5,775,856 B after 256 consecutive completions and 5,775,856 B after changing prefix. The original Gemini build independently reproduced 5,604,096 B on the same login. A first correction with full-width inline positions used 5,860,816 B. Packing small positions with full-width coordinates available for larger inputs used 5,772,736 B. All corrected versions keep one replacement cache per live substitution site. The compact form keeps larger byte offsets and line numbers in a separate full-width allocation. The regression tests cover values above 2³² and mutation of cloned locations.
+
+| macOS script control, ms | Previous Tonari | Selected Tonari | GNU Bash |
+|---|---:|---:|---:|
+| `loop-if-case`, warm | 0.625 | 0.624 | 6.197 |
+| `expand`, warm | 2.977 | 2.964 | 9.150 |
+| `eval`, warm | 0.470 | 0.446 | 4.852 |
+| `printf`, warm | 4.780 | 4.749 | 9.916 |
+| `dense-array`, warm | 21.696 | 21.553 | 91.483 |
+| `functions`, warm | 2.210 | 2.177 | 3.077 |
+| 512 stored calls, plain × 128 | 2.498 | 2.382 | 28.018 |
+| 512 stored calls, argv × 128 | 1.523 | 1.518 | 15.992 |
+| 512 stored calls, function × 49 | 1.223 | 1.168 | 14.153 |
+| 512 stored calls, branch × 128 | 0.494 | 0.479 | 14.898 |
+
+The original patch stored eight reparsed substitutions for the process. Nine or more active sites could evict one another after changing read options. The replacement tree also outlived an unset function. Reproduce by defining a function with N distinct lines of `: "$(echo labelI longliteral …)"` (14 copies of the literal), then enabling extglob and calling the function 500 times. Compare unchanged options and installing an unrelated alias after the initial parse. For argument handling, use 2,500 physical lines of `: v0 … v127`, the same command in a loop, and a script with 128 quoted scalar arguments. Each script prints a checked `ok` at the end. Times include starting the shell, reading the script and the final output. Medians use nine rotating sessions per executable. The quoted-only trial benefited from borrowing every word. One-shot commands in the corrected versions use the established owned expansion path.
+
+| Native script, ms | Previous | Original Trial 3 | Full-width positions | Compact positions |
+|---|---:|---:|---:|---:|
+| 8 sites, extglob enabled | 9.72 | 9.75 | 9.53 | 9.60 |
+| 9 sites, extglob enabled | 9.87 | 17.15 | 11.35 | 10.46 |
+| 32 sites, extglob enabled | 21.23 | 43.31 | 21.30 | 20.62 |
+| 32 sites, unrelated alias added | 21.24 | 44.73 | 21.12 | 20.95 |
+| 32 sites, identical read options | 21.19 | 20.86 | 21.03 | 20.63 |
+| 2,500 commands, 128 literals | 22.96 | 27.22 | 22.48 | 23.49 |
+| 2,500 commands, 128 quoted scalars | 51.20 | 35.60 | 52.32 | 52.04 |
+| One loop with 128 literals | 4.08 | 4.16 | 4.29 | 4.20 |
+
+The final parser revision was also checked against the previous Tonari and original Trial 3 in a separate 25-rotation run after the shell suite and other timing runs finished.
+
+| Final native script control, ms | Previous | Original Trial 3 | Selected |
+|---|---:|---:|---:|
+| 32 sites after enabling extglob | 21.78 | 43.46 | 21.62 |
+| 32 sites after installing an alias | 21.60 | 45.59 | 21.63 |
+| 128 literal arguments, 2,500 one-shot commands | 22.82 | 27.30 | 22.89 |
+| 128 quoted scalar arguments, 2,500 one-shot commands | 51.03 | 35.36 | 51.70 |
+
+The earlier compact prototype `7ac2db2` sourced 2,000 two-assignment functions in 2.263 ms against 2.185 ms on the starting version. A second run in reverse order with 101 samples measured 2.274 and 2.219 ms. In the same runs the warm 50,000-element array loop moved from 21.113 to 21.353 ms and from 21.365 to 21.514 ms.
+
+For a single decorated command, the parser can allocate its one pipeline stage directly. Prefix assignments were first sized by scanning up to four following tokens (`7c9b539`). At eight assignments per command that reservation grew from five to ten entries. A final prototype (`b76afa6`) checks just the next token and reserves a second slot for a pair. At three or more consecutive assignments the vector grows in powers of two. With 700 functions containing two scalar assignments, the compact prototype used 630,208 B of live heap, and the one-token lookahead used 551,808 B. For eight assignments the early prototype used 1,109,152 B, against 974,752 B for compact positions and 974,752 B for the one-token lookahead. These snapshots stop after executing the last function. Reproduce by sourcing 700 ordinary functions of the form `f0() { A0=x A1=x :; }`, varying the number of assignments from 1 to 16, and sampling the blocked shell with `heap -s --noContent PID`. The 61-run comparison of 2,000 functions measured 2.275 ms for the starting version, 2.338 ms for the compact prototype and 2.267 ms with the one-token lookahead.
+
+The selected runtime keeps the direct single-stage allocation and checks one following assignment token. In the final 61-run PTY comparison its first-prompt footprint was 12,080 KiB. The compact candidate before this last adjustment used 11,744 KiB. The final version traded 336 KiB of footprint in that fixture for smaller two-assignment function definitions and faster reloading. The first-prompt time had overlapping interquartile ranges of 32.30–37.56 ms on the starting version and 33.36–38.55 ms on the selected version. The repeated Tab interquartile ranges were 0.149–0.186 ms and 0.156–0.188 ms.
+
+For the substitution lifetime check, define eight functions, one per read, each containing `: "$(echo N …)"` with 5,500 literal operands. Enable extglob, call them all, then `unset -f` all eight and wait in the same shell. On Darwin, live heap measured 214,992 B on the starting version, 2,625,312 B in Trial 3 and 214,880 B on the selected version. A later unrelated reparse brought the original trial back down to 216,448 B. This observes the lifetime of the replacement AST directly. The Rust regression holds weak references to 16 separate reparses, proves their identity across a second execution on cloned words, then checks that all are freed with the last owner.
+
+Reproduce completion and script measurements with `python3 tools/bench_loaded_completion.py BEFORE AFTER BASH --bash-completion CORE --compat-dir SITE --runs 61` (separate `--heap --runs 3` and `--heap --runs 1 --repeats 256`), `python3 tools/bench_shell_memory.py BEFORE AFTER BASH --only loop-if-case --only expand --only eval --only printf --only dense-array --only functions --runs 51` and `python3 tools/bench_function_storage.py BEFORE AFTER BASH --runs 15`. The archive also records seven startup configurations and their first echo, including a clean shell and saved history. [Previous measurement and baseline](#function-storage)
+
+| Distribution executable | Previous bytes | Selected bytes | Previous machine code, B | Selected machine code, B |
+|---|---:|---:|---:|---:|
+| macOS arm64 | 2,082,208 | 2,115,264 | 1,888,484 | 1,911,592 |
+| Linux arm64 | 2,735,728 | 2,750,224 | 2,510,384 | 2,524,880 |
+| Linux x86-64 | 2,595,960 | 2,607,576 | 2,360,466 | 2,371,961 |
+
+The M1 executable links only libSystem. Both Linux builds passed the static PIE, ELF interpreter and shared-dependency checks. The local x86-64 build used the previous native PGO profile for both versions. The GNU drivers ran under translation for functionality. Native x86-64 timings remain unmeasured. The M1 file grew by 33,056 B and is 115,264 B above the 2,000,000 B maintenance guideline. All three files fit the 2,500,000 B macOS and 3,000,000 B Linux hard limits. The compact syntax and command dispatch add machine code and save 2,149,232 B of live heap in the measured login.
+
+The macOS release shell suite ran 752 tests with six skips, and all 145 Rust tests passed. GNU Bash 5.3.20 passed all eight selected GNU drivers in the x86-64 fixture. The Tonari `run-array2` output matched the golden file. Seven other groups (arith, arith-for, array, assoc, case, comsub and heredoc) produced the identical diff output as the previous Tonari. Each output digest is in the archive. Independent review also checked late aliases, DEBUG/ERR/RETURN, job-control labels, actual arguments and status after resuming a stopped foreground function. Two observations also reproduced on the starting version. Importing an exported function with an extglob case pattern can fail with `-O extglob`. Also, `builtin -x` returns 1 where Bash returns 2.
+
+同じ437関数・165補完定義で比較した。macOS の RSS は Bash を下回った。プロセスの physical footprint と生存ヒープは引き続き Bash の方が小さい。補完を同じだけ読み込んだときの Tonari の生存ヒープは 7,921,520 B から 5,772,288 B に減った。領域の削減元は、保存した文・引数・分岐の表現と未使用容量である。初回の表示・繰り返し・接頭辞の変更に加え、読み取り条件を後から変えた同じ関数の実行、関数の削除、1回だけ実行するコマンドの引数展開でも比較した。
+
 <a id="function-storage"></a>
 
 ## 2026-12-05 · Array initializers, case assignments and idle lexer buffers / 配列・case・ログイン後の作業領域

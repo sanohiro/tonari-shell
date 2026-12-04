@@ -1,5 +1,19 @@
 # Engineering notes / 開発知見
 
+## 2026-12-05 · Compact syntax and who owns a reparse / 構文の小型化と再解析結果の所有者
+
+Keeping parsed completion functions can preserve a submillisecond first Tab while their stored layout gets smaller. Use a word slice for a command whose syntax has no redirect, assignment, keyword operand or compound stage. An owned command can move its literal strings to argv. A function executing borrowed syntax needs the definition again. Check both paths through a real script. Measure the source spelling, byte offsets and physical line separately when changing their representation, including aliases, DEBUG, eval, return traps and command substitution sites. [Layout and native controls](benchmarks.md#compact-live-functions)
+
+補完関数を読み込んだままでも、通常のコマンドには単語列だけを持たせ、分岐本体には実際に必要な数の文を持たせられる。読み捨てるコマンドでは引数の文字列を移動し、繰り返し使う関数では元の構文を保つ。実行ファイルのサイズ、生存ヒープと実際のプロンプト・Tab応答を一緒に測る。ソース位置を詰めるときは、通常の行に加えて32ビットを超える行番号で検査する。[配布ビルドの比較](benchmarks.md#compact-live-functions)
+
+A substitution can read its original spelling from the source attached to its parsed statement, while keeping the alias-dependent replacement with the site that owns it. An eight-entry process-wide cache looked smaller in idle completion benchmarks. With 32 active sites and a later read-option change it repeatedly evicted live results, and after removing eight large functions it still held over 2 MB of dead syntax. Check immediately after `unset -f` and again after one unrelated cache insertion. This distinguishes owner lifetime from delayed eviction and allocator high-water memory. [Replacement lifetime and timings](benchmarks.md#compact-live-functions)
+
+コマンド置換の元の表記は構文木と共有できる。alias や extglob の変更後に作り直した構文は、その置換箇所を使う関数が所有する。共有キャッシュの上限を8件にした試作では、32か所を順に使うだけで再解析を繰り返し、関数削除後も次の挿入まで古い構文を保持した。定常時、設定変更後の2回目、`unset -f` 直後を別々に測ることで検出できる。[入力と計測結果](benchmarks.md#compact-live-functions)
+
+For commands with several prefix assignments, one token of lookahead saves a reallocation for the common pair. Reserving five slots after inspecting four following tokens raised the capacity to ten for six to eight assignments and kept the excess for the lifetime of a stored function. Check the next growth boundary as well as the intended pair. [Assignment counts and native results](benchmarks.md#compact-live-functions)
+
+代入を前置するコマンドは直後のトークンを1個見れば、2個並んだときの再確保を省ける。先読みを4個に増やした試作では5枠から10枠に増え、代入が8個の関数で余りが残った。読み込み時間と、生存する関数が1・2・3・4・6・8・12・16個の代入をそれぞれ持つ場合の保持量を確かめた。[試作の採否と実測値](benchmarks.md#compact-live-functions)
+
 ## 2026-12-05 · What a login shell keeps after parsing / ログイン後に残る構文と作業領域
 
 A stored function needs its parsed words on the first Tab. A completed statement list can give back its unused slots, and an initializer consisting entirely of plain words can omit per-word subscript storage. Keep the original spelling of mixed associative initializers. The same function can be called first with an indexed destination and later with an associative destination. A literal array element produces precisely one field. Preserving the live GLOBIGNORE refresh still allows that field to move directly into the result. The focused shell witness checks actual keys, argument boundaries and the exit status after all three case terminators. Its associative pair syntax requires GNU Bash 5.1 or newer for the reference run. Qwen proposed four behavior checks covering arrays, case dispatch, their combination and an ordinary scalar. To distinguish storage layouts, also place one explicit subscript late in the list and vary widths across an allocation boundary. [Verified inputs and measurements](benchmarks.md#function-storage)
