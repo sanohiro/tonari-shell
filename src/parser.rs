@@ -5,7 +5,7 @@ pub(crate) use history::{
     history_command, history_designator_spans, last_history_argument, recall_tokens, suggestion_end,
 };
 mod aliases;
-pub(crate) use aliases::{SubstitutionBody, clear_alias_masks, forget_merged_aliases};
+pub(crate) use aliases::{SubstitutionBody, clear_alias_caches, forget_alias_table};
 mod array;
 pub(crate) mod pretty;
 mod test_expr;
@@ -877,6 +877,41 @@ impl Reader {
         location
     }
 
+    fn stage_location(&self, from: usize, stage: &SimpleCommand<Word>) -> Location {
+        if READ_OPTIONS.get().posix && self.aliases.0.is_some() && Self::plain_output(stage) {
+            self.location(from)
+        } else {
+            self.execution_location(from, &stage.redirects)
+        }
+    }
+
+    fn plain_output(stage: &SimpleCommand<Word>) -> bool {
+        use crate::word::Part;
+        if stage.compound.is_some() || !stage.assignments.is_empty() || !stage.redirects.is_empty()
+        {
+            return false;
+        }
+        let words = &stage.words;
+        let operands = match words.first().and_then(Word::as_literal) {
+            Some(":" | "echo") => &words[1..],
+            Some("printf")
+                if words.get(1).and_then(Word::as_literal).is_some_and(|fmt| {
+                    !fmt.starts_with('-') && fmt.split('%').skip(1).all(|s| s.starts_with('s'))
+                }) =>
+            {
+                &words[2..]
+            }
+            _ => return false,
+        };
+        operands.iter().all(|word| match word {
+            Word::Literal(_) => true,
+            Word::Expanded(parts) => parts
+                .iter()
+                .all(|p| matches!(p, Part::Text(_) | Part::Substitution { .. })),
+            _ => false,
+        })
+    }
+
     fn location(&self, from: usize) -> Location {
         if let Some(expanded) = &self.alias_source {
             return expanded.location(self, from, self.position());
@@ -1140,6 +1175,7 @@ impl Reader {
                     | Command::Background(_)
                     | Command::Subshell(_)
                     | Command::Function { .. } => false,
+                    Command::Pipeline(stages) if stages.iter().all(Self::plain_output) => false,
                     Command::Scalar(pair)
                         if crate::word::is_identifier(&pair.0)
                             && matches!(&pair.1, Word::Expanded(parts) if matches!(parts.as_slice(), [crate::word::Part::Substitution { .. }]))
@@ -1235,7 +1271,7 @@ impl Reader {
             None => self.simple()?,
         };
         if self.has_pipe() {
-            first.location = Some(Box::new(self.execution_location(start, &first.redirects)));
+            first.location = Some(Box::new(self.stage_location(start, &first)));
         }
         let mut pipeline = vec![first];
         while self.has_pipe() {
@@ -1259,7 +1295,7 @@ impl Reader {
                 Some(compound) => self.compound_stage(compound)?,
                 None => self.simple()?,
             };
-            stage.location = Some(Box::new(self.execution_location(start, &stage.redirects)));
+            stage.location = Some(Box::new(self.stage_location(start, &stage)));
             pipeline.push(stage);
         }
         Ok(Command::Pipeline(pipeline))
@@ -1633,6 +1669,13 @@ impl Reader {
             return Err(Error::Invalid("expected a compound function body"));
         }
         let start = self.position();
+        // Locations read before the first alias expansion still refer to this
+        // physical source, even when the displayed function is later rewritten.
+        let physical_start = if self.alias_source.is_none() {
+            self.spans.get(start).map(|s| s.0)
+        } else {
+            None
+        };
         let compound = self.nested(Self::compound)?.ok_or_else(|| {
             if self.peek().is_none() {
                 Error::incomplete_message("expected a function body")
@@ -1647,7 +1690,7 @@ impl Reader {
             // Function redirections are applied when the function is invoked.
             let stage = self.compound_stage(compound)?;
             vec![Statement {
-                location: self.execution_location(start, &stage.redirects),
+                location: self.stage_location(start, &stage),
                 condition: Condition::Always,
                 negated: false,
                 command: Command::Pipeline(vec![stage]),
@@ -1687,13 +1730,18 @@ impl Reader {
         }
         // Persistent function locations need only their body, even when a
         // sibling statement or a leading comment made the parse unit large.
-        if self.alias_source.is_none()
-            && location.source.len() >= 16 * 1024
-            && location.text().len() <= location.source.len() / 4
+        let owner = if self.alias_source.is_none() {
+            Some((&location.source, location.start, location.end))
+        } else {
+            physical_start.map(|start| (&self.source, start, physical_end))
+        };
+        if let Some((original, start, end)) = owner
+            && original.len() >= 16 * 1024
+            && end.saturating_sub(start) <= original.len() / 4
+            && let Some(text) = original.get(start..end)
         {
-            let original = location.source.clone();
-            let start = location.start;
-            let compact: Rc<str> = location.text().into();
+            let original = original.clone();
+            let compact: Rc<str> = text.into();
             let relocate = |loc: &mut Location| {
                 if Rc::ptr_eq(&loc.source, &original)
                     && loc.start >= start
@@ -2154,6 +2202,8 @@ mod tests {
         assert_eq!(Rc::strong_count(table), 1);
         for source in [
             "f() { : | :; }",
+            "f() { : '$(unused)'; }",
+            r#"f() { printf '%s\n' "$(printf read)"; }"#,
             "f() { for x in one; do :; done; }",
             "f() (:)",
             "f() { : < /dev/null | :; }",

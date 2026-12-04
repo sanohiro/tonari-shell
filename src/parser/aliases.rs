@@ -517,9 +517,15 @@ pub(super) fn merged(
         {
             return entry.table.clone();
         }
-        let mut table = frozen.as_ref().clone();
-        for (name, value) in live.iter() {
-            if !table.contains_key(name) {
+        let live_larger = live.len() > frozen.len();
+        let (base, extra) = if live_larger {
+            (live, frozen)
+        } else {
+            (frozen, live)
+        };
+        let mut table = base.as_ref().clone();
+        for (name, value) in extra.iter() {
+            if live_larger || !table.contains_key(name) {
                 table.insert(name.clone(), value.clone());
             }
         }
@@ -535,7 +541,17 @@ pub(super) fn merged(
 
 // A merged table can outlive both the function and the current shell aliases.
 // Dropping the previous cached result while replacing it can reenter this hook.
-pub(crate) fn forget_merged_aliases(table: &crate::alias::Table) {
+pub(crate) fn forget_alias_table(table: &crate::alias::Table) {
+    let _ = MASKS.try_with(|slot| {
+        if let Ok(mut entries) = slot.try_borrow_mut()
+            && entries
+                .first()
+                .is_some_and(|m| std::ptr::eq(m.table.as_ptr(), table))
+        {
+            // All masks in this batch belong to the same original table.
+            entries.clear();
+        }
+    });
     let _ = MERGED.try_with(|slot| {
         if let Ok(mut entry) = slot.try_borrow_mut()
             && entry.as_ref().is_some_and(|e| {
@@ -547,7 +563,7 @@ pub(crate) fn forget_merged_aliases(table: &crate::alias::Table) {
     });
 }
 
-pub(crate) fn clear_alias_masks() {
+pub(crate) fn clear_alias_caches() {
     MASKS.with_borrow_mut(Vec::clear);
     MERGED.take();
 }

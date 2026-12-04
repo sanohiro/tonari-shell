@@ -2759,6 +2759,9 @@ impl Session {
 
     pub fn leave_scope(&mut self) {
         let scope = self.locals.pop().expect("variable scope");
+        if self.locals.is_empty() && self.locals.capacity() > 512 {
+            self.locals.shrink_to(8);
+        }
         let saved_options = scope.set_options;
         self.restore(scope);
         if let Some(bits) = saved_options {
@@ -2777,7 +2780,6 @@ impl Session {
             self.function_names.shrink_to(8);
             self.source_names.shrink_to(8);
             self.debug_args.shrink_to(8);
-            self.locals.shrink_to(8);
         }
     }
 

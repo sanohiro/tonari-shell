@@ -296,7 +296,16 @@ fn using_clock<T>(
         let turkic = cfg!(target_env = "musl")
             && format.contains(['^', '#'])
             && session.character_locale() == crate::session::CharacterLocale::Turkic;
-        run(&|seconds| format_in_zone(clock, format, seconds, padding, turkic))
+        let result = run(&|seconds| format_in_zone(clock, format, seconds, padding, turkic));
+        // A temporary exported setting can disappear as soon as printf returns.
+        // Cache ordinary timezone specifications and paths across calls.
+        if clock.name.as_ref().is_some_and(|s| s.len() > 4096)
+            || clock.directory.as_ref().is_some_and(|s| s.len() > 4096)
+            || clock.locale_name.len() > 4096
+        {
+            slot.take();
+        }
+        result
     })
 }
 

@@ -87,8 +87,12 @@ impl PrefixHint {
             }
             end = start;
         }
-        crate::session::copy_text(&mut self.query, prefix);
-        self.matched = found;
+        // A large pasted draft can disappear at Ctrl-C without a history edit.
+        // The previous, shorter query is still valid for the same population.
+        if prefix.len() <= 64 * 1024 {
+            crate::session::copy_text(&mut self.query, prefix);
+            self.matched = found;
+        }
         Ok(found)
     }
 }
