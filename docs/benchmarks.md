@@ -1,5 +1,51 @@
 # Startup and execution / 起動と実行性能
 
+<a id="retained-substitutions"></a>
+
+## 2026-12-04 · Storage and first use of installed completion functions / 補完関数の常駐量と初回Tab
+
+Apple M1, macOS 27.2.1, packaged v0.2.3, candidate `061d9fb` with fresh distribution PGO and GNU Bash 5.3.20. Homebrew bash-completion 2.18.0 loaded the original site scripts. The real PTY launched each executable with login argv[0] `-bash`, checked 437 functions and 165 specs, and checked the external command’s argv after every Tab and Enter. Times and resident pages are medians of 51 sessions in rotating order after the test suite and instrumented trials had exited. A separate 61-session comparison during validation is included with the raw data. Darwin live-heap figures come from three separate sessions. MB denotes 1,000,000 bytes. [Interleaved measurements, including rejected trials](native-2026-12-04-memory/retained-substitutions.csv.gz)
+
+| Checkpoint | v0.2.3 | Candidate | Bash |
+|---|---:|---:|---:|
+| Live heap at first prompt, B | 9,661,168 | 8,403,376 | 4,010,016 |
+| RSS at first prompt, KiB | 18,656 | 16,448 | 14,496 |
+| Physical footprint at first prompt, KiB | 16,288 | 14,096 | 8,784 |
+| Login to first prompt, ms | 31.571 | 30.455 | 53.072 |
+| First Tab to visible `attach`, ms | 0.135 | 0.134 | 2.213 |
+| Repeated Tab to visible `attach`, ms | 0.156 | 0.153 | 2.819 |
+| Changed prefix to visible `watch`, ms | 0.128 | 0.123 | 2.549 |
+| Debian arm64 PSS at first prompt, KiB | 13,896 | 12,256 | 14,142 |
+
+Debian 13 on the same M1 ran native arm64 static-musl Tonari and Bash 5.2.37 with the same site scripts (23 sessions). Linux PSS apportions shared pages. On the Mac the candidate held 8,406,560 live bytes after the 256th repeated Tab and 8,406,560 after switching prefix.
+
+どの保持が速度に効くかを、同じ候補版で比べた。全定義を読み込んだ後、`_zellij` だけを初回Tabで元のファイルを読み直す関数に置き換えると、待機時の生存ヒープは 8,403,376 B から 5,528,992 B に減った。初回Tabは 0.134 ms から 3.316 ms、読み直した後の2回目は 0.150 ms（時間21巡、ヒープ3巡）。実際の argv と補完登録は同じで、パッケージの初期化は両方とも済ませている。この差が示すのは元のファイルを読み直す費用。Bashとのヒープ差のうち、速度に必須なバイト数は未確定である。解放後もアロケータに残るページはRSSに計上される。
+
+With 2,048 substitutions per definition, adding twelve operands changes its size independently of the number of sites. Times below are medians of 55 rotating trials in a running shell. The wrapper passes all results as arguments to one command. The harness verifies every argument in a separate process. Heap trials are separate from timings.
+
+| Definition shape | Source, ms before / after | First invocation, ms before / after | Loaded live heap, B before / after |
+|---|---:|---:|---:|
+| Distinct operands | 1.566 / 1.573 | 1.116 / 1.098 | 2,148,240 / 2,117,008 |
+| Distinct, twelve more operands | 3.141 / 3.199 | 2.534 / 2.429 | 3,606,640 / 3,575,408 |
+| Repeated spelling | 1.535 / 0.613 | 1.056 / 1.065 | 2,148,240 / 1,298,608 |
+| Repeated spelling in one command | 2.921 / 0.357 | 0.509 / 0.518 | 1,413,888 / 564,256 |
+
+Across the 55 paired source timings, the distinct-long candidate minus baseline median was +0.018 ms (interquartile range −0.175 to +0.205 ms), and the short distinct median was −0.003 ms (−0.095 to +0.095 ms). After removing the function, the wrapper fixture retained 23,456 B versus 21,792 B in v0.2.3. The bounded weak slots can retain allocation headers after the syntax drops. An earlier implementation copied a second operand list when each distinct site first ran. In the selected version, the distinct-long heap after that first call was 3,575,968 B. An intermediate implementation sampled only every eighth slot after a miss streak. Moving a unique marker one position within eight sites then changed live heap by 350,400 B for a 1,024-site definition. The selected implementation probes several consecutive sites after a variable-length gap. On the release binary, moving the marker in a 1,024-site definition now changed heap by 1,600 B (843,136 / 844,736 B). The `mixed-first` and `mixed-last` fixtures exercise the same boundary. The builtins, fallback child, alias changes, source lines and actual argv were checked independently through file, pipe, source and eval. The short-circuit storage check found that increasing from 512 to 513 operands raised live heap by 16 B with compact storage, versus 32,784 B previously.
+
+同じシェルで繰り返す処理も比較した（各47巡、表記は v0.2.3 / 候補版の中央値、ms）。5,000回の文字列置換は 4.036 / 3.882、4,000回の条件分岐は 0.769 / 0.776、2,000回の printf は 5.905 / 5.893、1,000回の eval は 0.524 / 0.532。複数回コピーしていた単独のパターン断片は、引用状態に応じて必要な変換がない場合に直接出力する。別案で `case` の全パターン・本体を連続領域にするとログイン時のヒープは8,276,256 Bになったが、39巡のログイン中央値は35.398 msで、同時に測った共有のみの案は33.179 msだった。分岐本体の表現を維持した。
+
+At `061d9fb`, `cargo test` passed 139 unit tests and three integration tests. The macOS shell suite ran 751 cases with six platform/version skips and no failures against GNU Bash 5.3.20. Independent reviews checked alias and line resolution, short-circuit term storage, and the mixed-site admission regression. The three focused shell witnesses also passed on Debian arm64 with Bash 5.2.37.
+
+The Mac executable measured 2,082,208 B including 1,888,316 B of machine code, versus 2,098,704 / 1,906,268 B in the published package. `otool -L` reported only libSystem. Local static PIE cross-builds measured 2,730,304 B for Linux arm64 and 2,593,560 B for x86-64. ELF checks found no interpreter or shared dependencies. The x86-64 build used an existing PGO profile and a functional emulation check. A native x86-64 distribution build and timings remain for release CI.
+
+```sh
+python3 tools/bench_loaded_completion.py "$BEFORE" "$AFTER" "$BASH5" --bash-completion "$CORE" --compat-dir "$SITE" --runs 51
+python3 tools/bench_loaded_completion.py "$AFTER" "$BASH5" --bash-completion "$CORE" --compat-dir "$SITE" --runs 3 --heap
+python3 tools/bench_loaded_completion.py "$AFTER" "$BASH5" --bash-completion "$CORE" --compat-dir "$SITE" --reload-zellij-on-first-tab --runs 21
+python3 tools/bench_substitution_storage.py "$BEFORE" "$AFTER" --count 2048 --runs 55
+python3 tools/bench_substitution_storage.py "$BEFORE" "$AFTER" --count 2048 --runs 2 --heap
+```
+
 <a id="loaded-completion-023"></a>
 
 ## 2026-12-04 · v0.2.3 loaded completion / 補完を有効にしたログインシェル
@@ -20,6 +66,15 @@ Apple M1, macOS 27.2.1, Homebrew bash-completion 2.18.0 with the complete local 
 The last row used the same completion definitions in native arm64 Debian 13 in Docker on the M1 and Debian's Bash 5.2.37 (15 rounds). PSS apportions shared pages. On macOS the candidate reached 9,664,352 live bytes after 256 repeated completions and 9,664,352 after selecting a different argument. On the same Mac, the published v0.2.2 package used 12,631,936 live bytes in three additional sessions; its median full-site login took 11,546.845 ms. The earlier named-source reader change accounts for the large startup difference across releases.
 
 macOS の前回記録から、補完を読み込んだままの生存ヒープと常駐ページの両方が減った。初回Tab・再試行・別候補とも、入力した接頭辞から表示までを測り、Enterで渡った引数を照合した。MacではBashの方が引き続き省メモリで、Debian arm64では今回の組み合わせでTonariのPSSが小さかった。両OSでの差を比較する際は、ページの集計方法とBashの版も異なる。
+
+On the same Mac, one fresh PTY per published executable ran the following steps in order with an isolated home and empty history. At each prompt, counts from `declare -F` and `complete -p` were checked and Darwin `/usr/bin/heap --noContent PID` measured live bytes.
+
+| Step | Functions / specs | v0.2.3 (B) | Bash 5.3.20 (B) |
+|---|---:|---:|---:|
+| Source Homebrew's `bash_completion` | 437 / 165 | 9,660,944 | 4,014,688 |
+| `complete -r` | 437 / 0 | 9,635,152 | 4,001,440 |
+| `unset -f _zellij` | 436 / 0 | 6,007,520 | 2,796,592 |
+| `compgen -A function >names; while IFS= read -r f; do unset -f "$f"; done <names` | 0 / 0 | 379,760 | 720,224 |
 
 The allocation trial reduced the live heap from 11.48 MB to 10.23 MB. Sharing identical single-parameter syntax reduced it further. An additional prototype packed if/while lists, reaching 9.25 MB. In 51 interleaved rounds of 4,000 arithmetic-loop iterations with `if` and `case`, the warm medians were 0.629 ms before, 0.628 ms with the selected representation and 0.652 ms with packed branches. Moving two invariant string scans out of the loop recovered only part of the difference in an earlier trial (0.682 to 0.676 ms); a fresh comparison measured 0.644 ms for this trial. Each final comparison candidate used new training for its own v0.2.3 build. We kept the faster branch layout. After 64 load/remove cycles the adopted implementation held 9,661,488 B loaded and 380,096 B cleared, with four FDs in both states. Removing definitions can leave allocator pages resident.
 

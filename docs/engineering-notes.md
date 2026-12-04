@@ -1,6 +1,24 @@
 # Engineering notes / 開発知見
 
+## 2026-12-04 · What keeping a completion function buys / 補完関数の保持と実際の待ち時間
+
+Generated definitions repeat identical command substitutions on different lines. Large reads can reuse the parsed words of a short, validated plain command when the full spelling, quoting and parser options match. Keep each site's physical line and re-read under changed aliases. Captured output, variable values and the command selected at execution still belong to the current invocation. A weak index of 32 slots bounds the idle overhead. An earlier design cloned the saved operands the first time each site ran, so the memory test now calls every site twice and checks again after removing the function. Immutable `[[ && ]]` and `[[ || ]]` term lists can shed unused slots without changing short-circuit evaluation. [Login and execution measurements](benchmarks.md#retained-substitutions)
+
+自動生成された補完では、別の行でも同じ短い `$(...)` が繰り返される。読み込み時の条件と表記が一致する場合は構文を共有し、行番号は呼び出し箇所ごとに、変数・コマンド・出力は実行ごとに決める。最初の試作では2,048か所を実行すると引数が二重に残った。採用した方式では共有先を弱参照にし、定義を解除した後と、すべて異なる式を並べた場合も測る。条件式は完成後に増えないので、使う項数だけを残せる。[実測値と再現方法](benchmarks.md#retained-substitutions)
+
+To price the cached syntax, replace only the installed Zellij callback with a one-use wrapper which reloads its original file on Tab. The rest of the login profile, registration options and resulting argv stay identical. This measures the cost of reparsing that callback. Comparison of two different shells alone cannot assign the entire heap gap to speed. OpenCode's Qwen 3.6 35B suggested changing values, filesystem matches and short-circuit state between calls. Those are useful witnesses after sharing syntax. Its suggestion to freeze shell options with `readonly` does not implement that control. [Paired experiments](benchmarks.md#retained-substitutions)
+
+どの保持が速度に効くかは、同じTonariでZellijの関数だけを初回Tabで読み直す対照を作って調べた。補完登録と実際に渡す引数を保ったまま、構文を持つ分のメモリと初回の待ち時間を測れる。Qwenの提案は、読み込み後に変数やファイルを変更する試験と、短絡する右辺の副作用確認に使える。シェルオプションを `readonly` で固定するという提案は採用しなかった。[計測記録](benchmarks.md#retained-substitutions)
+
+The rendering check also turned up an existing difference for array elements in a case pattern. With `IFS=; a=('a?' Z); s=abZ; case "$s" in ${a[*]}) echo match;; *) echo miss;; esac`, published Tonari v0.2.3 and the candidate both print `match`, while GNU Bash 5.3.20 prints `miss` (status 0 throughout). This goes through the multiple-element path. Its compatibility disposition remains open.
+
+配列の確認中に、空のIFSと未引用の `${a[*]}` を組み合わせた `case` で既存の差分も見つかった。上の入力では配布版と候補版のTonariがともに `match`、Bash 5.3.20が `miss`。この経路は複数要素を展開するもので、互換性の判断は別件として記録した。
+
 ## 2026-12-04 · Memory while completion stays loaded / 補完を有効にしたままの常駐量
+
+Clearing all 165 completion registrations freed only 26 kB in Tonari. Removing the Zellij function next freed 3.63 MB in Tonari and 1.20 MB in Bash. Measure registrations and function definitions separately when attributing the cost of installed completions. [Stepwise removal on macOS](benchmarks.md#loaded-completion-023)
+
+補完登録165件を解除しても、Tonariで解放されたのは26 kBだった。続いてZellijの関数を1個削除すると、Tonariでは3.63 MB、Bashでは1.20 MB減った。補完の常駐量を調べる際は、登録と関数本体を別々に外して測る。[macOSでの段階別実測](benchmarks.md#loaded-completion-023)
 
 The installed Zellij completion repeatedly assigns a one-word array to `COMPREPLY`. Darwin allocation stacks showed 1,728 assignment buffers and 1,340 item buffers at 256 B each in this script alone. One entry fits in the 64 B class. Size the first allocation from the actual syntax and share single-parameter words only when their name and quoting match. The denser branch representation slowed the arithmetic-loop control and was discarded. The 64 weak slots release the parsed data with the last word. Each use still looks up the current value. The sorted function-name index is useful on command-name Tab and stays stable after its first use. [Login PTY measurements and reproduction](benchmarks.md#loaded-completion-023)
 
