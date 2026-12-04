@@ -1,5 +1,52 @@
 # Startup and execution / 起動と実行性能
 
+<a id="qwen-function-memory"></a>
+
+## 2026-12-04 · Qwen-assisted memory review / Qwen を使ったメモリ再調査
+
+Compared `afd34c4` (runtime `82f1673`) with `ea4b5ea`. OpenCode queried the local `llm-server/align-qwen36-35b` four times. Two prompts covered associative storage, one covered retained function syntax, and one asked for public ordering witnesses. Codex wrote and tested the prototypes. A separate source review located the POSIX alias snapshots, retained read-unit suffixes and executable trees materialized by printing.
+
+The rows give before / after / Bash medians at the **first completed operation**. The Mac is an Apple M1 running macOS 27.2.1 and GNU Bash 5.3.20, with independently trained distribution PGO binaries. Debian 13 arm64 ran natively in a VM on the M1 with static musl builds and Bash 5.2.37. Mac memory is physical footprint in KiB, Linux memory is PSS in KiB, and time is in milliseconds. Each process paused at the same checkpoint before sampling. Eleven Mac and seven Debian rounds rotated shell order. See the CSVs for the ready state, second operation, p95 and platform peak. [macOS checkpoints](native-2026-12-04-memory/qwen-mac.csv) · [Linux checkpoints](native-2026-12-04-memory/qwen-linux.csv)
+
+| First operation | Mac footprint, KiB | Linux PSS, KiB | Mac time, ms |
+|---|---:|---:|---:|
+| Source 400 alternating aliases and plain functions | 12016 / 1568 / 2096 | 14772 / 2916 / 2704 | 4.18 / 1.194 / 1.321 |
+| Source the same 400 aliases, then the functions | 1616 / 1568 / 2080 | 2896 / 2916 / 2700 | 1.228 / 1.195 / 1.275 |
+| Alternate aliases and functions with a pipeline | 12256 / 1840 / 2224 | 14956 / 3108 / 2916 | 4.248 / 1.289 / 2.653 |
+| Alternate aliases and functions with a for loop | 12256 / 1824 / 2176 | 14912 / 3060 / 2908 | 4.491 / 1.615 / 1.636 |
+| Print 2,048 uncalled functions with 20 literal arguments | 5616 / 2592 / 4992 | 7412 / 3708 / 11808 | 2.696 / 0.868 / 25.675 |
+| Load 32 small functions, each followed by a 128 KiB comment | 6128 / 1792 / 6752 | 6752 / 2800 / 2644 | 3.431 / 3.103 / 39.413 |
+| Load 32 literal wrappers, each followed by 128 KiB of spaces | 6128 / 1792 / 6752 | 6796 / 2852 / 2644 | 8.341 / 8.124 / 41.23 |
+| Load 200 functions, each with 16 two-pattern case arms | 3360 / 3264 / 2800 | 4772 / 4700 / 5100 | 1.713 / 1.683 / 3.594 |
+| Call the last case arm 10,000 times | 3376 / 3296 / 2880 | 4904 / 4828 / 5084 | 3.707 / 3.7 / 69.811 |
+| Print 8,192 keys with 256-byte prefixes | 9664 / 8160 / 9280 | 11444 / 10428 / 5168 | 6.677 / 6.617 / 8.391 |
+| Overwrite those 8,192 keys | 7008 / 5504 / 4992 | 7836 / 6752 / 5104 | 7.343 / 6.833 / 21.708 |
+| Print 8,192 short keys | 3200 / 3216 / 2688 | 4512 / 4524 / 3304 | 1.399 / 1.439 / 0.82 |
+
+The two `declare` benchmarks separately check all emitted data before timing. The function check verifies 2,048 entire definitions. The array check unsets the table, sources its printed declaration and verifies every name and value. The main measurements write the declarations to a file or /dev/null. A separate shell witness verifies colliding keys through overwrite, reinsertion, compaction, UTF-8 keys and a subshell mutation. Source, export, line numbers and printed-definition roundtrips were also checked. An older POSIX difference remains when an expandable pipeline here-document reads an array subscript containing a command substitution. Tonari preserves an alias present at the function definition, whereas Bash 5.3.20 calls the function of that name in this case.
+
+**Prototype decisions.** The hash table holds one owned key before the first enumeration. A value is stored separately, and key enumeration builds an ordered list. Sharing `Rc<str>` keys cut the first long-key listing from 9,680 to 5,456 KiB on M1. Before listing 8,192 short keys the same trial grew from 2,864 to 3,120 KiB. A dense indexed map grew from 7,424 to 9,360 KiB for 50,000 short keys before listing. An inline short-key prototype cut that to 6,640 KiB but increased the median for 200 repeated expansions of 500 keys from 2.313 to 2.869 ms. Skipping UTF-8 revalidation reduced the latter gap to 2.367 vs 2.496 ms in a separate run. Keeping the existing ordered strings while storing short keys inline also cost time on the 50,000-key build. The accepted change copies a newly inserted key only when it would otherwise retain at least 64 spare bytes and the excess is at least half its length. An overwrite in that path updates the existing slot directly. [Isolated prototypes](native-2026-12-04-memory/qwen-prototypes.csv)
+
+Each completed case arm now owns immutable pattern and statement slices. The tuple header on M1 falls from 56 to 40 bytes. In a 41-round comparison against the same candidate with growable vectors restored, sourcing the 200 functions took 1.645 ms with vectors and 1.658 ms with slices. The first checkpoint dropped from 3,344 to 3,280 KiB. The last branch of an already defined function ran 10,000 times in 3.671 vs 3.609 ms. In the separate 35-round `case-function-late` test the medians were 13.954 vs 13.503 ms. Both implementations have the same matching and fallthrough logic.
+
+**Speed controls and remaining gaps.** In 23 M1 rounds the clean first prompt took 3.114 / 2.996 / 8.072 ms before / after / Bash. In a started shell, 200 enumerations of 500 keys took 2.271 / 2.284 / 41.231 ms. The associative lookup loop took 1.280 / 1.274 / 3.704 ms, and the DEBUG loop took 2.452 / 2.434 / 18.472 ms. Empty-history Tab took 0.068 ms in both Tonari builds. With 50,000 saved commands, Ctrl-R took 0.074 / 0.071 / 0.172 ms. The unchanged Homebrew Zellij completion produced exactly `attach` on both calls. First-use times were 0.069 / 0.073 / 2.245 ms. At the first checkpoint Tonari used less physical memory than Bash in 19 of the 25 general M1 cases. Before listing 50,000 short keys it still used 7,424 KiB vs Bash's 5,728 KiB on M1 and 9,312 vs 8,244 KiB PSS on Debian.
+
+The first Mac sample put the repeated long-key declaration at 2.781 vs 3.028 ms. Over 41 rounds it took 2.712 vs 2.633 ms. On Debian the same repeat went from 2.555 to 2.679 ms over 31 rounds, then from 2.546 to 2.473 ms over 41 rounds with the starting order reversed. The 31-round Debian short-key update took 5.539 vs 5.521 ms on first use, and the long-key update took 6.957 vs 7.012 ms. The repeat timings do not establish a consistent speed gain for key printing. Mac first PATH lookup also reversed from 0.748 vs 0.804 ms in the general matrix to 0.700 vs 0.697 ms in a 31-round check.
+
+**Verification.** Independent source review covered the existing owners and the final diff review closed at `ea4b5ea`. Rustfmt, strict Clippy, all 131 Rust tests, and the release shell suite passed on macOS (738 cases including six skips). Captured operands and exit statuses agreed for nested DEBUG, ERR and RETURN handlers, foreground and background pipeline stages, child shells, and the command that resumed after a trap.
+
+**Distribution bytes.** On macOS the whole file stayed at 2,048,704 B, 48,704 B above the maintenance guideline and under the 2,500,000 B release limit. Machine code went from 1,854,284 to 1,858,620 B. It passed strict signature verification and links only libSystem. Both Linux comparisons used the pinned nightly, a rebuilt standard library, static PIE link flags and no shared libraries. The arm64 cross-build went from 2,681,664 to 2,685,368 B (machine code 2,458,288 to 2,461,952 B). Generic amd64 used one saved native PGO profile for both cross-builds and went from 2,543,128 to 2,549,144 B (machine code 2,309,729 to 2,315,595 B). Both comparisons passed the 3,000,000 B limit. Native amd64 retraining and native amd64 timings remain for release CI. The translated amd64 run verified shell behavior.
+
+```sh
+python3 tools/bench_shell_memory.py "$BEFORE" "$AFTER" "$BASH5" --caches --runs 11
+python3 tools/bench_shell_memory.py "$BEFORE" "$AFTER" "$BASH5" --bash-completion "$CORE" --runs 7
+python3 tools/bench_shell_memory.py "$BEFORE" "$AFTER" "$BASH5" --pty --runs 7
+python3 tools/bench_scripts.py "$AFTER" --previous "$BEFORE" --bash "$BASH5" --timing started --runs 23 \
+  --case assoc-keys --case associative-lookup --case assoc-churn --case assoc-values \
+  --case r7-trap --case error-trap --case r7-source-case
+python3 tools/bench_startup.py "$BEFORE" "$AFTER" --bash "$BASH5" --runs 23
+```
+
 <a id="retained-shell-memory"></a>
 
 ## 2026-12-04 · Shell memory, cold and repeated operations / シェルの使用メモリと速度

@@ -1,5 +1,15 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-04 · Printing function arguments / 関数定義の再表示
+
+A nonbreaking space (U+00A0) at the end of an unquoted argument is part of that argument. Printing `f() { echo arg ; }` with `declare -f`, unsetting it and evaluating the printed definition must still emit `61 72 67 c2 a0 0a` in hex. GNU Bash 5.3.20 preserves those bytes. Earlier Tonari trimmed the Unicode space when rendering the command. The regression covers both a literal wrapper and a multi-command function. [Shell witness](../tests/shell.py)
+
+関数の未引用引数の末尾にある U+00A0 は引数の一部。定義を表示して読み直した後も UTF-8 の `c2 a0` が残ることを、単一コマンドの関数と複数コマンドの関数の両方で確認する。
+
+During a trap, `BASH_COMMAND` names the interrupted command. A POSIX subscript in the action uses the aliases read with the action. A DEBUG action that changes `pick` from `echo 1` to `echo 3` and then expands `"${a[$(pick)]}"` in the same read unit prints `one` on its first invocation and `three` on its second. With ERR, a piped or background `printf` in the action still sees `false` as the interrupted command while resolving the action's alias. GNU Bash 5.3's `trap.c` enters `parse_and_execute` from `_run_trap_internal`. Tonari's signal, DEBUG, ERR and RETURN paths were checked through nested execution and shell forks. [Bash and Tonari regression](../tests/shell.py)
+
+トラップ中の `BASH_COMMAND` は割り込み元を指し、アクション内の配列添字はアクションを読んだ時点の alias を使う。次のアクション呼び出しでは更新後の alias が見える。パイプやバックグラウンドの子でも二つの情報が混ざらないことを確認した。
+
 <a id="retained-history-completion"></a>
 
 ## 2026-12-04 · History, completion and array updates / 履歴・補完・配列更新

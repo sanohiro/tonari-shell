@@ -1,5 +1,19 @@
 # Engineering notes / 開発知見
 
+## 2026-12-04 · Qwen-assisted shell memory review / Qwen と調べた関数・配列のメモリ
+
+A function's displayed spelling, the aliases in force when reading a deferred subscript, and its parsed executable body have different lifetimes. In POSIX mode, alternating alias and plain function definitions kept successive versions of the alias table alive. Grouping the same definitions hid the cost. A large trailing comment on the same line and the first `declare -f` on uncalled literal functions exposed two more owners. Compare live memory after the operation and after repeating it, and exercise a subscript that really needs its original alias. [Measurements and witnesses](benchmarks.md#qwen-function-memory)
+
+POSIX モードで alias と関数を交互に定義すると、表示用の位置情報が古い alias 表を世代ごとに保持していた。同数の alias を先にまとめる対照で原因を切り分けた。関数と同じ行の大きなコメントと、一度も呼んでいない関数の `declare -f` でも、不要になった入力や構文木が残る。変更の確認には初回・再実行後のメモリを測り、定義時の alias を必要とする配列添字の動作も照合する。[実測と再現方法](benchmarks.md#qwen-function-memory)
+
+OpenCode's local Qwen 3.6 35B identified key duplication after ordered iteration and pointed to the two growable arrays per `case` arm. It initially counted shell values as a second set of keys before enumeration. In a follow-up it conflated overwriting a colliding key with removing and reinserting it, and proposed observing internal indices from Bash. Give it the owner and the public operation, ask for a distinguishing control, then check its predictions with a real shell. Overwriting `k0` keeps the order `k642 k237 k0`. Removing it and putting it back yields `k0 k642 k237`. A Rust length assertion or a live memory counter can verify a storage choice that shell output cannot expose. [Experiments](benchmarks.md#qwen-function-memory)
+
+ローカル Qwen 3.6 35B は、列挙時のキー複製と `case` の各分岐が持つ二つの可変長配列を正しく指摘した。一方、列挙前の値をキーの二重保持と数え、衝突するキーの上書きと削除・再挿入も混同した。所有者とユーザーが行う操作を明示して対照実験を頼み、期待値は実機で決める。上書きでは列挙順が変わらず、削除・再挿入では同じバケットの先頭に戻る。シェルから見えない内部配置は Rust 側かメモリ測定で確かめる。[試作の比較](benchmarks.md#qwen-function-memory)
+
+Expanding a long prefix followed by a short suffix can leave nearly half the key buffer unused. Check the spare capacity after expansion and before inserting a new immutable associative key. Overwrites can update the existing value directly. Retaining the ordinary ordered string cache kept repeated key enumeration fast. Dense indexing, shared names and inline short keys each helped a different input. Time the first enumeration, overwrites and repeated expansion of `"${!m[@]}"` separately. [Native comparison](benchmarks.md#qwen-function-memory)
+
+長い接頭辞に短い文字列を足して展開すると、格納されるキーの容量の半分近くが空くことがある。新規登録のときに余分な領域が大きいキーだけを詰め直し、上書きでは既存の値だけを変更する。通常の列挙用キャッシュを保つ判断には、短いキーでの `"${!m[@]}"` の反復、長いキーの更新、初回表示を別々に測った。[比較結果](benchmarks.md#qwen-function-memory)
+
 ## 2026-12-04 · Memory retained by a running shell / 常用時に残るメモリ
 
 A second terminal can append indefinitely to the shared history journal. Bound the decoded suffix by the bytes added since the last refresh. When refreshing, find a complete row boundary even if the newest row alone is wider than the normal suffix. Keep the raw 4 MiB search window and the reverse scan of earlier disk blocks. A 256 KiB raw window reduced startup RSS but doubled first Ctrl-R latency for an old entry. A PTY with four appends, a fresh shell on the same journal, and a 16 KiB last row distinguishes retained history from allocator high-water marks. [Native measurements and commands](benchmarks.md#retained-shell-memory)
