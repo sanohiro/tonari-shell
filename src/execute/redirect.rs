@@ -255,8 +255,8 @@ pub(super) fn open_redirect(
     loop {
         let mut interrupted = false;
         use std::os::unix::fs::FileTypeExt;
-        let watch =
-            session.has_pending_children() || cfg!(target_os = "macos") && session.traps.active();
+        let watch = session.has_pending_children()
+            || cfg!(target_os = "macos") && session.traps.read_handler();
         let fifo = watch
             && std::fs::metadata(path).is_ok_and(|m| {
                 if !m.file_type().is_fifo() {

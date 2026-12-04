@@ -64,6 +64,8 @@ fn transfer(socket: RawFd, path: &CStr, flags: i32) -> ! {
                     fd = -1;
                     code = libc::EEXIST;
                 }
+            } else if matches!(errno(), libc::ENOENT | libc::EACCES) {
+                code = libc::EEXIST;
             }
         }
         if fd < 0 && code == 0 {
@@ -111,6 +113,9 @@ fn receive(socket: RawFd) -> io::Result<OwnedFd> {
     if code != 0 {
         return Err(io::Error::from_raw_os_error(code));
     }
+    if msg.msg_flags & libc::MSG_CTRUNC != 0 {
+        return Err(io::Error::from_raw_os_error(libc::EMFILE));
+    }
     if n == size_of::<i32>() as isize
         && msg.msg_controllen as usize == size_of::<Rights>()
         && ancillary.fd >= 0
@@ -120,14 +125,50 @@ fn receive(socket: RawFd) -> io::Result<OwnedFd> {
     Err(io::Error::other("FIFO opener closed without a descriptor"))
 }
 
+// A fileport retains the control socket without occupying a shell fd during
+// a trap, and its send right is local to this process across fork and exec.
+unsafe extern "C" {
+    fn fileport_makeport(fd: RawFd, port: *mut libc::mach_port_t) -> i32;
+    fn fileport_makefd(port: libc::mach_port_t) -> RawFd;
+    fn mach_port_deallocate(task: libc::mach_port_t, port: libc::mach_port_t) -> i32;
+}
+
+struct Channel(libc::mach_port_t);
+
+impl Channel {
+    fn new(socket: UnixStream) -> io::Result<Self> {
+        let mut port = 0;
+        if unsafe { fileport_makeport(socket.as_raw_fd(), &mut port) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(port))
+    }
+
+    fn socket(&self) -> io::Result<OwnedFd> {
+        let fd = unsafe { fileport_makefd(self.0) };
+        if fd < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        }
+    }
+}
+
+impl Drop for Channel {
+    fn drop(&mut self) {
+        unsafe {
+            mach_port_deallocate(libc::mach_task_self(), self.0);
+        }
+    }
+}
+
 struct Opener {
     pid: libc::pid_t,
-    channel: fd::PrivateFile,
+    channel: Option<Channel>,
 }
 impl Drop for Opener {
     fn drop(&mut self) {
-        self.channel
-            .with_file(|file| unsafe { libc::shutdown(file.as_raw_fd(), libc::SHUT_RDWR) });
+        self.channel.take();
         while unsafe { libc::waitpid(self.pid, std::ptr::null_mut(), 0) } < 0
             && errno() == libc::EINTR
         {}
@@ -140,16 +181,35 @@ pub(super) fn open(
     session: &mut Session,
     status: u8,
 ) -> Option<Result<Option<OwnedFd>, Flow>> {
+    let c_path = CString::new(path).ok()?;
+    // A nonblocking writer either connects to a real reader immediately or
+    // sees ENXIO without leaving an endpoint behind. An unconnected reader
+    // has no equivalent probe: merely opening it can wake a waiting writer.
+    if flags & libc::O_ACCMODE != libc::O_RDONLY && flags & libc::O_EXCL == 0 {
+        let fd = unsafe { libc::open(c_path.as_ptr(), flags | libc::O_NONBLOCK, 0o666) };
+        if fd >= 0 {
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags) } == 0 {
+                return Some(Ok(Some(fd)));
+            }
+            let err = io::Error::last_os_error();
+            write_error_detail(
+                path.as_bytes(),
+                b": ",
+                crate::builtins::os_message(&err).as_bytes(),
+            );
+            return Some(Ok(None));
+        }
+    }
     let setup = || -> io::Result<_> {
         let (reader, peer) = UnixStream::pair()?;
-        let reader = fd::PrivateFile::new(OwnedFd::from(reader).into())?;
+        let channel = Channel::new(reader)?;
         // Close inherited pipe endpoints too. A retained writer would postpone
         // EOF for an unrelated command while this helper waits on its FIFO.
         crate::editor::probe::join_workers();
         let files: Vec<i32> = std::fs::read_dir("/dev/fd")?
             .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
             .collect();
-        let path = CString::new(path)?;
         let mut all = unsafe { std::mem::zeroed() };
         unsafe { libc::sigfillset(&mut all) };
         let _mask = crate::traps::SignalMask::block(&all)?;
@@ -164,16 +224,18 @@ pub(super) fn open(
                     unsafe { libc::close(fd) };
                 }
             }
-            transfer(socket, &path, flags);
+            transfer(socket, &c_path, flags);
         }
         Ok(Opener {
             pid,
-            channel: reader,
+            channel: Some(channel),
         })
     };
     let result = match setup() {
         Ok(opener) => loop {
-            let socket = opener.channel.with_file(AsRawFd::as_raw_fd);
+            if crate::interrupted() {
+                return Some(Err(Flow::Unwind(crate::traps::signal_status(libc::SIGINT))));
+            }
             let in_action = session.traps.in_action();
             if in_action && crate::traps::non_child_input_interrupted() {
                 return Some(Ok(None));
@@ -181,13 +243,18 @@ pub(super) fn open(
             // A CHLD callback queued during another trap runs after that trap.
             // It must not repeatedly interrupt a wait for the ready descriptor.
             let timeout = in_action.then(|| std::time::Duration::from_millis(50));
-            match session.wait_for_input(socket, timeout, !in_action) {
-                Ok(true) => match receive(socket) {
+            let socket = match opener.channel.as_ref().unwrap().socket() {
+                Ok(fd) => fd,
+                Err(e) => break Err(e),
+            };
+            match session.wait_for_input(socket.as_raw_fd(), timeout, !in_action) {
+                Ok(true) => match receive(socket.as_raw_fd()) {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     result => break result,
                 },
                 Ok(false) => continue,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    drop(socket);
                     if session.traps.in_action() {
                         if crate::traps::non_child_input_interrupted() {
                             return Some(Ok(None));
