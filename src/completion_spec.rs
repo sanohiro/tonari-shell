@@ -145,10 +145,18 @@ impl CompOptions {
 
 #[derive(Clone, Default)]
 pub struct Registry {
-    specs: BTreeMap<Target<'static>, Rc<Spec>>,
+    specs: BTreeMap<Target<'static>, Registered>,
     // GNU's first registration changes how removal of an absent name is reported.
     initialized: bool,
     active: Option<(CompOptions, String)>,
+}
+
+// Options belong to the named target. The shared allocation identifies a
+// registration across loader callbacks, even when a replacement looks identical.
+#[derive(Clone)]
+struct Registered {
+    definition: Rc<Spec>,
+    options: CompOptions,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -548,7 +556,7 @@ impl Request {
 }
 
 impl Spec {
-    fn native_generator(&self) -> Option<Generated> {
+    fn native_generator(&self, options: CompOptions) -> Option<Generated> {
         // Shell code, filters and affixes can change the words or their order.
         if self.glob.is_some()
             || self.function.is_some()
@@ -565,19 +573,19 @@ impl Spec {
             CompOption::Plusdirs,
         ]
         .iter()
-        .any(|o| self.options.contains(*o));
+        .any(|o| options.contains(*o));
         let source = match self.words.as_ref() {
             Some(list) if self.actions.0 == 0 && list.literal && !file_options => {
                 complete::Source::LiteralWords {
                     source: Rc::clone(list),
-                    keep_order: self.options.contains(CompOption::Nosort),
+                    keep_order: options.contains(CompOption::Nosort),
                 }
             }
             None if self.actions.only(CompAction::File) => complete::Source::Files,
             None if self.actions.only(CompAction::Directory) => complete::Source::Directories,
             None if self.actions.only(CompAction::Command)
                 && !file_options
-                && !self.options.contains(CompOption::Nosort) =>
+                && !options.contains(CompOption::Nosort) =>
             {
                 complete::Source::Commands
             }
@@ -593,26 +601,27 @@ impl Spec {
             },
             unmarked: Vec::new(),
             source,
-            nosort: self.options.contains(CompOption::Nosort),
-            noquote: self.options.contains(CompOption::Noquote),
-            nospace: self.options.contains(CompOption::Nospace),
-            filenames_fallback: self.options.contains(CompOption::Default)
-                && !self.options.contains(CompOption::Bashdefault),
-            fallback: self.options.contains(CompOption::Default)
-                || self.options.contains(CompOption::Bashdefault),
+            nosort: options.contains(CompOption::Nosort),
+            noquote: options.contains(CompOption::Noquote),
+            nospace: options.contains(CompOption::Nospace),
+            filenames_fallback: options.contains(CompOption::Default)
+                && !options.contains(CompOption::Bashdefault),
+            fallback: options.contains(CompOption::Default)
+                || options.contains(CompOption::Bashdefault),
         })
     }
 
     fn write_definition(
         &self,
         target: &Target<'_>,
+        options: CompOptions,
         line: &mut String,
         out: &mut dyn Write,
     ) -> io::Result<()> {
         line.clear();
         line.push_str("complete");
         for option in CompOption::ALL {
-            if self.options.contains(*option) {
+            if options.contains(*option) {
                 line.push_str(" -o ");
                 line.push_str(option.name());
             }
@@ -650,12 +659,12 @@ impl Spec {
     }
 
     fn candidates(
-        &mut self,
+        &self,
         session: &mut Session,
         prefix: &str,
         last: u8,
         context: Option<&complete::Context<'_>>,
-        callback_target: Option<String>,
+        registered: Option<(&mut CompOptions, Option<String>)>,
         mut origins: Option<&mut foldhash::HashMap<String, complete::Origin>>,
     ) -> Result<(Vec<String>, bool), crate::expansion::Error> {
         let callback_prefix = if context.is_some() {
@@ -670,6 +679,7 @@ impl Spec {
         } else {
             prefix
         };
+        let options = registered.as_ref().map_or(self.options, |(opts, _)| **opts);
         let mut reload = false;
         let mut words = Vec::new();
         for action in self.actions.iter() {
@@ -736,7 +746,7 @@ impl Spec {
                         true,
                         session,
                     );
-                    if context.is_none() || self.options.contains(CompOption::Nosort) {
+                    if context.is_none() || options.contains(CompOption::Nosort) {
                         words.extend(crate::pattern::sorted_names(files));
                     } else {
                         words.extend(files);
@@ -817,16 +827,17 @@ impl Spec {
             }
             // A nested compgen runs inside the active Tab callback. Only a new
             // registered target installs its own options and restores the parent.
-            let parent = callback_target
-                .map(|target| session.completions.active.replace((self.options, target)));
+            let parent = registered.and_then(|(opts, target)| {
+                target.map(|target| (session.completions.active.replace((*opts, target)), opts))
+            });
             let (reply, retry) = callback(session, func, callback_prefix, last, context);
             reload = retry;
             words.extend(reply);
-            if let Some(parent) = parent
+            if let Some((parent, active_options)) = parent
                 && let Some((options, _)) =
                     std::mem::replace(&mut session.completions.active, parent)
             {
-                self.options = options;
+                *active_options = options;
             }
         }
         if let Some(command) = &self.command {
@@ -1054,7 +1065,7 @@ fn set_options(
 }
 
 fn apply(
-    mut request: Request,
+    request: Request,
     builtin: CompBuiltin,
     session: &mut Session,
     last: u8,
@@ -1119,7 +1130,8 @@ fn apply(
         }
         let mut line = String::new();
         for (key, spec) in registry.iter() {
-            spec.write_definition(key, &mut line, out)?;
+            spec.definition
+                .write_definition(key, spec.options, &mut line, out)?;
         }
         return Ok(0);
     }
@@ -1141,9 +1153,12 @@ fn apply(
     }
     if builtin == CompBuiltin::Complete && !(request.print || request.remove) {
         session.completions.initialized = true;
-        let spec = Rc::new(request.spec);
+        let spec = Registered {
+            options: request.spec.options,
+            definition: Rc::new(request.spec),
+        };
         for key in targets {
-            registry.insert(key, Rc::clone(&spec));
+            registry.insert(key, spec.clone());
         }
         return Ok(0);
     }
@@ -1162,13 +1177,10 @@ fn apply(
         if request.remove {
             registry.remove(&key);
         } else if builtin == CompBuiltin::Complete {
-            spec.write_definition(&key, &mut line, out)?;
+            spec.definition
+                .write_definition(&key, spec.options, &mut line, out)?;
         } else {
-            let mut options = spec.options;
-            set_options(&mut options, &request.options, &key.argument(), out)?;
-            if options != spec.options {
-                Rc::make_mut(spec).options = options;
-            }
+            set_options(&mut spec.options, &request.options, &key.argument(), out)?;
         }
     }
     Ok(status)
@@ -1299,7 +1311,7 @@ impl Registry {
         let Some((_, spec)) = entry else {
             return Ok(None);
         };
-        if let Some(native) = spec.native_generator() {
+        if let Some(native) = spec.definition.native_generator(spec.options) {
             return Ok(Some(native));
         }
         // An opaque tool callback owns its argument position. Only explicit
@@ -1333,20 +1345,30 @@ impl Registry {
         &'a self,
         command: Option<&'a str>,
         prefix: &str,
-    ) -> Option<(&'a Target<'a>, &'a Rc<Spec>)> {
-        let registry = &self.specs;
+    ) -> Option<(&'a Target<'a>, &'a Registered)> {
+        self.lookup_except(command, prefix, None)
+    }
+
+    fn lookup_except<'a>(
+        &'a self,
+        command: Option<&'a str>,
+        prefix: &str,
+        previous: Option<&Rc<Spec>>,
+    ) -> Option<(&'a Target<'a>, &'a Registered)> {
+        let get = |key| {
+            self.specs.get_key_value(&key).filter(|(_, entry)| {
+                previous.is_none_or(|prev| !Rc::ptr_eq(prev, &entry.definition))
+            })
+        };
         match command {
-            Some(cmd) => registry
-                .get_key_value(&Target::Command(cmd.into()))
+            Some(cmd) => get(Target::Command(cmd.into()))
                 .or_else(|| {
                     cmd.rsplit_once('/')
-                        .and_then(|(_, base)| registry.get_key_value(&Target::Command(base.into())))
+                        .and_then(|(_, base)| get(Target::Command(base.into())))
                 })
-                .or_else(|| registry.get_key_value(&Target::Default)),
-            None if prefix.is_empty() => registry
-                .get_key_value(&Target::Empty)
-                .or_else(|| registry.get_key_value(&Target::Initial)),
-            None => registry.get_key_value(&Target::Initial),
+                .or_else(|| get(Target::Default)),
+            None if prefix.is_empty() => get(Target::Empty).or_else(|| get(Target::Initial)),
+            None => get(Target::Initial),
         }
     }
 }
@@ -1411,21 +1433,26 @@ fn generate_for_tab(
     status: u8,
 ) -> Option<Generated> {
     let (target, initial) = session.completions.lookup(command, prefix)?;
-    if let Some(generated) = initial.native_generator() {
+    if let Some(generated) = initial.definition.native_generator(initial.options) {
         return Some(generated);
     }
-    let mut callback_target = initial.function.is_some().then(|| target.argument());
-    let mut original = Rc::clone(initial);
-    let mut seen = Vec::new();
+    let mut callback_target = initial
+        .definition
+        .function
+        .is_some()
+        .then(|| target.argument());
+    let mut original = initial.clone();
+    let mut retries = 0;
     let mut types = foldhash::HashMap::default();
-    let (spec, mut words) = loop {
+    let (spec, options, mut words) = loop {
         types.clear();
-        let mut spec = (*original).clone();
+        let spec = &original.definition;
+        let mut options = original.options;
         let scripted = spec.function.is_some()
             || spec.command.is_some()
             || spec.words.as_ref().is_some_and(|w| !w.literal);
         let (words, reload) = crate::editor::preview::with_input(
-            !scripted || spec.options.contains(CompOption::Typeahead),
+            !scripted || options.contains(CompOption::Typeahead),
             || {
                 let collect = list && spec.prefix.is_none() && spec.suffix.is_none();
                 spec.candidates(
@@ -1433,7 +1460,7 @@ fn generate_for_tab(
                     prefix,
                     status,
                     context,
-                    callback_target.take(),
+                    Some((&mut options, callback_target.take())),
                     collect.then_some(&mut types),
                 )
             },
@@ -1443,29 +1470,33 @@ fn generate_for_tab(
             (Vec::new(), false)
         });
         if !reload {
-            break (spec, words);
+            break (original.definition, options, words);
         }
         // Bash completion loaders return 124 after installing the real spec.
-        seen.push(original);
-        if seen.len() > 32 {
+        retries += 1;
+        if retries > 32 {
             diagnostic!("completion: possible retry loop");
-            break (spec, words);
+            return None;
         }
-        let (target, current) = session.completions.lookup(command, prefix)?;
-        callback_target = current.function.is_some().then(|| target.argument());
-        original = Rc::clone(current);
-        if seen.contains(&original) {
-            break (spec, words);
-        }
+        let (target, current) =
+            session
+                .completions
+                .lookup_except(command, prefix, Some(&original.definition))?;
+        callback_target = current
+            .definition
+            .function
+            .is_some()
+            .then(|| target.argument());
+        original = current.clone();
     };
-    let allows_default = spec.options.contains(CompOption::Default)
-        || spec.options.contains(CompOption::Bashdefault);
-    let filenames = spec.options.contains(CompOption::Filenames)
+    let allows_default =
+        options.contains(CompOption::Default) || options.contains(CompOption::Bashdefault);
+    let filenames = options.contains(CompOption::Filenames)
         || spec.actions.contains(CompAction::Directory)
         || spec.actions.contains(CompAction::File);
     let mut extra_directories = foldhash::HashSet::default();
-    if spec.options.contains(CompOption::Plusdirs)
-        || (words.is_empty() && spec.options.contains(CompOption::Dirnames))
+    if options.contains(CompOption::Plusdirs)
+        || (words.is_empty() && options.contains(CompOption::Dirnames))
     {
         let extra = complete::file_names(
             &complete::dequote(prefix),
@@ -1487,7 +1518,7 @@ fn generate_for_tab(
         words.extend(extra);
     }
     if words.is_empty() && allows_default {
-        if spec.options.contains(CompOption::Bashdefault) {
+        if options.contains(CompOption::Bashdefault) {
             return None;
         }
         return Some(Generated {
@@ -1500,10 +1531,10 @@ fn generate_for_tab(
             filenames_fallback: false,
             noquote: false,
             nospace: false,
-            nosort: spec.options.contains(CompOption::Nosort),
+            nosort: options.contains(CompOption::Nosort),
         });
     }
-    if spec.options.contains(CompOption::Nosort) {
+    if options.contains(CompOption::Nosort) {
         // Borrow the candidates while recording first occurrences, then compact in place.
         if words.len() > 1 {
             let mut seen =
@@ -1560,7 +1591,7 @@ fn generate_for_tab(
     let preview = filenames && list && !mark_all && words.len() > 1;
     // A directory slash can change the spelling displayed even in monochrome.
     // Resolve the first page and any candidate the picker could move ahead of it.
-    let preview_word = if preview && !spec.options.contains(CompOption::Nosort) {
+    let preview_word = if preview && !options.contains(CompOption::Nosort) {
         let common = complete::shared_prefix(words.first()?, words.last()?);
         let typed = if common.is_empty() {
             complete::dequote(prefix)
@@ -1604,11 +1635,10 @@ fn generate_for_tab(
             mark_filename(session, word, index, &mut unmarked, &mut literal_slashes);
         }
     }
-    let nospace =
-        spec.options.contains(CompOption::Nospace) || words.len() == 1 && !unmarked.is_empty();
+    let nospace = options.contains(CompOption::Nospace) || words.len() == 1 && !unmarked.is_empty();
     Some(Generated {
         deferred_files,
-        origins: Some(if spec.options.contains(CompOption::Filenames) {
+        origins: Some(if options.contains(CompOption::Filenames) {
             complete::Origins::Uniform(complete::Origin::Path)
         } else if types.is_empty() {
             complete::Origins::Words
@@ -1622,11 +1652,11 @@ fn generate_for_tab(
             complete::LiteralSlashes::All
         },
         source: complete::Source::Words(words),
-        nosort: spec.options.contains(CompOption::Nosort),
+        nosort: options.contains(CompOption::Nosort),
         fallback: false,
         filenames_fallback: false,
         // Bash callbacks may supply shell syntax, including their own trailing separator.
-        noquote: spec.options.contains(CompOption::Noquote)
+        noquote: options.contains(CompOption::Noquote)
             || (!filenames && (spec.function.is_some() || spec.command.is_some())),
         nospace,
     })
@@ -1843,6 +1873,34 @@ mod tests {
         assert_eq!(completion.replacement, "start ");
         session.shopt.progcomp = false;
         assert!(for_tab(&mut session, Some("demo"), "sta", None, true, 0).is_none());
+    }
+
+    #[test]
+    fn loader_retries_only_after_a_new_registration_and_discards_the_old_reply() {
+        let mut session = Session::default();
+        let loader = r#"load() {
+            if [[ -z $called ]]; then called=1; complete -F load "$1"; return 124; fi
+            COMPREPLY=(foobar)
+        }"#;
+        crate::execute_program(
+            &mut session,
+            crate::parser::parse(loader).unwrap(),
+            0,
+            false,
+        );
+        invoke(&mut session, "complete", &["-D", "-F", "load"]);
+        let line = "demo fo";
+        let c = complete::at(line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
+        assert_eq!(c.replacement, "foobar ");
+        invoke(&mut session, "complete", &["-r", "-D"]);
+        let unchanged = "load() { COMPREPLY=(discarded); return 124; }";
+        crate::execute_program(
+            &mut session,
+            crate::parser::parse(unchanged).unwrap(),
+            0,
+            false,
+        );
+        assert!(for_tab(&mut session, Some("demo"), "discard", None, true, 0).is_none());
     }
 
     #[test]

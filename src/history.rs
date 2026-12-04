@@ -110,6 +110,7 @@ pub struct History {
     shared_hint: PrefixHint,
     journal: Option<(u64, u64)>,
     snapshot: (u64, i64, i64),
+    pending_tail: bool,
     offset: u64,
     tail_start: u64,
     older_prefix: String,
@@ -1347,6 +1348,7 @@ impl History {
         self.shared_hint.query.clear();
         self.displayed = None;
         self.journal = identity;
+        self.pending_tail = false;
         self.tail_start = 0;
         self.older_prefix.clear();
         self.older_match = None;
@@ -1371,6 +1373,14 @@ impl History {
         let snapshot = (metadata.len(), metadata.mtime(), metadata.mtime_nsec());
         let rewritten = snapshot.0 < self.snapshot.0
             || snapshot.0 == self.snapshot.0 && snapshot != self.snapshot;
+        if recent_first
+            && self.pending_tail
+            && self.journal == Some(identity)
+            && snapshot == self.snapshot
+        {
+            return true;
+        }
+        self.pending_tail = false;
         const RECENT: u64 = 16 * 1024;
         let mut end = metadata.len();
         if self.journal != Some(identity)
@@ -1404,12 +1414,18 @@ impl History {
             self.tail_start = start;
         }
         self.snapshot = snapshot;
-        if end == self.offset || journal.seek(SeekFrom::Start(self.offset)).is_err() {
+        if end == self.offset {
+            self.pending_tail = end < metadata.len();
             return true;
+        }
+        if journal.seek(SeekFrom::Start(self.offset)).is_err() {
+            return false;
         }
         // Writers append under an exclusive lock. Reading up to this snapshot
         // and accepting only newline-terminated rows also works mid-append.
-        self.read_records(BufReader::new(journal.take(end - self.offset)), input_ready)
+        let done = self.read_records(BufReader::new(journal.take(end - self.offset)), input_ready);
+        self.pending_tail = done && self.offset == end && end < metadata.len();
+        done
     }
 
     fn read_records(

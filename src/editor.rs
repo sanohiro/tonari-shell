@@ -1874,6 +1874,7 @@ pub fn line(
                         },
                     )
                 };
+                view = View::Unread;
                 screen.syntax.refresh(session);
                 edit.history_check = Default::default();
                 replaying = !keys.queued.is_empty();

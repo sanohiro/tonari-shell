@@ -11494,20 +11494,26 @@ trap change_history USR1
                 self.read_until(fd, b"\x1b[?2004h")
                 self.assertEqual((self.cwd / "child").read_bytes(), value)
 
-    def test_bound_history_clear_discards_the_displayed_shared_suggestion(self):
+    def test_history_clear_discards_the_displayed_shared_suggestion(self):
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
-        journal.write_bytes(b"1\t1\t0\t/tmp\t: token-clear > observed-effect\n")
         self.env.update(HISTSIZE="0", HISTFILESIZE="200000")
-        fd = self.terminal_session(editing=True)
-        os.write(fd, b"""bind -x '"\\C-x\\C-z":history -c; : > bound-fired'\r""")
-        self.read_until(fd, b"\x1b[?2004h")
-        os.write(fd, b": token-cl")
-        self.read_until(fd, b"ear > observed-effect")
-        os.write(fd, b"\x18\x1a\x1b[C\r")
-        self.read_until(fd, b"\x1b[?2004h")
-        self.assertTrue((self.cwd / "bound-fired").exists())
-        self.assertFalse((self.cwd / "observed-effect").exists())
+        for setup, keys in [
+            (b"""bind -x '"\\C-x\\C-z":history -c; : > fired'""", b"\x18\x1a"),
+            (b"reset_cb(){ history -c; : > fired; COMPREPLY=(); }; complete -F reset_cb :", b"\t"),
+        ]:
+            with self.subTest(keys=keys):
+                journal.write_bytes(b"1\t1\t0\t/tmp\t: token-clear > observed-effect\n")
+                fd = self.terminal_session(editing=True)
+                os.write(fd, setup + b"; echo rea''dy\r")
+                self.read_until(fd, b"ready\r\n")
+                os.write(fd, b": token-cl")
+                self.read_until(fd, b"ear > observed-effect")
+                os.write(fd, keys + b"\x1b[C\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertTrue((self.cwd / "fired").exists())
+                self.assertFalse((self.cwd / "observed-effect").exists())
+                (self.cwd / "fired").unlink()
 
     def test_editor_reads_complete_history_rows_while_a_writer_appends(self):
         journal = self.cwd / ".local/state/tonari/history"
