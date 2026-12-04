@@ -17,9 +17,9 @@ struct Entry {
 }
 
 thread_local! {
-    // After eight misses, inspect every eighth site until a spelling repeats.
-    // Large generated functions with distinct arguments need only the ordinary parser.
-    static MISSES: Cell<u8> = const { Cell::new(0) };
+    // Count consecutive misses. A negative count skips that many sites before
+    // a fresh burst of probes, so periodic definitions can resume sharing.
+    static MISSES: Cell<i8> = const { Cell::new(0) };
     static ENTRIES: RefCell<[Option<Entry>; SLOTS]> =
         const { RefCell::new([const { None }; SLOTS]) };
 }
@@ -32,13 +32,12 @@ pub(in crate::parser) enum Probe<'a> {
 
 pub(in crate::parser) fn probe_command(input: &str, quoted: bool) -> Probe<'_> {
     let misses = MISSES.get();
-    if (8..15).contains(&misses) {
+    if misses < 0 {
         MISSES.set(misses + 1);
         return Probe::Miss;
     }
     let Some(end) = memchr::memchr(b')', &input.as_bytes()[..input.len().min(MAX_BYTES + 1)])
     else {
-        MISSES.set((misses + 1).min(8));
         return Probe::Miss;
     };
     let source = &input[..end];
@@ -78,7 +77,13 @@ pub(in crate::parser) fn probe_command(input: &str, quoted: bool) -> Probe<'_> {
             }
             return Probe::Repeated(hash);
         }
-        MISSES.set((misses + 1).min(8));
+        // Vary the gap with the spelling which ended the burst. A fixed
+        // stride can sample just the unique marker in every repeated group.
+        MISSES.set(if misses == 7 {
+            -4 - (hash & 7) as i8
+        } else {
+            misses + 1
+        });
         *entry = Some(Entry {
             hash,
             options,
@@ -143,6 +148,30 @@ pub(in crate::parser) fn remember_command(hash: u64, source: &str, body: &Substi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_groups_recover_after_distinct_spellings() {
+        let mut hits = 0;
+        let mut owners = Vec::new();
+        for i in 0..264 {
+            let source = if i < 8 || i % 8 == 7 {
+                format!("echo distinct{i}")
+            } else {
+                String::from("echo repeated")
+            };
+            match probe_command(&format!("{source})"), false) {
+                Probe::Miss => {}
+                Probe::Repeated(hash) => {
+                    let body =
+                        SubstitutionBody::new(parser::parse(&source).unwrap(), &source, 1, false);
+                    remember_command(hash, &source, &body);
+                    owners.push(body);
+                }
+                Probe::Hit(_, _) => hits += 1,
+            }
+        }
+        assert!(hits > 180, "only {hits} recurring sites shared syntax");
+    }
 
     #[test]
     fn matching_sites_share_the_tree_until_the_last_owner_is_removed() {
