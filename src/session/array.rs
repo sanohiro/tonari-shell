@@ -113,7 +113,7 @@ impl ArrayItems {
 }
 
 // A full mapfile read produces consecutive UTF-8 records. Keep their storage
-// together until the first indexed write needs independently owned strings.
+// together for appends and overwrites that preserve subsequent record offsets.
 #[derive(Clone, Default)]
 pub(super) struct Records {
     text: String,
@@ -271,10 +271,20 @@ impl Elements {
 
     pub(super) fn insert(&mut self, index: i64, value: String) {
         if let Self::Records(rows) = self
-            && index == rows.ends.len() as i64
+            && let Ok(i) = usize::try_from(index)
         {
-            rows.push(&value, None);
-            return;
+            if i == rows.ends.len() {
+                rows.push(&value, None);
+                return;
+            }
+            if let Some(&end) = rows.ends.get(i) {
+                let start = if i == 0 { 0 } else { rows.ends[i - 1] };
+                if end - start == value.len() || i + 1 == rows.ends.len() {
+                    rows.text.replace_range(start..end, &value);
+                    rows.ends[i] = start + value.len();
+                    return;
+                }
+            }
         }
         self.make_writable();
         if let Self::Associative(map) = self {

@@ -4057,6 +4057,14 @@ line=$(complete -p probe); complete -r probe; eval "$line"; complete -p probe"""
                          (0, reference.stdout, b""))
         self.assertIn(b"-A binding", result.stdout)
 
+    def test_mapfile_overwrites_keep_utf8_and_adjacent_empty_records(self):
+        self.compare("""mapfile -t r < <(printf '%s\\n' é ab '' '')
+r[0]=xy; printf -v 'r[1]' %s ü; r[-1]=終わり
+printf '<%s>' "${r[@]}"; echo
+r[-1]=''; r[1]=x; r[2]=more; unset 'r[0]'; r+=(fresh)
+printf '<%s>' "${!r[@]}"; echo; printf '<%s>' "${r[@]}"; echo
+""", 0, "<xy><ü><><終わり>\n<1><2><3><4>\n<x><more><><fresh>\n".encode(), minimum=4)
+
     def test_mapfile_callback_readonly_names_invoked_builtin(self):
         for name in ("mapfile", "readarray"):
             result = self.command(TONARI, "lock(){ readonly -a ary; }; "
