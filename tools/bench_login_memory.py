@@ -71,7 +71,7 @@ def login(shell, name, root, cycles, prefill=False, operation="mixed", no_histor
             output, enabled, _ = screen.partition(b"\x1b[?2004h")
             lines = bytes(output).removeprefix(b"\r").split(b"\r\n")
             if job_notices:
-                notice = rb"\[\d+\](?: \d+|\+\s+Exit 7\s+\(\s*exit 7\s*\))"
+                notice = rb"\[\d+\](?: \d+|[+ -]\s+Exit 7\s+\(\s*exit 7\s*\))"
                 lines = [line for line in lines if not re.fullmatch(notice, line)]
             if not enabled or lines != [expected, b""]:
                 raise ValueError(f"expected {expected!r} before the next prompt, got {screen!r}")
