@@ -619,15 +619,17 @@ fn run_arithmetic_loop(
     let update = crate::arithmetic::Repeated::new(step);
     let condition_label = Default::default();
     let step_label = Default::default();
+    let has_step = !step.trim().is_empty();
+    let empty_condition = condition.trim().is_empty();
     repeat(session, body, status, |s, last| {
         if !first && !s.traps.debug_handler() {
             s.current_command.clone_from(&header);
         }
-        if !first && (s.xtrace || !step.trim().is_empty()) {
+        if !first && (s.xtrace || has_step) {
             arithmetic(s, step, &update, &step_label, last)?;
         }
         first = false;
-        Ok(((!s.xtrace && condition.trim().is_empty())
+        Ok(((!s.xtrace && empty_condition)
             || arithmetic(s, condition, &test, &condition_label, last)? != 0)
             .then_some(last))
     })

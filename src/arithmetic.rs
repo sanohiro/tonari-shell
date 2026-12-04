@@ -162,11 +162,11 @@ impl Variables for Session {
                 self.assign_target(name, &value.to_string())
             };
         }
-        if self.is_nameref(name) {
-            return self.assign_target(name, &value.to_string());
-        }
         if let Some(result) = self.write_scalar_decimal(name, value) {
             return result;
+        }
+        if self.is_nameref(name) {
+            return self.assign_target(name, &value.to_string());
         }
         if self.readonly(name) {
             return Err(crate::session::READONLY);
@@ -339,9 +339,9 @@ fn expanded_operand(source: &str, session: &mut Session, status: u8) -> ShellRes
 // iteration. Decode frequent forms once and consult the live shell values.
 pub(crate) enum Repeated<'a> {
     Other(&'a str, std::cell::OnceCell<Option<plan::Program>>),
-    Compare(&'a str, &'a str, i64, &'a str),
-    CompareArrayLength(&'a str, &'a str, &'a str, &'a str),
-    CompareNames(&'a str, &'a str, &'a str, &'a str),
+    Compare(&'a str, Binary, i64, &'a str),
+    CompareArrayLength(&'a str, Binary, &'a str, &'a str),
+    CompareNames(&'a str, Binary, &'a str, &'a str),
     Step(&'a str, i64, bool, &'a str),
 }
 
@@ -364,14 +364,24 @@ impl<'a> Repeated<'a> {
                             .and_then(|s| s.strip_suffix('}'))
                             .unwrap_or(param);
                         if crate::word::is_identifier(param) {
-                            return Self::CompareNames(name, op, param, source);
+                            return Self::CompareNames(
+                                name,
+                                Binary::parse(op).unwrap(),
+                                param,
+                                source,
+                            );
                         }
                     }
                     if let Some(operand) = rhs.strip_prefix("${#").and_then(|s| s.strip_suffix('}'))
                         && let Some((base, _, false)) = crate::word::array_elements_name(operand)
                         && crate::word::is_identifier(base)
                     {
-                        return Self::CompareArrayLength(name, op, base, source);
+                        return Self::CompareArrayLength(
+                            name,
+                            Binary::parse(op).unwrap(),
+                            base,
+                            source,
+                        );
                     }
                 }
             }
@@ -410,15 +420,15 @@ impl<'a> Repeated<'a> {
                 Token::Name(name),
                 Token::Op(op @ ("<" | "<=" | ">" | ">=" | "==" | "!=")),
                 Token::Number(value),
-            ) if crate::parser::is_identifier(name) => {
-                number(value).map_or(generic, |n| Self::Compare(name, op, n, source))
-            }
+            ) if crate::parser::is_identifier(name) => number(value).map_or(generic, |n| {
+                Self::Compare(name, Binary::parse(op).unwrap(), n, source)
+            }),
             (
                 Token::Name(name),
                 Token::Op(op @ ("<" | "<=" | ">" | ">=" | "==" | "!=")),
                 Token::Name(rhs),
             ) if crate::parser::is_identifier(name) && crate::parser::is_identifier(rhs) => {
-                Self::CompareNames(name, op, rhs, source)
+                Self::CompareNames(name, Binary::parse(op).unwrap(), rhs, source)
             }
             (Token::Name(name), Token::Op(op @ ("+=" | "-=")), Token::Number(value))
                 if crate::parser::is_identifier(name) =>
@@ -446,7 +456,7 @@ impl<'a> Repeated<'a> {
                 .map(|r| r.map_err(|e| shell_error(e, source, session)))
                 .unwrap_or_else(|| expanded_operand(source, session, status)),
             Self::Compare(name, op, rhs, source) => match session.scalar_decimal(name) {
-                Some(n) => binary(op, n, rhs).map_err(Into::into),
+                Some(n) => op.apply(n, rhs).map_err(Into::into),
                 None => expanded_operand(source, session, status),
             },
             Self::CompareArrayLength(name, op, array, source) => {
@@ -455,14 +465,14 @@ impl<'a> Repeated<'a> {
                     session.referenced_array_len(array),
                 ) {
                     (Some(n), Some(len)) if !session.nounset || len != 0 => {
-                        binary(op, n, len as i64).map_err(Into::into)
+                        op.apply(n, len as i64).map_err(Into::into)
                     }
                     _ => expanded_operand(source, session, status),
                 }
             }
             Self::CompareNames(name, op, other, source) => {
                 match (session.scalar_decimal(name), session.scalar_decimal(other)) {
-                    (Some(left), Some(right)) => binary(op, left, right).map_err(Into::into),
+                    (Some(left), Some(right)) => op.apply(left, right).map_err(Into::into),
                     _ => expanded_operand(source, session, status),
                 }
             }
@@ -1129,7 +1139,7 @@ fn precedence(op: &str) -> Option<(u8, bool)> {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Binary {
+pub(crate) enum Binary {
     Comma,
     LogicalOr,
     LogicalAnd,
