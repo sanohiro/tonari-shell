@@ -174,7 +174,16 @@ impl Records {
         }
         self.text.replace_range(start..end, value);
         self.ends[i] = start + value.len();
+        if end - start > value.len() {
+            self.trim_large_slack();
+        }
         true
+    }
+
+    fn trim_large_slack(&mut self) {
+        if self.text.capacity() > 256 * 1024 && self.text.len() < self.text.capacity() / 4 {
+            self.text.shrink_to_fit();
+        }
     }
 
     fn values(&self) -> impl Iterator<Item = &str> {
@@ -325,6 +334,7 @@ impl Elements {
             if i + 1 == rows.ends.len() {
                 rows.ends.pop();
                 rows.text.truncate(rows.ends.last().copied().unwrap_or(0));
+                rows.trim_large_slack();
                 return;
             }
         }
@@ -1005,10 +1015,16 @@ impl Session {
         };
         let element = match (Rc::make_mut(elements), element) {
             (Elements::Records(rows), Element::Indexed(i))
-                if i >= 0 && rows.ends.len().checked_sub(1) == Some(i as usize) =>
+                if i >= 0 && (i as usize) < rows.ends.len() =>
             {
+                if suffix.is_empty() {
+                    return true;
+                }
+                if i as usize + 1 != rows.ends.len() {
+                    return false;
+                }
                 rows.text.push_str(suffix);
-                *rows.ends.last_mut().unwrap() = rows.text.len();
+                rows.ends[i as usize] = rows.text.len();
                 return true;
             }
             (Elements::Associative(map), Element::Key(key)) => map.get_mut(key),
@@ -1720,6 +1736,16 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overwriting_a_large_final_record_releases_its_excess_capacity() {
+        let mut rows = Records::default();
+        rows.push("first", None);
+        rows.push(&"x".repeat(2 * 1024 * 1024), None);
+        assert!(rows.overwrite(1, "終"));
+        assert_eq!(rows.values().collect::<Vec<_>>(), ["first", "終"]);
+        assert!(rows.text.capacity() < 256 * 1024);
+    }
 
     #[test]
     fn sparse_arrays_survive_scope_changes_and_restore_the_outer_scalar() {
