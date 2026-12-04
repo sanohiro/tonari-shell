@@ -1,7 +1,6 @@
 // The plain Bash history format has no writer ID. Keep exact local append
 // ranges so a later history -n imports peers even after HISTSIZE changes.
 use crate::execute::fd::PrivateFile;
-use std::borrow::Cow;
 use std::io;
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
@@ -57,6 +56,15 @@ struct Disk {
     file: PrivateFile,
     end: u64,
     pid: u32,
+    files: u64,
+}
+
+// An archive can span multiple history files. A negative result lets an
+// unrelated import use just the tail. Positive results still check dev/ino.
+fn file_bits(id: (u64, u64)) -> u64 {
+    use std::hash::BuildHasher;
+    let h = foldhash::fast::FixedState::default().hash_one(id);
+    1 << (h & 63) | 1 << ((h >> 6) & 63)
 }
 
 impl Disk {
@@ -66,6 +74,7 @@ impl Disk {
             file: PrivateFile::new(file)?,
             end: 0,
             pid: std::process::id(),
+            files: 0,
         })
     }
 
@@ -82,6 +91,23 @@ impl Disk {
         Ok(())
     }
 
+    fn entries(&self, mut visit: impl FnMut(Entry) -> io::Result<()>) -> io::Result<()> {
+        self.read(|bytes| {
+            for row in bytes.chunks_exact(RECORD) {
+                let mut words = row
+                    .chunks_exact(8)
+                    .map(|b| u64::from_ne_bytes(b.try_into().unwrap()));
+                let id = (words.next().unwrap(), words.next().unwrap());
+                visit((
+                    id,
+                    words.next().unwrap()..words.next().unwrap(),
+                    words.next().unwrap(),
+                ))?;
+            }
+            Ok(())
+        })
+    }
+
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.file.with_file(|f| f.write_all_at(bytes, self.end))?;
         self.end += bytes.len() as u64;
@@ -96,36 +122,52 @@ pub(super) struct Writes {
 }
 
 impl Writes {
-    pub(super) fn entries(&self) -> io::Result<Cow<'_, [Entry]>> {
-        let Some(saved) = &self.saved else {
-            return Ok(Cow::Borrowed(&self.tail));
-        };
-        let mut entries = Vec::new();
-        saved.read(|bytes| {
-            for row in bytes.chunks_exact(RECORD) {
-                let mut words = row
-                    .chunks_exact(8)
-                    .map(|b| u64::from_ne_bytes(b.try_into().unwrap()));
-                let id = (words.next().unwrap(), words.next().unwrap());
-                entries.push((
-                    id,
-                    words.next().unwrap()..words.next().unwrap(),
-                    words.next().unwrap(),
-                ));
-            }
-            Ok(())
-        })?;
-        entries.extend_from_slice(&self.tail);
-        Ok(Cow::Owned(entries))
+    fn archive_for(&self, id: (u64, u64)) -> Option<&Disk> {
+        self.saved.as_ref().filter(|disk| {
+            let bits = file_bits(id);
+            disk.files & bits == bits
+        })
     }
 
-    pub(super) fn retain(&mut self, keep: impl FnMut(&mut Entry) -> bool) -> io::Result<()> {
-        if self.saved.is_some() {
-            self.tail = self.entries()?.into_owned();
-            self.saved = None;
+    pub(super) fn visit_file(
+        &self,
+        id: (u64, u64),
+        mut visit: impl FnMut(&Entry) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if let Some(disk) = self.archive_for(id) {
+            disk.entries(|entry| if entry.0 == id { visit(&entry) } else { Ok(()) })?;
         }
-        self.tail.retain_mut(keep);
-        self.flush_large();
+        for entry in &self.tail {
+            if entry.0 == id {
+                visit(entry)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn retain_file(
+        &mut self,
+        id: (u64, u64),
+        mut keep: impl FnMut(&mut Entry) -> bool,
+    ) -> io::Result<()> {
+        if let Some(disk) = self.archive_for(id) {
+            let mut entries = Vec::new();
+            let mut found = false;
+            disk.entries(|entry| {
+                found |= entry.0 == id;
+                entries.push(entry);
+                Ok(())
+            })?;
+            if found {
+                entries.append(&mut self.tail);
+                self.tail = entries;
+                self.saved = None;
+            }
+        }
+        self.tail.retain_mut(|entry| entry.0 != id || keep(entry));
+        if self.tail.len() >= BATCH {
+            let _ = self.spill();
+        }
         crate::session::trim_vec(&mut self.tail);
         Ok(())
     }
@@ -147,13 +189,16 @@ impl Writes {
         if saved.pid != std::process::id() || saved.file.metadata()?.len() != saved.end {
             let mut next = Disk::new()?;
             saved.read(|bytes| next.append(bytes))?;
+            next.files = saved.files;
             *saved = next;
         }
         let mut batch = Vec::with_capacity(BATCH * RECORD);
         let original_end = saved.end;
+        let mut files = saved.files;
         for chunk in self.tail[..count].chunks(BATCH) {
             batch.clear();
             for ((dev, ino), span, hash) in chunk {
+                files |= file_bits((*dev, *ino));
                 for n in [*dev, *ino, span.start, span.end, *hash] {
                     batch.extend_from_slice(&n.to_ne_bytes());
                 }
@@ -163,6 +208,7 @@ impl Writes {
                 return Err(e);
             }
         }
+        saved.files = files;
         self.tail.drain(..count);
         Ok(())
     }
@@ -177,5 +223,38 @@ impl Writes {
     pub(super) fn record(&mut self, id: (u64, u64), span: Range<u64>, hash: u64) {
         self.tail.push((id, span, hash));
         self.flush_large();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn unrelated_import_keeps_archive_and_partial_batch_spills_again() {
+        let (a, b) = ((1, 2), (1, 3));
+        let mut writes = Writes::default();
+        writes.record(b, 0..1, 0);
+        for n in 0..(BATCH as u64 * 2 + 1) {
+            writes.record(a, n..n + 1, n);
+        }
+        let inode = |w: &Writes| w.saved.as_ref().unwrap().file.metadata().unwrap().ino();
+        let before = inode(&writes);
+        writes
+            .retain_file((1, 4), |_| panic!("unrelated owner"))
+            .unwrap();
+        assert_eq!(inode(&writes), before);
+        writes.retain_file(b, |_| false).unwrap();
+        assert!(writes.tail.len() < BATCH && writes.saved.is_some());
+        let mut count = 0;
+        writes
+            .visit_file(a, |(_, span, hash)| {
+                assert_eq!((span.clone(), *hash), (count..count + 1, count));
+                count += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(count, BATCH as u64 * 2 + 1);
     }
 }

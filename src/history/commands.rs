@@ -355,8 +355,9 @@ pub(super) fn limit_plain_file(
             seen.len = seen.len.saturating_sub(pos);
             seen.modified = (new.mtime(), new.mtime_nsec());
         }
-        history.local_writes.retain(|(id, span, digest)| {
-            if *id == identity {
+        history
+            .local_writes
+            .retain_file(identity, |(id, span, digest)| {
                 if span.start < pos && pos < span.end {
                     if super::writes::file_hash(&source, span.clone()).ok() != Some(*digest) {
                         return false;
@@ -368,9 +369,8 @@ pub(super) fn limit_plain_file(
                 }
                 *id = new_identity;
                 *span = span.start.saturating_sub(pos)..span.end.saturating_sub(pos);
-            }
-            !span.is_empty()
-        })?;
+                !span.is_empty()
+            })?;
     }
     Ok(())
 }
@@ -453,7 +453,7 @@ fn read_history_blocks(
     private: bool,
     mut visit: impl FnMut(&str),
 ) -> io::Result<()> {
-    let mut spill = String::new();
+    let mut spill = Vec::new();
     loop {
         let bytes = reader.fill_buf()?;
         if bytes.is_empty() {
@@ -474,11 +474,19 @@ fn read_history_blocks(
             }
         }
         spill.clear();
-        reader.read_line(&mut spill)?;
-        if private && !spill.ends_with('\n') {
-            return Ok(());
+        reader.read_until(b'\n', &mut spill)?;
+        let partial = private && !spill.ends_with(b"\n");
+        match std::str::from_utf8(&spill) {
+            Ok(_) if partial => return Ok(()),
+            Ok(line) => visit(line),
+            Err(e) if partial && e.error_len().is_none() => return Ok(()),
+            Err(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "stream did not contain valid UTF-8",
+                ));
+            }
         }
-        visit(&spill);
     }
 }
 
@@ -652,12 +660,7 @@ fn read_history_file(
         && !private
         && let Some(h) = &session.history
     {
-        for (_, span, digest) in h
-            .local_writes
-            .entries()?
-            .iter()
-            .filter(|(id, _, _)| *id == identity)
-        {
+        h.local_writes.visit_file(identity, |(_, span, digest)| {
             if span.end <= meta.len()
                 && span.end > skip
                 && super::writes::file_hash(&file, span.clone())? == *digest
@@ -668,7 +671,8 @@ fn read_history_file(
                     local.push(span.clone());
                 }
             }
-        }
+            Ok(())
+        })?;
     }
     if !local.is_sorted_by_key(|span| span.start) {
         local.sort_unstable_by_key(|span| span.start);
@@ -820,8 +824,9 @@ fn read_history_file(
         h.incomplete_files
             .retain(|(id, hard)| *id != identity || *hard && op != 'r');
     }
-    h.local_writes
-        .retain(|(id, span, _)| *id != identity || span.end > offset && span.end <= meta.len())?;
+    h.local_writes.retain_file(identity, |(_, span, _)| {
+        span.end > offset && span.end <= meta.len()
+    })?;
     h.imported = Some(InitialJournal {
         path,
         identity,
@@ -923,7 +928,7 @@ fn write_history_file(
         let target = std::fs::canonicalize(path)?;
         let new = replace_history(&target, &meta, |file| write(file))?;
         h.local_writes
-            .retain(|(id, _, _)| *id != (meta.dev(), meta.ino()))?;
+            .retain_file((meta.dev(), meta.ino()), |_| false)?;
         Some((new, 0))
     } else {
         write(&file)?;

@@ -51,6 +51,27 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_stored_parameter_words_keep_quoting_and_read_current_values(self):
+        source = r'''
+f() {
+    local IFS=:
+    local -a one=("$v") many=($v)
+    if [[ $1 == yes ]]; then
+        printf '<%s>' "$v" $v "${one[@]}" "${many[@]}" "$v!" "=$v"
+    elif [[ -n $v ]]; then
+        printf 'other=<%s>' "$v"
+    fi
+    echo
+}
+v=a:b; f yes
+v=c; f no
+v=; f yes
+'''
+        for shell in self.shells_for(4):
+            result = self.command(shell, source)
+            self.assertEqual((result.stdout, result.stderr, result.returncode),
+                             (b"<a:b><a><b><a:b><a><b><a:b!><=a:b>\nother=<c>\n<><><!><=>\n", b"", 0))
+
     def test_script_image_inherits_hash_and_depth(self):
         script = self.cwd / "plain"
         script.write_text('bound "$BASH_SUBSHELL/$1"; exit 29\n')
@@ -9068,6 +9089,9 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
                  HISTFILE="$PWD/a"; HISTFILESIZE=1; history -n a""", ["aa", "bb", "cc"]),
             (r"""printf abcdef >a; history -r a; printf 'ghi\njkl\n' >>a; history -n a; history -n a; history -w a || exit 9""",
              ["abcdefghi", "jkl"]),
+            (r"""printf 'old\n\343' >a; history -r a || exit 7
+                 printf '\201\202\n' >>a; history -n a || exit 8; history -w a || exit 9""",
+             ["old", "あ"]),
         ]
         for script, expected in cases:
             with self.subTest(expected=expected):
