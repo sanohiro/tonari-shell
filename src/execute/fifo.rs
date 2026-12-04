@@ -34,6 +34,57 @@ fn rights() -> Rights {
 
 static CONTROL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
+fn open_file(path: &CStr, flags: i32) -> io::Result<OwnedFd> {
+    let fd = unsafe { libc::open(path.as_ptr(), flags, 0o666) };
+    if fd >= 0 {
+        return Ok(unsafe { OwnedFd::from_raw_fd(fd) });
+    }
+    if flags & libc::O_EXCL == 0 || errno() != libc::EEXIST {
+        return Err(io::Error::last_os_error());
+    }
+    let fd = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY) };
+    if fd >= 0 {
+        let fd = unsafe { std::fs::File::from_raw_fd(fd) };
+        if fd.metadata().is_ok_and(|meta| !meta.is_file()) {
+            return Ok(fd.into());
+        }
+    } else if !matches!(errno(), libc::ENOENT | libc::EACCES) {
+        return Err(io::Error::last_os_error());
+    }
+    Err(io::Error::from_raw_os_error(libc::EEXIST))
+}
+
+// While an ordinary script waits there is no user code to run. The syscall
+// can share its resulting FD directly with the main thread, which reaps jobs.
+fn open_while_reaping(
+    path: &CStr,
+    flags: i32,
+    session: &mut Session,
+) -> Option<io::Result<OwnedFd>> {
+    let (done, notify) = io::pipe().ok()?;
+    let mut all = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigfillset(&mut all) };
+    std::thread::scope(|scope| {
+        let mask = crate::traps::SignalMask::block(&all).ok()?;
+        let worker = std::thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                let result = open_file(path, flags);
+                drop(notify);
+                result
+            })
+            .ok()?;
+        drop(mask);
+        while session.has_pending_children() && !worker.is_finished() {
+            match session.wait_for_input(done.as_raw_fd(), None, false) {
+                Ok(true) => break,
+                Err(err) if err.kind() != io::ErrorKind::Interrupted => break,
+                _ => {}
+            }
+        }
+        Some(worker.join().expect("FIFO opener panicked"))
+    })
+}
+
 fn transfer(socket: RawFd, path: &CStr, flags: i32) -> ! {
     // The parent never sends data. A disconnect ends an outstanding open
     // even if the shell was killed before it could reap this private child.
@@ -53,24 +104,11 @@ fn transfer(socket: RawFd, path: &CStr, flags: i32) -> ! {
         libc::sigdelset(&mut mask, libc::SIGIO);
         libc::sigprocmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut());
         stop_if_disconnected(0);
-        let mut code = 0;
-        let mut fd = libc::open(path.as_ptr(), flags, 0o666 as libc::c_int);
-        if fd < 0 && flags & libc::O_EXCL != 0 && errno() == libc::EEXIST {
-            fd = libc::open(path.as_ptr(), libc::O_WRONLY);
-            if fd >= 0 {
-                let mut st = std::mem::zeroed();
-                if libc::fstat(fd, &mut st) < 0 || st.st_mode & libc::S_IFMT == libc::S_IFREG {
-                    libc::close(fd);
-                    fd = -1;
-                    code = libc::EEXIST;
-                }
-            } else if matches!(errno(), libc::ENOENT | libc::EACCES) {
-                code = libc::EEXIST;
-            }
-        }
-        if fd < 0 && code == 0 {
-            code = errno();
-        }
+        let result = open_file(path, flags);
+        let (mut code, fd) = match result {
+            Ok(fd) => (0, fd.into_raw_fd()),
+            Err(error) => (error.raw_os_error().unwrap_or(libc::EIO), -1),
+        };
         let mut ancillary = rights();
         ancillary.fd = fd;
         let mut data = std::mem::zeroed();
@@ -130,6 +168,7 @@ fn receive(socket: RawFd) -> io::Result<OwnedFd> {
 unsafe extern "C" {
     fn fileport_makeport(fd: RawFd, port: *mut libc::mach_port_t) -> i32;
     fn fileport_makefd(port: libc::mach_port_t) -> RawFd;
+    static mach_task_self_: libc::mach_port_t;
     fn mach_port_deallocate(task: libc::mach_port_t, port: libc::mach_port_t) -> i32;
 }
 
@@ -157,7 +196,7 @@ impl Channel {
 impl Drop for Channel {
     fn drop(&mut self) {
         unsafe {
-            mach_port_deallocate(libc::mach_task_self(), self.0);
+            mach_port_deallocate(mach_task_self_, self.0);
         }
     }
 }
@@ -231,44 +270,49 @@ pub(super) fn open(
             channel: Some(channel),
         })
     };
-    let result = match setup() {
-        Ok(opener) => loop {
-            if crate::interrupted() {
-                return Some(Err(Flow::Unwind(crate::traps::signal_status(libc::SIGINT))));
-            }
-            let in_action = session.traps.in_action();
-            if in_action && crate::traps::non_child_input_interrupted() {
-                return Some(Ok(None));
-            }
-            // A CHLD callback queued during another trap runs after that trap.
-            // It must not repeatedly interrupt a wait for the ready descriptor.
-            let timeout = in_action.then(|| std::time::Duration::from_millis(50));
-            let socket = match opener.channel.as_ref().unwrap().socket() {
-                Ok(fd) => fd,
-                Err(e) => break Err(e),
-            };
-            match session.wait_for_input(socket.as_raw_fd(), timeout, !in_action) {
-                Ok(true) => match receive(socket.as_raw_fd()) {
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    result => break result,
-                },
-                Ok(false) => continue,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                    drop(socket);
-                    if session.traps.in_action() {
-                        if crate::traps::non_child_input_interrupted() {
-                            return Some(Ok(None));
-                        }
-                    } else if let flow = crate::traps::dispatch(session, status)
-                        && !matches!(flow, Flow::Continue(_))
-                    {
-                        return Some(Err(flow));
-                    }
+    let ordinary = !session.interactive && !session.traps.read_handler();
+    let result = if ordinary {
+        open_while_reaping(&c_path, flags, session)?
+    } else {
+        match setup() {
+            Ok(opener) => loop {
+                if crate::interrupted() {
+                    return Some(Err(Flow::Unwind(crate::traps::signal_status(libc::SIGINT))));
                 }
-                Err(e) => break Err(e),
-            }
-        },
-        Err(_) => return None,
+                let in_action = session.traps.in_action();
+                if in_action && crate::traps::non_child_input_interrupted() {
+                    return Some(Ok(None));
+                }
+                // A CHLD callback queued during another trap runs after that trap.
+                // It must not repeatedly interrupt a wait for the ready descriptor.
+                let timeout = in_action.then(|| std::time::Duration::from_millis(50));
+                let socket = match opener.channel.as_ref().unwrap().socket() {
+                    Ok(fd) => fd,
+                    Err(e) => break Err(e),
+                };
+                match session.wait_for_input(socket.as_raw_fd(), timeout, !in_action) {
+                    Ok(true) => match receive(socket.as_raw_fd()) {
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        result => break result,
+                    },
+                    Ok(false) => continue,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                        drop(socket);
+                        if session.traps.in_action() {
+                            if crate::traps::non_child_input_interrupted() {
+                                return Some(Ok(None));
+                            }
+                        } else if let flow = crate::traps::dispatch(session, status)
+                            && !matches!(flow, Flow::Continue(_))
+                        {
+                            return Some(Err(flow));
+                        }
+                    }
+                    Err(e) => break Err(e),
+                }
+            },
+            Err(_) => return None,
+        }
     };
     match result {
         Ok(fd) => Some(Ok(Some(fd))),
