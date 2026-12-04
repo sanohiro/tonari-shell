@@ -4,6 +4,16 @@ When an investigation produces a reusable finding or changes a design decision, 
 
 Keep benchmark tables and run conditions in [the benchmark record](docs/benchmarks.md). Link to the relevant evidence from the notes. When new evidence changes a conclusion, date the update and explain what changed.
 
+## Unexpected shell behavior during development / 作業中に見つけたシェルの異常
+
+Whenever a shell behaves unexpectedly during ordinary work, identify the interpreter that handled the input. In the affected shell, run `printf '%s\n' "${BASH_VERSION-}"`. Tonari's built-in value ends in `-tonari` even when the login executable is named `bash` and `$0` is `-bash`. A nested shell can inherit `$SHELL`. If the interpreter is uncertain, check the affected process's executable or the runner's actual invocation, including the script interpreter.
+
+If Tonari handled the input, promptly record a dated observation in [the engineering notes](docs/engineering-notes.md), even if it happened only once. Include the executable path and Tonari release (`--version`) or commit when known, the input or keystrokes with sensitive values redacted, the expected and observed result, and whether it reproduces. Mark the cause as unconfirmed until verified.
+
+普段の作業中にシェルが予想と違う動きをしたら、その入力を処理したシェルで `printf '%s\n' "${BASH_VERSION-}"` を実行する。Tonari の組み込み値は、ログイン用の実行ファイル名が `bash`、`$0` が `-bash` のときも末尾が `-tonari` になる。`$SHELL` は子シェルにも引き継がれる。判定が曖昧なら、該当プロセスの実行ファイルか、ランナーやスクリプトが実際に起動したインタープリターを確認する。
+
+Tonari で起きたら、一度きりでもその時点で[開発ノート](docs/engineering-notes.md)に日付付きで記録する。分かる範囲で実行ファイルのパスと Tonari の版（`--version`）またはコミット、機密値を伏せたコマンドやキー操作、期待した結果と実際の結果、再現状況を残す。原因を確認するまでは「原因未確認」とする。
+
 # Runtime dependencies
 
 Use the Rust standard library or a pure Rust crate for individual algorithms, including editing, Unicode processing, history, completion and expansion. Use native APIs for OS facilities such as process control and terminal I/O. Additional native dependencies need a concrete functional or measured performance reason. Check behavior, latency, binary size and transitive native dependencies when adding a crate. Ship one executable per target. The Linux releases use static musl and must pass the build script’s static PIE and shared dependency checks. Inspect macOS linkage with `otool -L`. Sort Linux pathname expansions by UTF-8 byte order in all locales. Preserve macOS locale collation and explicit completion order such as `complete -o nosort`.
