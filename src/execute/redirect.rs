@@ -255,11 +255,16 @@ pub(super) fn open_redirect(
     loop {
         let mut interrupted = false;
         use std::os::unix::fs::FileTypeExt;
-        let fifo = session.has_pending_children()
-            && std::fs::metadata(path).is_ok_and(|m| m.file_type().is_fifo());
-        #[cfg(target_os = "macos")]
-        if fifo && let Some(result) = open_fifo_while_reaping(path, flags, session) {
-            return Ok(result);
+        let mut fifo = false;
+        if session.has_pending_children()
+            && let Ok(meta) = std::fs::metadata(path)
+            && meta.file_type().is_fifo()
+        {
+            fifo = true;
+            #[cfg(target_os = "macos")]
+            if let Some(result) = open_fifo_while_reaping(path, flags, &meta, session) {
+                return Ok(result);
+            }
         }
         let opened = if fifo {
             let wake = crate::traps::StreamChildWake::new(&mut session.traps);
@@ -302,6 +307,7 @@ pub(super) fn open_redirect(
 fn open_fifo_while_reaping(
     path: &str,
     flags: i32,
+    meta: &std::fs::Metadata,
     session: &mut Session,
 ) -> Option<Option<OwnedFd>> {
     // devfs duplicates descriptors. Changing blocking mode on that duplicate
@@ -310,7 +316,7 @@ fn open_fifo_while_reaping(
     static DEVFS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     if flags & libc::O_ACCMODE != libc::O_RDONLY && flags & libc::O_EXCL == 0 {
         let devfs = DEVFS.get_or_init(|| std::fs::metadata("/dev/fd").ok().map(|m| m.dev()));
-        if std::fs::metadata(path).ok().map(|m| m.dev()) == *devfs {
+        if Some(meta.dev()) == *devfs {
             return None;
         }
         // A nonblocking writer sees a real peer or fails without leaving an
