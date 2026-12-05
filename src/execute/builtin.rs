@@ -743,6 +743,9 @@ impl<'a> PlainOutput<'a> {
                 while let Some(i) = memchr::memchr2(b'%', b'\\', rest) {
                     rest = match &rest[i..] {
                         [b'%', b'%' | b's', tail @ ..] => tail,
+                        // An unknown printf escape preserves the backslash. The
+                        // following percent still starts a real conversion.
+                        [b'\\', b'%', ..] => &rest[i + 1..],
                         [b'\\', b'x' | b'u' | b'U', tail @ ..]
                             if tail.first().is_none_or(|b| !b.is_ascii_hexdigit()) =>
                         {

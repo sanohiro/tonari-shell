@@ -8301,6 +8301,12 @@ printf '%s%%' one >f; printf '<%s>' two >>f; cat f
 printf '%n' n >f; echo ":$n"; echo end
 """, 0, b"a\nb\n0 0\n2000\nunset\n3\none%<two>:0\nend\n")
 
+    def test_redirected_printf_after_literal_backslash(self):
+        self.compare(r"""printf 'ab\%n' n >f; cat f; echo ":$n"
+exec 3>f; n=9; printf 'ab\%n' n >&3; exec 3>&-; cat f; echo ":$n"
+printf 'ab\%%n' >f; cat f; echo ":$n"
+""", 0, b"ab\\:3\nab\\:3\nab\\%n:3\n")
+
     def test_onecmd_string_and_script_boundaries(self):
         source = "set -t; printf one\nprintf two\n"
         self.compare(source, 0, b"onetwo")

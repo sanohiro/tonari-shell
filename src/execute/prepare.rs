@@ -460,6 +460,7 @@ pub(super) fn expand_command_words(
     Ok((words, marked))
 }
 
+#[inline(never)]
 pub(super) fn prepare_expanded(
     raw: SimpleCommand<Word>,
     (words, mut marked): (Vec<String>, Vec<usize>),

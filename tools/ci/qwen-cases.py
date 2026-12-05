@@ -45,7 +45,7 @@ FOCUS = {
         'SNOW BS': 'erase a Japanese filter character',
     },
 }
-MODEL = 'llm-server/align-qwen36-35b'
+MODEL = 'llm-server/qwen4-35b-a3b-openuncensored'
 
 
 def query(binary, topic, recent, seed):
@@ -71,6 +71,7 @@ def query(binary, topic, recent, seed):
     prompt = (description + '\n' + task + '\nAllowed words only: ' + ' '.join(vocabulary) +
               '. Each word is a complete action, with no arguments. Return six lines of 1 to 6 words. '
               'Number the lines 1. through 6. Write a different sequence on each line. '
+              'Output only the six numbered sequences. End immediately after sequence 6. '
               'In one line try to ' + FOCUS[topic][focus] + '. In the other five, try other states.')
     deny = [{'action': '*', 'resource': '*', 'effect': 'deny'}]
     with tempfile.TemporaryDirectory() as wd:
@@ -272,6 +273,7 @@ def main():
             db.execute('CREATE TABLE IF NOT EXISTS batches (id INTEGER PRIMARY KEY, time INTEGER, context TEXT, topic TEXT, stats TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS cases (context TEXT, topic TEXT, ops TEXT, source TEXT, verdict TEXT, evidence TEXT, PRIMARY KEY(context, topic, ops))')
             db.execute('CREATE TABLE IF NOT EXISTS proposals (batch INTEGER PRIMARY KEY, lines TEXT)')
+            db.execute('CREATE TABLE IF NOT EXISTS batch_models (batch INTEGER PRIMARY KEY, model TEXT NOT NULL)')
             last = db.execute('SELECT COALESCE(MAX(id),0) FROM batches').fetchone()[0]
             db.execute("UPDATE batches SET stats=json_remove(json_set(stats, '$.interrupted', 1), '$.running') WHERE json_extract(stats, '$.running')=1")
             topic = 'picker' if last % 2 else 'lookup'
@@ -282,6 +284,7 @@ def main():
             stats = collections.Counter()
             db.execute('INSERT INTO batches VALUES (?,?,?,?,?)',
                        (last + 1, int(time.time()), identity_hash, topic, json.dumps({'running': 1})))
+            db.execute('INSERT INTO batch_models VALUES (?,?)', (last + 1, MODEL))
             db.commit()
             try:
                 lines = query(args.opencode, topic, recent, last)
@@ -345,7 +348,7 @@ def main():
                     stats['unfilled'] += 1
             db.execute('UPDATE batches SET stats=? WHERE id=?', (json.dumps(stats), last + 1))
             db.commit()
-            print(json.dumps({'batch': last + 1, 'build': build, 'topic': topic, 'counts': stats}))
+            print(json.dumps({'batch': last + 1, 'build': build, 'model': MODEL, 'topic': topic, 'counts': stats}))
 
 
 if __name__ == '__main__':

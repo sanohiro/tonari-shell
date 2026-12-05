@@ -157,6 +157,7 @@ fn sequence(source: &mut &str, depth: usize, extended: bool, pathname: bool) -> 
     Some(atoms)
 }
 
+#[inline(never)]
 fn prepare_classes_and_case(atoms: &mut [Atom], fold: Option<super::CharacterLocale>) {
     for atom in atoms {
         match atom {

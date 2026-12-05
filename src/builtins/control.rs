@@ -1,10 +1,26 @@
 use crate::{Session, execute::builtin_names};
 use std::io::Write;
 
-const SPECIAL: &[&str] = &[
-    ":", ".", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return", "set",
-    "shift", "source", "times", "trap", "unset",
-];
+fn is_special(name: &str) -> bool {
+    matches!(
+        name,
+        ":" | "."
+            | "break"
+            | "continue"
+            | "eval"
+            | "exec"
+            | "exit"
+            | "export"
+            | "readonly"
+            | "return"
+            | "set"
+            | "shift"
+            | "source"
+            | "times"
+            | "trap"
+            | "unset"
+    )
+}
 
 pub fn caller(session: &Session, args: &[String]) -> u8 {
     let Some(first) = session.call_lines.last() else {
@@ -67,7 +83,7 @@ pub fn enable(session: &mut Session, mut args: &[String]) -> u8 {
         let mut out = crate::builtins::listing_stdout("enable");
         for &name in builtin_names() {
             let off = session.disabled_builtins.contains(name);
-            if (!special || SPECIAL.contains(&name))
+            if (!special || is_special(name))
                 && (all || disable == off)
                 && writeln!(out, "enable {}{name}", if off { "-n " } else { "" }).is_err()
             {

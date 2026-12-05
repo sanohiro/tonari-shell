@@ -353,6 +353,7 @@ fn assignment(name: &str, quoted: bool, env: &mut Expansion<'_>) -> Result<Part,
 }
 
 impl Modification {
+    #[inline(never)]
     pub(super) fn evaluate(
         &mut self,
         name: &str,

@@ -137,6 +137,8 @@ fn forget_transient(slot: &AtomicUsize) {
     TRANSIENT_LIVE.fetch_sub(1, Ordering::Relaxed);
 }
 
+// Deallocation checks stay in one copy. Allocation keeps its call sites,
+// which Darwin's malloc uses to separate allocation types.
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if mapped(layout) {
@@ -158,6 +160,7 @@ unsafe impl GlobalAlloc for Heap {
         }
     }
 
+    #[inline(never)]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         if mapped(layout) {
             unsafe { libc::munmap(ptr.cast(), layout.size()) };
@@ -171,6 +174,7 @@ unsafe impl GlobalAlloc for Heap {
         }
     }
 
+    #[inline(never)]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         let next_layout = unsafe { Layout::from_size_align_unchecked(size, layout.align()) };
         let transient = transient_size(layout.size())

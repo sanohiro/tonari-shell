@@ -192,6 +192,7 @@ fn reports_failure(command: &Command) -> bool {
     }
 }
 
+#[inline(never)]
 fn timed(session: &mut Session, command: Cow<'_, Command>, status: u8, posix: bool) -> Flow {
     let report_error = reports_failure(&command) && session.tested_depth == 0;
     let has_handler = report_error && session.traps.error_handler();
@@ -433,6 +434,7 @@ fn run_if<P: AsRef<[Statement]>>(
     }
 }
 
+#[inline(never)]
 fn run_while(
     session: &mut Session,
     until: bool,
@@ -452,6 +454,7 @@ fn run_while(
     })
 }
 
+#[inline(never)]
 fn run_for(
     session: &mut Session,
     select: bool,
@@ -573,6 +576,7 @@ fn assign_loop_item(s: &mut Session, name: &str, value: &str, select: bool) -> R
     Ok(())
 }
 
+#[inline(never)]
 fn run_arithmetic_loop(
     session: &mut Session,
     init: &str,
@@ -720,6 +724,7 @@ fn borrowed_arm_match(
     })
 }
 
+#[inline(never)]
 fn run_case(
     session: &mut Session,
     header: &crate::parser::Location,
@@ -847,6 +852,7 @@ fn run_case(
     Flow::Continue(result)
 }
 
+#[inline(never)]
 fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) -> Flow {
     match command {
         Command::LiteralAssignment(text, end) => {

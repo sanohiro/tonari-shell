@@ -576,6 +576,7 @@ impl Word {
         self.resolve_parts(env, false, false)
     }
 
+    #[inline(never)]
     pub(crate) fn resolve_parts(
         &mut self,
         env: &mut crate::expansion::Expansion<'_>,
@@ -1296,6 +1297,7 @@ impl Word {
         text
     }
 
+    #[inline(never)]
     fn expand_into(
         self,
         output: &mut Output,
