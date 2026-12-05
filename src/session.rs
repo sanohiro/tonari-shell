@@ -371,6 +371,8 @@ enum PrefixScope {
 }
 
 impl VariablePrefix {
+    const SHARED_BYTES: usize = 32 * 1024;
+
     fn invalidate_on_export(cache: &mut Option<Self>, name: &str) {
         if cache
             .as_ref()
@@ -478,12 +480,13 @@ impl Variables {
                 .collect();
             // A complete, narrow list serves both readers cheaply. A broad one
             // should shed its private names when the caller switches to exports.
-            let scope =
-                if private_bytes == 0 || (requested == PrefixScope::All && private_bytes <= 1024) {
-                    PrefixScope::Both
-                } else {
-                    requested
-                };
+            let scope = if private_bytes == 0
+                || (requested == PrefixScope::All && private_bytes <= VariablePrefix::SHARED_BYTES)
+            {
+                PrefixScope::Both
+            } else {
+                requested
+            };
             *cache = Some(VariablePrefix {
                 text: prefix.to_owned(),
                 keys,
@@ -492,7 +495,18 @@ impl Variables {
         }
         let cached = cache.as_mut().unwrap();
         if cached.text.len() < prefix.len() {
-            cached.keys.retain(|key| key.starts_with(prefix));
+            let mut bytes = 0usize;
+            cached.keys.retain(|key| {
+                if key.starts_with(prefix) {
+                    bytes = bytes.saturating_add(key.len() + size_of::<Box<str>>());
+                    true
+                } else {
+                    false
+                }
+            });
+            if cached.scope == PrefixScope::All && bytes <= VariablePrefix::SHARED_BYTES {
+                cached.scope = PrefixScope::Both;
+            }
             if cached.keys.capacity() >= 4096 && cached.keys.len() < cached.keys.capacity() / 4 {
                 cached.keys.shrink_to_fit();
             }
@@ -3005,7 +3019,7 @@ mod tests {
         let mut vars = Variables::default();
         for i in 0..64 {
             vars.insert(
-                format!("qa{i}_{}", "x".repeat(128)).into(),
+                format!("qa{i}_{}", "x".repeat(1024)).into(),
                 Variable::scalar(Some("v".into()), false),
             );
         }
@@ -3023,6 +3037,34 @@ mod tests {
         names.clear();
         vars.append_visible("qa", NameList::Assigned, &mut names);
         assert_eq!(names.len(), 65);
+    }
+
+    #[test]
+    fn narrowing_all_names_preserves_a_small_set_across_listing_modes() {
+        let mut vars = Variables::default();
+        for i in 0..64 {
+            vars.insert(
+                format!("qa{i}_{}", "x".repeat(1024)).into(),
+                Variable::scalar(Some("v".into()), false),
+            );
+        }
+        vars.insert(
+            "qa_keep_private".into(),
+            Variable::scalar(Some("v".into()), false),
+        );
+        vars.insert(
+            "qa_keep_public".into(),
+            Variable::scalar(Some("v".into()), true),
+        );
+        let mut names = Vec::new();
+        vars.append_visible("qa", NameList::Assigned, &mut names);
+        names.clear();
+        vars.append_visible("qa_keep", NameList::Assigned, &mut names);
+        assert_eq!(names.len(), 2);
+        names.clear();
+        vars.append_visible("qa_keep", NameList::Exported, &mut names);
+        assert_eq!(names, ["qa_keep_public"]);
+        assert_eq!(vars.prefix_names.borrow().as_ref().unwrap().keys.len(), 2);
     }
 
     #[test]
