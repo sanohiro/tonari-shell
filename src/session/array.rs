@@ -43,7 +43,7 @@ impl PrefixArrays {
 
     pub(crate) fn install(&self, session: &mut Session) {
         for (name, elements) in &self.0 {
-            if let Some(var) = session.variables.get_mut(name) {
+            if let Some(var) = session.variables.get_mut(name.as_str()) {
                 *var.scalar_mut() = None;
                 var.elements = Some(Rc::clone(elements));
                 var.array_assigned = true;
@@ -57,7 +57,7 @@ impl PrefixArrays {
     pub(crate) fn collect(&mut self, session: &Session, assignments: &mut [(String, String)]) {
         self.0.clear();
         for (name, scalar) in assignments {
-            if let Some(var) = session.variables.get(name) {
+            if let Some(var) = session.variables.get(name.as_str()) {
                 if let Some(elements) = &var.elements {
                     scalar.clear();
                     scalar.push_str(elements.get(&0).unwrap_or_default());
@@ -694,7 +694,7 @@ impl Session {
             .variables
             .iter()
             .filter(|(_, v)| v.elements.is_some() && v.array_assigned)
-            .map(|(key, _)| key.clone())
+            .map(|(key, _)| key.to_string())
             .collect();
         if self.live_dirstack("DIRSTACK") {
             names.push("DIRSTACK".into());
@@ -1277,7 +1277,7 @@ impl Session {
         // so a scalar RHS or a sibling write need not clone the whole array.
         let mut active = var.clone();
         active.elements = var.elements.take();
-        let mut previous = self.variables.insert(name.to_owned(), active);
+        let mut previous = self.variables.insert(name.into(), active);
         let shared = previous
             .as_ref()
             .and_then(|v| v.elements.as_ref())

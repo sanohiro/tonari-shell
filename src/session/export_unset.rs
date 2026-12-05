@@ -198,7 +198,7 @@ impl Session {
         names.extend(
             self.variables
                 .iter()
-                .filter_map(|(key, var)| var.exported.then_some(key.as_str())),
+                .filter_map(|(key, var)| var.exported.then_some(key.as_ref())),
         );
         names.sort_unstable();
         names.dedup();

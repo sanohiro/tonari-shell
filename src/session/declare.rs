@@ -357,7 +357,7 @@ fn print_variables(
         && name != "-"
         && visible_local(name)
         && !matches!(name.as_str(), "BASHOPTS" | "SHELLOPTS")
-        && let Some(var) = session.variables.get(name)
+        && let Some(var) = session.variables.get(name.as_str())
         && var.declared
         && !var.dynamic
         && var.elements.is_none()
@@ -410,7 +410,7 @@ fn print_variables(
                 .into_iter()
                 .filter(|name| !session.variables.contains_key(*name))
                 .chain(session.variables.iter().filter_map(|(key, var)| {
-                    (var.declared && var.readonly).then_some(key.as_str())
+                    (var.declared && var.readonly).then_some(key.as_ref())
                 }))
                 .collect();
         names.sort_unstable();

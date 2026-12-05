@@ -33,7 +33,7 @@ pub(crate) fn trim_vec<T>(values: &mut Vec<T>) {
     }
 }
 
-fn trim_name_table<V>(table: &mut HashMap<String, V>) {
+fn trim_name_table<K: Eq + std::hash::Hash, V>(table: &mut HashMap<K, V>) {
     if table.capacity() >= 512 && table.len() < table.capacity() / 4 {
         table.shrink_to_fit();
     }
@@ -349,9 +349,10 @@ impl Variable {
 // scalar assignments only change membership when allexport is enabled.
 #[derive(Clone, Default)]
 struct Variables {
-    entries: HashMap<String, Variable>,
-    environment_names: std::cell::OnceCell<Option<Rc<[String]>>>,
-    prefix_names: std::cell::RefCell<Option<(String, Vec<String>)>>,
+    // A binding name is immutable, including while it is indexed for lookup.
+    entries: HashMap<Box<str>, Variable>,
+    environment_names: std::cell::OnceCell<Option<Rc<[Box<str>]>>>,
+    prefix_names: std::cell::RefCell<Option<(String, Vec<Box<str>>)>>,
     long_miss: std::cell::RefCell<Option<NoLongerMatch>>,
 }
 
@@ -371,7 +372,7 @@ impl NoLongerMatch {
 }
 
 impl std::ops::Deref for Variables {
-    type Target = HashMap<String, Variable>;
+    type Target = HashMap<Box<str>, Variable>;
     fn deref(&self) -> &Self::Target {
         &self.entries
     }
@@ -411,7 +412,7 @@ impl Variables {
         }
         if prefix.is_empty() || self.entries.len() < 32 {
             names.extend(self.entries.iter().filter_map(|(key, var)| {
-                (var.visible_in(listing) && key.starts_with(prefix)).then_some(key.as_str())
+                (var.visible_in(listing) && key.starts_with(prefix)).then_some(key.as_ref())
             }));
             return;
         }
@@ -440,7 +441,7 @@ impl Variables {
             if let Some((key, var)) = self.entries.get_key_value(key)
                 && var.visible_in(listing)
             {
-                names.push(key.as_str());
+                names.push(key.as_ref());
             }
         }
     }
@@ -495,7 +496,7 @@ impl Variables {
         }
     }
 
-    fn environment_entries(&self) -> impl Iterator<Item = (&String, &Variable)> {
+    fn environment_entries(&self) -> impl Iterator<Item = (&str, &Variable)> {
         // Small or densely exported tables are cheaper to walk directly.
         const MIN_BINDINGS: usize = 32;
         let selected = if self.entries.len() < MIN_BINDINGS {
@@ -526,6 +527,7 @@ impl Variables {
                     .and_then(|name| self.entries.get_key_value(name))
             }
         })
+        .map(|(name, var)| (name.as_ref(), var))
     }
 }
 
@@ -1147,7 +1149,7 @@ impl Session {
             }
             if name.starts_with(prefix)
                 && var.visible_in(listing)
-                && best.is_none_or(|old| name.as_str() < old)
+                && best.is_none_or(|old| name.as_ref() < old)
             {
                 best = Some(name);
             }
@@ -2415,7 +2417,7 @@ impl Session {
             }
             let time_locale = Self::time_locale_variable(&name);
             let changed_lang = name == "LANG";
-            let var = self.variables.entry(name).or_default();
+            let var = self.variables.entry(name.into()).or_default();
             var.exported = true;
             var.mark_assigned();
             if !evaluated_input || !function_prefix {
@@ -2484,7 +2486,7 @@ impl Session {
                 saved.time_locale = Some(Rc::from(self.time_locale().as_ref()));
             }
             let original = self.variables.insert(
-                name.clone(),
+                name.as_str().into(),
                 Variable {
                     origin: BindingOrigin::CommandPrefix,
                     declared: true,
@@ -2519,7 +2521,7 @@ impl Session {
                 saved.time_locale = self.effective_time_locale.clone();
             }
             let previous = self.variables.insert(
-                name.clone(),
+                name.as_str().into(),
                 Variable {
                     origin: BindingOrigin::ExpandingPrefix,
                     ..Variable::scalar(Some(value.clone()), true)
@@ -2587,14 +2589,14 @@ impl Session {
                 None if self.inherited_assigned_name(name) => 0,
                 None => self.function_depth + 1,
             };
-            if let Some(var) = self.variables.get_mut(name) {
+            if let Some(var) = self.variables.get_mut(name.as_str()) {
                 var.origin = BindingOrigin::CommandPrefix;
                 var.name_depth = depth;
             }
         }
         let result = run(self);
         for name in saved.variables.keys() {
-            if let Some(var) = self.variables.get_mut(name) {
+            if let Some(var) = self.variables.get_mut(name.as_str()) {
                 var.origin = BindingOrigin::ExpandingPrefix;
                 var.name_depth = 0;
                 var.substitution_path_binding = false;
@@ -2647,7 +2649,7 @@ impl Session {
         for (key, other) in &mut saved.variables {
             let current = self.variables.remove(key.as_str());
             if let Some(value) = std::mem::replace(other, current) {
-                self.variables.insert(key.clone(), value);
+                self.variables.insert(key.as_str().into(), value);
             }
         }
     }
@@ -2721,7 +2723,7 @@ impl Session {
 
     fn restore_binding(&mut self, name: String, original: Option<Variable>) {
         if let Some(var) = original {
-            self.variables.insert(name, var);
+            self.variables.insert(name.into(), var);
         } else {
             self.variables.remove(name.as_str());
         }
