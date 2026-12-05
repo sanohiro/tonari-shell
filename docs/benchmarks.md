@@ -1,5 +1,57 @@
 # Startup and execution / 起動と実行性能
 
+<a id="variable-name-memory"></a>
+
+## 2026-12-05 · Variable-name storage, export completion and freed pages / 変数名・export補完・解放後のページ
+
+Compared runtime `3b0547b` on baseline `db7d05f` with `9f6aa2f` on Apple M1, macOS 27.2.1, GNU Bash 5.3.20 and bash-completion 2.18.0. Both Mac executables used their own distribution PGO training. Measurements rotate the executables. The Linux arm64 comparison uses Debian 13 on an arm64 VM, static musl Tonari and Debian Bash 5.2.37. [Samples and witnesses](native-2026-12-04-memory/variable-name-evidence.zip)
+
+| macOS measurement | Previous | Selected | Bash |
+|---|---:|---:|---:|
+| Create 10,000 ordinary variables, physical footprint in KiB | 4,320 | 4,048 | 3,376 |
+| Create those variables, ms | 6.148 | 6.010 | 26.673 |
+| One export match among 512 private 8 KiB names, additional live malloc bytes | 5,269,584 | 2,192 | 176 |
+| 80 export queries, 2,048 private 1 KiB names and one match, first batch in ms | 21.963 | 4.181 | 5.356 |
+| First list all variables, then run that batch, ms | 24.496 | 6.281 | 18.605 |
+| 437 completion functions and 165 registrations loaded, live malloc bytes | 4,315,024 | 4,314,000 | 4,010,016 |
+| Loaded login to first prompt, ms | 31.213 | 31.464 | 54.792 |
+| First / repeat / changed-prefix Tab to visible completion, ms | 0.138 / 0.145 / 0.133 | 0.135 / 0.146 / 0.130 | 2.463 / 2.573 / 2.601 |
+| Clean shell to first prompt, ms | 2.979 | 2.927 | 7.582 |
+| 50,000 associative entries before the first listing, footprint in KiB | 7,888 | 7,872 | 5,744 |
+| Create those entries, ms | 20.395 | 20.179 | 88.639 |
+
+Run `python3 tools/bench_shell_memory.py BEFORE AFTER BASH --caches --only export-prefix --only export-after-variables --runs 21` and repeat without `--caches` for `--only scalar-vars --only assoc-index --only assoc-list`. Each export query writes its result to a file. The driver checks the single name in the final result. A separate 81-result witness checked every emitted line. The 8 KiB heap witness takes Darwin heap snapshots at a read barrier before and after the public command. At 128, 256 and 512 private names the old heap increases were 1,318,992, 2,635,856 and 5,269,584 B. The selected increase was 2,192 B at all three sizes. Linux arm64 PSS after creating 10,000 variables went from 4,544 to 4,408 KiB. Its 2,048-name export query ended at 7,312 and 5,088 KiB in the two Tonari builds.
+
+The original general prefix cache kept all matching keys before testing the export flag, even when the caller emitted one name. Variable-table keys now have fixed-length ownership. A filtered prefix cache keeps exported matches. The general cache can continue to serve both operations with up to 32 KiB of private candidate names and headers. A broad query that narrows to two names reuses that narrow result. Ordinary value overwrites preserve the cache. Promoting an existing scalar under `set -a` invalidates an export-only result when the name matches its prefix. An actual `unset` of a binding invalidates both name and child-environment indexes. Removing a missing name preserves them. The Rust tests exercise cache ownership through widening and narrowing. The shell witness checks promotion by literal assignment and scalar copy, demotion, deletion and widening to ordinary variables.
+
+Two rejected intermediate versions illustrate why the transition matters. Keeping the entire general cache while switching to repeated export queries still rehashed the private names. Always discarding the cache on a reader change doubled the cost of 160 narrow alternating queries across 12,000 bindings (4.872 to 9.771 ms). With 40,000 unrelated bindings, a broad-to-two-name narrowing followed by a single export query cost 169–186 µs on the next prototype and 4 µs on the selected one. An initial 11-run sample of 32 alternating queries on 1,024 short names and one export took 4.322 and 4.726 ms. A separate 61-run comparison gave 3.994 and 3.985 ms (Bash 72.170 ms). Promoting 500 unrelated scalar names in a 24,000-name shell similarly exposed excessive invalidation in an intermediate build. GNU Bash 5.3.20 and the final shell agreed on the tested exported names, child values, demotions and restoration.
+
+Empty-history Tab took 0.073 ms on both builds. With 50,000 saved commands Ctrl-R took 0.083 and 0.086 ms (17 sessions per shell). In an 81-round external environment check, the two launches on a repeated 64 KiB environment workload took 5.114 and 5.248 ms. Their p95s were 5.887 and 5.710 ms. The first pass took 5.128 and 5.083 ms. The separate environment-mutation repeat took 18.463 and 18.263 ms. The installed-completion comparison used 41 login PTYs per shell and checked the real submitted argument. The selected runtime passed 148 Rust tests and 752 of 752 executed macOS shell tests, with six platform skips. Python 3.15 supplies the terminal window-size API for these tests. The Linux x86-64 build also passed three focused export-completion tests under translation.
+
+### Returning to the same login prompt / 同じログインシェルでの再利用
+
+In a private PTY start the actual executable with `argv[0]=-bash`, disable saved history, source the installed completion, then run `complete -r`, enumerate the functions to a file, and remove them with `unset -f`. Verify removal before continuing. After 256 cycles create a 50,000-entry associative array in the same process, check its last value, unset it, create and unset 10,000 scalar bindings, then reload completion and repeat the array. All measurements below follow the same PID within each column. The retained pages vary across new processes.
+
+| Checkpoint on M1 | Selected malloc bytes | Selected physical KiB | Bash malloc bytes | Bash physical KiB |
+|---|---:|---:|---:|---:|
+| After the 256th clear | 381,616 | 14,080 | 720,224 | 9,376 |
+| After creating the array | 1,981,920 | 19,376 | 4,443,136 | 9,312 |
+| After unsetting it | 381,680 | 16,704 | 718,720 | 9,312 |
+
+At the first checkpoint `vmmap -summary` attributed 12.8 MiB dirty to DefaultMallocZone with about 369 KiB allocated. Darwin `heap` excludes Tonari's directly mapped large allocations, so the separate footprint matters for the array. In the second array pass the selected process reached 19,472 KiB and returned to 16,800 KiB. Reuse depends on the allocation sizes in the next operation. A scratch build called `malloc_zone_pressure_relief(NULL, 0)` after bulk function removal. Three 64-cycle trials did not show a useful return to idle. An instrumented build confirmed nine calls returned zero. The selected build adds no per-prompt allocator work.
+
+**Associative and variable-name prototypes.** Boxing associative keys alone saved 672 KiB at 50,000 keys, but the warm short-key update rose from 4.464 to 4.646 ms. A borrowed lookup before boxing plus a fresh exact-size copy for oversized keys still increased the retained footprint after four bulk create/delete phases from 5,584 to 7,312 KiB. Using insertion slot as ordinal saved 576 KiB during initial creation but raised the footprint of the fourth 8,192-entry rolling replacement from 4,272 to 5,904 KiB. Lazy ordinal storage saved 608 KiB initially, then retained 7,296 KiB against 5,504 KiB after four bulk deletions. The existing associative layout won these lifetime controls. Sharing every ordinary variable name with `Rc<str>` cost 160 KiB relative to fixed-length keys at 10,000 short variables. A sparse environment index with 96 exported 4 KiB names can still retain an additional copy. Its allocation and next child-launch latency are separate follow-up targets.
+
+| Distribution executable | Previous file B | Selected file B | Previous text B | Selected text B |
+|---|---:|---:|---:|---:|
+| macOS arm64 | 2,131,808 | 2,131,808 | 1,926,064 | 1,927,980 |
+| Linux x86-64 static PIE | 2,617,144 | 2,619,608 | 2,380,848 | 2,383,325 |
+| Linux arm64 static PIE | 2,757,024 | 2,750,848 | 2,531,152 | 2,524,976 |
+
+Mac SHA-256 `f9bc913408de5e338b68ac848c848ddafb7f23cb13bb2da0e150088385c92e95`. The macOS executable links only libSystem. Both Linux binaries pass the static PIE and dependency checks. x86-64 used the same previously trained native profile and ran functional checks under translation. Native x86-64 timing remains open. The Mac file remains 131,808 B above its maintenance guideline. Shell versions, return values, output and file size were checked separately from elapsed time.
+
+通常変数1万件の物理メモリは272 KiB減り、export候補を1件選ぶために長い非公開変数名を複製していた箇所を直した。候補を全変数から公開変数へ切り替える順序、絞り込み、既存変数のexport昇格・解除、ローカルを抜けた後の子環境も比較した。5万キーの連想配列は作成時に有利な案でも、削除と追加を続けた後に高止まりするため採用を見送った。補完を全解除した後には生存オブジェクトを大きく上回る物理ページが残る。次に異なるサイズの割り当てを行うと追加のページが必要になった。Linux x86-64 の速度は実機での追試が残る。
+
 <a id="wave2-syntax"></a>
 
 ## 2026-12-05 · Smaller loaded syntax with installed completion / 補完関数を保持する構文の追加削減

@@ -1,5 +1,11 @@
 # Engineering notes / 開発知見
 
+## 2026-12-05 · Variable names across listing modes / 変数名を列挙するモードと寿命
+
+A completion cache can retain names that the user never sees. On M1, with 512 private variables whose names contain 8 KiB of padding, returning a single exported name added 5,269,584 live bytes. Fixed-length table keys and filtering the export candidates reduced the same increment to 2,192 bytes. Check both directions between ordinary and exported names, a prefix narrowed to two bindings, and `set -a` assignments that promote an existing name. A missing `unset` can preserve the indexes. OpenCode's local Qwen 3.6 35B suggested probing both the prefix and child caches and overwriting one associative key 10,000 times. We checked those routes through shell commands, including order among colliding keys after reinsertion. Its proposed RSS cutoff could not identify an allocation owner, and its shared-pointer identity assertion did not apply to boxed strings. The separate heap, footprint, child-output and Bash observations established the results. [Reproduction and measurements](benchmarks.md#variable-name-memory)
+
+M1で8 KiBの長い名前を持つ非公開変数512個を作ると、公開候補を1個表示するだけで約5.27 MBを余分に保持していた。読み手に応じた候補と固定長の変数名に切り替え、増分を2,192 Bにした。通常候補との往復、絞った直後の公開候補、同じ名前と無関係な名前のexport昇格を別々に測る。Qwenの名前キャッシュ、子環境、同一キー上書きの案は、Bashでの結果とメモリの所有元を確認して使った。補完の一括解除後は同じPIDで別種の作業まで続けると、解放後のページをどの程度再利用するかも分かる。[実測と再現手順](benchmarks.md#variable-name-memory)
+
 ## 2026-12-05 · The memory cost of a loaded completion function / 読み込み済み補完関数の常駐量
 
 The same login loaded 437 functions and 165 completion definitions. A standalone array initializer can retain its source span and items in one command. Single-pattern case arms can carry their pattern directly. Compound words can share an immutable slice of parts. A substitution only needs its full read context when its original line is wide or its read options change. Keep the reparse with its owning site. Verify this by changing an alias after definition, running the function repeatedly, then measuring the live heap immediately after `unset -f`. These changes retain the instant first completion while bringing the live heap close to Bash. [Measurements and reproductions](benchmarks.md#wave2-syntax)
