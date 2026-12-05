@@ -360,14 +360,21 @@ struct Variables {
 struct VariablePrefix {
     text: String,
     keys: Vec<Box<str>>,
-    exports_only: bool,
+    scope: PrefixScope,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrefixScope {
+    All,
+    Exported,
+    Both,
 }
 
 impl VariablePrefix {
     fn invalidate_on_export(cache: &mut Option<Self>, name: &str) {
         if cache
             .as_ref()
-            .is_some_and(|old| old.exports_only && name.starts_with(&old.text))
+            .is_some_and(|old| old.scope == PrefixScope::Exported && name.starts_with(&old.text))
         {
             *cache = None;
         }
@@ -440,22 +447,47 @@ impl Variables {
         }
         // Typing another character narrows the preceding match set. Keep keys
         // for just that prefix and check declaration visibility on every query.
-        let exports_only = listing == NameList::Exported;
+        let requested = if listing == NameList::Exported {
+            PrefixScope::Exported
+        } else {
+            PrefixScope::All
+        };
         let mut cache = self.prefix_names.borrow_mut();
-        if cache
-            .as_ref()
-            .is_none_or(|old| !prefix.starts_with(&old.text) || (old.exports_only && !exports_only))
-        {
+        if cache.as_ref().is_none_or(|old| {
+            !prefix.starts_with(&old.text)
+                || (old.scope != PrefixScope::Both && old.scope != requested)
+        }) {
+            cache.take();
+            let mut private_bytes = 0usize;
             let keys = self
                 .entries
                 .iter()
-                .filter(|(key, var)| (!exports_only || var.exported) && key.starts_with(prefix))
-                .map(|(key, _)| key.clone())
+                .filter_map(|(key, var)| {
+                    if !key.starts_with(prefix) {
+                        return None;
+                    }
+                    if !var.exported {
+                        private_bytes =
+                            private_bytes.saturating_add(key.len() + size_of::<Box<str>>());
+                        if requested == PrefixScope::Exported {
+                            return None;
+                        }
+                    }
+                    Some(key.clone())
+                })
                 .collect();
+            // A complete, narrow list serves both readers cheaply. A broad one
+            // should shed its private names when the caller switches to exports.
+            let scope =
+                if private_bytes == 0 || (requested == PrefixScope::All && private_bytes <= 1024) {
+                    PrefixScope::Both
+                } else {
+                    requested
+                };
             *cache = Some(VariablePrefix {
                 text: prefix.to_owned(),
                 keys,
-                exports_only,
+                scope,
             });
         }
         let cached = cache.as_mut().unwrap();
@@ -2967,6 +2999,31 @@ pub(crate) fn hostname() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_prefix_drops_private_matches_after_listing_all_names() {
+        let mut vars = Variables::default();
+        for i in 0..64 {
+            vars.insert(
+                format!("qa{i}_{}", "x".repeat(128)).into(),
+                Variable::scalar(Some("v".into()), false),
+            );
+        }
+        vars.insert(
+            "qa_visible".into(),
+            Variable::scalar(Some("v".into()), true),
+        );
+        let mut names = Vec::new();
+        vars.append_visible("qa", NameList::Assigned, &mut names);
+        assert_eq!(names.len(), 65);
+        names.clear();
+        vars.append_visible("qa", NameList::Exported, &mut names);
+        assert_eq!(names, ["qa_visible"]);
+        assert_eq!(vars.prefix_names.borrow().as_ref().unwrap().keys.len(), 1);
+        names.clear();
+        vars.append_visible("qa", NameList::Assigned, &mut names);
+        assert_eq!(names.len(), 65);
+    }
 
     #[test]
     fn variable_prefix_misses_respect_long_name_insert_and_remove() {
