@@ -75,6 +75,31 @@ Reproduce the main controls with `python3 tools/bench_loaded_completion.py BEFOR
 
 補完定義を常時読み込んだままでも、実行に必要な構文を保って常駐量を減らせた。全6施策の試作も再現したが、短いリテラルを広く埋め込む案では大量の引数と入れ子の既定値展開が遅くなった。採用版は配列代入のジョブ・トラップ・割り込み時の結果を保ち、長いcaseでの不一致も早く判定する。配列の空添字エラー時の副作用には変更前からのBashとの差がある。補完込みの起動は、101回の再測定でも約0.4 ms長かった。クリーン起動は約0.3 ms短く、Tab応答と分けて測った。
 
+<a id="wave2-session-memory"></a>
+
+### 2026-12-05 · Memory after clearing completion and while keeping arrays / 補完解除後と大規模配列のメモリ
+
+Apple M1, macOS 27.2.1, distribution runtime `3b0547b`, GNU Bash 5.3.20. The five rotating rounds of `python3 tools/bench_shell_memory.py TONARI BASH --only assoc-index --only assoc-list --only scalar-vars --runs 5` checked the final array size, value, key count or scalar. Footprint and time are whole-shell medians in separate fixtures.
+
+| Operation | Tonari footprint, KiB | Bash footprint, KiB | Tonari time, ms | Bash time, ms |
+|---|---:|---:|---:|---:|
+| Build 50,000 associative entries, first pass | 7,888 | 5,744 | 19.185 | 84.514 |
+| Enumerate all 50,000 keys, first pass | 11,792 | 11,680 | 12.023 | 50.943 |
+| Enumerate the same keys again | 11,792 | 11,696 | 5.326 | 50.707 |
+| Create 10,000 scalar variables, first pass | 4,320 | 3,392 | 5.867 | 25.471 |
+
+In a private login PTY, set `HISTSIZE=0`, `HISTFILE=/dev/null` and `BASH_COMPLETION_USER_FILE=/dev/null`. At the prompt source the installed bash-completion 2.18.0, verify 437 functions and 165 registrations, then run `complete -r`, save `compgen -A function` to a file and `unset -f` each listed function. Verify both counts are zero before sampling the same PID. At cycle 64 in separate Tonari and Bash logins the cleared heaps were 382,640 and 720,064 B, and the physical footprints were 11,984 and 9,168 KiB. A second Tonari login using `argv[0]=-bash` ran 512 cycles. At every sampled power of two from 2 through 512 it held 4,576,256 B loaded. These are its cleared checkpoints, sampled with Darwin `heap --noContent`, process resource usage and `lsof`.
+
+| Reload cycles | Live heap, B | Physical footprint, KiB | RSS, KiB | Open FDs |
+|---:|---:|---:|---:|---:|
+| 2 | 382,640 | 11,008 | 13,424 | 4 |
+| 64 | 382,640 | 11,184 | 13,600 | 4 |
+| 128 | 382,640 | 11,200 | 13,616 | 4 |
+| 256 | 382,640 | 14,736 | 17,152 | 4 |
+| 512 | 382,640 | 14,736 | 17,152 | 4 |
+
+補完を解除した直後の生存ヒープとFD数は2～512回の各観測点で一定だった。一方、OSがプロセスに計上したページは初期状態まで戻らない。5万キーの連想配列は作成時にBashより2,144 KiB多く使うが、同じキーの列挙を繰り返す場合には目に見える速度差もある。
+
 <a id="compact-live-functions"></a>
 
 ## 2026-12-05 · Compact stored functions and the lifetime of reparsed substitutions / 補完関数の構文と再解析結果の寿命

@@ -18,6 +18,10 @@ When optimizing a borrowed `case` subject, a failed literal comparison can often
 
 大文字小文字を区別するcaseでは、短いリテラルの長さ・両端のバイトで不一致を早く判定できる。区別しない場合、通常のスカラ設定なら同じ走査でロケールを再利用できる。一方、ロケール変数が配列要素への参照なら、読み取るだけで添字内の `RANDOM` が進む場合がある。空のcaseや `*` だけのcaseを通して乱数列を確かめ、比較が必要になった時だけ設定を読むようにした。次の腕まで実行が続くときは、その間の設定変更も反映する。[実測と照合](benchmarks.md#wave2-syntax)
 
+Comparing idle and loaded bytes alone misses the pages a long-lived login retains after removing all completion functions. At each clear, check the function and registration counts, then sample both the live heap and physical footprint of the same waiting process. The Wave 2 build had a constant cleared heap through 512 cycles on M1 while its footprint stayed elevated. For arrays, compare building and first and repeated key enumeration separately. The ordered key cache has a measurable benefit on repeat. [Post-release and collection measurements](benchmarks.md#wave2-session-memory)
+
+補完関数を解除したら、定義数がゼロになった同じシェルで生存ヒープと物理メモリの両方を読む。M1のWave 2版では、512回まで解除後の生存ヒープは一定でも物理メモリは高いままだった。連想配列では作成・初回列挙・再列挙を分けることで、キー順序の保持に見合う実行時間の差を確かめられる。[解除後の測定と配列比較](benchmarks.md#wave2-session-memory)
+
 ## 2026-12-05 · Compact syntax and who owns a reparse / 構文の小型化と再解析結果の所有者
 
 Keeping parsed completion functions can preserve a submillisecond first Tab while their stored layout gets smaller. Use a word slice for a command whose syntax has no redirect, assignment, keyword operand or compound stage. An owned command can move its literal strings to argv. A function executing borrowed syntax needs the definition again. Check both paths through a real script. Measure the source spelling, byte offsets and physical line separately when changing their representation, including aliases, DEBUG, eval, return traps and command substitution sites. [Layout and native controls](benchmarks.md#compact-live-functions)
