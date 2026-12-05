@@ -237,6 +237,32 @@ impl Associative {
             .map(|&(_, i)| self.values[i].0.as_str())
     }
 
+    pub(super) fn join_values(&self, separator: &str) -> String {
+        let mut values = self.ordered_values();
+        let Some(first) = values.next() else {
+            return String::new();
+        };
+        let mut text =
+            String::with_capacity(self.len().saturating_sub(1) * separator.len() + first.len());
+        text.push_str(first);
+        match separator.as_bytes() {
+            [] => values.for_each(|value| text.push_str(value)),
+            [byte] => {
+                for value in values {
+                    text.push(char::from(*byte));
+                    text.push_str(value);
+                }
+            }
+            _ => {
+                for value in values {
+                    text.push_str(separator);
+                    text.push_str(value);
+                }
+            }
+        }
+        text
+    }
+
     pub(super) fn ordered(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
         self.ordered_keys()
             .iter()

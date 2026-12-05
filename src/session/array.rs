@@ -236,10 +236,7 @@ impl Elements {
                 &mut values.values().map(String::as_str),
                 values.len().saturating_sub(1) * separator.len(),
             ),
-            Self::Associative(map) => join(
-                &mut map.ordered_values(),
-                map.len().saturating_sub(1) * separator.len(),
-            ),
+            Self::Associative(map) => map.join_values(separator),
         }
     }
 
