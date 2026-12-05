@@ -352,8 +352,15 @@ struct Variables {
     // A binding name is immutable, including while it is indexed for lookup.
     entries: HashMap<Box<str>, Variable>,
     environment_names: std::cell::OnceCell<Option<Rc<[Box<str>]>>>,
-    prefix_names: std::cell::RefCell<Option<(String, Vec<Box<str>>)>>,
+    prefix_names: std::cell::RefCell<Option<VariablePrefix>>,
     long_miss: std::cell::RefCell<Option<NoLongerMatch>>,
+}
+
+#[derive(Clone)]
+struct VariablePrefix {
+    text: String,
+    keys: Vec<Box<str>>,
+    exports_only: bool,
 }
 
 // Every name is either at most min_len bytes long or differs at a recorded
@@ -380,26 +387,30 @@ impl std::ops::Deref for Variables {
 
 impl std::ops::DerefMut for Variables {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.environment_names.take();
-        *self.prefix_names.get_mut() = None;
-        self.long_miss.get_mut().take();
+        self.invalidate_names();
         &mut self.entries
     }
 }
 
 impl Variables {
+    fn invalidate_names(&mut self) {
+        self.environment_names.take();
+        self.prefix_names.get_mut().take();
+        self.long_miss.get_mut().take();
+    }
+
     fn remove(&mut self, name: &str) -> Option<Variable> {
-        let value = std::ops::DerefMut::deref_mut(self).remove(name);
-        if value.is_some() {
-            trim_name_table(&mut self.entries);
-        }
-        value
+        let value = self.entries.remove(name)?;
+        self.invalidate_names();
+        trim_name_table(&mut self.entries);
+        Some(value)
     }
 
     fn value_mut(&mut self, name: &str, allexport: bool) -> Option<&mut Variable> {
         let var = self.entries.get_mut(name)?;
         if allexport && !var.exported {
             self.environment_names.take();
+            self.prefix_names.get_mut().take();
         }
         Some(var)
     }
@@ -418,26 +429,33 @@ impl Variables {
         }
         // Typing another character narrows the preceding match set. Keep keys
         // for just that prefix and check declaration visibility on every query.
+        let exports_only = listing == NameList::Exported;
         let mut cache = self.prefix_names.borrow_mut();
         if cache
             .as_ref()
-            .is_none_or(|(old, _)| !prefix.starts_with(old.as_str()))
+            .is_none_or(|old| !prefix.starts_with(&old.text) || (old.exports_only && !exports_only))
         {
             let keys = self
                 .entries
-                .keys()
-                .filter(|key| key.starts_with(prefix))
-                .cloned()
+                .iter()
+                .filter(|(key, var)| (!exports_only || var.exported) && key.starts_with(prefix))
+                .map(|(key, _)| key.clone())
                 .collect();
-            *cache = Some((prefix.to_owned(), keys));
+            *cache = Some(VariablePrefix {
+                text: prefix.to_owned(),
+                keys,
+                exports_only,
+            });
         }
-        let (old, keys) = cache.as_mut().unwrap();
-        if old.len() < prefix.len() {
-            keys.retain(|key| key.starts_with(prefix));
-            trim_vec(keys);
-            prefix.clone_into(old);
+        let cached = cache.as_mut().unwrap();
+        if cached.text.len() < prefix.len() {
+            cached.keys.retain(|key| key.starts_with(prefix));
+            if cached.keys.capacity() >= 4096 && cached.keys.len() < cached.keys.capacity() / 4 {
+                cached.keys.shrink_to_fit();
+            }
+            prefix.clone_into(&mut cached.text);
         }
-        for key in keys.iter() {
+        for key in &cached.keys {
             if let Some((key, var)) = self.entries.get_key_value(key)
                 && var.visible_in(listing)
             {
@@ -2161,6 +2179,7 @@ impl Session {
         };
         if self.allexport && !dst.exported {
             self.variables.environment_names.take();
+            self.variables.prefix_names.get_mut().take();
         }
         dst.assign_existing(Cow::Borrowed(value), false, self.allexport)
     }
@@ -2942,7 +2961,7 @@ mod tests {
         let mut vars = Variables::default();
         for i in 0..4096 {
             vars.insert(
-                format!("v{i}"),
+                format!("v{i}").into(),
                 Variable {
                     declared: true,
                     ..Default::default()
@@ -2955,12 +2974,12 @@ mod tests {
         names.clear();
         vars.append_visible("v4095", NameList::Declared, &mut names);
         assert_eq!(names, ["v4095"]);
-        assert!(vars.prefix_names.borrow().as_ref().unwrap().1.capacity() < 32);
+        assert!(vars.prefix_names.borrow().as_ref().unwrap().keys.capacity() < 32);
         let huge = "v".repeat(65537);
         vars.append_visible(&huge, NameList::Declared, &mut Vec::new());
         let sibling = format!("{huge}x");
         vars.insert(
-            sibling.clone(),
+            sibling.as_str().into(),
             Variable {
                 declared: true,
                 ..Default::default()
@@ -2973,7 +2992,7 @@ mod tests {
         assert_eq!(names, [sibling.as_str()]);
         vars.remove(&sibling);
         vars.insert(
-            huge.clone(),
+            huge.as_str().into(),
             Variable {
                 declared: true,
                 ..Default::default()

@@ -2868,6 +2868,24 @@ unset QQQ_ARRAY; export -n QQQ_SCALAR; compgen -e QQQ_
 compgen -e BASH_FUNC_QQQ; :"""
         self.compare(source, 0, b"QQQ_ARRAY\nQQQ_OUTER\nQQQ_SCALAR\nQQQ_ZERO\nQQQ_OUTER\nQQQ_ZERO\n", minimum=5)
 
+    def test_export_completion_cache_follows_changes_to_existing_bindings(self):
+        source = r'''for ((i=0;i<64;i++)); do printf -v "qa_$i" %s "$i"; done
+qa_src=src; qa_copy=old; qa_literal=old
+compgen -e qa_ || :
+set -a
+qa_copy=$qa_src
+compgen -e qa_
+qa_literal=changed
+compgen -e qa_
+set +a
+export -n qa_copy
+compgen -e qa_
+unset qa_literal
+compgen -e qa_ || :
+compgen -v qa_ | wc -l | tr -d ' '
+'''
+        self.compare(source, 0, b"qa_copy\nqa_copy\nqa_literal\nqa_literal\n66\n", minimum=4)
+
     def test_imported_dynamic_names_complete_as_exports_on_first_command(self):
         self.env.update(FUNCNAME="inherited", PIPESTATUS="1")
         for name in ("FUNCNAME", "PIPESTATUS"):
