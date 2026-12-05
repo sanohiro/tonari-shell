@@ -48,6 +48,22 @@ mod input;
 mod jobs;
 #[cfg(target_os = "macos")]
 mod macos_allocator;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_allocator::TransientPages;
+// Other platforms keep their ordinary allocator for parser buffers.
+#[cfg(not(target_os = "macos"))]
+pub(crate) struct TransientPages;
+#[cfg(not(target_os = "macos"))]
+impl TransientPages {
+    #[inline]
+    pub(crate) fn buffer(_: usize) -> Self {
+        Self
+    }
+
+    pub(crate) fn enter(_: bool) -> Self {
+        Self
+    }
+}
 mod parser;
 mod pattern;
 mod prompt;

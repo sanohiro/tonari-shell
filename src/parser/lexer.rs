@@ -1520,18 +1520,25 @@ pub(super) fn lex_joined(
     })
 }
 
-// A large multiline unit can dirty several intermediate token buffers in
-// Darwin malloc. Reserve address space once the lexer has observed enough
-// real tokens. Copy only initialized tokens and fall back under VM limits.
+// A large multiline unit can dirty several intermediate token and span
+// buffers in Darwin malloc. Reserve address space for both once the lexer has
+// observed enough real tokens. Copy only initialized entries and fall back
+// under VM limits.
 #[cfg(target_os = "macos")]
-fn reserve_large_script_tokens(tokens: &mut Vec<Token>) {
-    let capacity = crate::macos_allocator::MAPPED_MIN.div_ceil(size_of::<Token>());
-    if tokens.capacity() < capacity {
-        let mut mapped = Vec::new();
-        if mapped.try_reserve_exact(capacity).is_ok() {
-            mapped.append(tokens);
-            *tokens = mapped;
+fn reserve_large_script_tokens(tokens: &mut Vec<Token>, spans: &mut Vec<(usize, usize)>) {
+    fn reserve<T>(items: &mut Vec<T>) {
+        let capacity = crate::macos_allocator::MAPPED_MIN.div_ceil(size_of::<T>());
+        if items.capacity() < capacity {
+            let mut mapped = Vec::new();
+            if mapped.try_reserve_exact(capacity).is_ok() {
+                mapped.append(items);
+                *items = mapped;
+            }
         }
+    }
+    reserve(tokens);
+    if crate::TransientPages::active() {
+        reserve(spans);
     }
 }
 
@@ -2145,7 +2152,7 @@ fn scan(
                 if large_script && tokens.len() >= super::MAX_CACHED_TOKENS {
                     large_script = false;
                     if chars.as_str().len() >= 16 * 1024 {
-                        reserve_large_script_tokens(&mut tokens);
+                        reserve_large_script_tokens(&mut tokens, &mut spans);
                     }
                 }
                 here_doc::skip(&mut chars);

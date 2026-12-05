@@ -209,7 +209,7 @@ impl Environment {
                 .iter()
                 .map(|entry| entry.text.capacity())
                 .sum::<usize>();
-        if retained <= 256 * 1024 {
+        if retained <= crate::session::CHILD_ENVIRONMENT_CACHE_BYTES {
             *cache.borrow_mut() = Some(env.clone());
         }
         Ok(env)

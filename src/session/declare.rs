@@ -743,10 +743,10 @@ impl Session {
                 && name.as_bytes()[0].is_ascii_lowercase()
                 && !self.variables.contains_key(name)
                 && {
-                    let inherited = self.inherited_variable_names();
-                    inherited.last().is_none_or(|last| last.as_str() < name)
+                    let inherited = self.variables.inherited_variable_names();
+                    inherited.last().is_none_or(|last| last.as_ref() < name)
                         || inherited
-                            .binary_search_by(|key| key.as_str().cmp(name))
+                            .binary_search_by(|key| key.as_ref().cmp(name))
                             .is_err()
                 };
             if fresh_unbound

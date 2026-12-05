@@ -58,6 +58,7 @@ pub(super) fn file_group(
     if !starts_group(&prefix) {
         return None;
     }
+    let _pages = crate::TransientPages::enter(meta.len() >= 128 * 1024);
     let mut bytes = vec![0; meta.len() as usize];
     bytes[..prefix.len()].copy_from_slice(&prefix);
     file.read_exact_at(&mut bytes[prefix.len()..], prefix.len() as u64)
@@ -76,7 +77,9 @@ pub(super) fn parse_buffered(
 ) -> Result<Vec<parser::Statement>, parser::Error> {
     let rest = std::str::from_utf8(rest)
         .map_err(|_| parser::Error::Invalid("expected UTF-8 command text"))?;
-    let mut unit = String::with_capacity(first.len() + rest.len());
+    let size = first.len() + rest.len();
+    let _pages = crate::TransientPages::enter(size >= 128 * 1024);
+    let mut unit = String::with_capacity(size);
     unit.push_str(first);
     unit.push_str(rest);
     if session.reads_aliases() {

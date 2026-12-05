@@ -16,6 +16,8 @@ pub(crate) use positional::Positional;
 pub(crate) mod printf;
 mod read;
 
+pub(crate) const CHILD_ENVIRONMENT_CACHE_BYTES: usize = 256 * 1024;
+
 // Keep ordinary reusable buffers hot and return a one-off large allocation
 // once the next value is much smaller.
 pub(crate) fn copy_text(slot: &mut String, value: &str) {
@@ -349,11 +351,21 @@ impl Variable {
 // scalar assignments only change membership when allexport is enabled.
 #[derive(Clone, Default)]
 struct Variables {
+    inherited_names: std::cell::OnceCell<Rc<Vec<Cow<'static, str>>>>,
     // A binding name is immutable, including while it is indexed for lookup.
     entries: HashMap<Box<str>, Variable>,
-    environment_names: std::cell::OnceCell<Option<Rc<[Box<str>]>>>,
+    environment_names: std::cell::OnceCell<Option<EnvironmentNames>>,
     prefix_names: std::cell::RefCell<Option<VariablePrefix>>,
     long_miss: std::cell::RefCell<Option<NoLongerMatch>>,
+}
+
+// Short-lived exported prefixes usually add just one name between child
+// launches. Keep those changes separate from the potentially large shared list.
+#[derive(Clone)]
+struct EnvironmentNames {
+    stable: Rc<[Box<str>]>,
+    added: Vec<Box<str>>,
+    bytes: usize,
 }
 
 #[derive(Clone)]
@@ -419,9 +431,142 @@ impl Variables {
         self.long_miss.get_mut().take();
     }
 
+    fn inherited_variable_names(&self) -> &[Cow<'static, str>] {
+        // Only a fresh shell session changes the inherited process environment.
+        // Shell bindings, tombstones and optional names remain live overlays.
+        self.inherited_names.get_or_init(|| {
+            let mut names: Vec<_> = std::env::vars_os()
+                .filter_map(|(key, _)| key.into_string().ok())
+                .filter(|key| is_identifier(key))
+                .map(Cow::Owned)
+                .collect();
+            names.extend(
+                [
+                    "PWD",
+                    "OLDPWD",
+                    "SHELL",
+                    "TERM",
+                    "_",
+                    "IFS",
+                    "PATH",
+                    "OPTIND",
+                    "OPTERR",
+                    "UID",
+                    "EUID",
+                    "PPID",
+                    "BASHOPTS",
+                    "SHELLOPTS",
+                    "BASH",
+                    "BASH_VERSION",
+                    "BASHPID",
+                    "BASH_ARGV0",
+                    "BASH_COMMAND",
+                    "BASH_SUBSHELL",
+                    "LINENO",
+                    "EPOCHSECONDS",
+                    "EPOCHREALTIME",
+                    "BASH_VERSINFO",
+                    "BASH_ALIASES",
+                    "BASH_CMDS",
+                    "SECONDS",
+                    "RANDOM",
+                    "SRANDOM",
+                    "BASH_MONOSECONDS",
+                    "BASH_ARGC",
+                    "BASH_ARGV",
+                    "BASH_SOURCE",
+                    "BASH_LINENO",
+                    "FUNCNAME",
+                    "DIRSTACK",
+                    "PIPESTATUS",
+                    "HISTCMD",
+                    "GROUPS",
+                    "HOSTTYPE",
+                    "HOSTNAME",
+                    "PS4",
+                    "OSTYPE",
+                    "MACHTYPE",
+                ]
+                .into_iter()
+                .map(Cow::Borrowed),
+            );
+            // If a synthesized name also came from environ, keep the owned
+            // process entry when removing duplicates.
+            names.sort_unstable_by(|a, b| {
+                a.cmp(b)
+                    .then_with(|| matches!(a, Cow::Borrowed(_)).cmp(&matches!(b, Cow::Borrowed(_))))
+            });
+            names.dedup();
+            Rc::new(names)
+        })
+    }
+
+    fn reaches_child(&self, name: &str, var: &Variable) -> bool {
+        var.exported
+            || *var.inherited.get_or_init(|| {
+                if !is_identifier(name) {
+                    return std::env::var_os(name).is_some();
+                }
+                let names = self.inherited_variable_names();
+                names
+                    .binary_search_by(|key| key.as_ref().cmp(name))
+                    .is_ok_and(|i| matches!(names[i], Cow::Owned(_)))
+            })
+    }
+
+    fn update_environment_name(&mut self, name: &str, add: bool) {
+        let Some(Some(index)) = self.environment_names.get_mut() else {
+            self.environment_names.take();
+            return;
+        };
+        let cost = name.len() + size_of::<Box<str>>();
+        if add {
+            let count = index.stable.len() + index.added.len();
+            let bindings = self.entries.len();
+            if index.added.len() < 8
+                && count < bindings / 4
+                && index.bytes.saturating_add(cost) <= (16 * 1024).max(bindings.saturating_mul(64))
+            {
+                index.added.push(name.into());
+                index.bytes += cost;
+                return;
+            }
+        } else if let Some(at) = index.added.iter().position(|n| n.as_ref() == name) {
+            index.added.swap_remove(at);
+            index.bytes -= cost;
+            return;
+        }
+        // Bulk edits and removals from the stable list rebuild on the next launch.
+        self.environment_names.take();
+    }
+
+    fn insert(&mut self, name: Box<str>, var: Variable) -> Option<Variable> {
+        self.prefix_names.get_mut().take();
+        self.long_miss.get_mut().take();
+        if matches!(self.environment_names.get(), Some(Some(_))) {
+            let before = self.entries.get(&name);
+            let was = before.is_some_and(|old| self.reaches_child(&name, old));
+            let now = self.reaches_child(&name, &var);
+            if was != now {
+                self.update_environment_name(&name, now);
+            }
+        } else {
+            self.environment_names.take();
+        }
+        self.entries.insert(name, var)
+    }
+
     fn remove(&mut self, name: &str) -> Option<Variable> {
         let value = self.entries.remove(name)?;
-        self.invalidate_names();
+        self.prefix_names.get_mut().take();
+        self.long_miss.get_mut().take();
+        if matches!(self.environment_names.get(), Some(Some(_))) {
+            if self.reaches_child(name, &value) {
+                self.update_environment_name(name, false);
+            }
+        } else {
+            self.environment_names.take();
+        }
         trim_name_table(&mut self.entries);
         Some(value)
     }
@@ -587,7 +732,7 @@ impl Variables {
                     let mut bytes = 0usize;
                     let mut names = Vec::new();
                     for (name, var) in &self.entries {
-                        if !(var.exported || var.inherited(name)) {
+                        if !self.reaches_child(name, var) {
                             continue;
                         }
                         bytes = bytes.saturating_add(name.len() + size_of::<Box<str>>());
@@ -596,11 +741,22 @@ impl Variables {
                         }
                         names.push(name.clone());
                     }
-                    Some(Rc::from(names))
+                    // An oversized child environment is assembled again on each
+                    // launch. Preserve the name order its merge already needs.
+                    if bytes > CHILD_ENVIRONMENT_CACHE_BYTES {
+                        names.sort_unstable();
+                    }
+                    Some(EnvironmentNames {
+                        stable: names.into(),
+                        added: Vec::new(),
+                        bytes,
+                    })
                 })
-                .as_deref()
+                .as_ref()
         };
-        let mut names = selected.into_iter().flatten();
+        let mut names = selected
+            .into_iter()
+            .flat_map(|idx| idx.stable.iter().chain(&idx.added));
         let mut all = selected.is_none().then(|| self.entries.iter());
         std::iter::from_fn(move || {
             if let Some(all) = &mut all {
@@ -704,7 +860,6 @@ pub struct Session {
     // Only changed variables are stored here. Simple commands inherit the
     // original process environment without building a copy on startup.
     variables: Variables,
-    inherited_names: std::cell::OnceCell<Rc<Vec<String>>>,
     listed_environment: std::cell::OnceCell<Rc<HashMap<OsString, OsString>>>,
     inherited_path: std::cell::OnceCell<OsString>,
     inherited_scalars: std::cell::OnceCell<Box<[std::cell::OnceCell<Option<String>>; 13]>>,
@@ -1093,70 +1248,6 @@ impl Session {
             .get_or_init(|| Rc::new(std::env::vars_os().collect()))
     }
 
-    fn inherited_variable_names(&self) -> &[String] {
-        // Only a fresh shell session changes the inherited process environment.
-        // Shell bindings, tombstones and optional names remain live overlays.
-        self.inherited_names.get_or_init(|| {
-            let mut names: Vec<_> = std::env::vars_os()
-                .filter_map(|(key, _)| key.into_string().ok())
-                .filter(|key| is_identifier(key))
-                .collect();
-            names.extend(
-                [
-                    "PWD",
-                    "OLDPWD",
-                    "SHELL",
-                    "TERM",
-                    "_",
-                    "IFS",
-                    "PATH",
-                    "OPTIND",
-                    "OPTERR",
-                    "UID",
-                    "EUID",
-                    "PPID",
-                    "BASHOPTS",
-                    "SHELLOPTS",
-                    "BASH",
-                    "BASH_VERSION",
-                    "BASHPID",
-                    "BASH_ARGV0",
-                    "BASH_COMMAND",
-                    "BASH_SUBSHELL",
-                    "LINENO",
-                    "EPOCHSECONDS",
-                    "EPOCHREALTIME",
-                    "BASH_VERSINFO",
-                    "BASH_ALIASES",
-                    "BASH_CMDS",
-                    "SECONDS",
-                    "RANDOM",
-                    "SRANDOM",
-                    "BASH_MONOSECONDS",
-                    "BASH_ARGC",
-                    "BASH_ARGV",
-                    "BASH_SOURCE",
-                    "BASH_LINENO",
-                    "FUNCNAME",
-                    "DIRSTACK",
-                    "PIPESTATUS",
-                    "HISTCMD",
-                    "GROUPS",
-                    "HOSTTYPE",
-                    "HOSTNAME",
-                    "PS4",
-                    "OSTYPE",
-                    "MACHTYPE",
-                ]
-                .into_iter()
-                .map(str::to_owned),
-            );
-            names.sort_unstable();
-            names.dedup();
-            Rc::new(names)
-        })
-    }
-
     fn inherited_assigned_name(&self, name: &str) -> bool {
         match name {
             "COMP_WORDBREAKS" => !self.word_breaks_unset,
@@ -1165,8 +1256,9 @@ impl Session {
             "OLDPWD" => std::env::var_os(name).is_some(),
             "PIPESTATUS" => self.pipe_status.first.is_some(),
             _ => self
+                .variables
                 .inherited_variable_names()
-                .binary_search_by(|key| key.as_str().cmp(name))
+                .binary_search_by(|key| key.as_ref().cmp(name))
                 .is_ok(),
         }
     }
@@ -1176,12 +1268,12 @@ impl Session {
         prefix: &'p str,
         listing: NameList,
     ) -> impl Iterator<Item = &'a str> + use<'a, 'p> {
-        let base = self.inherited_variable_names();
-        let start = base.partition_point(|key| key.as_str() < prefix);
+        let base = self.variables.inherited_variable_names();
+        let start = base.partition_point(|key| key.as_ref() < prefix);
         base[start..]
             .iter()
             .take_while(move |key| key.starts_with(prefix))
-            .map(String::as_str)
+            .map(|key| key.as_ref())
             .filter(move |key| {
                 if listing == NameList::Exported {
                     // Imported names retain their export attribute independently
@@ -3049,6 +3141,58 @@ mod tests {
             1
         );
         assert!(vars.environment_names.get().unwrap().is_some());
+    }
+
+    #[test]
+    fn sparse_child_names_survive_temporary_bindings_and_rebuild_after_bulk_exports() {
+        let mut vars = Variables::default();
+        for i in 0..256 {
+            vars.insert(format!("qa_private_{i}").into(), Variable::default());
+        }
+        let name = "qa_private_17";
+        let selected = |vars: &Variables| {
+            vars.environment_entries()
+                .filter(|(_, v)| v.exported)
+                .map(|(n, _)| n.to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert!(selected(&vars).is_empty());
+        let original = vars
+            .environment_names
+            .get()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .stable
+            .clone();
+        for _ in 0..12 {
+            let old = vars
+                .insert(name.into(), Variable::scalar(Some("prefix".into()), true))
+                .unwrap();
+            assert_eq!(selected(&vars), [name]);
+            vars.insert(name.into(), old);
+            assert!(selected(&vars).is_empty());
+            assert!(Rc::ptr_eq(
+                &original,
+                &vars
+                    .environment_names
+                    .get()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .stable
+            ));
+        }
+        for i in 0..12 {
+            vars.insert(
+                format!("qa_export_{i}").into(),
+                Variable::scalar(Some("v".into()), true),
+            );
+        }
+        assert!(vars.environment_names.get().is_none());
+        assert_eq!(selected(&vars).len(), 12);
+        vars.remove("qa_export_0");
+        assert_eq!(selected(&vars).len(), 11);
     }
 
     #[test]
