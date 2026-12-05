@@ -4,6 +4,65 @@ use std::rc::Rc;
 use super::array::Elements;
 use super::{Session, Variable};
 
+// Store short values in their existing slots. Long values keep ownership of
+// the String produced by expansion.
+#[derive(Clone)]
+enum Text {
+    Inline { len: u8, bytes: [u8; 15] },
+    Owned(String),
+}
+
+impl Text {
+    fn new(s: String) -> Self {
+        if s.len() > 15 {
+            return Self::Owned(s);
+        }
+        let mut bytes = [0; 15];
+        bytes[..s.len()].copy_from_slice(s.as_bytes());
+        Self::Inline {
+            len: s.len() as u8,
+            bytes,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Owned(s) => s,
+            Self::Inline { len, bytes } => {
+                // Construction and append only copy complete UTF-8 strings.
+                unsafe { std::str::from_utf8_unchecked(&bytes[..usize::from(*len)]) }
+            }
+        }
+    }
+
+    fn push_str(&mut self, suffix: &str) {
+        match self {
+            Self::Owned(s) => s.push_str(suffix),
+            Self::Inline { len, bytes } if suffix.len() <= bytes.len() - usize::from(*len) => {
+                let start = usize::from(*len);
+                bytes[start..start + suffix.len()].copy_from_slice(suffix.as_bytes());
+                *len += suffix.len() as u8;
+            }
+            _ => {
+                let prefix = self.as_str();
+                let mut s = String::with_capacity(prefix.len() + suffix.len());
+                s.push_str(prefix);
+                s.push_str(suffix);
+                *self = Self::Owned(s);
+            }
+        }
+    }
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self::Inline {
+            len: 0,
+            bytes: [0; 15],
+        }
+    }
+}
+
 // Bash enumerates the initial 1024 buckets in ascending order and visits the
 // newest key first within a bucket. Keep ordinary lookup independent of this
 // presentation order, including for keys containing spaces or shell syntax.
@@ -11,10 +70,13 @@ use super::{Session, Variable};
 pub(crate) struct Associative {
     // Value slots survive ordinary inserts, overwrites and removals.
     entries: HashMap<String, usize>,
-    values: Vec<(String, usize)>,
+    values: Vec<(Text, usize)>,
     vacant: Vec<usize>,
     serial: usize,
     order: std::cell::OnceCell<Order>,
+    // Lookup capacity after the table was last sized. Removal markers can
+    // use up the spare part while the entry count stays the same.
+    sized: usize,
 }
 
 #[derive(Clone)]
@@ -49,23 +111,49 @@ impl Associative {
         self.entries.len()
     }
 
-    pub(super) fn get(&self, key: &str) -> Option<&String> {
-        self.entries.get(key).map(|&i| &self.values[i].0)
+    pub(super) fn get(&self, key: &str) -> Option<&str> {
+        self.entries.get(key).map(|&i| self.values[i].0.as_str())
     }
 
-    pub(super) fn get_mut(&mut self, key: &str) -> Option<&mut String> {
-        let i = *self.entries.get(key)?;
-        Some(&mut self.values[i].0)
+    pub(super) fn append_value(&mut self, key: &str, suffix: &str) -> bool {
+        let Some(&i) = self.entries.get(key) else {
+            return false;
+        };
+        self.values[i].0.push_str(suffix);
+        true
     }
 
     pub(super) fn insert(&mut self, key: String, value: String) {
         use std::collections::hash_map::Entry;
+        // A growing table or value list frees its previous block. Darwin keeps
+        // freed 64 KiB to 2 MiB blocks dirty, so map the replacement directly.
+        let _pages = crate::TransientPages::enter(
+            self.values.len() >= 1024
+                && (self.entries.len() == self.entries.capacity()
+                    || self.values.len() == self.values.capacity()),
+        );
+        // Replacing keys at a steady count fills the table with removal
+        // markers. Once none remain spare, hashbrown doubles a table more than
+        // half full. Rebuild it at its current size while at least 3/8 of the
+        // slots stay free, so a rolling window keeps one table.
+        let spare = self.entries.capacity();
+        self.sized = self.sized.max(spare);
+        if spare == self.entries.len() && self.sized >= 1024 && spare <= self.sized / 8 * 5 {
+            if let Some(&slot) = self.entries.get(key.as_str()) {
+                self.values[slot].0 = Text::new(value);
+                return;
+            }
+            let mut table = HashMap::with_capacity_and_hasher(self.sized, Default::default());
+            table.extend(self.entries.drain());
+            self.entries = table;
+        }
         // Expanding a long prefix followed by a short suffix can double the
         // String's capacity. A stored key is immutable for its entire lifetime.
+        let value = Text::new(value);
         let spare = key.capacity() - key.len();
         let key = if spare >= 64 && spare >= key.len() / 2 {
-            if let Some(stored) = self.get_mut(&key) {
-                *stored = value;
+            if let Some(&slot) = self.entries.get(key.as_str()) {
+                self.values[slot].0 = value;
                 return;
             }
             key.as_str().to_owned()
@@ -103,7 +191,7 @@ impl Associative {
         if slot + 1 == self.values.len() {
             self.values.pop();
         } else {
-            self.values[slot].0 = String::new();
+            self.values[slot].0 = Text::default();
             self.vacant.push(slot);
         }
         // A long-lived map may keep just a few entries after a bulk deletion.
@@ -112,6 +200,7 @@ impl Associative {
             // Iterating the hash table visits empty buckets too. Reduce its
             // capacity at the same intervals so each later scan gets smaller.
             self.entries.shrink_to_fit();
+            self.sized = self.entries.capacity();
             let mut values = Vec::with_capacity(self.len());
             for index in self.entries.values_mut() {
                 values.push(std::mem::take(&mut self.values[*index]));
@@ -172,6 +261,52 @@ impl Associative {
             .slots
             .iter()
             .map(|&(_, i)| self.values[i].0.as_str())
+    }
+
+    pub(super) fn join_values(&self, separator: &str) -> String {
+        let mut values = self.ordered_values();
+        let Some(first) = values.next() else {
+            return String::new();
+        };
+        // The values can differ greatly in length. Bound the speculative part
+        // of the reservation; the separators and first value are always needed.
+        let capacity = first.len()
+            + values.len() * separator.len()
+            + values.len().saturating_mul(first.len()).min(4096);
+        let mut text = String::with_capacity(capacity);
+        text.push_str(first);
+        if first.len() != 1 || separator.len() > 4 {
+            for value in values {
+                text.push_str(separator);
+                text.push_str(value);
+            }
+            return text;
+        }
+
+        fn append<'a, const N: usize>(
+            text: &mut Vec<u8>,
+            sep: [u8; N],
+            values: impl Iterator<Item = &'a str>,
+        ) {
+            for value in values {
+                text.extend_from_slice(&sep);
+                match value.as_bytes() {
+                    [byte] => text.push(*byte),
+                    other => text.extend_from_slice(other),
+                }
+            }
+        }
+        // Every branch writes complete UTF-8 separator and value strings.
+        let mut bytes = text.into_bytes();
+        match separator.as_bytes() {
+            [] => append(&mut bytes, [], values),
+            [a] => append(&mut bytes, [*a], values),
+            [a, b] => append(&mut bytes, [*a, *b], values),
+            [a, b, c] => append(&mut bytes, [*a, *b, *c], values),
+            [a, b, c, d] => append(&mut bytes, [*a, *b, *c, *d], values),
+            _ => unreachable!(),
+        }
+        unsafe { String::from_utf8_unchecked(bytes) }
     }
 
     pub(super) fn ordered(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
@@ -253,11 +388,7 @@ impl Session {
                 self.hashes.path_value(key)
             };
         }
-        self.variables
-            .get(name)?
-            .associative()?
-            .get(key)
-            .map(String::as_str)
+        self.variables.get(name)?.associative()?.get(key)
     }
 
     pub(crate) fn begin_assoc_append(&mut self, name: &str) {
@@ -359,6 +490,28 @@ mod tests {
     use super::Associative;
 
     #[test]
+    fn joining_mixed_values_preserves_empty_fields_and_utf8() {
+        let mut map = Associative::default();
+        assert_eq!(map.join_values("🐚"), "");
+        for (key, value) in [
+            ("a", "x"),
+            ("b", ""),
+            ("c", "魚🐚"),
+            ("d", "a longer value than the inline slot"),
+        ] {
+            map.insert(key.into(), value.into());
+        }
+        for initial in ["x", "長い", ""] {
+            let first = map.ordered_keys()[0].clone();
+            map.insert(first, initial.into());
+            let values: Vec<_> = map.ordered_values().collect();
+            for separator in ["", ":", "é", "あ", "🐚", "long separator"] {
+                assert_eq!(map.join_values(separator), values.join(separator));
+            }
+        }
+    }
+
+    #[test]
     fn oversized_key_buffers_are_released_on_insert_and_overwrite() {
         let mut map = Associative::default();
         let mut key = String::with_capacity(32768);
@@ -371,6 +524,44 @@ mod tests {
         same.push('短');
         map.insert(same, "third".into());
         assert_eq!(map.ordered().collect::<Vec<_>>(), [("短", "third")]);
+    }
+
+    #[test]
+    fn appending_multibyte_values_across_the_inline_boundary_preserves_order() {
+        let mut map = Associative::default();
+        map.insert("k".into(), "界".repeat(4));
+        assert_eq!(map.ordered_values().next(), Some("界界界界"));
+        assert!(map.append_value("k", "界"));
+        let saved = map.clone();
+        assert!(map.append_value("k", "é"));
+        assert_eq!(map.ordered_values().next(), Some("界界界界界é"));
+        assert_eq!(saved.get("k"), Some("界界界界界"));
+        map.remove("k");
+        map.insert("other".into(), "".into());
+        assert_eq!(map.ordered().collect::<Vec<_>>(), [("other", "")]);
+    }
+
+    #[test]
+    fn rolling_replacement_keeps_the_table_size() {
+        let mut map = Associative::default();
+        for i in 0..8192 {
+            map.insert(format!("k{i}"), i.to_string());
+        }
+        let sized = map.entries.capacity();
+        for i in 8192..8192 * 9 {
+            map.remove(&format!("k{}", i - 8192));
+            map.insert(format!("k{i}"), i.to_string());
+            assert!(map.entries.capacity() <= sized);
+        }
+        assert_eq!(map.len(), 8192);
+        assert_eq!(map.get("k73727"), Some("73727"));
+        assert_eq!(map.get("k65535"), None);
+        let keys: Vec<_> = map
+            .ordered()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        assert_eq!(keys.len(), 8192);
+        assert!(keys.iter().all(|(k, v)| k[1..] == **v));
     }
 
     #[test]

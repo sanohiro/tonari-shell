@@ -198,7 +198,7 @@ impl Session {
         names.extend(
             self.variables
                 .iter()
-                .filter_map(|(key, var)| var.exported.then_some(key.as_str())),
+                .filter_map(|(key, var)| var.exported.then_some(key.as_ref())),
         );
         names.sort_unstable();
         names.dedup();
@@ -309,8 +309,9 @@ impl Session {
         if declared
             || matches!(name, "BASH_EXECUTION_STRING" | "COMP_WORDBREAKS")
             || self
+                .variables
                 .inherited_variable_names()
-                .binary_search_by(|key| key.as_str().cmp(name))
+                .binary_search_by(|key| key.as_ref().cmp(name))
                 .is_ok()
         {
             self.variables.insert(

@@ -319,6 +319,9 @@ Inside the command substitution in `IFS=:; IFS=, x=$(read -r a b <<< a,b:c; echo
 
 In a command substitution, an initial read of a prefixed `_` or `PIPESTATUS` sees its staged value. A parameter-name expansion such as `${!TNR_T@}` includes a newly staged name inside a called function. A direct expansion in the substitution can read the value by name and lists it after an explicit assignment. With `TNR_TEMP=41 x=$(echo "$TNR_TEMP"; echo "$TNR_TEMP") /usr/bin/printenv x` in a clean environment, Tonari prints 41 on both lines. GNU Bash 5.3.20 prints 41 followed by an empty line. Tonari retains the command-local value throughout the substitution. Ordinary commands still update the last argument and pipeline status.
 
+One name-enumeration gap predates the variable-storage change. Run `QA_global=outer; f(){ local QA_global; printf '<%s>\n' "${!QA_@}"; compgen -v QA_; }; f` in a clean shell. GNU Bash 5.3.20 prints `<QA_global>` and `QA_global`. Tonari at `3b0547b` and `9f6aa2f` prints `<>` and the final lookup exits 1. Both shells restore the outer value on return. この差は未代入ローカルが外側の変数を隠す間の名前列挙で再現する。[Scope witness](benchmarks.md#variable-name-memory)
+
+
 コマンド置換の先頭で `_` と `PIPESTATUS` を読むと一時値が見える。新しい一時変数の名前は、呼び出した関数や明示的な代入後の名前一覧に現れる。GNU Bash 5.3.20 は置換内の最初の単純コマンドを実行した後に一時変数を失うことがある。Tonari は同じ置換の後続コマンドでも一時値を保持する。[Regression tests](../tests/shell.py)
 
 A substituted command initially searches a temporary PATH even when the caller has a hash entry for the same name. Explicit `hash -t` can inspect the old entry. After the first simple command with a direct temporary PATH finishes, the substitution clears those entries and can use subsequent `hash -p` registrations. For example, `PATH=/bin x=$(:; hash -p /usr/bin/true demo; demo; echo $?) /usr/bin/printenv x` prints 0. A shell function called first holds the temporary PATH until it returns.

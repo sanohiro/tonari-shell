@@ -1,6 +1,112 @@
 # Engineering notes / 開発知見
 
+## 2026-12-05 · Size trials and local QA model attribution / サイズ試作とローカルQAのモデル記録
+
+Check shell state as well as bytes when sharing an output path. In a printf format, a backslash before a percent can be literal while the percent starts a conversion. After `printf 'ab\%n' n >f`, the file contains three bytes and the calling shell has `n=3`. An optimization trial lost this distinction and could abort. A separate trial moved alias prefix selection from an ordered tree to a full scan and changed the order returned by `compgen -a`. The release keeps ordered alias lookup. [Size and latency measurements](benchmarks.md#size-024)
+
+出力経路を共通化する際は、表示するバイト列と呼び出し元の状態を一緒に確認する。`printf 'ab\%n' n >f` はファイルに3バイト書き、呼び出し元に `n=3` を残す。サイズ試作ではこの違いを取りこぼし、シェルが異常終了した。エイリアスのハッシュ表化も、接頭辞検索が全件走査になり、`compgen -a` の順序を変えたため採用を見送った。[サイズと応答時間の実測](benchmarks.md#size-024)
+
+The one-off QA runs used OpenCode model ID `llm-server/qwen4-35b-a3b-openuncensored` on the pre-size baseline. Both command-lookup batches supplied six usable sequences. The first picker reply repeated numbered labels in its explanation, so all six executed cases came from the seeded generator. With an explicit instruction to stop after the sixth sequence, the next picker batch supplied six usable cases. This is one retry per topic. Future manual runs record the requested model in `batch_models`, independently of the generator that supplied each accepted case. Previous Qwen 3.6 observations retain their original attribution.
+
+Qwen4 35B の単発試験はサイズ変更前の版で実施した。コマンド探索は2回ともモデル案6件を実行できた。選択画面の初回は説明文で同じ番号を振り直し、実行した6件はすべて固定シードの代替案だった。「6番で出力を終える」と指示した後の選択画面ではモデル案6件が通った。各テーマの再試行は1回で、モデル全体の採用率を示すものではない。今後の手動試験では `batch_models` にモデルID、`cases.source` に実際に使った案の出所を残す。過去の Qwen 3.6 の記録は当時のモデルの知見として読む。
+
+## 2026-12-05 · Memory after completion and temporary child environments / 補完解除後のメモリと子環境
+
+A long-lived Darwin shell can free an entire parser buffer while its malloc pages still count toward physical footprint. Record both a login with completion loaded and the same PID after clearing it, creating another array and removing it. Use VM-backed scratch in the file reader where the retention occurs. Applying the policy to every large parse also charged dense `eval` strings. Exceeding the small mapping registry falls back to the system allocator. A cross-thread resize test covers both owners. [Measurements and replay](benchmarks.md#resident-followup)
+
+A sparse child-environment index can survive transient prefixes and private function locals. Re-summing all exported name lengths on insertion or finding each old name in a long vector makes bulk mutation quadratic. Maintain a byte count and at most eight added names, then rebuild lazily. The sorted shell-name list marks which entries actually existed in the process environment. This avoids repeated `getenv` scans for `local OPTIND=1` while preserving synthesized shell variables. Measure bulk export, removal, scope restoration and the next successful child launch. An external child’s own marker caught an `E2BIG` run previously counted as successful. Local Qwen suggested distinguishing exec errors; its suggestions to truncate input or add a probabilistic filter did not provide valid shell tests. [Results and commands](benchmarks.md#resident-followup)
+
+macOS では補完の構文木を解放した後も、解放済みのページが物理メモリに残る。読み込み済みのログインと、同じ PID で補完を解除し、別の配列を作成・削除した後を測ると違いが見える。大きな入力すべてに適用すると多数の単語を含む `eval` も遅くなるため、ページを直接返す範囲をファイル読み込み側に絞った。64枠を使い切った状況と、別スレッドでの拡張・縮小も試験した。[計測条件と実測](benchmarks.md#resident-followup)
+
+子環境の名前の索引は、短命な前置代入や非公開のローカル変数が出入りしても再利用できる。追加のたびに全名前の長さを合計したり、削除のたびに全件を探したりすると一括操作が二次時間になる。バイト総数と最大8件の追加分を保持し、それを超えたら次に子を起動するときに作り直す。暗黙のシェル変数と実際に継承した環境名に区別を付け、通常のローカル変数と `OPTIND` の両方で再探索を省いた。巨大環境では起動した子自身の出力と終了値を照合する。Qwenの提案では、この成功判定を採用した。[試験と判断根拠](benchmarks.md#resident-followup)
+
+## 2026-12-05 · Wave 3 login memory and latency / 常駐メモリと応答時間
+
+On macOS, reserve mapped token storage after the lexer has seen enough real tokens to outgrow its cache. File length alone counts unparsed suffixes, comments and here-document bodies. Moving the same 72 KiB comment before or after short brace substitutions exposed the difference in minor faults. At a primary prompt, a one-off large read can relinquish its scratch, while consecutive large hooks benefit from retaining the token/span pair until the first small turn. Check the actual login PID after unloading completion and after an unrelated array has used its pages. [PTY and allocation measurements](benchmarks.md#wave3-resident)
+
+Long associative keys should have no effect on the work needed to join short values. Stable value slots retain this property, and short value text fits inside each slot. Time both a joined string and separate arguments from the same ordered map. A byte cap on cached export names also needs a private-table-size control. With 24,000 private variables, rescanning the table at each child launch cost more CPU than retaining the sparse index. OpenCode/Qwen suggested probing variable names on either side of the inline cutoff. At 8,192 variables, 15-byte names exposed a memory increase that the shorter fixture missed. Its proposal to retain many snapshots needed a shell-visible lifetime, so the control warmed both key and value lists, mutated a subshell and checked the parent's values. [Comparisons and reproductions](benchmarks.md#wave3-resident)
+
+macOSの字句解析では、実際のトークン数が再利用上限を超えたことを確認してページを予約する。入力バイト数だけで判断すると、短い置換の後ろにコメントがあるだけで予約を繰り返す。大きなプロンプトフックでは連続した2回目からスクラッチを使い回し、小さい入力に戻った時点で解放する。常駐量は、同じログインPIDで補完の全解除、その後の配列の作成と削除まで測る。連想配列はキーが長くても値の列挙を直接行える構造を残した。Qwenが提案した14・15バイト境界の追試では、短い変数名で有利だった共有案が15バイトから逆にメモリを増やした。子環境の索引は非公開変数の数も変えて、コピー量と起動時間の両方を確認する。[実測と再現方法](benchmarks.md#wave3-resident)
+
+## 2026-12-05 · Variable names across listing modes / 変数名を列挙するモードと寿命
+
+A completion cache can retain names that the user never sees. On M1, with 512 private variables whose names contain 8 KiB of padding, returning a single exported name added 5,269,584 live bytes. Fixed-length table keys and filtering the export candidates reduced the same increment to 2,192 bytes. Check both directions between ordinary and exported names, a prefix narrowed to two bindings, and `set -a` assignments that promote an existing name. A missing `unset` can preserve the indexes. OpenCode's local Qwen 3.6 35B suggested probing both the prefix and child caches and overwriting one associative key 10,000 times. We checked those routes through shell commands, including order among colliding keys after reinsertion. Its proposed RSS cutoff could not identify an allocation owner, and its shared-pointer identity assertion did not apply to boxed strings. The separate heap, footprint, child-output and Bash observations established the results. [Reproduction and measurements](benchmarks.md#variable-name-memory)
+
+M1で8 KiBの長い名前を持つ非公開変数512個を作ると、公開候補を1個表示するだけで約5.27 MBを余分に保持していた。読み手に応じた候補と固定長の変数名に切り替え、増分を2,192 Bにした。通常候補との往復、絞った直後の公開候補、同じ名前と無関係な名前のexport昇格を別々に測る。Qwenの名前キャッシュ、子環境、同一キー上書きの案は、Bashでの結果とメモリの所有元を確認して使った。補完の一括解除後は同じPIDで別種の作業まで続けると、解放後のページをどの程度再利用するかも分かる。[実測と再現手順](benchmarks.md#variable-name-memory)
+
+## 2026-12-05 · The memory cost of a loaded completion function / 読み込み済み補完関数の常駐量
+
+The same login loaded 437 functions and 165 completion definitions. A standalone array initializer can retain its source span and items in one command. Single-pattern case arms can carry their pattern directly. Compound words can share an immutable slice of parts. A substitution only needs its full read context when its original line is wide or its read options change. Keep the reparse with its owning site. Verify this by changing an alias after definition, running the function repeatedly, then measuring the live heap immediately after `unset -f`. These changes retain the instant first completion while bringing the live heap close to Bash. [Measurements and reproductions](benchmarks.md#wave2-syntax)
+
+同じ437関数・165補完定義を保持したまま、配列初期化、単一パターンの `case`、単語の断片列、コマンド置換の読み取り条件を小さくできた。再解析結果は引き続き呼び出し箇所が所有し、関数を解除すると解放される。読み取りオプションの変更前後、256回のTabと接頭辞の変更後、複数の大きな関数を削除した直後で測った。短い引数をすべてインラインにする追加案は、1回だけ実行するコマンドと、既定値を深く入れ子にした展開で遅くなったため見送った。[実測と再現方法](benchmarks.md#wave2-syntax)
+
+A shorter AST must still enter the same job and expansion paths. For `a=(...) &`, verify the parent's DEBUG side effect and the result of `wait "$!"` after an unset parameter causes expansion to fail. For foreground assignment, send Ctrl-C only after an external child has acknowledged startup and the substitution has already emitted text. Check both the array and status 130 on the next prompt. The operand of xtrace inside an EXIT trap must come from the array initializer's own source. These differences were found in the prototype and are covered in `tests/shell.py`. [Release checks](benchmarks.md#wave2-syntax)
+
+配列代入を小さな構文で表す場合も、親でのDEBUGトラップ、バックグラウンドジョブの終了値、割り込みまでに取り込んだ出力はユーザーから観測できる。PTY試験では、子が起動を通知してからCtrl-Cを送り、次のプロンプトで配列と終了値を読む。EXITトラップの中で `set -x` が出す配列代入は、割り込まれたコマンドと別のソース位置を持つ。[配布版での検証](benchmarks.md#wave2-syntax)
+
+OpenCode's Qwen 3.6 35B suggested changing an array binding between calls and using a dynamic case pattern. Its example redeclared a local indexed array every time. Its proposed two-line output for two arms ending in `;;` also disagreed with Bash, which printed only the first line. Exercise the compact command by calling the same assignment function under indexed and associative callers. Exercise continuing arms by changing the pattern before `;;&` and placing a nonmatching arm after `;&`. Both checked inputs matched Bash. [Case and array controls](benchmarks.md#wave2-syntax)
+
+Qwenの「2回目に配列の型を変える」「動的なcaseパターンを使う」という着眼点を検証に使った。提案例の `declare -a` は毎回同じ型のローカル変数を作り、`;;` が並ぶ例の期待出力は実機と違った。呼び出し元で配列の型を変え、同じ代入関数を呼ぶ形に直した。caseではパターン変更後の `;;&` と、次のパターンを無条件に通る `;&` を組み合わせ、BashとTonariの実出力を照合した。[照合記録](benchmarks.md#wave2-syntax)
+
+When optimizing a borrowed `case` subject, a failed literal comparison can often be rejected on length or an end byte. The case-folding locale is stable for ordinary scalar settings during the borrowed scan. A locale nameref can evaluate an array subscript with an observable read. With `shopt -s nocasematch`, `names=(C C)` and `declare -n LC_CTYPE='names[RANDOM%2]'`, both an empty case and a wildcard-only case must leave a seeded RANDOM untouched. Only request the setting on a literal that needs it. After a continuing arm or expansion, consult the current binding again. [Case timings and Bash witness](benchmarks.md#wave2-syntax)
+
+大文字小文字を区別するcaseでは、短いリテラルの長さ・両端のバイトで不一致を早く判定できる。区別しない場合、通常のスカラ設定なら同じ走査でロケールを再利用できる。一方、ロケール変数が配列要素への参照なら、読み取るだけで添字内の `RANDOM` が進む場合がある。空のcaseや `*` だけのcaseを通して乱数列を確かめ、比較が必要になった時だけ設定を読むようにした。次の腕まで実行が続くときは、その間の設定変更も反映する。[実測と照合](benchmarks.md#wave2-syntax)
+
+Comparing idle and loaded bytes alone misses the pages a long-lived login retains after removing all completion functions. At each clear, check the function and registration counts, then sample both the live heap and physical footprint of the same waiting process. The Wave 2 build had a constant cleared heap through 512 cycles on M1 while its footprint stayed elevated. For arrays, compare building and first and repeated key enumeration separately. The ordered key cache has a measurable benefit on repeat. [Post-release and collection measurements](benchmarks.md#wave2-session-memory)
+
+補完関数を解除したら、定義数がゼロになった同じシェルで生存ヒープと物理メモリの両方を読む。M1のWave 2版では、512回まで解除後の生存ヒープは一定でも物理メモリは高いままだった。連想配列では作成・初回列挙・再列挙を分けることで、キー順序の保持に見合う実行時間の差を確かめられる。[解除後の測定と配列比較](benchmarks.md#wave2-session-memory)
+
+## 2026-12-05 · Compact syntax and who owns a reparse / 構文の小型化と再解析結果の所有者
+
+Keeping parsed completion functions can preserve a submillisecond first Tab while their stored layout gets smaller. Use a word slice for a command whose syntax has no redirect, assignment, keyword operand or compound stage. An owned command can move its literal strings to argv. A function executing borrowed syntax needs the definition again. Check both paths through a real script. Measure the source spelling, byte offsets and physical line separately when changing their representation, including aliases, DEBUG, eval, return traps and command substitution sites. [Layout and native controls](benchmarks.md#compact-live-functions)
+
+補完関数を読み込んだままでも、通常のコマンドには単語列だけを持たせ、分岐本体には実際に必要な数の文を持たせられる。読み捨てるコマンドでは引数の文字列を移動し、繰り返し使う関数では元の構文を保つ。実行ファイルのサイズ、生存ヒープと実際のプロンプト・Tab応答を一緒に測る。ソース位置を詰めるときは、通常の行に加えて32ビットを超える行番号で検査する。[配布ビルドの比較](benchmarks.md#compact-live-functions)
+
+A substitution can read its original spelling from the source attached to its parsed statement, while keeping the alias-dependent replacement with the site that owns it. An eight-entry process-wide cache looked smaller in idle completion benchmarks. With 32 active sites and a later read-option change it repeatedly evicted live results, and after removing eight large functions it still held over 2 MB of dead syntax. Check immediately after `unset -f` and again after one unrelated cache insertion. This distinguishes owner lifetime from delayed eviction and allocator high-water memory. [Replacement lifetime and timings](benchmarks.md#compact-live-functions)
+
+コマンド置換の元の表記は構文木と共有できる。alias や extglob の変更後に作り直した構文は、その置換箇所を使う関数が所有する。共有キャッシュの上限を8件にした試作では、32か所を順に使うだけで再解析を繰り返し、関数削除後も次の挿入まで古い構文を保持した。定常時、設定変更後の2回目、`unset -f` 直後を別々に測ることで検出できる。[入力と計測結果](benchmarks.md#compact-live-functions)
+
+For commands with several prefix assignments, one token of lookahead saves a reallocation for the common pair. Reserving five slots after inspecting four following tokens raised the capacity to ten for six to eight assignments and kept the excess for the lifetime of a stored function. Check the next growth boundary as well as the intended pair. [Assignment counts and native results](benchmarks.md#compact-live-functions)
+
+代入を前置するコマンドは直後のトークンを1個見れば、2個並んだときの再確保を省ける。先読みを4個に増やした試作では5枠から10枠に増え、代入が8個の関数で余りが残った。読み込み時間と、生存する関数が1・2・3・4・6・8・12・16個の代入をそれぞれ持つ場合の保持量を確かめた。[試作の採否と実測値](benchmarks.md#compact-live-functions)
+
+## 2026-12-05 · What a login shell keeps after parsing / ログイン後に残る構文と作業領域
+
+A stored function needs its parsed words on the first Tab. A completed statement list can give back its unused slots, and an initializer consisting entirely of plain words can omit per-word subscript storage. Keep the original spelling of mixed associative initializers. The same function can be called first with an indexed destination and later with an associative destination. A literal array element produces precisely one field. Preserving the live GLOBIGNORE refresh still allows that field to move directly into the result. The focused shell witness checks actual keys, argument boundaries and the exit status after all three case terminators. Its associative pair syntax requires GNU Bash 5.1 or newer for the reference run. Qwen proposed four behavior checks covering arrays, case dispatch, their combination and an ordinary scalar. To distinguish storage layouts, also place one explicit subscript late in the list and vary widths across an allocation boundary. [Verified inputs and measurements](benchmarks.md#function-storage)
+
+After an rc file, the lexer may hold 4,096 empty token and span slots. A startup command with 2,048 short arguments kept 256 KiB at the next prompt on the M1. Splitting the same words into small commands kept the heap within 336 bytes of a clean startup. Large paired buffers can be released once on entering the interactive loop. A first command with comparable syntax can allocate them again, and the next command reuses them. Compare the first large command, short commands, real Tab and the resident page count as well as the live heap. The choice of temporary storage during parsing affected Darwin's footprint even for trial builds with nearly identical live heap sizes. [First-prompt and reuse trials](benchmarks.md#function-storage)
+
+関数本体が48文から49文に増えたとき、16個の関数で約99 KBの空き領域が残っていた。構文が確定した時点で余分な文の容量を返し、添字のない配列初期化では単語だけを保持し、明示的な添字が現れた時点で添字付きの表現に移す。連想配列では同じ入力の解釈が変わるので、キー・値の組に使う元の表記も残す。Qwenの配列・case・両者の組み合わせ・対照の4案は、候補版とBashで出力と終了値を照合できた。メモリの差を判別するにはさらに、添字を一つだけ途中に足す、要素数を確保容量の境界の前後に振る、プロンプトでシェルを止めて生存ヒープを読む、という対照が必要だった。[試験と実測](benchmarks.md#function-storage)
+
+ログイン時の設定ファイルで大きくなった字句解析用バッファは、対話入力に移る際に一度だけ整理できる。大きなコマンドを続けて使う場合の初回と2回目も別々に測る。macOSでは生存ヒープを減らしても、解放したページがアロケータに残って常駐量が増える試作があった。実行前の容量、手放した後の常駐ページ、実際の入力待ち時間を同じシェルで確かめる。[macOS・Debianの比較](benchmarks.md#function-storage)
+
+In arithmetic `for` loops, the comparison operator and whether a clause is empty are properties of the stored header. Decode both once. Keep looking up operands and attributes on each execution so that the loop body, DEBUG or a nameref can change the next step. With two whitespace-padded clauses, doing the whitespace scan on every iteration made the previous implementation progressively slower as padding grew. A mixed `if` / `case` loop without arrays caught a speed regression in an earlier storage candidate. It belongs alongside the affected array workloads. [Arithmetic and mixed-loop controls](benchmarks.md#function-storage)
+
+算術 `for` で実行のたびに変わり得るのは変数や属性で、比較演算子や節が空かどうかは最初に決まる。空白を1,024個ずつ入れたヘッダーを5,000回回すと、節を毎回検査していたコストが見えた。配列を使わない混在ループも対照にすると、メモリ削減の途中で別経路が約7%遅くなったことを検出できた。各ステップでの値の再取得、DEBUG、xtrace、参照変数、読み取り専用、整数境界もBashと照合した。[対照試験と再現方法](benchmarks.md#function-storage)
+
+An attempted early decimal write on a nameref also called the variable table's mutable lookup before discovering the reference. Under `set -a` this discarded the cached list of names for external programs. The reference and the exported target have separate export attributes. Check the reference before attempting the scalar write. With a large table of private variables, compare parent CPU for `((r+=1)); /usr/bin/true` and assignment to the target itself. [Exported-name cache measurements](benchmarks.md#function-storage)
+
+参照変数と参照先では export 属性を別々に持つ。`set -a` 中に `((r+=1))` が参照先の値だけを変えても、試作では外部コマンドに渡す変数名の一覧を毎回捨てていた。参照を先に解決する順序を保ち、未 export の変数が多いシェルでも子プロセスを起動するたびに一覧を作り直すコストを避けた。[外部起動を含む対照](benchmarks.md#function-storage)
+
+## 2026-12-04 · What keeping a completion function buys / 補完関数の保持と実際の待ち時間
+
+Generated definitions repeat identical command substitutions on different lines. Large reads can reuse the parsed words of a short, validated plain command when the full spelling, quoting and parser options match. Keep each site's physical line and re-read under changed aliases. Captured output, variable values and the command selected at execution still belong to the current invocation. A weak index of 32 slots bounds the idle overhead. An earlier design cloned the saved operands the first time each site ran, so the memory test now calls every site twice and checks again after removing the function. Immutable `[[ && ]]` and `[[ || ]]` term lists can shed unused slots without changing short-circuit evaluation. [Login and execution measurements](benchmarks.md#retained-substitutions)
+
+自動生成された補完では、別の行でも同じ短い `$(...)` が繰り返される。読み込み時の条件と表記が一致する場合は構文を共有し、行番号は呼び出し箇所ごとに、変数・コマンド・出力は実行ごとに決める。最初の試作では2,048か所を実行すると引数が二重に残った。採用した方式では共有先を弱参照にし、定義を解除した後と、すべて異なる式を並べた場合も測る。条件式は完成後に増えないので、使う項数だけを残せる。[実測値と再現方法](benchmarks.md#retained-substitutions)
+
+To price the cached syntax, replace only the installed Zellij callback with a one-use wrapper which reloads its original file on Tab. The rest of the login profile, registration options and resulting argv stay identical. This measures the cost of reparsing that callback. Comparison of two different shells alone cannot assign the entire heap gap to speed. OpenCode's Qwen 3.6 35B suggested changing values, filesystem matches and short-circuit state between calls. Those are useful witnesses after sharing syntax. Its suggestion to freeze shell options with `readonly` does not implement that control. [Paired experiments](benchmarks.md#retained-substitutions)
+
+どの保持が速度に効くかは、同じTonariでZellijの関数だけを初回Tabで読み直す対照を作って調べた。補完登録と実際に渡す引数を保ったまま、構文を持つ分のメモリと初回の待ち時間を測れる。Qwenの提案は、読み込み後に変数やファイルを変更する試験と、短絡する右辺の副作用確認に使える。シェルオプションを `readonly` で固定するという提案は採用しなかった。[計測記録](benchmarks.md#retained-substitutions)
+
+The rendering check also turned up an existing difference for array elements in a case pattern. With `IFS=; a=('a?' Z); s=abZ; case "$s" in ${a[*]}) echo match;; *) echo miss;; esac`, published Tonari v0.2.3 and the candidate both print `match`, while GNU Bash 5.3.20 prints `miss` (status 0 throughout). This goes through the multiple-element path. Its compatibility disposition remains open.
+
+配列の確認中に、空のIFSと未引用の `${a[*]}` を組み合わせた `case` で既存の差分も見つかった。上の入力では配布版と候補版のTonariがともに `match`、Bash 5.3.20が `miss`。この経路は複数要素を展開するもので、互換性の判断は別件として記録した。
+
 ## 2026-12-04 · Memory while completion stays loaded / 補完を有効にしたままの常駐量
+
+Clearing all 165 completion registrations freed only 26 kB in Tonari. Removing the Zellij function next freed 3.63 MB in Tonari and 1.20 MB in Bash. Measure registrations and function definitions separately when attributing the cost of installed completions. [Stepwise removal on macOS](benchmarks.md#loaded-completion-023)
+
+補完登録165件を解除しても、Tonariで解放されたのは26 kBだった。続いてZellijの関数を1個削除すると、Tonariでは3.63 MB、Bashでは1.20 MB減った。補完の常駐量を調べる際は、登録と関数本体を別々に外して測る。[macOSでの段階別実測](benchmarks.md#loaded-completion-023)
 
 The installed Zellij completion repeatedly assigns a one-word array to `COMPREPLY`. Darwin allocation stacks showed 1,728 assignment buffers and 1,340 item buffers at 256 B each in this script alone. One entry fits in the 64 B class. Size the first allocation from the actual syntax and share single-parameter words only when their name and quoting match. The denser branch representation slowed the arithmetic-loop control and was discarded. The 64 weak slots release the parsed data with the last word. Each use still looks up the current value. The sorted function-name index is useful on command-name Tab and stays stable after its first use. [Login PTY measurements and reproduction](benchmarks.md#loaded-completion-023)
 

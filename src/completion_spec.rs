@@ -18,7 +18,10 @@ macro_rules! actions {
         enum CompAction { $( $ordered ),+ }
         impl CompAction {
             const GENERATION_ORDER: &[Self] = &[$(Self::$ordered),+];
-            const DISPLAY_ORDER: &[(Self, &'static str)] = &[$((Self::$kind, $flag)),+];
+            const DISPLAY_ORDER: &[Self] = &[$(Self::$kind),+];
+            fn flag(self) -> &'static str {
+                match self { $(Self::$kind => $flag),+ }
+            }
             fn parse(name: &str) -> Option<Self> {
                 match name { $($name => Some(Self::$kind),)+ _ => None }
             }
@@ -626,10 +629,10 @@ impl Spec {
                 line.push_str(option.name());
             }
         }
-        for &(action, flag) in CompAction::DISPLAY_ORDER {
+        for &action in CompAction::DISPLAY_ORDER {
             if self.actions.contains(action) {
                 line.push(' ');
-                line.push_str(flag);
+                line.push_str(action.flag());
             }
         }
         for (flag, arg) in [

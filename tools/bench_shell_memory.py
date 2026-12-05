@@ -131,6 +131,12 @@ def cache_workloads(root):
                  'for ((i=0;i<8192;i++)); do a[$p$i]="v$i"; done')
         cases["keys-" + size] = (setup, 'declare -p a > /dev/null && answer=${#a[@]}/${a[${p}8191]}', "8192/v8191")
         cases["update-" + size] = (setup, 'for ((i=0;i<8192;i++)); do a[$p$i]="x$i"; done; answer=${a[${p}8191]}', "x8191")
+    setup = ('for ((i=0;i<2048;i++)); do printf -v "qa${i}_' + "x" * 1024
+             + '" %s v; done; export qa_visible=ok; turn=0')
+    queries = ('for ((turn=0;turn<80;turn++)); do compgen -e qa > matches || return 1; done; '
+               '{ IFS= read -r answer && ! IFS= read -r extra; } < matches')
+    cases["export-prefix"] = (setup, queries, "qa_visible")
+    cases["export-after-variables"] = (setup, 'compgen -v qa > /dev/null || return 1; ' + queries, "qa_visible")
     return cases
 
 

@@ -347,16 +347,17 @@ pub(super) fn eval_builtin(
                                     && let Some(crate::parser::Command::Group(inner)) =
                                         stage.compound.as_deref() =>
                             {
-                                inner.as_slice()
+                                inner.as_ref()
                             }
                             original => original,
                         };
                         (body.len() > 1 || session.command_string)
                             && body.last().is_some_and(|s| {
                                 !s.negated
-                                    && s.single_stage().is_some_and(|stage| {
-                                        stage.compound.is_none() && stage.redirects.is_empty()
-                                    })
+                                    && (matches!(s.command, crate::parser::Command::Simple(_))
+                                        || s.single_stage().is_some_and(|stage| {
+                                            stage.compound.is_none() && stage.redirects.is_empty()
+                                        }))
                             })
                     });
             crate::eval::call_with_bindings(
@@ -742,6 +743,9 @@ impl<'a> PlainOutput<'a> {
                 while let Some(i) = memchr::memchr2(b'%', b'\\', rest) {
                     rest = match &rest[i..] {
                         [b'%', b'%' | b's', tail @ ..] => tail,
+                        // An unknown printf escape preserves the backslash. The
+                        // following percent still starts a real conversion.
+                        [b'\\', b'%', ..] => &rest[i + 1..],
                         [b'\\', b'x' | b'u' | b'U', tail @ ..]
                             if tail.first().is_none_or(|b| !b.is_ascii_hexdigit()) =>
                         {
@@ -1150,7 +1154,7 @@ pub(super) fn compound_redirect_failure(session: &mut Session, status: u8, line:
     if session.tested_depth == 0 {
         if session.traps.active() {
             if let Some(location) = &mut session.current_command {
-                location.line = line;
+                location.set_line(line);
             }
             let trap = crate::traps::error(session, status);
             if !matches!(trap, Flow::Continue(_)) {

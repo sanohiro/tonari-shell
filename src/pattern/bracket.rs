@@ -116,105 +116,124 @@ fn packed(value: &[u8]) -> [u8; 4] {
 // Names in the portable character set identify one collating element even on
 // systems whose native fnmatch does not supply the corresponding locale table.
 pub(crate) fn portable_symbol(name: &[u8]) -> Option<u8> {
-    const SYMBOLS: &[(&[u8], u8)] = &[
-        (b"ACK", 6),
-        (b"BS", 8),
-        (b"CAN", 24),
-        (b"CR", 13),
-        (b"DC1", 17),
-        (b"DC2", 18),
-        (b"DC3", 19),
-        (b"DC4", 20),
-        (b"DEL", 127),
-        (b"DLE", 16),
-        (b"EM", 25),
-        (b"ENQ", 5),
-        (b"EOT", 4),
-        (b"ESC", 27),
-        (b"ETB", 23),
-        (b"ETX", 3),
-        (b"FF", 12),
-        (b"FS", 28),
-        (b"GS", 29),
-        (b"HT", 9),
-        (b"IS1", 31),
-        (b"IS2", 30),
-        (b"IS3", 29),
-        (b"IS4", 28),
-        (b"LF", 10),
-        (b"NAK", 21),
-        (b"NUL", 0),
-        (b"RS", 30),
-        (b"SI", 15),
-        (b"SO", 14),
-        (b"SOH", 1),
-        (b"STX", 2),
-        (b"SUB", 26),
-        (b"SYN", 22),
-        (b"US", 31),
-        (b"VT", 11),
-        (b"alert", 7),
-        (b"ampersand", b'&'),
-        (b"apostrophe", b'\''),
-        (b"asterisk", b'*'),
-        (b"backslash", b'\\'),
-        (b"backspace", 8),
-        (b"carriage-return", 13),
-        (b"circumflex", b'^'),
-        (b"circumflex-accent", b'^'),
-        (b"colon", b':'),
-        (b"comma", b','),
-        (b"commercial-at", b'@'),
-        (b"dash", b'-'),
-        (b"dollar-sign", b'$'),
-        (b"eight", b'8'),
-        (b"equals-sign", b'='),
-        (b"exclamation-mark", b'!'),
-        (b"five", b'5'),
-        (b"form-feed", 12),
-        (b"four", b'4'),
-        (b"full-stop", b'.'),
-        (b"grave-accent", b'`'),
-        (b"greater-than-sign", b'>'),
-        (b"hyphen", b'-'),
-        (b"hyphen-minus", b'-'),
-        (b"left-brace", b'{'),
-        (b"left-curly-bracket", b'{'),
-        (b"left-parenthesis", b'('),
-        (b"left-square-bracket", b'['),
-        (b"less-than-sign", b'<'),
-        (b"low-line", b'_'),
-        (b"minus", b'-'),
-        (b"newline", 10),
-        (b"nine", b'9'),
-        (b"number-sign", b'#'),
-        (b"one", b'1'),
-        (b"percent-sign", b'%'),
-        (b"period", b'.'),
-        (b"plus-sign", b'+'),
-        (b"question-mark", b'?'),
-        (b"quotation-mark", b'"'),
-        (b"reverse-solidus", b'\\'),
-        (b"right-brace", b'}'),
-        (b"right-curly-bracket", b'}'),
-        (b"right-parenthesis", b')'),
-        (b"right-square-bracket", b']'),
-        (b"semicolon", b';'),
-        (b"seven", b'7'),
-        (b"six", b'6'),
-        (b"slash", b'/'),
-        (b"solidus", b'/'),
-        (b"space", b' '),
-        (b"tab", 9),
-        (b"three", b'3'),
-        (b"tilde", b'~'),
-        (b"two", b'2'),
-        (b"underline", b'_'),
-        (b"underscore", b'_'),
-        (b"vertical-line", b'|'),
-        (b"vertical-tab", 11),
-        (b"zero", b'0'),
-    ];
+    macro_rules! packed_symbols {
+        ($(($name:literal, $val:expr)),+ $(,)?) => {
+            const NAMES: &[u8] = concat!($($name),+).as_bytes();
+            const COUNT: usize = 0 $(+ { let _ = $name; 1 })+;
+            const META: [(u16, u8, u8); COUNT] = {
+                let lens: [u8; COUNT] = [$($name.len() as u8),+];
+                let vals: [u8; COUNT] = [$($val),+];
+                let mut meta = [(0u16, 0u8, 0u8); COUNT];
+                let mut off = 0u16;
+                let mut i = 0;
+                while i < COUNT {
+                    meta[i] = (off, lens[i], vals[i]);
+                    off += lens[i] as u16;
+                    i += 1;
+                }
+                meta
+            };
+        };
+    }
+    packed_symbols!(
+        ("ACK", 6),
+        ("BS", 8),
+        ("CAN", 24),
+        ("CR", 13),
+        ("DC1", 17),
+        ("DC2", 18),
+        ("DC3", 19),
+        ("DC4", 20),
+        ("DEL", 127),
+        ("DLE", 16),
+        ("EM", 25),
+        ("ENQ", 5),
+        ("EOT", 4),
+        ("ESC", 27),
+        ("ETB", 23),
+        ("ETX", 3),
+        ("FF", 12),
+        ("FS", 28),
+        ("GS", 29),
+        ("HT", 9),
+        ("IS1", 31),
+        ("IS2", 30),
+        ("IS3", 29),
+        ("IS4", 28),
+        ("LF", 10),
+        ("NAK", 21),
+        ("NUL", 0),
+        ("RS", 30),
+        ("SI", 15),
+        ("SO", 14),
+        ("SOH", 1),
+        ("STX", 2),
+        ("SUB", 26),
+        ("SYN", 22),
+        ("US", 31),
+        ("VT", 11),
+        ("alert", 7),
+        ("ampersand", b'&'),
+        ("apostrophe", b'\''),
+        ("asterisk", b'*'),
+        ("backslash", b'\\'),
+        ("backspace", 8),
+        ("carriage-return", 13),
+        ("circumflex", b'^'),
+        ("circumflex-accent", b'^'),
+        ("colon", b':'),
+        ("comma", b','),
+        ("commercial-at", b'@'),
+        ("dash", b'-'),
+        ("dollar-sign", b'$'),
+        ("eight", b'8'),
+        ("equals-sign", b'='),
+        ("exclamation-mark", b'!'),
+        ("five", b'5'),
+        ("form-feed", 12),
+        ("four", b'4'),
+        ("full-stop", b'.'),
+        ("grave-accent", b'`'),
+        ("greater-than-sign", b'>'),
+        ("hyphen", b'-'),
+        ("hyphen-minus", b'-'),
+        ("left-brace", b'{'),
+        ("left-curly-bracket", b'{'),
+        ("left-parenthesis", b'('),
+        ("left-square-bracket", b'['),
+        ("less-than-sign", b'<'),
+        ("low-line", b'_'),
+        ("minus", b'-'),
+        ("newline", 10),
+        ("nine", b'9'),
+        ("number-sign", b'#'),
+        ("one", b'1'),
+        ("percent-sign", b'%'),
+        ("period", b'.'),
+        ("plus-sign", b'+'),
+        ("question-mark", b'?'),
+        ("quotation-mark", b'"'),
+        ("reverse-solidus", b'\\'),
+        ("right-brace", b'}'),
+        ("right-curly-bracket", b'}'),
+        ("right-parenthesis", b')'),
+        ("right-square-bracket", b']'),
+        ("semicolon", b';'),
+        ("seven", b'7'),
+        ("six", b'6'),
+        ("slash", b'/'),
+        ("solidus", b'/'),
+        ("space", b' '),
+        ("tab", 9),
+        ("three", b'3'),
+        ("tilde", b'~'),
+        ("two", b'2'),
+        ("underline", b'_'),
+        ("underscore", b'_'),
+        ("vertical-line", b'|'),
+        ("vertical-tab", 11),
+        ("zero", b'0'),
+    );
     // Build a small open-addressed index at compile time. Verify the full name
     // after probing because several names can have the same initial slot.
     const fn slot(key: &[u8]) -> u8 {
@@ -225,11 +244,14 @@ pub(crate) fn portable_symbol(name: &[u8]) -> Option<u8> {
             .wrapping_add(key.len() as u8)
     }
     const INDEX: [u8; 256] = {
-        assert!(SYMBOLS.len() < u8::MAX as usize);
+        assert!(COUNT < u8::MAX as usize);
         let mut index = [u8::MAX; 256];
         let mut i = 0;
-        while i < SYMBOLS.len() {
-            let mut at = slot(SYMBOLS[i].0);
+        while i < COUNT {
+            let (off, len, _) = META[i];
+            let (_, rest) = NAMES.split_at(off as usize);
+            let (known, _) = rest.split_at(len as usize);
+            let mut at = slot(known);
             while index[at as usize] != u8::MAX {
                 at = at.wrapping_add(1);
             }
@@ -243,7 +265,8 @@ pub(crate) fn portable_symbol(name: &[u8]) -> Option<u8> {
     }
     let mut at = slot(name);
     loop {
-        let &(known, value) = SYMBOLS.get(INDEX[at as usize] as usize)?;
+        let &(off, len, value) = META.get(INDEX[at as usize] as usize)?;
+        let known = &NAMES[off as usize..off as usize + len as usize];
         if name == known {
             return Some(value);
         }

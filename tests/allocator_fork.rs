@@ -115,3 +115,33 @@ fn small_blocks_remain_aligned_and_zeroed_across_classes_and_thread_exit() {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn scoped_buffers_survive_slot_exhaustion_and_move_to_another_thread() {
+    let mut blocks = Vec::new();
+    {
+        let _outer = allocator::TransientPages::enter(true);
+        let _inner = allocator::TransientPages::buffer(96 * 1024);
+        for tag in 0..72u8 {
+            blocks.push(vec![tag; 96 * 1024]);
+        }
+    }
+    std::thread::spawn(move || {
+        for (tag, mut block) in blocks.into_iter().enumerate() {
+            let old_len = block.len();
+            let new_len = match tag % 3 {
+                0 => 128 * 1024,
+                1 => allocator::MAPPED_MIN + 1,
+                _ => 2048,
+            };
+            block.resize(new_len, 0xac);
+            block.shrink_to_fit();
+            let kept = new_len.min(old_len);
+            assert!(block[..kept].iter().all(|&b| b == tag as u8));
+            assert!(block[kept..].iter().all(|&b| b == 0xac));
+        }
+    })
+    .join()
+    .unwrap();
+}

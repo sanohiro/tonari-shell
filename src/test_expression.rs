@@ -4,19 +4,47 @@ use std::ffi::CString;
 #[derive(Clone, Debug)]
 pub enum Expr {
     Word(Word),
-    Unary(&'static str, Word),
-    Binary(Word, &'static str, Word),
-    StaticGlob(Word, &'static str, std::rc::Rc<StaticGlob>),
-    StaticRegex(Word, String, Option<String>),
+    Unary(Box<(&'static str, Word)>),
+    Binary(Box<(Word, &'static str, Word)>),
+    StaticGlob(std::rc::Rc<StaticGlob>),
+    StaticRegex(Box<(Word, String, Option<String>)>),
     Not(Box<Expr>),
-    And(Vec<Expr>),
-    Or(Vec<Expr>),
+    And(Box<[Expr]>),
+    Or(Box<[Expr]>),
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+const _: () = assert!(std::mem::size_of::<Expr>() == 24);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GlobOp {
+    Eq,
+    EqEq,
+    Ne,
+}
+
+impl GlobOp {
+    fn from_str(op: &'static str) -> Self {
+        match op {
+            "=" => Self::Eq,
+            "!=" => Self::Ne,
+            _ => Self::EqEq,
+        }
+    }
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Eq => "=",
+            Self::EqEq => "==",
+            Self::Ne => "!=",
+        }
+    }
 }
 
 #[derive(Debug)]
 pub struct StaticGlob {
-    word: Word,
-    text: std::cell::OnceCell<String>,
+    pub(crate) left: Word,
+    op: GlobOp,
+    pattern: Box<str>,
     compiled: pattern::extended::StaticMatcher,
 }
 
@@ -27,6 +55,10 @@ impl StaticGlob {
 }
 
 impl Expr {
+    pub(crate) fn unary(operator: &'static str, word: Word) -> Self {
+        Self::Unary(Box::new((operator, word)))
+    }
+
     pub(crate) fn binary(left: Word, operator: &'static str, right: Word) -> Self {
         use crate::word::Part;
         let fixed = match &right {
@@ -37,23 +69,21 @@ impl Expr {
             Word::Declaration(_) => false,
         };
         if matches!(operator, "=" | "==" | "!=") && fixed && right.as_literal().is_none() {
-            return Self::StaticGlob(
+            let pattern = right.extended_pattern(&|_| None, &[]);
+            return Self::StaticGlob(std::rc::Rc::new(StaticGlob {
                 left,
-                operator,
-                std::rc::Rc::new(StaticGlob {
-                    word: right,
-                    text: Default::default(),
-                    compiled: Default::default(),
-                }),
-            );
+                op: GlobOp::from_str(operator),
+                pattern: pattern.into(),
+                compiled: Default::default(),
+            }));
         }
         if operator == "=~" && fixed {
             let quoted = right.clone().regex(&|_| None, &[]);
             let plain = right.scalar(&|_| None, &[]);
             let plain = (plain != quoted).then_some(plain);
-            return Self::StaticRegex(left, quoted, plain);
+            return Self::StaticRegex(Box::new((left, quoted, plain)));
         }
-        Self::Binary(left, operator, right)
+        Self::Binary(Box::new((left, operator, right)))
     }
 }
 
@@ -106,17 +136,27 @@ fn condition(expr: &Expr, session: &mut Session, status: &mut u8) -> Result<bool
     }
     if !session.xtrace {
         match expr {
-            Word(w) | Unary("-n" | "-z", w) if let Some(v) = w.stored_parameter(session) => {
-                return Ok(v.is_empty() == matches!(expr, Unary("-z", _)));
+            Word(w) => {
+                if let Some(v) = w.stored_parameter(session) {
+                    return Ok(!v.is_empty());
+                }
             }
-            Binary(w, op @ ("<" | ">" | "=" | "==" | "!="), right)
-                if (!session.shopt.nocasematch || matches!(*op, "<" | ">"))
-                    && let Some(v) = w.stored_parameter(session) =>
+            Unary(pair) if matches!(pair.0, "-n" | "-z") => {
+                if let Some(v) = pair.1.stored_parameter(session) {
+                    return Ok(v.is_empty() == (pair.0 == "-z"));
+                }
+            }
+            Binary(triple)
+                if matches!(triple.1, "<" | ">" | "=" | "==" | "!=")
+                    && (!session.shopt.nocasematch || matches!(triple.1, "<" | ">"))
+                    && let Some(v) = triple.0.stored_parameter(session) =>
             {
+                let op = triple.1;
+                let right = &triple.2;
                 if let Some(right) = right.as_literal() {
-                    if matches!(*op, "<" | ">") {
+                    if matches!(op, "<" | ">") {
                         let order = pattern::text_order(v, right, session);
-                        return Ok(if *op == "<" {
+                        return Ok(if op == "<" {
                             order.is_lt()
                         } else {
                             order.is_gt()
@@ -124,10 +164,10 @@ fn condition(expr: &Expr, session: &mut Session, status: &mut u8) -> Result<bool
                     }
                     return builtins::binary(v, op, right).map_err(error);
                 }
-                if matches!(*op, "=" | "==" | "!=")
+                if matches!(op, "=" | "==" | "!=")
                     && let Some(right) = right.stored_quoted_parameter(session)
                 {
-                    return Ok((v == right) != (*op == "!="));
+                    return Ok((v == right) != (op == "!="));
                 }
             }
             _ => {}
@@ -164,8 +204,8 @@ fn condition(expr: &Expr, session: &mut Session, status: &mut u8) -> Result<bool
             trace(session, *status, &["-n", &value]);
             Ok(!value.is_empty())
         }
-        Unary(op, word) => {
-            let op = *op;
+        Unary(pair) => {
+            let (op, word) = (pair.0, &pair.1);
             let value = operand(session, word, status)?;
             trace(session, *status, &[op, &value]);
             if op == "-v" {
@@ -186,21 +226,21 @@ fn condition(expr: &Expr, session: &mut Session, status: &mut u8) -> Result<bool
             }
             builtins::unary(op, &value, session).map_err(|e| e.report("[[", session))
         }
-        StaticGlob(left, op, glob) => {
-            let source = glob
-                .text
-                .get_or_init(|| glob.word.clone().extended_pattern(&|_| None, &[]));
+        StaticGlob(glob) => {
+            let source = glob.pattern.as_ref();
+            let negated = glob.op == GlobOp::Ne;
             if !session.xtrace
-                && let Some(value) = left.stored_parameter(session)
+                && let Some(value) = glob.left.stored_parameter(session)
             {
-                return Ok(glob.matches(value, source, session) != (*op == "!="));
+                return Ok(glob.matches(value, source, session) != negated);
             }
-            let left = operand(session, left, status)?;
-            trace(session, *status, &[&left, op, source]);
+            let left = operand(session, &glob.left, status)?;
+            trace(session, *status, &[&left, glob.op.as_str(), source]);
             let matched = glob.matches(&left, source, session);
-            Ok(matched != (*op == "!="))
+            Ok(matched != negated)
         }
-        StaticRegex(left, quoted, plain) => {
+        StaticRegex(triple) => {
+            let (left, quoted, plain) = (&triple.0, &triple.1, &triple.2);
             let pattern = if session.shopt.compat <= 31 {
                 plain.as_ref().unwrap_or(quoted)
             } else {
@@ -215,8 +255,8 @@ fn condition(expr: &Expr, session: &mut Session, status: &mut u8) -> Result<bool
             let left = operand(session, left, status)?;
             regex_match(session, *status, &left, pattern.as_str().into())
         }
-        Binary(left, op, right) => {
-            let op = *op;
+        Binary(triple) => {
+            let (left, op, right) = (&triple.0, triple.1, &triple.2);
             let left = operand(session, left, status)?;
             match op {
                 "=" | "==" | "!=" => {

@@ -128,14 +128,23 @@ pub(crate) fn candidates(
             continue;
         };
         for statement in statements {
-            let parser::Command::Pipeline(pipeline) = statement.command else {
-                continue;
+            let mut single_words = None;
+            let stages: &[parser::SimpleCommand<parser::Word>] = match &statement.command {
+                parser::Command::Pipeline(pipeline) => pipeline,
+                parser::Command::Simple(words) => {
+                    single_words = Some(words.as_ref());
+                    &[]
+                }
+                _ => continue,
             };
-            for stage in pipeline {
-                let Some(program) = stage.words.first().and_then(|w| w.as_literal()) else {
+            let word_lists = single_words
+                .into_iter()
+                .chain(stages.iter().map(|s| s.words.as_slice()));
+            for words in word_lists {
+                let Some(program) = words.first().and_then(|w| w.as_literal()) else {
                     continue;
                 };
-                for pair in stage.words.windows(2) {
+                for pair in words.windows(2) {
                     let Some(arg) = pair[1].as_literal() else {
                         continue;
                     };

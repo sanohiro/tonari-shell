@@ -82,6 +82,8 @@ def main():
     p.add_argument("--runs", type=int, default=21)
     p.add_argument("--repeats", type=int, default=1, help="repeat attach in the same login before changing prefix")
     p.add_argument("--heap", action="store_true", help="sample live Darwin allocations at each stop")
+    p.add_argument("--reload-zellij-on-first-tab", action="store_true",
+                   help="replace only the loaded Zellij callback with a one-use source wrapper")
     args = p.parse_args()
     if min(args.runs, args.repeats) < 1 or (args.heap and sys.platform != "darwin"):
         p.error("runs and repeats must be positive and --heap requires Darwin")
@@ -97,11 +99,16 @@ def main():
             identities[path] = "bash"
         else:
             p.error(f"unrecognized executable {path}: {version!r}")
+    callback = ""
+    if args.reload_zellij_on_first_tab:
+        installed = shlex.quote(str((args.compat_dir / "zellij").resolve()))
+        callback = f'_zellij() {{ unset -f _zellij; . {installed} && _zellij "$@"; }}'
     profile = f"""PS1='loaded$ '; HISTSIZE=0; HISTFILE=/dev/null; set +o history
 BASH_COMPLETION_COMPAT_DIR={shlex.quote(str(args.compat_dir.resolve()))}
 BASH_COMPLETION_USER_FILE=/dev/null
 . {shlex.quote(str(args.bash_completion.resolve()))} || exit 81
 shopt -q login_shell && declare -F _zellij >/dev/null && complete -p zellij >/dev/null || exit 82
+{callback}
 PATH="$HOME/bin:$PATH"
 case $BASH_VERSION in *-tonari) id=tonari;; *) id=bash;; esac
 printf 'login=%s/%s\\n' "$id" "$0"

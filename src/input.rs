@@ -143,7 +143,10 @@ pub fn file_script(
         let len = meta.len() as usize;
         // The text stays borrowed while the sourced file runs. A buffer sized
         // for the file avoids retaining a fixed stack array in every caller.
-        let mut bytes = Vec::with_capacity(len + 1);
+        let mut bytes = {
+            let _pages = crate::TransientPages::buffer(len + 1);
+            Vec::with_capacity(len + 1)
+        };
         if let Ok(n) = read_spare(&file, &mut bytes, len + 1)
             && n == len
             && n != 0
@@ -241,7 +244,10 @@ pub fn file_script(
     let capacity = file_len.unwrap_or(8192).clamp(8192, 128 * 1024) as usize;
     match PrivateFile::new(file) {
         Ok(file) => {
-            let mut reader = BufReader::with_capacity(capacity, file);
+            let mut reader = {
+                let _pages = crate::TransientPages::buffer(capacity);
+                BufReader::with_capacity(capacity, file)
+            };
             if file_len.is_none()
                 && let Err(e) = wait_for_stream(session, reader.get_ref().as_raw_fd())
             {

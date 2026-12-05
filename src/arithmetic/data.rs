@@ -216,37 +216,27 @@ fn resolved_word(mut word: Word, vars: &mut dyn Variables, depth: u16) -> Evalua
                 true,
             ),
             Part::Parameter { name, quoted } => (data_parameter(vars, name, depth + 1)?, *quoted),
-            Part::Alternative {
-                name,
-                op: op @ (Alternative::Default | Alternative::Alternate),
-                check_empty,
-                word,
-                quoted,
-                supplied: _,
-            } => {
-                let v = value(name, vars, depth + 1)?.filter(|s| !*check_empty || !s.is_empty());
-                let chosen = if (*op == Alternative::Default) == v.is_none() {
-                    data_text(std::mem::take(word), vars, depth + 1)?
-                } else if *op == Alternative::Default {
+            Part::Alternative(alt)
+                if matches!(alt.op, Alternative::Default | Alternative::Alternate) =>
+            {
+                let v = value(&alt.name, vars, depth + 1)?
+                    .filter(|s| !alt.check_empty || !s.is_empty());
+                let chosen = if (alt.op == Alternative::Default) == v.is_none() {
+                    data_text(std::mem::take(&mut alt.word), vars, depth + 1)?
+                } else if alt.op == Alternative::Default {
                     v.unwrap_or_default()
                 } else {
                     String::new()
                 };
-                (chosen, *quoted)
+                (chosen, alt.quoted)
             }
             Part::Arithmetic { expression, quoted } => (
                 data_index_at(expression, vars, depth + 1)?.to_string(),
                 *quoted,
             ),
-            Part::Trim {
-                name,
-                pattern: operand,
-                prefix,
-                longest,
-                quoted,
-            } => {
-                let text = data_parameter(vars, name, depth + 1)?;
-                let pattern = pattern(std::mem::take(operand), vars, depth + 1)?;
+            Part::Trim(t) => {
+                let text = data_parameter(vars, &t.name, depth + 1)?;
+                let pattern = pattern(std::mem::take(&mut t.pattern), vars, depth + 1)?;
                 let _locale = crate::pattern::parameter_locale(vars.session(), &pattern);
                 let compiled = crate::pattern::ParameterPattern::new(
                     &pattern,
@@ -254,17 +244,14 @@ fn resolved_word(mut word: Word, vars: &mut dyn Variables, depth: u16) -> Evalua
                     None,
                 );
                 (
-                    crate::pattern::trim(text, &compiled, *prefix, *longest),
-                    *quoted,
+                    crate::pattern::trim(text, &compiled, t.prefix, t.longest),
+                    t.quoted,
                 )
             }
-            Part::Modify {
-                name,
-                operation,
-                quoted,
-            } => {
-                let text = data_parameter(vars, name, depth + 1)?;
-                let transformed = match operation.as_mut() {
+            Part::Modify(m) => {
+                let text = data_parameter(vars, &m.name, depth + 1)?;
+                let quoted = &m.quoted;
+                let transformed = match &mut m.operation {
                     Modification::Case {
                         direction,
                         all,

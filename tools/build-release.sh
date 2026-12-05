@@ -168,7 +168,7 @@ if [ "$use_pgo" = yes ] && [ "$training" = no ]; then
 fi
 case "$host" in
     aarch64-apple-darwin)
-        tuning='-C link-arg=-Wl,-dead_strip_dylibs -C target-cpu=apple-m1 -C llvm-args=--enable-machine-outliner=always -C llvm-args=--outliner-benefit-threshold=384'
+        tuning='-C link-arg=-Wl,-dead_strip_dylibs -C target-cpu=apple-m1 -C llvm-args=--enable-machine-outliner=conservative-pgo -C llvm-args=--outliner-benefit-threshold=64'
         ;;
     aarch64-*-linux-gnu|aarch64-*-linux-musl)
         tuning='-C target-cpu=generic'

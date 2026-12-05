@@ -51,6 +51,64 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_array_assignment_traces_its_own_source_in_traps(self):
+        source = """PS4='+ '; trap 'a=(d e)' EXIT; set -x; echo before"""
+        for shell in (BASH, TONARI):
+            result = self.command(shell, source)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, b"before\n", b"+ echo before\n+ a=(d e)\n"))
+
+    def test_background_array_assignment_keeps_simple_command_semantics(self):
+        for shell in self.shells_for(5):
+            source = """n=0
+trap '[[ $BASH_COMMAND == a=* ]] && n=$((n+1))' DEBUG
+a=(one) & wait "$!"
+printf '%s\\n' "$n"
+set -u
+a=("$missing") & wait "$!"
+echo "$?" """
+            result = self.command(shell, source)
+            self.assertEqual((result.stdout, result.returncode), (b"1\n127\n", 0), result.stderr)
+
+    def test_interrupt_keeps_captured_array_value(self):
+        for shell in self.shells_for(5):
+            for operator, expected in ((b"=", b"<130:captured>"), (b"+=", b"<130:old captured>")):
+                with self.subTest(shell=shell, operator=operator):
+                    fd = self.terminal_session(shell=shell)
+                    os.write(fd, b"a=(old); a" + operator +
+                             b"""("$(printf captured; /bin/sh -c 'printf mark%s ready >&2; exec /bin/sleep 10')")\n""")
+                    self.read_until(fd, b"markready")
+                    os.write(fd, b"\x03")
+                    self.read_until(fd, PROMPT)
+                    os.write(fd, b"""printf '<%s:%s>\\n' "$?" "${a[*]}"\n""")
+                    self.assertIn(expected, self.read_until(fd, PROMPT))
+
+    def test_stored_array_words_and_case_terminators(self):
+        source = r'''
+k=6
+fill() { target=(first "$1" [$k]="$1" paired end); }
+fill 'a b'
+printf 'indexed'; printf '<%s>' "${!target[@]}" "${target[@]}"; echo
+unset target
+declare -A target
+fill 'a b'
+printf 'pairs<%s><%s><%s>/<%s>\n' "${target[first]}" "${target['[6]=a b']}" "${target[end]+present}" "${#target[@]}"
+endings() {
+    case $1 in start) v="$2";& never) a[2]=$v;;& start) v=$(printf yes; exit 7);; esac
+    printf '<%s>/<%s>/<%s>\n' "$?" "${a[2]}" "$v"
+}
+endings start 'x y'; endings start ''
+single() { one=("$@"); printf '<%s>' "${#one[@]}" "${one[@]}"; echo; }
+single; single '' 'a b'
+'''
+        self.compare(source, 0, b"""indexed<0><1><6><7><8><first><a b><a b><paired><end>
+pairs<a b><paired><present>/<3>
+<7>/<x y>/<yes>
+<7>/<>/<yes>
+<0>
+<2><><a b>
+""", minimum=(5, 1))
+
     def test_stored_parameter_words_keep_quoting_and_read_current_values(self):
         source = r'''
 f() {
@@ -2810,6 +2868,24 @@ unset QQQ_ARRAY; export -n QQQ_SCALAR; compgen -e QQQ_
 compgen -e BASH_FUNC_QQQ; :"""
         self.compare(source, 0, b"QQQ_ARRAY\nQQQ_OUTER\nQQQ_SCALAR\nQQQ_ZERO\nQQQ_OUTER\nQQQ_ZERO\n", minimum=5)
 
+    def test_export_completion_cache_follows_changes_to_existing_bindings(self):
+        source = r'''for ((i=0;i<64;i++)); do printf -v "qa_$i" %s "$i"; done
+qa_src=src; qa_copy=old; qa_literal=old
+compgen -e qa_ || :
+set -a
+qa_copy=$qa_src
+compgen -e qa_
+qa_literal=changed
+compgen -e qa_
+set +a
+export -n qa_copy
+compgen -e qa_
+unset qa_literal
+compgen -e qa_ || :
+compgen -v qa_ | wc -l | tr -d ' '
+'''
+        self.compare(source, 0, b"qa_copy\nqa_copy\nqa_literal\nqa_literal\n66\n", minimum=4)
+
     def test_imported_dynamic_names_complete_as_exports_on_first_command(self):
         self.env.update(FUNCNAME="inherited", PIPESTATUS="1")
         for name in ("FUNCNAME", "PIPESTATUS"):
@@ -3349,7 +3425,9 @@ set -- '' bb; case ' bb' in "$@") echo matched;; esac'''
                     self.assertIn(b"bad array subscript", ref.stderr)
 
     def shells_for(self, minimum=0):
-        if minimum and bash_version()[0] < minimum:
+        if isinstance(minimum, int):
+            minimum = (minimum, 0)
+        if minimum != (0, 0) and bash_version() < minimum:
             return (TONARI,)
         return (BASH, TONARI)
 
@@ -4990,6 +5068,32 @@ n=9
 sh -c 'printf "%s" "$n"'
 """, 0, b"one02 29 31 start8 end 9", minimum=4)
 
+    def test_case_looks_up_folding_locale_only_when_matching_a_literal(self):
+        script = r'''unset LC_ALL
+shopt -s nocasematch
+names=(C C)
+declare -n LC_CTYPE='names[RANDOM%2]'
+RANDOM=1; first=$RANDOM
+subject=$first
+RANDOM=1
+case $subject in esac
+case $subject in *) : ;; esac
+case $subject in $RANDOM) echo match ;; *) echo miss ;; esac'''
+        self.compare(script, 0, b"match\n", minimum=5)
+
+    def test_case_retest_observes_pattern_and_nocasematch_changes(self):
+        script = r'''match() {
+    case $1 in
+        (hello) printf first; pattern=HELLO; shopt -s nocasematch ;;&
+        (other|$pattern) printf second ;&
+        (never) printf third; shopt -u nocasematch ;;&
+        (HELLO) printf wrong ;;
+        (hello) printf fourth ;;
+    esac
+}
+match hello'''
+        self.compare(script, 0, b"firstsecondthirdfourth", minimum=5)
+
     def test_nocasematch_across_shell_contexts(self):
         self.env["LC_ALL"] = "en_US.UTF-8"
         script = r"""shopt -s extglob
@@ -5106,6 +5210,35 @@ cat メモ- 3- six
             "shopt -s expand_aliases\nif true; then\n  if true; then alias greet='echo ok'; fi\nfi\n"
             'greet\nf(){\n echo "$LINENO"\n}\nf\n')
         self.compare(":", 0, b"ok\n7\n")
+
+    def test_repeated_substitution_keeps_its_invocation_and_source_line(self):
+        body = ('f() {\n#' + 'x' * 4500 + '\n'
+                + '  printf "<%s>\\n" "$(emit "$LINENO" "$v")"\n' * 3 + '}\n')
+        (self.cwd / "repeated").write_text(body)
+        self.compare("""shopt -s expand_aliases
+emit() { printf '%s:%s' "$1" "$2"; }
+. ./repeated
+v='二 語'; f
+alias emit='printf changed-%s-%s'
+v=''; f
+unalias emit
+v='*'; f""", 0, ("<3:二 語>\n<4:二 語>\n<5:二 語>\n"
+                         "<changed-3->\n<changed-4->\n<changed-5->\n"
+                         "<3:*>\n<4:*>\n<5:*>\n").encode(), minimum=5)
+
+    def test_repeated_builtin_substitution_keeps_physical_lines(self):
+        source = ("f() {\n#" + "x" * 4500 + "\n"
+                  + '  echo "$(echo "$LINENO")"\n' * 4 + "}\nf\nf\n")
+        (self.cwd / "lines").write_text(source)
+        self.compare(". ./lines", 0, b"3\n4\n5\n6\n" * 2)
+
+    def test_shared_substitutions_read_current_directory_matches(self):
+        source = ("f() {\n#" + "x" * 4500 + "\n"
+                  + '  echo "$(printf %s, $pattern)"\n' * 4 + "}\n")
+        (self.cwd / "globs").write_text(source)
+        self.compare('. ./globs; cd "$(mktemp -d ./glob-run.XXXXXX)" || exit 1; '
+                     "pattern='*.item'; >a.item; f; "
+                     "rm a.item; >b.item; >c.item; f", 0, b"a.item,\n" * 4 + b"b.item,c.item,\n" * 4)
 
     def test_large_startup_function_preserves_alias_and_heredoc_boundaries(self):
         profile = self.cwd / "startup"
@@ -8167,6 +8300,12 @@ echo -ne 'a\\0b' | wc -c | tr -d ' '
 printf '%s%%' one >f; printf '<%s>' two >>f; cat f
 printf '%n' n >f; echo ":$n"; echo end
 """, 0, b"a\nb\n0 0\n2000\nunset\n3\none%<two>:0\nend\n")
+
+    def test_redirected_printf_after_literal_backslash(self):
+        self.compare(r"""printf 'ab\%n' n >f; cat f; echo ":$n"
+exec 3>f; n=9; printf 'ab\%n' n >&3; exec 3>&-; cat f; echo ":$n"
+printf 'ab\%%n' >f; cat f; echo ":$n"
+""", 0, b"ab\\:3\nab\\:3\nab\\%n:3\n")
 
     def test_onecmd_string_and_script_boundaries(self):
         source = "set -t; printf one\nprintf two\n"

@@ -20,13 +20,14 @@ impl Reader {
         if !matches!(self.peek(), Some(Token::Or)) {
             return Ok(first);
         }
-        let mut terms = vec![first];
+        let mut terms = Vec::with_capacity(2);
+        terms.push(first);
         while matches!(self.peek(), Some(Token::Or)) {
             self.tokens.pop_front();
             self.newlines();
             terms.push(self.test_and()?);
         }
-        Ok(Expr::Or(terms))
+        Ok(Expr::Or(terms.into_boxed_slice()))
     }
 
     fn test_and(&mut self) -> Result<Expr, Error> {
@@ -35,14 +36,15 @@ impl Reader {
         if !matches!(self.peek(), Some(Token::And)) {
             return Ok(first);
         }
-        let mut terms = vec![first];
+        let mut terms = Vec::with_capacity(2);
+        terms.push(first);
         while matches!(self.peek(), Some(Token::And)) {
             self.tokens.pop_front();
             self.newlines();
             terms.push(self.test_atom()?);
             self.newlines();
         }
-        Ok(Expr::And(terms))
+        Ok(Expr::And(terms.into_boxed_slice()))
     }
 
     fn test_word(&mut self) -> Result<Word, Error> {
@@ -77,7 +79,7 @@ impl Reader {
         }
         if let Some(op) = unary_test_operator(self.keyword()) {
             self.tokens.pop_front();
-            return Ok(Expr::Unary(op, self.test_word()?));
+            return Ok(Expr::unary(op, self.test_word()?));
         }
         let left = self.test_word()?;
         let op = match self.peek() {

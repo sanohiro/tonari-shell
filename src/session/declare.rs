@@ -357,7 +357,7 @@ fn print_variables(
         && name != "-"
         && visible_local(name)
         && !matches!(name.as_str(), "BASHOPTS" | "SHELLOPTS")
-        && let Some(var) = session.variables.get(name)
+        && let Some(var) = session.variables.get(name.as_str())
         && var.declared
         && !var.dynamic
         && var.elements.is_none()
@@ -410,7 +410,7 @@ fn print_variables(
                 .into_iter()
                 .filter(|name| !session.variables.contains_key(*name))
                 .chain(session.variables.iter().filter_map(|(key, var)| {
-                    (var.declared && var.readonly).then_some(key.as_str())
+                    (var.declared && var.readonly).then_some(key.as_ref())
                 }))
                 .collect();
         names.sort_unstable();
@@ -527,9 +527,7 @@ fn assign_value(
         0
     };
     let old = if let Some(key) = &assoc_key {
-        var.associative()
-            .and_then(|map| map.get(key))
-            .map(String::as_str)
+        var.associative().and_then(|map| map.get(key))
     } else {
         var.elements
             .as_ref()
@@ -745,10 +743,10 @@ impl Session {
                 && name.as_bytes()[0].is_ascii_lowercase()
                 && !self.variables.contains_key(name)
                 && {
-                    let inherited = self.inherited_variable_names();
-                    inherited.last().is_none_or(|last| last.as_str() < name)
+                    let inherited = self.variables.inherited_variable_names();
+                    inherited.last().is_none_or(|last| last.as_ref() < name)
                         || inherited
-                            .binary_search_by(|key| key.as_str().cmp(name))
+                            .binary_search_by(|key| key.as_ref().cmp(name))
                             .is_err()
                 };
             if fresh_unbound
