@@ -363,6 +363,17 @@ struct VariablePrefix {
     exports_only: bool,
 }
 
+impl VariablePrefix {
+    fn invalidate_on_export(cache: &mut Option<Self>, name: &str) {
+        if cache
+            .as_ref()
+            .is_some_and(|old| old.exports_only && name.starts_with(&old.text))
+        {
+            *cache = None;
+        }
+    }
+}
+
 // Every name is either at most min_len bytes long or differs at a recorded
 // byte. At min_len an exact hash lookup can still match. Longer queries
 // have no matches. The proof stays valid until a key changes.
@@ -410,7 +421,7 @@ impl Variables {
         let var = self.entries.get_mut(name)?;
         if allexport && !var.exported {
             self.environment_names.take();
-            self.prefix_names.get_mut().take();
+            VariablePrefix::invalidate_on_export(self.prefix_names.get_mut(), name);
         }
         Some(var)
     }
@@ -2168,20 +2179,21 @@ impl Session {
         if !is_identifier(src) || !Self::plain_prefix_operand(src) {
             return false;
         }
-        let [Some(dst), Some(src)] = self.variables.entries.get_disjoint_mut([dst, src]) else {
+        let [Some(destination), Some(src)] = self.variables.entries.get_disjoint_mut([dst, src])
+        else {
             return false;
         };
-        if src.dynamic || src.nameref || src.elements.is_some() || dst.nameref {
+        if src.dynamic || src.nameref || src.elements.is_some() || destination.nameref {
             return false;
         }
         let Some(value) = src.value.as_deref() else {
             return false;
         };
-        if self.allexport && !dst.exported {
+        if self.allexport && !destination.exported {
             self.variables.environment_names.take();
-            self.variables.prefix_names.get_mut().take();
+            VariablePrefix::invalidate_on_export(self.variables.prefix_names.get_mut(), dst);
         }
-        dst.assign_existing(Cow::Borrowed(value), false, self.allexport)
+        destination.assign_existing(Cow::Borrowed(value), false, self.allexport)
     }
 
     pub(crate) fn remember_literal_argument(&mut self, words: &[String]) {
