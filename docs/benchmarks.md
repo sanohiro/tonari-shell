@@ -1,5 +1,54 @@
 # Startup and execution / 起動と実行性能
 
+<a id="resident-followup"></a>
+
+## 2026-12-05 · Completion file buffers, rolling arrays and child environments / 補完・連想配列・子環境
+
+Previous source `d209002` (runtime `5490799`), selected runtime `d32b4f2` (same Git tree as independently reviewed `d718fdf`). Apple M1, macOS 27.2.1, GNU Bash 5.3.20 and Homebrew bash-completion 2.18.0. Both Mac binaries used independent distribution PGO training. The loaded login interquartile ranges were 31.23–32.30 ms before and 30.87–32.33 ms after. The 21 interleaved loaded logins per shell verified 437 functions, 165 completion registrations and the argument from Tab/Enter. Physical footprint includes direct mappings. Each of the three operation orders ran in a separate login PID for 256 cycles per shell. The eight-pass array result is the median from three sessions. Linux used a Docker arm64 VM on the M1 with Bash 5.2; AMD64 emulation supplied functional checks only.
+
+| Workload | Previous | Selected | Bash |
+|---|---:|---:|---:|
+| Loaded login footprint, KiB | 9,600 | 8,112 | 8,784 |
+| Loaded login RSS, KiB | 12,000 | 10,560 | 14,496 |
+| Loaded login, ms | 31.77 | 31.82 | 56.16 |
+| Tab first, ms | 0.132 | 0.136 | 2.444 |
+| Tab repeat, ms | 0.138 | 0.144 | 2.680 |
+| Tab changed, ms | 0.146 | 0.142 | 2.513 |
+| Full clear after 256 cycles, KiB | 10,992 | 8,768 | 9,184 |
+| Array first, then full clear after 256 cycles, KiB | 12,096 | 9,504 | 9,120 |
+| Partial function clear after 256 cycles, KiB | 10,528 | 8,608 | 9,408 |
+| Array created and unset after full clears after 256 cycles, KiB | 11,872 | 9,552 | 9,472 |
+| 8,192 rolling keys after eight passes, Mac footprint KiB | 4,176 | 2,912 | 2,608 |
+| Same rolling keys, Linux arm64 PSS KiB | 4,456 | 3,940 | 3,204 |
+
+The following running-shell times exclude array or environment setup. Each operation verified its output. For joins and separate arguments the before/after comparison used nine interleaved samples. Five additional rounds provided the Bash reference. The child workload sets 24,000 private names. Its native child checks every exported record, checks that the private name is absent and prints a dot. All 25 dots must arrive (one warmup and 24 timed launches). Parent CPU comes from the first line of `times`.
+
+| Running-shell workload | Previous | Selected | Bash |
+|---|---:|---:|---:|
+| 1,024 short values, ASCII IFS / join, µs/operation | 8.65 | 6.52 | 75.15 |
+| 2,048 short values, Japanese IFS / join, µs/operation | 38.65 | 16.57 | 218.81 |
+| 1,024 short values, empty IFS / join, µs/operation | 8.33 | 5.14 | 66.45 |
+| 1,024 mixed-width values, emoji IFS / join, µs/operation | 13.24 | 15.53 | 159.60 |
+| 2,048 16-byte values, em dash IFS / join, µs/operation | 25.88 | 30.38 | 451.58 |
+| 1,024 separate arguments in set --, µs/operation | 18.79 | 20.31 | 377.36 |
+| 4 exports, padding 16 B, local, parent CPU ms / 24 children | 7 | 4 | 10 |
+| 900 exports, padding 1024 B, plain, parent CPU ms / 24 children | 36 | 32 | 13 |
+| 900 exports, padding 1024 B, local, parent CPU ms / 24 children | 40 | 33 | 14 |
+
+The separate first-child control (eleven samples, no warmup) took 7.24 → 7.46 ms with 900 long names. Bash took 20.04 ms. With four short names and the same 24,000 private bindings it took 3.13 → 3.43 ms (Bash 3.52 ms). For 96 launches of `/usr/bin/true` with a local change before each one, parent CPU fell from 24 to 15 ms and wall time from 134.83 to 117.46 ms. For 20,000 calls of a plain three-local function, a 29-round control gave 14.82 and 15.16 ms on two baseline builds, and 14.94 ms on the selected build. One real 351 KiB completion file sourced twenty times took 72.19 → 75.70 ms; the additional cost was 0.18 ms per source. Twenty dense 150 KiB evals took 37.56 → 36.69 ms after narrowing the parser scope.
+
+At 1,024 names with 1,024 bytes of padding, macOS `ARG_MAX=1048576` rejected the initial exec with status 126 for both implementations in every round. Claude’s reported 2.2 ms per child measured rejected launches at that size. The successful 900-name row still shows a parent CPU gap. Large environments remain above the existing 256 KiB snapshot budget. Sorting an oversized sparse name index once saved about 5 ms per 24 checked children in a seven-round prototype without increasing that budget.
+
+| Distribution executable, decimal bytes | Previous file | Selected file | Previous code | Selected code |
+|---|---:|---:|---:|---:|
+| macOS-arm64 | 2,131,808 | 2,164,880 | 1,929,808 | 1,959,896 |
+| Linux-x86_64 | 2,622,232 | 2,627,000 | 2,385,941 | 2,390,721 |
+| Linux-arm64 | 2,766,400 | 2,771,040 | 2,540,528 | 2,545,168 |
+
+The Mac file remains above the 2,000,000 B maintenance guideline. The growth includes the scoped VM allocator, environment membership index and UTF-8 join paths. Both Linux candidates were cross-built static PIEs with no interpreter or shared dependencies. The x86-64 cross-build reused a native profile. Linux x86-64 native PSS and timing remain unmeasured.
+
+The full-width inline copy prototype slowed ASCII and Japanese joins. Claude’s A and D prototypes respectively slowed repeated large key listing and ordinary function calls. The selected code keeps the existing key enumeration and PGO training workload. File lookahead scopes page-backed scratch to parsing. Dense `eval`, comments and short substitutions were checked separately. Compare the native runs, units and ranges in the [raw observations and reproduction scripts](native-2026-12-04-memory/resident-followup-evidence.zip).
+
 <a id="wave3-resident"></a>
 
 ## 2026-12-05 · Wave 3 resident memory in a login shell / ログインシェルの常駐量

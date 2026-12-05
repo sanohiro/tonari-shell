@@ -1,5 +1,15 @@
 # Engineering notes / 開発知見
 
+## 2026-12-05 · Memory after completion and temporary child environments / 補完解除後のメモリと子環境
+
+A long-lived Darwin shell can free an entire parser buffer while its malloc pages still count toward physical footprint. Record both a login with completion loaded and the same PID after clearing it, creating another array and removing it. Use VM-backed scratch in the file reader where the retention occurs. Applying the policy to every large parse also charged dense `eval` strings. Exceeding the small mapping registry falls back to the system allocator. A cross-thread resize test covers both owners. [Measurements and replay](benchmarks.md#resident-followup)
+
+A sparse child-environment index can survive transient prefixes and private function locals. Re-summing all exported name lengths on insertion or finding each old name in a long vector makes bulk mutation quadratic. Maintain a byte count and at most eight added names, then rebuild lazily. The sorted shell-name list marks which entries actually existed in the process environment. This avoids repeated `getenv` scans for `local OPTIND=1` while preserving synthesized shell variables. Measure bulk export, removal, scope restoration and the next successful child launch. An external child’s own marker caught an `E2BIG` run previously counted as successful. Local Qwen suggested distinguishing exec errors; its suggestions to truncate input or add a probabilistic filter did not provide valid shell tests. [Results and commands](benchmarks.md#resident-followup)
+
+macOS では補完の構文木を解放した後も、解放済みのページが物理メモリに残る。読み込み済みのログインと、同じ PID で補完を解除し、別の配列を作成・削除した後を測ると違いが見える。大きな入力すべてに適用すると多数の単語を含む `eval` も遅くなるため、ページを直接返す範囲をファイル読み込み側に絞った。64枠を使い切った状況と、別スレッドでの拡張・縮小も試験した。[計測条件と実測](benchmarks.md#resident-followup)
+
+子環境の名前の索引は、短命な前置代入や非公開のローカル変数が出入りしても再利用できる。追加のたびに全名前の長さを合計したり、削除のたびに全件を探したりすると一括操作が二次時間になる。バイト総数と最大8件の追加分を保持し、それを超えたら次に子を起動するときに作り直す。暗黙のシェル変数と実際に継承した環境名に区別を付け、通常のローカル変数と `OPTIND` の両方で再探索を省いた。巨大環境では起動した子自身の出力と終了値を照合する。Qwenの提案では、この成功判定を採用した。[試験と判断根拠](benchmarks.md#resident-followup)
+
 ## 2026-12-05 · Wave 3 login memory and latency / 常駐メモリと応答時間
 
 On macOS, reserve mapped token storage after the lexer has seen enough real tokens to outgrow its cache. File length alone counts unparsed suffixes, comments and here-document bodies. Moving the same 72 KiB comment before or after short brace substitutions exposed the difference in minor faults. At a primary prompt, a one-off large read can relinquish its scratch, while consecutive large hooks benefit from retaining the token/span pair until the first small turn. Check the actual login PID after unloading completion and after an unrelated array has used its pages. [PTY and allocation measurements](benchmarks.md#wave3-resident)
