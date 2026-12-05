@@ -1,5 +1,43 @@
 # Startup and execution / 起動と実行性能
 
+<a id="wave3-resident"></a>
+
+## 2026-12-05 · Wave 3 resident memory in a login shell / ログインシェルの常駐量
+
+Baseline runtime `9f6aa2f` on `ee2bf62`, selected runtime `5490799`. Apple M1, macOS 27.2.1, GNU Bash 5.3.20 and bash-completion 2.18.0. Each Mac build used its own distribution PGO training. The PTY loaded 437 functions and 165 completion registrations, verified visible completion and checked the actual argument at Enter. Medians cover 31 alternating loaded logins, three separate heap samples, three independent 256-cycle sessions, seven array/environment runs and eleven expansion-throughput runs. The environment row measures the parent's live malloc bytes just before and just after the first child returns. A 256-cycle clear removed every function and completion registration in the isolated profile. The following array was allocated and unset in the same PID.
+
+| M1 workload | Previous | Selected | GNU Bash |
+|---|---:|---:|---:|
+| Loaded login, physical KiB | 10,704 | 9,616 | 8,800 |
+| Loaded login, live malloc bytes | 4,314,000 | 4,313,264 | 4,010,016 |
+| Loaded login to first prompt, ms | 31.657 | 31.652 | 55.560 |
+| First Tab to visible completion, ms | 0.145 | 0.143 | 2.620 |
+| Physical KiB after 256 complete load/clear cycles | 12,800 | 11,184 | 9,360 |
+| Physical KiB after the following 50,000-entry array is unset | 15,392 | 12,000 | 9,648 |
+| 50,000 short associative entries, physical KiB | 7,936 | 7,168 | 5,824 |
+| Create the 50,000 entries, ms | 28.79 | 29.04 | 99.29 |
+| First child after 96 exported 4 KiB names and 4,000 private bindings, additional live malloc bytes | 396,352 | 1,312 | 839,184 |
+| Join 1,024 values with 2 KiB keys, 240 repeats, ms | 2.111 | 2.131 | 19.049 |
+| Expand those values as separate arguments, 240 repeats, ms | 4.165 | 4.828 | 83.356 |
+
+The lexer reserves Darwin virtual pages only after a multiline input of at least 64 KiB passes the 4,096-token reusable-buffer limit with at least 16 KiB still to read. A short brace substitution followed by 72 KiB of unrelated comments previously triggered allocation per substitution in a trial. At 1,024 sites the rejected trial took 1,492 minor faults. The narrowed path stays around the original 468. The physical savings at login largely come from transient lexer pages. The loaded syntax heap is still about 4.31 MB. Repeated large prompt hooks can reuse their token/span pair. The independent PTY found 96 KiB plus 32 KiB after the second and third 1,800-word hook and neither block after the next small turn.
+
+Lowering Darwin's global mapping threshold to 64 KiB doubled 2,000 ordinary 96 KB argument expansions from 16.4 to 32.2 ms. Both 64 and 128 KiB thresholds took over 132 ms for 420 KB arguments against 29.7 ms at baseline. The selected threshold stays at 2 MiB. The single-table associative prototype rehashed long keys on every warm value traversal. For 120 joins at 1,024 entries it took 19.05 ms against 0.98 ms before. The selected version keeps direct value slots and stores values up to 15 UTF-8 bytes inline. Associative joins consume ordered values directly and append a one-byte IFS character without copying a separator slice for each element. The separate-argument workload above still costs about 2.8 µs extra per expansion of 1,024 one-byte values (240 repeats). With 2,048 one-byte values and a Japanese IFS character, 160 joins took 4.624 / 6.005 ms, an extra 8.6 µs per join. Empty and single-byte separators were checked separately. Dense, sparse and mapfile joins retain their existing code. The rolling 8,192-entry key table can still grow during replacement. Darwin still retains more physical pages than Bash after cleanup.
+
+A fixed 16 KiB name-copy cap increased parent CPU for 96 child launches from 15 to 27 ms with 24,000 private bindings and 96 moderately long exported names. The selected budget grows with binding count. On the selected build this case took 128.66 ms wall / 18 ms CPU, against 129.74 ms wall / 18 ms CPU before. With 4,000 private variables and 96 names of 4 KiB it took 221.82 ms wall / 44 ms CPU, against 228.72 ms wall / 48 ms CPU. All children saw the exported sentinel and omitted the private variable. A shared-name alternative raised the 8,192-variable footprint from 4,016 to 4,256 KiB at 15-byte names. Ordinary variable keys keep their existing ownership.
+
+| Executable | Previous bytes | Selected bytes | Previous text bytes | Selected text bytes |
+|---|---:|---:|---:|---:|
+| macOS arm64 | 2,131,808 | 2,131,808 | 1,927,980 | 1,929,808 |
+| Linux x86-64 | 2,619,608 | 2,622,232 | 2,383,325 | 2,385,941 |
+| Linux arm64 | 2,750,848 | 2,766,400 | 2,524,976 | 2,540,528 |
+
+Debian 13 arm64 on the M1 Linux VM, Bash 5.2.37, 13 rotations. PSS for 50,000 associative entries was 9,424 / 7,868 / 8,238 KiB in table order. Both Linux executables were cross-built with the distribution flags and checked for static PIE without a dynamic interpreter or shared dependencies. The x86-64 binary passed associative regression cases under translation. Native x86-64 PSS and execution timings remain open. The Mac executable passes the signing check and links only libSystem.
+
+Reproduce startup with `python3 tools/bench_loaded_completion.py BEFORE AFTER BASH --runs 31 --bash-completion /opt/homebrew/share/bash-completion/bash_completion --compat-dir /opt/homebrew/etc/bash_completion.d`. For the long session run `PYTHONPATH=$PWD/tools python3 mixed.py BEFORE AFTER BASH --cycles 256 --runs 3` from the repo with the archived driver. Use `tools/bench_shell_memory.py BEFORE AFTER BASH --only assoc-index --only assoc-list --runs 13` for the Linux comparison. The archive includes the primary-prompt, array, child-environment and discarded-prototype controls. [Measurements and witnesses](native-2026-12-04-memory/wave3-resident-evidence.zip)
+
+Apple M1で実際のログインシェルに補完を読み込み、Tabで渡る引数、全解除256巡後に残る物理ページ、続けて配列を作成・解除した場合まで確認した。大きな構文を実際に読んだときだけページを予約し、通常の引数展開には従来のアロケータを使う。連想配列では短い値を既存のスロット内に置き、値だけの列挙でキーを再探索するコストを避けた。export名は、複製量と非公開変数の走査量を比較して索引を使う。Linux arm64でPSSと速度を測り、x86-64はサイズ・静的リンク・機能を確認した。
+
 <a id="variable-name-memory"></a>
 
 ## 2026-12-05 · Variable-name storage, export completion and freed pages / 変数名・export補完・解放後のページ
