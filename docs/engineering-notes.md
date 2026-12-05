@@ -1,5 +1,23 @@
 # Engineering notes / 開発知見
 
+## 2026-12-05 · The memory cost of a loaded completion function / 読み込み済み補完関数の常駐量
+
+The same login loaded 437 functions and 165 completion definitions. A standalone array initializer can retain its source span and items in one command. Single-pattern case arms can carry their pattern directly. Compound words can share an immutable slice of parts. A substitution only needs its full read context when its original line is wide or its read options change. Keep the reparse with its owning site. Verify this by changing an alias after definition, running the function repeatedly, then measuring the live heap immediately after `unset -f`. These changes retain the instant first completion while bringing the live heap close to Bash. [Measurements and reproductions](benchmarks.md#wave2-syntax)
+
+同じ437関数・165補完定義を保持したまま、配列初期化、単一パターンの `case`、単語の断片列、コマンド置換の読み取り条件を小さくできた。再解析結果は引き続き呼び出し箇所が所有し、関数を解除すると解放される。読み取りオプションの変更前後、256回のTabと接頭辞の変更後、複数の大きな関数を削除した直後で測った。短い引数をすべてインラインにする追加案は、1回だけ実行するコマンドと、既定値を深く入れ子にした展開で遅くなったため見送った。[実測と再現方法](benchmarks.md#wave2-syntax)
+
+A shorter AST must still enter the same job and expansion paths. For `a=(...) &`, verify the parent's DEBUG side effect and the result of `wait "$!"` after an unset parameter causes expansion to fail. For foreground assignment, send Ctrl-C only after an external child has acknowledged startup and the substitution has already emitted text. Check both the array and status 130 on the next prompt. The operand of xtrace inside an EXIT trap must come from the array initializer's own source. These differences were found in the prototype and are covered in `tests/shell.py`. [Release checks](benchmarks.md#wave2-syntax)
+
+配列代入を小さな構文で表す場合も、親でのDEBUGトラップ、バックグラウンドジョブの終了値、割り込みまでに取り込んだ出力はユーザーから観測できる。PTY試験では、子が起動を通知してからCtrl-Cを送り、次のプロンプトで配列と終了値を読む。EXITトラップの中で `set -x` が出す配列代入は、割り込まれたコマンドと別のソース位置を持つ。[配布版での検証](benchmarks.md#wave2-syntax)
+
+OpenCode's Qwen 3.6 35B suggested changing an array binding between calls and using a dynamic case pattern. Its example redeclared a local indexed array every time. Its proposed two-line output for two arms ending in `;;` also disagreed with Bash, which printed only the first line. Exercise the compact command by calling the same assignment function under indexed and associative callers. Exercise continuing arms by changing the pattern before `;;&` and placing a nonmatching arm after `;&`. Both checked inputs matched Bash. [Case and array controls](benchmarks.md#wave2-syntax)
+
+Qwenの「2回目に配列の型を変える」「動的なcaseパターンを使う」という着眼点を検証に使った。提案例の `declare -a` は毎回同じ型のローカル変数を作り、`;;` が並ぶ例の期待出力は実機と違った。呼び出し元で配列の型を変え、同じ代入関数を呼ぶ形に直した。caseではパターン変更後の `;;&` と、次のパターンを無条件に通る `;&` を組み合わせ、BashとTonariの実出力を照合した。[照合記録](benchmarks.md#wave2-syntax)
+
+When optimizing a borrowed `case` subject, a failed literal comparison can often be rejected on length or an end byte. The case-folding locale is stable for ordinary scalar settings during the borrowed scan. A locale nameref can evaluate an array subscript with an observable read. With `shopt -s nocasematch`, `names=(C C)` and `declare -n LC_CTYPE='names[RANDOM%2]'`, both an empty case and a wildcard-only case must leave a seeded RANDOM untouched. Only request the setting on a literal that needs it. After a continuing arm or expansion, consult the current binding again. [Case timings and Bash witness](benchmarks.md#wave2-syntax)
+
+大文字小文字を区別するcaseでは、短いリテラルの長さ・両端のバイトで不一致を早く判定できる。区別しない場合、通常のスカラ設定なら同じ走査でロケールを再利用できる。一方、ロケール変数が配列要素への参照なら、読み取るだけで添字内の `RANDOM` が進む場合がある。空のcaseや `*` だけのcaseを通して乱数列を確かめ、比較が必要になった時だけ設定を読むようにした。次の腕まで実行が続くときは、その間の設定変更も反映する。[実測と照合](benchmarks.md#wave2-syntax)
+
 ## 2026-12-05 · Compact syntax and who owns a reparse / 構文の小型化と再解析結果の所有者
 
 Keeping parsed completion functions can preserve a submillisecond first Tab while their stored layout gets smaller. Use a word slice for a command whose syntax has no redirect, assignment, keyword operand or compound stage. An owned command can move its literal strings to argv. A function executing borrowed syntax needs the definition again. Check both paths through a real script. Measure the source spelling, byte offsets and physical line separately when changing their representation, including aliases, DEBUG, eval, return traps and command substitution sites. [Layout and native controls](benchmarks.md#compact-live-functions)

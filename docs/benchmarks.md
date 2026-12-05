@@ -1,5 +1,80 @@
 # Startup and execution / 起動と実行性能
 
+<a id="wave2-syntax"></a>
+
+## 2026-12-05 · Smaller loaded syntax with installed completion / 補完関数を保持する構文の追加削減
+
+Apple M1, macOS 27.2.1, bash-completion 2.18.0 and GNU Bash 5.3.20. Compare `019a937` to `3b0547b` and the original six-part Gemini build. Each corrected macOS candidate trained its distribution PGO profile on the M1. The final comparison used 61 rotating PTY sessions per shell, three separate instrumented login sessions per build, and the same unmodified 437 functions and 165 registrations. The login shell ran as `-bash`. Every Tab measurement verified the visible suffix and the argument received by the external Zellij stand-in on Enter. The same corpus also ran on Debian 13 arm64 with Bash 5.2.37, with 21 rotating sessions. [Samples, controls, sizes and output digests](native-2026-12-04-memory/wave2-syntax.csv.gz)
+
+| Checkpoint | 019a937 | 3b0547b | GNU Bash |
+|---|---:|---:|---:|
+| macOS live heap, B | 5,772,288 | 4,315,024 | 4,010,016 |
+| macOS RSS, KiB | 14,400 | 12,864 | 14,496 |
+| macOS physical footprint, KiB | 12,016 | 10,464 | 8,784 |
+| Login to prompt, ms | 33.855 | 37.571 | 59.882 |
+| First Tab, ms | 0.124 | 0.129 | 2.100 |
+| Repeated Tab, ms | 0.313 | 0.304 | 5.970 |
+| Changed prefix, ms | 0.256 | 0.250 | 4.535 |
+| Linux arm64 first-prompt PSS, KiB | 10,164 | 8,368 | 14,166 |
+
+The live heap fell by 1,457,264 B (25.2%) and finished 305,008 B above Bash. The earlier starting point used 7,921,520 B. After 256 completions the selected shell held 4,318,576 B, and after changing prefix it held 4,318,576 B. The interquartile ranges for loaded login were 32.41–37.43 ms and 34.54–39.81 ms. In a second run with the initial shell order reversed and GNU Bash omitted (101 sessions per shell), the loaded medians were 28.465 and 28.874 ms. A third comparison sampled the login process with `proc_pid_rusage(RUSAGE_INFO_V0)` as soon as its prompt appeared. The median combined user and system CPU times were 25.524 and 25.843 ms (41 sessions per shell). Its wall times were 28.392 and 28.687 ms. Loading this corpus has a small repeatable cost. The largest observed wall-time difference was 3.716 ms. Clean prompt times (31 runs) were 2.955 and 2.687 ms. RSS, physical footprint and live heap measure different resources. The Linux result uses proportional resident pages. [Prior layout and comparison](#compact-live-functions)
+
+The original six measures reproduced 4,093,776 B. Removing the general short-string representation brought that to 4,303,584 B. Restoring observable assignment and substitution behavior gave 4,315,024 B on `a9f7946`. In the final version, a plain literal can still hand its owned String directly to command execution. Composed words share their fixed sequence of parts, single patterns stay with their case arms, and static conditional globs keep their parsed spelling. A substitution retains its own replacement cache and can represent physical lines beyond 32 bits.
+
+| Full script, ms | 019a937 | All six | Selected |
+|---|---:|---:|---:|
+| 2,500 commands, 128 plain arguments | 21.531 | 23.471 | 21.811 |
+| 2,500 commands, 128 quoted scalars | 50.144 | 37.674 | 35.645 |
+| 2,500 iterations, 128 plain arguments | 3.698 | 3.618 | 3.554 |
+| 32 substitution sites, after enabling extglob | 20.269 | 21.825 | 19.029 |
+| 32 substitution sites, after adding an alias | 20.403 | 21.830 | 19.024 |
+| 16 nested defaults, 24 words, 300 calls | 17.420 | 23.821 | 16.012 |
+
+The literal controls rotate nine runs with verified exit, stdout and stderr. For the nested default, leave `z` unset and set `x=ok`. Generate 24 copies of a double-quoted word with 16 nested `${z:-…}` operators around `$x`, use `set --` inside a function, and call it 300 times. Eleven runs check argc, first and last argv. For the substitution control, define 32 distinct `: "$(echo labelN longliteral …)"` lines before changing read options, then call the function 500 times. For the ownership check, define eight functions with 5,500 literal operands per substitution and enable extglob after definition. After running and removing all eight, the previous and selected versions each held 214,880 B.
+
+| Native macOS workload, ms | 019a937 | 3b0547b | GNU Bash |
+|---|---:|---:|---:|
+| dense-array | 20.446 | 13.789 | 87.310 |
+| functions | 2.101 | 2.109 | 2.948 |
+| expand | 2.811 | 2.587 | 8.699 |
+| eval | 0.435 | 0.409 | 4.661 |
+| printf | 4.621 | 4.631 | 9.576 |
+| loop-if-case | 0.609 | 0.607 | 5.912 |
+| 512 calls, case with 32 arms | 0.382 | 0.318 | 4.687 |
+| 512 calls, case with 128 arms | 0.467 | 0.381 | 14.494 |
+| 512 calls, case with 512 arms | 0.816 | 0.596 | 59.171 |
+| Loaded case function, repeated | 3.260 | 3.463 | 66.515 |
+
+Script medians use 51 rotations in a warm shell. The three generated case rows time 512 invocations with 41 rotations. The separate loaded case function uses the cache workload with 31 rotations. At 128 arms the first corrected candidate took 0.498 ms against 0.467 ms on the previous shell (101 rotations). Rejecting impossible short literals by byte length and endpoints avoids the full match on most misses. The borrowed scan resolves an ordinary locale once when a literal needs case folding. The first folded candidate read a locale nameref before a wildcard, which consumed RANDOM and could change which arm ran. The selected version defers the first read and consults dynamic bindings at each reached literal. When execution or expansion resumes, a later arm reads its current options again. The first locale-correct build (`285a044`) took 1.021 ms across 512 calls of a generated 512-arm case. The selected loop skips each consecutive group of provable misses in a single scan. The table includes the same original workload measured again with a fresh distribution profile.
+
+A separate script calls a 512-arm function 768 times and checks the selected body. Its literal keys run from `key0000` to `key0511`. Each operand in that range has the same length and the same initial bytes. With a match in the last arm, medians were 5.388 and 4.413 ms. For same-length misses with matching prefix they were 5.284 and 4.426 ms. Case-insensitive matching in the last arm took 12.871 and 8.605 ms. The archive also covers first and middle matches, different initial bytes, and widths of 32 and 128. Each pair used 11 rotations. The dispatch, guard, unified, folded and scan trials used existing profiles to compare alternatives. The selected results use fresh training.
+
+| Executable | Previous bytes | Selected bytes | Previous code, B | Selected code, B |
+|---|---:|---:|---:|---:|
+| macOS arm64 | 2,115,264 | 2,131,808 | 1,911,592 | 1,926,064 |
+| Linux arm64 | 2,750,224 | 2,757,024 | 2,524,880 | 2,531,152 |
+| Linux x86-64 | 2,607,576 | 2,617,144 | 2,371,961 | 2,380,848 |
+
+The macOS binary links only libSystem. The added word, array and pattern dispatch costs 16,544 B on disk and saves 1,457,264 B of live heap at login. The final file is 131,808 B above the 2,000,000 B maintenance guideline and 368,192 B below the hard limit. Its SHA-256 is `f7cb44e9d99fcc27264f715c88ca17870d450e6ae15e7c90bcf9bf7fd05e0227`. Both Linux builds passed the static PIE and shared-dependency checks. Both x86-64 builds used the same previously trained native profile. Native x86-64 timing was unavailable. All three files fit the decimal hard limits.
+
+Rust tests passed (146), as did the macOS release shell suite (757 discovered, six skipped). The background array test checks the parent DEBUG count and child expansion failure status, and the PTY test checks partial capture and status 130 for both assignment operators. An EXIT trap under xtrace prints the initializer's own spelling. On this installed corpus `declare -f` was byte-identical across the baseline, both prototypes and the corrected builds (861,484 B). Bash and Tonari each reported 437 functions and 165 completions. Ten GNU Bash 5.3.20 drivers ran on Linux x86-64 under translation. The Tonari outputs for `run-array2` and `run-extglob` matched the GNU golden files. The other eight emitted the same differences as `019a937`. The GNU `run-cond` control also failed on this system's regex collation diagnostics.
+
+An earlier associative-array difference remains reproducible. Use separate physical lines so the shell continues after the assignment error.
+
+```bash
+declare -A a
+k=; n=0
+a=([ok]=A [$k]=$((++n)) [tail]=$((++n)))
+s=$?
+echo "$s:$n:${a[ok]}:${a[tail]}"
+```
+
+Bash 5.3.20 prints `1:0:A:`. Previous and selected Tonari print `1:1:A:`. The value expression with the empty subscript runs once in Tonari. This compatibility difference preceded the compact command. An existing locale difference is also observable if LC_CTYPE is a nameref to an indexed array with a RANDOM subscript. Tonari can evaluate that subscript for a reached literal under nocasematch. The candidate preserves the prior result across successive real comparisons, while empty and wildcard cases leave the counter alone in both shells.
+
+Reproduce the main controls with `python3 tools/bench_loaded_completion.py BEFORE AFTER BASH --bash-completion CORE --compat-dir SITE --runs 61` and repeat with `--heap --runs 3` or `--heap --repeats 256 --runs 1`. For runtime use `python3 tools/bench_shell_memory.py BEFORE AFTER BASH --only dense-array --only functions --only printf --only expand --only loop-if-case --only eval --runs 51` and `python3 tools/bench_function_storage.py BEFORE AFTER BASH --shape branch --width 32 --width 128 --width 512 --runs 41`. Build the native executable with `sh tools/build-release.sh`.
+
+補完定義を常時読み込んだままでも、実行に必要な構文を保って常駐量を減らせた。全6施策の試作も再現したが、短いリテラルを広く埋め込む案では大量の引数と入れ子の既定値展開が遅くなった。採用版は配列代入のジョブ・トラップ・割り込み時の結果を保ち、長いcaseでの不一致も早く判定する。配列の空添字エラー時の副作用には変更前からのBashとの差がある。補完込みの起動は、101回の再測定でも約0.4 ms長かった。クリーン起動は約0.3 ms短く、Tab応答と分けて測った。
+
 <a id="compact-live-functions"></a>
 
 ## 2026-12-05 · Compact stored functions and the lifetime of reparsed substitutions / 補完関数の構文と再解析結果の寿命
