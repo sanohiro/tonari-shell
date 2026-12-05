@@ -580,14 +580,23 @@ impl Variables {
             self.environment_names
                 .get_or_init(|| {
                     let max_names = self.entries.len() / 4;
-                    let names: Vec<_> = self
-                        .entries
-                        .iter()
-                        .filter(|(name, var)| var.exported || var.inherited(name))
-                        .take(max_names + 1)
-                        .map(|(name, _)| name.clone())
-                        .collect();
-                    (names.len() <= max_names).then(|| Rc::from(names))
+                    // Scanning a large private table for every child is costly.
+                    // Copy sparse names unless their combined bytes exceed the
+                    // cost of visiting roughly one cache line per binding.
+                    let budget = (16 * 1024).max(self.entries.len().saturating_mul(64));
+                    let mut bytes = 0usize;
+                    let mut names = Vec::new();
+                    for (name, var) in &self.entries {
+                        if !(var.exported || var.inherited(name)) {
+                            continue;
+                        }
+                        bytes = bytes.saturating_add(name.len() + size_of::<Box<str>>());
+                        if names.len() >= max_names || bytes > budget {
+                            return None;
+                        }
+                        names.push(name.clone());
+                    }
+                    Some(Rc::from(names))
                 })
                 .as_deref()
         };
@@ -3013,6 +3022,34 @@ pub(crate) fn hostname() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_environment_index_balances_key_copies_and_private_table_scans() {
+        let mut vars = Variables::default();
+        let long = "QA_EXPORTED_".repeat(1800);
+        vars.insert(
+            long.as_str().into(),
+            Variable::scalar(Some("ok".into()), true),
+        );
+        for i in 0..64 {
+            vars.insert(format!("qa_private_{i}").into(), Variable::default());
+        }
+        assert!(
+            vars.environment_entries()
+                .any(|(name, v)| name == long && v.exported)
+        );
+        assert!(vars.environment_names.get().unwrap().is_none());
+        for i in 64..1024 {
+            vars.insert(format!("qa_private_{i}").into(), Variable::default());
+        }
+        assert_eq!(
+            vars.environment_entries()
+                .filter(|(_, v)| v.exported)
+                .count(),
+            1
+        );
+        assert!(vars.environment_names.get().unwrap().is_some());
+    }
 
     #[test]
     fn export_prefix_drops_private_matches_after_listing_all_names() {

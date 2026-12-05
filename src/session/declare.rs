@@ -527,9 +527,7 @@ fn assign_value(
         0
     };
     let old = if let Some(key) = &assoc_key {
-        var.associative()
-            .and_then(|map| map.get(key))
-            .map(String::as_str)
+        var.associative().and_then(|map| map.get(key))
     } else {
         var.elements
             .as_ref()

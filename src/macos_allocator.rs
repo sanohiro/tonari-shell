@@ -19,8 +19,10 @@ unsafe extern "C" {
 
 // Darwin's large malloc reallocations can keep old pages charged to a shell
 // after free. Own large page-aligned mappings so deallocation releases them.
+pub(crate) const MAPPED_MIN: usize = 2 * 1024 * 1024;
+
 fn mapped(layout: Layout) -> bool {
-    layout.size() >= 2 * 1024 * 1024 && layout.align() <= unsafe { libc::vm_page_size }
+    layout.size() >= MAPPED_MIN && layout.align() <= unsafe { libc::vm_page_size }
 }
 
 unsafe impl GlobalAlloc for Heap {

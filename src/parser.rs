@@ -629,8 +629,10 @@ fn parse_source(
 // Most shell reads are a few lines. Reuse their token and span allocations;
 // nested parses take another pair while the outer reader owns its buffers.
 const MAX_CACHED_TOKENS: usize = 4096;
+const IDLE_TOKEN_BYTES: usize = 64 * 1024;
 type TokenBuffers = (Vec<Token>, Vec<(usize, usize)>);
 thread_local! {
+    static USED_LARGE_TOKEN_BUFFER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TOKEN_BUFFERS: std::cell::Cell<TokenBuffers> = const {
         std::cell::Cell::new((Vec::new(), Vec::new()))
     };
@@ -758,18 +760,30 @@ struct Reader {
 }
 
 // The lexer borrows these two empty buffers together. After a large startup
-// file, keep short-command scratch and release oversized pairs at the prompt.
-pub(crate) fn finish_startup() {
+// file or sourced script, keep short-command scratch and release oversized
+// pairs before returning to the prompt.
+pub(crate) fn release_idle_buffers(previous_large_read: &mut bool) {
+    let large_read = USED_LARGE_TOKEN_BUFFER.replace(false);
     let buffers = TOKEN_BUFFERS.take();
     let bytes = buffers.0.capacity() * size_of::<Token>()
         + buffers.1.capacity() * size_of::<(usize, usize)>();
-    if bytes <= 64 * 1024 {
+    // A large prompt hook uses the same scratch every turn. Keep it across
+    // consecutive busy turns, then release it on the first small one.
+    if bytes <= IDLE_TOKEN_BYTES || large_read && *previous_large_read {
         TOKEN_BUFFERS.set(buffers);
+    }
+    *previous_large_read = large_read;
+    let newlines = READER_NEWLINES.take();
+    if newlines.capacity() * size_of::<usize>() <= 16 * 1024 {
+        READER_NEWLINES.set(newlines);
     }
 }
 
 fn cache_token_buffers(mut tokens: Vec<Token>, mut spans: Vec<(usize, usize)>) {
     if tokens.capacity().max(spans.capacity()) <= MAX_CACHED_TOKENS {
+        if spans.len() > IDLE_TOKEN_BYTES / (size_of::<Token>() + size_of::<(usize, usize)>()) {
+            USED_LARGE_TOKEN_BUFFER.set(true);
+        }
         tokens.clear();
         spans.clear();
         TOKEN_BUFFERS.set((tokens, spans));

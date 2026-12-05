@@ -4,6 +4,65 @@ use std::rc::Rc;
 use super::array::Elements;
 use super::{Session, Variable};
 
+// Store short values in their existing slots. Long values keep ownership of
+// the String produced by expansion.
+#[derive(Clone)]
+enum Text {
+    Inline { len: u8, bytes: [u8; 15] },
+    Owned(String),
+}
+
+impl Text {
+    fn new(s: String) -> Self {
+        if s.len() > 15 {
+            return Self::Owned(s);
+        }
+        let mut bytes = [0; 15];
+        bytes[..s.len()].copy_from_slice(s.as_bytes());
+        Self::Inline {
+            len: s.len() as u8,
+            bytes,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Owned(s) => s,
+            Self::Inline { len, bytes } => {
+                // Construction and append only copy complete UTF-8 strings.
+                unsafe { std::str::from_utf8_unchecked(&bytes[..usize::from(*len)]) }
+            }
+        }
+    }
+
+    fn push_str(&mut self, suffix: &str) {
+        match self {
+            Self::Owned(s) => s.push_str(suffix),
+            Self::Inline { len, bytes } if suffix.len() <= bytes.len() - usize::from(*len) => {
+                let start = usize::from(*len);
+                bytes[start..start + suffix.len()].copy_from_slice(suffix.as_bytes());
+                *len += suffix.len() as u8;
+            }
+            _ => {
+                let prefix = self.as_str();
+                let mut s = String::with_capacity(prefix.len() + suffix.len());
+                s.push_str(prefix);
+                s.push_str(suffix);
+                *self = Self::Owned(s);
+            }
+        }
+    }
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self::Inline {
+            len: 0,
+            bytes: [0; 15],
+        }
+    }
+}
+
 // Bash enumerates the initial 1024 buckets in ascending order and visits the
 // newest key first within a bucket. Keep ordinary lookup independent of this
 // presentation order, including for keys containing spaces or shell syntax.
@@ -11,7 +70,7 @@ use super::{Session, Variable};
 pub(crate) struct Associative {
     // Value slots survive ordinary inserts, overwrites and removals.
     entries: HashMap<String, usize>,
-    values: Vec<(String, usize)>,
+    values: Vec<(Text, usize)>,
     vacant: Vec<usize>,
     serial: usize,
     order: std::cell::OnceCell<Order>,
@@ -49,23 +108,27 @@ impl Associative {
         self.entries.len()
     }
 
-    pub(super) fn get(&self, key: &str) -> Option<&String> {
-        self.entries.get(key).map(|&i| &self.values[i].0)
+    pub(super) fn get(&self, key: &str) -> Option<&str> {
+        self.entries.get(key).map(|&i| self.values[i].0.as_str())
     }
 
-    pub(super) fn get_mut(&mut self, key: &str) -> Option<&mut String> {
-        let i = *self.entries.get(key)?;
-        Some(&mut self.values[i].0)
+    pub(super) fn append_value(&mut self, key: &str, suffix: &str) -> bool {
+        let Some(&i) = self.entries.get(key) else {
+            return false;
+        };
+        self.values[i].0.push_str(suffix);
+        true
     }
 
     pub(super) fn insert(&mut self, key: String, value: String) {
         use std::collections::hash_map::Entry;
         // Expanding a long prefix followed by a short suffix can double the
         // String's capacity. A stored key is immutable for its entire lifetime.
+        let value = Text::new(value);
         let spare = key.capacity() - key.len();
         let key = if spare >= 64 && spare >= key.len() / 2 {
-            if let Some(stored) = self.get_mut(&key) {
-                *stored = value;
+            if let Some(&slot) = self.entries.get(key.as_str()) {
+                self.values[slot].0 = value;
                 return;
             }
             key.as_str().to_owned()
@@ -103,7 +166,7 @@ impl Associative {
         if slot + 1 == self.values.len() {
             self.values.pop();
         } else {
-            self.values[slot].0 = String::new();
+            self.values[slot].0 = Text::default();
             self.vacant.push(slot);
         }
         // A long-lived map may keep just a few entries after a bulk deletion.
@@ -253,11 +316,7 @@ impl Session {
                 self.hashes.path_value(key)
             };
         }
-        self.variables
-            .get(name)?
-            .associative()?
-            .get(key)
-            .map(String::as_str)
+        self.variables.get(name)?.associative()?.get(key)
     }
 
     pub(crate) fn begin_assoc_append(&mut self, name: &str) {
@@ -371,6 +430,21 @@ mod tests {
         same.push('短');
         map.insert(same, "third".into());
         assert_eq!(map.ordered().collect::<Vec<_>>(), [("短", "third")]);
+    }
+
+    #[test]
+    fn appending_multibyte_values_across_the_inline_boundary_preserves_order() {
+        let mut map = Associative::default();
+        map.insert("k".into(), "界".repeat(4));
+        assert_eq!(map.ordered_values().next(), Some("界界界界"));
+        assert!(map.append_value("k", "界"));
+        let saved = map.clone();
+        assert!(map.append_value("k", "é"));
+        assert_eq!(map.ordered_values().next(), Some("界界界界界é"));
+        assert_eq!(saved.get("k"), Some("界界界界界"));
+        map.remove("k");
+        map.insert("other".into(), "".into());
+        assert_eq!(map.ordered().collect::<Vec<_>>(), [("other", "")]);
     }
 
     #[test]

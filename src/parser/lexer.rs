@@ -1520,6 +1520,21 @@ pub(super) fn lex_joined(
     })
 }
 
+// A large multiline unit can dirty several intermediate token buffers in
+// Darwin malloc. Reserve address space once the lexer has observed enough
+// real tokens. Copy only initialized tokens and fall back under VM limits.
+#[cfg(target_os = "macos")]
+fn reserve_large_script_tokens(tokens: &mut Vec<Token>) {
+    let capacity = crate::macos_allocator::MAPPED_MIN.div_ceil(size_of::<Token>());
+    if tokens.capacity() < capacity {
+        let mut mapped = Vec::new();
+        if mapped.try_reserve_exact(capacity).is_ok() {
+            mapped.append(tokens);
+            *tokens = mapped;
+        }
+    }
+}
+
 fn lex_words(
     source: &str,
     compact: CompactClose,
@@ -1984,6 +1999,8 @@ fn scan(
     } else {
         capacity
     };
+    #[cfg(target_os = "macos")]
+    let mut large_script = !substitution && !brace_substitution && source.len() >= 64 * 1024;
     tokens.reserve(capacity);
     spans.reserve(capacity);
     let mut token_start = 0;
@@ -2124,6 +2141,13 @@ fn scan(
                 continue;
             }
             let token = if c == '\n' {
+                #[cfg(target_os = "macos")]
+                if large_script && tokens.len() >= super::MAX_CACHED_TOKENS {
+                    large_script = false;
+                    if chars.as_str().len() >= 16 * 1024 {
+                        reserve_large_script_tokens(&mut tokens);
+                    }
+                }
                 here_doc::skip(&mut chars);
                 if !pending_docs.is_empty() {
                     // The interactive reader must discard a malformed command

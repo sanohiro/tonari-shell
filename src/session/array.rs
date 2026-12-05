@@ -250,9 +250,7 @@ impl Elements {
                 .get(usize::try_from(*index).ok()?)
                 .map(String::as_str),
             Self::Sparse(values) => values.get(index).map(String::as_str),
-            Self::Associative(map) => map
-                .get(itoa::Buffer::new().format(*index))
-                .map(String::as_str),
+            Self::Associative(map) => map.get(itoa::Buffer::new().format(*index)),
         }
     }
 
@@ -1036,7 +1034,9 @@ impl Session {
                 rows.ends[i as usize] = rows.text.len();
                 return true;
             }
-            (Elements::Associative(map), Element::Key(key)) => map.get_mut(key),
+            (Elements::Associative(map), Element::Key(key)) => {
+                return map.append_value(key, suffix);
+            }
             (Elements::Dense(values), Element::Indexed(i)) => {
                 usize::try_from(i).ok().and_then(|i| values.get_mut(i))
             }
@@ -1373,7 +1373,6 @@ impl Session {
                         var.associative()
                             .and_then(|map| map.get(key))
                             .or_else(|| prior.as_ref().and_then(|map| map.get(key)))
-                            .map(String::as_str)
                     } else {
                         None
                     };

@@ -123,7 +123,6 @@ pub(super) fn interactive(session: &mut Session, status: u8, editing: bool) -> i
         && session
             .scalar_setting("TERM")
             .is_some_and(|term| term != "dumb");
-    parser::finish_startup();
     interactive_loop(session, status, editing, terminal_input)
 }
 
@@ -144,6 +143,7 @@ pub(super) fn interactive_loop(
     let mut paste = String::new();
     let mut paste_offset = 0;
     let mut paste_recorded = false;
+    let mut previous_large_read = false;
     loop {
         if source.is_empty() {
             crate::session::trim_vec(&mut source);
@@ -194,6 +194,9 @@ pub(super) fn interactive_loop(
         } else {
             prompt::render(session, !source.is_empty(), status, line_editing)
         };
+        if !queued && source.is_empty() {
+            parser::release_idle_buffers(&mut previous_large_read);
+        }
         let timeout = session
             .scalar_setting("TMOUT")
             .and_then(|s| builtins::integer_in_range::<u64>(&s))
