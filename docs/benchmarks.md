@@ -1,5 +1,30 @@
 # Startup and execution / 起動と実行性能
 
+<a id="size-024"></a>
+
+## 2026-12-05 · Distribution size after the resident-memory changes / 常駐量改善後の配布サイズ
+
+Apple M1, macOS 27.2.1, nightly-2026-11-20, independent native distribution PGO per build. The baseline was `0c4d955`. The two finalists share the Darwin deallocation and reallocation functions across callers and compact the portable collation symbols and fixed builtin flags. Their only difference is the macOS machine outliner. The previous setting is `always` at benefit threshold 384, the selected setting is `conservative-pgo` at 64. Neither changes Linux compiler flags. The release runtime is `6abb083`. [Measurements and replay inputs](native-2026-12-04-memory/size-024.zip)
+
+| M1 workload, median unless indicated | Baseline | Previous outliner, new source | Selected |
+|---|---:|---:|---:|
+| Whole signed executable, B | 2,164,880 | 2,131,840 | 2,066,432 |
+| Loaded login to prompt, ms (41 per build) | 33.607 | 33.807 | 33.661 |
+| Loaded login physical footprint, KiB | 8,096 | 8,288 | 8,080 |
+| First Tab, ms | 0.146 | 0.139 | 0.144 |
+| Single key to glyph and caret, ms (51) | 0.042 | 0.040 | 0.039 |
+| Mid-line insert to glyph and caret, ms (51) | 0.134 | 0.129 | 0.138 |
+| 500 joins of 500 associative values, ms (11) | 3.809 | 3.439 | 3.538 |
+| 4,000 function calls with locals, ms (11) | 7.235 | 6.880 | 7.085 |
+| Eight expansions of 4,096 UTF-8 filenames, ms (31) | 18.025 | 17.716 | 18.187 |
+| Footprint after 256 load/clear cycles in one login PID, KiB (one process each) | 9,552 | 9,728 | 9,472 |
+
+The 41-login comparison also included a second baseline build (32.998 ms). Interquartile ranges were 32.315–35.162 ms for the baseline and 32.552–36.799 ms for the selected release. Every PTY loaded 437 functions and 165 definitions, then verified the completed argument on Enter. The selected executable saved 98,448 whole-file bytes and 98,104 machine-code bytes. It remained 66,432 B above the macOS maintenance guideline.
+
+The full prototype reached 1,966,400 B. A captured printf trial that deferred to a child after expanding its operands doubled a diagnostic and slowed 100 captures of `printf 'label%n' count` from 5.43 to 111.55 ms in the same trial. The alias hash table changed completion order; sorted path vectors shifted 3,275,520 records in a 2,560-row history. Clearing a 16,384-entry command hash retained about twice the baseline footprint increase. Keep the ordered tables and original capture path. The redirected-count regression now checks files, duplicated descriptors and a literal percent against GNU Bash 5.3.20.
+
+同じソースでコンパイラ設定を比較し、以前の設定からさらに65,408 B縮小する設定を採用した。起動・補完は実際のログインから画面表示、Enterで渡った引数まで確認した。サイズを最小にした試作では `printf` の副作用、エイリアス候補の順序、履歴候補の速度、表を空にした後の常駐量が悪化した。これらを維持するため、2,000,000 Bの維持目安との差を残した。上の数値はMac実機の配布ビルドで、ホステッドランナーや圧縮済みアーカイブのサイズとは計測条件が異なる。
+
 <a id="resident-followup"></a>
 
 ## 2026-12-05 · Completion file buffers, rolling arrays and child environments / 補完・連想配列・子環境
