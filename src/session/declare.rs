@@ -592,7 +592,6 @@ fn assign_value(
 }
 
 impl Session {
-    #[inline(never)]
     pub fn declare(
         &mut self,
         command: &str,

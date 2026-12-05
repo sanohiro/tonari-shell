@@ -1478,7 +1478,6 @@ impl Reader {
         }
     }
 
-    #[inline(never)]
     fn compound(&mut self) -> Result<Option<Command>, Error> {
         if matches!(self.peek(), Some(Token::Arithmetic(_))) {
             let Some(Token::Arithmetic(expr)) = self.tokens.pop_front() else {
@@ -2075,7 +2074,6 @@ impl Reader {
         adjacent
     }
 
-    #[inline(never)]
     fn simple(&mut self) -> Result<SimpleCommand<Word>, Error> {
         let mut cmd = SimpleCommand::default();
         let mut declaration_options: Option<std::rc::Rc<Vec<String>>> = None;

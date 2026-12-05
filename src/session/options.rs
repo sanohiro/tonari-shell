@@ -108,72 +108,37 @@ impl Default for ShellOptions {
     }
 }
 
-#[derive(Clone, Copy)]
-struct OptionId {
-    set: bool,
-    index: u8,
+pub(super) struct OptionEntry {
+    pub name: &'static str,
+    read: fn(&Session) -> bool,
+    write: Option<fn(&mut Session) -> &mut bool>,
+    compat: Option<u8>,
 }
 
-const fn option_slice(blob: &'static str, offsets: &[u16], index: usize) -> &'static str {
-    let start = offsets[index] as usize;
-    let end = offsets[index + 1] as usize - 1;
-    let bytes = blob.as_bytes();
-    let (_, rest) = bytes.split_at(start);
-    let (slice, _) = rest.split_at(end - start);
-    match std::str::from_utf8(slice) {
-        Ok(s) => s,
-        Err(_) => unreachable!(),
-    }
-}
-
-const fn compute_offsets<const N: usize, const M: usize>(blob: &str) -> [u16; M] {
-    assert!(M == N + 1);
-    let bytes = blob.as_bytes();
-    let mut offsets = [0u16; M];
-    let mut idx = 0;
-    let mut pos = 0;
-    while pos < bytes.len() {
-        if bytes[pos] == 0 {
-            idx += 1;
-            offsets[idx] = (pos + 1) as u16;
-        }
-        pos += 1;
-    }
-    assert!(idx == N);
-    offsets
+macro_rules! option_entry {
+    ($name:literal, $($field:ident).+) => {
+        OptionEntry { name: $name, read: |s| s.$($field).+, write: Some(|s| &mut s.$($field).+), compat: None }
+    };
 }
 
 const CURRENT_COMPAT: u8 = 53;
+macro_rules! compat_entry {
+    ($name:literal, $level:literal) => {
+        OptionEntry {
+            name: $name,
+            read: |s| s.shopt.compat == $level,
+            compat: Some($level),
+            write: None,
+        }
+    };
+}
 
 // Derive both the lookup table and the direct snapshot reads from the same
 // order. Function return only visits hooks for bits which actually changed.
 macro_rules! set_options {
     ($( $name:literal $( ( $short:literal ) )? => $($field:ident).+ ),+ $(,)?) => {
-        const SET_COUNT: usize = 0 $(+ { let _ = $name; 1 })+;
-        const _: () = assert!(SET_COUNT <= 31);
-        const SET_NAMES: &str = concat!($($name, "\0"),+);
-        const SET_OFFSETS: [u16; SET_COUNT + 1] = compute_offsets::<SET_COUNT, { SET_COUNT + 1 }>(SET_NAMES);
-
-        fn read_set_option(s: &Session, index: u8) -> bool {
-            let mut i = 0u8;
-            $(
-                if index == i { return s.$($field).+; }
-                i += 1;
-            )+
-            let _ = i;
-            unreachable!()
-        }
-
-        fn write_set_option(s: &mut Session, index: u8) -> &mut bool {
-            let mut i = 0u8;
-            $(
-                if index == i { return &mut s.$($field).+; }
-                i += 1;
-            )+
-            let _ = i;
-            unreachable!()
-        }
-
+        const SET_OPTIONS: &[OptionEntry] = &[$(option_entry!($name, $($field).+)),+];
+        const _: () = assert!(SET_OPTIONS.len() <= 31);
         impl Session {
             pub(crate) fn short_option_name(flag: char) -> Option<&'static str> {
                 match flag {
@@ -212,84 +177,6 @@ macro_rules! set_options {
     };
     (@apply $s:ident, $flag:ident, $enabled:ident, $($field:ident).+) => {};
 }
-
-macro_rules! shopt_options {
-    ($( $kind:ident($name:literal $(, $($arg:tt)+)?) ),+ $(,)?) => {
-        const SHOPT_COUNT: usize = 0 $(+ { let _ = $name; 1 })+;
-        const SHOPT_NAMES: &str = concat!($($name, "\0"),+);
-        const SHOPT_OFFSETS: [u16; SHOPT_COUNT + 1] = compute_offsets::<SHOPT_COUNT, { SHOPT_COUNT + 1 }>(SHOPT_NAMES);
-
-        fn read_shopt_option(s: &Session, index: u8) -> bool {
-            let mut i = 0u8;
-            $(
-                if index == i { return shopt_options!(@read s, $kind $(, $($arg)+)?); }
-                i += 1;
-            )+
-            let _ = i;
-            unreachable!()
-        }
-
-        fn write_shopt_option(s: &mut Session, index: u8) -> Option<&mut bool> {
-            let mut i = 0u8;
-            $(
-                if index == i { return shopt_options!(@write s, $kind $(, $($arg)+)?); }
-                i += 1;
-            )+
-            let _ = i;
-            unreachable!()
-        }
-
-        fn shopt_compat_level(index: u8) -> Option<u8> {
-            let mut i = 0u8;
-            $(
-                if index == i { return shopt_options!(@compat $kind $(, $($arg)+)?); }
-                i += 1;
-            )+
-            let _ = i;
-            None
-        }
-    };
-    (@read $s:ident, field, $($field:ident).+) => { $s.$($field).+ };
-    (@read $s:ident, compat, $level:literal) => { $s.shopt.compat == $level };
-    (@read $s:ident, readonly, $expr:expr) => { ($expr)($s) };
-    (@write $s:ident, field, $($field:ident).+) => { Some(&mut $s.$($field).+) };
-    (@write $s:ident, compat, $level:literal) => { None };
-    (@write $s:ident, readonly, $expr:expr) => { None };
-    (@compat field, $($field:ident).+) => { None };
-    (@compat compat, $level:literal) => { Some($level) };
-    (@compat readonly, $expr:expr) => { None };
-}
-
-impl OptionId {
-    fn name(self) -> &'static str {
-        if self.set {
-            option_slice(SET_NAMES, &SET_OFFSETS, self.index as usize)
-        } else {
-            option_slice(SHOPT_NAMES, &SHOPT_OFFSETS, self.index as usize)
-        }
-    }
-    fn read(self, s: &Session) -> bool {
-        if self.set {
-            read_set_option(s, self.index)
-        } else {
-            read_shopt_option(s, self.index)
-        }
-    }
-    fn write(self, s: &mut Session) -> Option<&mut bool> {
-        if self.set {
-            Some(write_set_option(s, self.index))
-        } else {
-            write_shopt_option(s, self.index)
-        }
-    }
-    fn compat(self) -> Option<u8> {
-        if self.set {
-            None
-        } else {
-            shopt_compat_level(self.index)
-        }
-    }
-}
 set_options! {
     "allexport" ('a') => allexport,
     "braceexpand" ('B') => shopt.braceexpand,
@@ -319,67 +206,77 @@ set_options! {
     "vi" => vi,
     "xtrace" ('x') => xtrace,
 }
-shopt_options! {
-    field("array_expand_once", shopt.array_expand_once),
-    field("assoc_expand_once", shopt.array_expand_once),
-    field("autocd", shopt.autocd),
-    field("bash_source_fullpath", shopt.bash_source_fullpath),
-    field("cdable_vars", shopt.cdable_vars),
-    field("cdspell", shopt.cdspell),
-    field("checkhash", shopt.checkhash),
-    field("checkjobs", shopt.checkjobs),
-    field("checkwinsize", shopt.checkwinsize),
-    field("cmdhist", shopt.cmdhist),
-    compat("compat31", 31),
-    compat("compat32", 32),
-    compat("compat40", 40),
-    compat("compat41", 41),
-    compat("compat42", 42),
-    compat("compat43", 43),
-    compat("compat44", 44),
-    field("complete_fullquote", shopt.complete_fullquote),
-    field("direxpand", shopt.direxpand),
-    field("dirspell", shopt.dirspell),
-    field("dotglob", shopt.glob.dotglob),
-    field("execfail", shopt.execfail),
-    field("expand_aliases", shopt.expand_aliases),
-    field("extdebug", shopt.extdebug),
-    field("extglob", shopt.glob.extglob),
-    field("extquote", shopt.extquote),
-    field("failglob", shopt.glob.failglob),
-    field("force_fignore", shopt.force_fignore),
-    field("globasciiranges", shopt.globasciiranges),
-    field("globskipdots", shopt.glob.globskipdots),
-    field("globstar", shopt.glob.globstar),
-    field("gnu_errfmt", shopt.gnu_errfmt),
-    field("histappend", shopt.histappend),
-    field("histreedit", shopt.histreedit),
-    field("histverify", shopt.histverify),
-    field("hostcomplete", shopt.hostcomplete),
-    field("huponexit", shopt.huponexit),
-    field("inherit_errexit", shopt.inherit_errexit),
-    field("interactive_comments", shopt.interactive_comments),
-    field("lastpipe", shopt.lastpipe),
-    field("lithist", shopt.lithist),
-    field("localvar_inherit", shopt.localvar_inherit),
-    field("localvar_unset", shopt.localvar_unset),
-    readonly("login_shell", |s: &Session| s.login),
-    field("mailwarn", shopt.mailwarn),
-    field("no_empty_cmd_completion", shopt.no_empty_cmd_completion),
-    field("nocaseglob", shopt.glob.nocaseglob),
-    field("nocasematch", shopt.nocasematch),
-    field("noexpand_translation", shopt.noexpand_translation),
-    field("nullglob", shopt.glob.nullglob),
-    field("patsub_replacement", shopt.patsub_replacement),
-    field("progcomp", shopt.progcomp),
-    field("progcomp_alias", shopt.progcomp_alias),
-    field("promptvars", shopt.promptvars),
-    readonly("restricted_shell", |_: &Session| false),
-    field("shift_verbose", shopt.shift_verbose),
-    field("sourcepath", shopt.sourcepath),
-    field("varredir_close", shopt.varredir_close),
-    field("xpg_echo", shopt.xpg_echo),
-}
+const SHOPT_OPTIONS: &[OptionEntry] = &[
+    option_entry!("array_expand_once", shopt.array_expand_once),
+    option_entry!("assoc_expand_once", shopt.array_expand_once),
+    option_entry!("autocd", shopt.autocd),
+    option_entry!("bash_source_fullpath", shopt.bash_source_fullpath),
+    option_entry!("cdable_vars", shopt.cdable_vars),
+    option_entry!("cdspell", shopt.cdspell),
+    option_entry!("checkhash", shopt.checkhash),
+    option_entry!("checkjobs", shopt.checkjobs),
+    option_entry!("checkwinsize", shopt.checkwinsize),
+    option_entry!("cmdhist", shopt.cmdhist),
+    compat_entry!("compat31", 31),
+    compat_entry!("compat32", 32),
+    compat_entry!("compat40", 40),
+    compat_entry!("compat41", 41),
+    compat_entry!("compat42", 42),
+    compat_entry!("compat43", 43),
+    compat_entry!("compat44", 44),
+    option_entry!("complete_fullquote", shopt.complete_fullquote),
+    option_entry!("direxpand", shopt.direxpand),
+    option_entry!("dirspell", shopt.dirspell),
+    option_entry!("dotglob", shopt.glob.dotglob),
+    option_entry!("execfail", shopt.execfail),
+    option_entry!("expand_aliases", shopt.expand_aliases),
+    option_entry!("extdebug", shopt.extdebug),
+    option_entry!("extglob", shopt.glob.extglob),
+    option_entry!("extquote", shopt.extquote),
+    option_entry!("failglob", shopt.glob.failglob),
+    option_entry!("force_fignore", shopt.force_fignore),
+    option_entry!("globasciiranges", shopt.globasciiranges),
+    option_entry!("globskipdots", shopt.glob.globskipdots),
+    option_entry!("globstar", shopt.glob.globstar),
+    option_entry!("gnu_errfmt", shopt.gnu_errfmt),
+    option_entry!("histappend", shopt.histappend),
+    option_entry!("histreedit", shopt.histreedit),
+    option_entry!("histverify", shopt.histverify),
+    option_entry!("hostcomplete", shopt.hostcomplete),
+    option_entry!("huponexit", shopt.huponexit),
+    option_entry!("inherit_errexit", shopt.inherit_errexit),
+    option_entry!("interactive_comments", shopt.interactive_comments),
+    option_entry!("lastpipe", shopt.lastpipe),
+    option_entry!("lithist", shopt.lithist),
+    option_entry!("localvar_inherit", shopt.localvar_inherit),
+    option_entry!("localvar_unset", shopt.localvar_unset),
+    OptionEntry {
+        name: "login_shell",
+        compat: None,
+        read: |s| s.login,
+        write: None,
+    },
+    option_entry!("mailwarn", shopt.mailwarn),
+    option_entry!("no_empty_cmd_completion", shopt.no_empty_cmd_completion),
+    option_entry!("nocaseglob", shopt.glob.nocaseglob),
+    option_entry!("nocasematch", shopt.nocasematch),
+    option_entry!("noexpand_translation", shopt.noexpand_translation),
+    option_entry!("nullglob", shopt.glob.nullglob),
+    option_entry!("patsub_replacement", shopt.patsub_replacement),
+    option_entry!("progcomp", shopt.progcomp),
+    option_entry!("progcomp_alias", shopt.progcomp_alias),
+    option_entry!("promptvars", shopt.promptvars),
+    OptionEntry {
+        name: "restricted_shell",
+        compat: None,
+        read: |_| false,
+        write: None,
+    },
+    option_entry!("shift_verbose", shopt.shift_verbose),
+    option_entry!("sourcepath", shopt.sourcepath),
+    option_entry!("varredir_close", shopt.varredir_close),
+    option_entry!("xpg_echo", shopt.xpg_echo),
+];
 fn write_option_line(
     out: &mut dyn Write,
     name: &str,
@@ -536,25 +433,16 @@ impl Session {
         Some((rows, columns))
     }
 
-    fn option_count(set: bool) -> usize {
-        if set { SET_COUNT } else { SHOPT_COUNT }
+    fn option_entries(set: bool) -> &'static [OptionEntry] {
+        if set { SET_OPTIONS } else { SHOPT_OPTIONS }
     }
 
-    fn find_option(name: &str, set: bool) -> Option<OptionId> {
-        let (mut lo, mut hi) = (0usize, Self::option_count(set));
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let entry = OptionId {
-                set,
-                index: mid as u8,
-            };
-            match entry.name().cmp(name) {
-                std::cmp::Ordering::Equal => return Some(entry),
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
-            }
-        }
-        None
+    fn find_option(name: &str, set: bool) -> Option<&'static OptionEntry> {
+        let options = Self::option_entries(set);
+        options
+            .binary_search_by_key(&name, |entry| entry.name)
+            .ok()
+            .map(|index| &options[index])
     }
 
     pub(super) fn save_local_options(&mut self) {
@@ -570,28 +458,23 @@ impl Session {
         while changed != 0 {
             let index = changed.trailing_zeros();
             changed &= changed - 1;
-            let entry = OptionId {
-                set: true,
-                index: index as u8,
-            };
+            let entry = &SET_OPTIONS[index as usize];
             let enabled = bits & (1 << index) != 0;
-            *write_set_option(self, entry.index) = enabled;
-            self.option_changed(entry.name(), enabled);
+            if let Some(write) = entry.write {
+                *write(self) = enabled;
+                self.option_changed(entry.name, enabled);
+            }
         }
     }
 
     pub(crate) fn options(&self, set: bool) -> impl Iterator<Item = (&'static str, bool)> {
-        (0..Self::option_count(set)).map(move |index| {
-            let entry = OptionId {
-                set,
-                index: index as u8,
-            };
-            (entry.name(), entry.read(self))
-        })
+        Self::option_entries(set)
+            .iter()
+            .map(move |entry| (entry.name, (entry.read)(self)))
     }
 
     pub(crate) fn set_option_enabled(&self, name: &str) -> bool {
-        Self::find_option(name, true).is_some_and(|entry| entry.read(self))
+        Self::find_option(name, true).is_some_and(|entry| (entry.read)(self))
     }
 
     pub(super) fn option_list(&self, set: bool) -> String {
@@ -623,7 +506,7 @@ impl Session {
                     }
                     if !set
                         && let Some(level) =
-                            Self::find_option(name, false).and_then(OptionId::compat)
+                            Self::find_option(name, false).and_then(|entry| entry.compat)
                     {
                         self.toggle_compat(level, true);
                     } else if let Some(value) = self.option_value(name, set) {
@@ -642,7 +525,7 @@ impl Session {
     }
 
     pub(super) fn option_value(&mut self, name: &str, set: bool) -> Option<&mut bool> {
-        Self::find_option(name, set).and_then(|entry| entry.write(self))
+        Self::find_option(name, set).and_then(|entry| entry.write.map(|write| write(self)))
     }
 
     pub(crate) fn startup_shopt(&mut self, name: &str, enable: bool) -> u8 {
@@ -650,16 +533,15 @@ impl Session {
             diagnostic!("shopt: {name}: unsupported option");
             return 1;
         };
-        self.apply_shopt(entry, enable);
+        self.apply_shopt(entry, false, enable);
         0
     }
 
-    fn apply_shopt(&mut self, entry: OptionId, enable: bool) {
-        let name = entry.name();
-        let set = entry.set;
-        if let Some(level) = entry.compat() {
+    fn apply_shopt(&mut self, entry: &OptionEntry, set: bool, enable: bool) {
+        let name = entry.name;
+        if !set && let Some(level) = entry.compat {
             self.toggle_compat(level, enable);
-        } else if entry.write(self).is_some() {
+        } else if let Some(write) = entry.write {
             if name == "hostcomplete" && !set && !self.word_breaks_unset {
                 let breaks = self.completion_breaks();
                 if enable != breaks.contains('@') {
@@ -671,7 +553,7 @@ impl Session {
                     self.assign("COMP_WORDBREAKS", &adjusted);
                 }
             }
-            *entry.write(self).unwrap() = enable;
+            *write(self) = enable;
             if !set && name == "globasciiranges" {
                 crate::pattern::sync_ranges(self);
             }
@@ -715,19 +597,12 @@ impl Session {
         let mut status = 0;
         let mut out: Option<std::io::BufWriter<_>> = None;
         let all = names.is_empty();
-        let listed = if all { Self::option_count(set) } else { 0 };
+        let known = Self::option_entries(set);
         let requested = names
             .iter()
             .map(|name| Self::find_option(name, set).ok_or(name));
-        for entry in (0..listed)
-            .map(|index| {
-                Ok(OptionId {
-                    set,
-                    index: index as u8,
-                })
-            })
-            .chain(requested)
-        {
+        let listed = if all { known } else { &[] };
+        for entry in listed.iter().map(Ok).chain(requested) {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(name) => {
@@ -739,12 +614,12 @@ impl Session {
                     continue;
                 }
             };
-            let name = entry.name();
+            let name = entry.name;
             if !all && (enable || disable) {
-                self.apply_shopt(entry, enable);
+                self.apply_shopt(entry, set, enable);
                 continue;
             }
-            let value = entry.read(self);
+            let value = (entry.read)(self);
             if !all && !value {
                 status = 1;
             }
@@ -970,17 +845,8 @@ impl Session {
 mod tests {
     #[test]
     fn option_names_are_strictly_sorted() {
-        for (set, count) in [(true, super::SET_COUNT), (false, super::SHOPT_COUNT)] {
-            let names: Vec<_> = (0..count)
-                .map(|i| {
-                    (super::OptionId {
-                        set,
-                        index: i as u8,
-                    })
-                    .name()
-                })
-                .collect();
-            assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
+        for entries in [super::SET_OPTIONS, super::SHOPT_OPTIONS] {
+            assert!(entries.windows(2).all(|pair| pair[0].name < pair[1].name));
         }
     }
 

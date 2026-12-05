@@ -1235,7 +1235,6 @@ fn run_ordered(
     result
 }
 
-#[inline(never)]
 fn run_prepared(
     mut cmd: PreparedCommand,
     name: Option<String>,
@@ -1422,7 +1421,6 @@ fn foreground(
     prepared_foreground(raw, last_status, replace, session)
 }
 
-#[inline(never)]
 fn prepared_foreground(
     raw: std::borrow::Cow<'_, SimpleCommand<Word>>,
     last_status: u8,

@@ -91,7 +91,6 @@ pub(super) fn literal(
     out
 }
 
-#[inline(never)]
 pub(crate) fn substitute(
     mut text: String,
     compiled: &crate::pattern::ParameterPattern<'_>,
