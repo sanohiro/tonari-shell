@@ -1,7 +1,7 @@
 pub(crate) mod image;
 use crate::Session;
-use foldhash::{HashMap, HashMapExt};
 use std::cell::{Cell, LazyCell};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -122,7 +122,7 @@ impl Entry {
 #[derive(Clone)]
 pub(crate) struct Table {
     pub enabled: bool,
-    entries: HashMap<String, Entry>,
+    entries: BTreeMap<String, Entry>,
     has_relative_searches: bool,
 }
 
@@ -130,7 +130,7 @@ impl Default for Table {
     fn default() -> Self {
         Self {
             enabled: true,
-            entries: HashMap::new(),
+            entries: BTreeMap::new(),
             has_relative_searches: false,
         }
     }
@@ -425,9 +425,7 @@ pub(super) fn run(session: &mut Session, mut args: &[String]) -> u8 {
         }
         let mut decimal = itoa::Buffer::new();
         let mut row = Vec::new();
-        let mut sorted: Vec<_> = session.hashes.entries.iter().collect();
-        sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        for (name, e) in sorted {
+        for (name, e) in &session.hashes.entries {
             let result = if list {
                 print_entry(&mut out, name, &e.path)
             } else {
