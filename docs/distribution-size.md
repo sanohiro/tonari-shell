@@ -2,9 +2,25 @@
 
 [日本語](distribution-size.ja.md)
 
-The reference is the shipping release at `b55dcac`. The integrated runtime is `c85249a`. The historical release at `0bf6aa0` uses the same target, toolchain, build script and release profile. The measurements below are complete files and on-disk section ranges. Zero-fill virtual memory costs no file bytes. Mach-O segment alignment and code signatures can absorb a text reduction or amplify it by a page. Earlier growth was concentrated in machine code. The size reductions below come from the integrated implementation with the shipping compiler and linker settings.
+<a id="linux-size-followup"></a>
+
+## Next native Linux size investigation (v0.2.4 baseline, 2026-12-06)
+
+Start with Linux amd64. The executable in the published deb is **2,823,768 B**. Recovering **123,768 B** would bring it back to the **2,700,000 B** maintenance guideline. Both Linux architectures have a **3,000,000 B** hard limit before compression. The amd64 package has 176,232 B of headroom, and arm64 has 231,016 B. [Six published releases and package boundary tests](benchmarks.md#published-size-gap)
+
+For the same source, the M1 cross-build and the native Linux benchmark build differed by about 209 kB. Run the next comparison on a native x86-64 Linux host (packaging CI uses `ubuntu-24.04`). On the same machine, build the baseline and the candidate with the generic CPU setting used for the deb and fresh PGO training for each build. Run these commands in each checkout to record whole-file and `.text` bytes. [Package build configuration](../.github/workflows/packages.yml)
+
+```sh
+binary=$(env -u TONARI_PGO_PROFILE TONARI_AMD64_BASELINE=generic tools/build-release.sh)
+wc -c < "$binary"
+size -A -d "$binary" | awk '$1 == ".text" {print $2}'
+```
+
+Start with the linker map to locate large repeated instruction sequences. Interleave baseline and candidate timings for login startup, key-to-display latency, completion, history and the script paths that exercise the change. Build the selected candidate on native arm64 with its distribution settings as well, then check the final size of `/usr/libexec/tonari/bash` extracted from each deb.
 
 ## Distribution bytes
+
+The reference is the shipping release at `b55dcac`. The integrated runtime is `c85249a`. The historical release at `0bf6aa0` uses the same target, toolchain, build script and release profile. The measurements below are complete files and on-disk section ranges. Zero-fill virtual memory costs no file bytes. Mach-O segment alignment and code signatures can absorb a text reduction or amplify it by a page. Earlier growth was concentrated in machine code. The size reductions below come from the integrated implementation with the shipping compiler and linker settings.
 
 | Bytes | M1 0bf6aa0 | M1 b55dcac | M1 final | Δ | Linux 0bf6aa0 | Linux b55dcac | Linux final | Δ |
 |---|---|---|---|---|---|---|---|---|

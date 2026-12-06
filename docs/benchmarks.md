@@ -25,6 +25,41 @@ macOS arm64 の同一実機・リリース条件で `b1fc6c6`（修正前）、`
 
 ## 2026-12-05 · Distribution size after the resident-memory changes / 常駐量改善後の配布サイズ
 
+<a id="published-size-024"></a>
+
+**2026-12-06 · Published executables / 公開バイナリの差分**. Extract the regular `libexec/tonari/bash` file from each macOS archive and `usr/libexec/tonari/bash` from each Debian package. Compare the file length and the Mach-O `__TEXT,__text` or ELF `.text` section length in decimal bytes. [v0.2.3 packages](https://github.com/sanohiro/tonari-shell/releases/tag/v0.2.3) · [v0.2.4 packages](https://github.com/sanohiro/tonari-shell/releases/tag/v0.2.4)
+
+| Published target | v0.2.3 file, B | v0.2.4 file, B | Whole-file change, B | Code change, B | Other bytes, net change |
+|---|---:|---:|---:|---:|---:|
+| macOS arm64 | 2,098,704 | 2,049,920 | −48,784 | −48,396 | −388 |
+| Linux amd64 | 2,795,128 | 2,823,768 | +28,640 | +29,195 | −555 |
+| Linux arm64 | 2,725,184 | 2,768,984 | +43,800 | +44,752 | −952 |
+
+The release-to-release changes include the earlier memory work. In a separate native amd64 build comparing just the final size pass with `0c4d955`, the executable shrank 1,472 B. 計測条件を揃えて最後のサイズ施策だけを比較すると、Linux amd64 でも 1,472 B 減った。公開版同士で増えたのは機械語の部分で、他の領域の合計は両 Linux 版とも減少した。[Native comparison / 実機比較](https://github.com/sanohiro/tonari-shell/actions/runs/47532014745)
+
+<a id="published-size-gap"></a>
+
+**2026-12-06 · Linux and Mac size history / Linux と Mac のサイズ差の推移**
+
+Each row uses the uncompressed executable from the three packages for the same tag. The downloads matched the tag's `SHA256SUMS`. The two rightmost columns subtract macOS arm64, in decimal bytes. [Published packages / 公開パッケージ](https://github.com/sanohiro/tonari-shell/releases)
+
+| Tag | macOS arm64, B | Linux amd64, B | Linux arm64, B | amd64 − Mac, B | arm64 − Mac, B |
+|---|---:|---:|---:|---:|---:|
+| v0.1.0 | 2,064,992 | 2,762,424 | 2,630,784 | 697,432 | 565,792 |
+| v0.2.0 | 2,114,672 | 2,808,184 | 2,697,256 | 693,512 | 582,584 |
+| v0.2.1 | 2,131,280 | 2,860,312 | 2,803,896 | 729,032 | 672,616 |
+| v0.2.2 | 2,032,144 | 2,752,888 | 2,677,920 | 720,744 | 645,776 |
+| v0.2.3 | 2,098,704 | 2,795,128 | 2,725,184 | 696,424 | 626,480 |
+| v0.2.4 | 2,049,920 | 2,823,768 | 2,768,984 | 773,848 | 719,064 |
+
+Before the first public tag, native CI measured an amd64–Mac gap of 509,160 B on November 26, and 662,696 B after the calendar and history changes at `3c9cdcb`. To isolate the calendar change, we rebuilt `05aeade` and its immediate child `52d1554` with the historical nightly (2026-11-20) and release settings. On M1, `tools/build-release.sh` produced 1,566,176 B at both commits. Cross-building x86-64-v3 static musl on that M1 produced 2,089,624 → 2,227,000 B (+137,376 B), including +119,360 B in `.rodata`. In the two Linux executables, `LC_ALL=de_DE.UTF-8 TZ=UTC` with `printf '%(%A %B)T\n' 0` produced `Thursday January` and `Donnerstag Januar`. Darwin obtains these names from the OS. The earlier arm64 Linux guest trial independently measured +131,072 B for compact regional data. [Earlier native CI](https://github.com/sanohiro/tonari-shell/actions/runs/45740024248) · [Calendar measurements](#calendar-and-expansion)
+
+For v0.2.0 → v0.2.1, the published Linux arm64 `.text` grew 110,272 B, against 17,812 B on Mac. M1 cross-build linker maps of those tags gave +110,432 B for Linux arm64, including +31,860 B in `execute` and +26,348 B in `session`. For v0.2.3 → v0.2.4 the Linux arm64 maps reproduced the published +44,752 B code delta, with +16,344 B in `session`, +15,580 B in `parser` and +10,324 B in `expansion`. Module counts are from the rebuilds. On Mac, the outliner comparison below holds source fixed.
+
+At `0c4d955` the M1 cross-build of generic amd64 measured 2,627,000 B and the native M1 build measured 2,164,880 B, a gap of 462,120 B. The native Linux benchmark built amd64 at 2,835,992 B. Repeating the cross-build with the native profile trained at `0c4d955` gave 2,626,232 B for generic amd64 and 2,627,960 B for x86-64-v3. Those two controls account for only a small part of the cross/native difference. Use the packaged executable to assess headroom. [Development measurements](#resident-followup) · [Native Linux run](https://github.com/sanohiro/tonari-shell/actions/runs/47532014745)
+
+v0.2.4 の Linux 上限 3,000,000 B までの余裕は amd64 が 176,232 B、arm64 が 231,016 B。amd64 は維持目安 2,700,000 B を 123,768 B 上回る。`python3 tests/compat/test_release_size.py` で上下 1 B と境界値を検証した。両アーキテクチャの配布実行ファイルの**コピー**にゼロを追加して 3,000,001 B にし、それぞれ対応する Linux コンテナで `tools/packaging/package.sh` に渡すと、どちらも 1 B 超過を報告して終了し、deb は作られなかった。
+
 Apple M1, macOS 27.2.1, nightly-2026-11-20, independent native distribution PGO per build. The baseline was `0c4d955`. The two finalists share the Darwin deallocation and reallocation functions across callers and compact the portable collation symbols and fixed builtin flags. Their only difference is the macOS machine outliner. The previous setting is `always` at benefit threshold 384, the selected setting is `conservative-pgo` at 64. Neither changes Linux compiler flags. The release runtime is `6abb083`. [Measurements and replay inputs](native-2026-12-04-memory/size-024.zip)
 
 | M1 workload, median unless indicated | Baseline | Previous outliner, new source | Selected |
