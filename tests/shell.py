@@ -12168,7 +12168,7 @@ unset BASH_XTRACEFD; {{ printf kept >&9; }} 2>/dev/null; cat second"""
     def test_brace_substitution_with_prefixed_case_commands(self):
         arm = 'case "}" in a) :;; }) echo yes;; esac'
         for prefix in ("time", "! time", "time -p --"):
-            self.compare('TIMEFORMAT=; { v=${ ' + prefix + ' ' + arm + '; }; } 2>/dev/null; echo "$v"',
+            self.compare('exec 2>/dev/null; TIMEFORMAT=; v=${ ' + prefix + ' ' + arm + '; }; echo "$v"',
                          0, b"yes\n", minimum=(5, 3))
         coproc_arm = arm.replace("echo yes", "echo yes; read -r ack")
         self.compare('v=${ coproc worker ' + coproc_arm + '; p=$worker_PID; read -r x <&"${worker[0]}"; '
