@@ -699,7 +699,8 @@ pub(crate) fn trim_boundary(
         } else {
             value.char_indices().rev().nth(scalars - 1).map(|(i, _)| i)
         };
-        let byte_cut = Some(cut).filter(|&c| fixed.width <= value.len() && value.is_char_boundary(c));
+        let byte_cut =
+            Some(cut).filter(|&c| fixed.width <= value.len() && value.is_char_boundary(c));
         let (low, high) = match (scalar_cut, byte_cut) {
             (Some(a), Some(b)) if a != b => (Some(a.min(b)), Some(a.max(b))),
             (a, b) => (a.or(b), None),

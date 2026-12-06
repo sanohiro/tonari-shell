@@ -1434,7 +1434,16 @@ impl Session {
 
     // A declared name, including one without a value such as `declare -a n`.
     pub(crate) fn declared(&self, name: &str) -> bool {
-        self.variables.get(name).is_some() || self.get(name).is_some()
+        let Ok(target) = self.reference_name(name) else {
+            return false;
+        };
+        self.variables.get(target.as_ref()).map_or_else(
+            || {
+                self.declared_variable(&target, false)
+                    .is_some_and(|v| v.declared)
+            },
+            |v| v.declared,
+        )
     }
 
     pub fn is_nameref(&self, name: &str) -> bool {

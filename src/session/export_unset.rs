@@ -415,11 +415,14 @@ impl Session {
                         &resolved
                     }
                     Ok(_) => original,
-                    // Bash warns and removes the reference variable itself
-                    // when its chain cannot be resolved.
-                    Err(e) => {
-                        diagnostic!("warning: {original}: {e}");
+                    Err("circular name reference") => {
+                        diagnostic!("warning: {original}: circular name reference");
                         original
+                    }
+                    Err(error) => {
+                        diagnostic!("unset: {original}: {error}");
+                        status = 1;
+                        continue;
                     }
                 }
             };

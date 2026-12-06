@@ -2260,13 +2260,7 @@ fn scan(
         };
         // In `2>&1>file` the digits are the target of `>&`, as in Bash's
         // `>&` NUMBER rule, not the descriptor of the following redirection.
-        if !protected
-            && matches!(chars.peek(), Some('<' | '>'))
-            && !matches!(
-                tokens.last(),
-                Some(Token::Redirect(_, Target::Duplicate | Target::OutputWord))
-            )
-        {
+        if !protected && matches!(chars.peek(), Some('<' | '>')) {
             let literal = &start[..start.len() - chars.as_str().len()];
             let fd = if let Some(name) = literal
                 .strip_prefix('{')
@@ -2275,6 +2269,11 @@ fn scan(
             {
                 tokens.push(Token::DescriptorName(name.into()));
                 Some(0)
+            } else if matches!(
+                tokens.last(),
+                Some(Token::Redirect(_, Target::Duplicate | Target::OutputWord))
+            ) {
+                None
             } else {
                 word.as_literal().and_then(|s| descriptor(s).ok())
             };

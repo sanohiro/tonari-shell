@@ -267,10 +267,12 @@ impl<'a> Arguments<'a> {
     // Between repetitions of the format, as Bash's stdio buffer would.
     fn drain_stdout(&mut self, output: &mut Vec<u8>) {
         if let Some(state) = &mut self.stdout
-            && !state.failed
             && output.len() - state.written >= STDOUT_CHUNK
         {
-            state.failed = crate::builtins::write_stdout_for("printf", &output[state.written..]) != 0;
+            if !state.failed {
+                state.failed =
+                    crate::builtins::write_stdout_for("printf", &output[state.written..]) != 0;
+            }
             output.clear();
             // One very wide field must not keep its buffer for the remaining output.
             output.shrink_to(2 * STDOUT_CHUNK);

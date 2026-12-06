@@ -1,5 +1,15 @@
 # Engineering notes / 開発知見
 
+## 2026-12-07 · Audit PR review / 監査 PR の検証
+
+On macOS arm64, the local release at `a2725a8` in `/Users/hiro/Projects/tonari-shell-audit/target/release/tonari` identifies itself as `5.2.0(1)-tonari`. With an inherited variable, `unset FOO; echo "${!FOO[1]-ok}"` repeatedly printed `ok`. Bash 5.3.20 reports an invalid indirect expansion. A second witness, `declare -n a='arr[1]'; unset 'a[0]'; declare -p a`, removed the reference after diagnosing the invalid subscript. An unset inherited variable retains an entry to hide its original value. The entry's declaration flag and the specific nameref lookup error decide which operations can proceed.
+
+macOS arm64 の同じ実行ファイルで両方とも再現した。継承した変数を unset すると内部に残る記録を宣言済みと誤認し、間接展開が既定値を返していた。また添字の二重指定を循環参照と同じ経路で扱い、参照変数まで消していた。宣言フラグと解決時のエラーの種類を区別する。
+
+A descriptor name immediately after `>&` or `<&` still belongs to the next redirection. An invalid indirect assignment evaluates its operand before reporting the missing target. The multiline fast path must defer to the grammar when a quoted command line contains list operators. In `(echo a) | true` either 0 or 141 is possible for the writer, depending on when the reader exits. The direct shell and PTY witnesses in `tests/shell.py` cover these cases. [Repeat measurements](benchmarks.md#audit-sweep-2026-12)
+
+`>&`・`<&` の直後でも名前付き FD は次のリダイレクトに属する。無効な間接代入でも診断前に右辺を展開する。引用符とリスト演算子を含む継続行のエラーはその行で報告する。`(echo a) | true` の書き手は実行順序により正常終了と SIGPIPE のどちらもあり得る。回帰試験では実際の終了値と pipefail の整合性を確認する。
+
 <a id="audit-sweep-2026-12"></a>
 
 ## 2026-12-06 · Audit sweep: waiting with many jobs, parse restarts and pattern cuts / 総点検: 多数ジョブの待機・解析のやり直し・パターン切り出し

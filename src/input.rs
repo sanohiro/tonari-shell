@@ -505,6 +505,14 @@ pub(crate) fn still_open(
 // growing prefix need not be parsed again for it.
 fn self_contained_words(line: &[u8]) -> bool {
     let name = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let first = line
+        .trim_ascii_start()
+        .split(|b| b.is_ascii_whitespace())
+        .next()
+        .unwrap_or_default();
+    if std::str::from_utf8(first).is_ok_and(|word| word == "]]" || crate::parser::reserved(word)) {
+        return false;
+    }
     let mut i = 0;
     // A simple `$name`, `$1`, `$@` or `${name}` starting at line[i] == b'$'.
     let parameter = |i: usize| -> Option<usize> {
@@ -521,24 +529,8 @@ fn self_contained_words(line: &[u8]) -> bool {
     while i < line.len() {
         match line[i] {
             b'\\' | b'`' | b'#' | b'!' | b';' | b'(' | b')' | b'{' | b'}' | 0 => return false,
-            // `&&` and `||` put the next word in command position, where a
-            // reserved word such as `done` must be parsed now.
-            b'&' | b'|' => {
-                if line.get(i + 1) != Some(&line[i]) {
-                    return false;
-                }
-                i += 2;
-                while matches!(line.get(i), Some(b' ' | b'\t')) {
-                    i += 1;
-                }
-                let end = i + line[i..].iter().take_while(|&&b| !b" \t\n;&|<>()".contains(&b)).count();
-                let word = std::str::from_utf8(&line[i..end]).unwrap_or_default();
-                if word == "]]" || crate::parser::reserved(word) {
-                    return false;
-                }
-            }
-            // A redirection is an error inside an array assignment.
-            b'<' | b'>' => return false,
+            // Lists and redirections need the grammar of the enclosing construct.
+            b'&' | b'|' | b'<' | b'>' => return false,
             b'\'' => match memchr::memchr(b'\'', &line[i + 1..]) {
                 Some(end) => i += end + 2,
                 None => return false,
@@ -551,7 +543,11 @@ fn self_contained_words(line: &[u8]) -> bool {
                         Some(b'"') => break,
                         Some(b'$') => match parameter(i) {
                             Some(end) => i = end,
-                            None if matches!(line.get(i + 1), Some(b'(' | b'{' | b'[' | b'\'' | b'"')) => {
+                            None if matches!(
+                                line.get(i + 1),
+                                Some(b'(' | b'{' | b'[' | b'\'' | b'"')
+                            ) =>
+                            {
                                 return false;
                             }
                             None => i += 1,

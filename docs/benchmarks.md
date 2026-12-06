@@ -43,6 +43,18 @@ The local release executable grew from 2,958,816 to 2,958,848 bytes. `__text` gr
 
 ジョブが1,000個ある状態での外部コマンド・コマンド置換・`wait` は約8〜10倍速くなり、Bash より速い。複数行のスクリプト解析、extglob の連続グループ、非ASCII文字列の固定幅削除は二次的な処理をなくし、Bash より速くなった。どの行も3つのシェルで標準出力と終了値が一致した。サイズ欄はPGOなしのローカルビルドで、配布ビルドとは別条件。
 
+### 2026-12-07 review replay / レビュー再計測
+
+On the Apple M1 with GNU Bash 5.3.20, the revised driver checks every timed sample's status, stdout and stderr. Its Tab witness waits for the accepted trailing space and verifies that Enter passes one argument containing a space to the selected executable. RSS is now collected for the measured process in each sample. Before is `116a7c2`, a documentation and QA tooling update to the original runtime. Both Tonari binaries use `cargo build --release`.
+
+| Workload, median of 3 | Before | Revised | Bash |
+|---|---:|---:|---:|
+| Eight 10 MB printf fields, ms / MiB peak | 41.4 / 78 | 38.0 / 11 | 147.3 / 6 |
+| Two extglob groups, 8,000 bytes, ms / MiB peak | 438.1 / 250 | 5.1 / 4 | 35.1 / 7 |
+| Tab to accepted command, 20,001 names, ms | 14.011 | 0.108 | 13.414 |
+
+Replay with `python3 tools/bench_audit_sweep.py BEFORE AFTER BASH --runs 3 --only printf-wide-fields extglob-groups-8000 tab-unique-command-20000`. 両版と Bash で全サンプルの出力と終了状態を照合した。Tab は薄い候補の出現後も確定時の空白まで待ち、Enter 後の引数を確認した。RSS は同じ実行の中央値。
+
 <a id="size-024"></a>
 
 ## 2026-12-05 · Distribution size after the resident-memory changes / 常駐量改善後の配布サイズ

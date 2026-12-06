@@ -512,7 +512,9 @@ fn endings_with_cache(
                                     continue;
                                 }
                                 let Some(&from) =
-                                    endings_with_cache(search, head, value, pos, period).iter().min()
+                                    endings_with_cache(search, head, value, pos, period)
+                                        .iter()
+                                        .min()
                                 else {
                                     continue;
                                 };

@@ -137,8 +137,9 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                 Some((i, _)) => {
                     let end = h.lines.len();
                     let endpoint = |text: &str| {
-                        let n = crate::builtins::integer_operand(text)
-                            .ok_or_else(|| error(&format!("{arg}: history position out of range")))?;
+                        let n = crate::builtins::integer_operand(text).ok_or_else(|| {
+                            error(&format!("{arg}: history position out of range"))
+                        })?;
                         let index = match n {
                             0 => 0,
                             1.. => n - 1 - h.base as i64,
