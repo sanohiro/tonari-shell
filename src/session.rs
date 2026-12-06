@@ -2173,14 +2173,14 @@ impl Session {
         self.switch_trace_fd(next, saved);
     }
 
-    pub(crate) fn trace_fd_replaced(&mut self, fd: std::os::fd::RawFd) {
+    pub(crate) fn trace_fd_closed(&mut self, fd: std::os::fd::RawFd) {
         // Tracing follows the number across a dup or reopen. A permanent
         // close relinquishes it so a later reuse is independent.
-        if self.trace_fd == Some(fd) && !crate::execute::usable_trace_fd(fd) {
+        if self.trace_fd == Some(fd) {
             self.trace_fd = None;
         }
         for scope in &mut self.locals {
-            if scope.trace_fd == Some(fd) && !crate::execute::usable_trace_fd(fd) {
+            if scope.trace_fd == Some(fd) {
                 scope.trace_fd = None;
             }
         }
@@ -2201,7 +2201,7 @@ impl Session {
             && !crate::execute::fd::is_private(previous)
         {
             // Bash transfers ownership of an explicitly selected descriptor.
-            crate::execute::fd_replaced(self, previous);
+            crate::execute::fd_replaced(self, previous, true);
             unsafe { libc::close(previous) };
         }
     }

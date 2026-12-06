@@ -2029,6 +2029,16 @@ fn scan(
     } else {
         Default::default()
     };
+    // A literal command at the start of a list takes the following "case"
+    // as an argument. Keep the grammar fallback for prefixes (time, coproc,
+    // function, aliases) and any other ambiguous context.
+    let case_may_open = |tokens: &[Token]| {
+        !matches!(tokens.split_last(), Some((Token::Word(command), before))
+            if command.assignment.is_none()
+                && command.word.as_literal().is_some_and(|name| sub_aliases.get(name).is_none())
+                && matches!(before.last(), None | Some(Token::End | Token::Newline | Token::And
+                    | Token::Or | Token::Pipe | Token::PipeBoth | Token::Background)))
+    };
     let mut in_test = false;
     let mut test_opener = 0;
     let mut pattern_next: Option<bool> = None;
@@ -2302,7 +2312,7 @@ fn scan(
                 brace_groups.push(certain);
             }
             saw_case |= matches!(token, Token::Reserved("case"))
-                && (substitution || brace_substitution && command_position(&tokens));
+                && (substitution || brace_substitution && case_may_open(&tokens));
             tokens.push(token);
             continue;
         };
@@ -2358,7 +2368,7 @@ fn scan(
             && !protected
             && let Some(name) = word.as_literal()
         {
-            saw_case |= name == "case" && (substitution || command_position(&tokens));
+            saw_case |= name == "case" && (substitution || case_may_open(&tokens));
             if let Some(replacement) = sub_aliases.get(name) {
                 saw_case |= command_position(&tokens)
                     && replacement

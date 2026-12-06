@@ -476,6 +476,10 @@ fn open_redirect_once(
 }
 
 impl Action<'_> {
+    pub(super) fn closes_fd(&self) -> bool {
+        matches!(self, Self::Close(_) | Self::CloseMoved(_))
+    }
+
     pub(super) fn same_fd(&self) -> bool {
         matches!(self, Self::Dup(from, to, _) if from == to)
     }
@@ -657,11 +661,13 @@ pub(crate) fn capture_stdout(
     Ok((flow, output))
 }
 
-pub(crate) fn fd_replaced(session: &mut Session, fd: RawFd) {
+pub(crate) fn fd_replaced(session: &mut Session, fd: RawFd, closed: bool) {
     session.stdin_replaced |= fd == 0;
     session.substitutions.replaced(fd);
     coprocess::replaced(session, fd);
-    session.trace_fd_replaced(fd);
+    if closed {
+        session.trace_fd_closed(fd);
+    }
 }
 
 pub(super) enum SavedFd {

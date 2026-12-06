@@ -919,6 +919,7 @@ pub(super) fn wait_with_session(
     session: &mut Session,
     foreground: bool,
 ) -> io::Result<(u8, Option<i32>)> {
+    session.jobs.clear_wait_notification();
     let watch = foreground && session.traps.watches_termination() || session.has_pending_children();
     let mask = if watch {
         // Install the counting SIGCHLD handler before the mask's plain wake-up

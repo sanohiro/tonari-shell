@@ -507,19 +507,6 @@ impl Job {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WaitDelivery {
-    Pending,
-    ByPid,
-    ByNext,
-}
-
-impl WaitDelivery {
-    fn available(self, pid: pid_t, last_background: Option<pid_t>) -> bool {
-        self == Self::Pending || self == Self::ByPid && Some(pid) != last_background
-    }
-}
-
 #[derive(Clone, Default)]
 pub struct Jobs {
     pub monitor: bool,
@@ -539,8 +526,10 @@ pub struct Jobs {
     detached: Vec<pid_t>,
     inherited: Vec<Job>,
     // Bash keeps completed background statuses available to wait by PID.
-    // Record how the exit status was last delivered.
-    finished: std::collections::VecDeque<(pid_t, u8, WaitDelivery)>,
+    // The flag records a wait -n delivery. A numeric wait can also leave one
+    // notified job hidden until the next job-table cleanup.
+    finished: std::collections::VecDeque<(pid_t, u8, bool)>,
+    notified_pid: Option<pid_t>,
 }
 
 #[cfg(test)]
@@ -582,7 +571,7 @@ fn script_job_compaction_preserves_live_jobs_and_recent_wait_statuses() {
     assert_eq!(jobs.table[1].last_pid(), Some(2));
     assert_eq!(jobs.table[2].last_pid(), Some(3));
     assert_eq!(jobs.table.last().unwrap().last_pid(), Some(count));
-    assert_eq!(jobs.finished.front(), Some(&(4, 7, WaitDelivery::Pending)));
+    assert_eq!(jobs.finished.front(), Some(&(4, 7, false)));
 }
 
 impl Jobs {
@@ -730,6 +719,7 @@ impl Jobs {
         self.first_unreaped = None;
         self.detached.clear();
         self.finished.clear();
+        self.clear_wait_notification();
     }
     pub(crate) fn restore_initial_group(&self) -> bool {
         if let Some(tty) = self.terminal()
@@ -772,6 +762,10 @@ impl Jobs {
         crate::traps::note_action_children(self.detached[start..].iter().copied());
         self.last_poll = None;
     }
+    pub(crate) fn clear_wait_notification(&mut self) {
+        self.notified_pid = None;
+    }
+
     pub fn restore(&self) {
         if let Some(t) = self.terminal() {
             give_terminal(t.fd.as_raw_fd(), t.shell_group);
@@ -787,6 +781,7 @@ impl Jobs {
         pipefail: bool,
         statuses: &mut crate::session::PipelineStatus,
     ) -> io::Result<(u8, Option<pid_t>)> {
+        self.clear_wait_notification();
         let children = stages
             .into_iter()
             .map(|s| match s {
@@ -937,20 +932,20 @@ impl Jobs {
             .extract_if(.., |job| (quiet_prompt || job.listed) && job.complete())
         {
             if !job.foreground_notice {
-                Self::save_status(&mut self.finished, &job, WaitDelivery::Pending);
+                Self::save_status(&mut self.finished, &job, false);
             }
         }
         crate::session::trim_vec(&mut self.table);
     }
 
-    fn remember(&mut self, job: &Job, delivery: WaitDelivery) {
-        Self::save_status(&mut self.finished, job, delivery);
+    fn remember(&mut self, job: &Job, consumed: bool) {
+        Self::save_status(&mut self.finished, job, consumed);
     }
 
     fn save_status(
-        finished: &mut std::collections::VecDeque<(pid_t, u8, WaitDelivery)>,
+        finished: &mut std::collections::VecDeque<(pid_t, u8, bool)>,
         job: &Job,
-        delivery: WaitDelivery,
+        consumed: bool,
     ) {
         let last = job.last_pid();
         for process in &job.children {
@@ -967,7 +962,7 @@ impl Jobs {
             if finished.len() == MAX_FINISHED_STATUSES {
                 finished.pop_front();
             }
-            finished.push_back((process.pid, status, delivery));
+            finished.push_back((process.pid, status, consumed));
         }
     }
 
@@ -1096,7 +1091,7 @@ impl Jobs {
         let job = self.table.remove(index);
         // A targeted disown retains the last known pipeline status for wait PID.
         if keep_status {
-            self.remember(&job, WaitDelivery::Pending);
+            self.remember(&job, false);
         }
         self.detached.extend(
             job.children
@@ -1184,7 +1179,7 @@ impl Jobs {
             true
         }) {
             if !job.foreground_notice {
-                Self::save_status(&mut self.finished, &job, WaitDelivery::Pending);
+                Self::save_status(&mut self.finished, &job, false);
             }
         }
     }

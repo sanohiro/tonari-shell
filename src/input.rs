@@ -724,7 +724,10 @@ impl ScriptState {
             _ => None,
         };
         match result {
-            Ok(p) if !check && !p.as_ref().is_empty() => Parsed::Execute(p),
+            Ok(p) if !check && !p.as_ref().is_empty() => {
+                session.jobs.clear_wait_notification();
+                Parsed::Execute(p)
+            }
             Ok(_) => Parsed::Skip,
             Err(parser::Error::HereDoc(hint)) if more => {
                 self.here_doc = Some(hint);

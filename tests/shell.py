@@ -12159,6 +12159,34 @@ if set +o invalid 2>/dev/null; then :; fi; echo keep""", 0, b"127\nkeep\nkeep\n"
         self.compare('(exit 8) & p=$!; wait "$p"; wait -n -p got "$p"; echo "$?/${got:+set}"',
                      0, b"127/\n", minimum=(5, 3))
 
+    def test_trace_fd_explicit_close_before_reuse_in_one_command(self):
+        for redirects in ("9>&- 9>second", "10>&9- 9>second", "{x}>&- 9>second"):
+            source = f"""exec 9>first; x=9; BASH_XTRACEFD=9; exec {redirects}
+unset BASH_XTRACEFD; {{ printf kept >&9; }} 2>/dev/null; cat second"""
+            self.compare(source, 0, b"kept", minimum=5)
+
+    def test_brace_substitution_with_prefixed_case_commands(self):
+        arm = 'case "}" in a) :;; }) echo yes;; esac'
+        for prefix in ("time", "! time", "time -p --"):
+            self.compare('TIMEFORMAT=; { v=${ ' + prefix + ' ' + arm + '; }; } 2>/dev/null; echo "$v"',
+                         0, b"yes\n", minimum=(5, 3))
+        coproc_arm = arm.replace("echo yes", "echo yes; read -r ack")
+        self.compare('v=${ coproc worker ' + coproc_arm + '; p=$worker_PID; read -r x <&"${worker[0]}"; '
+                     'echo ok >&"${worker[1]}"; wait "$p"; echo "$x"; }; echo "$v"',
+                     0, b"yes\n", minimum=(5, 3))
+
+    def test_saved_wait_pid_at_job_cleanup(self):
+        first = '(exit 8) & p=$!; wait "$p"'
+        following = 'wait -n -p id "$p"; echo "$?/${id:+set}"'
+        for middle in ("; /usr/bin/true; ", '; wait "$p"; ', "; jobs; ", "\n"):
+            self.compare(first + middle + following, 0, b"8/set\n", minimum=(5, 3))
+        self.compare('f() { ' + first + '\n' + following + '; }; f',
+                     0, b"127/\n", minimum=(5, 3))
+        self.compare('set -o posix; ' + first + '; /usr/bin/true; { ' + following + '; } 2>/dev/null',
+                     0, b"127/\n", minimum=(5, 3))
+        delivered = self.command(TONARI, first + '; /usr/bin/true; ' + following + '; ' + following)
+        self.assertEqual((delivered.returncode, delivered.stdout), (0, b"8/set\n127/\n"))
+
     def test_collation_through_nameref_and_history_ignore_list(self):
         direct = 'unset LC_ALL; shopt -u globasciiranges; LC_COLLATE=C; [[ B == [a-z] ]]; echo $?; LC_COLLATE=en_US.UTF-8; [[ B == [a-z] ]]; echo $?'
         indirect = direct.replace('LC_COLLATE=C', 'chosen=C; declare -n LC_COLLATE=chosen').replace(

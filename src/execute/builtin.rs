@@ -1147,11 +1147,10 @@ fn run_redirected_builtin(
         session.stdin_redirected = old_input;
     }
     if applied && matches!(builtin, Builtin::Exec) && matches!(flow, Flow::Continue(0)) {
-        for r in &cmd.redirects {
-            if r.target == Target::Duplicate && r.word.parse::<RawFd>() == Ok(r.fd) {
-                continue;
+        for action in cmd.redirects.iter().map(action) {
+            if !action.same_fd() {
+                fd_replaced(session, action.destination(), action.closes_fd());
             }
-            fd_replaced(session, r.fd);
         }
         return Ok(flow);
     }
