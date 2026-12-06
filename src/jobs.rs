@@ -526,7 +526,7 @@ pub struct Jobs {
     detached: Vec<pid_t>,
     inherited: Vec<Job>,
     // Bash keeps completed background statuses available to wait by PID.
-    // The third field marks whether wait -n has already delivered the event.
+    // The flag records a wait -n delivery, independently of a numeric wait.
     finished: std::collections::VecDeque<(pid_t, u8, bool)>,
 }
 
@@ -694,10 +694,9 @@ impl Jobs {
     }
     // A command substitution or foreground pipeline builtin may list its
     // parent's jobs, but cannot reap children owned by the parent process.
-    pub fn refresh_snapshot(&mut self) {
-        if !self.table.is_empty() {
-            self.poll();
-        }
+    // Skip the per-child scan unless SIGCHLD reported a change since the last one.
+    pub fn refresh_snapshot(&mut self, traps: &mut crate::traps::Traps) {
+        self.poll_changes(traps);
     }
 
     pub fn forked(&mut self, list_parent: bool) {
@@ -931,14 +930,14 @@ impl Jobs {
         crate::session::trim_vec(&mut self.table);
     }
 
-    fn remember(&mut self, job: &Job, wait_n_consumed: bool) {
-        Self::save_status(&mut self.finished, job, wait_n_consumed);
+    fn remember(&mut self, job: &Job, consumed: bool) {
+        Self::save_status(&mut self.finished, job, consumed);
     }
 
     fn save_status(
         finished: &mut std::collections::VecDeque<(pid_t, u8, bool)>,
         job: &Job,
-        wait_n_consumed: bool,
+        consumed: bool,
     ) {
         let last = job.last_pid();
         for process in &job.children {
@@ -955,7 +954,7 @@ impl Jobs {
             if finished.len() == MAX_FINISHED_STATUSES {
                 finished.pop_front();
             }
-            finished.push_back((process.pid, status, wait_n_consumed));
+            finished.push_back((process.pid, status, consumed));
         }
     }
 
@@ -1136,7 +1135,7 @@ impl Jobs {
         self.remove_reported();
     }
 
-    pub(crate) fn poll_changes_reap(&mut self, traps: &mut crate::traps::Traps, reap_any: bool) -> bool {
+    pub(crate) fn poll_changes(&mut self, traps: &mut crate::traps::Traps) -> bool {
         if self.table.is_empty() && self.detached.is_empty() {
             return false;
         }
@@ -1145,25 +1144,12 @@ impl Jobs {
             return false;
         }
         self.last_poll = generation;
-        if reap_any {
-            self.poll_reap_any();
-        } else {
-            self.poll();
-        }
+        self.poll();
         true
     }
 
-    pub(crate) fn poll_changes(&mut self, traps: &mut crate::traps::Traps) -> bool {
-        self.poll_changes_reap(traps, false)
-    }
-
-    pub(crate) fn reap_jobs_mode(
-        &mut self,
-        traps: &mut crate::traps::Traps,
-        last: Option<pid_t>,
-        reap_any: bool,
-    ) {
-        if self.poll_changes_reap(traps, reap_any) && self.table.len() >= 2 * MAX_FINISHED_STATUSES {
+    pub(crate) fn reap_jobs(&mut self, traps: &mut crate::traps::Traps, last: Option<pid_t>) {
+        if self.poll_changes(traps) && self.table.len() >= 2 * MAX_FINISHED_STATUSES {
             self.trim_completed(last);
         }
     }
@@ -1193,81 +1179,31 @@ impl Jobs {
         self.poll_with_watch(crate::traps::ChildWatch::Background);
     }
 
-    // When no unrelated child processes (such as pending process substitutions)
-    // exist, drain exited children with waitpid(-1, WNOHANG) in O(exited)
-    // syscalls instead of probing every live job individually.
-    pub(crate) fn poll_reap_any(&mut self) {
-        if self.first_unreaped.is_none() && self.detached.is_empty() {
-            return;
-        }
-        let start = self
-            .first_unreaped
-            .map_or(self.table.len(), |first| {
-                self.table.partition_point(|job| job.id < first)
-            });
-        if self.table.len().saturating_sub(start) + self.detached.len() <= 2 {
-            self.poll();
-            return;
-        }
+    pub(crate) fn poll_with_watch(&mut self, watch: crate::traps::ChildWatch) {
         let mut generation = None;
-        let watch = crate::traps::ChildWatch::Background;
-        loop {
-            let mut status = 0;
-            let got = watch.waitpid(
-                -1,
-                &mut status,
-                libc::WNOHANG | libc::WUNTRACED | libc::WCONTINUED,
-            );
-            if got > 0 {
-                if let Some(pos) = self.detached.iter().position(|&pid| pid == got) {
-                    if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
-                        self.detached.swap_remove(pos);
-                    }
-                    continue;
-                }
-                let event = ChildEvent::decode(status);
-                for job in &mut self.table[start..] {
-                    if job.children.iter().any(|p| p.pid == got) {
-                        job.update(
-                            got,
-                            event,
-                            *generation.get_or_insert_with(next_job_event),
-                        );
-                        break;
-                    }
-                }
-            } else if got < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
-            } else {
-                if got < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
-                    self.detached.clear();
-                    for job in &mut self.table[start..] {
-                        if !job.complete() {
-                            for i in 0..job.children.len() {
-                                if !matches!(job.children[i].state, State::Done(_)) {
-                                    let pid = job.children[i].pid;
-                                    job.update(
-                                        pid,
-                                        ChildEvent::Exited(127),
-                                        *generation.get_or_insert_with(next_job_event),
-                                    );
-                                }
-                            }
+        if !self.detached.is_empty() || self.first_unreaped.is_some() {
+            match crate::traps::pending_child() {
+                Ok(None) => return,
+                // A short job launched after many sleepers commonly finishes first.
+                // Consume only registered PIDs: a lastpipe callback can run while
+                // an earlier stage still belongs to its enclosing pipeline.
+                Ok(Some(pid)) if self.table.len() > 2 => {
+                    let job = self.table.last_mut().unwrap();
+                    if Some(job.id) != self.first_unreaped
+                        && job
+                            .children
+                            .iter()
+                            .any(|child| child.pid == pid && !matches!(child.state, State::Done(_)))
+                    {
+                        Self::poll_job(job, watch, &mut generation);
+                        if matches!(crate::traps::pending_child(), Ok(None)) {
+                            return;
                         }
                     }
                 }
-                break;
+                _ => {}
             }
         }
-        crate::session::trim_vec(&mut self.detached);
-        self.first_unreaped = self.table[start..]
-            .iter()
-            .find(|job| !job.complete())
-            .map(|job| job.id);
-    }
-
-    pub(crate) fn poll_with_watch(&mut self, watch: crate::traps::ChildWatch) {
-        let mut generation = None;
         self.detached.retain(|pid| {
             let result = crate::traps::ChildWatch::Background.waitpid(*pid, &mut 0, libc::WNOHANG);
             result == 0
@@ -1279,42 +1215,50 @@ impl Jobs {
         };
         let start = self.table.partition_point(|job| job.id < first);
         for job in &mut self.table[start..] {
-            let watch = match watch {
-                crate::traps::ChildWatch::ExceptJob(id) if id == job.id => {
-                    crate::traps::ChildWatch::Direct
-                }
-                crate::traps::ChildWatch::BareWait(_) => crate::traps::ChildWatch::Direct,
-                other => other,
-            };
-            for i in 0..job.children.len() {
-                let p = &job.children[i];
-                if matches!(p.state, State::Done(_)) {
-                    continue;
-                }
-                let mut status = 0;
-                let got = watch.waitpid(
-                    p.pid,
-                    &mut status,
-                    libc::WNOHANG | libc::WUNTRACED | libc::WCONTINUED,
-                );
-                if got > 0 {
-                    job.update(
-                        got,
-                        ChildEvent::decode(status),
-                        *generation.get_or_insert_with(next_job_event),
-                    );
-                } else if got < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
-                {
-                    // No further status can arrive for an already reaped child.
-                    job.update(
-                        p.pid,
-                        ChildEvent::Exited(127),
-                        *generation.get_or_insert_with(next_job_event),
-                    );
-                }
-            }
+            Self::poll_job(job, watch, &mut generation);
             if self.first_unreaped.is_none() && !job.complete() {
                 self.first_unreaped = Some(job.id);
+            }
+        }
+    }
+
+    // Collect pending state changes for one job's children.
+    pub(crate) fn poll_one(&mut self, index: usize, watch: crate::traps::ChildWatch) {
+        Self::poll_job(&mut self.table[index], watch, &mut None);
+    }
+
+    fn poll_job(job: &mut Job, watch: crate::traps::ChildWatch, generation: &mut Option<u64>) {
+        let watch = match watch {
+            crate::traps::ChildWatch::ExceptJob(id) if id == job.id => {
+                crate::traps::ChildWatch::Direct
+            }
+            crate::traps::ChildWatch::BareWait(_) => crate::traps::ChildWatch::Direct,
+            other => other,
+        };
+        for i in 0..job.children.len() {
+            let p = &job.children[i];
+            if matches!(p.state, State::Done(_)) {
+                continue;
+            }
+            let mut status = 0;
+            let got = watch.waitpid(
+                p.pid,
+                &mut status,
+                libc::WNOHANG | libc::WUNTRACED | libc::WCONTINUED,
+            );
+            if got > 0 {
+                job.update(
+                    got,
+                    ChildEvent::decode(status),
+                    *generation.get_or_insert_with(next_job_event),
+                );
+            } else if got < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+                // No further status can arrive for an already reaped child.
+                job.update(
+                    p.pid,
+                    ChildEvent::Exited(127),
+                    *generation.get_or_insert_with(next_job_event),
+                );
             }
         }
     }

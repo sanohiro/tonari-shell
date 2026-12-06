@@ -572,8 +572,9 @@ impl Lookup {
         let mut ignored: Option<String> = None;
         let mut candidate = crate::execute::Candidate::new();
         let mut visited = 0usize;
-        let mut inspect = |dir: &Path| {
-            scan(dir, leaf.as_bytes(), &mut |raw, kind| {
+        let mut checked_fd = false;
+        let mut inspect = |dir: &Path, cached: bool| {
+            let mut visit = |raw: Option<&std::ffi::CStr>, kind| {
                 visited += 1;
                 if visited.is_multiple_of(128) && stop() {
                     return ControlFlow::Break(());
@@ -625,17 +626,32 @@ impl Lookup {
                     }
                 }
                 ControlFlow::Continue(())
-            })
+            };
+            // PATH listings are shared with Tab completion. Each typed command
+            // word would otherwise read every PATH directory again.
+            if cached {
+                super::command_cache::scan(
+                    dir,
+                    leaf.as_bytes(),
+                    &mut checked_fd,
+                    false,
+                    false,
+                    &mut visit,
+                )
+            } else {
+                scan(dir, leaf.as_bytes(), &mut visit)
+            }
         };
         if mode == Mode::Command {
             if let Some(search) = search {
-                for dir in crate::execute::search_directories(&search) {
-                    if stop() || inspect(dir).is_break() {
+                for (i, dir) in crate::execute::search_directories(&search).enumerate() {
+                    let cached = i < super::command_cache::MAX_DIRECTORIES;
+                    if stop() || inspect(dir, cached).is_break() {
                         return None;
                     }
                 }
             }
-        } else if inspect(&path).is_break() {
+        } else if inspect(&path, false).is_break() {
             return None;
         }
         let found = best.or(ignored)?;

@@ -51,6 +51,10 @@ const MAX_HINT_PREFIX: usize = 64 * 1024;
 struct PrefixHint {
     query: String,
     matched: Option<usize>,
+    // After a complete search found no line for `query`: the longest prefix of
+    // it that any line shares. A shorter query that is still longer than this
+    // cannot match either, so deleting from a pasted draft needs no rescan.
+    missed: Option<usize>,
 }
 
 impl PrefixHint {
@@ -68,6 +72,7 @@ impl PrefixHint {
             let line = get(i);
             line.len() > prefix.len() && line.starts_with(prefix)
         };
+        let mut resumed = false;
         if !self.query.is_empty() && prefix.starts_with(&self.query) {
             let Some(index) = self.matched else {
                 return Ok(None);
@@ -76,14 +81,35 @@ impl PrefixHint {
                 return Ok(Some(index));
             }
             end = index;
+            resumed = true;
+        } else if self
+            .missed
+            .is_some_and(|shared| prefix.len() > shared && self.query.starts_with(prefix))
+        {
+            return Ok(None);
         }
+        // Only a search over the whole population can bound shorter queries.
+        let mut shared = (!resumed).then_some(0);
         let mut found = None;
         while end != 0 {
             if !may_scan() {
                 return Err(());
             }
             let start = end.saturating_sub(block);
-            found = (start..end).rfind(|&i| matches(i));
+            found = (start..end).rev().find(|&i| {
+                if matches(i) {
+                    return true;
+                }
+                if let Some(shared) = &mut shared {
+                    let common = get(i)
+                        .bytes()
+                        .zip(prefix.bytes())
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    *shared = (*shared).max(common);
+                }
+                false
+            });
             if found.is_some() {
                 break;
             }
@@ -94,6 +120,7 @@ impl PrefixHint {
         if prefix.len() <= MAX_HINT_PREFIX {
             crate::session::copy_text(&mut self.query, prefix);
             self.matched = found;
+            self.missed = shared.filter(|_| found.is_none());
         }
         Ok(found)
     }
@@ -946,7 +973,9 @@ fn split_histignore(s: &str) -> impl Iterator<Item = &str> {
                     if let Some(end) = crate::pattern::bracket_end(&s[i + 1..]) {
                         i += 1 + end + 1;
                     } else {
-                        i += 1;
+                        // Bash's ignore-list scanner consumes the remainder of
+                        // an unterminated bracket expression as one pattern.
+                        i = bytes.len();
                     }
                 }
                 _ => i += 1,
@@ -2110,6 +2139,24 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_complete_miss_bounds_shorter_queries_without_rescanning() {
+        let lines = ["echo alpha", "echo beta", "ls"];
+        let get = |i: usize| lines[i];
+        let mut hint = PrefixHint::default();
+        assert_eq!(hint.find("echo zzzz", 3, 1024, get, || true), Ok(None));
+        // Every line shares at most `echo ` with the missed query.
+        assert_eq!(hint.find("echo zz", 3, 1024, get, || false), Ok(None));
+        assert_eq!(hint.find("echo z", 3, 1024, get, || false), Ok(None));
+        // `echo ` itself can match, so it must scan again.
+        assert_eq!(hint.find("echo ", 3, 1024, get, || false), Err(()));
+        assert_eq!(hint.find("echo ", 3, 1024, get, || true), Ok(Some(1)));
+        // A diverging query is not bounded by the earlier miss.
+        let mut hint = PrefixHint::default();
+        assert_eq!(hint.find("echo zzzz", 3, 1024, get, || true), Ok(None));
+        assert_eq!(hint.find("l", 3, 1024, get, || true), Ok(Some(2)));
+    }
 
     #[test]
     fn appending_after_rotation_locks_the_published_history_file() {

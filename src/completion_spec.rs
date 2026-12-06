@@ -853,8 +853,11 @@ impl Spec {
             )?);
         }
         if let Some(filter) = &self.filter {
+            // With extglob, `!(...)` is a pattern rather than negation (Bash's
+            // filter_stringlist).
             let (invert, filter) = filter
                 .strip_prefix('!')
+                .filter(|s| !(session.shopt.glob.extglob && s.starts_with('(')))
                 .map_or((false, filter.as_str()), |s| (true, s));
             let extended = session.shopt.glob.extglob;
             let mut expanded = String::new();

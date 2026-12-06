@@ -24,6 +24,14 @@ pub(super) fn slice(chars: &mut Chars<'_>) -> Result<(Word, Option<Word>), Error
                 word.push('\'');
                 *chars = rest.chars();
             }
+            '$' if chars.as_str().starts_with('\'') => {
+                // Preserve the source for the arithmetic subscript evaluator.
+                let start = chars.as_str();
+                chars.next();
+                super::ansi::quoted_fragment(chars)?;
+                word.push('$');
+                word.literal(&start[..start.len() - chars.as_str().len()]);
+            }
             '$' => dollar(chars, &mut word, true)?,
             '`' => backquote(chars, &mut word, true)?,
             '\\' => {

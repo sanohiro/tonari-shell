@@ -325,10 +325,9 @@ fn wait_next(
     all: bool,
     force: bool,
 ) -> (u8, Option<pid_t>) {
-    let reap_any = !session.substitutions.has_pending();
     let jobs = &mut session.jobs;
     // Blocking SIGCHLD before polling closes the check/sleep race. Reap
-    // only our job PIDs when unrelated process substitutions are pending.
+    // only registered job PIDs so enclosing pipelines retain their status.
     let Ok(mask) = crate::traps::WaitMask::builtin_wait(&session.traps) else {
         return (1, None);
     };
@@ -336,11 +335,7 @@ fn wait_next(
         if let Some(code) = mask.interrupt_status() {
             return (code, None);
         }
-        if reap_any {
-            jobs.poll_reap_any();
-        } else {
-            jobs.poll();
-        }
+        jobs.poll();
         if let Some(code) = mask.interrupt_status() {
             return (code, None);
         }
@@ -446,6 +441,13 @@ fn wait_job(
         loop {
             if let Some(code) = mask.interrupt_status() {
                 return Ok(Some(code));
+            }
+            // Check the awaited job before scanning every sibling: each live
+            // child costs a waitpid(2). Siblings are reaped on a later poll.
+            jobs.poll_one(index, watch);
+            let job = &jobs.table[index];
+            if job.complete() || !force && !job.active() {
+                return Ok(None);
             }
             jobs.poll_with_watch(watch);
             substitutions.reap_with_watch(watch);

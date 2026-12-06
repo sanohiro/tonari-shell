@@ -57,13 +57,6 @@ fn is_dynamic_env_name(name: &str) -> bool {
     )
 }
 
-fn entry_matches_name(entry: *const libc::c_char, name: &str) -> bool {
-    let bytes = unsafe { CStr::from_ptr(entry).to_bytes() };
-    bytes
-        .strip_prefix(name.as_bytes())
-        .is_some_and(|rest| rest.starts_with(b"="))
-}
-
 struct LaunchPointers {
     pointers: Vec<*const libc::c_char>,
     underscore_entry: Vec<u8>,
@@ -103,29 +96,16 @@ impl Environment {
 
     fn overlay(
         base: &Rc<Self>,
-        assignments: &[(String, String)],
-        arrays: &crate::session::array::PrefixArrays,
+        overrides: &[(&str, Option<&str>)],
         generation: (u64, u64),
     ) -> io::Result<Rc<Self>> {
-        let mut overrides: Vec<(&str, Option<&str>)> =
-            Vec::with_capacity(assignments.len() + 2);
-        for (k, v) in assignments {
-            overrides.push((k.as_str(), Some(v.as_str())));
-        }
-        for name in arrays.names() {
-            overrides.push((name, None));
-        }
-        overrides.reverse();
-        overrides.sort_by_key(|&(name, _)| name);
-        overrides.dedup_by_key(|(name, _)| *name);
-
         let total_bytes: usize = overrides
             .iter()
             .map(|(k, v)| k.len() + v.map_or(0, |s| s.len() + 2))
             .sum();
         let mut buffer = String::with_capacity(total_bytes);
         let mut entries = Vec::with_capacity(overrides.len());
-        for (k, v) in &overrides {
+        for (k, v) in overrides {
             entries.push(EntrySpan::push(&mut buffer, k, *v));
         }
 
@@ -133,9 +113,13 @@ impl Environment {
         let base_entries = &base_launch.pointers[..base_launch.pointers.len() - 2];
         let mut pointers = Vec::with_capacity(base_entries.len() + entries.len() + 2);
         for &ptr in base_entries {
-            if !entries
-                .iter()
-                .any(|span| entry_matches_name(ptr, span.name(&buffer)))
+            // Inherited names may be non-UTF-8. Compare just the name once
+            // per entry with the sorted prefix list.
+            let text = unsafe { CStr::from_ptr(ptr) }.to_bytes();
+            let key = text.split(|&b| b == b'=').next().unwrap_or_default();
+            if overrides
+                .binary_search_by(|(name, _)| name.as_bytes().cmp(key))
+                .is_err()
             {
                 pointers.push(ptr);
             }
@@ -201,21 +185,22 @@ impl Environment {
                     .cloned()
             };
             if let Some(base) = base {
+                let mut overrides: Vec<(&str, Option<&str>)> =
+                    Vec::with_capacity(assignments.len() + 2);
+                for (k, v) in assignments {
+                    overrides.push((k.as_str(), Some(v.as_str())));
+                }
+                for name in arrays.names() {
+                    overrides.push((name, None));
+                }
+                overrides.reverse();
+                overrides.sort_by_key(|&(name, _)| name);
+                overrides.dedup_by_key(|(name, _)| *name);
+
                 if let Some(cached) = &*session.external_command_env.borrow()
                     && cached.parent.as_ref().is_some_and(|p| Rc::ptr_eq(p, &base))
                     && cached.generation == Some(generation)
                 {
-                    let mut overrides: Vec<(&str, Option<&str>)> =
-                        Vec::with_capacity(assignments.len() + 2);
-                    for (k, v) in assignments {
-                        overrides.push((k.as_str(), Some(v.as_str())));
-                    }
-                    for name in arrays.names() {
-                        overrides.push((name, None));
-                    }
-                    overrides.reverse();
-                    overrides.sort_by_key(|&(name, _)| name);
-                    overrides.dedup_by_key(|(name, _)| *name);
                     if cached.entries.len() == overrides.len()
                         && cached
                             .own_changes()
@@ -225,7 +210,7 @@ impl Environment {
                         return Ok(cached.clone());
                     }
                 }
-                let env = Self::overlay(&base, assignments, arrays, generation)?;
+                let env = Self::overlay(&base, &overrides, generation)?;
                 let retained = env.entries.capacity() * size_of::<EntrySpan>()
                     + env.buffer.capacity()
                     + env.launch.borrow().pointers.capacity() * size_of::<*const libc::c_char>();

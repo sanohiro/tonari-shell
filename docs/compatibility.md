@@ -1,5 +1,15 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="local-main-audit-review"></a>
+
+## 2026-12-07 · Wait delivery and editor cancellation / wait の終了状態と入力の取り消し
+
+In default mode, Tonari delivers a saved PID once through explicit `wait -n -p id "$p"`, even after an ordinary `wait "$p"`. A second explicit `wait -n` returns 127 and unsets `id`. An ordinary numeric wait still retrieves the saved status. GNU Bash 5.3.20 returns 127 for `(exit 8) & p=$!; wait "$p"; :; wait -n "$p"` on one noninteractive input line, but returns 8 if a foreground external command or a new top-level input line causes job-table cleanup. It can then report the same saved PID repeatedly. When another process is running it can also block on an unrequested child. Tonari keeps the original audit's single-delivery rule so an unrelated launch, physical newline or pipeline optimization cannot hide or duplicate a saved completion. POSIX mode consumes the status on the first numeric wait. POSIX mode keeps running after a special builtin fails in an `if` condition. With `shopt -s execfail`, a missing executable returns 127 and the next statement runs. [Regressions](../tests/shell.py)
+
+In a fresh interactive session with empty history and both `q` and `qexample` in the working directory, extending a filename from `q` to `qe` displays the remaining suffix. Right and Enter submit `qexample`. With `histverify` on, paste a history expansion and a second line that writes a file, then press Ctrl-C at the verification prompt. The next typed command runs and the pasted file is absent. The GNU Bash comparison covers shell results. The passive suggestion and Right-to-accept checks use Tonari's editor. A separate pre-existing case remains when a displayed positive match is renamed externally while editing. Right can still accept the old filename. Tab rechecks and inserts the new one.
+
+Tonari は通常モードで保存した PID の完了を、対象を明示した `wait -n` に 1 回返す。GNU Bash 5.3.20 は改行や別プロセスの実行によって同じ結果が 127 から 8 に変わり、同じ PID を繰り返し返す場合がある。Tonari は次の完了を待つループを確実に終了できるよう、元の監査修正の規則を維持した。POSIX モードでは最初の PID 指定の wait で消費する。対話試験では候補の表示、右矢印での確定、Enter が渡した引数を確認する。履歴確認中の Ctrl-C では、貼り付けの後続行によるファイル作成も起きない。既に表示された候補を別プロセスが改名した場合には、以前の版から右矢印で古い名前を採用する差が残る。
+
 <a id="darwin-fifo-child-exit"></a>
 
 ## 2026-12-04 · Waiting for a member while the last stage reads a FIFO / 途中段の wait と FIFO

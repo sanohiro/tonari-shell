@@ -608,7 +608,8 @@ impl Word {
         let count = parts.len();
         let mixed = count > 1;
         for (index, part) in parts.iter_mut().enumerate() {
-            let mut indirect_name = None;
+            // Bash names `!reference` in the diagnostics of `?` and `=`.
+            let mut indirect_shown = None;
             if let Part::PrefixNames { prefix, at, quoted } = part {
                 *part = Part::Elements {
                     values: env.variable_names(prefix),
@@ -704,32 +705,55 @@ impl Word {
                                 .ok()
                                 .is_none_or(|i| i > env.session.positional.len()))
                 {
-                    *name = "".into();
+                    indirect_shown = Some(std::mem::take(name));
                 }
                 if let Some(reference) = name.strip_prefix('!').filter(|s| {
                     !s.is_empty()
                         && !env.session.is_nameref(s)
                         && (plain_quote.is_none() || array_elements_name(name).is_none())
                 }) {
-                    let Some(target) = modifier::value(reference, env)? else {
-                        if let Some(quoted) = plain_quote
+                    match modifier::value(reference, env)? {
+                        None if plain_quote.is_some()
                             && !env.session.nounset
-                            && env.session.stored_array_len(reference).is_some()
+                            && env.session.stored_array_len(reference).is_some() =>
                         {
-                            *part = literal(String::new(), quoted);
+                            *part = literal(String::new(), plain_quote.unwrap());
                             continue;
                         }
-                        let message = format!("{reference}: invalid indirect expansion");
-                        return Err(if env.session.nounset {
-                            crate::expansion::Error::fatal(message, 1)
-                        } else {
-                            crate::expansion::Error::discard(message)
-                        });
-                    };
-                    let target = indirect_target(target, env)?.into();
-                    let reference = std::mem::replace(name, target);
-                    if env.session.nounset {
-                        indirect_name = Some(reference);
+                        // An unset element of a declared variable has no value,
+                        // and the operator applies to that, as in Bash.
+                        None if !env.session.nounset
+                            && crate::session::array::subscript(reference)
+                                .is_some_and(|(base, _)| env.session.declared(base)) =>
+                        {
+                            indirect_shown = Some(std::mem::take(name));
+                        }
+                        None => {
+                            let message = format!("{reference}: invalid indirect expansion");
+                            return Err(if env.session.nounset {
+                                crate::expansion::Error::fatal(message, 1)
+                            } else {
+                                crate::expansion::Error::discard(message)
+                            });
+                        }
+                        // `${!a[@]-d}` over no elements is unset; an empty
+                        // element is still an invalid name below.
+                        Some(target)
+                            if target.is_empty()
+                                && !env.session.nounset
+                                && crate::session::array::subscript(reference).is_some_and(
+                                    |(base, index)| {
+                                        matches!(index, "@" | "*")
+                                            && env.session.referenced_array_len(base) == Some(0)
+                                    },
+                                ) =>
+                        {
+                            indirect_shown = Some(std::mem::take(name));
+                        }
+                        Some(target) => {
+                            let target = indirect_target(target, env)?.into();
+                            indirect_shown = Some(std::mem::replace(name, target));
+                        }
                     }
                 }
             }
@@ -1033,6 +1057,7 @@ impl Word {
                     let use_word_if_set = *op == Alternative::Alternate;
                     if set == use_word_if_set {
                         if matches!(*op, Alternative::Assign | Alternative::Error) {
+                            let shown = indirect_shown.as_deref();
                             word.resolve(env)?;
                             let operand = std::mem::take(word);
                             let value = operand
@@ -1043,9 +1068,19 @@ impl Word {
                                 } else {
                                     "parameter not set"
                                 };
-                                return Err(
-                                    env.missing(name, if *supplied { &value } else { default })
-                                );
+                                return Err(env.missing(
+                                    shown.unwrap_or(name),
+                                    if *supplied { &value } else { default },
+                                ));
+                            }
+                            // An unset indirect element cannot be assigned.
+                            if *op == Alternative::Assign
+                                && name.is_empty()
+                                && let Some(shown) = shown
+                            {
+                                return Err(crate::expansion::Error::discard(format!(
+                                    "{shown}: invalid indirect expansion"
+                                )));
                             }
                             let value = env.assign_parameter(name, element, value)?;
                             *part = literal(value, *quoted);
@@ -1108,7 +1143,7 @@ impl Word {
                     let value = modifier::value(name, env)?;
                     if env.session.nounset && value.is_none() {
                         return Err(env.missing(
-                            indirect_name
+                            indirect_shown
                                 .as_deref()
                                 .unwrap_or_else(|| name.strip_prefix('#').unwrap_or(name)),
                             "unbound variable",

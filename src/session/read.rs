@@ -188,6 +188,8 @@ pub(super) struct Input {
     data: [std::mem::MaybeUninit<u8>; 4096],
     position: usize,
     end: usize,
+    // Bytes the last FIONREAD reported and this reader has not consumed yet.
+    queued: usize,
 }
 
 impl Input {
@@ -198,6 +200,7 @@ impl Input {
             data: [std::mem::MaybeUninit::uninit(); 4096],
             position: 0,
             end: 0,
+            queued: 0,
         }
     }
 
@@ -239,9 +242,16 @@ impl Input {
         }
         if remaining.is_none() && !self.seekable {
             // Data already queued requires no signal-mask change or blocking wait.
-            // Check the live byte count; other readers can share this descriptor.
+            // A pipe is read one byte at a time, so reuse the last count until
+            // this reader has consumed it instead of asking the kernel per byte.
+            // Another reader sharing the descriptor can still drain it between
+            // the check and read(2), as it could before the count was cached.
+            if self.queued > 0 {
+                return Ok(true);
+            }
             let mut queued: libc::c_int = 0;
             if unsafe { libc::ioctl(self.fd, libc::FIONREAD, &mut queued) } == 0 && queued > 0 {
+                self.queued = queued as usize;
                 return Ok(true);
             }
         }
@@ -279,6 +289,7 @@ impl Input {
             }
             self.position = 0;
             self.end = n as usize;
+            self.queued = self.queued.saturating_sub(self.end);
         }
         let start = self.position;
         self.position += take.min(self.end - start);

@@ -6,7 +6,7 @@ use std::os::fd::RawFd;
 #[derive(Default)]
 pub(super) struct Scope {
     restore: Vec<(RawFd, SavedFd)>,
-    changed: Vec<RawFd>,
+    changed: Vec<(RawFd, bool)>,
     isolated: bool,
     permanent: bool,
     pub(super) enclosing_depth: bool,
@@ -130,7 +130,7 @@ impl Scope {
                     return Err(io::Error::other(crate::expansion::Error::control(flow)));
                 }
             }
-            self.changed.push(r.fd);
+            self.changed.push((r.fd, action.closes_fd()));
             session.stdin_redirected |= r.fd == 0;
         }
         Ok(true)
@@ -173,8 +173,8 @@ impl Scope {
 
     fn finish(self, session: &mut Session, committed: bool) -> io::Result<()> {
         if committed {
-            for fd in self.changed {
-                fd_replaced(session, fd);
+            for (fd, closed) in self.changed {
+                fd_replaced(session, fd, closed);
             }
         } else {
             SavedFd::restore_all(self.restore.into_iter().rev())?;
@@ -234,6 +234,7 @@ fn command(
     session: &mut Session,
     status: u8,
     final_command: bool,
+    forked: bool,
 ) -> io::Result<Flow> {
     let captured = Cell::new(None);
     let fatal = matches!(builtin::redirect_failure(&cmd, session), Flow::Exit(_));
@@ -258,6 +259,11 @@ fn command(
             other => other,
         },
         |session| {
+            // A forked child closes its coprocess copies only after the
+            // redirections, which can name them as in `<&${COPROC[0]}`.
+            if forked {
+                coprocess::after_fork(session);
+            }
             // A null command that needs its own redirect environment returns
             // the setup result. The operand substitutions ran inside it.
             cmd.empty_status = if isolated_null {
@@ -364,15 +370,14 @@ pub(super) fn run(
         }
     }
     if local || replace && launch.group.is_none() && !session.traps.child_ignores_chld() {
-        return command(cmd, session, status, replace);
+        return command(cmd, session, status, replace, false);
     }
     let _interrupt = crate::traps::ForegroundInterrupt::new(session, true);
     let pid = session.fork_shell()?;
     if pid == 0 {
         launch.pipeline_child(&mut session.traps);
         session.jobs.forked(false);
-        coprocess::after_fork(session);
-        let code = match command(cmd, session, status, replace) {
+        let code = match command(cmd, session, status, replace, true) {
             Ok(flow) => flow.child_status(),
             Err(e) => {
                 diagnostic!("{e}");

@@ -1,5 +1,25 @@
 # Startup and execution / 起動と実行性能
 
+<a id="local-main-audit-review"></a>
+
+## 2026-12-07 · Review of the local main audit / ローカル main の監査修正の再測定
+
+Native Apple M1, local release builds, five interleaved samples after one warmup, randomized shell order, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Timing includes launch. Every sample checked stdout, stderr and status. The target was the Claude sweep. The first integrated candidate was `6bf5f65`. The rows below compare its implementation with the reviewed fixes.
+
+| Workload | Target | First candidate | Reviewed | GNU Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| Literal argument `case`, 200 / 400 / 800 brace groups, ms | 8.28 / 5.02 / 4.98 | 11.68 / 21.65 / 66.04 | 5.77 / 5.48 / 4.80 | 11.96 / 11.45 / 12.13 |
+| 12 launches, 256 / 512 / 1,024 changing prefix assignments and inherited names, ms | 26.72 / 29.99 / 37.78 | 29.87 / 54.20 / 133.41 | 24.47 / 29.70 / 36.29 | 44.49 / 61.21 / 108.61 |
+| 1,024 identical prefixes, ms | 36.15 | 44.31 | 36.88 | 108.45 |
+
+For the parser, run the generated string with each shell's `-c`. In Python, `'printf "<%s>\\n" "${ : case; ' + '{ :; }; ' * n + 'printf ok; }"; printf "after\\n"'` prints two lines, `<ok>` and `after`. Moving `: case` to the end reduced the first candidate's 800-group time to 5.13 ms. Only a command-position `case` needs the parser's case-clause lookahead.
+
+For environment construction, inherit N disjoint names `ZBASE0000` onward with 80-byte values and first run `/usr/bin/true` to warm the base environment. Repeat `P0000=$i P0001=a … /usr/bin/true` twelve times with N prefixes, incrementing `i`. Each inherited entry now looks up its name in the sorted overrides. Omitting the warmup command gave 34.47 / 33.59 ms for first candidate / reviewed at N=1,024.
+
+A separate five-run interleaved replay with 200 live `/bin/sleep 90` jobs and 200 iterations of `true & wait -n` took 339 / 294 / 310 ms for target / reviewed / Bash. The test checks that all 200 jobs started and kills and waits for the sleepers at the end. Exporting 5,000 variables (`export V$i=x`) and running `/usr/bin/true` 200 times took 720 / 602 / 837 ms. The previous wildcard-reaping timings below predate the ownership fix. The reviewed release preserves the earlier pipe stage's status in the lastpipe witness. [Witnesses](compatibility.md#local-main-audit-review)
+
+引数として渡した `case` で後続の全グループを再解析していた。コマンド位置を確認すると 800 組で 66.04 ms から 4.80 ms に短縮した。外部コマンドの一時環境を作るときは、重複を整理した変数名から二分探索する。1,024 個を差し替える 12 回の起動で 133.41 ms から 36.29 ms になった。ジョブの終了は所有する PID だけを回収しても、200 回の待機ではマージ先より速かった。
+
 <a id="audit-2026-12-07"></a>
 
 ## 2026-12-07 · Whole-shell audit hot-path and memory improvements / 全般監査での高速化とメモリ削減
@@ -20,6 +40,61 @@ Native macOS arm64 interleaved release medians (host toolchain `cargo build --re
 **Retained RSS (`word::replace` shrinking 50×2.1 MB strings to empty)**: `b1fc6c6` measured 111,345,664 B max RSS; `f25aa54` measured 9,797,632 B max RSS (−91.2%).
 
 macOS arm64 の同一実機・リリース条件で `b1fc6c6`（修正前）、`f25aa54`（修正後）、GNU Bash 5.3.20 を交互実行した中央値。`tools/build-release.sh` で生成した配布用 macOS arm64 バイナリは 2,082,976 B（ハード上限 2,500,000 B 以下）。巨大文字列を空文字列に置換して配列に 50 回蓄積する試験では最大常駐メモリが 111.3 MB から 9.8 MB に減少した。
+
+<a id="audit-sweep-2026-12"></a>
+
+## 2026-12-06 · Audit sweep: job scans, multi-line parsing and pattern cuts / 総点検: ジョブ走査・複数行解析・パターン切り出し
+
+Apple M1, macOS 27.2.1, GNU Bash 5.3.20. Before is `b1fc6c6`, after is branch `audit/sweep-2026-12`. Both are local `cargo build --release` binaries without distribution PGO, so compare the columns with each other rather than with the release tables above. Each row is the median of five runs. The order alternated: before, after, Bash, then the reverse. Child shells used `PATH=/usr/bin:/bin` and a temporary HOME. "same" means equal stdout and exit status in all three shells. Peak RSS came from one extra run per shell (`RUSAGE_CHILDREN`). The PTY row types `zq`, then times Tab until `zqunique` appears. The completion runs among 20,001 executables in the only PATH directory. Two warm-up rounds are discarded.
+
+```
+python3 tools/bench_audit_sweep.py BEFORE AFTER /opt/homebrew/bin/bash --runs 5
+```
+
+| Workload, median ms | Before | After | Bash | Output |
+|---|---:|---:|---:|---|
+| 1,000 background `sleep`, then 200 × `/usr/bin/true` | 5,550.3 | 729.2 | 844.1 | same |
+| 1,000 background `sleep`, then 200 × `x=$(/usr/bin/true)` | 5,677.1 | 727.6 | 862.0 | same |
+| 1,000 background `sleep`, then 200 × `true & wait $!` | 7,016.2 | 666.3 | 682.5 | same |
+| `cat 400k-lines \| { trap : USR1; while read -r l; … }` | 1,764.8 | 1,284.3 | 2,039.6 | same |
+| `while read -r l; … done < <(cat 400k-lines)` | 1,624.3 | 1,156.6 | 2,245.4 | same |
+| 400,000 × `X=1 :` | 177.8 | 164.3 | 1,104.0 | same |
+| `printf "%10000000s\n" a b c d e f g h` (peak RSS) | 22.5 (78 MiB) | 22.7 (11 MiB) | 95.6 (6 MiB) | same |
+| `[[ $s == @(a*)@(a*) ]]`, 8,000 bytes (peak RSS) | 410.2 (250 MiB) | 4.4 (4 MiB) | 32.1 (7 MiB) | same |
+| `${s%%?い}` on 80,000 characters | 537.5 | 4.3 | 2,127.6 | same |
+| `-c` with 2,000 backslash-continued `printf` words | 251.4 | 4.8 | 11.5 | same |
+| `-c` with a 2,000-line continued `[[ … ]]` | 447.3 | 4.9 | 11.5 | same |
+| Piped script, 2,000-line `a=( … )` | 432.0 | 13.1 | 19.4 | same |
+| Piped script, 2,000-line `( … )` | 631.6 | 15.4 | 22.2 | same |
+| PTY: Tab to a unique command among 20,001 | 36.233 | 0.618 | 49.130 | — |
+
+The job rows include the cost of starting 1,000 background processes. Before the change, each foreground wait polled every job with `waitpid`. Now it first asks the kernel once, with `waitid(…, WNOWAIT)`, whether any child changed state. In separate runs of the loop alone, 200 × `/usr/bin/true` took 2.865 s → 0.210 s (Bash 0.353 s). 200 × `true & wait $!` took 4.424 s → 0.137 s (Bash 0.171 s).
+
+Separate measurements, not covered by the script:
+
+| Workload | Before | After | Bash |
+|---|---:|---:|---:|
+| Inline hint after typing `cmd`, 20,000 PATH entries, ms | 8.93 | 0.85 | — |
+| Inline hint after typing `cmd`, 10,000 PATH entries, ms | 4.74 | 0.61 | — |
+| Tab to a unique command among 80,000, ms | 44.9 | 0.075 | 67.5 |
+| Backspace after a paste, 800,000-line history, ms per key | 2.71 | 0.14 | — |
+| `[[ $s == @(a*)@(a*) ]]`, 8,000 bytes, s | 0.42 | 0.01 | 0.04 |
+
+The local release executable grew from 2,958,816 to 2,958,848 bytes. `__text` grew from 2,638,908 to 2,650,428 bytes (+11,520), mostly from the per-atom extglob ending sets and the new multi-line parse check. The distribution build with PGO was not rebuilt for this sweep.
+
+ジョブが1,000個ある状態での外部コマンド・コマンド置換・`wait` は約8〜10倍速くなり、Bash より速い。複数行のスクリプト解析、extglob の連続グループ、非ASCII文字列の固定幅削除は二次的な処理をなくし、Bash より速くなった。どの行も3つのシェルで標準出力と終了値が一致した。サイズ欄はPGOなしのローカルビルドで、配布ビルドとは別条件。
+
+### 2026-12-07 review replay / レビュー再計測
+
+On the Apple M1 with GNU Bash 5.3.20, the revised driver checks every timed sample's status, stdout and stderr. Its Tab witness waits for the accepted trailing space and verifies that Enter passes one argument containing a space to the selected executable. RSS is now collected for the measured process in each sample. Before is `116a7c2`, a documentation and QA tooling update to the original runtime. Both Tonari binaries use `cargo build --release`.
+
+| Workload, median of 3 | Before | Revised | Bash |
+|---|---:|---:|---:|
+| Eight 10 MB printf fields, ms / MiB peak | 41.4 / 78 | 38.0 / 11 | 147.3 / 6 |
+| Two extglob groups, 8,000 bytes, ms / MiB peak | 438.1 / 250 | 5.1 / 4 | 35.1 / 7 |
+| Tab to accepted command, 20,001 names, ms | 14.011 | 0.108 | 13.414 |
+
+Replay with `python3 tools/bench_audit_sweep.py BEFORE AFTER BASH --runs 3 --only printf-wide-fields extglob-groups-8000 tab-unique-command-20000`. 両版と Bash で全サンプルの出力と終了状態を照合した。Tab は薄い候補の出現後も確定時の空白まで待ち、Enter 後の引数を確認した。RSS は同じ実行の中央値。
 
 <a id="size-024"></a>
 

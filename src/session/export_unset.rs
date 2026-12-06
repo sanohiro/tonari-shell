@@ -417,8 +417,12 @@ impl Session {
                         &resolved
                     }
                     Ok(_) => original,
-                    Err(e) => {
-                        diagnostic!("unset: {original}: {e}");
+                    Err("circular name reference") => {
+                        diagnostic!("warning: {original}: circular name reference");
+                        original
+                    }
+                    Err(error) => {
+                        diagnostic!("unset: {original}: {error}");
                         status = 1;
                         continue;
                     }

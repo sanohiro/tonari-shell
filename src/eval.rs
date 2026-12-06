@@ -39,28 +39,21 @@ fn run_statements<'a>(
         if session.noexec {
             return Flow::Continue(0);
         }
-        let reap_any = !session.substitutions.has_pending();
         if session.interactive
             && session.jobs.notify
             && session.jobs.controlling()
             && !session.jobs.is_empty()
             && session.traps.notification_pending()
         {
-            if reap_any {
-                session.jobs.poll_reap_any();
-            } else {
-                session.jobs.poll();
-            }
+            session.jobs.poll();
             session.jobs.report_changes(session.posix);
         } else if session.interactive && session.jobs.controlling() {
             // Keep names of unreported jobs until the next visible prompt.
-            session.jobs.poll_changes_reap(&mut session.traps, reap_any);
+            session.jobs.poll_changes(&mut session.traps);
         } else {
-            session.jobs.reap_jobs_mode(
-                &mut session.traps,
-                session.last_background,
-                reap_any,
-            );
+            session
+                .jobs
+                .reap_jobs(&mut session.traps, session.last_background);
         }
         session.refresh_referenced_globignore();
         if !session.shopt.globasciiranges {
@@ -214,6 +207,12 @@ fn timed(session: &mut Session, command: Cow<'_, Command>, status: u8, posix: bo
         if session.exit_on_error() && matches!(flow, Flow::Continue(_)) {
             flow = Flow::Exit(code);
         }
+    }
+    // A trap triggered by the timed command runs before its report, as in Bash.
+    if let Flow::Continue(code) = flow
+        && session.traps.active()
+    {
+        flow = crate::traps::dispatch(session, code);
     }
     if !matches!(flow, Flow::Return(_)) {
         timer.report(session, posix);

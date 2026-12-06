@@ -588,6 +588,7 @@ pub(super) fn eval_builtin(
     }
     if let Flow::Continue(status @ 1..) = result
         && !session.interactive
+        && session.tested_depth == 0
         && posix_special(cmd, session)
         && (matches!(
             builtin,
@@ -599,8 +600,7 @@ pub(super) fn eval_builtin(
                 | Builtin::Times
                 | Builtin::InvalidExit
                 | Builtin::ExtraExitArgs
-                | Builtin::Exec
-        ) || matches!(builtin, Builtin::Trap | Builtin::Shift) && status == 2)
+        ) || matches!(builtin, Builtin::Trap | Builtin::Shift | Builtin::Exec) && status == 2)
     {
         return Flow::Exit(status);
     }
@@ -1147,11 +1147,10 @@ fn run_redirected_builtin(
         session.stdin_redirected = old_input;
     }
     if applied && matches!(builtin, Builtin::Exec) && matches!(flow, Flow::Continue(0)) {
-        for r in &cmd.redirects {
-            if r.target == Target::Duplicate && r.word.parse::<RawFd>() == Ok(r.fd) {
-                continue;
+        for action in cmd.redirects.iter().map(action) {
+            if !action.same_fd() {
+                fd_replaced(session, action.destination(), action.closes_fd());
             }
-            fd_replaced(session, r.fd);
         }
         return Ok(flow);
     }

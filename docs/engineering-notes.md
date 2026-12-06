@@ -1,5 +1,17 @@
 # Engineering notes / 開発知見
 
+## 2026-12-07 · Reviewing the local main audit / ローカル main の監査修正を再検証
+
+On an Apple M1, the release built from `6bf5f65` (`/private/tmp/tonari-pr-review.G4XXXtTu/second-initial`, Tonari 0.2.4, `BASH_VERSION=5.2.0(1)-tonari`) repeatedly lost the status of a foreground pipeline member. With three background sleepers, `shopt -s lastpipe; set -o pipefail; (exit 37) | { /bin/sleep .02; :; }` must leave status 37 and `PIPESTATUS=(37 0)`. A nested command had consumed the foreground child via `waitpid(-1)`. The reviewed implementation peeks with `waitid(WNOWAIT)` and reaps registered PIDs. It first checks the newest job when that job owns the pending PID. The original wildcard-reaping measurement below describes the superseded implementation. Changing the availability of a saved PID according to the last background PID or foreground wait made two equivalent pipelines behave differently. The final review retained the original audit’s single delivery to an explicit wait-next query.
+
+The same release treated an exact filename as a permanent completion miss. With files `q` and `qexample`, type `printf '<%s>\\n' q`, pause, type `e`, then Right and Enter. The corrected shell prints `<qexample>`. Ctrl-C during history verification now discards the remaining lines of a paste. A trace descriptor replaced with `exec 9>second` remains the trace destination. Closing or moving it before reuse in the same command relinquishes ownership. Changing the target of a locale nameref updates the range matcher on its next use. The shell suite checks the resulting argv, files, descriptor and range matches. [Compatibility witnesses](compatibility.md#local-main-audit-review) · [Measurements](benchmarks.md#local-main-audit-review)
+
+同じ M1 の Tonari 0.2.4 で、バックグラウンドに 3 件あると lastpipe の内側で別コマンドを実行した際に先行段の終了状態が失われた。子全体を対象にした回収が原因だった。修正版は終了した PID を消費せずに確認し、ジョブが所有する PID だけを回収する。ファイル名と完全一致した後の追加入力は再検索し、履歴展開を Ctrl-C で取り消したら貼り付けの残りも破棄する。トレース先を同じ番号で開き直した場合と、照合ロケールの名前参照先だけを書き換えた場合も回帰試験で検証した。
+
+The GNU source-derived `encoded-parameter-name` witness caught a here-document regression in `67698c4`. With `x1=not; x=notOK`, the body `${x#${$'x1'%'t'}}` must print `tOK`. The body `${$'x1'}` instead diagnoses an invalid name. GNU Bash parses trim patterns and substitution operands as shell words, while default-value text in the here-document retains literal ANSI-C quote spelling. Here-document expansion sees the current `extquote` option. Ordinary quoted words see the option when their complete input unit is read. Recheck with `python3 tests/compat/source_review.py /path/to/bash target/release/tonari --runs 0 --case encoded-parameter-name`.
+
+展開するヒアドキュメントでも、削除・置換パターンの中と、パラメータ名・既定値の中では引用規則が異なる。Bash 5.3.20 と 5.2 系の互換性試験で、前者の入れ子は `tOK`、最外の引用付き変数名はエラーになることを確認した。
+
 ## 2026-12-07 · Whole-shell audit: FD ownership, retained buffers, Bash compatibility and hot paths / 全般監査：FD所有権・保持メモリ・Bash互換・ホットパス
 
 Keep `BASH_XTRACEFD` and `fd_replaced` synchronized in both directions. Closing a previous trace descriptor in `switch_trace_fd` without calling `fd_replaced` left coprocess and process-substitution tables holding stale FD numbers that could double-close a reused descriptor. Conversely, `exec N>&-` cleared coprocess and substitution ownership without clearing `Session.trace_fd` or saved local `scope.trace_fd`. Prefix assignments on `local BASH_XTRACEFD=...` must also move `bindings.trace_fd` rather than `self.trace_fd` into the function scope. Interactive Tab completion with `-W` wordlists can expand process substitutions outside `eval::dispatch`, so `completion_spec::for_tab` now scopes and finishes `session.substitutions` on each candidate pass.
@@ -11,6 +23,41 @@ In-place shrinking in `word::replace` (`text.clear()`, `text.retain()`, `replace
 `word::replace` で巨大文字列を縮小・空化した際に過大な `String` 容量が変数や配列にピン留めされていた問題は、8 KiB 超かつ使用率 1/4 未満で `shrink_to_fit` することで最大 RSS を 111.3 MB から 9.8 MB に抑えた。速度面では、`extglob` 置換の O(N³) フォールバック、`$(...)` 内 `case` の O(N²) 再パース、`globasciiranges` 無効時の毎文 `newlocale`、`Jobs::poll` の生存ジョブ数比例 `waitpid`、および子環境構築時の個別文字列確保をそれぞれ改善した。非対話シェルで `set -m` 実行時に端末が存在すると `[1] PID` が出てしまう既存バグも `Terminal.interactive` の判定で修正し、`wait -n` は未配信の `jobs.finished` を誤診断なく即返しつつ 1 回配信を維持する。[実測値と配布サイズ](benchmarks.md#audit-2026-12-07)
 
 Verified with `cargo test` (152 unit + 4 allocator fork tests), `REFERENCE_BASH=/opt/homebrew/bin/bash python3 tests/shell.py target/release/tonari </dev/null` (764 tests passed), and the `tests/review_*.py` runtime/language/state/editor suites.
+
+## 2026-12-07 · Audit PR review / 監査 PR の検証
+
+On macOS arm64, the local release at `a2725a8` in `/Users/hiro/Projects/tonari-shell-audit/target/release/tonari` identifies itself as `5.2.0(1)-tonari`. With an inherited variable, `unset FOO; echo "${!FOO[1]-ok}"` repeatedly printed `ok`. Bash 5.3.20 reports an invalid indirect expansion. A second witness, `declare -n a='arr[1]'; unset 'a[0]'; declare -p a`, removed the reference after diagnosing the invalid subscript. An unset inherited variable retains an entry to hide its original value. The entry's declaration flag and the specific nameref lookup error decide which operations can proceed.
+
+macOS arm64 の同じ実行ファイルで両方とも再現した。継承した変数を unset すると内部に残る記録を宣言済みと誤認し、間接展開が既定値を返していた。また添字の二重指定を循環参照と同じ経路で扱い、参照変数まで消していた。宣言フラグと解決時のエラーの種類を区別する。
+
+A descriptor name immediately after `>&` or `<&` still belongs to the next redirection. An invalid indirect assignment evaluates its operand before reporting the missing target. The multiline fast path must defer to the grammar when a quoted command line contains list operators. In `(echo a) | true` either 0 or 141 is possible for the writer, depending on when the reader exits. The direct shell and PTY witnesses in `tests/shell.py` cover these cases. [Repeat measurements](benchmarks.md#audit-sweep-2026-12)
+
+`>&`・`<&` の直後でも名前付き FD は次のリダイレクトに属する。無効な間接代入でも診断前に右辺を展開する。引用符とリスト演算子を含む継続行のエラーはその行で報告する。`(echo a) | true` の書き手は実行順序により正常終了と SIGPIPE のどちらもあり得る。回帰試験では実際の終了値と pipefail の整合性を確認する。
+
+<a id="audit-sweep-2026-12"></a>
+
+## 2026-12-06 · Audit sweep: waiting with many jobs, parse restarts and pattern cuts / 総点検: 多数ジョブの待機・解析のやり直し・パターン切り出し
+
+A sweep looked for bugs, slow paths, leaks and excess memory, starting from `b1fc6c6`. Speed had priority. Every change below was compared with GNU Bash 5.3.20 and with the previous build. [Measurements and reproduction](benchmarks.md#audit-sweep-2026-12) · [Regression cases](../tests/shell.py)
+
+- **Waiting with many jobs.** Every foreground wait polled every job with `waitpid`, so 1,000 background jobs made each command cost about 14 ms. One `waitid(P_ALL, …, WNOWAIT)` now tells whether any child changed state, and the full scan runs only then. `wait $!` polls only the requested job first. The SIGCHLD generation is sampled before the wait mask installs its handler, so a status that arrives in between is not lost. [Jobs](../src/jobs.rs) · [Wait loop](../src/execute.rs)
+- **Child fds and pipelines.** A forked external command closed its inherited coprocess fds before applying its own redirections, so `/bin/echo x >&"${COPROC[1]}"` failed. The close now runs after the redirections. A final pipeline stage of `true`, `false` or `exit` was finished in the parent and closed the pipe while the writer was still running, so the writer could die from SIGPIPE (status 141). The parent now takes that shortcut only when no live stage writes into it.
+- **Reading pipes.** `read` asked `FIONREAD` before every byte on a pipe. It now keeps the queued count and decrements it, so a 400,000-line read loop with a trap fell from 1.76 s to 1.28 s.
+- **Completion and hints.** Each inline hint for a command name rescanned the PATH directories. The command-name cache is now a global `Mutex` shared with the hint worker. A worker that cannot take the lock without waiting does a live scan instead of blocking. Listings are capped at 2 MiB per directory and 8 MiB in total, with 32-bit links. After a paste, the history prefix hint remembers the longest prefix shared with any line that missed, so Backspace does not rescan 800,000 lines.
+- **Output and memory.** `printf` with eight 10-million-byte fields held the whole 80 MB result before writing it. It now flushes every 64 KiB between format repetitions and stops writing after the first failure (peak RSS 78 → 11 MiB). Temporary `X=1 cmd` bindings reuse a pooled small table.
+- **Quadratic parsing.** A multi-line command was reparsed from its first line each time a continuation, array or subshell line arrived. A linear check (`self_contained_words`) now decides whether the accumulated text can already be complete. Parsing 2,000 continued lines fell from 251–632 ms to 5–15 ms, with identical output.
+- **Patterns.** Consecutive extglob groups such as `@(a*)@(a*)` kept every ending of every alternative, which grew quadratically (250 MiB for 8,000 bytes). Endings are now merged per atom for star-terminated alternatives and deduplicated when the set grows. Removing a fixed-width suffix from non-ASCII text tried every byte cut. It now tries only the scalar cut and the byte cut. Fuzzing 8 seeds × 300 extglob cases and the fixed-width cases in UTF-8 and C locales found no differences from Bash or the previous build.
+- **Bash differences fixed.** `2>&1>file` (the digits after `>&` belong to it), a reserved word after a leading redirection (`>/dev/null if …`), `unset` of a circular nameref, `cd //`, `compgen -X '!(…)'` with extglob, `history -d` ranges, `fc +N`, a pending trap that now runs before the `time` report, vi-insert Alt-Enter and Tab, `\W` for `/` and `//`, `${!name}` for an unset element of a declared array, `${v^^@(a)}`, and writes longer than `INT_MAX`.
+
+**Review follow-up.** An independent review of the branch found three regressions, now fixed with tests that fail on the previous commit. `history -d 1-4` deleted entries before the first remaining one; Bash maps only position 0 there and rejects other out-of-range numbers, naming that endpoint. `${!a[1]=v}` on an unset element tried to assign to an empty name; Bash rejects it as an invalid indirect expansion, and every `?` diagnostic names `!reference` (also for `${!x?msg}`, which differed before this sweep). The fast multi-line check accepted `&& done` and redirections, so `(` followed by `echo x && done` reported its error only after `)`.
+
+**Local Qwen4 35B.** Six whole-tree review sessions and four 16–36 KB diff prompts timed out at the gateway; one request let the model read files until each turn carried the growing transcript. Split into 33 hunks of at most 4 KB, each request returned in 11–27 s. A request for a verdict produced a wrong one: it read a write clamped to `INT_MAX - 1` as data loss, although the caller retries the remainder. Asking instead for four short witnesses and one control per hunk gave 113 runnable scripts. Running them on the previous build, this branch and Bash found no regression; the only differences were PIDs and diagnostic prefixes, and two cases confirmed the `cd //` fix.
+
+Not adopted: boxed associative keys (memory gain but slower lookups), changing the echo-first redraw (intentional), `(( a[-4]=1 ))` returning 0 (Tonari's documented difference), arithmetic errors inside `eval` (needs an error-path redesign), treating `]]` as reserved only in `[[` (the lexer converts reserved words by position), and quadratic paths already 100× faster than Bash (`${s:i:1}` loops, brace ranges).
+
+独立レビューで見つかった3件の後退（`history -d` の範囲、間接参照の診断、`&&` 直後の予約語の報告時期）は、修正前に落ちる回帰試験を付けて直した。ローカル Qwen4 35B は、木全体や大きな差分を渡すとゲートウェイで時間切れになった。4 KB 以下の33塊に分けると1件11〜27秒で返った。判定を頼むと誤った指摘を返したため、塊ごとに短い試験4本と対照1本を書かせ、変更前・変更後・Bash で実行した。113件で後退はなく、差はPIDと診断の接頭辞だけだった。
+
+ジョブが多いと、前景コマンドの待機ごとに全ジョブを `waitpid` で調べていた。`waitid` の `WNOWAIT` で状態変化の有無を1回だけ問い合わせ、変化があるときだけ全件を調べる。複数行のコマンドは行が届くたびに先頭から解析し直していたので、線形の判定で不要な再解析を省いた。extglob の連続グループと非ASCIIの固定幅削除も二次的な処理をなくした。Bash との差は回帰試験で固定し、出力は変更前・変更後・Bash の3者で比較した。
 
 ## 2026-12-05 · Size trials and local QA model attribution / サイズ試作とローカルQAのモデル記録
 
@@ -29,6 +76,12 @@ Check shell state as well as bytes when sharing an output path. In a printf form
 The one-off QA runs used OpenCode model ID `llm-server/qwen4-35b-a3b-openuncensored` on the pre-size baseline. Both command-lookup batches supplied six usable sequences. The first picker reply repeated numbered labels in its explanation, so all six executed cases came from the seeded generator. With an explicit instruction to stop after the sixth sequence, the next picker batch supplied six usable cases. This is one retry per topic. Future manual runs record the requested model in `batch_models`, independently of the generator that supplied each accepted case. Previous Qwen 3.6 observations retain their original attribution.
 
 Qwen4 35B の単発試験はサイズ変更前の版で実施した。コマンド探索は2回ともモデル案6件を実行できた。選択画面の初回は説明文で同じ番号を振り直し、実行した6件はすべて固定シードの代替案だった。「6番で出力を終える」と指示した後の選択画面ではモデル案6件が通った。各テーマの再試行は1回で、モデル全体の採用率を示すものではない。今後の手動試験では `batch_models` にモデルID、`cases.source` に実際に使った案の出所を残す。過去の Qwen 3.6 の記録は当時のモデルの知見として読む。
+
+## 2026-12-06 · Gateway for local QA / QA 用のゲートウェイ
+
+`tools/ci/qwen-cases.py` sends proposals through OpenCode's `alignllm` provider at `http://llm-gateway.local/v1`. A lookup query with OpenCode 2.4.5 returned six proposals from `qwen4-35b-a3b-openuncensored`.
+
+`tools/ci/qwen-cases.py` は、OpenCode の `alignllm` プロバイダーから `http://llm-gateway.local/v1` を経由して Qwen 4 を呼び出す。OpenCode 2.4.5 でコマンド探索の試験を一度実行し、6 件の提案を受け取った。
 
 ## 2026-12-05 · Memory after completion and temporary child environments / 補完解除後のメモリと子環境
 
