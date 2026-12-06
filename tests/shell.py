@@ -12196,6 +12196,15 @@ unset BASH_XTRACEFD; {{ printf kept >&9; }} 2>/dev/null; cat second"""
             proc = self.command(BASH, first + '; :; ' + following)
             self.assertEqual((proc.returncode, proc.stdout), (0, b"127/\n"))
 
+    def test_heredoc_parameter_names_and_pattern_quotes(self):
+        self.compare("""x1=not; x=notOK; cat <<EOF
+${x#${$'x1'%'t'}}
+${x/${$'x1'}/ok}
+${u:-${q:-$'literal'}}
+EOF""", 0, b"tOK\nokOK\n$'literal'\n", minimum=(5, 2))
+        for expansion in ("${$'x1'}", "${u:-${$'x1'}}"):
+            self.compare("x1=not; cat <<EOF\n" + expansion + "\nEOF", 1, b"", minimum=(5, 2))
+
     def test_collation_through_nameref_and_history_ignore_list(self):
         direct = 'unset LC_ALL; shopt -u globasciiranges; LC_COLLATE=C; [[ B == [a-z] ]]; echo $?; LC_COLLATE=en_US.UTF-8; [[ B == [a-z] ]]; echo $?'
         indirect = direct.replace('LC_COLLATE=C', 'chosen=C; declare -n LC_COLLATE=chosen').replace(

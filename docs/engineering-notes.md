@@ -8,6 +8,10 @@ The same release treated an exact filename as a permanent completion miss. With 
 
 同じ M1 の Tonari 0.2.4 で、バックグラウンドに 3 件あると lastpipe の内側で別コマンドを実行した際に先行段の終了状態が失われた。子全体を対象にした回収が原因だった。修正版は終了した PID を消費せずに確認し、ジョブが所有する PID だけを回収する。ファイル名と完全一致した後の追加入力は再検索し、履歴展開を Ctrl-C で取り消したら貼り付けの残りも破棄する。トレース先を同じ番号で開き直した場合と、照合ロケールの名前参照先だけを書き換えた場合も回帰試験で検証した。
 
+The GNU source-derived `encoded-parameter-name` witness caught a here-document regression in `67698c4`. With `x1=not; x=notOK`, the body `${x#${$'x1'%'t'}}` must print `tOK`. The body `${$'x1'}` instead diagnoses an invalid name. GNU Bash parses trim patterns and substitution operands as shell words, while default-value text in the here-document retains literal ANSI-C quote spelling. Recheck with `python3 tests/compat/source_review.py /path/to/bash target/release/tonari --runs 0 --case encoded-parameter-name`.
+
+展開するヒアドキュメントでも、削除・置換パターンの中と、パラメータ名・既定値の中では引用規則が異なる。Bash 5.3.20 と 5.2 系の互換性試験で、前者の入れ子は `tOK`、最外の引用付き変数名はエラーになることを確認した。
+
 ## 2026-12-07 · Whole-shell audit: FD ownership, retained buffers, Bash compatibility and hot paths / 全般監査：FD所有権・保持メモリ・Bash互換・ホットパス
 
 Keep `BASH_XTRACEFD` and `fd_replaced` synchronized in both directions. Closing a previous trace descriptor in `switch_trace_fd` without calling `fd_replaced` left coprocess and process-substitution tables holding stale FD numbers that could double-close a reused descriptor. Conversely, `exec N>&-` cleared coprocess and substitution ownership without clearing `Session.trace_fd` or saved local `scope.trace_fd`. Prefix assignments on `local BASH_XTRACEFD=...` must also move `bindings.trace_fd` rather than `self.trace_fd` into the function scope. Interactive Tab completion with `-W` wordlists can expand process substitutions outside `eval::dispatch`, so `completion_spec::for_tab` now scopes and finishes `session.substitutions` on each candidate pass.
