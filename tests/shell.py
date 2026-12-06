@@ -77,6 +77,11 @@ fc -l 1 +2 2>/dev/null; echo $?""", b"1\n"),
             ("""command -v ls 2>&1>/dev/null && echo found; echo a 2>&1<<<x; echo b >&2>/dev/null; echo c""",
              b"found\na\nc\n"),
             (""">/dev/null if 2>/dev/null; echo "st=$?" """, b"st=127\n"),
+            # An unset element of a declared variable takes the operator.
+            ("""n=(a) e=(); declare -A m; s=abc
+echo "[${!n[3]}][${!n[3]-d}][${!m[k]:-z}][${!s[2]+x}][${!e[@]-d}][${!e[0]-d}]" """,
+             b"[][d][z][][d][d]\n"),
+            ("""v=ab; echo ${v^^@(a)} ${v^^!(x)}""", b"Ab AB\n"),
             # Lines deferred without reparsing must still assemble the same command.
             ("""printf '<%s>' \\
   "a b" '$c' "$HOME" \\

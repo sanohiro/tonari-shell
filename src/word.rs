@@ -711,25 +711,51 @@ impl Word {
                         && !env.session.is_nameref(s)
                         && (plain_quote.is_none() || array_elements_name(name).is_none())
                 }) {
-                    let Some(target) = modifier::value(reference, env)? else {
-                        if let Some(quoted) = plain_quote
+                    match modifier::value(reference, env)? {
+                        None if plain_quote.is_some()
                             && !env.session.nounset
-                            && env.session.stored_array_len(reference).is_some()
+                            && env.session.stored_array_len(reference).is_some() =>
                         {
-                            *part = literal(String::new(), quoted);
+                            *part = literal(String::new(), plain_quote.unwrap());
                             continue;
                         }
-                        let message = format!("{reference}: invalid indirect expansion");
-                        return Err(if env.session.nounset {
-                            crate::expansion::Error::fatal(message, 1)
-                        } else {
-                            crate::expansion::Error::discard(message)
-                        });
-                    };
-                    let target = indirect_target(target, env)?.into();
-                    let reference = std::mem::replace(name, target);
-                    if env.session.nounset {
-                        indirect_name = Some(reference);
+                        // An unset element of a declared variable has no value,
+                        // and the operator applies to that, as in Bash.
+                        None if !env.session.nounset
+                            && crate::session::array::subscript(reference)
+                                .is_some_and(|(base, _)| env.session.declared(base)) =>
+                        {
+                            *name = "".into();
+                        }
+                        None => {
+                            let message = format!("{reference}: invalid indirect expansion");
+                            return Err(if env.session.nounset {
+                                crate::expansion::Error::fatal(message, 1)
+                            } else {
+                                crate::expansion::Error::discard(message)
+                            });
+                        }
+                        // `${!a[@]-d}` over no elements is unset; an empty
+                        // element is still an invalid name below.
+                        Some(target)
+                            if target.is_empty()
+                                && !env.session.nounset
+                                && crate::session::array::subscript(reference).is_some_and(
+                                    |(base, index)| {
+                                        matches!(index, "@" | "*")
+                                            && env.session.referenced_array_len(base) == Some(0)
+                                    },
+                                ) =>
+                        {
+                            *name = "".into();
+                        }
+                        Some(target) => {
+                            let target = indirect_target(target, env)?.into();
+                            let reference = std::mem::replace(name, target);
+                            if env.session.nounset {
+                                indirect_name = Some(reference);
+                            }
+                        }
                     }
                 }
             }

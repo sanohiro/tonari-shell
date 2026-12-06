@@ -453,10 +453,9 @@ impl Modification {
                     word => env.pattern(word)?,
                 };
                 let _locale = crate::pattern::parameter_locale(env.session, &pattern);
-                let filter = crate::pattern::extended::Compiled::case_filter(
-                    pattern,
-                    env.session.shopt.glob.extglob,
-                );
+                // Bash matches case-modification patterns with extended
+                // patterns enabled, whatever the extglob setting.
+                let filter = crate::pattern::extended::Compiled::case_filter(pattern, true);
                 let locale = env.session.character_locale();
                 let direction = *direction;
                 let all = *all;

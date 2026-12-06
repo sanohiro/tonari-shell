@@ -1432,6 +1432,11 @@ impl Session {
         self.function_depth > self.substitution_scopes
     }
 
+    // A declared name, including one without a value such as `declare -a n`.
+    pub(crate) fn declared(&self, name: &str) -> bool {
+        self.variables.get(name).is_some() || self.get(name).is_some()
+    }
+
     pub fn is_nameref(&self, name: &str) -> bool {
         self.has_namerefs && self.variables.get(name).is_some_and(|v| v.nameref)
     }

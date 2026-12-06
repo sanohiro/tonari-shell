@@ -353,6 +353,8 @@ pub(crate) fn bracket_end(after_open: &str) -> Option<usize> {
 // multiple wildcard atoms can also consume a single UTF-8 scalar.
 pub(crate) struct FixedWidth {
     pub(crate) width: usize,
+    // The same atoms counted as characters: a multibyte literal is one.
+    scalars: usize,
     literals_and_questions: bool,
 }
 
@@ -363,6 +365,7 @@ impl FixedWidth {
         }
         let mut rest = pattern.as_bytes();
         let mut width = 0;
+        let mut scalars = 0;
         let mut literals_and_questions = pattern.is_ascii();
         while let Some((&atom, tail)) = rest.split_first() {
             rest = match atom {
@@ -382,9 +385,11 @@ impl FixedWidth {
                 _ => tail,
             };
             width += 1;
+            scalars += usize::from(!(0x80..0xc0).contains(&atom));
         }
         Some(Self {
             width,
+            scalars,
             literals_and_questions,
         })
     }
@@ -680,6 +685,32 @@ pub(crate) fn trim_boundary(
                 .matches_ascii(pattern, candidate, matcher)
                 .then_some(cut);
         }
+        // Each atom matches one character, or one byte in a byte locale, so
+        // only two cuts can match. Testing every boundary is quadratic.
+        let scalars = fixed.scalars;
+        let scalar_cut = if prefix {
+            value
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(value.len()))
+                .nth(scalars)
+        } else if scalars == 0 {
+            Some(value.len())
+        } else {
+            value.char_indices().rev().nth(scalars - 1).map(|(i, _)| i)
+        };
+        let byte_cut = Some(cut).filter(|&c| fixed.width <= value.len() && value.is_char_boundary(c));
+        let (low, high) = match (scalar_cut, byte_cut) {
+            (Some(a), Some(b)) if a != b => (Some(a.min(b)), Some(a.max(b))),
+            (a, b) => (a.or(b), None),
+        };
+        let accepts = |&i: &usize| matcher.matches(if prefix { &value[..i] } else { &value[i..] });
+        let mut candidates = low.into_iter().chain(high);
+        return if prefix == longest {
+            candidates.rfind(accepts)
+        } else {
+            candidates.find(accepts)
+        };
     }
     let matches_at = |&i: &usize| {
         let candidate = if prefix { &value[..i] } else { &value[i..] };
