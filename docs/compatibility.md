@@ -1,5 +1,15 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="local-main-audit-review"></a>
+
+## 2026-12-07 · Wait delivery and editor cancellation / wait の終了状態と入力の取り消し
+
+GNU Bash 5.3.20 and Tonari return 127 and unset `p` for `(exit 8) & x=$!; wait "$x"; wait -n -p p "$x"`. With an older saved PID and a newer background job, an explicit list can return the older status once. The shell tests check both cases and gate the 5.3-specific references by version. POSIX mode keeps running after a special builtin fails in an `if` condition. With `shopt -s execfail`, a missing executable returns 127 and the next statement runs. [Regressions](../tests/shell.py)
+
+In a fresh interactive session with empty history and both `q` and `qexample` in the working directory, extending a filename from `q` to `qe` displays the remaining suffix. Right and Enter submit `qexample`. With `histverify` on, paste a history expansion and a second line that writes a file, then press Ctrl-C at the verification prompt. The next typed command runs and the pasted file is absent. The GNU Bash comparison covers shell results. The passive suggestion and Right-to-accept checks use Tonari's editor. A separate pre-existing case remains when a displayed positive match is renamed externally while editing. Right can still accept the old filename. Tab rechecks and inserts the new one.
+
+GNU Bash 5.3.20 と Tonari で、最後に起動し PID 指定で既に待った子と、後続ジョブがある場合の古い終了状態を別々に確認した。対話試験では候補の表示、右矢印での確定、Enter が渡した引数を確認する。履歴確認中の Ctrl-C では、貼り付けの後続行によるファイル作成も起きない。既に表示された候補を別プロセスが改名した場合には、以前の版から右矢印で古い名前を採用する差が残る。
+
 <a id="darwin-fifo-child-exit"></a>
 
 ## 2026-12-04 · Waiting for a member while the last stage reads a FIFO / 途中段の wait と FIFO

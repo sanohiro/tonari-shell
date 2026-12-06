@@ -1,5 +1,13 @@
 # Engineering notes / 開発知見
 
+## 2026-12-07 · Reviewing the local main audit / ローカル main の監査修正を再検証
+
+On an Apple M1, the release built from `6bf5f65` (`/private/tmp/tonari-pr-review.G4XXXtTu/second-initial`, Tonari 0.2.4, `BASH_VERSION=5.2.0(1)-tonari`) repeatedly lost the status of a foreground pipeline member. With three background sleepers, `shopt -s lastpipe; set -o pipefail; (exit 37) | { /bin/sleep .02; :; }` must leave status 37 and `PIPESTATUS=(37 0)`. A nested command had consumed the foreground child via `waitpid(-1)`. The reviewed implementation peeks with `waitid(WNOWAIT)` and reaps registered PIDs. It first checks the newest job when that job owns the pending PID. The original wildcard-reaping measurement below describes the superseded implementation.
+
+The same release treated an exact filename as a permanent completion miss. With files `q` and `qexample`, type `printf '<%s>\\n' q`, pause, type `e`, then Right and Enter. The corrected shell prints `<qexample>`. Ctrl-C during history verification now discards the remaining lines of a paste. A trace descriptor reopened with `exec 9>second` remains the trace destination, and invalidating a locale nameref also changes the range matcher on its next use. The shell suite checks the resulting argv, files, descriptor and range matches. [Compatibility witnesses](compatibility.md#local-main-audit-review) · [Measurements](benchmarks.md#local-main-audit-review)
+
+同じ M1 の Tonari 0.2.4 で、バックグラウンドに 3 件あると lastpipe の内側で別コマンドを実行した際に先行段の終了状態が失われた。子全体を対象にした回収が原因だった。修正版は終了した PID を消費せずに確認し、ジョブが所有する PID だけを回収する。ファイル名と完全一致した後の追加入力は再検索し、履歴展開を Ctrl-C で取り消したら貼り付けの残りも破棄する。トレース先を同じ番号で開き直した場合と、照合ロケールの名前参照先だけを書き換えた場合も回帰試験で検証した。
+
 ## 2026-12-07 · Whole-shell audit: FD ownership, retained buffers, Bash compatibility and hot paths / 全般監査：FD所有権・保持メモリ・Bash互換・ホットパス
 
 Keep `BASH_XTRACEFD` and `fd_replaced` synchronized in both directions. Closing a previous trace descriptor in `switch_trace_fd` without calling `fd_replaced` left coprocess and process-substitution tables holding stale FD numbers that could double-close a reused descriptor. Conversely, `exec N>&-` cleared coprocess and substitution ownership without clearing `Session.trace_fd` or saved local `scope.trace_fd`. Prefix assignments on `local BASH_XTRACEFD=...` must also move `bindings.trace_fd` rather than `self.trace_fd` into the function scope. Interactive Tab completion with `-W` wordlists can expand process substitutions outside `eval::dispatch`, so `completion_spec::for_tab` now scopes and finishes `session.substitutions` on each candidate pass.

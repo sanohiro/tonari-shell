@@ -1,5 +1,25 @@
 # Startup and execution / 起動と実行性能
 
+<a id="local-main-audit-review"></a>
+
+## 2026-12-07 · Review of the local main audit / ローカル main の監査修正の再測定
+
+Native Apple M1, local release builds, five interleaved samples after one warmup, randomized shell order, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Timing includes launch. Every sample checked stdout, stderr and status. The target was the Claude sweep. The first integrated candidate was `6bf5f65`. The rows below compare its implementation with the reviewed fixes.
+
+| Workload | Target | First candidate | Reviewed | GNU Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| Literal argument `case`, 200 / 400 / 800 brace groups, ms | 8.28 / 5.02 / 4.98 | 11.68 / 21.65 / 66.04 | 5.77 / 5.48 / 4.80 | 11.96 / 11.45 / 12.13 |
+| 12 launches, 256 / 512 / 1,024 changing prefix assignments and inherited names, ms | 26.72 / 29.99 / 37.78 | 29.87 / 54.20 / 133.41 | 24.47 / 29.70 / 36.29 | 44.49 / 61.21 / 108.61 |
+| 1,024 identical prefixes, ms | 36.15 | 44.31 | 36.88 | 108.45 |
+
+For the parser, run the generated string with each shell's `-c`. In Python, `'printf "<%s>\\n" "${ : case; ' + '{ :; }; ' * n + 'printf ok; }"; printf "after\\n"'` prints two lines, `<ok>` and `after`. Moving `: case` to the end reduced the first candidate's 800-group time to 5.13 ms. Only a command-position `case` needs the parser's case-clause lookahead.
+
+For environment construction, inherit N disjoint names `ZBASE0000` onward with 80-byte values and first run `/usr/bin/true` to warm the base environment. Repeat `P0000=$i P0001=a … /usr/bin/true` twelve times with N prefixes, incrementing `i`. Each inherited entry now looks up its name in the sorted overrides. Omitting the warmup command gave 34.47 / 33.59 ms for first candidate / reviewed at N=1,024.
+
+A separate five-run interleaved replay with 200 live `/bin/sleep 90` jobs and 200 iterations of `true & wait -n` took 339 / 294 / 310 ms for target / reviewed / Bash. The test checks that all 200 jobs started and kills and waits for the sleepers at the end. Exporting 5,000 variables (`export V$i=x`) and running `/usr/bin/true` 200 times took 720 / 602 / 837 ms. The previous wildcard-reaping timings below predate the ownership fix. The reviewed release preserves the earlier pipe stage's status in the lastpipe witness. [Witnesses](compatibility.md#local-main-audit-review)
+
+引数として渡した `case` で後続の全グループを再解析していた。コマンド位置を確認すると 800 組で 66.04 ms から 4.80 ms に短縮した。外部コマンドの一時環境を作るときは、重複を整理した変数名から二分探索する。1,024 個を差し替える 12 回の起動で 133.41 ms から 36.29 ms になった。ジョブの終了は所有する PID だけを回収しても、200 回の待機ではマージ先より速かった。
+
 <a id="audit-2026-12-07"></a>
 
 ## 2026-12-07 · Whole-shell audit hot-path and memory improvements / 全般監査での高速化とメモリ削減
