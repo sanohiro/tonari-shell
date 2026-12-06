@@ -189,7 +189,10 @@ pub(crate) fn execute(
         loop {
             let count = args.values.len();
             match render(format.as_bytes(), &mut args, &mut output, &mut variables) {
-                Ok(true) if !args.values.is_empty() && count != args.values.len() => continue,
+                Ok(true) if !args.values.is_empty() && count != args.values.len() => {
+                    args.drain_stdout(&mut output);
+                    continue;
+                }
                 Err(message) => {
                     args.flush_lines(&output);
                     diagnostic!("printf: {message}");
@@ -216,6 +219,9 @@ pub(crate) fn execute(
         } else {
             capture.extend_from_slice(&output);
         }
+    } else if args.stdout.as_ref().is_some_and(|s| s.failed) {
+        crate::builtins::release_output_buffer(output);
+        return crate::Flow::Continue(1);
     } else if crate::builtins::write_buffered_stdout(
         "printf",
         output,
@@ -241,7 +247,13 @@ fn string_lines(out: &mut Vec<u8>, values: &[String]) {
 struct StdoutProgress {
     scanned: usize,
     written: usize,
+    // A write already failed and reported its error.
+    failed: bool,
 }
+
+// Output a repeated format has produced so far is written once it reaches
+// this size, so the whole result of a long argument list is never held.
+const STDOUT_CHUNK: usize = 64 * 1024;
 
 struct Arguments<'a> {
     stdout: Option<StdoutProgress>,
@@ -252,11 +264,28 @@ struct Arguments<'a> {
 }
 
 impl<'a> Arguments<'a> {
+    // Between repetitions of the format, as Bash's stdio buffer would.
+    fn drain_stdout(&mut self, output: &mut Vec<u8>) {
+        if let Some(state) = &mut self.stdout
+            && !state.failed
+            && output.len() - state.written >= STDOUT_CHUNK
+        {
+            state.failed = crate::builtins::write_stdout_for("printf", &output[state.written..]) != 0;
+            output.clear();
+            // One very wide field must not keep its buffer for the remaining output.
+            output.shrink_to(2 * STDOUT_CHUNK);
+            state.written = 0;
+            state.scanned = 0;
+        }
+    }
+
     // Bash flushes completed lines before a diagnostic on merged stdout/stderr.
     // Track both offsets so repeated errors on one long line only scan new bytes.
     #[cold]
     fn flush_lines(&mut self, output: &[u8]) {
-        if let Some(state) = &mut self.stdout {
+        if let Some(state) = &mut self.stdout
+            && !state.failed
+        {
             if let Some(offset) = memchr::memrchr(b'\n', &output[state.scanned..]) {
                 let end = state.scanned + offset + 1;
                 self.status |=

@@ -860,6 +860,9 @@ pub struct Session {
     // Only changed variables are stored here. Simple commands inherit the
     // original process environment without building a copy on startup.
     variables: Variables,
+    // An emptied prefix-assignment table kept for reuse. `IFS= read -r l` in
+    // a loop would otherwise allocate and free a hash table per command.
+    spare_bindings: HashMap<String, Option<Variable>>,
     listed_environment: std::cell::OnceCell<Rc<HashMap<OsString, OsString>>>,
     inherited_path: std::cell::OnceCell<OsString>,
     inherited_scalars: std::cell::OnceCell<Box<[std::cell::OnceCell<Option<String>>; 13]>>,
@@ -2631,7 +2634,10 @@ impl Session {
     }
 
     fn bind_variables(&mut self, assignments: &[(String, String)], prepared: bool) -> Bindings {
-        let mut saved = Bindings::default();
+        let mut saved = Bindings {
+            variables: std::mem::take(&mut self.spare_bindings),
+            ..Bindings::default()
+        };
         for (name, value) in assignments {
             if !prepared && self.readonly(name) {
                 continue;
@@ -2832,7 +2838,7 @@ impl Session {
         }
     }
 
-    pub fn restore(&mut self, bindings: Bindings) {
+    pub fn restore(&mut self, mut bindings: Bindings) {
         if bindings.prefix_ifs.is_some() {
             self.prefix_ifs = bindings.prefix_ifs;
         }
@@ -2842,11 +2848,14 @@ impl Session {
         // Restore the entire scope before resolving a setting. Its nameref
         // target can be another local in this same frame.
         let mut changed = Vec::new();
-        for (name, original) in bindings.variables {
+        for (name, original) in bindings.variables.drain() {
             if !Self::ordinary_assignment(&name) {
                 changed.push(name.clone());
             }
             self.restore_binding(name, original);
+        }
+        if bindings.variables.capacity() <= 16 && self.spare_bindings.capacity() == 0 {
+            self.spare_bindings = std::mem::take(&mut bindings.variables);
         }
         // Both spellings of IGNOREEOF can leave scope together.
         if changed.iter().any(|name| Self::time_locale_variable(name)) {
