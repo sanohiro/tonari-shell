@@ -51,6 +51,34 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_audit_compatibility_fixes(self):
+        # Each case once failed in Tonari and matched in GNU Bash 5.2/5.3.
+        cases = [
+            # A coprocess fd named by an external command's redirection.
+            ("""coproc { cat; }; /bin/echo x >&"${COPROC[1]}"; read -r l <&"${COPROC[0]}"
+echo "got $l"; kill "$COPROC_PID" """, b"got x\n"),
+            # An immediate final stage must not close the pipe under a live writer.
+            ("""(echo a) | true; f() { echo a; }; f | true; echo "${PIPESTATUS[*]}"
+set -o pipefail; { echo a; echo b; } | true; echo $?""", b"0 0\n0\n"),
+            ("""declare -n a=b; declare -n b=a; unset a 2>/dev/null; echo $?
+declare -p b; declare -p a 2>/dev/null || echo gone""", b'0\ndeclare -n b="a"\ngone\n'),
+            ("cd //usr && pwd && cd ///usr && pwd && cd // && pwd", b"//usr\n/usr\n//\n"),
+            ("""shopt -s extglob; compgen -W 'ab ac b' -X '!(a*)'; compgen -W 'ab ac b' -X '!a*'""",
+             b"ab\nac\nab\nac\n"),
+            ("""set -o history; history -s a; history -s b; history -s c; history -d 0-1; \
+history | while read -r _ line; do echo "$line"; done; history -d 2-1; echo $?""",
+             b"b\nc\n1\n"),
+            ("""exec 2>&1; trap 'echo usr' USR1; TIMEFORMAT=t; time kill -USR1 $$""", b"usr\nt\n"),
+            ("""P='\\W'; PWD=/usr/; echo "[${P@P}]"; PWD=//; echo "[${P@P}]"; PWD=/usr/lib; echo "[${P@P}]" """,
+             b"[]\n[//]\n[lib]\n"),
+            ("""set -o history; history -s a; history -s +1x; history -s c
+fc -l 1 +2 2>/dev/null; echo $?""", b"1\n"),
+        ]
+        for shell in (BASH, TONARI):
+            for source, stdout in cases:
+                with self.subTest(shell=shell, source=source):
+                    self.assertEqual(self.command(shell, source).stdout, stdout)
+
     def test_array_assignment_traces_its_own_source_in_traps(self):
         source = """PS4='+ '; trap 'a=(d e)' EXIT; set -x; echo before"""
         for shell in (BASH, TONARI):

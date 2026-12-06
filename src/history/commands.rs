@@ -978,7 +978,12 @@ fn write_history_file(
     Ok(())
 }
 
+// Bash's fc_gethnum accepts only an optional minus sign. `+1` is a prefix to
+// search for, like any other text.
 fn event_number(value: &str) -> Option<i64> {
+    if value.starts_with('+') {
+        return None;
+    }
     match value.parse::<i64>() {
         Ok(n) => Some(n),
         Err(e)
