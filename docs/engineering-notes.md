@@ -1,11 +1,5 @@
 # Engineering notes / 開発知見
 
-## 2026-12-06 · Gateway for local QA / QA 用のゲートウェイ
-
-`tools/ci/qwen-cases.py` sends proposals through OpenCode's `alignllm` provider at `http://llm-gateway.local/v1`. A lookup query with OpenCode 2.4.5 returned six proposals from `qwen4-35b-a3b-openuncensored`.
-
-`tools/ci/qwen-cases.py` は、OpenCode の `alignllm` プロバイダーから `http://llm-gateway.local/v1` を経由して Qwen 4 を呼び出す。OpenCode 2.4.5 でコマンド探索の試験を一度実行し、6 件の提案を受け取った。
-
 ## 2026-12-05 · Size trials and local QA model attribution / サイズ試作とローカルQAのモデル記録
 
 Check shell state as well as bytes when sharing an output path. In a printf format, a backslash before a percent can be literal while the percent starts a conversion. After `printf 'ab\%n' n >f`, the file contains three bytes and the calling shell has `n=3`. An optimization trial lost this distinction and could abort. A separate trial moved alias prefix selection from an ordered tree to a full scan and changed the order returned by `compgen -a`. The release keeps ordered alias lookup. [Size and latency measurements](benchmarks.md#size-024)
@@ -15,6 +9,12 @@ Check shell state as well as bytes when sharing an output path. In a printf form
 The one-off QA runs used OpenCode model ID `llm-server/qwen4-35b-a3b-openuncensored` on the pre-size baseline. Both command-lookup batches supplied six usable sequences. The first picker reply repeated numbered labels in its explanation, so all six executed cases came from the seeded generator. With an explicit instruction to stop after the sixth sequence, the next picker batch supplied six usable cases. This is one retry per topic. Future manual runs record the requested model in `batch_models`, independently of the generator that supplied each accepted case. Previous Qwen 3.6 observations retain their original attribution.
 
 Qwen4 35B の単発試験はサイズ変更前の版で実施した。コマンド探索は2回ともモデル案6件を実行できた。選択画面の初回は説明文で同じ番号を振り直し、実行した6件はすべて固定シードの代替案だった。「6番で出力を終える」と指示した後の選択画面ではモデル案6件が通った。各テーマの再試行は1回で、モデル全体の採用率を示すものではない。今後の手動試験では `batch_models` にモデルID、`cases.source` に実際に使った案の出所を残す。過去の Qwen 3.6 の記録は当時のモデルの知見として読む。
+
+## 2026-12-06 · Gateway for local QA / QA 用のゲートウェイ
+
+`tools/ci/qwen-cases.py` sends proposals through OpenCode's `alignllm` provider at `http://llm-gateway.local/v1`. A lookup query with OpenCode 2.4.5 returned six proposals from `qwen4-35b-a3b-openuncensored`.
+
+`tools/ci/qwen-cases.py` は、OpenCode の `alignllm` プロバイダーから `http://llm-gateway.local/v1` を経由して Qwen 4 を呼び出す。OpenCode 2.4.5 でコマンド探索の試験を一度実行し、6 件の提案を受け取った。
 
 ## 2026-12-05 · Memory after completion and temporary child environments / 補完解除後のメモリと子環境
 
