@@ -227,9 +227,13 @@ impl WordList {
         let mut source = self.source.as_str();
         if self.search_field_starts(prefix, ifs) {
             source = memchr::memmem::find(source.as_bytes(), prefix.as_bytes()).map_or("", |hit| {
-                let start = memchr::memrchr3(b' ', b'\t', b'\n', &source.as_bytes()[..hit])
-                    .map_or(0, |i| i + 1);
-                &source[start..]
+                if hit == 0 || matches!(source.as_bytes()[hit - 1], b' ' | b'\t' | b'\n') {
+                    &source[hit..]
+                } else {
+                    let tail = &source[hit + prefix.len()..];
+                    memchr::memchr3(b' ', b'\t', b'\n', tail.as_bytes())
+                        .map_or("", |end| &tail[end + 1..])
+                }
             });
         }
         Self::literal_matches(source, prefix, ifs)
