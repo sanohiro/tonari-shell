@@ -296,7 +296,7 @@ fn next_candidates(session: &Session, ids: &[String]) -> (Vec<u32>, Vec<pid_t>, 
         } else if let Some(pid) = pid
             && let Some(entry) = jobs.finished.iter().rev().find(|(p, _, _)| *p == pid)
         {
-            if !entry.2 && jobs.notified_pid != Some(pid) {
+            if !entry.2 {
                 finished.push(pid);
             }
         } else {
@@ -341,9 +341,11 @@ fn wait_next(
         }
         if !all {
             for &pid in finished {
-                if let Some(i) = jobs.finished.iter().rposition(|(p, _, consumed)| {
-                    *p == pid && !*consumed && jobs.notified_pid != Some(pid)
-                }) {
+                if let Some(i) = jobs
+                    .finished
+                    .iter()
+                    .rposition(|(p, _, consumed)| *p == pid && !consumed)
+                {
                     let code = jobs.finished[i].1;
                     if session.posix {
                         jobs.finished.remove(i);
@@ -533,7 +535,6 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
         if !session.traps.in_child_trap() {
             jobs.table.retain(Job::stopped);
             jobs.finished.clear();
-            jobs.clear_wait_notification();
             jobs.finished
                 .extend(completed.map(|(pid, code)| (pid, code, false)));
         }
@@ -560,7 +561,6 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             .and_then(|_| crate::builtins::integer_in_range::<pid_t>(spec))
             .filter(|&pid| pid > 0);
         if let Some(i) = jobs.select(spec, number) {
-            jobs.clear_wait_notification();
             if let Some(pid) = number.filter(|pid| jobs.table[i].last_pid() != Some(*pid)) {
                 let member_mask;
                 let mask = if let Some(mask) = &mask {
@@ -636,9 +636,6 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 report_waited(&job, number, session.interactive, session.posix, marker);
                 if !session.posix {
                     jobs.remember(&job, false);
-                    if !session.interactive {
-                        jobs.notified_pid = job.last_pid();
-                    }
                 }
             }
         } else if let Some(pid) = number {
@@ -646,8 +643,6 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 result = (jobs.finished[i].1, Some(pid));
                 if session.posix {
                     jobs.finished.remove(i);
-                } else if jobs.notified_pid == Some(pid) {
-                    jobs.clear_wait_notification();
                 }
             } else if let Some(code) =
                 session
@@ -808,7 +803,6 @@ pub(super) fn list_to(jobs: &mut Jobs, args: &[String], posix: bool, out: &mut d
             }
         }
     }
-    jobs.clear_wait_notification();
     let mut status = 0;
     let markers = marked_jobs(&[&jobs.inherited, &jobs.table]);
     let all = if args.is_empty() {

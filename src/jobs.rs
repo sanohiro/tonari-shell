@@ -526,10 +526,8 @@ pub struct Jobs {
     detached: Vec<pid_t>,
     inherited: Vec<Job>,
     // Bash keeps completed background statuses available to wait by PID.
-    // The flag records a wait -n delivery. A numeric wait can also leave one
-    // notified job hidden until the next job-table cleanup.
+    // The flag records a wait -n delivery, independently of a numeric wait.
     finished: std::collections::VecDeque<(pid_t, u8, bool)>,
-    notified_pid: Option<pid_t>,
 }
 
 #[cfg(test)]
@@ -719,7 +717,6 @@ impl Jobs {
         self.first_unreaped = None;
         self.detached.clear();
         self.finished.clear();
-        self.clear_wait_notification();
     }
     pub(crate) fn restore_initial_group(&self) -> bool {
         if let Some(tty) = self.terminal()
@@ -762,10 +759,6 @@ impl Jobs {
         crate::traps::note_action_children(self.detached[start..].iter().copied());
         self.last_poll = None;
     }
-    pub(crate) fn clear_wait_notification(&mut self) {
-        self.notified_pid = None;
-    }
-
     pub fn restore(&self) {
         if let Some(t) = self.terminal() {
             give_terminal(t.fd.as_raw_fd(), t.shell_group);
@@ -781,7 +774,6 @@ impl Jobs {
         pipefail: bool,
         statuses: &mut crate::session::PipelineStatus,
     ) -> io::Result<(u8, Option<pid_t>)> {
-        self.clear_wait_notification();
         let children = stages
             .into_iter()
             .map(|s| match s {

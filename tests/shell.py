@@ -12156,8 +12156,6 @@ if set +o invalid 2>/dev/null; then :; fi; echo keep""", 0, b"127\nkeep\nkeep\n"
                      0, b"1\n0\n", minimum=5)
         self.compare(r"""false && printf %s "${s:a[$'\'foo']:2}"; echo ok""",
                      0, b"ok\n", minimum=5)
-        self.compare('(exit 8) & p=$!; wait "$p"; wait -n -p got "$p"; echo "$?/${got:+set}"',
-                     0, b"127/\n", minimum=(5, 3))
 
     def test_trace_fd_explicit_close_before_reuse_in_one_command(self):
         for redirects in ("9>&- 9>second", "10>&9- 9>second", "{x}>&- 9>second"):
@@ -12175,17 +12173,28 @@ unset BASH_XTRACEFD; {{ printf kept >&9; }} 2>/dev/null; cat second"""
                      'echo ok >&"${worker[1]}"; wait "$p"; echo "$x"; }; echo "$v"',
                      0, b"yes\n", minimum=(5, 3))
 
-    def test_saved_wait_pid_at_job_cleanup(self):
+    def test_wait_next_explicit_saved_pid_is_delivered_once(self):
         first = '(exit 8) & p=$!; wait "$p"'
         following = 'wait -n -p id "$p"; echo "$?/${id:+set}"'
         for middle in ("; /usr/bin/true; ", '; wait "$p"; ', "; jobs; ", "\n"):
             self.compare(first + middle + following, 0, b"8/set\n", minimum=(5, 3))
-        self.compare('f() { ' + first + '\n' + following + '; }; f',
-                     0, b"127/\n", minimum=(5, 3))
         self.compare('set -o posix; ' + first + '; /usr/bin/true; { ' + following + '; } 2>/dev/null',
                      0, b"127/\n", minimum=(5, 3))
-        delivered = self.command(TONARI, first + '; /usr/bin/true; ' + following + '; ' + following)
-        self.assertEqual((delivered.returncode, delivered.stdout), (0, b"8/set\n127/\n"))
+        # Observation of a saved event is independent of job-table cleanup.
+        for middle in (":", "true | true", "( : )", "x=$(printf ok)",
+                       "shopt -s lastpipe; /usr/bin/true | :"):
+            source = first + '; ' + middle + '; ' + following + '; ' + following
+            proc = self.command(TONARI, source)
+            self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"8/set\n127/\n", b""))
+        os.mkfifo(self.cwd / "other-child")
+        source = ('(exit 8) & p=$!; (read -r msg <other-child; exit 9) & q=$!; wait "$p"; '
+                  + following + '; echo release >other-child; wait "$q"')
+        proc = self.command(TONARI, source)
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (9, b"8/set\n", b""))
+        if bash_version() >= (5, 3):
+            # Bash temporarily hides the same PID until its internal job cleanup.
+            proc = self.command(BASH, first + '; :; ' + following)
+            self.assertEqual((proc.returncode, proc.stdout), (0, b"127/\n"))
 
     def test_collation_through_nameref_and_history_ignore_list(self):
         direct = 'unset LC_ALL; shopt -u globasciiranges; LC_COLLATE=C; [[ B == [a-z] ]]; echo $?; LC_COLLATE=en_US.UTF-8; [[ B == [a-z] ]]; echo $?'
