@@ -397,7 +397,11 @@ fn braced_parameter<'a>(
     let head = &content[..len];
     // Here-documents recognize quoted names inside pattern and replacement
     // operands. Their outer names and default-value operands stay literal.
-    let pattern_quotes = quoting != ParameterQuoting::Unquoted;
+    let pattern_quotes = match quoting {
+        ParameterQuoting::HereDocument => super::READ_OPTIONS.get().extquote,
+        ParameterQuoting::DoubleQuoted => true,
+        ParameterQuoting::Unquoted => false,
+    };
     let quote_at = if content.starts_with("$'") { 0 } else { len };
     let decoded_name;
     let name = if quoting == ParameterQuoting::DoubleQuoted
