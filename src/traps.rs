@@ -509,7 +509,6 @@ impl ChildEvent {
     }
 }
 
-/// Retry interrupted waits while accounting for trapped SIGCHLD.
 // One waitid(2) tells whether any child has a reportable state change. With
 // none pending, a per-child waitpid scan of the job table would find nothing.
 // Errors, including ECHILD for children reaped elsewhere, keep the full scan.
@@ -526,6 +525,7 @@ pub(crate) fn child_state_pending() -> bool {
     }
 }
 
+/// Retry interrupted waits while accounting for trapped SIGCHLD.
 pub(crate) fn child_event(pid: libc::pid_t, flags: i32) -> io::Result<Option<ChildEvent>> {
     ChildWatch::Direct.event(pid, flags)
 }

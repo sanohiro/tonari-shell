@@ -521,18 +521,24 @@ fn self_contained_words(line: &[u8]) -> bool {
     while i < line.len() {
         match line[i] {
             b'\\' | b'`' | b'#' | b'!' | b';' | b'(' | b')' | b'{' | b'}' | 0 => return false,
+            // `&&` and `||` put the next word in command position, where a
+            // reserved word such as `done` must be parsed now.
             b'&' | b'|' => {
                 if line.get(i + 1) != Some(&line[i]) {
                     return false;
                 }
                 i += 2;
-            }
-            b'<' | b'>' => {
-                if matches!(line.get(i + 1), Some(b'<' | b'(')) {
+                while matches!(line.get(i), Some(b' ' | b'\t')) {
+                    i += 1;
+                }
+                let end = i + line[i..].iter().take_while(|&&b| !b" \t\n;&|<>()".contains(&b)).count();
+                let word = std::str::from_utf8(&line[i..end]).unwrap_or_default();
+                if word == "]]" || crate::parser::reserved(word) {
                     return false;
                 }
-                i += 1;
             }
+            // A redirection is an error inside an array assignment.
+            b'<' | b'>' => return false,
             b'\'' => match memchr::memchr(b'\'', &line[i + 1..]) {
                 Some(end) => i += end + 2,
                 None => return false,

@@ -609,6 +609,8 @@ impl Word {
         let mixed = count > 1;
         for (index, part) in parts.iter_mut().enumerate() {
             let mut indirect_name = None;
+            // Bash names `!reference` in the diagnostics of `?` and `=`.
+            let mut indirect_shown: Option<std::borrow::Cow<'static, str>> = None;
             if let Part::PrefixNames { prefix, at, quoted } = part {
                 *part = Part::Elements {
                     values: env.variable_names(prefix),
@@ -704,6 +706,7 @@ impl Word {
                                 .ok()
                                 .is_none_or(|i| i > env.session.positional.len()))
                 {
+                    indirect_shown = Some(format!("!{reference}").into());
                     *name = "".into();
                 }
                 if let Some(reference) = name.strip_prefix('!').filter(|s| {
@@ -725,6 +728,7 @@ impl Word {
                             && crate::session::array::subscript(reference)
                                 .is_some_and(|(base, _)| env.session.declared(base)) =>
                         {
+                            indirect_shown = Some(format!("!{reference}").into());
                             *name = "".into();
                         }
                         None => {
@@ -747,9 +751,11 @@ impl Word {
                                     },
                                 ) =>
                         {
+                            indirect_shown = Some(format!("!{reference}").into());
                             *name = "".into();
                         }
                         Some(target) => {
+                            indirect_shown = Some(format!("!{reference}").into());
                             let target = indirect_target(target, env)?.into();
                             let reference = std::mem::replace(name, target);
                             if env.session.nounset {
@@ -1059,6 +1065,16 @@ impl Word {
                     let use_word_if_set = *op == Alternative::Alternate;
                     if set == use_word_if_set {
                         if matches!(*op, Alternative::Assign | Alternative::Error) {
+                            // An unset indirect element cannot be assigned.
+                            let shown = indirect_shown.as_deref();
+                            if *op == Alternative::Assign
+                                && name.is_empty()
+                                && let Some(shown) = shown
+                            {
+                                return Err(crate::expansion::Error::discard(format!(
+                                    "{shown}: invalid indirect expansion"
+                                )));
+                            }
                             word.resolve(env)?;
                             let operand = std::mem::take(word);
                             let value = operand
@@ -1069,9 +1085,10 @@ impl Word {
                                 } else {
                                     "parameter not set"
                                 };
-                                return Err(
-                                    env.missing(name, if *supplied { &value } else { default })
-                                );
+                                return Err(env.missing(
+                                    shown.unwrap_or(name),
+                                    if *supplied { &value } else { default },
+                                ));
                             }
                             let value = env.assign_parameter(name, element, value)?;
                             *part = literal(value, *quoted);

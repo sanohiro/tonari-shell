@@ -82,6 +82,15 @@ fc -l 1 +2 2>/dev/null; echo $?""", b"1\n"),
 echo "[${!n[3]}][${!n[3]-d}][${!m[k]:-z}][${!s[2]+x}][${!e[@]-d}][${!e[0]-d}]" """,
              b"[][d][z][][d][d]\n"),
             ("""v=ab; echo ${v^^@(a)} ${v^^!(x)}""", b"Ab AB\n"),
+            # Only position 0 maps to the first entry. A numeric endpoint
+            # outside the list is rejected and keeps every entry.
+            ("""set -o history; HISTSIZE=3; for i in 1 2 3 4 5; do history -s a$i; done; \
+history -d 1-4 2>/dev/null; echo $?; history -d 0-3; echo $?; \
+history | while read -r n l; do echo "$n $l"; done""", b"1\n0\n3 a4\n4 a5\n"),
+            # Diagnostics name the `!reference`; an unset element cannot be assigned.
+            ("""declare -a a; x=y
+for e in '${!a[1]?boom}' '${!a[1]=v}' '${!x?boom}'; do m=$(eval ": $e" 2>&1); echo "${m#*: !}"; done""",
+             b"a[1]: boom\na[1]: invalid indirect expansion\nx: boom\n"),
             # Lines deferred without reparsing must still assemble the same command.
             ("""printf '<%s>' \\
   "a b" '$c' "$HOME" \\
@@ -95,6 +104,17 @@ a=(
             for source, stdout in cases:
                 with self.subTest(shell=shell, source=source):
                     self.assertEqual(self.command(shell, source).stdout, stdout)
+
+    def test_reserved_word_after_and_or_in_an_open_line_is_reported_at_once(self):
+        for shell in (BASH, TONARI):
+            for opener, line in ((b"(", b"echo x && done"), (b"echo a \\", b"&& done")):
+                with self.subTest(shell=shell, line=line):
+                    fd = self.terminal_session(shell=shell)
+                    os.write(fd, opener + b"\r")
+                    os.write(fd, line + b"\r")
+                    # A deferred error would read this line as part of the open command.
+                    os.write(fd, b"echo after''ok\r")
+                    self.read_until(fd, b"afterok\r\n")
 
     def test_array_assignment_traces_its_own_source_in_traps(self):
         source = """PS4='+ '; trap 'a=(d e)' EXIT; set -x; echo before"""

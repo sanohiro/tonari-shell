@@ -132,16 +132,22 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                     let i = position(h, arg, h.lines.len())?;
                     (i, i)
                 }
-                // Bash reports the whole range when an endpoint is invalid and
-                // starts an endpoint before the first entry at that entry.
+                // Like Bash, a non-numeric endpoint reports the whole range and
+                // an out-of-range number reports itself. Position 0 is the first entry.
                 Some((i, _)) => {
                     let end = h.lines.len();
                     let endpoint = |text: &str| {
-                        crate::builtins::integer_operand(text)
-                            .map(|n| if n >= 0 { (n - 1 - h.base as i64).max(0) } else { end as i64 + n })
-                            .and_then(|i| usize::try_from(i).ok())
+                        let n = crate::builtins::integer_operand(text)
+                            .ok_or_else(|| error(&format!("{arg}: history position out of range")))?;
+                        let index = match n {
+                            0 => 0,
+                            1.. => n - 1 - h.base as i64,
+                            _ => end as i64 + n,
+                        };
+                        usize::try_from(index)
+                            .ok()
                             .filter(|&i| i < end)
-                            .ok_or_else(|| error(&format!("{arg}: history position out of range")))
+                            .ok_or_else(|| error(&format!("{text}: history position out of range")))
                     };
                     let (first, last) = (endpoint(&arg[..i])?, endpoint(&arg[i + 1..])?);
                     if first > last {
