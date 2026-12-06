@@ -868,7 +868,7 @@ impl Source {
                     return Some((common, choices));
                 }
                 if !list {
-                    let names = source.literal_matches(prefix, &ifs);
+                    let names = source.ordered_matches(prefix, &ifs);
                     return Some((Common::from_names(names, prefix)?, Vec::new()));
                 }
                 source

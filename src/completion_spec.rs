@@ -295,7 +295,7 @@ impl WordList {
     }
 
     pub(crate) fn sorted_matches<'a>(&'a self, prefix: &'a str, ifs: &'a str) -> Vec<&'a str> {
-        Self::sort_words(self.literal_matches(prefix, ifs))
+        Self::sort_words(self.ordered_matches(prefix, ifs))
     }
 
     fn sort_words<'a>(mut matches: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
