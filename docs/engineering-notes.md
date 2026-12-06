@@ -18,6 +18,14 @@ After the PTY follow-up on 2026-12-06, we selected the shared fallback for Linux
 
 2026-12-06 の端末計測を受け、Linux amd64 で下位アロケータへの解放処理を共通化した。解放時のサイズとアラインメントは各呼び出し元で従来どおり求める。[採用判断と比較](benchmarks.md#amd64-size-024)
 
+A freshly trained allocator-only build reproduced a small first-Tab delay. On first use, a large fixed `complete -W` list has no sorted index. Searching once for the first possible prefix lets the shell skip earlier fields. If that hit is inside a field, resume after the next separator. Checking every interior occurrence slows lists of paths, and searching backward for the field start rereads long names. Verify Tab alone and with a queued key, including duplicates, custom IFS and a long nonmatching field. [Final sizes and first-Tab controls](benchmarks.md#amd64-first-tab)
+
+アロケータだけ変えて PGO を取り直すと、固定語の初回 Tab に小さな遅れが再現した。長い `complete -W` リストの初回には整列済み索引がないため、接頭辞が最初に出現する位置まで一度だけ進める。語中で見つけたら次の区切りから従来の語照合を続ける。語中の出現を毎回調べるとパス一覧で遅くなり、語頭へ読み戻すと長い単語で遅くなる。重複・変更した `IFS`・長い不一致語を含め、Tab 単独と続けてキーを打つ場合の両方で確かめた。[最終サイズと補完の実測](benchmarks.md#amd64-first-tab)
+
+During validation on 2026-12-06, a single-CPU Ubuntu 24.04 amd64 container ran `/usr/bin/tonari` (0.2.4, runtime `e7dc7bf`). In `python3 tests/shell.py /usr/bin/tonari ShellTests.test_process_substitution_wait_visible_to_inner_and_outer_wait`, a gated background job exited with 3 and a process substitution exited with 42. The CHLD trap printed the inner wait status twice. The test expected `T42W3/isfast0` and received `T42T42W3/isfast0`, with status zero and empty stderr. This occurred in 11/48 baseline and 44/48 allocator-only trials. A second interleaved run on logical CPU 6 saw it in 90/96 freshly trained v0.2.4 trials and 86/96 allocator-only trials. The cause is unconfirmed.
+
+2026-12-06、Ubuntu 24.04 amd64 コンテナで CPU を1個に固定して `/usr/bin/tonari`（0.2.4、実装 `e7dc7bf`）を試験した。上記のテストで、終了値 3 のジョブと終了値 42 のプロセス置換を待つと、CHLD トラップ内の `wait` の結果が2回出た。期待値は `T42W3/isfast0`、実測は `T42T42W3/isfast0` で、終了値は 0、標準エラーは空。変更前で 48 回中 11 回、アロケータだけ変更した版で 44 回再現した。論理 CPU 6 で順番を入れ替えた追試では、PGO を取り直した v0.2.4 が 96 回中 90 回、アロケータ変更版が 86 回だった。原因未確認。
+
 ## 2026-12-05 · Size trials and local QA model attribution / サイズ試作とローカルQAのモデル記録
 
 Check shell state as well as bytes when sharing an output path. In a printf format, a backslash before a percent can be literal while the percent starts a conversion. After `printf 'ab\%n' n >f`, the file contains three bytes and the calling shell has `n=3`. An optimization trial lost this distinction and could abort. A separate trial moved alias prefix selection from an ordered tree to a full scan and changed the order returned by `compgen -a`. The release keeps ordered alias lookup. [Size and latency measurements](benchmarks.md#size-024)

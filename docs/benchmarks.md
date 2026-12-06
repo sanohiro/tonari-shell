@@ -69,6 +69,42 @@ With 32,000 history entries, the first hint for the oldest match took 248 → 22
 
 **2026-12-06 採用判断。** Linux amd64 では dlmalloc に返す処理だけを共通化した。小ブロックをキャッシュに戻す経路は従来どおりで、他の musl ターゲットではラッパーを呼び出し元にインライン化する。解放・再確保の全体を共通化した案はパス処理で遅れが再現したため見送った。
 
+Rebuilding the allocator-only trial with its saved profile reproduced the amd64 executable byte for byte (`e7886ff5…`). Fresh native training produced a 2,771,768 B executable with 2,535,474 B of machine code. The allocator-only change produced identical 2,768,984 B static PIEs in same-toolchain arm64 cross-builds (`57462fdb…`).
+
+<a id="amd64-first-tab"></a>
+
+#### 2026-12-06 · Shipping build and first fixed-word Tab / 配布ビルドと固定語の初回 Tab
+
+On the same Ryzen 9 5950X and generic musl release configuration, a second independently trained v0.2.4 binary measured 2,824,248 B, including 2,588,341 B of machine code. With both the allocator and completion changes (`62038ed`), it measured **2,776,088 B**, including **2,539,789 B** of machine code. This saves **48,160 B** of file and **48,552 B** of machine code and leaves the file 76,088 B above the maintenance guideline. The Debian package contained the same static PIE (SHA-256 `5eaf3247…`). Linux arm64 cross-builds measured 2,768,984 → 2,769,368 B (+384 B, all machine code).
+
+Independent PGO training exposed a fixed-word Tab cost that the original prototype had missed. With 180 samples per executable, median Tab to the visible suffix rose from 212.8 to 219.3 µs on CPU 4 and from 214.5 to 221.4 µs on CPU 16. The final version searches for the first possible prefix once, skips the field if that hit is inside a word, then uses the usual field iterator and sort order. An earlier version checked every occurrence of the prefix, which slowed lists with repeated substrings in many paths. Another rewound to a field start, which slowed a single long field. The following PTY comparisons check the arguments on Enter after every measurement.
+
+| First Tab, median µs | v0.2.4 | Final |
+|---|---:|---:|
+| One match in 10,000 words, preview | 234.0 | 118.7 |
+| One match, Tab followed immediately by `@` | 259.8 | 149.2 |
+| All 10,000 match, preview | 725.5 | 735.3 |
+| All match, Tab followed immediately by `@` | 311.8 | 297.9 |
+| Three interior occurrences in each of 16,000 paths, preview | 250.1 | 251.3 |
+| Same paths, queued key | 279.6 | 280.4 |
+| Interior hit near the end of an 800 kB field, preview | 165.4 | 157.8 |
+
+These rows used logical CPU 14 and 61 fresh PTYs per binary after three warmups, rotating the baseline, allocator-only build and final build in shuffled order. Replay from the repository root with `PYTHONPATH=tools taskset -c 14 python3 first_tab.py 61 BASE ALLOCATOR_ONLY FINAL`. On CPUs 4 and 16 the final build also shortened the unique-match preview and both broad previews. The 16,000-path reviewer witness after the draft had settled took 347 → 351 µs to the page, or 373 → 361 µs with a queued key. [Drivers and samples](native-2026-12-04-memory/amd64-size-024-pty.zip)
+
+| Operation, median ms on CPU 12 | v0.2.4 | Final | Bash 5.2.37 |
+|---|---:|---:|---:|
+| First prompt, empty rc (101 samples) | 0.773 | 0.762 | 1.345 |
+| Append to a 64 KiB line (21) | 0.097 | 0.093 | 0.637 |
+| Insert near the start of the line (21) | 0.271 | 0.256 | 2.410 |
+| First visible oldest hint in 32,000 history entries (61) | 0.253 | 0.240 | — |
+| Refine the newest hint (61) | 0.169 | 0.166 | — |
+| Strip directory and extension from 2,000 paths (41) | 2.868 | 2.843 | 9.937 |
+| Call a function with a local 4,000 times (41) | 3.770 | 3.720 | 17.297 |
+
+A second CPU 4 run with 81 PTYs per binary measured 210.2 → 129.0 µs for a unique preview, 689.4 → 665.2 µs for the broad preview and 232.9 → 229.4 µs for 16,000 paths with interior hits. In the matching CPU 4 suite the first prompt measured 0.738 → 0.748 ms and append measured 0.079 → 0.079 ms. The archive includes the interleaved driver commands and p95 results. The newest-hint redraw measured 0.162 → 0.167 ms (p95 0.175 → 0.197 ms); repeated runs with the same two binaries under duplicate names showed variation between copies. The startup run uses an empty rc. The shell tests used Ubuntu 24.04 amd64, and the packaged executable passed the string allocation boundary witness.
+
+再学習した v0.2.4 と最終版を比べると、実行ファイルは 48,160 B、機械語は 48,552 B 縮んだ。アロケータだけ変えた版で再現した固定語補完の遅れは、初回 Tab で一致し得る位置まで一度だけ進むことで解消した。単語の途中に同じ綴りが何度も現れる場合と、非常に長い語の末尾付近に現れる場合も端末で測り、Enter の引数を照合した。全件一致の一覧表示や履歴の再描画には数 µs の揺れが残る。上の値は圧縮前の配布サイズと、同じ実機・同じ入力で交互に測った中央値。
+
 <a id="size-024"></a>
 
 ## 2026-12-05 · Distribution size after the resident-memory changes / 常駐量改善後の配布サイズ
