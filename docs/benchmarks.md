@@ -1,5 +1,60 @@
 # Startup and execution / 起動と実行性能
 
+<a id="audit-sweep-2026-12"></a>
+
+## 2026-12-06 · Audit sweep: job scans, multi-line parsing and pattern cuts / 総点検: ジョブ走査・複数行解析・パターン切り出し
+
+Apple M1, macOS 27.2.1, GNU Bash 5.3.20. Before is `b1fc6c6`, after is branch `audit/sweep-2026-12`. Both are local `cargo build --release` binaries without distribution PGO, so compare the columns with each other rather than with the release tables above. Each row is the median of five runs. The order alternated: before, after, Bash, then the reverse. Child shells used `PATH=/usr/bin:/bin` and a temporary HOME. "same" means equal stdout and exit status in all three shells. Peak RSS came from one extra run per shell (`RUSAGE_CHILDREN`). The PTY row types `zq`, then times Tab until `zqunique` appears. The completion runs among 20,001 executables in the only PATH directory. Two warm-up rounds are discarded.
+
+```
+python3 tools/bench_audit_sweep.py BEFORE AFTER /opt/homebrew/bin/bash --runs 5
+```
+
+| Workload, median ms | Before | After | Bash | Output |
+|---|---:|---:|---:|---|
+| 1,000 background `sleep`, then 200 × `/usr/bin/true` | 5,550.3 | 729.2 | 844.1 | same |
+| 1,000 background `sleep`, then 200 × `x=$(/usr/bin/true)` | 5,677.1 | 727.6 | 862.0 | same |
+| 1,000 background `sleep`, then 200 × `true & wait $!` | 7,016.2 | 666.3 | 682.5 | same |
+| `cat 400k-lines \| { trap : USR1; while read -r l; … }` | 1,764.8 | 1,284.3 | 2,039.6 | same |
+| `while read -r l; … done < <(cat 400k-lines)` | 1,624.3 | 1,156.6 | 2,245.4 | same |
+| 400,000 × `X=1 :` | 177.8 | 164.3 | 1,104.0 | same |
+| `printf "%10000000s\n" a b c d e f g h` (peak RSS) | 22.5 (78 MiB) | 22.7 (11 MiB) | 95.6 (6 MiB) | same |
+| `[[ $s == @(a*)@(a*) ]]`, 8,000 bytes (peak RSS) | 410.2 (250 MiB) | 4.4 (4 MiB) | 32.1 (7 MiB) | same |
+| `${s%%?い}` on 80,000 characters | 537.5 | 4.3 | 2,127.6 | same |
+| `-c` with 2,000 backslash-continued `printf` words | 251.4 | 4.8 | 11.5 | same |
+| `-c` with a 2,000-line continued `[[ … ]]` | 447.3 | 4.9 | 11.5 | same |
+| Piped script, 2,000-line `a=( … )` | 432.0 | 13.1 | 19.4 | same |
+| Piped script, 2,000-line `( … )` | 631.6 | 15.4 | 22.2 | same |
+| PTY: Tab to a unique command among 20,001 | 36.233 | 0.618 | 49.130 | — |
+
+The job rows include the cost of starting 1,000 background processes. Before the change, each foreground wait polled every job with `waitpid`. Now it first asks the kernel once, with `waitid(…, WNOWAIT)`, whether any child changed state. In separate runs of the loop alone, 200 × `/usr/bin/true` took 2.865 s → 0.210 s (Bash 0.353 s). 200 × `true & wait $!` took 4.424 s → 0.137 s (Bash 0.171 s).
+
+Separate measurements, not covered by the script:
+
+| Workload | Before | After | Bash |
+|---|---:|---:|---:|
+| Inline hint after typing `cmd`, 20,000 PATH entries, ms | 8.93 | 0.85 | — |
+| Inline hint after typing `cmd`, 10,000 PATH entries, ms | 4.74 | 0.61 | — |
+| Tab to a unique command among 80,000, ms | 44.9 | 0.075 | 67.5 |
+| Backspace after a paste, 800,000-line history, ms per key | 2.71 | 0.14 | — |
+| `[[ $s == @(a*)@(a*) ]]`, 8,000 bytes, s | 0.42 | 0.01 | 0.04 |
+
+The local release executable grew from 2,958,816 to 2,958,848 bytes. `__text` grew from 2,638,908 to 2,650,428 bytes (+11,520), mostly from the per-atom extglob ending sets and the new multi-line parse check. The distribution build with PGO was not rebuilt for this sweep.
+
+ジョブが1,000個ある状態での外部コマンド・コマンド置換・`wait` は約8〜10倍速くなり、Bash より速い。複数行のスクリプト解析、extglob の連続グループ、非ASCII文字列の固定幅削除は二次的な処理をなくし、Bash より速くなった。どの行も3つのシェルで標準出力と終了値が一致した。サイズ欄はPGOなしのローカルビルドで、配布ビルドとは別条件。
+
+### 2026-12-07 review replay / レビュー再計測
+
+On the Apple M1 with GNU Bash 5.3.20, the revised driver checks every timed sample's status, stdout and stderr. Its Tab witness waits for the accepted trailing space and verifies that Enter passes one argument containing a space to the selected executable. RSS is now collected for the measured process in each sample. Before is `116a7c2`, a documentation and QA tooling update to the original runtime. Both Tonari binaries use `cargo build --release`.
+
+| Workload, median of 3 | Before | Revised | Bash |
+|---|---:|---:|---:|
+| Eight 10 MB printf fields, ms / MiB peak | 41.4 / 78 | 38.0 / 11 | 147.3 / 6 |
+| Two extglob groups, 8,000 bytes, ms / MiB peak | 438.1 / 250 | 5.1 / 4 | 35.1 / 7 |
+| Tab to accepted command, 20,001 names, ms | 14.011 | 0.108 | 13.414 |
+
+Replay with `python3 tools/bench_audit_sweep.py BEFORE AFTER BASH --runs 3 --only printf-wide-fields extglob-groups-8000 tab-unique-command-20000`. 両版と Bash で全サンプルの出力と終了状態を照合した。Tab は薄い候補の出現後も確定時の空白まで待ち、Enter 後の引数を確認した。RSS は同じ実行の中央値。
+
 <a id="size-024"></a>
 
 ## 2026-12-05 · Distribution size after the resident-memory changes / 常駐量改善後の配布サイズ

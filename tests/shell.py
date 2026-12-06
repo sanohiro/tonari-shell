@@ -51,6 +51,115 @@ class ShellTests(unittest.TestCase):
             capture_output=True, timeout=5,
         )
 
+    def test_audit_compatibility_fixes(self):
+        # Each case once failed in Tonari and matched in GNU Bash 5.2/5.3.
+        cases = [
+            # A coprocess fd named by an external command's redirection.
+            ("""coproc { cat; }; /bin/echo x >&"${COPROC[1]}"; read -r l <&"${COPROC[0]}"
+echo "got $l"; kill "$COPROC_PID" """, b"got x\n"),
+            ("""declare -n a=b; declare -n b=a; unset a 2>/dev/null; echo $?
+declare -p b; declare -p a 2>/dev/null || echo gone""", b'0\ndeclare -n b="a"\ngone\n'),
+            ("cd //usr && pwd && cd ///usr && pwd && cd // && pwd", b"//usr\n/usr\n//\n"),
+            ("""shopt -s extglob; compgen -W 'ab ac b' -X '!(a*)'; compgen -W 'ab ac b' -X '!a*'""",
+             b"ab\nac\nab\nac\n"),
+            ("""set -o history; history -s a; history -s b; history -s c; history -d 0-1; \
+history | while read -r _ line; do echo "$line"; done; history -d 2-1; echo $?""",
+             b"b\nc\n1\n"),
+            ("""exec 2>&1; trap 'echo usr' USR1; TIMEFORMAT=t; time kill -USR1 $$""", b"usr\nt\n"),
+            ("""P='\\W'; PWD=/usr/; echo "[${P@P}]"; PWD=//; echo "[${P@P}]"; PWD=/usr/lib; echo "[${P@P}]" """,
+             b"[]\n[//]\n[lib]\n"),
+            ("""set -o history; history -s a; history -s +1x; history -s c
+fc -l 1 +2 2>/dev/null; echo $?""", b"1\n"),
+            # The digits after `>&` are its target, not the next redirection's fd.
+            ("""command -v ls 2>&1>/dev/null && echo found; echo a 2>&1<<<x; echo b >&2>/dev/null; echo c""",
+             b"found\na\nc\n"),
+            (""">/dev/null if 2>/dev/null; echo "st=$?" """, b"st=127\n"),
+            # An unset element of a declared variable takes the operator.
+            ("""n=(a) e=(); declare -A m; s=abc
+echo "[${!n[3]}][${!n[3]-d}][${!m[k]:-z}][${!s[2]+x}][${!e[@]-d}][${!e[0]-d}]" """,
+             b"[][d][z][][d][d]\n"),
+            ("""v=ab; echo ${v^^@(a)} ${v^^!(x)}""", b"Ab AB\n"),
+            # Only position 0 maps to the first entry. A numeric endpoint
+            # outside the list is rejected and keeps every entry.
+            ("""set -o history; HISTSIZE=3; for i in 1 2 3 4 5; do history -s a$i; done; \
+history -d 1-4 2>/dev/null; echo $?; history -d 0-3; echo $?; \
+history | while read -r n l; do echo "$n $l"; done""", b"1\n0\n3 a4\n4 a5\n"),
+            # Diagnostics name the `!reference`; an unset element cannot be assigned.
+            ("""declare -a a; x=y
+for e in '${!a[1]?boom}' '${!a[1]=v}' '${!x?boom}'; do m=$(eval ": $e" 2>&1); echo "${m#*: !}"; done""",
+             b"a[1]: boom\na[1]: invalid indirect expansion\nx: boom\n"),
+            # Lines deferred without reparsing must still assemble the same command.
+            ("""printf '<%s>' \\
+  "a b" '$c' "$HOME" \\
+  "${HOME}x" && echo
+a=(
+ "x y" 'z' "$HOME"
+); echo "${#a[@]}" """,
+             ("<a b><$c><%s><%sx>\n3\n" % (self.env["HOME"], self.env["HOME"])).encode()),
+        ]
+        for shell in self.shells_for((5, 2)):
+            for source, stdout in cases:
+                with self.subTest(shell=shell, source=source):
+                    self.assertEqual(self.command(shell, source).stdout, stdout)
+
+    def test_writer_racing_a_constant_pipeline_stage(self):
+        # The writer can finish before the reader exits, or receive SIGPIPE.
+        for shell in (BASH, TONARI):
+            source = """set -o pipefail
+for stage in true false 'exit 7'; do
+    (echo a) | $stage
+    printf '%s/%s/%s\\n' "$?" "${PIPESTATUS[@]}"
+done"""
+            proc = self.command(shell, source)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            rows = proc.stdout.splitlines()
+            self.assertEqual(len(rows), 3)
+            for row, last in zip(rows, (0, 1, 7)):
+                status, writer, reader = map(int, row.split(b'/'))
+                self.assertIn(writer, (0, 141))
+                self.assertEqual((status, reader), (last or writer, last))
+
+    def test_unresolved_namerefs_and_indirect_assignment(self):
+        # An inherited variable leaves a tombstone after unset.
+        for shell in self.shells_for((5, 2)):
+            for setup, name in (("unset HOME", "HOME"), ("declare -n ref=absent", "ref"),
+                                ("declare -n ref", "ref"), ("declare -n ref=end; declare -n end", "ref")):
+                p = self.command(shell, setup + '; echo "${!' + name + '[1]-missing}"')
+                self.assertNotEqual(p.returncode, 0)
+                self.assertEqual(p.stdout, b"")
+                self.assertIn(b"invalid indirect expansion", p.stderr)
+            p = self.command(shell, """a=(x)
+( echo "${!a[2]:=$(echo operand >&2; echo y)}" )
+echo "$?" """)
+            self.assertEqual((p.returncode, p.stdout), (0, b"1\n"))
+            self.assertTrue(p.stderr.startswith(b"operand\n"), p.stderr)
+            self.assertIn(b"invalid indirect expansion", p.stderr)
+
+        finite = "; ".join(f"declare -n r{i}=r{i+1}" for i in range(40))
+        for setup, operand, variable in [(finite, "r0", "r0"),
+                                         ("declare -n ref='arr[1]'", "ref[0]", "ref")]:
+            p = self.command(TONARI, f"{setup}; unset '{operand}'; echo $?; declare -p {variable}")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertTrue(p.stdout.startswith(b"1\ndeclare -n "), p.stdout)
+
+    def test_descriptor_name_after_duplicate_operator(self):
+        for shell in self.shells_for((5, 2)):
+            for operator in (">&", "<&"):
+                p = self.command(shell, f"echo before {operator}{{fd}}>out")
+                self.assertEqual(p.returncode, 2, (shell, p))
+                self.assertFalse((self.cwd / "out").exists())
+
+    def test_reserved_word_after_and_or_in_an_open_line_is_reported_at_once(self):
+        for shell in (BASH, TONARI):
+            for opener, line in ((b"(", b"echo x && done"), (b"(", b'echo "x" && && echo y'), (b"echo a \\", b"&& done")):
+                with self.subTest(shell=shell, line=line):
+                    fd = self.terminal_session(shell=shell)
+                    os.write(fd, opener + b"\r")
+                    os.write(fd, line + b"\r")
+                    # A deferred error would read this line as part of the open command.
+                    os.write(fd, b"echo after''ok\r")
+                    self.read_until(fd, b"afterok\r\n")
+
     def test_array_assignment_traces_its_own_source_in_traps(self):
         source = """PS4='+ '; trap 'a=(d e)' EXIT; set -x; echo before"""
         for shell in (BASH, TONARI):

@@ -126,16 +126,37 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
             let arg = position_arg
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "position required"))?;
             let h = session.history_mut();
-            let (a, b) = arg
-                .char_indices()
-                .skip(1)
-                .find(|&(_, c)| c == '-')
-                .map_or((arg, arg), |(i, _)| (&arg[..i], &arg[i + 1..]));
-            let first = position(h, a, h.lines.len())?;
-            let last = position(h, b, h.lines.len())?;
-            if first > last {
-                return Err(error("history position out of range"));
-            }
+            let range = arg.char_indices().skip(1).find(|&(_, c)| c == '-');
+            let (first, last) = match range {
+                None => {
+                    let i = position(h, arg, h.lines.len())?;
+                    (i, i)
+                }
+                // Like Bash, a non-numeric endpoint reports the whole range and
+                // an out-of-range number reports itself. Position 0 is the first entry.
+                Some((i, _)) => {
+                    let end = h.lines.len();
+                    let endpoint = |text: &str| {
+                        let n = crate::builtins::integer_operand(text).ok_or_else(|| {
+                            error(&format!("{arg}: history position out of range"))
+                        })?;
+                        let index = match n {
+                            0 => 0,
+                            1.. => n - 1 - h.base as i64,
+                            _ => end as i64 + n,
+                        };
+                        usize::try_from(index)
+                            .ok()
+                            .filter(|&i| i < end)
+                            .ok_or_else(|| error(&format!("{text}: history position out of range")))
+                    };
+                    let (first, last) = (endpoint(&arg[..i])?, endpoint(&arg[i + 1..])?);
+                    if first > last {
+                        return Ok(1);
+                    }
+                    (first, last)
+                }
+            };
             h.remove_range(first, last + 1);
             h.edited_in_memory = true;
         }
@@ -964,7 +985,12 @@ fn write_history_file(
     Ok(())
 }
 
+// Bash's fc_gethnum accepts only an optional minus sign. `+1` is a prefix to
+// search for, like any other text.
 fn event_number(value: &str) -> Option<i64> {
+    if value.starts_with('+') {
+        return None;
+    }
     match value.parse::<i64>() {
         Ok(n) => Some(n),
         Err(e)

@@ -158,11 +158,20 @@ impl PreparedCommand {
         if selected.is_none() && self.words[0].starts_with('/') && self.redirects.is_empty() {
             let scope = session.substitutions.scope();
             let _interrupt = crate::traps::ForegroundInterrupt::new(session, true);
-            let result = start(self, None, None, None, status, session, Default::default())
-                .and_then(|stage| match stage {
-                    Stage::Child(pid) | Stage::GroupedChild(pid) => wait_foreground(pid, session),
-                    Stage::Status(code) => Ok(code),
-                });
+            let result = start(
+                self,
+                None,
+                None,
+                None,
+                false,
+                status,
+                session,
+                Default::default(),
+            )
+            .and_then(|stage| match stage {
+                Stage::Child(pid) | Stage::GroupedChild(pid) => wait_foreground(pid, session),
+                Stage::Status(code) => Ok(code),
+            });
             session.substitutions.finish(scope, &mut session.traps);
             session.remember_literal_argument(&self.words);
             return Some(Flow::Continue(result.unwrap_or_else(|e| {

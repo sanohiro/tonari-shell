@@ -22,7 +22,9 @@ impl Write for OutputFd {
         if bytes.is_empty() {
             return Ok(0);
         }
-        let n = unsafe { libc::write(self.0, bytes.as_ptr().cast(), bytes.len()) };
+        // Darwin rejects a single write(2) longer than INT_MAX with EINVAL.
+        let len = bytes.len().min(libc::c_int::MAX as usize - 1);
+        let n = unsafe { libc::write(self.0, bytes.as_ptr().cast(), len) };
         if n >= 0 {
             Ok(n as usize)
         } else {

@@ -226,8 +226,13 @@ impl Keymap {
             Self::Emacs => emacs,
             Self::Insert => match action {
                 ViCommand => &[b"\x1b"],
-                Accept | Newline | Rubout | Delete | Complete | Clear | Paste | Quote | RubWord
-                | Discard | Yank | Overwrite | Undo | Search | ForwardSearch | Transpose => emacs,
+                // Bash's vi-insert map has no Meta-Return or Meta-Escape. Keeping
+                // them would treat Esc followed by Enter, Esc or an arrow key as
+                // one key instead of leaving insert mode first.
+                Newline => &[b"\x1b[13;3u", b"\x1b[27;3;13~"],
+                Complete => &[b"\t"],
+                Accept | Rubout | Delete | Clear | Paste | Quote | RubWord | Discard | Yank
+                | Overwrite | Undo | Search | ForwardSearch | Transpose => emacs,
                 Home => &[b"\x1bOH", b"\x1b[H"],
                 End => &[b"\x1bOF", b"\x1b[F"],
                 Back => &[b"\x1bOD", b"\x1b[D"],

@@ -1,5 +1,40 @@
 # Engineering notes / 開発知見
 
+## 2026-12-07 · Audit PR review / 監査 PR の検証
+
+On macOS arm64, the local release at `a2725a8` in `/Users/hiro/Projects/tonari-shell-audit/target/release/tonari` identifies itself as `5.2.0(1)-tonari`. With an inherited variable, `unset FOO; echo "${!FOO[1]-ok}"` repeatedly printed `ok`. Bash 5.3.20 reports an invalid indirect expansion. A second witness, `declare -n a='arr[1]'; unset 'a[0]'; declare -p a`, removed the reference after diagnosing the invalid subscript. An unset inherited variable retains an entry to hide its original value. The entry's declaration flag and the specific nameref lookup error decide which operations can proceed.
+
+macOS arm64 の同じ実行ファイルで両方とも再現した。継承した変数を unset すると内部に残る記録を宣言済みと誤認し、間接展開が既定値を返していた。また添字の二重指定を循環参照と同じ経路で扱い、参照変数まで消していた。宣言フラグと解決時のエラーの種類を区別する。
+
+A descriptor name immediately after `>&` or `<&` still belongs to the next redirection. An invalid indirect assignment evaluates its operand before reporting the missing target. The multiline fast path must defer to the grammar when a quoted command line contains list operators. In `(echo a) | true` either 0 or 141 is possible for the writer, depending on when the reader exits. The direct shell and PTY witnesses in `tests/shell.py` cover these cases. [Repeat measurements](benchmarks.md#audit-sweep-2026-12)
+
+`>&`・`<&` の直後でも名前付き FD は次のリダイレクトに属する。無効な間接代入でも診断前に右辺を展開する。引用符とリスト演算子を含む継続行のエラーはその行で報告する。`(echo a) | true` の書き手は実行順序により正常終了と SIGPIPE のどちらもあり得る。回帰試験では実際の終了値と pipefail の整合性を確認する。
+
+<a id="audit-sweep-2026-12"></a>
+
+## 2026-12-06 · Audit sweep: waiting with many jobs, parse restarts and pattern cuts / 総点検: 多数ジョブの待機・解析のやり直し・パターン切り出し
+
+A sweep looked for bugs, slow paths, leaks and excess memory, starting from `b1fc6c6`. Speed had priority. Every change below was compared with GNU Bash 5.3.20 and with the previous build. [Measurements and reproduction](benchmarks.md#audit-sweep-2026-12) · [Regression cases](../tests/shell.py)
+
+- **Waiting with many jobs.** Every foreground wait polled every job with `waitpid`, so 1,000 background jobs made each command cost about 14 ms. One `waitid(P_ALL, …, WNOWAIT)` now tells whether any child changed state, and the full scan runs only then. `wait $!` polls only the requested job first. The SIGCHLD generation is sampled before the wait mask installs its handler, so a status that arrives in between is not lost. [Jobs](../src/jobs.rs) · [Wait loop](../src/execute.rs)
+- **Child fds and pipelines.** A forked external command closed its inherited coprocess fds before applying its own redirections, so `/bin/echo x >&"${COPROC[1]}"` failed. The close now runs after the redirections. A final pipeline stage of `true`, `false` or `exit` was finished in the parent and closed the pipe while the writer was still running, so the writer could die from SIGPIPE (status 141). The parent now takes that shortcut only when no live stage writes into it.
+- **Reading pipes.** `read` asked `FIONREAD` before every byte on a pipe. It now keeps the queued count and decrements it, so a 400,000-line read loop with a trap fell from 1.76 s to 1.28 s.
+- **Completion and hints.** Each inline hint for a command name rescanned the PATH directories. The command-name cache is now a global `Mutex` shared with the hint worker. A worker that cannot take the lock without waiting does a live scan instead of blocking. Listings are capped at 2 MiB per directory and 8 MiB in total, with 32-bit links. After a paste, the history prefix hint remembers the longest prefix shared with any line that missed, so Backspace does not rescan 800,000 lines.
+- **Output and memory.** `printf` with eight 10-million-byte fields held the whole 80 MB result before writing it. It now flushes every 64 KiB between format repetitions and stops writing after the first failure (peak RSS 78 → 11 MiB). Temporary `X=1 cmd` bindings reuse a pooled small table.
+- **Quadratic parsing.** A multi-line command was reparsed from its first line each time a continuation, array or subshell line arrived. A linear check (`self_contained_words`) now decides whether the accumulated text can already be complete. Parsing 2,000 continued lines fell from 251–632 ms to 5–15 ms, with identical output.
+- **Patterns.** Consecutive extglob groups such as `@(a*)@(a*)` kept every ending of every alternative, which grew quadratically (250 MiB for 8,000 bytes). Endings are now merged per atom for star-terminated alternatives and deduplicated when the set grows. Removing a fixed-width suffix from non-ASCII text tried every byte cut. It now tries only the scalar cut and the byte cut. Fuzzing 8 seeds × 300 extglob cases and the fixed-width cases in UTF-8 and C locales found no differences from Bash or the previous build.
+- **Bash differences fixed.** `2>&1>file` (the digits after `>&` belong to it), a reserved word after a leading redirection (`>/dev/null if …`), `unset` of a circular nameref, `cd //`, `compgen -X '!(…)'` with extglob, `history -d` ranges, `fc +N`, a pending trap that now runs before the `time` report, vi-insert Alt-Enter and Tab, `\W` for `/` and `//`, `${!name}` for an unset element of a declared array, `${v^^@(a)}`, and writes longer than `INT_MAX`.
+
+**Review follow-up.** An independent review of the branch found three regressions, now fixed with tests that fail on the previous commit. `history -d 1-4` deleted entries before the first remaining one; Bash maps only position 0 there and rejects other out-of-range numbers, naming that endpoint. `${!a[1]=v}` on an unset element tried to assign to an empty name; Bash rejects it as an invalid indirect expansion, and every `?` diagnostic names `!reference` (also for `${!x?msg}`, which differed before this sweep). The fast multi-line check accepted `&& done` and redirections, so `(` followed by `echo x && done` reported its error only after `)`.
+
+**Local Qwen4 35B.** Six whole-tree review sessions and four 16–36 KB diff prompts timed out at the gateway; one request let the model read files until each turn carried the growing transcript. Split into 33 hunks of at most 4 KB, each request returned in 11–27 s. A request for a verdict produced a wrong one: it read a write clamped to `INT_MAX - 1` as data loss, although the caller retries the remainder. Asking instead for four short witnesses and one control per hunk gave 113 runnable scripts. Running them on the previous build, this branch and Bash found no regression; the only differences were PIDs and diagnostic prefixes, and two cases confirmed the `cd //` fix.
+
+Not adopted: boxed associative keys (memory gain but slower lookups), changing the echo-first redraw (intentional), `(( a[-4]=1 ))` returning 0 (Tonari's documented difference), arithmetic errors inside `eval` (needs an error-path redesign), treating `]]` as reserved only in `[[` (the lexer converts reserved words by position), and quadratic paths already 100× faster than Bash (`${s:i:1}` loops, brace ranges).
+
+独立レビューで見つかった3件の後退（`history -d` の範囲、間接参照の診断、`&&` 直後の予約語の報告時期）は、修正前に落ちる回帰試験を付けて直した。ローカル Qwen4 35B は、木全体や大きな差分を渡すとゲートウェイで時間切れになった。4 KB 以下の33塊に分けると1件11〜27秒で返った。判定を頼むと誤った指摘を返したため、塊ごとに短い試験4本と対照1本を書かせ、変更前・変更後・Bash で実行した。113件で後退はなく、差はPIDと診断の接頭辞だけだった。
+
+ジョブが多いと、前景コマンドの待機ごとに全ジョブを `waitpid` で調べていた。`waitid` の `WNOWAIT` で状態変化の有無を1回だけ問い合わせ、変化があるときだけ全件を調べる。複数行のコマンドは行が届くたびに先頭から解析し直していたので、線形の判定で不要な再解析を省いた。extglob の連続グループと非ASCIIの固定幅削除も二次的な処理をなくした。Bash との差は回帰試験で固定し、出力は変更前・変更後・Bash の3者で比較した。
+
 ## 2026-12-05 · Size trials and local QA model attribution / サイズ試作とローカルQAのモデル記録
 
 Check shell state as well as bytes when sharing an output path. In a printf format, a backslash before a percent can be literal while the percent starts a conversion. After `printf 'ab\%n' n >f`, the file contains three bytes and the calling shell has `n=3`. An optimization trial lost this distinction and could abort. A separate trial moved alias prefix selection from an ordered tree to a full scan and changed the order returned by `compgen -a`. The release keeps ordered alias lookup. [Size and latency measurements](benchmarks.md#size-024)

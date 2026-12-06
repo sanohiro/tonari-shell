@@ -1,14 +1,18 @@
 use crate::pattern::directory;
-use std::cell::RefCell;
 use std::ffi::CStr;
 use std::fs::{File, Metadata};
 use std::ops::ControlFlow;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub(super) const MAX_DIRECTORIES: usize = 32;
 // Names and the index share a budget. Short names can fill more entries.
-const LISTING_BUDGET: usize = 256 * 1024 + 8192 * size_of::<Entry>();
+// One large PATH directory (tens of thousands of commands) must still fit:
+// past the budget every Tab and every typed command word reads it again.
+const LISTING_BUDGET: usize = 2 * 1024 * 1024;
+// All cached directories together stay within this bound.
+const TOTAL_BUDGET: usize = 8 * 1024 * 1024;
 
 #[derive(PartialEq)]
 pub(super) struct Stamp {
@@ -41,16 +45,16 @@ impl Stamp {
 
 struct Listing {
     complete: bool,
-    heads: [u16; 256],
+    heads: [u32; 256],
     bytes: Vec<u8>,
     index: Vec<Entry>,
 }
 
 struct Entry {
     start: u32,
+    next: u32,
     len: u16,
     kind: u8,
-    next: u16,
 }
 
 impl Entry {
@@ -81,7 +85,7 @@ impl Listing {
                 all += 1;
                 &self.index[index]
             } else {
-                &self.index[usize::from(link) - 1]
+                &self.index[link as usize - 1]
             };
             link = entry.next;
             if editing && visited.is_multiple_of(256) {
@@ -107,23 +111,25 @@ impl Listing {
         ControlFlow::Continue(())
     }
 
-    fn push(&mut self, name: &CStr, kind: u8, tails: &mut [u16; 256]) -> bool {
+    fn size(&self) -> usize {
+        self.bytes.len() + self.index.len() * size_of::<Entry>()
+    }
+
+    fn push(&mut self, name: &CStr, kind: u8, tails: &mut [u32; 256], budget: usize) -> bool {
         let bytes = name.to_bytes_with_nul();
         let Ok(len) = u16::try_from(bytes.len()) else {
             return false;
         };
-        if self.bytes.len() + bytes.len() + (self.index.len() + 1) * size_of::<Entry>()
-            > LISTING_BUDGET
-        {
+        if self.size() + bytes.len() + size_of::<Entry>() > budget {
             return false;
         }
         // One-based links reserve zero for the end of a first-byte bucket.
         let bucket = usize::from(bytes[0]);
-        let link = self.index.len() as u16 + 1;
+        let link = self.index.len() as u32 + 1;
         if tails[bucket] == 0 {
             self.heads[bucket] = link;
         } else {
-            self.index[usize::from(tails[bucket]) - 1].next = link;
+            self.index[tails[bucket] as usize - 1].next = link;
         }
         tails[bucket] = link;
         self.index.push(Entry {
@@ -137,13 +143,17 @@ impl Listing {
     }
 }
 
-#[derive(Default)]
 struct Cache {
     directories: Vec<(PathBuf, Stamp, Option<Listing>)>,
     next: usize,
 }
 
-thread_local! { static CACHE: RefCell<Cache> = RefCell::default(); }
+// Shared with the idle inline-completion worker, which runs on its own thread
+// for each typed command word. A contended lock falls back to a live scan.
+static CACHE: Mutex<Cache> = Mutex::new(Cache {
+    directories: Vec::new(),
+    next: 0,
+});
 
 pub(super) fn scan(
     path: &Path,
@@ -159,7 +169,11 @@ pub(super) fn scan(
             .custom_flags(libc::O_DIRECTORY)
             .open(path)
     };
-    CACHE.with_borrow_mut(|cache| {
+    let Ok(mut guard) = CACHE.try_lock() else {
+        return directory::scan(path, prefix, visit);
+    };
+    let cache = &mut *guard;
+    {
         let slot = cache.directories.iter().position(|(dir, _, _)| dir == path);
         if let Some(i) = slot {
             let (_, old, listing) = &cache.directories[i];
@@ -216,6 +230,16 @@ pub(super) fn scan(
             drop(dir);
             return listing.visit_prefix(prefix, editing, visit);
         }
+        let slot = cache.directories.len() < MAX_DIRECTORIES;
+        let replaced = if slot { None } else { Some(cache.next) };
+        let others: usize = cache
+            .directories
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| Some(i) != replaced)
+            .filter_map(|(_, (_, _, listing))| listing.as_ref().map(Listing::size))
+            .sum();
+        let budget = LISTING_BUDGET.min(TOTAL_BUDGET.saturating_sub(others));
         // Directory sizes are filesystem-specific. Bound this initial capacity hint.
         let entries = (meta.len() / 32).min(256) as usize;
         let mut listing = Some(Listing {
@@ -227,7 +251,7 @@ pub(super) fn scan(
         let mut tails = [0; 256];
         let result = directory::scan_checked(dir, b"", &mut |raw, kind| {
             if let (Some(name), Some(active)) = (raw, &mut listing)
-                && !active.push(name, kind, &mut tails)
+                && !active.push(name, kind, &mut tails, budget)
             {
                 listing = None;
             }
@@ -243,7 +267,7 @@ pub(super) fn scan(
             }
             // Remember an oversized directory so the next query can stream it.
             let entry = (path.to_owned(), stamp, listing);
-            if cache.directories.len() < MAX_DIRECTORIES {
+            if slot {
                 cache.directories.push(entry);
             } else {
                 cache.directories[cache.next] = entry;
@@ -251,7 +275,7 @@ pub(super) fn scan(
             }
         }
         result.unwrap_or(ControlFlow::Continue(()))
-    })
+    }
 }
 
 #[cfg(test)]

@@ -691,10 +691,9 @@ impl Jobs {
     }
     // A command substitution or foreground pipeline builtin may list its
     // parent's jobs, but cannot reap children owned by the parent process.
-    pub fn refresh_snapshot(&mut self) {
-        if !self.table.is_empty() {
-            self.poll();
-        }
+    // Skip the per-child scan unless SIGCHLD reported a change since the last one.
+    pub fn refresh_snapshot(&mut self, traps: &mut crate::traps::Traps) {
+        self.poll_changes(traps);
     }
 
     pub fn forked(&mut self, list_parent: bool) {
@@ -1174,6 +1173,11 @@ impl Jobs {
     }
 
     pub(crate) fn poll_with_watch(&mut self, watch: crate::traps::ChildWatch) {
+        if (!self.detached.is_empty() || self.first_unreaped.is_some())
+            && !crate::traps::child_state_pending()
+        {
+            return;
+        }
         let mut generation = None;
         self.detached.retain(|pid| {
             let result = crate::traps::ChildWatch::Background.waitpid(*pid, &mut 0, libc::WNOHANG);
@@ -1186,42 +1190,50 @@ impl Jobs {
         };
         let start = self.table.partition_point(|job| job.id < first);
         for job in &mut self.table[start..] {
-            let watch = match watch {
-                crate::traps::ChildWatch::ExceptJob(id) if id == job.id => {
-                    crate::traps::ChildWatch::Direct
-                }
-                crate::traps::ChildWatch::BareWait(_) => crate::traps::ChildWatch::Direct,
-                other => other,
-            };
-            for i in 0..job.children.len() {
-                let p = &job.children[i];
-                if matches!(p.state, State::Done(_)) {
-                    continue;
-                }
-                let mut status = 0;
-                let got = watch.waitpid(
-                    p.pid,
-                    &mut status,
-                    libc::WNOHANG | libc::WUNTRACED | libc::WCONTINUED,
-                );
-                if got > 0 {
-                    job.update(
-                        got,
-                        ChildEvent::decode(status),
-                        *generation.get_or_insert_with(next_job_event),
-                    );
-                } else if got < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
-                {
-                    // No further status can arrive for an already reaped child.
-                    job.update(
-                        p.pid,
-                        ChildEvent::Exited(127),
-                        *generation.get_or_insert_with(next_job_event),
-                    );
-                }
-            }
+            Self::poll_job(job, watch, &mut generation);
             if self.first_unreaped.is_none() && !job.complete() {
                 self.first_unreaped = Some(job.id);
+            }
+        }
+    }
+
+    // Collect pending state changes for one job's children.
+    pub(crate) fn poll_one(&mut self, index: usize, watch: crate::traps::ChildWatch) {
+        Self::poll_job(&mut self.table[index], watch, &mut None);
+    }
+
+    fn poll_job(job: &mut Job, watch: crate::traps::ChildWatch, generation: &mut Option<u64>) {
+        let watch = match watch {
+            crate::traps::ChildWatch::ExceptJob(id) if id == job.id => {
+                crate::traps::ChildWatch::Direct
+            }
+            crate::traps::ChildWatch::BareWait(_) => crate::traps::ChildWatch::Direct,
+            other => other,
+        };
+        for i in 0..job.children.len() {
+            let p = &job.children[i];
+            if matches!(p.state, State::Done(_)) {
+                continue;
+            }
+            let mut status = 0;
+            let got = watch.waitpid(
+                p.pid,
+                &mut status,
+                libc::WNOHANG | libc::WUNTRACED | libc::WCONTINUED,
+            );
+            if got > 0 {
+                job.update(
+                    got,
+                    ChildEvent::decode(status),
+                    *generation.get_or_insert_with(next_job_event),
+                );
+            } else if got < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+                // No further status can arrive for an already reaped child.
+                job.update(
+                    p.pid,
+                    ChildEvent::Exited(127),
+                    *generation.get_or_insert_with(next_job_event),
+                );
             }
         }
     }
