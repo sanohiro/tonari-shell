@@ -1,5 +1,23 @@
 # Engineering notes / 開発知見
 
+## 2026-12-06 · Machine code in the amd64 package / amd64 配布物の機械語
+
+The published generic amd64 executable grew by 28,640 B between v0.2.3 and v0.2.4. Its `.text` grew by 29,195 B, while other file contents together shrank by 555 B. Use `stat -L` on the installed entry point and `size -A -d` on its target to verify. For a symbol-level comparison, build both tags with `TONARI_AMD64_BASELINE=generic` and a linker map. The default x86-64-v3 benchmark build uses a different CPU setting. [Package sections and native measurements](benchmarks.md#amd64-size-024)
+
+amd64 の公式配布物は v0.2.3 から v0.2.4 で 28,640 B 増えた。内訳は機械語が 29,195 B 増、その他の合計が 555 B 減。インストールしたコマンドはシンボリックリンクのため、実体の長さは `stat -L`、セクション別のバイト数は `size -A -d` で確認する。関数別に比べる際は両タグを Debian パッケージと同じ `TONARI_AMD64_BASELINE=generic` でビルドし、リンクマップを取る。既定の計測ビルドは x86-64-v3 を使用する。[配布物の内訳と実機計測](benchmarks.md#amd64-size-024)
+
+On Linux, large generated destructors include copies of the allocator’s fallback code. Sharing the two calls that return blocks to dlmalloc reduced the complete generic binary by 48,544 B on the Ryzen host. Sharing the entire release and resize paths saved more bytes but slowed the 2,000-path string loop in both runs. Train each variant with its own PGO counters and check both script throughput and key-to-display time. [Allocator trials](benchmarks.md#amd64-size-024)
+
+Linux の大きなデストラクタには、下位アロケータに領域を返す機械語が繰り返し入る。dlmalloc に返す2か所だけを共通化すると、Ryzen 実機で配布用ビルドが 48,544 B 縮んだ。解放・再確保を丸ごと共通化した案では、2,000件のパスを処理するループが2回とも遅くなった。試作ごとに PGO を取り直し、スクリプトの処理時間とキーを押してから表示されるまでを両方測る。[試作のサイズと応答時間](benchmarks.md#amd64-size-024)
+
+In the follow-up on the same binaries, the initial 5 µs increase for fixed-word completion did not repeat on either logical CPU. Time both Tab alone and Tab followed immediately by another key, and confirm the actual arguments on Enter. A second name for the baseline executable gives a same-code control for small PTY differences. [Driver and samples](native-2026-12-04-memory/amd64-size-024-pty.zip)
+
+同じバイナリを使った追試では、固定語補完で見えた 5 µs の増加はどちらの論理 CPU でも再現しなかった。Tab 単独と、Tab の直後にもう1文字打つ場合を別々に測り、Enter で渡った引数を確認する。数 µs の差を見るときは、同一バイナリを別名でも実行すると測定のばらつきと比較できる。[再現手順と実測値](native-2026-12-04-memory/amd64-size-024-pty.zip)
+
+After the PTY follow-up on 2026-12-06, we selected the shared fallback for Linux amd64. The allocator computes the original layout at each call site and shares the call to dlmalloc. [Decision and measurements](benchmarks.md#amd64-size-024)
+
+2026-12-06 の端末計測を受け、Linux amd64 で下位アロケータへの解放処理を共通化した。解放時のサイズとアラインメントは各呼び出し元で従来どおり求める。[採用判断と比較](benchmarks.md#amd64-size-024)
+
 ## 2026-12-05 · Size trials and local QA model attribution / サイズ試作とローカルQAのモデル記録
 
 Check shell state as well as bytes when sharing an output path. In a printf format, a backslash before a percent can be literal while the percent starts a conversion. After `printf 'ab\%n' n >f`, the file contains three bytes and the calling shell has `n=3`. An optimization trial lost this distinction and could abort. A separate trial moved alias prefix selection from an ordered tree to a full scan and changed the order returned by `compgen -a`. The release keeps ordered alias lookup. [Size and latency measurements](benchmarks.md#size-024)

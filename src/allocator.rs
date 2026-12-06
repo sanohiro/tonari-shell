@@ -102,6 +102,13 @@ fn heap_layout(layout: Layout) -> Layout {
     unsafe { Layout::from_size_align_unchecked(layout.size(), layout.align().max(16)) }
 }
 
+// Share the dlmalloc fallback across amd64 destructors while keeping cache hits inline.
+#[cfg_attr(target_arch = "x86_64", inline(never))]
+#[cfg_attr(not(target_arch = "x86_64"), inline(always))]
+unsafe fn release_uncached(ptr: *mut u8, layout: Layout) {
+    unsafe { GlobalDlmalloc.dealloc(ptr, layout) }
+}
+
 // The allocation's layout determines ownership, including after a resize.
 unsafe impl GlobalAlloc for ShellHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -142,10 +149,10 @@ unsafe impl GlobalAlloc for ShellHeap {
             unsafe { System.dealloc(ptr, layout) }
         } else if let Some(i) = class(layout) {
             if !CACHE.try_with(|cache| cache.0[i].put(ptr)).unwrap_or(false) {
-                unsafe { GlobalDlmalloc.dealloc(ptr, rounded(i)) };
+                unsafe { release_uncached(ptr, rounded(i)) };
             }
         } else {
-            unsafe { GlobalDlmalloc.dealloc(ptr, heap_layout(layout)) }
+            unsafe { release_uncached(ptr, heap_layout(layout)) }
         }
     }
 

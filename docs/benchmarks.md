@@ -1,5 +1,74 @@
 # Startup and execution / 起動と実行性能
 
+<a id="amd64-size-024"></a>
+
+## 2026-12-06 · Linux amd64 package size / Linux amd64 配布サイズ
+
+These are the installed generic x86-64 executables from the published Debian packages. Verify the package against its release’s `SHA256SUMS`, extract it with `dpkg-deb -x PACKAGE DIR`, then run `stat -Lc %s DIR/usr/bin/tonari` and `size -A -d DIR/usr/libexec/tonari/bash`. The command in `usr/bin` is a symlink. The table counts only bytes stored in the ELF file. [v0.2.3 package](https://github.com/sanohiro/tonari-shell/releases/tag/v0.2.3) · [v0.2.4 package](https://github.com/sanohiro/tonari-shell/releases/tag/v0.2.4)
+
+| On-disk bytes | v0.2.3 | v0.2.4 | Change |
+|---|---:|---:|---:|
+| Whole executable | 2,795,128 | 2,823,768 | +28,640 |
+| Machine code (`.text`) | 2,558,675 | 2,587,870 | +29,195 |
+| Read-only data (`.rodata`) | 199,862 | 201,046 | +1,184 |
+| Data made read-only after relocation (`.data.rel.ro`) | 25,384 | 22,216 | −3,168 |
+| Initialized thread-local data (`.tdata`) | 4,184 | 5,736 | +1,552 |
+| All other file bytes, including headers and gaps | 7,023 | 6,900 | −123 |
+
+v0.2.3 already exceeded the 2,700,000 B guideline by 95,128 B. In v0.2.4, machine code occupies 91.65% of the file, gaps account for 61 B, and the excess is 123,768 B.
+
+For symbol attribution, both tags were rebuilt on a Ryzen 9 5950X under WSL2 (Pengwin 13, Linux 6.18.58.1), with `TONARI_AMD64_BASELINE=generic tools/build-release.sh`, the pinned nightly-2026-11-20, and a separate native PGO training run for each tag. A final-link map was collected with the wrapper in `tools/ci/release-size-build.sh` and analyzed with `tools/ci/release-size.py capture` and `compare`. These builds measured 2,787,320 → 2,823,672 B. The largest increases by linked symbol group were `tonari::expansion` (+26,478 B), Rust `alloc` (+22,337 B) and `tonari::parser` (+21,561 B). `tonari::word` shrank by 69,389 B. Inlined code is charged to the surviving caller. The published packages have no symbol table, so the section totals above are the exact release comparison.
+
+### Linux allocator trials
+
+The v0.2.4 map contains a 2,401 B `ShellHeap::dealloc` and a 2,398 B `__rust_dealloc`. We tried adding `#[inline(never)]` to `ShellHeap::dealloc` and `realloc` in `src/allocator.rs`. Reusing the baseline PGO profile produced a 2,755,800 B executable, but LLVM discarded counters for four functions, including `__rust_realloc`. Training the trial from scratch produced 2,757,592 B (−66,080 B) with 2,521,560 B of machine code (−66,213 B). The code for releasing the final reference to an `Rc<[Part]>` shrank from 15,700 to 3,430 B, and the generated destructor for `Command` from 13,688 to 4,516 B. Both binaries passed the static PIE and shared-dependency checks.
+
+A second trial started from v0.2.4 and moved just the two `GlobalDlmalloc.dealloc` calls inside `ShellHeap::dealloc` to one `#[inline(never)]` helper accepting the pointer and its computed layout. The cache-hit path stayed inline. With its own PGO training this build measured 2,775,128 B, saving 48,544 B of file and 48,919 B of machine code. It passed the same ELF checks. All three builds and GNU Bash 5.2.37 produced the expected lengths after creating, appending, truncating in a subshell and unsetting strings around 16 B, 512 B and 256 KiB.
+
+| Workload, median ms | v0.2.4 rebuild | Shared dealloc/realloc | Shared fallback only | Bash |
+|---|---:|---:|---:|---:|
+| Strip directory and extension from 2,000 paths | 2.524 | 2.620 | 2.503 | 8.749 |
+| Call a function with a local 4,000 times | 3.382 | 3.347 | 3.308 | 15.615 |
+| Define 2,000 functions | 1.217 | 1.199 | 1.197 | 3.701 |
+| Replace digit runs in 500 array elements, 20 passes | 3.007 | 2.982 | 2.999 | 51.943 |
+| Format 1,024 printf lines | 1.709 | 1.733 | 1.707 | 4.983 |
+
+For the table, the four executables rotated on logical CPU 4 for 41 samples after five warmups. The script driver checks output, stderr and exit status. Replay each pair with `taskset -c 4 python3 tools/bench_scripts.py TRIAL --previous BASE --bash /bin/bash --timing started --runs 41 --case strings --case functions --case function-definitions --case review-array-extglob --case printf-formats`. The first 21-sample run of the path workload also showed a cost for sharing the entire deallocation path (2.499 → 2.620 ms).
+
+| PTY action, median / p95 ms | v0.2.4 rebuild | Shared fallback only | Samples per binary |
+|---|---:|---:|---:|
+| First prompt, empty rc plus prompt marker | 0.737 / 0.870 | 0.715 / 0.825 | 151 |
+| Append to a 64 KiB line | 0.078 / 0.131 | 0.078 / 0.109 | 15 |
+| Insert near the start of that line | 0.242 / 0.293 | 0.240 / 0.293 | 15 |
+| Tab among 10,000 fixed words, unique match | 0.218 / 0.290 | 0.223 / 0.282 | 61 |
+| Tab among 10,000 dynamically expanded words, unique match | 0.741 / 0.869 | 0.653 / 0.775 | 61 |
+| First visible hint for the oldest of 32,000 history entries | 0.243 / 0.314 | 0.227 / 0.313 | 61 |
+| Ctrl-L redraw after refining the oldest match | 0.159 / 0.175 | 0.162 / 0.184 | 61 |
+
+Use `tools/bench_login.py --rcfile /dev/null`, `tools/bench_editing.py --case append --case 'insert near head'`, `tools/bench_completion.py --word-list` and `tools/bench_history.py --local-hints --entries 32000` with the same CPU affinity and the sample counts above. In the first, shorter runs, the baseline and fallback measured 0.729 / 0.746 ms to the first prompt (31 each), 0.219 / 0.229 ms for fixed-word unique completion and 0.106 / 0.162 ms for that redraw (15 each). The repeat reversed the prompt difference and narrowed the other two.
+
+公式 amd64 版では機械語がファイルの約92%を占める。メモリ解放と再確保の全体を共通化すると 66,080 B 縮んだが、パスの文字列処理が2回とも遅くなった。小ブロックのキャッシュを残し、下位アロケータに返す2か所だけを共通化する試作は 48,544 B 縮み、同じ文字列処理も 2.524 → 2.503 ms だった。固定語補完の中央値は 0.218 → 0.223 ms。維持目安までなお 75,128 B あり、両案とも調査用の試作に留めた。
+
+#### 2026-12-06 follow-up · Checking the small completion difference
+
+The 5 µs increase for a unique fixed-word completion in the 61-sample run did not repeat. On the same Ryzen/WSL2 host and binaries, the original `--word-list` workload ran 121 samples per binary on each of two logical CPUs. The candidate ran first on CPU 16, the baseline first on CPU 4, and the order alternated within each run. A second fixture compared the same baseline under two names with the candidate in all six orders. Every sample started a fresh shell. It timed Tab through the visible suffix, then pressed Enter and checked the argument count and value. A separate input queued `@` after Tab and checked both arguments.
+
+| Fixed-word unique completion, baseline → trial (median µs) | CPU 4 | CPU 16 |
+|---|---:|---:|
+| Original workload, Tab and queued key (121 per binary) | 220 → 211 | 222 → 221 |
+| Tab to visible suffix (180 per binary) | 217.5 → 214.2 | 216.9 → 211.0 |
+| Tab and queued key, argv checked on Enter (180 per binary) | 222.3 → 218.0 | 219.5 → 215.5 |
+
+The second copy of the baseline took 219.1 and 216.1 µs for the visible suffix on CPU 4 and 16. [Trial patch, PTY driver and samples](native-2026-12-04-memory/amd64-size-024-pty.zip)
+
+With 32,000 history entries, the first hint for the oldest match took 248 → 229 µs on CPU 4 and 246 → 229 µs on CPU 16 (120 samples each). One earlier CPU 4 run showed 139 → 165 µs for refining the newest match. In the 120-sample controls, that refinement took 158 / 163 / 163 µs on CPU 4 and 163 / 163 / 165 µs on CPU 16 (baseline / identical baseline / trial). These results support the 48,544 B reduction for the tested binaries on this host.
+
+同じ実行ファイルを2つの名前で対照に加え、論理 CPU 4 と 16 で順序を入れ替えて再測定した。Tab の先のキー入力まで測る元の試験でも、Tab 単独で表示を待って Enter の引数まで照合した試験でも、前回の 5 µs の遅れは再現しなかった。履歴の最新候補を絞り込む時間は計測間でばらついた。48,544 B 削減した試作について、このホストで調べた範囲では一貫した応答時間の悪化は見られなかった。
+
+**2026-12-06 implementation decision.** The Linux amd64 build now shares the dlmalloc fallback. The cache still takes a freed small block directly. Other musl architectures inline the wrapper at its two call sites. The full deallocation and resize trial remains rejected after its repeated slowdown in path processing.
+
+**2026-12-06 採用判断。** Linux amd64 では dlmalloc に返す処理だけを共通化した。小ブロックをキャッシュに戻す経路は従来どおりで、他の musl ターゲットではラッパーを呼び出し元にインライン化する。解放・再確保の全体を共通化した案はパス処理で遅れが再現したため見送った。
+
 <a id="size-024"></a>
 
 ## 2026-12-05 · Distribution size after the resident-memory changes / 常駐量改善後の配布サイズ
