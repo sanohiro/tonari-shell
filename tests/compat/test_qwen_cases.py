@@ -51,11 +51,12 @@ class QaOracleTests(unittest.TestCase):
             inline = {"models": {qa["MODEL_ID"]: override}}
             sources = [{"info": {"providers": {"alignllm": p}}} for p in (provider, inline)]
             with self.subTest(override=override), patch("subprocess.run") as run:
-                run.return_value.stdout = json.dumps(sources)
+                run.side_effect = [SimpleNamespace(stdout=json.dumps(sources[:1])),
+                                   SimpleNamespace(stdout=json.dumps(sources))]
                 with self.assertRaisesRegex(RuntimeError, "LLM gateway"):
                     qa["query"]("opencode", "lookup", [], 1)
-                self.assertEqual(run.call_count, 1)
-                self.assertEqual(run.call_args.args[0][1:3], ["debug", "config"])
+                self.assertEqual([call.args[0][1:] for call in run.call_args_list],
+                                 [["debug", "config"], ["debug", "config", "--standalone"]])
 
     def test_proposal_numbering(self):
         stats = Counter()

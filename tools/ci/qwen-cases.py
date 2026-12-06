@@ -50,9 +50,9 @@ MODEL = f'alignllm/{MODEL_ID}'
 GATEWAY = 'http://llm-gateway.local/v1'
 
 
-def verify_gateway(binary, directory):
+def verify_gateway(binary, directory, *mode):
     # OpenCode applies inline environment settings after the project configuration.
-    config = subprocess.run([binary, 'debug', 'config'], cwd=directory,
+    config = subprocess.run([binary, 'debug', 'config', *mode], cwd=directory,
                             capture_output=True, check=True, timeout=15)
     provider_url = model_url = None
     model_id = MODEL_ID
@@ -101,7 +101,9 @@ def query(binary, topic, recent, seed):
             }},
             'agents': {'qa-proposer': {'mode': 'primary', 'description': 'Propose action sequences only',
                                       'permissions': deny}}, 'policies': [{'permissions': deny}]}))
+        # Stock OpenCode uses its service. Local wrappers can select standalone for run.
         verify_gateway(binary, wd)
+        verify_gateway(binary, wd, '--standalone')
         result = subprocess.run([binary, 'run', '--archived', '--model', MODEL, '--agent', 'qa-proposer',
                                  '--format', 'json', prompt], cwd=wd, capture_output=True, timeout=105)
         if result.returncode:
