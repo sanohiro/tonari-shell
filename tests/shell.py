@@ -73,6 +73,18 @@ history | while read -r _ line; do echo "$line"; done; history -d 2-1; echo $?""
              b"[]\n[//]\n[lib]\n"),
             ("""set -o history; history -s a; history -s +1x; history -s c
 fc -l 1 +2 2>/dev/null; echo $?""", b"1\n"),
+            # The digits after `>&` are its target, not the next redirection's fd.
+            ("""command -v ls 2>&1>/dev/null && echo found; echo a 2>&1<<<x; echo b >&2>/dev/null; echo c""",
+             b"found\na\nc\n"),
+            (""">/dev/null if 2>/dev/null; echo "st=$?" """, b"st=127\n"),
+            # Lines deferred without reparsing must still assemble the same command.
+            ("""printf '<%s>' \\
+  "a b" '$c' "$HOME" \\
+  "${HOME}x" && echo
+a=(
+ "x y" 'z' "$HOME"
+); echo "${#a[@]}" """,
+             ("<a b><$c><%s><%sx>\n3\n" % (self.env["HOME"], self.env["HOME"])).encode()),
         ]
         for shell in (BASH, TONARI):
             for source, stdout in cases:

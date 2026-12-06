@@ -472,7 +472,7 @@ pub(crate) fn still_open(
                 .strip_prefix(b"&&")
                 .or_else(|| words.strip_prefix(b"||"))
                 .unwrap_or(words);
-            tail.iter().all(plain)
+            tail.iter().all(plain) || self_contained_words(tail)
         }),
         Some(
             Message(
@@ -483,7 +483,7 @@ pub(crate) fn still_open(
             )
             | Subshell,
         ) => {
-            line.iter().all(plain)
+            (line.iter().all(plain) || self_contained_words(line))
                 && !matches!(
                     line.trim_ascii().split(|b| b.is_ascii_whitespace()).next(),
                     Some(b"then" | b"else" | b"elif" | b"fi" | b"do" | b"done" | b"esac" | b"in")
@@ -496,6 +496,73 @@ pub(crate) fn still_open(
         }
         _ => false,
     }
+}
+
+// Words on one physical line that cannot open or close any construct: quotes
+// close on the line, parameters are plain names, and there are no comments,
+// operators, substitutions, here-documents or history designators. Such a line
+// leaves an open continuation, array, substitution or subshell open, so the
+// growing prefix need not be parsed again for it.
+fn self_contained_words(line: &[u8]) -> bool {
+    let name = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut i = 0;
+    // A simple `$name`, `$1`, `$@` or `${name}` starting at line[i] == b'$'.
+    let parameter = |i: usize| -> Option<usize> {
+        match line.get(i + 1)? {
+            b'{' => {
+                let end = i + 2 + line[i + 2..].iter().take_while(|&&b| name(b)).count();
+                (end > i + 2 && line.get(end) == Some(&b'}')).then_some(end + 1)
+            }
+            b'@' | b'*' | b'#' | b'?' | b'$' => Some(i + 2),
+            &b if name(b) => Some(i + 1 + line[i + 1..].iter().take_while(|&&b| name(b)).count()),
+            _ => None,
+        }
+    };
+    while i < line.len() {
+        match line[i] {
+            b'\\' | b'`' | b'#' | b'!' | b';' | b'(' | b')' | b'{' | b'}' | 0 => return false,
+            b'&' | b'|' => {
+                if line.get(i + 1) != Some(&line[i]) {
+                    return false;
+                }
+                i += 2;
+            }
+            b'<' | b'>' => {
+                if matches!(line.get(i + 1), Some(b'<' | b'(')) {
+                    return false;
+                }
+                i += 1;
+            }
+            b'\'' => match memchr::memchr(b'\'', &line[i + 1..]) {
+                Some(end) => i += end + 2,
+                None => return false,
+            },
+            b'"' => {
+                i += 1;
+                loop {
+                    match line.get(i) {
+                        None | Some(b'\\' | b'`' | b'!' | 0) => return false,
+                        Some(b'"') => break,
+                        Some(b'$') => match parameter(i) {
+                            Some(end) => i = end,
+                            None if matches!(line.get(i + 1), Some(b'(' | b'{' | b'[' | b'\'' | b'"')) => {
+                                return false;
+                            }
+                            None => i += 1,
+                        },
+                        Some(_) => i += 1,
+                    }
+                }
+                i += 1;
+            }
+            b'$' => match parameter(i) {
+                Some(end) => i = end,
+                None => return false,
+            },
+            _ => i += 1,
+        }
+    }
+    true
 }
 
 // Once the outer parser requests a compound terminator, complete independent

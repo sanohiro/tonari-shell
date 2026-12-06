@@ -2202,7 +2202,9 @@ impl Reader {
                                 .push(scalar_assignment(name.to_owned(), word)?);
                             continue;
                         }
+                        // After a leading redirection Bash runs the word as a command.
                         if cmd.assignments.is_empty()
+                            && cmd.redirects.is_empty()
                             && !protected
                             && word.as_literal().is_some_and(reserved)
                         {
