@@ -69,6 +69,10 @@ The pre-release native amd64–Mac gap was about 500 kB. Rebuilding the single c
 
 公開前はネイティブの Linux amd64 と Mac の差も約 500 KB だった。静的 Linux で曜日や月名を各言語で表示できるようにしたコミットだけを再ビルドすると、x86-64 は主に読み取り専用データで 137,376 B 増えた。Mac は以前から OS の翻訳データを使う。最近の M1 からのクロスビルドにも約 500 KB 差の記録がある。出荷余裕を判断するときは対象 CPU を明記し、各タグの公開パッケージから取り出した実行ファイル同士で比較する。Linux 両対象の実行ファイルのコピーを 3,000,001 B にすると、通常のパッケージ手順はどちらも出荷前に止まった。[サイズ推移・日付表示例・上限の確認](benchmarks.md#published-size-gap) · [Linux 実機での引き継ぎ手順](distribution-size.ja.md#linux-size-followup)
 
+On 2026-12-07 the v0.2.0 and v0.2.1 Linux arm64 rebuilds matched both published size measurements after restoring the tags’ Rust standard-library feature setting. Record the exact setting with linker-map estimates of per-module growth. [Rebuild and module deltas](benchmarks.md#published-size-gap)
+
+2026-12-07 に Linux arm64 の v0.2.0 と v0.2.1 を各タグと同じ Rust 標準ライブラリ設定で再ビルドすると、ファイル全体と機械語部分のサイズがともに配布物と一致した。リンカーマップからモジュールごとの増分を報告する際は、この設定も記録する。[再計測とモジュール別の増分](benchmarks.md#published-size-gap)
+
 Check shell state as well as bytes when sharing an output path. In a printf format, a backslash before a percent can be literal while the percent starts a conversion. After `printf 'ab\%n' n >f`, the file contains three bytes and the calling shell has `n=3`. An optimization trial lost this distinction and could abort. A separate trial moved alias prefix selection from an ordered tree to a full scan and changed the order returned by `compgen -a`. The release keeps ordered alias lookup. [Size and latency measurements](benchmarks.md#size-024)
 
 出力経路を共通化する際は、表示するバイト列と呼び出し元の状態を一緒に確認する。`printf 'ab\%n' n >f` はファイルに3バイト書き、呼び出し元に `n=3` を残す。サイズ試作ではこの違いを取りこぼし、シェルが異常終了した。エイリアスのハッシュ表化も、接頭辞検索が全件走査になり、`compgen -a` の順序を変えたため採用を見送った。[サイズと応答時間の実測](benchmarks.md#size-024)

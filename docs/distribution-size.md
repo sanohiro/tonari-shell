@@ -16,7 +16,9 @@ wc -c < "$binary"
 size -A -d "$binary" | awk '$1 == ".text" {print $2}'
 ```
 
-Start with the linker map to locate large repeated instruction sequences. Interleave baseline and candidate timings for login startup, key-to-display latency, completion, history and the script paths that exercise the change. Build the selected candidate on native arm64 with its distribution settings as well, then check the final size of `/usr/libexec/tonari/bash` extracted from each deb.
+Use the native size benchmark to generate linker maps and compare the largest symbols. Inspect their disassembly for repeated instruction sequences. [Linker-map build and comparison](../tools/ci/release-size-build.sh)
+
+Interleave baseline and candidate timings for login startup, key-to-display latency, completion, history and the script paths that exercise the change. Build the selected candidate on native arm64 with its distribution settings as well, then check the final size of `/usr/libexec/tonari/bash` extracted from each deb.
 
 ## Distribution bytes
 
