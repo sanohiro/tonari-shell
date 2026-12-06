@@ -416,6 +416,13 @@ fn wait_job(
             if let Some(code) = mask.interrupt_status() {
                 return Ok(Some(code));
             }
+            // Check the awaited job before scanning every sibling: each live
+            // child costs a waitpid(2). Siblings are reaped on a later poll.
+            jobs.poll_one(index, watch);
+            let job = &jobs.table[index];
+            if job.complete() || !force && !job.active() {
+                return Ok(None);
+            }
             jobs.poll_with_watch(watch);
             substitutions.reap_with_watch(watch);
             if let Some(code) = mask.interrupt_status() {
