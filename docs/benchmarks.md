@@ -89,7 +89,7 @@ Independent PGO training exposed a fixed-word Tab cost that the original prototy
 | Same paths, queued key | 279.6 | 280.4 |
 | Interior hit near the end of an 800 kB field, preview | 165.4 | 157.8 |
 
-These rows used logical CPU 14 and 61 fresh PTYs per binary after three warmups, rotating the baseline, allocator-only build and final build in shuffled order. Replay from the repository root with `PYTHONPATH=tools taskset -c 14 python3 first_tab.py 61 BASE ALLOCATOR_ONLY FINAL`. On CPUs 4 and 16 the final build also shortened the unique-match preview and both broad previews. The 16,000-path reviewer witness after the draft had settled took 347 → 351 µs to the page, or 373 → 361 µs with a queued key. [Drivers and samples](native-2026-12-04-memory/amd64-size-024-pty.zip)
+These rows used logical CPU 14 and 61 fresh PTYs per binary after three warmups, rotating the baseline, allocator-only build and final build in shuffled order. Replay from the repository root with `PYTHONPATH=tools taskset -c 14 python3 first_tab.py 61 BASE ALLOCATOR_ONLY FINAL`. On CPUs 4 and 16 the final build also shortened the unique-match preview and both broad previews. The independent reviewer also checked the 16,000-path case after the draft had settled. [Driver and samples for the table](native-2026-12-04-memory/amd64-size-024-pty.zip)
 
 | Operation, median ms on CPU 12 | v0.2.4 | Final | Bash 5.2.37 |
 |---|---:|---:|---:|
