@@ -122,7 +122,8 @@ done"""
     def test_unresolved_namerefs_and_indirect_assignment(self):
         # An inherited variable leaves a tombstone after unset.
         for shell in self.shells_for((5, 2)):
-            for setup, name in (("unset HOME", "HOME"), ("declare -n ref=absent", "ref")):
+            for setup, name in (("unset HOME", "HOME"), ("declare -n ref=absent", "ref"),
+                                ("declare -n ref", "ref"), ("declare -n ref=end; declare -n end", "ref")):
                 p = self.command(shell, setup + '; echo "${!' + name + '[1]-missing}"')
                 self.assertNotEqual(p.returncode, 0)
                 self.assertEqual(p.stdout, b"")
