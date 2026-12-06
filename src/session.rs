@@ -347,9 +347,19 @@ impl Variable {
     }
 }
 
+static NEXT_COLLATE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_collate_generation() -> u64 {
+    NEXT_COLLATE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn is_collate_variable(name: &str) -> bool {
+    matches!(name, "LC_ALL" | "LC_COLLATE" | "LANG")
+}
+
 // Any unrestricted mutation may change which bindings reach a child. Ordinary
 // scalar assignments only change membership when allexport is enabled.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Variables {
     inherited_names: std::cell::OnceCell<Rc<Vec<Cow<'static, str>>>>,
     // A binding name is immutable, including while it is indexed for lookup.
@@ -357,6 +367,22 @@ struct Variables {
     environment_names: std::cell::OnceCell<Option<EnvironmentNames>>,
     prefix_names: std::cell::RefCell<Option<VariablePrefix>>,
     long_miss: std::cell::RefCell<Option<NoLongerMatch>>,
+    env_generation: u64,
+    collate_generation: u64,
+}
+
+impl Default for Variables {
+    fn default() -> Self {
+        Self {
+            inherited_names: std::cell::OnceCell::new(),
+            entries: HashMap::default(),
+            environment_names: std::cell::OnceCell::new(),
+            prefix_names: std::cell::RefCell::new(None),
+            long_miss: std::cell::RefCell::new(None),
+            env_generation: 0,
+            collate_generation: next_collate_generation(),
+        }
+    }
 }
 
 // Short-lived exported prefixes usually add just one name between child
@@ -429,6 +455,8 @@ impl Variables {
         self.environment_names.take();
         self.prefix_names.get_mut().take();
         self.long_miss.get_mut().take();
+        self.env_generation = self.env_generation.wrapping_add(1);
+        self.collate_generation = next_collate_generation();
     }
 
     fn inherited_variable_names(&self) -> &[Cow<'static, str>] {
@@ -543,10 +571,18 @@ impl Variables {
     fn insert(&mut self, name: Box<str>, var: Variable) -> Option<Variable> {
         self.prefix_names.get_mut().take();
         self.long_miss.get_mut().take();
+        if is_collate_variable(&name) {
+            self.collate_generation = next_collate_generation();
+        }
+        let was = self
+            .entries
+            .get(&name)
+            .is_some_and(|old| self.reaches_child(&name, old));
+        let now = self.reaches_child(&name, &var);
+        if was || now {
+            self.env_generation = self.env_generation.wrapping_add(1);
+        }
         if matches!(self.environment_names.get(), Some(Some(_))) {
-            let before = self.entries.get(&name);
-            let was = before.is_some_and(|old| self.reaches_child(&name, old));
-            let now = self.reaches_child(&name, &var);
             if was != now {
                 self.update_environment_name(&name, now);
             }
@@ -560,8 +596,15 @@ impl Variables {
         let value = self.entries.remove(name)?;
         self.prefix_names.get_mut().take();
         self.long_miss.get_mut().take();
+        if is_collate_variable(name) {
+            self.collate_generation = next_collate_generation();
+        }
+        let reached = self.reaches_child(name, &value);
+        if reached {
+            self.env_generation = self.env_generation.wrapping_add(1);
+        }
         if matches!(self.environment_names.get(), Some(Some(_))) {
-            if self.reaches_child(name, &value) {
+            if reached {
                 self.update_environment_name(name, false);
             }
         } else {
@@ -572,6 +615,16 @@ impl Variables {
     }
 
     fn value_mut(&mut self, name: &str, allexport: bool) -> Option<&mut Variable> {
+        if is_collate_variable(name) {
+            self.collate_generation = next_collate_generation();
+        }
+        let reached = self
+            .entries
+            .get(name)
+            .is_some_and(|var| allexport || self.reaches_child(name, var));
+        if reached {
+            self.env_generation = self.env_generation.wrapping_add(1);
+        }
         let var = self.entries.get_mut(name)?;
         if allexport && !var.exported {
             self.environment_names.take();
@@ -945,6 +998,7 @@ pub struct Session {
     pub shopt: options::ShellOptions,
     pub(crate) external_env: std::cell::RefCell<Option<Rc<crate::execute::Environment>>>,
     pub(crate) external_command_env: std::cell::RefCell<Option<Rc<crate::execute::Environment>>>,
+    env_scope_generation: u64,
     pub(crate) eval_cache: crate::input::EvalCache,
     pub regex: [Vec<Rc<crate::test_expression::Compiled>>; 2],
     pub(crate) coprocesses: Vec<Rc<crate::execute::coprocess::Coprocess>>,
@@ -1400,32 +1454,49 @@ impl Session {
         read::run(self, args, here, status, redirect_word)
     }
 
-    pub fn shift(&mut self, args: &[String]) -> u8 {
+    pub fn shift(&mut self, args: &[String]) -> crate::Flow {
         let args = match args.split_first() {
             Some((flag, rest)) if flag == "--" => rest,
             _ => args,
         };
         if args.len() > 1 {
             diagnostic!("shift: too many arguments");
-            return 1;
+            return crate::execute::discard_arguments(self);
         }
         let count = args
             .first()
             .map_or(Some(1), |s| crate::builtins::integer_operand(s));
         let Some(count) = count else {
             diagnostic!("shift: {}: numeric argument required", args[0]);
-            return 2;
+            return crate::Flow::Continue(2);
         };
         if count < 0 || count as u64 > self.positional.len() as u64 {
             if count < 0 || self.shopt.shift_verbose {
                 diagnostic!("shift: {count}: shift count out of range");
             }
-            return 1;
+            return crate::Flow::Continue(1);
         }
         if count > 0 {
             self.positional.advance(count as usize);
         }
-        0
+        crate::Flow::Continue(0)
+    }
+
+    pub(crate) fn collate_generation(&self) -> Option<u64> {
+        // A nameref can select a different locale when its target changes.
+        (!(self.has_namerefs
+            && ["LC_ALL", "LC_COLLATE", "LANG"]
+                .iter()
+                .any(|name| self.is_nameref(name))))
+        .then_some(self.variables.collate_generation)
+    }
+
+    pub(crate) fn env_generation(&self) -> (u64, u64) {
+        (self.variables.env_generation, self.env_scope_generation)
+    }
+
+    pub(super) fn bump_env_scope(&mut self) {
+        self.env_scope_generation = self.env_scope_generation.wrapping_add(1);
     }
 
     pub(super) fn in_function(&self) -> bool {
@@ -2102,6 +2173,19 @@ impl Session {
         self.switch_trace_fd(next, saved);
     }
 
+    pub(crate) fn trace_fd_closed(&mut self, fd: std::os::fd::RawFd) {
+        // Tracing follows the number across a dup or reopen. A permanent
+        // close relinquishes it so a later reuse is independent.
+        if self.trace_fd == Some(fd) {
+            self.trace_fd = None;
+        }
+        for scope in &mut self.locals {
+            if scope.trace_fd == Some(fd) {
+                scope.trace_fd = None;
+            }
+        }
+    }
+
     fn switch_trace_fd(
         &mut self,
         next: Option<std::os::fd::RawFd>,
@@ -2117,6 +2201,7 @@ impl Session {
             && !crate::execute::fd::is_private(previous)
         {
             // Bash transfers ownership of an explicitly selected descriptor.
+            crate::execute::fd_replaced(self, previous, true);
             unsafe { libc::close(previous) };
         }
     }
@@ -2585,12 +2670,14 @@ impl Session {
                 .is_some_and(|v| v.origin == BindingOrigin::CommandPrefix);
             if function_prefix && !evaluated_input {
                 for scope in self.locals.iter_mut().rev() {
-                    if let Some(previous) = scope.variables.remove(name.as_str())
-                        && !previous
+                    if let Some(previous) = scope.variables.remove(name.as_str()) {
+                        self.env_scope_generation = self.env_scope_generation.wrapping_add(1);
+                        if !previous
                             .as_ref()
                             .is_some_and(|v| v.origin == BindingOrigin::CommandPrefix)
-                    {
-                        break;
+                        {
+                            break;
+                        }
                     }
                 }
             }
@@ -3058,10 +3145,12 @@ impl Session {
         let mut scope = std::mem::take(bindings);
         scope.temporary = temporary;
         self.locals.push(scope);
+        self.bump_env_scope();
     }
 
     pub fn leave_scope(&mut self) {
         let scope = self.locals.pop().expect("variable scope");
+        self.bump_env_scope();
         if self.locals.is_empty() && self.locals.capacity() > 512 {
             self.locals.shrink_to(8);
         }

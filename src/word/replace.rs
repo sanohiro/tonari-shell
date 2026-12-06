@@ -88,10 +88,27 @@ pub(super) fn literal(
         }
     }
     out.push_str(&text[end..]);
-    out
+    trim_string(out)
+}
+
+fn trim_string(mut text: String) -> String {
+    if text.capacity() > 8192 && text.len() < text.capacity() / 4 {
+        text.shrink_to_fit();
+    }
+    text
 }
 
 pub(crate) fn substitute(
+    text: String,
+    compiled: &crate::pattern::ParameterPattern<'_>,
+    template: &str,
+    mode: ReplaceMode,
+    expand_amp: bool,
+) -> String {
+    trim_string(substitute_inner(text, compiled, template, mode, expand_amp))
+}
+
+fn substitute_inner(
     mut text: String,
     compiled: &crate::pattern::ParameterPattern<'_>,
     template: &str,
@@ -119,8 +136,7 @@ pub(crate) fn substitute(
     if pattern == "?" {
         if mode == All {
             if template.is_empty() {
-                text.clear();
-                return text;
+                return String::new();
             }
             if !expand_amp {
                 return template.repeat(text.chars().count());
@@ -399,7 +415,9 @@ pub(crate) fn substitute(
                 break;
             }
         } else {
-            if mode == Prefix {
+            if mode == Prefix
+                || mode != Suffix && group.is_some_and(|g| g.starts_with_independent_star())
+            {
                 break;
             }
             i += 1;
@@ -425,4 +443,27 @@ pub(crate) fn substitute(
     }
     out.push_str(&text[copied..]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shrinking_large_text_releases_excess_capacity() {
+        let big = "a".repeat(256 * 1024);
+        let q = crate::pattern::ParameterPattern::new("?", false, None);
+        let cleared = substitute(big.clone(), &q, "", ReplaceMode::All, false);
+        assert!(cleared.is_empty());
+        assert!(cleared.capacity() <= 8192);
+
+        let bracket = crate::pattern::ParameterPattern::new("[a-z]", false, None);
+        let retained = substitute(big.clone(), &bracket, "", ReplaceMode::All, false);
+        assert!(retained.is_empty());
+        assert!(retained.capacity() <= 8192);
+
+        let lit = literal(&big, "a", "", ReplaceMode::All, false);
+        assert!(lit.is_empty());
+        assert!(lit.capacity() <= 8192);
+    }
 }

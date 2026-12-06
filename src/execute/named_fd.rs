@@ -6,7 +6,7 @@ use std::os::fd::RawFd;
 #[derive(Default)]
 pub(super) struct Scope {
     restore: Vec<(RawFd, SavedFd)>,
-    changed: Vec<RawFd>,
+    changed: Vec<(RawFd, bool)>,
     isolated: bool,
     permanent: bool,
     pub(super) enclosing_depth: bool,
@@ -130,7 +130,7 @@ impl Scope {
                     return Err(io::Error::other(crate::expansion::Error::control(flow)));
                 }
             }
-            self.changed.push(r.fd);
+            self.changed.push((r.fd, action.closes_fd()));
             session.stdin_redirected |= r.fd == 0;
         }
         Ok(true)
@@ -173,8 +173,8 @@ impl Scope {
 
     fn finish(self, session: &mut Session, committed: bool) -> io::Result<()> {
         if committed {
-            for fd in self.changed {
-                fd_replaced(session, fd);
+            for (fd, closed) in self.changed {
+                fd_replaced(session, fd, closed);
             }
         } else {
             SavedFd::restore_all(self.restore.into_iter().rev())?;

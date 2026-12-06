@@ -42,6 +42,7 @@ pub(super) enum Builtin {
     Alias,
     Trap,
     Completion,
+    BuiltinPrefix,
     Unknown,
 }
 
@@ -49,6 +50,7 @@ pub(crate) fn special_builtin(name: &str) -> bool {
     matches!(
         name,
         ":" | "."
+            | "source"
             | "break"
             | "continue"
             | "eval"
@@ -151,7 +153,7 @@ builtin_registry! { args, last_status;
     "bg" => Builtin::Jobs,
     "bind" => Builtin::Control,
     "break" => Builtin::LoopControl,
-    "builtin" => Builtin::Status(0),
+    "builtin" => Builtin::BuiltinPrefix,
     "caller" => Builtin::Control,
     "cd" => Builtin::Directory,
     "command" => Builtin::Describe,
@@ -382,6 +384,21 @@ pub(super) fn eval_builtin(
             session,
         )),
         Builtin::Describe => Flow::Continue(lookup::describe(cmd, session)),
+        Builtin::BuiltinPrefix => {
+            if let Some(opt) = args.first()
+                && opt.starts_with('-')
+                && opt != "-"
+                && opt != "--"
+            {
+                let flag = opt[1..].chars().next().unwrap();
+                diagnostic!(
+                    "builtin: -{flag}: invalid option\nbuiltin: usage: builtin [shell-builtin [arg ...]]"
+                );
+                Flow::Continue(2)
+            } else {
+                Flow::Continue(0)
+            }
+        }
         Builtin::Unknown => {
             write_error(cmd.words[0].as_bytes(), b": not a shell builtin");
             Flow::Continue(1)
@@ -417,7 +434,7 @@ pub(super) fn eval_builtin(
         Builtin::Shopt => Flow::Continue(session.shopt(args)),
         Builtin::Getopts => session.getopts(args, &mut bindings),
         Builtin::Let => crate::arithmetic::let_builtin(args, session),
-        Builtin::Shift => Flow::Continue(session.shift(args)),
+        Builtin::Shift => session.shift(args),
         Builtin::Declare => session.declare(&cmd.words[0], args, None, last_status, &mut bindings),
         Builtin::Echo => Flow::Continue(crate::builtins::echo(args, session)),
         Builtin::Test => crate::builtins::test(&cmd.words, session),
@@ -495,7 +512,9 @@ pub(super) fn eval_builtin(
             last_status,
             !session.interactive && posix_special(cmd, session),
         ),
-        Builtin::Eval => crate::input::eval_builtin(session, args, last_status),
+        Builtin::Eval => {
+            crate::input::eval_builtin(session, args, last_status, posix_special(cmd, session))
+        }
         Builtin::Return(status) => {
             if status.is_none() {
                 diagnostic!(
@@ -569,9 +588,19 @@ pub(super) fn eval_builtin(
     }
     if let Flow::Continue(status @ 1..) = result
         && !session.interactive
+        && session.tested_depth == 0
         && posix_special(cmd, session)
-        && (matches!(builtin, Builtin::Export | Builtin::Declare | Builtin::Unset)
-            || matches!(builtin, Builtin::Trap) && status == 2)
+        && (matches!(
+            builtin,
+            Builtin::Export
+                | Builtin::Declare
+                | Builtin::Unset
+                | Builtin::Set
+                | Builtin::Return(_)
+                | Builtin::Times
+                | Builtin::InvalidExit
+                | Builtin::ExtraExitArgs
+        ) || matches!(builtin, Builtin::Trap | Builtin::Shift | Builtin::Exec) && status == 2)
     {
         return Flow::Exit(status);
     }
@@ -647,6 +676,9 @@ fn exec_builtin(cmd: &PreparedCommand, session: &mut Session, mut args: &[String
     if selected.is_some_and(std::path::Path::is_dir) {
         diagnostic!("exec: {program}: cannot execute: Is a directory");
         return if exits {
+            if program.contains('/') {
+                session.traps.discard_exit();
+            }
             Flow::Exit(126)
         } else {
             Flow::Continue(126)
@@ -1115,11 +1147,10 @@ fn run_redirected_builtin(
         session.stdin_redirected = old_input;
     }
     if applied && matches!(builtin, Builtin::Exec) && matches!(flow, Flow::Continue(0)) {
-        for r in &cmd.redirects {
-            if r.target == Target::Duplicate && r.word.parse::<RawFd>() == Ok(r.fd) {
-                continue;
+        for action in cmd.redirects.iter().map(action) {
+            if !action.same_fd() {
+                fd_replaced(session, action.destination(), action.closes_fd());
             }
-            fd_replaced(session, r.fd);
         }
         return Ok(flow);
     }

@@ -49,9 +49,9 @@ impl Recall {
         reverse: bool,
         text: &mut String,
         cursor: &mut usize,
-    ) {
+    ) -> bool {
         if query.is_empty() {
-            return;
+            return false;
         }
         let pos = self.index.min(lines.len());
         let prefix = query.strip_prefix('^');
@@ -71,7 +71,9 @@ impl Recall {
             self.filter = None;
             text.clone_from(&lines[i]);
             *cursor = 0;
+            return true;
         }
+        false
     }
 
     pub(super) fn navigate(

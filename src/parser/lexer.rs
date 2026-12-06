@@ -151,12 +151,39 @@ pub(super) fn joined(source: &str) -> &str {
     if next.is_empty() { source } else { next }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParameterQuoting {
+    Unquoted,
+    DoubleQuoted,
+    HereDocument,
+}
+
+impl ParameterQuoting {
+    fn for_word(quoted: bool) -> Self {
+        if quoted {
+            Self::DoubleQuoted
+        } else {
+            Self::Unquoted
+        }
+    }
+}
+
 pub(super) fn dollar(
     chars: &mut Chars<'_>,
     word: &mut WordBuilder,
     quoted: bool,
 ) -> Result<(), Error> {
-    dollar_word(chars, word, quoted, false, quoted)
+    dollar_word(
+        chars,
+        word,
+        quoted,
+        false,
+        ParameterQuoting::for_word(quoted),
+    )
+}
+
+pub(super) fn dollar_heredoc(chars: &mut Chars<'_>, word: &mut WordBuilder) -> Result<(), Error> {
+    dollar_word(chars, word, true, false, ParameterQuoting::HereDocument)
 }
 
 fn dollar_word(
@@ -164,7 +191,7 @@ fn dollar_word(
     word: &mut WordBuilder,
     quoted: bool,
     assignment: bool,
-    quoted_name: bool,
+    quoting: ParameterQuoting,
 ) -> Result<(), Error> {
     *chars = joined(chars.as_str()).chars();
     let rest = chars.as_str();
@@ -182,7 +209,7 @@ fn dollar_word(
             let boundary = input.len();
             input.push_str(&rest[end..]);
             let mut cursor = input.chars();
-            dollar_word(&mut cursor, word, quoted, assignment, quoted_name)?;
+            dollar_word(&mut cursor, word, quoted, assignment, quoting)?;
             let consumed = input.len() - cursor.as_str().len();
             let physical = if consumed >= boundary {
                 end + consumed - boundary
@@ -198,7 +225,7 @@ fn dollar_word(
         }
     }
     let name = match chars.peek() {
-        Some('{') => return braced_parameter(chars, word, quoted, assignment, quoted_name),
+        Some('{') => return braced_parameter(chars, word, quoted, assignment, quoting),
         Some('a'..='z' | 'A'..='Z' | '_') => {
             let end = name_chars_len(rest);
             let mut tail = &rest[end..];
@@ -287,7 +314,7 @@ fn braced_parameter<'a>(
     word: &mut WordBuilder,
     quoted: bool,
     assignment: bool,
-    quoted_name: bool,
+    quoting: ParameterQuoting,
 ) -> Result<(), Error> {
     super::check_expansion_stack()?;
     chars.next();
@@ -356,17 +383,27 @@ fn braced_parameter<'a>(
     } else {
         len
     };
-    let len = if content[len..].starts_with('[') {
+    let ident_base = content
+        .as_bytes()
+        .first()
+        .copied()
+        .is_some_and(crate::word::is_name_start)
+        || prefixed;
+    let len = if ident_base && content[len..].starts_with('[') {
         len + super::modifier::index_end(&content[len..])?
     } else {
         len
     };
     let head = &content[..len];
+    // Here-documents recognize quoted names inside pattern and replacement
+    // operands. Their outer names and default-value operands stay literal.
+    let pattern_quotes = quoting != ParameterQuoting::Unquoted;
     let quote_at = if content.starts_with("$'") { 0 } else { len };
     let decoded_name;
-    let name = if quoted_name
-        && !super::READ_OPTIONS.get().posix
+    let name = if quoting == ParameterQuoting::DoubleQuoted
         && content[quote_at..].starts_with("$'")
+        && super::READ_OPTIONS.get().extquote
+        && !super::READ_OPTIONS.get().posix
         && (quote_at == 0 || is_identifier(head))
     {
         let mut tail = &content[quote_at..];
@@ -432,10 +469,10 @@ fn braced_parameter<'a>(
                 OperandMode::Pattern {
                     global: mode == crate::word::ReplaceMode::All,
                 },
-                quoted_name,
+                pattern_quotes,
             )?;
             let replacement = if separator == '/' {
-                parameter_word(chars, OperandMode::Plain, quoted_name)?.0
+                parameter_word(chars, OperandMode::Plain, pattern_quotes)?.0
             } else {
                 Word::Literal(String::new())
             };
@@ -515,7 +552,7 @@ fn braced_parameter<'a>(
             if all {
                 chars.next();
             }
-            let pattern = parameter_word(chars, OperandMode::Plain, quoted_name)?.0;
+            let pattern = parameter_word(chars, OperandMode::Plain, pattern_quotes)?.0;
             word.part(Part::Modify(Box::new(crate::word::ModifyPart {
                 name: parameter_name(name),
                 operation: crate::word::Modification::Case {
@@ -537,7 +574,7 @@ fn braced_parameter<'a>(
             if longest {
                 chars.next();
             }
-            let pattern = parameter_word(chars, OperandMode::Plain, quoted_name)?.0;
+            let pattern = parameter_word(chars, OperandMode::Plain, pattern_quotes)?.0;
             word.part(Part::Trim(Box::new(crate::word::TrimPart {
                 name: parameter_name(name),
                 pattern,
@@ -580,7 +617,7 @@ fn braced_parameter<'a>(
         let (alternative, _) = parameter_word(
             chars,
             OperandMode::Alternative { quoted, assignment },
-            quoted_name,
+            quoting == ParameterQuoting::DoubleQuoted,
         )?;
         word.part(Part::Alternative(Box::new(crate::word::AlternativePart {
             name: parameter_name(name),
@@ -673,6 +710,7 @@ fn parameter_word(
     mode: OperandMode,
     quoted_name: bool,
 ) -> Result<(Word, char), Error> {
+    let nested_quoting = ParameterQuoting::for_word(quoted_name);
     let outer_quoted = matches!(mode, OperandMode::Alternative { quoted: true, .. });
     let assignment = matches!(
         mode,
@@ -726,6 +764,7 @@ fn parameter_word(
                 return Ok((word.finish(), c));
             }
             '$' if outer_quoted
+                && quoted_name
                 && super::READ_OPTIONS.get().extquote
                 && !super::READ_OPTIONS.get().posix
                 && chars.as_str().starts_with('\'') =>
@@ -739,14 +778,20 @@ fn parameter_word(
             '$' if outer_quoted && chars.as_str().starts_with('"') => {
                 chars.next();
                 if !super::READ_OPTIONS.get().extquote {
-                    dollar_word(chars, &mut word, true, assignment, true)?;
+                    dollar_word(
+                        chars,
+                        &mut word,
+                        true,
+                        assignment,
+                        ParameterQuoting::DoubleQuoted,
+                    )?;
                 }
                 double_quoted(chars, &mut word, true)?;
             }
             '$' if inside_apostrophes && chars.as_str().starts_with('(') => {
                 let source = chars.as_str();
                 if let Err(error) =
-                    dollar_word(chars, &mut word, outer_quoted, assignment, quoted_name)
+                    dollar_word(chars, &mut word, outer_quoted, assignment, nested_quoting)
                 {
                     let Some(end) = source.find('\'') else {
                         return Err(error);
@@ -755,7 +800,7 @@ fn parameter_word(
                     word.part(Part::InvalidCommandSubstitution);
                 }
             }
-            '$' => dollar_word(chars, &mut word, outer_quoted, assignment, quoted_name)?,
+            '$' => dollar_word(chars, &mut word, outer_quoted, assignment, nested_quoting)?,
             '"' if inside_apostrophes => {}
             '"' => double_quoted(chars, &mut word, outer_quoted)?,
             '\'' if !outer_quoted => quoted(chars, c, &mut word)?,
@@ -1014,6 +1059,10 @@ pub(super) fn arithmetic_clauses(source: &str) -> Result<[&str; 3], Error> {
             }
             '"' | '\'' => quoted(&mut chars, c, &mut WordBuilder::default())?,
             '`' => backquote(&mut chars, &mut WordBuilder::default(), true)?,
+            '$' if chars.as_str().starts_with('\'') => {
+                chars.next();
+                ansi::quoted(&mut chars)?;
+            }
             '$' if chars.as_str().starts_with(['(', '{']) => {
                 dollar(&mut chars, &mut WordBuilder::default(), true)?
             }
@@ -1234,6 +1283,10 @@ fn arithmetic_source(chars: &mut Chars<'_>) -> Result<String, Error> {
             '\'' | '"' => quoted(chars, c, &mut WordBuilder::default())?,
             '\\' => {
                 chars.next();
+            }
+            '$' if chars.as_str().starts_with('\'') => {
+                chars.next();
+                ansi::quoted(chars)?;
             }
             '$' if chars.as_str().starts_with(['(', '{']) => {
                 dollar(chars, &mut WordBuilder::default(), false)?
@@ -1783,7 +1836,13 @@ fn scan_word(
                     .first()
                     .copied()
                     .is_some_and(crate::word::is_name_start);
-                dollar_word(chars, &mut word, false, assignment.is_some(), false)?;
+                dollar_word(
+                    chars,
+                    &mut word,
+                    false,
+                    assignment.is_some(),
+                    ParameterQuoting::Unquoted,
+                )?;
                 if named
                     && (chars.as_str().starts_with('{')
                         || braces > 0 && chars.as_str().starts_with([',', '}']))
@@ -1941,23 +2000,46 @@ fn closes_case_pattern(tokens: &[Token], unparenthesized: bool) -> bool {
         if pattern.keyword() == Some("esac") {
             return false;
         }
-        let mut header = before
-            .iter()
-            .rev()
-            .skip_while(|t| matches!(t, Token::Newline));
-        match header.next() {
-            Some(Token::EndArm(_)) => return true,
-            Some(token) if unparenthesized && token.keyword() == Some("in") => {}
+        let mut end = before.len();
+        while end > 0 && matches!(before[end - 1], Token::Newline) {
+            end -= 1;
+        }
+        let Some((last, before_in)) = before[..end].split_last() else {
+            return false;
+        };
+        match last {
+            Token::EndArm(_) => return true,
+            token if unparenthesized && token.keyword() == Some("in") => {}
             _ => return false,
         }
-        let subject = header.find(|t| !matches!(t, Token::Newline));
-        return matches!(
+        let mut idx = before_in.len();
+        while idx > 0 && matches!(before_in[idx - 1], Token::Newline) {
+            idx -= 1;
+        }
+        let Some((subject, before_subject)) = before_in[..idx].split_last() else {
+            return false;
+        };
+        if !matches!(
             subject,
-            Some(Token::Word(_) | Token::Reserved(_) | Token::TimeUtility)
-        ) && header.next().and_then(Token::keyword) == Some("case")
-            && matches!(header.next(), None | Some(Token::End | Token::Newline));
+            Token::Word(_) | Token::Reserved(_) | Token::TimeUtility
+        ) {
+            return false;
+        }
+        let Some((case_tok, prefix)) = before_subject.split_last() else {
+            return false;
+        };
+        return case_tok.keyword() == Some("case") && command_position(prefix);
     }
     false
+}
+
+fn test_binary_position(tokens: &[Token], opener: usize) -> bool {
+    tokens.len() > opener + 1
+        && !matches!(
+            tokens.last(),
+            None | Some(Token::And | Token::Or | Token::LeftParen | Token::Newline)
+        )
+        && !matches!(tokens.last().and_then(Token::keyword), Some("!"))
 }
 
 fn probe_list(tokens: &[Token], spans: &[(usize, usize)], source: &str) -> Result<(), Error> {
@@ -1987,7 +2069,18 @@ fn scan(
     } else {
         Default::default()
     };
+    // A literal command at the start of a list takes the following "case"
+    // as an argument. Keep the grammar fallback for prefixes (time, coproc,
+    // function, aliases) and any other ambiguous context.
+    let case_may_open = |tokens: &[Token]| {
+        !matches!(tokens.split_last(), Some((Token::Word(command), before))
+            if command.assignment.is_none()
+                && command.word.as_literal().is_some_and(|name| sub_aliases.get(name).is_none())
+                && matches!(before.last(), None | Some(Token::End | Token::Newline | Token::And
+                    | Token::Or | Token::Pipe | Token::PipeBoth | Token::Background)))
+    };
     let mut in_test = false;
+    let mut test_opener = 0;
     let mut pattern_next: Option<bool> = None;
     let mut pending_docs = Vec::new();
     // Short function bodies typically fit in one allocation. Cap the estimate
@@ -2209,8 +2302,12 @@ fn scan(
             };
             if let Some(op) = op {
                 match op {
-                    "==" | "!=" => pattern_next = Some(true),
-                    "=~" => pattern_next = Some(false),
+                    "==" | "!=" if test_binary_position(&tokens, test_opener) => {
+                        pattern_next = Some(true)
+                    }
+                    "=~" if test_binary_position(&tokens, test_opener) => {
+                        pattern_next = Some(false)
+                    }
                     "]]" => in_test = false,
                     _ => {}
                 }
@@ -2254,7 +2351,8 @@ fn scan(
                         if name.keyword().is_some_and(is_identifier) && command_position(prefix)));
                 brace_groups.push(certain);
             }
-            saw_case |= substitution && matches!(token, Token::Reserved("case"));
+            saw_case |= matches!(token, Token::Reserved("case"))
+                && (substitution || brace_substitution && case_may_open(&tokens));
             tokens.push(token);
             continue;
         };
@@ -2290,10 +2388,19 @@ fn scan(
         }
         if !protected {
             match word.as_literal() {
-                Some("[[") if command_position(&tokens) => in_test = true,
+                Some("[[") if !in_test && command_position(&tokens) => {
+                    test_opener = tokens.len();
+                    in_test = true;
+                }
                 Some("]]") => in_test = false,
-                Some("=~") if in_test => pattern_next = Some(false),
-                Some("=" | "==" | "!=") if in_test => pattern_next = Some(true),
+                Some("=~") if in_test && test_binary_position(&tokens, test_opener) => {
+                    pattern_next = Some(false)
+                }
+                Some("=" | "==" | "!=")
+                    if in_test && test_binary_position(&tokens, test_opener) =>
+                {
+                    pattern_next = Some(true)
+                }
                 _ => {}
             }
         }
@@ -2301,7 +2408,7 @@ fn scan(
             && !protected
             && let Some(name) = word.as_literal()
         {
-            saw_case |= name == "case";
+            saw_case |= name == "case" && (substitution || case_may_open(&tokens));
             if let Some(replacement) = sub_aliases.get(name) {
                 saw_case |= command_position(&tokens)
                     && replacement

@@ -248,15 +248,19 @@ pub(crate) fn expanded_keys(
 ) -> Evaluation<i64> {
     if prepared_keys && vars.session().shopt.compat <= 51 {
         let mut parser = Parser::new(source);
-        parser.expanded = source.contains('$');
+        parser.expanded = true;
         parser.keys = if vars.session().shopt.array_expand_once {
             KeyMode::Prepared
         } else {
             KeyMode::LegacyExpanded
         };
         parser.evaluate(vars, 0)
+    } else if source.contains('[') && source.contains(['$', '\'', '"', '\\']) {
+        let mut parser = Parser::new(source);
+        parser.expanded = true;
+        parser.evaluate(vars, 0)
     } else {
-        with_variables(source, vars)
+        calculate(source, vars, 0)
     }
 }
 
@@ -944,7 +948,12 @@ fn element_name<'a>(
     let result =
         if matches!(keys, KeyMode::LegacyExpanded | KeyMode::Prepared) && index.contains('[') {
             check_depth(depth + 1)?;
-            let mut nested = Parser::new(numeric_subscript(index));
+            let source = if expanded {
+                index
+            } else {
+                numeric_subscript(index)
+            };
+            let mut nested = Parser::new(source);
             nested.keys = keys;
             nested.expanded = expanded;
             nested.evaluate(variables, depth + 1)
@@ -952,7 +961,7 @@ fn element_name<'a>(
             if index.contains('$') {
                 Err("invalid arithmetic token".into())
             } else {
-                calculate(numeric_subscript(index), variables, depth + 1)
+                calculate(index, variables, depth + 1)
             }
         } else {
             data_index_at(numeric_subscript(index), variables, depth + 1)

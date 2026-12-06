@@ -12139,6 +12139,249 @@ trap change_history USR1
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "partial").read_text(), "shell\n")
 
+    def test_foreground_status_trace_redirect_and_tested_special_builtins(self):
+        self.compare("""shopt -s lastpipe; set -o pipefail
+sleep .15 & sleep .15 & sleep .15 &
+(exit 37) | { /bin/sleep .02; :; }
+echo "$?/${PIPESTATUS[*]}"; wait""", 0, b"37/37 0\n", minimum=(4, 2))
+        self.compare("""exec 9>first; BASH_XTRACEFD=9; set -x; exec 9>second
+echo after; set +x; unset BASH_XTRACEFD
+{ : >&9; } 2>/dev/null; echo "$?"; grep -c 'echo after' second""",
+                     0, b"after\n1\n1\n", minimum=5)
+        self.compare("""set -o posix; shopt -s execfail
+exec ./missing 2>/dev/null; echo "$?"
+if eval -Z 2>/dev/null; then :; fi; echo keep
+if set +o invalid 2>/dev/null; then :; fi; echo keep""", 0, b"127\nkeep\nkeep\n", minimum=5)
+        self.compare('[[ [[ =~ (a|b) ]]; echo $?; [[ [[ == @("[[") ]]; echo $?',
+                     0, b"1\n0\n", minimum=5)
+        self.compare(r"""false && printf %s "${s:a[$'\'foo']:2}"; echo ok""",
+                     0, b"ok\n", minimum=5)
+
+    def test_trace_fd_explicit_close_before_reuse_in_one_command(self):
+        for redirects in ("9>&- 9>second", "10>&9- 9>second", "{x}>&- 9>second"):
+            source = f"""exec 9>first; x=9; BASH_XTRACEFD=9; exec {redirects}
+unset BASH_XTRACEFD; {{ printf kept >&9; }} 2>/dev/null; cat second"""
+            self.compare(source, 0, b"kept", minimum=5)
+
+    def test_brace_substitution_with_prefixed_case_commands(self):
+        arm = 'case "}" in a) :;; }) echo yes;; esac'
+        for prefix in ("time", "! time", "time -p --"):
+            self.compare('exec 2>/dev/null; TIMEFORMAT=; v=${ ' + prefix + ' ' + arm + '; }; echo "$v"',
+                         0, b"yes\n", minimum=(5, 3))
+        coproc_arm = arm.replace("echo yes", "echo yes; read -r ack")
+        self.compare('v=${ coproc worker ' + coproc_arm + '; p=$worker_PID; read -r x <&"${worker[0]}"; '
+                     'echo ok >&"${worker[1]}"; wait "$p"; echo "$x"; }; echo "$v"',
+                     0, b"yes\n", minimum=(5, 3))
+
+    def test_wait_next_explicit_saved_pid_is_delivered_once(self):
+        first = '(exit 8) & p=$!; wait "$p"'
+        following = 'wait -n -p id "$p"; echo "$?/${id:+set}"'
+        for middle in ("; /usr/bin/true; ", '; wait "$p"; ', "; jobs; ", "\n"):
+            self.compare(first + middle + following, 0, b"8/set\n", minimum=(5, 3))
+        self.compare('set -o posix; ' + first + '; /usr/bin/true; { ' + following + '; } 2>/dev/null',
+                     0, b"127/\n", minimum=(5, 3))
+        # Observation of a saved event is independent of job-table cleanup.
+        for middle in (":", "true | true", "( : )", "x=$(printf ok)",
+                       "shopt -s lastpipe; /usr/bin/true | :"):
+            source = first + '; ' + middle + '; ' + following + '; ' + following
+            proc = self.command(TONARI, source)
+            self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"8/set\n127/\n", b""))
+        os.mkfifo(self.cwd / "other-child")
+        source = ('(exit 8) & p=$!; (read -r msg <other-child; exit 9) & q=$!; wait "$p"; '
+                  + following + '; echo release >other-child; wait "$q"')
+        proc = self.command(TONARI, source)
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (9, b"8/set\n", b""))
+        if bash_version() >= (5, 3):
+            # Bash temporarily hides the same PID until its internal job cleanup.
+            proc = self.command(BASH, first + '; :; ' + following)
+            self.assertEqual((proc.returncode, proc.stdout), (0, b"127/\n"))
+
+    def test_heredoc_parameter_names_and_pattern_quotes(self):
+        self.compare("""x1=not; x=notOK; cat <<EOF
+${x#${$'x1'%'t'}}
+${x/${$'x1'}/ok}
+${u:-${q:-$'literal'}}
+EOF""", 0, b"tOK\nokOK\n$'literal'\n", minimum=(5, 2))
+        for expansion in ("${$'x1'}", "${u:-${$'x1'}}"):
+            self.compare("x1=not; cat <<EOF\n" + expansion + "\nEOF", 1, b"", minimum=(5, 2))
+
+        for expansion in ("${x#${$'x1'}}", "${x//${x$'1'}/ok}", "${x/not/${$'x1'}}",
+                          "${x^${$'x1'}}"):
+            self.compare("shopt -u extquote; x1=not; x=notOK; cat <<EOF\n" + expansion + "\nEOF",
+                         1, b"", minimum=(5, 2))
+        # Ordinary words are parsed before the commands in their input unit run.
+        word = """x1=not; x=notOK; echo "${x#${$'x1'}}" """
+        self.compare("shopt -u extquote; " + word, 0, b"OK\n", minimum=(5, 2))
+        self.compare("shopt -u extquote\n" + word, 1, b"", minimum=(5, 2))
+
+    def test_collation_through_nameref_and_history_ignore_list(self):
+        direct = 'unset LC_ALL; shopt -u globasciiranges; LC_COLLATE=C; [[ B == [a-z] ]]; echo $?; LC_COLLATE=en_US.UTF-8; [[ B == [a-z] ]]; echo $?'
+        indirect = direct.replace('LC_COLLATE=C', 'chosen=C; declare -n LC_COLLATE=chosen').replace(
+            'LC_COLLATE=en_US.UTF-8', 'chosen=en_US.UTF-8')
+        self.assertEqual(self.command(TONARI, direct).stdout, self.command(TONARI, indirect).stdout)
+        for shell in self.shells_for((5, 2)):
+            proc = subprocess.run(
+                [shell, "--norc", "-i"], cwd=self.cwd, env=self.env,
+                input=b"HISTFILE=/dev/null\nHISTIGNORE='[open:echo keep'\necho keep\nhistory\nexit\n",
+                capture_output=True, timeout=5)
+            self.assertRegex(proc.stdout, rb"(?m)^\s*\d+\s+echo keep$")
+
+    def test_cancel_histverify_discards_pending_paste_and_rechecks_prefix(self):
+        (self.cwd / "q").touch()
+        (self.cwd / "qexample").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"printf '<%s>\\n' q")
+        self.read_until(fd, b"' q")
+        # Let the editor complete the lookup whose best result has no suffix.
+        time.sleep(0.15)
+        os.write(fd, b"e")
+        self.read_until(fd, b"xample")
+        os.write(fd, b"\x1b[C\r")
+        self.read_until(fd, b"<qexample>\r\n")
+        os.write(fd, b"shopt -s histverify\recho first\r")
+        self.read_until(fd, b"first\r\n")
+        os.write(fd, b"\x1b[200~!!\necho wrong >cancelled\n\x1b[201~\r")
+        self.read_until(fd, b"echo first")
+        os.write(fd, b"\x03")
+        self.read_until(fd, PROMPT)
+        os.write(fd, b"echo cancel-''verified\r")
+        self.read_until(fd, b"cancel-verified\r\n")
+        self.assertFalse((self.cwd / "cancelled").exists())
+
+    def test_trace_fd_ownership_and_coprocess_isolation(self):
+        self.compare("""mkfifo "gate$$"
+coproc { read -r junk; read -r junk <"gate$$"; }; first=$COPROC_PID
+BASH_XTRACEFD=${COPROC[1]}; unset BASH_XTRACEFD
+{ coproc c2 { echo alive; read -r junk; }; } 2>/dev/null
+second=$c2_PID; echo open >"gate$$"; wait "$first"
+read -u "${c2[0]}" x; echo "read=$? x=$x"; echo done >&"${c2[1]}"; wait "$second" """,
+                     0, b"read=0 x=alive\n", minimum=5)
+        self.compare("""exec 9>/dev/null; BASH_XTRACEFD=9; exec 9>&-; exec 9>/dev/null; unset BASH_XTRACEFD
+{ : >&9; } 2>/dev/null; echo "fd9_open=$?" """, 0, b"fd9_open=0\n", minimum=5)
+        self.compare("""exec 7>/dev/null 8>/dev/null 9>/dev/null; BASH_XTRACEFD=8
+f() { BASH_XTRACEFD=9 local BASH_XTRACEFD=7; }; f
+unset BASH_XTRACEFD
+{ : >&8; } 2>/dev/null; echo "fd8_closed=$?" """, 0, b"fd8_closed=1\n", minimum=5)
+
+    def test_parser_brace_case_ansi_subscripts_slices_and_heredoc(self):
+        self.compare('x=${ case "}" in a) echo 1;; }) echo matched;; esac; }; echo "x=$x"',
+                     0, b"x=matched\n", minimum=(5, 3))
+        self.compare(r"""declare -A a; a[$'\']']=42; printf '<%s>=<%s>\n' "${!a[@]}" "${a[@]}" """,
+                     0, b"<']>=<42>\n", minimum=5)
+        self.compare(r"""declare -A a; a["'))"]=42; echo $(( a[$'\'))'] ))""",
+                     0, b"42\n", minimum=5)
+        self.compare(r"""declare -A a; a["';"]=1; for (( i=a[$'\';']; i<2; i++ )); do echo "$i"; done""",
+                     0, b"1\n", minimum=5)
+        self.compare(r"""declare -A a; a["]}"]=1; s=abcdef; echo "${s:a[']}']:2}" """,
+                     0, b"bc\n", minimum=5)
+        self.compare('[[ =~ == "=~" ]]; echo "a=$?"; [[ == == "==" ]]; echo "b=$?"',
+                     0, b"a=0\nb=0\n", minimum=5)
+        for bad in ['set -- abc; echo "${0[0]}"', 'set -- abc; echo "${@[0]}"',
+                    'set -- abc; echo "${#0[0]}"']:
+            self.compare(bad, 1, b"", minimum=5)
+        self.compare("cat <<EOF\n${x:-$'hello\\nworld'}\nEOF\n",
+                     0, b"$'hello\\nworld'\n", minimum=5)
+        self.compare('declare -a a=(10 20); k=\'"1"\'; echo $(( a[$k] ))', 1, b"", minimum=5)
+        self.compare('declare -a a=(10 20); echo $(( a["1"] )); e=\'a["1"]\'; echo $(( e ))',
+                     0, b"20\n20\n", minimum=5)
+        self.compare('shopt -s extglob; printf -v s "%400s" ""; s=${s// /a}; x=${s//*[b]@(a)/X}; echo "${#x}"',
+                     0, b"400\n", minimum=5)
+
+    def test_posix_special_builtins_source_shift_exec_and_wait_n(self):
+        for script, code in [
+            ('set -o posix; set -Z 2>/dev/null; echo AFTER', 2),
+            ('set -o posix; set +o nonexistent 2>/dev/null; echo AFTER', 2),
+            ('set -o posix; shift -z 2>/dev/null; echo AFTER', 2),
+            ('set -o posix; shift 1 2 2>/dev/null; echo AFTER', 1),
+            ('set -o posix; return 1 2>/dev/null; echo AFTER', 2),
+            ('set -o posix; times -z 2>/dev/null; echo AFTER', 2),
+            ('set -o posix; exec -z 2>/dev/null; echo AFTER', 2),
+            ('set -o posix; eval -z 2>/dev/null; echo AFTER', 2),
+            ('set -o posix; exit abc 2>/dev/null; echo AFTER', 2),
+            ('set -o posix; source /nonexistent_xyz 2>/dev/null; echo AFTER', 1),
+            ('set -o posix; source 2>/dev/null; echo AFTER', 2),
+            ('set -o posix; source /dev/null </nonexistent_xyz 2>/dev/null; echo AFTER', 1),
+            ('set -o posix; source() { echo fn; }; source /dev/null', 2),
+            ('shift 1 2 2>/dev/null; echo AFTER', 1),
+            ('trap "echo EXIT" EXIT; exec /tmp 2>/dev/null', 126),
+        ]:
+            minimum = (5, 3) if "shift -z" in script else (5, 0)
+            self.compare(script, code, b"", minimum=minimum)
+        self.compare('set -o posix; x=orig; x=tmp source /dev/null; echo "x=$x"',
+                     0, b"x=tmp\n", minimum=5)
+        self.compare('set -o posix; eval false; echo "after:$?"', 0, b"after:1\n", minimum=5)
+        self.compare('set -o posix; shift 5 2>/dev/null; echo "after:$?"', 0, b"after:1\n", minimum=5)
+        self.compare('builtin -z 2>/dev/null; echo "rc=$?"', 0, b"rc=2\n", minimum=5)
+        self.compare("""(exit 5) & p1=$!; (sleep 0.05; exit 9) & p2=$!
+wait "$p1"
+wait -n -p dp "$p1" "$p2"
+echo "rc=$? dp=$((dp==p1))"
+wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
+
+    def test_histignore_compgen_filter_and_bind_tab_whitespace(self):
+        self.compare(
+            'shopt -s extglob; f() { COMPREPLY=("a*b" "axb" "a+(x)y" "axxy"); }; '
+            'compgen -F f -X "!&*" "a*" 2>/dev/null; echo ---; compgen -F f -X "!&*" "a+(x)" 2>/dev/null',
+            0, b"a*b\n---\na+(x)y\n", minimum=5)
+        self.compare('bind "set\tcompletion-ignore-case on" 2>/dev/null; bind -v 2>/dev/null | grep completion-ignore-case',
+                     0, b"set completion-ignore-case on\n", minimum=5)
+        proc = subprocess.run(
+            [TONARI, "--norc", "--noprofile", "-i"],
+            input=b'HISTFILE=/dev/null\nHISTIGNORE="[[:space:]]*:ls"\n   spaced_cmd\nnormal_cmd\nhistory\n',
+            cwd=self.cwd, env=self.env, capture_output=True, timeout=5,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn(b"spaced_cmd", proc.stdout)
+        self.assertIn(b"normal_cmd", proc.stdout)
+
+    def test_vi_search_backspace_undo_eof_choice_quoting_and_histverify_paste(self):
+        # 1. vi search Backspace, undo preservation, and vi-eof-maybe
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"set -o vi\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"echo target_word\r")
+        out = self.read_until(fd, b"\x1b[?2004h")
+        self.assertIn(b"target_word\r\n", out)
+        os.write(fd, b"abc\x1b/targx\x7fet\ru\r")
+        out = self.read_until(fd, b"\x1b[?2004h")
+        self.assertIn(b"target_word\r\n", out)
+        self.assertNotIn(b"command not found", out)
+        os.write(fd, b"echo from_eof\x04")
+        out = self.read_until(fd, b"\x1b[?2004h")
+        self.assertIn(b"from_eof\r\n", out)
+        os.write(fd, b"\x04")
+        self.read_until(fd, None)
+
+        # 2. ChoiceQuoting::spell UTF-8 char-boundary safety under ignore-case
+        sub = self.cwd / "kelvin"
+        sub.mkdir()
+        (sub / "$k1").touch()
+        (sub / "$\u212a").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, f"LC_ALL=en_US.UTF-8; shopt -u complete_fullquote; bind 'set completion-ignore-case on'; FOO={sub}\r".encode())
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"""printf '<%s>\\n' "$FOO/$k\t\t\x1b[B\r\r""")
+        out = self.read_until(fd, f"<{sub}/$k1>\r\n".encode())
+        self.assertNotIn(b"panicked", out)
+        os.write(fd, b"exit\r")
+        self.read_until(fd, None)
+
+        # 3. histverify with multiline bracketed paste executes lines in order
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"shopt -s histverify\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"echo FIRST_LINE\r")
+        out = self.read_until(fd, b"\x1b[?2004h")
+        self.assertIn(b"FIRST_LINE\r\n", out)
+        os.write(fd, b"\x1b[200~!!\necho SECOND_LINE\n\x1b[201~\r")
+        self.read_until(fd, b"echo FIRST_LINE")
+        os.write(fd, b"\r")
+        out = self.read_until(fd, b"SECOND_LINE\r\n")
+        self.assertIn(b"FIRST_LINE\r\n", out)
+        self.assertLess(out.index(b"FIRST_LINE\r\n"), out.index(b"SECOND_LINE\r\n"))
+        os.write(fd, b"exit\r")
+        self.read_until(fd, None)
+
     def test_terminal(self):
         # Precreate count so ls has the same input regardless of stage launch order.
         for name in ["one", "two", "count"]:

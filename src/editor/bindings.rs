@@ -226,13 +226,15 @@ impl Keymap {
             Self::Emacs => emacs,
             Self::Insert => match action {
                 ViCommand => &[b"\x1b"],
+                ViEof => &[b"\x04"],
+                Delete => &[b"\x1b[3~"],
                 // Bash's vi-insert map has no Meta-Return or Meta-Escape. Keeping
                 // them would treat Esc followed by Enter, Esc or an arrow key as
                 // one key instead of leaving insert mode first.
                 Newline => &[b"\x1b[13;3u", b"\x1b[27;3;13~"],
                 Complete => &[b"\t"],
-                Accept | Rubout | Delete | Clear | Paste | Quote | RubWord | Discard | Yank
-                | Overwrite | Undo | Search | ForwardSearch | Transpose => emacs,
+                Accept | Rubout | Clear | Paste | Quote | RubWord | Discard | Yank | Overwrite
+                | Undo | Search | ForwardSearch | Transpose => emacs,
                 Home => &[b"\x1bOH", b"\x1b[H"],
                 End => &[b"\x1bOF", b"\x1b[F"],
                 Back => &[b"\x1bOD", b"\x1b[D"],
@@ -680,9 +682,14 @@ boolean_settings! {
     "blink-matching-paren" => blink_matching_paren, false;
 }
 
+fn strip_directive<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
+    let rest = line.strip_prefix(keyword)?;
+    rest.strip_prefix([' ', '\t'])
+}
+
 fn configure(bindings: &mut Bindings, spec: &str, shell: bool) -> Result<(), String> {
     let spec = spec.trim();
-    if !shell && let Some(set) = spec.strip_prefix("set ") {
+    if !shell && let Some(set) = strip_directive(spec, "set") {
         let set = set.trim();
         let (name, value) = set.split_once(char::is_whitespace).unwrap_or((set, ""));
         let value = value.trim();
@@ -833,7 +840,7 @@ fn load_file(
     let mut active = true;
     let mut error = None;
     for (i, line) in text.lines().map(str::trim).enumerate() {
-        if let Some(cond) = line.strip_prefix("$if ") {
+        if let Some(cond) = strip_directive(line, "$if") {
             levels.push(active);
             let cond = cond.trim();
             let vi = session.bindings.prefer_vi.unwrap_or(session.vi);
@@ -849,7 +856,7 @@ fn load_file(
         } else if line == "$else" {
             active = levels.last().copied().unwrap_or(true) && !active;
         } else if active && !line.is_empty() && !line.starts_with('#') {
-            let result = if let Some(name) = line.strip_prefix("$include ") {
+            let result = if let Some(name) = strip_directive(line, "$include") {
                 let name = name.trim();
                 let file = if let Some(s) = name.strip_prefix("~/") {
                     let Some(home) = session.personal_home() else {

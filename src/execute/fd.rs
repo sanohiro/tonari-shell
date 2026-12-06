@@ -95,6 +95,7 @@ impl PrivateFile {
         let file = Rc::new(RefCell::new(Some(file)));
         PRIVATE.with_borrow_mut(|entries| {
             entries.retain(|entry| entry.strong_count() != 0);
+            crate::session::trim_vec(entries);
             entries.push(Rc::downgrade(&file));
         });
         Self(file)

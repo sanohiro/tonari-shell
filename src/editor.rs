@@ -821,6 +821,7 @@ impl EditorState {
                 screen.append(text, start, pos)?;
             }
         } else if let Some(cells) = self.erased.take()
+            && !screen.windowed
             && let Some(mut pos) = screen.tail
             && cells < pos.col
             && cursor == text.len()
@@ -1054,12 +1055,13 @@ pub fn line(
             };
         }
         let needs_hint = hint.is_empty();
+        let vi_searching = search.as_ref().is_some_and(|s| s.vi_direction.is_some());
         edit.render_frame(
             &mut screen,
             LineView {
                 prompt: visible_prompt,
-                text: &text,
-                cursor,
+                text: if vi_searching { "" } else { &text },
+                cursor: if vi_searching { 0 } else { cursor },
             },
             hint,
             search.is_some(),
@@ -1251,6 +1253,11 @@ pub fn line(
             && first != 127
         {
             (Binding::Edit(Action::Insert), false)
+        } else if search.is_some()
+            && session.bindings.map == Keymap::Command
+            && matches!(first, 8 | 127)
+        {
+            (Binding::Edit(Action::Rubout), false)
         } else {
             read_key!(
                 {
@@ -1283,7 +1290,13 @@ pub fn line(
             continue;
         }
         let action = match binding {
-            Binding::Removed if first == 27 && search.is_some() => Action::End,
+            Binding::Removed if first == 27 && search.is_some() => {
+                if search.as_ref().is_some_and(|s| s.vi_direction.is_some()) {
+                    Action::Abort
+                } else {
+                    Action::End
+                }
+            }
             Binding::Removed => {
                 last_tab = false;
                 vi = vi::State::default();
@@ -1431,13 +1444,15 @@ pub fn line(
             recall = recall::Recall::new(session.history_lines().len());
         }
         if action == Action::ViRepeatSearch {
-            recall.search(
+            if recall.search(
                 session.history_lines(),
                 &history.last_search,
                 first != b'N',
                 &mut text,
                 &mut cursor,
-            );
+            ) {
+                edit.undo = Undo::default();
+            }
             continue;
         }
         if matches!(
@@ -1459,32 +1474,44 @@ pub fn line(
         }
         if let Some(state) = search.as_mut() {
             if let Some(reverse) = state.vi_direction {
-                if action == Action::Accept {
-                    let query = if state.query.is_empty() {
-                        &history.last_search
-                    } else {
-                        &state.query
-                    };
-                    recall.search(
-                        session.history_lines(),
-                        query,
-                        reverse,
-                        &mut text,
-                        &mut cursor,
-                    );
-                    if !state.query.is_empty() {
-                        crate::session::copy_text(&mut history.last_search, &state.query);
+                match action {
+                    Action::Accept => {
+                        let query = if state.query.is_empty() {
+                            &history.last_search
+                        } else {
+                            &state.query
+                        };
+                        if recall.search(
+                            session.history_lines(),
+                            query,
+                            reverse,
+                            &mut text,
+                            &mut cursor,
+                        ) {
+                            edit.undo = Undo::default();
+                        }
+                        if !state.query.is_empty() {
+                            crate::session::copy_text(&mut history.last_search, &state.query);
+                        }
+                        search = None;
                     }
-                    search = None;
-                    continue;
+                    Action::Abort => {
+                        text = std::mem::take(&mut state.original);
+                        cursor = state.original_cursor;
+                        search = None;
+                    }
+                    Action::Insert | Action::Rubout | Action::Paste => {
+                        read_key!(state.edit_query(
+                            action,
+                            first,
+                            &mut keys,
+                            session,
+                            &mut |bytes| screen.paste_frame(visible_prompt, "", 0, bytes)
+                        ));
+                    }
+                    _ => {}
                 }
-                if matches!(action, Action::Insert | Action::Rubout | Action::Paste) {
-                    read_key!(
-                        state.edit_query(action, first, &mut keys, session, &mut |bytes| screen
-                            .paste_frame(visible_prompt, "", 0, bytes))
-                    );
-                    continue;
-                }
+                continue;
             }
             match action {
                 Action::Abort => {
@@ -1755,8 +1782,20 @@ pub fn line(
             ),
             Action::ViEof => {
                 if text.is_empty() {
+                    io::stderr().write_all(b"\r\n")?;
+                    session.editor_queue = std::mem::take(&mut keys.queued);
                     return Ok(Input::End);
                 }
+                if visible_prompt != prompt || replaying || screen.tail.is_none() {
+                    screen.frame(prompt, &text, text.len(), "");
+                } else {
+                    screen.output.clear();
+                }
+                screen.output.push_str("\r\n");
+                io::stderr().write_all(screen.output.as_bytes())?;
+                text.push('\n');
+                session.editor_queue = std::mem::take(&mut keys.queued);
+                return Ok(Input::Line(text));
             }
             Action::ViPut => {
                 let count = vi.take_count().max(1);

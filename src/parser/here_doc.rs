@@ -1,4 +1,4 @@
-use super::lexer::{LexWord, Token, backquote, dollar, separator};
+use super::lexer::{LexWord, Token, backquote, separator};
 use super::{Error, Target};
 use crate::word::{Word, WordBuilder};
 use std::str::Chars;
@@ -748,7 +748,7 @@ pub(crate) fn expansion_string(source: &str) -> Result<Word, Error> {
         result.literal(&rest[..idx]);
         chars = rest[idx..].chars();
         match chars.next().unwrap() {
-            '$' => dollar(&mut chars, &mut result, true)?,
+            '$' => super::lexer::dollar_heredoc(&mut chars, &mut result)?,
             '`' => backquote(&mut chars, &mut result, super::READ_OPTIONS.get().posix)?,
             '\\' => match chars.clone().next() {
                 Some('$' | '`' | '\\') => result.push(chars.next().unwrap()),
