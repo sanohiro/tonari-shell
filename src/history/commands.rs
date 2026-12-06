@@ -126,16 +126,30 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
             let arg = position_arg
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "position required"))?;
             let h = session.history_mut();
-            let (a, b) = arg
-                .char_indices()
-                .skip(1)
-                .find(|&(_, c)| c == '-')
-                .map_or((arg, arg), |(i, _)| (&arg[..i], &arg[i + 1..]));
-            let first = position(h, a, h.lines.len())?;
-            let last = position(h, b, h.lines.len())?;
-            if first > last {
-                return Err(error("history position out of range"));
-            }
+            let range = arg.char_indices().skip(1).find(|&(_, c)| c == '-');
+            let (first, last) = match range {
+                None => {
+                    let i = position(h, arg, h.lines.len())?;
+                    (i, i)
+                }
+                // Bash reports the whole range when an endpoint is invalid and
+                // starts an endpoint before the first entry at that entry.
+                Some((i, _)) => {
+                    let end = h.lines.len();
+                    let endpoint = |text: &str| {
+                        crate::builtins::integer_operand(text)
+                            .map(|n| if n >= 0 { (n - 1 - h.base as i64).max(0) } else { end as i64 + n })
+                            .and_then(|i| usize::try_from(i).ok())
+                            .filter(|&i| i < end)
+                            .ok_or_else(|| error(&format!("{arg}: history position out of range")))
+                    };
+                    let (first, last) = (endpoint(&arg[..i])?, endpoint(&arg[i + 1..])?);
+                    if first > last {
+                        return Ok(1);
+                    }
+                    (first, last)
+                }
+            };
             h.remove_range(first, last + 1);
             h.edited_in_memory = true;
         }

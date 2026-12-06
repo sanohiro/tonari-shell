@@ -415,10 +415,11 @@ impl Session {
                         &resolved
                     }
                     Ok(_) => original,
+                    // Bash warns and removes the reference variable itself
+                    // when its chain cannot be resolved.
                     Err(e) => {
-                        diagnostic!("unset: {original}: {e}");
-                        status = 1;
-                        continue;
+                        diagnostic!("warning: {original}: {e}");
+                        original
                     }
                 }
             };

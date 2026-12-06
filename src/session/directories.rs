@@ -864,6 +864,10 @@ pub(crate) fn same_directory(left: &Path, right: &Path) -> bool {
 }
 
 fn normalize_directory(path: &Path) -> io::Result<PathBuf> {
+    // POSIX leaves exactly two leading slashes implementation-defined, and
+    // Bash keeps them in the logical path. Components would fold them to one.
+    let bytes = path.as_os_str().as_bytes();
+    let double = bytes.starts_with(b"//") && bytes.get(2) != Some(&b'/');
     let mut result = PathBuf::new();
     for component in path.components() {
         if component == Component::ParentDir {
@@ -874,6 +878,11 @@ fn normalize_directory(path: &Path) -> io::Result<PathBuf> {
         } else {
             result.push(component);
         }
+    }
+    if double {
+        let mut prefixed = std::ffi::OsString::from("/");
+        prefixed.push(result.as_os_str());
+        result = prefixed.into();
     }
     Ok(result)
 }
