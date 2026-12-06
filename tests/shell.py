@@ -12209,8 +12209,10 @@ EOF""", 0, b"tOK\nokOK\n$'literal'\n", minimum=(5, 2))
                           "${x^${$'x1'}}"):
             self.compare("shopt -u extquote; x1=not; x=notOK; cat <<EOF\n" + expansion + "\nEOF",
                          1, b"", minimum=(5, 2))
-        self.compare("""shopt -u extquote
-x1=not; x=notOK; echo "${x#${$'x1'}}" """, 0, b"OK\n", minimum=(5, 2))
+        # Ordinary words are parsed before the commands in their input unit run.
+        word = """x1=not; x=notOK; echo "${x#${$'x1'}}" """
+        self.compare("shopt -u extquote; " + word, 0, b"OK\n", minimum=(5, 2))
+        self.compare("shopt -u extquote\n" + word, 1, b"", minimum=(5, 2))
 
     def test_collation_through_nameref_and_history_ignore_list(self):
         direct = 'unset LC_ALL; shopt -u globasciiranges; LC_COLLATE=C; [[ B == [a-z] ]]; echo $?; LC_COLLATE=en_US.UTF-8; [[ B == [a-z] ]]; echo $?'
