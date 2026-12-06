@@ -10,6 +10,12 @@ The one-off QA runs used OpenCode model ID `llm-server/qwen4-35b-a3b-openuncenso
 
 Qwen4 35B の単発試験はサイズ変更前の版で実施した。コマンド探索は2回ともモデル案6件を実行できた。選択画面の初回は説明文で同じ番号を振り直し、実行した6件はすべて固定シードの代替案だった。「6番で出力を終える」と指示した後の選択画面ではモデル案6件が通った。各テーマの再試行は1回で、モデル全体の採用率を示すものではない。今後の手動試験では `batch_models` にモデルID、`cases.source` に実際に使った案の出所を残す。過去の Qwen 3.6 の記録は当時のモデルの知見として読む。
 
+## 2026-12-06 · Gateway for local QA / QA 用のゲートウェイ
+
+`tools/ci/qwen-cases.py` sends proposals through OpenCode's `alignllm` provider at `http://llm-gateway.local/v1`. A lookup query with OpenCode 2.4.5 returned six proposals from `qwen4-35b-a3b-openuncensored`.
+
+`tools/ci/qwen-cases.py` は、OpenCode の `alignllm` プロバイダーから `http://llm-gateway.local/v1` を経由して Qwen 4 を呼び出す。OpenCode 2.4.5 でコマンド探索の試験を一度実行し、6 件の提案を受け取った。
+
 ## 2026-12-05 · Memory after completion and temporary child environments / 補完解除後のメモリと子環境
 
 A long-lived Darwin shell can free an entire parser buffer while its malloc pages still count toward physical footprint. Record both a login with completion loaded and the same PID after clearing it, creating another array and removing it. Use VM-backed scratch in the file reader where the retention occurs. Applying the policy to every large parse also charged dense `eval` strings. Exceeding the small mapping registry falls back to the system allocator. A cross-thread resize test covers both owners. [Measurements and replay](benchmarks.md#resident-followup)
