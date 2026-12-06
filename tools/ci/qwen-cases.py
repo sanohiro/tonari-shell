@@ -45,7 +45,21 @@ FOCUS = {
         'SNOW BS': 'erase a Japanese filter character',
     },
 }
-MODEL = 'llm-server/qwen4-35b-a3b-openuncensored'
+MODEL_ID = 'qwen4-35b-a3b-openuncensored'
+MODEL = f'alignllm/{MODEL_ID}'
+GATEWAY = 'http://llm-gateway.local/v1'
+
+
+def verify_gateway(binary, directory):
+    # OpenCode applies inline environment settings after the project configuration.
+    config = subprocess.run([binary, 'debug', 'config', '--standalone'], cwd=directory,
+                            capture_output=True, check=True, timeout=15)
+    url = None
+    for source in json.loads(config.stdout):
+        provider = source.get('info', {}).get('providers', {}).get('alignllm', {})
+        url = provider.get('settings', {}).get('baseURL', url)
+    if url != GATEWAY:
+        raise RuntimeError('Configure the OpenCode alignllm provider to use the LLM gateway')
 
 
 def query(binary, topic, recent, seed):
@@ -76,8 +90,14 @@ def query(binary, topic, recent, seed):
     deny = [{'action': '*', 'resource': '*', 'effect': 'deny'}]
     with tempfile.TemporaryDirectory() as wd:
         Path(wd, 'opencode.json').write_text(json.dumps({
+            'providers': {'alignllm': {
+                'package': '@opencode/ai/providers/openai-compatible/responses',
+                'settings': {'baseURL': GATEWAY},
+                'models': {MODEL_ID: {'name': 'Qwen4 35B A3B OpenUncensored'}},
+            }},
             'agents': {'qa-proposer': {'mode': 'primary', 'description': 'Propose action sequences only',
                                       'permissions': deny}}, 'policies': [{'permissions': deny}]}))
+        verify_gateway(binary, wd)
         result = subprocess.run([binary, 'run', '--archived', '--model', MODEL, '--agent', 'qa-proposer',
                                  '--format', 'json', prompt], cwd=wd, capture_output=True, timeout=105)
         if result.returncode:

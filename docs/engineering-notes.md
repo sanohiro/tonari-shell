@@ -1,5 +1,11 @@
 # Engineering notes / 開発知見
 
+## 2026-12-06 · Gateway for local QA / QA 用のゲートウェイ
+
+`tools/ci/qwen-cases.py` sends proposals through OpenCode's `alignllm` provider at `http://llm-gateway.local/v1`. A lookup query with OpenCode 2.4.5 returned six proposals from `qwen4-35b-a3b-openuncensored`.
+
+`tools/ci/qwen-cases.py` は、OpenCode の `alignllm` プロバイダーから `http://llm-gateway.local/v1` を経由して Qwen 4 を呼び出す。OpenCode 2.4.5 でコマンド探索の試験を一度実行し、6 件の提案を受け取った。
+
 ## 2026-12-05 · Size trials and local QA model attribution / サイズ試作とローカルQAのモデル記録
 
 Check shell state as well as bytes when sharing an output path. In a printf format, a backslash before a percent can be literal while the percent starts a conversion. After `printf 'ab\%n' n >f`, the file contains three bytes and the calling shell has `n=3`. An optimization trial lost this distinction and could abort. A separate trial moved alias prefix selection from an ordered tree to a full scan and changed the order returned by `compgen -a`. The release keeps ordered alias lookup. [Size and latency measurements](benchmarks.md#size-024)
