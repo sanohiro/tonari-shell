@@ -717,23 +717,23 @@ impl Pattern {
                 Atom::Star | Atom::Group(b'?' | b'*' | b'!', _) => true,
                 Atom::Text(s) | Atom::FoldedText(s, _) => s.is_empty(),
                 Atom::Choice(options) => options.iter().any(|s| s.is_empty()),
-                Atom::Group(b'@' | b'+', alternatives) => alternatives
-                    .iter()
-                    .any(|seq| seq.iter().all(accepts_empty)),
+                Atom::Group(b'@' | b'+', alternatives) => {
+                    alternatives.iter().any(|seq| seq.iter().all(accepts_empty))
+                }
                 Atom::Any | Atom::Class(..) | Atom::CharacterClass(_) | Atom::Group(..) => false,
             }
         }
         fn independent(atoms: &[Atom]) -> bool {
             atoms.iter().enumerate().all(|(i, atom)| match atom {
                 Atom::Group(b'!', _) => false,
-                Atom::Star => !matches!(
-                    atoms.get(i + 1),
-                    Some(Atom::Group(b'!', _))
-                ) && !matches!(
-                    atoms.get(i + 1),
-                    Some(next @ (Atom::Group(b'+' | b'@', _) | Atom::Choice(_)))
-                        if accepts_empty(next)
-                ),
+                Atom::Star => {
+                    !matches!(atoms.get(i + 1), Some(Atom::Group(b'!', _)))
+                        && !matches!(
+                            atoms.get(i + 1),
+                            Some(next @ (Atom::Group(b'+' | b'@', _) | Atom::Choice(_)))
+                                if accepts_empty(next)
+                        )
+                }
                 Atom::Group(_, alternatives) => alternatives.iter().all(|seq| independent(seq)),
                 _ => true,
             })

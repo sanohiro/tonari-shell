@@ -973,7 +973,9 @@ fn split_histignore(s: &str) -> impl Iterator<Item = &str> {
                     if let Some(end) = crate::pattern::bracket_end(&s[i + 1..]) {
                         i += 1 + end + 1;
                     } else {
-                        i += 1;
+                        // Bash's ignore-list scanner consumes the remainder of
+                        // an unterminated bracket expression as one pattern.
+                        i = bytes.len();
                     }
                 }
                 _ => i += 1,

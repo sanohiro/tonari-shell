@@ -18,7 +18,7 @@ pub(crate) fn builtin(
         Some((opt, _)) if opt.starts_with('-') && opt.len() > 1 => {
             let flag = opt[1..].chars().next().unwrap();
             diagnostic!("eval: -{flag}: invalid option\neval: usage: eval [arg ...]");
-            return if !session.interactive && posix_special {
+            return if !session.interactive && posix_special && session.tested_depth == 0 {
                 Flow::Exit(2)
             } else {
                 Flow::Continue(2)

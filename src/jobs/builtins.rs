@@ -296,7 +296,7 @@ fn next_candidates(session: &Session, ids: &[String]) -> (Vec<u32>, Vec<pid_t>, 
         } else if let Some(pid) = pid
             && let Some(entry) = jobs.finished.iter().rev().find(|(p, _, _)| *p == pid)
         {
-            if !entry.2 {
+            if entry.2.available(pid, session.last_background) {
                 finished.push(pid);
             }
         } else {
@@ -325,10 +325,9 @@ fn wait_next(
     all: bool,
     force: bool,
 ) -> (u8, Option<pid_t>) {
-    let reap_any = !session.substitutions.has_pending();
     let jobs = &mut session.jobs;
     // Blocking SIGCHLD before polling closes the check/sleep race. Reap
-    // only our job PIDs when unrelated process substitutions are pending.
+    // only registered job PIDs so enclosing pipelines retain their status.
     let Ok(mask) = crate::traps::WaitMask::builtin_wait(&session.traps) else {
         return (1, None);
     };
@@ -336,26 +335,20 @@ fn wait_next(
         if let Some(code) = mask.interrupt_status() {
             return (code, None);
         }
-        if reap_any {
-            jobs.poll_reap_any();
-        } else {
-            jobs.poll();
-        }
+        jobs.poll();
         if let Some(code) = mask.interrupt_status() {
             return (code, None);
         }
         if !all {
             for &pid in finished {
-                if let Some(i) = jobs
-                    .finished
-                    .iter()
-                    .rposition(|(p, _, consumed)| *p == pid && !consumed)
-                {
+                if let Some(i) = jobs.finished.iter().rposition(|(p, _, delivery)| {
+                    *p == pid && delivery.available(pid, session.last_background)
+                }) {
                     let code = jobs.finished[i].1;
                     if session.posix {
                         jobs.finished.remove(i);
                     } else {
-                        jobs.finished[i].2 = true;
+                        jobs.finished[i].2 = WaitDelivery::ByNext;
                     }
                     return (code, Some(pid));
                 }
@@ -375,7 +368,7 @@ fn wait_next(
                 let job = jobs.table.remove(i);
                 report_waited(&job, None, session.interactive, session.posix, marker);
                 let pid = job.last_pid();
-                jobs.remember(&job, true);
+                jobs.remember(&job, WaitDelivery::ByNext);
                 return (job.status(), pid);
             }
             running |= force || job.active();
@@ -541,7 +534,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
             jobs.table.retain(Job::stopped);
             jobs.finished.clear();
             jobs.finished
-                .extend(completed.map(|(pid, code)| (pid, code, false)));
+                .extend(completed.map(|(pid, code)| (pid, code, WaitDelivery::ByPid)));
         }
         if let Some(pid) = session.last_background {
             let _ =
@@ -640,7 +633,7 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 let job = jobs.table.remove(i);
                 report_waited(&job, number, session.interactive, session.posix, marker);
                 if !session.posix {
-                    jobs.remember(&job, false);
+                    jobs.remember(&job, WaitDelivery::ByPid);
                 }
             }
         } else if let Some(pid) = number {
@@ -648,6 +641,8 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 result = (jobs.finished[i].1, Some(pid));
                 if session.posix {
                     jobs.finished.remove(i);
+                } else if jobs.finished[i].2 == WaitDelivery::Pending {
+                    jobs.finished[i].2 = WaitDelivery::ByPid;
                 }
             } else if let Some(code) =
                 session

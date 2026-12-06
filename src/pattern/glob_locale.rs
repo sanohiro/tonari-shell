@@ -171,11 +171,15 @@ thread_local! {
 }
 
 pub(crate) fn sync_ranges(session: &crate::Session) {
-    let key = (session.collate_generation(), session.shopt.globasciiranges);
-    if LAST_RANGE_SYNC.get() == key {
-        return;
+    if let Some(generation) = session.collate_generation() {
+        let key = (generation, session.shopt.globasciiranges);
+        if LAST_RANGE_SYNC.get() == key {
+            return;
+        }
+        LAST_RANGE_SYNC.set(key);
+    } else {
+        LAST_RANGE_SYNC.set((u64::MAX, true));
     }
-    LAST_RANGE_SYNC.set(key);
     ASCII_RANGES.set(session.shopt.globasciiranges);
     if session.shopt.globasciiranges {
         RANGE_HANDLE.set(std::ptr::null_mut());

@@ -1993,14 +1993,13 @@ fn closes_case_pattern(tokens: &[Token], unparenthesized: bool) -> bool {
     false
 }
 
-fn test_binary_position(tokens: &[Token]) -> bool {
-    !matches!(
-        tokens.last(),
-        None | Some(Token::And | Token::Or | Token::LeftParen | Token::Newline)
-    ) && !matches!(
-        tokens.last().and_then(Token::keyword),
-        Some("[[" | "!")
-    )
+fn test_binary_position(tokens: &[Token], opener: usize) -> bool {
+    tokens.len() > opener + 1
+        && !matches!(
+            tokens.last(),
+            None | Some(Token::And | Token::Or | Token::LeftParen | Token::Newline)
+        )
+        && !matches!(tokens.last().and_then(Token::keyword), Some("!"))
 }
 
 fn probe_list(tokens: &[Token], spans: &[(usize, usize)], source: &str) -> Result<(), Error> {
@@ -2031,6 +2030,7 @@ fn scan(
         Default::default()
     };
     let mut in_test = false;
+    let mut test_opener = 0;
     let mut pattern_next: Option<bool> = None;
     let mut pending_docs = Vec::new();
     // Short function bodies typically fit in one allocation. Cap the estimate
@@ -2252,8 +2252,12 @@ fn scan(
             };
             if let Some(op) = op {
                 match op {
-                    "==" | "!=" if test_binary_position(&tokens) => pattern_next = Some(true),
-                    "=~" if test_binary_position(&tokens) => pattern_next = Some(false),
+                    "==" | "!=" if test_binary_position(&tokens, test_opener) => {
+                        pattern_next = Some(true)
+                    }
+                    "=~" if test_binary_position(&tokens, test_opener) => {
+                        pattern_next = Some(false)
+                    }
                     "]]" => in_test = false,
                     _ => {}
                 }
@@ -2297,8 +2301,8 @@ fn scan(
                         if name.keyword().is_some_and(is_identifier) && command_position(prefix)));
                 brace_groups.push(certain);
             }
-            saw_case |=
-                (substitution || brace_substitution) && matches!(token, Token::Reserved("case"));
+            saw_case |= matches!(token, Token::Reserved("case"))
+                && (substitution || brace_substitution && command_position(&tokens));
             tokens.push(token);
             continue;
         };
@@ -2334,12 +2338,17 @@ fn scan(
         }
         if !protected {
             match word.as_literal() {
-                Some("[[") if command_position(&tokens) => in_test = true,
+                Some("[[") if !in_test && command_position(&tokens) => {
+                    test_opener = tokens.len();
+                    in_test = true;
+                }
                 Some("]]") => in_test = false,
-                Some("=~") if in_test && test_binary_position(&tokens) => {
+                Some("=~") if in_test && test_binary_position(&tokens, test_opener) => {
                     pattern_next = Some(false)
                 }
-                Some("=" | "==" | "!=") if in_test && test_binary_position(&tokens) => {
+                Some("=" | "==" | "!=")
+                    if in_test && test_binary_position(&tokens, test_opener) =>
+                {
                     pattern_next = Some(true)
                 }
                 _ => {}
@@ -2349,7 +2358,7 @@ fn scan(
             && !protected
             && let Some(name) = word.as_literal()
         {
-            saw_case |= name == "case";
+            saw_case |= name == "case" && (substitution || command_position(&tokens));
             if let Some(replacement) = sub_aliases.get(name) {
                 saw_case |= command_position(&tokens)
                     && replacement

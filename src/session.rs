@@ -347,8 +347,7 @@ impl Variable {
     }
 }
 
-static NEXT_COLLATE_GENERATION: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(1);
+static NEXT_COLLATE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn next_collate_generation() -> u64 {
     NEXT_COLLATE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -1483,8 +1482,13 @@ impl Session {
         crate::Flow::Continue(0)
     }
 
-    pub(crate) fn collate_generation(&self) -> u64 {
-        self.variables.collate_generation
+    pub(crate) fn collate_generation(&self) -> Option<u64> {
+        // A nameref can select a different locale when its target changes.
+        (!(self.has_namerefs
+            && ["LC_ALL", "LC_COLLATE", "LANG"]
+                .iter()
+                .any(|name| self.is_nameref(name))))
+        .then_some(self.variables.collate_generation)
     }
 
     pub(crate) fn env_generation(&self) -> (u64, u64) {
@@ -2170,11 +2174,13 @@ impl Session {
     }
 
     pub(crate) fn trace_fd_replaced(&mut self, fd: std::os::fd::RawFd) {
-        if self.trace_fd == Some(fd) {
+        // Tracing follows the number across a dup or reopen. A permanent
+        // close relinquishes it so a later reuse is independent.
+        if self.trace_fd == Some(fd) && !crate::execute::usable_trace_fd(fd) {
             self.trace_fd = None;
         }
         for scope in &mut self.locals {
-            if scope.trace_fd == Some(fd) {
+            if scope.trace_fd == Some(fd) && !crate::execute::usable_trace_fd(fd) {
                 scope.trace_fd = None;
             }
         }

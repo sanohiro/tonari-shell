@@ -41,7 +41,7 @@ struct Finished {
 
 impl FinishedStatuses {
     fn insert(&mut self, pid: libc::pid_t, code: u8, delivered: bool) {
-        if self.codes.contains_key(&pid) {
+        if self.codes.remove(&pid).is_some() {
             self.order.retain(|&p| p != pid);
         }
         while self.codes.len() >= crate::jobs::MAX_FINISHED_STATUSES {
@@ -369,7 +369,9 @@ mod tests {
         for i in 0..crate::jobs::MAX_FINISHED_STATUSES as i32 {
             history.insert(1000 + i, 1, false);
         }
-        history.insert(1000, 9, false);
+        history.insert(1001, 9, false);
+        assert_eq!(history.codes.len(), crate::jobs::MAX_FINISHED_STATUSES);
+        assert!(history.codes.contains_key(&1000));
         for i in 0..10 {
             history.insert(5000 + i, 3, false);
         }

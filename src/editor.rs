@@ -943,7 +943,6 @@ pub fn line(
     let mut ambiguous_tab = false;
     let mut correction = None::<String>;
     let mut remaining_inline = None;
-    let mut inline_miss = None::<String>;
     let mut blink = false;
     let mut replaying = false;
     let mut view = View::Unread;
@@ -957,7 +956,6 @@ pub fn line(
             edit.history_check = Default::default();
             token_recall = None;
             remaining_inline = None;
-            inline_miss = None;
             tab_preview = None;
             last_tab = false;
             watch = None;
@@ -1125,57 +1123,15 @@ pub fn line(
             && !session.bindings.disable_completion
         {
             continuation.or_else(|| {
-                if let Some(miss) = inline_miss.as_deref()
-                    && let Some(tail) = text.strip_prefix(miss)
-                    && !tail.bytes().any(|b| {
-                        matches!(
-                            b,
-                            b' ' | b'\t'
-                                | b'\n'
-                                | b'/'
-                                | b'\''
-                                | b'"'
-                                | b'\\'
-                                | b'$'
-                                | b'='
-                                | b':'
-                                | b';'
-                                | b'|'
-                                | b'&'
-                                | b'<'
-                                | b'>'
-                                | b'('
-                                | b')'
-                                | b'`'
-                                | b'~'
-                                | b'*'
-                                | b'?'
-                                | b'['
-                        )
-                    })
-                {
-                    return None;
-                }
-                let aborted = std::cell::Cell::new(false);
-                let found = session
+                session
                     .passive_lookup(|| {
                         complete::inline::suffix(&text, session, &|| {
-                            let stop = keys.input_pending()
+                            keys.input_pending()
                                 || crate::traps::input_interrupted()
-                                || RESIZED.load(std::sync::atomic::Ordering::Relaxed);
-                            if stop {
-                                aborted.set(true);
-                            }
-                            stop
+                                || RESIZED.load(std::sync::atomic::Ordering::Relaxed)
                         })
                     })
-                    .flatten();
-                if found.is_none() && !aborted.get() {
-                    inline_miss = Some(text.clone());
-                } else {
-                    inline_miss = None;
-                }
-                found
+                    .flatten()
             })
         } else {
             None
@@ -1545,10 +1501,13 @@ pub fn line(
                         search = None;
                     }
                     Action::Insert | Action::Rubout | Action::Paste => {
-                        read_key!(
-                            state.edit_query(action, first, &mut keys, session, &mut |bytes| screen
-                                .paste_frame(visible_prompt, "", 0, bytes))
-                        );
+                        read_key!(state.edit_query(
+                            action,
+                            first,
+                            &mut keys,
+                            session,
+                            &mut |bytes| screen.paste_frame(visible_prompt, "", 0, bytes)
+                        ));
                     }
                     _ => {}
                 }

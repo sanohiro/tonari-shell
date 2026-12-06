@@ -283,6 +283,7 @@ pub(super) fn interactive_loop(
             Ok(Some(more)) => more,
             Ok(None) => {
                 source.clear();
+                paste_offset = paste.len();
                 if traps::pending().is_none() && session.traps.catches(libc::SIGINT) {
                     unsafe { libc::raise(libc::SIGINT) };
                 }
@@ -297,6 +298,7 @@ pub(super) fn interactive_loop(
                     continue;
                 }
                 source.clear();
+                paste_offset = paste.len();
                 if traps::pending().is_none() {
                     status = 130;
                 }

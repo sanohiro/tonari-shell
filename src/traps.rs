@@ -512,15 +512,17 @@ impl ChildEvent {
 // One waitid(2) tells whether any child has a reportable state change. With
 // none pending, a per-child waitpid scan of the job table would find nothing.
 // Errors, including ECHILD for children reaped elsewhere, keep the full scan.
-pub(crate) fn child_state_pending() -> bool {
+pub(crate) fn pending_child() -> io::Result<Option<libc::pid_t>> {
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let flags = libc::WEXITED | libc::WSTOPPED | libc::WCONTINUED | libc::WNOHANG | libc::WNOWAIT;
     loop {
         if unsafe { libc::waitid(libc::P_ALL, 0, &mut info, flags) } == 0 {
-            return unsafe { info.si_pid() } != 0;
+            let pid = unsafe { info.si_pid() };
+            return Ok((pid != 0).then_some(pid));
         }
-        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            return true;
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
         }
     }
 }

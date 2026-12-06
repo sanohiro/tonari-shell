@@ -1381,12 +1381,10 @@ fn expanded_path(
                         // also eligible for expansion when full quoting is off.
                         if let Some(n) = rest.strip_prefix('$')
                             && crate::parser::is_identifier(n)
-                            && std::iter::once(&common.text)
-                                .chain(&choices)
-                                .all(|name| {
-                                    name.get(offset..)
-                                        .is_some_and(|tail| tail.starts_with(rest))
-                                })
+                            && std::iter::once(&common.text).chain(&choices).all(|name| {
+                                name.get(offset..)
+                                    .is_some_and(|tail| tail.starts_with(rest))
+                            })
                         {
                             offset += rest.len();
                         }

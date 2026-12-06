@@ -12138,11 +12138,68 @@ trap change_history USR1
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "partial").read_text(), "shell\n")
 
+    def test_foreground_status_trace_redirect_and_tested_special_builtins(self):
+        self.compare("""shopt -s lastpipe; set -o pipefail
+sleep .15 & sleep .15 & sleep .15 &
+(exit 37) | { /bin/sleep .02; :; }
+echo "$?/${PIPESTATUS[*]}"; wait""", 0, b"37/37 0\n", minimum=(4, 2))
+        self.compare("""exec 9>first; BASH_XTRACEFD=9; set -x; exec 9>second
+echo after; set +x; unset BASH_XTRACEFD
+{ : >&9; } 2>/dev/null; echo "$?"; grep -c 'echo after' second""",
+                     0, b"after\n1\n1\n", minimum=5)
+        self.compare("""set -o posix; shopt -s execfail
+exec ./missing 2>/dev/null; echo "$?"
+if eval -Z 2>/dev/null; then :; fi; echo keep
+if set +o invalid 2>/dev/null; then :; fi; echo keep""", 0, b"127\nkeep\nkeep\n", minimum=5)
+        self.compare('[[ [[ =~ (a|b) ]]; echo $?; [[ [[ == @("[[") ]]; echo $?',
+                     0, b"1\n0\n", minimum=5)
+        self.compare(r"""false && printf %s "${s:a[$'\'foo']:2}"; echo ok""",
+                     0, b"ok\n", minimum=5)
+        self.compare('(exit 8) & p=$!; wait "$p"; wait -n -p got "$p"; echo "$?/${got:+set}"',
+                     0, b"127/\n", minimum=(5, 3))
+
+    def test_collation_through_nameref_and_history_ignore_list(self):
+        direct = 'unset LC_ALL; shopt -u globasciiranges; LC_COLLATE=C; [[ B == [a-z] ]]; echo $?; LC_COLLATE=en_US.UTF-8; [[ B == [a-z] ]]; echo $?'
+        indirect = direct.replace('LC_COLLATE=C', 'chosen=C; declare -n LC_COLLATE=chosen').replace(
+            'LC_COLLATE=en_US.UTF-8', 'chosen=en_US.UTF-8')
+        self.assertEqual(self.command(TONARI, direct).stdout, self.command(TONARI, indirect).stdout)
+        for shell in self.shells_for((5, 2)):
+            proc = subprocess.run(
+                [shell, "--norc", "-i"], cwd=self.cwd, env=self.env,
+                input=b"HISTFILE=/dev/null\nHISTIGNORE='[open:echo keep'\necho keep\nhistory\nexit\n",
+                capture_output=True, timeout=5)
+            self.assertRegex(proc.stdout, rb"(?m)^\s*\d+\s+echo keep$")
+
+    def test_cancel_histverify_discards_pending_paste_and_rechecks_prefix(self):
+        (self.cwd / "q").touch()
+        (self.cwd / "qexample").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"printf '<%s>\\n' q")
+        self.read_until(fd, b"' q")
+        # Let the editor complete the lookup whose best result has no suffix.
+        time.sleep(0.15)
+        os.write(fd, b"e")
+        self.read_until(fd, b"xample")
+        os.write(fd, b"\x1b[C\r")
+        self.read_until(fd, b"<qexample>\r\n")
+        os.write(fd, b"shopt -s histverify\recho first\r")
+        self.read_until(fd, b"first\r\n")
+        os.write(fd, b"\x1b[200~!!\necho wrong >cancelled\n\x1b[201~\r")
+        self.read_until(fd, b"echo first")
+        os.write(fd, b"\x03")
+        self.read_until(fd, PROMPT)
+        os.write(fd, b"echo cancel-''verified\r")
+        self.read_until(fd, b"cancel-verified\r\n")
+        self.assertFalse((self.cwd / "cancelled").exists())
+
     def test_trace_fd_ownership_and_coprocess_isolation(self):
-        self.compare("""coproc cat; w=${COPROC[1]}; BASH_XTRACEFD=$w; unset BASH_XTRACEFD
-coproc c2 { sleep 0.05; echo alive; }
-wait $COPROC_PID; :
-read -u ${c2[0]} x; echo "read=$? x=$x" """, 0, b"read=0 x=alive\n", minimum=5)
+        self.compare("""mkfifo "gate$$"
+coproc { read -r junk; read -r junk <"gate$$"; }; first=$COPROC_PID
+BASH_XTRACEFD=${COPROC[1]}; unset BASH_XTRACEFD
+{ coproc c2 { echo alive; read -r junk; }; } 2>/dev/null
+second=$c2_PID; echo open >"gate$$"; wait "$first"
+read -u "${c2[0]}" x; echo "read=$? x=$x"; echo done >&"${c2[1]}"; wait "$second" """,
+                     0, b"read=0 x=alive\n", minimum=5)
         self.compare("""exec 9>/dev/null; BASH_XTRACEFD=9; exec 9>&-; exec 9>/dev/null; unset BASH_XTRACEFD
 { : >&9; } 2>/dev/null; echo "fd9_open=$?" """, 0, b"fd9_open=0\n", minimum=5)
         self.compare("""exec 7>/dev/null 8>/dev/null 9>/dev/null; BASH_XTRACEFD=8
@@ -12152,7 +12209,7 @@ unset BASH_XTRACEFD
 
     def test_parser_brace_case_ansi_subscripts_slices_and_heredoc(self):
         self.compare('x=${ case "}" in a) echo 1;; }) echo matched;; esac; }; echo "x=$x"',
-                     0, b"x=matched\n", minimum=5)
+                     0, b"x=matched\n", minimum=(5, 3))
         self.compare(r"""declare -A a; a[$'\']']=42; printf '<%s>=<%s>\n' "${!a[@]}" "${a[@]}" """,
                      0, b"<']>=<42>\n", minimum=5)
         self.compare(r"""declare -A a; a["'))"]=42; echo $(( a[$'\'))'] ))""",
@@ -12192,7 +12249,8 @@ unset BASH_XTRACEFD
             ('shift 1 2 2>/dev/null; echo AFTER', 1),
             ('trap "echo EXIT" EXIT; exec /tmp 2>/dev/null', 126),
         ]:
-            self.compare(script, code, b"", minimum=5)
+            minimum = (5, 3) if "shift -z" in script else (5, 0)
+            self.compare(script, code, b"", minimum=minimum)
         self.compare('set -o posix; x=orig; x=tmp source /dev/null; echo "x=$x"',
                      0, b"x=tmp\n", minimum=5)
         self.compare('set -o posix; eval false; echo "after:$?"', 0, b"after:1\n", minimum=5)
@@ -12202,7 +12260,7 @@ unset BASH_XTRACEFD
 wait "$p1"
 wait -n -p dp "$p1" "$p2"
 echo "rc=$? dp=$((dp==p1))"
-wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=5)
+wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
 
     def test_histignore_compgen_filter_and_bind_tab_whitespace(self):
         self.compare(

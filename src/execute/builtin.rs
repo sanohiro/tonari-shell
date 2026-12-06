@@ -588,6 +588,7 @@ pub(super) fn eval_builtin(
     }
     if let Flow::Continue(status @ 1..) = result
         && !session.interactive
+        && session.tested_depth == 0
         && posix_special(cmd, session)
         && (matches!(
             builtin,
@@ -599,8 +600,7 @@ pub(super) fn eval_builtin(
                 | Builtin::Times
                 | Builtin::InvalidExit
                 | Builtin::ExtraExitArgs
-                | Builtin::Exec
-        ) || matches!(builtin, Builtin::Trap | Builtin::Shift) && status == 2)
+        ) || matches!(builtin, Builtin::Trap | Builtin::Shift | Builtin::Exec) && status == 2)
     {
         return Flow::Exit(status);
     }
