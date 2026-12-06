@@ -52,14 +52,18 @@ GATEWAY = 'http://llm-gateway.local/v1'
 
 def verify_gateway(binary, directory):
     # OpenCode applies inline environment settings after the project configuration.
-    config = subprocess.run([binary, 'debug', 'config', '--standalone'], cwd=directory,
+    config = subprocess.run([binary, 'debug', 'config'], cwd=directory,
                             capture_output=True, check=True, timeout=15)
-    url = None
+    provider_url = model_url = None
+    model_id = MODEL_ID
     for source in json.loads(config.stdout):
         provider = source.get('info', {}).get('providers', {}).get('alignllm', {})
-        url = provider.get('settings', {}).get('baseURL', url)
-    if url != GATEWAY:
-        raise RuntimeError('Configure the OpenCode alignllm provider to use the LLM gateway')
+        provider_url = provider.get('settings', {}).get('baseURL', provider_url)
+        model = provider.get('models', {}).get(MODEL_ID, {})
+        model_url = model.get('settings', {}).get('baseURL', model_url)
+        model_id = model.get('modelID', model_id)
+    if provider_url != GATEWAY or model_url not in (None, GATEWAY) or model_id != MODEL_ID:
+        raise RuntimeError('Configure the OpenCode alignllm provider to use Qwen 4 through the LLM gateway')
 
 
 def query(binary, topic, recent, seed):
@@ -308,7 +312,7 @@ def main():
             db.commit()
             try:
                 lines = query(args.opencode, topic, recent, last)
-            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as e:
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
                 lines = []
                 stats['model error: ' + type(e).__name__] += 1
             slots = proposal_slots(lines, stats)

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -31,6 +32,30 @@ class QaOracleTests(unittest.TestCase):
                 display.lines = lines.copy()
                 display.lines[row] = wrong
                 self.assertFalse(matches())
+
+    @unittest.skipUnless(os.getenv("TONARI_QA_BINARY"), "needs a Tonari release and pyte")
+    def test_config_failure_completes_batch_with_seeded_lookup_cases(self):
+        with tempfile.TemporaryDirectory() as state:
+            args = ["qwen-cases", "--candidate", os.environ["TONARI_QA_BINARY"], "--bash", shutil.which("bash"),
+                    "--opencode", shutil.which("false"), "--state", state]
+            with patch.object(sys, "argv", args), contextlib.redirect_stdout(io.StringIO()) as output:
+                qa["main"]()
+            counts = json.loads(output.getvalue())["counts"]
+            self.assertEqual(counts["qwen missing"], 6)
+            self.assertEqual(counts["seeded pass"], 6)
+
+    def test_model_override_is_rejected_before_request(self):
+        provider = {"settings": {"baseURL": qa["GATEWAY"]}}
+        for override in ({"settings": {"baseURL": "http://127.0.0.1:1/v1"}},
+                         {"modelID": "old-model"}):
+            inline = {"models": {qa["MODEL_ID"]: override}}
+            sources = [{"info": {"providers": {"alignllm": p}}} for p in (provider, inline)]
+            with self.subTest(override=override), patch("subprocess.run") as run:
+                run.return_value.stdout = json.dumps(sources)
+                with self.assertRaisesRegex(RuntimeError, "LLM gateway"):
+                    qa["query"]("opencode", "lookup", [], 1)
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_args.args[0][1:3], ["debug", "config"])
 
     def test_proposal_numbering(self):
         stats = Counter()
