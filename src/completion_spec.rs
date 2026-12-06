@@ -200,15 +200,14 @@ impl WordList {
         }
     }
 
-    pub(crate) fn literal_matches<'a>(
-        &'a self,
+    fn literal_matches<'a>(
+        source: &'a str,
         prefix: &'a str,
         ifs: &'a str,
     ) -> impl Iterator<Item = &'a str> {
         let default = ifs == crate::word::DEFAULT_IFS;
-        let mut ordinary = default.then(|| crate::word::default_fields(&self.source));
-        let mut custom = self
-            .source
+        let mut ordinary = default.then(|| crate::word::default_fields(source));
+        let mut custom = source
             .split(move |c| ifs.contains(c))
             .filter(|w| !w.is_empty());
         std::iter::from_fn(move || match &mut ordinary {
@@ -216,6 +215,24 @@ impl WordList {
             None => custom.next(),
         })
         .filter(move |word| word.starts_with(prefix))
+    }
+
+    // On the first Tab there is no index. Skip fields preceding the first
+    // possible match, then visit each remaining field once even for dense hits.
+    pub(crate) fn first_tab_matches<'a>(
+        &'a self,
+        prefix: &'a str,
+        ifs: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
+        let mut source = self.source.as_str();
+        if self.search_field_starts(prefix, ifs) {
+            source = memchr::memmem::find(source.as_bytes(), prefix.as_bytes()).map_or("", |hit| {
+                let start = memchr::memrchr3(b' ', b'\t', b'\n', &source.as_bytes()[..hit])
+                    .map_or(0, |i| i + 1);
+                &source[start..]
+            });
+        }
+        Self::literal_matches(source, prefix, ifs)
     }
 
     // Read immutable words without building an index, expanding shell code or
@@ -282,7 +299,7 @@ impl WordList {
         let mut hits = self
             .search_field_starts(prefix, ifs)
             .then(|| memchr::memmem::find_iter(self.source.as_bytes(), prefix.as_bytes()));
-        let mut fields = self.literal_matches(prefix, ifs);
+        let mut fields = Self::literal_matches(&self.source, prefix, ifs);
         std::iter::from_fn(move || {
             let Some(hits) = &mut hits else {
                 return fields.next();
@@ -295,7 +312,7 @@ impl WordList {
     }
 
     pub(crate) fn sorted_matches<'a>(&'a self, prefix: &'a str, ifs: &'a str) -> Vec<&'a str> {
-        Self::sort_words(self.ordered_matches(prefix, ifs))
+        Self::sort_words(self.first_tab_matches(prefix, ifs))
     }
 
     fn sort_words<'a>(mut matches: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
@@ -373,7 +390,7 @@ impl WordList {
     ) -> Result<(), crate::expansion::Error> {
         let ifs = session.ifs();
         if self.literal {
-            out.extend(self.literal_matches(prefix, &ifs).map(str::to_owned));
+            out.extend(Self::literal_matches(&self.source, prefix, &ifs).map(str::to_owned));
         } else {
             let items = parser::completion_words::parse(&self.source, &ifs)
                 .map_err(|_| "invalid completion word list")?;
@@ -1693,15 +1710,31 @@ mod tests {
     }
 
     #[test]
-    fn ordered_prefixes_only_match_complete_fields() {
+    fn literal_prefix_searches_only_match_complete_fields() {
         let source = "pre雪火山猫 target-targeted\r\x0b 雪火山猫A\t雪火山猫B\n".repeat(256);
-        let list = WordList::new(source);
+        let list = WordList::new(format!("first-word {source}last-word"));
         for ifs in [crate::word::DEFAULT_IFS, "猫", ""] {
-            for prefix in ["", "target", "arget", "雪火山猫", "target-", "猫 ", "猫A\t"] {
-                let ordered: Vec<_> = list.ordered_matches(prefix, ifs).collect();
+            for prefix in [
+                "",
+                "first",
+                "last",
+                "absent",
+                "target",
+                "arget",
+                "雪火山猫",
+                "target-",
+                "猫 ",
+                "猫A\t",
+            ] {
+                let expected =
+                    WordList::literal_matches(&list.source, prefix, ifs).collect::<Vec<_>>();
                 assert_eq!(
-                    ordered,
-                    list.literal_matches(prefix, ifs).collect::<Vec<_>>()
+                    list.ordered_matches(prefix, ifs).collect::<Vec<_>>(),
+                    expected
+                );
+                assert_eq!(
+                    list.first_tab_matches(prefix, ifs).collect::<Vec<_>>(),
+                    expected
                 );
             }
         }
