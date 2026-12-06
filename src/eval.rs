@@ -39,21 +39,28 @@ fn run_statements<'a>(
         if session.noexec {
             return Flow::Continue(0);
         }
+        let reap_any = !session.substitutions.has_pending();
         if session.interactive
             && session.jobs.notify
             && session.jobs.controlling()
             && !session.jobs.is_empty()
             && session.traps.notification_pending()
         {
-            session.jobs.poll();
+            if reap_any {
+                session.jobs.poll_reap_any();
+            } else {
+                session.jobs.poll();
+            }
             session.jobs.report_changes(session.posix);
         } else if session.interactive && session.jobs.controlling() {
             // Keep names of unreported jobs until the next visible prompt.
-            session.jobs.poll_changes(&mut session.traps);
+            session.jobs.poll_changes_reap(&mut session.traps, reap_any);
         } else {
-            session
-                .jobs
-                .reap_jobs(&mut session.traps, session.last_background);
+            session.jobs.reap_jobs_mode(
+                &mut session.traps,
+                session.last_background,
+                reap_any,
+            );
         }
         session.refresh_referenced_globignore();
         if !session.shopt.globasciiranges {

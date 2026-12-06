@@ -3,7 +3,12 @@ use std::rc::Rc;
 use crate::parser::{self, Statement};
 use crate::{Flow, Session};
 
-pub(crate) fn builtin(session: &mut Session, args: &[String], status: u8) -> Flow {
+pub(crate) fn builtin(
+    session: &mut Session,
+    args: &[String],
+    status: u8,
+    posix_special: bool,
+) -> Flow {
     let args = match args.split_first() {
         Some((opt, rest)) if opt == "--" => rest,
         Some((opt, _)) if opt == "--help" => {
@@ -13,7 +18,11 @@ pub(crate) fn builtin(session: &mut Session, args: &[String], status: u8) -> Flo
         Some((opt, _)) if opt.starts_with('-') && opt.len() > 1 => {
             let flag = opt[1..].chars().next().unwrap();
             diagnostic!("eval: -{flag}: invalid option\neval: usage: eval [arg ...]");
-            return Flow::Continue(2);
+            return if !session.interactive && posix_special {
+                Flow::Exit(2)
+            } else {
+                Flow::Continue(2)
+            };
         }
         _ => args,
     };

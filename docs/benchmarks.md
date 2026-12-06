@@ -1,5 +1,26 @@
 # Startup and execution / 起動と実行性能
 
+<a id="audit-2026-12-07"></a>
+
+## 2026-12-07 · Whole-shell audit hot-path and memory improvements / 全般監査での高速化とメモリ削減
+
+Native macOS arm64 interleaved release medians (host toolchain `cargo build --release`, comparing `b1fc6c6` before vs `f25aa54` after and GNU Bash 5.3.20; 7 runs for parser/expansion/locale cases and 5 runs for process/job cases). The distribution PGO binary built via `tools/build-release.sh` measured 2,082,976 B (417,024 B below the 2,500,000 B macOS hard release limit).
+
+| Workload | GNU Bash 5.3.20 | Tonari before (`b1fc6c6`) | Tonari after (`f25aa54`) | After / before | After / Bash |
+|---|---:|---:|---:|---:|---:|
+| `extglob` replace `*[b]@(a)` (`N=800`) | 7.71 ms | 804.60 ms | 4.57 ms | 0.006x | 0.59x |
+| `$(...)` with `if :; then case ...; fi` (`N=900`) | 24.71 ms | 263.76 ms | 16.35 ms | 0.062x | 0.66x |
+| `globasciiranges` off, invalid `LC_COLLATE` (20,000 loops) | 28.27 ms | 91.04 ms | 7.89 ms | 0.087x | 0.28x |
+| `globasciiranges` off, `en_US.UTF-8` (20,000 loops) | 27.53 ms | 9.00 ms | 7.68 ms | 0.85x | 0.28x |
+| 200 live background jobs + 200 `wait -n` | 246.71 ms | 350.28 ms | 225.21 ms | 0.64x | 0.91x |
+| 5,000 exported vars × 200 `/usr/bin/true` spawns | 675.63 ms | 587.07 ms | 476.89 ms | 0.81x | 0.71x |
+| 200 KiB exported var × 200 `/usr/bin/true` spawns | 397.28 ms | 258.10 ms | 258.39 ms | 1.00x | 0.65x |
+| 400 exported vars × 200 `FOO=$i /usr/bin/true` | 396.70 ms | 221.50 ms | 220.64 ms | 1.00x | 0.56x |
+
+**Retained RSS (`word::replace` shrinking 50×2.1 MB strings to empty)**: `b1fc6c6` measured 111,345,664 B max RSS; `f25aa54` measured 9,797,632 B max RSS (−91.2%).
+
+macOS arm64 の同一実機・リリース条件で `b1fc6c6`（修正前）、`f25aa54`（修正後）、GNU Bash 5.3.20 を交互実行した中央値。`tools/build-release.sh` で生成した配布用 macOS arm64 バイナリは 2,082,976 B（ハード上限 2,500,000 B 以下）。巨大文字列を空文字列に置換して配列に 50 回蓄積する試験では最大常駐メモリが 111.3 MB から 9.8 MB に減少した。
+
 <a id="audit-sweep-2026-12"></a>
 
 ## 2026-12-06 · Audit sweep: job scans, multi-line parsing and pattern cuts / 総点検: ジョブ走査・複数行解析・パターン切り出し

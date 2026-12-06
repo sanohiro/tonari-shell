@@ -762,6 +762,7 @@ impl Session {
                 self.locals[scope_index.unwrap()]
                     .variables
                     .insert(name.to_owned(), None);
+                self.bump_env_scope();
                 self.store_variable(
                     name,
                     Variable::scalar(value.map(str::to_owned), self.allexport && value.is_some()),
@@ -933,9 +934,9 @@ impl Session {
                 continue;
             }
             if fresh_local {
-                let previous = match bindings.variables.remove(name) {
-                    Some(original) => original,
-                    None => self.variables.remove(name),
+                let (previous, from_prefix) = match bindings.variables.remove(name) {
+                    Some(original) => (original, true),
+                    None => (self.variables.remove(name), false),
                 };
                 let locale = Self::time_locale_variable(name).then(|| {
                     bindings
@@ -945,7 +946,11 @@ impl Session {
                 });
                 let scope = &mut self.locals[scope_index.unwrap()];
                 if name == "BASH_XTRACEFD" {
-                    scope.trace_fd = self.trace_fd;
+                    scope.trace_fd = if from_prefix {
+                        bindings.trace_fd.take()
+                    } else {
+                        self.trace_fd
+                    };
                 }
                 if scope.time_locale.is_none() {
                     scope.time_locale = locale;
@@ -961,6 +966,7 @@ impl Session {
                     self.opt_offset = 0;
                 }
                 scope.variables.insert(name.into(), previous);
+                self.bump_env_scope();
                 // Arithmetic and subscript expressions see the new local even
                 // while its initializer is still being evaluated.
                 if var.integer || target.is_some() || array.is_some() {
@@ -1222,6 +1228,7 @@ impl Session {
                 .find_map(|scope| scope.variables.get_mut(name))
         {
             *saved = Some(var);
+            self.bump_env_scope();
             false
         } else {
             self.variables.insert(name.into(), var);

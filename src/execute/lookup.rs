@@ -89,7 +89,10 @@ pub(super) fn scan_prefix(
             break;
         }
         if builtin {
-            if words.get(passed + 1).is_some_and(|word| word == "--help") {
+            if words
+                .get(passed + 1)
+                .is_some_and(|word| word == "--help" || (word.starts_with('-') && word != "-" && word != "--"))
+            {
                 break;
             }
             passed += 1;

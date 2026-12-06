@@ -712,9 +712,28 @@ impl Pattern {
             .next()
             .and_then(|(i, atom)| unit_run(atom).map(|_| i))
             .filter(|_| variable.next().is_none());
+        fn accepts_empty(atom: &Atom) -> bool {
+            match atom {
+                Atom::Star | Atom::Group(b'?' | b'*' | b'!', _) => true,
+                Atom::Text(s) | Atom::FoldedText(s, _) => s.is_empty(),
+                Atom::Choice(options) => options.iter().any(|s| s.is_empty()),
+                Atom::Group(b'@' | b'+', alternatives) => alternatives
+                    .iter()
+                    .any(|seq| seq.iter().all(accepts_empty)),
+                Atom::Any | Atom::Class(..) | Atom::CharacterClass(_) | Atom::Group(..) => false,
+            }
+        }
         fn independent(atoms: &[Atom]) -> bool {
-            atoms.iter().all(|atom| match atom {
-                Atom::Star | Atom::Group(b'!', _) => false,
+            atoms.iter().enumerate().all(|(i, atom)| match atom {
+                Atom::Group(b'!', _) => false,
+                Atom::Star => !matches!(
+                    atoms.get(i + 1),
+                    Some(Atom::Group(b'!', _))
+                ) && !matches!(
+                    atoms.get(i + 1),
+                    Some(next @ (Atom::Group(b'+' | b'@', _) | Atom::Choice(_)))
+                        if accepts_empty(next)
+                ),
                 Atom::Group(_, alternatives) => alternatives.iter().all(|seq| independent(seq)),
                 _ => true,
             })
@@ -759,6 +778,10 @@ impl Pattern {
             pos = end;
         }
         Some(true)
+    }
+
+    pub(crate) fn starts_with_independent_star(&self) -> bool {
+        self.independent_prefix && matches!(self.atoms.first(), Some(Atom::Star))
     }
 
     // With no plain star or negation, a reachable prefix end is independent of
