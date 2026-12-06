@@ -3,39 +3,65 @@ use super::*;
 pub(crate) struct Environment {
     launch: std::cell::RefCell<LaunchPointers>,
     original_underscore: *const libc::c_char,
-    changes: Vec<EnvironmentEntry>,
+    buffer: String,
+    entries: Vec<EntrySpan>,
+    generation: Option<(u64, u64)>,
+    has_dynamic: bool,
+    parent: Option<Rc<Environment>>,
 }
 
-// Keep a single owned spelling for cache comparison, execve and script reentry.
-// An unset name has no separator. An assigned value ends in a C terminator.
-struct EnvironmentEntry {
-    text: String,
+// Keep all owned spellings in one contiguous UTF-8 buffer for cache comparison,
+// execve and script reentry. An unset name has no separator; an assigned value
+// ends in a C terminator.
+#[derive(Clone, Copy)]
+struct EntrySpan {
+    start: usize,
     name_len: usize,
+    end: usize,
 }
 
-impl EnvironmentEntry {
-    fn new(name: &str, value: Option<&str>) -> Self {
-        let mut text = String::with_capacity(name.len() + value.map_or(0, |v| v.len() + 2));
-        text.push_str(name);
+impl EntrySpan {
+    fn push(buffer: &mut String, name: &str, value: Option<&str>) -> Self {
+        let start = buffer.len();
+        buffer.push_str(name);
         if let Some(value) = value {
-            text.push('=');
-            text.push_str(value);
-            text.push('\0');
+            buffer.push('=');
+            buffer.push_str(value);
+            buffer.push('\0');
         }
         Self {
-            text,
+            start,
             name_len: name.len(),
+            end: buffer.len(),
         }
     }
 
-    fn name(&self) -> &str {
-        &self.text[..self.name_len]
+    fn name<'a>(&self, buffer: &'a str) -> &'a str {
+        &buffer[self.start..self.start + self.name_len]
     }
 
-    fn value(&self) -> Option<&str> {
-        (self.text.len() > self.name_len)
-            .then(|| &self.text[self.name_len + 1..self.text.len() - 1])
+    fn value<'a>(&self, buffer: &'a str) -> Option<&'a str> {
+        (self.end > self.start + self.name_len)
+            .then(|| &buffer[self.start + self.name_len + 1..self.end - 1])
     }
+
+    fn text<'a>(&self, buffer: &'a str) -> &'a str {
+        &buffer[self.start..self.end]
+    }
+}
+
+fn is_dynamic_env_name(name: &str) -> bool {
+    matches!(
+        name,
+        "BASHOPTS" | "SHELLOPTS" | "BASHPID" | "BASH_ARGV0" | "BASH_SUBSHELL" | "LINENO"
+    )
+}
+
+fn entry_matches_name(entry: *const libc::c_char, name: &str) -> bool {
+    let bytes = unsafe { CStr::from_ptr(entry).to_bytes() };
+    bytes
+        .strip_prefix(name.as_bytes())
+        .is_some_and(|rest| rest.starts_with(b"="))
 }
 
 struct LaunchPointers {
@@ -62,10 +88,85 @@ impl ChildEnvironment {
 }
 
 impl Environment {
-    pub(super) fn changes(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
-        self.changes
+    fn own_changes(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.entries
             .iter()
-            .map(|entry| (entry.name(), entry.value()))
+            .map(|span| (span.name(&self.buffer), span.value(&self.buffer)))
+    }
+
+    pub(super) fn changes(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.parent
+            .iter()
+            .flat_map(|base| base.own_changes())
+            .chain(self.own_changes())
+    }
+
+    fn overlay(
+        base: &Rc<Self>,
+        assignments: &[(String, String)],
+        arrays: &crate::session::array::PrefixArrays,
+        generation: (u64, u64),
+    ) -> io::Result<Rc<Self>> {
+        let mut overrides: Vec<(&str, Option<&str>)> =
+            Vec::with_capacity(assignments.len() + 2);
+        for (k, v) in assignments {
+            overrides.push((k.as_str(), Some(v.as_str())));
+        }
+        for name in arrays.names() {
+            overrides.push((name, None));
+        }
+        overrides.reverse();
+        overrides.sort_by_key(|&(name, _)| name);
+        overrides.dedup_by_key(|(name, _)| *name);
+
+        let total_bytes: usize = overrides
+            .iter()
+            .map(|(k, v)| k.len() + v.map_or(0, |s| s.len() + 2))
+            .sum();
+        let mut buffer = String::with_capacity(total_bytes);
+        let mut entries = Vec::with_capacity(overrides.len());
+        for (k, v) in &overrides {
+            entries.push(EntrySpan::push(&mut buffer, k, *v));
+        }
+
+        let base_launch = base.launch.borrow();
+        let base_entries = &base_launch.pointers[..base_launch.pointers.len() - 2];
+        let mut pointers = Vec::with_capacity(base_entries.len() + entries.len() + 2);
+        for &ptr in base_entries {
+            if !entries
+                .iter()
+                .any(|span| entry_matches_name(ptr, span.name(&buffer)))
+            {
+                pointers.push(ptr);
+            }
+        }
+        let mut underscore = base.original_underscore;
+        for span in &entries {
+            if span.value(&buffer).is_some() {
+                let string = CStr::from_bytes_with_nul(span.text(&buffer).as_bytes())
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+                if span.name(&buffer) == "_" {
+                    underscore = string.as_ptr();
+                } else {
+                    pointers.push(string.as_ptr());
+                }
+            } else if span.name(&buffer) == "_" {
+                underscore = std::ptr::null();
+            }
+        }
+        pointers.extend([underscore, std::ptr::null()]);
+        Ok(Rc::new(Self {
+            original_underscore: underscore,
+            launch: std::cell::RefCell::new(LaunchPointers {
+                pointers,
+                underscore_entry: Vec::new(),
+            }),
+            buffer,
+            entries,
+            generation: Some(generation),
+            has_dynamic: false,
+            parent: Some(base.clone()),
+        }))
     }
 
     pub(super) fn prepare(
@@ -74,10 +175,14 @@ impl Environment {
         arrays: &crate::session::array::PrefixArrays,
         replace: bool,
     ) -> io::Result<Rc<Self>> {
+        let generation = session.env_generation();
         let cacheable = !replace && assignments.is_empty() && arrays.names().next().is_none();
-        let mut live = session.environment_changes(assignments);
         if cacheable && let Some(cached) = &*session.external_env.borrow() {
-            let mut entries = cached.changes();
+            if !cached.has_dynamic && cached.generation == Some(generation) {
+                return Ok(cached.clone());
+            }
+            let mut live = session.environment_changes(assignments);
+            let mut entries = cached.own_changes();
             if live.by_ref().all(|(key, value)| {
                 entries
                     .next()
@@ -86,9 +191,51 @@ impl Environment {
             {
                 return Ok(cached.clone());
             }
-            live = session.environment_changes(assignments);
         }
-        let mut changes: Vec<_> = live.collect();
+        if !cacheable && !replace {
+            let base = {
+                let cached = session.external_env.borrow();
+                cached
+                    .as_ref()
+                    .filter(|env| !env.has_dynamic && env.generation == Some(generation))
+                    .cloned()
+            };
+            if let Some(base) = base {
+                if let Some(cached) = &*session.external_command_env.borrow()
+                    && cached.parent.as_ref().is_some_and(|p| Rc::ptr_eq(p, &base))
+                    && cached.generation == Some(generation)
+                {
+                    let mut overrides: Vec<(&str, Option<&str>)> =
+                        Vec::with_capacity(assignments.len() + 2);
+                    for (k, v) in assignments {
+                        overrides.push((k.as_str(), Some(v.as_str())));
+                    }
+                    for name in arrays.names() {
+                        overrides.push((name, None));
+                    }
+                    overrides.reverse();
+                    overrides.sort_by_key(|&(name, _)| name);
+                    overrides.dedup_by_key(|(name, _)| *name);
+                    if cached.entries.len() == overrides.len()
+                        && cached
+                            .own_changes()
+                            .zip(&overrides)
+                            .all(|((key, value), &(k, v))| key == k && value == v)
+                    {
+                        return Ok(cached.clone());
+                    }
+                }
+                let env = Self::overlay(&base, assignments, arrays, generation)?;
+                let retained = env.entries.capacity() * size_of::<EntrySpan>()
+                    + env.buffer.capacity()
+                    + env.launch.borrow().pointers.capacity() * size_of::<*const libc::c_char>();
+                if retained <= crate::session::CHILD_ENVIRONMENT_CACHE_BYTES {
+                    *session.external_command_env.borrow_mut() = Some(env.clone());
+                }
+                return Ok(env);
+            }
+        }
+        let mut changes: Vec<_> = session.environment_changes(assignments).collect();
         let target;
         if replace {
             // Bash adjusts its own binding even when the command prefixes SHLVL.
@@ -131,26 +278,34 @@ impl Environment {
             changes.sort_by_key(|&(name, _)| name);
             changes.dedup_by_key(|(name, _)| *name);
             if let Some(cached) = &*session.external_command_env.borrow()
-                && cached.changes.len() == changes.len()
+                && cached.parent.is_none()
+                && cached.entries.len() == changes.len()
                 && cached
-                    .changes()
+                    .own_changes()
                     .zip(&changes)
                     .all(|((key, value), (k, v))| key == *k && value == v.as_deref())
             {
                 return Ok(cached.clone());
             }
         }
-        let entries: Vec<_> = changes
+        let total_bytes: usize = changes
             .iter()
-            .map(|(k, v)| EnvironmentEntry::new(k, v.as_deref()))
-            .collect();
-        let mut effective: Vec<_> = entries.iter().collect();
+            .map(|(k, v)| k.len() + v.as_deref().map_or(0, |s| s.len() + 2))
+            .sum();
+        let mut buffer = String::with_capacity(total_bytes);
+        let mut entries = Vec::with_capacity(changes.len());
+        let mut has_dynamic = false;
+        for (k, v) in &changes {
+            has_dynamic |= is_dynamic_env_name(k);
+            entries.push(EntrySpan::push(&mut buffer, k, v.as_deref()));
+        }
+        let mut effective: Vec<_> = entries.iter().copied().collect();
         if cacheable {
             // Compare raw scope order on the next hit. Only the last value
             // for each name is visible to this child.
             effective.reverse();
-            effective.sort_by_key(|e| e.name());
-            effective.dedup_by_key(|e| e.name());
+            effective.sort_by_key(|e| e.name(&buffer));
+            effective.dedup_by_key(|e| e.name(&buffer));
         }
         // SAFETY: ordinary assignments live in Session. Script reentry replaces
         // process variables only after it has abandoned this environment and
@@ -163,9 +318,11 @@ impl Environment {
                 let entry = *inherited;
                 let bytes = CStr::from_ptr(entry).to_bytes();
                 let key = bytes.split(|&b| b == b'=').next().unwrap_or_default();
-                if !std::str::from_utf8(key)
-                    .is_ok_and(|name| effective.binary_search_by_key(&name, |e| e.name()).is_ok())
-                {
+                if !std::str::from_utf8(key).is_ok_and(|name| {
+                    effective
+                        .binary_search_by_key(&name, |e| e.name(&buffer))
+                        .is_ok()
+                }) {
                     if key == b"_" {
                         underscore = entry.cast_const();
                     } else {
@@ -175,11 +332,11 @@ impl Environment {
                 inherited = inherited.add(1);
             }
         }
-        for entry in effective {
-            if entry.value().is_some() {
-                let string = CStr::from_bytes_with_nul(entry.text.as_bytes())
+        for span in effective {
+            if span.value(&buffer).is_some() {
+                let string = CStr::from_bytes_with_nul(span.text(&buffer).as_bytes())
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-                if entry.name() == "_" {
+                if span.name(&buffer) == "_" {
                     underscore = string.as_ptr();
                 } else {
                     pointers.push(string.as_ptr());
@@ -193,7 +350,11 @@ impl Environment {
                 pointers,
                 underscore_entry: Vec::new(),
             }),
-            changes: entries,
+            buffer,
+            entries,
+            generation: cacheable.then_some(generation),
+            has_dynamic,
+            parent: None,
         });
         let cache = if cacheable {
             &session.external_env
@@ -202,13 +363,9 @@ impl Environment {
         };
         // Bound the snapshot as a whole. Several ordinary exported strings or
         // command prefixes can together exceed a single oversized value.
-        let retained = env.changes.capacity() * size_of::<EnvironmentEntry>()
-            + env.launch.borrow().pointers.capacity() * size_of::<*const libc::c_char>()
-            + env
-                .changes
-                .iter()
-                .map(|entry| entry.text.capacity())
-                .sum::<usize>();
+        let retained = env.entries.capacity() * size_of::<EntrySpan>()
+            + env.buffer.capacity()
+            + env.launch.borrow().pointers.capacity() * size_of::<*const libc::c_char>();
         if retained <= crate::session::CHILD_ENVIRONMENT_CACHE_BYTES {
             *cache.borrow_mut() = Some(env.clone());
         }
@@ -294,7 +451,11 @@ impl External {
             environment,
             env: if environment == ChildEnvironment::Empty {
                 Rc::new(Environment {
-                    changes: Vec::new(),
+                    buffer: String::new(),
+                    entries: Vec::new(),
+                    generation: None,
+                    has_dynamic: false,
+                    parent: None,
                     original_underscore: std::ptr::null(),
                     launch: std::cell::RefCell::new(LaunchPointers {
                         pointers: vec![std::ptr::null(); 2],

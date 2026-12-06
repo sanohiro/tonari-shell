@@ -159,6 +159,10 @@ pub(super) fn dollar(
     dollar_word(chars, word, quoted, false, quoted)
 }
 
+pub(super) fn dollar_heredoc(chars: &mut Chars<'_>, word: &mut WordBuilder) -> Result<(), Error> {
+    dollar_word(chars, word, true, false, false)
+}
+
 fn dollar_word(
     chars: &mut Chars<'_>,
     word: &mut WordBuilder,
@@ -356,7 +360,13 @@ fn braced_parameter<'a>(
     } else {
         len
     };
-    let len = if content[len..].starts_with('[') {
+    let ident_base = content
+        .as_bytes()
+        .first()
+        .copied()
+        .is_some_and(crate::word::is_name_start)
+        || prefixed;
+    let len = if ident_base && content[len..].starts_with('[') {
         len + super::modifier::index_end(&content[len..])?
     } else {
         len
@@ -726,6 +736,7 @@ fn parameter_word(
                 return Ok((word.finish(), c));
             }
             '$' if outer_quoted
+                && quoted_name
                 && super::READ_OPTIONS.get().extquote
                 && !super::READ_OPTIONS.get().posix
                 && chars.as_str().starts_with('\'') =>
@@ -1014,6 +1025,10 @@ pub(super) fn arithmetic_clauses(source: &str) -> Result<[&str; 3], Error> {
             }
             '"' | '\'' => quoted(&mut chars, c, &mut WordBuilder::default())?,
             '`' => backquote(&mut chars, &mut WordBuilder::default(), true)?,
+            '$' if chars.as_str().starts_with('\'') => {
+                chars.next();
+                ansi::quoted(&mut chars)?;
+            }
             '$' if chars.as_str().starts_with(['(', '{']) => {
                 dollar(&mut chars, &mut WordBuilder::default(), true)?
             }
@@ -1234,6 +1249,10 @@ fn arithmetic_source(chars: &mut Chars<'_>) -> Result<String, Error> {
             '\'' | '"' => quoted(chars, c, &mut WordBuilder::default())?,
             '\\' => {
                 chars.next();
+            }
+            '$' if chars.as_str().starts_with('\'') => {
+                chars.next();
+                ansi::quoted(chars)?;
             }
             '$' if chars.as_str().starts_with(['(', '{']) => {
                 dollar(chars, &mut WordBuilder::default(), false)?
@@ -1941,23 +1960,47 @@ fn closes_case_pattern(tokens: &[Token], unparenthesized: bool) -> bool {
         if pattern.keyword() == Some("esac") {
             return false;
         }
-        let mut header = before
-            .iter()
-            .rev()
-            .skip_while(|t| matches!(t, Token::Newline));
-        match header.next() {
-            Some(Token::EndArm(_)) => return true,
-            Some(token) if unparenthesized && token.keyword() == Some("in") => {}
+        let mut end = before.len();
+        while end > 0 && matches!(before[end - 1], Token::Newline) {
+            end -= 1;
+        }
+        let Some((last, before_in)) = before[..end].split_last() else {
+            return false;
+        };
+        match last {
+            Token::EndArm(_) => return true,
+            token if unparenthesized && token.keyword() == Some("in") => {}
             _ => return false,
         }
-        let subject = header.find(|t| !matches!(t, Token::Newline));
-        return matches!(
+        let mut idx = before_in.len();
+        while idx > 0 && matches!(before_in[idx - 1], Token::Newline) {
+            idx -= 1;
+        }
+        let Some((subject, before_subject)) = before_in[..idx].split_last() else {
+            return false;
+        };
+        if !matches!(
             subject,
-            Some(Token::Word(_) | Token::Reserved(_) | Token::TimeUtility)
-        ) && header.next().and_then(Token::keyword) == Some("case")
-            && matches!(header.next(), None | Some(Token::End | Token::Newline));
+            Token::Word(_) | Token::Reserved(_) | Token::TimeUtility
+        ) {
+            return false;
+        }
+        let Some((case_tok, prefix)) = before_subject.split_last() else {
+            return false;
+        };
+        return case_tok.keyword() == Some("case") && command_position(prefix);
     }
     false
+}
+
+fn test_binary_position(tokens: &[Token]) -> bool {
+    !matches!(
+        tokens.last(),
+        None | Some(Token::And | Token::Or | Token::LeftParen | Token::Newline)
+    ) && !matches!(
+        tokens.last().and_then(Token::keyword),
+        Some("[[" | "!")
+    )
 }
 
 fn probe_list(tokens: &[Token], spans: &[(usize, usize)], source: &str) -> Result<(), Error> {
@@ -2209,8 +2252,8 @@ fn scan(
             };
             if let Some(op) = op {
                 match op {
-                    "==" | "!=" => pattern_next = Some(true),
-                    "=~" => pattern_next = Some(false),
+                    "==" | "!=" if test_binary_position(&tokens) => pattern_next = Some(true),
+                    "=~" if test_binary_position(&tokens) => pattern_next = Some(false),
                     "]]" => in_test = false,
                     _ => {}
                 }
@@ -2254,7 +2297,8 @@ fn scan(
                         if name.keyword().is_some_and(is_identifier) && command_position(prefix)));
                 brace_groups.push(certain);
             }
-            saw_case |= substitution && matches!(token, Token::Reserved("case"));
+            saw_case |=
+                (substitution || brace_substitution) && matches!(token, Token::Reserved("case"));
             tokens.push(token);
             continue;
         };
@@ -2285,8 +2329,12 @@ fn scan(
             match word.as_literal() {
                 Some("[[") if command_position(&tokens) => in_test = true,
                 Some("]]") => in_test = false,
-                Some("=~") if in_test => pattern_next = Some(false),
-                Some("=" | "==" | "!=") if in_test => pattern_next = Some(true),
+                Some("=~") if in_test && test_binary_position(&tokens) => {
+                    pattern_next = Some(false)
+                }
+                Some("=" | "==" | "!=") if in_test && test_binary_position(&tokens) => {
+                    pattern_next = Some(true)
+                }
                 _ => {}
             }
         }

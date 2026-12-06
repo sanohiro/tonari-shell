@@ -41,9 +41,13 @@ struct Finished {
 
 impl FinishedStatuses {
     fn insert(&mut self, pid: libc::pid_t, code: u8, delivered: bool) {
-        if self.codes.len() == crate::jobs::MAX_FINISHED_STATUSES
-            && let Some(oldest) = self.order.pop_front()
-        {
+        if self.codes.contains_key(&pid) {
+            self.order.retain(|&p| p != pid);
+        }
+        while self.codes.len() >= crate::jobs::MAX_FINISHED_STATUSES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
             self.codes.remove(&oldest);
         }
         self.order.push_back(pid);
@@ -90,6 +94,7 @@ impl Substitutions {
     }
     pub(crate) fn finish(&mut self, start: usize, traps: &mut crate::traps::Traps) {
         self.active.truncate(start);
+        crate::session::trim_vec(&mut self.active);
         self.reap(traps);
     }
     pub(crate) fn has_pending(&self) -> bool {
@@ -119,6 +124,7 @@ impl Substitutions {
                 true
             }
         });
+        crate::session::trim_vec(&mut self.pending);
     }
 
     pub(crate) fn pending_pids(&self) -> &[libc::pid_t] {
@@ -355,5 +361,19 @@ mod tests {
         assert_eq!(history.next_event(5), None);
         assert_eq!(history.take(5), Some(7));
         assert_eq!(history.take(5), None);
+    }
+
+    #[test]
+    fn duplicate_pid_reinsertion_keeps_bound() {
+        let mut history = FinishedStatuses::default();
+        for i in 0..crate::jobs::MAX_FINISHED_STATUSES as i32 {
+            history.insert(1000 + i, 1, false);
+        }
+        history.insert(1000, 9, false);
+        for i in 0..10 {
+            history.insert(5000 + i, 3, false);
+        }
+        assert!(history.codes.len() <= crate::jobs::MAX_FINISHED_STATUSES);
+        assert_eq!(history.order.len(), history.codes.len());
     }
 }

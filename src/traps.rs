@@ -1556,7 +1556,12 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
             session.traps.running = previous_running;
             if sig == libc::SIGCHLD {
                 CHILD_TRAP.store(u8::from(session.traps.catches(sig)), Relaxed);
-                ACTION_CHILDREN.with_borrow_mut(|children| children.clear());
+                ACTION_CHILDREN.with_borrow_mut(|children| {
+                    children.clear();
+                    if children.capacity() >= 512 {
+                        children.shrink_to_fit();
+                    }
+                });
             }
             if !matches!(flow, Flow::Continue(_)) {
                 return flow;

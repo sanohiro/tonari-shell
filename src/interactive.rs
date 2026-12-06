@@ -120,9 +120,7 @@ pub(super) fn interactive(session: &mut Session, status: u8, editing: bool) -> i
     let editing = editing
         && terminal_input
         && io::stderr().is_terminal()
-        && session
-            .scalar_setting("TERM")
-            .is_some_and(|term| term != "dumb");
+        && session.scalar_setting("TERM").as_deref() != Some("dumb");
     interactive_loop(session, status, editing, terminal_input)
 }
 
@@ -165,8 +163,8 @@ pub(super) fn interactive_loop(
         } else {
             session.jobs.remove_completed(true);
         }
-        let queued = paste_offset < paste.len();
-        if !queued && source.is_empty() {
+        let queued = editable_history.is_empty() && paste_offset < paste.len();
+        if paste_offset >= paste.len() && source.is_empty() {
             crate::session::copy_text(&mut paste, "");
             paste_offset = 0;
             paste_recorded = false;
@@ -223,16 +221,17 @@ pub(super) fn interactive_loop(
                     status = flow.child_status();
                     continue;
                 }
-                Ok(editor::Input::Line(line)) => {
+                Ok(editor::Input::Line(mut line)) => {
                     if let Some(i) = memchr::memchr(b'\n', line.as_bytes())
                         && i + 1 < line.len()
                     {
                         source.extend_from_slice(&line.as_bytes()[..=i]);
+                        if paste_offset < paste.len() {
+                            line.push_str(&paste[paste_offset..]);
+                        }
                         paste = line;
                         paste_offset = i + 1;
                     } else {
-                        paste.clear();
-                        paste_offset = 0;
                         source.extend_from_slice(line.as_bytes());
                     }
                     Ok(Some(true))

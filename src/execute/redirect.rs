@@ -657,10 +657,11 @@ pub(crate) fn capture_stdout(
     Ok((flow, output))
 }
 
-pub(super) fn fd_replaced(session: &mut Session, fd: RawFd) {
+pub(crate) fn fd_replaced(session: &mut Session, fd: RawFd) {
     session.stdin_replaced |= fd == 0;
     session.substitutions.replaced(fd);
     coprocess::replaced(session, fd);
+    session.trace_fd_replaced(fd);
 }
 
 pub(super) enum SavedFd {

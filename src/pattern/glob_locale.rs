@@ -158,13 +158,24 @@ pub(super) fn resolve_names(ctype: &str, collate: &str) -> Option<std::rc::Rc<Ca
 
 // A script may change LC_COLLATE or the shopt between two matches against
 // the same compiled case pattern. Keep the comparison mode out of its AST.
+struct RangeCache {
+    collate: Box<str>,
+    locale: Option<Cached>,
+}
+
 thread_local! {
     static ASCII_RANGES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    static RANGE_CACHE: RefCell<Option<Cached>> = const { RefCell::new(None) };
+    static RANGE_CACHE: RefCell<Option<RangeCache>> = const { RefCell::new(None) };
     static RANGE_HANDLE: std::cell::Cell<libc::locale_t> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    static LAST_RANGE_SYNC: std::cell::Cell<(u64, bool)> = const { std::cell::Cell::new((u64::MAX, true)) };
 }
 
 pub(crate) fn sync_ranges(session: &crate::Session) {
+    let key = (session.collate_generation(), session.shopt.globasciiranges);
+    if LAST_RANGE_SYNC.get() == key {
+        return;
+    }
+    LAST_RANGE_SYNC.set(key);
     ASCII_RANGES.set(session.shopt.globasciiranges);
     if session.shopt.globasciiranges {
         RANGE_HANDLE.set(std::ptr::null_mut());
@@ -177,17 +188,26 @@ pub(crate) fn sync_ranges(session: &crate::Session) {
         return;
     }
     RANGE_CACHE.with_borrow_mut(|cached| {
-        if cached.as_ref().is_none_or(|x| x.collate != name) {
+        if cached.as_ref().is_none_or(|x| x.collate.as_ref() != name) {
             RANGE_HANDLE.set(std::ptr::null_mut());
-            *cached = Cached::new(name, name);
+            *cached = Some(RangeCache {
+                collate: name.into(),
+                locale: Cached::new(name, name),
+            });
         }
-        RANGE_HANDLE.set(cached.as_ref().map_or(std::ptr::null_mut(), |x| x.handle));
+        RANGE_HANDLE.set(
+            cached
+                .as_ref()
+                .and_then(|x| x.locale.as_ref())
+                .map_or(std::ptr::null_mut(), |x| x.handle),
+        );
     });
 }
 
 pub(super) fn reset_ranges() {
     ASCII_RANGES.set(true);
     RANGE_HANDLE.set(std::ptr::null_mut());
+    LAST_RANGE_SYNC.set((u64::MAX, true));
 }
 
 pub(super) fn collated_ranges() -> bool {

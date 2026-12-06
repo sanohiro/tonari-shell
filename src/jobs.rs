@@ -18,6 +18,7 @@ struct Terminal {
     shell_group: pid_t,
     original_group: pid_t,
     owner: pid_t,
+    interactive: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -525,7 +526,8 @@ pub struct Jobs {
     detached: Vec<pid_t>,
     inherited: Vec<Job>,
     // Bash keeps completed background statuses available to wait by PID.
-    finished: std::collections::VecDeque<(pid_t, u8)>,
+    // The third field marks whether wait -n has already delivered the event.
+    finished: std::collections::VecDeque<(pid_t, u8, bool)>,
 }
 
 #[cfg(test)]
@@ -567,7 +569,7 @@ fn script_job_compaction_preserves_live_jobs_and_recent_wait_statuses() {
     assert_eq!(jobs.table[1].last_pid(), Some(2));
     assert_eq!(jobs.table[2].last_pid(), Some(3));
     assert_eq!(jobs.table.last().unwrap().last_pid(), Some(count));
-    assert_eq!(jobs.finished.front(), Some(&(4, 7)));
+    assert_eq!(jobs.finished.front(), Some(&(4, 7, false)));
 }
 
 impl Jobs {
@@ -669,6 +671,7 @@ impl Jobs {
             owner,
             shell_group,
             original_group: old,
+            interactive,
         });
         true
     }
@@ -808,7 +811,7 @@ impl Jobs {
         let last = job.last_pid();
         if launch.background {
             let id = self.store(job);
-            if !self.quiet && self.terminal().is_some() {
+            if !self.quiet && self.terminal().is_some_and(|t| t.interactive) {
                 stderr_line!("[{id}] {}", last.unwrap_or(0));
             }
             Ok((0, last))
@@ -922,17 +925,21 @@ impl Jobs {
             .extract_if(.., |job| (quiet_prompt || job.listed) && job.complete())
         {
             if !job.foreground_notice {
-                Self::save_status(&mut self.finished, &job);
+                Self::save_status(&mut self.finished, &job, false);
             }
         }
         crate::session::trim_vec(&mut self.table);
     }
 
-    fn remember(&mut self, job: &Job) {
-        Self::save_status(&mut self.finished, job);
+    fn remember(&mut self, job: &Job, wait_n_consumed: bool) {
+        Self::save_status(&mut self.finished, job, wait_n_consumed);
     }
 
-    fn save_status(finished: &mut std::collections::VecDeque<(pid_t, u8)>, job: &Job) {
+    fn save_status(
+        finished: &mut std::collections::VecDeque<(pid_t, u8, bool)>,
+        job: &Job,
+        wait_n_consumed: bool,
+    ) {
         let last = job.last_pid();
         for process in &job.children {
             if process.pid <= 0 || process.wait_consumed {
@@ -948,7 +955,7 @@ impl Jobs {
             if finished.len() == MAX_FINISHED_STATUSES {
                 finished.pop_front();
             }
-            finished.push_back((process.pid, status));
+            finished.push_back((process.pid, status, wait_n_consumed));
         }
     }
 
@@ -1077,7 +1084,7 @@ impl Jobs {
         let job = self.table.remove(index);
         // A targeted disown retains the last known pipeline status for wait PID.
         if keep_status {
-            self.remember(&job);
+            self.remember(&job, false);
         }
         self.detached.extend(
             job.children
@@ -1129,7 +1136,7 @@ impl Jobs {
         self.remove_reported();
     }
 
-    pub(crate) fn poll_changes(&mut self, traps: &mut crate::traps::Traps) -> bool {
+    pub(crate) fn poll_changes_reap(&mut self, traps: &mut crate::traps::Traps, reap_any: bool) -> bool {
         if self.table.is_empty() && self.detached.is_empty() {
             return false;
         }
@@ -1138,12 +1145,25 @@ impl Jobs {
             return false;
         }
         self.last_poll = generation;
-        self.poll();
+        if reap_any {
+            self.poll_reap_any();
+        } else {
+            self.poll();
+        }
         true
     }
 
-    pub(crate) fn reap_jobs(&mut self, traps: &mut crate::traps::Traps, last: Option<pid_t>) {
-        if self.poll_changes(traps) && self.table.len() >= 2 * MAX_FINISHED_STATUSES {
+    pub(crate) fn poll_changes(&mut self, traps: &mut crate::traps::Traps) -> bool {
+        self.poll_changes_reap(traps, false)
+    }
+
+    pub(crate) fn reap_jobs_mode(
+        &mut self,
+        traps: &mut crate::traps::Traps,
+        last: Option<pid_t>,
+        reap_any: bool,
+    ) {
+        if self.poll_changes_reap(traps, reap_any) && self.table.len() >= 2 * MAX_FINISHED_STATUSES {
             self.trim_completed(last);
         }
     }
@@ -1165,12 +1185,85 @@ impl Jobs {
             true
         }) {
             if !job.foreground_notice {
-                Self::save_status(&mut self.finished, &job);
+                Self::save_status(&mut self.finished, &job, false);
             }
         }
     }
     pub fn poll(&mut self) {
         self.poll_with_watch(crate::traps::ChildWatch::Background);
+    }
+
+    // When no unrelated child processes (such as pending process substitutions)
+    // exist, drain exited children with waitpid(-1, WNOHANG) in O(exited)
+    // syscalls instead of probing every live job individually.
+    pub(crate) fn poll_reap_any(&mut self) {
+        if self.first_unreaped.is_none() && self.detached.is_empty() {
+            return;
+        }
+        let start = self
+            .first_unreaped
+            .map_or(self.table.len(), |first| {
+                self.table.partition_point(|job| job.id < first)
+            });
+        if self.table.len().saturating_sub(start) + self.detached.len() <= 2 {
+            self.poll();
+            return;
+        }
+        let mut generation = None;
+        let watch = crate::traps::ChildWatch::Background;
+        loop {
+            let mut status = 0;
+            let got = watch.waitpid(
+                -1,
+                &mut status,
+                libc::WNOHANG | libc::WUNTRACED | libc::WCONTINUED,
+            );
+            if got > 0 {
+                if let Some(pos) = self.detached.iter().position(|&pid| pid == got) {
+                    if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+                        self.detached.swap_remove(pos);
+                    }
+                    continue;
+                }
+                let event = ChildEvent::decode(status);
+                for job in &mut self.table[start..] {
+                    if job.children.iter().any(|p| p.pid == got) {
+                        job.update(
+                            got,
+                            event,
+                            *generation.get_or_insert_with(next_job_event),
+                        );
+                        break;
+                    }
+                }
+            } else if got < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            } else {
+                if got < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+                    self.detached.clear();
+                    for job in &mut self.table[start..] {
+                        if !job.complete() {
+                            for i in 0..job.children.len() {
+                                if !matches!(job.children[i].state, State::Done(_)) {
+                                    let pid = job.children[i].pid;
+                                    job.update(
+                                        pid,
+                                        ChildEvent::Exited(127),
+                                        *generation.get_or_insert_with(next_job_event),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        crate::session::trim_vec(&mut self.detached);
+        self.first_unreaped = self.table[start..]
+            .iter()
+            .find(|job| !job.complete())
+            .map(|job| job.id);
     }
 
     pub(crate) fn poll_with_watch(&mut self, watch: crate::traps::ChildWatch) {

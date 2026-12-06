@@ -282,15 +282,17 @@ impl Session {
         {
             // Unsetting a caller's local exposes the binding it was shadowing.
             let scope = &mut self.locals[index];
-            if let Some(original) = scope.variables.remove(name).flatten() {
-                self.variables.insert(name.into(), original);
-            } else {
-                self.variables.remove(name);
-            }
+            let removed = scope.variables.remove(name);
             if name == "OPTIND"
                 && let Some(offset) = scope.opt_offset.take()
             {
                 self.opt_offset = offset;
+            }
+            self.bump_env_scope();
+            if let Some(original) = removed.flatten() {
+                self.variables.insert(name.into(), original);
+            } else {
+                self.variables.remove(name);
             }
             self.refresh_binding_setting(name);
             return;

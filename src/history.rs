@@ -910,7 +910,7 @@ impl Session {
             }
         }
         if session.scalar_setting("HISTIGNORE").is_some_and(|s| {
-            s.split(':').any(|p| {
+            split_histignore(&s).any(|p| {
                 !p.is_empty()
                     && (if p == "&" {
                         previous == Some(text)
@@ -923,6 +923,38 @@ impl Session {
         }
         Some(HistoryInsertion { erase_duplicates })
     }
+}
+
+fn split_histignore(s: &str) -> impl Iterator<Item = &str> {
+    let bytes = s.as_bytes();
+    let mut pos = 0usize;
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let start = pos;
+        let mut i = pos;
+        while i < bytes.len() {
+            match bytes[i] {
+                b':' => {
+                    pos = i + 1;
+                    return Some(&s[start..i]);
+                }
+                b'\\' if i + 1 < bytes.len() => i += 2,
+                b'[' => {
+                    if let Some(end) = crate::pattern::bracket_end(&s[i + 1..]) {
+                        i += 1 + end + 1;
+                    } else {
+                        i += 1;
+                    }
+                }
+                _ => i += 1,
+            }
+        }
+        done = true;
+        Some(&s[start..])
+    })
 }
 
 impl Entries {

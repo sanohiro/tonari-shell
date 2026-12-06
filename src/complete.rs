@@ -1381,10 +1381,12 @@ fn expanded_path(
                         // also eligible for expansion when full quoting is off.
                         if let Some(n) = rest.strip_prefix('$')
                             && crate::parser::is_identifier(n)
-                            && common
-                                .text
-                                .get(offset..)
-                                .is_some_and(|tail| tail.starts_with(rest))
+                            && std::iter::once(&common.text)
+                                .chain(&choices)
+                                .all(|name| {
+                                    name.get(offset..)
+                                        .is_some_and(|tail| tail.starts_with(rest))
+                                })
                         {
                             offset += rest.len();
                         }
@@ -1653,7 +1655,13 @@ impl ChoiceQuoting {
         let directory = unmarked || unique && !literal_slash && common.ends_with('/');
         // Keep the suffix in its original quote context when inserting at point.
         if let Some(q) = self.continued {
-            let (source, literal) = common.split_at(self.source_prefix);
+            let prefix = self.source_prefix.min(common.len());
+            let prefix = if common.is_char_boundary(prefix) {
+                prefix
+            } else {
+                0
+            };
+            let (source, literal) = common.split_at(prefix);
             let mut replacement = String::new();
             if self.quote_first {
                 replacement.push(q);
