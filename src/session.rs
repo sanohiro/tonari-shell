@@ -1442,7 +1442,7 @@ impl Session {
                 self.declared_variable(&target, false)
                     .is_some_and(|v| v.declared)
             },
-            |v| v.declared,
+            |v| v.declared && !v.nameref,
         )
     }
 
