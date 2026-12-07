@@ -1,5 +1,15 @@
 # Engineering notes / 開発知見
 
+## 2026-12-08 · Home directory completion on Pengwin / Pengwin のホームディレクトリ補完
+
+In a fresh 80×42 login PTY on Linux amd64, `/usr/libexec/tonari/bash` 0.2.4 and main `2c78748` both showed eight of 19 home directories after `cd ~/<Tab>`. A second Tab, typing `Documents`, and pressing Enter twice changed to `~/Documents`. With Pengwin’s `"\e[B": history-search-forward` inputrc binding, pressing ↓ on the first page instead dismissed it despite the on-screen selection hint. The shell reported `5.2.0(1)-tonari` with `printf '%s\n' "${BASH_VERSION-}"`. The reported absence of the **first** page has not been reproduced.
+
+Linux amd64 の Pengwin でログイン端末を開き、`cd ~/` に続けて Tab を押すと、インストール版と上記コミットの両方で候補19件の先頭8件が表示された。Tab をもう一度押し、`Documents` を入力して Enter を2回押すと移動できた。一方、Pengwin の inputrc では最初の一覧で案内どおりに ↓ を押すと、選択に入らず一覧が消えた。報告にあった「最初の Tab で候補が見えない」症状の原因は未確認。
+
+The editor used an explicit history binding to rule out a ↓ selection, even when inputrc repeated the default action. The corrected check recognizes ↓ in both cursor-key modes and checks its assigned action. Verify selection, the resulting working directory and a custom Down action with `python3 tests/shell.py target/debug/tonari -k cd_home_tab_with_explicit`. [Native PTY timings](benchmarks.md#home-tab-pengwin)
+
+inputrc で ↓ に既定と同じ履歴操作を指定した場合も、エディタが候補選択から除外していた。修正後は端末が送る2種類の ↓ と割り当て先の操作を確認する。上記の端末試験で、候補選択、Enter 後の移動先、↓ に別の操作を割り当てた場合を検証できる。[実機の端末計測](benchmarks.md#home-tab-pengwin)
+
 ## 2026-12-07 · Validated amd64 findings / amd64 で検証した夜間の所見
 
 A successful `cd .` can invalidate an automatically hashed relative executable even when the directory itself stays the same. Mode bits, broken links, ACLs and noexec mounts affect which entries survive. Linux can share the lookup of a common parent directory for the file-type checks. After closing its temporary descriptor, Tonari checks effective execute permission through each original spelling and immediately removes stale entries. `BASH_CMDS`, `hash -t`, and invoking the command all observe the result. GNU Bash 5.2.37 can keep the obsolete spelling and fail to run an executable in the next PATH directory. Verify with `ShellTests.test_cd_rechecks_mixed_relative_hashes_in_shared_directory` and `ShellTests.test_cd_drops_stale_relative_hash_before_a_later_file_appears`. [Measurements and reproductions](benchmarks.md#amd64-overnight-fixes)

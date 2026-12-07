@@ -1,5 +1,21 @@
 # Startup and execution / 起動と実行性能
 
+<a id="home-tab-pengwin"></a>
+
+## 2026-12-08 · Selecting a home directory / ホームのディレクトリを選択する
+
+Ryzen 9 5950X, Pengwin WSL2 6.18.58.1, CPU 4, generic x86-64 static PIE. Base `2c78748` was 2,804,984 B. The corrected build was 2,804,344 B. Both used their own release PGO profiles. Each sample started a fresh PTY in `~/elsewhere` with visible directories `~/Documents` and `~/elsewhere` and one regular file. Time starts at the key write. For Tonari, the Tab marker was the first-page footer and the ↓ marker was the selected `> ~/Documents/` row. Every timed selection ended in a check of `$PWD`. Values are median / p95 milliseconds for 31 interleaved samples after three warmups.
+
+| Release and Down binding | First Tab | ↓ to selection |
+|---|---:|---:|
+| Base, default | 0.197 / 0.305 | 0.100 / 0.207 |
+| Corrected, default | 0.145 / 0.241 | 0.093 / 0.215 |
+| Base, explicit `history-search-forward` | Page shown | Page dismissed |
+| Corrected, explicit `history-search-forward` | 0.203 / 0.334 | 0.096 / 0.149 |
+| GNU Bash 5.2.37, explicit binding | 0.179 / 0.245 | — |
+
+Bash used `complete -o filenames -d cd` and `show-all-if-ambiguous on`. Its marker was the visible `Documents/` candidate. Typing `Doc<Tab><Enter>` after the list reached the same directory. Reproduce the Tonari interaction with `python3 tests/shell.py /path/to/tonari -k cd_home_tab_with_explicit`. The fix restores selection with Pengwin’s key binding.
+
 <a id="amd64-overnight-fixes"></a>
 
 ## 2026-12-07 · Replaying the overnight findings / 夜間に検出した入力の追試

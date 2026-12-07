@@ -10058,6 +10058,35 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         send(b"\r\r", b"\x1b[?2004h")
         self.assertEqual((self.cwd / "result").read_bytes(), b"item-15|")
 
+    def test_cd_home_tab_with_explicit_prefix_history_arrows(self):
+        (self.cwd / "Documents").mkdir()
+        (self.cwd / "elsewhere").mkdir()
+        (self.cwd / "Paper.txt").touch()
+        inputrc = self.cwd / ".inputrc"
+        inputrc.write_text('set match-hidden-files off\n'
+                           '"\\e[B": history-search-forward\n"\\eOB": history-search-forward\n')
+        self.env.update(INPUTRC=str(inputrc), NO_COLOR="1")
+        fd = self.terminal_session(editing=True)
+        for arrow in [b"\x1b[B", b"\x1bOB"]:
+            os.write(fd, b'cd "$HOME/elsewhere"\r')
+            self.read_until(fd, b"\x1b[?2004h")
+            os.write(fd, b"cd ~/\t")
+            page = self.read_until(fd, b"Tab to filter")
+            self.assertIn(b"~/Documents/", page)
+            self.assertNotIn(b"Paper.txt", page)
+            os.write(fd, arrow)
+            self.read_until(fd, b"> ~/Documents/")
+            os.write(fd, b"\r\r")
+            os.write(fd, b'printf "<%s>\\n" "$PWD"\r')
+            self.read_until(fd, b"<" + os.fsencode(self.cwd / "Documents") + b">\r\n")
+        # A user can still give Down a different action, including on the first page.
+        os.write(fd, b"""bind '"\\e[B": beginning-of-line'\r""")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"cd ~/\t")
+        self.read_until(fd, b"Tab to filter")
+        os.write(fd, b"\x1b[Bprintf '<%s>' \r")
+        self.read_until(fd, b"<cd><" + os.fsencode(self.cwd) + b"/>")
+
     def test_history_token_search_reuses_arguments_and_restores_point(self):
         fd = self.terminal_session(editing=True)
         def enter(packet):
