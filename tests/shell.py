@@ -5683,6 +5683,7 @@ forced
             (self.cwd / "bin" / f"q{i}").symlink_to("/bin/echo")
         for i in range(16):
             (self.cwd / "other/bin" / f"q{i}").symlink_to("/bin/echo")
+        (self.cwd / "bin/zz").symlink_to("/bin/echo")
         (self.cwd / "bin/sub/z").symlink_to("/bin/echo")
         (self.cwd / "other/bin/sub/z").symlink_to("/bin/echo")
         (self.cwd / "other/bin/q16").touch(mode=0o600)
@@ -5690,17 +5691,18 @@ forced
         (self.cwd / "other/bin/q18").symlink_to("missing")
         source = r"""
 PATH=bin:bin//sub
-hash q{0..19} z || exit 1
+hash q{0..19} z zz || exit 1
 hash -p bin/q19 forced
 cd other || exit 2
 /bin/ln -s /bin/echo bin/q19
 for n in q0 q15 q16 q17 q18 q19 forced; do printf '<%s>' "${BASH_CMDS[$n]-}"; done
 z subdir
+printf 'after-subdir=%s\n' "${BASH_CMDS[zz]-unset}"
 hash -t q0 forced
 """
         result = self.command(TONARI, source)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (0, b"<bin/q0><bin/q15><><><><><bin/q19>subdir\nq0\t./bin/q0\nforced\t./bin/q19\n", b""))
+                         (0, b"<bin/q0><bin/q15><><><><><bin/q19>subdir\nafter-subdir=unset\nq0\t./bin/q0\nforced\t./bin/q19\n", b""))
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "uses Linux procfs")
     def test_cd_cannot_resolve_hashes_through_its_own_temporary_fd(self):
