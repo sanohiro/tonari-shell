@@ -246,6 +246,21 @@ pub(crate) fn open_null_device(flags: i32) -> Option<std::fs::File> {
     Some(file)
 }
 
+#[cfg(target_os = "linux")]
+fn anonymous_pipe(path: &str) -> bool {
+    if path_fd(path).is_none() {
+        return false;
+    }
+    let Ok(path) = CString::new(path) else {
+        return false;
+    };
+    let mut fs = std::mem::MaybeUninit::uninit();
+    // PIPEFS_MAGIC from linux/magic.h. Opening a pipefs inode never waits for a peer.
+    unsafe {
+        libc::statfs(path.as_ptr(), fs.as_mut_ptr()) == 0 && fs.assume_init().f_type == 0x5049_5045
+    }
+}
+
 pub(super) fn open_redirect(
     path: &str,
     flags: i32,
@@ -272,11 +287,17 @@ pub(super) fn open_redirect(
         let opened = if interrupted {
             None
         } else if fifo {
-            let wake = crate::traps::StreamChildWake::new(&mut session.traps);
-            let generation = wake.generation();
+            #[cfg(target_os = "linux")]
+            let may_block = !anonymous_pipe(path);
+            #[cfg(not(target_os = "linux"))]
+            let may_block = true;
+            let wake = may_block.then(|| crate::traps::StreamChildWake::new(&mut session.traps));
+            let blocking = wake
+                .as_ref()
+                .and_then(|wake| wake.generation().map(|generation| (wake, generation)));
             session.jobs.poll_changes(&mut session.traps);
             session.substitutions.reap(&mut session.traps);
-            if let Some(generation) = generation
+            if let Some((wake, generation)) = blocking
                 && session.has_pending_children()
             {
                 wake.blocking_open(generation, || {

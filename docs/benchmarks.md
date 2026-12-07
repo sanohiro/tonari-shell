@@ -1,5 +1,90 @@
 # Startup and execution / 起動と実行性能
 
+<a id="amd64-overnight-fixes"></a>
+
+## 2026-12-07 · Replaying the overnight findings / 夜間に検出した入力の追試
+
+Ryzen 9 5950X, WSL2 Linux 6.18.58.1, GNU Bash 5.2.37, generic x86-64 static PIE. The baseline rebuilt from checkout `88830a9102cd6a893fb0fdb33b59c4a2a621ab66` was byte-identical to the [overnight binary](#amd64-overnight-382) from runtime `62038ed`. The after column uses the independently reviewed runtime and tests from local snapshot `82c8976d944a0d42cf5236a3f6fad5e743cc7ef4` with its own freshly trained release profile. The working branch stayed at `88830a9`. Each cell gives median milliseconds in **before / after / Bash** order, with 31 interleaved measured samples per executable and CPU. Round 22 used 16 successful directory changes and a checked child. Round 170 checked both the number of lines and the first variable name. Generated cases ran in a private tmpfs. Repository cases used the normal disk-backed fixture. [Drivers, input, sample CSVs, p95s and build identities](native-2026-12-06-amd64/verified-findings.zip)
+
+| Input | CPU 4 | CPU 16 |
+|---|---:|---:|
+| Round 22, 4 relative hashes | 0.703 / 0.695 / 0.784 | 0.707 / 0.708 / 0.786 |
+| Round 22, 512 relative hashes | 17.750 / 17.364 / 0.807 | 17.666 / 17.516 / 0.826 |
+| `hash-cd-relative`, 256 symlinked executables | 16.932 / 15.555 / 1.038 | 16.960 / 15.562 / 1.049 |
+| `hash-cd-switch`, alternating between two directories | 16.857 / 15.493 / 1.049 | 17.010 / 15.626 / 1.077 |
+| `hash-cd-absolute` | 0.735 / 0.676 / 0.997 | 0.750 / 0.698 / 1.021 |
+| `hash-cd-explicit-many` | 0.793 / 0.747 / 1.624 | 0.800 / 0.744 / 1.652 |
+| Round 170, one matching variable | 0.515 / 0.348 / 0.442 | 0.514 / 0.347 / 0.435 |
+| Round 170, 256 matches | 0.601 / 0.412 / 2.031 | 0.605 / 0.401 / 2.064 |
+| `compgen` alone, one match | 0.074 / 0.060 / 0.074 | 0.073 / 0.064 / 0.073 |
+| `mapfile` from a one-line regular file | 0.109 / 0.098 / 0.081 | 0.111 / 0.099 / 0.084 |
+| `mapfile` from a one-line `printf` process substitution | 0.477 / 0.336 / 0.402 | 0.479 / 0.325 / 0.403 |
+
+A separate comparison using the baseline PGO profile for both builds also reduced both repository relative-hash cases by about 1.5 ms and the one-name process substitution by about 0.17 ms. The hash path shares the parent lookup for file metadata. It still checks each live file's effective execute permission after every successful `cd`. Bash's stale-hash behavior accounts for much of the remaining difference. In round 170 the largest saving followed the anonymous pipe. The syscall trace shows a helper thread before the change, zero helper threads afterwards and a real read-only open of the same descriptor path in both versions. [Raw timings and traces](native-2026-12-06-amd64/verified-findings.zip)
+
+相対 PATH の既存2ケースは約8%短縮した。実ファイル512個を使う第22巡では短縮幅は0.15〜0.39 msで、無効な登録を `cd` 時に取り除くための再検査が残る。第170巡は変数1件でも約0.17 ms短縮し、変数列挙を `printf` に替えた対照でもパイプ経路の改善を再現した。
+
+| Small overnight lead, 128 repetitions and checked output each time | CPU 4 | CPU 16 |
+|---|---:|---:|
+| Round 176, pathname expansion with two matching files | 2.016 / 2.052 / 2.973 | 1.972 / 2.045 / 3.001 |
+| Round 185, two scalar assignments with changes to IFS, 64 bytes | 0.383 / 0.384 / 1.807 | 0.377 / 0.365 / 1.711 |
+| Round 235, two associative key reads, four unrelated keys | 0.247 / 0.225 / 1.153 | 0.236 / 0.231 / 1.092 |
+
+In the single-operation replay, the fresh binary's small glob took 0.081 ms against Bash at 0.080 ms on both CPUs. Its 512-file control and all three throughput controls were faster than Bash. Scalar assignments in round 185 never triggered field splitting. The two keyed reads in round 235 never enumerated the array. These three inputs supplied no reason to change those subsystems. The complete executable grew from 2,776,088 to 2,778,584 B (+2,496), and ELF `.text` from 2,539,789 to 2,542,301 B (+2,512). The native build passed the static PIE and dependency checks. It remains above the 2,700,000 B maintenance guideline and below the 3,000,000 B release limit.
+
+第176・185・235巡は元の式と同一シェル128回の両方で検証した。小規模な glob の単発差は約1〜2 µsで、繰り返すと3件とも両CPUでTonariの方が速い。第185巡はスカラーへの代入、第235巡は指定した2キーの参照だった。配布バイナリは2,496 B増えた。性能上の採用理由は上表の相対 PATH とプロセス置換の短縮である。
+
+The final release passed all 150 Rust unit tests and all 30 focused hash, FIFO, process-substitution and mapfile tests. The Ubuntu 24.04 shell suite ran 761 tests, with 752 passing and nine skipping, using GNU Bash 5.2.21 and generated UTF-8 locales. The Pengwin suite had 20 distinct failing test names. Nineteen reproduced in the baseline and final named-executable comparison. The remaining PTY timing failure reproduced on both builds in repeated trials. See the [environment comparison and control](native-2026-12-06-amd64/verified-findings.zip).
+
+Rust 単体150件・対象のシェル試験30件が通った。Ubuntu 24.04 で全761件を実行し、752件成功、9件スキップだった。Pengwin で失敗した20試験名はすべて変更前にも再現した。端末の一件は繰り返すと再現し、後続コマンドを待つ対照は全回成功した。
+
+<a id="amd64-overnight-382"></a>
+
+## 2026-12-07 · Eight hours on native amd64 / amd64 実機での夜間計測
+
+From December 6 at 21:28 to December 7 at 05:28 JST, OpenCode queried `alignllm/qwen4-35b-a3b-openuncensored` across 12 topics on the Ryzen 9 5950X (Pengwin/WSL2, Linux 6.18.58.1). All 382 completed rounds used the [generic musl build from 62038ed](#amd64-qwen-hash) and GNU Bash 5.2.37. The working checkout was at `88830a9` with local changes at every recorded round boundary. The systemd eight-hour limit interrupted round 383 before it recorded any timing. The driver alternated shell order and ran 15 measured samples per shell and input on each of logical CPUs 4 and 16.
+
+Model-selected levels passed in 26 of 191 rounds, and model-written fixtures passed in 29 of 191. The remaining 327 rounds measured existing benchmarks. Among these, 152 parameterized rounds repeated an already proposed workload. Of the 12 fallback cases, only `hash-cd-relative` had a higher Tonari median than Bash when aggregated over the night on both CPUs. Its 26 round medians had medians of 16.796 / 0.957 ms (Tonari / Bash) on CPU 4 and 16.799 / 0.967 ms on CPU 16.
+
+| Checked input | CPU 4 Tonari / Bash (ms) | CPU 16 Tonari / Bash (ms) |
+|---|---:|---:|
+| 16 × `cd .` and one checked child, 4 relative hashes (round 22) | 0.946 / 1.039 | 0.952 / 1.058 |
+| Same input, 512 relative hashes | 24.499 / 1.060 | 24.679 / 1.065 |
+| `mapfile -t hits < <(compgen -A variable bench_var_)`, one matching name (round 170) | 0.640 / 0.576 | 0.644 / 0.579 |
+| Same input, 256 matching names | 0.779 / 2.873 | 0.780 / 2.869 |
+| One name, independent 31-sample replay | 0.506 / 0.444 | 0.512 / 0.443 |
+| 256 names, independent 31-sample replay | 0.609 / 2.047 | 0.600 / 2.031 |
+
+Round 22 checked the child's `ok` output. Round 170 checked the count and first variable name. It measured the complete operation, including process substitution. Extract the archive and run `python3 replay.py 170/proposal.json "$tonari" "$repo/tools" 4 31` on Linux with bubblewrap; stdout is the per-sample CSV. Substitute case 022 to replay the hash scaling. [Input, raw samples, runner and all 382 round summaries](native-2026-12-06-amd64/overnight-382.zip)
+
+12テーマを382巡した。Qwen の指定条件・生成入力で実測できたのが55巡、既存ベンチによる計測が327巡。383巡目は8時間の上限で終了した。相対パスのコマンド登録を4件から512件に増やすと、Tonari の中央値は両 CPU で約0.95 ms から約24.6 ms に増えた。変数列挙とプロセス置換を組み合わせた入力では、一致1件で Tonari が約0.06 ms 遅く、256件で速かった。翌朝の独立した追試でも大小関係は同じだった。
+
+<a id="amd64-qwen-hash"></a>
+
+## 2026-12-06 · Relative command hashes on Ryzen / Ryzen での相対コマンド探索
+
+OpenCode v2.4.5 with `alignllm/qwen4-35b-a3b-openuncensored` selected two published cases before seeing their results. On a Ryzen 9 5950X, Pengwin under WSL2 (kernel 6.18.58.1, ext4), the generic static musl build from `62038ed` (2,776,088 B, SHA-256 `5eaf3247…`) and GNU Bash 5.2.37 ran `hash-cd-absolute` and `hash-cd-relative`. Each populated 256 names before the timer, ran `cd .` 16 times, then executed `p255 ok`. On CPU 4, Tonari took 0.747 and 16.861 ms respectively, Bash 1.001 and 1.010 ms. On CPU 16 with case order reversed the medians were 0.952 and 16.778 ms for Tonari, 1.295 and 1.021 ms for Bash. Each case used five warmups and 21 interleaved samples per shell.
+
+The follow-up used the same directory and symbolic links for both path spellings (`d` and `"$PWD/d"`). Every sample performed the same 16 directory changes and one checked launch of `p0 ok`. Only the entries inserted before the ready signal and the spelling of `PATH` varied. The driver shuffled the six conditions within each block and alternated shell order. The timer starts after setup and includes script execution and shell exit. Every run returned status zero, printed `ok` followed by a newline and produced empty stderr. Values are medians in milliseconds.
+
+| Cached names | Tonari absolute / relative, CPU 4 | Bash absolute / relative, CPU 4 | Tonari absolute / relative, CPU 16 | Bash absolute / relative, CPU 16 |
+|---:|---:|---:|---:|---:|
+| 1 | 0.720 / 0.806 | 0.946 / 0.971 | 0.721 / 0.810 | 0.941 / 0.956 |
+| 16 | 0.718 / 1.659 | 0.941 / 0.953 | 0.722 / 1.632 | 0.948 / 0.962 |
+| 256 | 0.745 / 14.347 | 0.973 / 0.982 | 0.737 / 14.291 | 0.966 / 0.986 |
+
+Replay the stock cases with `taskset -c 4 python3 tools/bench_scripts.py "$tonari" --bash /usr/bin/bash --timing started --runs 21 --case hash-cd-absolute --case hash-cd-relative`. Extract the archive and run `python3 hash_scale.py "$tonari" --tools "$repo/tools" --cpu 4 --out cpu4.csv`, then repeat on CPU 16 with a new output path. [Scaling driver, model proposal and raw samples](native-2026-12-06-amd64/hash-cd-pilot.zip)
+
+M1 で確認済みの相対パス再検査の負荷を、amd64 の配布設定でも確認した。登録件数に伴う遅れは相対パスでのみ拡大した。Qwen が選んだ比較と、その説明を検証するために追加した件数別の追試を個別に記録した。[以前の M1 計測とキャッシュの互換条件](#qa24-relative)
+
+The overnight runner uses the generic binary from `62038eda41099e23c102cb69bbe1840aefc3c2e7`, SHA-256 `5eaf32479f1a672abfda155241d1bf6ad3ae77efc2c5b7450207e66fba93ca06`. Its copies of `tools/bench_scripts.py`, `tools/bench_io.py` and `tools/bench.py` match `88830a9102cd6a893fb0fdb33b59c4a2a621ab66`. At preparation on December 6, the working checkout was on `perf/amd64-deallocation` at that latter commit with uncommitted changes. Each new run records the checkout HEAD, branch and dirty flag at launch and at both ends of each round. To review a run on the Ryzen host, open `~/.local/state/tonari-amd64-lab.FtJyH5v3/latest/morning.md`. The dated sibling directories retain previous runs, including rejected proposals and the raw samples.
+
+夜間計測では上記 SHA-256 の Tonari を使い続ける。12月6日の準備時点では作業ブランチが `88830a9` を指し、未コミット変更があった。各巡の開始・終了時点の HEAD と作業ツリーの状態は各巡の `result.json` に残る。後日の追試では計測したバイナリのコミットとハッシュを照合し、Qwen の仮説・棄却理由・実測値を各回のディレクトリからたどれる。
+
+The amd64 launcher runs one experiment at a time for up to eight hours. After saving a round it immediately asks OpenCode for the next proposal. The number of completed rounds depends on inference and measurement time.
+
+amd64 の夜間計測は最長8時間、1巡ずつ直列で行う。各巡の結果を保存したら、すぐ OpenCode に次の実験案を依頼する。巡回数は推論と実測にかかる時間で決まる。
+
 <a id="amd64-size-024"></a>
 
 ## 2026-12-06 · Linux amd64 package size / Linux amd64 配布サイズ

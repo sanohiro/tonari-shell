@@ -231,6 +231,10 @@ On a second 16-column PTY with a seven-column prompt and the command `save 'a`, 
 
 ローカル実行ファイルを優先する既存仕様を、カレントディレクトリを指す相対リンクでも検証した。リンクが別の場所を指すようになった場合や `EXECIGNORE` が変更された場合は、実行時の条件を反映する。[Regression witnesses](../tests/shell.py)
 
+On 2026-12-07, the Linux amd64 batch check preserved immediate removal of stale automatic relative hashes. With `PATH=bin:$PWD/fallback; hash q; cd other`, where only the absolute fallback still contains `q`, Tonari removes the entry. `${BASH_CMDS[q]-unset}` expands to `unset` and the fallback runs. GNU Bash 5.2.37 retains `bin/q` and the invocation returns 127. An explicit `hash -p bin/q forced` keeps its spelling. An executable that reappears after the directory change must enter through the current PATH search. Both the surviving and alternating-directory relative-hash timings still exceed the Bash target. [Native measurements and witnesses](benchmarks.md#amd64-overnight-fixes)
+
+2026-12-07 に Linux amd64 で再検証した。相対 PATH の自動登録が移動先で無効なら `cd` 直後に消し、次の PATH 候補を実行する。GNU Bash 5.2.37 は古い登録を残す。明示した登録は保持する。相対登録が多数残るケースは高速化後も Bash 比の目標未達である。[実測・回帰入力](benchmarks.md#amd64-overnight-fixes)
+
 <a id="builtin-lookup-audit"></a>
 
 ## 2026-12-02 · Command lookup and inherited settings / コマンドの照会と初期値

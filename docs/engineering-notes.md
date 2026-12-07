@@ -1,5 +1,47 @@
 # Engineering notes / 開発知見
 
+## 2026-12-07 · Validated amd64 findings / amd64 で検証した夜間の所見
+
+A successful `cd .` can invalidate an automatically hashed relative executable even when the directory itself stays the same. Mode bits, broken links, ACLs and noexec mounts affect which entries survive. Linux can share the lookup of a common parent directory for the file-type checks. After closing its temporary descriptor, Tonari checks effective execute permission through each original spelling and immediately removes stale entries. `BASH_CMDS`, `hash -t`, and invoking the command all observe the result. GNU Bash 5.2.37 can keep the obsolete spelling and fail to run an executable in the next PATH directory. Verify with `ShellTests.test_cd_rechecks_mixed_relative_hashes_in_shared_directory` and `ShellTests.test_cd_drops_stale_relative_hash_before_a_later_file_appears`. [Measurements and reproductions](benchmarks.md#amd64-overnight-fixes)
+
+同じ場所への `cd .` でも、相対 PATH から自動登録したファイルは、削除・権限変更などで使えなくなる。Linux 版ではファイル種別の確認で親ディレクトリを共有し、一時 FD を閉じたあと元のパスで実効実行権限を確認する。無効な登録をその場で消すため、次の PATH にあるコマンドを実行できる。明示指定した `hash -p` の登録は維持する。[実測・回帰入力](benchmarks.md#amd64-overnight-fixes)
+
+During independent review, the initial prototype at `/tmp/tonari-hash-dec07.NdDhZtJW/candidate` (Tonari 0.2.4, `BASH_VERSION=5.2.0(1)-tonari`, snapshot `bf5e51b`) reproducibly kept a dangling `bin/q3 -> /proc/self/fd/3/leaf` after `cd`. The temporary lookup descriptor made the path appear executable. The expected fallback command succeeded on the baseline. The prototype instead exited 127. The corrected ordering also passed with a different PATH prefix, with a genuinely inherited directory descriptor and at the Linux symlink traversal limit. The executable regression is `ShellTests.test_cd_cannot_resolve_hashes_through_its_own_temporary_fd`. [Verified revision and tests](benchmarks.md#amd64-overnight-fixes)
+
+独立レビュー中、初回試作の `cd` が一時FD経由で切れたリンクを有効と判定した。基準版は次の PATH のコマンドで成功したが、試作は誤った登録を残し127で失敗した。原因は一時FDを開いた状態で到達性を判定したことだった。元の入力と別の接頭辞の両方で修正を確認した。[検証した版と試験](benchmarks.md#amd64-overnight-fixes)
+
+A one-name `mapfile -t hits < <(compgen -A variable bench_var_)` exposed the cost of a FIFO wake helper on Linux. Opening an anonymous pipe on pipefs through `/dev/fd/N` does not wait for a peer. Opening a named FIFO through the same spelling can block and must continue reaping children. Check the filesystem type, preserve the actual open and its flags, and retain child status polling on both paths. Verify with a delayed writer in `ShellTests.test_blocked_fifo_open_collects_other_children`, a producer status check and the one-line `printf` control. [Timings and syscall traces](benchmarks.md#amd64-overnight-fixes)
+
+変数1件で見えた差の主因は Linux のプロセス置換で起動する補助スレッドだった。匿名パイプは相手の接続を待たずに開ける。同じ `/dev/fd/N` 表記でも名前付き FIFO は待つことがある。実際のファイルシステムを確認し、通常の open と子の終了状態の回収を維持する。遅延させた書き手、`wait` の終了値、`printf` を生産側にした入力で検証できる。[実測・システムコール](benchmarks.md#amd64-overnight-fixes)
+
+The first collector spent 327 rounds on 12 fallback benchmarks. After their first measurements, 315 were repeat runs. Keep coverage across restarts using the Tonari and Bash binary digests and the benchmark source revision. Give each discovery case one completed measurement, exclude previously measured scripts even if the model changes the levels, and retire confirmed mechanisms from discovery. Use deliberate, labelled repetitions for verification. A real one-round OpenCode run rejected a Bash diagnostic, measured an unused fallback and recorded the live checkout SHA. Its seed disappeared from the next queue. The default interval is zero and discovery stops when the queue is empty. [Runner, replay and resume check](native-2026-12-06-amd64/verified-findings.zip)
+
+初版は固定ベンチ12種を327回実行し、315回が重複だった。今は両シェルのバイナリとベンチ側コミットが同じなら過去の結果を引き継ぐ。測定済みの入力、数値だけ替えた同じ式、確認済みの2所見を除外し、未測定の候補を1件ずつ進める。言い換えられた任意のシェルコードの意味まで自動判定できるわけではない。作業ツリーの SHA は各巡の開始・終了時に別途記録する。[再開の検証](native-2026-12-06-amd64/verified-findings.zip)
+
+The same validation on Pengwin also exposed a pre-existing PTY test race. In `ShellTests.test_export_completion_tab_submits_array_variable_name`, type `save QQQ_AR<Tab><Enter>` and check the output file. A prompt redraw sometimes arrived before the file existed. With the host inputrc, `/tmp/tonari-hash-dec07.NdDhZtJW/before` and `fresh` (Tonari 0.2.4) missed the file in 14/24 and 19/24 trials, respectively. GNU Bash 5.2.37 passed 24/24. Waiting for output from a subsequent command made all three pass 24/24. The final Ubuntu 24.04 full suite also passed. [Test environments and terminal control](native-2026-12-06-amd64/verified-findings.zip)
+
+Pengwin では同じ端末試験で `save QQQ_AR<Tab><Enter>` の直後に出力ファイルがまだ無いことがあった。ローカルの inputrc で基準版は24回中14回、変更後は19回再現した。次のコマンドの出力を待ってから確認すると両版・Bash とも24回すべて成功した。[再現入力と環境](native-2026-12-06-amd64/verified-findings.zip)
+
+## 2026-12-07 · Reviewing the amd64 overnight run / amd64 夜間計測の読み方
+
+Group repeated fallbacks by workload before ranking. The first ten rows of the original morning ranking all measured relative command hashes. The 512-name control reinforced the earlier finding about rechecking valid relative paths on `cd`. A smaller difference in `mapfile` with `compgen` and process substitution changed direction between one and 256 matching names on both CPUs, including an independent replay. Attribute that difference to the complete input until its component costs have been measured. [Native measurements and replay](benchmarks.md#amd64-overnight-382)
+
+朝の上位10行はすべて相対コマンドハッシュだった。既存ベンチへの切り替えで同じ入力を繰り返すので、入力単位でまとめてから順位を読む。登録512件の対照でも `cd` 時の再検査の負荷を確認した。別の変数列挙では一致が1件と256件で両シェルの速度関係が逆転した。プロセス置換と `mapfile` を含むため、各処理への帰属には個別の計測が要る。[実測と再現手順](benchmarks.md#amd64-overnight-382)
+
+Rounds 56 and 80 changed the positional parameters with `set --` during setup. The timed driver then sourced `"$1"`, which named an empty log in one case and a log containing the command `x` in the other. The preflight sourced a literal filename and missed the change. To verify, create `x.log` and run `set -- ./x.log; . "$1"` in the recorded Tonari build and Bash. Both returned 0 for the empty file and 127 with a diagnostic for a file containing `x` followed by a newline. Exclude those generated inputs when investigating shell compatibility.
+
+第56・80巡は準備処理の `set --` が位置引数を変更した。本計測の `. "$1"` がログを読み、空なら終了値0、中身が `x` なら診断と127を返した。固定ファイル名を使う事前検査では見つからず、両シェルで同じ結果を再現した。この2件は実験側の入力不備として扱う。
+
+## 2026-12-06 · Relative command hashes on native amd64 / amd64 実機での相対コマンド探索
+
+OpenCode/Qwen chose absolute and relative `PATH` entries as a comparison. It predicted a delay with relative paths, but attributed it to lookup of the final command. With 16 calls to `cd .` and one child launch, increasing the number of valid cached names from 1 to 256 added about 13.5 ms on a Ryzen 9 5950X under WSL2. The absolute-path control stayed within 0.03 ms on each CPU. In `src/execute/hash.rs`, `Table::directory_changed` checks each automatic relative entry after a directory change. Any proposal to skip these checks needs to preserve the handling of files removed or replaced between commands. [Native measurements, input and scaling control](benchmarks.md#amd64-qwen-hash)
+
+OpenCode の Qwen は絶対・相対 `PATH` の比較を選び、相対側が遅くなると予測した。理由に挙げたのは最後のコマンド探索だった。`cd .` を16回、子の実行を1回に固定して、有効な登録名だけを1件から256件に増やすと、Ryzen 9 5950X の WSL2 では相対側が約13.5 ms 遅くなった。絶対側の差は各 CPU で0.03 ms 以内だった。`Table::directory_changed` はディレクトリ移動のたび、自動登録された相対パスを1件ずつ検査する。検査を省く案では、コマンド間にファイルを削除・置換した場合の動作も照合する。[実機計測・入力・登録件数による対照](benchmarks.md#amd64-qwen-hash)
+
+In a separate generated array-slice trial, both shells printed the expected three fields at both input levels. The fixture had assigned `N=1` during setup, so both measured the same slice. Declare the runner's input read-only before sourcing the setup and inspect the expression that consumes it. Replay the setup failure with `N=2 bash -c 'readonly N; N=1'`. [Rejected proposal in the pilot archive](native-2026-12-06-amd64/hash-cd-pilot.zip)
+
+別の配列スライス案では、両シェルとも両条件で期待した3フィールドを出力した。しかし準備処理が `N=1` を代入したため、同じスライスを2回測っていた。準備処理の前に実験変数を読み取り専用にし、その変数を使う式も確認する。上記の Bash コマンドで上書きの拒否を再現できる。[棄却した入力](native-2026-12-06-amd64/hash-cd-pilot.zip)
+
 ## 2026-12-06 · Machine code in the amd64 package / amd64 配布物の機械語
 
 The published generic amd64 executable grew by 28,640 B between v0.2.3 and v0.2.4. Its `.text` grew by 29,195 B, while other file contents together shrank by 555 B. Use `stat -L` on the installed entry point and `size -A -d` on its target to verify. For a symbol-level comparison, build both tags with `TONARI_AMD64_BASELINE=generic` and a linker map. The default x86-64-v3 benchmark build uses a different CPU setting. [Package sections and native measurements](benchmarks.md#amd64-size-024)
