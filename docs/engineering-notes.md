@@ -22,6 +22,10 @@ The same validation on Pengwin also exposed a pre-existing PTY test race. In `Sh
 
 Pengwin では同じ端末試験で `save QQQ_AR<Tab><Enter>` の直後に出力ファイルがまだ無いことがあった。ローカルの inputrc で基準版は24回中14回、変更後は19回再現した。次のコマンドの出力を待ってから確認すると両版・Bash とも24回すべて成功した。[再現入力と環境](native-2026-12-06-amd64/verified-findings.zip)
 
+On the merged source, testing an all-relative table and an all-explicit table missed the cost of mixing them. Filtering a sorted table *before* taking a bounded sample can visit every key. Limit the probe before filtering and measure small groups at both ends of a large table. Keep the directory descriptor closed while validating reachability. The mixed regression test also crosses into another relative parent and back. [Scaling controls and final timings](benchmarks.md#amd64-mixed-hash-review)
+
+相対登録だけの表と明示登録だけの表では、両者を混ぜた場合の余分な走査を検出できなかった。抽出してから件数を制限すると、抽出対象が少ないほど多くのキーに触れる。抽出前に探索範囲を絞り、少数の該当キーが先頭・末尾にある両方を測る。[比較条件と最終実測](benchmarks.md#amd64-mixed-hash-review)
+
 ## 2026-12-07 · Reviewing the amd64 overnight run / amd64 夜間計測の読み方
 
 Group repeated fallbacks by workload before ranking. The first ten rows of the original morning ranking all measured relative command hashes. The 512-name control reinforced the earlier finding about rechecking valid relative paths on `cd`. A smaller difference in `mapfile` with `compgen` and process substitution changed direction between one and 256 matching names on both CPUs, including an independent replay. Attribute that difference to the complete input until its component costs have been measured. [Native measurements and replay](benchmarks.md#amd64-overnight-382)

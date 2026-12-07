@@ -38,6 +38,25 @@ The final release passed all 150 Rust unit tests and all 30 focused hash, FIFO, 
 
 Rust 単体150件・対象のシェル試験30件が通った。Ubuntu 24.04 で全761件を実行し、752件成功、9件スキップだった。Pengwin で失敗した20試験名はすべて変更前にも再現した。端末の一件は繰り返すと再現し、後続コマンドを待つ対照は全回成功した。
 
+<a id="amd64-mixed-hash-review"></a>
+
+### 2026-12-07 · Mixed command hashes on integrated main / 統合後の混在ハッシュ表
+
+Independent review on main `062807e` found extra full-table walks in the first integrated draft `dcd999b`. Hash 8,192 explicit names and 1, 8 or 16 ordinary executables from a relative PATH directory. Change directory to `.` 256 times, then verify the explicit binding and invoke a relative command. The key order places the relative names first or last. Each cell gives median milliseconds for **main / first draft / final** on the Ryzen 9 5950X, with 15 interleaved, checked samples per executable after two warm-ups.
+
+| Automatic relative names among 8,192 explicit names | CPU 4 | CPU 16 |
+|---|---:|---:|
+| 1, first | 7.46 / 14.15 / 7.44 | 9.83 / 19.95 / 9.86 |
+| 1, last | 7.33 / 13.90 / 7.44 | 9.91 / 19.86 / 9.95 |
+| 8, first | 13.65 / 21.85 / 13.45 | 18.34 / 30.83 / 18.38 |
+| 8, last | 13.65 / 28.93 / 13.83 | 18.69 / 41.24 / 18.64 |
+| 16, first | 27.15 / 39.34 / 27.20 | 21.08 / 29.24 / 21.07 |
+| 16, last | 28.37 / 50.19 / 27.86 | 20.81 / 35.64 / 20.76 |
+
+The first correction bounded the search for a relative entry and limited metadata collection to neighboring keys with the same parent. At 16 relative names sorted first, the fixed minimum still paid the cost of opening a directory among thousands of explicit entries. The final check requires at least 16 neighboring names and at least one sixteenth of the table. The ordinary retain pass covers every remaining entry. To repeat the repository controls, run `python3 tools/bench_scripts.py FINAL --previous MAIN --timing started --runs 21 --case hash-cd-mixed-first --case hash-cd-mixed-last --case hash-cd-relative`. [Inputs, samples and executable digests](native-2026-12-06-amd64/integrated-hash-check.zip)
+
+明示登録8,192件に相対PATHの自動登録を混ぜ、キーの先頭と末尾の両方に配置した。初回案は適用可否やメタデータ収集のために表を余分に走査した。修正版は先頭16件の範囲で探し、連続する同一親の登録件数が16件以上かつ表の1/16以上の場合に親ディレクトリを共有する。疎な場合も自動の相対登録はすべて再確認し、明示登録と絶対パスの登録は保持する。
+
 <a id="amd64-overnight-382"></a>
 
 ## 2026-12-07 · Eight hours on native amd64 / amd64 実機での夜間計測
