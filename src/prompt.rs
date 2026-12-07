@@ -199,13 +199,12 @@ fn escape(session: &Session, c: char, chars: &mut std::str::Chars, output: &mut 
             if home.as_ref() == Some(&path) {
                 output.push('~');
             } else if c == 'W' {
-                output.push_str(
-                    path.trim_end_matches('/')
-                        .rsplit('/')
-                        .next()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("/"),
-                );
+                // Bash keeps `/` and `//`, and otherwise prints the text after
+                // the last slash, which is empty for a trailing slash.
+                output.push_str(match path.as_ref() {
+                    "/" | "//" => &path,
+                    _ => path.rsplit('/').next().unwrap_or_default(),
+                });
             } else if let Some(rest) = home
                 .as_ref()
                 .and_then(|h| path.strip_prefix(h.as_ref()))

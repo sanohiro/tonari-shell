@@ -282,15 +282,17 @@ impl Session {
         {
             // Unsetting a caller's local exposes the binding it was shadowing.
             let scope = &mut self.locals[index];
-            if let Some(original) = scope.variables.remove(name).flatten() {
-                self.variables.insert(name.into(), original);
-            } else {
-                self.variables.remove(name);
-            }
+            let removed = scope.variables.remove(name);
             if name == "OPTIND"
                 && let Some(offset) = scope.opt_offset.take()
             {
                 self.opt_offset = offset;
+            }
+            self.bump_env_scope();
+            if let Some(original) = removed.flatten() {
+                self.variables.insert(name.into(), original);
+            } else {
+                self.variables.remove(name);
             }
             self.refresh_binding_setting(name);
             return;
@@ -415,8 +417,12 @@ impl Session {
                         &resolved
                     }
                     Ok(_) => original,
-                    Err(e) => {
-                        diagnostic!("unset: {original}: {e}");
+                    Err("circular name reference") => {
+                        diagnostic!("warning: {original}: circular name reference");
+                        original
+                    }
+                    Err(error) => {
+                        diagnostic!("unset: {original}: {error}");
                         status = 1;
                         continue;
                     }

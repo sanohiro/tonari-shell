@@ -190,9 +190,142 @@ A second CPU 4 run with 81 PTYs per binary measured 210.2 → 129.0 µs for a un
 
 再学習した v0.2.4 と最終版を比べると、実行ファイルは 48,160 B、機械語は 48,552 B 縮んだ。アロケータだけ変えた版で再現した固定語補完の遅れは、初回 Tab で一致し得る位置まで一度だけ進むことで解消した。単語の途中に同じ綴りが何度も現れる場合と、非常に長い語の末尾付近に現れる場合も端末で測り、Enter の引数を照合した。全件一致の一覧表示や履歴の再描画には数 µs の揺れが残る。上の値は圧縮前の配布サイズと、同じ実機・同じ入力で交互に測った中央値。
 
+<a id="local-main-audit-review"></a>
+
+## 2026-12-07 · Review of the local main audit / ローカル main の監査修正の再測定
+
+Native Apple M1, local release builds, five interleaved samples after one warmup, randomized shell order, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Timing includes launch. Every sample checked stdout, stderr and status. The target was the Claude sweep. The first integrated candidate was `6bf5f65`. The rows below compare its implementation with the reviewed fixes.
+
+| Workload | Target | First candidate | Reviewed | GNU Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| Literal argument `case`, 200 / 400 / 800 brace groups, ms | 8.28 / 5.02 / 4.98 | 11.68 / 21.65 / 66.04 | 5.77 / 5.48 / 4.80 | 11.96 / 11.45 / 12.13 |
+| 12 launches, 256 / 512 / 1,024 changing prefix assignments and inherited names, ms | 26.72 / 29.99 / 37.78 | 29.87 / 54.20 / 133.41 | 24.47 / 29.70 / 36.29 | 44.49 / 61.21 / 108.61 |
+| 1,024 identical prefixes, ms | 36.15 | 44.31 | 36.88 | 108.45 |
+
+For the parser, run the generated string with each shell's `-c`. In Python, `'printf "<%s>\\n" "${ : case; ' + '{ :; }; ' * n + 'printf ok; }"; printf "after\\n"'` prints two lines, `<ok>` and `after`. Moving `: case` to the end reduced the first candidate's 800-group time to 5.13 ms. Only a command-position `case` needs the parser's case-clause lookahead.
+
+For environment construction, inherit N disjoint names `ZBASE0000` onward with 80-byte values and first run `/usr/bin/true` to warm the base environment. Repeat `P0000=$i P0001=a … /usr/bin/true` twelve times with N prefixes, incrementing `i`. Each inherited entry now looks up its name in the sorted overrides. Omitting the warmup command gave 34.47 / 33.59 ms for first candidate / reviewed at N=1,024.
+
+A separate five-run interleaved replay with 200 live `/bin/sleep 90` jobs and 200 iterations of `true & wait -n` took 339 / 294 / 310 ms for target / reviewed / Bash. The test checks that all 200 jobs started and kills and waits for the sleepers at the end. Exporting 5,000 variables (`export V$i=x`) and running `/usr/bin/true` 200 times took 720 / 602 / 837 ms. The previous wildcard-reaping timings below predate the ownership fix. The reviewed release preserves the earlier pipe stage's status in the lastpipe witness. [Witnesses](compatibility.md#local-main-audit-review)
+
+引数として渡した `case` で後続の全グループを再解析していた。コマンド位置を確認すると 800 組で 66.04 ms から 4.80 ms に短縮した。外部コマンドの一時環境を作るときは、重複を整理した変数名から二分探索する。1,024 個を差し替える 12 回の起動で 133.41 ms から 36.29 ms になった。ジョブの終了は所有する PID だけを回収しても、200 回の待機ではマージ先より速かった。
+
+<a id="audit-2026-12-07"></a>
+
+## 2026-12-07 · Whole-shell audit hot-path and memory improvements / 全般監査での高速化とメモリ削減
+
+Native macOS arm64 interleaved release medians (host toolchain `cargo build --release`, comparing `b1fc6c6` before vs `f25aa54` after and GNU Bash 5.3.20; 7 runs for parser/expansion/locale cases and 5 runs for process/job cases). The distribution PGO binary built via `tools/build-release.sh` measured 2,082,976 B (417,024 B below the 2,500,000 B macOS hard release limit).
+
+| Workload | GNU Bash 5.3.20 | Tonari before (`b1fc6c6`) | Tonari after (`f25aa54`) | After / before | After / Bash |
+|---|---:|---:|---:|---:|---:|
+| `extglob` replace `*[b]@(a)` (`N=800`) | 7.71 ms | 804.60 ms | 4.57 ms | 0.006x | 0.59x |
+| `$(...)` with `if :; then case ...; fi` (`N=900`) | 24.71 ms | 263.76 ms | 16.35 ms | 0.062x | 0.66x |
+| `globasciiranges` off, invalid `LC_COLLATE` (20,000 loops) | 28.27 ms | 91.04 ms | 7.89 ms | 0.087x | 0.28x |
+| `globasciiranges` off, `en_US.UTF-8` (20,000 loops) | 27.53 ms | 9.00 ms | 7.68 ms | 0.85x | 0.28x |
+| 200 live background jobs + 200 `wait -n` | 246.71 ms | 350.28 ms | 225.21 ms | 0.64x | 0.91x |
+| 5,000 exported vars × 200 `/usr/bin/true` spawns | 675.63 ms | 587.07 ms | 476.89 ms | 0.81x | 0.71x |
+| 200 KiB exported var × 200 `/usr/bin/true` spawns | 397.28 ms | 258.10 ms | 258.39 ms | 1.00x | 0.65x |
+| 400 exported vars × 200 `FOO=$i /usr/bin/true` | 396.70 ms | 221.50 ms | 220.64 ms | 1.00x | 0.56x |
+
+**Retained RSS (`word::replace` shrinking 50×2.1 MB strings to empty)**: `b1fc6c6` measured 111,345,664 B max RSS; `f25aa54` measured 9,797,632 B max RSS (−91.2%).
+
+macOS arm64 の同一実機・リリース条件で `b1fc6c6`（修正前）、`f25aa54`（修正後）、GNU Bash 5.3.20 を交互実行した中央値。`tools/build-release.sh` で生成した配布用 macOS arm64 バイナリは 2,082,976 B（ハード上限 2,500,000 B 以下）。巨大文字列を空文字列に置換して配列に 50 回蓄積する試験では最大常駐メモリが 111.3 MB から 9.8 MB に減少した。
+
+<a id="audit-sweep-2026-12"></a>
+
+## 2026-12-06 · Audit sweep: job scans, multi-line parsing and pattern cuts / 総点検: ジョブ走査・複数行解析・パターン切り出し
+
+Apple M1, macOS 27.2.1, GNU Bash 5.3.20. Before is `b1fc6c6`, after is branch `audit/sweep-2026-12`. Both are local `cargo build --release` binaries without distribution PGO, so compare the columns with each other rather than with the release tables above. Each row is the median of five runs. The order alternated: before, after, Bash, then the reverse. Child shells used `PATH=/usr/bin:/bin` and a temporary HOME. "same" means equal stdout and exit status in all three shells. Peak RSS came from one extra run per shell (`RUSAGE_CHILDREN`). The PTY row types `zq`, then times Tab until `zqunique` appears. The completion runs among 20,001 executables in the only PATH directory. Two warm-up rounds are discarded.
+
+```
+python3 tools/bench_audit_sweep.py BEFORE AFTER /opt/homebrew/bin/bash --runs 5
+```
+
+| Workload, median ms | Before | After | Bash | Output |
+|---|---:|---:|---:|---|
+| 1,000 background `sleep`, then 200 × `/usr/bin/true` | 5,550.3 | 729.2 | 844.1 | same |
+| 1,000 background `sleep`, then 200 × `x=$(/usr/bin/true)` | 5,677.1 | 727.6 | 862.0 | same |
+| 1,000 background `sleep`, then 200 × `true & wait $!` | 7,016.2 | 666.3 | 682.5 | same |
+| `cat 400k-lines \| { trap : USR1; while read -r l; … }` | 1,764.8 | 1,284.3 | 2,039.6 | same |
+| `while read -r l; … done < <(cat 400k-lines)` | 1,624.3 | 1,156.6 | 2,245.4 | same |
+| 400,000 × `X=1 :` | 177.8 | 164.3 | 1,104.0 | same |
+| `printf "%10000000s\n" a b c d e f g h` (peak RSS) | 22.5 (78 MiB) | 22.7 (11 MiB) | 95.6 (6 MiB) | same |
+| `[[ $s == @(a*)@(a*) ]]`, 8,000 bytes (peak RSS) | 410.2 (250 MiB) | 4.4 (4 MiB) | 32.1 (7 MiB) | same |
+| `${s%%?い}` on 80,000 characters | 537.5 | 4.3 | 2,127.6 | same |
+| `-c` with 2,000 backslash-continued `printf` words | 251.4 | 4.8 | 11.5 | same |
+| `-c` with a 2,000-line continued `[[ … ]]` | 447.3 | 4.9 | 11.5 | same |
+| Piped script, 2,000-line `a=( … )` | 432.0 | 13.1 | 19.4 | same |
+| Piped script, 2,000-line `( … )` | 631.6 | 15.4 | 22.2 | same |
+| PTY: Tab to a unique command among 20,001 | 36.233 | 0.618 | 49.130 | — |
+
+The job rows include the cost of starting 1,000 background processes. Before the change, each foreground wait polled every job with `waitpid`. Now it first asks the kernel once, with `waitid(…, WNOWAIT)`, whether any child changed state. In separate runs of the loop alone, 200 × `/usr/bin/true` took 2.865 s → 0.210 s (Bash 0.353 s). 200 × `true & wait $!` took 4.424 s → 0.137 s (Bash 0.171 s).
+
+Separate measurements, not covered by the script:
+
+| Workload | Before | After | Bash |
+|---|---:|---:|---:|
+| Inline hint after typing `cmd`, 20,000 PATH entries, ms | 8.93 | 0.85 | — |
+| Inline hint after typing `cmd`, 10,000 PATH entries, ms | 4.74 | 0.61 | — |
+| Tab to a unique command among 80,000, ms | 44.9 | 0.075 | 67.5 |
+| Backspace after a paste, 800,000-line history, ms per key | 2.71 | 0.14 | — |
+| `[[ $s == @(a*)@(a*) ]]`, 8,000 bytes, s | 0.42 | 0.01 | 0.04 |
+
+The local release executable grew from 2,958,816 to 2,958,848 bytes. `__text` grew from 2,638,908 to 2,650,428 bytes (+11,520), mostly from the per-atom extglob ending sets and the new multi-line parse check. The distribution build with PGO was not rebuilt for this sweep.
+
+ジョブが1,000個ある状態での外部コマンド・コマンド置換・`wait` は約8〜10倍速くなり、Bash より速い。複数行のスクリプト解析、extglob の連続グループ、非ASCII文字列の固定幅削除は二次的な処理をなくし、Bash より速くなった。どの行も3つのシェルで標準出力と終了値が一致した。サイズ欄はPGOなしのローカルビルドで、配布ビルドとは別条件。
+
+### 2026-12-07 review replay / レビュー再計測
+
+On the Apple M1 with GNU Bash 5.3.20, the revised driver checks every timed sample's status, stdout and stderr. Its Tab witness waits for the accepted trailing space and verifies that Enter passes one argument containing a space to the selected executable. RSS is now collected for the measured process in each sample. Before is `116a7c2`, a documentation and QA tooling update to the original runtime. Both Tonari binaries use `cargo build --release`.
+
+| Workload, median of 3 | Before | Revised | Bash |
+|---|---:|---:|---:|
+| Eight 10 MB printf fields, ms / MiB peak | 41.4 / 78 | 38.0 / 11 | 147.3 / 6 |
+| Two extglob groups, 8,000 bytes, ms / MiB peak | 438.1 / 250 | 5.1 / 4 | 35.1 / 7 |
+| Tab to accepted command, 20,001 names, ms | 14.011 | 0.108 | 13.414 |
+
+Replay with `python3 tools/bench_audit_sweep.py BEFORE AFTER BASH --runs 3 --only printf-wide-fields extglob-groups-8000 tab-unique-command-20000`. 両版と Bash で全サンプルの出力と終了状態を照合した。Tab は薄い候補の出現後も確定時の空白まで待ち、Enter 後の引数を確認した。RSS は同じ実行の中央値。
+
 <a id="size-024"></a>
 
 ## 2026-12-05 · Distribution size after the resident-memory changes / 常駐量改善後の配布サイズ
+
+<a id="published-size-024"></a>
+
+**2026-12-06 · Published executables / 公開バイナリの差分**. Extract the regular `libexec/tonari/bash` file from each macOS archive and `usr/libexec/tonari/bash` from each Debian package. Compare the file length and the Mach-O `__TEXT,__text` or ELF `.text` section length in decimal bytes. [v0.2.3 packages](https://github.com/sanohiro/tonari-shell/releases/tag/v0.2.3) · [v0.2.4 packages](https://github.com/sanohiro/tonari-shell/releases/tag/v0.2.4)
+
+| Published target | v0.2.3 file, B | v0.2.4 file, B | Whole-file change, B | Code change, B | Other bytes, net change |
+|---|---:|---:|---:|---:|---:|
+| macOS arm64 | 2,098,704 | 2,049,920 | −48,784 | −48,396 | −388 |
+| Linux amd64 | 2,795,128 | 2,823,768 | +28,640 | +29,195 | −555 |
+| Linux arm64 | 2,725,184 | 2,768,984 | +43,800 | +44,752 | −952 |
+
+The release-to-release changes include the earlier memory work. In a separate native amd64 build comparing just the final size pass with `0c4d955`, the executable shrank 1,472 B. 計測条件を揃えて最後のサイズ施策だけを比較すると、Linux amd64 でも 1,472 B 減った。公開版同士で増えたのは機械語の部分で、他の領域の合計は両 Linux 版とも減少した。[Native comparison / 実機比較](https://github.com/sanohiro/tonari-shell/actions/runs/47532014745)
+
+<a id="published-size-gap"></a>
+
+**2026-12-06 · Linux and Mac size history / Linux と Mac のサイズ差の推移**
+
+Each row uses the uncompressed executable from the three packages for the same tag. The downloads matched the tag's `SHA256SUMS`. The two rightmost columns subtract macOS arm64, in decimal bytes. [Published packages / 公開パッケージ](https://github.com/sanohiro/tonari-shell/releases)
+
+| Tag | macOS arm64, B | Linux amd64, B | Linux arm64, B | amd64 − Mac, B | arm64 − Mac, B |
+|---|---:|---:|---:|---:|---:|
+| v0.1.0 | 2,064,992 | 2,762,424 | 2,630,784 | 697,432 | 565,792 |
+| v0.2.0 | 2,114,672 | 2,808,184 | 2,697,256 | 693,512 | 582,584 |
+| v0.2.1 | 2,131,280 | 2,860,312 | 2,803,896 | 729,032 | 672,616 |
+| v0.2.2 | 2,032,144 | 2,752,888 | 2,677,920 | 720,744 | 645,776 |
+| v0.2.3 | 2,098,704 | 2,795,128 | 2,725,184 | 696,424 | 626,480 |
+| v0.2.4 | 2,049,920 | 2,823,768 | 2,768,984 | 773,848 | 719,064 |
+
+Before the first public tag, native CI measured an amd64–Mac gap of 509,160 B at `49cab9a` on November 26, and 662,696 B after the calendar and history changes at `3c9cdcb`. To isolate the calendar change, we rebuilt `05aeade` and its immediate child `52d1554` with the historical nightly (2026-11-20) and release settings. On M1, `tools/build-release.sh` produced 1,566,176 B at both commits. Cross-building x86-64-v3 static musl on that M1 produced 2,089,624 → 2,227,000 B (+137,376 B), including +119,360 B in `.rodata`. In the two Linux executables, `LC_ALL=de_DE.UTF-8 TZ=UTC` with `printf '%(%A %B)T\n' 0` produced `Thursday January` and `Donnerstag Januar`. Darwin obtains these names from the OS. The earlier arm64 Linux guest trial independently measured +131,072 B for compact regional data. [Native CI at 49cab9a](https://github.com/sanohiro/tonari-shell/actions/runs/45740024248) · [Native CI at 3c9cdcb](https://github.com/sanohiro/tonari-shell/actions/runs/45752854550) · [Calendar measurements](#calendar-and-expansion)
+
+For v0.2.0 → v0.2.1, machine code grew by 110,272 B in the published Linux arm64 packages and 17,812 B on Mac. The initial M1 cross-builds used `-Zbuild-std-features=optimize_for_size` and measured +110,432 B on Linux arm64, including +31,860 B in `execute` and +26,348 B in `session`.
+
+On 2026-12-07 we repeated the arm64 linker-map builds with the empty `-Zbuild-std-features=` setting shipped by both tags. Their whole-file and `.text` sizes matched the corresponding packages. The maps attributed 32,912 B of the 110,272 B increase to `execute` and 26,640 B to `session`. Module counts describe the mapped rebuilds. For v0.2.3 → v0.2.4 both tags used `optimize_for_size`. The arm64 maps reproduced the published +44,752 B code delta, with +16,344 B in `session`, +15,580 B in `parser` and +10,324 B in `expansion`. On Mac, the outliner comparison below holds source fixed.
+
+At `0c4d955` the M1 cross-build of generic amd64 measured 2,627,000 B and the native M1 build measured 2,164,880 B, a gap of 462,120 B. The native Linux benchmark built amd64 at 2,835,992 B. Repeating the cross-build with the native profile trained at `0c4d955` gave 2,626,232 B for generic amd64 and 2,627,960 B for x86-64-v3. Those two controls account for only a small part of the cross/native difference. Use the packaged executable to assess headroom. [Development measurements](#resident-followup) · [Native Linux run](https://github.com/sanohiro/tonari-shell/actions/runs/47532014745)
+
+v0.2.4 の Linux 上限 3,000,000 B までの余裕は amd64 が 176,232 B、arm64 が 231,016 B。amd64 は維持目安 2,700,000 B を 123,768 B 上回る。`python3 tests/compat/test_release_size.py` で上下 1 B と境界値を検証した。両アーキテクチャの配布実行ファイルの**コピー**にゼロを追加して 3,000,001 B にし、それぞれ対応する Linux コンテナで `tools/packaging/package.sh` に渡すと、どちらも 1 B 超過を報告して終了し、deb は作られなかった。
 
 Apple M1, macOS 27.2.1, nightly-2026-11-20, independent native distribution PGO per build. The baseline was `0c4d955`. The two finalists share the Darwin deallocation and reallocation functions across callers and compact the portable collation symbols and fixed builtin flags. Their only difference is the macOS machine outliner. The previous setting is `always` at benefit threshold 384, the selected setting is `conservative-pgo` at 64. Neither changes Linux compiler flags. The release runtime is `6abb083`. [Measurements and replay inputs](native-2026-12-04-memory/size-024.zip)
 

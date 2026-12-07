@@ -208,6 +208,12 @@ fn timed(session: &mut Session, command: Cow<'_, Command>, status: u8, posix: bo
             flow = Flow::Exit(code);
         }
     }
+    // A trap triggered by the timed command runs before its report, as in Bash.
+    if let Flow::Continue(code) = flow
+        && session.traps.active()
+    {
+        flow = crate::traps::dispatch(session, code);
+    }
     if !matches!(flow, Flow::Return(_)) {
         timer.report(session, posix);
     }

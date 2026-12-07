@@ -350,6 +350,9 @@ fn endings_with_cache(
     for (i, atom) in atoms.iter().enumerate() {
         next.clear();
         let mut holes: Option<Vec<usize>> = None;
+        // Boundaries from here to the end are already in `next`, added by an
+        // alternative ending in a star such as `@(a*)`.
+        let mut covered: Option<usize> = None;
         for &pos in &points {
             if period
                 && pos == 0
@@ -495,7 +498,46 @@ fn endings_with_cache(
                         if *op == b'?' {
                             next.push(pos);
                         }
-                        append_options(&mut next);
+                        for seq in alternatives {
+                            // An alternative ending in a star reaches every
+                            // boundary after its shortest head. Add only those
+                            // not covered for an earlier start, so a run of
+                            // `@(a*)` groups stays linear instead of listing
+                            // every end again for each start.
+                            if !search.pathname
+                                && !period
+                                && let Some((Atom::Star, head)) = seq.split_last()
+                            {
+                                if covered.is_some_and(|from| pos >= from) {
+                                    continue;
+                                }
+                                let Some(&from) =
+                                    endings_with_cache(search, head, value, pos, period)
+                                        .iter()
+                                        .min()
+                                else {
+                                    continue;
+                                };
+                                let until = covered.unwrap_or(value.len() + 1);
+                                if from < until {
+                                    next.extend(
+                                        value[from..]
+                                            .char_indices()
+                                            .map(|(i, _)| from + i)
+                                            .chain(std::iter::once(value.len()))
+                                            .take_while(|&i| i < until),
+                                    );
+                                    covered = Some(from);
+                                }
+                                continue;
+                            }
+                            next.extend(endings_with_cache(search, seq, value, pos, period));
+                        }
+                        // Bound the pending list by the number of boundaries.
+                        if next.len() > 2 * (value.len() + 1) {
+                            next.sort_unstable();
+                            next.dedup();
+                        }
                     }
                 }
             }
@@ -670,9 +712,28 @@ impl Pattern {
             .next()
             .and_then(|(i, atom)| unit_run(atom).map(|_| i))
             .filter(|_| variable.next().is_none());
+        fn accepts_empty(atom: &Atom) -> bool {
+            match atom {
+                Atom::Star | Atom::Group(b'?' | b'*' | b'!', _) => true,
+                Atom::Text(s) | Atom::FoldedText(s, _) => s.is_empty(),
+                Atom::Choice(options) => options.iter().any(|s| s.is_empty()),
+                Atom::Group(b'@' | b'+', alternatives) => {
+                    alternatives.iter().any(|seq| seq.iter().all(accepts_empty))
+                }
+                Atom::Any | Atom::Class(..) | Atom::CharacterClass(_) | Atom::Group(..) => false,
+            }
+        }
         fn independent(atoms: &[Atom]) -> bool {
-            atoms.iter().all(|atom| match atom {
-                Atom::Star | Atom::Group(b'!', _) => false,
+            atoms.iter().enumerate().all(|(i, atom)| match atom {
+                Atom::Group(b'!', _) => false,
+                Atom::Star => {
+                    !matches!(atoms.get(i + 1), Some(Atom::Group(b'!', _)))
+                        && !matches!(
+                            atoms.get(i + 1),
+                            Some(next @ (Atom::Group(b'+' | b'@', _) | Atom::Choice(_)))
+                                if accepts_empty(next)
+                        )
+                }
                 Atom::Group(_, alternatives) => alternatives.iter().all(|seq| independent(seq)),
                 _ => true,
             })
@@ -717,6 +778,10 @@ impl Pattern {
             pos = end;
         }
         Some(true)
+    }
+
+    pub(crate) fn starts_with_independent_star(&self) -> bool {
+        self.independent_prefix && matches!(self.atoms.first(), Some(Atom::Star))
     }
 
     // With no plain star or negation, a reachable prefix end is independent of

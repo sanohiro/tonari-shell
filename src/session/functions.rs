@@ -225,10 +225,12 @@ impl Session {
             {
                 if self.function_environment.remove(name).is_some() {
                     super::trim_name_table(&mut self.function_environment);
+                    self.bump_env_scope();
                 }
                 return;
             }
         }
+        self.bump_env_scope();
         if let Some(export) = self.function_environment.get_mut(name) {
             export.body = body;
         } else {

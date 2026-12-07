@@ -1,6 +1,6 @@
 mod redirect;
 use redirect::*;
-pub(crate) use redirect::{capture_stdout, open_null_device, path_fd};
+pub(crate) use redirect::{capture_stdout, fd_replaced, open_null_device, path_fd};
 mod external;
 pub(crate) use external::Environment;
 use external::External;
@@ -396,6 +396,7 @@ fn start_raw(
     input: Option<OwnedFd>,
     output: Option<OwnedFd>,
     next_reader: Option<&OwnedFd>,
+    live_writer: bool,
     last_status: u8,
     session: &mut Session,
     launch: crate::jobs::Launch,
@@ -433,6 +434,7 @@ fn start_raw(
                 input,
                 output,
                 next_reader,
+                live_writer,
                 last_status,
                 session,
                 launch,
@@ -445,7 +447,7 @@ fn start_raw(
     }
     let setup = connect_pipe(input.as_ref(), output.as_ref(), next_reader);
     if !launch.background {
-        session.jobs.refresh_snapshot();
+        session.jobs.refresh_snapshot(&mut session.traps);
     }
     let pid = session.fork_shell()?;
     if pid == 0 {
@@ -527,6 +529,7 @@ fn start(
     input: Option<OwnedFd>,
     output: Option<OwnedFd>,
     next_reader: Option<&OwnedFd>,
+    live_writer: bool,
     last_status: u8,
     session: &mut Session,
     launch: crate::jobs::Launch,
@@ -552,11 +555,14 @@ fn start(
     }
     // Numeric exit and constant status builtins do not inspect either pipe end.
     // Keep a real child for job control and observable child-signal traps.
+    // Closing the reader at once would send SIGPIPE to a writer that is still
+    // starting, as in `(echo a) | true`; Bash's forked reader outlives it.
     if !launch.background
         && launch.group.is_none()
         && !session.traps.observes_commands()
         && cmd.redirects.is_empty()
         && (input.is_some() || output.is_some())
+        && !(input.is_some() && live_writer)
         && let Some(Builtin::Exit(status) | Builtin::Status(status)) = builtin
     {
         return Ok(Stage::Status(status));
@@ -753,7 +759,7 @@ fn fork_stage(
         .then(|| External::new(cmd, session))
         .transpose()?;
     if builtin.is_some() && !launch.background {
-        session.jobs.refresh_snapshot();
+        session.jobs.refresh_snapshot(&mut session.traps);
     }
     let pid = session.fork_shell()?;
     if pid == 0 {
@@ -875,6 +881,7 @@ pub(super) fn capture_external(
         input,
         Some(writer),
         None,
+        false,
         last,
         session,
         Default::default(),
@@ -914,31 +921,33 @@ pub(super) fn wait_with_session(
 ) -> io::Result<(u8, Option<i32>)> {
     let watch = foreground && session.traps.watches_termination() || session.has_pending_children();
     let mask = if watch {
+        // Install the counting SIGCHLD handler before the mask's plain wake-up
+        // handler can take its place, so the job scan below can be skipped.
+        session.traps.child_generation();
         Some(crate::traps::WaitMask::watch_children(&session.traps)?)
     } else {
         None
     };
     let flags = if watch { libc::WNOHANG } else { 0 };
     loop {
-        if watch {
-            session.jobs.poll();
-            session.substitutions.reap_pending();
-            if foreground && let Some(signal) = crate::traps::terminating_signal() {
-                return Ok((crate::traps::signal_status(signal), None));
-            }
-        }
+        // Collect the foreground child first: its own SIGCHLD must not make
+        // every command walk the background table, where each live job
+        // costs a waitpid(2).
         match crate::traps::child_event(pid, flags)? {
             Some(crate::traps::ChildEvent::Signaled(sig)) => {
                 return Ok((crate::traps::signal_status(sig), Some(sig)));
             }
             Some(crate::traps::ChildEvent::Exited(code)) => return Ok((code, None)),
-            None => {
-                if let Some(mask) = &mask {
-                    mask.suspend();
-                }
-            }
             _ => {}
         }
+        let Some(mask) = &mask else { continue };
+        session.jobs.poll_changes(&mut session.traps);
+        session.substitutions.reap_pending();
+        if foreground && let Some(signal) = crate::traps::terminating_signal() {
+            return Ok((crate::traps::signal_status(signal), None));
+        }
+        // SIGCHLD stays blocked here, so an exit during the scan wakes this at once.
+        mask.suspend();
     }
 }
 
@@ -1188,7 +1197,6 @@ fn run_ordered(
         }
         launch.pipeline_child(&mut session.traps);
         session.jobs.forked(false);
-        coprocess::after_fork(session);
     }
     let read_redirect_word = session.prefix_ifs.is_some() && expands_read_redirect(&redirects);
     let mut scope = named_fd::Scope::command(child_redirects);
@@ -1200,6 +1208,11 @@ fn run_ordered(
         &captured,
         |_, flow, _| flow,
         |session| {
+            // The child's redirections can name a coprocess fd such as
+            // `<&${COPROC[0]}`, so close the inherited copies only after them.
+            if child_redirects {
+                coprocess::after_fork(session);
+            }
             let context = if foreground_stage && !words.first().is_some_and(|w| w.starts_with('%'))
             {
                 CommandContext::ForegroundStage
@@ -1375,7 +1388,7 @@ fn run_external(
             },
         ));
     }
-    let stage = start(cmd, None, None, None, last_status, session, launch)?;
+    let stage = start(cmd, None, None, None, false, last_status, session, launch)?;
     let status = match stage {
         Stage::Child(pid) | Stage::GroupedChild(pid) if launch.group.is_some() => {
             stage.join_group(&mut launch);
@@ -1809,6 +1822,7 @@ pub fn run_pipeline(
                 incoming,
                 output,
                 input.as_ref(),
+                stages.last().is_some_and(|stage| stage.pid().is_some()),
                 last_status,
                 session,
                 launch,

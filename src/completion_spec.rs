@@ -874,14 +874,27 @@ impl Spec {
             )?);
         }
         if let Some(filter) = &self.filter {
+            // With extglob, `!(...)` is a pattern rather than negation (Bash's
+            // filter_stringlist).
             let (invert, filter) = filter
                 .strip_prefix('!')
+                .filter(|s| !(session.shopt.glob.extglob && s.starts_with('(')))
                 .map_or((false, filter.as_str()), |s| (true, s));
+            let extended = session.shopt.glob.extglob;
             let mut expanded = String::new();
             let mut chars = filter.chars();
             while let Some(c) = chars.next() {
                 match c {
-                    '&' => expanded.push_str(prefix),
+                    '&' => {
+                        for p in prefix.chars() {
+                            if matches!(p, '\\' | '*' | '?' | '[' | ']')
+                                || (extended && matches!(p, '(' | ')' | '|' | '@' | '!' | '+'))
+                            {
+                                expanded.push('\\');
+                            }
+                            expanded.push(p);
+                        }
+                    }
                     '\\' => {
                         expanded.push(c);
                         if let Some(c) = chars.next() {
@@ -891,7 +904,6 @@ impl Spec {
                     _ => expanded.push(c),
                 }
             }
-            let extended = session.shopt.glob.extglob;
             if session.shopt.nocasematch {
                 let matcher = pattern::extended::Pattern::insensitive(
                     &expanded,
@@ -1463,6 +1475,7 @@ pub fn for_tab(
         let scripted = spec.function.is_some()
             || spec.command.is_some()
             || spec.words.as_ref().is_some_and(|w| !w.literal);
+        let sub_scope = session.substitutions.scope();
         let (words, reload) = crate::editor::preview::with_input(
             !scripted || options.contains(CompOption::Typeahead),
             || {
@@ -1481,6 +1494,7 @@ pub fn for_tab(
             diagnostic!("completion: {error}");
             (Vec::new(), false)
         });
+        session.substitutions.finish(sub_scope, &mut session.traps);
         if !reload {
             break (spec, options, words);
         }

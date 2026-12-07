@@ -215,12 +215,13 @@ fn wait_builtin(args: &[String], session: &mut Session, last: u8) -> crate::Flow
         return crate::Flow::Continue(127);
     }
     let waited = if options.next {
-        let (selected, substitutions) = next_candidates(session, ids);
+        let (selected, substitutions, finished) = next_candidates(session, ids);
         resume_wait(session, last, |session| {
             wait_next(
                 session,
                 &selected,
                 &substitutions,
+                &finished,
                 ids.is_empty(),
                 options.force,
             )
@@ -279,10 +280,11 @@ fn resume_wait(
     }
 }
 
-fn next_candidates(session: &Session, ids: &[String]) -> (Vec<u32>, Vec<pid_t>) {
+fn next_candidates(session: &Session, ids: &[String]) -> (Vec<u32>, Vec<pid_t>, Vec<pid_t>) {
     let jobs = &session.jobs;
     let mut selected = Vec::with_capacity(ids.len());
     let mut substitutions = Vec::new();
+    let mut finished = Vec::new();
     for spec in ids {
         let pid = crate::builtins::integer_in_range::<pid_t>(spec);
         if let Some(index) = jobs.select(spec, pid) {
@@ -291,6 +293,12 @@ fn next_candidates(session: &Session, ids: &[String]) -> (Vec<u32>, Vec<pid_t>) 
             && session.substitutions.knows(pid)
         {
             substitutions.push(pid);
+        } else if let Some(pid) = pid
+            && let Some(entry) = jobs.finished.iter().rev().find(|(p, _, _)| *p == pid)
+        {
+            if !entry.2 {
+                finished.push(pid);
+            }
         } else {
             if pid.is_some() {
                 diagnostic!("wait: `{spec}': not a pid or valid job spec");
@@ -306,19 +314,20 @@ fn next_candidates(session: &Session, ids: &[String]) -> (Vec<u32>, Vec<pid_t>) 
     if ids.is_empty() && session.traps.catches(libc::SIGCHLD) {
         substitutions.extend_from_slice(session.substitutions.pending_pids());
     }
-    (selected, substitutions)
+    (selected, substitutions, finished)
 }
 
 fn wait_next(
     session: &mut Session,
     selected: &[u32],
     substitutions: &[pid_t],
+    finished: &[pid_t],
     all: bool,
     force: bool,
 ) -> (u8, Option<pid_t>) {
     let jobs = &mut session.jobs;
     // Blocking SIGCHLD before polling closes the check/sleep race. Reap
-    // only our job PIDs so an unrelated process substitution retains its status.
+    // only registered job PIDs so enclosing pipelines retain their status.
     let Ok(mask) = crate::traps::WaitMask::builtin_wait(&session.traps) else {
         return (1, None);
     };
@@ -329,6 +338,23 @@ fn wait_next(
         jobs.poll();
         if let Some(code) = mask.interrupt_status() {
             return (code, None);
+        }
+        if !all {
+            for &pid in finished {
+                if let Some(i) = jobs
+                    .finished
+                    .iter()
+                    .rposition(|(p, _, consumed)| *p == pid && !consumed)
+                {
+                    let code = jobs.finished[i].1;
+                    if session.posix {
+                        jobs.finished.remove(i);
+                    } else {
+                        jobs.finished[i].2 = true;
+                    }
+                    return (code, Some(pid));
+                }
+            }
         }
         let mut running = false;
         for (i, job) in jobs.table.iter().enumerate() {
@@ -344,7 +370,7 @@ fn wait_next(
                 let job = jobs.table.remove(i);
                 report_waited(&job, None, session.interactive, session.posix, marker);
                 let pid = job.last_pid();
-                jobs.remember(&job);
+                jobs.remember(&job, true);
                 return (job.status(), pid);
             }
             running |= force || job.active();
@@ -415,6 +441,13 @@ fn wait_job(
         loop {
             if let Some(code) = mask.interrupt_status() {
                 return Ok(Some(code));
+            }
+            // Check the awaited job before scanning every sibling: each live
+            // child costs a waitpid(2). Siblings are reaped on a later poll.
+            jobs.poll_one(index, watch);
+            let job = &jobs.table[index];
+            if job.complete() || !force && !job.active() {
+                return Ok(None);
             }
             jobs.poll_with_watch(watch);
             substitutions.reap_with_watch(watch);
@@ -502,7 +535,8 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
         if !session.traps.in_child_trap() {
             jobs.table.retain(Job::stopped);
             jobs.finished.clear();
-            jobs.finished.extend(completed);
+            jobs.finished
+                .extend(completed.map(|(pid, code)| (pid, code, false)));
         }
         if let Some(pid) = session.last_background {
             let _ =
@@ -601,11 +635,11 @@ fn wait_for_ids(session: &mut Session, ids: &[String], force: bool) -> (u8, Opti
                 let job = jobs.table.remove(i);
                 report_waited(&job, number, session.interactive, session.posix, marker);
                 if !session.posix {
-                    jobs.remember(&job);
+                    jobs.remember(&job, false);
                 }
             }
         } else if let Some(pid) = number {
-            if let Some(i) = jobs.finished.iter().rposition(|(p, _)| *p == pid) {
+            if let Some(i) = jobs.finished.iter().rposition(|(p, _, _)| *p == pid) {
                 result = (jobs.finished[i].1, Some(pid));
                 if session.posix {
                     jobs.finished.remove(i);

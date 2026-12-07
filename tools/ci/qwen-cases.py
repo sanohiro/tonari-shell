@@ -45,7 +45,25 @@ FOCUS = {
         'SNOW BS': 'erase a Japanese filter character',
     },
 }
-MODEL = 'llm-server/qwen4-35b-a3b-openuncensored'
+MODEL_ID = 'qwen4-35b-a3b-openuncensored'
+MODEL = f'alignllm/{MODEL_ID}'
+GATEWAY = 'http://llm-gateway.local/v1'
+
+
+def verify_gateway(binary, directory, *mode):
+    # OpenCode applies inline environment settings after the project configuration.
+    config = subprocess.run([binary, 'debug', 'config', *mode], cwd=directory,
+                            capture_output=True, check=True, timeout=15)
+    provider_url = model_url = None
+    model_id = MODEL_ID
+    for source in json.loads(config.stdout):
+        provider = source.get('info', {}).get('providers', {}).get('alignllm', {})
+        provider_url = provider.get('settings', {}).get('baseURL', provider_url)
+        model = provider.get('models', {}).get(MODEL_ID, {})
+        model_url = model.get('settings', {}).get('baseURL', model_url)
+        model_id = model.get('modelID', model_id)
+    if provider_url != GATEWAY or model_url not in (None, GATEWAY) or model_id != MODEL_ID:
+        raise RuntimeError('Configure the OpenCode alignllm provider to use Qwen 4 through the LLM gateway')
 
 
 def query(binary, topic, recent, seed):
@@ -76,8 +94,16 @@ def query(binary, topic, recent, seed):
     deny = [{'action': '*', 'resource': '*', 'effect': 'deny'}]
     with tempfile.TemporaryDirectory() as wd:
         Path(wd, 'opencode.json').write_text(json.dumps({
+            'providers': {'alignllm': {
+                'package': '@opencode/ai/providers/openai-compatible/responses',
+                'settings': {'baseURL': GATEWAY},
+                'models': {MODEL_ID: {'name': 'Qwen4 35B A3B OpenUncensored'}},
+            }},
             'agents': {'qa-proposer': {'mode': 'primary', 'description': 'Propose action sequences only',
                                       'permissions': deny}}, 'policies': [{'permissions': deny}]}))
+        # Stock OpenCode uses its service. Local wrappers can select standalone for run.
+        verify_gateway(binary, wd)
+        verify_gateway(binary, wd, '--standalone')
         result = subprocess.run([binary, 'run', '--archived', '--model', MODEL, '--agent', 'qa-proposer',
                                  '--format', 'json', prompt], cwd=wd, capture_output=True, timeout=105)
         if result.returncode:
@@ -288,7 +314,7 @@ def main():
             db.commit()
             try:
                 lines = query(args.opencode, topic, recent, last)
-            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as e:
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
                 lines = []
                 stats['model error: ' + type(e).__name__] += 1
             slots = proposal_slots(lines, stats)

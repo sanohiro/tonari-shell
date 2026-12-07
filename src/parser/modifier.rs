@@ -14,6 +14,24 @@ pub(super) fn slice(chars: &mut Chars<'_>) -> Result<(Word, Option<Word>), Error
     while let Some(c) = chars.next() {
         match c {
             '"' => quoted(chars, c, &mut word)?,
+            '\'' => {
+                let (literal, rest) = chars
+                    .as_str()
+                    .split_once('\'')
+                    .ok_or(Error::Incomplete(super::Incomplete::SingleQuote))?;
+                word.push('\'');
+                word.literal(literal);
+                word.push('\'');
+                *chars = rest.chars();
+            }
+            '$' if chars.as_str().starts_with('\'') => {
+                // Preserve the source for the arithmetic subscript evaluator.
+                let start = chars.as_str();
+                chars.next();
+                super::ansi::quoted_fragment(chars)?;
+                word.push('$');
+                word.literal(&start[..start.len() - chars.as_str().len()]);
+            }
             '$' => dollar(chars, &mut word, true)?,
             '`' => backquote(chars, &mut word, true)?,
             '\\' => {
@@ -69,6 +87,11 @@ pub(crate) fn index_end(s: &str) -> Result<usize, Error> {
     while let Some(c) = chars.next() {
         if c == '\\' && quote != Some('\'') {
             chars.next();
+            continue;
+        }
+        if c == '$' && quote.is_none() && chars.as_str().starts_with('\'') {
+            chars.next();
+            super::ansi::quoted(&mut chars)?;
             continue;
         }
         if c == '$' && matches!(quote, None | Some('"')) && chars.as_str().starts_with(['(', '{']) {
