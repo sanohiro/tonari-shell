@@ -241,6 +241,10 @@ On a second 16-column PTY with a seven-column prompt and the command `save 'a`, 
 
 ローカル実行ファイルを優先する既存仕様を、カレントディレクトリを指す相対リンクでも検証した。リンクが別の場所を指すようになった場合や `EXECIGNORE` が変更された場合は、実行時の条件を反映する。[Regression witnesses](../tests/shell.py)
 
+On 2026-12-07, the Linux amd64 batch check preserved immediate removal of stale automatic relative hashes. With `PATH=bin:$PWD/fallback; hash q; cd other`, where only the absolute fallback still contains `q`, Tonari removes the entry. `${BASH_CMDS[q]-unset}` expands to `unset` and the fallback runs. GNU Bash 5.2.37 retains `bin/q` and the invocation returns 127. An explicit `hash -p bin/q forced` keeps its spelling. An executable that reappears after the directory change must enter through the current PATH search. Both the surviving and alternating-directory relative-hash timings still exceed the Bash target. [Native measurements and witnesses](benchmarks.md#amd64-overnight-fixes)
+
+2026-12-07 に Linux amd64 で再検証した。相対 PATH の自動登録が移動先で無効なら `cd` 直後に消し、次の PATH 候補を実行する。GNU Bash 5.2.37 は古い登録を残す。明示した登録は保持する。相対登録が多数残るケースは高速化後も Bash 比の目標未達である。[実測・回帰入力](benchmarks.md#amd64-overnight-fixes)
+
 <a id="builtin-lookup-audit"></a>
 
 ## 2026-12-02 · Command lookup and inherited settings / コマンドの照会と初期値
@@ -693,6 +697,10 @@ Bash の補完定義と引数の扱いを土台に、入力・候補表示・確
 The first Tab inserts the common prefix and, when several names match, shows up to eight candidates below the draft. Typing continues at the command-line cursor. A second consecutive Tab opens Tonari's picker. Enter on an empty result keeps the filter open and shows the Backspace and Esc shortcuts. Type or paste to filter. Exact names come first, followed by prefix matches, suffix matches and finally interior matches. Paths also match by basename. With `completion-ignore-case` enabled, exact names of either case precede prefixes, with the typed spelling first within each group. Ties retain the generator's order. A completion that requests `-o nosort` retains its order throughout. ↑/↓ and Shift-Tab/Tab select a row. The preview shows the command that Enter will insert into the editor. Esc or Ctrl-G restores the draft and cursor. Alt-? prints all candidates, including a single match, and leaves the draft in place.
 
 最初の Tab で共通部分を補い、入力行の下に最大8件の候補を表示します。そのまま入力するとコマンドの続きになり、続けて Tab を押すと絞り込みに移ります。0件で Enter を押すと、絞り直す Backspace と入力行へ戻る Esc を案内します。入力や貼り付けで絞ると、完全一致、前方一致、末尾一致、それ以外の部分一致の順に並びます。パスは末尾の名前でも同じ順に探せます。大小文字を無視する設定では、完全一致と前方一致のそれぞれで入力と同じ綴りを優先します。同順位では元の順番を保ち、`complete -o nosort` の候補は絞り込み時も指定順です。↑↓・Shift-Tab・Tab で選ぶと、上段に挿入後のコマンドが表示されます。Enter で入力行に挿入し、Esc・Ctrl-G で元の行とカーソルに戻ります。Alt-? は候補が1件でも一覧だけを表示します。
+
+With a large literal `complete -W` list, GNU Bash 5.2.37 and Tonari both pass a unique UTF-8 match as one argument on Tab/Enter. For example, `xpréfixe-faux` does not match `préfixe-`. With the same names, fish 4.0.2's `complete -C` likewise returned only names starting with the prefix. The Tonari PTY witness checks the first page, cancellation and the submitted argument with empty history and after loading saved history and changing directory. [Fixed-word measurements and replay](benchmarks.md#amd64-first-tab)
+
+長い固定語リストでも、GNU Bash 5.2.37 と Tonari は Tab で確定した UTF-8 の候補を Enter で1引数として渡す。`préfixe-` に対して語中だけで一致する `xpréfixe-faux` は候補に入らず、fish 4.0.2 の `complete -C` でも同じだった。端末試験では履歴が空のときと、保存済み履歴を読み込んで作業ディレクトリを変えたときに、候補表示、取り消し、Enter の引数を確認した。
 
 Tonari enables Bash’s `progcomp_alias` in interactive shells. With `alias g='real sub'`, the completion for `real` sees `COMP_LINE='real sub ma'` when the user types `g ma<Tab>`. The editor keeps `g` on screen. A definition for `g` wins. Use `shopt -u progcomp_alias` to disable alias lookup. Bash 5.2 produces the same callback arguments with the option enabled.
 

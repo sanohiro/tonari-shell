@@ -4446,11 +4446,19 @@ printf '<%s>' "${r[@]}"
     def test_blocked_fifo_open_collects_other_children(self):
         for name in ("gate", "release"):
             os.mkfifo(self.cwd / name)
-        for redirect in ("<gate", ">gate"):
+        redirects = ["<gate", ">gate"]
+        path_fd = None
+        if sys.platform.startswith("linux"):
+            # Opening this descriptor path still needs a real FIFO peer.
+            path_fd = os.open(self.cwd / "gate", os.O_PATH)
+            self.addCleanup(os.close, path_fd)
+            redirects.append(f"</dev/fd/{path_fd}")
+        for redirect in redirects:
             with self.subTest(redirect=redirect), open(self.cwd / "release", "r+b", buffering=0) as gate:
                 script = '(read line <release; exit 7) & p=$!; echo "$p"; : ' + redirect + '; wait "$p"; echo "$?"'
                 with subprocess.Popen([TONARI, "-c", script], cwd=self.cwd, env=self.env, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE, start_new_session=True) as proc:
+                                      stderr=subprocess.PIPE, start_new_session=True,
+                                      pass_fds=() if path_fd is None else (path_fd,)) as proc:
                     try:
                         self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
                         pid = int(proc.stdout.readline())
@@ -5667,6 +5675,54 @@ forced
         result = self.command(TONARI, source)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (0, b"raw=unset\nfallback\nbin/q\nbin\n", b""))
+
+    def test_cd_rechecks_mixed_relative_hashes_in_shared_directory(self):
+        for directory in ("bin", "bin/sub", "other", "other/bin", "other/bin/sub"):
+            (self.cwd / directory).mkdir()
+        for i in range(20):
+            (self.cwd / "bin" / f"q{i}").symlink_to("/bin/echo")
+        for i in range(16):
+            (self.cwd / "other/bin" / f"q{i}").symlink_to("/bin/echo")
+        (self.cwd / "bin/zz").symlink_to("/bin/echo")
+        (self.cwd / "bin/sub/z").symlink_to("/bin/echo")
+        (self.cwd / "other/bin/sub/z").symlink_to("/bin/echo")
+        (self.cwd / "other/bin/q16").touch(mode=0o600)
+        (self.cwd / "other/bin/q17").mkdir()
+        (self.cwd / "other/bin/q18").symlink_to("missing")
+        source = r"""
+PATH=bin:bin//sub
+hash q{0..19} z zz || exit 1
+hash -p bin/q19 forced
+cd other || exit 2
+/bin/ln -s /bin/echo bin/q19
+for n in q0 q15 q16 q17 q18 q19 forced; do printf '<%s>' "${BASH_CMDS[$n]-}"; done
+z subdir
+printf 'after-subdir=%s\n' "${BASH_CMDS[zz]-unset}"
+hash -t q0 forced
+"""
+        result = self.command(TONARI, source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, b"<bin/q0><bin/q15><><><><><bin/q19>subdir\nafter-subdir=unset\nq0\t./bin/q0\nforced\t./bin/q19\n", b""))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "uses Linux procfs")
+    def test_cd_cannot_resolve_hashes_through_its_own_temporary_fd(self):
+        for directory in ("bin", "other", "other/bin", "other/fallback"):
+            (self.cwd / directory).mkdir()
+        (self.cwd / "other/bin/leaf").symlink_to("/bin/false")
+        for fd in range(3, 35):
+            name = f"q{fd}"
+            (self.cwd / "bin" / name).symlink_to("/bin/true")
+            (self.cwd / "other/bin" / name).symlink_to(f"/proc/self/fd/{fd}/leaf")
+            (self.cwd / "other/fallback" / name).symlink_to("/bin/true")
+        script = r"""
+PATH=bin:fallback
+hash q{3..34} && cd other || exit 1
+for name in q{3..34}; do
+    [[ -z ${BASH_CMDS[$name]} ]] && "$name" || exit 2
+done
+"""
+        result = self.command(TONARI, script)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
 
     def test_cd_drops_stale_relative_hash_before_a_later_file_appears(self):
         for name in ("bin", "other", "other/bin", "other/early"):

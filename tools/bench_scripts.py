@@ -199,6 +199,10 @@ echo "$i"
     "hash-cd-relative": eval_loop('cd . || exit 1', 'p255 ok', 'ok', count=16),
     "hash-cd-absolute": eval_loop('cd . || exit 1', 'p255 ok', 'ok', count=16),
     "hash-cd-explicit-many": eval_loop('cd . || exit 1', 'hash -t n2047', '/bin/echo', count=256),
+    "hash-cd-mixed-first": eval_loop('cd . || exit 1', 'hash -t "$explicit"; p0 ok',
+                                     '/bin/echo\nok', count=256),
+    "hash-cd-mixed-last": eval_loop('cd . || exit 1', 'hash -t "$explicit"; p0 ok',
+                                    '/bin/echo\nok', count=256),
     "hash-cd-switch": eval_loop('cd ../hash-cd-b && cd ../hash-cd-a || exit 1',
                                 'p255 ok', 'ok', count=8),
     "locale-time-names": eval_loop("""printf -v value '%(%A %B)T' 0""", 'echo "$value"',
@@ -991,7 +995,9 @@ def main():
         shells.append(("Previous", args.previous.resolve()))
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
-        hash_cases = ("hash-dotted-winner", "hash-cd-relative", "hash-cd-absolute", "hash-cd-switch")
+        mixed_hash_cases = ("hash-cd-mixed-first", "hash-cd-mixed-last")
+        hash_cases = ("hash-dotted-winner", "hash-cd-relative", "hash-cd-absolute", "hash-cd-switch",
+                      *mixed_hash_cases)
         if not args.case or any(name in args.case for name in hash_cases):
             commands = home / "hash-bin"
             commands.mkdir()
@@ -1117,6 +1123,10 @@ def main():
                 case_setup += 'PATH=./hash-bin; '
             elif case == "hash-cd-explicit-many":
                 case_setup += 'hash -p /bin/echo n{0..2047} || exit 1; '
+            elif case in mixed_hash_cases:
+                prefix = "z" if case == "hash-cd-mixed-first" else "a"
+                case_setup += (f'cd "$HOME/hash-cd-a" && PATH=d && hash -p /bin/echo {prefix}{{0..8191}} '
+                               f'&& hash p{{0..15}} || exit 1; explicit={prefix}8191; ')
             elif case in hash_cases:
                 path = '"$HOME/hash-bin"' if case == "hash-cd-absolute" else "d"
                 case_setup += f'cd "$HOME/hash-cd-a" && PATH={path} && hash p{{0..255}} || exit 1; '

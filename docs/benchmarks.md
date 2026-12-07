@@ -1,5 +1,214 @@
 # Startup and execution / 起動と実行性能
 
+<a id="amd64-overnight-fixes"></a>
+
+## 2026-12-07 · Replaying the overnight findings / 夜間に検出した入力の追試
+
+Ryzen 9 5950X, WSL2 Linux 6.18.58.1, GNU Bash 5.2.37, generic x86-64 static PIE. The baseline rebuilt from checkout `88830a9102cd6a893fb0fdb33b59c4a2a621ab66` was byte-identical to the [overnight binary](#amd64-overnight-382) from runtime `62038ed`. The after column uses the independently reviewed runtime and tests from local snapshot `82c8976d944a0d42cf5236a3f6fad5e743cc7ef4` with its own freshly trained release profile. The working branch stayed at `88830a9`. Each cell gives median milliseconds in **before / after / Bash** order, with 31 interleaved measured samples per executable and CPU. Round 22 used 16 successful directory changes and a checked child. Round 170 checked both the number of lines and the first variable name. Generated cases ran in a private tmpfs. Repository cases used the normal disk-backed fixture. [Drivers, input, sample CSVs, p95s and build identities](native-2026-12-06-amd64/verified-findings.zip)
+
+| Input | CPU 4 | CPU 16 |
+|---|---:|---:|
+| Round 22, 4 relative hashes | 0.703 / 0.695 / 0.784 | 0.707 / 0.708 / 0.786 |
+| Round 22, 512 relative hashes | 17.750 / 17.364 / 0.807 | 17.666 / 17.516 / 0.826 |
+| `hash-cd-relative`, 256 symlinked executables | 16.932 / 15.555 / 1.038 | 16.960 / 15.562 / 1.049 |
+| `hash-cd-switch`, alternating between two directories | 16.857 / 15.493 / 1.049 | 17.010 / 15.626 / 1.077 |
+| `hash-cd-absolute` | 0.735 / 0.676 / 0.997 | 0.750 / 0.698 / 1.021 |
+| `hash-cd-explicit-many` | 0.793 / 0.747 / 1.624 | 0.800 / 0.744 / 1.652 |
+| Round 170, one matching variable | 0.515 / 0.348 / 0.442 | 0.514 / 0.347 / 0.435 |
+| Round 170, 256 matches | 0.601 / 0.412 / 2.031 | 0.605 / 0.401 / 2.064 |
+| `compgen` alone, one match | 0.074 / 0.060 / 0.074 | 0.073 / 0.064 / 0.073 |
+| `mapfile` from a one-line regular file | 0.109 / 0.098 / 0.081 | 0.111 / 0.099 / 0.084 |
+| `mapfile` from a one-line `printf` process substitution | 0.477 / 0.336 / 0.402 | 0.479 / 0.325 / 0.403 |
+
+A separate comparison using the baseline PGO profile for both builds also reduced both repository relative-hash cases by about 1.5 ms and the one-name process substitution by about 0.17 ms. The hash path shares the parent lookup for file metadata. It still checks each live file's effective execute permission after every successful `cd`. Bash's stale-hash behavior accounts for much of the remaining difference. In round 170 the largest saving followed the anonymous pipe. The syscall trace shows a helper thread before the change, zero helper threads afterwards and a real read-only open of the same descriptor path in both versions. [Raw timings and traces](native-2026-12-06-amd64/verified-findings.zip)
+
+相対 PATH の既存2ケースは約8%短縮した。実ファイル512個を使う第22巡では短縮幅は0.15〜0.39 msで、無効な登録を `cd` 時に取り除くための再検査が残る。第170巡は変数1件でも約0.17 ms短縮し、変数列挙を `printf` に替えた対照でもパイプ経路の改善を再現した。
+
+| Small overnight lead, 128 repetitions and checked output each time | CPU 4 | CPU 16 |
+|---|---:|---:|
+| Round 176, pathname expansion with two matching files | 2.016 / 2.052 / 2.973 | 1.972 / 2.045 / 3.001 |
+| Round 185, two scalar assignments with changes to IFS, 64 bytes | 0.383 / 0.384 / 1.807 | 0.377 / 0.365 / 1.711 |
+| Round 235, two associative key reads, four unrelated keys | 0.247 / 0.225 / 1.153 | 0.236 / 0.231 / 1.092 |
+
+In the single-operation replay, the fresh binary's small glob took 0.081 ms against Bash at 0.080 ms on both CPUs. Its 512-file control and all three throughput controls were faster than Bash. Scalar assignments in round 185 never triggered field splitting. The two keyed reads in round 235 never enumerated the array. These three inputs supplied no reason to change those subsystems. The complete executable grew from 2,776,088 to 2,778,584 B (+2,496), and ELF `.text` from 2,539,789 to 2,542,301 B (+2,512). The native build passed the static PIE and dependency checks. It remains above the 2,700,000 B maintenance guideline and below the 3,000,000 B release limit.
+
+第176・185・235巡は元の式と同一シェル128回の両方で検証した。小規模な glob の単発差は約1〜2 µsで、繰り返すと3件とも両CPUでTonariの方が速い。第185巡はスカラーへの代入、第235巡は指定した2キーの参照だった。配布バイナリは2,496 B増えた。性能上の採用理由は上表の相対 PATH とプロセス置換の短縮である。
+
+The final release passed all 150 Rust unit tests and all 30 focused hash, FIFO, process-substitution and mapfile tests. The Ubuntu 24.04 shell suite ran 761 tests, with 752 passing and nine skipping, using GNU Bash 5.2.21 and generated UTF-8 locales. The Pengwin suite had 20 distinct failing test names. Nineteen reproduced in the baseline and final named-executable comparison. The remaining PTY timing failure reproduced on both builds in repeated trials. See the [environment comparison and control](native-2026-12-06-amd64/verified-findings.zip).
+
+Rust 単体150件・対象のシェル試験30件が通った。Ubuntu 24.04 で全761件を実行し、752件成功、9件スキップだった。Pengwin で失敗した20試験名はすべて変更前にも再現した。端末の一件は繰り返すと再現し、後続コマンドを待つ対照は全回成功した。
+
+<a id="amd64-mixed-hash-review"></a>
+
+### 2026-12-07 · Mixed command hashes on integrated main / 統合後の混在ハッシュ表
+
+Independent review on main `062807e` found extra full-table walks in the first integrated draft `dcd999b`. Hash 8,192 explicit names and 1, 8 or 16 ordinary executables from a relative PATH directory. Change directory to `.` 256 times, then verify the explicit binding and invoke a relative command. The key order places the relative names first or last. Each cell gives median milliseconds for **main / first draft / final** on the Ryzen 9 5950X, with 15 interleaved, checked samples per executable after two warm-ups.
+
+| Automatic relative names among 8,192 explicit names | CPU 4 | CPU 16 |
+|---|---:|---:|
+| 1, first | 7.46 / 14.15 / 7.44 | 9.83 / 19.95 / 9.86 |
+| 1, last | 7.33 / 13.90 / 7.44 | 9.91 / 19.86 / 9.95 |
+| 8, first | 13.65 / 21.85 / 13.45 | 18.34 / 30.83 / 18.38 |
+| 8, last | 13.65 / 28.93 / 13.83 | 18.69 / 41.24 / 18.64 |
+| 16, first | 27.15 / 39.34 / 27.20 | 21.08 / 29.24 / 21.07 |
+| 16, last | 28.37 / 50.19 / 27.86 | 20.81 / 35.64 / 20.76 |
+
+The first correction bounded the search for a relative entry and limited metadata collection to neighboring keys with the same parent. At 16 relative names sorted first, the fixed minimum still paid the cost of opening a directory among thousands of explicit entries. The final check requires at least 16 neighboring names and at least one sixteenth of the table. The ordinary retain pass covers every remaining entry. To repeat the repository controls, run `python3 tools/bench_scripts.py FINAL --previous MAIN --timing started --runs 21 --case hash-cd-mixed-first --case hash-cd-mixed-last --case hash-cd-relative`. [Inputs, samples and executable digests](native-2026-12-06-amd64/integrated-hash-check.zip)
+
+明示登録8,192件に相対PATHの自動登録を混ぜ、キーの先頭と末尾の両方に配置した。初回案は適用可否やメタデータ収集のために表を余分に走査した。修正版は先頭16件の範囲で探し、連続する同一親の登録件数が16件以上かつ表の1/16以上の場合に親ディレクトリを共有する。疎な場合も自動の相対登録はすべて再確認し、明示登録と絶対パスの登録は保持する。
+
+<a id="amd64-overnight-382"></a>
+
+## 2026-12-07 · Eight hours on native amd64 / amd64 実機での夜間計測
+
+From December 6 at 21:28 to December 7 at 05:28 JST, OpenCode queried `alignllm/qwen4-35b-a3b-openuncensored` across 12 topics on the Ryzen 9 5950X (Pengwin/WSL2, Linux 6.18.58.1). All 382 completed rounds used the [generic musl build from 62038ed](#amd64-qwen-hash) and GNU Bash 5.2.37. The working checkout was at `88830a9` with local changes at every recorded round boundary. The systemd eight-hour limit interrupted round 383 before it recorded any timing. The driver alternated shell order and ran 15 measured samples per shell and input on each of logical CPUs 4 and 16.
+
+Model-selected levels passed in 26 of 191 rounds, and model-written fixtures passed in 29 of 191. The remaining 327 rounds measured existing benchmarks. Among these, 152 parameterized rounds repeated an already proposed workload. Of the 12 fallback cases, only `hash-cd-relative` had a higher Tonari median than Bash when aggregated over the night on both CPUs. Its 26 round medians had medians of 16.796 / 0.957 ms (Tonari / Bash) on CPU 4 and 16.799 / 0.967 ms on CPU 16.
+
+| Checked input | CPU 4 Tonari / Bash (ms) | CPU 16 Tonari / Bash (ms) |
+|---|---:|---:|
+| 16 × `cd .` and one checked child, 4 relative hashes (round 22) | 0.946 / 1.039 | 0.952 / 1.058 |
+| Same input, 512 relative hashes | 24.499 / 1.060 | 24.679 / 1.065 |
+| `mapfile -t hits < <(compgen -A variable bench_var_)`, one matching name (round 170) | 0.640 / 0.576 | 0.644 / 0.579 |
+| Same input, 256 matching names | 0.779 / 2.873 | 0.780 / 2.869 |
+| One name, independent 31-sample replay | 0.506 / 0.444 | 0.512 / 0.443 |
+| 256 names, independent 31-sample replay | 0.609 / 2.047 | 0.600 / 2.031 |
+
+Round 22 checked the child's `ok` output. Round 170 checked the count and first variable name. It measured the complete operation, including process substitution. Extract the archive and run `python3 replay.py 170/proposal.json "$tonari" "$repo/tools" 4 31` on Linux with bubblewrap; stdout is the per-sample CSV. Substitute case 022 to replay the hash scaling. [Input, raw samples, runner and all 382 round summaries](native-2026-12-06-amd64/overnight-382.zip)
+
+12テーマを382巡した。Qwen の指定条件・生成入力で実測できたのが55巡、既存ベンチによる計測が327巡。383巡目は8時間の上限で終了した。相対パスのコマンド登録を4件から512件に増やすと、Tonari の中央値は両 CPU で約0.95 ms から約24.6 ms に増えた。変数列挙とプロセス置換を組み合わせた入力では、一致1件で Tonari が約0.06 ms 遅く、256件で速かった。翌朝の独立した追試でも大小関係は同じだった。
+
+<a id="amd64-qwen-hash"></a>
+
+## 2026-12-06 · Relative command hashes on Ryzen / Ryzen での相対コマンド探索
+
+OpenCode v2.4.5 with `alignllm/qwen4-35b-a3b-openuncensored` selected two published cases before seeing their results. On a Ryzen 9 5950X, Pengwin under WSL2 (kernel 6.18.58.1, ext4), the generic static musl build from `62038ed` (2,776,088 B, SHA-256 `5eaf3247…`) and GNU Bash 5.2.37 ran `hash-cd-absolute` and `hash-cd-relative`. Each populated 256 names before the timer, ran `cd .` 16 times, then executed `p255 ok`. On CPU 4, Tonari took 0.747 and 16.861 ms respectively, Bash 1.001 and 1.010 ms. On CPU 16 with case order reversed the medians were 0.952 and 16.778 ms for Tonari, 1.295 and 1.021 ms for Bash. Each case used five warmups and 21 interleaved samples per shell.
+
+The follow-up used the same directory and symbolic links for both path spellings (`d` and `"$PWD/d"`). Every sample performed the same 16 directory changes and one checked launch of `p0 ok`. Only the entries inserted before the ready signal and the spelling of `PATH` varied. The driver shuffled the six conditions within each block and alternated shell order. The timer starts after setup and includes script execution and shell exit. Every run returned status zero, printed `ok` followed by a newline and produced empty stderr. Values are medians in milliseconds.
+
+| Cached names | Tonari absolute / relative, CPU 4 | Bash absolute / relative, CPU 4 | Tonari absolute / relative, CPU 16 | Bash absolute / relative, CPU 16 |
+|---:|---:|---:|---:|---:|
+| 1 | 0.720 / 0.806 | 0.946 / 0.971 | 0.721 / 0.810 | 0.941 / 0.956 |
+| 16 | 0.718 / 1.659 | 0.941 / 0.953 | 0.722 / 1.632 | 0.948 / 0.962 |
+| 256 | 0.745 / 14.347 | 0.973 / 0.982 | 0.737 / 14.291 | 0.966 / 0.986 |
+
+Replay the stock cases with `taskset -c 4 python3 tools/bench_scripts.py "$tonari" --bash /usr/bin/bash --timing started --runs 21 --case hash-cd-absolute --case hash-cd-relative`. Extract the archive and run `python3 hash_scale.py "$tonari" --tools "$repo/tools" --cpu 4 --out cpu4.csv`, then repeat on CPU 16 with a new output path. [Scaling driver, model proposal and raw samples](native-2026-12-06-amd64/hash-cd-pilot.zip)
+
+M1 で確認済みの相対パス再検査の負荷を、amd64 の配布設定でも確認した。登録件数に伴う遅れは相対パスでのみ拡大した。Qwen が選んだ比較と、その説明を検証するために追加した件数別の追試を個別に記録した。[以前の M1 計測とキャッシュの互換条件](#qa24-relative)
+
+The overnight runner uses the generic binary from `62038eda41099e23c102cb69bbe1840aefc3c2e7`, SHA-256 `5eaf32479f1a672abfda155241d1bf6ad3ae77efc2c5b7450207e66fba93ca06`. Its copies of `tools/bench_scripts.py`, `tools/bench_io.py` and `tools/bench.py` match `88830a9102cd6a893fb0fdb33b59c4a2a621ab66`. At preparation on December 6, the working checkout was on `perf/amd64-deallocation` at that latter commit with uncommitted changes. Each new run records the checkout HEAD, branch and dirty flag at launch and at both ends of each round. To review a run on the Ryzen host, open `~/.local/state/tonari-amd64-lab.FtJyH5v3/latest/morning.md`. The dated sibling directories retain previous runs, including rejected proposals and the raw samples.
+
+夜間計測では上記 SHA-256 の Tonari を使い続ける。12月6日の準備時点では作業ブランチが `88830a9` を指し、未コミット変更があった。各巡の開始・終了時点の HEAD と作業ツリーの状態は各巡の `result.json` に残る。後日の追試では計測したバイナリのコミットとハッシュを照合し、Qwen の仮説・棄却理由・実測値を各回のディレクトリからたどれる。
+
+The amd64 launcher runs one experiment at a time for up to eight hours. After saving a round it immediately asks OpenCode for the next proposal. The number of completed rounds depends on inference and measurement time.
+
+amd64 の夜間計測は最長8時間、1巡ずつ直列で行う。各巡の結果を保存したら、すぐ OpenCode に次の実験案を依頼する。巡回数は推論と実測にかかる時間で決まる。
+
+<a id="amd64-size-024"></a>
+
+## 2026-12-06 · Linux amd64 package size / Linux amd64 配布サイズ
+
+These are the installed generic x86-64 executables from the published Debian packages. Verify the package against its release’s `SHA256SUMS`, extract it with `dpkg-deb -x PACKAGE DIR`, then run `stat -Lc %s DIR/usr/bin/tonari` and `size -A -d DIR/usr/libexec/tonari/bash`. The command in `usr/bin` is a symlink. The table counts only bytes stored in the ELF file. [v0.2.3 package](https://github.com/sanohiro/tonari-shell/releases/tag/v0.2.3) · [v0.2.4 package](https://github.com/sanohiro/tonari-shell/releases/tag/v0.2.4)
+
+| On-disk bytes | v0.2.3 | v0.2.4 | Change |
+|---|---:|---:|---:|
+| Whole executable | 2,795,128 | 2,823,768 | +28,640 |
+| Machine code (`.text`) | 2,558,675 | 2,587,870 | +29,195 |
+| Read-only data (`.rodata`) | 199,862 | 201,046 | +1,184 |
+| Data made read-only after relocation (`.data.rel.ro`) | 25,384 | 22,216 | −3,168 |
+| Initialized thread-local data (`.tdata`) | 4,184 | 5,736 | +1,552 |
+| All other file bytes, including headers and gaps | 7,023 | 6,900 | −123 |
+
+v0.2.3 already exceeded the 2,700,000 B guideline by 95,128 B. In v0.2.4, machine code occupies 91.65% of the file, gaps account for 61 B, and the excess is 123,768 B.
+
+For symbol attribution, both tags were rebuilt on a Ryzen 9 5950X under WSL2 (Pengwin 13, Linux 6.18.58.1), with `TONARI_AMD64_BASELINE=generic tools/build-release.sh`, the pinned nightly-2026-11-20, and a separate native PGO training run for each tag. A final-link map was collected with the wrapper in `tools/ci/release-size-build.sh` and analyzed with `tools/ci/release-size.py capture` and `compare`. These builds measured 2,787,320 → 2,823,672 B. The largest increases by linked symbol group were `tonari::expansion` (+26,478 B), Rust `alloc` (+22,337 B) and `tonari::parser` (+21,561 B). `tonari::word` shrank by 69,389 B. Inlined code is charged to the surviving caller. The published packages have no symbol table, so the section totals above are the exact release comparison.
+
+### Linux allocator trials
+
+The v0.2.4 map contains a 2,401 B `ShellHeap::dealloc` and a 2,398 B `__rust_dealloc`. We tried adding `#[inline(never)]` to `ShellHeap::dealloc` and `realloc` in `src/allocator.rs`. Reusing the baseline PGO profile produced a 2,755,800 B executable, but LLVM discarded counters for four functions, including `__rust_realloc`. Training the trial from scratch produced 2,757,592 B (−66,080 B) with 2,521,560 B of machine code (−66,213 B). The code for releasing the final reference to an `Rc<[Part]>` shrank from 15,700 to 3,430 B, and the generated destructor for `Command` from 13,688 to 4,516 B. Both binaries passed the static PIE and shared-dependency checks.
+
+A second trial started from v0.2.4 and moved just the two `GlobalDlmalloc.dealloc` calls inside `ShellHeap::dealloc` to one `#[inline(never)]` helper accepting the pointer and its computed layout. The cache-hit path stayed inline. With its own PGO training this build measured 2,775,128 B, saving 48,544 B of file and 48,919 B of machine code. It passed the same ELF checks. All three builds and GNU Bash 5.2.37 produced the expected lengths after creating, appending, truncating in a subshell and unsetting strings around 16 B, 512 B and 256 KiB.
+
+| Workload, median ms | v0.2.4 rebuild | Shared dealloc/realloc | Shared fallback only | Bash |
+|---|---:|---:|---:|---:|
+| Strip directory and extension from 2,000 paths | 2.524 | 2.620 | 2.503 | 8.749 |
+| Call a function with a local 4,000 times | 3.382 | 3.347 | 3.308 | 15.615 |
+| Define 2,000 functions | 1.217 | 1.199 | 1.197 | 3.701 |
+| Replace digit runs in 500 array elements, 20 passes | 3.007 | 2.982 | 2.999 | 51.943 |
+| Format 1,024 printf lines | 1.709 | 1.733 | 1.707 | 4.983 |
+
+For the table, the four executables rotated on logical CPU 4 for 41 samples after five warmups. The script driver checks output, stderr and exit status. Replay each pair with `taskset -c 4 python3 tools/bench_scripts.py TRIAL --previous BASE --bash /bin/bash --timing started --runs 41 --case strings --case functions --case function-definitions --case review-array-extglob --case printf-formats`. The first 21-sample run of the path workload also showed a cost for sharing the entire deallocation path (2.499 → 2.620 ms).
+
+| PTY action, median / p95 ms | v0.2.4 rebuild | Shared fallback only | Samples per binary |
+|---|---:|---:|---:|
+| First prompt, empty rc plus prompt marker | 0.737 / 0.870 | 0.715 / 0.825 | 151 |
+| Append to a 64 KiB line | 0.078 / 0.131 | 0.078 / 0.109 | 15 |
+| Insert near the start of that line | 0.242 / 0.293 | 0.240 / 0.293 | 15 |
+| Tab among 10,000 fixed words, unique match | 0.218 / 0.290 | 0.223 / 0.282 | 61 |
+| Tab among 10,000 dynamically expanded words, unique match | 0.741 / 0.869 | 0.653 / 0.775 | 61 |
+| First visible hint for the oldest of 32,000 history entries | 0.243 / 0.314 | 0.227 / 0.313 | 61 |
+| Ctrl-L redraw after refining the oldest match | 0.159 / 0.175 | 0.162 / 0.184 | 61 |
+
+Use `tools/bench_login.py --rcfile /dev/null`, `tools/bench_editing.py --case append --case 'insert near head'`, `tools/bench_completion.py --word-list` and `tools/bench_history.py --local-hints --entries 32000` with the same CPU affinity and the sample counts above. In the first, shorter runs, the baseline and fallback measured 0.729 / 0.746 ms to the first prompt (31 each), 0.219 / 0.229 ms for fixed-word unique completion and 0.106 / 0.162 ms for that redraw (15 each). The repeat reversed the prompt difference and narrowed the other two.
+
+公式 amd64 版では機械語がファイルの約92%を占める。メモリ解放と再確保の全体を共通化すると 66,080 B 縮んだが、パスの文字列処理が2回とも遅くなった。小ブロックのキャッシュを残し、下位アロケータに返す2か所だけを共通化する試作は 48,544 B 縮み、同じ文字列処理も 2.524 → 2.503 ms だった。固定語補完の中央値は 0.218 → 0.223 ms。維持目安までなお 75,128 B あり、両案とも調査用の試作に留めた。
+
+#### 2026-12-06 follow-up · Checking the small completion difference
+
+The 5 µs increase for a unique fixed-word completion in the 61-sample run did not repeat. On the same Ryzen/WSL2 host and binaries, the original `--word-list` workload ran 121 samples per binary on each of two logical CPUs. The candidate ran first on CPU 16, the baseline first on CPU 4, and the order alternated within each run. A second fixture compared the same baseline under two names with the candidate in all six orders. Every sample started a fresh shell. It timed Tab through the visible suffix, then pressed Enter and checked the argument count and value. A separate input queued `@` after Tab and checked both arguments.
+
+| Fixed-word unique completion, baseline → trial (median µs) | CPU 4 | CPU 16 |
+|---|---:|---:|
+| Original workload, Tab and queued key (121 per binary) | 220 → 211 | 222 → 221 |
+| Tab to visible suffix (180 per binary) | 217.5 → 214.2 | 216.9 → 211.0 |
+| Tab and queued key, argv checked on Enter (180 per binary) | 222.3 → 218.0 | 219.5 → 215.5 |
+
+The second copy of the baseline took 219.1 and 216.1 µs for the visible suffix on CPU 4 and 16. [Trial patch, PTY driver and samples](native-2026-12-04-memory/amd64-size-024-pty.zip)
+
+With 32,000 history entries, the first hint for the oldest match took 248 → 229 µs on CPU 4 and 246 → 229 µs on CPU 16 (120 samples each). One earlier CPU 4 run showed 139 → 165 µs for refining the newest match. In the 120-sample controls, that refinement took 158 / 163 / 163 µs on CPU 4 and 163 / 163 / 165 µs on CPU 16 (baseline / identical baseline / trial). These results support the 48,544 B reduction for the tested binaries on this host.
+
+同じ実行ファイルを2つの名前で対照に加え、論理 CPU 4 と 16 で順序を入れ替えて再測定した。Tab の先のキー入力まで測る元の試験でも、Tab 単独で表示を待って Enter の引数まで照合した試験でも、前回の 5 µs の遅れは再現しなかった。履歴の最新候補を絞り込む時間は計測間でばらついた。48,544 B 削減した試作について、このホストで調べた範囲では一貫した応答時間の悪化は見られなかった。
+
+**2026-12-06 implementation decision.** The Linux amd64 build now shares the dlmalloc fallback. The cache still takes a freed small block directly. Other musl architectures inline the wrapper at its two call sites. The full deallocation and resize trial remains rejected after its repeated slowdown in path processing.
+
+**2026-12-06 採用判断。** Linux amd64 では dlmalloc に返す処理だけを共通化した。小ブロックをキャッシュに戻す経路は従来どおりで、他の musl ターゲットではラッパーを呼び出し元にインライン化する。解放・再確保の全体を共通化した案はパス処理で遅れが再現したため見送った。
+
+Rebuilding the allocator-only trial with its saved profile reproduced the amd64 executable byte for byte (`e7886ff5…`). Fresh native training produced a 2,771,768 B executable with 2,535,474 B of machine code. The allocator-only change produced identical 2,768,984 B static PIEs in same-toolchain arm64 cross-builds (`57462fdb…`).
+
+<a id="amd64-first-tab"></a>
+
+#### 2026-12-06 · Shipping build and first fixed-word Tab / 配布ビルドと固定語の初回 Tab
+
+On the same Ryzen 9 5950X and generic musl release configuration, a second independently trained v0.2.4 binary measured 2,824,248 B, including 2,588,341 B of machine code. With both the allocator and completion changes (`62038ed`), it measured **2,776,088 B**, including **2,539,789 B** of machine code. This saves **48,160 B** of file and **48,552 B** of machine code and leaves the file 76,088 B above the maintenance guideline. The Debian package contained the same static PIE (SHA-256 `5eaf3247…`). Linux arm64 cross-builds measured 2,768,984 → 2,769,368 B (+384 B, all machine code).
+
+Independent PGO training exposed a fixed-word Tab cost that the original prototype had missed. With 180 samples per executable, median Tab to the visible suffix rose from 212.8 to 219.3 µs on CPU 4 and from 214.5 to 221.4 µs on CPU 16. The final version searches for the first possible prefix once, skips the field if that hit is inside a word, then uses the usual field iterator and sort order. An earlier version checked every occurrence of the prefix, which slowed lists with repeated substrings in many paths. Another rewound to a field start, which slowed a single long field. The following PTY comparisons check the arguments on Enter after every measurement.
+
+| First Tab, median µs | v0.2.4 | Final |
+|---|---:|---:|
+| One match in 10,000 words, preview | 234.0 | 118.7 |
+| One match, Tab followed immediately by `@` | 259.8 | 149.2 |
+| All 10,000 match, preview | 725.5 | 735.3 |
+| All match, Tab followed immediately by `@` | 311.8 | 297.9 |
+| Three interior occurrences in each of 16,000 paths, preview | 250.1 | 251.3 |
+| Same paths, queued key | 279.6 | 280.4 |
+| Interior hit near the end of an 800 kB field, preview | 165.4 | 157.8 |
+
+These rows used logical CPU 14 and 61 fresh PTYs per binary after three warmups, rotating the baseline, allocator-only build and final build in shuffled order. Replay from the repository root with `PYTHONPATH=tools taskset -c 14 python3 first_tab.py 61 BASE ALLOCATOR_ONLY FINAL`. On CPUs 4 and 16 the final build also shortened the unique-match preview and both broad previews. The independent reviewer also checked the 16,000-path case after the draft had settled. [Driver and samples for the table](native-2026-12-04-memory/amd64-size-024-pty.zip)
+
+| Operation, median ms on CPU 12 | v0.2.4 | Final | Bash 5.2.37 |
+|---|---:|---:|---:|
+| First prompt, empty rc (101 samples) | 0.773 | 0.762 | 1.345 |
+| Append to a 64 KiB line (21) | 0.097 | 0.093 | 0.637 |
+| Insert near the start of the line (21) | 0.271 | 0.256 | 2.410 |
+| First visible oldest hint in 32,000 history entries (61) | 0.253 | 0.240 | — |
+| Refine the newest hint (61) | 0.169 | 0.166 | — |
+| Strip directory and extension from 2,000 paths (41) | 2.868 | 2.843 | 9.937 |
+| Call a function with a local 4,000 times (41) | 3.770 | 3.720 | 17.297 |
+
+A second CPU 4 run with 81 PTYs per binary measured 210.2 → 129.0 µs for a unique preview, 689.4 → 665.2 µs for the broad preview and 232.9 → 229.4 µs for 16,000 paths with interior hits. In the matching CPU 4 suite the first prompt measured 0.738 → 0.748 ms and append measured 0.079 → 0.079 ms. The archive includes the interleaved driver commands and p95 results. On CPU 12, the newest-hint redraw measured 0.162 → 0.167 ms (p95 0.175 → 0.197 ms); repeated runs with the same two binaries under duplicate names showed variation between copies. The startup run uses an empty rc. The shell tests used Ubuntu 24.04 amd64, and the packaged executable passed the string allocation boundary witness.
+
+再学習した v0.2.4 と最終版を比べると、実行ファイルは 48,160 B、機械語は 48,552 B 縮んだ。アロケータだけ変えた版で再現した固定語補完の遅れは、初回 Tab で一致し得る位置まで一度だけ進むことで解消した。単語の途中に同じ綴りが何度も現れる場合と、非常に長い語の末尾付近に現れる場合も端末で測り、Enter の引数を照合した。全件一致の一覧表示や履歴の再描画には数 µs の揺れが残る。上の値は圧縮前の配布サイズと、同じ実機・同じ入力で交互に測った中央値。
+
 <a id="local-main-audit-review"></a>
 
 ## 2026-12-07 · Review of the local main audit / ローカル main の監査修正の再測定

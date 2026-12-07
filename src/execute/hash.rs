@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod directory;
 pub(crate) mod image;
 use crate::Session;
 use std::cell::{Cell, LazyCell};
@@ -180,6 +182,10 @@ impl Table {
 
     pub(crate) fn directory_changed(&mut self) {
         if !self.has_relative_searches {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.entries.len() >= 16 && directory::recheck(self) {
             return;
         }
         self.has_relative_searches = false;

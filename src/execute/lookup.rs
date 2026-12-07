@@ -614,7 +614,7 @@ fn candidate_mode(path: &CStr) -> std::io::Result<libc::mode_t> {
     Ok(unsafe { stat.assume_init() }.st_mode)
 }
 
-fn executable_mode(path: &CStr, mode: libc::mode_t) -> bool {
+pub(super) fn executable_mode(path: &CStr, mode: libc::mode_t) -> bool {
     // An execute ACL alone can satisfy X_OK on Darwin, even when exec
     // rejects a regular file with no executable mode bit.
     mode & 0o111 != 0
