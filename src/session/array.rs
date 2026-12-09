@@ -1687,6 +1687,32 @@ impl Session {
         true
     }
 
+    pub(crate) fn assign_existing_indexed(&mut self, name: &str, index: i64, value: &str) -> bool {
+        if self.allexport
+            || self.protected_array(name)
+            || self.live_dirstack(name)
+            || self.readonly(name)
+        {
+            return false;
+        }
+        let Some(var) = self.variables.get(name) else {
+            return false;
+        };
+        if var.readonly
+            || var.nameref
+            || var.integer
+            || var.dynamic
+            || var.revive_dynamic
+            || var.exported
+            || var.letter_case.is_some()
+            || matches!(var.elements.as_deref(), Some(Elements::Associative(_)))
+        {
+            return false;
+        }
+        self.assign_element(name, index, value.to_owned());
+        true
+    }
+
     pub fn assign_element(&mut self, name: &str, index: i64, value: String) {
         if self.store_expanding_prefix(name, Some(index), &value) {
             return;

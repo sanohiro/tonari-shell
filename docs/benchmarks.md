@@ -1,5 +1,26 @@
 # Startup and execution / 起動と実行性能
 
+<a id="overnight-pack-three"></a>
+
+## 2026-12-10 · Unquoted scalar reuse, direct extglob groups, `trap` lookup, and indexed array assignment / 引用なし変数・extglob・`trap`・配列代入の高速化
+
+Native macOS arm64, `cargo build --release` (baseline `38e353b` `2,991,904 B` → revised `2,991,920 B`, `+16 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Each row runs 1 warmup plus 11 rotating 3-way interleaved samples (`BODY_SH` only), checking identical stdout and exit status, with net `BODY_SH` allocations via `tools/ci/count-heap.c`.
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup | Net mallocs (before → after) |
+|---|---:|---:|---:|---:|---:|---:|
+| 20,000 × `while [ $i -lt 20000 ]; do s=$((s+i)); i=$((i+1)); done` | 14.16 | 7.68 | 74.13 | 0.10x | 1.84x | 180,043 → 20,057 |
+| 20,000 × `echo $x` (unquoted, redirected once) | 35.87 | 27.06 | 70.00 | 0.39x | 1.33x | 120,025 → 40 |
+| 20,000 × `[[ ab == @(a\|ab\|abc\|a*b) ]]` (literal arm hit) | 14.05 | 8.06 | 48.44 | 0.17x | 1.74x | 180,058 → 58 |
+| 20,000 × `[[ axxxb == @(a\|ab\|abc\|a*b) ]]` (star arm hit) | 14.94 | 8.12 | 49.92 | 0.16x | 1.84x | 160,058 → 58 |
+| 20,000 × `[[ axxxc == @(a\|ab\|abc\|a*b) ]]` (miss) | 12.34 | 5.48 | 36.55 | 0.15x | 2.25x | 160,056 → 56 |
+| 2,000 × `trap "" HUP INT TERM USR1 USR2 ALRM PIPE; trap - ...` | 11.43 | 9.40 | 22.72 | 0.41x | 1.22x | 28,092 → 93 |
+| 20,000 × `a[$i]=$i` | 19.09 | 5.70 | 40.26 | 0.14x | 3.35x | 180,025 → 20,025 |
+| 20,000 × `a[i]=$i` | 14.33 | 6.18 | 39.49 | 0.16x | 2.32x | 100,025 → 20,025 |
+
+Full validation passed `cargo test` (153 unit + 4 allocator_fork), `tests/review_language.py`, `tests/review_r3_language.py` (79 checks), and `tests/shell.py` (786 tests, 7 skipped).
+
+macOS arm64 実機で 3 者を交互実行し（各 11 回の中央値、リリースサイズ増分 `+16 B`）、`a[$i]=$i` は 3.35 倍、`a[i]=$i` は 2.32 倍、extglob 照合は 1.74〜2.25 倍（ヒープ確保ほぼゼロ化）、引用なし `while [ $i -lt 20000 ]` は 1.84 倍、`echo $x` は 1.33 倍（確保ゼロ化）、`trap` 反復設定・解除は 1.22 倍（確保ほぼゼロ化）それぞれ高速化した。
+
 <a id="overnight-literal-builtins"></a>
 
 ## 2026-12-10 · Literal fast paths for `IFS= read` and quoted `[` / `test` / `IFS= read` と引用付き `[` / `test` の高速化

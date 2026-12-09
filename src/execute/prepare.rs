@@ -93,7 +93,7 @@ impl PreparedCommand {
         for word in raw_words {
             if let Some(text) = word.as_literal() {
                 words.push(text.to_owned());
-            } else if simple_output && word.stored_quoted_parameter(session).is_some() {
+            } else if simple_output && word.stored_single_field_parameter(session).is_some() {
                 // Read these together just before each invocation, including the first.
                 if refresh_from == 0 {
                     refresh_from = words.len();
@@ -184,15 +184,14 @@ impl PreparedCommand {
             let raw = &statement.plain_words()?[self.refresh_from..];
             // Validate the tail before copying the first value. A late missing
             // parameter must run normal expansion, which will build its own argv.
-            if raw[1..]
-                .iter()
-                .any(|w| w.as_literal().is_none() && w.stored_quoted_parameter(session).is_none())
-            {
+            if raw[1..].iter().any(|w| {
+                w.as_literal().is_none() && w.stored_single_field_parameter(session).is_none()
+            }) {
                 return None;
             }
             for (word, slot) in raw.iter().zip(&mut self.words[self.refresh_from..]) {
                 if word.as_literal().is_none() {
-                    crate::session::copy_text(slot, word.stored_quoted_parameter(session)?);
+                    crate::session::copy_text(slot, word.stored_single_field_parameter(session)?);
                 }
             }
         }

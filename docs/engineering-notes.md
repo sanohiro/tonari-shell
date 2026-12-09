@@ -1,5 +1,21 @@
 # Engineering notes / 開発知見
 
+## 2026-12-10 · Unquoted scalar fast path, direct extglob groups, O(1) signal lookup, and indexed array assignment / 引用なし変数再利用・extglob 直接照合・シグナル O(1) 解決・配列代入の高速化
+
+Four more shell-internal hotspots from the 257-round overnight scan were resolved together for a net binary growth of +16 B (`2,991,904` → `2,991,920 B`).
+
+1. **Unquoted single-field parameters in `literal_builtin`**: `Word::stored_single_field_parameter` accepts an unquoted `$var`/`${var}` when `IFS` is default, the stored scalar is nonempty, and its bytes contain no whitespace/control or glob/escape characters (`*`, `?`, `[`, `(`, `\`). This lets `while [ $i -lt N ]` and `echo $x` reuse the `PreparedCommand::literal_builtin` argv slots in place while falling back cleanly if the variable becomes empty, splits, globs, or `IFS` changes (`ShellTests.test_unquoted_single_field_fast_path_respects_ifs_glob_and_empty`).
+2. **Direct `@(...)` and `?(...)` extglob matching**: `pattern::extended::matches_in_locale` previously routed `[Atom::Group(b'@' | b'?', _)]` through `endings`, allocating `Vec`s per alternative (8–9 allocations per match). Factoring the tail matcher into `match_atoms_slice` evaluates trailing `@(...)` and `?(...)` alternatives directly on the stack without heap allocations, preserving `period` handling and falling back to `endings` for complex shapes (`ShellTests.test_extglob_direct_group_matches_dotfile_and_nested_alternatives`).
+3. **`trap` signal lookup and entry storage**: `traps::signals::number` now uses binary search on `SIGNALS` for numeric inputs and a stack-uppercased match table for standard names (preserving `SIGEXIT` rejection and Linux `RTMIN`/`RTMAX` offsets). Storing `Entry.original` inline as `Option<libc::sigaction>` and sharing a single thread-local `Rc<str>` for empty ignore commands removes per-signal heap allocations during `trap '' ...; trap - ...` (`ShellTests.test_trap_signal_number_lookup_and_ignored_reset`).
+4. **Dynamic indexed array assignment (`a[$i]=$i`, `a[i]=$i`)**: `execute::assign_existing_word` and `Session::assign_existing_indexed` now handle plain non-negative decimal subscripts (literal or identifier/`$var` resolving to `plain_decimal`) on existing ordinary indexed arrays with plain scalar RHS, bypassing `SimpleCommand` / `prepare_expanded` allocation churn while leaving octal, negative, indirect arithmetic names, associative arrays, and readonly/integer/nameref targets on the full path (`ShellTests.test_indexed_array_fast_assign_handles_octal_negative_assoc_and_aliasing`). [Measurements and heap counts](benchmarks.md#overnight-pack-three)
+
+257 巡の夜間探索からさらに 4 件のシェル内部ホットスポットを一括改善した（サイズ増分 `+16 B`）。
+
+1. **引用なし単純変数の `literal_builtin` 再利用**: `IFS` が既定かつ値が非空で空白・glob・エスケープ文字を含まない `$x` / `${x}` を `Word::stored_single_field_parameter` で受け入れ、`while [ $i -lt N ]` や `echo $x` の引数スロットをインプレース再利用する。
+2. **extglob `@(...)` / `?(...)` の直接照合**: 末尾の単一 `@(...)`・`?(...)` グループを `endings` の `Vec` 確保に通さず `match_atoms_slice` でスタック上直接照合し、1 照合あたり 8〜9 回の確保をゼロ化した。
+3. **`trap` の O(1) シグナル解決と確保削減**: `signals::number` を数値の二分探索＋標準名の直接 `match` に変更し、`Entry.original` の `Option<libc::sigaction>` 直置きと空コマンド `""` の `Rc` 共有で反復設定・解除時の確保をほぼゼロ化した。
+4. **動的添字配列代入 `a[$i]=$i` / `a[i]=$i`**: 既存の通常インデックス配列への非負 10 進添字・単純スカラ右辺の代入を `assign_existing_word` で直接処理し、1 反復 9 回の確保を 1 回へ削減した（8 進数・負添字・間接名・連想配列・`readonly` 等は通常経路へフォールバック）。[実測値と再現入力](benchmarks.md#overnight-pack-three)
+
 ## 2026-12-10 · Literal fast paths for `IFS= read` and quoted `[` / `test` loops / `IFS= read` と引用付き `[` / `test` ループの高速経路
 
 Two further findings from the same overnight sweep (`src/eval.rs::call_with_bindings` and `read` loops) traced back to `PreparedCommand::literal_builtin` and command-prefix binding churn.

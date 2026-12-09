@@ -1625,6 +1625,40 @@ fn scalar_command(
 }
 
 fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
+    if !key.ends_with('+')
+        && let Some((base, sub)) = crate::session::array::subscript(key)
+        && !sub.is_empty()
+    {
+        let index = crate::Session::plain_decimal(sub).or_else(|| {
+            let name = sub
+                .strip_prefix("${")
+                .and_then(|s| s.strip_suffix('}'))
+                .or_else(|| sub.strip_prefix('$'))
+                .unwrap_or(sub);
+            crate::word::is_identifier(name)
+                .then(|| session.referenced_scalar(name))
+                .flatten()
+                .and_then(crate::Session::plain_decimal)
+        });
+        if let Some(index) = index
+            && index >= 0
+            && let Some(value) = word.as_literal().or_else(|| word.stored_parameter(session))
+        {
+            let mut bytes = [0; 128];
+            if value.len() <= bytes.len() {
+                let len = value.len();
+                bytes[..len].copy_from_slice(value.as_bytes());
+                return session.assign_existing_indexed(
+                    base,
+                    index,
+                    std::str::from_utf8(&bytes[..len]).unwrap(),
+                );
+            }
+            let owned = value.to_owned();
+            return session.assign_existing_indexed(base, index, &owned);
+        }
+        return false;
+    }
     if let Some(value) = word.as_literal() {
         return session.assign_existing_literal(key, value);
     }

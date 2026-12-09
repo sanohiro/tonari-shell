@@ -5216,6 +5216,81 @@ echo "nounset=$?" """,
                      b"nounset=1\n",
                      minimum=5)
 
+    def test_unquoted_single_field_fast_path_respects_ifs_glob_and_empty(self):
+        self.compare("""touch f1.txt f2.txt
+x=hello
+for k in 1 2 3 4 5; do
+  case $k in
+    2) x="" ;;
+    3) x="a  b" ;;
+    4) x="f*.txt" ;;
+    5) IFS=:; x="p:q" ;;
+  esac
+  printf '<%s>' $x; echo ""
+done
+IFS=$' \\t\\n'
+i=0
+while [ $i -lt 3 ]; do
+  echo "n=$i"
+  i=$((i+1))
+done""",
+                     0,
+                     b"<hello>\n"
+                     b"<>\n"
+                     b"<a><b>\n"
+                     b"<f1.txt><f2.txt>\n"
+                     b"<p><q>\n"
+                     b"n=0\nn=1\nn=2\n",
+                     minimum=5)
+
+    def test_extglob_direct_group_matches_dotfile_and_nested_alternatives(self):
+        self.compare("""shopt -s extglob
+for s in "" a ab abc axxxb axxxc .a .hidden b cd cxxd; do
+  r1=0; [[ $s == @(a|ab|abc|a*b) ]] && r1=1
+  r2=0; [[ $s == ?(a|@(b|c*d)) ]] && r2=1
+  r3=0; [[ $s == @(|.a) ]] && r3=1
+  echo "$s:$r1:$r2:$r3"
+done
+touch .dot1 file1
+echo glob: @(*|x)""",
+                     0,
+                     b":0:1:1\na:1:1:0\nab:1:0:0\nabc:1:0:0\naxxxb:1:0:0\naxxxc:0:0:0\n"
+                     b".a:0:0:1\n.hidden:0:0:0\nb:0:1:0\ncd:0:1:0\ncxxd:0:1:0\n"
+                     b"glob: file1\n",
+                     minimum=5)
+
+    def test_indexed_array_fast_assign_handles_octal_negative_assoc_and_aliasing(self):
+        self.compare("""a=()
+for ((i=0;i<4;i++)); do a[$i]=v$i; done
+i=010; a[$i]=octal
+i=-1; a[$i]=last
+ref=2; i=ref; a[i]=indirect
+k=1; a[$k]=$a
+echo "a:${a[0]}:${a[1]}:${a[2]}:${a[3]}:${a[8]}"
+declare -A m=()
+for ((i=0;i<3;i++)); do m[$i]=m$i; done
+echo "m:${m[0]}:${m[1]}:${m[2]}"
+a=(one two); readonly a
+(i=0; a[$i]=fail) 2>/dev/null; echo "ro=$? val=${a[0]}" """,
+                     0,
+                     b"a:v0:v0:indirect:v3:last\n"
+                     b"m:m0:m1:m2\n"
+                     b"ro=1 val=one\n",
+                     minimum=5)
+
+    def test_trap_signal_number_lookup_and_ignored_reset(self):
+        self.compare("""trap '' hup sigint 15
+trap -p HUP INT TERM
+trap - HUP SIGINT 15
+trap -p HUP INT TERM
+trap '' SIGEXIT 2>/dev/null; echo "sigexit=$?" """,
+                     0,
+                     b"trap -- '' SIGHUP\n"
+                     b"trap -- '' SIGINT\n"
+                     b"trap -- '' SIGTERM\n"
+                     b"sigexit=1\n",
+                     minimum=5)
+
     def test_indexed_assignment_uses_the_live_subscript_once(self):
         self.compare("""x=1; y=2; a=(one two)
 a[$x$y]=twelve
