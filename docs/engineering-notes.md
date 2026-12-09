@@ -1,5 +1,21 @@
 # Engineering notes / 開発知見
 
+## 2026-12-10 · Associative/indexed access, in-place array join, plain `eval` assignment, and trim fast paths / 連想・添字配列アクセス、配列結合、単純 `eval` 代入、トリム展開の高速化
+
+Four further allocation-heavy shell paths from the overnight scan were given zero-allocation in-place fast paths on Apple Silicon (`+16,528 B` local release delta, one Mach-O page, `2,991,920` → `3,008,448 B`).
+
+1. **Associative & indexed element reads and associative writes (`r="${MAP[key$k]}"`, `r="${arr[$k]}"`, `B["k$k"]="${A[k$k]}"`)**: `Assoc::set_borrowed` updates an existing entry's `Text` in place via `Text::assign` without allocating a fresh key `Box<str>` or value `String`, and `Session::stored_assoc_element` / `Session::stored_indexed_element` borrow elements directly for ordinary non-builtin arrays. `execute::expand_simple_key` expands single-variable subscripts into a 128 B stack buffer (allowing simple outer quotes on LHS `B["k$k"]=` / `B['k$k']=` while keeping RHS `${MAP[...]}` unquoted; unset, array, and dynamic variables fall back cleanly via `referenced_scalar`). Verify with `ShellTests.test_assoc_and_indexed_fast_read_write_edge_cases`.
+2. **In-place array join (`s="${arr[*]}"`, `s="${arr[@]}"`)**: `Elements::join_into` and `Session::assign_existing_joined_array` temporarily take the destination scalar's `String` buffer, clear it, and join elements in place using either `' '` (for `[@]`) or the first UTF-8 character of `self.ifs()` encoded on the stack (for `[*]`), guarding against self-assignment, `allexport`, `nounset`, builtin/live arrays, and attribute-bearing targets. Verify with `ShellTests.test_array_join_fast_assign_respects_ifs_at_star_empty_and_self`.
+3. **Plain single-line `eval` scalar assignment (`eval "v_$k=hello"`)**: When `xtrace`, `verbose`, command/DEBUG traps, and alias expansion are all inactive, `input::eval::builtin` checks `plain_eval_assignment` (`name=plain_bytes` or `name='single_quoted'`) and delegates directly to `Session::assign_existing_literal`, skipping lexing, parsing, and AST construction for hot dynamic variable updates while falling back on new variables, tilde, attributes, or multi-statement inputs. Verify with `ShellTests.test_eval_plain_assignment_fast_path_respects_guards_and_quotes`.
+4. **Parameter prefix/suffix trim (`#`, `##`, `%`, `%%`)**: `execute::simple_trim_needle` recognizes exact literal needles (`Word::Literal` or glob-free `Word::Expanded`) and single-`*` wildcard needles (`*needle` for `#`/`##`, `needle*` for `%`/`%%`, including mixed quoted `Part::Text` fragments such as `${P#*"a?b"}` while treating `Word::Literal("*foo")` strictly as an exact literal). `resolve_simple_rhs` slices the borrowed scalar directly with `strip_prefix`/`strip_suffix`/`find`/`rfind`, staging short values on the stack for safe self-trims (`r="${r#*/}"`). Verify with `ShellTests.test_trim_fast_assign_handles_wildcard_literal_quoted_self_and_fallback`. [Measurements and heap counts](benchmarks.md#overnight-pack-four)
+
+夜間探索で見つかった残りの高頻度確保パス 4 件に、インプレースのゼロ確保高速経路を追加した（ローカル release 差分 `+16,528 B` = Mach-O 1 ページ）。
+
+1. **連想・添字配列の要素参照と連想配列の上書き代入**: `Assoc::set_borrowed` と `Text::assign` で既存キーの値をインプレース更新し、`Session::stored_assoc_element` / `stored_indexed_element` で通常配列の要素を借用参照する。`expand_simple_key` は単一変数を含む添字を 128 B スタックバッファへ展開し、未設定・配列・動的変数は `referenced_scalar` で通常経路へフォールバックする。
+2. **配列結合のインプレース代入（`s="${arr[*]}"` / `s="${arr[@]}"`）**: 代入先変数の既存 `String` バッファを一時取り出しして `Elements::join_into` で再利用する。`[@]` は常に空白、`[*]` は `self.ifs()` 先頭 UTF-8 文字（空 `IFS` は空文字）をスタック上で組み立てる。
+3. **単純 `eval` 代入の直接実行（`eval "v_$k=hello"`）**: `xtrace`/`verbose`/コマンド・DEBUG トラップ/エイリアス展開がすべて無効なとき、`plain_eval_assignment` で単純な 1 行代入（プレーン文字または単一引用）を検出し、字句解析・構文解析を省いて `assign_existing_literal` へ直接渡す。
+4. **前後トリム展開（`#`/`##`/`%`/`%%`）**: `simple_trim_needle` で完全リテラル（`Word::Literal` または glob メタ文字なし）および単一 `*` の前後ワイルドカード（引用済み `Part::Text` 混在を含む）を抽出し、`strip_prefix`/`strip_suffix`/`find`/`rfind` で直接スライスする（自己トリム `r="${r#*/}"` も安全に処理）。[実測値と再現入力](benchmarks.md#overnight-pack-four)
+
 ## 2026-12-10 · Unquoted scalar fast path, direct extglob groups, O(1) signal lookup, and indexed array assignment / 引用なし変数再利用・extglob 直接照合・シグナル O(1) 解決・配列代入の高速化
 
 Four more shell-internal hotspots from the 257-round overnight scan were resolved together for a net binary growth of +16 B (`2,991,904` → `2,991,920 B`).

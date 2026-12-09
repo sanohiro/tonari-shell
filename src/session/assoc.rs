@@ -25,6 +25,21 @@ impl Text {
         }
     }
 
+    fn assign(&mut self, value: &str) {
+        if value.len() <= 15 {
+            let mut bytes = [0; 15];
+            bytes[..value.len()].copy_from_slice(value.as_bytes());
+            *self = Self::Inline {
+                len: value.len() as u8,
+                bytes,
+            };
+        } else if let Self::Owned(s) = self {
+            crate::session::copy_text(s, value);
+        } else {
+            *self = Self::Owned(value.to_owned());
+        }
+    }
+
     fn as_str(&self) -> &str {
         match self {
             Self::Owned(s) => s,
@@ -121,6 +136,14 @@ impl Associative {
         };
         self.values[i].0.push_str(suffix);
         true
+    }
+
+    pub(super) fn set_borrowed(&mut self, key: &str, value: &str) {
+        if let Some(&slot) = self.entries.get(key) {
+            self.values[slot].0.assign(value);
+            return;
+        }
+        self.insert(key.to_owned(), value.to_owned());
     }
 
     pub(super) fn insert(&mut self, key: String, value: String) {
@@ -415,6 +438,47 @@ impl Session {
             value
         };
         self.assign_key(name, key, value)
+    }
+
+    pub(crate) fn stored_assoc_element(&self, name: &str, key: &str) -> Option<Option<&str>> {
+        if self.live_table(name) {
+            return None;
+        }
+        let var = self.variables.get(name)?;
+        if var.dynamic || var.nameref {
+            return None;
+        }
+        let Some(Elements::Associative(map)) = var.elements.as_deref() else {
+            return None;
+        };
+        Some(map.get(key))
+    }
+
+    pub(crate) fn assign_existing_assoc(&mut self, name: &str, key: &str, value: &str) -> bool {
+        if self.allexport || self.live_table(name) || self.readonly(name) {
+            return false;
+        }
+        let Some(var) = self.variables.get(name) else {
+            return false;
+        };
+        if var.readonly
+            || var.nameref
+            || var.integer
+            || var.dynamic
+            || var.revive_dynamic
+            || var.exported
+            || var.letter_case.is_some()
+            || !matches!(var.elements.as_deref(), Some(Elements::Associative(_)))
+        {
+            return false;
+        }
+        let var = self.variables.value_mut(name, false).unwrap();
+        if let Ok(map) = var.make_associative() {
+            map.set_borrowed(key, value);
+            var.array_assigned = true;
+            return true;
+        }
+        false
     }
 
     pub fn assign_key(

@@ -39,6 +39,16 @@ pub(crate) fn builtin(
             &joined
         }
     };
+    if !session.xtrace
+        && !session.verbose
+        && !session.traps.observes_commands()
+        && !session.traps.debug_handler()
+        && !session.reads_aliases()
+        && let Some((name, val)) = plain_eval_assignment(source)
+        && session.assign_existing_literal(name, val)
+    {
+        return Flow::Continue(0);
+    }
     // Bash 5.3 uses the calling line even when a quoted argument spans lines.
     let line = session
         .current_command
@@ -50,6 +60,23 @@ pub(crate) fn builtin(
     session.trace_depth -= 1;
     session.evaluating = previous;
     flow
+}
+
+fn plain_eval_assignment(source: &str) -> Option<(&str, &str)> {
+    let command = source.strip_suffix('\n').unwrap_or(source);
+    let (name, raw) = command.split_once('=')?;
+    if !parser::is_identifier(name) {
+        return None;
+    }
+    if raw.bytes().all(parser::plain_byte) {
+        return Some((name, raw));
+    }
+    if let Some(quoted) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))
+        && !quoted.contains(['\'', '\n', '\0'])
+    {
+        return Some((name, quoted));
+    }
+    None
 }
 
 #[derive(Clone, Default)]

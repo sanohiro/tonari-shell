@@ -5291,6 +5291,154 @@ trap '' SIGEXIT 2>/dev/null; echo "sigexit=$?" """,
                      b"sigexit=1\n",
                      minimum=5)
 
+    def test_assoc_and_indexed_fast_read_write_edge_cases(self):
+        self.compare("""declare -A A B
+k=7
+A["k$k"]="short"
+A["long"]="x$(printf '0123456789%.0s' {1..15})"
+B["k$k"]="${A[k$k]}"
+B['k$k']="literal_sq"
+B["long"]="${A[long]}"
+r=""
+r="${A[k$k]}"
+r2=""
+r2="${A[missing]}"
+arr=(zero one two)
+i=2
+ri=""
+ri="${arr[$i]}"
+idx=(sub0 sub1)
+A["p$idx"]="arr_sub"
+declare -l lower=""
+lower="${A[k$k]}"
+lower="UPPER"
+A[up]="HELLO"
+lower="${A[up]}"
+echo "b1=${B[k7]} bsq=${B['k$k']} blen=${#B[long]} r=$r r2=<$r2> ri=$ri p=${A[psub0]} low=$lower"
+(set -u; r="${A[missing]}") 2>/dev/null; echo "nounset_assoc=$?"
+(set -u; r="${arr[99]}") 2>/dev/null; echo "nounset_idx=$?"
+readonly A
+(A[k7]=fail) 2>/dev/null; echo "ro=$? keep=${A[k7]}" """,
+                     0,
+                     b"b1=short bsq=literal_sq blen=151 r=short r2=<> ri=two p=arr_sub low=hello\n"
+                     b"nounset_assoc=1\n"
+                     b"nounset_idx=1\n"
+                     b"ro=1 keep=short\n",
+                     minimum=5)
+
+    def test_array_join_fast_assign_respects_ifs_at_star_empty_and_self(self):
+        self.compare("""arr=(one two three)
+s="init"; t="init"
+s="${arr[*]}"; t="${arr[@]}"
+echo "def:s=<$s> t=<$t>"
+IFS=:
+s="${arr[*]}"; t="${arr[@]}"
+u=${arr[*]}; v=${arr[@]}
+echo "colon:s=<$s> t=<$t> u=<$u> v=<$v>"
+IFS=""
+s="${arr[*]}"; t="${arr[@]}"
+echo "emptyifs:s=<$s> t=<$t>"
+IFS=", "
+s="${arr[*]}"
+echo "multi:s=<$s>"
+IFS=:
+empty=()
+s="nonempty"; s="${empty[*]}"
+echo "emptyarr:s=<$s>"
+self=(a b)
+self="${self[*]}"
+echo "self=<${self[0]}:${#self[@]}>"
+nums=(2 3); IFS=+
+declare -i num=0
+num="${nums[*]}"
+echo "int=$num"
+readonly ro=fixed
+(ro="${arr[*]}") 2>/dev/null; echo "ro=$? val=$ro" """,
+                     0,
+                     b"def:s=<one two three> t=<one two three>\n"
+                     b"colon:s=<one:two:three> t=<one two three> u=<one:two:three> v=<one two three>\n"
+                     b"emptyifs:s=<onetwothree> t=<one two three>\n"
+                     b"multi:s=<one,two,three>\n"
+                     b"emptyarr:s=<>\n"
+                     b"self=<a:b:2>\n"
+                     b"int=5\n"
+                     b"ro=1 val=fixed\n",
+                     minimum=5)
+        self.env["LC_ALL"] = "en_US.UTF-8"
+        self.compare('arr=(one two three); IFS="・"; s="x"; s="${arr[*]}"; printf "<%s>\\n" "$s"',
+                     0, "one・two・three\n".replace("one", "<one").replace("\n", ">\n").encode(),
+                     minimum=5)
+
+    def test_eval_plain_assignment_fast_path_respects_guards_and_quotes(self):
+        self.compare("""v_1=init
+eval "v_1=hello_world"
+u="$_"
+eval "v_1='a b'"
+q="$v_1"
+eval "v_1="
+e="$v_1"
+eval "fresh=brand_new"
+eval "v_1=~"
+if [ "$v_1" = ~ ] && [ "$v_1" != "~" ]; then t=expanded; else t="raw:$v_1"; fi
+declare -u upper=init
+eval "upper=abc"
+declare -i num=1
+eval "num=2+3"
+eval "v_1=multi; echo side"
+echo "u=$u q=<$q> e=<$e> fresh=$fresh tilde=$t upper=$upper num=$num v1=$v_1"
+readonly rvar=keep
+(eval "rvar=bad") 2>/dev/null; echo "ro=$? rvar=$rvar"
+traced=$( (set -x; v_1=a; eval "v_1=traced") 2>&1 )
+case "$traced" in *v_1=traced*) echo "xtrace=ok" ;; *) echo "xtrace=miss:$traced" ;; esac
+dbg=0
+trap 'dbg=$((dbg+1))' DEBUG
+eval "v_1=after_dbg"
+trap - DEBUG
+echo "dbg=$((dbg >= 2)) v1=$v_1" """,
+                     0,
+                     b"side\n"
+                     b"u=v_1=hello_world q=<a b> e=<> fresh=brand_new tilde=expanded upper=ABC num=5 v1=multi\n"
+                     b"ro=1 rvar=keep\n"
+                     b"xtrace=ok\n"
+                     b"dbg=1 v1=after_dbg\n",
+                     minimum=5)
+
+    def test_trim_fast_assign_handles_wildcard_literal_quoted_self_and_fallback(self):
+        self.compare("""P="alpha_beta_gamma_beta_delta"
+S="dir/sub/dir/file.tar.gz"
+r=""
+r="${P#*beta_}"; a="$r"
+r="${P##*beta_}"; b="$r"
+r="${S%.*}"; c="$r"
+r="${S%%.*}"; d="$r"
+r="${P#alpha_}"; e="$r"
+r="${P%_delta}"; f="$r"
+Q="*foo_bar*"
+r="${Q#"*foo"}"; g="$r"
+r="${Q%"bar*"}"; h="$r"
+r="${P#*}"; i="$r"
+r="${P##*}"; j="$r"
+r="${P%*}"; k="$r"
+r="${P%%*}"; l="$r"
+M="xxa?byy"
+r="${M#*"a?b"}"; m="$r"
+r="${P#a*gamma_}"; n="$r"
+r="${P#?lpha_}"; o="$r"
+long="$(printf 'a/%.0s' {1..70})end"
+r="$long"; r="${r#*/}"; r="${r%%/*}"; p="$r"
+echo "a=$a|b=$b|c=$c|d=$d|e=$e|f=$f|g=$g|h=$h|i=$i|j=$j|k=$k|l=$l|m=$m|n=$n|o=$o|p=$p"
+unset U
+r="old"; r="${U#*x}"; echo "unset=<$r>"
+(set -u; r="${U#*x}") 2>/dev/null; echo "nounset=$?" """,
+                     0,
+                     b"a=gamma_beta_delta|b=delta|c=dir/sub/dir/file.tar|d=dir/sub/dir/file|"
+                     b"e=beta_gamma_beta_delta|f=alpha_beta_gamma_beta|g=_bar*|h=*foo_|"
+                     b"i=alpha_beta_gamma_beta_delta|j=|k=alpha_beta_gamma_beta_delta|l=|"
+                     b"m=yy|n=beta_delta|o=beta_gamma_beta_delta|p=a\n"
+                     b"unset=<>\n"
+                     b"nounset=1\n",
+                     minimum=5)
+
     def test_indexed_assignment_uses_the_live_subscript_once(self):
         self.compare("""x=1; y=2; a=(one two)
 a[$x$y]=twelve

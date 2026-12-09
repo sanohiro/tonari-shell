@@ -1,5 +1,30 @@
 # Startup and execution / 起動と実行性能
 
+<a id="overnight-pack-four"></a>
+
+## 2026-12-10 · Associative/indexed reads & writes, in-place array join, plain `eval` assignment, and trim fast paths / 連想・添字配列アクセス、配列結合、単純 `eval` 代入、トリム展開の高速化
+
+Native macOS arm64, `cargo build --release` (baseline `4b4c6fb` `2,991,920 B` → revised `3,008,448 B`, `+16,528 B` = +1 Mach-O page), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Each row runs 1 warmup plus 9 rotating 3-way interleaved samples (full `-c` execution including setup, verifying identical stdout and exit status across before, after, and Bash), with total process heap allocations via `tools/ci/count-heap.c`.
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup | Total mallocs (before → after) |
+|---|---:|---:|---:|---:|---:|---:|
+| 20,000 × `r="${MAP[key$k]}"` (64-entry assoc array) | 19.71 | 11.11 | 75.16 | 0.15x | 1.77x | 140,955 → 956 |
+| 20,000 × `r="${arr[$k]}"` (64-entry indexed array) | 23.64 | 12.02 | 75.13 | 0.16x | 1.97x | 200,625 → 626 |
+| 10,000 × `B["k$k"]="${A[k$k]}"` (assoc copy/overwrite) | 15.87 | 8.74 | 44.43 | 0.20x | 1.82x | 120,970 → 1,098 |
+| 10,000 × `s="${arr[*]}"` (64-entry array, `IFS=:`) | 14.99 | 11.92 | 93.46 | 0.13x | 1.26x | 60,625 → 626 |
+| 10,000 × `s="${arr[@]}"` (64-entry array, `IFS=:`) | 12.46 | 11.92 | 104.26 | 0.11x | 1.05x | 30,625 → 626 |
+| 5,000 × `eval "v_$k=hello_world"` (existing scalar) | 10.06 | 8.92 | 33.64 | 0.27x | 1.13x | 61,368 → 41,368 |
+| 20,000 × `r="${P#*beta_}"` (prefix shortest wildcard trim) | 16.99 | 9.18 | 67.81 | 0.14x | 1.85x | 140,215 → 216 |
+| 20,000 × `r="${P##*beta_}"` (prefix longest wildcard trim) | 17.14 | 8.80 | 69.54 | 0.13x | 1.95x | 140,215 → 216 |
+| 20,000 × `r="${S%.*}"` (suffix shortest wildcard trim) | 17.06 | 8.58 | 60.08 | 0.14x | 1.99x | 140,215 → 216 |
+| 20,000 × `r="${S%%.*}"` (suffix longest wildcard trim) | 16.50 | 8.65 | 66.64 | 0.13x | 1.91x | 140,215 → 216 |
+| 10,000 × `r="$S"; r="${r#*/}"; r="${r%%/*}"` (>128 B self-trim) | 18.60 | 9.18 | 81.92 | 0.11x | 2.03x | 140,247 → 247 |
+| 20,000 × `r="${P#prefix_}"; r="${r%_suffix}"` (literal trims) | 27.98 | 11.23 | 99.51 | 0.11x | 2.49x | 280,223 → 224 |
+
+Full validation passed `cargo test` (153 unit + 4 allocator_fork), `tests/review_language.py`, `tests/review_r3_language.py` (79 checks), `tests/review_r3_state.py` (61 cases), and `tests/shell.py` (790 tests, 7 skipped, including 4 new regression suites).
+
+macOS arm64 実機で 3 者を交互実行し（各 9 回の中央値、ローカル release バイナリ増分 `+16,528 B` = Mach-O 1 ページ）、連想/添字配列の要素参照・連想上書き代入は 1.77〜1.97 倍（反復内確保ゼロ化）、`IFS=:` 下の `s="${arr[*]}"` 配列結合は 1.26 倍（確保 60,625 → 626）、単純 `eval` 代入は 1.13 倍、`#`/`##`/`%`/`%%` のワイルドカード・自己代入・リテラルトリムは 1.85〜2.49 倍（反復内確保ゼロ化、Bash 比 0.11〜0.14x）それぞれ高速化した。
+
 <a id="overnight-pack-three"></a>
 
 ## 2026-12-10 · Unquoted scalar reuse, direct extglob groups, `trap` lookup, and indexed array assignment / 引用なし変数・extglob・`trap`・配列代入の高速化

@@ -550,6 +550,7 @@ pub(crate) fn plain_assignment(command: &str) -> Option<(&str, &str)> {
 
 // Generated eval assignments often change just the value. Construct the same
 // literal assignment as the full parser. Attributes, traps and status stay live.
+pub(crate) use lexer::plain_byte;
 pub(crate) fn literal_assignment(source: &str, line: usize) -> Option<Statement> {
     let command = source.strip_suffix('\n').unwrap_or(source);
     let (name, raw) = command.split_once('=')?;
