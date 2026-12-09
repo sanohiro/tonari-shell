@@ -1,5 +1,24 @@
 # Startup and execution / 起動と実行性能
 
+<a id="overnight-path-and-complete"></a>
+
+## 2026-12-10 · Long-PATH misses and repeated `complete` registrations / 長い PATH の未発見探索と `complete` 反復登録
+
+Native macOS arm64, `cargo build --release` (untrained release profile, both baseline `2c78748` and revised binary `2,991,904 B`, `+0 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Each row runs 1 warmup plus 11 rotating 3-way interleaved samples after `SETUP_SH` completes (`BODY_SH` only), checking identical stdout and exit status across before, after, and Bash. Heap counts measure net `BODY_SH` allocations via `tools/ci/count-heap.c`.
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup | Net mallocs (before → after) |
+|---|---:|---:|---:|---:|---:|---:|
+| 256-entry `PATH`, 20 × `nonexistent_cmd 2>/dev/null` | 187.58 | 3.77 | 26.44 | 0.14x | 49.7x | 5,366 → 140 |
+| 256-entry `PATH`, 20 × `nonexistent_cmd >/dev/null 2>&1` | 168.55 | 3.69 | 25.51 | 0.14x | 45.7x | 5,387 → 161 |
+| 256-entry `PATH`, 20 × `x=$(nonexistent_cmd 2>/dev/null)` | 185.48 | 22.29 | 44.16 | 0.50x | 8.3x | (child) |
+| 256 × `complete -o filenames -S / -W "a b c" "${cmds[@]}"` (256 cmds) | 8.97 | 6.09 | 26.09 | 0.23x | 1.47x | 201,295 → 69,961 |
+| 256 × `complete $SPEC` (256-word split into command names) | 9.61 | 6.68 | 9.36 | 0.71x | 1.44x | 201,025 → 70,204 |
+| Discarded trial: 256 × `. ./f$i.sh` (`< 512 B` stack read) | 5.36 | 5.34 | 6.32 | 0.85x | 1.00x | 3,863 → 3,607 |
+
+Core `tools/bench.py --case core --runs 7` medians remained within target with no regression (`first prompt` 5.383 vs 5.406 ms, `-c :` 3.156 vs 3.146 ms, `external true` 4.433 vs 5.133 ms, `boolean builtins` 3.107 vs 3.169 ms, `100 builtin redirections` 4.435 vs 4.460 ms). Full validation passed `cargo test` (153 unit + 4 allocator_fork), `tests/shell.py` (780 tests, 7 skipped), `tests/review_runtime.py` (32 witnesses), and `tests/review_r3_runtime.py` (36 tests).
+
+macOS arm64 実機で変更前・変更後・GNU Bash 5.3.20 の 3 者を交互実行し（各 11 回の中央値、出力と終了値の一致を照合、リリースバイナリ増分 `+0 B`）、長い PATH での未発見コマンドは `2>/dev/null` で 49.7 倍、`>/dev/null 2>&1` で 45.7 倍、コマンド置換内でも 8.3 倍高速化した。`complete` の 256 コマンド反復登録も 1.47 倍高速化し、ヒープ確保を約 13.1 万回削減した。小ファイル `. file` のスタック読み込み試作は時間改善がなく不採用とした。
+
 <a id="amd64-overnight-fixes"></a>
 
 ## 2026-12-07 · Replaying the overnight findings / 夜間に検出した入力の追試

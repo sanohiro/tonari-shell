@@ -606,7 +606,7 @@ pub(crate) fn check_candidate(path: &CStr) -> std::io::Result<bool> {
     Ok(mode & libc::S_IFMT == libc::S_IFREG && executable_mode(path, mode))
 }
 
-fn candidate_mode(path: &CStr) -> std::io::Result<libc::mode_t> {
+pub(super) fn candidate_mode(path: &CStr) -> std::io::Result<libc::mode_t> {
     let mut stat = std::mem::MaybeUninit::uninit();
     if unsafe { libc::stat(path.as_ptr(), stat.as_mut_ptr()) } < 0 {
         return Err(std::io::Error::last_os_error());

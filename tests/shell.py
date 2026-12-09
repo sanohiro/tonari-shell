@@ -5090,6 +5090,67 @@ chmod -x later; hash -r; { later; echo denied=$?; } 2>err
 [ -e made ] && echo created; rm -f later made""",
                      0, b"missing=127\nfound\ndenied=126\nredirected=127\ncreated\n")
 
+    def test_missing_command_null_redirects_and_path_search_edge_cases(self):
+        self.compare("""mkdir -p d1 d2 d3 d4/asdir
+printf '#!/bin/sh\\necho ok-exec\\n' > d3/cmd_after_nonexec
+chmod +x d3/cmd_after_nonexec
+printf 'not exec\\n' > d1/cmd_after_nonexec
+printf 'only nonexec\\n' > d1/only_nonexec
+printf '#!/nonexistent/interp\\n' > d2/bad_interp
+chmod +x d2/bad_interp
+PATH="$PWD/no1:$PWD/no2:$PWD/d4:$PWD/d1:$PWD/d2:$PWD/d3:/usr/bin:/bin"
+no_such_cmd 2>/dev/null; echo "null2=$?"
+no_such_cmd >/dev/null 2>&1; echo "null12=$?"
+err=$(no_such_cmd >/dev/null 2>&1 >/dev/null; echo $?)
+no_such_cmd >/dev/null 2>errfile; echo "null1=$? haserr=$(test -s errfile && echo yes || echo no)"
+x=$(no_such_cmd 2>/dev/null); echo "sub=$?:$x"
+asdir 2>/dev/null; echo "dir=$?"
+x=$(cmd_after_nonexec); echo "after=$?:$x"
+only_nonexec 2>/dev/null; echo "nonexec=$?"
+x=$(only_nonexec 2>/dev/null); echo "subnonexec=$?"
+bad_interp 2>/dev/null; echo "interp=$?"
+x=$(bad_interp 2>/dev/null); echo "subinterp=$?"
+trap 'echo err:$?' ERR
+no_such_cmd 2>/dev/null; echo "trapped=$?"
+trap - ERR
+command_not_found_handle() { echo "hook:$1"; return 42; }
+no_such_cmd 2>/dev/null; echo "hooked=$?" """,
+                     0,
+                     b"null2=127\nnull12=127\nnull1=127 haserr=yes\nsub=127:\ndir=127\n"
+                     b"after=0:ok-exec\nnonexec=126\nsubnonexec=126\ninterp=126\nsubinterp=126\n"
+                     b"err:127\ntrapped=127\nhook:no_such_cmd\nhooked=42\n")
+
+    def test_complete_overwrite_and_target_order_matches_bash(self):
+        self.compare("""complete -D -W "def1"
+complete -I -W "init1"
+complete -E -W "emp1"
+complete -W "one two" cmd_b cmd_a
+complete -o filenames -S / -W "three" cmd_a cmd_b cmd_c
+complete -W "solo" cmd_solo
+compopt -o nospace cmd_solo
+complete -p | LC_ALL=C sort
+complete -r cmd_b
+complete -p cmd_a cmd_c cmd_solo
+complete -p cmd_b 2>/dev/null; echo "removed=$?"
+complete -r -E
+complete -p -D -I
+complete -p -I""",
+                     0,
+                     b"complete -W 'def1' -D\n"
+                     b"complete -W 'emp1' -E\n"
+                     b"complete -W 'init1' -I\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_a\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_b\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_c\n"
+                     b"complete -o nospace -W 'solo' cmd_solo\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_a\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_c\n"
+                     b"complete -o nospace -W 'solo' cmd_solo\n"
+                     b"removed=1\n"
+                     b"complete -W 'def1' -D\n"
+                     b"complete -W 'init1' -I\n",
+                     minimum=5)
+
     def test_indexed_assignment_uses_the_live_subscript_once(self):
         self.compare("""x=1; y=2; a=(one two)
 a[$x$y]=twelve

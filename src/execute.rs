@@ -1340,17 +1340,49 @@ fn run_external(
                     {
                         session.command_watch.as_mut().unwrap().missed = true;
                     }
-                    if cmd.redirects.is_empty()
-                        && launch.group.is_none()
-                        && parent_reports_exec_error(session)
-                    {
-                        let code = external::report_exec_error(
-                            session,
-                            std::path::Path::new(&cmd.words[0]),
-                            searched,
-                            libc::ENOENT,
+                    if launch.group.is_none() && !session.traps.observes_commands() {
+                        if cmd.redirects.is_empty() && parent_reports_exec_error(session) {
+                            let code = external::report_exec_error(
+                                session,
+                                std::path::Path::new(&cmd.words[0]),
+                                searched,
+                                libc::ENOENT,
+                            );
+                            return Ok(Flow::Continue(code));
+                        }
+                        let writes_null = |r: &Redirect| {
+                            matches!(
+                                r.target,
+                                Target::Write | Target::Clobber | Target::Append
+                            )
+                        };
+                        let null_discard = matches!(
+                            cmd.redirects.as_slice(),
+                            [r] if r.fd == 2 && writes_null(r)
+                        ) || matches!(
+                            cmd.redirects.as_slice(),
+                            [a, b]
+                                if a.fd == 1
+                                    && writes_null(a)
+                                    && b.fd == 2
+                                    && b.target == Target::Duplicate
+                                    && b.word == "1"
                         );
-                        return Ok(Flow::Continue(code));
+                        if null_discard && open_null_redirect(&cmd.redirects).is_some() {
+                            return Ok(Flow::Continue(127));
+                        }
+                        if matches!(cmd.redirects.as_slice(), [r] if r.fd == 1 && writes_null(r))
+                            && open_null_redirect(&cmd.redirects).is_some()
+                            && parent_reports_exec_error(session)
+                        {
+                            let code = external::report_exec_error(
+                                session,
+                                std::path::Path::new(&cmd.words[0]),
+                                searched,
+                                libc::ENOENT,
+                            );
+                            return Ok(Flow::Continue(code));
+                        }
                     }
                     // A child owns diagnostics that may receive SIGPIPE or be observed.
                 }
