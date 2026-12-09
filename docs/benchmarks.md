@@ -1,5 +1,24 @@
 # Startup and execution / 起動と実行性能
 
+<a id="overnight-literal-builtins"></a>
+
+## 2026-12-10 · Literal fast paths for `IFS= read` and quoted `[` / `test` / `IFS= read` と引用付き `[` / `test` の高速化
+
+Native macOS arm64, `cargo build --release` (both baseline `595c4c4` and revised binary `2,991,904 B`, `+0 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Each row runs 1 warmup plus 11 rotating 3-way interleaved samples (`BODY_SH` only), verifying identical stdout and status, with net `BODY_SH` allocations measured via `tools/ci/count-heap.c`.
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup | Net mallocs (before → after) |
+|---|---:|---:|---:|---:|---:|---:|
+| 5,000 × `while IFS= read -r line; do n=$((n+1)); done` | 12.34 | 10.42 | 26.94 | 0.39x | 1.18x | 60,054 → 25,069 |
+| 5,000 × `while IFS=, read -r a b c; do n=$((n+1)); done` | 13.47 | 11.04 | 31.25 | 0.35x | 1.22x | 80,067 → 30,088 |
+| 20,000 × `while [ "$i" -lt 20000 ]; do s=$((s+i)); i=$((i+1)); done` | 10.78 | 7.40 | 74.30 | 0.10x | 1.46x | 120,040 → 20,051 |
+| 20,000 × `test "$a" = "$b" && n=$((n+1))` | 9.57 | 7.00 | 74.89 | 0.09x | 1.37x | 100,032 → 20,045 |
+| 64 × `f` (256-iter `while [ "$i" -lt 256 ]` inside function) | 8.49 | 6.37 | 61.68 | 0.10x | 1.33x | 99,735 → 18,519 |
+| 50,000 × `X=1 :` (existing `X=0`) | 28.21 | 26.34 | 165.26 | 0.16x | 1.07x | 500,022 → 450,021 |
+
+Full validation passed `cargo test` (153 unit + 4 allocator_fork), `tests/review_r3_state.py` (61 cases), and `tests/shell.py` (782 tests, 7 skipped).
+
+macOS arm64 実機で 3 者を交互実行し（各 11 回の中央値、リリースサイズ差分 `+0 B`）、`while [ "$i" -lt 20000 ]` は 1.46 倍高速化（malloc 約 10 万回削減・Bash 比 `0.10x`）、`test "$a" = "$b"` は 1.37 倍高速化、`IFS= read` / `IFS=, read` は 1.18〜1.22 倍高速化（malloc 3.5〜5 万回削減）、`X=1 :` も 1.07 倍高速化した。
+
 <a id="overnight-path-and-complete"></a>
 
 ## 2026-12-10 · Long-PATH misses and repeated `complete` registrations / 長い PATH の未発見探索と `complete` 反復登録

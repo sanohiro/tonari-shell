@@ -1,5 +1,19 @@
 # Engineering notes / 開発知見
 
+## 2026-12-10 · Literal fast paths for `IFS= read` and quoted `[` / `test` loops / `IFS= read` と引用付き `[` / `test` ループの高速経路
+
+Two further findings from the same overnight sweep (`src/eval.rs::call_with_bindings` and `read` loops) traced back to `PreparedCommand::literal_builtin` and command-prefix binding churn.
+
+First, `while IFS= read -r line` bypassed `PreparedCommand::literal_builtin` solely because of its literal prefix assignment (`IFS=`), causing 12 heap allocations per line compared with 0.04/line for `while read -r line`. `literal_builtin` now accepts simple literal scalar prefix assignments on non-special builtins (distinct plain identifiers excluding `PATH` and `POSIXLY_CORRECT`), and `run_literal` falls back to normal expansion whenever the builtin is shadowed/disabled or any prefix name becomes readonly, nameref, or integer. In `Session::bind_variables` and `Session::restore_binding`, overwriting an existing entry via `get_mut` avoids re-allocating a `Box<str>` key on every bind and restore. Verify with `ShellTests.test_literal_prefix_builtin_respects_attributes_and_restores`.
+
+Second, `while [ "$i" -lt N ]` and `test "$a" = "$b"` bypassed `literal_builtin` because quoted scalar parameter reuse (`refresh_from`) only listed `printf`, `echo`, and `:`. Including `[` and `test` eliminates 5 heap allocations per iteration (copying into the reused `String` slots in place). Verify with `ShellTests.test_literal_quoted_bracket_and_test_follow_live_bindings`. A separate check on `command -v env >/dev/null` (`0.99x` Bash) showed 99.2% of samples in kernel syscalls (`__open` 50.7%, `stat` 19.7%, `faccessat` 17.9%), matching Bash's OS cost. [Measurements and heap counts](benchmarks.md#overnight-literal-builtins)
+
+同じ夜間探索で見つかったループ内確保 2 件の原因は、`PreparedCommand::literal_builtin` の適用漏れと前置代入時のキー再確保だった。
+
+`while IFS= read -r line` は前置代入 `IFS=` があるだけで `literal_builtin` から外れ、1 行あたり 12 回確保していた（`IFS=` なしは 0.04 回/行）。非スペシャルビルトインの単純リテラル前置代入（`PATH`・`POSIXLY_CORRECT` 以外の重複しない識別子）を `literal_builtin` で受け入れ、実行時に `readonly`・`nameref`・`integer` や関数上書きがあれば通常経路へ戻すようにした。あわせて `Session::bind_variables` と `restore_binding` で既存変数を `get_mut` で差し替え、毎回の `Box<str>` キー確保を省いた。
+
+また `while [ "$i" -lt N ]` や `test "$a" = "$b"` は、引用付き変数のインプレース再利用対象に `[` と `test` が入っていなかったため 1 反復 6 回確保していた。両者を追加して 1 反復あたり 5 回の確保を削減した。なお `command -v env >/dev/null`（Bash 比 `0.99x`）は `sample` で 99.2% がカーネル syscall（`__open`・`stat`・`faccessat`）であり OS 律速と確認した。[実測値と再現入力](benchmarks.md#overnight-literal-builtins)
+
 ## 2026-12-10 · Long-PATH missing commands and repeated `complete` registrations / 長い PATH での未発見コマンド探索と `complete` 反復登録の高速化
 
 A profile-guided overnight sweep (257 rounds across 263 functions using OpenCode + local Qwen4 35B, deduplicated by macOS `sample` CPU hotspot signatures and `count-heap.c` allocation counters) surfaced two clear shell costs on Apple Silicon.

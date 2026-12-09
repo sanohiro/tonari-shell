@@ -5151,6 +5151,71 @@ complete -p -I""",
                      b"complete -W 'init1' -I\n",
                      minimum=5)
 
+    def test_literal_prefix_builtin_respects_attributes_and_restores(self):
+        self.compare("""printf '  a b  \\n  c d  \\n' > raw.txt
+printf 'x1,y1\\nx2,y2\\n' > csv.txt
+orig_ifs=$IFS
+out=""
+while IFS= read -r line; do out="${out}[$line]"; done < raw.txt
+[[ $IFS == "$orig_ifs" ]] && echo "ifs-restored:$out"
+out=""
+while IFS=, read -r a b; do out="${out}($a/$b)"; done < csv.txt
+[[ $IFS == "$orig_ifs" ]] && echo "csv-restored:$out"
+for k in 1 2; do
+  if [ "$k" -eq 2 ]; then
+    read() { printf 'fn:%s\\n' "$IFS"; }
+  fi
+  IFS=: read -r v <<< "p:q"
+done
+echo "after-fn:$v"
+unset -f read
+ro=init
+{
+  for k in 1 2; do
+    if [ "$k" -eq 2 ]; then readonly ro; fi
+    ro=changed printf 'ro:%s\\n' ok
+  done
+} 2>ro.err
+echo "after-ro:$ro err=$(test -s ro.err && echo yes || echo no)" """,
+                     0,
+                     b"ifs-restored:[  a b  ][  c d  ]\n"
+                     b"csv-restored:(x1/y1)(x2/y2)\n"
+                     b"fn::\n"
+                     b"after-fn:p:q\n"
+                     b"ro:ok\n"
+                     b"ro:ok\n"
+                     b"after-ro:init err=yes\n",
+                     minimum=5)
+
+    def test_literal_quoted_bracket_and_test_follow_live_bindings(self):
+        self.compare("""i=0; s=0
+while [ "$i" -lt 4 ]; do s=$((s+i)); i=$((i+1)); done
+echo "sum=$s"
+a=hi; b=hi
+for k in 1 2 3; do
+  if [ "$k" -eq 2 ]; then unset a; fi
+  if [ "$k" -eq 3 ]; then target=hi; declare -n a=target; fi
+  test "$a" = "$b" && echo "eq:$k" || echo "ne:$k"
+done
+unset -n a; a=1
+for k in 1 2; do
+  if [ "$k" -eq 2 ]; then test() { echo "fn-test:$*"; return 0; }; fi
+  test "$a" = 1 && echo "ok:$k"
+done
+unset -f test
+(set -u; a=1; for k in 1 2; do [ "$k" -eq 2 ] && unset a; [ "$a" = 1 ]; done) 2>/dev/null
+echo "nounset=$?" """,
+                     0,
+                     b"sum=6\n"
+                     b"eq:1\n"
+                     b"ne:2\n"
+                     b"eq:3\n"
+                     b"ok:1\n"
+                     b"fn-test:1 = 1\n"
+                     b"ok:2\n"
+                     b"nounset=1\n",
+                     minimum=5)
+
     def test_indexed_assignment_uses_the_live_subscript_once(self):
         self.compare("""x=1; y=2; a=(one two)
 a[$x$y]=twelve

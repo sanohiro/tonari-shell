@@ -2770,17 +2770,21 @@ impl Session {
             if Self::time_locale_variable(name) && saved.time_locale.is_none() {
                 saved.time_locale = Some(Rc::from(self.time_locale().as_ref()));
             }
-            let original = self.variables.insert(
-                name.as_str().into(),
-                Variable {
-                    origin: BindingOrigin::CommandPrefix,
-                    declared: true,
-                    value: Some(value.clone()),
-                    exported: true,
-                    ..Variable::default()
-                },
-            );
-            saved.variables.entry(name.clone()).or_insert(original);
+            let replacement = Variable {
+                origin: BindingOrigin::CommandPrefix,
+                declared: true,
+                value: Some(value.clone()),
+                exported: true,
+                ..Variable::default()
+            };
+            let original = if let Some(slot) = self.variables.get_mut(name.as_str()) {
+                Some(std::mem::replace(slot, replacement))
+            } else {
+                self.variables.insert(name.as_str().into(), replacement)
+            };
+            if !saved.variables.contains_key(name.as_str()) {
+                saved.variables.insert(name.clone(), original);
+            }
             if Self::time_locale_variable(name) {
                 self.refresh_time_locale(name == "LANG");
             }
@@ -3011,7 +3015,11 @@ impl Session {
 
     fn restore_binding(&mut self, name: String, original: Option<Variable>) {
         if let Some(var) = original {
-            self.variables.insert(name.into(), var);
+            if let Some(slot) = self.variables.get_mut(name.as_str()) {
+                *slot = var;
+            } else {
+                self.variables.insert(name.into(), var);
+            }
         } else {
             self.variables.remove(name.as_str());
         }
