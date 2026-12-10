@@ -1928,9 +1928,11 @@ fn resolve_simple_rhs<'s>(
                 };
                 let end = off.saturating_add(len);
                 if end <= src.len() {
-                    return src.as_bytes()[off..end].is_ascii().then_some(&src[off..end]);
+                    return src.as_bytes()[off..end]
+                        .is_ascii()
+                        .then(|| &src[off..end]);
                 }
-                return src.as_bytes()[off..].is_ascii().then_some(&src[off..]);
+                return src.as_bytes()[off..].is_ascii().then(|| &src[off..]);
             }
             None
         }

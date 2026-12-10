@@ -203,8 +203,16 @@ fn network_redirect(path: &CStr, address: &[u8], kind: i32) -> Option<OwnedFd> {
 }
 
 pub(super) fn null_device_available() -> bool {
-    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AVAILABLE.get_or_init(|| open_null_device(libc::O_RDWR).is_some())
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static AVAILABLE: AtomicBool = AtomicBool::new(false);
+    if AVAILABLE.load(Ordering::Relaxed) {
+        return true;
+    }
+    if open_null_device(libc::O_RDWR).is_some() {
+        AVAILABLE.store(true, Ordering::Relaxed);
+        return true;
+    }
+    false
 }
 
 pub(super) fn writable_null_flags(flags: i32) -> bool {
@@ -241,6 +249,7 @@ pub(super) fn has_null_redirect(redirects: &[Redirect]) -> bool {
         r.target,
         Target::Read | Target::Write | Target::Clobber | Target::Append
     ) && null_device_available()
+        && reserve_null_descriptors(r.fd)
 }
 
 // Only this standard device can be opened speculatively. Open without create

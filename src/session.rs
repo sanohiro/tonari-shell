@@ -813,15 +813,20 @@ impl Variables {
                     let budget = (16 * 1024).max(self.entries.len().saturating_mul(64));
                     let mut bytes = 0usize;
                     let mut names = Vec::new();
+                    let mut added = Vec::new();
                     for (name, var) in &self.entries {
                         if !self.reaches_child(name, var) {
                             continue;
                         }
                         bytes = bytes.saturating_add(name.len() + size_of::<Box<str>>());
-                        if names.len() >= max_names || bytes > budget {
+                        if names.len() + added.len() >= max_names || bytes > budget {
                             return None;
                         }
-                        names.push(name.clone());
+                        if var.origin == BindingOrigin::CommandPrefix && added.len() < 8 {
+                            added.push(name.clone());
+                        } else {
+                            names.push(name.clone());
+                        }
                     }
                     // An oversized child environment is assembled again on each
                     // launch. Preserve the name order its merge already needs.
@@ -830,7 +835,7 @@ impl Variables {
                     }
                     Some(EnvironmentNames {
                         stable: names.into(),
-                        added: Vec::new(),
+                        added,
                         bytes,
                     })
                 })

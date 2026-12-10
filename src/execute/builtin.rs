@@ -1138,6 +1138,8 @@ fn run_redirected_builtin(
     }
     if !final_command
         && cmd.assignments.is_empty()
+        && session.trace_fd.is_none()
+        && !session.traps.has_explicit_traps()
         && matches!(
             (builtin, cmd.words.first().map(String::as_str)),
             (Builtin::Unset, _) | (Builtin::Jobs, Some("kill"))

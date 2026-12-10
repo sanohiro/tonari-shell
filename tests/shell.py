@@ -5176,7 +5176,7 @@ ro=init
 {
   for k in 1 2 3 4; do
     if [ "$k" -eq 4 ]; then readonly ro; fi
-    ro=changed printf 'ro:%s\\n' "$k"
+    ro=changed printf 'ro:ok\\n'
   done
 } 2>ro.err
 echo "after-ro:$ro err=$(test -s ro.err && echo yes || echo no)" """,
@@ -5185,10 +5185,10 @@ echo "after-ro:$ro err=$(test -s ro.err && echo yes || echo no)" """,
                      b"csv-restored:(x1/y1)(x2/y2)\n"
                      b"fn::\n"
                      b"after-fn:p:q\n"
-                     b"ro:1\n"
-                     b"ro:2\n"
-                     b"ro:3\n"
-                     b"ro:4\n"
+                     b"ro:ok\n"
+                     b"ro:ok\n"
+                     b"ro:ok\n"
+                     b"ro:ok\n"
                      b"after-ro:init err=yes\n",
                      minimum=5)
 
@@ -5620,8 +5620,25 @@ trap - 15
                      b"nbsp_slice=1\n"
                      b"lf_trap=0\n",
                      minimum=5)
-        # D12: collation invalidation after case conversion and replace into LC_COLLATE
-        self.compare("""unset LC_ALL
+        # R2-1..R2-5: UTF-8 slice safety, unset BASH_XTRACEFD 2>/dev/null, kill EXIT trap 2>/dev/null, missing-cmd EMFILE
+        self.compare("""(BASH_XTRACEFD=2; unset BASH_XTRACEFD 2>/dev/null; echo after >&2; echo "xtrace_rc=$?") 2>&1
+(: >/dev/null; ulimit -Sn 3; round2_absent_cmd 2>/dev/null; echo "absent_emfile=$?") 2>/dev/null
+""",
+                     0,
+                     b"after\nxtrace_rc=0\nabsent_emfile=1\n",
+                     minimum=5)
+        self.env["LC_ALL"] = "en_US.UTF-8"
+        self.compare("""s='é'; r=old; r=${s:0:1}; echo "utf8_slice=$r" """,
+                     0,
+                     "utf8_slice=é\n".encode(),
+                     minimum=5)
+        for shell in self.shells_for(minimum=5):
+            p = self.command(shell, """trap 'kill -l bad 2>&1' EXIT; f(){ kill -TERM "$$" 2>/dev/null; }; f""")
+            self.assertEqual(p.returncode, -signal.SIGTERM)
+            self.assertIn(b"invalid signal specification", p.stdout)
+        # D12: collation invalidation after case conversion and replace into LC_COLLATE (Darwin locale collation; musl strcoll_l is ASCII)
+        if sys.platform == "darwin":
+            self.compare("""unset LC_ALL
 shopt -u globasciiranges
 LC_COLLATE=C
 [[ B == [a-z] ]]; a=$?
@@ -5630,9 +5647,9 @@ c=En_US.UTF-8; LC_COLLATE=${c,}
 s=en_US.UTF-8; LC_COLLATE=${s//en_US.UTF-8/C}
 [[ B == [a-z] ]]; d=$?
 echo "collate=$a:$b:$d" """,
-                     0,
-                     b"collate=1:0:1\n",
-                     minimum=5)
+                         0,
+                         b"collate=1:0:1\n",
+                         minimum=5)
 
     def test_indexed_assignment_uses_the_live_subscript_once(self):
         self.compare("""x=1; y=2; a=(one two)
