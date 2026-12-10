@@ -66,7 +66,10 @@ impl PreparedCommand {
         }
         let mut assignments = Vec::new();
         if !raw_assignments.is_empty() {
-            if special_builtin(name) || !builtin_names().contains(&name) {
+            if raw_assignments.len() > 8
+                || special_builtin(name)
+                || !builtin_names().contains(&name)
+            {
                 return None;
             }
             assignments.reserve_exact(raw_assignments.len());

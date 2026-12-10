@@ -936,6 +936,7 @@ impl Session {
         }
         if let Some(var) = self.variables.value_mut(dest, false) {
             var.value = Some(buf);
+            var.char_count.set(0);
             var.declared = true;
             return true;
         }

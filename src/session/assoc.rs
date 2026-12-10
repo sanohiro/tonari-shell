@@ -455,7 +455,11 @@ impl Session {
     }
 
     pub(crate) fn assign_existing_assoc(&mut self, name: &str, key: &str, value: &str) -> bool {
-        if self.allexport || self.live_table(name) || self.readonly(name) {
+        if self.allexport
+            || self.live_table(name)
+            || !Self::ordinary_assignment(name)
+            || self.readonly(name)
+        {
             return false;
         }
         let Some(var) = self.variables.get(name) else {

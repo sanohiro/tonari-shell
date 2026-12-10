@@ -1,6 +1,6 @@
 mod redirect;
 use redirect::*;
-pub(crate) use redirect::{capture_stdout, clear_null_cache, fd_replaced, open_null_device, path_fd};
+pub(crate) use redirect::{capture_stdout, fd_replaced, open_null_device, path_fd};
 mod external;
 pub(crate) use external::Environment;
 use external::External;
@@ -1801,7 +1801,7 @@ fn plain_word_text(word: &Word) -> Option<&str> {
 fn plain_nonneg_usize(session: &Session, word: &Word) -> Option<usize> {
     let raw = plain_word_text(word)
         .or_else(|| word.stored_single_field_parameter(session))?
-        .trim();
+        .trim_matches([' ', '\t', '\n', '\r']);
     let n = crate::Session::plain_decimal(raw).or_else(|| {
         crate::word::is_identifier(raw)
             .then(|| session.referenced_scalar(raw))
@@ -1912,17 +1912,25 @@ fn resolve_simple_rhs<'s>(
         [Part::Modify(modify)] if crate::word::is_identifier(&modify.name) => {
             if let crate::word::Modification::Slice { offset, length } = &modify.operation {
                 let src = session.referenced_scalar(&modify.name)?;
-                if !src.is_ascii() {
+                let off = plain_nonneg_usize(session, offset)?;
+                let len = match length {
+                    Some(len_w) => Some(plain_nonneg_usize(session, len_w)?),
+                    None => None,
+                };
+                if off > src.len() {
+                    return src.is_ascii().then_some("");
+                }
+                if !src.as_bytes()[..off].is_ascii() {
                     return None;
                 }
-                let start = plain_nonneg_usize(session, offset)?.min(src.len());
-                let end = match length {
-                    Some(len_w) => start
-                        .saturating_add(plain_nonneg_usize(session, len_w)?)
-                        .min(src.len()),
-                    None => src.len(),
+                let Some(len) = len else {
+                    return Some(&src[off..]);
                 };
-                return Some(&src[start..end]);
+                let end = off.saturating_add(len);
+                if end <= src.len() {
+                    return src.as_bytes()[off..end].is_ascii().then_some(&src[off..end]);
+                }
+                return src.as_bytes()[off..].is_ascii().then_some(&src[off..]);
             }
             None
         }
@@ -2040,7 +2048,7 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
                         pattern,
                         replacement,
                         mode,
-                    } => {
+                    } if !session.shopt.nocasematch => {
                         let mut pat_buf = [0u8; 64];
                         if let Some(SimpleTrim::Exact(needle)) =
                             simple_trim_needle(pattern, true, &mut pat_buf)
@@ -2091,7 +2099,8 @@ pub(crate) fn run_simple_words(
             && !session.disabled_builtins.contains(":")
             && (!session.functions.contains_key(":") || session.posix)
             && let Word::Expanded(parts) = arg
-            && let [crate::word::Part::Arithmetic { expression, .. }] = parts.as_slice()
+            && let [crate::word::Part::Arithmetic { expression, quoted }] = parts.as_slice()
+            && (*quoted || session.ifs().as_ref() == crate::word::DEFAULT_IFS)
             && let Some(Ok(n)) = expression.compiled(session, true)
         {
             crate::session::copy_text(

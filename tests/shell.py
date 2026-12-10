@@ -5112,13 +5112,16 @@ bad_interp 2>/dev/null; echo "interp=$?"
 x=$(bad_interp 2>/dev/null); echo "subinterp=$?"
 trap 'echo err:$?' ERR
 no_such_cmd 2>/dev/null; echo "trapped=$?"
-trap - ERR
-command_not_found_handle() { echo "hook:$1"; return 42; }
-no_such_cmd 2>/dev/null; echo "hooked=$?" """,
+trap - ERR""",
                      0,
                      b"null2=127\nnull12=127\nnull1=127 haserr=yes\nsub=127:\ndir=127\n"
                      b"after=0:ok-exec\nnonexec=126\nsubnonexec=126\ninterp=126\nsubinterp=126\n"
-                     b"err:127\ntrapped=127\nhook:no_such_cmd\nhooked=42\n")
+                     b"err:127\ntrapped=127\n")
+        self.compare("""command_not_found_handle() { echo "hook:$1"; return 42; }
+no_such_cmd 2>/dev/null; echo "hooked=$?" """,
+                     0,
+                     b"hook:no_such_cmd\nhooked=42\n",
+                     minimum=4)
 
     def test_complete_overwrite_and_target_order_matches_bash(self):
         self.compare("""complete -D -W "def1"
@@ -5161,8 +5164,8 @@ while IFS= read -r line; do out="${out}[$line]"; done < raw.txt
 out=""
 while IFS=, read -r a b; do out="${out}($a/$b)"; done < csv.txt
 [[ $IFS == "$orig_ifs" ]] && echo "csv-restored:$out"
-for k in 1 2; do
-  if [ "$k" -eq 2 ]; then
+for k in 1 2 3 4; do
+  if [ "$k" -eq 4 ]; then
     read() { printf 'fn:%s\\n' "$IFS"; }
   fi
   IFS=: read -r v <<< "p:q"
@@ -5171,9 +5174,9 @@ echo "after-fn:$v"
 unset -f read
 ro=init
 {
-  for k in 1 2; do
-    if [ "$k" -eq 2 ]; then readonly ro; fi
-    ro=changed printf 'ro:%s\\n' ok
+  for k in 1 2 3 4; do
+    if [ "$k" -eq 4 ]; then readonly ro; fi
+    ro=changed printf 'ro:%s\\n' "$k"
   done
 } 2>ro.err
 echo "after-ro:$ro err=$(test -s ro.err && echo yes || echo no)" """,
@@ -5182,8 +5185,10 @@ echo "after-ro:$ro err=$(test -s ro.err && echo yes || echo no)" """,
                      b"csv-restored:(x1/y1)(x2/y2)\n"
                      b"fn::\n"
                      b"after-fn:p:q\n"
-                     b"ro:ok\n"
-                     b"ro:ok\n"
+                     b"ro:1\n"
+                     b"ro:2\n"
+                     b"ro:3\n"
+                     b"ro:4\n"
                      b"after-ro:init err=yes\n",
                      minimum=5)
 
@@ -5453,10 +5458,10 @@ set -C
 echo noclobber >/dev/null
 echo "nc=$?"
 set +C
-printf '%d\\n' notnum >/dev/null 2>/tmp/tonari_p5_err.$$
+printf '%d\\n' notnum >/dev/null 2>p5_err
 rc=$?
-[ -s /tmp/tonari_p5_err.$$ ] && echo "p_err=yes:$rc" || echo "p_err=no:$rc"
-rm -f /tmp/tonari_p5_err.$$
+[ -s p5_err ] && echo "p_err=yes:$rc" || echo "p_err=no:$rc"
+rm -f p5_err
 readonly ro_u=1
 unset ro_u 2>/dev/null; echo "ro_unset=$?"
 (ulimit -n 16; for fd in {3..15}; do eval "exec $fd>/dev/null" || exit 9; done; echo "ulimit_ok")
@@ -5568,6 +5573,65 @@ readonly ro=keep
                      0,
                      b"nv=hello va=abcdef arr=a:B:LAST num=5 exp=yes\n"
                      b"ro=1 val=keep\n",
+                     minimum=5)
+
+    def test_overnight_review_regressions(self):
+        # D1: char_count invalidation after array join
+        # D2/D11: eval special setters (RANDOM, GROUPS) & synthesized append (PS4+=, OPTERR+=)
+        # D3/D5/D6/D7: /dev/null redirect descriptor visibility, read-only stdout, EMFILE at 64, pending dup
+        # D4: nocasematch on literal replace
+        # D8: GLOBIGNORE refresh on assoc element update
+        # D9: field splitting for unquoted : $((...))
+        # D10: PIPESTATUS live lookup in :- / :+
+        # D16: non-ASCII whitespace rejected in fast slice bounds
+        # D17: leading LF/VT accepted in trap numeric signal
+        self.compare("""s=long; n=${#s}; a=(x y); s="${a[*]}"; echo "join_len=${#s}"
+eval 'RANDOM=7'; r1=$RANDOM; r2=$RANDOM; echo "rand_diff=$((r1 != r2))"
+g=$GROUPS; eval 'GROUPS=99'; [[ $GROUPS == "$g" ]]; echo "groups_kept=$?"
+eval 'PS4+=foo'; echo "ps4=<$PS4>"
+eval 'OPTERR+=2'; echo "opterr=<$OPTERR>"
+(: >/dev/null 2>&12) 2>/dev/null; echo "baddup=$?"
+(echo hello 1</dev/null) 2>/dev/null; echo "ro_stdout=$?"
+echo ok >/dev/null; [[ -c /dev/fd/10 ]]; echo "fd10_exposed=$?"
+(ulimit -Sn 64; for fd in {3..62}; do eval "exec $fd>/dev/null" || exit 9; done; : >/dev/null; e1=$?; echo hi >/dev/null; e2=$?; unset _no_such 2>/dev/null; e3=$?; echo "emfile=$e1:$e2:$e3") 2>/dev/null
+shopt -s nocasematch; s=ABC; r=x; r=${s/b/x}; echo "ncm=$r"; shopt -u nocasematch
+mkdir -p gi_dir && (cd gi_dir && touch one two && declare -A GLOBIGNORE && word=one && GLOBIGNORE[0]=$word && echo gi *)
+f(){ IFS=2; : $((123)); echo "colon_u=$_"; : "$((123))"; echo "colon_q=$_"; }; f
+r=x; PIPESTATUS=xyz; false; r=${PIPESTATUS:-fallback}; echo "ps=$r"
+(x=abcdef; n=$'\\u00a02'; r=old; r=${x:$n:1}) 2>/dev/null; echo "nbsp_slice=$?"
+trap : $'\\n15'; echo "lf_trap=$?"
+trap - 15
+""",
+                     0,
+                     b"join_len=3\n"
+                     b"rand_diff=1\n"
+                     b"groups_kept=0\n"
+                     b"ps4=<+ foo>\n"
+                     b"opterr=<12>\n"
+                     b"baddup=1\n"
+                     b"ro_stdout=1\n"
+                     b"fd10_exposed=1\n"
+                     b"emfile=1:1:1\n"
+                     b"ncm=AxC\n"
+                     b"gi two\n"
+                     b"colon_u=3\n"
+                     b"colon_q=123\n"
+                     b"ps=1\n"
+                     b"nbsp_slice=1\n"
+                     b"lf_trap=0\n",
+                     minimum=5)
+        # D12: collation invalidation after case conversion and replace into LC_COLLATE
+        self.compare("""unset LC_ALL
+shopt -u globasciiranges
+LC_COLLATE=C
+[[ B == [a-z] ]]; a=$?
+c=En_US.UTF-8; LC_COLLATE=${c,}
+[[ B == [a-z] ]]; b=$?
+s=en_US.UTF-8; LC_COLLATE=${s//en_US.UTF-8/C}
+[[ B == [a-z] ]]; d=$?
+echo "collate=$a:$b:$d" """,
+                     0,
+                     b"collate=1:0:1\n",
                      minimum=5)
 
     def test_indexed_assignment_uses_the_live_subscript_once(self):

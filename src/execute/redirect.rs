@@ -202,74 +202,29 @@ fn network_redirect(path: &CStr, address: &[u8], kind: i32) -> Option<OwnedFd> {
     connected
 }
 
-struct NullCache {
-    nofile_ok: Option<bool>,
-    fds: [Option<fd::PrivateFile>; 4],
+pub(super) fn null_device_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| open_null_device(libc::O_RDWR).is_some())
 }
 
-thread_local! {
-    static NULL_CACHE: std::cell::RefCell<NullCache> = const {
-        std::cell::RefCell::new(NullCache {
-            nofile_ok: None,
-            fds: [const { None }; 4],
-        })
-    };
+pub(super) fn writable_null_flags(flags: i32) -> bool {
+    matches!(flags & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR)
 }
 
-pub(crate) fn clear_null_cache() {
-    NULL_CACHE.with_borrow_mut(|cache| {
-        cache.nofile_ok = None;
-        cache.fds = [const { None }; 4];
-    });
-}
-
-fn null_cache_slot(flags: i32) -> Option<(usize, i32)> {
-    match flags {
-        libc::O_RDONLY => Some((0, libc::O_RDONLY)),
-        f if f == libc::O_WRONLY
-            || f == libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC
-            || f == libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL =>
-        {
-            Some((1, libc::O_WRONLY))
-        }
-        f if f == libc::O_WRONLY | libc::O_APPEND
-            || f == libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND =>
-        {
-            Some((2, libc::O_WRONLY | libc::O_APPEND))
-        }
-        f if f == libc::O_RDWR || f == libc::O_RDWR | libc::O_CREAT => Some((3, libc::O_RDWR)),
-        _ => None,
+// Prove both a destination backup and an opened /dev/null could coexist under
+// RLIMIT_NOFILE without keeping any cached descriptor open afterwards.
+pub(super) fn reserve_null_descriptors(dest: RawFd) -> bool {
+    let first = unsafe { libc::fcntl(dest, libc::F_DUPFD_CLOEXEC, fd::FIRST_NONSTANDARD) };
+    if first < 0 {
+        return false;
     }
-}
-
-pub(super) fn cached_null_fd(flags: i32) -> Option<RawFd> {
-    let (slot, mode) = null_cache_slot(flags)?;
-    let existing = NULL_CACHE.with_borrow_mut(|cache| {
-        let ok = *cache.nofile_ok.get_or_insert_with(|| {
-            let mut limit = std::mem::MaybeUninit::uninit();
-            unsafe {
-                libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) == 0
-                    && limit.assume_init().rlim_cur >= 64
-            }
-        });
-        if !ok {
-            return Some(None);
-        }
-        cache.fds[slot]
-            .as_ref()
-            .and_then(fd::PrivateFile::raw_fd)
-            .map(Some)
-    });
-    if let Some(result) = existing {
-        return result;
+    let second = unsafe { libc::fcntl(first, libc::F_DUPFD_CLOEXEC, fd::FIRST_NONSTANDARD) };
+    unsafe { libc::close(first) };
+    if second < 0 {
+        return false;
     }
-    let file = open_null_device(mode)?;
-    let private = fd::PrivateFile::new(file).ok()?;
-    let raw = private.raw_fd()?;
-    NULL_CACHE.with_borrow_mut(|cache| {
-        cache.fds[slot] = Some(private);
-    });
-    Some(raw)
+    unsafe { libc::close(second) };
+    true
 }
 
 pub(super) fn has_null_redirect(redirects: &[Redirect]) -> bool {
@@ -282,13 +237,10 @@ pub(super) fn has_null_redirect(redirects: &[Redirect]) -> bool {
     {
         return false;
     }
-    let flags = match r.target {
-        Target::Read => libc::O_RDONLY,
-        Target::Write | Target::Clobber => libc::O_WRONLY,
-        Target::Append => libc::O_WRONLY | libc::O_APPEND,
-        _ => return false,
-    };
-    cached_null_fd(flags).is_some() || open_null_device(flags).is_some()
+    matches!(
+        r.target,
+        Target::Read | Target::Write | Target::Clobber | Target::Append
+    ) && null_device_available()
 }
 
 // Only this standard device can be opened speculatively. Open without create
@@ -649,7 +601,7 @@ pub(super) fn apply(actions: &[Action<'_>], pipe_limit: usize, session: &mut Ses
         diagnostic!("redirection: {e}");
         return false;
     }
-    apply_protected(actions, pipe_limit, session, 0, false).is_ok()
+    apply_protected(actions, pipe_limit, session, 0).is_ok()
 }
 
 #[derive(Clone, Copy)]
@@ -663,7 +615,6 @@ pub(super) fn apply_protected(
     pipe_limit: usize,
     session: &mut Session,
     status: u8,
-    allow_null_cache: bool,
 ) -> Result<(), ApplyFailure> {
     for (index, a) in actions.iter().enumerate() {
         match a {
@@ -684,17 +635,6 @@ pub(super) fn apply_protected(
                 }
             }
             Action::Open(dest, path, flags) => {
-                if allow_null_cache
-                    && (0..=2).contains(dest)
-                    && *path == "/dev/null"
-                    && let Some(cached) = cached_null_fd(*flags)
-                {
-                    if let Err(error) = duplicate(cached, *dest) {
-                        diagnostic!("{dest}: {}", crate::builtins::os_message(&error));
-                        return Err(ApplyFailure::At(index));
-                    }
-                    continue;
-                }
                 let Some(fd) =
                     open_redirect(path, *flags, session, status).map_err(ApplyFailure::Trap)?
                 else {

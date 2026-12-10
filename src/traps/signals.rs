@@ -166,10 +166,9 @@ pub(crate) fn number(s: &str) -> Option<i32> {
     if s.eq_ignore_ascii_case("SIGEXIT") {
         return None;
     }
-    if s.as_bytes()
-        .first()
-        .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b' ' | b'\t'))
-        && let Some(n) = crate::builtins::integer_in_range::<i32>(s)
+    if s.as_bytes().first().is_some_and(|b| {
+        b.is_ascii_digit() || b.is_ascii_whitespace() || matches!(b, b'+' | b'-' | 0x0b)
+    }) && let Some(n) = crate::builtins::integer_in_range::<i32>(s)
     {
         if SIGNALS.binary_search_by_key(&n, |&(_, num)| num).is_ok() {
             return Some(n);

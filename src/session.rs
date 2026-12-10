@@ -592,6 +592,35 @@ impl Variables {
         self.entries.insert(name, var)
     }
 
+    fn replace_or_insert(&mut self, name: &str, var: Variable) -> Option<Variable> {
+        if !self.entries.contains_key(name) {
+            return self.insert(name.into(), var);
+        }
+        self.prefix_names.get_mut().take();
+        self.long_miss.get_mut().take();
+        if is_collate_variable(name) {
+            self.collate_generation = next_collate_generation();
+        }
+        let was = self
+            .entries
+            .get(name)
+            .is_some_and(|old| self.reaches_child(name, old));
+        let now = self.reaches_child(name, &var);
+        if was || now {
+            self.env_generation = self.env_generation.wrapping_add(1);
+        }
+        if matches!(self.environment_names.get(), Some(Some(_))) {
+            if was != now {
+                self.update_environment_name(name, now);
+            }
+        } else {
+            self.environment_names.take();
+        }
+        self.entries
+            .get_mut(name)
+            .map(|slot| std::mem::replace(slot, var))
+    }
+
     fn remove(&mut self, name: &str) -> Option<Variable> {
         let value = self.entries.remove(name)?;
         self.prefix_names.get_mut().take();
@@ -2375,6 +2404,7 @@ impl Session {
     pub(crate) fn assign_new_plain_literal(&mut self, name: &str, value: &str) -> bool {
         if name.ends_with('+')
             || self.allexport
+            || !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
             || !Self::ordinary_assignment(name)
             || Self::builtin_readonly(name)
             || self.variables.contains_key(name)
@@ -2396,6 +2426,7 @@ impl Session {
     ) -> bool {
         use crate::pattern::CaseDirection;
         if self.allexport
+            || is_collate_variable(dst)
             || !Self::ordinary_assignment(dst)
             || Self::builtin_readonly(dst)
             || !Self::plain_prefix_operand(src)
@@ -2498,6 +2529,7 @@ impl Session {
         if dst == src
             || needle.is_empty()
             || self.allexport
+            || is_collate_variable(dst)
             || !Self::ordinary_assignment(dst)
             || Self::builtin_readonly(dst)
             || !Self::plain_prefix_operand(src)
@@ -2718,6 +2750,9 @@ impl Session {
     }
 
     pub(crate) fn stored_or_unset_scalar(&self, name: &str) -> Option<Option<&str>> {
+        if !Self::plain_prefix_operand(name) {
+            return None;
+        }
         if let Some(v) = self.referenced_scalar(name) {
             return Some(Some(v));
         }
@@ -2989,11 +3024,7 @@ impl Session {
                 exported: true,
                 ..Variable::default()
             };
-            let original = if let Some(slot) = self.variables.get_mut(name.as_str()) {
-                Some(std::mem::replace(slot, replacement))
-            } else {
-                self.variables.insert(name.as_str().into(), replacement)
-            };
+            let original = self.variables.replace_or_insert(name.as_str(), replacement);
             if !saved.variables.contains_key(name.as_str()) {
                 saved.variables.insert(name.clone(), original);
             }
@@ -3227,11 +3258,7 @@ impl Session {
 
     fn restore_binding(&mut self, name: String, original: Option<Variable>) {
         if let Some(var) = original {
-            if let Some(slot) = self.variables.get_mut(name.as_str()) {
-                *slot = var;
-            } else {
-                self.variables.insert(name.into(), var);
-            }
+            self.variables.replace_or_insert(name.as_str(), var);
         } else {
             self.variables.remove(name.as_str());
         }

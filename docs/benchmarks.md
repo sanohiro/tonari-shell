@@ -4,17 +4,18 @@
 
 ## 2026-12-10 · `/dev/null` redirect cache, parameter expansion fast paths, `: $((...))`, `arr+=("$x")`, and extended `eval` / `/dev/null` リダイレクトキャッシュ・パラメータ展開・`: $((...))`・配列追記・拡張 `eval` の高速化
 
-Native macOS arm64, `cargo build --release` (baseline `e9c768e` `3,008,448 B` → revised `3,008,480 B`, `+32 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Each row runs 1 warmup plus 9 rotating 3-way interleaved samples (full `-c` execution, verifying identical stdout and exit status across before, after, and Bash), with total process heap allocations via `tools/ci/count-heap.c`.
+Native macOS arm64, `cargo build --release` (baseline `e9c768e` `3,008,448 B` → final post-review `3,025,008 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Each row runs 1 warmup plus 9 rotating 3-way interleaved samples (full `-c` execution, verifying identical stdout and exit status across before, after, and Bash), with total process heap allocations via `tools/ci/count-heap.c`.
 
 | Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup | Total mallocs (before → after) |
 |---|---:|---:|---:|---:|---:|---:|
-| 5,000 × `printf "%s\n" "$S" >/dev/null` | 78.70 | 6.80 | 105.19 | 0.06x | 11.57x | 50,211 → 234 |
-| 5,000 × `echo "$S" >/dev/null` | 76.91 | 6.29 | 102.74 | 0.06x | 12.23x | 45,209 → 230 |
-| 5,000 × `unset _no_such_var 2>/dev/null` | 71.28 | 12.52 | 95.16 | 0.13x | 5.69x | 5,224 → 5,225 |
-| 2,000 × `kill -0 $$ 2>/dev/null` | 34.79 | 9.47 | 45.37 | 0.21x | 3.67x | 24,207 → 24,208 |
-| 5,000 × `: >/dev/null` | 64.84 | 6.18 | 91.89 | 0.07x | 10.49x | 218 → 220 |
+| 5,000 × `printf "%s\n" "$S" >/dev/null` (stateless 2-FD check) | 81.92 | 8.79 | 101.37 | 0.09x | 9.32x | 50,211 → 234 |
+| 5,000 × `echo "$S" >/dev/null` (stateless 2-FD check) | 74.75 | 9.63 | 104.09 | 0.09x | 7.76x | 45,209 → 230 |
+| 5,000 × `unset _no_such_var 2>/dev/null` (`SilenceStderr`) | 74.29 | 12.07 | 98.85 | 0.12x | 6.16x | 5,224 → 5,225 |
+| 2,000 × `kill -0 $$ 2>/dev/null` (`SilenceStderr`) | 35.12 | 8.85 | 41.90 | 0.21x | 3.97x | 24,207 → 24,208 |
+| 5,000 × `: >/dev/null` (stateless 2-FD check) | 61.54 | 9.18 | 86.53 | 0.11x | 6.70x | 218 → 220 |
 | 20,000 × `r="${S:-fallback}"; r="${U:-fallback}"` | 27.04 | 10.52 | 81.10 | 0.13x | 2.57x | 260,222 → 223 |
-| 20,000 × `r="${S:4:10}"` (ASCII slice) | 19.28 | 9.41 | 59.41 | 0.16x | 2.05x | 160,213 → 214 |
+| 20,000 × `r="${S:4:10}"` (ASCII prefix slice) | 19.28 | 9.41 | 59.41 | 0.16x | 2.05x | 160,213 → 214 |
+| 2,048 × `${s:0:1}` / `${t:0:1}` on 64 KiB strings | 16.65 | 13.71 | 823.61 | 0.02x | 1.21x | — |
 | 10,000 × `r="${S,,}"` (ASCII case conversion) | 12.69 | 6.92 | 35.29 | 0.20x | 1.83x | 70,214 → 215 |
 | 10,000 × `r="${S//beta/BETA}"` (literal replace) | 15.31 | 7.87 | 44.69 | 0.18x | 1.95x | 120,217 → 218 |
 | 20,000 × `: $((i+=1))` | 16.91 | 10.37 | 73.25 | 0.14x | 1.63x | 120,236 → 236 |
@@ -22,11 +23,13 @@ Native macOS arm64, `cargo build --release` (baseline `e9c768e` `3,008,448 B` �
 | 2,000 × `eval "nv_$i=hello"` (new scalar) | 8.56 | 7.95 | 18.22 | 0.44x | 1.08x | 32,318 → 20,215 |
 | 2,000 × `eval "va_$k+=x"` (append) | 7.55 | 6.35 | 18.42 | 0.34x | 1.19x | 24,640 → 16,344 |
 | 5,000 × `eval "arr[$i]=x"` (indexed array) | 13.49 | 9.47 | 31.63 | 0.30x | 1.42x | 75,214 → 45,213 |
+| Review scaling fix: 3 × 8,000 literal prefixes on `true` | 82.16 | 13.76 | — | — | 5.97x | — |
+| Review scaling fix: 65,536 private vars + 70 × `X=tmp true; /usr/bin/true` | 244.55 | 174.38 | — | — | 1.40x | — |
 | Discarded trial: 10,000 × `f() { local a=1 b=2; ... }` (`spare_bindings` in `enter_scope`) | 16.74 | 17.00 | 68.66 | 0.25x | 0.98x | 140,222 → 130,223 |
 
-Core `tools/bench.py --case core --runs 7` confirmed `100 builtin redirections` improved to `3.858 ms` vs Bash `6.533 ms` (`0.591x`). Full validation passed `cargo test` (153 + 4), `tests/review_runtime.py` (32), `tests/review_r3_runtime.py` (36), `tests/review_whole_process.py` (21 Tonari checks), `tests/review_language.py`, `tests/review_r3_language.py` (79), `tests/review_r3_state.py` (61), and `tests/shell.py` (794 tests, 7 skipped, including 4 new regression suites).
+Core `tools/bench.py --case core --runs 7` confirmed `100 builtin redirections` improved to `3.858 ms` vs Bash `6.533 ms` (`0.591x`). Full validation passed `cargo test` (153 + 4), `tests/review_runtime.py` (32), `tests/review_r3_runtime.py` (36), `tests/review_whole_process.py` (21 Tonari checks), `tests/review_language.py`, `tests/review_r3_language.py` (79), `tests/review_r3_state.py` (61), and `tests/shell.py` (795 tests, 7 skipped, including `test_overnight_review_regressions`).
 
-macOS arm64 実機（3 者 9 回交互実行の中央値、ローカル release 増分 `+32 B`）で、ビルトインの `/dev/null` リダイレクトは `printf`/`echo`/`: >/dev/null` が **10.5〜12.2 倍**、`unset`/`kill 2>/dev/null` が **3.7〜5.7 倍**、`${S:-d}`/`${S:4:10}`/`${S,,}`/`${S//a/b}` は **1.83〜2.57 倍**（反復内確保ゼロ化）、`: $((i+=1))` は **1.63 倍**（確保ゼロ化）、`arr+=("$x")` は **1.21 倍**、拡張 `eval`（新規・追記・添字配列）は **1.08〜1.42 倍**高速化した。`enter_scope` での `spare_bindings` 再利用は malloc を 1 万回削減したが実行時間が改善せず不採用とした。
+macOS arm64 実機（3 者交互実行の中央値）で、永続 FD を一切残さない 2-FD 予約検査と `SilenceStderr` による `/dev/null` 高速化は `printf`/`echo`/`: >/dev/null` が **6.7〜9.3 倍**、`unset`/`kill 2>/dev/null` が **4.0〜6.2 倍**、`${S:-d}`/`${S:4:10}`/`${S,,}`/`${S//a/b}` は **1.83〜2.57 倍**（反復内確保ゼロ化）、`: $((i+=1))` は **1.63 倍**、`arr+=("$x")` は **1.21 倍**、拡張 `eval` は **1.08〜1.42 倍**高速化した。独立レビューで検出された 8,000 前置代入（5.97 倍改善）・65,536 変数環境キャッシュ（1.40 倍改善）・64 KiB 固定長スライス（Bash 比 0.02x）も解消した。`enter_scope` での `spare_bindings` 再利用は不採用とした。
 
 <a id="overnight-pack-four"></a>
 

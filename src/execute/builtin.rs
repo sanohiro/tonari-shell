@@ -894,7 +894,11 @@ fn silent_redirect(
     session: &mut Session,
     status: u8,
 ) -> io::Result<Flow> {
-    if (0..=2).contains(&dest) && path == "/dev/null" && cached_null_fd(flags).is_some() {
+    if (0..=2).contains(&dest)
+        && path == "/dev/null"
+        && null_device_available()
+        && reserve_null_descriptors(dest)
+    {
         return Ok(Flow::Continue(code));
     }
     // A silent builtin needs the open's effects (including a blocking FIFO),
@@ -1063,7 +1067,11 @@ fn run_redirected_builtin(
         && let [Action::Open(1, path, flags)] = actions
         && let Some(output) = PlainOutput::for_redirect(builtin, cmd)
     {
-        if *path == "/dev/null" && cached_null_fd(*flags).is_some() {
+        if *path == "/dev/null"
+            && writable_null_flags(*flags)
+            && null_device_available()
+            && reserve_null_descriptors(1)
+        {
             let status = match output {
                 PlainOutput::Echo(_) => 0,
                 PlainOutput::Printf(words) => {
@@ -1128,6 +1136,20 @@ fn run_redirected_builtin(
     {
         return silent_redirect(code, *dest, path, *flags, cmd, session, last_status);
     }
+    if !final_command
+        && cmd.assignments.is_empty()
+        && matches!(
+            (builtin, cmd.words.first().map(String::as_str)),
+            (Builtin::Unset, _) | (Builtin::Jobs, Some("kill"))
+        )
+        && let [Action::Open(2, "/dev/null", flags)] = actions
+        && writable_null_flags(*flags)
+        && null_device_available()
+        && reserve_null_descriptors(2)
+    {
+        let _silence = crate::SilenceStderr::enter();
+        return Ok(eval_builtin(builtin, cmd, session, last_status, false));
+    }
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();
     if !stage_owns_redirects(cmd, session, final_command)
@@ -1147,16 +1169,11 @@ fn run_redirected_builtin(
             }
         }
     }
-    let allow_null_cache = !matches!(
-        builtin,
-        Builtin::Exec | Builtin::Function | Builtin::Compound | Builtin::Eval | Builtin::Source
-    );
     let redirection = apply_protected(
         actions,
         here_pipe_limit(Some(builtin), cmd),
         session,
         last_status,
-        allow_null_cache,
     );
     let applied = redirection.is_ok();
     let old_input = session.stdin_redirected;
