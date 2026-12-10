@@ -269,6 +269,14 @@ fn repeat_ends(
             *entry = 3;
         };
         for branch in options {
+            if i != first
+                && !search.pathname
+                && !period
+                && matches!(branch.first(), Some(Atom::Star))
+                && !matches!(branch.get(1), Some(Atom::Group(b'!', _)))
+            {
+                continue;
+            }
             match branch.as_slice() {
                 [] => reach(i),
                 [Atom::Text(text)] => {
@@ -353,7 +361,7 @@ fn endings_with_cache(
         // Boundaries from here to the end are already in `next`, added by an
         // alternative ending in a star such as `@(a*)`.
         let mut covered: Option<usize> = None;
-        for &pos in &points {
+        for (pos_idx, &pos) in points.iter().enumerate() {
             if period
                 && pos == 0
                 && matches!(
@@ -497,6 +505,14 @@ fn endings_with_cache(
                             next.push(pos);
                         }
                         for seq in alternatives {
+                            if pos_idx > 0
+                                && !search.pathname
+                                && !period
+                                && matches!(seq.first(), Some(Atom::Star))
+                                && !matches!(seq.get(1), Some(Atom::Group(b'!', _)))
+                            {
+                                continue;
+                            }
                             // An alternative ending in a star reaches every
                             // boundary after its shortest head. Add only those
                             // not covered for an earlier start, so a run of
@@ -764,20 +780,33 @@ impl Pattern {
         self.independent_prefix && matches!(self.atoms.first(), Some(Atom::Star))
     }
 
-    // With no plain star or negation, a reachable prefix end is independent of
-    // the bytes following it. Query all ends once for ambiguous alternatives.
+    // Without negation, a reachable prefix end is independent of the bytes
+    // following it. Shortest trims probe exponentially growing prefixes so
+    // an early match avoids scanning the remaining subject.
     pub(crate) fn run_prefix(&self, value: &str, longest: bool) -> Option<Option<usize>> {
         if let Some(result) = self.repeated_prefix(value, longest) {
             return Some(result);
         }
         self.independent_prefix.then(|| {
             super::localized(|| {
-                let points = endings::<false>(&self.atoms, value, 0, false);
-                if longest {
-                    points.last().copied()
-                } else {
-                    points.first().copied()
+                if !longest {
+                    let mut limit = 64.min(value.len());
+                    loop {
+                        while limit < value.len() && !value.is_char_boundary(limit) {
+                            limit += 1;
+                        }
+                        if let Some(&end) =
+                            endings::<false>(&self.atoms, &value[..limit], 0, false).first()
+                        {
+                            return Some(end);
+                        }
+                        if limit == value.len() {
+                            return None;
+                        }
+                        limit = limit.saturating_mul(2).min(value.len());
+                    }
                 }
+                endings::<false>(&self.atoms, value, 0, false).pop()
             })
         })
     }

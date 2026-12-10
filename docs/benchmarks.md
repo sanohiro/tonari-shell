@@ -4,18 +4,51 @@
 
 ## 2026-12-10 · Pre-existing compatibility fixes and single `Atom::Choice` matching / 既存互換不具合修正と単一 `Atom::Choice` 照合の高速化
 
-Native macOS arm64, `cargo build --release` (both baseline `2c78748` and revised binary `2,991,904 B`, `+0 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Running-shell timing via `$EPOCHREALTIME` across 9 rotating 3-way interleaved samples (1 warmup) for 2,048 × 3 `case $w in @(w000|...|wK))` matches.
+Native macOS arm64, `cargo build --release` (baseline `2c78748` `2,991,904 B` → revised `2,991,920 B`, `+16 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Running-shell timing via `$EPOCHREALTIME` across 9 rotating interleaved samples (7 for the 160k scalar-copy loops; 1 warmup dropped).
 
-| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup |
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | vs Before |
 |---|---:|---:|---:|---:|---:|
-| K=32 `first/last/first` × 2,048 | 5.01 | 3.75 | 22.19 | 0.17x | 1.34x |
-| K=32 `first_only` × 2,048 | 5.24 | 3.54 | 21.53 | 0.16x | 1.48x |
-| K=64 `first/last/first` × 2,048 | 7.37 | 4.79 | 30.68 | 0.16x | 1.54x |
-| K=64 `first_only` × 2,048 | 7.34 | 4.39 | 27.46 | 0.16x | 1.67x |
-| K=128 `first/last/first` × 2,048 | 11.64 | 7.43 | 44.91 | 0.17x | 1.57x |
-| K=128 `first_only` × 2,048 | 12.74 | 6.35 | 39.42 | 0.16x | 2.01x |
+| Choice K=32 `first/last/first` × 2,048 | 5.159 | 3.509 | 27.199 | 0.13x | 1.47x |
+| Choice K=32 `first_only` × 2,048 | 4.959 | 3.555 | 25.816 | 0.14x | 1.39x |
+| Choice K=64 `first/last/first` × 2,048 | 7.523 | 5.129 | 39.966 | 0.13x | 1.47x |
+| Choice K=64 `first_only` × 2,048 | 8.176 | 4.177 | 33.052 | 0.13x | 1.96x |
+| Choice K=128 `first/last/first` × 2,048 | 12.445 | 7.374 | 57.606 | 0.13x | 1.69x |
+| Choice K=128 `first_only` × 2,048 | 12.265 | 5.935 | 50.063 | 0.12x | 2.07x |
+| `*@(*b|)a` shortest prefix N=2,000 | 0.042 | 0.047 | 0.028 | 1.68x | 0.89x |
+| `*@(*b|)a` shortest prefix N=4,000 | 0.046 | 0.052 | 0.036 | 1.44x | 0.88x |
+| `*@(*b|)a` longest prefix N=4,000 | 0.245 | 0.351 | — (stalls >60s) | — | 0.70x |
+| `x=$y` × 160,000 (1-byte dst name) | 46.144 | 46.877 | 374.613 | 0.13x | 0.98x |
+| `x=$y` × 160,000 (4,096-byte dst name) | 103.622 | 101.979 | 2,727.756 | 0.04x | 1.02x |
 
-macOS arm64 実機（実行中シェル計測・各 9 回の中央値、ローカル release 増分 `+0 B`）で、単一 `Atom::Choice` の二重走査を省く直接一致により、K=32〜128 の `case` 照合は 1.34〜2.01 倍高速化した（Bash 比 0.16〜0.17x）。
+Reproduction command (set `BASE`, `AFTER`, `REF_BASH` to the baseline, candidate, and reference Bash binaries):
+
+```sh
+python3 - <<'PY'
+import os, statistics, subprocess
+SHELLS = [("base", os.environ["BASE"]), ("after", os.environ["AFTER"]), ("bash", os.environ["REF_BASH"])]
+ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+def run(label, script, rounds=9, shells=SHELLS):
+    med = {k: [] for k, _ in shells}
+    for r in range(rounds + 1):
+        for k, exe in shells[r % len(shells):] + shells[:r % len(shells)]:
+            out = subprocess.check_output([exe, "--noprofile", "--norc", "-c", script], text=True, env=ENV)
+            if r > 0:
+                med[k].append(float(out.splitlines()[-1]) * 1000.0)
+    print(label, {k: round(statistics.median(v), 3) for k, v in med.items()})
+for k in (32, 64, 128):
+    pat = "@(" + "|".join(f"w{i:03d}" for i in range(k)) + ")"
+    for mode, seq in [("first/last/first", f"w000 w{k-1:03d} w000"), ("first_only", "w000 w000 w000")]:
+        run(f"Choice K={k} {mode}", f"shopt -s extglob; t0=$EPOCHREALTIME; hits=0; i=0\nwhile (( i < 2048 )); do for w in {seq}; do case $w in {pat}) (( hits += 1 ));; esac; done; (( i += 1 )); done\nt1=$EPOCHREALTIME; (( hits == 6144 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'")
+for n in (2000, 4000):
+    run(f"*@(*b|)a shortest N={n}", f"shopt -s extglob; p='*@(*b|)a'; s=\"a$(printf '%0{n}d' 0)\"; t0=$EPOCHREALTIME; r=${{s#$p}}; t1=$EPOCHREALTIME; (( ${{#r}} == {n} )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'")
+run("*@(*b|)a longest N=4000", "shopt -s extglob; p='*@(*b|)a'; s=\"a$(printf '%04000d' 0)\"; t0=$EPOCHREALTIME; r=${s##$p}; t1=$EPOCHREALTIME; (( ${#r} == 4000 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", shells=SHELLS[:2])
+for dlen in (1, 4096):
+    d = "x" * dlen
+    run(f"x=$y 160k ({dlen}B dst)", f"{d}=old; src=y; t0=$EPOCHREALTIME; i=0; while (( i < 160000 )); do {d}=$src; (( i += 1 )); done; t1=$EPOCHREALTIME; [[ ${d} == y ]] || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'", rounds=7)
+PY
+```
+
+macOS arm64 実機（実行中シェル計測・中央値、ローカル release 増分 `+16 B`）で、単一 `Atom::Choice` の二重走査を省く直接一致により K=32〜128 の `case` 照合は 1.39〜2.07 倍高速化した（Bash 比 0.12〜0.14x）。また、`run_prefix` の最短一致に指数的プレフィックス探索と `Atom::Star` 先頭分岐の重複排除を入れたことで、`*@(*b|)a` の最短除去は N=2,000/4,000 とも 0.05 ms 前後の定数時間になり、初期修正時の二次時間（129〜141 ms）を解消した。`copy_existing_scalar` も `reaches_child_with` で二重ハッシュ検索を省き、4,096 B 変数名 16 万回コピーで基準版と同等（101.98 ms 対 103.62 ms、Bash 比 0.04x）を維持した。
 
 <a id="amd64-overnight-fixes"></a>
 

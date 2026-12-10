@@ -333,18 +333,13 @@ pub(crate) fn describe_words(
                     let Ok(mode) = candidate_mode(c) else {
                         continue;
                     };
-                    if mode & libc::S_IFMT != libc::S_IFREG {
-                        if mode & libc::S_IFMT != libc::S_IFDIR
-                            && allow_nonexec
-                            && fallback.is_none()
-                        {
-                            fallback = Some(path.to_owned());
-                        }
+                    if mode & libc::S_IFMT == libc::S_IFDIR {
                         continue;
                     }
                     // A single-result Bash query prefers any executable, then
-                    // the first regular file. If this is the last candidate,
-                    // either permission result selects the same pathname.
+                    // the first non-directory file. If this is the last
+                    // candidate, either permission result selects the same
+                    // pathname.
                     if allow_nonexec && fallback.is_none() && directories.peek().is_none()
                         || executable_mode(c, mode)
                     {

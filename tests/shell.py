@@ -5132,7 +5132,7 @@ LC_COLLATE=$v
 echo "$a:$b" """,
                          0,
                          b"1:0\n",
-                         minimum=4)
+                         minimum=(4, 3))
 
     def test_complete_pr_lookup_nonregular_empty_command_and_histcmd_attr(self):
         self.compare("""complete -a one
@@ -5155,9 +5155,24 @@ PATH=/dev type -P null; echo "tp=$?"
 PATH=/dev type -a null 2>/dev/null; echo "ta=$?"
 mkdir -p sub_dir
 PATH="$PWD" command -v sub_dir; echo "dir=$?"
-(set -o posix; PATH=/dev command -v null; echo "px=$?")""",
+(set -o posix; PATH=/dev command -v null; echo "px=$?")
+rm -rf first second
+mkdir -p first second
+mkfifo -m 0600 first/tool
+mkfifo -m 0700 second/tool
+PATH="first:second" type -P tool; echo "fP=$?"
+PATH="first:second" command -v tool; echo "fv=$?"
+(set -o posix; out=$(PATH="first:second" command -v tool); rc=$?; echo "${out#"$PWD/"}"; echo "fp=$rc")
+PATH="first:second" type -a tool | wc -l | tr -d ' '
+rm -f first/tool second/tool
+mkfifo -m 0700 first/tool
+printf '#!/bin/sh\\n' >second/tool && chmod 0700 second/tool
+PATH="first:second" type -P tool; echo "rP=$?"
+PATH="first:second" type -a tool | wc -l | tr -d ' '""",
                      0,
-                     b"/dev/null\ncv=0\n/dev/null\ntp=0\nta=1\ndir=1\npx=1\n",
+                     b"/dev/null\ncv=0\n/dev/null\ntp=0\nta=1\ndir=1\npx=1\n"
+                     b"second/tool\nfP=0\nsecond/tool\nfv=0\nsecond/tool\nfp=0\n1\n"
+                     b"first/tool\nrP=0\n2\n",
                      minimum=4)
         self.compare("""(unset PATH; "") 2>&1 | grep -o "No such file or directory"
 (PATH=/usr/bin; "") 2>&1 | grep -o "command not found"
@@ -5178,6 +5193,26 @@ t='@(a|ab|abc)'; [[ ab == $t ]]; e=$?
 u='@(w000|w001|w002)'; case w002 in $u) f=0;; *) f=1;; esac
 echo "$a:$b:$c:$d:$e:$f" """)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"0:0:1:1:0:0\n", b""))
+        self.compare("""shopt -s extglob
+p='*@(*b|)a'
+s="a$(printf '%04000d' 0)"
+r=${s#$p}
+tail="$(printf 'é%.0s' {1..40})"
+u="x${tail}a${tail}"
+ru=${u#$p}
+lu=${u##$p}
+[[ $ru == "$tail" && $lu == "$tail" ]] && utf8=ok || utf8=bad
+echo "${#r}:${r:0:4}:${utf8}" """,
+                     0,
+                     b"4000:0000:ok\n",
+                     minimum=4)
+        # Longest-prefix on 4,000 bytes is quadratic/stalled in Bash 5.3; verify Tonari directly.
+        p = self.command(TONARI, """shopt -s extglob
+p='*@(*b|)a'
+s="a$(printf '%04000d' 0)"
+l=${s##$p}
+echo "${#l}:${l:0:4}" """)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"4000:0000\n", b""))
 
     def test_arithmetic_error_discards_current_input_but_nounset_exits(self):
         for shell in self.shells_for(5):

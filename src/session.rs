@@ -460,9 +460,15 @@ impl Variables {
     }
 
     fn inherited_variable_names(&self) -> &[Cow<'static, str>] {
+        Self::inherited_names_in(&self.inherited_names)
+    }
+
+    fn inherited_names_in<'a>(
+        cache: &'a std::cell::OnceCell<Rc<Vec<Cow<'static, str>>>>,
+    ) -> &'a [Cow<'static, str>] {
         // Only a fresh shell session changes the inherited process environment.
         // Shell bindings, tombstones and optional names remain live overlays.
-        self.inherited_names.get_or_init(|| {
+        cache.get_or_init(|| {
             let mut names: Vec<_> = std::env::vars_os()
                 .filter_map(|(key, _)| key.into_string().ok())
                 .filter(|key| is_identifier(key))
@@ -530,12 +536,20 @@ impl Variables {
     }
 
     fn reaches_child(&self, name: &str, var: &Variable) -> bool {
+        Self::reaches_child_with(&self.inherited_names, name, var)
+    }
+
+    fn reaches_child_with(
+        inherited_names: &std::cell::OnceCell<Rc<Vec<Cow<'static, str>>>>,
+        name: &str,
+        var: &Variable,
+    ) -> bool {
         var.exported
             || *var.inherited.get_or_init(|| {
                 if !is_identifier(name) {
                     return std::env::var_os(name).is_some();
                 }
-                let names = self.inherited_variable_names();
+                let names = Self::inherited_names_in(inherited_names);
                 names
                     .binary_search_by(|key| key.as_ref().cmp(name))
                     .is_ok_and(|i| matches!(names[i], Cow::Owned(_)))
@@ -2428,12 +2442,6 @@ impl Session {
         if !is_identifier(src) || !Self::plain_prefix_operand(src) {
             return false;
         }
-        let reached = self.allexport
-            || self
-                .variables
-                .entries
-                .get(dst)
-                .is_some_and(|var| self.variables.reaches_child(dst, var));
         let [Some(destination), Some(src)] = self.variables.entries.get_disjoint_mut([dst, src])
         else {
             return false;
@@ -2448,6 +2456,8 @@ impl Session {
         if !destination.assign_existing(Cow::Borrowed(value), false, self.allexport) {
             return false;
         }
+        let reached = self.allexport
+            || Variables::reaches_child_with(&self.variables.inherited_names, dst, destination);
         if is_collate_variable(dst) {
             self.variables.collate_generation = next_collate_generation();
         }
