@@ -628,6 +628,7 @@ impl External {
         }
         let mut error = libc::ENOENT;
         let mut failed_path = program.as_c_str();
+        let mut found_file = false;
         let paths = self
             .search_paths
             .as_deref()
@@ -651,6 +652,7 @@ impl External {
                         if candidate.is_file() {
                             error = failure;
                             failed_path = path;
+                            found_file = true;
                             break;
                         }
                     }
@@ -690,7 +692,7 @@ impl External {
         report_exec_error(
             session,
             path,
-            self.searching_path && error == libc::ENOENT,
+            self.searching_path && !found_file && error == libc::ENOENT,
             error,
         )
     }

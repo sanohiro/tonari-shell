@@ -34,7 +34,7 @@ run("pipeline", "export PATH=$(printf '%s:' $(seq 1 1024))/usr/bin:/bin; t0=$EPO
 PY
 ```
 
-macOS arm64 実機（パイプ `stderr`・3 者交互実行 5 回の中央値、ローカル release 増分 `+0 B`）で、未発見コマンドが子プロセス経路（パイプ `stderr`・トラップ監視・パイプライン）へフォールバックする際の 3 重 `PATH` 走査を `PreparedCommand::missing_path` で 1 回に削減し、候補ゼロ時の `Environment::prepare` も省略した。1,024 件相対 `PATH` × 1,024 回未発見は **2,049.4 → 1,084.3 ms（1.89 倍高速化、Bash 比 0.81x）**、`trap ':' USR1` フォールバックも **2,053.2 → 1,073.9 ms（1.91 倍、Bash 比 0.81x）**、パイプライン `missing | :` は **464.6 → 350.7 ms（1.32 倍、Bash 比 0.99x）**に改善した（残余時間は同じ 100 万回 `stat` + 子 `fork` の OS コスト律速）。
+macOS arm64 実機（パイプ `stderr`・3 者交互実行 5 回の中央値、ローカル release 増分 `+0 B`）で、未発見コマンドが子プロセス経路へフォールバックする際の重複 `PATH` 走査（パイプ `stderr`・トラップ監視は 3 回→1 回、パイプラインは 2 回→1 回）を `PreparedCommand::missing_path` で 1 回に削減し、候補ゼロ時の `Environment::prepare` も省略した。1,024 件相対 `PATH` × 1,024 回未発見は **2,049.4 → 1,084.3 ms（1.89 倍高速化、Bash 比 0.81x）**、`trap ':' USR1` フォールバックも **2,053.2 → 1,073.9 ms（1.91 倍、Bash 比 0.81x）**、パイプライン `missing | :` は **464.6 → 350.7 ms（1.32 倍、Bash 比 0.99x）**に改善した（残余時間は同じ 100 万回 `stat` + 子 `fork` の OS コスト律速）。
 
 <a id="source-review-preexisting"></a>
 

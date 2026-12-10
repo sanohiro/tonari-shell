@@ -5132,10 +5132,16 @@ no_such_cmd 2>/dev/null; echo "hooked=$?" """,
                      minimum=4)
 
     def test_missing_command_pipe_stderr_preserves_sigpipe_and_long_diagnostics(self):
-        # Open-pipe stderr and trap fallback both report 127 without consuming unrelated CWD files.
+        # Open-pipe stderr and trap fallback both report 127 without consuming unrelated CWD files,
+        # while a real PATH executable with a missing shebang interpreter still reports 126.
         data = self.cwd / "data.txt"
         data.write_text("#!/no/such/interp\n" + "x" * 300 + "\nline2\n", encoding="utf-8")
         (self.cwd / "probe_cmd").symlink_to("/dev/fd/3")
+        bin_dir = self.cwd / "bin"
+        bin_dir.mkdir()
+        bad_script = bin_dir / "bad_shebang"
+        bad_script.write_text("#!/no-such-interpreter-9999\necho never\n", encoding="utf-8")
+        bad_script.chmod(0o755)
         for shell in self.shells_for(4):
             proc = self.command(
                 shell,
@@ -5155,6 +5161,18 @@ printf '%d:%s:%d\\n' "$rc1" "$first" "$rc2" """,
             )
             self.assertIn(b"probe_cmd: command not found", proc.stderr, shell)
             self.assertIn(b"no_such_pipe_cmd: command not found", proc.stderr, shell)
+        # Bash 5.3+ exits 126 on a missing shebang interpreter; verify direct PATH execution too.
+        for shell in self.shells_for((5, 3)):
+            proc = subprocess.run(
+                [shell, "--noprofile", "--norc", "-c", "bad_shebang"],
+                cwd=self.cwd,
+                env={**self.env, "PATH": f"{bin_dir}:/usr/bin:/bin"},
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5,
+            )
+            self.assertEqual(proc.returncode, 126, shell)
+            self.assertIn(b"bad interpreter", proc.stderr, shell)
         # Broken-pipe stderr: default & caught PIPE trap yield 141; ignored PIPE yields 127.
         for shell in self.shells_for(4):
             for script, expected in [
