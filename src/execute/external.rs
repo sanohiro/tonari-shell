@@ -415,7 +415,10 @@ impl External {
                     searching_path = false;
                     return vec![program.clone()];
                 }
-                if arguments[0].is_empty() {
+                if arguments[0].is_empty()
+                    || (cmd.missing_path
+                        && cmd.words.first().map(String::as_str) == Some(arguments[0].as_str()))
+                {
                     return Vec::new();
                 }
                 let ignored = IgnoredExecutables::new(session);
@@ -712,6 +715,139 @@ fn missing_interpreter(path: &std::path::Path) -> Option<String> {
         .split(|&byte| matches!(byte, b' ' | b'\t'))
         .find(|word| !word.is_empty())?;
     Some(String::from_utf8_lossy(path).into_owned())
+}
+
+#[cold]
+fn finish_epipe(block: &libc::sigset_t, had_pending: bool, error: i32) -> u8 {
+    let child_ignores_pipe = crate::traps::disposition(libc::SIGPIPE)
+        .is_ok_and(|sa| sa.sa_sigaction == libc::SIG_IGN);
+    if !child_ignores_pipe && !had_pending {
+        unsafe {
+            let mut after: libc::sigset_t = std::mem::zeroed();
+            if libc::sigpending(&mut after) == 0 && libc::sigismember(&after, libc::SIGPIPE) == 1 {
+                let mut sig: libc::c_int = 0;
+                libc::sigwait(block, &mut sig);
+            }
+        }
+    }
+    if child_ignores_pipe {
+        exec_status(error)
+    } else {
+        128 + libc::SIGPIPE as u8
+    }
+}
+
+#[cold]
+pub(super) fn try_report_exec_error_pipe(
+    session: &Session,
+    path: &std::path::Path,
+    missing_command: bool,
+    error: i32,
+) -> Option<u8> {
+    if error == libc::ENOENT && missing_interpreter(path).is_some() {
+        return None;
+    }
+    let mut buffer = [0 as libc::c_char; 128];
+    let reason: &[u8] = match error {
+        _ if missing_command => b"command not found",
+        libc::EISDIR => b"Is a directory",
+        libc::EACCES if path.is_dir() => b"Is a directory",
+        _ if unsafe { libc::strerror_r(error, buffer.as_mut_ptr(), buffer.len()) } == 0 => {
+            unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_bytes()
+        }
+        _ => b"cannot execute",
+    };
+    let prefix = session.diagnostic_prefix(|| session.line());
+    let prefix_bytes = prefix.as_deref().unwrap_or("tonari: ").as_bytes();
+    let name_bytes = path.as_os_str().as_bytes();
+    let sep: &[u8] = if error == libc::ENOEXEC {
+        b": cannot execute binary file: "
+    } else {
+        b": "
+    };
+    let total_len = prefix_bytes.len() + name_bytes.len() + sep.len() + reason.len() + 1;
+    // POSIX guarantees an atomic non-blocking pipe write up to PIPE_BUF (512 B)
+    // once poll() reports POLLOUT. Larger diagnostics fall back to a child.
+    if total_len > 512 {
+        return None;
+    }
+    let mut buffers = [prefix_bytes, name_bytes, sep, reason, b"\n"].map(|part| libc::iovec {
+        iov_base: part.as_ptr().cast_mut().cast(),
+        iov_len: part.len(),
+    });
+    unsafe {
+        let mut block: libc::sigset_t = std::mem::zeroed();
+        let mut prev: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut block);
+        libc::sigaddset(&mut block, libc::SIGPIPE);
+        if libc::sigprocmask(libc::SIG_BLOCK, &block, &mut prev) != 0 {
+            return None;
+        }
+        let mut before: libc::sigset_t = std::mem::zeroed();
+        let had_pending = libc::sigpending(&mut before) == 0
+            && libc::sigismember(&before, libc::SIGPIPE) == 1;
+        let written = loop {
+            let n = libc::writev(
+                libc::STDERR_FILENO,
+                buffers.as_ptr(),
+                buffers.len() as libc::c_int,
+            );
+            if n < 0 && errno() == libc::EINTR {
+                continue;
+            }
+            break n;
+        };
+        let result = if written == total_len as isize {
+            Some(exec_status(error))
+        } else if written < 0 && errno() == libc::EPIPE {
+            Some(finish_epipe(&block, had_pending, error))
+        } else if written <= 0 {
+            None
+        } else {
+            let mut rest = buffers.as_mut_slice();
+            let mut used = written as usize;
+            while let Some(first) = rest.first_mut() {
+                if used < first.iov_len {
+                    first.iov_base = first.iov_base.byte_add(used);
+                    first.iov_len -= used;
+                    break;
+                }
+                used -= first.iov_len;
+                rest = &mut rest[1..];
+            }
+            let mut status = exec_status(error);
+            while !rest.is_empty() {
+                let n = libc::writev(
+                    libc::STDERR_FILENO,
+                    rest.as_ptr(),
+                    rest.len() as libc::c_int,
+                );
+                if n < 0 && errno() == libc::EINTR {
+                    continue;
+                }
+                if n < 0 && errno() == libc::EPIPE {
+                    status = finish_epipe(&block, had_pending, error);
+                    break;
+                }
+                if n <= 0 {
+                    break;
+                }
+                let mut u = n as usize;
+                while let Some(first) = rest.first_mut() {
+                    if u < first.iov_len {
+                        first.iov_base = first.iov_base.byte_add(u);
+                        first.iov_len -= u;
+                        break;
+                    }
+                    u -= first.iov_len;
+                    rest = &mut rest[1..];
+                }
+            }
+            Some(status)
+        };
+        libc::sigprocmask(libc::SIG_SETMASK, &prev, std::ptr::null_mut());
+        result
+    }
 }
 
 #[cold]

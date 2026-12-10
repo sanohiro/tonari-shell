@@ -1,5 +1,17 @@
 # Engineering notes / 開発知見
 
+## 2026-12-10 · Missing-command diagnostics on piped `stderr` / パイプ `stderr` 時の未発見コマンド診断高速化
+
+When `stderr` was a pipe (such as `2>&1 | ...`, `$(... 2>&1)`, or `subprocess.run(..., capture_output=True)`), `parent_reports_exec_error` returned `false` because writing to a pipe can generate `SIGPIPE`. For a missing command, `run_simple` had already scanned every `PATH` directory in `hash::resolve_command`, then fell through to `External::for_words` which scanned `PATH` a second time and forked a child solely to emit `command not found` (`2,317 ms` vs Bash `1,381 ms` on 1,024 missing commands across a 1,026-entry relative `PATH`).
+
+Two changes eliminate both costs (`+112 B` local release delta, `3,025,008 B` → `3,025,120 B`):
+1. `PreparedCommand::missing_path` records an `Err(hash::Absent)` result from `hash::resolve_command` so `External::for_words` never rescans `PATH` if a child still has to be forked.
+2. `try_report_exec_error_in_parent` / `external::try_report_exec_error_pipe` handles writable `S_IFIFO` `stderr` when the formatted diagnostic fits within POSIX `PIPE_BUF` (512 bytes) and `poll(POLLOUT, 0)` reports an open, non-full pipe (`revents == POLLOUT`). It blocks `SIGPIPE` on the current thread across the single `writev`, consumes only a self-generated `SIGPIPE` on a racing `EPIPE` (returning `141` unless `SIGPIPE` is `SIG_IGN`, matching GNU Bash 5.3.20), and falls back to a child on broken/full pipes, sockets, bad-interpreter checks, observed traps, or >512-byte diagnostics (`ShellTests.test_missing_command_pipe_stderr_preserves_sigpipe_and_long_diagnostics`; [Measurements](benchmarks.md#missing-command-pipe-stderr)).
+
+`stderr` がパイプ（`2>&1 | ...` や `capture_output` 等）のとき、`parent_reports_exec_error` が `false` を返していたため、未発見コマンドで `hash::resolve_command` の `PATH` 全走査後に `External::for_words` でもう一度 `PATH` を全走査し、`command not found` を出すためだけに毎回 `fork()` していた（1,024 件相対 `PATH` × 1,024 回で 2,317 ms、Bash 比 1.43x 遅れ）。
+
+`PreparedCommand::missing_path` で二重走査を止め、さらに `S_IFIFO` の `stderr` で `poll(POLLOUT, 0)` が空きあり・読者ありを返し診断長が 512 B（`PIPE_BUF`）以下なら、`SIGPIPE` をブロックした単一 `writev` で親プロセスから直接出力するようにした（レース時の `EPIPE` は自発 `SIGPIPE` のみ回収して Bash 5.3 同様の `141` / `127` を返し、切断済み・満杯パイプや 512 B 超・トラップ監視時は従来通り子プロセスへフォールバック）。1,024×1,024 相対 `PATH` で **4.66 倍**（496.8 ms、Bash 比 0.36x）、通常 `PATH` × 1,000 回で **108.6 倍**（5.2 ms、Bash 比 0.01x）高速化した。[実測値](benchmarks.md#missing-command-pipe-stderr)
+
 ## 2026-12-10 · Pre-existing bugs surfaced by independent source review / 独立ソースレビューで見つかった既存不具合の修正
 
 An independent blind source review surfaced six pre-existing defects and one avoidable double scan on `main` (`2c78748`), fixed together with `+16 B` local release delta (`2,991,904 B` → `2,991,920 B`).

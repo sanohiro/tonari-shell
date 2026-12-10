@@ -1,5 +1,39 @@
 # Startup and execution / 起動と実行性能
 
+<a id="missing-command-pipe-stderr"></a>
+
+## 2026-12-10 · Missing-command diagnostics on piped `stderr` / パイプ `stderr` 時の未発見コマンド診断高速化
+
+Native macOS arm64, `cargo build --release` (baseline `6e238d8` `3,025,008 B` → revised `3,025,120 B`, `+112 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Running-shell timing via `$EPOCHREALTIME` across rotating 3-way interleaved samples (1 warmup dropped; `stderr` connected to a pipe via `subprocess.run(..., capture_output=True)` and verified to contain every `command not found` line).
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup |
+|---|---:|---:|---:|---:|---:|
+| 1,024 missing cmds × 1,026-entry relative `PATH` (piped `stderr`, 5 samples) | 2,317.1 | 496.8 | 1,381.3 | 0.36x | 4.66x |
+| 1,000 missing cmds × default `PATH` (piped `stderr`, 7 samples) | 568.9 | 5.2 | 642.4 | 0.01x | 108.62x |
+
+Reproduction command (set `BASE`, `AFTER`, `REF_BASH` to the baseline, candidate, and reference Bash binaries):
+
+```sh
+python3 - <<'PY'
+import os, statistics, subprocess
+SHELLS = [("base", os.environ["BASE"]), ("after", os.environ["AFTER"]), ("bash", os.environ["REF_BASH"])]
+ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+def run(label, script, expected_errs, rounds):
+    med = {k: [] for k, _ in SHELLS}
+    for r in range(rounds + 1):
+        for k, exe in SHELLS[r % 3:] + SHELLS[:r % 3]:
+            p = subprocess.run([exe, "--noprofile", "--norc", "-c", script], capture_output=True, text=True, env=ENV, check=True)
+            assert p.stderr.count("command not found") == expected_errs
+            if r > 0:
+                med[k].append(float(p.stdout.strip()) * 1000.0)
+    print(label, {k: round(statistics.median(v), 1) for k, v in med.items()})
+run("1024x1024", "export PATH=$(printf '%s:' $(seq 1 1024))/usr/bin:/bin; t0=$EPOCHREALTIME; for i in $(seq 1 1024); do restore_bindings; done; t1=$EPOCHREALTIME; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", 1024, 5)
+run("1000x default", "t0=$EPOCHREALTIME; i=0; while (( i < 1000 )); do _no_such_cmd_pipe_test; (( i += 1 )); done; t1=$EPOCHREALTIME; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", 1000, 7)
+PY
+```
+
+macOS arm64 実機（パイプ `stderr`・3 者交互実行の中央値、ローカル release 増分 `+112 B`）で、未発見コマンド時に親プロセスが `poll(POLLOUT)` と `SIGPIPE` ブロック下で 512 B 以下の診断を 1 回の `writev` で安全に出力し、フォールバック時も `PreparedCommand::missing_path` で二重 `PATH` 走査を省くことで、1,024 件相対 `PATH` × 1,024 回未発見は **2,317.1 → 496.8 ms（4.66 倍高速化、Bash 比 0.36x）**、通常 `PATH` × 1,000 回未発見は **568.9 → 5.2 ms（108.6 倍高速化、Bash 比 0.01x）**に改善した。
+
 <a id="source-review-preexisting"></a>
 
 ## 2026-12-10 · Pre-existing compatibility fixes and single `Atom::Choice` matching / 既存互換不具合修正と単一 `Atom::Choice` 照合の高速化

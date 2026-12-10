@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(crate) struct PreparedCommand {
     pub(super) missing_hook: bool,
+    pub(super) missing_path: bool,
     pub(super) enclosing_redirect_depth: bool,
     pub(super) deferred_redirects: Vec<Redirect<Word>>,
     pub(super) resolved: Option<PathBuf>,
@@ -825,6 +826,7 @@ pub(super) fn prepare_expanded(
     let mut cmd = PreparedCommand {
         expanded_subscripts: marked,
         missing_hook: false,
+        missing_path: false,
         read_redirect_word: session.prefix_ifs.is_some() && expands_read_redirect(&raw.redirects),
         literal_has_keywords: false,
         literal_has_braces: false,
