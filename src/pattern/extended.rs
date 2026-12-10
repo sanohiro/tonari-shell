@@ -248,7 +248,7 @@ fn match_text(search: &mut Search, value: &str, pos: usize, text: &str) -> Optio
     if value[pos..].starts_with(text) {
         Some(pos + text.len())
     } else {
-        if pos + text.len() > value.len() && text.starts_with(&value[pos..]) {
+        if !search.truncated && pos + text.len() > value.len() && text.starts_with(&value[pos..]) {
             search.truncated = true;
         }
         None
@@ -391,6 +391,7 @@ fn endings<const PATHNAME: bool>(
 ) -> Vec<usize> {
     let mut search = Search {
         pathname: PATHNAME,
+        truncated: true,
         ..Default::default()
     };
     endings_from(&mut search, atoms, value, &[start], period)
@@ -904,7 +905,10 @@ impl Pattern {
                         while limit < value.len() && !value.is_char_boundary(limit) {
                             limit += 1;
                         }
-                        let mut search = Search::default();
+                        let mut search = Search {
+                            truncated: limit >= upper,
+                            ..Default::default()
+                        };
                         if let Some(&end) =
                             endings_from(&mut search, &self.atoms, &value[..limit], &[0], false)
                                 .first()
