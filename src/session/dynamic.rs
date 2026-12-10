@@ -80,7 +80,7 @@ pub(super) fn is_dynamic(name: &str) -> bool {
 pub(super) fn integer_attribute(name: &str) -> bool {
     matches!(
         name,
-        "SECONDS" | "RANDOM" | "SRANDOM" | "OPTIND" | "BASHPID"
+        "SECONDS" | "RANDOM" | "SRANDOM" | "HISTCMD" | "OPTIND" | "BASHPID"
     )
 }
 

@@ -334,6 +334,12 @@ pub(crate) fn describe_words(
                         continue;
                     };
                     if mode & libc::S_IFMT != libc::S_IFREG {
+                        if mode & libc::S_IFMT != libc::S_IFDIR
+                            && allow_nonexec
+                            && fallback.is_none()
+                        {
+                            fallback = Some(path.to_owned());
+                        }
                         continue;
                     }
                     // A single-result Bash query prefers any executable, then

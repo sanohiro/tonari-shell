@@ -405,14 +405,12 @@ fn endings_with_cache(
                         continue;
                     }
                     next.extend(value[pos..].char_indices().map(|(i, _)| pos + i));
-                    // A plain star searches for the start of these groups
-                    // only at existing characters. GNU Bash gives a trailing
-                    // empty input its own result for a following negation.
+                    // GNU Bash gives a trailing empty input its own result for
+                    // a following negation; nullable @/+ groups and choices can
+                    // still match empty input after a star consumes the subject.
                     match atoms.get(i + 1) {
-                        Some(Atom::Group(b'!' | b'+' | b'@', _) | Atom::Choice(_)) => {
-                            if matches!(atoms.get(i + 1), Some(Atom::Group(b'!', _)))
-                                && points.last() == Some(&value.len())
-                            {
+                        Some(Atom::Group(b'!', _)) => {
+                            if points.last() == Some(&value.len()) {
                                 next.push(value.len());
                             }
                         }
@@ -712,28 +710,10 @@ impl Pattern {
             .next()
             .and_then(|(i, atom)| unit_run(atom).map(|_| i))
             .filter(|_| variable.next().is_none());
-        fn accepts_empty(atom: &Atom) -> bool {
-            match atom {
-                Atom::Star | Atom::Group(b'?' | b'*' | b'!', _) => true,
-                Atom::Text(s) | Atom::FoldedText(s, _) => s.is_empty(),
-                Atom::Choice(options) => options.iter().any(|s| s.is_empty()),
-                Atom::Group(b'@' | b'+', alternatives) => {
-                    alternatives.iter().any(|seq| seq.iter().all(accepts_empty))
-                }
-                Atom::Any | Atom::Class(..) | Atom::CharacterClass(_) | Atom::Group(..) => false,
-            }
-        }
         fn independent(atoms: &[Atom]) -> bool {
             atoms.iter().enumerate().all(|(i, atom)| match atom {
                 Atom::Group(b'!', _) => false,
-                Atom::Star => {
-                    !matches!(atoms.get(i + 1), Some(Atom::Group(b'!', _)))
-                        && !matches!(
-                            atoms.get(i + 1),
-                            Some(next @ (Atom::Group(b'+' | b'@', _) | Atom::Choice(_)))
-                                if accepts_empty(next)
-                        )
-                }
+                Atom::Star => !matches!(atoms.get(i + 1), Some(Atom::Group(b'!', _))),
                 Atom::Group(_, alternatives) => alternatives.iter().all(|seq| independent(seq)),
                 _ => true,
             })
@@ -893,6 +873,9 @@ impl Pattern {
     ) -> bool {
         let units = pathname_units(value, self.bytewise_path);
         let value = units.as_ref();
+        if let [Atom::Choice(options)] = self.atoms.as_slice() {
+            return options.iter().any(|s| s.as_ref() == value);
+        }
         let period = period && value.starts_with('.');
         // A nullable group cannot consume the literal required after it.
         if let Some(tail @ (Atom::Text(_) | Atom::FoldedText(..) | Atom::Choice(_))) =

@@ -420,11 +420,11 @@ With `GLOBSORT=numeric`, Tonari orders `90000000000000000000` before `1000000000
 
 `GLOBSORT=numeric` では、整数型に収まらない数字だけのファイル名も全桁の数値で並べる。数値が等しい場合はファイル名順で決まり、`-numeric` ではその順序も反転する。GNU Bash 5.3.20 は変換時に上限を超えた値を同じ値として扱う。
 
-On GNU Bash 5.3.20, `s=aaa; [[ $s == !(z)*!(z)*y ]]` succeeds. The final literal `y` is required, so Tonari returns 1. Reaching the end of the subject at a nullable group still requires matching the remaining pattern. The same rule applies when the suffix requires one character, or when the negative group itself excludes empty input. Regression tests exercise conditional matching, replacement and trimming.
+On GNU Bash 5.3.20, `s=aaa; [[ $s == !(z)*!(z)*y ]]` succeeds. The final literal `y` is required, so Tonari returns 1. Reaching the end of the subject at a nullable group still requires matching the remaining pattern. The same rule applies when the suffix requires one character, or when the negative group itself excludes empty input. Conversely, for `p='*@(a|)'; [[ b == $p ]]` and `p='*+(a|)'; [[ b == $p ]]`, `*` can consume `b` and leave empty input for the nullable `@(a|)` or `+(a|)` group, so Tonari returns 0 whereas GNU Bash 5.3.20 returns 1. Regression tests exercise conditional matching, replacement and trimming.
 
 Inside a function with a local associative array `m`, GNU Bash 5.2.21 and 5.3.20 write `declare -g 'm[k]=new'` into the local array in the comparison fixture. Tonari writes the global binding selected by `-g`. The test inspects both the local value before return and the global value afterward. [Shell comparisons](../tests/shell.py)
 
-否定 extglob が空文字列に到達しても、後ろのリテラルや `?` には対応する文字が必要になる。また、ローカルの同名配列がある関数内でも `declare -g` による要素代入はグローバル配列を更新する。どちらも Bash との差を許容する。[実測](benchmarks.md#shell-scaling)
+否定 extglob が空文字列に到達しても、後ろのリテラルや `?` には対応する文字が必要になる。逆に `p='*@(a|)'; [[ b == $p ]]` や `*+(a|)` は `*` が `b` を消費した後ろの空文字列に空選択肢が一致するため、Tonari は 0 を返す（GNU Bash 5.3.20 は 1 を返す既知の不具合）。また、ローカルの同名配列がある関数内でも `declare -g` による要素代入はグローバル配列を更新する。どちらも Bash との差を許容する。[実測](benchmarks.md#shell-scaling)
 
 ## Waiting with an array destination / wait の配列出力先
 

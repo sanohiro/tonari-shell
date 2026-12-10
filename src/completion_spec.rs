@@ -1154,6 +1154,7 @@ fn apply(
     let targets = request.targets();
     if builtin == CompBuiltin::Complete
         && request.remove
+        && !request.print
         && (targets.is_empty() || !session.completions.initialized)
     {
         registry.clear();
@@ -1210,7 +1211,7 @@ fn apply(
             status = 1;
             continue;
         };
-        if request.remove {
+        if request.remove && !request.print {
             registry.remove(&key);
         } else if builtin == CompBuiltin::Complete {
             spec.definition
@@ -1281,7 +1282,7 @@ pub fn run(name: &str, args: &[String], last: u8, session: &mut Session) -> u8 {
     if builtin == CompBuiltin::Complete
         && request.operands.is_empty()
         && request.special.is_none()
-        && !request.remove
+        && (!request.remove || request.print)
     {
         let mut out = crate::builtins::listing_stdout(name);
         return apply(request, builtin, session, last, &mut out)

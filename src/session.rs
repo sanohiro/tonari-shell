@@ -2428,6 +2428,12 @@ impl Session {
         if !is_identifier(src) || !Self::plain_prefix_operand(src) {
             return false;
         }
+        let reached = self.allexport
+            || self
+                .variables
+                .entries
+                .get(dst)
+                .is_some_and(|var| self.variables.reaches_child(dst, var));
         let [Some(destination), Some(src)] = self.variables.entries.get_disjoint_mut([dst, src])
         else {
             return false;
@@ -2438,11 +2444,21 @@ impl Session {
         let Some(value) = src.value.as_deref() else {
             return false;
         };
-        if self.allexport && !destination.exported {
+        let was_exported = destination.exported;
+        if !destination.assign_existing(Cow::Borrowed(value), false, self.allexport) {
+            return false;
+        }
+        if is_collate_variable(dst) {
+            self.variables.collate_generation = next_collate_generation();
+        }
+        if reached {
+            self.variables.env_generation = self.variables.env_generation.wrapping_add(1);
+        }
+        if self.allexport && !was_exported {
             self.variables.environment_names.take();
             VariablePrefix::invalidate_on_export(self.variables.prefix_names.get_mut(), dst);
         }
-        destination.assign_existing(Cow::Borrowed(value), false, self.allexport)
+        true
     }
 
     pub(crate) fn remember_literal_argument(&mut self, words: &[String]) {

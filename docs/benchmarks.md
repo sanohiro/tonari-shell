@@ -1,5 +1,22 @@
 # Startup and execution / 起動と実行性能
 
+<a id="source-review-preexisting"></a>
+
+## 2026-12-10 · Pre-existing compatibility fixes and single `Atom::Choice` matching / 既存互換不具合修正と単一 `Atom::Choice` 照合の高速化
+
+Native macOS arm64, `cargo build --release` (both baseline `2c78748` and revised binary `2,991,904 B`, `+0 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Running-shell timing via `$EPOCHREALTIME` across 9 rotating 3-way interleaved samples (1 warmup) for 2,048 × 3 `case $w in @(w000|...|wK))` matches.
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup |
+|---|---:|---:|---:|---:|---:|
+| K=32 `first/last/first` × 2,048 | 5.01 | 3.75 | 22.19 | 0.17x | 1.34x |
+| K=32 `first_only` × 2,048 | 5.24 | 3.54 | 21.53 | 0.16x | 1.48x |
+| K=64 `first/last/first` × 2,048 | 7.37 | 4.79 | 30.68 | 0.16x | 1.54x |
+| K=64 `first_only` × 2,048 | 7.34 | 4.39 | 27.46 | 0.16x | 1.67x |
+| K=128 `first/last/first` × 2,048 | 11.64 | 7.43 | 44.91 | 0.17x | 1.57x |
+| K=128 `first_only` × 2,048 | 12.74 | 6.35 | 39.42 | 0.16x | 2.01x |
+
+macOS arm64 実機（実行中シェル計測・各 9 回の中央値、ローカル release 増分 `+0 B`）で、単一 `Atom::Choice` の二重走査を省く直接一致により、K=32〜128 の `case` 照合は 1.34〜2.01 倍高速化した（Bash 比 0.16〜0.17x）。
+
 <a id="amd64-overnight-fixes"></a>
 
 ## 2026-12-07 · Replaying the overnight findings / 夜間に検出した入力の追試

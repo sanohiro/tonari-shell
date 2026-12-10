@@ -588,8 +588,12 @@ impl External {
     fn exec_mode(&self, session: &Session, fallback_in_session: bool, forked: bool) -> u8 {
         let program = &self.program;
         if program.as_bytes().is_empty() {
-            write_error(b"", b": command not found");
-            return 127;
+            return report_exec_error(
+                session,
+                std::path::Path::new(""),
+                self.searching_path,
+                libc::ENOENT,
+            );
         }
         let mut error = libc::ENOENT;
         let mut failed_path = program.as_c_str();
