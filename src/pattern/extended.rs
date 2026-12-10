@@ -255,75 +255,87 @@ fn repeat_ends(
     out: &mut Vec<usize>,
 ) {
     let mut visited = vec![0u8; value.len() - starts[0] + 1];
-    let mut pending = starts.to_vec();
+    let mut frontier = starts.to_vec();
+    let mut next_frontier = Vec::new();
     let first = starts[0];
     for &i in starts {
         visited[i - first] = if empty { 3 } else { 1 };
     }
-    while let Some(i) = pending.pop() {
+    while !frontier.is_empty() {
+        next_frontier.clear();
         let mut reach = |end: usize| {
             let entry = &mut visited[end - first];
             if *entry == 0 {
-                pending.push(end);
+                next_frontier.push(end);
             }
             *entry = 3;
         };
         for branch in options {
-            if i != first
-                && !search.pathname
-                && !period
-                && matches!(branch.first(), Some(Atom::Star))
-                && !matches!(branch.get(1), Some(Atom::Group(b'!', _)))
-            {
-                continue;
-            }
             match branch.as_slice() {
-                [] => reach(i),
+                [] => frontier.iter().copied().for_each(&mut reach),
                 [Atom::Text(text)] => {
-                    if value[i..].starts_with(&**text) {
-                        reach(i + text.len());
-                    }
-                }
-                [Atom::FoldedText(text, locale)] => {
-                    if let Some(n) = super::folded_prefix(&value[i..], text, *locale) {
-                        reach(i + n);
-                    }
-                }
-                [Atom::Choice(words)] => {
-                    for text in words {
+                    for &i in &frontier {
                         if value[i..].starts_with(&**text) {
                             reach(i + text.len());
                         }
                     }
                 }
-                [a @ (Atom::Any | Atom::Class(..) | Atom::CharacterClass(_))] => {
-                    if (!period || i != 0)
-                        && let Some(end) = one_character_in_range(
-                            a,
-                            value,
-                            i,
-                            !super::glob_locale::collated_ranges(),
-                            search.pathname,
-                        )
-                    {
-                        reach(end);
+                [Atom::FoldedText(text, locale)] => {
+                    for &i in &frontier {
+                        if let Some(n) = super::folded_prefix(&value[i..], text, *locale) {
+                            reach(i + n);
+                        }
                     }
                 }
-                _ => {
+                [Atom::Choice(words)] => {
+                    for &i in &frontier {
+                        for text in words {
+                            if value[i..].starts_with(&**text) {
+                                reach(i + text.len());
+                            }
+                        }
+                    }
+                }
+                [a @ (Atom::Any | Atom::Class(..) | Atom::CharacterClass(_))] => {
+                    let cache_ascii = !super::glob_locale::collated_ranges();
+                    for &i in &frontier {
+                        if (!period || i != 0)
+                            && let Some(end) = one_character_in_range(
+                                a,
+                                value,
+                                i,
+                                cache_ascii,
+                                search.pathname,
+                            )
+                        {
+                            reach(end);
+                        }
+                    }
+                }
+                _ if frontier.len() == 1 => {
+                    let i = frontier[0];
                     let key = (branch.as_ptr() as usize, i);
                     if let Some(ends) = search.ends.get(&key) {
                         ends.iter().copied().for_each(&mut reach);
                         continue;
                     }
-                    let ends = endings_with_cache(search, branch, value, i, period);
+                    let ends = endings_from(search, branch, value, &frontier, period);
                     ends.iter().copied().for_each(&mut reach);
                     if search.units + ends.len() < 64 * 1024 {
                         search.units += ends.len() + 1;
                         search.ends.insert(key, ends);
                     }
                 }
+                _ => {
+                    let ends = endings_from(search, branch, value, &frontier, period);
+                    ends.iter().copied().for_each(&mut reach);
+                }
             }
         }
+        if next_frontier.len() > 1 {
+            next_frontier.sort_unstable();
+        }
+        std::mem::swap(&mut frontier, &mut next_frontier);
     }
     out.extend(
         visited
@@ -343,25 +355,22 @@ fn endings<const PATHNAME: bool>(
         pathname: PATHNAME,
         ..Default::default()
     };
-    endings_with_cache(&mut search, atoms, value, start, period)
+    endings_from(&mut search, atoms, value, &[start], period)
 }
 
-fn endings_with_cache(
+fn endings_from(
     search: &mut Search,
     atoms: &[Atom],
     value: &str,
-    start: usize,
+    starts: &[usize],
     period: bool,
 ) -> Vec<usize> {
-    let mut points = vec![start];
+    let mut points = starts.to_vec();
     let mut next = Vec::new();
     for (i, atom) in atoms.iter().enumerate() {
         next.clear();
         let mut holes: Option<Vec<usize>> = None;
-        // Boundaries from here to the end are already in `next`, added by an
-        // alternative ending in a star such as `@(a*)`.
-        let mut covered: Option<usize> = None;
-        for (pos_idx, &pos) in points.iter().enumerate() {
+        for &pos in &points {
             if period
                 && pos == 0
                 && matches!(
@@ -452,11 +461,6 @@ fn endings_with_cache(
                         }
                         continue;
                     }
-                    let mut append_options = |out: &mut Vec<usize>| {
-                        for seq in alternatives {
-                            out.extend(endings_with_cache(search, seq, value, pos, period));
-                        }
-                    };
                     if *op == b'!' {
                         // The first start reaches every boundary except its
                         // excluded ends. Later starts need only fill those holes.
@@ -467,7 +471,9 @@ fn endings_with_cache(
                             break;
                         }
                         let mut excluded = Vec::new();
-                        append_options(&mut excluded);
+                        for seq in alternatives {
+                            excluded.extend(endings_from(search, seq, value, &[pos], period));
+                        }
                         excluded.sort_unstable();
                         if let Some(missing) = &mut holes {
                             missing.retain(|&end| {
@@ -488,70 +494,29 @@ fn endings_with_cache(
                             excluded.dedup();
                             holes = Some(excluded);
                         }
+                    } else if matches!(op, b'+' | b'*') {
+                        repeat_ends(
+                            search,
+                            alternatives,
+                            value,
+                            &points,
+                            period,
+                            *op == b'*',
+                            &mut next,
+                        );
+                        break;
                     } else {
-                        if matches!(op, b'+' | b'*') {
-                            repeat_ends(
-                                search,
-                                alternatives,
-                                value,
-                                &points,
-                                period,
-                                *op == b'*',
-                                &mut next,
-                            );
-                            break;
-                        }
                         if *op == b'?' {
-                            next.push(pos);
+                            next.extend_from_slice(&points);
                         }
                         for seq in alternatives {
-                            if pos_idx > 0
-                                && !search.pathname
-                                && !period
-                                && matches!(seq.first(), Some(Atom::Star))
-                                && !matches!(seq.get(1), Some(Atom::Group(b'!', _)))
-                            {
-                                continue;
+                            if seq.is_empty() {
+                                next.extend_from_slice(&points);
+                            } else {
+                                next.extend(endings_from(search, seq, value, &points, period));
                             }
-                            // An alternative ending in a star reaches every
-                            // boundary after its shortest head. Add only those
-                            // not covered for an earlier start, so a run of
-                            // `@(a*)` groups stays linear instead of listing
-                            // every end again for each start.
-                            if !search.pathname
-                                && !period
-                                && let Some((Atom::Star, head)) = seq.split_last()
-                            {
-                                if covered.is_some_and(|from| pos >= from) {
-                                    continue;
-                                }
-                                let Some(&from) =
-                                    endings_with_cache(search, head, value, pos, period)
-                                        .iter()
-                                        .min()
-                                else {
-                                    continue;
-                                };
-                                let until = covered.unwrap_or(value.len() + 1);
-                                if from < until {
-                                    next.extend(
-                                        value[from..]
-                                            .char_indices()
-                                            .map(|(i, _)| from + i)
-                                            .chain(std::iter::once(value.len()))
-                                            .take_while(|&i| i < until),
-                                    );
-                                    covered = Some(from);
-                                }
-                                continue;
-                            }
-                            next.extend(endings_with_cache(search, seq, value, pos, period));
                         }
-                        // Bound the pending list by the number of boundaries.
-                        if next.len() > 2 * (value.len() + 1) {
-                            next.sort_unstable();
-                            next.dedup();
-                        }
+                        break;
                     }
                 }
             }
@@ -638,8 +603,30 @@ fn literal_edge<'v>(atom: &Atom, value: &'v str, prefix: bool) -> Result<Option<
 pub(crate) struct Pattern {
     atoms: Vec<Atom>,
     single_run: Option<usize>,
+    max_len: Option<usize>,
     bytewise_path: bool,
     independent_prefix: bool,
+}
+
+fn max_bytes(atoms: &[Atom]) -> Option<usize> {
+    let mut total = 0usize;
+    for atom in atoms {
+        let len = match atom {
+            Atom::Text(s) => s.len(),
+            Atom::Choice(options) => options.iter().map(|s| s.len()).max().unwrap_or(0),
+            Atom::Any | Atom::Class(..) | Atom::CharacterClass(_) => 4,
+            Atom::Group(b'@' | b'?', alternatives) => {
+                let mut best = 0usize;
+                for seq in alternatives {
+                    best = best.max(max_bytes(seq)?);
+                }
+                best
+            }
+            Atom::FoldedText(..) | Atom::Star | Atom::Group(..) => return None,
+        };
+        total = total.checked_add(len)?;
+    }
+    Some(total)
 }
 
 fn pathname_units(text: &str, bytewise: bool) -> std::borrow::Cow<'_, str> {
@@ -662,6 +649,7 @@ impl Pattern {
         let mut pattern = Self::parse(text, extended);
         prepare_classes_and_case(&mut pattern.atoms, Some(locale));
         pattern.single_run = None;
+        pattern.max_len = None;
         pattern
     }
 
@@ -680,6 +668,9 @@ impl Pattern {
         if nocase || bytewise {
             prepare_classes_and_case(&mut pattern.atoms, nocase.then_some(locale));
             pattern.single_run = None;
+            if nocase {
+                pattern.max_len = None;
+            }
         }
         pattern.bytewise_path = bytewise;
         pattern
@@ -735,10 +726,16 @@ impl Pattern {
             })
         }
         let independent_prefix = !PATHNAME && independent(&atoms);
+        let max_len = if independent_prefix {
+            max_bytes(&atoms)
+        } else {
+            None
+        };
         Self {
             atoms,
             independent_prefix,
             single_run,
+            max_len,
             bytewise_path: false,
         }
     }
@@ -781,14 +778,41 @@ impl Pattern {
     }
 
     // Without negation, a reachable prefix end is independent of the bytes
-    // following it. Shortest trims probe exponentially growing prefixes so
-    // an early match avoids scanning the remaining subject.
+    // following it. Bounded patterns need one slice pass; unbounded shortest
+    // trims probe exponentially growing prefixes so an early match avoids
+    // scanning the remaining subject.
     pub(crate) fn run_prefix(&self, value: &str, longest: bool) -> Option<Option<usize>> {
+        if let [Atom::Choice(options)] = self.atoms.as_slice() {
+            let mut best: Option<usize> = None;
+            for text in options {
+                if value.starts_with(text.as_ref()) {
+                    let len = text.len();
+                    best = Some(match best {
+                        Some(cur) if longest => cur.max(len),
+                        Some(cur) => cur.min(len),
+                        None => len,
+                    });
+                }
+            }
+            return Some(best);
+        }
         if let Some(result) = self.repeated_prefix(value, longest) {
             return Some(result);
         }
         self.independent_prefix.then(|| {
             super::localized(|| {
+                if let Some(max_len) = self.max_len {
+                    let mut limit = max_len.min(value.len());
+                    while limit < value.len() && !value.is_char_boundary(limit) {
+                        limit += 1;
+                    }
+                    let points = endings::<false>(&self.atoms, &value[..limit], 0, false);
+                    return if longest {
+                        points.last().copied()
+                    } else {
+                        points.first().copied()
+                    };
+                }
                 if !longest {
                     let mut limit = 64.min(value.len());
                     loop {

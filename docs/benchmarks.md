@@ -16,7 +16,10 @@ Native macOS arm64, `cargo build --release` (baseline `2c78748` `2,991,904 B` �
 | Choice K=128 `first_only` × 2,048 | 12.265 | 5.935 | 50.063 | 0.12x | 2.07x |
 | `*@(*b|)a` shortest prefix N=2,000 | 0.042 | 0.047 | 0.028 | 1.68x | 0.89x |
 | `*@(*b|)a` shortest prefix N=4,000 | 0.046 | 0.052 | 0.036 | 1.44x | 0.88x |
-| `*@(*b|)a` longest prefix N=4,000 | 0.245 | 0.351 | — (stalls >60s) | — | 0.70x |
+| `*@(@(*b)|)a` longest prefix N=4,000 | 0.197 | 0.147 | — (stalls >60s) | — | 1.34x |
+| `*@(@(*b)|)a` shortest miss N=4,000 | 0.194 | 0.255 | — (stalls >60s) | — | 0.76x |
+| `Choice128` prefix miss × 10,000 (4,000 `z`) | 26.050 | 25.320 | — | — | 1.03x |
+| `Choice128?x` prefix miss × 10,000 (4,000 `z`) | 26.450 | 26.818 | — | — | 0.99x |
 | `x=$y` × 160,000 (1-byte dst name) | 46.144 | 46.877 | 374.613 | 0.13x | 0.98x |
 | `x=$y` × 160,000 (4,096-byte dst name) | 103.622 | 101.979 | 2,727.756 | 0.04x | 1.02x |
 
@@ -41,14 +44,18 @@ for k in (32, 64, 128):
         run(f"Choice K={k} {mode}", f"shopt -s extglob; t0=$EPOCHREALTIME; hits=0; i=0\nwhile (( i < 2048 )); do for w in {seq}; do case $w in {pat}) (( hits += 1 ));; esac; done; (( i += 1 )); done\nt1=$EPOCHREALTIME; (( hits == 6144 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'")
 for n in (2000, 4000):
     run(f"*@(*b|)a shortest N={n}", f"shopt -s extglob; p='*@(*b|)a'; s=\"a$(printf '%0{n}d' 0)\"; t0=$EPOCHREALTIME; r=${{s#$p}}; t1=$EPOCHREALTIME; (( ${{#r}} == {n} )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'")
-run("*@(*b|)a longest N=4000", "shopt -s extglob; p='*@(*b|)a'; s=\"a$(printf '%04000d' 0)\"; t0=$EPOCHREALTIME; r=${s##$p}; t1=$EPOCHREALTIME; (( ${#r} == 4000 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", shells=SHELLS[:2])
+run("*@(@(*b)|)a longest N=4000", "shopt -s extglob; p='*@(@(*b)|)a'; s=\"a$(printf '%04000d' 0)\"; t0=$EPOCHREALTIME; r=${s##$p}; t1=$EPOCHREALTIME; (( ${#r} == 4000 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", shells=SHELLS[:2])
+run("*@(@(*b)|)a shortest miss N=4000", "shopt -s extglob; p='*@(@(*b)|)a'; s=\"$(printf '%04000d' 0)\"; t0=$EPOCHREALTIME; r=${s#$p}; t1=$EPOCHREALTIME; (( ${#r} == 4000 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", shells=SHELLS[:2])
+pat128 = "@(" + "|".join(f"w{i:03d}" for i in range(128)) + ")"
+for label, pat in [("Choice128 miss 10k", pat128), ("Choice128?x miss 10k", pat128 + "?x")]:
+    run(label, f"shopt -s extglob; p='{pat}'; s=\"$(printf 'z%.0s' {{1..4000}})\"; t0=$EPOCHREALTIME; i=0; while (( i < 10000 )); do r=${{s#$p}}; (( i += 1 )); done; t1=$EPOCHREALTIME; (( ${{#r}} == 4000 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'", rounds=7, shells=SHELLS[:2])
 for dlen in (1, 4096):
     d = "x" * dlen
     run(f"x=$y 160k ({dlen}B dst)", f"{d}=old; src=y; t0=$EPOCHREALTIME; i=0; while (( i < 160000 )); do {d}=$src; (( i += 1 )); done; t1=$EPOCHREALTIME; [[ ${d} == y ]] || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'", rounds=7)
 PY
 ```
 
-macOS arm64 実機（実行中シェル計測・中央値、ローカル release 増分 `+16 B`）で、単一 `Atom::Choice` の二重走査を省く直接一致により K=32〜128 の `case` 照合は 1.39〜2.07 倍高速化した（Bash 比 0.12〜0.14x）。また、`run_prefix` の最短一致に指数的プレフィックス探索と `Atom::Star` 先頭分岐の重複排除を入れたことで、`*@(*b|)a` の最短除去は N=2,000/4,000 とも 0.05 ms 前後の定数時間になり、初期修正時の二次時間（129〜141 ms）を解消した。`copy_existing_scalar` も `reaches_child_with` で二重ハッシュ検索を省き、4,096 B 変数名 16 万回コピーで基準版と同等（101.98 ms 対 103.62 ms、Bash 比 0.04x）を維持した。
+macOS arm64 実機（実行中シェル計測・中央値、ローカル release 増分 `+16 B`）で、単一 `Atom::Choice` の二重走査を省く直接一致により K=32〜128 の `case` 照合は 1.39〜2.07 倍高速化した（Bash 比 0.12〜0.14x）。また、`endings_from` と `repeat_ends` を開始位置集合ごとの一括伝搬に統一し、`run_prefix` に有界長パターンの単一パスと非有界パターンの指数的プレフィックス探索を入れたことで、早期一致時は二次時間の走査を避けつつ（残余文字列のコピー自体は長さに比例する）、透過グループ `*@(@(*b)|)a` の最長除去（0.147 ms・基準版比 1.34x）・最短ミスマッチ（0.255 ms）や 128 択有界パターンのミスマッチ（25.32 ms・基準版比 1.03x）も劣化なく処理できた。`copy_existing_scalar` も `reaches_child_with` で二重ハッシュ検索を省き、4,096 B 変数名 16 万回コピーで基準版と同等（101.98 ms 対 103.62 ms、Bash 比 0.04x）を維持した。
 
 <a id="amd64-overnight-fixes"></a>
 

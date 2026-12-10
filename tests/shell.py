@@ -5206,13 +5206,17 @@ echo "${#r}:${r:0:4}:${utf8}" """,
                      0,
                      b"4000:0000:ok\n",
                      minimum=4)
-        # Longest-prefix on 4,000 bytes is quadratic/stalled in Bash 5.3; verify Tonari directly.
+        # Longest-prefix and nested transparent groups on 4,000 bytes stall in Bash 5.3; verify Tonari directly.
         p = self.command(TONARI, """shopt -s extglob
 p='*@(*b|)a'
+q='*@(@(*b)|)a'
+r='*+(@(*b)|)a'
 s="a$(printf '%04000d' 0)"
-l=${s##$p}
-echo "${#l}:${l:0:4}" """)
-        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"4000:0000\n", b""))
+miss="$(printf '%04000d' 0)"
+l1=${s##$p}; l2=${s##$q}; l3=${s##$r}
+m1=${miss#$q}; m2=${miss##$q}
+echo "${#l1}:${#l2}:${#l3}:${#m1}:${#m2}" """)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"4000:4000:4000:4000:4000\n", b""))
 
     def test_arithmetic_error_discards_current_input_but_nounset_exits(self):
         for shell in self.shells_for(5):
