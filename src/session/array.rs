@@ -213,6 +213,26 @@ pub(super) enum Elements {
 }
 
 impl Elements {
+    fn join_into(&self, separator: &str, result: &mut String) {
+        result.clear();
+        let append = |values: &mut dyn Iterator<Item = &str>, result: &mut String| {
+            if let Some(first) = values.next() {
+                result.push_str(first);
+                for value in values {
+                    result.push_str(separator);
+                    result.push_str(value);
+                }
+            }
+        };
+        match self {
+            Self::Dense(values) => append(&mut values.iter().map(String::as_str), result),
+            Self::Records(records) if separator.is_empty() => result.push_str(&records.text),
+            Self::Records(records) => append(&mut records.values(), result),
+            Self::Sparse(values) => append(&mut values.values().map(String::as_str), result),
+            Self::Associative(map) => append(&mut map.ordered_values(), result),
+        }
+    }
+
     fn join(&self, separator: &str) -> String {
         let join = |values: &mut dyn Iterator<Item = &str>, capacity| {
             let mut result = String::with_capacity(capacity);
@@ -836,6 +856,129 @@ impl Session {
                     .filter_map(|i| records.get(i).map(str::to_owned))
                     .collect(),
             ),
+        }
+    }
+
+    pub(crate) fn stored_indexed_element(&self, name: &str, index: i64) -> Option<Option<&str>> {
+        if index < 0 || Self::builtin_array_parameter(name) {
+            return None;
+        }
+        let var = self.variables.get(name)?;
+        if var.dynamic || var.nameref {
+            return None;
+        }
+        let elements = var.elements.as_deref()?;
+        match elements {
+            Elements::Dense(values) => Some(values.get(index as usize).map(String::as_str)),
+            Elements::Sparse(values) => Some(values.get(&index).map(String::as_str)),
+            Elements::Records(records) => Some(records.get(index as usize)),
+            Elements::Associative(_) => None,
+        }
+    }
+
+    pub(crate) fn assign_existing_joined_array(
+        &mut self,
+        dest: &str,
+        source: &str,
+        is_at: bool,
+    ) -> bool {
+        if dest == source
+            || self.allexport
+            || self.nounset
+            || !Self::ordinary_assignment(dest)
+            || Self::builtin_readonly(dest)
+            || Self::builtin_array_parameter(source)
+        {
+            return false;
+        }
+        let dest_ok = self.variables.get(dest).is_some_and(|v| {
+            !v.readonly
+                && !v.nameref
+                && !v.integer
+                && !v.dynamic
+                && !v.revive_dynamic
+                && !v.exported
+                && v.elements.is_none()
+                && v.letter_case.is_none()
+        });
+        if !dest_ok {
+            return false;
+        }
+        let source_ok = self.variables.get(source).is_some_and(|v| {
+            !v.dynamic && !v.nameref && v.elements.is_some()
+        });
+        if !source_ok {
+            return false;
+        }
+        let mut sep_buf = [0u8; 4];
+        let sep_len = if is_at {
+            sep_buf[0] = b' ';
+            1
+        } else {
+            match self.ifs().chars().next() {
+                Some(ch) => ch.encode_utf8(&mut sep_buf).len(),
+                None => 0,
+            }
+        };
+        let sep = std::str::from_utf8(&sep_buf[..sep_len]).unwrap();
+        // Take the destination String out temporarily to join without allocating a fresh buffer.
+        let mut buf = self
+            .variables
+            .value_mut(dest, false)
+            .and_then(|v| v.value.take())
+            .unwrap_or_default();
+        if let Some(elements) = self
+            .variables
+            .get(source)
+            .and_then(|v| v.elements.as_deref())
+        {
+            elements.join_into(sep, &mut buf);
+        }
+        if let Some(var) = self.variables.value_mut(dest, false) {
+            var.value = Some(buf);
+            var.char_count.set(0);
+            var.declared = true;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn push_existing_indexed(&mut self, name: &str, value: &str) -> bool {
+        if self.allexport
+            || Self::builtin_readonly(name)
+            || Self::builtin_array_parameter(name)
+            || !Self::ordinary_assignment(name)
+        {
+            return false;
+        }
+        let Some(var) = self.variables.value_mut(name, false) else {
+            return false;
+        };
+        if var.readonly
+            || var.nameref
+            || var.integer
+            || var.dynamic
+            || var.revive_dynamic
+            || var.exported
+            || var.letter_case.is_some()
+        {
+            return false;
+        }
+        let Some(elements) = var.elements.as_mut() else {
+            return false;
+        };
+        match Rc::make_mut(elements) {
+            Elements::Dense(values) => {
+                values.push(value.to_owned());
+                var.array_assigned = true;
+                true
+            }
+            Elements::Records(rows) => {
+                rows.push(value, None);
+                var.array_assigned = true;
+                true
+            }
+            Elements::Sparse(_) | Elements::Associative(_) => false,
         }
     }
 
@@ -1684,6 +1827,32 @@ impl Session {
         } else {
             *var.scalar_mut() = Some(value.to_owned());
         }
+        true
+    }
+
+    pub(crate) fn assign_existing_indexed(&mut self, name: &str, index: i64, value: &str) -> bool {
+        if self.allexport
+            || self.protected_array(name)
+            || self.live_dirstack(name)
+            || self.readonly(name)
+        {
+            return false;
+        }
+        let Some(var) = self.variables.get(name) else {
+            return false;
+        };
+        if var.readonly
+            || var.nameref
+            || var.integer
+            || var.dynamic
+            || var.revive_dynamic
+            || var.exported
+            || var.letter_case.is_some()
+            || matches!(var.elements.as_deref(), Some(Elements::Associative(_)))
+        {
+            return false;
+        }
+        self.assign_element(name, index, value.to_owned());
         true
     }
 

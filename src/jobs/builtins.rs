@@ -32,8 +32,10 @@ fn list_kill_signals(args: &[String], posix: bool) -> u8 {
         };
         let Some(result) = result else {
             // stderr is unbuffered. Submit the whole diagnostic in one write.
-            let message = format!("tonari: kill: {arg}: invalid signal specification\n");
-            let _ = io::stderr().write_all(message.as_bytes());
+            if !crate::stderr_silenced() {
+                let message = format!("tonari: kill: {arg}: invalid signal specification\n");
+                let _ = io::stderr().write_all(message.as_bytes());
+            }
             status = 1;
             continue;
         };

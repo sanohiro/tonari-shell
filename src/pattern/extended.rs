@@ -909,53 +909,69 @@ impl Pattern {
         {
             return result;
         }
-        let mut atoms = self.atoms.as_slice();
-        let mut pos = 0;
-        while let [
-            edge @ (Atom::Text(_) | Atom::FoldedText(..) | Atom::Choice(_)),
-            remaining @ ..,
-        ] = atoms
-        {
-            match literal_edge(edge, &value[pos..], true) {
-                Ok(Some(rest)) => pos = value.len() - rest.len(),
-                Ok(None) => return false,
-                Err(()) => break, // overlapping alternatives need backtracking
-            }
-            atoms = remaining;
+        match_atoms_slice::<PATHNAME>(&self.atoms, value, 0, period)
+    }
+}
+
+fn match_atoms_slice<const PATHNAME: bool>(
+    mut atoms: &[Atom],
+    value: &str,
+    mut pos: usize,
+    period: bool,
+) -> bool {
+    while let [
+        edge @ (Atom::Text(_) | Atom::FoldedText(..) | Atom::Choice(_)),
+        remaining @ ..,
+    ] = atoms
+    {
+        match literal_edge(edge, &value[pos..], true) {
+            Ok(Some(rest)) => pos = value.len() - rest.len(),
+            Ok(None) => return false,
+            Err(()) => break, // overlapping alternatives need backtracking
         }
-        while let [
-            unit @ (Atom::CharacterClass(_) | Atom::Class(..) | Atom::Any),
-            rest @ ..,
-        ] = atoms
-        {
+        atoms = remaining;
+    }
+    while let [
+        unit @ (Atom::CharacterClass(_) | Atom::Class(..) | Atom::Any),
+        rest @ ..,
+    ] = atoms
+    {
+        if period && pos == 0 {
+            return false;
+        }
+        let Some(end) = one_character::<PATHNAME>(unit, value, pos) else {
+            return false;
+        };
+        pos = end;
+        atoms = rest;
+    }
+    match atoms {
+        [] => return pos == value.len(),
+        [Atom::Star] => return !period || pos != 0,
+        [Atom::Star, tail @ (Atom::Text(_) | Atom::FoldedText(..))] => {
             if period && pos == 0 {
                 return false;
             }
-            let Some(end) = one_character::<PATHNAME>(unit, value, pos) else {
-                return false;
-            };
-            pos = end;
-            atoms = rest;
-        }
-        match atoms {
-            [Atom::Star] => return !period || pos != 0,
-            [Atom::Star, tail @ (Atom::Text(_) | Atom::FoldedText(..))] => {
-                if period && pos == 0 {
-                    return false;
-                }
-                if let Ok(rest) = literal_edge(tail, &value[pos..], false) {
-                    return rest.is_some_and(|s| !PATHNAME || !s.contains('/'));
-                }
+            if let Ok(rest) = literal_edge(tail, &value[pos..], false) {
+                return rest.is_some_and(|s| !PATHNAME || !s.contains('/'));
             }
-            _ => {}
         }
-        if atoms.is_empty() {
-            return pos == value.len();
+        [Atom::Group(b'@', alternatives)] => {
+            return alternatives
+                .iter()
+                .any(|seq| match_atoms_slice::<PATHNAME>(seq, value, pos, period));
         }
-        endings::<PATHNAME>(atoms, value, pos, period)
-            .binary_search(&value.len())
-            .is_ok()
+        [Atom::Group(b'?', alternatives)] => {
+            return pos == value.len()
+                || alternatives
+                    .iter()
+                    .any(|seq| match_atoms_slice::<PATHNAME>(seq, value, pos, period));
+        }
+        _ => {}
     }
+    endings::<PATHNAME>(atoms, value, pos, period)
+        .binary_search(&value.len())
+        .is_ok()
 }
 
 pub(crate) fn has_group(text: &str) -> bool {

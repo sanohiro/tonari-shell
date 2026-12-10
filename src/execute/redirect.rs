@@ -202,6 +202,56 @@ fn network_redirect(path: &CStr, address: &[u8], kind: i32) -> Option<OwnedFd> {
     connected
 }
 
+pub(super) fn null_device_available() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static AVAILABLE: AtomicBool = AtomicBool::new(false);
+    if AVAILABLE.load(Ordering::Relaxed) {
+        return true;
+    }
+    if open_null_device(libc::O_RDWR).is_some() {
+        AVAILABLE.store(true, Ordering::Relaxed);
+        return true;
+    }
+    false
+}
+
+pub(super) fn writable_null_flags(flags: i32) -> bool {
+    matches!(flags & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR)
+}
+
+// Prove both a destination backup and an opened /dev/null could coexist under
+// RLIMIT_NOFILE without keeping any cached descriptor open afterwards.
+pub(super) fn reserve_null_descriptors(dest: RawFd) -> bool {
+    let first = unsafe { libc::fcntl(dest, libc::F_DUPFD_CLOEXEC, fd::FIRST_NONSTANDARD) };
+    if first < 0 {
+        return false;
+    }
+    let second = unsafe { libc::fcntl(first, libc::F_DUPFD_CLOEXEC, fd::FIRST_NONSTANDARD) };
+    unsafe { libc::close(first) };
+    if second < 0 {
+        return false;
+    }
+    unsafe { libc::close(second) };
+    true
+}
+
+pub(super) fn has_null_redirect(redirects: &[Redirect]) -> bool {
+    let Some((r, rest)) = redirects.split_first() else {
+        return false;
+    };
+    if !rest.iter().all(|r| super::spawn::dup_source(r).is_some())
+        || !(0..=2).contains(&r.fd)
+        || r.word != "/dev/null"
+    {
+        return false;
+    }
+    matches!(
+        r.target,
+        Target::Read | Target::Write | Target::Clobber | Target::Append
+    ) && null_device_available()
+        && reserve_null_descriptors(r.fd)
+}
+
 // Only this standard device can be opened speculatively. Open without create
 // or truncate, and inspect the descriptor before committing to the fast path.
 // An installation with a missing or regular /dev/null uses normal redirection.

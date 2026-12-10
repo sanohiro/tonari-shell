@@ -27,17 +27,26 @@ impl PreparedCommand {
         statement: &crate::parser::Statement,
         session: &mut Session,
     ) -> Option<Box<Self>> {
-        let (raw_words, raw_redirects, has_keywords): (&[Word], &[Redirect<Word>], bool) =
-            match &statement.command {
-                crate::parser::Command::Simple(words) => (words, &[], false),
-                _ => {
-                    let cmd = statement.single_stage()?;
-                    if cmd.compound.is_some() || !cmd.assignments.is_empty() {
-                        return None;
-                    }
-                    (&cmd.words, &cmd.redirects, !cmd.keyword_args.is_empty())
+        let (raw_words, raw_redirects, raw_assignments, has_keywords): (
+            &[Word],
+            &[Redirect<Word>],
+            &[(String, crate::parser::Assignment<Word>)],
+            bool,
+        ) = match &statement.command {
+            crate::parser::Command::Simple(words) => (words, &[], &[], false),
+            _ => {
+                let cmd = statement.single_stage()?;
+                if cmd.compound.is_some() {
+                    return None;
                 }
-            };
+                (
+                    &cmd.words,
+                    &cmd.redirects,
+                    &cmd.assignments,
+                    !cmd.keyword_args.is_empty(),
+                )
+            }
+        };
         let name = raw_words.first()?.as_literal()?;
         let command_query = raw_words
             .get(1)
@@ -45,23 +54,48 @@ impl PreparedCommand {
             .is_some_and(|flag| matches!(flag, "-v" | "-V"));
         let set_args = name == "set"
             && raw_words.get(1).and_then(Word::as_literal) == Some("--")
-            && raw_redirects.is_empty();
+            && raw_redirects.is_empty()
+            && raw_assignments.is_empty();
         if name == "builtin"
             || name == "set" && !set_args
             || name == "command" && !command_query
             || !(builtin_names().contains(&name)
-                || name.starts_with('/') && raw_redirects.is_empty())
+                || name.starts_with('/') && raw_redirects.is_empty() && raw_assignments.is_empty())
         {
             return None;
+        }
+        let mut assignments = Vec::new();
+        if !raw_assignments.is_empty() {
+            if raw_assignments.len() > 8
+                || special_builtin(name)
+                || !builtin_names().contains(&name)
+            {
+                return None;
+            }
+            assignments.reserve_exact(raw_assignments.len());
+            for (key, assign) in raw_assignments {
+                let crate::parser::Assignment::Scalar(Word::Literal(value)) = assign else {
+                    return None;
+                };
+                if key.ends_with('+')
+                    || !crate::word::is_identifier(key)
+                    || matches!(key.as_str(), "POSIXLY_CORRECT" | "PATH")
+                    || assignments.iter().any(|(seen, _)| seen == key)
+                {
+                    return None;
+                }
+                assignments.push((key.clone(), value.clone()));
+            }
         }
         let mut words = Vec::with_capacity(raw_words.len());
         let mut literal_has_braces = false;
         let mut refresh_from = 0;
-        let simple_output = matches!(name, "printf" | "echo" | ":") && raw_redirects.is_empty();
+        let simple_output =
+            matches!(name, "printf" | "echo" | ":" | "[" | "test") && assignments.is_empty();
         for word in raw_words {
             if let Some(text) = word.as_literal() {
                 words.push(text.to_owned());
-            } else if simple_output && word.stored_quoted_parameter(session).is_some() {
+            } else if simple_output && word.stored_single_field_parameter(session).is_some() {
                 // Read these together just before each invocation, including the first.
                 if refresh_from == 0 {
                     refresh_from = words.len();
@@ -112,6 +146,7 @@ impl PreparedCommand {
             refresh_from,
             words,
             redirects,
+            assignments,
             ..Self::default()
         }))
     }
@@ -131,6 +166,15 @@ impl PreparedCommand {
         {
             return None;
         }
+        if !self.assignments.is_empty()
+            && (session.functions.contains_key(&self.words[0])
+                || session.disabled_builtins.contains(&self.words[0])
+                || self.assignments.iter().any(|(key, _)| {
+                    session.readonly(key) || session.is_nameref(key) || session.integer(key)
+                }))
+        {
+            return None;
+        }
         if session.noclobber && self.redirects.iter().any(|r| r.target == Target::Write) {
             return None;
         }
@@ -139,18 +183,21 @@ impl PreparedCommand {
             if session.functions.contains_key(name) || session.disabled_builtins.contains(name) {
                 return None;
             }
-            let raw = &statement.plain_words()?[self.refresh_from..];
+            let all_words: &[Word] = match &statement.command {
+                crate::parser::Command::Simple(words) => words,
+                _ => &statement.single_stage()?.words,
+            };
+            let raw = &all_words[self.refresh_from..];
             // Validate the tail before copying the first value. A late missing
             // parameter must run normal expansion, which will build its own argv.
-            if raw[1..]
-                .iter()
-                .any(|w| w.as_literal().is_none() && w.stored_quoted_parameter(session).is_none())
-            {
+            if raw[1..].iter().any(|w| {
+                w.as_literal().is_none() && w.stored_single_field_parameter(session).is_none()
+            }) {
                 return None;
             }
             for (word, slot) in raw.iter().zip(&mut self.words[self.refresh_from..]) {
                 if word.as_literal().is_none() {
-                    crate::session::copy_text(slot, word.stored_quoted_parameter(session)?);
+                    crate::session::copy_text(slot, word.stored_single_field_parameter(session)?);
                 }
             }
         }

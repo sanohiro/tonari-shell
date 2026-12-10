@@ -8,7 +8,32 @@ macro_rules! stderr_line {
     ($($arg:tt)+) => { stderr_text!("{}\n", format_args!($($arg)+)) };
 }
 
+thread_local! {
+    static SILENCE_STDERR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn stderr_silenced() -> bool {
+    SILENCE_STDERR.get()
+}
+
+pub(crate) struct SilenceStderr(bool);
+
+impl SilenceStderr {
+    pub(crate) fn enter() -> Self {
+        Self(SILENCE_STDERR.replace(true))
+    }
+}
+
+impl Drop for SilenceStderr {
+    fn drop(&mut self) {
+        SILENCE_STDERR.set(self.0);
+    }
+}
+
 fn write_stderr(args: std::fmt::Arguments<'_>) {
+    if SILENCE_STDERR.get() {
+        return;
+    }
     if let Some(text) = args.as_str() {
         let _ = std::io::stderr().lock().write_all(text.as_bytes());
     } else {
