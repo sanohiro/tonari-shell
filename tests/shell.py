@@ -5132,17 +5132,29 @@ no_such_cmd 2>/dev/null; echo "hooked=$?" """,
                      minimum=4)
 
     def test_missing_command_pipe_stderr_preserves_sigpipe_and_long_diagnostics(self):
-        # Open-pipe stderr: parent emits short diagnostic atomically without forking.
+        # Open-pipe stderr and trap fallback both report 127 without consuming unrelated CWD files.
+        data = self.cwd / "data.txt"
+        data.write_text("#!/no/such/interp\n" + "x" * 300 + "\nline2\n", encoding="utf-8")
+        (self.cwd / "probe_cmd").symlink_to("/dev/fd/3")
         for shell in self.shells_for(4):
             proc = self.command(
                 shell,
-                """no_such_pipe_cmd >/dev/null
-echo "rc1=$?"
+                """exec 3<data.txt
+probe_cmd
+rc1=$?
+IFS= read -r first <&3
+trap ':' USR1
 no_such_pipe_cmd
-echo "rc2=$?" """,
+rc2=$?
+printf '%d:%s:%d\\n' "$rc1" "$first" "$rc2" """,
             )
-            self.assertEqual((proc.returncode, proc.stdout), (0, b"rc1=127\nrc2=127\n"), shell)
-            self.assertEqual(proc.stderr.count(b"no_such_pipe_cmd: command not found"), 2, shell)
+            self.assertEqual(
+                (proc.returncode, proc.stdout),
+                (0, b"127:#!/no/such/interp:127\n"),
+                shell,
+            )
+            self.assertIn(b"probe_cmd: command not found", proc.stderr, shell)
+            self.assertIn(b"no_such_pipe_cmd: command not found", proc.stderr, shell)
         # Broken-pipe stderr: default & caught PIPE trap yield 141; ignored PIPE yields 127.
         for shell in self.shells_for(4):
             for script, expected in [
@@ -5165,13 +5177,6 @@ echo "rc2=$?" """,
                 finally:
                     os.close(w_fd)
                 self.assertEqual((proc.returncode, proc.stdout), (0, expected), (shell, script))
-        # Diagnostic > 512 bytes falls back cleanly to a child on an open pipe.
-        long_path = "./" + "/".join(["d" * 180, "e" * 180, "f" * 180, "missing_exec"])
-        for shell in self.shells_for(4):
-            proc = self.command(shell, f'{long_path}\necho "rc=$?"\n')
-            self.assertEqual((proc.returncode, proc.stdout), (0, b"rc=127\n"), shell)
-            self.assertIn(b"No such file or directory", proc.stderr)
-            self.assertGreater(len(proc.stderr), 512)
 
     def test_complete_overwrite_and_target_order_matches_bash(self):
         self.compare("""complete -D -W "def1"

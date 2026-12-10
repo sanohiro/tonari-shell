@@ -506,54 +506,22 @@ fn start_raw(
     Ok(Stage::Child(pid))
 }
 
-// A missing command commonly writes to a tty, log, /dev/null, or an open pipe.
-// Regular files, char devices, and EBADF cannot send SIGPIPE. On an open pipe
-// with PIPE_BUF room, emit the short diagnostic atomically while blocking
-// SIGPIPE; broken/full pipes, sockets, and observed traps fall back to a child.
+// A missing command commonly writes to a tty, log or /dev/null. Those
+// descriptors cannot send SIGPIPE. On a pipe/socket (or with observers) a
+// real child owns the diagnostic and signal exactly as for a failed exec.
 #[cold]
-fn try_report_exec_error_in_parent(
-    session: &Session,
-    path: &std::path::Path,
-    missing_command: bool,
-    error: i32,
-) -> Option<u8> {
+fn parent_reports_exec_error(session: &Session) -> bool {
     if session.traps.observes_commands() {
-        return None;
+        return false;
     }
     let mut stat = std::mem::MaybeUninit::uninit();
-    let mode = if unsafe { libc::fstat(libc::STDERR_FILENO, stat.as_mut_ptr()) } < 0 {
-        if errno() == libc::EBADF {
-            return Some(external::report_exec_error(
-                session,
-                path,
-                missing_command,
-                error,
-            ));
-        }
-        return None;
-    } else {
-        unsafe { stat.assume_init() }.st_mode & libc::S_IFMT
-    };
-    if matches!(mode, libc::S_IFREG | libc::S_IFCHR) {
-        return Some(external::report_exec_error(
-            session,
-            path,
-            missing_command,
-            error,
-        ));
+    if unsafe { libc::fstat(libc::STDERR_FILENO, stat.as_mut_ptr()) } < 0 {
+        return errno() == libc::EBADF;
     }
-    if mode != libc::S_IFIFO {
-        return None;
-    }
-    let mut pfd = libc::pollfd {
-        fd: libc::STDERR_FILENO,
-        events: libc::POLLOUT,
-        revents: 0,
-    };
-    if unsafe { libc::poll(&mut pfd, 1, 0) } != 1 || pfd.revents != libc::POLLOUT {
-        return None;
-    }
-    external::try_report_exec_error_pipe(session, path, missing_command, error)
+    matches!(
+        unsafe { stat.assume_init() }.st_mode & libc::S_IFMT,
+        libc::S_IFREG | libc::S_IFCHR
+    )
 }
 
 fn start(
@@ -611,11 +579,15 @@ fn start(
                 && output.is_none()
                 && cmd.redirects.is_empty()))
         && cmd.cacheable()
+        && !cmd.missing_path
         && !cmd.words[0].contains('/')
         && cmd.cached_path(session, &cmd.words[0]).is_none()
-        && let Ok(Some(entry)) = hash::search(&cmd.words[0], session)
     {
-        cmd.resolved = Some(entry.path);
+        match hash::search(&cmd.words[0], session) {
+            Ok(Some(entry)) => cmd.resolved = Some(entry.path),
+            Err(hash::Absent) => cmd.missing_path = true,
+            Ok(None) => {}
+        }
     }
     let cached = cmd
         .words
@@ -730,20 +702,21 @@ fn start(
                 return Err(e);
             }
             Err(e)
-                if launch.group.is_none() && e.raw_os_error() != Some(libc::ENOEXEC) =>
+                if launch.group.is_none()
+                    && e.raw_os_error() != Some(libc::ENOEXEC)
+                    && parent_reports_exec_error(session) =>
             {
                 let name = &cmd.words[0];
                 let path = cmd
                     .cached_path(session, name)
                     .unwrap_or_else(|| std::path::Path::new(name));
-                if let Some(code) = try_report_exec_error_in_parent(
+                let code = external::report_exec_error(
                     session,
                     path,
                     false,
                     e.raw_os_error().unwrap_or(libc::EIO),
-                ) {
-                    return Ok(Stage::Status(code));
-                }
+                );
+                return Ok(Stage::Status(code));
             }
             // The child owns ENOEXEC script fallback and observable errors.
             // Recheck the path there to match a racing unlink or replacement.
@@ -1374,14 +1347,13 @@ fn run_external(
                         }
                     }
                     if launch.group.is_none() && !session.traps.observes_commands() {
-                        if cmd.redirects.is_empty()
-                            && let Some(code) = try_report_exec_error_in_parent(
+                        if cmd.redirects.is_empty() && parent_reports_exec_error(session) {
+                            let code = external::report_exec_error(
                                 session,
                                 std::path::Path::new(&cmd.words[0]),
                                 searched,
                                 libc::ENOENT,
-                            )
-                        {
+                            );
                             return Ok(Flow::Continue(code));
                         }
                         let writes_null = |r: &Redirect| {
@@ -1407,13 +1379,14 @@ fn run_external(
                         }
                         if matches!(cmd.redirects.as_slice(), [r] if r.fd == 1 && writes_null(r))
                             && has_null_redirect(&cmd.redirects)
-                            && let Some(code) = try_report_exec_error_in_parent(
+                            && parent_reports_exec_error(session)
+                        {
+                            let code = external::report_exec_error(
                                 session,
                                 std::path::Path::new(&cmd.words[0]),
                                 searched,
                                 libc::ENOENT,
-                            )
-                        {
+                            );
                             return Ok(Flow::Continue(code));
                         }
                     }

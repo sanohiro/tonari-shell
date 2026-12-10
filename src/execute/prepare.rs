@@ -273,6 +273,10 @@ impl PreparedCommand {
         {
             return false;
         }
+        if self.missing_path {
+            self.select_missing_hook();
+            return true;
+        }
         match hash::search_in(name, session, &lookup::path(self, session)) {
             Err(hash::Absent) => {
                 self.select_missing_hook();
