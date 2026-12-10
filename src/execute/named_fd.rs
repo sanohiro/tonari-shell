@@ -123,7 +123,7 @@ impl Scope {
                 self.restore
                     .push((r.fd, SavedFd::capture(&action, actions)?));
             }
-            match apply_protected(actions, libc::PIPE_BUF, session, status) {
+            match apply_protected(actions, libc::PIPE_BUF, session, status, false) {
                 Ok(()) => {}
                 Err(ApplyFailure::At(_)) => return Ok(false),
                 Err(ApplyFailure::Trap(flow)) => {

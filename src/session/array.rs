@@ -942,6 +942,45 @@ impl Session {
         false
     }
 
+    pub(crate) fn push_existing_indexed(&mut self, name: &str, value: &str) -> bool {
+        if self.allexport
+            || Self::builtin_readonly(name)
+            || Self::builtin_array_parameter(name)
+            || !Self::ordinary_assignment(name)
+        {
+            return false;
+        }
+        let Some(var) = self.variables.value_mut(name, false) else {
+            return false;
+        };
+        if var.readonly
+            || var.nameref
+            || var.integer
+            || var.dynamic
+            || var.revive_dynamic
+            || var.exported
+            || var.letter_case.is_some()
+        {
+            return false;
+        }
+        let Some(elements) = var.elements.as_mut() else {
+            return false;
+        };
+        match Rc::make_mut(elements) {
+            Elements::Dense(values) => {
+                values.push(value.to_owned());
+                var.array_assigned = true;
+                true
+            }
+            Elements::Records(rows) => {
+                rows.push(value, None);
+                var.array_assigned = true;
+                true
+            }
+            Elements::Sparse(_) | Elements::Associative(_) => false,
+        }
+    }
+
     pub(crate) fn join_array<'a>(
         &self,
         name: &str,

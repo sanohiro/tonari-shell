@@ -894,6 +894,9 @@ fn silent_redirect(
     session: &mut Session,
     status: u8,
 ) -> io::Result<Flow> {
+    if (0..=2).contains(&dest) && path == "/dev/null" && cached_null_fd(flags).is_some() {
+        return Ok(Flow::Continue(code));
+    }
     // A silent builtin needs the open's effects (including a blocking FIFO),
     // but never reads or writes the destination. Open before reserving any
     // backup, so /dev/fd paths see the caller's descriptor table.
@@ -1060,6 +1063,25 @@ fn run_redirected_builtin(
         && let [Action::Open(1, path, flags)] = actions
         && let Some(output) = PlainOutput::for_redirect(builtin, cmd)
     {
+        if *path == "/dev/null" && cached_null_fd(*flags).is_some() {
+            let status = match output {
+                PlainOutput::Echo(_) => 0,
+                PlainOutput::Printf(words) => {
+                    let fmt = if words.first().is_some_and(|s| s == "--") {
+                        words[1].as_str()
+                    } else {
+                        words[0].as_str()
+                    };
+                    if !fmt.contains("\\u") && !fmt.contains("\\U") {
+                        0
+                    } else {
+                        output.render(session).1
+                    }
+                }
+                other => other.render(session).1,
+            };
+            return Ok(Flow::Continue(status));
+        }
         // Reserve the same descriptor as the ordinary redirect, including
         // failure at RLIMIT_NOFILE. A byte-only builtin can write to the file
         // directly, avoiding two changes to the process-wide stdout.
@@ -1125,11 +1147,16 @@ fn run_redirected_builtin(
             }
         }
     }
+    let allow_null_cache = !matches!(
+        builtin,
+        Builtin::Exec | Builtin::Function | Builtin::Compound | Builtin::Eval | Builtin::Source
+    );
     let redirection = apply_protected(
         actions,
         here_pipe_limit(Some(builtin), cmd),
         session,
         last_status,
+        allow_null_cache,
     );
     let applied = redirection.is_ok();
     let old_input = session.stdin_redirected;

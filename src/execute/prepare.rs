@@ -87,9 +87,8 @@ impl PreparedCommand {
         let mut words = Vec::with_capacity(raw_words.len());
         let mut literal_has_braces = false;
         let mut refresh_from = 0;
-        let simple_output = matches!(name, "printf" | "echo" | ":" | "[" | "test")
-            && raw_redirects.is_empty()
-            && assignments.is_empty();
+        let simple_output =
+            matches!(name, "printf" | "echo" | ":" | "[" | "test") && assignments.is_empty();
         for word in raw_words {
             if let Some(text) = word.as_literal() {
                 words.push(text.to_owned());
@@ -181,7 +180,11 @@ impl PreparedCommand {
             if session.functions.contains_key(name) || session.disabled_builtins.contains(name) {
                 return None;
             }
-            let raw = &statement.plain_words()?[self.refresh_from..];
+            let all_words: &[Word] = match &statement.command {
+                crate::parser::Command::Simple(words) => words,
+                _ => &statement.single_stage()?.words,
+            };
+            let raw = &all_words[self.refresh_from..];
             // Validate the tail before copying the first value. A late missing
             // parameter must run normal expansion, which will build its own argv.
             if raw[1..].iter().any(|w| {

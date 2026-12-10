@@ -1,5 +1,33 @@
 # Startup and execution / 起動と実行性能
 
+<a id="overnight-pack-five"></a>
+
+## 2026-12-10 · `/dev/null` redirect cache, parameter expansion fast paths, `: $((...))`, `arr+=("$x")`, and extended `eval` / `/dev/null` リダイレクトキャッシュ・パラメータ展開・`: $((...))`・配列追記・拡張 `eval` の高速化
+
+Native macOS arm64, `cargo build --release` (baseline `e9c768e` `3,008,448 B` → revised `3,008,480 B`, `+32 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Each row runs 1 warmup plus 9 rotating 3-way interleaved samples (full `-c` execution, verifying identical stdout and exit status across before, after, and Bash), with total process heap allocations via `tools/ci/count-heap.c`.
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup | Total mallocs (before → after) |
+|---|---:|---:|---:|---:|---:|---:|
+| 5,000 × `printf "%s\n" "$S" >/dev/null` | 78.70 | 6.80 | 105.19 | 0.06x | 11.57x | 50,211 → 234 |
+| 5,000 × `echo "$S" >/dev/null` | 76.91 | 6.29 | 102.74 | 0.06x | 12.23x | 45,209 → 230 |
+| 5,000 × `unset _no_such_var 2>/dev/null` | 71.28 | 12.52 | 95.16 | 0.13x | 5.69x | 5,224 → 5,225 |
+| 2,000 × `kill -0 $$ 2>/dev/null` | 34.79 | 9.47 | 45.37 | 0.21x | 3.67x | 24,207 → 24,208 |
+| 5,000 × `: >/dev/null` | 64.84 | 6.18 | 91.89 | 0.07x | 10.49x | 218 → 220 |
+| 20,000 × `r="${S:-fallback}"; r="${U:-fallback}"` | 27.04 | 10.52 | 81.10 | 0.13x | 2.57x | 260,222 → 223 |
+| 20,000 × `r="${S:4:10}"` (ASCII slice) | 19.28 | 9.41 | 59.41 | 0.16x | 2.05x | 160,213 → 214 |
+| 10,000 × `r="${S,,}"` (ASCII case conversion) | 12.69 | 6.92 | 35.29 | 0.20x | 1.83x | 70,214 → 215 |
+| 10,000 × `r="${S//beta/BETA}"` (literal replace) | 15.31 | 7.87 | 44.69 | 0.18x | 1.95x | 120,217 → 218 |
+| 20,000 × `: $((i+=1))` | 16.91 | 10.37 | 73.25 | 0.14x | 1.63x | 120,236 → 236 |
+| 10,000 × `arr+=("$x")` | 9.30 | 7.67 | 40.81 | 0.19x | 1.21x | 30,217 → 10,217 |
+| 2,000 × `eval "nv_$i=hello"` (new scalar) | 8.56 | 7.95 | 18.22 | 0.44x | 1.08x | 32,318 → 20,215 |
+| 2,000 × `eval "va_$k+=x"` (append) | 7.55 | 6.35 | 18.42 | 0.34x | 1.19x | 24,640 → 16,344 |
+| 5,000 × `eval "arr[$i]=x"` (indexed array) | 13.49 | 9.47 | 31.63 | 0.30x | 1.42x | 75,214 → 45,213 |
+| Discarded trial: 10,000 × `f() { local a=1 b=2; ... }` (`spare_bindings` in `enter_scope`) | 16.74 | 17.00 | 68.66 | 0.25x | 0.98x | 140,222 → 130,223 |
+
+Core `tools/bench.py --case core --runs 7` confirmed `100 builtin redirections` improved to `3.858 ms` vs Bash `6.533 ms` (`0.591x`). Full validation passed `cargo test` (153 + 4), `tests/review_runtime.py` (32), `tests/review_r3_runtime.py` (36), `tests/review_whole_process.py` (21 Tonari checks), `tests/review_language.py`, `tests/review_r3_language.py` (79), `tests/review_r3_state.py` (61), and `tests/shell.py` (794 tests, 7 skipped, including 4 new regression suites).
+
+macOS arm64 実機（3 者 9 回交互実行の中央値、ローカル release 増分 `+32 B`）で、ビルトインの `/dev/null` リダイレクトは `printf`/`echo`/`: >/dev/null` が **10.5〜12.2 倍**、`unset`/`kill 2>/dev/null` が **3.7〜5.7 倍**、`${S:-d}`/`${S:4:10}`/`${S,,}`/`${S//a/b}` は **1.83〜2.57 倍**（反復内確保ゼロ化）、`: $((i+=1))` は **1.63 倍**（確保ゼロ化）、`arr+=("$x")` は **1.21 倍**、拡張 `eval`（新規・追記・添字配列）は **1.08〜1.42 倍**高速化した。`enter_scope` での `spare_bindings` 再利用は malloc を 1 万回削減したが実行時間が改善せず不採用とした。
+
 <a id="overnight-pack-four"></a>
 
 ## 2026-12-10 · Associative/indexed reads & writes, in-place array join, plain `eval` assignment, and trim fast paths / 連想・添字配列アクセス、配列結合、単純 `eval` 代入、トリム展開の高速化

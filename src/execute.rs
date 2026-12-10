@@ -1,6 +1,6 @@
 mod redirect;
 use redirect::*;
-pub(crate) use redirect::{capture_stdout, fd_replaced, open_null_device, path_fd};
+pub(crate) use redirect::{capture_stdout, clear_null_cache, fd_replaced, open_null_device, path_fd};
 mod external;
 pub(crate) use external::Environment;
 use external::External;
@@ -1368,11 +1368,11 @@ fn run_external(
                                     && b.target == Target::Duplicate
                                     && b.word == "1"
                         );
-                        if null_discard && open_null_redirect(&cmd.redirects).is_some() {
+                        if null_discard && has_null_redirect(&cmd.redirects) {
                             return Ok(Flow::Continue(127));
                         }
                         if matches!(cmd.redirects.as_slice(), [r] if r.fd == 1 && writes_null(r))
-                            && open_null_redirect(&cmd.redirects).is_some()
+                            && has_null_redirect(&cmd.redirects)
                             && parent_reports_exec_error(session)
                         {
                             let code = external::report_exec_error(
@@ -1565,6 +1565,42 @@ pub(crate) fn run_array_assignment(
         if let Some(flow) = crate::traps::debug(session, last_status) {
             return Ok(flow);
         }
+        if !session.xtrace
+            && let Some(base) = init.1.text()[..name_len].strip_suffix('+')
+            && let Some(word) = init.0.single_plain_word()
+            && let Some(value) = word.as_literal().or_else(|| {
+                let Word::Expanded(parts) = word else {
+                    return None;
+                };
+                match parts.as_slice() {
+                    [crate::word::Part::Parameter { name, quoted: true }]
+                        if crate::word::is_identifier(name) =>
+                    {
+                        session.referenced_scalar(name)
+                    }
+                    _ => None,
+                }
+            })
+        {
+            let pushed = {
+                let mut bytes = [0u8; 128];
+                if value.len() <= bytes.len() {
+                    let len = value.len();
+                    bytes[..len].copy_from_slice(value.as_bytes());
+                    session.push_existing_indexed(
+                        base,
+                        std::str::from_utf8(&bytes[..len]).unwrap(),
+                    )
+                } else {
+                    let owned = value.to_owned();
+                    session.push_existing_indexed(base, &owned)
+                }
+            };
+            if pushed {
+                session.last_argument = Some(String::new());
+                return Ok(Flow::Continue(0));
+            }
+        }
         let (items, source) = init.into_owned();
         if session.xtrace {
             trace_line(session, last_status, |out| out.push_str(source.text()));
@@ -1750,6 +1786,31 @@ fn simple_trim_needle<'a>(
     })
 }
 
+fn plain_word_text(word: &Word) -> Option<&str> {
+    match word {
+        Word::Literal(s) => Some(s),
+        Word::Expanded(parts) => match parts.as_slice() {
+            [] => Some(""),
+            [crate::word::Part::Text(s) | crate::word::Part::Unquoted(s)] => Some(s),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn plain_nonneg_usize(session: &Session, word: &Word) -> Option<usize> {
+    let raw = plain_word_text(word)
+        .or_else(|| word.stored_single_field_parameter(session))?
+        .trim();
+    let n = crate::Session::plain_decimal(raw).or_else(|| {
+        crate::word::is_identifier(raw)
+            .then(|| session.referenced_scalar(raw))
+            .flatten()
+            .and_then(crate::Session::plain_decimal)
+    })?;
+    usize::try_from(n).ok()
+}
+
 fn resolve_simple_rhs<'s>(
     session: &'s Session,
     word: &'s Word,
@@ -1829,6 +1890,41 @@ fn resolve_simple_rhs<'s>(
                     Some(pos.map_or(src, |i| &src[..i]))
                 }
             }
+        }
+        [Part::Alternative(alt)]
+            if crate::word::is_identifier(&alt.name)
+                && matches!(
+                    alt.op,
+                    crate::word::Alternative::Default | crate::word::Alternative::Alternate
+                ) =>
+        {
+            let present = session.stored_or_unset_scalar(&alt.name)?;
+            let is_set = match present {
+                Some(v) => !alt.check_empty || !v.is_empty(),
+                None => false,
+            };
+            match alt.op {
+                crate::word::Alternative::Default if is_set => present,
+                crate::word::Alternative::Alternate if !is_set => Some(""),
+                _ => plain_word_text(&alt.word).or_else(|| alt.word.stored_parameter(session)),
+            }
+        }
+        [Part::Modify(modify)] if crate::word::is_identifier(&modify.name) => {
+            if let crate::word::Modification::Slice { offset, length } = &modify.operation {
+                let src = session.referenced_scalar(&modify.name)?;
+                if !src.is_ascii() {
+                    return None;
+                }
+                let start = plain_nonneg_usize(session, offset)?.min(src.len());
+                let end = match length {
+                    Some(len_w) => start
+                        .saturating_add(plain_nonneg_usize(session, len_w)?)
+                        .min(src.len()),
+                    None => src.len(),
+                };
+                return Some(&src[start..end]);
+            }
+            None
         }
         _ => None,
     }
@@ -1927,6 +2023,38 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
             {
                 return true;
             }
+            [Part::Modify(modify)]
+                if !key.ends_with('+') && crate::word::is_identifier(&modify.name) =>
+            {
+                match &modify.operation {
+                    crate::word::Modification::Case {
+                        direction,
+                        all,
+                        pattern,
+                    } if plain_word_text(pattern) == Some("") => {
+                        if session.assign_existing_case(key, &modify.name, *direction, *all) {
+                            return true;
+                        }
+                    }
+                    crate::word::Modification::Replace {
+                        pattern,
+                        replacement,
+                        mode,
+                    } => {
+                        let mut pat_buf = [0u8; 64];
+                        if let Some(SimpleTrim::Exact(needle)) =
+                            simple_trim_needle(pattern, true, &mut pat_buf)
+                            && !needle.is_empty()
+                            && let Some(rep) = plain_word_text(replacement)
+                            && !rep.contains(['&', '\\'])
+                            && session.assign_existing_replace(key, &modify.name, needle, rep, *mode)
+                        {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
@@ -1954,6 +2082,23 @@ pub(crate) fn run_simple_words(
     session.with_substitution_path(true, |session| {
         if let Some(flow) = crate::traps::debug(session, last_status) {
             return Ok(flow);
+        }
+        if !session.xtrace
+            && !session.keyword
+            && !session.traps.observes_commands()
+            && let [first, arg] = words
+            && first.as_literal() == Some(":")
+            && !session.disabled_builtins.contains(":")
+            && (!session.functions.contains_key(":") || session.posix)
+            && let Word::Expanded(parts) = arg
+            && let [crate::word::Part::Arithmetic { expression, .. }] = parts.as_slice()
+            && let Some(Ok(n)) = expression.compiled(session, true)
+        {
+            crate::session::copy_text(
+                session.last_argument.get_or_insert_with(String::new),
+                itoa::Buffer::new().format(n),
+            );
+            return Ok(Flow::Continue(0));
         }
         if session.keyword || (session.jobs.controlling() && session.current_command.is_none()) {
             let cmd = SimpleCommand {

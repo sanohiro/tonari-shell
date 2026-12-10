@@ -2372,6 +2372,202 @@ impl Session {
         self.assign_existing_text(key, Cow::Borrowed(value))
     }
 
+    pub(crate) fn assign_new_plain_literal(&mut self, name: &str, value: &str) -> bool {
+        if name.ends_with('+')
+            || self.allexport
+            || !Self::ordinary_assignment(name)
+            || Self::builtin_readonly(name)
+            || self.variables.contains_key(name)
+            || std::env::var_os(name).is_some()
+        {
+            return false;
+        }
+        self.variables
+            .insert(name.into(), Variable::scalar(Some(value.to_owned()), false));
+        true
+    }
+
+    pub(crate) fn assign_existing_case(
+        &mut self,
+        dst: &str,
+        src: &str,
+        direction: crate::pattern::CaseDirection,
+        all: bool,
+    ) -> bool {
+        use crate::pattern::CaseDirection;
+        if self.allexport
+            || !Self::ordinary_assignment(dst)
+            || Self::builtin_readonly(dst)
+            || !Self::plain_prefix_operand(src)
+        {
+            return false;
+        }
+        let locale = self.character_locale();
+        let convert_slice = |buf: &mut String| {
+            let end = if all {
+                buf.len()
+            } else {
+                buf.chars().next().map_or(0, char::len_utf8)
+            };
+            let s = &mut buf[..end];
+            match direction {
+                CaseDirection::Upper => s.make_ascii_uppercase(),
+                CaseDirection::Lower => s.make_ascii_lowercase(),
+                CaseDirection::Toggle => {
+                    // Only ASCII letters change, preserving every UTF-8 boundary.
+                    for b in unsafe { s.as_bytes_mut() } {
+                        if b.is_ascii_uppercase() {
+                            *b = b.to_ascii_lowercase();
+                        } else if b.is_ascii_lowercase() {
+                            *b = b.to_ascii_uppercase();
+                        }
+                    }
+                }
+            }
+        };
+        if dst == src {
+            let Some(var) = self.variables.value_mut(dst, false) else {
+                return false;
+            };
+            if var.readonly
+                || var.nameref
+                || var.integer
+                || var.dynamic
+                || var.revive_dynamic
+                || var.exported
+                || var.elements.is_some()
+                || var.letter_case.is_some()
+            {
+                return false;
+            }
+            let Some(buf) = var.value.as_mut() else {
+                return false;
+            };
+            if locale != CharacterLocale::Ascii
+                && (locale == CharacterLocale::Turkic || !buf.is_ascii())
+            {
+                return false;
+            }
+            convert_slice(buf);
+            var.declared = true;
+            return true;
+        }
+        let [Some(destination), Some(source)] = self.variables.entries.get_disjoint_mut([dst, src])
+        else {
+            return false;
+        };
+        if destination.readonly
+            || destination.nameref
+            || destination.integer
+            || destination.dynamic
+            || destination.revive_dynamic
+            || destination.exported
+            || destination.elements.is_some()
+            || destination.letter_case.is_some()
+            || source.dynamic
+            || source.nameref
+            || source.elements.is_some()
+        {
+            return false;
+        }
+        let Some(text) = source.value.as_deref() else {
+            return false;
+        };
+        if locale != CharacterLocale::Ascii
+            && (locale == CharacterLocale::Turkic || !text.is_ascii())
+        {
+            return false;
+        }
+        let buf = destination.value.get_or_insert_with(String::new);
+        copy_text(buf, text);
+        convert_slice(buf);
+        destination.char_count.set(0);
+        destination.declared = true;
+        true
+    }
+
+    pub(crate) fn assign_existing_replace(
+        &mut self,
+        dst: &str,
+        src: &str,
+        needle: &str,
+        replacement: &str,
+        mode: crate::word::ReplaceMode,
+    ) -> bool {
+        use crate::word::ReplaceMode;
+        if dst == src
+            || needle.is_empty()
+            || self.allexport
+            || !Self::ordinary_assignment(dst)
+            || Self::builtin_readonly(dst)
+            || !Self::plain_prefix_operand(src)
+        {
+            return false;
+        }
+        let [Some(destination), Some(source)] = self.variables.entries.get_disjoint_mut([dst, src])
+        else {
+            return false;
+        };
+        if destination.readonly
+            || destination.nameref
+            || destination.integer
+            || destination.dynamic
+            || destination.revive_dynamic
+            || destination.exported
+            || destination.elements.is_some()
+            || destination.letter_case.is_some()
+            || source.dynamic
+            || source.nameref
+            || source.elements.is_some()
+        {
+            return false;
+        }
+        let Some(text) = source.value.as_deref() else {
+            return false;
+        };
+        let buf = destination.value.get_or_insert_with(String::new);
+        buf.clear();
+        match mode {
+            ReplaceMode::Prefix => {
+                if let Some(rest) = text.strip_prefix(needle) {
+                    buf.push_str(replacement);
+                    buf.push_str(rest);
+                } else {
+                    buf.push_str(text);
+                }
+            }
+            ReplaceMode::Suffix => {
+                if let Some(rest) = text.strip_suffix(needle) {
+                    buf.push_str(rest);
+                    buf.push_str(replacement);
+                } else {
+                    buf.push_str(text);
+                }
+            }
+            ReplaceMode::First => {
+                if let Some(pos) = text.find(needle) {
+                    buf.push_str(&text[..pos]);
+                    buf.push_str(replacement);
+                    buf.push_str(&text[pos + needle.len()..]);
+                } else {
+                    buf.push_str(text);
+                }
+            }
+            ReplaceMode::All => {
+                let mut rest = text;
+                while let Some(pos) = rest.find(needle) {
+                    buf.push_str(&rest[..pos]);
+                    buf.push_str(replacement);
+                    rest = &rest[pos + needle.len()..];
+                }
+                buf.push_str(rest);
+            }
+        }
+        destination.char_count.set(0);
+        destination.declared = true;
+        true
+    }
+
     pub(crate) fn assign_existing_text(&mut self, key: &str, value: Cow<'_, str>) -> bool {
         let (name, append) = key
             .strip_suffix('+')
@@ -2519,6 +2715,22 @@ impl Session {
         } else {
             self.stored_scalar(name)
         }
+    }
+
+    pub(crate) fn stored_or_unset_scalar(&self, name: &str) -> Option<Option<&str>> {
+        if let Some(v) = self.referenced_scalar(name) {
+            return Some(Some(v));
+        }
+        if let Some(var) = self.variables.get(name) {
+            return (!var.dynamic && !var.nameref && var.elements.is_none())
+                .then_some(var.value.as_deref());
+        }
+        if name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && std::env::var_os(name).is_none()
+        {
+            return Some(None);
+        }
+        None
     }
 
     pub(crate) fn stored_char_count(&self, name: &str, follow_refs: bool) -> Option<usize> {

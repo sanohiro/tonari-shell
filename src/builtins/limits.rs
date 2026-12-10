@@ -168,11 +168,16 @@ impl Limit {
         if hard {
             values.rlim_max = new;
         }
+        if resource == libc::RLIMIT_NOFILE {
+            crate::execute::clear_null_cache();
+        }
         if unsafe { libc::setrlimit(resource, &values) } == -1 {
             Err(io::Error::last_os_error())
         } else {
             if resource == libc::RLIMIT_STACK {
                 crate::stack::update_stack_budget(values.rlim_cur);
+            } else if resource == libc::RLIMIT_NOFILE {
+                crate::execute::clear_null_cache();
             }
             Ok(())
         }

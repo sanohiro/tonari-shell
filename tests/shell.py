@@ -5439,6 +5439,137 @@ r="old"; r="${U#*x}"; echo "unset=<$r>"
                      b"nounset=1\n",
                      minimum=5)
 
+    def test_devnull_redirect_cache_respects_ulimit_fd_protection_and_errors(self):
+        self.compare("""S="hello world"
+for ((i=0;i<5;i++)); do
+  printf '%s\\n' "$S" >/dev/null
+  echo "$S" >/dev/null
+  echo "$S" >>/dev/null
+  : >/dev/null
+  unset _never_set 2>/dev/null
+  kill -0 $$ 2>/dev/null
+done
+set -C
+echo noclobber >/dev/null
+echo "nc=$?"
+set +C
+printf '%d\\n' notnum >/dev/null 2>/tmp/tonari_p5_err.$$
+rc=$?
+[ -s /tmp/tonari_p5_err.$$ ] && echo "p_err=yes:$rc" || echo "p_err=no:$rc"
+rm -f /tmp/tonari_p5_err.$$
+readonly ro_u=1
+unset ro_u 2>/dev/null; echo "ro_unset=$?"
+(ulimit -n 16; for fd in {3..15}; do eval "exec $fd>/dev/null" || exit 9; done; echo "ulimit_ok")
+""",
+                     0,
+                     b"nc=0\n"
+                     b"p_err=yes:1\n"
+                     b"ro_unset=1\n"
+                     b"ulimit_ok\n",
+                     minimum=5)
+
+    def test_parameter_alternative_slice_case_and_replace_fast_paths(self):
+        self.compare("""S="present"; U=""; unset low_unset
+r=""
+r="${S:-$(echo BOOM)}"; a="$r"
+r="${U:-fallback}"; b="$r"
+r="${U-fallback}"; c="$r"
+r="${low_unset:-from_unset}"; d="$r"
+r="${S:+alt}"; e="$r"
+r="${U:+$(echo BOOM)}"; f="$r"
+r="${U+empty_present}"; g="$r"
+echo "alt:$a|$b|<$c>|$d|$e|<$f>|$g"
+T="abcdefghijklmnopqrstuvwxyz"
+off=4; len=10
+r="${T:4:10}"; s1="$r"
+r="${T:20}"; s2="$r"
+r="${T:$off:$len}"; s3="$r"
+r="${T: -3}"; s4="$r"
+r="${T:99:5}"; s5="$r"
+echo "slice:$s1|$s2|$s3|$s4|<$s5>"
+C="Hello_World"
+r="${C,,}"; c1="$r"
+r="${C^^}"; c2="$r"
+r="${C,}"; c3="$r"
+r="${C^}"; c4="$r"
+r="${C~~}"; c5="$r"
+r="${C~}"; c6="$r"
+C2="MiXeD"; C2="${C2,,}"; c7="$C2"
+r="${C,,[HW]}"; c8="$r"
+echo "case:$c1|$c2|$c3|$c4|$c5|$c6|$c7|$c8"
+P="alpha_beta_gamma_beta_delta"
+r="${P//beta/BETA}"; p1="$r"
+r="${P/beta/BETA}"; p2="$r"
+r="${P/#alpha/ALPHA}"; p3="$r"
+r="${P/%delta/DELTA}"; p4="$r"
+r="${P/beta/[&]}"; p5="$r"
+r="pre:"; r+="${P/beta/B}"; p6="$r"
+P2="$P"; P2="${P2//beta/X}"; p7="$P2"
+echo "rep:$p1|$p2|$p3|$p4|$p5|$p6|$p7"
+""",
+                     0,
+                     b"alt:present|fallback|<>|from_unset|alt|<>|empty_present\n"
+                     b"slice:efghijklmn|uvwxyz|efghijklmn|xyz|<>\n"
+                     b"case:hello_world|HELLO_WORLD|hello_World|Hello_World|hELLO_wORLD|hello_World|mixed|hello_world\n"
+                     b"rep:alpha_BETA_gamma_BETA_delta|alpha_BETA_gamma_beta_delta|"
+                     b"ALPHA_beta_gamma_beta_delta|alpha_beta_gamma_beta_DELTA|"
+                     b"alpha_[beta]_gamma_beta_delta|pre:alpha_B_gamma_beta_delta|"
+                     b"alpha_X_gamma_X_delta\n",
+                     minimum=5)
+
+    def test_colon_arithmetic_and_single_array_append_fast_paths(self):
+        self.compare("""i=0
+: $((i+=1))
+u="$_"
+: $((i+=4))
+echo "i=$i u=$u"
+(: $((1/0))) 2>/dev/null; echo "div0=$?"
+arr=()
+x="hello world"
+long="$(printf '0123456789%.0s' {1..15})"
+arr+=("$x")
+arr+=("lit")
+arr+=("$long")
+sp="a b"
+arr+=($sp)
+touch g1.m g2.m
+arr+=(*.m)
+declare -l low=(); low+=("ABC")
+declare -i ints=(); ints+=("2+3")
+echo "n=${#arr[@]} a0=<${arr[0]}> a1=<${arr[1]}> a2len=${#arr[2]} a3=<${arr[3]}> a4=<${arr[4]}> a5=<${arr[5]}> a6=<${arr[6]}> low=${low[0]} int=${ints[0]}"
+readonly roa=(keep)
+(roa+=("bad")) 2>/dev/null; echo "ro=$? len=${#roa[@]}"
+""",
+                     0,
+                     b"i=5 u=1\n"
+                     b"div0=1\n"
+                     b"n=7 a0=<hello world> a1=<lit> a2len=150 a3=<a> a4=<b> a5=<g1.m> a6=<g2.m> low=abc int=5\n"
+                     b"ro=1 len=1\n",
+                     minimum=5)
+
+    def test_eval_new_append_and_indexed_fast_paths(self):
+        self.compare("""eval "nv_1=hello"
+eval "va_1+=abc"
+eval "va_1+=def"
+arr=(a b c)
+eval "arr[1]=B"
+eval "arr[4]=E"
+eval "arr[-1]=LAST"
+declare -i num=2
+eval "num+=3"
+set -a
+eval "exported_new=yes"
+set +a
+exp=$(sh -c 'printf "%s" "$exported_new"')
+echo "nv=$nv_1 va=$va_1 arr=${arr[0]}:${arr[1]}:${arr[4]} num=$num exp=$exp"
+readonly ro=keep
+(eval "ro+=x") 2>/dev/null; echo "ro=$? val=$ro"
+""",
+                     0,
+                     b"nv=hello va=abcdef arr=a:B:LAST num=5 exp=yes\n"
+                     b"ro=1 val=keep\n",
+                     minimum=5)
+
     def test_indexed_assignment_uses_the_live_subscript_once(self):
         self.compare("""x=1; y=2; a=(one two)
 a[$x$y]=twelve

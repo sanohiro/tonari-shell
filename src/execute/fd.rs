@@ -57,6 +57,10 @@ thread_local! {
 pub(crate) struct PrivateFile(Rc<FileSlot>);
 
 impl PrivateFile {
+    pub(crate) fn raw_fd(&self) -> Option<RawFd> {
+        self.0.borrow().as_ref().map(AsRawFd::as_raw_fd)
+    }
+
     pub(crate) fn with_file<T>(&self, f: impl FnOnce(&File) -> T) -> T {
         f(self.0.borrow().as_ref().unwrap())
     }
@@ -105,6 +109,7 @@ impl PrivateFile {
 // A forked child entering a fresh interpreter never returns to its old stack.
 // Release its registered close-on-exec files before checking for foreign fds.
 pub(super) fn close_in_script_child() {
+    super::redirect::clear_null_cache();
     PRIVATE.with_borrow_mut(|files| {
         for file in files.drain(..).filter_map(|file| file.upgrade()) {
             file.borrow_mut().take();
@@ -133,6 +138,7 @@ pub(super) fn duplicate_except(
 }
 
 pub(super) fn protect(reserved: impl Fn(RawFd) -> bool) -> io::Result<()> {
+    super::redirect::clear_null_cache();
     PRIVATE.with_borrow(|files| {
         for file in files.iter().filter_map(Weak::upgrade) {
             let current = file.borrow().as_ref().unwrap().as_raw_fd();

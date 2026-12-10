@@ -44,10 +44,21 @@ pub(crate) fn builtin(
         && !session.traps.observes_commands()
         && !session.traps.debug_handler()
         && !session.reads_aliases()
-        && let Some((name, val)) = plain_eval_assignment(source)
-        && session.assign_existing_literal(name, val)
+        && let Some((lhs, val)) = plain_eval_assignment(source)
     {
-        return Flow::Continue(0);
+        let done = if !lhs.ends_with('+')
+            && let Some((base, sub)) = crate::session::array::subscript(lhs)
+        {
+            crate::Session::plain_decimal(sub)
+                .filter(|&index| index >= 0)
+                .is_some_and(|index| session.assign_existing_indexed(base, index, val))
+        } else {
+            session.assign_existing_literal(lhs, val)
+                || session.assign_new_plain_literal(lhs.strip_suffix('+').unwrap_or(lhs), val)
+        };
+        if done {
+            return Flow::Continue(0);
+        }
     }
     // Bash 5.3 uses the calling line even when a quoted argument spans lines.
     let line = session
@@ -64,17 +75,21 @@ pub(crate) fn builtin(
 
 fn plain_eval_assignment(source: &str) -> Option<(&str, &str)> {
     let command = source.strip_suffix('\n').unwrap_or(source);
-    let (name, raw) = command.split_once('=')?;
-    if !parser::is_identifier(name) {
+    let (lhs, raw) = command.split_once('=')?;
+    let valid_lhs = parser::is_identifier(lhs.strip_suffix('+').unwrap_or(lhs))
+        || (!lhs.ends_with('+')
+            && crate::session::array::subscript(lhs)
+                .is_some_and(|(base, sub)| parser::is_identifier(base) && !sub.is_empty()));
+    if !valid_lhs {
         return None;
     }
     if raw.bytes().all(parser::plain_byte) {
-        return Some((name, raw));
+        return Some((lhs, raw));
     }
     if let Some(quoted) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))
         && !quoted.contains(['\'', '\n', '\0'])
     {
-        return Some((name, quoted));
+        return Some((lhs, quoted));
     }
     None
 }
