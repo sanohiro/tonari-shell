@@ -404,8 +404,7 @@ impl External {
         }
         argv.push(std::ptr::null());
         let cached = cmd.cached_path(session, &arguments[0]);
-        let mut searching_path =
-            cached.is_none() && !arguments[0].is_empty() && !arguments[0].contains('/');
+        let mut searching_path = cached.is_none() && !arguments[0].contains('/');
         let search_paths = if let Some(path) = cached {
             Some(vec![CString::new(path.as_os_str().as_bytes())?])
         } else {
@@ -415,6 +414,9 @@ impl External {
                     // Bash executes the unqualified name directly after unset PATH.
                     searching_path = false;
                     return vec![program.clone()];
+                }
+                if arguments[0].is_empty() {
+                    return Vec::new();
                 }
                 let ignored = IgnoredExecutables::new(session);
                 let mut candidate = lookup::Candidate::new();
