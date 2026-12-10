@@ -1,5 +1,18 @@
 # Engineering notes / 開発知見
 
+## 2026-12-10 · Single-scan `PATH` misses and shebang-probe guard / 未発見コマンドの重複 `PATH` 走査解消と不要 `#!` 探索の抑止
+
+When a missing `PATH` command fell back to a child process, Tonari previously scanned every `PATH` directory **three times** on piped `stderr` or observed traps (`hash::resolve_command` in `run_simple`, `hash::search` in `start`, and `External::for_words`), and **two times** on pipelines such as `missing | :` (entering `start` directly through `start_raw`, then `External::for_words`), serialized the entire child environment for an empty candidate list, and then probed `missing_interpreter(Path::new(cmd_name))` in `report_exec_error` — opening any unrelated same-named file in the current directory (e.g., a symlink to `/dev/fd/3` advanced a caller-owned descriptor by 256 bytes and reported `126: bad interpreter` instead of `127: command not found`).
+
+Three surgical changes resolve all of these for `+0 B` local release delta (`3,025,008 B`):
+1. `PreparedCommand::missing_path` records an `Err(hash::Absent)` result from `run_simple` or `start`, reducing piped `stderr` / trap fallback from 3 scans to 1 and pipelines from 2 scans to 1 across `start`, `prepare_missing_hook`, and `External::for_words`.
+2. `External::for_words` skips `Environment::prepare` when `search_paths` is `Some(&[])` (zero `execve` candidates).
+3. `report_exec_error` guards `missing_interpreter(path)` with `!missing_command`, while `External::exec_mode` tracks `found_file` so a confirmed executable whose shebang names a missing interpreter passes `missing_command = false` (preserving `126: bad interpreter`) while a genuine `PATH` miss never opens a CWD file. Keeping pipe `stderr` diagnostics in the child preserves exact blocking, foreground `SIGINT`, inherited `SIGPIPE` mask, and external `SIGPIPE` semantics (`ShellTests.test_missing_command_pipe_stderr_preserves_sigpipe_and_long_diagnostics`; [Measurements](benchmarks.md#missing-command-pipe-stderr)).
+
+未発見コマンドが子プロセス経路へフォールバックするとき、従来はパイプ `stderr`・`trap ':' USR1` で `run_simple`・`start`・`External::for_words` の **3 回**、パイプライン `missing | :` では `start`・`External::for_words` の **2 回** `PATH` 全件を走査し、さらに候補ゼロなのに `Environment::prepare` を実行していた。加えて `report_exec_error` が `missing_command == true` でも `missing_interpreter` を呼んでいたため、`.` が `PATH` 外でもカレントディレクトリの同名ファイル（`/dev/fd/3` へのシンボリックリンク等）を 256 B 読み進めて `126: bad interpreter` を返す不具合があった。
+
+`PreparedCommand::missing_path` でフォールバック時の走査を 3 回→1 回（パイプラインは 2 回→1 回）にまとめ、候補ゼロ時の環境構築を省略し、`report_exec_error` の `#!` 検査を `!missing_command` でガードしつつ実在ファイルの `ENOENT`（欠損インタプリタ）は `found_file` で `126: bad interpreter` を維持した（ローカル release 増分 `+0 B`）。パイプ `stderr` の診断出力自体は子プロセスに維持することで、競合ブロッキング・`SIGINT`・継承 `SIGPIPE` マスク・外部 `SIGPIPE` の正確な挙動を保ったまま、1,024 件相対 `PATH` の未発見連打を **1.89〜1.91 倍高速化（Bash 比 0.81x）**、パイプラインを **1.32 倍高速化（Bash 比 0.99x）**した。[実測値](benchmarks.md#missing-command-pipe-stderr)
+
 ## 2026-12-10 · Pre-existing bugs surfaced by independent source review / 独立ソースレビューで見つかった既存不具合の修正
 
 An independent blind source review surfaced six pre-existing defects and one avoidable double scan on `main` (`2c78748`), fixed together with `+16 B` local release delta (`2,991,904 B` → `2,991,920 B`).

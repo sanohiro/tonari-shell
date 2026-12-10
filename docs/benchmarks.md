@@ -1,5 +1,41 @@
 # Startup and execution / 起動と実行性能
 
+<a id="missing-command-pipe-stderr"></a>
+
+## 2026-12-10 · Single-scan `PATH` misses on child-fallback paths / 子プロセス経路での未発見コマンド重複 `PATH` 走査の解消
+
+Native macOS arm64, `cargo build --release` (baseline `6e238d8` `3,025,008 B` → revised `3,025,008 B`, `+0 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Running-shell timing via `$EPOCHREALTIME` across 5 rotating 3-way interleaved samples (1 warmup dropped; `stderr` connected to a pipe via `subprocess.run(..., capture_output=True)` and verified to contain every `command not found` line).
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup |
+|---|---:|---:|---:|---:|---:|
+| 1,024 missing cmds × 1,026-entry relative `PATH` (piped `stderr`) | 2,049.4 | 1,084.3 | 1,333.8 | 0.81x | 1.89x |
+| 1,024 missing cmds × 1,026-entry relative `PATH` (`trap ':' USR1` fallback) | 2,053.2 | 1,073.9 | 1,328.1 | 0.81x | 1.91x |
+| 256 missing cmds × 1,026-entry relative `PATH` (pipeline `missing \| :`) | 464.6 | 350.7 | 354.8 | 0.99x | 1.32x |
+
+Reproduction command (set `BASE`, `AFTER`, `REF_BASH` to the baseline, candidate, and reference Bash binaries):
+
+```sh
+python3 - <<'PY'
+import os, statistics, subprocess
+SHELLS = [("base", os.environ["BASE"]), ("after", os.environ["AFTER"]), ("bash", os.environ["REF_BASH"])]
+ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+def run(label, script, expected_errs, rounds=5):
+    med = {k: [] for k, _ in SHELLS}
+    for r in range(rounds + 1):
+        for k, exe in SHELLS[r % 3:] + SHELLS[:r % 3]:
+            p = subprocess.run([exe, "--noprofile", "--norc", "-c", script], capture_output=True, text=True, env=ENV, check=True)
+            assert p.stderr.count("command not found") == expected_errs
+            if r > 0:
+                med[k].append(float(p.stdout.strip()) * 1000.0)
+    print(label, {k: round(statistics.median(v), 1) for k, v in med.items()})
+run("piped stderr", "export PATH=$(printf '%s:' $(seq 1 1024))/usr/bin:/bin; t0=$EPOCHREALTIME; for i in $(seq 1 1024); do restore_bindings; done; t1=$EPOCHREALTIME; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", 1024)
+run("trap USR1", "trap ':' USR1; export PATH=$(printf '%s:' $(seq 1 1024))/usr/bin:/bin; t0=$EPOCHREALTIME; for i in $(seq 1 1024); do restore_bindings; done; t1=$EPOCHREALTIME; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", 1024)
+run("pipeline", "export PATH=$(printf '%s:' $(seq 1 1024))/usr/bin:/bin; t0=$EPOCHREALTIME; for i in $(seq 1 256); do restore_bindings | :; done; t1=$EPOCHREALTIME; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", 256)
+PY
+```
+
+macOS arm64 実機（パイプ `stderr`・3 者交互実行 5 回の中央値、ローカル release 増分 `+0 B`）で、未発見コマンドが子プロセス経路へフォールバックする際の重複 `PATH` 走査（パイプ `stderr`・トラップ監視は 3 回→1 回、パイプラインは 2 回→1 回）を `PreparedCommand::missing_path` で 1 回に削減し、候補ゼロ時の `Environment::prepare` も省略した。1,024 件相対 `PATH` × 1,024 回未発見は **2,049.4 → 1,084.3 ms（1.89 倍高速化、Bash 比 0.81x）**、`trap ':' USR1` フォールバックも **2,053.2 → 1,073.9 ms（1.91 倍、Bash 比 0.81x）**、パイプライン `missing | :` は **464.6 → 350.7 ms（1.32 倍、Bash 比 0.99x）**に改善した（残余時間は同じ 100 万回 `stat` + 子 `fork` の OS コスト律速）。
+
 <a id="source-review-preexisting"></a>
 
 ## 2026-12-10 · Pre-existing compatibility fixes and single `Atom::Choice` matching / 既存互換不具合修正と単一 `Atom::Choice` 照合の高速化

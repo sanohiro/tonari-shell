@@ -579,11 +579,15 @@ fn start(
                 && output.is_none()
                 && cmd.redirects.is_empty()))
         && cmd.cacheable()
+        && !cmd.missing_path
         && !cmd.words[0].contains('/')
         && cmd.cached_path(session, &cmd.words[0]).is_none()
-        && let Ok(Some(entry)) = hash::search(&cmd.words[0], session)
     {
-        cmd.resolved = Some(entry.path);
+        match hash::search(&cmd.words[0], session) {
+            Ok(Some(entry)) => cmd.resolved = Some(entry.path),
+            Err(hash::Absent) => cmd.missing_path = true,
+            Ok(None) => {}
+        }
     }
     let cached = cmd
         .words
@@ -1332,13 +1336,15 @@ fn run_external(
                 {
                     cmd.select_missing_hook();
                 } else {
-                    if searched
-                        && session
+                    if searched {
+                        cmd.missing_path = true;
+                        if session
                             .command_watch
                             .as_ref()
                             .is_some_and(|w| w.matches(session, &cmd.words[0]))
-                    {
-                        session.command_watch.as_mut().unwrap().missed = true;
+                        {
+                            session.command_watch.as_mut().unwrap().missed = true;
+                        }
                     }
                     if launch.group.is_none() && !session.traps.observes_commands() {
                         if cmd.redirects.is_empty() && parent_reports_exec_error(session) {

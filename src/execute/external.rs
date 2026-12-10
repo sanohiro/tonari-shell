@@ -415,7 +415,10 @@ impl External {
                     searching_path = false;
                     return vec![program.clone()];
                 }
-                if arguments[0].is_empty() {
+                if arguments[0].is_empty()
+                    || (cmd.missing_path
+                        && cmd.words.first().map(String::as_str) == Some(arguments[0].as_str()))
+                {
                     return Vec::new();
                 }
                 let ignored = IgnoredExecutables::new(session);
@@ -453,6 +456,7 @@ impl External {
                 found
             })
         };
+        let empty_search = search_paths.as_deref() == Some(&[]);
         Ok(Self {
             argument_bytes,
             argv,
@@ -461,7 +465,7 @@ impl External {
             search_paths,
             searching_path,
             environment,
-            env: if environment == ChildEnvironment::Empty {
+            env: if environment == ChildEnvironment::Empty || empty_search {
                 Rc::new(Environment {
                     buffer: String::new(),
                     entries: Vec::new(),
@@ -624,6 +628,7 @@ impl External {
         }
         let mut error = libc::ENOENT;
         let mut failed_path = program.as_c_str();
+        let mut found_file = false;
         let paths = self
             .search_paths
             .as_deref()
@@ -647,6 +652,7 @@ impl External {
                         if candidate.is_file() {
                             error = failure;
                             failed_path = path;
+                            found_file = true;
                             break;
                         }
                     }
@@ -686,7 +692,7 @@ impl External {
         report_exec_error(
             session,
             path,
-            self.searching_path && error == libc::ENOENT,
+            self.searching_path && !found_file && error == libc::ENOENT,
             error,
         )
     }
@@ -722,6 +728,7 @@ pub(super) fn report_exec_error(
     error: i32,
 ) -> u8 {
     if error == libc::ENOENT
+        && !missing_command
         && let Some(interpreter) = missing_interpreter(path)
     {
         diagnostic!(
