@@ -1,5 +1,70 @@
 # Startup and execution / 起動と実行性能
 
+<a id="source-review-preexisting"></a>
+
+## 2026-12-10 · Pre-existing compatibility fixes and single `Atom::Choice` matching / 既存互換不具合修正と単一 `Atom::Choice` 照合の高速化
+
+Native macOS arm64, `cargo build --release` (baseline `2c78748` `2,991,904 B` → revised `2,991,920 B`, `+16 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Running-shell timing via `$EPOCHREALTIME` across 9 rotating interleaved samples (7 for the 160k scalar-copy loops; 1 warmup dropped).
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | vs Before |
+|---|---:|---:|---:|---:|---:|
+| Choice K=32 `first/last/first` × 2,048 | 5.159 | 3.509 | 27.199 | 0.13x | 1.47x |
+| Choice K=32 `first_only` × 2,048 | 4.959 | 3.555 | 25.816 | 0.14x | 1.39x |
+| Choice K=64 `first/last/first` × 2,048 | 7.523 | 5.129 | 39.966 | 0.13x | 1.47x |
+| Choice K=64 `first_only` × 2,048 | 8.176 | 4.177 | 33.052 | 0.13x | 1.96x |
+| Choice K=128 `first/last/first` × 2,048 | 12.445 | 7.374 | 57.606 | 0.13x | 1.69x |
+| Choice K=128 `first_only` × 2,048 | 12.265 | 5.935 | 50.063 | 0.12x | 2.07x |
+| `*@(*b|)a` shortest prefix N=2,000 | 0.042 | 0.047 | 0.028 | 1.68x | 0.89x |
+| `*@(*b|)a` shortest prefix N=4,000 | 0.046 | 0.052 | 0.036 | 1.44x | 0.88x |
+| `*@(@(*b)|)a` longest prefix N=4,000 | 0.196 | 0.141 | — (stalls >60s) | — | 1.39x |
+| `*@(@(*b)|)a` shortest miss N=4,000 | 0.194 | 0.255 | — (stalls >60s) | — | 0.76x |
+| `+(*b\|a)` longest prefix `a`×4,000 | 75.686 | 0.321 | — | — | 235.78x |
+| `*@(w001*\|…\|w128*)!` longest 16 KiB | 3.194 | 0.389 | 0.366 | 1.06x | 8.21x |
+| `x?(a)^2000` shortest prefix `x`+`a`×4,000 | 102.988 | 0.499 | 0.155 | 3.22x | 206.39x |
+| `Choice128` prefix miss × 10,000 (4,000 `z`) | 24.402 | 23.799 | — | — | 1.03x |
+| `Choice128?x` prefix miss × 10,000 (4,000 `z`) | 25.256 | 25.374 | — | — | 1.00x |
+| `x=$y` × 160,000 (1-byte dst name) | 46.144 | 46.877 | 374.613 | 0.13x | 0.98x |
+| `x=$y` × 160,000 (4,096-byte dst name) | 103.622 | 101.979 | 2,727.756 | 0.04x | 1.02x |
+
+Reproduction command (set `BASE`, `AFTER`, `REF_BASH` to the baseline, candidate, and reference Bash binaries):
+
+```sh
+python3 - <<'PY'
+import os, statistics, subprocess
+SHELLS = [("base", os.environ["BASE"]), ("after", os.environ["AFTER"]), ("bash", os.environ["REF_BASH"])]
+ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+def run(label, script, rounds=9, shells=SHELLS):
+    med = {k: [] for k, _ in shells}
+    for r in range(rounds + 1):
+        for k, exe in shells[r % len(shells):] + shells[:r % len(shells)]:
+            out = subprocess.check_output([exe, "--noprofile", "--norc", "-c", script], text=True, env=ENV)
+            if r > 0:
+                med[k].append(float(out.splitlines()[-1]) * 1000.0)
+    print(label, {k: round(statistics.median(v), 3) for k, v in med.items()})
+for k in (32, 64, 128):
+    pat = "@(" + "|".join(f"w{i:03d}" for i in range(k)) + ")"
+    for mode, seq in [("first/last/first", f"w000 w{k-1:03d} w000"), ("first_only", "w000 w000 w000")]:
+        run(f"Choice K={k} {mode}", f"shopt -s extglob; t0=$EPOCHREALTIME; hits=0; i=0\nwhile (( i < 2048 )); do for w in {seq}; do case $w in {pat}) (( hits += 1 ));; esac; done; (( i += 1 )); done\nt1=$EPOCHREALTIME; (( hits == 6144 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'")
+for n in (2000, 4000):
+    run(f"*@(*b|)a shortest N={n}", f"shopt -s extglob; p='*@(*b|)a'; s=\"a$(printf '%0{n}d' 0)\"; t0=$EPOCHREALTIME; r=${{s#$p}}; t1=$EPOCHREALTIME; (( ${{#r}} == {n} )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'")
+run("*@(@(*b)|)a longest N=4000", "shopt -s extglob; p='*@(@(*b)|)a'; s=\"a$(printf '%04000d' 0)\"; t0=$EPOCHREALTIME; r=${s##$p}; t1=$EPOCHREALTIME; (( ${#r} == 4000 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", shells=SHELLS[:2])
+run("*@(@(*b)|)a shortest miss N=4000", "shopt -s extglob; p='*@(@(*b)|)a'; s=\"$(printf '%04000d' 0)\"; t0=$EPOCHREALTIME; r=${s#$p}; t1=$EPOCHREALTIME; (( ${#r} == 4000 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", shells=SHELLS[:2])
+run("+(*b|a) longest a*4000", "shopt -s extglob; p='+(*b|a)'; s=\"$(printf 'a%.0s' {1..4000})\"; t0=$EPOCHREALTIME; r=${s##$p}; t1=$EPOCHREALTIME; [[ -z $r ]] || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", rounds=7, shells=SHELLS[:2])
+pat_stars = "*@(" + "|".join(f"w{i:03d}*" for i in range(1, 129)) + ")!"
+words_16k = "".join(f"w{(i % 128) + 1:03d}" for i in range(4000)) + "!"
+run("*@(w001*|..|w128*)! 16k", f"shopt -s extglob; p='{pat_stars}'; s='{words_16k}'; t0=$EPOCHREALTIME; r=${{s##$p}}; t1=$EPOCHREALTIME; [[ -z $r ]] || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'", rounds=7)
+run("x?(a)^2000 # x+a*4000", f"shopt -s extglob; p='x{'?(a)'*2000}'; s=\"x$(printf 'a%.0s' {{1..4000}})\"; t0=$EPOCHREALTIME; r=${{s#$p}}; t1=$EPOCHREALTIME; (( ${{#r}} == 4000 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'", rounds=7)
+pat128 = "@(" + "|".join(f"w{i:03d}" for i in range(128)) + ")"
+for label, pat in [("Choice128 miss 10k", pat128), ("Choice128?x miss 10k", pat128 + "?x")]:
+    run(label, f"shopt -s extglob; p='{pat}'; s=\"$(printf 'z%.0s' {{1..4000}})\"; t0=$EPOCHREALTIME; i=0; while (( i < 10000 )); do r=${{s#$p}}; (( i += 1 )); done; t1=$EPOCHREALTIME; (( ${{#r}} == 4000 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'", rounds=7, shells=SHELLS[:2])
+for dlen in (1, 4096):
+    d = "x" * dlen
+    run(f"x=$y 160k ({dlen}B dst)", f"{d}=old; src=y; t0=$EPOCHREALTIME; i=0; while (( i < 160000 )); do {d}=$src; (( i += 1 )); done; t1=$EPOCHREALTIME; [[ ${d} == y ]] || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'", rounds=7)
+PY
+```
+
+macOS arm64 実機（実行中シェル計測・中央値、ローカル release 増分 `+16 B`）で、単一 `Atom::Choice` の二重走査を省く直接一致により K=32〜128 の `case` 照合は 1.39〜2.07 倍高速化した（Bash 比 0.12〜0.14x）。`endings_from` / `repeat_ends` の開始位置集合一括伝搬・先頭 `*` 分岐の初回限定評価・末尾 `*` 分岐の既覆範囲スキップ、および `run_prefix` の上限キャップ付き指数探索により、早期一致時は二次時間の走査を避けつつ（残余文字列のコピー自体は長さに比例する）、`*@(w001*|…|w128*)!`（0.389 ms・3.95 MiB RSS、基準版比 8.21x）、`+(*b|a)`（0.321 ms、基準版比 235.78x）、`x?(a)^2000`（0.499 ms、基準版比 206.39x）、`*@(@(*b)|)a` 最長除去（0.141 ms、基準版比 1.39x）、128 択有界ミスマッチ（23.80 ms、基準版比 1.03x）を大幅に改善または維持した。なお `*@(@(*b)|)a` の 4,000 B 最短ミスマッチ（0.255 ms 対 基準版 0.194 ms）は線形時間を保つ一方、指数探索の追加反復分だけ基準版より約 30% 遅い。`copy_existing_scalar` は `reaches_child_with` で二重ハッシュ検索を省き、4,096 B 変数名 16 万回コピーで基準版と同等（101.98 ms 対 103.62 ms、Bash 比 0.04x）を維持した。
+
 <a id="overnight-pack-five"></a>
 
 ## 2026-12-10 · `/dev/null` redirect cache, parameter expansion fast paths, `: $((...))`, `arr+=("$x")`, and extended `eval` / `/dev/null` リダイレクトキャッシュ・パラメータ展開・`: $((...))`・配列追記・拡張 `eval` の高速化

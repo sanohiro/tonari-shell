@@ -5675,6 +5675,124 @@ printf '%s ' "$i" "${a[@]}"; printf '%s' "${a[12]}"
                      0, b"list=0\nrepeat=1\nreturn=2\n", minimum=5)
         self.compare('return 1 2 2>/dev/null', 1, minimum=5)
 
+    def test_scalar_copy_refreshes_child_env_and_collation(self):
+        self.compare("""export x=old; y=new
+/usr/bin/printenv x
+x=$y
+/usr/bin/printenv x
+echo "$x"
+unset x
+x=init
+set -a
+x=$y
+/usr/bin/printenv x
+set +a""",
+                     0,
+                     b"old\nnew\nnew\nnew\n",
+                     minimum=4)
+        if sys.platform == "darwin":
+            self.compare("""unset LC_ALL
+shopt -u globasciiranges
+LC_COLLATE=C
+v=en_US.UTF-8
+[[ B == [a-z] ]]; a=$?
+LC_COLLATE=$v
+[[ B == [a-z] ]]; b=$?
+echo "$a:$b" """,
+                         0,
+                         b"1:0\n",
+                         minimum=(4, 3))
+
+    def test_complete_pr_lookup_nonregular_empty_command_and_histcmd_attr(self):
+        self.compare("""complete -a one
+complete -pr
+echo "rc1=$?"
+complete -p one
+complete -rp one
+echo "rc2=$?"
+complete -p one""",
+                     0,
+                     b"complete -a one\n"
+                     b"rc1=0\n"
+                     b"complete -a one\n"
+                     b"complete -a one\n"
+                     b"rc2=0\n"
+                     b"complete -a one\n",
+                     minimum=4)
+        self.compare("""PATH=/dev command -v null; echo "cv=$?"
+PATH=/dev type -P null; echo "tp=$?"
+PATH=/dev type -a null 2>/dev/null; echo "ta=$?"
+mkdir -p sub_dir
+PATH="$PWD" command -v sub_dir; echo "dir=$?"
+(set -o posix; PATH=/dev command -v null; echo "px=$?")
+rm -rf first second
+mkdir -p first second
+mkfifo -m 0600 first/tool
+mkfifo -m 0700 second/tool
+PATH="first:second" type -P tool; echo "fP=$?"
+PATH="first:second" command -v tool; echo "fv=$?"
+(set -o posix; out=$(PATH="first:second" command -v tool); rc=$?; echo "${out#"$PWD/"}"; echo "fp=$rc")
+PATH="first:second" type -a tool | wc -l | tr -d ' '
+rm -f first/tool second/tool
+mkfifo -m 0700 first/tool
+printf '#!/bin/sh\\n' >second/tool && chmod 0700 second/tool
+PATH="first:second" type -P tool; echo "rP=$?"
+PATH="first:second" type -a tool | wc -l | tr -d ' '""",
+                     0,
+                     b"/dev/null\ncv=0\n/dev/null\ntp=0\nta=1\ndir=1\npx=1\n"
+                     b"second/tool\nfP=0\nsecond/tool\nfv=0\nsecond/tool\nfp=0\n1\n"
+                     b"first/tool\nrP=0\n2\n",
+                     minimum=4)
+        self.compare("""(unset PATH; "") 2>&1 | grep -o "No such file or directory"
+(PATH=/usr/bin; "") 2>&1 | grep -o "command not found"
+HISTCMD=99
+printf '<%s:%s>\\n' "$HISTCMD" "${HISTCMD@a}" """,
+                     0,
+                     b"No such file or directory\ncommand not found\n<0:i>\n",
+                     minimum=5)
+
+    def test_extglob_star_followed_by_nullable_choice_or_plus_matches_empty_suffix(self):
+        # Intentional improvement over GNU Bash 5.3.20, which fails on *@(a|) and *+(a|) matching "b".
+        p = self.command(TONARI, """shopt -s extglob
+p='*@(a|)'; [[ b == $p ]]; a=$?
+q='*+(a|)'; [[ b == $q ]]; b=$?
+r='*@(a|c)'; [[ b == $r ]]; c=$?
+s='*+(a|c)'; [[ b == $s ]]; d=$?
+t='@(a|ab|abc)'; [[ ab == $t ]]; e=$?
+u='@(w000|w001|w002)'; case w002 in $u) f=0;; *) f=1;; esac
+echo "$a:$b:$c:$d:$e:$f" """)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"0:0:1:1:0:0\n", b""))
+        self.compare("""shopt -s extglob
+p='*@(*b|)a'
+s="a$(printf '%04000d' 0)"
+r=${s#$p}
+tail="$(printf 'é%.0s' {1..40})"
+u="x${tail}a${tail}"
+ru=${u#$p}
+lu=${u##$p}
+[[ $ru == "$tail" && $lu == "$tail" ]] && utf8=ok || utf8=bad
+echo "${#r}:${r:0:4}:${utf8}" """,
+                     0,
+                     b"4000:0000:ok\n",
+                     minimum=4)
+        # Longest-prefix and nested transparent groups on 4,000 bytes stall in Bash 5.3; verify Tonari directly.
+        p = self.command(TONARI, """shopt -s extglob
+p='*@(*b|)a'
+q='*@(@(*b)|)a'
+r='*+(@(*b)|)a'
+s="a$(printf '%04000d' 0)"
+miss="$(printf '%04000d' 0)"
+l1=${s##$p}; l2=${s##$q}; l3=${s##$r}
+m1=${miss#$q}; m2=${miss##$q}
+aa="$(printf 'a%.0s' {1..2000})"
+rep='+(*b|a)'; a1=${aa##$rep}
+opt="x$(printf '?(a)%.0s' {1..500})"; xa="x${aa}"; x1=${xa#$opt}
+optb="x$(printf '?(a)%.0s' {1..200})bc"
+s_hit="x$(printf 'a%.0s' {1..64})bcZ"; s_miss="x$(printf 'a%.0s' {1..64})bZ"
+h1=${s_hit#$optb}; m3=${s_miss#$optb}
+echo "${#l1}:${#l2}:${#l3}:${#m1}:${#m2}:${#a1}:${#x1}:${h1}:${#m3}" """)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"4000:4000:4000:4000:4000:0:2000:Z:67\n", b""))
+
     def test_arithmetic_error_discards_current_input_but_nounset_exits(self):
         for shell in self.shells_for(5):
             for script, status, output in [
@@ -8777,11 +8895,16 @@ case '*(a|b[)' in *(a|b[)) echo literal;; esac""", 0,
         script = r"""for p in '*!(a)' '*!(*)b' '*@(a|)' '?*@([ab]|*)'; do
 for v in '' a b x aa; do [[ $v == $p ]] && printf 1 || printf 0; done; echo; done"""
         for shell in self.shells_for(5):
-            # Bash accepts an empty subject despite the required trailing b.
-            negative = b"10000" if shell == BASH else b"00000"
+            # Bash accepts an empty subject despite the required trailing b,
+            # and conversely rejects empty suffixes for nullable @/+ groups after *.
+            expected = (
+                b"10111\n10000\n01001\n00001\n"
+                if shell == BASH
+                else b"10111\n00000\n11111\n01111\n"
+            )
             proc = self.command(shell, script)
             self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
-                             (0, b"10111\n" + negative + b"\n01001\n00001\n", b""))
+                             (0, expected, b""))
 
     def test_generated_extended_patterns_against_bash(self):
         if BASH not in self.shells_for(5):
@@ -8800,11 +8923,19 @@ for v in '' a b x aa; do [[ $v == $p ]] && printf 1 || printf 0; done; echo; don
         ref, proc = (self.command(shell, script) for shell in (BASH, TONARI))
         self.assertEqual((proc.returncode, proc.stderr, ref.returncode, ref.stderr), (0, b"", 0, b""))
         self.assertEqual(len(proc.stdout.splitlines()), len(patterns))
+        # Bash 5.3 rejects empty suffixes for nullable @/+ groups preceded by *.
+        nullable_after_star = {
+            "?*@([ab]|*)": b"0111111111",
+            "b*@(*|?@(ba?|))": b"0010000000",
+            "*+(?[[:digit:]]||@(b)[[:digit:]])": b"1111111111",
+        }
         for p, expected, actual in zip(patterns, ref.stdout.splitlines(), proc.stdout.splitlines(), strict=True):
             # None can accept empty: b and ? require input, and the middle
             # negation in the second pattern explicitly excludes empty.
             if p in ("*!(*)b", "*!(|@(|b)[ab][[:digit:]])*", "*!(b[ab])?"):
                 expected = b"0" + expected[1:]
+            elif p in nullable_after_star:
+                expected = nullable_after_star[p]
             self.assertEqual(actual, expected, p)
 
     def test_extglob_at_parse_time_and_invocation(self):
