@@ -390,6 +390,7 @@ impl Default for Variables {
 #[derive(Clone)]
 struct EnvironmentNames {
     stable: Rc<[Box<str>]>,
+    prefixes: Vec<Box<str>>,
     added: Vec<Box<str>>,
     bytes: usize,
 }
@@ -549,7 +550,7 @@ impl Variables {
         };
         let cost = name.len() + size_of::<Box<str>>();
         if add {
-            let count = index.stable.len() + index.added.len();
+            let count = index.stable.len() + index.prefixes.len() + index.added.len();
             let bindings = self.entries.len();
             if index.added.len() < 8
                 && count < bindings / 4
@@ -561,6 +562,10 @@ impl Variables {
             }
         } else if let Some(at) = index.added.iter().position(|n| n.as_ref() == name) {
             index.added.swap_remove(at);
+            index.bytes -= cost;
+            return;
+        } else if let Some(at) = index.prefixes.iter().position(|n| n.as_ref() == name) {
+            index.prefixes.swap_remove(at);
             index.bytes -= cost;
             return;
         }
@@ -813,17 +818,17 @@ impl Variables {
                     let budget = (16 * 1024).max(self.entries.len().saturating_mul(64));
                     let mut bytes = 0usize;
                     let mut names = Vec::new();
-                    let mut added = Vec::new();
+                    let mut prefixes = Vec::new();
                     for (name, var) in &self.entries {
                         if !self.reaches_child(name, var) {
                             continue;
                         }
                         bytes = bytes.saturating_add(name.len() + size_of::<Box<str>>());
-                        if names.len() + added.len() >= max_names || bytes > budget {
+                        if names.len() + prefixes.len() >= max_names || bytes > budget {
                             return None;
                         }
-                        if var.origin == BindingOrigin::CommandPrefix && added.len() < 8 {
-                            added.push(name.clone());
+                        if var.origin == BindingOrigin::CommandPrefix && prefixes.len() < 16 {
+                            prefixes.push(name.clone());
                         } else {
                             names.push(name.clone());
                         }
@@ -831,11 +836,13 @@ impl Variables {
                     // An oversized child environment is assembled again on each
                     // launch. Preserve the name order its merge already needs.
                     if bytes > CHILD_ENVIRONMENT_CACHE_BYTES {
+                        names.extend(prefixes.drain(..));
                         names.sort_unstable();
                     }
                     Some(EnvironmentNames {
                         stable: names.into(),
-                        added,
+                        prefixes,
+                        added: Vec::new(),
                         bytes,
                     })
                 })
@@ -843,7 +850,7 @@ impl Variables {
         };
         let mut names = selected
             .into_iter()
-            .flat_map(|idx| idx.stable.iter().chain(&idx.added));
+            .flat_map(|idx| idx.stable.iter().chain(&idx.prefixes).chain(&idx.added));
         let mut all = selected.is_none().then(|| self.entries.iter());
         std::iter::from_fn(move || {
             if let Some(all) = &mut all {
