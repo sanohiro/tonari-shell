@@ -5108,15 +5108,23 @@ asdir 2>/dev/null; echo "dir=$?"
 x=$(cmd_after_nonexec); echo "after=$?:$x"
 only_nonexec 2>/dev/null; echo "nonexec=$?"
 x=$(only_nonexec 2>/dev/null); echo "subnonexec=$?"
-bad_interp 2>/dev/null; echo "interp=$?"
-x=$(bad_interp 2>/dev/null); echo "subinterp=$?"
 trap 'echo err:$?' ERR
 no_such_cmd 2>/dev/null; echo "trapped=$?"
 trap - ERR""",
                      0,
                      b"null2=127\nnull12=127\nnull1=127 haserr=yes\nsub=127:\ndir=127\n"
-                     b"after=0:ok-exec\nnonexec=126\nsubnonexec=126\ninterp=126\nsubinterp=126\n"
+                     b"after=0:ok-exec\nnonexec=126\nsubnonexec=126\n"
                      b"err:127\ntrapped=127\n")
+        # Bash 5.3 changed missing-interpreter exit status from 127 to 126.
+        self.compare("""mkdir -p d2
+printf '#!/nonexistent/interp\n' > d2/bad_interp
+chmod +x d2/bad_interp
+PATH="$PWD/d2:/usr/bin:/bin"
+bad_interp 2>/dev/null; echo "interp=$?"
+x=$(bad_interp 2>/dev/null); echo "subinterp=$?" """,
+                     0,
+                     b"interp=126\nsubinterp=126\n",
+                     minimum=(5, 3))
         self.compare("""command_not_found_handle() { echo "hook:$1"; return 42; }
 no_such_cmd 2>/dev/null; echo "hooked=$?" """,
                      0,
