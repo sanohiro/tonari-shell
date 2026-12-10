@@ -5218,8 +5218,11 @@ m1=${miss#$q}; m2=${miss##$q}
 aa="$(printf 'a%.0s' {1..2000})"
 rep='+(*b|a)'; a1=${aa##$rep}
 opt="x$(printf '?(a)%.0s' {1..500})"; xa="x${aa}"; x1=${xa#$opt}
-echo "${#l1}:${#l2}:${#l3}:${#m1}:${#m2}:${#a1}:${#x1}" """)
-        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"4000:4000:4000:4000:4000:0:2000\n", b""))
+optb="x$(printf '?(a)%.0s' {1..200})bc"
+s_hit="x$(printf 'a%.0s' {1..64})bcZ"; s_miss="x$(printf 'a%.0s' {1..64})bZ"
+h1=${s_hit#$optb}; m3=${s_miss#$optb}
+echo "${#l1}:${#l2}:${#l3}:${#m1}:${#m2}:${#a1}:${#x1}:${h1}:${#m3}" """)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"4000:4000:4000:4000:4000:0:2000:Z:67\n", b""))
 
     def test_arithmetic_error_discards_current_input_but_nounset_exits(self):
         for shell in self.shells_for(5):

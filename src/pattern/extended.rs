@@ -239,8 +239,20 @@ fn one_character_in_range(
 #[derive(Default)]
 struct Search {
     pathname: bool,
+    truncated: bool,
     ends: foldhash::HashMap<(usize, usize), Vec<usize>>,
     units: usize,
+}
+
+fn match_text(search: &mut Search, value: &str, pos: usize, text: &str) -> Option<usize> {
+    if value[pos..].starts_with(text) {
+        Some(pos + text.len())
+    } else {
+        if pos + text.len() > value.len() && text.starts_with(&value[pos..]) {
+            search.truncated = true;
+        }
+        None
+    }
 }
 
 fn subsumed_by_earliest_start(atoms: &[Atom]) -> bool {
@@ -296,8 +308,8 @@ fn repeat_ends(
                 [] => frontier.iter().copied().for_each(&mut reach),
                 [Atom::Text(text)] => {
                     for &i in &frontier {
-                        if value[i..].starts_with(&**text) {
-                            reach(i + text.len());
+                        if let Some(end) = match_text(search, value, i, text) {
+                            reach(end);
                         }
                     }
                 }
@@ -305,14 +317,16 @@ fn repeat_ends(
                     for &i in &frontier {
                         if let Some(n) = super::folded_prefix(&value[i..], text, *locale) {
                             reach(i + n);
+                        } else {
+                            search.truncated = true;
                         }
                     }
                 }
                 [Atom::Choice(words)] => {
                     for &i in &frontier {
                         for text in words {
-                            if value[i..].starts_with(&**text) {
-                                reach(i + text.len());
+                            if let Some(end) = match_text(search, value, i, text) {
+                                reach(end);
                             }
                         }
                     }
@@ -320,7 +334,9 @@ fn repeat_ends(
                 [a @ (Atom::Any | Atom::Class(..) | Atom::CharacterClass(_))] => {
                     let cache_ascii = !super::glob_locale::collated_ranges();
                     for &i in &frontier {
-                        if (!period || i != 0)
+                        if i == value.len() {
+                            search.truncated = true;
+                        } else if (!period || i != 0)
                             && let Some(end) = one_character_in_range(
                                 a,
                                 value,
@@ -407,24 +423,29 @@ fn endings_from(
                 continue;
             }
             match atom {
-                Atom::Text(text) if value[pos..].starts_with(text.as_ref()) => {
-                    next.push(pos + text.len())
+                Atom::Text(text) => {
+                    if let Some(end) = match_text(search, value, pos, text) {
+                        next.push(end);
+                    }
                 }
-                Atom::Text(_) => {}
                 Atom::FoldedText(text, locale) => {
                     if let Some(length) = super::folded_prefix(&value[pos..], text, *locale) {
                         next.push(pos + length);
+                    } else {
+                        search.truncated = true;
                     }
                 }
                 Atom::Choice(choices) => {
                     for text in choices {
-                        if value[pos..].starts_with(text.as_ref()) {
-                            next.push(pos + text.len());
+                        if let Some(end) = match_text(search, value, pos, text) {
+                            next.push(end);
                         }
                     }
                 }
                 Atom::Any | Atom::Class(..) | Atom::CharacterClass(_) => {
-                    if let Some(end) = one_character_in_range(
+                    if pos == value.len() {
+                        search.truncated = true;
+                    } else if let Some(end) = one_character_in_range(
                         atom,
                         value,
                         pos,
@@ -435,6 +456,7 @@ fn endings_from(
                     }
                 }
                 Atom::Star => {
+                    search.truncated = true;
                     if search.pathname
                         && atoms.get(i + 1).is_some()
                         && let Some(slash) = value[pos..].find('/')
@@ -480,10 +502,14 @@ fn endings_from(
                                 next.push(end);
                                 previous = end;
                             }
+                            if previous == value.len() {
+                                search.truncated = true;
+                            }
                         }
                         continue;
                     }
                     if *op == b'!' {
+                        search.truncated = true;
                         // The first start reaches every boundary except its
                         // excluded ends. Later starts need only fill those holes.
                         if holes
@@ -554,6 +580,7 @@ fn endings_from(
                                     min_end
                                 };
                                 if from < until {
+                                    search.truncated = true;
                                     next.extend(
                                         value[from..]
                                             .char_indices()
@@ -569,8 +596,8 @@ fn endings_from(
                                 [] => next.extend_from_slice(&points),
                                 [Atom::Text(text)] => {
                                     for &pos in &points {
-                                        if value[pos..].starts_with(text.as_ref()) {
-                                            next.push(pos + text.len());
+                                        if let Some(end) = match_text(search, value, pos, text) {
+                                            next.push(end);
                                         }
                                     }
                                 }
@@ -877,12 +904,14 @@ impl Pattern {
                         while limit < value.len() && !value.is_char_boundary(limit) {
                             limit += 1;
                         }
+                        let mut search = Search::default();
                         if let Some(&end) =
-                            endings::<false>(&self.atoms, &value[..limit], 0, false).first()
+                            endings_from(&mut search, &self.atoms, &value[..limit], &[0], false)
+                                .first()
                         {
                             return Some(end);
                         }
-                        if limit >= upper {
+                        if limit >= upper || !search.truncated {
                             return None;
                         }
                         limit = limit.saturating_mul(2).min(upper);
