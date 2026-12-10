@@ -243,6 +243,19 @@ struct Search {
     units: usize,
 }
 
+fn subsumed_by_earliest_start(atoms: &[Atom]) -> bool {
+    match atoms {
+        [Atom::Star, rest @ ..] => !matches!(rest.first(), Some(Atom::Group(b'!', _))),
+        [Atom::Group(b'@', alternatives), ..] => {
+            !alternatives.is_empty()
+                && alternatives
+                    .iter()
+                    .all(|seq| subsumed_by_earliest_start(seq))
+        }
+        _ => false,
+    }
+}
+
 // Repetition from several starting offsets is one reachability problem. A
 // boundary can be both an original start and the result of a nonempty path.
 fn repeat_ends(
@@ -261,6 +274,7 @@ fn repeat_ends(
     for &i in starts {
         visited[i - first] = if empty { 3 } else { 1 };
     }
+    let mut first_wave = true;
     while !frontier.is_empty() {
         next_frontier.clear();
         let mut reach = |end: usize| {
@@ -271,6 +285,13 @@ fn repeat_ends(
             *entry = 3;
         };
         for branch in options {
+            if !first_wave
+                && !search.pathname
+                && !period
+                && subsumed_by_earliest_start(branch)
+            {
+                continue;
+            }
             match branch.as_slice() {
                 [] => frontier.iter().copied().for_each(&mut reach),
                 [Atom::Text(text)] => {
@@ -336,6 +357,7 @@ fn repeat_ends(
             next_frontier.sort_unstable();
         }
         std::mem::swap(&mut frontier, &mut next_frontier);
+        first_wave = false;
     }
     out.extend(
         visited
@@ -509,11 +531,56 @@ fn endings_from(
                         if *op == b'?' {
                             next.extend_from_slice(&points);
                         }
+                        let mut covered: Option<usize> = None;
                         for seq in alternatives {
-                            if seq.is_empty() {
-                                next.extend_from_slice(&points);
-                            } else {
-                                next.extend(endings_from(search, seq, value, &points, period));
+                            if !search.pathname
+                                && !period
+                                && let Some((Atom::Star, head)) = seq.split_last()
+                            {
+                                let until = covered.unwrap_or(value.len() + 1);
+                                let limit = points.partition_point(|&p| p < until);
+                                if limit == 0 {
+                                    continue;
+                                }
+                                let from = if head.is_empty() {
+                                    points[0]
+                                } else {
+                                    let Some(&min_end) =
+                                        endings_from(search, head, value, &points[..limit], period)
+                                            .first()
+                                    else {
+                                        continue;
+                                    };
+                                    min_end
+                                };
+                                if from < until {
+                                    next.extend(
+                                        value[from..]
+                                            .char_indices()
+                                            .map(|(i, _)| from + i)
+                                            .chain(std::iter::once(value.len()))
+                                            .take_while(|&i| i < until),
+                                    );
+                                    covered = Some(from);
+                                }
+                                continue;
+                            }
+                            match seq.as_slice() {
+                                [] => next.extend_from_slice(&points),
+                                [Atom::Text(text)] => {
+                                    for &pos in &points {
+                                        if value[pos..].starts_with(text.as_ref()) {
+                                            next.push(pos + text.len());
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    next.extend(endings_from(search, seq, value, &points, period));
+                                }
+                            }
+                            if next.len() > 2 * (value.len() + 1) {
+                                next.sort_unstable();
+                                next.dedup();
                             }
                         }
                         break;
@@ -801,20 +868,11 @@ impl Pattern {
         }
         self.independent_prefix.then(|| {
             super::localized(|| {
-                if let Some(max_len) = self.max_len {
-                    let mut limit = max_len.min(value.len());
-                    while limit < value.len() && !value.is_char_boundary(limit) {
-                        limit += 1;
-                    }
-                    let points = endings::<false>(&self.atoms, &value[..limit], 0, false);
-                    return if longest {
-                        points.last().copied()
-                    } else {
-                        points.first().copied()
-                    };
-                }
+                let upper = self
+                    .max_len
+                    .map_or(value.len(), |max_len| max_len.min(value.len()));
                 if !longest {
-                    let mut limit = 64.min(value.len());
+                    let mut limit = if upper <= 64 { upper } else { 8 };
                     loop {
                         while limit < value.len() && !value.is_char_boundary(limit) {
                             limit += 1;
@@ -824,13 +882,17 @@ impl Pattern {
                         {
                             return Some(end);
                         }
-                        if limit == value.len() {
+                        if limit >= upper {
                             return None;
                         }
-                        limit = limit.saturating_mul(2).min(value.len());
+                        limit = limit.saturating_mul(2).min(upper);
                     }
                 }
-                endings::<false>(&self.atoms, value, 0, false).pop()
+                let mut limit = upper;
+                while limit < value.len() && !value.is_char_boundary(limit) {
+                    limit += 1;
+                }
+                endings::<false>(&self.atoms, &value[..limit], 0, false).pop()
             })
         })
     }
