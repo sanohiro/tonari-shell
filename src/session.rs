@@ -836,7 +836,6 @@ impl Variables {
                     // An oversized child environment is assembled again on each
                     // launch. Preserve the name order its merge already needs.
                     if bytes > CHILD_ENVIRONMENT_CACHE_BYTES {
-                        names.extend(prefixes.drain(..));
                         names.sort_unstable();
                     }
                     Some(EnvironmentNames {
