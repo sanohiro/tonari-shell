@@ -894,6 +894,13 @@ fn silent_redirect(
     session: &mut Session,
     status: u8,
 ) -> io::Result<Flow> {
+    if (0..=2).contains(&dest)
+        && path == "/dev/null"
+        && null_device_available()
+        && reserve_null_descriptors(dest)
+    {
+        return Ok(Flow::Continue(code));
+    }
     // A silent builtin needs the open's effects (including a blocking FIFO),
     // but never reads or writes the destination. Open before reserving any
     // backup, so /dev/fd paths see the caller's descriptor table.
@@ -1060,6 +1067,29 @@ fn run_redirected_builtin(
         && let [Action::Open(1, path, flags)] = actions
         && let Some(output) = PlainOutput::for_redirect(builtin, cmd)
     {
+        if *path == "/dev/null"
+            && writable_null_flags(*flags)
+            && null_device_available()
+            && reserve_null_descriptors(1)
+        {
+            let status = match output {
+                PlainOutput::Echo(_) => 0,
+                PlainOutput::Printf(words) => {
+                    let fmt = if words.first().is_some_and(|s| s == "--") {
+                        words[1].as_str()
+                    } else {
+                        words[0].as_str()
+                    };
+                    if !fmt.contains("\\u") && !fmt.contains("\\U") {
+                        0
+                    } else {
+                        output.render(session).1
+                    }
+                }
+                other => other.render(session).1,
+            };
+            return Ok(Flow::Continue(status));
+        }
         // Reserve the same descriptor as the ordinary redirect, including
         // failure at RLIMIT_NOFILE. A byte-only builtin can write to the file
         // directly, avoiding two changes to the process-wide stdout.
@@ -1105,6 +1135,22 @@ fn run_redirected_builtin(
         && let (Builtin::Status(code), [Action::Open(dest, path, flags)]) = (builtin, actions)
     {
         return silent_redirect(code, *dest, path, *flags, cmd, session, last_status);
+    }
+    if !final_command
+        && cmd.assignments.is_empty()
+        && session.trace_fd.is_none()
+        && !session.traps.has_explicit_traps()
+        && matches!(
+            (builtin, cmd.words.first().map(String::as_str)),
+            (Builtin::Unset, _) | (Builtin::Jobs, Some("kill"))
+        )
+        && let [Action::Open(2, "/dev/null", flags)] = actions
+        && writable_null_flags(*flags)
+        && null_device_available()
+        && reserve_null_descriptors(2)
+    {
+        let _silence = crate::SilenceStderr::enter();
+        return Ok(eval_builtin(builtin, cmd, session, last_status, false));
     }
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();

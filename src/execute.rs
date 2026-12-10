@@ -1340,17 +1340,49 @@ fn run_external(
                     {
                         session.command_watch.as_mut().unwrap().missed = true;
                     }
-                    if cmd.redirects.is_empty()
-                        && launch.group.is_none()
-                        && parent_reports_exec_error(session)
-                    {
-                        let code = external::report_exec_error(
-                            session,
-                            std::path::Path::new(&cmd.words[0]),
-                            searched,
-                            libc::ENOENT,
+                    if launch.group.is_none() && !session.traps.observes_commands() {
+                        if cmd.redirects.is_empty() && parent_reports_exec_error(session) {
+                            let code = external::report_exec_error(
+                                session,
+                                std::path::Path::new(&cmd.words[0]),
+                                searched,
+                                libc::ENOENT,
+                            );
+                            return Ok(Flow::Continue(code));
+                        }
+                        let writes_null = |r: &Redirect| {
+                            matches!(
+                                r.target,
+                                Target::Write | Target::Clobber | Target::Append
+                            )
+                        };
+                        let null_discard = matches!(
+                            cmd.redirects.as_slice(),
+                            [r] if r.fd == 2 && writes_null(r)
+                        ) || matches!(
+                            cmd.redirects.as_slice(),
+                            [a, b]
+                                if a.fd == 1
+                                    && writes_null(a)
+                                    && b.fd == 2
+                                    && b.target == Target::Duplicate
+                                    && b.word == "1"
                         );
-                        return Ok(Flow::Continue(code));
+                        if null_discard && has_null_redirect(&cmd.redirects) {
+                            return Ok(Flow::Continue(127));
+                        }
+                        if matches!(cmd.redirects.as_slice(), [r] if r.fd == 1 && writes_null(r))
+                            && has_null_redirect(&cmd.redirects)
+                            && parent_reports_exec_error(session)
+                        {
+                            let code = external::report_exec_error(
+                                session,
+                                std::path::Path::new(&cmd.words[0]),
+                                searched,
+                                libc::ENOENT,
+                            );
+                            return Ok(Flow::Continue(code));
+                        }
                     }
                     // A child owns diagnostics that may receive SIGPIPE or be observed.
                 }
@@ -1533,6 +1565,42 @@ pub(crate) fn run_array_assignment(
         if let Some(flow) = crate::traps::debug(session, last_status) {
             return Ok(flow);
         }
+        if !session.xtrace
+            && let Some(base) = init.1.text()[..name_len].strip_suffix('+')
+            && let Some(word) = init.0.single_plain_word()
+            && let Some(value) = word.as_literal().or_else(|| {
+                let Word::Expanded(parts) = word else {
+                    return None;
+                };
+                match parts.as_slice() {
+                    [crate::word::Part::Parameter { name, quoted: true }]
+                        if crate::word::is_identifier(name) =>
+                    {
+                        session.referenced_scalar(name)
+                    }
+                    _ => None,
+                }
+            })
+        {
+            let pushed = {
+                let mut bytes = [0u8; 128];
+                if value.len() <= bytes.len() {
+                    let len = value.len();
+                    bytes[..len].copy_from_slice(value.as_bytes());
+                    session.push_existing_indexed(
+                        base,
+                        std::str::from_utf8(&bytes[..len]).unwrap(),
+                    )
+                } else {
+                    let owned = value.to_owned();
+                    session.push_existing_indexed(base, &owned)
+                }
+            };
+            if pushed {
+                session.last_argument = Some(String::new());
+                return Ok(Flow::Continue(0));
+            }
+        }
         let (items, source) = init.into_owned();
         if session.xtrace {
             trace_line(session, last_status, |out| out.push_str(source.text()));
@@ -1592,7 +1660,340 @@ fn scalar_command(
     )
 }
 
+fn expand_simple_key<'a>(
+    session: &Session,
+    raw: &'a str,
+    buf: &'a mut [u8; 128],
+    allow_quotes: bool,
+) -> Option<&'a str> {
+    if raw.is_empty() || raw.contains(['\\', '`', '[', ']']) {
+        return None;
+    }
+    if allow_quotes && let Some(quoted) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return (!quoted.contains('\'') && !quoted.is_empty()).then_some(quoted);
+    }
+    let body = if allow_quotes
+        && let Some(quoted) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+    {
+        if quoted.contains('"') {
+            return None;
+        }
+        quoted
+    } else if raw.contains(['"', '\'']) || raw.starts_with('~') {
+        return None;
+    } else {
+        raw
+    };
+    let Some((prefix, rest)) = body.split_once('$') else {
+        return (!body.is_empty()).then_some(body);
+    };
+    if rest.contains('$') {
+        return None;
+    }
+    let (var_name, suffix) = if let Some(inner) = rest.strip_prefix('{') {
+        inner.split_once('}')?
+    } else {
+        let end = rest
+            .bytes()
+            .position(|b| !crate::word::is_name_char(b))
+            .unwrap_or(rest.len());
+        (&rest[..end], &rest[end..])
+    };
+    if !crate::word::is_identifier(var_name) {
+        return None;
+    }
+    let val = session.referenced_scalar(var_name)?;
+    let total = prefix.len() + val.len() + suffix.len();
+    if total == 0 || total > buf.len() {
+        return None;
+    }
+    buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+    buf[prefix.len()..prefix.len() + val.len()].copy_from_slice(val.as_bytes());
+    buf[prefix.len() + val.len()..total].copy_from_slice(suffix.as_bytes());
+    std::str::from_utf8(&buf[..total]).ok()
+}
+
+enum SimpleTrim<'a> {
+    Exact(&'a str),
+    Wildcard(&'a str),
+}
+
+fn simple_trim_needle<'a>(
+    pattern: &'a Word,
+    prefix: bool,
+    buf: &'a mut [u8; 64],
+) -> Option<SimpleTrim<'a>> {
+    if let Word::Literal(s) = pattern {
+        return Some(SimpleTrim::Exact(s));
+    }
+    let Word::Expanded(parts) = pattern else {
+        return None;
+    };
+    use crate::word::Part;
+    if parts.is_empty() {
+        return None;
+    }
+    let mut len = 0usize;
+    let mut star_seen = false;
+    for (idx, part) in parts.iter().enumerate() {
+        let chunk = match part {
+            Part::Text(s) => {
+                if s.is_empty() {
+                    continue;
+                }
+                if !prefix && star_seen {
+                    return None;
+                }
+                s.as_str()
+            }
+            Part::Pattern(s) | Part::Unquoted(s) => {
+                if s.contains(['?', '[', '\\', '(']) {
+                    return None;
+                }
+                if s.contains('*') {
+                    let rest = if prefix && len == 0 && !star_seen {
+                        s.strip_prefix('*')?
+                    } else if !prefix && idx + 1 == parts.len() && !star_seen {
+                        s.strip_suffix('*')?
+                    } else {
+                        return None;
+                    };
+                    if rest.contains('*') {
+                        return None;
+                    }
+                    star_seen = true;
+                    rest
+                } else {
+                    if !prefix && star_seen {
+                        return None;
+                    }
+                    s.as_str()
+                }
+            }
+            _ => return None,
+        };
+        if len + chunk.len() > buf.len() {
+            return None;
+        }
+        buf[len..len + chunk.len()].copy_from_slice(chunk.as_bytes());
+        len += chunk.len();
+    }
+    let needle = std::str::from_utf8(&buf[..len]).ok()?;
+    Some(if star_seen {
+        SimpleTrim::Wildcard(needle)
+    } else {
+        SimpleTrim::Exact(needle)
+    })
+}
+
+fn plain_word_text(word: &Word) -> Option<&str> {
+    match word {
+        Word::Literal(s) => Some(s),
+        Word::Expanded(parts) => match parts.as_slice() {
+            [] => Some(""),
+            [crate::word::Part::Text(s) | crate::word::Part::Unquoted(s)] => Some(s),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn plain_nonneg_usize(session: &Session, word: &Word) -> Option<usize> {
+    let raw = plain_word_text(word)
+        .or_else(|| word.stored_single_field_parameter(session))?
+        .trim_matches([' ', '\t', '\n', '\r']);
+    let n = crate::Session::plain_decimal(raw).or_else(|| {
+        crate::word::is_identifier(raw)
+            .then(|| session.referenced_scalar(raw))
+            .flatten()
+            .and_then(crate::Session::plain_decimal)
+    })?;
+    usize::try_from(n).ok()
+}
+
+fn resolve_simple_rhs<'s>(
+    session: &'s Session,
+    word: &'s Word,
+    key_buf: &mut [u8; 128],
+) -> Option<&'s str> {
+    if let Some(v) = word.as_literal() {
+        return Some(v);
+    }
+    if let Some(v) = word.stored_parameter(session) {
+        return Some(v);
+    }
+    let Word::Expanded(parts) = word else {
+        return None;
+    };
+    use crate::word::Part;
+    let parts = match parts.as_slice() {
+        [Part::Text(empty), rest @ ..] if empty.is_empty() => rest,
+        other => other,
+    };
+    match parts {
+        [Part::Parameter { name, .. } | Part::BraceParameter(name)] => {
+            let (base, sub) = crate::session::array::subscript(name)?;
+            if sub.is_empty() || matches!(sub, "@" | "*") || !crate::word::is_identifier(base) {
+                return None;
+            }
+            if let Some(k) = expand_simple_key(session, sub, key_buf, false)
+                && let Some(found) = session.stored_assoc_element(base, k)
+            {
+                return match found {
+                    Some(v) => Some(v),
+                    None if !session.nounset => Some(""),
+                    None => None,
+                };
+            }
+            let index = crate::Session::plain_decimal(sub).or_else(|| {
+                let var = sub
+                    .strip_prefix("${")
+                    .and_then(|s| s.strip_suffix('}'))
+                    .or_else(|| sub.strip_prefix('$'))
+                    .unwrap_or(sub);
+                crate::word::is_identifier(var)
+                    .then(|| session.referenced_scalar(var))
+                    .flatten()
+                    .and_then(crate::Session::plain_decimal)
+            })?;
+            match session.stored_indexed_element(base, index)? {
+                Some(v) => Some(v),
+                None if !session.nounset => Some(""),
+                None => None,
+            }
+        }
+        [Part::Trim(trim)] if crate::word::is_identifier(&trim.name) => {
+            let mut pat_buf = [0u8; 64];
+            let needle = simple_trim_needle(&trim.pattern, trim.prefix, &mut pat_buf)?;
+            let src = session.referenced_scalar(&trim.name)?;
+            match needle {
+                SimpleTrim::Exact(lit) => Some(if trim.prefix {
+                    src.strip_prefix(lit).unwrap_or(src)
+                } else {
+                    src.strip_suffix(lit).unwrap_or(src)
+                }),
+                SimpleTrim::Wildcard("") => Some(if trim.longest { "" } else { src }),
+                SimpleTrim::Wildcard(needle) if trim.prefix => {
+                    let pos = if trim.longest {
+                        src.rfind(needle)
+                    } else {
+                        src.find(needle)
+                    };
+                    Some(pos.map_or(src, |i| &src[i + needle.len()..]))
+                }
+                SimpleTrim::Wildcard(needle) => {
+                    let pos = if trim.longest {
+                        src.find(needle)
+                    } else {
+                        src.rfind(needle)
+                    };
+                    Some(pos.map_or(src, |i| &src[..i]))
+                }
+            }
+        }
+        [Part::Alternative(alt)]
+            if crate::word::is_identifier(&alt.name)
+                && matches!(
+                    alt.op,
+                    crate::word::Alternative::Default | crate::word::Alternative::Alternate
+                ) =>
+        {
+            let present = session.stored_or_unset_scalar(&alt.name)?;
+            let is_set = match present {
+                Some(v) => !alt.check_empty || !v.is_empty(),
+                None => false,
+            };
+            match alt.op {
+                crate::word::Alternative::Default if is_set => present,
+                crate::word::Alternative::Alternate if !is_set => Some(""),
+                _ => plain_word_text(&alt.word).or_else(|| alt.word.stored_parameter(session)),
+            }
+        }
+        [Part::Modify(modify)] if crate::word::is_identifier(&modify.name) => {
+            if let crate::word::Modification::Slice { offset, length } = &modify.operation {
+                let src = session.referenced_scalar(&modify.name)?;
+                let off = plain_nonneg_usize(session, offset)?;
+                let len = match length {
+                    Some(len_w) => Some(plain_nonneg_usize(session, len_w)?),
+                    None => None,
+                };
+                if off > src.len() {
+                    return src.is_ascii().then_some("");
+                }
+                if !src.as_bytes()[..off].is_ascii() {
+                    return None;
+                }
+                let Some(len) = len else {
+                    return Some(&src[off..]);
+                };
+                let end = off.saturating_add(len);
+                if end <= src.len() {
+                    return src.as_bytes()[off..end]
+                        .is_ascii()
+                        .then(|| &src[off..end]);
+                }
+                return src.as_bytes()[off..].is_ascii().then(|| &src[off..]);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
+    if !key.ends_with('+')
+        && let Some((base, sub)) = crate::session::array::subscript(key)
+        && !sub.is_empty()
+    {
+        let mut lhs_buf = [0u8; 128];
+        let mut rhs_key_buf = [0u8; 128];
+        if let Some(assoc_key) = expand_simple_key(session, sub, &mut lhs_buf, true)
+            && session.stored_assoc_element(base, assoc_key).is_some()
+            && let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf)
+        {
+            let mut val_buf = [0u8; 128];
+            if value.len() <= val_buf.len() {
+                let len = value.len();
+                val_buf[..len].copy_from_slice(value.as_bytes());
+                return session.assign_existing_assoc(
+                    base,
+                    assoc_key,
+                    std::str::from_utf8(&val_buf[..len]).unwrap(),
+                );
+            }
+            let owned = value.to_owned();
+            return session.assign_existing_assoc(base, assoc_key, &owned);
+        }
+        let index = crate::Session::plain_decimal(sub).or_else(|| {
+            let name = sub
+                .strip_prefix("${")
+                .and_then(|s| s.strip_suffix('}'))
+                .or_else(|| sub.strip_prefix('$'))
+                .unwrap_or(sub);
+            crate::word::is_identifier(name)
+                .then(|| session.referenced_scalar(name))
+                .flatten()
+                .and_then(crate::Session::plain_decimal)
+        });
+        if let Some(index) = index
+            && index >= 0
+            && let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf)
+        {
+            let mut bytes = [0; 128];
+            if value.len() <= bytes.len() {
+                let len = value.len();
+                bytes[..len].copy_from_slice(value.as_bytes());
+                return session.assign_existing_indexed(
+                    base,
+                    index,
+                    std::str::from_utf8(&bytes[..len]).unwrap(),
+                );
+            }
+            let owned = value.to_owned();
+            return session.assign_existing_indexed(base, index, &owned);
+        }
+        return false;
+    }
     if let Some(value) = word.as_literal() {
         return session.assign_existing_literal(key, value);
     }
@@ -1607,6 +2008,12 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
                 if let Some(Ok(n)) = expression.compiled(session, false) {
                     return session.assign_existing_literal(key, itoa::Buffer::new().format(n));
                 }
+            }
+            [Part::Parameter { name, .. } | Part::BraceParameter(name)]
+                if let Some((base, is_at, false)) = crate::word::array_elements_name(name)
+                    && session.assign_existing_joined_array(key, base, is_at) =>
+            {
+                return true;
             }
             [Part::Parameter { name, .. } | Part::BraceParameter(name)]
                 if name.starts_with('#') =>
@@ -1626,10 +2033,43 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
             {
                 return true;
             }
+            [Part::Modify(modify)]
+                if !key.ends_with('+') && crate::word::is_identifier(&modify.name) =>
+            {
+                match &modify.operation {
+                    crate::word::Modification::Case {
+                        direction,
+                        all,
+                        pattern,
+                    } if plain_word_text(pattern) == Some("") => {
+                        if session.assign_existing_case(key, &modify.name, *direction, *all) {
+                            return true;
+                        }
+                    }
+                    crate::word::Modification::Replace {
+                        pattern,
+                        replacement,
+                        mode,
+                    } if !session.shopt.nocasematch => {
+                        let mut pat_buf = [0u8; 64];
+                        if let Some(SimpleTrim::Exact(needle)) =
+                            simple_trim_needle(pattern, true, &mut pat_buf)
+                            && !needle.is_empty()
+                            && let Some(rep) = plain_word_text(replacement)
+                            && !rep.contains(['&', '\\'])
+                            && session.assign_existing_replace(key, &modify.name, needle, rep, *mode)
+                        {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
-    let Some(value) = word.stored_parameter(session) else {
+    let mut rhs_key_buf = [0u8; 128];
+    let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf) else {
         return false;
     };
     // Aliasing assignments can still stage a short RHS across mutable lookup.
@@ -1652,6 +2092,24 @@ pub(crate) fn run_simple_words(
     session.with_substitution_path(true, |session| {
         if let Some(flow) = crate::traps::debug(session, last_status) {
             return Ok(flow);
+        }
+        if !session.xtrace
+            && !session.keyword
+            && !session.traps.observes_commands()
+            && let [first, arg] = words
+            && first.as_literal() == Some(":")
+            && !session.disabled_builtins.contains(":")
+            && (!session.functions.contains_key(":") || session.posix)
+            && let Word::Expanded(parts) = arg
+            && let [crate::word::Part::Arithmetic { expression, quoted }] = parts.as_slice()
+            && (*quoted || session.ifs().as_ref() == crate::word::DEFAULT_IFS)
+            && let Some(Ok(n)) = expression.compiled(session, true)
+        {
+            crate::session::copy_text(
+                session.last_argument.get_or_insert_with(String::new),
+                itoa::Buffer::new().format(n),
+            );
+            return Ok(Flow::Continue(0));
         }
         if session.keyword || (session.jobs.controlling() && session.current_command.is_none()) {
             let cmd = SimpleCommand {

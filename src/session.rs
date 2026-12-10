@@ -390,6 +390,7 @@ impl Default for Variables {
 #[derive(Clone)]
 struct EnvironmentNames {
     stable: Rc<[Box<str>]>,
+    prefixes: Vec<Box<str>>,
     added: Vec<Box<str>>,
     bytes: usize,
 }
@@ -563,7 +564,7 @@ impl Variables {
         };
         let cost = name.len() + size_of::<Box<str>>();
         if add {
-            let count = index.stable.len() + index.added.len();
+            let count = index.stable.len() + index.prefixes.len() + index.added.len();
             let bindings = self.entries.len();
             if index.added.len() < 8
                 && count < bindings / 4
@@ -575,6 +576,10 @@ impl Variables {
             }
         } else if let Some(at) = index.added.iter().position(|n| n.as_ref() == name) {
             index.added.swap_remove(at);
+            index.bytes -= cost;
+            return;
+        } else if let Some(at) = index.prefixes.iter().position(|n| n.as_ref() == name) {
+            index.prefixes.swap_remove(at);
             index.bytes -= cost;
             return;
         }
@@ -604,6 +609,35 @@ impl Variables {
             self.environment_names.take();
         }
         self.entries.insert(name, var)
+    }
+
+    fn replace_or_insert(&mut self, name: &str, var: Variable) -> Option<Variable> {
+        if !self.entries.contains_key(name) {
+            return self.insert(name.into(), var);
+        }
+        self.prefix_names.get_mut().take();
+        self.long_miss.get_mut().take();
+        if is_collate_variable(name) {
+            self.collate_generation = next_collate_generation();
+        }
+        let was = self
+            .entries
+            .get(name)
+            .is_some_and(|old| self.reaches_child(name, old));
+        let now = self.reaches_child(name, &var);
+        if was || now {
+            self.env_generation = self.env_generation.wrapping_add(1);
+        }
+        if matches!(self.environment_names.get(), Some(Some(_))) {
+            if was != now {
+                self.update_environment_name(name, now);
+            }
+        } else {
+            self.environment_names.take();
+        }
+        self.entries
+            .get_mut(name)
+            .map(|slot| std::mem::replace(slot, var))
     }
 
     fn remove(&mut self, name: &str) -> Option<Variable> {
@@ -798,15 +832,20 @@ impl Variables {
                     let budget = (16 * 1024).max(self.entries.len().saturating_mul(64));
                     let mut bytes = 0usize;
                     let mut names = Vec::new();
+                    let mut prefixes = Vec::new();
                     for (name, var) in &self.entries {
                         if !self.reaches_child(name, var) {
                             continue;
                         }
                         bytes = bytes.saturating_add(name.len() + size_of::<Box<str>>());
-                        if names.len() >= max_names || bytes > budget {
+                        if names.len() + prefixes.len() >= max_names || bytes > budget {
                             return None;
                         }
-                        names.push(name.clone());
+                        if var.origin == BindingOrigin::CommandPrefix && prefixes.len() < 16 {
+                            prefixes.push(name.clone());
+                        } else {
+                            names.push(name.clone());
+                        }
                     }
                     // An oversized child environment is assembled again on each
                     // launch. Preserve the name order its merge already needs.
@@ -815,6 +854,7 @@ impl Variables {
                     }
                     Some(EnvironmentNames {
                         stable: names.into(),
+                        prefixes,
                         added: Vec::new(),
                         bytes,
                     })
@@ -823,7 +863,7 @@ impl Variables {
         };
         let mut names = selected
             .into_iter()
-            .flat_map(|idx| idx.stable.iter().chain(&idx.added));
+            .flat_map(|idx| idx.stable.iter().chain(&idx.prefixes).chain(&idx.added));
         let mut all = selected.is_none().then(|| self.entries.iter());
         std::iter::from_fn(move || {
             if let Some(all) = &mut all {
@@ -2386,6 +2426,205 @@ impl Session {
         self.assign_existing_text(key, Cow::Borrowed(value))
     }
 
+    pub(crate) fn assign_new_plain_literal(&mut self, name: &str, value: &str) -> bool {
+        if name.ends_with('+')
+            || self.allexport
+            || !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            || !Self::ordinary_assignment(name)
+            || Self::builtin_readonly(name)
+            || self.variables.contains_key(name)
+            || std::env::var_os(name).is_some()
+        {
+            return false;
+        }
+        self.variables
+            .insert(name.into(), Variable::scalar(Some(value.to_owned()), false));
+        true
+    }
+
+    pub(crate) fn assign_existing_case(
+        &mut self,
+        dst: &str,
+        src: &str,
+        direction: crate::pattern::CaseDirection,
+        all: bool,
+    ) -> bool {
+        use crate::pattern::CaseDirection;
+        if self.allexport
+            || is_collate_variable(dst)
+            || !Self::ordinary_assignment(dst)
+            || Self::builtin_readonly(dst)
+            || !Self::plain_prefix_operand(src)
+        {
+            return false;
+        }
+        let locale = self.character_locale();
+        let convert_slice = |buf: &mut String| {
+            let end = if all {
+                buf.len()
+            } else {
+                buf.chars().next().map_or(0, char::len_utf8)
+            };
+            let s = &mut buf[..end];
+            match direction {
+                CaseDirection::Upper => s.make_ascii_uppercase(),
+                CaseDirection::Lower => s.make_ascii_lowercase(),
+                CaseDirection::Toggle => {
+                    // Only ASCII letters change, preserving every UTF-8 boundary.
+                    for b in unsafe { s.as_bytes_mut() } {
+                        if b.is_ascii_uppercase() {
+                            *b = b.to_ascii_lowercase();
+                        } else if b.is_ascii_lowercase() {
+                            *b = b.to_ascii_uppercase();
+                        }
+                    }
+                }
+            }
+        };
+        if dst == src {
+            let Some(var) = self.variables.value_mut(dst, false) else {
+                return false;
+            };
+            if var.readonly
+                || var.nameref
+                || var.integer
+                || var.dynamic
+                || var.revive_dynamic
+                || var.exported
+                || var.elements.is_some()
+                || var.letter_case.is_some()
+            {
+                return false;
+            }
+            let Some(buf) = var.value.as_mut() else {
+                return false;
+            };
+            if locale != CharacterLocale::Ascii
+                && (locale == CharacterLocale::Turkic || !buf.is_ascii())
+            {
+                return false;
+            }
+            convert_slice(buf);
+            var.declared = true;
+            return true;
+        }
+        let [Some(destination), Some(source)] = self.variables.entries.get_disjoint_mut([dst, src])
+        else {
+            return false;
+        };
+        if destination.readonly
+            || destination.nameref
+            || destination.integer
+            || destination.dynamic
+            || destination.revive_dynamic
+            || destination.exported
+            || destination.elements.is_some()
+            || destination.letter_case.is_some()
+            || source.dynamic
+            || source.nameref
+            || source.elements.is_some()
+        {
+            return false;
+        }
+        let Some(text) = source.value.as_deref() else {
+            return false;
+        };
+        if locale != CharacterLocale::Ascii
+            && (locale == CharacterLocale::Turkic || !text.is_ascii())
+        {
+            return false;
+        }
+        let buf = destination.value.get_or_insert_with(String::new);
+        copy_text(buf, text);
+        convert_slice(buf);
+        destination.char_count.set(0);
+        destination.declared = true;
+        true
+    }
+
+    pub(crate) fn assign_existing_replace(
+        &mut self,
+        dst: &str,
+        src: &str,
+        needle: &str,
+        replacement: &str,
+        mode: crate::word::ReplaceMode,
+    ) -> bool {
+        use crate::word::ReplaceMode;
+        if dst == src
+            || needle.is_empty()
+            || self.allexport
+            || is_collate_variable(dst)
+            || !Self::ordinary_assignment(dst)
+            || Self::builtin_readonly(dst)
+            || !Self::plain_prefix_operand(src)
+        {
+            return false;
+        }
+        let [Some(destination), Some(source)] = self.variables.entries.get_disjoint_mut([dst, src])
+        else {
+            return false;
+        };
+        if destination.readonly
+            || destination.nameref
+            || destination.integer
+            || destination.dynamic
+            || destination.revive_dynamic
+            || destination.exported
+            || destination.elements.is_some()
+            || destination.letter_case.is_some()
+            || source.dynamic
+            || source.nameref
+            || source.elements.is_some()
+        {
+            return false;
+        }
+        let Some(text) = source.value.as_deref() else {
+            return false;
+        };
+        let buf = destination.value.get_or_insert_with(String::new);
+        buf.clear();
+        match mode {
+            ReplaceMode::Prefix => {
+                if let Some(rest) = text.strip_prefix(needle) {
+                    buf.push_str(replacement);
+                    buf.push_str(rest);
+                } else {
+                    buf.push_str(text);
+                }
+            }
+            ReplaceMode::Suffix => {
+                if let Some(rest) = text.strip_suffix(needle) {
+                    buf.push_str(rest);
+                    buf.push_str(replacement);
+                } else {
+                    buf.push_str(text);
+                }
+            }
+            ReplaceMode::First => {
+                if let Some(pos) = text.find(needle) {
+                    buf.push_str(&text[..pos]);
+                    buf.push_str(replacement);
+                    buf.push_str(&text[pos + needle.len()..]);
+                } else {
+                    buf.push_str(text);
+                }
+            }
+            ReplaceMode::All => {
+                let mut rest = text;
+                while let Some(pos) = rest.find(needle) {
+                    buf.push_str(&rest[..pos]);
+                    buf.push_str(replacement);
+                    rest = &rest[pos + needle.len()..];
+                }
+                buf.push_str(rest);
+            }
+        }
+        destination.char_count.set(0);
+        destination.declared = true;
+        true
+    }
+
     pub(crate) fn assign_existing_text(&mut self, key: &str, value: Cow<'_, str>) -> bool {
         let (name, append) = key
             .strip_suffix('+')
@@ -2545,6 +2784,25 @@ impl Session {
         } else {
             self.stored_scalar(name)
         }
+    }
+
+    pub(crate) fn stored_or_unset_scalar(&self, name: &str) -> Option<Option<&str>> {
+        if !Self::plain_prefix_operand(name) {
+            return None;
+        }
+        if let Some(v) = self.referenced_scalar(name) {
+            return Some(Some(v));
+        }
+        if let Some(var) = self.variables.get(name) {
+            return (!var.dynamic && !var.nameref && var.elements.is_none())
+                .then_some(var.value.as_deref());
+        }
+        if name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && std::env::var_os(name).is_none()
+        {
+            return Some(None);
+        }
+        None
     }
 
     pub(crate) fn stored_char_count(&self, name: &str, follow_refs: bool) -> Option<usize> {
@@ -2796,17 +3054,17 @@ impl Session {
             if Self::time_locale_variable(name) && saved.time_locale.is_none() {
                 saved.time_locale = Some(Rc::from(self.time_locale().as_ref()));
             }
-            let original = self.variables.insert(
-                name.as_str().into(),
-                Variable {
-                    origin: BindingOrigin::CommandPrefix,
-                    declared: true,
-                    value: Some(value.clone()),
-                    exported: true,
-                    ..Variable::default()
-                },
-            );
-            saved.variables.entry(name.clone()).or_insert(original);
+            let replacement = Variable {
+                origin: BindingOrigin::CommandPrefix,
+                declared: true,
+                value: Some(value.clone()),
+                exported: true,
+                ..Variable::default()
+            };
+            let original = self.variables.replace_or_insert(name.as_str(), replacement);
+            if !saved.variables.contains_key(name.as_str()) {
+                saved.variables.insert(name.clone(), original);
+            }
             if Self::time_locale_variable(name) {
                 self.refresh_time_locale(name == "LANG");
             }
@@ -3037,7 +3295,7 @@ impl Session {
 
     fn restore_binding(&mut self, name: String, original: Option<Variable>) {
         if let Some(var) = original {
-            self.variables.insert(name.into(), var);
+            self.variables.replace_or_insert(name.as_str(), var);
         } else {
             self.variables.remove(name.as_str());
         }

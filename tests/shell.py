@@ -5090,6 +5090,575 @@ chmod -x later; hash -r; { later; echo denied=$?; } 2>err
 [ -e made ] && echo created; rm -f later made""",
                      0, b"missing=127\nfound\ndenied=126\nredirected=127\ncreated\n")
 
+    def test_missing_command_null_redirects_and_path_search_edge_cases(self):
+        self.compare("""mkdir -p d1 d2 d3 d4/asdir
+printf '#!/bin/sh\\necho ok-exec\\n' > d3/cmd_after_nonexec
+chmod +x d3/cmd_after_nonexec
+printf 'not exec\\n' > d1/cmd_after_nonexec
+printf 'only nonexec\\n' > d1/only_nonexec
+printf '#!/nonexistent/interp\\n' > d2/bad_interp
+chmod +x d2/bad_interp
+PATH="$PWD/no1:$PWD/no2:$PWD/d4:$PWD/d1:$PWD/d2:$PWD/d3:/usr/bin:/bin"
+no_such_cmd 2>/dev/null; echo "null2=$?"
+no_such_cmd >/dev/null 2>&1; echo "null12=$?"
+err=$(no_such_cmd >/dev/null 2>&1 >/dev/null; echo $?)
+no_such_cmd >/dev/null 2>errfile; echo "null1=$? haserr=$(test -s errfile && echo yes || echo no)"
+x=$(no_such_cmd 2>/dev/null); echo "sub=$?:$x"
+asdir 2>/dev/null; echo "dir=$?"
+x=$(cmd_after_nonexec); echo "after=$?:$x"
+only_nonexec 2>/dev/null; echo "nonexec=$?"
+x=$(only_nonexec 2>/dev/null); echo "subnonexec=$?"
+trap 'echo err:$?' ERR
+no_such_cmd 2>/dev/null; echo "trapped=$?"
+trap - ERR""",
+                     0,
+                     b"null2=127\nnull12=127\nnull1=127 haserr=yes\nsub=127:\ndir=127\n"
+                     b"after=0:ok-exec\nnonexec=126\nsubnonexec=126\n"
+                     b"err:127\ntrapped=127\n")
+        # Bash 5.3 changed missing-interpreter exit status from 127 to 126.
+        self.compare("""mkdir -p d2
+printf '#!/nonexistent/interp\n' > d2/bad_interp
+chmod +x d2/bad_interp
+PATH="$PWD/d2:/usr/bin:/bin"
+bad_interp 2>/dev/null; echo "interp=$?"
+x=$(bad_interp 2>/dev/null); echo "subinterp=$?" """,
+                     0,
+                     b"interp=126\nsubinterp=126\n",
+                     minimum=(5, 3))
+        self.compare("""command_not_found_handle() { echo "hook:$1"; return 42; }
+no_such_cmd 2>/dev/null; echo "hooked=$?" """,
+                     0,
+                     b"hook:no_such_cmd\nhooked=42\n",
+                     minimum=4)
+
+    def test_complete_overwrite_and_target_order_matches_bash(self):
+        self.compare("""complete -D -W "def1"
+complete -I -W "init1"
+complete -E -W "emp1"
+complete -W "one two" cmd_b cmd_a
+complete -o filenames -S / -W "three" cmd_a cmd_b cmd_c
+complete -W "solo" cmd_solo
+compopt -o nospace cmd_solo
+complete -p | LC_ALL=C sort
+complete -r cmd_b
+complete -p cmd_a cmd_c cmd_solo
+complete -p cmd_b 2>/dev/null; echo "removed=$?"
+complete -r -E
+complete -p -D -I
+complete -p -I""",
+                     0,
+                     b"complete -W 'def1' -D\n"
+                     b"complete -W 'emp1' -E\n"
+                     b"complete -W 'init1' -I\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_a\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_b\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_c\n"
+                     b"complete -o nospace -W 'solo' cmd_solo\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_a\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_c\n"
+                     b"complete -o nospace -W 'solo' cmd_solo\n"
+                     b"removed=1\n"
+                     b"complete -W 'def1' -D\n"
+                     b"complete -W 'init1' -I\n",
+                     minimum=5)
+
+    def test_literal_prefix_builtin_respects_attributes_and_restores(self):
+        self.compare("""printf '  a b  \\n  c d  \\n' > raw.txt
+printf 'x1,y1\\nx2,y2\\n' > csv.txt
+orig_ifs=$IFS
+out=""
+while IFS= read -r line; do out="${out}[$line]"; done < raw.txt
+[[ $IFS == "$orig_ifs" ]] && echo "ifs-restored:$out"
+out=""
+while IFS=, read -r a b; do out="${out}($a/$b)"; done < csv.txt
+[[ $IFS == "$orig_ifs" ]] && echo "csv-restored:$out"
+for k in 1 2 3 4; do
+  if [ "$k" -eq 4 ]; then
+    read() { printf 'fn:%s\\n' "$IFS"; }
+  fi
+  IFS=: read -r v <<< "p:q"
+done
+echo "after-fn:$v"
+unset -f read
+ro=init
+{
+  for k in 1 2 3 4; do
+    if [ "$k" -eq 4 ]; then readonly ro; fi
+    ro=changed printf 'ro:ok\\n'
+  done
+} 2>ro.err
+echo "after-ro:$ro err=$(test -s ro.err && echo yes || echo no)" """,
+                     0,
+                     b"ifs-restored:[  a b  ][  c d  ]\n"
+                     b"csv-restored:(x1/y1)(x2/y2)\n"
+                     b"fn::\n"
+                     b"after-fn:p:q\n"
+                     b"ro:ok\n"
+                     b"ro:ok\n"
+                     b"ro:ok\n"
+                     b"ro:ok\n"
+                     b"after-ro:init err=yes\n",
+                     minimum=5)
+
+    def test_literal_quoted_bracket_and_test_follow_live_bindings(self):
+        self.compare("""i=0; s=0
+while [ "$i" -lt 4 ]; do s=$((s+i)); i=$((i+1)); done
+echo "sum=$s"
+a=hi; b=hi
+for k in 1 2 3; do
+  if [ "$k" -eq 2 ]; then unset a; fi
+  if [ "$k" -eq 3 ]; then target=hi; declare -n a=target; fi
+  test "$a" = "$b" && echo "eq:$k" || echo "ne:$k"
+done
+unset -n a; a=1
+for k in 1 2; do
+  if [ "$k" -eq 2 ]; then test() { echo "fn-test:$*"; return 0; }; fi
+  test "$a" = 1 && echo "ok:$k"
+done
+unset -f test
+(set -u; a=1; for k in 1 2; do [ "$k" -eq 2 ] && unset a; [ "$a" = 1 ]; done) 2>/dev/null
+echo "nounset=$?" """,
+                     0,
+                     b"sum=6\n"
+                     b"eq:1\n"
+                     b"ne:2\n"
+                     b"eq:3\n"
+                     b"ok:1\n"
+                     b"fn-test:1 = 1\n"
+                     b"ok:2\n"
+                     b"nounset=1\n",
+                     minimum=5)
+
+    def test_unquoted_single_field_fast_path_respects_ifs_glob_and_empty(self):
+        self.compare("""touch f1.txt f2.txt
+x=hello
+for k in 1 2 3 4 5; do
+  case $k in
+    2) x="" ;;
+    3) x="a  b" ;;
+    4) x="f*.txt" ;;
+    5) IFS=:; x="p:q" ;;
+  esac
+  printf '<%s>' $x; echo ""
+done
+IFS=$' \\t\\n'
+i=0
+while [ $i -lt 3 ]; do
+  echo "n=$i"
+  i=$((i+1))
+done""",
+                     0,
+                     b"<hello>\n"
+                     b"<>\n"
+                     b"<a><b>\n"
+                     b"<f1.txt><f2.txt>\n"
+                     b"<p><q>\n"
+                     b"n=0\nn=1\nn=2\n",
+                     minimum=5)
+
+    def test_extglob_direct_group_matches_dotfile_and_nested_alternatives(self):
+        self.compare("""shopt -s extglob
+for s in "" a ab abc axxxb axxxc .a .hidden b cd cxxd; do
+  r1=0; [[ $s == @(a|ab|abc|a*b) ]] && r1=1
+  r2=0; [[ $s == ?(a|@(b|c*d)) ]] && r2=1
+  r3=0; [[ $s == @(|.a) ]] && r3=1
+  echo "$s:$r1:$r2:$r3"
+done
+touch .dot1 file1
+echo glob: @(*|x)""",
+                     0,
+                     b":0:1:1\na:1:1:0\nab:1:0:0\nabc:1:0:0\naxxxb:1:0:0\naxxxc:0:0:0\n"
+                     b".a:0:0:1\n.hidden:0:0:0\nb:0:1:0\ncd:0:1:0\ncxxd:0:1:0\n"
+                     b"glob: file1\n",
+                     minimum=5)
+
+    def test_indexed_array_fast_assign_handles_octal_negative_assoc_and_aliasing(self):
+        self.compare("""a=()
+for ((i=0;i<4;i++)); do a[$i]=v$i; done
+i=010; a[$i]=octal
+i=-1; a[$i]=last
+ref=2; i=ref; a[i]=indirect
+k=1; a[$k]=$a
+echo "a:${a[0]}:${a[1]}:${a[2]}:${a[3]}:${a[8]}"
+declare -A m=()
+for ((i=0;i<3;i++)); do m[$i]=m$i; done
+echo "m:${m[0]}:${m[1]}:${m[2]}"
+a=(one two); readonly a
+(i=0; a[$i]=fail) 2>/dev/null; echo "ro=$? val=${a[0]}" """,
+                     0,
+                     b"a:v0:v0:indirect:v3:last\n"
+                     b"m:m0:m1:m2\n"
+                     b"ro=1 val=one\n",
+                     minimum=5)
+
+    def test_trap_signal_number_lookup_and_ignored_reset(self):
+        self.compare("""trap '' hup sigint 15
+trap -p HUP INT TERM
+trap - HUP SIGINT 15
+trap -p HUP INT TERM
+trap '' SIGEXIT 2>/dev/null; echo "sigexit=$?" """,
+                     0,
+                     b"trap -- '' SIGHUP\n"
+                     b"trap -- '' SIGINT\n"
+                     b"trap -- '' SIGTERM\n"
+                     b"sigexit=1\n",
+                     minimum=5)
+
+    def test_assoc_and_indexed_fast_read_write_edge_cases(self):
+        self.compare("""declare -A A B
+k=7
+A["k$k"]="short"
+A["long"]="x$(printf '0123456789%.0s' {1..15})"
+B["k$k"]="${A[k$k]}"
+B['k$k']="literal_sq"
+B["long"]="${A[long]}"
+r=""
+r="${A[k$k]}"
+r2=""
+r2="${A[missing]}"
+arr=(zero one two)
+i=2
+ri=""
+ri="${arr[$i]}"
+idx=(sub0 sub1)
+A["p$idx"]="arr_sub"
+declare -l lower=""
+lower="${A[k$k]}"
+lower="UPPER"
+A[up]="HELLO"
+lower="${A[up]}"
+echo "b1=${B[k7]} bsq=${B['k$k']} blen=${#B[long]} r=$r r2=<$r2> ri=$ri p=${A[psub0]} low=$lower"
+(set -u; r="${A[missing]}") 2>/dev/null; echo "nounset_assoc=$?"
+(set -u; r="${arr[99]}") 2>/dev/null; echo "nounset_idx=$?"
+readonly A
+(A[k7]=fail) 2>/dev/null; echo "ro=$? keep=${A[k7]}" """,
+                     0,
+                     b"b1=short bsq=literal_sq blen=151 r=short r2=<> ri=two p=arr_sub low=hello\n"
+                     b"nounset_assoc=1\n"
+                     b"nounset_idx=1\n"
+                     b"ro=1 keep=short\n",
+                     minimum=5)
+
+    def test_array_join_fast_assign_respects_ifs_at_star_empty_and_self(self):
+        self.compare("""arr=(one two three)
+s="init"; t="init"
+s="${arr[*]}"; t="${arr[@]}"
+echo "def:s=<$s> t=<$t>"
+IFS=:
+s="${arr[*]}"; t="${arr[@]}"
+u=${arr[*]}; v=${arr[@]}
+echo "colon:s=<$s> t=<$t> u=<$u> v=<$v>"
+IFS=""
+s="${arr[*]}"; t="${arr[@]}"
+echo "emptyifs:s=<$s> t=<$t>"
+IFS=", "
+s="${arr[*]}"
+echo "multi:s=<$s>"
+IFS=:
+empty=()
+s="nonempty"; s="${empty[*]}"
+echo "emptyarr:s=<$s>"
+self=(a b)
+self="${self[*]}"
+echo "self=<${self[0]}:${#self[@]}>"
+nums=(2 3); IFS=+
+declare -i num=0
+num="${nums[*]}"
+echo "int=$num"
+readonly ro=fixed
+(ro="${arr[*]}") 2>/dev/null; echo "ro=$? val=$ro" """,
+                     0,
+                     b"def:s=<one two three> t=<one two three>\n"
+                     b"colon:s=<one:two:three> t=<one two three> u=<one:two:three> v=<one two three>\n"
+                     b"emptyifs:s=<onetwothree> t=<one two three>\n"
+                     b"multi:s=<one,two,three>\n"
+                     b"emptyarr:s=<>\n"
+                     b"self=<a:b:2>\n"
+                     b"int=5\n"
+                     b"ro=1 val=fixed\n",
+                     minimum=5)
+        self.env["LC_ALL"] = "en_US.UTF-8"
+        self.compare('arr=(one two three); IFS="・"; s="x"; s="${arr[*]}"; printf "<%s>\\n" "$s"',
+                     0, "one・two・three\n".replace("one", "<one").replace("\n", ">\n").encode(),
+                     minimum=5)
+
+    def test_eval_plain_assignment_fast_path_respects_guards_and_quotes(self):
+        self.compare("""v_1=init
+eval "v_1=hello_world"
+u="$_"
+eval "v_1='a b'"
+q="$v_1"
+eval "v_1="
+e="$v_1"
+eval "fresh=brand_new"
+eval "v_1=~"
+if [ "$v_1" = ~ ] && [ "$v_1" != "~" ]; then t=expanded; else t="raw:$v_1"; fi
+declare -u upper=init
+eval "upper=abc"
+declare -i num=1
+eval "num=2+3"
+eval "v_1=multi; echo side"
+echo "u=$u q=<$q> e=<$e> fresh=$fresh tilde=$t upper=$upper num=$num v1=$v_1"
+readonly rvar=keep
+(eval "rvar=bad") 2>/dev/null; echo "ro=$? rvar=$rvar"
+traced=$( (set -x; v_1=a; eval "v_1=traced") 2>&1 )
+case "$traced" in *v_1=traced*) echo "xtrace=ok" ;; *) echo "xtrace=miss:$traced" ;; esac
+dbg=0
+trap 'dbg=$((dbg+1))' DEBUG
+eval "v_1=after_dbg"
+trap - DEBUG
+echo "dbg=$((dbg >= 2)) v1=$v_1" """,
+                     0,
+                     b"side\n"
+                     b"u=v_1=hello_world q=<a b> e=<> fresh=brand_new tilde=expanded upper=ABC num=5 v1=multi\n"
+                     b"ro=1 rvar=keep\n"
+                     b"xtrace=ok\n"
+                     b"dbg=1 v1=after_dbg\n",
+                     minimum=5)
+
+    def test_trim_fast_assign_handles_wildcard_literal_quoted_self_and_fallback(self):
+        self.compare("""P="alpha_beta_gamma_beta_delta"
+S="dir/sub/dir/file.tar.gz"
+r=""
+r="${P#*beta_}"; a="$r"
+r="${P##*beta_}"; b="$r"
+r="${S%.*}"; c="$r"
+r="${S%%.*}"; d="$r"
+r="${P#alpha_}"; e="$r"
+r="${P%_delta}"; f="$r"
+Q="*foo_bar*"
+r="${Q#"*foo"}"; g="$r"
+r="${Q%"bar*"}"; h="$r"
+r="${P#*}"; i="$r"
+r="${P##*}"; j="$r"
+r="${P%*}"; k="$r"
+r="${P%%*}"; l="$r"
+M="xxa?byy"
+r="${M#*"a?b"}"; m="$r"
+r="${P#a*gamma_}"; n="$r"
+r="${P#?lpha_}"; o="$r"
+long="$(printf 'a/%.0s' {1..70})end"
+r="$long"; r="${r#*/}"; r="${r%%/*}"; p="$r"
+echo "a=$a|b=$b|c=$c|d=$d|e=$e|f=$f|g=$g|h=$h|i=$i|j=$j|k=$k|l=$l|m=$m|n=$n|o=$o|p=$p"
+unset U
+r="old"; r="${U#*x}"; echo "unset=<$r>"
+(set -u; r="${U#*x}") 2>/dev/null; echo "nounset=$?" """,
+                     0,
+                     b"a=gamma_beta_delta|b=delta|c=dir/sub/dir/file.tar|d=dir/sub/dir/file|"
+                     b"e=beta_gamma_beta_delta|f=alpha_beta_gamma_beta|g=_bar*|h=*foo_|"
+                     b"i=alpha_beta_gamma_beta_delta|j=|k=alpha_beta_gamma_beta_delta|l=|"
+                     b"m=yy|n=beta_delta|o=beta_gamma_beta_delta|p=a\n"
+                     b"unset=<>\n"
+                     b"nounset=1\n",
+                     minimum=5)
+
+    def test_devnull_redirect_cache_respects_ulimit_fd_protection_and_errors(self):
+        self.compare("""S="hello world"
+for ((i=0;i<5;i++)); do
+  printf '%s\\n' "$S" >/dev/null
+  echo "$S" >/dev/null
+  echo "$S" >>/dev/null
+  : >/dev/null
+  unset _never_set 2>/dev/null
+  kill -0 $$ 2>/dev/null
+done
+set -C
+echo noclobber >/dev/null
+echo "nc=$?"
+set +C
+printf '%d\\n' notnum >/dev/null 2>p5_err
+rc=$?
+[ -s p5_err ] && echo "p_err=yes:$rc" || echo "p_err=no:$rc"
+rm -f p5_err
+readonly ro_u=1
+unset ro_u 2>/dev/null; echo "ro_unset=$?"
+(ulimit -n 16; for fd in {3..15}; do eval "exec $fd>/dev/null" || exit 9; done; echo "ulimit_ok")
+""",
+                     0,
+                     b"nc=0\n"
+                     b"p_err=yes:1\n"
+                     b"ro_unset=1\n"
+                     b"ulimit_ok\n",
+                     minimum=5)
+
+    def test_parameter_alternative_slice_case_and_replace_fast_paths(self):
+        self.compare("""S="present"; U=""; unset low_unset
+r=""
+r="${S:-$(echo BOOM)}"; a="$r"
+r="${U:-fallback}"; b="$r"
+r="${U-fallback}"; c="$r"
+r="${low_unset:-from_unset}"; d="$r"
+r="${S:+alt}"; e="$r"
+r="${U:+$(echo BOOM)}"; f="$r"
+r="${U+empty_present}"; g="$r"
+echo "alt:$a|$b|<$c>|$d|$e|<$f>|$g"
+T="abcdefghijklmnopqrstuvwxyz"
+off=4; len=10
+r="${T:4:10}"; s1="$r"
+r="${T:20}"; s2="$r"
+r="${T:$off:$len}"; s3="$r"
+r="${T: -3}"; s4="$r"
+r="${T:99:5}"; s5="$r"
+echo "slice:$s1|$s2|$s3|$s4|<$s5>"
+C="Hello_World"
+r="${C,,}"; c1="$r"
+r="${C^^}"; c2="$r"
+r="${C,}"; c3="$r"
+r="${C^}"; c4="$r"
+r="${C~~}"; c5="$r"
+r="${C~}"; c6="$r"
+C2="MiXeD"; C2="${C2,,}"; c7="$C2"
+r="${C,,[HW]}"; c8="$r"
+echo "case:$c1|$c2|$c3|$c4|$c5|$c6|$c7|$c8"
+P="alpha_beta_gamma_beta_delta"
+r="${P//beta/BETA}"; p1="$r"
+r="${P/beta/BETA}"; p2="$r"
+r="${P/#alpha/ALPHA}"; p3="$r"
+r="${P/%delta/DELTA}"; p4="$r"
+r="${P/beta/[&]}"; p5="$r"
+r="pre:"; r+="${P/beta/B}"; p6="$r"
+P2="$P"; P2="${P2//beta/X}"; p7="$P2"
+echo "rep:$p1|$p2|$p3|$p4|$p5|$p6|$p7"
+""",
+                     0,
+                     b"alt:present|fallback|<>|from_unset|alt|<>|empty_present\n"
+                     b"slice:efghijklmn|uvwxyz|efghijklmn|xyz|<>\n"
+                     b"case:hello_world|HELLO_WORLD|hello_World|Hello_World|hELLO_wORLD|hello_World|mixed|hello_world\n"
+                     b"rep:alpha_BETA_gamma_BETA_delta|alpha_BETA_gamma_beta_delta|"
+                     b"ALPHA_beta_gamma_beta_delta|alpha_beta_gamma_beta_DELTA|"
+                     b"alpha_[beta]_gamma_beta_delta|pre:alpha_B_gamma_beta_delta|"
+                     b"alpha_X_gamma_X_delta\n",
+                     minimum=5)
+
+    def test_colon_arithmetic_and_single_array_append_fast_paths(self):
+        self.compare("""i=0
+: $((i+=1))
+u="$_"
+: $((i+=4))
+echo "i=$i u=$u"
+(: $((1/0))) 2>/dev/null; echo "div0=$?"
+arr=()
+x="hello world"
+long="$(printf '0123456789%.0s' {1..15})"
+arr+=("$x")
+arr+=("lit")
+arr+=("$long")
+sp="a b"
+arr+=($sp)
+touch g1.m g2.m
+arr+=(*.m)
+declare -l low=(); low+=("ABC")
+declare -i ints=(); ints+=("2+3")
+echo "n=${#arr[@]} a0=<${arr[0]}> a1=<${arr[1]}> a2len=${#arr[2]} a3=<${arr[3]}> a4=<${arr[4]}> a5=<${arr[5]}> a6=<${arr[6]}> low=${low[0]} int=${ints[0]}"
+readonly roa=(keep)
+(roa+=("bad")) 2>/dev/null; echo "ro=$? len=${#roa[@]}"
+""",
+                     0,
+                     b"i=5 u=1\n"
+                     b"div0=1\n"
+                     b"n=7 a0=<hello world> a1=<lit> a2len=150 a3=<a> a4=<b> a5=<g1.m> a6=<g2.m> low=abc int=5\n"
+                     b"ro=1 len=1\n",
+                     minimum=5)
+
+    def test_eval_new_append_and_indexed_fast_paths(self):
+        self.compare("""eval "nv_1=hello"
+eval "va_1+=abc"
+eval "va_1+=def"
+arr=(a b c)
+eval "arr[1]=B"
+eval "arr[4]=E"
+eval "arr[-1]=LAST"
+declare -i num=2
+eval "num+=3"
+set -a
+eval "exported_new=yes"
+set +a
+exp=$(sh -c 'printf "%s" "$exported_new"')
+echo "nv=$nv_1 va=$va_1 arr=${arr[0]}:${arr[1]}:${arr[4]} num=$num exp=$exp"
+readonly ro=keep
+(eval "ro+=x") 2>/dev/null; echo "ro=$? val=$ro"
+""",
+                     0,
+                     b"nv=hello va=abcdef arr=a:B:LAST num=5 exp=yes\n"
+                     b"ro=1 val=keep\n",
+                     minimum=5)
+
+    def test_overnight_review_regressions(self):
+        # D1: char_count invalidation after array join
+        # D2/D11: eval special setters (RANDOM, GROUPS) & synthesized append (PS4+=, OPTERR+=)
+        # D3/D5/D6/D7: /dev/null redirect descriptor visibility, read-only stdout, EMFILE at 64, pending dup
+        # D4: nocasematch on literal replace
+        # D8: GLOBIGNORE refresh on assoc element update
+        # D9: field splitting for unquoted : $((...))
+        # D10: PIPESTATUS live lookup in :- / :+
+        # D16: non-ASCII whitespace rejected in fast slice bounds
+        # D17: leading LF/VT accepted in trap numeric signal
+        self.compare("""s=long; n=${#s}; a=(x y); s="${a[*]}"; echo "join_len=${#s}"
+eval 'RANDOM=7'; r1=$RANDOM; r2=$RANDOM; echo "rand_diff=$((r1 != r2))"
+g=$GROUPS; eval 'GROUPS=99'; [[ $GROUPS == "$g" ]]; echo "groups_kept=$?"
+eval 'PS4+=foo'; echo "ps4=<$PS4>"
+eval 'OPTERR+=2'; echo "opterr=<$OPTERR>"
+(: >/dev/null 2>&12) 2>/dev/null; echo "baddup=$?"
+(echo hello 1</dev/null) 2>/dev/null; echo "ro_stdout=$?"
+echo ok >/dev/null; [[ -c /dev/fd/10 ]]; echo "fd10_exposed=$?"
+(ulimit -Sn 64; for fd in {3..62}; do eval "exec $fd>/dev/null" || exit 9; done; : >/dev/null; e1=$?; echo hi >/dev/null; e2=$?; unset _no_such 2>/dev/null; e3=$?; echo "emfile=$e1:$e2:$e3") 2>/dev/null
+shopt -s nocasematch; s=ABC; r=x; r=${s/b/x}; echo "ncm=$r"; shopt -u nocasematch
+mkdir -p gi_dir && (cd gi_dir && touch one two && declare -A GLOBIGNORE && word=one && GLOBIGNORE[0]=$word && echo gi *)
+f(){ IFS=2; : $((123)); echo "colon_u=$_"; : "$((123))"; echo "colon_q=$_"; }; f
+r=x; PIPESTATUS=xyz; false; r=${PIPESTATUS:-fallback}; echo "ps=$r"
+(x=abcdef; n=$'\\u00a02'; r=old; r=${x:$n:1}) 2>/dev/null; echo "nbsp_slice=$?"
+trap : $'\\n15'; echo "lf_trap=$?"
+trap - 15
+""",
+                     0,
+                     b"join_len=3\n"
+                     b"rand_diff=1\n"
+                     b"groups_kept=0\n"
+                     b"ps4=<+ foo>\n"
+                     b"opterr=<12>\n"
+                     b"baddup=1\n"
+                     b"ro_stdout=1\n"
+                     b"fd10_exposed=1\n"
+                     b"emfile=1:1:1\n"
+                     b"ncm=AxC\n"
+                     b"gi two\n"
+                     b"colon_u=3\n"
+                     b"colon_q=123\n"
+                     b"ps=1\n"
+                     b"nbsp_slice=1\n"
+                     b"lf_trap=0\n",
+                     minimum=5)
+        # R2-1..R2-5: UTF-8 slice safety, unset BASH_XTRACEFD 2>/dev/null, kill EXIT trap 2>/dev/null, missing-cmd EMFILE
+        self.compare("""(BASH_XTRACEFD=2; unset BASH_XTRACEFD 2>/dev/null; echo after >&2; echo "xtrace_rc=$?") 2>&1
+(: >/dev/null; ulimit -Sn 3; round2_absent_cmd 2>/dev/null; echo "absent_emfile=$?") 2>/dev/null
+""",
+                     0,
+                     b"after\nxtrace_rc=0\nabsent_emfile=1\n",
+                     minimum=5)
+        self.env["LC_ALL"] = "en_US.UTF-8"
+        self.compare("""s='é'; r=old; r=${s:0:1}; echo "utf8_slice=$r" """,
+                     0,
+                     "utf8_slice=é\n".encode(),
+                     minimum=5)
+        for shell in self.shells_for(minimum=5):
+            p = self.command(shell, """trap 'kill -l bad 2>&1' EXIT; f(){ kill -TERM "$$" 2>/dev/null; }; f""")
+            self.assertEqual(p.returncode, -signal.SIGTERM)
+            self.assertIn(b"invalid signal specification", p.stdout)
+        # D12: collation invalidation after case conversion and replace into LC_COLLATE (Darwin locale collation; musl strcoll_l is ASCII)
+        if sys.platform == "darwin":
+            self.compare("""unset LC_ALL
+shopt -u globasciiranges
+LC_COLLATE=C
+[[ B == [a-z] ]]; a=$?
+c=En_US.UTF-8; LC_COLLATE=${c,}
+[[ B == [a-z] ]]; b=$?
+s=en_US.UTF-8; LC_COLLATE=${s//en_US.UTF-8/C}
+[[ B == [a-z] ]]; d=$?
+echo "collate=$a:$b:$d" """,
+                         0,
+                         b"collate=1:0:1\n",
+                         minimum=5)
+
     def test_indexed_assignment_uses_the_live_subscript_once(self):
         self.compare("""x=1; y=2; a=(one two)
 a[$x$y]=twelve

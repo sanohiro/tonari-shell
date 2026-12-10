@@ -148,10 +148,53 @@ impl CompOptions {
 
 #[derive(Clone, Default)]
 pub struct Registry {
-    specs: BTreeMap<Target<'static>, Registered>,
+    commands: BTreeMap<String, Registered>,
+    special: [Option<Registered>; 3],
     // GNU's first registration changes how removal of an absent name is reported.
     initialized: bool,
     active: Option<(CompOptions, String)>,
+}
+
+impl Registry {
+    fn is_empty(&self) -> bool {
+        self.commands.is_empty() && self.special.iter().all(Option::is_none)
+    }
+
+    fn clear(&mut self) {
+        self.commands.clear();
+        self.special = [None, None, None];
+    }
+
+    fn upsert(&mut self, target: &Target<'_>, spec: Registered) {
+        match target {
+            Target::Command(name) => {
+                if let Some(slot) = self.commands.get_mut(name.as_ref()) {
+                    *slot = spec;
+                } else {
+                    self.commands.insert(name.as_ref().to_owned(), spec);
+                }
+            }
+            _ => self.special[target.special_index().unwrap()] = Some(spec),
+        }
+    }
+
+    fn get_mut(&mut self, target: &Target<'_>) -> Option<&mut Registered> {
+        match target {
+            Target::Command(name) => self.commands.get_mut(name.as_ref()),
+            _ => self.special[target.special_index().unwrap()].as_mut(),
+        }
+    }
+
+    fn remove(&mut self, target: &Target<'_>) {
+        match target {
+            Target::Command(name) => {
+                self.commands.remove(name.as_ref());
+            }
+            _ => {
+                self.special[target.special_index().unwrap()] = None;
+            }
+        }
+    }
 }
 
 // Options belong to the named target. The shared allocation identifies a
@@ -421,6 +464,17 @@ enum Target<'a> {
 }
 
 impl Target<'_> {
+    const SPECIAL: [Target<'static>; 3] = [Target::Default, Target::Empty, Target::Initial];
+
+    fn special_index(&self) -> Option<usize> {
+        match self {
+            Self::Command(_) => None,
+            Self::Default => Some(0),
+            Self::Empty => Some(1),
+            Self::Initial => Some(2),
+        }
+    }
+
     fn diagnostic_name(&self) -> &str {
         match self {
             Self::Command(name) => name,
@@ -444,10 +498,10 @@ impl Target<'_> {
 use crate::word::quote::shell_quote;
 
 #[derive(Default)]
-struct Request {
+struct Request<'a> {
     spec: Spec,
     options: Vec<(bool, CompOption)>,
-    operands: Vec<String>,
+    operands: &'a [String],
     special: Option<Target<'static>>,
     destination: Option<String>,
     print: bool,
@@ -479,28 +533,31 @@ impl CompBuiltin {
     }
 }
 
-impl Request {
-    fn parse(builtin: CompBuiltin, args: &[String]) -> Result<Self, String> {
+impl<'a> Request<'a> {
+    fn parse(builtin: CompBuiltin, args: &'a [String]) -> Result<Self, String> {
         let mut result = Self::default();
-        let mut args = args.iter();
-        while let Some(arg) = args.next() {
+        let mut idx = 0;
+        while let Some(arg) = args.get(idx) {
             if arg == "--" {
-                result.operands.extend(args.cloned());
+                result.operands = &args[idx + 1..];
                 break;
             }
             let plus = builtin == CompBuiltin::Compopt && arg.starts_with('+');
             if !(arg.starts_with('-') || plus) || arg.len() < 2 {
-                result.operands.push(arg.clone());
-                result.operands.extend(args.cloned());
+                result.operands = &args[idx..];
                 break;
             }
+            idx += 1;
             let mut flags = arg[1..].chars();
             while let Some(flag) = flags.next() {
-                let mut value = || {
+                let mut value = || -> Result<&'a str, String> {
                     if flags.as_str().is_empty() {
-                        args.next()
+                        let next = args
+                            .get(idx)
                             .map(String::as_str)
-                            .ok_or_else(|| format!("-{flag} requires an argument"))
+                            .ok_or_else(|| format!("-{flag} requires an argument"))?;
+                        idx += 1;
+                        Ok(next)
                     } else {
                         let text = flags.as_str();
                         flags = "".chars();
@@ -565,17 +622,8 @@ impl Request {
         Ok(result)
     }
 
-    fn targets(&self) -> Vec<Target<'static>> {
-        self.special.clone().map_or_else(
-            || {
-                self.operands
-                    .iter()
-                    .cloned()
-                    .map(|s| Target::Command(s.into()))
-                    .collect()
-            },
-            |target| vec![target],
-        )
+    fn has_targets(&self) -> bool {
+        self.special.is_some() || !self.operands.is_empty()
     }
 }
 
@@ -1101,7 +1149,7 @@ fn set_options(
 }
 
 fn apply(
-    request: Request,
+    request: Request<'_>,
     builtin: CompBuiltin,
     session: &mut Session,
     last: u8,
@@ -1150,29 +1198,42 @@ fn apply(
         output.flush()?;
         return Ok(u8::from(words.is_empty()));
     }
-    let registry = &mut session.completions.specs;
-    let targets = request.targets();
+    let has_targets = request.has_targets();
     if builtin == CompBuiltin::Complete
         && request.remove
         && !request.print
-        && (targets.is_empty() || !session.completions.initialized)
+        && (!has_targets || !session.completions.initialized)
     {
-        registry.clear();
+        session.completions.clear();
         return Ok(0);
     }
-    if builtin == CompBuiltin::Complete && targets.is_empty() {
+    if builtin == CompBuiltin::Complete && !has_targets {
         if !request.print && request.spec != Spec::default() {
             diagnostic!("complete: a command name or a default target is required");
             return Ok(2);
         }
         let mut line = String::new();
-        for (key, spec) in registry.iter() {
-            spec.definition
-                .write_definition(key, spec.options, &mut line, out)?;
+        for (name, spec) in &session.completions.commands {
+            spec.definition.write_definition(
+                &Target::Command(std::borrow::Cow::Borrowed(name.as_str())),
+                spec.options,
+                &mut line,
+                out,
+            )?;
+        }
+        for (idx, spec) in session.completions.special.iter().enumerate() {
+            if let Some(spec) = spec {
+                spec.definition.write_definition(
+                    &Target::SPECIAL[idx],
+                    spec.options,
+                    &mut line,
+                    out,
+                )?;
+            }
         }
         return Ok(0);
     }
-    if builtin == CompBuiltin::Compopt && targets.is_empty() {
+    if builtin == CompBuiltin::Compopt && !has_targets {
         if let Some((options, target)) = session.completions.active.as_mut() {
             if request
                 .options
@@ -1194,30 +1255,49 @@ fn apply(
             options: request.spec.options,
             definition: Rc::new(request.spec),
         };
-        for key in targets {
-            registry.insert(key, spec.clone());
+        if let Some(target) = request.special {
+            session.completions.upsert(&target, spec);
+        } else if let Some((last_name, rest)) = request.operands.split_last() {
+            for name in rest {
+                session.completions.upsert(
+                    &Target::Command(std::borrow::Cow::Borrowed(name.as_str())),
+                    spec.clone(),
+                );
+            }
+            session.completions.upsert(
+                &Target::Command(std::borrow::Cow::Borrowed(last_name.as_str())),
+                spec,
+            );
         }
         return Ok(0);
     }
     let mut status = 0;
     let mut line = String::new();
-    for key in targets {
-        let Some(spec) = registry.get_mut(&key) else {
+    let mut visit = |key: Target<'_>| -> io::Result<()> {
+        let Some(spec) = session.completions.get_mut(&key) else {
             let name = builtin.name();
             diagnostic!(
                 "{name}: {}: no completion specification",
                 key.diagnostic_name()
             );
             status = 1;
-            continue;
+            return Ok(());
         };
         if request.remove && !request.print {
-            registry.remove(&key);
+            session.completions.remove(&key);
         } else if builtin == CompBuiltin::Complete {
             spec.definition
                 .write_definition(&key, spec.options, &mut line, out)?;
         } else {
             set_options(&mut spec.options, &request.options, &key.argument(), out)?;
+        }
+        Ok(())
+    };
+    if let Some(target) = request.special {
+        visit(target)?;
+    } else {
+        for name in request.operands {
+            visit(Target::Command(std::borrow::Cow::Borrowed(name.as_str())))?;
         }
     }
     Ok(status)
@@ -1319,7 +1399,7 @@ impl Registry {
         prefix: &str,
         session: &Session,
     ) -> Result<Option<Generated>, ()> {
-        if self.specs.is_empty() {
+        if self.is_empty() {
             return Ok(None);
         }
         let mut entry = self.lookup(command, prefix);
@@ -1368,7 +1448,7 @@ impl Registry {
         prefix: &str,
         session: &Session,
     ) -> bool {
-        !self.specs.is_empty()
+        !self.is_empty()
             && (self.lookup(command, prefix).is_some()
                 || (session.shopt.progcomp_alias
                     && command.is_some_and(|cmd| session.aliases.get(cmd).is_some())))
@@ -1382,7 +1462,7 @@ impl Registry {
         &'a self,
         command: Option<&'a str>,
         prefix: &str,
-    ) -> Option<(&'a Target<'a>, &'a Registered)> {
+    ) -> Option<(Target<'a>, &'a Registered)> {
         self.lookup_except(command, prefix, None)
     }
 
@@ -1391,21 +1471,28 @@ impl Registry {
         command: Option<&'a str>,
         prefix: &str,
         previous: Option<&Rc<Spec>>,
-    ) -> Option<(&'a Target<'a>, &'a Registered)> {
-        let get = |key| {
-            self.specs.get_key_value(&key).filter(|(_, entry)| {
-                previous.is_none_or(|prev| !Rc::ptr_eq(prev, &entry.definition))
-            })
+    ) -> Option<(Target<'a>, &'a Registered)> {
+        let keep = |entry: &'a Registered| {
+            previous.is_none_or(|prev| !Rc::ptr_eq(prev, &entry.definition))
+        };
+        let get_cmd = |name: &str| {
+            self.commands
+                .get_key_value(name)
+                .filter(|(_, entry)| keep(entry))
+                .map(|(key, entry)| (Target::Command(std::borrow::Cow::Borrowed(key.as_str())), entry))
+        };
+        let get_special = |idx: usize| {
+            self.special[idx]
+                .as_ref()
+                .filter(|entry| keep(entry))
+                .map(|entry| (Target::SPECIAL[idx].clone(), entry))
         };
         match command {
-            Some(cmd) => get(Target::Command(cmd.into()))
-                .or_else(|| {
-                    cmd.rsplit_once('/')
-                        .and_then(|(_, base)| get(Target::Command(base.into())))
-                })
-                .or_else(|| get(Target::Default)),
-            None if prefix.is_empty() => get(Target::Empty).or_else(|| get(Target::Initial)),
-            None => get(Target::Initial),
+            Some(cmd) => get_cmd(cmd)
+                .or_else(|| cmd.rsplit_once('/').and_then(|(_, base)| get_cmd(base)))
+                .or_else(|| get_special(0)),
+            None if prefix.is_empty() => get_special(1).or_else(|| get_special(2)),
+            None => get_special(2),
         }
     }
 }
@@ -1418,7 +1505,7 @@ pub fn for_tab(
     list: bool,
     status: u8,
 ) -> Option<Generated> {
-    if !session.shopt.progcomp || session.completions.specs.is_empty() {
+    if !session.shopt.progcomp || session.completions.is_empty() {
         return None;
     }
     let mut previous = None;
