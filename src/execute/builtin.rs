@@ -96,19 +96,6 @@ pub(super) fn exec_trace_release(cmd: &PreparedCommand, session: &Session) -> bo
     persistent_prefix(cmd, session) && replaces_descriptors(cmd)
 }
 
-// The caller's sink that a persistent switch still has to release. An empty
-// value already closed it while the prefix was assigned, and a later release
-// could close a descriptor that reused the number.
-pub(super) fn pending_trace_release(
-    session: &Session,
-    release: bool,
-    preapplied: Option<Option<RawFd>>,
-) -> Option<RawFd> {
-    preapplied
-        .flatten()
-        .filter(|&previous| release && session.trace_fd.is_some_and(|fd| fd != previous))
-}
-
 // `exec` releases the caller's sink once its redirections are in place. One
 // that replaced the sink's number must not be closed, so the release waits
 // until a failed `exec` has undone it. Returns that deferred release.
@@ -1207,9 +1194,9 @@ fn run_redirected_builtin(
     // releases is then closed when the redirection saves its original.
     let persistent = deferred_trace_release(cmd, session);
     let exec_release = exec_trace_release(cmd, session);
-    let preapplied = preapply_trace_fd(cmd, session);
-    let mut deferred = pending_trace_release(session, persistent, preapplied);
-    let exec_pending = pending_trace_release(session, exec_release, preapplied);
+    let (preapplied, pending) = preapply_trace_fd(cmd, session, persistent || exec_release);
+    let mut deferred = pending.filter(|_| persistent);
+    let exec_pending = pending.filter(|_| exec_release);
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();
     if !stage_owns_redirects(cmd, session, final_command)
@@ -1332,28 +1319,37 @@ fn run_redirected_builtin(
     Ok(flow)
 }
 
+// Returns the caller's sink and, when `release` is set, the sink that a
+// persistent switch still has to release later.
 pub(super) fn preapply_trace_fd(
     cmd: &PreparedCommand,
     session: &mut Session,
-) -> Option<Option<RawFd>> {
+    release: bool,
+) -> (Option<Option<RawFd>>, Option<RawFd>) {
     if !cmd
         .assignments
         .iter()
         .any(|(name, _)| name == "BASH_XTRACEFD")
     {
-        return None;
+        return (None, None);
     }
     let saved = session.trace_fd;
     // A persistent binding does not shadow the caller's sink, so an empty
     // value closes it at once, as GNU `xtrace_reset` does.
     let persistent = persistent_prefix(cmd, session);
     let protected = if persistent { None } else { saved };
+    let mut closed = false;
     for (name, value) in &cmd.assignments {
         if name == "BASH_XTRACEFD" {
+            closed |= persistent && value.is_empty() && session.trace_fd == saved;
             session.step_prefix_trace_fd(value, protected);
         }
     }
-    Some(saved)
+    // A sink the assignments already closed is never released again: its
+    // number may be reused by a redirection.
+    let pending =
+        saved.filter(|&previous| release && !closed && session.trace_fd != Some(previous));
+    (Some(saved), pending)
 }
 
 pub(super) fn compound_redirect_failure(session: &mut Session, status: u8, line: usize) -> Flow {

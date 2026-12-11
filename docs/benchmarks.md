@@ -1,5 +1,13 @@
 # Startup and execution / 起動と実行性能
 
+<a id="round7-lang-restore-copy"></a>
+
+## 2026-12-11 · Round 7 fixes: no copy of the restored `LANG` / 第 7 回修正: 復元時の `LANG` 複製の廃止
+
+Native macOS arm64. With `LC_ALL=C` and a 64 KiB `val`, 4,000 × `LANG=$val true` took 74 ms on `5adc487` and 57 ms on the final build. The review measured 54–57 ms on `2c098ed`. The saved value is moved into the copy that the `LANG` hook replaces, so it is no longer cloned.
+
+`LANG` の復元で保存値を複製せず移動するようにし、74 ms → 57 ms に戻した。
+
 <a id="round6-own-hook-read"></a>
 
 ## 2026-12-11 · Round 6 fixes: own-variable hook reads / 第 6 回修正: フック自身の変数の読み取り

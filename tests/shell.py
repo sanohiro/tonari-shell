@@ -13443,7 +13443,11 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                        "exec 10>&1; BASH_XTRACEFD=10; set -o posix; "
                        "BASH_XTRACEFD= : {x}>&2; echo ok >&$x >/dev/null",
                        "exec 8>&1; BASH_XTRACEFD=2; set -o posix; "
-                       "BASH_XTRACEFD=8 exec {x}>&1 >&/dev/null; : >&2"):
+                       "BASH_XTRACEFD=8 exec {x}>&1 >&/dev/null; : >&2",
+                       # An empty value closed fd 10 first, so the reused
+                       # number belongs to the script after a failed launch.
+                       "exec 10>&1 8>&2; BASH_XTRACEFD=10; set -o posix; shopt -s execfail; "
+                       "BASH_XTRACEFD= BASH_XTRACEFD=8 exec / {x}>&1 10>&2; echo new >&$x >/dev/null"):
             for shell in self.shells_for((5, 3)):
                 r = self.command(shell, source)
                 self.assertEqual(r.returncode, 0, (shell, source, r))
@@ -13453,7 +13457,10 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                        "BASH_XTRACEFD=8 exec /bin/sh -c 'echo stale >&7' {x}>&1 7>&7",
                        "shopt -s execfail; BASH_XTRACEFD=8 exec / 7>&2; echo stale >&7",
                        "shopt -s execfail; BASH_XTRACEFD=8 exec / {x}>&1 7>&2; echo stale >&7",
-                       "if BASH_XTRACEFD=8 exec --help {x}>&1 >/dev/null; then :; fi; echo stale >&7"):
+                       "if BASH_XTRACEFD=8 exec --help {x}>&1 >/dev/null; then :; fi; echo stale >&7",
+                       # The release owed for fd 7 survives a later empty value.
+                       "BASH_XTRACEFD=8 BASH_XTRACEFD= exec /bin/sh -c 'echo stale >&7' 4>&1",
+                       "BASH_XTRACEFD=8 BASH_XTRACEFD= : {x}>&1; echo stale >&7"):
             r = self.command(TONARI, "exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; " + source)
             self.assertNotIn(b"stale", r.stdout, (source, r))
         # Redirect undo reattaches the caller's sink only to a descriptor it
@@ -13535,7 +13542,12 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                 ('LC_ALL=C; RANDOM=1; declare -n LC_TIME=RANDOM; echo "$RANDOM"', 0, b"10791\n"),
                 ('LC_TIME=C; RANDOM=1; declare -n LANG=RANDOM; echo "$RANDOM"', 0, b"10791\n"),
                 ('declare -n LANG=RANDOM; f(){ local LC_ALL= LANG=fr_FR.UTF-8; RANDOM=1; }; f; '
-                 'echo "$RANDOM"', 0, b"10791\n")):
+                 'echo "$RANDOM"', 0, b"10791\n"),
+                # A reference to an array element reads as unset to the hooks.
+                ('LC_ALL=C; a=(C); RANDOM=1; declare -n LC_TIME="a[RANDOM%1]"; echo "$RANDOM"', 0, b"16807\n"),
+                ('LC_ALL=C; a=(C); RANDOM=1; declare -n LANG="a[RANDOM%1]"; echo "$RANDOM"', 0, b"16807\n"),
+                ('a=(C); LC_ALL=C; f(){ local -n LC_TIME="a[RANDOM%1]"; RANDOM=1; }; f; echo "$RANDOM"',
+                 0, b"16807\n")):
             for shell in self.shells_for((5, 3)):
                 r = subprocess.run([shell, "-c", source], cwd=self.cwd, env=locale_env, capture_output=True)
                 self.assertEqual(r.stderr.count(b"bad_A"), warnings, (shell, source, r))

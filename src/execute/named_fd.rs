@@ -272,18 +272,19 @@ fn command(
     let selected = builtin(&cmd, status, session).is_some();
     let persistent = selected && builtin::deferred_trace_release(&cmd, session);
     let exec_release = selected && builtin::exec_trace_release(&cmd, session);
-    let preapplied = Cell::new(if selected {
-        builtin::preapply_trace_fd(&cmd, session)
+    let (preapplied, pending) = if selected {
+        builtin::preapply_trace_fd(&cmd, session, persistent || exec_release)
     } else {
-        None
-    });
-    let deferred = builtin::pending_trace_release(session, persistent, preapplied.get());
+        (None, None)
+    };
+    let preapplied = Cell::new(preapplied);
+    let deferred = pending.filter(|_| persistent);
     let ran = Cell::new(false);
     let result = Scope {
         permanent: stage_owns_redirects(&cmd, session, final_command),
         enclosing_depth: cmd.enclosing_redirect_depth,
         preapplied_trace_fd: preapplied.get(),
-        exec_trace_release: builtin::pending_trace_release(session, exec_release, preapplied.get()),
+        exec_trace_release: pending.filter(|_| exec_release),
         ..Scope::default()
     }
     .with_redirects(

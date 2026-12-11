@@ -1,5 +1,23 @@
 # Engineering notes / 開発知見
 
+## 2026-12-11 · Round 7 review of the Round 6 fixes / 第 6 回修正の第 7 回レビュー対応
+
+The Round 7 review of `5adc487` (macOS arm64, GNU Bash 5.3.20) reported three regressions. All are fixed in the follow-up commit and covered by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`.
+
+1. **The release decision was inferred from the final trace setting.** With `BASH_XTRACEFD=8 BASH_XTRACEFD= exec … 4>&1`, the final empty value hid the release still owed for fd 7, so the program inherited it. With `BASH_XTRACEFD= BASH_XTRACEFD=8 exec / {x}>&1 10>&2` under `execfail`, the empty value had already closed fd 10, `{x}` reused it, and the release after the failed launch closed the script's descriptor. Prefix assignment now records whether it closed the caller's sink.
+2. **A hook evaluated the subscript of an element reference.** `declare -n LC_TIME='a[RANDOM%1]'` advanced `RANDOM` even under `LC_ALL=C`. GNU's hooks look variables up by name and do not follow a reference to an array element, so it reads as unset. Tonari now does the same. As a side effect, `a=(fr_FR.UTF-8); declare -n LC_TIME='a[0]'` no longer selects French, which matches Bash.
+3. **Restoring `LANG` cloned its saved value.** The value is now moved into the copy that the hook replaces. 4,000 × `LANG=<64 KiB> true` under `LC_ALL=C`: 74 ms → 57 ms. `2c098ed` measured 54–57 ms.
+
+Anomaly, cause unconfirmed: one full run failed 13 startup-file tests in `tests/shell.py` and one in `tests/review_builtins.py`. GNU Bash failed the same checks, and both files passed on rerun. The same 13 failures appeared once in Round 6.
+
+`5adc487` に対する第 7 回レビューの 3 件（今回の修正による回帰）をすべて修正した。
+
+1. **解放判定を最終的なトレース設定から推測していた**: 前置代入の段階で呼び出し元のトレース先を閉じたかどうかを記録する。
+2. **配列要素への名前参照の添字をフックが評価していた**: GNU と同じく未設定として扱い、添字を評価しない（`a=(fr_FR.UTF-8); declare -n LC_TIME='a[0]'` も Bash と同じくフランス語を選ばない）。
+3. **`LANG` の復元で保存値を複製していた**: 複製せず移動する（74 ms → 57 ms）。
+
+**異常（原因未確認）**: 全体実行の 1 回で起動ファイル関連の 13 件（`tests/shell.py`）と 1 件（`tests/review_builtins.py`）が GNU Bash 側も含めて失敗し、再実行では通った。第 6 回でも同じ 13 件が 1 回出た。
+
 ## 2026-12-11 · Round 6 review of the Round 5 fixes / 第 5 回修正の第 6 回レビュー対応
 
 The Round 6 review of `2c098ed` (macOS arm64, GNU Bash 5.3.20) reported six regressions in the changed paths. All are fixed in the follow-up commit and covered by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`.

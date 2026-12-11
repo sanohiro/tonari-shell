@@ -1322,6 +1322,20 @@ impl Session {
             .find_map(|key| self.scalar_setting(key).filter(|s| !s.is_empty()))
     }
 
+    // GNU's locale hooks look a variable up by name and do not follow a
+    // reference to an array element, so it reads as unset and its subscript
+    // is never evaluated.
+    fn locale_setting(&self, name: &str) -> Option<Cow<'_, str>> {
+        if self.is_nameref(name)
+            && self
+                .reference_name(name)
+                .is_ok_and(|target| target.contains('['))
+        {
+            return None;
+        }
+        self.scalar_setting(name)
+    }
+
     pub(crate) fn time_locale_variable(name: &str) -> bool {
         matches!(name, "LANG" | "LC_ALL" | "LC_TIME")
     }
@@ -1339,7 +1353,7 @@ impl Session {
             self.effective_time_locale.as_deref(),
             changed,
             None,
-            &mut |i, _| self.scalar_setting(LOCALE_KEYS[i]),
+            &mut |i, _| self.locale_setting(LOCALE_KEYS[i]),
         );
         if let Some(next) = next {
             self.effective_time_locale = Some(next);
@@ -1377,8 +1391,9 @@ impl Session {
         let mut effective = self.effective_time_locale.clone();
         // Copies of LC_ALL and LANG: the value during the command until the
         // variable's own hook reads the restored one.
+        let mut during = during;
         let mut copies: [Option<Option<Cow<'_, str>>>; 3] =
-            std::array::from_fn(|j| (restored[j] && j != 1).then(|| during[j].clone()));
+            std::array::from_fn(|j| (restored[j] && j != 1).then(|| during[j].take()));
         for key in steps.into_iter().rev().filter(|key| !key.is_empty()) {
             // Values are read only when GNU's hook would read them.
             let next = time_locale_after(
@@ -1388,7 +1403,7 @@ impl Session {
                 &mut |j, own| match &copies[j] {
                     Some(copy) if !own => copy.clone(),
                     _ => {
-                        let value = self.scalar_setting(LOCALE_KEYS[j]);
+                        let value = self.locale_setting(LOCALE_KEYS[j]);
                         if own && j != 1 {
                             copies[j] = Some(value.clone());
                         }
@@ -3459,7 +3474,7 @@ impl Session {
             for (i, key) in LOCALE_KEYS.into_iter().enumerate() {
                 if restored[i] {
                     // The common values need no allocation.
-                    during[i] = self.scalar_setting(key).map(|v| match v.as_ref() {
+                    during[i] = self.locale_setting(key).map(|v| match v.as_ref() {
                         "" => Cow::Borrowed(""),
                         "C" => Cow::Borrowed("C"),
                         "POSIX" => Cow::Borrowed("POSIX"),
