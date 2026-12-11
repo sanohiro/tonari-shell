@@ -1,5 +1,20 @@
 # Startup and execution / 起動と実行性能
 
+<a id="round6-own-hook-read"></a>
+
+## 2026-12-11 · Round 6 fixes: own-variable hook reads / 第 6 回修正: フック自身の変数の読み取り
+
+Native macOS arm64, `cargo build --release`: `2c098ed` `3,025,040 B` → `3,041,552 B` (one 16 KiB `__TEXT` page, the same size as `f1d0711`). 100,000 × `LC_TIME=C true`, five interleaved runs each, medians.
+
+| `LANG` | `f1d0711` (ms) | Final (ms) |
+|---|---:|---:|
+| `ja_JP.UTF-8` | 41 | 42 |
+| `C` | 38 | 40 |
+
+Each hook now reads its own variable first, as GNU's `sv_locale` does. A second `LC_TIME` read happens only for a dynamic or nameref value, because a plain variable returns the same value. Without that shortcut the loop took 44 and 43 ms. 20,000 × `BASH_XTRACEFD=7 true >/dev/null`: 241 ms on both builds.
+
+各フックが GNU と同じく最初に自分の変数を読むようになった。`LC_TIME` の再読み取りは動的変数・名前参照の場合だけに限定し、増加を 1〜2 ms/10 万回に抑えた。
+
 <a id="round5-lazy-locale"></a>
 
 ## 2026-12-11 · Round 5 fixes: lazy locale reads / 第 5 回修正: ロケール変数の遅延読み取り

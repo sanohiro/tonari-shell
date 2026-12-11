@@ -1,5 +1,29 @@
 # Engineering notes / 開発知見
 
+## 2026-12-11 · Round 6 review of the Round 5 fixes / 第 5 回修正の第 6 回レビュー対応
+
+The Round 6 review of `2c098ed` (macOS arm64, GNU Bash 5.3.20) reported six regressions in the changed paths. All are fixed in the follow-up commit and covered by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`.
+
+1. **The named-descriptor `exec` path predicted replacements from literal numbers.** `BASH_XTRACEFD= exec {x}>&2` let `{x}` reuse the number the empty value had just closed, and the release then closed it. `exec {x}>&1 >&/dev/null` missed the implicit fd 2. The release now checks the descriptors the scope actually installed. A sink that the empty value closed during assignment is never released again. This also fixes `BASH_XTRACEFD= : {x}>&2`, which has failed the same way since `4dee46d`.
+2. **`7>&7` counted as a replacement.** A self-duplication installs nothing, so the program inherited the former sink. Both paths now ignore it.
+3. **A failed launch reopened the retired sink.** With `execfail`, `BASH_XTRACEFD=8 exec / 7>&2` skipped the release because fd 7 was replaced, then undo restored the old sink. A skipped release now runs after a failed `exec` undoes its redirections.
+4. **Named `exec --help` skipped the release.** It dispatches as the help builtin. The release now depends on the command word, as on the ordinary path.
+5. **A hook did not read its own variable.** GNU's `sv_locale` reads the variable whose hook fired before selecting, and `LC_TIME` is read again through `get_locale_var`, and once more for a warning. `LC_TIME=C; declare -n LANG=RANDOM` now consumes one draw, `declare -n LC_TIME=RANDOM` three, as in Bash.
+6. **Restoration read `LANG` twice.** A later hook now reuses the `LC_ALL` or `LANG` copy an earlier restoration hook read, instead of reading the variable again.
+
+**Pre-existing, not changed:** a prefix assignment to a locale variable that is a nameref to `RANDOM` assigns through it in Bash and draws differently (`LC_TIME=C; declare -n LANG=RANDOM; RANDOM=1; LANG=fr_FR.UTF-8 true`). The same counts appear at `8f63f7c`. Outside a restoration, Tonari reads `LC_ALL` and `LANG` live where GNU uses copies kept since their last hook. The two differ only for dynamic or nameref values.
+
+`2c098ed` に対する第 6 回レビューの 6 件（今回の修正による回帰）をすべて修正した。
+
+1. **名前付き fd 経路の `exec` がリテラルの番号で置き換えを予測していた**: スコープが実際に設置した記述子で判定する。空文字で代入時に閉じたトレース先は再解放しない（`4dee46d` から生じていた `BASH_XTRACEFD= : {x}>&2` の失敗も解消）。
+2. **`7>&7` を置き換えとみなしていた**: 自己複製は何も設置しないため除外した。
+3. **起動失敗で旧トレース先が復活していた**: 置き換えで見送った解放を、失敗した `exec` の取り消し後に行う。
+4. **名前付き fd 経路の `exec --help` が解放しなかった**: コマンド語で判定する。
+5. **フックが自分の変数を読んでいなかった**: GNU と同じく最初に自分の変数を読み、`LC_TIME` は選択時と警告時に再度読む。
+6. **復元で `LANG` を 2 回読んでいた**: 先のフックが読んだ `LC_ALL`・`LANG` の複製を再利用する。
+
+**既存の差（未修正）**: `RANDOM` への名前参照になったロケール変数への前置代入は Bash では参照先に代入され、乱数の消費が異なる（`8f63f7c` から同じ）。復元以外では `LC_ALL`・`LANG` を毎回読み、GNU は直近のフック時の複製を使う（動的変数・名前参照の場合だけ差が出る）。
+
 ## 2026-12-11 · Round 5 review of the Round 4 fixes / 第 4 回修正の第 5 回レビュー対応
 
 The Round 5 review of `f1d0711` (macOS arm64, GNU Bash 5.3.20) reported five findings. The two regressions from this batch are fixed in the follow-up commit and covered by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`. That test fails on `4dee46d`. The other three already behave the same at `8f63f7c` and are recorded below.

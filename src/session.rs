@@ -1131,16 +1131,28 @@ fn time_locale_after<'a>(
     effective: Option<&str>,
     changed: Option<&str>,
     known: Option<&Rc<str>>,
-    get: &mut dyn FnMut(usize) -> Option<Cow<'a, str>>,
+    get: &mut dyn FnMut(usize, bool) -> Option<Cow<'a, str>>,
 ) -> Option<Rc<str>> {
-    let lc_all = get(0).filter(|s| !s.is_empty());
+    // A hook first reads its own variable. LC_ALL and LANG then come from the
+    // copies that read updated, while LC_TIME is read again.
+    let own = changed.and_then(|c| LOCALE_KEYS.iter().position(|k| *k == c));
+    let own_value = own.map(|i| get(i, true));
+    // A borrowed or missing value comes from a plain variable, so reading
+    // LC_TIME again would return the same value.
+    let mut read = |i: usize| match &own_value {
+        Some(value) if own == Some(i) && (i != 1 || !matches!(value, Some(Cow::Owned(_)))) => {
+            value.clone()
+        }
+        _ => get(i, false),
+    };
+    let lc_all = read(0).filter(|s| !s.is_empty());
     let lc_time = if lc_all.is_none() {
-        get(1).filter(|s| !s.is_empty())
+        read(1).filter(|s| !s.is_empty())
     } else {
         None
     };
     // LANG as read, including an empty value.
-    let mut lang = (lc_all.is_none() && lc_time.is_none()).then(|| get(2));
+    let mut lang = (lc_all.is_none() && lc_time.is_none()).then(|| read(2));
     let selected = lc_all
         .as_deref()
         .or(lc_time.as_deref())
@@ -1167,14 +1179,21 @@ fn time_locale_after<'a>(
         _ => None,
     };
     if let Some(category) = warn_category {
-        diagnostic!("warning: setlocale: {category}: cannot change locale ({selected})");
+        // GNU reads LC_TIME once more for the message. LC_ALL is its copy.
+        let shown = if category == "LC_TIME" {
+            read(1).filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        let shown = shown.as_deref().unwrap_or(selected);
+        diagnostic!("warning: setlocale: {category}: cannot change locale ({shown})");
     }
     // LANG establishes a new base before a category override is retried.
     // Clearing/unsetting LC_ALL likewise falls back to a valid LANG.
     if matches!(changed, Some("LANG" | "LC_ALL"))
         && lc_all.is_none()
         && let Some(base) = lang
-            .get_or_insert_with(|| get(2))
+            .get_or_insert_with(|| read(2))
             .as_deref()
             .filter(|s| crate::shell_time::valid_locale(s))
     {
@@ -1320,7 +1339,7 @@ impl Session {
             self.effective_time_locale.as_deref(),
             changed,
             None,
-            &mut |i| self.scalar_setting(LOCALE_KEYS[i]),
+            &mut |i, _| self.scalar_setting(LOCALE_KEYS[i]),
         );
         if let Some(next) = next {
             self.effective_time_locale = Some(next);
@@ -1356,19 +1375,27 @@ impl Session {
             });
         }
         let mut effective = self.effective_time_locale.clone();
-        let mut hooked = [false; 3];
+        // Copies of LC_ALL and LANG: the value during the command until the
+        // variable's own hook reads the restored one.
+        let mut copies: [Option<Option<Cow<'_, str>>>; 3] =
+            std::array::from_fn(|j| (restored[j] && j != 1).then(|| during[j].clone()));
         for key in steps.into_iter().rev().filter(|key| !key.is_empty()) {
-            let i = LOCALE_KEYS.iter().position(|k| *k == key).unwrap_or(0);
-            hooked[i] = true;
             // Values are read only when GNU's hook would read them.
-            let next =
-                time_locale_after(effective.as_deref(), Some(key), before.as_ref(), &mut |j| {
-                    if restored[j] && !hooked[j] && LOCALE_KEYS[j] != "LC_TIME" {
-                        during[j].clone()
-                    } else {
-                        self.scalar_setting(LOCALE_KEYS[j])
+            let next = time_locale_after(
+                effective.as_deref(),
+                Some(key),
+                before.as_ref(),
+                &mut |j, own| match &copies[j] {
+                    Some(copy) if !own => copy.clone(),
+                    _ => {
+                        let value = self.scalar_setting(LOCALE_KEYS[j]);
+                        if own && j != 1 {
+                            copies[j] = Some(value.clone());
+                        }
+                        value
                     }
-                });
+                },
+            );
             if let Some(next) = next {
                 effective = Some(next);
             }

@@ -96,18 +96,33 @@ pub(super) fn exec_trace_release(cmd: &PreparedCommand, session: &Session) -> bo
     persistent_prefix(cmd, session) && replaces_descriptors(cmd)
 }
 
-// A redirection that replaced the caller's sink number already released it,
-// and closing that number again would close the new descriptor.
+// The caller's sink that a persistent switch still has to release. An empty
+// value already closed it while the prefix was assigned, and a later release
+// could close a descriptor that reused the number.
+pub(super) fn pending_trace_release(
+    session: &Session,
+    release: bool,
+    preapplied: Option<Option<RawFd>>,
+) -> Option<RawFd> {
+    preapplied
+        .flatten()
+        .filter(|&previous| release && session.trace_fd.is_some_and(|fd| fd != previous))
+}
+
+// `exec` releases the caller's sink once its redirections are in place. One
+// that replaced the sink's number must not be closed, so the release waits
+// until a failed `exec` has undone it. Returns that deferred release.
 pub(super) fn release_exec_trace_fd(
     session: &mut Session,
-    preapplied: Option<Option<RawFd>>,
+    pending: Option<RawFd>,
     replaced: impl Fn(RawFd) -> bool,
-) {
-    if let Some(Some(previous)) = preapplied
-        && !replaced(previous)
-    {
-        session.release_replaced_trace_fd(previous);
+) -> Option<RawFd> {
+    let previous = pending?;
+    if replaced(previous) {
+        return Some(previous);
     }
+    session.release_replaced_trace_fd(previous);
+    None
 }
 
 fn replaces_descriptors(cmd: &PreparedCommand) -> bool {
@@ -1193,6 +1208,8 @@ fn run_redirected_builtin(
     let persistent = deferred_trace_release(cmd, session);
     let exec_release = exec_trace_release(cmd, session);
     let preapplied = preapply_trace_fd(cmd, session);
+    let mut deferred = pending_trace_release(session, persistent, preapplied);
+    let exec_pending = pending_trace_release(session, exec_release, preapplied);
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();
     if !stage_owns_redirects(cmd, session, final_command)
@@ -1247,9 +1264,11 @@ fn run_redirected_builtin(
         session.stdin_redirected = true;
     }
     let flow = if applied {
-        if exec_release {
-            release_exec_trace_fd(session, preapplied, |fd| {
-                actions.iter().any(|a| a.destination() == fd)
+        if exec_pending.is_some() {
+            deferred = release_exec_trace_fd(session, exec_pending, |fd| {
+                actions
+                    .iter()
+                    .any(|a| !a.same_fd() && a.destination() == fd)
             });
         }
         cmd.preapplied_trace_fd = preapplied;
@@ -1273,7 +1292,6 @@ fn run_redirected_builtin(
                 fd_replaced(session, action.destination(), action.closes_fd());
             }
         }
-        release_persistent_trace_fd(session, persistent, preapplied);
         return Ok(flow);
     }
     if let Err(error) = SavedFd::restore_all(
@@ -1295,8 +1313,10 @@ fn run_redirected_builtin(
     } else if let Some(fd) = restored_outer_trace {
         session.reattach_restored_trace_fd(fd);
     }
-    if applied {
-        release_persistent_trace_fd(session, persistent, preapplied);
+    // A persistent switch releases the caller's sink after the redirections
+    // succeeded and were undone, so a failed redirection keeps it.
+    if applied && let Some(previous) = deferred {
+        session.release_replaced_trace_fd(previous);
     }
     // Failures in a compound command's body are tested by its own statement
     // list. A redirect failure happens before that list can run.
@@ -1334,18 +1354,6 @@ pub(super) fn preapply_trace_fd(
         }
     }
     Some(saved)
-}
-
-// A persistent prefix that selected another sink releases the caller's after
-// the redirections succeeded and were undone, so a failed redirection keeps it.
-pub(super) fn release_persistent_trace_fd(
-    session: &mut Session,
-    persistent: bool,
-    preapplied: Option<Option<RawFd>>,
-) {
-    if persistent && let Some(Some(previous)) = preapplied {
-        session.release_replaced_trace_fd(previous);
-    }
 }
 
 pub(super) fn compound_redirect_failure(session: &mut Session, status: u8, line: usize) -> Flow {

@@ -13435,6 +13435,27 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
         r = self.command(TONARI, "exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; "
                          "BASH_XTRACEFD=8 exec /bin/sh -c 'echo stale >&7' 4>&1")
         self.assertEqual(r.stdout, b"", r)
+        # Only descriptors a redirection actually installed count as replacing
+        # the sink: a named fd may reuse a number the empty value closed, and
+        # `>&word` also installs fd 2.
+        for source in ("exec 10>&1; BASH_XTRACEFD=10; set -o posix; "
+                       "BASH_XTRACEFD= exec {x}>&2; echo ok >&$x >/dev/null",
+                       "exec 10>&1; BASH_XTRACEFD=10; set -o posix; "
+                       "BASH_XTRACEFD= : {x}>&2; echo ok >&$x >/dev/null",
+                       "exec 8>&1; BASH_XTRACEFD=2; set -o posix; "
+                       "BASH_XTRACEFD=8 exec {x}>&1 >&/dev/null; : >&2"):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, source)
+                self.assertEqual(r.returncode, 0, (shell, source, r))
+        # A self-duplication installs nothing, `exec --help` still releases,
+        # and a failed program launch releases the sink its undo reopened.
+        for source in ("BASH_XTRACEFD=8 exec /bin/sh -c 'echo stale >&7' 7>&7",
+                       "BASH_XTRACEFD=8 exec /bin/sh -c 'echo stale >&7' {x}>&1 7>&7",
+                       "shopt -s execfail; BASH_XTRACEFD=8 exec / 7>&2; echo stale >&7",
+                       "shopt -s execfail; BASH_XTRACEFD=8 exec / {x}>&1 7>&2; echo stale >&7",
+                       "if BASH_XTRACEFD=8 exec --help {x}>&1 >/dev/null; then :; fi; echo stale >&7"):
+            r = self.command(TONARI, "exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; " + source)
+            self.assertNotIn(b"stale", r.stdout, (source, r))
         # Redirect undo reattaches the caller's sink only to a descriptor it
         # restored. The function's replacement fd 7 stays owned by the caller.
         # GNU Bash 5.3.20 closes fd 7 on unset in both forms.
@@ -13506,7 +13527,15 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                 ('LC_ALL=C; declare -n LC_TIME=RANDOM; RANDOM=1; LC_ALL=C; echo "$RANDOM"', 0, b"16807\n"),
                 ('LC_ALL=C; declare -n LC_TIME=RANDOM; RANDOM=1; LC_ALL=C true; echo "$RANDOM"', 0, b"16807\n"),
                 ('LC_TIME=C; declare -n LANG=RANDOM; RANDOM=1; LC_TIME=C; echo "$RANDOM"', 0, b"16807\n"),
-                ('LC_TIME=C; declare -n LANG=RANDOM; RANDOM=1; LC_TIME=C true; echo "$RANDOM"', 0, b"16807\n")):
+                ('LC_TIME=C; declare -n LANG=RANDOM; RANDOM=1; LC_TIME=C true; echo "$RANDOM"', 0, b"16807\n"),
+                # A hook reads its own variable first; LC_TIME is read again
+                # for the selection and the warning. Restoration hooks reuse
+                # the LANG copy an earlier hook read.
+                ('RANDOM=1; declare -n LC_TIME=RANDOM; echo "$RANDOM"', 0, b"13983\n"),
+                ('LC_ALL=C; RANDOM=1; declare -n LC_TIME=RANDOM; echo "$RANDOM"', 0, b"10791\n"),
+                ('LC_TIME=C; RANDOM=1; declare -n LANG=RANDOM; echo "$RANDOM"', 0, b"10791\n"),
+                ('declare -n LANG=RANDOM; f(){ local LC_ALL= LANG=fr_FR.UTF-8; RANDOM=1; }; f; '
+                 'echo "$RANDOM"', 0, b"10791\n")):
             for shell in self.shells_for((5, 3)):
                 r = subprocess.run([shell, "-c", source], cwd=self.cwd, env=locale_env, capture_output=True)
                 self.assertEqual(r.stderr.count(b"bad_A"), warnings, (shell, source, r))

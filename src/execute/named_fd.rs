@@ -11,6 +11,7 @@ pub(super) struct Scope {
     permanent: bool,
     pub(super) enclosing_depth: bool,
     preapplied_trace_fd: Option<Option<RawFd>>,
+    exec_trace_release: Option<RawFd>,
 }
 
 impl Scope {
@@ -231,6 +232,10 @@ impl Scope {
             .take()
             .flatten()
             .filter(|&fd| self.restore.iter().any(|(n, _)| *n == fd));
+        let changed = &self.changed;
+        let deferred = builtin::release_exec_trace_fd(session, self.exec_trace_release, |fd| {
+            changed.iter().any(|(n, _)| *n == fd)
+        });
         let result = run(session);
         session
             .traps
@@ -240,10 +245,13 @@ impl Scope {
             session.stdin_redirected = old_input;
         }
         self.finish(session, committed)?;
-        if !committed
-            && let Some(fd) = restored_outer_trace
-        {
-            session.reattach_restored_trace_fd(fd);
+        if !committed {
+            if let Some(fd) = restored_outer_trace {
+                session.reattach_restored_trace_fd(fd);
+            }
+            if let Some(previous) = deferred {
+                session.release_replaced_trace_fd(previous);
+            }
         }
         result.map(|(flow, _)| flow)
     }
@@ -264,26 +272,18 @@ fn command(
     let selected = builtin(&cmd, status, session).is_some();
     let persistent = selected && builtin::deferred_trace_release(&cmd, session);
     let exec_release = selected && builtin::exec_trace_release(&cmd, session);
-    let destinations: Vec<RawFd> = if exec_release {
-        cmd.deferred_redirects
-            .iter()
-            .filter(|r| r.variable.is_none())
-            .map(|r| r.fd)
-            .collect()
-    } else {
-        Vec::new()
-    };
     let preapplied = Cell::new(if selected {
         builtin::preapply_trace_fd(&cmd, session)
     } else {
         None
     });
-    let outer_trace = preapplied.get();
+    let deferred = builtin::pending_trace_release(session, persistent, preapplied.get());
     let ran = Cell::new(false);
     let result = Scope {
         permanent: stage_owns_redirects(&cmd, session, final_command),
         enclosing_depth: cmd.enclosing_redirect_depth,
         preapplied_trace_fd: preapplied.get(),
+        exec_trace_release: builtin::pending_trace_release(session, exec_release, preapplied.get()),
         ..Scope::default()
     }
     .with_redirects(
@@ -315,11 +315,6 @@ fn command(
                 cmd.prepare_missing_hook(session)
                     .then_some(Builtin::Function)
             }) {
-                if exec_release && matches!(b, Builtin::Exec) {
-                    builtin::release_exec_trace_fd(session, outer_trace, |fd| {
-                        destinations.contains(&fd)
-                    });
-                }
                 cmd.preapplied_trace_fd = preapplied.take();
                 ran.set(true);
                 let flow = eval_builtin(b, &mut cmd, session, status, false);
@@ -333,8 +328,11 @@ fn command(
             }
         },
     );
-    if ran.get() {
-        builtin::release_persistent_trace_fd(session, persistent, outer_trace);
+    // A persistent switch releases the caller's sink after the scope.
+    if ran.get()
+        && let Some(previous) = deferred
+    {
+        session.release_replaced_trace_fd(previous);
     }
     result
 }
