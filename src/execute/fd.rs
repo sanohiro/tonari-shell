@@ -8,6 +8,16 @@ pub(crate) const FIRST_NONSTANDARD: RawFd = 3;
 pub(crate) const SHELL_FD_MIN: RawFd = 10;
 pub(crate) const PROCESS_SUBSTITUTION_MIN: RawFd = 64;
 const PRIVATE_FD_MAX: RawFd = 255;
+const PRIVATE_FD_STEPS: &[RawFd] = &[
+    PRIVATE_FD_MAX,
+    128,
+    PROCESS_SUBSTITUTION_MIN,
+    32,
+    16,
+    SHELL_FD_MIN + 1,
+    SHELL_FD_MIN,
+    FIRST_NONSTANDARD,
+];
 
 // Rust opens /dev/null on missing standard descriptors before calling main.
 // A shell must preserve an inherited close for both builtins and children.
@@ -133,27 +143,14 @@ pub(super) fn duplicate_except(
 }
 
 fn duplicate_high(fd: RawFd, reserved: impl Fn(RawFd) -> bool) -> io::Result<File> {
-    if let Ok(file) = duplicate_except(fd, PRIVATE_FD_MAX, &reserved) {
-        return Ok(file);
-    }
-    let mut limit = std::mem::MaybeUninit::uninit();
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } == 0 {
-        let soft = unsafe { limit.assume_init().rlim_cur };
-        if soft > (SHELL_FD_MIN + 1) as libc::rlim_t {
-            let high = (soft - 1).min(PRIVATE_FD_MAX as libc::rlim_t) as RawFd;
-            for candidate in (SHELL_FD_MIN + 1..=high).rev() {
-                if !reserved(candidate)
-                    && unsafe { libc::fcntl(candidate, libc::F_GETFD) } < 0
-                    && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
-                    && let Ok(file) = duplicate_except(fd, candidate, &reserved)
-                {
-                    return Ok(file);
-                }
-            }
+    let mut last_err = None;
+    for &min in PRIVATE_FD_STEPS {
+        match duplicate_except(fd, min, &reserved) {
+            Ok(file) => return Ok(file),
+            Err(err) => last_err = Some(err),
         }
     }
-    duplicate_except(fd, SHELL_FD_MIN, &reserved)
-        .or_else(|_| duplicate_except(fd, FIRST_NONSTANDARD, &reserved))
+    Err(last_err.unwrap())
 }
 
 pub(super) fn protect(reserved: impl Fn(RawFd) -> bool) -> io::Result<()> {

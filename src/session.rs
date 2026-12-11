@@ -1256,7 +1256,8 @@ impl Session {
             diagnostic!("warning: setlocale: {category}: cannot change locale ({selected})");
         }
         // LANG establishes a new base before a category override is retried.
-        if changed == Some("LANG")
+        // Clearing/unsetting LC_ALL likewise falls back to a valid LANG.
+        if matches!(changed, Some("LANG" | "LC_ALL"))
             && self.scalar_setting("LC_ALL").is_none_or(|s| s.is_empty())
             && let Some(base) = self
                 .scalar_setting("LANG")
@@ -2245,9 +2246,47 @@ impl Session {
         self.switch_trace_fd(next, saved);
     }
 
-    pub(crate) fn restore_trace_fd(&mut self, saved: Option<std::os::fd::RawFd>) {
-        let target = saved.filter(|&fd| crate::execute::usable_trace_fd(fd));
-        self.switch_trace_fd(target, None);
+    pub(crate) fn switch_trace_fd_preserving(
+        &mut self,
+        next: Option<std::os::fd::RawFd>,
+        saved: Option<std::os::fd::RawFd>,
+    ) {
+        self.switch_trace_fd(next, saved);
+    }
+
+    pub(crate) fn release_temp_trace_fd(&mut self, saved: Option<std::os::fd::RawFd>) {
+        if self.trace_fd != saved {
+            self.switch_trace_fd(None, saved);
+        }
+    }
+
+    pub(crate) fn reattach_trace_fd(&mut self, saved: Option<std::os::fd::RawFd>) {
+        self.trace_fd = saved.filter(|&fd| crate::execute::usable_trace_fd(fd));
+    }
+
+    pub(crate) fn reattach_restored_trace_fd(&mut self, fd: std::os::fd::RawFd) {
+        if self.trace_fd.is_none()
+            && self
+                .get("BASH_XTRACEFD")
+                .as_deref()
+                .and_then(crate::execute::trace_descriptor)
+                == Some(fd)
+        {
+            self.trace_fd = Some(fd);
+        }
+    }
+
+    fn release_replaced_trace_fd(&mut self, previous: std::os::fd::RawFd) {
+        if self.trace_fd != Some(previous)
+            && !self
+                .locals
+                .iter()
+                .any(|scope| scope.trace_fd == Some(previous))
+            && !crate::execute::fd::is_private(previous)
+        {
+            crate::execute::fd_replaced(self, previous, true);
+            unsafe { libc::close(previous) };
+        }
     }
 
     pub(crate) fn trace_fd_closed(&mut self, fd: std::os::fd::RawFd) {
@@ -2967,8 +3006,9 @@ impl Session {
         &mut self,
         assignments: &mut Vec<(String, String)>,
         evaluated_input: bool,
-        skip_trace_fd: bool,
+        preapplied_trace_fd: Option<Option<std::os::fd::RawFd>>,
     ) {
+        let mut released_trace = false;
         for (name, value) in assignments.drain(..) {
             // A special builtin's environment persists in the nearest real
             // binding. A function prefix can itself hide another prefix.
@@ -2995,9 +3035,16 @@ impl Session {
                 .and_then(|v| v.letter_case);
             let value = self.convert_case(value, case);
             self.apply_variable_effects(&name, &value);
-            if let Some(setting) = BindingSetting::named(&name)
-                && !(skip_trace_fd && name == "BASH_XTRACEFD")
+            if name == "BASH_XTRACEFD"
+                && let Some(saved_outer) = preapplied_trace_fd
             {
+                if !released_trace
+                    && let Some(previous) = saved_outer
+                {
+                    released_trace = true;
+                    self.release_replaced_trace_fd(previous);
+                }
+            } else if let Some(setting) = BindingSetting::named(&name) {
                 let array = self
                     .variables
                     .get(name.as_str())
@@ -3007,8 +3054,8 @@ impl Session {
             if name == "BASH_ARGV0" && !self.argv0_unset {
                 self.arg0.clone_from(&value);
             }
-            let time_locale = Self::time_locale_variable(&name);
-            let var = self.variables.entry(name.clone().into()).or_default();
+            let time_locale = Self::time_locale_variable(&name).then(|| name.clone());
+            let var = self.variables.entry(name.into()).or_default();
             var.exported = true;
             var.mark_assigned();
             if !evaluated_input || !function_prefix {
@@ -3020,8 +3067,8 @@ impl Session {
             } else {
                 *var.scalar_mut() = Some(value);
             }
-            if time_locale {
-                self.refresh_time_locale(Some(&name));
+            if let Some(locale_name) = time_locale {
+                self.refresh_time_locale(Some(&locale_name));
             }
         }
     }
@@ -3277,10 +3324,25 @@ impl Session {
         }
         // Both spellings of IGNOREEOF can leave scope together.
         if changed.iter().any(|name| Self::time_locale_variable(name)) {
-            if let Some(saved) = bindings.time_locale {
+            let restored_lc_all = changed.iter().any(|name| name == "LC_ALL");
+            let restored_lang = changed.iter().any(|name| name == "LANG");
+            let restored_lc_time = changed.iter().any(|name| name == "LC_TIME");
+            if let Some(saved) = bindings.time_locale
+                && !restored_lc_all
+                && !restored_lang
+            {
                 self.effective_time_locale = Some(saved);
             }
-            self.refresh_time_locale(None);
+            let trigger = if restored_lc_all {
+                Some("LC_ALL")
+            } else if restored_lang {
+                Some("LANG")
+            } else if restored_lc_time {
+                Some("LC_TIME")
+            } else {
+                None
+            };
+            self.refresh_time_locale(trigger);
         }
         changed.sort_unstable();
         for name in changed {

@@ -266,7 +266,7 @@ pub(super) fn eval_builtin(
         session.persist_prefix(
             &mut cmd.assignments,
             matches!(builtin, Builtin::Eval | Builtin::Source),
-            preapplied_trace_fd.is_some(),
+            preapplied_trace_fd,
         );
         cmd.prefix_arrays.install(session);
     }
@@ -1174,6 +1174,7 @@ fn run_redirected_builtin(
         }
     }
     let preapplied = preapply_trace_fd(cmd, session);
+    let saved_outer_trace = preapplied.flatten();
     let redirection = apply_protected(
         actions,
         here_pipe_limit(Some(builtin), cmd),
@@ -1190,7 +1191,7 @@ fn run_redirected_builtin(
         eval_builtin(builtin, cmd, session, last_status, false)
     } else {
         if let Some(saved) = preapplied {
-            session.restore_trace_fd(saved);
+            session.release_temp_trace_fd(saved);
         }
         if let Err(ApplyFailure::Trap(flow)) = redirection {
             flow
@@ -1221,6 +1222,13 @@ fn run_redirected_builtin(
             return Ok(Flow::Continue(1));
         }
     }
+    if !applied {
+        if let Some(saved) = preapplied {
+            session.reattach_trace_fd(saved);
+        }
+    } else if let Some(fd) = saved_outer_trace {
+        session.reattach_restored_trace_fd(fd);
+    }
     // Failures in a compound command's body are tested by its own statement
     // list. A redirect failure happens before that list can run.
     if let Err(ApplyFailure::At(index)) = redirection
@@ -1247,10 +1255,20 @@ pub(super) fn preapply_trace_fd(
         return None;
     }
     let saved = session.trace_fd;
+    let mut final_next = None;
     for (name, value) in &cmd.assignments {
         if name == "BASH_XTRACEFD" {
-            session.set_trace_fd(value, saved);
+            if value.is_empty() {
+                final_next = Some(None);
+            } else if let Some(fd) = trace_descriptor(value) {
+                final_next = Some(Some(fd));
+            } else {
+                diagnostic!("BASH_XTRACEFD: {value}: invalid value for trace file descriptor");
+            }
         }
+    }
+    if let Some(next) = final_next {
+        session.switch_trace_fd_preserving(next, saved);
     }
     Some(saved)
 }

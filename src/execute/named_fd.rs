@@ -10,6 +10,7 @@ pub(super) struct Scope {
     isolated: bool,
     permanent: bool,
     pub(super) enclosing_depth: bool,
+    preapplied_trace_fd: Option<Option<RawFd>>,
 }
 
 impl Scope {
@@ -213,9 +214,17 @@ impl Scope {
                     .discard_inherited_exit(inherited_exit.as_ref());
             }
             session.stdin_redirected = old_input;
+            if let Some(saved) = self.preapplied_trace_fd {
+                session.release_temp_trace_fd(saved);
+            }
+            let reattach = self.preapplied_trace_fd.take();
             self.finish(session, false)?;
+            if let Some(saved) = reattach {
+                session.reattach_trace_fd(saved);
+            }
             return Ok(on_failure(session, flow, line));
         }
+        let saved_outer_trace = self.preapplied_trace_fd.take().flatten();
         let result = run(session);
         session
             .traps
@@ -225,6 +234,11 @@ impl Scope {
             session.stdin_redirected = old_input;
         }
         self.finish(session, committed)?;
+        if !committed
+            && let Some(fd) = saved_outer_trace
+        {
+            session.reattach_restored_trace_fd(fd);
+        }
         result.map(|(flow, _)| flow)
     }
 }
@@ -246,9 +260,10 @@ fn command(
     } else {
         None
     });
-    let result = Scope {
+    Scope {
         permanent: stage_owns_redirects(&cmd, session, final_command),
         enclosing_depth: cmd.enclosing_redirect_depth,
+        preapplied_trace_fd: preapplied.get(),
         ..Scope::default()
     }
     .with_redirects(
@@ -291,11 +306,7 @@ fn command(
                 Ok((Flow::Continue(external.exec(session, false)), false))
             }
         },
-    );
-    if let Some(saved) = preapplied.take() {
-        session.restore_trace_fd(saved);
-    }
-    result
+    )
 }
 
 // An outer stage setup failure supplies a process status. The parent applies

@@ -91,7 +91,13 @@ pub(super) fn read_name(
         && let std::borrow::Cow::Owned(target) = vars.session().reference_name(name)?
         && let Some((base, index)) = crate::session::array::subscript(&target)
     {
-        return element(base, index, vars, depth);
+        return match element(base, index, vars, depth) {
+            Err(Failure::Message(crate::session::SUBSCRIPT_RANGE)) => {
+                diagnostic!("{base}: bad array subscript");
+                Ok(None)
+            }
+            other => other,
+        };
     }
     Ok(vars.get(name)?)
 }

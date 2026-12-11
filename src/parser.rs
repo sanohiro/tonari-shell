@@ -828,6 +828,11 @@ fn duplicate_stdout(line: usize) -> Redirect<Word> {
     }
 }
 
+fn is_assignment_word(word: &LexWord) -> bool {
+    word.assignment
+        .is_some_and(|len| word.word.assignment_name(len).is_some_and(|n| !n.starts_with('[')))
+}
+
 fn exact_box<T>(v: Vec<T>) -> Box<[T]> {
     exact_vec(v).into_boxed_slice()
 }
@@ -1517,15 +1522,8 @@ impl Reader {
             Some("while" | "until") => self.while_clause(),
             Some("for" | "select") => self.for_clause(),
             Some("function") => self.function(true),
-            _ if matches!(
-                self.peek(),
-                Some(Token::Word(w))
-                    if !w.assignment.is_some_and(|len| {
-                        w.word
-                            .assignment_name(len)
-                            .is_some_and(|n| !n.starts_with('['))
-                    })
-            ) && matches!(self.tokens.get(1), Some(Token::LeftParen)) =>
+            _ if matches!(self.peek(), Some(Token::Word(w)) if !is_assignment_word(w))
+                && matches!(self.tokens.get(1), Some(Token::LeftParen)) =>
             {
                 self.function(false)
             }
@@ -1536,19 +1534,38 @@ impl Reader {
 
     fn coproc(&mut self) -> Result<Command, Error> {
         self.tokens.pop_front();
-        let named = matches!(self.peek(), Some(Token::Word(_)))
-            && match self.tokens.get(1) {
-                Some(Token::LeftParen | Token::Arithmetic(_)) => true,
-                Some(w) => matches!(
-                    w.keyword(),
-                    Some("{" | "[[" | "if" | "case" | "while" | "until" | "for" | "select")
-                ),
-                _ => false,
-            };
-        let name = if named {
-            match self.tokens.pop_front() {
-                Some(Token::Word(word)) => Some(word.word),
-                _ => unreachable!(),
+        let compound_next = match self.tokens.get(1) {
+            Some(Token::LeftParen | Token::Arithmetic(_)) => true,
+            Some(w) => matches!(
+                w.keyword(),
+                Some("{" | "[[" | "if" | "case" | "while" | "until" | "for" | "select")
+            ),
+            _ => false,
+        };
+        let name = if compound_next {
+            match self.peek() {
+                Some(Token::TimeUtility | Token::Reserved("time")) => {
+                    self.tokens.pop_front();
+                    Some(Word::Literal("time".into()))
+                }
+                Some(Token::Word(w))
+                    if !is_assignment_word(w)
+                        && (w.protected
+                            || !matches!(
+                                w.word.as_literal(),
+                                Some(
+                                    "[[" | "{" | "}" | "!" | "if" | "then" | "elif" | "else"
+                                        | "fi" | "case" | "esac" | "for" | "select" | "while"
+                                        | "until" | "do" | "done" | "in" | "function" | "coproc"
+                                )
+                            )) =>
+                {
+                    match self.tokens.pop_front() {
+                        Some(Token::Word(word)) => Some(word.word),
+                        _ => unreachable!(),
+                    }
+                }
+                _ => None,
             }
         } else {
             None
@@ -1557,6 +1574,9 @@ impl Reader {
             return Err(Error::incomplete_message("expected a coprocess command"));
         }
         let command = if let Some(compound) = self.nested(Self::compound)? {
+            if matches!(compound, Command::Function(_) | Command::Coprocess(_)) {
+                return Err(Error::Invalid("unexpected reserved word"));
+            }
             if self.has_redirect() {
                 Command::Pipeline(Box::new([self.compound_stage(compound)?]))
             } else {

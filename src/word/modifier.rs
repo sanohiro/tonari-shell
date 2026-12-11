@@ -134,13 +134,19 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
         && !matches!(index, "@" | "*")
     {
         if env.session.is_associative(base) {
+            let target = env.session.reference_name(base)?;
+            if !env.session.has_assigned_value(&target) {
+                if env.session.nounset && !env.session.initialized_array(&target) {
+                    return Err(env.missing(operand, "unbound variable"));
+                }
+                return Ok(Some("0".to_owned()));
+            }
             let key = env.expanded_key(index)?;
-            let value = if key.is_empty() {
-                None
-            } else {
-                env.session.assoc_value(base, &key)
-            };
-            if value.is_none() && env.session.nounset && !env.session.initialized_array(base) {
+            if key.is_empty() {
+                return Err(Error::discard(format!("[{index}]: bad array subscript")));
+            }
+            let value = env.session.assoc_value(base, &key);
+            if value.is_none() && env.session.nounset && !env.session.initialized_array(&target) {
                 return Err(env.missing(operand, "unbound variable"));
             }
             let count = value.map_or(0, character_count);
@@ -152,55 +158,60 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
         } else {
             env.session.reference_name(base)?
         };
-        if !target.contains('[') {
-            if !shadowed && !env.session.has_assigned_value(&target) {
+        if target.contains('[') {
+            if env.session.nounset {
+                return Err(env.missing(operand, "unbound variable"));
+            }
+            return Ok(Some("0".to_owned()));
+        }
+        if !shadowed && !env.session.has_assigned_value(&target) {
+            if env.session.nounset && !env.session.initialized_array(&target) {
+                return Err(env.missing(operand, "unbound variable"));
+            }
+            return Ok(Some("0".to_owned()));
+        }
+        let i = match crate::Session::plain_decimal(index) {
+            Some(n) => n,
+            None => env.arithmetic(index)?,
+        };
+        let resolved = if i < 0 {
+            let resolved = if shadowed {
+                Err(crate::session::SUBSCRIPT_RANGE)
+            } else {
+                env.session.read_relative_index(&target, i)
+            };
+            let Ok(resolved) = resolved else {
                 if env.session.nounset && !env.session.initialized_array(&target) {
                     return Err(env.missing(operand, "unbound variable"));
                 }
-                return Ok(Some("0".to_owned()));
-            }
-            let i = match crate::Session::plain_decimal(index) {
-                Some(n) => n,
-                None => env.arithmetic(index)?,
+                return Err(Error::discard(format!("[{index}]: bad array subscript")));
             };
-            let resolved = if i < 0 {
-                let resolved = if shadowed {
-                    Err(crate::session::SUBSCRIPT_RANGE)
-                } else {
-                    env.session.read_relative_index(&target, i)
-                };
-                let Ok(resolved) = resolved else {
-                    return Err(Error::discard(format!("[{index}]: bad array subscript")));
-                };
-                resolved
+            resolved
+        } else {
+            i
+        };
+        let count = if shadowed {
+            if resolved == 0 {
+                env.lookup(base).as_deref().map(character_count)
             } else {
-                i
-            };
-            let count = if shadowed {
-                if resolved == 0 {
-                    env.lookup(base).as_deref().map(character_count)
-                } else {
-                    None
-                }
-            } else if let Some(elem) = env.session.stored_indexed_element(&target, resolved) {
-                elem.map(character_count)
-            } else {
-                env.session
-                    .element(&target, resolved)
-                    .as_deref()
-                    .map(character_count)
-            };
-            if count.is_none() && env.session.nounset && !env.session.initialized_array(&target) {
-                return Err(env.missing(operand, "unbound variable"));
+                None
             }
-            let count = count.unwrap_or(0);
-            return Ok(Some(itoa::Buffer::new().format(count).to_owned()));
-        }
-        let value = value(operand, env)?;
-        if value.is_none() && env.session.nounset && !env.session.initialized_array(base) {
+        } else if let Some(elem) = env.session.stored_indexed_element(&target, resolved) {
+            elem.map(character_count)
+        } else if resolved == 0
+            && let Some(scalar) = env.session.stored_scalar(&target)
+        {
+            Some(character_count(scalar))
+        } else {
+            env.session
+                .element(&target, resolved)
+                .as_deref()
+                .map(character_count)
+        };
+        if count.is_none() && env.session.nounset && !env.session.initialized_array(&target) {
             return Err(env.missing(operand, "unbound variable"));
         }
-        let count = value.as_deref().map_or(0, character_count);
+        let count = count.unwrap_or(0);
         return Ok(Some(itoa::Buffer::new().format(count).to_owned()));
     }
     if let Some(text) = env.borrowed_scalar(name) {
@@ -226,14 +237,10 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
         && !env.shadows(reference)
     {
         let target = env.session.reference_name(reference)?;
-        if array_elements_name(&target).is_some() {
+        if array_elements_name(&target).is_some()
+            || crate::session::array::subscript(&target).is_some()
+        {
             return value(&format!("#{target}"), env);
-        } else if crate::session::array::subscript(&target).is_some() {
-            let initialized = crate::session::array::subscript(&target)
-                .is_some_and(|(base, _)| env.session.initialized_array(base));
-            return Ok(value(reference, env)?
-                .map(|s| character_count(&s).to_string())
-                .or_else(|| initialized.then(|| "0".to_owned())));
         }
     }
     if env.session.is_nameref(name) && !env.shadows(name) {

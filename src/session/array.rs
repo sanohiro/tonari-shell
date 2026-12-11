@@ -1748,11 +1748,25 @@ impl Session {
     }
 
     pub(crate) fn has_assigned_value(&self, name: &str) -> bool {
-        if self.live_dirstack(name)
-            || self.live_pipeline_status(name)
-            || self.implicit_array_len(name) > 0
-        {
+        if self.live_dirstack(name) {
             return true;
+        }
+        if self.live_pipeline_status(name) {
+            return self.pipe_status.first.is_some();
+        }
+        if matches!(
+            name,
+            "BASH_ARGV"
+                | "BASH_ARGC"
+                | "BASH_SOURCE"
+                | "BASH_LINENO"
+                | "BASH_VERSINFO"
+                | "GROUPS"
+        ) {
+            return true;
+        }
+        if name == "FUNCNAME" {
+            return self.in_function();
         }
         if let Some(v) = self.variables.get(name) {
             return v.value.is_some() || v.array_assigned;
