@@ -108,7 +108,7 @@ fn element(
         Ok(vars.session().assoc_value(base, &key).map(str::to_owned))
     } else {
         let n = data_index_at(source, vars, depth + 1)?;
-        let index = vars.session().relative_index(base, n)?;
+        let index = vars.session().read_relative_index(base, n)?;
         Ok(vars.session().element(base, index))
     }
 }

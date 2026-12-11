@@ -241,7 +241,12 @@ fn command(
     let compound = cmd.compound.is_some();
     let isolated_null =
         cmd.words.is_empty() && !compound && isolated_null_redirects(&cmd.deferred_redirects);
-    Scope {
+    let preapplied = Cell::new(if builtin(&cmd, status, session).is_some() {
+        builtin::preapply_trace_fd(&cmd, session)
+    } else {
+        None
+    });
+    let result = Scope {
         permanent: stage_owns_redirects(&cmd, session, final_command),
         enclosing_depth: cmd.enclosing_redirect_depth,
         ..Scope::default()
@@ -275,6 +280,7 @@ fn command(
                 cmd.prepare_missing_hook(session)
                     .then_some(Builtin::Function)
             }) {
+                cmd.preapplied_trace_fd = preapplied.take();
                 let flow = eval_builtin(b, &mut cmd, session, status, false);
                 let commit = matches!(b, Builtin::Exec) && matches!(flow, Flow::Continue(0));
                 Ok((flow, commit))
@@ -285,7 +291,11 @@ fn command(
                 Ok((Flow::Continue(external.exec(session, false)), false))
             }
         },
-    )
+    );
+    if let Some(saved) = preapplied.take() {
+        session.restore_trace_fd(saved);
+    }
+    result
 }
 
 // An outer stage setup failure supplies a process status. The parent applies

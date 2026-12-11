@@ -7,6 +7,7 @@ use std::rc::{Rc, Weak};
 pub(crate) const FIRST_NONSTANDARD: RawFd = 3;
 pub(crate) const SHELL_FD_MIN: RawFd = 10;
 pub(crate) const PROCESS_SUBSTITUTION_MIN: RawFd = 64;
+const PRIVATE_FD_MAX: RawFd = 255;
 
 // Rust opens /dev/null on missing standard descriptors before calling main.
 // A shell must preserve an inherited close for both builtins and children.
@@ -72,18 +73,17 @@ impl PrivateFile {
 
     pub(crate) fn duplicate(fd: BorrowedFd<'_>) -> io::Result<Self> {
         let raw = fd.as_raw_fd();
-        let copy = duplicate_except(raw, SHELL_FD_MIN, |_| false)
-            .or_else(|_| duplicate_except(raw, FIRST_NONSTANDARD, |_| false))?;
+        let copy = duplicate_high(raw, |_| false)?;
         Ok(Self::track(copy))
     }
 
     pub(crate) fn new(file: File) -> io::Result<Self> {
         let fd = file.as_raw_fd();
-        let file = if fd < SHELL_FD_MIN {
-            match duplicate_except(fd, SHELL_FD_MIN, |_| false) {
+        let file = if fd < PRIVATE_FD_MAX {
+            match duplicate_high(fd, |_| false) {
                 Ok(copy) => copy,
                 Err(_) if fd >= FIRST_NONSTANDARD => file,
-                Err(_) => duplicate_except(fd, FIRST_NONSTANDARD, |_| false)?,
+                Err(error) => return Err(error),
             }
         } else {
             file
@@ -132,13 +132,36 @@ pub(super) fn duplicate_except(
     }
 }
 
+fn duplicate_high(fd: RawFd, reserved: impl Fn(RawFd) -> bool) -> io::Result<File> {
+    if let Ok(file) = duplicate_except(fd, PRIVATE_FD_MAX, &reserved) {
+        return Ok(file);
+    }
+    let mut limit = std::mem::MaybeUninit::uninit();
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } == 0 {
+        let soft = unsafe { limit.assume_init().rlim_cur };
+        if soft > (SHELL_FD_MIN + 1) as libc::rlim_t {
+            let high = (soft - 1).min(PRIVATE_FD_MAX as libc::rlim_t) as RawFd;
+            for candidate in (SHELL_FD_MIN + 1..=high).rev() {
+                if !reserved(candidate)
+                    && unsafe { libc::fcntl(candidate, libc::F_GETFD) } < 0
+                    && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
+                    && let Ok(file) = duplicate_except(fd, candidate, &reserved)
+                {
+                    return Ok(file);
+                }
+            }
+        }
+    }
+    duplicate_except(fd, SHELL_FD_MIN, &reserved)
+        .or_else(|_| duplicate_except(fd, FIRST_NONSTANDARD, &reserved))
+}
+
 pub(super) fn protect(reserved: impl Fn(RawFd) -> bool) -> io::Result<()> {
     PRIVATE.with_borrow(|files| {
         for file in files.iter().filter_map(Weak::upgrade) {
             let current = file.borrow().as_ref().unwrap().as_raw_fd();
             if reserved(current) {
-                let copy = duplicate_except(current, SHELL_FD_MIN, &reserved)
-                    .or_else(|_| duplicate_except(current, FIRST_NONSTANDARD, &reserved))?;
+                let copy = duplicate_high(current, &reserved)?;
                 *file.borrow_mut() = Some(copy);
             }
         }

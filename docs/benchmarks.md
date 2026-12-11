@@ -1,5 +1,40 @@
 # Startup and execution / 起動と実行性能
 
+<a id="compat-overnight-findings"></a>
+
+## 2026-12-11 · Single-evaluation zero-copy `${#a[...]}` length lookup / `${#a[...]}` の単一評価・ゼロコピー化
+
+Native macOS arm64, `cargo build --release` (baseline `c4dc7ba` `3,025,008 B` → first working `3,025,008 B` → optimized `3,025,008 B`, `+0 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Running-shell timing via `$EPOCHREALTIME` across 9 rotating 4-way interleaved samples (1 warmup dropped).
+
+| Workload | Baseline (ms) | First working (ms) | Optimized (ms) | Bash (ms) | Opt / Bash | First / Opt |
+|---|---:|---:|---:|---:|---:|---:|
+| `${#a[-1]}` (4 KiB element × 20,000) | 16.321 | 15.084 | 13.072 | 37.814 | 0.35x | 1.15x |
+| `${#a[0]}` (4 KiB element × 20,000) | 14.908 | 15.589 | 12.794 | 37.363 | 0.34x | 1.22x |
+| `${#a[idx]}` (4 KiB element × 20,000) | 15.374 | 16.610 | 13.696 | 40.109 | 0.34x | 1.21x |
+
+Reproduction command (set `BASE`, `FIRST`, `AFTER`, `REF_BASH` to the baseline, first-working, optimized, and reference Bash binaries):
+
+```sh
+python3 - <<'PY'
+import os, statistics, subprocess
+SHELLS = [("base", os.environ["BASE"]), ("first", os.environ["FIRST"]), ("after", os.environ["AFTER"]), ("bash", os.environ["REF_BASH"])]
+ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+def bench(label, expr, rounds=9):
+    script = f's=$(printf "%04096d" 0); a=("$s" "$s"); idx=1; t0=$EPOCHREALTIME; i=0; while (( i < 20000 )); do n={expr}; (( i += 1 )); done; t1=$EPOCHREALTIME; (( n == 4096 )) || exit 9; awk -v a="$t0" -v b="$t1" \'BEGIN{{printf "%.6f\\n", b-a}}\''
+    med = {k: [] for k, _ in SHELLS}
+    for r in range(rounds + 1):
+        for k, exe in SHELLS[r % 4:] + SHELLS[:r % 4]:
+            out = subprocess.check_output([exe, "--noprofile", "--norc", "-c", script], text=True, env=ENV)
+            if r > 0:
+                med[k].append(float(out.strip()) * 1000.0)
+    print(label, {k: round(statistics.median(v), 3) for k, v in med.items()})
+for expr in ('${#a[-1]}', '${#a[0]}', '${#a[idx]}'):
+    bench(expr, expr)
+PY
+```
+
+macOS arm64 実機（4 者交互実行 9 回の中央値、ローカル release 増分 `+0 B`）で、`${#base[index]}` の単一評価化・`stored_indexed_element` による要素クローン削減・`itoa::Buffer` 整形を適用し、初回修正版の `${#a[i++]}` 二重評価バグを解消しつつ 4 KiB 要素 20,000 回の文字数参照を初回修正版比 **1.15〜1.22 倍高速化（Bash 比 0.34〜0.35x）**した。
+
 <a id="missing-command-pipe-stderr"></a>
 
 ## 2026-12-10 · Single-scan `PATH` misses on child-fallback paths / 子プロセス経路での未発見コマンド重複 `PATH` 走査の解消

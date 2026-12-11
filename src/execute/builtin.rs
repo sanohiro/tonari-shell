@@ -261,16 +261,18 @@ pub(super) fn eval_builtin(
                 .any(|(key, _)| key == "POSIXLY_CORRECT")
                 && cmd.search == lookup::Search::Normal
                 && cmd.words.first().is_some_and(|w| special_builtin(w)));
+    let preapplied_trace_fd = cmd.preapplied_trace_fd.take();
     if persistent {
         session.persist_prefix(
             &mut cmd.assignments,
             matches!(builtin, Builtin::Eval | Builtin::Source),
+            preapplied_trace_fd.is_some(),
         );
         cmd.prefix_arrays.install(session);
     }
     let has_prefix = !cmd.assignments.is_empty();
     let mut bindings = if has_prefix {
-        session.bind_command(&cmd.assignments, &cmd.prefix_arrays)
+        session.bind_command(&cmd.assignments, &cmd.prefix_arrays, preapplied_trace_fd)
     } else {
         Default::default()
     };
@@ -1033,7 +1035,7 @@ fn run_redirected_builtin(
         && writer.as_raw_fd() > 2
     {
         drop((reader, writer));
-        let bindings = session.bind_command(&cmd.assignments, &cmd.prefix_arrays);
+        let bindings = session.bind_command(&cmd.assignments, &cmd.prefix_arrays, None);
         let result = input.run(session, &cmd.words[0], last_status);
         session.restore(bindings);
         return Ok(result);
@@ -1171,6 +1173,7 @@ fn run_redirected_builtin(
             }
         }
     }
+    let preapplied = preapply_trace_fd(cmd, session);
     let redirection = apply_protected(
         actions,
         here_pipe_limit(Some(builtin), cmd),
@@ -1183,11 +1186,17 @@ fn run_redirected_builtin(
         session.stdin_redirected = true;
     }
     let flow = if applied {
+        cmd.preapplied_trace_fd = preapplied;
         eval_builtin(builtin, cmd, session, last_status, false)
-    } else if let Err(ApplyFailure::Trap(flow)) = redirection {
-        flow
     } else {
-        redirect_failure(cmd, session)
+        if let Some(saved) = preapplied {
+            session.restore_trace_fd(saved);
+        }
+        if let Err(ApplyFailure::Trap(flow)) = redirection {
+            flow
+        } else {
+            redirect_failure(cmd, session)
+        }
     };
     if !matches!(builtin, Builtin::Exec) || !matches!(flow, Flow::Continue(0)) {
         session.stdin_redirected = old_input;
@@ -1224,6 +1233,26 @@ fn run_redirected_builtin(
         ));
     }
     Ok(flow)
+}
+
+pub(super) fn preapply_trace_fd(
+    cmd: &PreparedCommand,
+    session: &mut Session,
+) -> Option<Option<RawFd>> {
+    if !cmd
+        .assignments
+        .iter()
+        .any(|(name, _)| name == "BASH_XTRACEFD")
+    {
+        return None;
+    }
+    let saved = session.trace_fd;
+    for (name, value) in &cmd.assignments {
+        if name == "BASH_XTRACEFD" {
+            session.set_trace_fd(value, saved);
+        }
+    }
+    Some(saved)
 }
 
 pub(super) fn compound_redirect_failure(session: &mut Session, status: u8, line: usize) -> Flow {

@@ -917,6 +917,31 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
         }
         Command::Coprocess(pair) => {
             let (name, body) = *pair;
+            let name = match name {
+                Some(word) => {
+                    let expanded = match word {
+                        crate::word::Word::Literal(s) => s,
+                        word => {
+                            let captured = std::cell::Cell::new(None);
+                            let mut env =
+                                crate::expansion::Expansion::new(session, status, &captured);
+                            match env.scalar(word) {
+                                Ok(expanded) => expanded,
+                                Err(e) => {
+                                    e.report("");
+                                    return e.flow(session);
+                                }
+                            }
+                        }
+                    };
+                    if !crate::parser::is_identifier(&expanded) {
+                        diagnostic!("`{expanded}': not a valid identifier");
+                        return Flow::Continue(1);
+                    }
+                    expanded
+                }
+                None => String::from("COPROC"),
+            };
             crate::execute::coprocess::launch(session, name, body, status).unwrap_or_else(|e| {
                 diagnostic!("coproc: {}", crate::builtins::os_message(&e));
                 Flow::Continue(1)

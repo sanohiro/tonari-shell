@@ -1517,8 +1517,15 @@ impl Reader {
             Some("while" | "until") => self.while_clause(),
             Some("for" | "select") => self.for_clause(),
             Some("function") => self.function(true),
-            _ if matches!(self.peek(), Some(Token::Word(_)))
-                && matches!(self.tokens.get(1), Some(Token::LeftParen)) =>
+            _ if matches!(
+                self.peek(),
+                Some(Token::Word(w))
+                    if !w.assignment.is_some_and(|len| {
+                        w.word
+                            .assignment_name(len)
+                            .is_some_and(|n| !n.starts_with('['))
+                    })
+            ) && matches!(self.tokens.get(1), Some(Token::LeftParen)) =>
             {
                 self.function(false)
             }
@@ -1529,18 +1536,22 @@ impl Reader {
 
     fn coproc(&mut self) -> Result<Command, Error> {
         self.tokens.pop_front();
-        let named = match self.tokens.get(1) {
-            Some(Token::LeftParen | Token::Arithmetic(_)) => true,
-            Some(w) => matches!(
-                w.keyword(),
-                Some("{" | "[[" | "if" | "case" | "while" | "until" | "for" | "select")
-            ),
-            _ => false,
-        };
-        let name = if named && self.keyword().is_some_and(is_identifier) {
-            self.name()?
+        let named = matches!(self.peek(), Some(Token::Word(_)))
+            && match self.tokens.get(1) {
+                Some(Token::LeftParen | Token::Arithmetic(_)) => true,
+                Some(w) => matches!(
+                    w.keyword(),
+                    Some("{" | "[[" | "if" | "case" | "while" | "until" | "for" | "select")
+                ),
+                _ => false,
+            };
+        let name = if named {
+            match self.tokens.pop_front() {
+                Some(Token::Word(word)) => Some(word.word),
+                _ => unreachable!(),
+            }
         } else {
-            String::from("COPROC")
+            None
         };
         if self.peek().is_none() {
             return Err(Error::incomplete_message("expected a coprocess command"));
@@ -1674,18 +1685,6 @@ impl Reader {
             condition: exact_box(condition),
             body: exact_box(body),
         })))
-    }
-
-    fn name(&mut self) -> Result<String, Error> {
-        match self.operand() {
-            Some(Token::Word(LexWord {
-                word: Word::Literal(name),
-                protected: false,
-                ..
-            })) if is_identifier(&name) => Ok(name),
-            None => Err(Error::incomplete_message("expected an identifier")),
-            _ => Err(Error::Invalid("expected an identifier")),
-        }
     }
 
     fn for_clause(&mut self) -> Result<Command, Error> {

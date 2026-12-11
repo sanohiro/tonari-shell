@@ -643,6 +643,9 @@ fn read_history_file(
         }
     };
     let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
     let identity = (meta.dev(), meta.ino());
     if op == 'n'
         && meta.is_file()
