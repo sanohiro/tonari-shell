@@ -1,5 +1,20 @@
 # Startup and execution / 起動と実行性能
 
+<a id="round5-lazy-locale"></a>
+
+## 2026-12-11 · Round 5 fixes: lazy locale reads / 第 5 回修正: ロケール変数の遅延読み取り
+
+Native macOS arm64, `cargo build --release`: `f1d0711` `3,041,552 B` → `3,025,040 B`, because `__TEXT` dropped back by one 16 KiB page. 100,000 × `LC_TIME=C true`, five interleaved runs each, medians.
+
+| `LANG` | `4dee46d` (ms) | Final (ms) |
+|---|---:|---:|
+| `ja_JP.UTF-8` | 40 | 39 |
+| `C` | 38 | 38 |
+
+The restore shortcut was replaced by a lazy replay that reads each locale variable only as GNU's hooks do. With `declare -n LANG=big` and a 64 KiB `big`, 10,000 × `LC_ALL=C true` took 162 ms on `4dee46d`, 132 ms on the final build and 89 ms in Bash.
+
+復元の近道を廃止し、GNU のフックと同じ範囲だけ変数を読む遅延再現にした。速度は `4dee46d` と同じだった。
+
 <a id="round4-nameref-length"></a>
 
 ## 2026-12-11 · Round 4 fixes: nameref element length / 第 4 回修正: 名前参照の要素長

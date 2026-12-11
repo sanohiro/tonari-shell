@@ -1123,6 +1123,77 @@ pub struct Bindings {
     posix_settings: Option<PosixSettings>,
 }
 
+// Decide the calendar locale after one setlocale event. `get` reads LC_ALL,
+// LC_TIME or LANG by index, and is called only for the values GNU consults, so
+// a nameref to a dynamic variable advances it no more often. `known` is a
+// selection that was in effect before and needs no new validation.
+fn time_locale_after<'a>(
+    effective: Option<&str>,
+    changed: Option<&str>,
+    known: Option<&Rc<str>>,
+    get: &mut dyn FnMut(usize) -> Option<Cow<'a, str>>,
+) -> Option<Rc<str>> {
+    let lc_all = get(0).filter(|s| !s.is_empty());
+    let lc_time = if lc_all.is_none() {
+        get(1).filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    // LANG as read, including an empty value.
+    let mut lang = (lc_all.is_none() && lc_time.is_none()).then(|| get(2));
+    let selected = lc_all
+        .as_deref()
+        .or(lc_time.as_deref())
+        .or(lang
+            .as_ref()
+            .and_then(|v| v.as_deref())
+            .filter(|s| !s.is_empty()))
+        .unwrap_or("C");
+    if effective == Some(selected) {
+        return None;
+    }
+    if let Some(known) = known.filter(|k| k.as_ref() == selected) {
+        return Some(known.clone());
+    }
+    if crate::shell_time::valid_locale(selected) {
+        return Some(Rc::from(selected));
+    }
+    // Only a non-empty invalid LC_ALL, or LC_TIME while LC_ALL is unset or
+    // empty, emits a setlocale warning. Changing LANG or clearing LC_ALL
+    // retries LC_TIME silently.
+    let warn_category = match changed {
+        Some("LC_ALL") if lc_all.is_some() => Some("LC_ALL"),
+        Some("LC_TIME") if lc_all.is_none() && lc_time.is_some() => Some("LC_TIME"),
+        _ => None,
+    };
+    if let Some(category) = warn_category {
+        diagnostic!("warning: setlocale: {category}: cannot change locale ({selected})");
+    }
+    // LANG establishes a new base before a category override is retried.
+    // Clearing/unsetting LC_ALL likewise falls back to a valid LANG.
+    if matches!(changed, Some("LANG" | "LC_ALL"))
+        && lc_all.is_none()
+        && let Some(base) = lang
+            .get_or_insert_with(|| get(2))
+            .as_deref()
+            .filter(|s| crate::shell_time::valid_locale(s))
+    {
+        return Some(Rc::from(base));
+    }
+    if effective.is_none() {
+        let inherited = LOCALE_KEYS
+            .into_iter()
+            .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty()));
+        return Some(Rc::from(
+            inherited
+                .as_deref()
+                .filter(|n| crate::shell_time::valid_locale(n))
+                .unwrap_or("C"),
+        ));
+    }
+    None
+}
+
 impl Bindings {
     // Record the binding order of a calendar-locale variable.
     pub(crate) fn note_locale_variable(&mut self, name: &str) {
@@ -1245,54 +1316,30 @@ impl Session {
     }
 
     fn refresh_time_locale(&mut self, changed: Option<&str>) {
-        // A non-empty LC_ALL decides alone. Reading the others could run a
-        // dynamic variable through a nameref.
-        let lc_all = self.scalar_setting("LC_ALL").filter(|s| !s.is_empty());
-        let [lc_time, lang] = if lc_all.is_some() {
-            [None, None]
-        } else {
-            ["LC_TIME", "LANG"].map(|key| self.scalar_setting(key))
-        };
-        if let Some(next) = self.time_locale_after(
+        let next = time_locale_after(
+            self.effective_time_locale.as_deref(),
             changed,
-            [lc_all.as_deref(), lc_time.as_deref(), lang.as_deref()],
             None,
-        ) {
+            &mut |i| self.scalar_setting(LOCALE_KEYS[i]),
+        );
+        if let Some(next) = next {
             self.effective_time_locale = Some(next);
         }
     }
 
-    // GNU runs each restored locale variable's setlocale hook in turn, the
-    // last prefix assignment or local declaration first. LC_ALL and LANG establish a base and
-    // retry LC_TIME silently. A restored invalid LC_TIME warns, and a failure
-    // keeps the locale that was in effect during the command.
+    // GNU restores every value of a scope, then runs each restored locale
+    // variable's setlocale hook in turn, the last prefix assignment or local
+    // declaration first. LC_TIME is read live, while LC_ALL and LANG come from
+    // copies that only their own hook updates. LC_ALL and LANG establish a
+    // base and retry LC_TIME silently. A restored invalid LC_TIME warns, and a
+    // failure keeps the locale that was in effect during the command.
     fn restore_time_locale(
         &mut self,
-        mut view: [Option<Cow<'static, str>>; 3],
+        during: [Option<Cow<'static, str>>; 3],
         restored: [bool; 3],
         before: Option<Rc<str>>,
         order: [&'static str; 3],
     ) {
-        // When every value the hooks can see is known to work, no hook can
-        // warn and the last hook selects the final value, whatever the order.
-        let known =
-            |v: &str| v.is_empty() || matches!(v, "C" | "POSIX") || before.as_deref() == Some(v);
-        if let Some(before) = &before
-            && view.iter().flatten().all(|v| known(v))
-            && self.final_known_selection(known).as_deref() == Some(before.as_ref())
-        {
-            self.effective_time_locale = Some(before.clone());
-            return;
-        }
-        let after = LOCALE_KEYS.map(|key| self.scalar_setting(key).map(Cow::into_owned));
-        // GNU restores every value before running the hooks. LC_TIME is read
-        // live, while LC_ALL and LANG come from copies that only their own
-        // hook updates.
-        for i in 0..LOCALE_KEYS.len() {
-            if !restored[i] || LOCALE_KEYS[i] == "LC_TIME" {
-                view[i] = after[i].clone().map(Cow::Owned);
-            }
-        }
         // A binding unset during the command has already been restored. One
         // with no recorded order falls back to LC_ALL, LANG, LC_TIME.
         let mut steps = order.map(|key| {
@@ -1308,85 +1355,25 @@ impl Session {
                 if restored[i] { key } else { "" }
             });
         }
+        let mut effective = self.effective_time_locale.clone();
+        let mut hooked = [false; 3];
         for key in steps.into_iter().rev().filter(|key| !key.is_empty()) {
             let i = LOCALE_KEYS.iter().position(|k| *k == key).unwrap_or(0);
-            view[i] = after[i].clone().map(Cow::Owned);
-            if let Some(next) = self.time_locale_after(
-                Some(key),
-                [view[0].as_deref(), view[1].as_deref(), view[2].as_deref()],
-                before.as_deref(),
-            ) {
-                self.effective_time_locale = Some(next);
+            hooked[i] = true;
+            // Values are read only when GNU's hook would read them.
+            let next =
+                time_locale_after(effective.as_deref(), Some(key), before.as_ref(), &mut |j| {
+                    if restored[j] && !hooked[j] && LOCALE_KEYS[j] != "LC_TIME" {
+                        during[j].clone()
+                    } else {
+                        self.scalar_setting(LOCALE_KEYS[j])
+                    }
+                });
+            if let Some(next) = next {
+                effective = Some(next);
             }
         }
-    }
-
-    // The final calendar selection, if every locale value satisfies `known`.
-    fn final_known_selection(&self, known: impl Fn(&str) -> bool) -> Option<Cow<'_, str>> {
-        let mut selected = None;
-        for key in LOCALE_KEYS {
-            if let Some(v) = self.scalar_setting(key) {
-                if !known(&v) {
-                    return None;
-                }
-                if selected.is_none() && !v.is_empty() {
-                    selected = Some(v);
-                }
-            }
-        }
-        Some(selected.unwrap_or(Cow::Borrowed("C")))
-    }
-
-    // Decide the calendar locale after one setlocale event, given the values
-    // of LC_ALL, LC_TIME and LANG at that moment. Returns a new selection.
-    fn time_locale_after(
-        &self,
-        changed: Option<&str>,
-        [lc_all, lc_time, lang]: [Option<&str>; 3],
-        known: Option<&str>,
-    ) -> Option<Rc<str>> {
-        fn set(v: Option<&str>) -> Option<&str> {
-            v.filter(|s| !s.is_empty())
-        }
-        let selected = set(lc_all).or(set(lc_time)).or(set(lang)).unwrap_or("C");
-        if self.effective_time_locale.as_deref() == Some(selected) {
-            return None;
-        }
-        // A selection that was in effect before needs no new validation.
-        if known == Some(selected) || crate::shell_time::valid_locale(selected) {
-            return Some(Rc::from(selected));
-        }
-        // Only a non-empty invalid LC_ALL, or LC_TIME while LC_ALL is unset or
-        // empty, emits a setlocale warning. Changing LANG or clearing LC_ALL
-        // retries LC_TIME silently.
-        let warn_category = match changed {
-            Some("LC_ALL") if set(lc_all).is_some() => Some("LC_ALL"),
-            Some("LC_TIME") if set(lc_all).is_none() && set(lc_time).is_some() => Some("LC_TIME"),
-            _ => None,
-        };
-        if let Some(category) = warn_category {
-            diagnostic!("warning: setlocale: {category}: cannot change locale ({selected})");
-        }
-        // LANG establishes a new base before a category override is retried.
-        // Clearing/unsetting LC_ALL likewise falls back to a valid LANG.
-        if matches!(changed, Some("LANG" | "LC_ALL"))
-            && set(lc_all).is_none()
-            && let Some(base) = lang.filter(|s| crate::shell_time::valid_locale(s))
-        {
-            return Some(Rc::from(base));
-        }
-        if self.effective_time_locale.is_none() {
-            let inherited = ["LC_ALL", "LC_TIME", "LANG"]
-                .into_iter()
-                .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty()));
-            return Some(Rc::from(
-                inherited
-                    .as_deref()
-                    .filter(|n| crate::shell_time::valid_locale(n))
-                    .unwrap_or("C"),
-            ));
-        }
-        None
+        self.effective_time_locale = effective;
     }
 
     pub(crate) fn numeric_locale(&self) -> tonari_time_locales::numeric::Numeric {

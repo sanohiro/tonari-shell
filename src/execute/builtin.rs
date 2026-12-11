@@ -87,9 +87,27 @@ fn persistent_prefix(cmd: &PreparedCommand, session: &Session) -> bool {
 
 // A persistent prefix on another builtin releases the caller's sink after
 // its redirections are undone. `exec` keeps its redirections and may replace
-// the process, so it releases the sink before running.
+// the process, so it releases the sink once they are in place.
 pub(super) fn deferred_trace_release(cmd: &PreparedCommand, session: &Session) -> bool {
     persistent_prefix(cmd, session) && !replaces_descriptors(cmd)
+}
+
+pub(super) fn exec_trace_release(cmd: &PreparedCommand, session: &Session) -> bool {
+    persistent_prefix(cmd, session) && replaces_descriptors(cmd)
+}
+
+// A redirection that replaced the caller's sink number already released it,
+// and closing that number again would close the new descriptor.
+pub(super) fn release_exec_trace_fd(
+    session: &mut Session,
+    preapplied: Option<Option<RawFd>>,
+    replaced: impl Fn(RawFd) -> bool,
+) {
+    if let Some(Some(previous)) = preapplied
+        && !replaced(previous)
+    {
+        session.release_replaced_trace_fd(previous);
+    }
 }
 
 fn replaces_descriptors(cmd: &PreparedCommand) -> bool {
@@ -1173,6 +1191,7 @@ fn run_redirected_builtin(
     // GNU assigns the prefix before redirecting. A descriptor the prefix
     // releases is then closed when the redirection saves its original.
     let persistent = deferred_trace_release(cmd, session);
+    let exec_release = exec_trace_release(cmd, session);
     let preapplied = preapply_trace_fd(cmd, session);
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();
@@ -1228,6 +1247,11 @@ fn run_redirected_builtin(
         session.stdin_redirected = true;
     }
     let flow = if applied {
+        if exec_release {
+            release_exec_trace_fd(session, preapplied, |fd| {
+                actions.iter().any(|a| a.destination() == fd)
+            });
+        }
         cmd.preapplied_trace_fd = preapplied;
         eval_builtin(builtin, cmd, session, last_status, false)
     } else {
@@ -1308,12 +1332,6 @@ pub(super) fn preapply_trace_fd(
         if name == "BASH_XTRACEFD" {
             session.step_prefix_trace_fd(value, protected);
         }
-    }
-    if persistent
-        && replaces_descriptors(cmd)
-        && let Some(previous) = saved
-    {
-        session.release_replaced_trace_fd(previous);
     }
     Some(saved)
 }

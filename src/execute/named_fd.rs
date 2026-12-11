@@ -263,6 +263,16 @@ fn command(
         cmd.words.is_empty() && !compound && isolated_null_redirects(&cmd.deferred_redirects);
     let selected = builtin(&cmd, status, session).is_some();
     let persistent = selected && builtin::deferred_trace_release(&cmd, session);
+    let exec_release = selected && builtin::exec_trace_release(&cmd, session);
+    let destinations: Vec<RawFd> = if exec_release {
+        cmd.deferred_redirects
+            .iter()
+            .filter(|r| r.variable.is_none())
+            .map(|r| r.fd)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let preapplied = Cell::new(if selected {
         builtin::preapply_trace_fd(&cmd, session)
     } else {
@@ -305,6 +315,11 @@ fn command(
                 cmd.prepare_missing_hook(session)
                     .then_some(Builtin::Function)
             }) {
+                if exec_release && matches!(b, Builtin::Exec) {
+                    builtin::release_exec_trace_fd(session, outer_trace, |fd| {
+                        destinations.contains(&fd)
+                    });
+                }
                 cmd.preapplied_trace_fd = preapplied.take();
                 ran.set(true);
                 let flow = eval_builtin(b, &mut cmd, session, status, false);

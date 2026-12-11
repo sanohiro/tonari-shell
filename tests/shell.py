@@ -13419,7 +13419,7 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                           f'BASH_XTRACEFD= BASH_XTRACEFD=7 :{suffix}; echo stale >&7')
                 r = self.command(shell, source)
                 self.assertEqual((r.returncode, r.stdout), (1, b""), (shell, source, r))
-        for word in (":", "eval :"):
+        for word in (":", "eval :", "exec", "exec {x}>&1"):
             for shell in self.shells_for((5, 3)):
                 source = ('exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; '
                           f'trap "echo keep >&7" EXIT; BASH_XTRACEFD=8 {word} >&99')
@@ -13503,7 +13503,10 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                 ("LC_ALL=C; LC_TIME=bad_A; LC_ALL= LC_TIME=C true", 1, b""),
                 ("LC_TIME=bad_A; f(){ local LC_TIME=fr_FR.UTF-8; unset LC_ALL; }; LC_ALL=C f; "
                  "printf '%(%B)T' 0", 2, b"janvier" if sys.platform == "darwin" else None),
-                ('LC_ALL=C; declare -n LC_TIME=RANDOM; RANDOM=1; LC_ALL=C; echo "$RANDOM"', 0, b"16807\n")):
+                ('LC_ALL=C; declare -n LC_TIME=RANDOM; RANDOM=1; LC_ALL=C; echo "$RANDOM"', 0, b"16807\n"),
+                ('LC_ALL=C; declare -n LC_TIME=RANDOM; RANDOM=1; LC_ALL=C true; echo "$RANDOM"', 0, b"16807\n"),
+                ('LC_TIME=C; declare -n LANG=RANDOM; RANDOM=1; LC_TIME=C; echo "$RANDOM"', 0, b"16807\n"),
+                ('LC_TIME=C; declare -n LANG=RANDOM; RANDOM=1; LC_TIME=C true; echo "$RANDOM"', 0, b"16807\n")):
             for shell in self.shells_for((5, 3)):
                 r = subprocess.run([shell, "-c", source], cwd=self.cwd, env=locale_env, capture_output=True)
                 self.assertEqual(r.stderr.count(b"bad_A"), warnings, (shell, source, r))

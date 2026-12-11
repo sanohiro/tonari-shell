@@ -1,5 +1,25 @@
 # Engineering notes / 開発知見
 
+## 2026-12-11 · Round 5 review of the Round 4 fixes / 第 4 回修正の第 5 回レビュー対応
+
+The Round 5 review of `f1d0711` (macOS arm64, GNU Bash 5.3.20) reported five findings. The two regressions from this batch are fixed in the follow-up commit and covered by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`. That test fails on `4dee46d`. The other three already behave the same at `8f63f7c` and are recorded below.
+
+1. **A failed `exec` redirection closed the caller's sink.** Round 4 released it before the redirections. `exec` now releases the sink after its redirections succeed and before the builtin runs. It skips the release when a redirection already replaced that number. The ordinary and named-descriptor paths behave alike. `BASH_XTRACEFD=8 exec >&99` and `exec {x}>&1 >&99` keep fd 7 for the `EXIT` trap, as in Bash. `BASH_XTRACEFD=8 exec --help 4>&7` can again duplicate fd 7.
+2. **Locale handling read masked dynamic variables.** With `declare -n LC_TIME=RANDOM` or `declare -n LANG=RANDOM`, `LC_ALL=C true` and `LC_TIME=C` consumed one or two draws. GNU's hooks read none. The locale decision is now a function that reads `LC_ALL`, then `LC_TIME`, then `LANG` lazily, only as far as GNU consults them. Restoration always replays the hooks through it, replacing the separate shortcut. A selection that was in effect before the command is reused without validation or allocation. Timings are unchanged: 100,000 `LC_TIME=C true` took 39 ms with `LANG=ja_JP.UTF-8` and 38 ms with `LANG=C`, the same as `4dee46d`. The 285-case locale sweep still matches Bash.
+
+**Pre-existing, not changed (unchanged since `8f63f7c`, cause per the review):**
+- `LANG=bad_A; LC_TIME=fr_FR.UTF-8; LC_ALL=C true` prints `janvier`, while Bash prints `January`. GNU keeps the temporary C locale when the `LANG` base fails. `LANG=bad_A; LC_TIME=C true` emits no warning, while Bash warns once.
+- `LANG=C; LC_ALL=C eval 'LANG='` selects C, while Bash passes the empty name to libc and gets the host default (`1月` on this Mac).
+- With an inherited invalid `LC_TIME`, `LC_TIME=C X=$? /usr/bin/true; :` does not warn on return from an external command, while Bash warns once. `LC_TIME=bad_A; f(){ unset LC_TIME; }; LC_TIME=C f` warns twice instead of three times.
+- In POSIX mode, `exec --help` returns status 2 without exiting the shell, while Bash exits.
+
+`f1d0711` に対する第 5 回レビューの 5 件のうち、今回の修正で生じた 2 件を直した。残りは `8f63f7c` から同じ挙動の既存差として記録した。
+
+1. **`exec` のリダイレクト失敗で呼び出し元のトレース先を閉じる**: リダイレクト成功後・本体実行前に解放する。リダイレクトが同じ番号を置き換えた場合は解放しない。
+2. **ロケール処理が名前参照越しに動的変数を読む**: `LC_ALL`・`LC_TIME`・`LANG` を GNU が参照する範囲だけ遅延して読む関数に統一し、復元は常にフックを再現する（近道を廃止）。直前に有効だった選択は検証も確保もせず再利用する。性能は `4dee46d` と同じ。
+
+**既存の差（未修正）**: 無効な `LANG` を基準にした復元、空の `LANG` によるホスト既定ロケール、外部コマンド後の前置代入復元と関数内 `unset LC_TIME` の警告回数、POSIX モードで `exec --help` がシェルを終了しない点。
+
 ## 2026-12-11 · Round 4 review of the Round 3 fixes / 第 3 回修正の第 4 回レビュー対応
 
 The Round 4 review of `4dee46d` (macOS arm64, GNU Bash 5.3.20) reported eleven sibling findings. Nine are fixed in the follow-up commit and covered by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`. Two are recorded as known differences:
