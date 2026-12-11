@@ -1,5 +1,21 @@
 # Engineering notes / 開発知見
 
+## 2026-12-11 · Round 8 review of the Round 7 fixes / 第 7 回修正の第 8 回レビュー対応
+
+The Round 8 review of `35273a7` reported two findings, both fixed in the follow-up commit. The user ended the review cycle here, so this commit has not been reviewed again.
+
+1. **A redirected persistent `eval` closed a descriptor its body reopened.** `BASH_XTRACEFD=8 eval 'exec 7>&-; exec 7>&2' 4>&1` released fd 7 by number after the body had reopened it. The single-prefix form has failed this way since `4dee46d`. `35273a7` extended it to `BASH_XTRACEFD=8 BASH_XTRACEFD=`. The owed release is now held in the session. A permanent redirection of that number in the body cancels it.
+2. **Locale reads resolved a scalar nameref chain twice.** A nameref is now resolved once and its final target read directly.
+
+Anomaly, cause unconfirmed: the 13 startup-file failures in `tests/shell.py` and the one in `tests/review_builtins.py` (GNU Bash failing the same checks) appeared in two consecutive runs, then both files passed.
+
+`35273a7` に対する第 8 回レビューの 2 件を修正した。利用者の判断でレビューはここで打ち切ったため、この修正は再レビューしていない。
+
+1. **永続前置代入付きのリダイレクトあり `eval` が、本体で開き直した fd を閉じていた**: 保留中の解放をセッションに持たせ、本体で同じ番号を恒久的にリダイレクトしたら取り消す（単一前置代入の形は `4dee46d` から発生）。
+2. **ロケール読み取りで名前参照を 2 回たどっていた**: 1 回だけ解決して最終的な参照先を直接読む。
+
+**異常（原因未確認）**: 起動ファイル関連の失敗（GNU Bash 側も同じ）が 2 回続けて出た後、両ファイルとも通った。
+
 ## 2026-12-11 · Round 7 review of the Round 6 fixes / 第 6 回修正の第 7 回レビュー対応
 
 The Round 7 review of `5adc487` (macOS arm64, GNU Bash 5.3.20) reported three regressions. All are fixed in the follow-up commit and covered by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`.

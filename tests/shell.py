@@ -13444,6 +13444,11 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                        "BASH_XTRACEFD= : {x}>&2; echo ok >&$x >/dev/null",
                        "exec 8>&1; BASH_XTRACEFD=2; set -o posix; "
                        "BASH_XTRACEFD=8 exec {x}>&1 >&/dev/null; : >&2",
+                       # A body that reopened the sink's number cancels the release.
+                       "exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; "
+                       "BASH_XTRACEFD=8 eval 'exec 7>&-; exec 7>&2' 4>&1; echo new >&7",
+                       "exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; "
+                       "BASH_XTRACEFD=8 BASH_XTRACEFD= eval 'exec 7>&-; exec 7>&2' {x}>&1; echo new >&7",
                        # An empty value closed fd 10 first, so the reused
                        # number belongs to the script after a failed launch.
                        "exec 10>&1 8>&2; BASH_XTRACEFD=10; set -o posix; shopt -s execfail; "

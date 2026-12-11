@@ -278,7 +278,10 @@ fn command(
         (None, None)
     };
     let preapplied = Cell::new(preapplied);
-    let deferred = pending.filter(|_| persistent);
+    let outer = std::mem::replace(
+        &mut session.owed_trace_release,
+        pending.filter(|_| persistent),
+    );
     let ran = Cell::new(false);
     let result = Scope {
         permanent: stage_owns_redirects(&cmd, session, final_command),
@@ -330,6 +333,7 @@ fn command(
         },
     );
     // A persistent switch releases the caller's sink after the scope.
+    let deferred = std::mem::replace(&mut session.owed_trace_release, outer);
     if ran.get()
         && let Some(previous) = deferred
     {

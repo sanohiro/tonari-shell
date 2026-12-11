@@ -1006,6 +1006,9 @@ pub struct Session {
     pub ignoreeof_limit: usize,
     pub xtrace: bool,
     pub(crate) trace_fd: Option<std::os::fd::RawFd>,
+    // The caller's sink a persistent prefix releases after its command. A
+    // permanent redirection of that number in the body cancels the release.
+    pub(crate) owed_trace_release: Option<std::os::fd::RawFd>,
     pub onecmd: bool,
     pub subshell_depth: u32,
     // The user-visible counter can be assigned without changing job control or exec decisions.
@@ -1326,14 +1329,15 @@ impl Session {
     // reference to an array element, so it reads as unset and its subscript
     // is never evaluated.
     fn locale_setting(&self, name: &str) -> Option<Cow<'_, str>> {
-        if self.is_nameref(name)
-            && self
-                .reference_name(name)
-                .is_ok_and(|target| target.contains('['))
-        {
-            return None;
+        if !self.is_nameref(name) {
+            return self.scalar_setting(name);
         }
-        self.scalar_setting(name)
+        // Resolve the chain once and read its final target directly.
+        match self.reference_name(name) {
+            Ok(target) if target.contains('[') => None,
+            Ok(target) => self.scalar_setting(&target),
+            Err(_) => self.scalar_setting(name),
+        }
     }
 
     pub(crate) fn time_locale_variable(name: &str) -> bool {

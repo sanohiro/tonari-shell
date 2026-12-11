@@ -1259,7 +1259,10 @@ fn run_redirected_builtin(
             });
         }
         cmd.preapplied_trace_fd = preapplied;
-        eval_builtin(builtin, cmd, session, last_status, false)
+        let outer = std::mem::replace(&mut session.owed_trace_release, deferred);
+        let flow = eval_builtin(builtin, cmd, session, last_status, false);
+        deferred = std::mem::replace(&mut session.owed_trace_release, outer);
+        flow
     } else {
         if let Some(saved) = preapplied {
             session.release_temp_trace_fd(saved);
