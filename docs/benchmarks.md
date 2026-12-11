@@ -1,5 +1,26 @@
 # Startup and execution / 起動と実行性能
 
+<a id="round4-nameref-length"></a>
+
+## 2026-12-11 · Round 4 fixes: nameref element length / 第 4 回修正: 名前参照の要素長
+
+Native macOS arm64, `cargo build --release`, GNU Bash 5.3.20. Each cell is the median of seven interleaved `4dee46d`/final runs and three Bash runs in a running shell. `__text` grew by 2,176 B. The file grew from `3,025,024 B` to `3,041,552 B` because `__TEXT` crossed into one more 16 KiB page.
+
+| Workload | `4dee46d` (ms) | Final (ms) | Bash (ms) |
+|---|---:|---:|---:|
+| 10,000 × `n=${#r}`, inherited 64 KiB `P`, `declare -n r='P[j]'`, `j=1` | 100 | 53 | 17 |
+| 20,000 × `LC_TIME=C true` (`LANG=ja_JP.UTF-8`) | 8 | 8 | 173 |
+| 20,000 × `n=${#s[0]}`, 64 KiB scalar | 22 | 21 | 852 |
+| 20,000 × `n=${#r}`, `r` → `a[i]` | 15 | 13 | 33 |
+| 20,000 × `n=${#BASH_ALIASES[k]}` | 10 | 11 | 35 |
+| 20,000 × `BASH_XTRACEFD=7 true >/dev/null` | 225 | 224 | 1,825 |
+
+The first Round 4 working version replayed the locale hooks whenever a temporary value differed from the earlier selection. With `LANG=ja_JP.UTF-8` it took 41 ms for 100,000 `LC_TIME=C true`, against 39 ms on `4dee46d`. The final version also accepts `C`, `POSIX` and empty values in the shortcut, keeps them without allocation, and reads each locale variable once (39 ms).
+
+`4dee46d` tested the inherited scalar for an assigned value twice: once in the nameref branch, then again in the direct `${#P[1]}` path it re-entered. The nameref branch now calls the shared element-length helper directly. The remaining gap to Bash comes from the direct path, which materializes the inherited scalar.
+
+`4dee46d` は継承スカラーの存在確認を名前参照側と直接経路で 2 回行っていた。要素長の共通処理を直接呼び、100 ms → 53 ms にした。ロケール復元の近道は `C`・`POSIX`・空値も既知として扱い、変数を 1 回ずつ読むことで `4dee46d` と同じ速度を保った。Bash との差は直接経路が継承値を複製するためで、既存の挙動。
+
 <a id="round3-locale-order"></a>
 
 ## 2026-12-11 · Round 3 fixes: ordered locale restoration / 第 3 回修正: 順序付きロケール復元
@@ -14,9 +35,9 @@ Native macOS arm64, `cargo build --release` (`86c5aab` `3,025,024 B` → `3,025,
 | `n=${#BASH_ALIASES[k]}` | 11 | 11 | 11 | 35 |
 | `BASH_XTRACEFD=7 true >/dev/null` | 224 | 225 | 226 | 1,821 |
 
-The first working version copied all three locale variables before and after each restore. The final version copies only the restored variables, and the pre-command shortcut runs before any copy. Behavior is checked by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`.
+The first working version copied all three locale variables before and after each restore. The final version copies only the restored variables. They are copied before the scope is restored, while the pre-command shortcut and the hook replay run afterwards (*corrected 2026-12-11 in Round 4*). Behavior is checked by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`.
 
-最初の版は復元のたびにロケール変数 3 つを複製して 8 ms → 9 ms になった。復元された変数だけを複製し、近道を先に判定して 8 ms に戻した。他の計測は誤差の範囲で同じだった。
+最初の版は復元のたびにロケール変数 3 つを複製して 8 ms → 9 ms になった。復元された変数だけを複製して 8 ms に戻した（複製はスコープ復元前、近道の判定は復元後。第 4 回で訂正）。他の計測は誤差の範囲で同じだった。
 
 <a id="round2-locale-restore"></a>
 

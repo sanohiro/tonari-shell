@@ -1525,6 +1525,10 @@ impl Reader {
             _ if matches!(self.peek(), Some(Token::Word(w)) if !is_assignment_word(w))
                 && matches!(self.tokens.get(1), Some(Token::LeftParen)) =>
             {
+                // Without `function`, the name is in command position.
+                if self.keyword() == Some("]]") {
+                    return Err(Error::Invalid("unexpected reserved word"));
+                }
                 self.function(false)
             }
             _ => return Ok(None),

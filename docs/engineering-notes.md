@@ -1,5 +1,35 @@
 # Engineering notes / 開発知見
 
+## 2026-12-11 · Round 4 review of the Round 3 fixes / 第 3 回修正の第 4 回レビュー対応
+
+The Round 4 review of `4dee46d` (macOS arm64, GNU Bash 5.3.20) reported eleven sibling findings. Nine are fixed in the follow-up commit and covered by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`. Two are recorded as known differences:
+
+1. **`exec` closed the descriptor it had just installed.** After `BASH_XTRACEFD=8 exec 7>&2`, the delayed release closed the new fd 7 by number. When `exec` replaced the process, the release never ran and the program inherited the old sink. `exec` keeps its redirections and may not return, so it now releases the caller's sink before running. Other persistent prefixes still release it after their redirections are undone.
+2. **`]](){ :; }` defined a function.** A function header without `function` puts the name in command position, which GNU rejects with status 2. `function ]] { :; }` is still accepted in both shells.
+3. **The restore shortcut skipped an intermediate warning.** In `LC_ALL=C; LC_TIME=bad_A; LC_ALL= LC_TIME=C true` the final selection equals the earlier `C`, but GNU's `LC_TIME` hook runs while its `LC_ALL` copy is still empty, so it warns. The shortcut now requires every value a hook can see to be empty or the earlier selection. A value is known when it is empty, `C`, `POSIX`, or the earlier selection. Otherwise the hooks are replayed, and the earlier selection is not validated again.
+4. **Staging a prefix adopted an unvalidated inherited locale.** `LC_TIME=fr_FR.UTF-8 X=$? true`, with an invalid inherited `LC_TIME`, stored the inherited name as the effective selection. Staging now validates it first.
+5. **An unset binding still ran its hook.** `unset LC_ALL` inside `LC_ALL=C f` removed the prefix binding, but its name stayed in the recorded order. The replay now skips bindings that are no longer restored.
+6. **The locale refresh read masked names eagerly.** With `declare -n LC_TIME=RANDOM`, assigning `LC_ALL=C` advanced `RANDOM`. A non-empty `LC_ALL` now decides without reading `LC_TIME` or `LANG`.
+7. **Nameref element length checked presence twice.** See [measurements](benchmarks.md#round4-nameref-length): 100 ms → 53 ms, matching the direct form.
+8. **The benchmark and these notes overstated the copy optimization.** Both now say that the restored values are copied before the shortcut.
+9. **The `BASH_XTRACEFD=7 true >/dev/null` median (235 ms vs. 224 ms recorded) was unconfirmed.** Interleaved runs gave 225 ms on `4dee46d` and 224 ms on the final build.
+
+Known differences, not fixed (cause confirmed): GNU runs restoration hooks in the order of its temporary-variable hash table. With seven or more ordinary prefix assignments (`… a= b= c= d= e= f= g= true`), or with a local that is unset and reinserted, its order and warning count change. Up to six extra assignments matched. Tonari keeps declaration order ([compatibility guide](compatibility.md#invocation-dynamic-variables)). A redirected `eval` under a persistent prefix can still write to the former sink while its body runs. The sink is released after the command, and GNU never releases it.
+
+`4dee46d` に対する第 4 回レビューの 11 件のうち 9 件を修正し、2 件を既知の差として記録した。
+
+1. **`exec` が直前に設置した fd を閉じる**: `exec` はリダイレクトを残しプロセスを置き換えうるため、実行前に呼び出し元のトレース先を解放する。
+2. **`]](){ :; }` が関数定義になる**: `function` なしの関数名はコマンド位置なので構文エラー（終了 2）にする。
+3. **復元の近道が途中の警告を省く**: フックが見るすべての値が空か直前の選択と等しい場合だけ近道し、それ以外はフックを再現する（直前の選択は再検証しない）。
+4. **前置代入の準備で未検証の継承ロケールを採用**: 準備時に検証する。
+5. **unset した束縛のフックが動く**: 復元対象から外れた変数は再現しない。
+6. **ロケール更新が名前参照越しに動的変数を読む**: 非空の `LC_ALL` があれば他を読まない。
+7. **名前参照の要素長で存在確認が 2 回**: 100 ms → 53 ms。
+8. **性能記録の記述過多**: 複製は近道の判定より前に行われると訂正した。
+9. **`BASH_XTRACEFD=7` ループの計測差**: 交互実行では `4dee46d` 225 ms、最終版 224 ms だった。
+
+**既知の差（未修正・原因確認済み）**: GNU の復元フックは一時変数のハッシュ表の順で動くため、7 個以上の前置代入や、unset して再挿入したローカルでは順序と警告回数が変わる。Tonari は宣言順を保つ。永続前置代入付きのリダイレクトあり `eval` は、本体の実行中はまだ旧トレース先に書ける（解放はコマンド後。GNU は解放しない）。
+
 ## 2026-12-11 · Round 3 review of the Round 2 fixes / 第 2 回修正の第 3 回レビュー対応
 
 The Round 3 review of `86c5aab` (macOS arm64, GNU Bash 5.3.20) reported nine findings. All are fixed in the follow-up commit. `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration` covers them and fails on `86c5aab`:
@@ -14,7 +44,7 @@ The Round 3 review of `86c5aab` (macOS arm64, GNU Bash 5.3.20) reported nine fin
 8. **The compatibility guide overclaimed.** The inner-failure rule applies to braced `${…}` lookups. The unbraced `outer[inner[-10]]` is an arithmetic operand, which both shells read as 0.
 9. **The compatibility guide lacked three rules:** the empty associative key length (`declare -A a` versus `declare -A a=()`), the locale restoration warnings, and the private descriptor minimums.
 
-Timings were unchanged from `86c5aab` ([measurements](benchmarks.md#round3-locale-order)). An earlier draft kept the whole locale view per restore. The per-command cost rose from 8 ms to 9 ms for 20,000 `LC_TIME=C true`, so the equality shortcut now runs before any value is copied.
+Timings were unchanged from `86c5aab` ([measurements](benchmarks.md#round3-locale-order)). An earlier draft kept the whole locale view per restore. The per-command cost rose from 8 ms to 9 ms for 20,000 `LC_TIME=C true`, so only restored variables are copied. *Corrected in Round 4:* those copies are taken before the shortcut, not after it.
 
 `86c5aab` に対する第 3 回レビュー（macOS arm64、GNU Bash 5.3.20）で指摘された 9 件をすべて修正した。回帰は `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration` で防ぎ、このテストは `86c5aab` では失敗する。
 
@@ -28,7 +58,7 @@ Timings were unchanged from `86c5aab` ([measurements](benchmarks.md#round3-local
 8. **互換性ガイドの記述過多**: 内部失敗の規則は波括弧付きの `${…}` に限る。波括弧なしの `outer[inner[-10]]` は両シェルとも 0 として読む。
 9. **互換性ガイドの不足**: 連想配列の空キー長、ロケール復元の警告、内部 fd の下限列を追記した。
 
-性能は `86c5aab` と同じだった。途中の版は復元のたびにロケール変数を複製して 8 ms → 9 ms になったため、等値の近道を複製より前に移した。
+性能は `86c5aab` と同じだった。途中の版は復元のたびにロケール変数を複製して 8 ms → 9 ms になったため、復元された変数だけを複製するようにした（第 4 回で訂正: 複製は近道の判定より前に行われる）。
 
 ## 2026-12-11 · Round 2 review of the overnight fix batch / 夜間修正の第 2 回レビュー対応
 

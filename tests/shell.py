@@ -13425,6 +13425,16 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                           f'trap "echo keep >&7" EXIT; BASH_XTRACEFD=8 {word} >&99')
                 r = self.command(shell, source)
                 self.assertEqual((r.returncode, r.stdout), (1, b"keep\n"), (shell, source, r))
+        # `exec` keeps its redirections, so it releases the caller's sink first
+        # and never closes the descriptor it just installed at that number.
+        for source, out in (("BASH_XTRACEFD=8 exec 7>&2; echo ok >&7", b""),
+                            ("BASH_XTRACEFD=8 exec {x}>&1 7>&1; echo ok >&7", b"ok\n")):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, "exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; " + source)
+                self.assertEqual((r.returncode, r.stdout), (0, out), (shell, source, r))
+        r = self.command(TONARI, "exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; "
+                         "BASH_XTRACEFD=8 exec /bin/sh -c 'echo stale >&7' 4>&1")
+        self.assertEqual(r.stdout, b"", r)
         # Redirect undo reattaches the caller's sink only to a descriptor it
         # restored. The function's replacement fd 7 stays owned by the caller.
         # GNU Bash 5.3.20 closes fd 7 on unset in both forms.
@@ -13443,6 +13453,7 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             self.assertNotIn(b"run", r.stderr.replace(b"$(echo run", b""), (target, r))
         self.compare('a=(x yy); i=1; declare -n r="a[i++]"; echo "${#r} i=$i"', 0, b"2 i=2\n")
         self.compare('i=0; declare -n r="a[i++]"; echo "${#r} i=$i"', 0, b"0 i=0\n", minimum=(5, 3))
+        self.compare('declare -n b=a; a=(x yyy); declare -n r="b[0+1]"; echo "${#r}"', 0, b"3\n", minimum=(5, 3))
         self.compare('declare -A a; k=; declare -n r="a[\\$k]"; echo "${#r}"', 0, b"0\n", minimum=(5, 3))
         for init in ("()", "([x]=v)"):
             for shell in self.shells_for((5, 3)):
@@ -13470,6 +13481,8 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                            "]] x; echo after"):
                 r = self.command(shell, source)
                 self.assertEqual((r.returncode, r.stdout), (2, b""), (shell, source, r))
+            r = self.command(shell, "]](){ :; }; echo after")
+            self.assertEqual((r.returncode, r.stdout), (2, b""), (shell, r))
             r = self.command(shell, 'echo ]]; x=1 ]]; "]]"; echo after')
             self.assertEqual(r.stdout, b"]]\nafter\n", (shell, r))
 
@@ -13483,6 +13496,19 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                 r = subprocess.run([shell, "-c", f"f(){{ :; }}; LC_TIME=bad_A; {prefix} true; {prefix} f"],
                                    cwd=self.cwd, env=locale_env, capture_output=True)
                 self.assertEqual(r.stderr.count(b"bad_A"), 1 + 2 * (warnings - 1), (shell, prefix, r))
+        # Hooks that see an invalid value still warn when the final selection
+        # equals the previous one; an unset binding runs no hook; a non-empty
+        # LC_ALL is read alone.
+        for source, warnings, out in (
+                ("LC_ALL=C; LC_TIME=bad_A; LC_ALL= LC_TIME=C true", 1, b""),
+                ("LC_TIME=bad_A; f(){ local LC_TIME=fr_FR.UTF-8; unset LC_ALL; }; LC_ALL=C f; "
+                 "printf '%(%B)T' 0", 2, b"janvier" if sys.platform == "darwin" else None),
+                ('LC_ALL=C; declare -n LC_TIME=RANDOM; RANDOM=1; LC_ALL=C; echo "$RANDOM"', 0, b"16807\n")):
+            for shell in self.shells_for((5, 3)):
+                r = subprocess.run([shell, "-c", source], cwd=self.cwd, env=locale_env, capture_output=True)
+                self.assertEqual(r.stderr.count(b"bad_A"), warnings, (shell, source, r))
+                if out is not None:
+                    self.assertEqual(r.stdout, out, (shell, source, r))
         # Every value is restored before the hooks run, and local scopes keep
         # declaration order: a later LC_TIME hook still sees the saved LC_ALL.
         for source, warnings in (("f(){ local LC_ALL=C LC_TIME=C; }; f", 1),
@@ -13511,6 +13537,7 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             # retries with a warning and keeps the temporary locale.
             inherited = dict(locale_env, LC_TIME="bad_A")
             for cmd in ("LC_TIME=fr_FR.UTF-8 true; printf '%(%B)T\\n' 0",
+                        "LC_TIME=fr_FR.UTF-8 X=$? true; printf '%(%B)T\\n' 0",
                         "f(){ local LC_TIME=fr_FR.UTF-8; }; f; printf '%(%B)T\\n' 0"):
                 for shell in self.shells_for((5, 3)):
                     r = subprocess.run([shell, "-c", cmd], cwd=self.cwd, env=inherited, capture_output=True)

@@ -1245,10 +1245,18 @@ impl Session {
     }
 
     fn refresh_time_locale(&mut self, changed: Option<&str>) {
-        let [lc_all, lc_time, lang] = LOCALE_KEYS.map(|key| self.scalar_setting(key));
+        // A non-empty LC_ALL decides alone. Reading the others could run a
+        // dynamic variable through a nameref.
+        let lc_all = self.scalar_setting("LC_ALL").filter(|s| !s.is_empty());
+        let [lc_time, lang] = if lc_all.is_some() {
+            [None, None]
+        } else {
+            ["LC_TIME", "LANG"].map(|key| self.scalar_setting(key))
+        };
         if let Some(next) = self.time_locale_after(
             changed,
             [lc_all.as_deref(), lc_time.as_deref(), lang.as_deref()],
+            None,
         ) {
             self.effective_time_locale = Some(next);
         }
@@ -1260,17 +1268,20 @@ impl Session {
     // keeps the locale that was in effect during the command.
     fn restore_time_locale(
         &mut self,
-        mut view: [Option<String>; 3],
+        mut view: [Option<Cow<'static, str>>; 3],
         restored: [bool; 3],
         before: Option<Rc<str>>,
         order: [&'static str; 3],
     ) {
-        // Returning to the selection in effect before the command needs no
-        // validation and cannot warn, whatever the order of the retries.
-        if let Some(before) = before
-            && self.locale_category("LC_TIME").as_deref().unwrap_or("C") == before.as_ref()
+        // When every value the hooks can see is known to work, no hook can
+        // warn and the last hook selects the final value, whatever the order.
+        let known =
+            |v: &str| v.is_empty() || matches!(v, "C" | "POSIX") || before.as_deref() == Some(v);
+        if let Some(before) = &before
+            && view.iter().flatten().all(|v| known(v))
+            && self.final_known_selection(known).as_deref() == Some(before.as_ref())
         {
-            self.effective_time_locale = Some(before);
+            self.effective_time_locale = Some(before.clone());
             return;
         }
         let after = LOCALE_KEYS.map(|key| self.scalar_setting(key).map(Cow::into_owned));
@@ -1279,12 +1290,19 @@ impl Session {
         // hook updates.
         for i in 0..LOCALE_KEYS.len() {
             if !restored[i] || LOCALE_KEYS[i] == "LC_TIME" {
-                view[i].clone_from(&after[i]);
+                view[i] = after[i].clone().map(Cow::Owned);
             }
         }
-        // A binding with no recorded order falls back to LC_ALL, LANG, LC_TIME.
-        let mut steps = order;
-        if steps.iter().all(|key| key.is_empty()) {
+        // A binding unset during the command has already been restored. One
+        // with no recorded order falls back to LC_ALL, LANG, LC_TIME.
+        let mut steps = order.map(|key| {
+            let present = LOCALE_KEYS
+                .iter()
+                .position(|k| *k == key)
+                .is_some_and(|i| restored[i]);
+            if present { key } else { "" }
+        });
+        if order.iter().all(|key| key.is_empty()) {
             steps = ["LC_TIME", "LANG", "LC_ALL"].map(|key| {
                 let i = LOCALE_KEYS.iter().position(|k| *k == key).unwrap_or(0);
                 if restored[i] { key } else { "" }
@@ -1292,14 +1310,31 @@ impl Session {
         }
         for key in steps.into_iter().rev().filter(|key| !key.is_empty()) {
             let i = LOCALE_KEYS.iter().position(|k| *k == key).unwrap_or(0);
-            view[i].clone_from(&after[i]);
+            view[i] = after[i].clone().map(Cow::Owned);
             if let Some(next) = self.time_locale_after(
                 Some(key),
                 [view[0].as_deref(), view[1].as_deref(), view[2].as_deref()],
+                before.as_deref(),
             ) {
                 self.effective_time_locale = Some(next);
             }
         }
+    }
+
+    // The final calendar selection, if every locale value satisfies `known`.
+    fn final_known_selection(&self, known: impl Fn(&str) -> bool) -> Option<Cow<'_, str>> {
+        let mut selected = None;
+        for key in LOCALE_KEYS {
+            if let Some(v) = self.scalar_setting(key) {
+                if !known(&v) {
+                    return None;
+                }
+                if selected.is_none() && !v.is_empty() {
+                    selected = Some(v);
+                }
+            }
+        }
+        Some(selected.unwrap_or(Cow::Borrowed("C")))
     }
 
     // Decide the calendar locale after one setlocale event, given the values
@@ -1308,6 +1343,7 @@ impl Session {
         &self,
         changed: Option<&str>,
         [lc_all, lc_time, lang]: [Option<&str>; 3],
+        known: Option<&str>,
     ) -> Option<Rc<str>> {
         fn set(v: Option<&str>) -> Option<&str> {
             v.filter(|s| !s.is_empty())
@@ -1316,7 +1352,8 @@ impl Session {
         if self.effective_time_locale.as_deref() == Some(selected) {
             return None;
         }
-        if crate::shell_time::valid_locale(selected) {
+        // A selection that was in effect before needs no new validation.
+        if known == Some(selected) || crate::shell_time::valid_locale(selected) {
             return Some(Rc::from(selected));
         }
         // Only a non-empty invalid LC_ALL, or LC_TIME while LC_ALL is unset or
@@ -3251,8 +3288,9 @@ impl Session {
         for (name, value) in assignments {
             // RHS command substitutions inherit the caller's active locale.
             // Staged assignment words become effective when the builtin runs.
+            // An inherited selection becomes effective only once validated.
             if Self::time_locale_variable(name) && self.effective_time_locale.is_none() {
-                self.effective_time_locale = Some(Rc::from(self.time_locale().as_ref()));
+                self.refresh_time_locale(None);
             }
             if activate_locale && Self::time_locale_variable(name) && saved.time_locale.is_none() {
                 saved.time_locale = self.effective_time_locale.clone();
@@ -3406,7 +3444,13 @@ impl Session {
             let mut during = [None, None, None];
             for (i, key) in LOCALE_KEYS.into_iter().enumerate() {
                 if restored[i] {
-                    during[i] = self.scalar_setting(key).map(Cow::into_owned);
+                    // The common values need no allocation.
+                    during[i] = self.scalar_setting(key).map(|v| match v.as_ref() {
+                        "" => Cow::Borrowed(""),
+                        "C" => Cow::Borrowed("C"),
+                        "POSIX" => Cow::Borrowed("POSIX"),
+                        _ => Cow::Owned(v.into_owned()),
+                    });
                 }
             }
             during

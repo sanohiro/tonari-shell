@@ -262,7 +262,7 @@ fn command(
     let isolated_null =
         cmd.words.is_empty() && !compound && isolated_null_redirects(&cmd.deferred_redirects);
     let selected = builtin(&cmd, status, session).is_some();
-    let persistent = selected && builtin::persistent_prefix(&cmd, session);
+    let persistent = selected && builtin::deferred_trace_release(&cmd, session);
     let preapplied = Cell::new(if selected {
         builtin::preapply_trace_fd(&cmd, session)
     } else {

@@ -74,7 +74,7 @@ fn posix_special(cmd: &PreparedCommand, session: &Session) -> bool {
 }
 
 // A POSIX special builtin keeps its prefix assignments after it returns.
-pub(super) fn persistent_prefix(cmd: &PreparedCommand, session: &Session) -> bool {
+fn persistent_prefix(cmd: &PreparedCommand, session: &Session) -> bool {
     !cmd.assignments.is_empty()
         && (posix_special(cmd, session)
             || cmd
@@ -83,6 +83,17 @@ pub(super) fn persistent_prefix(cmd: &PreparedCommand, session: &Session) -> boo
                 .any(|(key, _)| key == "POSIXLY_CORRECT")
                 && cmd.search == lookup::Search::Normal
                 && cmd.words.first().is_some_and(|w| special_builtin(w)))
+}
+
+// A persistent prefix on another builtin releases the caller's sink after
+// its redirections are undone. `exec` keeps its redirections and may replace
+// the process, so it releases the sink before running.
+pub(super) fn deferred_trace_release(cmd: &PreparedCommand, session: &Session) -> bool {
+    persistent_prefix(cmd, session) && !replaces_descriptors(cmd)
+}
+
+fn replaces_descriptors(cmd: &PreparedCommand) -> bool {
+    cmd.search == lookup::Search::Normal && cmd.words.first().is_some_and(|w| w == "exec")
 }
 
 pub(super) fn builtin(
@@ -1161,7 +1172,7 @@ fn run_redirected_builtin(
     }
     // GNU assigns the prefix before redirecting. A descriptor the prefix
     // releases is then closed when the redirection saves its original.
-    let persistent = persistent_prefix(cmd, session);
+    let persistent = deferred_trace_release(cmd, session);
     let preapplied = preapply_trace_fd(cmd, session);
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();
@@ -1291,15 +1302,18 @@ pub(super) fn preapply_trace_fd(
     let saved = session.trace_fd;
     // A persistent binding does not shadow the caller's sink, so an empty
     // value closes it at once, as GNU `xtrace_reset` does.
-    let protected = if persistent_prefix(cmd, session) {
-        None
-    } else {
-        saved
-    };
+    let persistent = persistent_prefix(cmd, session);
+    let protected = if persistent { None } else { saved };
     for (name, value) in &cmd.assignments {
         if name == "BASH_XTRACEFD" {
             session.step_prefix_trace_fd(value, protected);
         }
+    }
+    if persistent
+        && replaces_descriptors(cmd)
+        && let Some(previous) = saved
+    {
+        session.release_replaced_trace_fd(previous);
     }
     Some(saved)
 }

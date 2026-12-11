@@ -174,45 +174,7 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
             Some(n) => n,
             None => env.arithmetic(index)?,
         };
-        let resolved = if i < 0 {
-            let resolved = if shadowed {
-                Err(crate::session::SUBSCRIPT_RANGE)
-            } else {
-                env.session.read_relative_index(&target, i)
-            };
-            let Ok(resolved) = resolved else {
-                if env.session.nounset && !env.session.initialized_array(&target) {
-                    return Err(env.missing(operand, "unbound variable"));
-                }
-                return Err(Error::discard(format!("[{index}]: bad array subscript")));
-            };
-            resolved
-        } else {
-            i
-        };
-        let count = if shadowed {
-            if resolved == 0 {
-                env.lookup(base).as_deref().map(character_count)
-            } else {
-                None
-            }
-        } else if let Some(elem) = env.session.stored_indexed_element(&target, resolved) {
-            elem.map(character_count)
-        } else if resolved == 0
-            && let Some(scalar) = env.session.stored_scalar(&target)
-        {
-            Some(character_count(scalar))
-        } else {
-            env.session
-                .element(&target, resolved)
-                .as_deref()
-                .map(character_count)
-        };
-        if count.is_none() && env.session.nounset && !env.session.initialized_array(&target) {
-            return Err(env.missing(operand, "unbound variable"));
-        }
-        let count = count.unwrap_or(0);
-        return Ok(Some(itoa::Buffer::new().format(count).to_owned()));
+        return indexed_length(env, operand, index, base, &target, shadowed, i);
     }
     if let Some(text) = env.borrowed_scalar(name) {
         return Ok(Some(text.to_owned()));
@@ -269,7 +231,11 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
             }
             let n = crate::arithmetic::stored_index(expr, env)
                 .map_err(|e| e.error(expr, env.session, true))?;
-            return value(&format!("#{base}[{n}]"), env);
+            // The presence check above already covers a plain array.
+            if env.session.is_nameref(base) {
+                return value(&format!("#{base}[{n}]"), env);
+            }
+            return indexed_length(env, &target, expr, base, base, false, n);
         }
         if array_elements_name(&target).is_some()
             || crate::session::array::subscript(&target).is_some()
@@ -1071,4 +1037,55 @@ mod tests {
             ["p", "issue", "pr"]
         );
     }
+}
+
+// The length of an indexed element whose array was found assigned.
+fn indexed_length(
+    env: &mut Expansion<'_>,
+    operand: &str,
+    index: &str,
+    base: &str,
+    target: &str,
+    shadowed: bool,
+    i: i64,
+) -> Result<Option<String>, Error> {
+    let resolved = if i < 0 {
+        let resolved = if shadowed {
+            Err(crate::session::SUBSCRIPT_RANGE)
+        } else {
+            env.session.read_relative_index(target, i)
+        };
+        let Ok(resolved) = resolved else {
+            if env.session.nounset && !env.session.initialized_array(target) {
+                return Err(env.missing(operand, "unbound variable"));
+            }
+            return Err(Error::discard(format!("[{index}]: bad array subscript")));
+        };
+        resolved
+    } else {
+        i
+    };
+    let count = if shadowed {
+        if resolved == 0 {
+            env.lookup(base).as_deref().map(character_count)
+        } else {
+            None
+        }
+    } else if let Some(elem) = env.session.stored_indexed_element(target, resolved) {
+        elem.map(character_count)
+    } else if resolved == 0
+        && let Some(scalar) = env.session.stored_scalar(target)
+    {
+        Some(character_count(scalar))
+    } else {
+        env.session
+            .element(target, resolved)
+            .as_deref()
+            .map(character_count)
+    };
+    if count.is_none() && env.session.nounset && !env.session.initialized_array(target) {
+        return Err(env.missing(operand, "unbound variable"));
+    }
+    let count = count.unwrap_or(0);
+    Ok(Some(itoa::Buffer::new().format(count).to_owned()))
 }
