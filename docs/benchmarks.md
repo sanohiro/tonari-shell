@@ -1,5 +1,26 @@
 # Startup and execution / 起動と実行性能
 
+<a id="round2-locale-restore"></a>
+
+## 2026-12-11 · Round 2 fixes: locale restoration fast path / 第 2 回修正: ロケール復元の近道
+
+Native macOS arm64, `cargo build --release` (baseline `8f63f7c` `3,025,008 B` → optimized `3,025,024 B`, `+16 B`), GNU Bash 5.3.20 (`/opt/homebrew/bin/bash`). Each cell is the median `time` of the loop in a running shell; seven base/new interleaved runs and three Bash runs.
+
+| Workload (20,000 iterations unless noted) | Baseline `8f63f7c` (ms) | First working (ms) | Optimized (ms) | Bash (ms) |
+|---|---:|---:|---:|---:|
+| `LC_TIME=C true` | 8 | 10 | 7 | 109 |
+| `n=${#s[0]}`, 64 KiB scalar | 22 | 22 | 22 | 850 |
+| `n=${#r}`, `r` → `a[i]` | 15 | 15 | 15 | 32 |
+| `n=${#BASH_ALIASES[k]}` | 11 | 11 | 11 | 35 |
+| `BASH_XTRACEFD=7 true >/dev/null` | 222 | 222 | 222 | 1,724 |
+| 700 × `. /dev/null`, fds 16–239 occupied, `ulimit -n 240` | 9 | 9 | 9 | 9 |
+
+The first working version retried every restored locale variable, which validated the restored selection with `newlocale` on each command. The optimized version keeps the pre-command effective locale (an `Rc` clone instead of a new string) and reuses it without validation when the restored selection is the same string. That selection was already in effect, so it cannot warn. Behavior is checked by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration` and `ShellTests.test_clock_invalid_locale_retains_last_working_locale`.
+
+最初の版は復元のたびに `newlocale` で選択を検証していた。コマンド前の有効ロケールを `Rc` で保持し、復元後の選択が同じ文字列なら検証を省くことで 10 ms → 7 ms（修正前 8 ms、Bash 109 ms）にした。他の計測は修正前と同じだった。
+
+Reproduction: for each workload `w`, run `tonari --noprofile --norc -c "TIMEFORMAT=%3R; time { for ((i=0;i<20000;i++)); do $w; done; }"` alternately with the baseline and candidate binaries, then once per sample with Bash.
+
 <a id="compat-overnight-findings"></a>
 
 ## 2026-12-11 · Single-evaluation zero-copy `${#a[...]}` length lookup / `${#a[...]}` の単一評価・ゼロコピー化

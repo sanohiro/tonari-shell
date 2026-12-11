@@ -938,12 +938,6 @@ impl Session {
                     Some(original) => (original, true),
                     None => (self.variables.remove(name), false),
                 };
-                let locale = Self::time_locale_variable(name).then(|| {
-                    bindings
-                        .time_locale
-                        .clone()
-                        .unwrap_or_else(|| Rc::from(self.time_locale().as_ref()))
-                });
                 let scope = &mut self.locals[scope_index.unwrap()];
                 if name == "BASH_XTRACEFD" {
                     scope.trace_fd = if from_prefix {
@@ -951,9 +945,6 @@ impl Session {
                     } else {
                         self.trace_fd
                     };
-                }
-                if scope.time_locale.is_none() {
-                    scope.time_locale = locale;
                 }
                 if name == "IFS" {
                     scope.prefix_ifs = bindings

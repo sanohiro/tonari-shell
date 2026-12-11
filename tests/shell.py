@@ -3863,12 +3863,15 @@ LC_TIME=fr_FR.UTF-8 ans=$(printf '%(%B)T' 0) f; printf '%(%B)T' 0""",
                      0, b"janvier\nJanuary", minimum=5)
         self.compare(r"""LC_TIME=fr_FR.UTF-8 ans=$(TZ=UTC0 printf '%(%B)T' 0) env | grep '^ans='""",
                      0, b"ans=January\n", minimum=5)
-        result = self.command(TONARI, r"""unset LC_ALL; export TZ=UTC0 LC_TIME=fr_FR.UTF-8
+        # Restoring the invalid LC_TIME retries it with a warning. As in GNU
+        # Bash 5.3.20, the failure keeps the locale that the command used.
+        for shell in self.shells_for((5, 3)):
+            result = self.command(shell, r"""unset LC_ALL; export TZ=UTC0 LC_TIME=fr_FR.UTF-8
 LC_TIME=unavailable_locale; printf '%(%B)T\n' 0
 LC_TIME=C printf '%(%B)T\n' 0
 printf '%(%B)T\n' 0""")
-        self.assertEqual((result.returncode, result.stdout), (0, b"janvier\nJanuary\njanvier\n"))
-        self.assertIn(b"unavailable_locale", result.stderr)
+            self.assertEqual((result.returncode, result.stdout), (0, b"janvier\nJanuary\nJanuary\n"), shell)
+            self.assertEqual(result.stderr.count(b"unavailable_locale"), 2, (shell, result))
 
     def test_source_captures_top_level_debug_arguments(self):
         for content, args, expected in ((":", "", b"2|end top"), (":", " X Y", b"2|end top"),
@@ -13376,9 +13379,14 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             r = subprocess.run([shell, "-c", "LC_TIME=bad_A; LC_TIME=C true"],
                                cwd=self.cwd, env=locale_env, capture_output=True)
             self.assertEqual(r.stderr.count(b"bad_A"), 2, (shell, r))
+        # `locale -a` spells these `de_DE.UTF-8` on macOS. Month names were
+        # verified there; Linux reference and musl tables are not checked.
         installed_locales = {s.lower().replace("-", "") for s in
                              subprocess.check_output(["locale", "-a"], text=True).splitlines()}
-        if {"dede.utf8", "frfr.utf8", "jajp.utf8"} <= installed_locales:
+        required_locales = {"de_de.utf8", "fr_fr.utf8", "ja_jp.utf8"}
+        if sys.platform == "darwin":
+            self.assertLessEqual(required_locales, installed_locales)
+        if sys.platform == "darwin" and required_locales <= installed_locales:
             for cmd, expected_out in (
                 ("LANG=de_DE.UTF-8; LC_TIME=fr_FR.UTF-8; LC_TIME=bad_A; LANG=C true; printf '%(%B)T\\n' 0", b"Januar\n"),
                 ("LANG=C; LC_TIME=fr_FR.UTF-8; LC_TIME=bad_locale; f(){ LANG=ja_JP.UTF-8; }; LC_ALL=C f; printf '%s %(%B)T\\n' \"$LANG\" 0", "ja_JP.UTF-8 1月\n".encode("utf-8")),
@@ -13386,6 +13394,79 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                 for shell in self.shells_for(5):
                     r = subprocess.run([shell, "-c", cmd], cwd=self.cwd, env=locale_env, capture_output=True)
                     self.assertEqual((r.returncode, r.stdout), (0, expected_out), (shell, cmd, r))
+
+    def test_round2_trace_fd_subscript_coproc_and_locale_restoration(self):
+        # Prefix BASH_XTRACEFD transitions are the same with and without
+        # redirections: a valid value keeps the intermediate descriptor open,
+        # an empty one closes it, and redirect undo cannot reopen a released sink.
+        for source, code, stdout in (
+            ('exec 7>&1; BASH_XTRACEFD=7; set -o posix; BASH_XTRACEFD= : 7>&-; echo stale >&7', 1, b""),
+            ('exec 7>&1; BASH_XTRACEFD=7; set -o posix; BASH_XTRACEFD= : 7>/dev/null; echo stale >&7', 1, b""),
+            ('exec 8>&1; BASH_XTRACEFD=8 BASH_XTRACEFD= true >/dev/null; echo leaked >&8', 1, b""),
+            ('exec 8>&1; BASH_XTRACEFD=8 BASH_XTRACEFD= true 8>&2; echo leaked >&8', 1, b""),
+            ('exec 8>&1 9>&1; BASH_XTRACEFD=8 BASH_XTRACEFD=9 true; echo kept >&8', 0, b"kept\n"),
+            ('exec 8>&1 9>&1; BASH_XTRACEFD=8 BASH_XTRACEFD=9 true >/dev/null; echo kept >&8', 0, b"kept\n"),
+            ('f(){ :; }; exec 8>&1 9>&1; BASH_XTRACEFD=8 BASH_XTRACEFD=9 f; echo kept >&8', 0, b"kept\n"),
+        ):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, source)
+                self.assertEqual((r.returncode, r.stdout), (code, stdout), (shell, source, r))
+        # Redirect undo reattaches the caller's sink only to a descriptor it
+        # restored. The function's replacement fd 7 stays owned by the caller.
+        # GNU Bash 5.3.20 closes fd 7 on unset in both forms.
+        for redirect in ("", " 4>&1"):
+            r = self.command(TONARI, 'exec 7>&1 8>&2; BASH_XTRACEFD=7; f(){ exec 7>&-; exec 7>&1; }; '
+                                     f'BASH_XTRACEFD=8 f{redirect}; unset BASH_XTRACEFD; echo new >&7')
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"new\n", b""), (redirect, r))
+
+        # A length query uses the stored-subscript rules of "$r": no assignment
+        # or command substitution runs inside the subscript.
+        for target in ('a[${k:=0}]', 'a[$(echo run >&2; echo 0)]'):
+            r = self.command(TONARI, f"a=(abcd); declare -n r='{target}'; "
+                                     'printf "%s/%s\\n" "${#r}" "${k-unset}"')
+            self.assertEqual((r.returncode, r.stdout), (1, b""), (target, r))
+            self.assertIn(b"invalid indirect array subscript", r.stderr, (target, r))
+            self.assertNotIn(b"run", r.stderr.replace(b"$(echo run", b""), (target, r))
+        self.compare('a=(x yy); i=1; declare -n r="a[i++]"; echo "${#r} i=$i"', 0, b"2 i=2\n")
+        # Only the outer element of an arithmetic nameref read is optional.
+        r = self.command(TONARI, "outer=(9); declare -a inner; declare -n r='outer[${inner[-10]}]'; "
+                                 'v=$((r+1)); echo "v=$v"')
+        self.assertEqual((r.returncode, r.stdout), (1, b""), r)
+        for shell in self.shells_for((5, 3)):
+            r = self.command(shell, 'outer=(9); declare -n r="outer[-5]"; v=$((r+1)); echo "v=$v"')
+            self.assertEqual((r.returncode, r.stdout), (0, b"v=1\n"), (shell, r))
+            self.assertIn(b"outer: bad array subscript", r.stderr, (shell, r))
+
+        # Element lengths consult live tables and rebound special arrays.
+        self.compare('alias k=hello; echo "${#BASH_ALIASES[k]}"', 0, b"5\n", minimum=(5, 3))
+        self.compare('hash -p /usr/bin/true tt; echo "${#BASH_CMDS[tt]}"', 0, b"13\n", minimum=(5, 3))
+        self.compare('unset FUNCNAME; FUNCNAME=(abcd); echo "${#FUNCNAME[0]}"', 0, b"4\n", minimum=(5, 3))
+        self.compare('unset GROUPS; i=0; echo "${#GROUPS[i++]}" "i=$i"', 0, b"0 i=0\n", minimum=(5, 3))
+
+        # An unquoted `]]` cannot name a coprocess.
+        for shell in self.shells_for((5, 3)):
+            r = self.command(shell, "coproc ]] { :; }; echo after")
+            self.assertEqual((r.returncode, r.stdout), (2, b""), (shell, r))
+
+        # Each restored locale variable retries in GNU order. A restored LC_TIME
+        # warns, and its failure keeps the locale in effect during the command.
+        locale_env = dict(self.env, LANG="C", TZ="UTC0")
+        locale_env.pop("LC_ALL", None)
+        for shell in self.shells_for((5, 3)):
+            r = subprocess.run([shell, "-c", "LC_TIME=bad_A; LANG=C LC_TIME=C true"],
+                               cwd=self.cwd, env=locale_env, capture_output=True)
+            self.assertEqual(r.stderr.count(b"bad_A"), 2, (shell, r))
+        if sys.platform == "darwin":
+            for cmd, expected_out in (
+                ("LC_TIME=fr_FR.UTF-8; LC_TIME=bad_A; LC_TIME=C true; printf '%(%B)T\\n' 0", b"January\n"),
+                ("LC_TIME=fr_FR.UTF-8; LC_TIME=bad_A; LC_TIME=de_DE.UTF-8 true; printf '%(%B)T\\n' 0", b"Januar\n"),
+                ("LC_TIME=fr_FR.UTF-8; LC_TIME=bad_A; f(){ local LC_TIME=de_DE.UTF-8; }; f; printf '%(%B)T\\n' 0",
+                 b"Januar\n"),
+            ):
+                for shell in self.shells_for((5, 3)):
+                    r = subprocess.run([shell, "-c", cmd], cwd=self.cwd, env=locale_env, capture_output=True)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr.count(b"bad_A")),
+                                     (0, expected_out, 2), (shell, cmd, r))
 
     def test_intentional_differences_where_bash_53_is_wrong(self):
         # 1. ANSI-C quoting inside associative subscript (GNU Bash 5.3.20 fails with bad substitution).

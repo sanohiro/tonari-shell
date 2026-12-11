@@ -2246,12 +2246,18 @@ impl Session {
         self.switch_trace_fd(next, saved);
     }
 
-    pub(crate) fn switch_trace_fd_preserving(
-        &mut self,
-        next: Option<std::os::fd::RawFd>,
-        saved: Option<std::os::fd::RawFd>,
-    ) {
-        self.switch_trace_fd(next, saved);
+    /// Applies one `BASH_XTRACEFD` assignment from a command prefix. Like GNU
+    /// `xtrace_set`, a valid value leaves an intermediate prefix descriptor
+    /// open. An empty value releases the current one, as `xtrace_reset` does.
+    /// The caller's `outer` sink survives a temporary binding.
+    pub(crate) fn step_prefix_trace_fd(&mut self, value: &str, outer: Option<std::os::fd::RawFd>) {
+        if value.is_empty() {
+            self.switch_trace_fd(None, outer);
+        } else if let Some(fd) = crate::execute::trace_descriptor(value) {
+            self.trace_fd = Some(fd);
+        } else {
+            diagnostic!("BASH_XTRACEFD: {value}: invalid value for trace file descriptor");
+        }
     }
 
     pub(crate) fn release_temp_trace_fd(&mut self, saved: Option<std::os::fd::RawFd>) {
@@ -2276,7 +2282,7 @@ impl Session {
         }
     }
 
-    fn release_replaced_trace_fd(&mut self, previous: std::os::fd::RawFd) {
+    pub(crate) fn release_replaced_trace_fd(&mut self, previous: std::os::fd::RawFd) {
         if self.trace_fd != Some(previous)
             && !self
                 .locals
@@ -3008,7 +3014,10 @@ impl Session {
         evaluated_input: bool,
         preapplied_trace_fd: Option<Option<std::os::fd::RawFd>>,
     ) {
-        let mut released_trace = false;
+        // A redirected command applied the prefix sink, and released the
+        // caller's, before its redirections could save that descriptor.
+        let outer_trace = self.trace_fd;
+        let mut traced = false;
         for (name, value) in assignments.drain(..) {
             // A special builtin's environment persists in the nearest real
             // binding. A function prefix can itself hide another prefix.
@@ -3035,14 +3044,10 @@ impl Session {
                 .and_then(|v| v.letter_case);
             let value = self.convert_case(value, case);
             self.apply_variable_effects(&name, &value);
-            if name == "BASH_XTRACEFD"
-                && let Some(saved_outer) = preapplied_trace_fd
-            {
-                if !released_trace
-                    && let Some(previous) = saved_outer
-                {
-                    released_trace = true;
-                    self.release_replaced_trace_fd(previous);
+            if name == "BASH_XTRACEFD" {
+                if preapplied_trace_fd.is_none() {
+                    traced = true;
+                    self.step_prefix_trace_fd(&value, outer_trace);
                 }
             } else if let Some(setting) = BindingSetting::named(&name) {
                 let array = self
@@ -3070,6 +3075,10 @@ impl Session {
             if let Some(locale_name) = time_locale {
                 self.refresh_time_locale(Some(&locale_name));
             }
+        }
+        // The persistent binding replaces the caller's global sink.
+        if traced && let Some(previous) = outer_trace {
+            self.release_replaced_trace_fd(previous);
         }
     }
 
@@ -3126,13 +3135,17 @@ impl Session {
                     saved.trace_fd = preapplied_trace_fd.unwrap_or(self.trace_fd);
                 }
                 if preapplied_trace_fd.is_none() {
-                    self.set_trace_fd(value, saved.trace_fd);
+                    self.step_prefix_trace_fd(value, saved.trace_fd);
                 }
             } else if let Some(setting) = BindingSetting::named(name) {
                 setting.apply(self, Some(value), false);
             }
             if Self::time_locale_variable(name) && saved.time_locale.is_none() {
-                saved.time_locale = Some(Rc::from(self.time_locale().as_ref()));
+                saved.time_locale = Some(
+                    self.effective_time_locale
+                        .clone()
+                        .unwrap_or_else(|| Rc::from(self.time_locale().as_ref())),
+                );
             }
             let replacement = Variable {
                 origin: BindingOrigin::CommandPrefix,
@@ -3323,26 +3336,23 @@ impl Session {
             self.spare_bindings = std::mem::take(&mut bindings.variables);
         }
         // Both spellings of IGNOREEOF can leave scope together.
-        if changed.iter().any(|name| Self::time_locale_variable(name)) {
-            let restored_lc_all = changed.iter().any(|name| name == "LC_ALL");
-            let restored_lang = changed.iter().any(|name| name == "LANG");
-            let restored_lc_time = changed.iter().any(|name| name == "LC_TIME");
-            if let Some(saved) = bindings.time_locale
-                && !restored_lc_all
-                && !restored_lang
-            {
-                self.effective_time_locale = Some(saved);
+        // GNU resets each restored variable through its own setlocale call.
+        // LC_ALL and LANG establish a base and retry LC_TIME silently. A
+        // restored LC_TIME retries with a warning, and a failure keeps the
+        // locale that was in effect during the command.
+        // Restoring the selection that was in effect before the command needs
+        // no validation and cannot warn, whatever the order of the retries.
+        if changed.iter().any(|name| Self::time_locale_variable(name))
+            && let Some(before) = bindings.time_locale.take()
+            && self.locale_category("LC_TIME").as_deref().unwrap_or("C") == before.as_ref()
+        {
+            self.effective_time_locale = Some(before);
+        } else if changed.iter().any(|name| Self::time_locale_variable(name)) {
+            for trigger in ["LC_ALL", "LANG", "LC_TIME"] {
+                if changed.iter().any(|name| name == trigger) {
+                    self.refresh_time_locale(Some(trigger));
+                }
             }
-            let trigger = if restored_lc_all {
-                Some("LC_ALL")
-            } else if restored_lang {
-                Some("LANG")
-            } else if restored_lc_time {
-                Some("LC_TIME")
-            } else {
-                None
-            };
-            self.refresh_time_locale(trigger);
         }
         changed.sort_unstable();
         for name in changed {

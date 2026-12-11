@@ -73,6 +73,18 @@ fn posix_special(cmd: &PreparedCommand, session: &Session) -> bool {
         && cmd.words.first().is_some_and(|w| special_builtin(w))
 }
 
+// A POSIX special builtin keeps its prefix assignments after it returns.
+fn persistent_prefix(cmd: &PreparedCommand, session: &Session) -> bool {
+    !cmd.assignments.is_empty()
+        && (posix_special(cmd, session)
+            || cmd
+                .assignments
+                .iter()
+                .any(|(key, _)| key == "POSIXLY_CORRECT")
+                && cmd.search == lookup::Search::Normal
+                && cmd.words.first().is_some_and(|w| special_builtin(w)))
+}
+
 pub(super) fn builtin(
     cmd: &PreparedCommand,
     last_status: u8,
@@ -253,14 +265,7 @@ pub(super) fn eval_builtin(
     in_stage_child: bool,
 ) -> Flow {
     let _status = crate::ScopedCell::enter(&crate::arithmetic::DATA_STATUS, last_status);
-    let persistent = !cmd.assignments.is_empty()
-        && (posix_special(cmd, session)
-            || cmd
-                .assignments
-                .iter()
-                .any(|(key, _)| key == "POSIXLY_CORRECT")
-                && cmd.search == lookup::Search::Normal
-                && cmd.words.first().is_some_and(|w| special_builtin(w)));
+    let persistent = persistent_prefix(cmd, session);
     let preapplied_trace_fd = cmd.preapplied_trace_fd.take();
     if persistent {
         session.persist_prefix(
@@ -1154,6 +1159,9 @@ fn run_redirected_builtin(
         let _silence = crate::SilenceStderr::enter();
         return Ok(eval_builtin(builtin, cmd, session, last_status, false));
     }
+    // GNU assigns the prefix before redirecting. A descriptor the prefix
+    // releases is then closed when the redirection saves its original.
+    let preapplied = preapply_trace_fd(cmd, session);
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();
     if !stage_owns_redirects(cmd, session, final_command)
@@ -1164,17 +1172,38 @@ fn run_redirected_builtin(
                 continue;
             }
             let fd = action.destination();
-            if let Some(slot) = saved.get_mut(fd as usize) {
-                if matches!(slot, SavedFd::Unchanged) {
-                    *slot = SavedFd::capture(action, actions)?;
+            let slot = saved.get_mut(fd as usize);
+            if slot
+                .as_ref()
+                .is_some_and(|s| !matches!(s, SavedFd::Unchanged))
+                || extra.iter().any(|(n, _)| *n == fd)
+            {
+                continue;
+            }
+            let original = match SavedFd::capture(action, actions) {
+                Ok(original) => original,
+                Err(error) => {
+                    if let Some(outer) = preapplied {
+                        session.release_temp_trace_fd(outer);
+                        session.reattach_trace_fd(outer);
+                    }
+                    return Err(error);
                 }
-            } else if !extra.iter().any(|(n, _)| *n == fd) {
-                extra.push((fd, SavedFd::capture(action, actions)?));
+            };
+            match slot {
+                Some(slot) => *slot = original,
+                None => extra.push((fd, original)),
             }
         }
     }
-    let preapplied = preapply_trace_fd(cmd, session);
-    let saved_outer_trace = preapplied.flatten();
+    // Only a descriptor that the undo below reopens can carry the caller's
+    // sink again. A body may have closed and reused that number.
+    let restored_outer_trace = preapplied.flatten().filter(|&fd| {
+        saved.get(fd as usize).map_or_else(
+            || extra.iter().any(|(n, _)| *n == fd),
+            |s| !matches!(s, SavedFd::Unchanged),
+        )
+    });
     let redirection = apply_protected(
         actions,
         here_pipe_limit(Some(builtin), cmd),
@@ -1226,7 +1255,7 @@ fn run_redirected_builtin(
         if let Some(saved) = preapplied {
             session.reattach_trace_fd(saved);
         }
-    } else if let Some(fd) = saved_outer_trace {
+    } else if let Some(fd) = restored_outer_trace {
         session.reattach_restored_trace_fd(fd);
     }
     // Failures in a compound command's body are tested by its own statement
@@ -1255,20 +1284,15 @@ pub(super) fn preapply_trace_fd(
         return None;
     }
     let saved = session.trace_fd;
-    let mut final_next = None;
     for (name, value) in &cmd.assignments {
         if name == "BASH_XTRACEFD" {
-            if value.is_empty() {
-                final_next = Some(None);
-            } else if let Some(fd) = trace_descriptor(value) {
-                final_next = Some(Some(fd));
-            } else {
-                diagnostic!("BASH_XTRACEFD: {value}: invalid value for trace file descriptor");
-            }
+            session.step_prefix_trace_fd(value, saved);
         }
     }
-    if let Some(next) = final_next {
-        session.switch_trace_fd_preserving(next, saved);
+    if persistent_prefix(cmd, session)
+        && let Some(previous) = saved
+    {
+        session.release_replaced_trace_fd(previous);
     }
     Some(saved)
 }

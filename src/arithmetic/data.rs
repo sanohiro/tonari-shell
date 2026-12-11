@@ -91,13 +91,18 @@ pub(super) fn read_name(
         && let std::borrow::Cow::Owned(target) = vars.session().reference_name(name)?
         && let Some((base, index)) = crate::session::array::subscript(&target)
     {
-        return match element(base, index, vars, depth) {
-            Err(Failure::Message(crate::session::SUBSCRIPT_RANGE)) => {
-                diagnostic!("{base}: bad array subscript");
-                Ok(None)
-            }
-            other => other,
+        if vars.is_associative(base) {
+            return element(base, index, vars, depth);
+        }
+        // Only the outer element is optional. A failed lookup inside the
+        // stored subscript aborts the expression, as it does for ${r:=v}.
+        check_depth(depth)?;
+        let n = data_index_at(index, vars, depth + 1)?;
+        let Ok(index) = vars.session().read_relative_index(base, n) else {
+            diagnostic!("{base}: bad array subscript");
+            return Ok(None);
         };
+        return Ok(vars.session().element(base, index));
     }
     Ok(vars.get(name)?)
 }

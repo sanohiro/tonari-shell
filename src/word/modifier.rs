@@ -237,6 +237,27 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
         && !env.shadows(reference)
     {
         let target = env.session.reference_name(reference)?;
+        if let Some((base, expr)) = crate::session::array::subscript(&target)
+            && !matches!(expr, "@" | "*")
+            && crate::Session::plain_decimal(expr).is_none()
+            && !env.shadows(base)
+        {
+            // A stored subscript follows the data-expression rules of "$r".
+            // Shell expansion would let a length query assign or run commands.
+            if env.session.is_associative(base) {
+                let key = crate::arithmetic::data_key(expr, env)
+                    .map_err(|e| Error::from(e).in_expression(expr))?;
+                let value = env.session.assoc_value(base, &key);
+                if value.is_none() && env.session.nounset && !env.session.initialized_array(base) {
+                    return Err(env.missing(&target, "unbound variable"));
+                }
+                let count = value.map_or(0, character_count);
+                return Ok(Some(itoa::Buffer::new().format(count).to_owned()));
+            }
+            let n = crate::arithmetic::stored_index(expr, env)
+                .map_err(|e| e.error(expr, env.session, true))?;
+            return value(&format!("#{base}[{n}]"), env);
+        }
         if array_elements_name(&target).is_some()
             || crate::session::array::subscript(&target).is_some()
         {

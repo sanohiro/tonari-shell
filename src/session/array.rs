@@ -1748,27 +1748,26 @@ impl Session {
     }
 
     pub(crate) fn has_assigned_value(&self, name: &str) -> bool {
-        if self.live_dirstack(name) {
+        if self.live_dirstack(name) || self.live_table(name) {
             return true;
         }
         if self.live_pipeline_status(name) {
             return self.pipe_status.first.is_some();
         }
-        if matches!(
-            name,
-            "BASH_ARGV"
-                | "BASH_ARGC"
-                | "BASH_SOURCE"
-                | "BASH_LINENO"
-                | "BASH_VERSINFO"
-                | "GROUPS"
-        ) {
-            return true;
+        // A stored binding replaces a special array that was unset, as in
+        // `element`. Otherwise the live source decides.
+        let stored = self.variables.get(name);
+        if let Some(v) = stored.filter(|v| !v.dynamic) {
+            return v.value.is_some() || v.array_assigned;
         }
-        if name == "FUNCNAME" {
-            return self.in_function();
+        match name {
+            "GROUPS" => return self.active_groups(name),
+            "FUNCNAME" => return !self.funcname_unset && self.in_function(),
+            "BASH_VERSINFO" => return true,
+            _ if Self::call_stack_array(name) => return true,
+            _ => {}
         }
-        if let Some(v) = self.variables.get(name) {
+        if let Some(v) = stored {
             return v.value.is_some() || v.array_assigned;
         }
         self.inherited_value(name).is_some()

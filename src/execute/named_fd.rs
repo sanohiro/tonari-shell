@@ -224,7 +224,13 @@ impl Scope {
             }
             return Ok(on_failure(session, flow, line));
         }
-        let saved_outer_trace = self.preapplied_trace_fd.take().flatten();
+        // Only a descriptor that the undo reopens can carry the caller's sink
+        // again. The body may have closed and reused that number.
+        let restored_outer_trace = self
+            .preapplied_trace_fd
+            .take()
+            .flatten()
+            .filter(|&fd| self.restore.iter().any(|(n, _)| *n == fd));
         let result = run(session);
         session
             .traps
@@ -235,7 +241,7 @@ impl Scope {
         }
         self.finish(session, committed)?;
         if !committed
-            && let Some(fd) = saved_outer_trace
+            && let Some(fd) = restored_outer_trace
         {
             session.reattach_restored_trace_fd(fd);
         }

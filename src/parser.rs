@@ -1554,7 +1554,7 @@ impl Reader {
                             || !matches!(
                                 w.word.as_literal(),
                                 Some(
-                                    "[[" | "{" | "}" | "!" | "if" | "then" | "elif" | "else"
+                                    "[[" | "]]" | "{" | "}" | "!" | "if" | "then" | "elif" | "else"
                                         | "fi" | "case" | "esac" | "for" | "select" | "while"
                                         | "until" | "do" | "done" | "in" | "function" | "coproc"
                                 )
