@@ -261,12 +261,16 @@ fn command(
     let compound = cmd.compound.is_some();
     let isolated_null =
         cmd.words.is_empty() && !compound && isolated_null_redirects(&cmd.deferred_redirects);
-    let preapplied = Cell::new(if builtin(&cmd, status, session).is_some() {
+    let selected = builtin(&cmd, status, session).is_some();
+    let persistent = selected && builtin::persistent_prefix(&cmd, session);
+    let preapplied = Cell::new(if selected {
         builtin::preapply_trace_fd(&cmd, session)
     } else {
         None
     });
-    Scope {
+    let outer_trace = preapplied.get();
+    let ran = Cell::new(false);
+    let result = Scope {
         permanent: stage_owns_redirects(&cmd, session, final_command),
         enclosing_depth: cmd.enclosing_redirect_depth,
         preapplied_trace_fd: preapplied.get(),
@@ -302,6 +306,7 @@ fn command(
                     .then_some(Builtin::Function)
             }) {
                 cmd.preapplied_trace_fd = preapplied.take();
+                ran.set(true);
                 let flow = eval_builtin(b, &mut cmd, session, status, false);
                 let commit = matches!(b, Builtin::Exec) && matches!(flow, Flow::Continue(0));
                 Ok((flow, commit))
@@ -312,7 +317,11 @@ fn command(
                 Ok((Flow::Continue(external.exec(session, false)), false))
             }
         },
-    )
+    );
+    if ran.get() {
+        builtin::release_persistent_trace_fd(session, persistent, outer_trace);
+    }
+    result
 }
 
 // An outer stage setup failure supplies a process status. The parent applies

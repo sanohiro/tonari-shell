@@ -1,5 +1,23 @@
 # Startup and execution / 起動と実行性能
 
+<a id="round3-locale-order"></a>
+
+## 2026-12-11 · Round 3 fixes: ordered locale restoration / 第 3 回修正: 順序付きロケール復元
+
+Native macOS arm64, `cargo build --release` (`86c5aab` `3,025,024 B` → `3,025,024 B`, `+0 B`), GNU Bash 5.3.20. Each cell is the median `time` of the loop in a running shell; seven interleaved base/new runs and three Bash runs. The same workloads as [Round 2](#round2-locale-restore).
+
+| Workload (20,000 iterations) | `86c5aab` (ms) | First working (ms) | Final (ms) | Bash (ms) |
+|---|---:|---:|---:|---:|
+| `LC_TIME=C true` | 8 | 9 | 8 | 111 |
+| `n=${#s[0]}`, 64 KiB scalar | 22 | 22 | 22 | 860 |
+| `n=${#r}`, `r` → `a[i]` | 15 | 16 | 15 | 32 |
+| `n=${#BASH_ALIASES[k]}` | 11 | 11 | 11 | 35 |
+| `BASH_XTRACEFD=7 true >/dev/null` | 224 | 225 | 226 | 1,821 |
+
+The first working version copied all three locale variables before and after each restore. The final version copies only the restored variables, and the pre-command shortcut runs before any copy. Behavior is checked by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`.
+
+最初の版は復元のたびにロケール変数 3 つを複製して 8 ms → 9 ms になった。復元された変数だけを複製し、近道を先に判定して 8 ms に戻した。他の計測は誤差の範囲で同じだった。
+
 <a id="round2-locale-restore"></a>
 
 ## 2026-12-11 · Round 2 fixes: locale restoration fast path / 第 2 回修正: ロケール復元の近道

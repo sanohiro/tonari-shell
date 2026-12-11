@@ -2226,7 +2226,10 @@ impl Reader {
                         if cmd.assignments.is_empty()
                             && cmd.redirects.is_empty()
                             && !protected
-                            && word.as_literal().is_some_and(reserved)
+                            // GNU also reserves `]]` in command position.
+                            && word
+                                .as_literal()
+                                .is_some_and(|w| reserved(w) || w == "]]")
                         {
                             return Err(Error::Invalid("unexpected reserved word"));
                         }

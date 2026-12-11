@@ -956,6 +956,7 @@ impl Session {
                     scope.opt_offset = Some(self.opt_offset);
                     self.opt_offset = 0;
                 }
+                scope.note_locale_variable(name);
                 scope.variables.insert(name.into(), previous);
                 self.bump_env_scope();
                 // Arithmetic and subscript expressions see the new local even

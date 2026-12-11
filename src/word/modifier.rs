@@ -244,9 +244,22 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
         {
             // A stored subscript follows the data-expression rules of "$r".
             // Shell expansion would let a length query assign or run commands.
+            // As in the direct form, an unassigned array evaluates nothing.
+            if !env.session.has_assigned_value(base) {
+                if env.session.nounset && !env.session.initialized_array(base) {
+                    return Err(env.missing(&target, "unbound variable"));
+                }
+                return Ok(Some("0".to_owned()));
+            }
             if env.session.is_associative(base) {
-                let key = crate::arithmetic::data_key(expr, env)
-                    .map_err(|e| Error::from(e).in_expression(expr))?;
+                // An empty key aborts the expansion, as `${#a[$k]}` does.
+                let key = match crate::arithmetic::data_key(expr, env) {
+                    Ok(key) => key,
+                    Err("bad array subscript") => {
+                        return Err(Error::discard(format!("[{expr}]: bad array subscript")));
+                    }
+                    Err(e) => return Err(Error::from(e).in_expression(expr)),
+                };
                 let value = env.session.assoc_value(base, &key);
                 if value.is_none() && env.session.nounset && !env.session.initialized_array(base) {
                     return Err(env.missing(&target, "unbound variable"));

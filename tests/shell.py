@@ -13411,6 +13411,20 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             for shell in self.shells_for((5, 3)):
                 r = self.command(shell, source)
                 self.assertEqual((r.returncode, r.stdout), (code, stdout), (shell, source, r))
+        # A persistent prefix closes the caller's sink on an empty value, so a
+        # later value cannot reselect it. A failed redirection keeps the sink.
+        for suffix in ("", " 7>&-", " {x}>&1"):
+            for shell in self.shells_for((5, 3)):
+                source = ('exec 7>&1; BASH_XTRACEFD=7; set -o posix; '
+                          f'BASH_XTRACEFD= BASH_XTRACEFD=7 :{suffix}; echo stale >&7')
+                r = self.command(shell, source)
+                self.assertEqual((r.returncode, r.stdout), (1, b""), (shell, source, r))
+        for word in (":", "eval :"):
+            for shell in self.shells_for((5, 3)):
+                source = ('exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; '
+                          f'trap "echo keep >&7" EXIT; BASH_XTRACEFD=8 {word} >&99')
+                r = self.command(shell, source)
+                self.assertEqual((r.returncode, r.stdout), (1, b"keep\n"), (shell, source, r))
         # Redirect undo reattaches the caller's sink only to a descriptor it
         # restored. The function's replacement fd 7 stays owned by the caller.
         # GNU Bash 5.3.20 closes fd 7 on unset in both forms.
@@ -13428,6 +13442,13 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             self.assertIn(b"invalid indirect array subscript", r.stderr, (target, r))
             self.assertNotIn(b"run", r.stderr.replace(b"$(echo run", b""), (target, r))
         self.compare('a=(x yy); i=1; declare -n r="a[i++]"; echo "${#r} i=$i"', 0, b"2 i=2\n")
+        self.compare('i=0; declare -n r="a[i++]"; echo "${#r} i=$i"', 0, b"0 i=0\n", minimum=(5, 3))
+        self.compare('declare -A a; k=; declare -n r="a[\\$k]"; echo "${#r}"', 0, b"0\n", minimum=(5, 3))
+        for init in ("()", "([x]=v)"):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, f'declare -A a={init}; k=; declare -n r="a[\\$k]"; echo "${{#r}}"; echo after')
+                self.assertEqual((r.returncode, r.stdout), (1, b""), (shell, init, r))
+                self.assertIn(b"bad array subscript", r.stderr, (shell, init, r))
         # Only the outer element of an arithmetic nameref read is optional.
         r = self.command(TONARI, "outer=(9); declare -a inner; declare -n r='outer[${inner[-10]}]'; "
                                  'v=$((r+1)); echo "v=$v"')
@@ -13445,17 +13466,31 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
 
         # An unquoted `]]` cannot name a coprocess.
         for shell in self.shells_for((5, 3)):
-            r = self.command(shell, "coproc ]] { :; }; echo after")
-            self.assertEqual((r.returncode, r.stdout), (2, b""), (shell, r))
+            for source in ("coproc ]] { :; }; echo after", "coproc ]] [[ 1 ]]; echo after",
+                           "]] x; echo after"):
+                r = self.command(shell, source)
+                self.assertEqual((r.returncode, r.stdout), (2, b""), (shell, source, r))
+            r = self.command(shell, 'echo ]]; x=1 ]]; "]]"; echo after')
+            self.assertEqual(r.stdout, b"]]\nafter\n", (shell, r))
 
         # Each restored locale variable retries in GNU order. A restored LC_TIME
         # warns, and its failure keeps the locale in effect during the command.
         locale_env = dict(self.env, LANG="C", TZ="UTC0")
         locale_env.pop("LC_ALL", None)
-        for shell in self.shells_for((5, 3)):
-            r = subprocess.run([shell, "-c", "LC_TIME=bad_A; LANG=C LC_TIME=C true"],
-                               cwd=self.cwd, env=locale_env, capture_output=True)
-            self.assertEqual(r.stderr.count(b"bad_A"), 2, (shell, r))
+        for prefix, warnings in (("LANG=C LC_TIME=C", 2), ("LC_ALL=C LC_TIME=C", 1),
+                                 ("LC_TIME=C LC_ALL=C", 2), ("LANG=C LC_ALL=C LC_TIME=C", 1)):
+            for shell in self.shells_for((5, 3)):
+                r = subprocess.run([shell, "-c", f"f(){{ :; }}; LC_TIME=bad_A; {prefix} true; {prefix} f"],
+                                   cwd=self.cwd, env=locale_env, capture_output=True)
+                self.assertEqual(r.stderr.count(b"bad_A"), 1 + 2 * (warnings - 1), (shell, prefix, r))
+        # Every value is restored before the hooks run, and local scopes keep
+        # declaration order: a later LC_TIME hook still sees the saved LC_ALL.
+        for source, warnings in (("f(){ local LC_ALL=C LC_TIME=C; }; f", 1),
+                                 ("f(){ local LC_TIME=C LC_ALL=C; }; f", 2)):
+            for shell in self.shells_for((5, 3)):
+                r = subprocess.run([shell, "-c", f"LC_TIME=bad_A; {source}"],
+                                   cwd=self.cwd, env=locale_env, capture_output=True)
+                self.assertEqual(r.stderr.count(b"bad_A"), warnings, (shell, source, r))
         if sys.platform == "darwin":
             for cmd, expected_out in (
                 ("LC_TIME=fr_FR.UTF-8; LC_TIME=bad_A; LC_TIME=C true; printf '%(%B)T\\n' 0", b"January\n"),
@@ -13467,6 +13502,20 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                     r = subprocess.run([shell, "-c", cmd], cwd=self.cwd, env=locale_env, capture_output=True)
                     self.assertEqual((r.returncode, r.stdout, r.stderr.count(b"bad_A")),
                                      (0, expected_out, 2), (shell, cmd, r))
+            # Clearing LC_ALL sees the restored LC_TIME, so the LANG base stays.
+            for shell in self.shells_for((5, 3)):
+                cmd = "LANG=de_DE.UTF-8; LC_TIME=bad_A; LC_TIME=C LC_ALL=C true; printf '%(%B)T\\n' 0"
+                r = subprocess.run([shell, "-c", cmd], cwd=self.cwd, env=locale_env, capture_output=True)
+                self.assertEqual((r.stdout, r.stderr.count(b"bad_A")), (b"Januar\n", 2), (shell, r))
+            # An inherited invalid LC_TIME was never in effect, so restoring it
+            # retries with a warning and keeps the temporary locale.
+            inherited = dict(locale_env, LC_TIME="bad_A")
+            for cmd in ("LC_TIME=fr_FR.UTF-8 true; printf '%(%B)T\\n' 0",
+                        "f(){ local LC_TIME=fr_FR.UTF-8; }; f; printf '%(%B)T\\n' 0"):
+                for shell in self.shells_for((5, 3)):
+                    r = subprocess.run([shell, "-c", cmd], cwd=self.cwd, env=inherited, capture_output=True)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr.count(b"bad_A")),
+                                     (0, b"janvier\n", 1), (shell, cmd, r))
 
     def test_intentional_differences_where_bash_53_is_wrong(self):
         # 1. ANSI-C quoting inside associative subscript (GNU Bash 5.3.20 fails with bad substitution).

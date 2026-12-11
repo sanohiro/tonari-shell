@@ -74,7 +74,7 @@ fn posix_special(cmd: &PreparedCommand, session: &Session) -> bool {
 }
 
 // A POSIX special builtin keeps its prefix assignments after it returns.
-fn persistent_prefix(cmd: &PreparedCommand, session: &Session) -> bool {
+pub(super) fn persistent_prefix(cmd: &PreparedCommand, session: &Session) -> bool {
     !cmd.assignments.is_empty()
         && (posix_special(cmd, session)
             || cmd
@@ -1161,6 +1161,7 @@ fn run_redirected_builtin(
     }
     // GNU assigns the prefix before redirecting. A descriptor the prefix
     // releases is then closed when the redirection saves its original.
+    let persistent = persistent_prefix(cmd, session);
     let preapplied = preapply_trace_fd(cmd, session);
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();
@@ -1237,6 +1238,7 @@ fn run_redirected_builtin(
                 fd_replaced(session, action.destination(), action.closes_fd());
             }
         }
+        release_persistent_trace_fd(session, persistent, preapplied);
         return Ok(flow);
     }
     if let Err(error) = SavedFd::restore_all(
@@ -1257,6 +1259,9 @@ fn run_redirected_builtin(
         }
     } else if let Some(fd) = restored_outer_trace {
         session.reattach_restored_trace_fd(fd);
+    }
+    if applied {
+        release_persistent_trace_fd(session, persistent, preapplied);
     }
     // Failures in a compound command's body are tested by its own statement
     // list. A redirect failure happens before that list can run.
@@ -1284,17 +1289,31 @@ pub(super) fn preapply_trace_fd(
         return None;
     }
     let saved = session.trace_fd;
+    // A persistent binding does not shadow the caller's sink, so an empty
+    // value closes it at once, as GNU `xtrace_reset` does.
+    let protected = if persistent_prefix(cmd, session) {
+        None
+    } else {
+        saved
+    };
     for (name, value) in &cmd.assignments {
         if name == "BASH_XTRACEFD" {
-            session.step_prefix_trace_fd(value, saved);
+            session.step_prefix_trace_fd(value, protected);
         }
     }
-    if persistent_prefix(cmd, session)
-        && let Some(previous) = saved
-    {
+    Some(saved)
+}
+
+// A persistent prefix that selected another sink releases the caller's after
+// the redirections succeeded and were undone, so a failed redirection keeps it.
+pub(super) fn release_persistent_trace_fd(
+    session: &mut Session,
+    persistent: bool,
+    preapplied: Option<Option<RawFd>>,
+) {
+    if persistent && let Some(Some(previous)) = preapplied {
         session.release_replaced_trace_fd(previous);
     }
-    Some(saved)
 }
 
 pub(super) fn compound_redirect_failure(session: &mut Session, status: u8, line: usize) -> Flow {
