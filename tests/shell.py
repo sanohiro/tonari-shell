@@ -13270,7 +13270,8 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             'declare -A a=(); k=; echo "${#a[$k]}"; echo next',
             'declare -A a=([x]=v); k=; echo "${#a[$k]}"; echo next',
         ):
-            for shell in self.shells_for(5):
+            # Earlier GNU releases accept some of these and continue.
+            for shell in self.shells_for((5, 3)):
                 r = self.command(shell, cmd)
                 self.assertEqual((r.returncode, r.stdout), (1, b""), (shell, cmd, r))
                 self.assertTrue(r.stderr, (shell, cmd, r))
@@ -13484,7 +13485,7 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             self.assertEqual((r.returncode, r.stdout), (1, b""), (target, r))
             self.assertIn(b"invalid indirect array subscript", r.stderr, (target, r))
             self.assertNotIn(b"run", r.stderr.replace(b"$(echo run", b""), (target, r))
-        self.compare('a=(x yy); i=1; declare -n r="a[i++]"; echo "${#r} i=$i"', 0, b"2 i=2\n")
+        self.compare('a=(x yy); i=1; declare -n r="a[i++]"; echo "${#r} i=$i"', 0, b"2 i=2\n", minimum=(5, 3))
         self.compare('i=0; declare -n r="a[i++]"; echo "${#r} i=$i"', 0, b"0 i=0\n", minimum=(5, 3))
         self.compare('declare -n b=a; a=(x yyy); declare -n r="b[0+1]"; echo "${#r}"', 0, b"3\n", minimum=(5, 3))
         self.compare('declare -A a; k=; declare -n r="a[\\$k]"; echo "${#r}"', 0, b"0\n", minimum=(5, 3))
