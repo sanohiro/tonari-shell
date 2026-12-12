@@ -612,7 +612,7 @@ impl Session {
         (0..len as i64).collect()
     }
 
-    fn implicit_indices_len(&self, name: &str) -> usize {
+    fn implicit_array_len(&self, name: &str) -> usize {
         match name {
             "BASH_ARGV" => self.debug_frames().map(<[String]>::len).sum(),
             "BASH_ARGC" => self.debug_frames().count(),
@@ -623,7 +623,16 @@ impl Session {
             "FUNCNAME" => self.function_names.len(),
             "BASH_LINENO" => self.call_lines.len(),
             "BASH_SOURCE" => self.source_names.len(),
-            _ => usize::from(self.inherited_value(name).is_some()),
+            _ => 0,
+        }
+    }
+
+    fn implicit_indices_len(&self, name: &str) -> usize {
+        let len = self.implicit_array_len(name);
+        if len > 0 {
+            len
+        } else {
+            usize::from(self.inherited_value(name).is_some())
         }
     }
 
@@ -1717,8 +1726,66 @@ impl Session {
         self.relative_index(name, n)
     }
 
+    pub(crate) fn resolve_read_index(&self, name: &str, expr: &str) -> Result<i64, &'static str> {
+        if expr.trim().is_empty() {
+            return Err("empty array subscript");
+        }
+        if let Some(value) = Self::plain_decimal(expr)
+            && value >= 0
+        {
+            return Ok(value);
+        }
+        let n = crate::arithmetic::data_index(expr, &mut crate::arithmetic::ReadOnly(self))?;
+        self.read_relative_index(name, n)
+    }
+
     pub(crate) fn relative_index(&self, name: &str, n: i64) -> Result<i64, &'static str> {
         absolute_index(n, || self.last_index(name)).ok_or(crate::session::SUBSCRIPT_RANGE)
+    }
+
+    pub(crate) fn read_relative_index(&self, name: &str, n: i64) -> Result<i64, &'static str> {
+        absolute_index(n, || self.read_last_index(name)).ok_or(crate::session::SUBSCRIPT_RANGE)
+    }
+
+    pub(crate) fn has_assigned_value(&self, name: &str) -> bool {
+        if self.live_dirstack(name) || self.live_table(name) {
+            return true;
+        }
+        if self.live_pipeline_status(name) {
+            return self.pipe_status.first.is_some();
+        }
+        // A stored binding replaces a special array that was unset, as in
+        // `element`. Otherwise the live source decides.
+        let stored = self.variables.get(name);
+        if let Some(v) = stored.filter(|v| !v.dynamic) {
+            return v.value.is_some() || v.array_assigned;
+        }
+        match name {
+            "GROUPS" => return self.active_groups(name),
+            "FUNCNAME" => return !self.funcname_unset && self.in_function(),
+            "BASH_VERSINFO" => return true,
+            _ if Self::call_stack_array(name) => return true,
+            _ => {}
+        }
+        if let Some(v) = stored {
+            return v.value.is_some() || v.array_assigned;
+        }
+        self.inherited_value(name).is_some()
+    }
+
+    pub fn read_last_index(&self, name: &str) -> Option<i64> {
+        if self.live_dirstack(name) {
+            return Some(self.dir_stack.len() as i64);
+        }
+        if let Some(v) = self.variables.get(name).filter(|v| !v.dynamic) {
+            return v.elements.as_ref().and_then(|map| map.last_index());
+        }
+        let count = if self.live_pipeline_status(name) {
+            usize::from(self.pipe_status.first.is_some()) + self.pipe_status.rest.len()
+        } else {
+            self.implicit_array_len(name)
+        };
+        count.checked_sub(1).map(|i| i as i64)
     }
 
     pub fn last_index(&self, name: &str) -> Option<i64> {

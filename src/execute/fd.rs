@@ -7,6 +7,17 @@ use std::rc::{Rc, Weak};
 pub(crate) const FIRST_NONSTANDARD: RawFd = 3;
 pub(crate) const SHELL_FD_MIN: RawFd = 10;
 pub(crate) const PROCESS_SUBSTITUTION_MIN: RawFd = 64;
+const PRIVATE_FD_MAX: RawFd = 255;
+const PRIVATE_FD_STEPS: &[RawFd] = &[
+    PRIVATE_FD_MAX,
+    128,
+    PROCESS_SUBSTITUTION_MIN,
+    32,
+    16,
+    SHELL_FD_MIN + 1,
+    SHELL_FD_MIN,
+    FIRST_NONSTANDARD,
+];
 
 // Rust opens /dev/null on missing standard descriptors before calling main.
 // A shell must preserve an inherited close for both builtins and children.
@@ -72,18 +83,17 @@ impl PrivateFile {
 
     pub(crate) fn duplicate(fd: BorrowedFd<'_>) -> io::Result<Self> {
         let raw = fd.as_raw_fd();
-        let copy = duplicate_except(raw, SHELL_FD_MIN, |_| false)
-            .or_else(|_| duplicate_except(raw, FIRST_NONSTANDARD, |_| false))?;
+        let copy = duplicate_high(raw, |_| false)?;
         Ok(Self::track(copy))
     }
 
     pub(crate) fn new(file: File) -> io::Result<Self> {
         let fd = file.as_raw_fd();
-        let file = if fd < SHELL_FD_MIN {
-            match duplicate_except(fd, SHELL_FD_MIN, |_| false) {
+        let file = if fd < PRIVATE_FD_MAX {
+            match duplicate_high(fd, |_| false) {
                 Ok(copy) => copy,
                 Err(_) if fd >= FIRST_NONSTANDARD => file,
-                Err(_) => duplicate_except(fd, FIRST_NONSTANDARD, |_| false)?,
+                Err(error) => return Err(error),
             }
         } else {
             file
@@ -132,13 +142,23 @@ pub(super) fn duplicate_except(
     }
 }
 
+fn duplicate_high(fd: RawFd, reserved: impl Fn(RawFd) -> bool) -> io::Result<File> {
+    let mut last_err = None;
+    for &min in PRIVATE_FD_STEPS {
+        match duplicate_except(fd, min, &reserved) {
+            Ok(file) => return Ok(file),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap())
+}
+
 pub(super) fn protect(reserved: impl Fn(RawFd) -> bool) -> io::Result<()> {
     PRIVATE.with_borrow(|files| {
         for file in files.iter().filter_map(Weak::upgrade) {
             let current = file.borrow().as_ref().unwrap().as_raw_fd();
             if reserved(current) {
-                let copy = duplicate_except(current, SHELL_FD_MIN, &reserved)
-                    .or_else(|_| duplicate_except(current, FIRST_NONSTANDARD, &reserved))?;
+                let copy = duplicate_high(current, &reserved)?;
                 *file.borrow_mut() = Some(copy);
             }
         }

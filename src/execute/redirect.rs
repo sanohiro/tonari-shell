@@ -734,6 +734,9 @@ pub(crate) fn capture_stdout(
 
 pub(crate) fn fd_replaced(session: &mut Session, fd: RawFd, closed: bool) {
     session.stdin_replaced |= fd == 0;
+    if session.owed_trace_release == Some(fd) {
+        session.owed_trace_release = None;
+    }
     session.substitutions.replaced(fd);
     coprocess::replaced(session, fd);
     if closed {

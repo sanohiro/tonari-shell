@@ -15,6 +15,7 @@ pub(crate) struct PreparedCommand {
     pub(super) words: Vec<String>,
     pub(super) redirects: Vec<Redirect>,
     pub(super) assignments: Vec<(String, String)>,
+    pub(super) preapplied_trace_fd: Option<Option<std::os::fd::RawFd>>,
     pub(super) prefix_arrays: crate::session::array::PrefixArrays,
     pub(super) empty_status: u8,
     pub(super) environment: external::ChildEnvironment,
@@ -844,6 +845,7 @@ pub(super) fn prepare_expanded(
         words,
         redirects: Vec::new(),
         assignments,
+        preapplied_trace_fd: None,
         prefix_arrays,
         empty_status: captured.get().unwrap_or(0),
         environment: if raw.direct_exec {

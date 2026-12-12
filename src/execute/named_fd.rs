@@ -10,6 +10,8 @@ pub(super) struct Scope {
     isolated: bool,
     permanent: bool,
     pub(super) enclosing_depth: bool,
+    preapplied_trace_fd: Option<Option<RawFd>>,
+    exec_trace_release: Option<RawFd>,
 }
 
 impl Scope {
@@ -213,9 +215,27 @@ impl Scope {
                     .discard_inherited_exit(inherited_exit.as_ref());
             }
             session.stdin_redirected = old_input;
+            if let Some(saved) = self.preapplied_trace_fd {
+                session.release_temp_trace_fd(saved);
+            }
+            let reattach = self.preapplied_trace_fd.take();
             self.finish(session, false)?;
+            if let Some(saved) = reattach {
+                session.reattach_trace_fd(saved);
+            }
             return Ok(on_failure(session, flow, line));
         }
+        // Only a descriptor that the undo reopens can carry the caller's sink
+        // again. The body may have closed and reused that number.
+        let restored_outer_trace = self
+            .preapplied_trace_fd
+            .take()
+            .flatten()
+            .filter(|&fd| self.restore.iter().any(|(n, _)| *n == fd));
+        let changed = &self.changed;
+        let deferred = builtin::release_exec_trace_fd(session, self.exec_trace_release, |fd| {
+            changed.iter().any(|(n, _)| *n == fd)
+        });
         let result = run(session);
         session
             .traps
@@ -225,6 +245,14 @@ impl Scope {
             session.stdin_redirected = old_input;
         }
         self.finish(session, committed)?;
+        if !committed {
+            if let Some(fd) = restored_outer_trace {
+                session.reattach_restored_trace_fd(fd);
+            }
+            if let Some(previous) = deferred {
+                session.release_replaced_trace_fd(previous);
+            }
+        }
         result.map(|(flow, _)| flow)
     }
 }
@@ -241,9 +269,25 @@ fn command(
     let compound = cmd.compound.is_some();
     let isolated_null =
         cmd.words.is_empty() && !compound && isolated_null_redirects(&cmd.deferred_redirects);
-    Scope {
+    let selected = builtin(&cmd, status, session).is_some();
+    let persistent = selected && builtin::deferred_trace_release(&cmd, session);
+    let exec_release = selected && builtin::exec_trace_release(&cmd, session);
+    let (preapplied, pending) = if selected {
+        builtin::preapply_trace_fd(&cmd, session, persistent || exec_release)
+    } else {
+        (None, None)
+    };
+    let preapplied = Cell::new(preapplied);
+    let outer = std::mem::replace(
+        &mut session.owed_trace_release,
+        pending.filter(|_| persistent),
+    );
+    let ran = Cell::new(false);
+    let result = Scope {
         permanent: stage_owns_redirects(&cmd, session, final_command),
         enclosing_depth: cmd.enclosing_redirect_depth,
+        preapplied_trace_fd: preapplied.get(),
+        exec_trace_release: pending.filter(|_| exec_release),
         ..Scope::default()
     }
     .with_redirects(
@@ -275,6 +319,8 @@ fn command(
                 cmd.prepare_missing_hook(session)
                     .then_some(Builtin::Function)
             }) {
+                cmd.preapplied_trace_fd = preapplied.take();
+                ran.set(true);
                 let flow = eval_builtin(b, &mut cmd, session, status, false);
                 let commit = matches!(b, Builtin::Exec) && matches!(flow, Flow::Continue(0));
                 Ok((flow, commit))
@@ -285,7 +331,15 @@ fn command(
                 Ok((Flow::Continue(external.exec(session, false)), false))
             }
         },
-    )
+    );
+    // A persistent switch releases the caller's sink after the scope.
+    let deferred = std::mem::replace(&mut session.owed_trace_release, outer);
+    if ran.get()
+        && let Some(previous) = deferred
+    {
+        session.release_replaced_trace_fd(previous);
+    }
+    result
 }
 
 // An outer stage setup failure supplies a process status. The parent applies

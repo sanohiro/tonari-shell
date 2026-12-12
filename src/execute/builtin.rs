@@ -73,6 +73,49 @@ fn posix_special(cmd: &PreparedCommand, session: &Session) -> bool {
         && cmd.words.first().is_some_and(|w| special_builtin(w))
 }
 
+// A POSIX special builtin keeps its prefix assignments after it returns.
+fn persistent_prefix(cmd: &PreparedCommand, session: &Session) -> bool {
+    !cmd.assignments.is_empty()
+        && (posix_special(cmd, session)
+            || cmd
+                .assignments
+                .iter()
+                .any(|(key, _)| key == "POSIXLY_CORRECT")
+                && cmd.search == lookup::Search::Normal
+                && cmd.words.first().is_some_and(|w| special_builtin(w)))
+}
+
+// A persistent prefix on another builtin releases the caller's sink after
+// its redirections are undone. `exec` keeps its redirections and may replace
+// the process, so it releases the sink once they are in place.
+pub(super) fn deferred_trace_release(cmd: &PreparedCommand, session: &Session) -> bool {
+    persistent_prefix(cmd, session) && !replaces_descriptors(cmd)
+}
+
+pub(super) fn exec_trace_release(cmd: &PreparedCommand, session: &Session) -> bool {
+    persistent_prefix(cmd, session) && replaces_descriptors(cmd)
+}
+
+// `exec` releases the caller's sink once its redirections are in place. One
+// that replaced the sink's number must not be closed, so the release waits
+// until a failed `exec` has undone it. Returns that deferred release.
+pub(super) fn release_exec_trace_fd(
+    session: &mut Session,
+    pending: Option<RawFd>,
+    replaced: impl Fn(RawFd) -> bool,
+) -> Option<RawFd> {
+    let previous = pending?;
+    if replaced(previous) {
+        return Some(previous);
+    }
+    session.release_replaced_trace_fd(previous);
+    None
+}
+
+fn replaces_descriptors(cmd: &PreparedCommand) -> bool {
+    cmd.search == lookup::Search::Normal && cmd.words.first().is_some_and(|w| w == "exec")
+}
+
 pub(super) fn builtin(
     cmd: &PreparedCommand,
     last_status: u8,
@@ -253,24 +296,19 @@ pub(super) fn eval_builtin(
     in_stage_child: bool,
 ) -> Flow {
     let _status = crate::ScopedCell::enter(&crate::arithmetic::DATA_STATUS, last_status);
-    let persistent = !cmd.assignments.is_empty()
-        && (posix_special(cmd, session)
-            || cmd
-                .assignments
-                .iter()
-                .any(|(key, _)| key == "POSIXLY_CORRECT")
-                && cmd.search == lookup::Search::Normal
-                && cmd.words.first().is_some_and(|w| special_builtin(w)));
+    let persistent = persistent_prefix(cmd, session);
+    let preapplied_trace_fd = cmd.preapplied_trace_fd.take();
     if persistent {
         session.persist_prefix(
             &mut cmd.assignments,
             matches!(builtin, Builtin::Eval | Builtin::Source),
+            preapplied_trace_fd,
         );
         cmd.prefix_arrays.install(session);
     }
     let has_prefix = !cmd.assignments.is_empty();
     let mut bindings = if has_prefix {
-        session.bind_command(&cmd.assignments, &cmd.prefix_arrays)
+        session.bind_command(&cmd.assignments, &cmd.prefix_arrays, preapplied_trace_fd)
     } else {
         Default::default()
     };
@@ -1033,7 +1071,7 @@ fn run_redirected_builtin(
         && writer.as_raw_fd() > 2
     {
         drop((reader, writer));
-        let bindings = session.bind_command(&cmd.assignments, &cmd.prefix_arrays);
+        let bindings = session.bind_command(&cmd.assignments, &cmd.prefix_arrays, None);
         let result = input.run(session, &cmd.words[0], last_status);
         session.restore(bindings);
         return Ok(result);
@@ -1152,6 +1190,13 @@ fn run_redirected_builtin(
         let _silence = crate::SilenceStderr::enter();
         return Ok(eval_builtin(builtin, cmd, session, last_status, false));
     }
+    // GNU assigns the prefix before redirecting. A descriptor the prefix
+    // releases is then closed when the redirection saves its original.
+    let persistent = deferred_trace_release(cmd, session);
+    let exec_release = exec_trace_release(cmd, session);
+    let (preapplied, pending) = preapply_trace_fd(cmd, session, persistent || exec_release);
+    let mut deferred = pending.filter(|_| persistent);
+    let exec_pending = pending.filter(|_| exec_release);
     let mut saved = [const { SavedFd::Unchanged }; 3];
     let mut extra = Vec::new();
     if !stage_owns_redirects(cmd, session, final_command)
@@ -1162,15 +1207,38 @@ fn run_redirected_builtin(
                 continue;
             }
             let fd = action.destination();
-            if let Some(slot) = saved.get_mut(fd as usize) {
-                if matches!(slot, SavedFd::Unchanged) {
-                    *slot = SavedFd::capture(action, actions)?;
+            let slot = saved.get_mut(fd as usize);
+            if slot
+                .as_ref()
+                .is_some_and(|s| !matches!(s, SavedFd::Unchanged))
+                || extra.iter().any(|(n, _)| *n == fd)
+            {
+                continue;
+            }
+            let original = match SavedFd::capture(action, actions) {
+                Ok(original) => original,
+                Err(error) => {
+                    if let Some(outer) = preapplied {
+                        session.release_temp_trace_fd(outer);
+                        session.reattach_trace_fd(outer);
+                    }
+                    return Err(error);
                 }
-            } else if !extra.iter().any(|(n, _)| *n == fd) {
-                extra.push((fd, SavedFd::capture(action, actions)?));
+            };
+            match slot {
+                Some(slot) => *slot = original,
+                None => extra.push((fd, original)),
             }
         }
     }
+    // Only a descriptor that the undo below reopens can carry the caller's
+    // sink again. A body may have closed and reused that number.
+    let restored_outer_trace = preapplied.flatten().filter(|&fd| {
+        saved.get(fd as usize).map_or_else(
+            || extra.iter().any(|(n, _)| *n == fd),
+            |s| !matches!(s, SavedFd::Unchanged),
+        )
+    });
     let redirection = apply_protected(
         actions,
         here_pipe_limit(Some(builtin), cmd),
@@ -1183,11 +1251,27 @@ fn run_redirected_builtin(
         session.stdin_redirected = true;
     }
     let flow = if applied {
-        eval_builtin(builtin, cmd, session, last_status, false)
-    } else if let Err(ApplyFailure::Trap(flow)) = redirection {
+        if exec_pending.is_some() {
+            deferred = release_exec_trace_fd(session, exec_pending, |fd| {
+                actions
+                    .iter()
+                    .any(|a| !a.same_fd() && a.destination() == fd)
+            });
+        }
+        cmd.preapplied_trace_fd = preapplied;
+        let outer = std::mem::replace(&mut session.owed_trace_release, deferred);
+        let flow = eval_builtin(builtin, cmd, session, last_status, false);
+        deferred = std::mem::replace(&mut session.owed_trace_release, outer);
         flow
     } else {
-        redirect_failure(cmd, session)
+        if let Some(saved) = preapplied {
+            session.release_temp_trace_fd(saved);
+        }
+        if let Err(ApplyFailure::Trap(flow)) = redirection {
+            flow
+        } else {
+            redirect_failure(cmd, session)
+        }
     };
     if !matches!(builtin, Builtin::Exec) || !matches!(flow, Flow::Continue(0)) {
         session.stdin_redirected = old_input;
@@ -1212,6 +1296,18 @@ fn run_redirected_builtin(
             return Ok(Flow::Continue(1));
         }
     }
+    if !applied {
+        if let Some(saved) = preapplied {
+            session.reattach_trace_fd(saved);
+        }
+    } else if let Some(fd) = restored_outer_trace {
+        session.reattach_restored_trace_fd(fd);
+    }
+    // A persistent switch releases the caller's sink after the redirections
+    // succeeded and were undone, so a failed redirection keeps it.
+    if applied && let Some(previous) = deferred {
+        session.release_replaced_trace_fd(previous);
+    }
     // Failures in a compound command's body are tested by its own statement
     // list. A redirect failure happens before that list can run.
     if let Err(ApplyFailure::At(index)) = redirection
@@ -1224,6 +1320,39 @@ fn run_redirected_builtin(
         ));
     }
     Ok(flow)
+}
+
+// Returns the caller's sink and, when `release` is set, the sink that a
+// persistent switch still has to release later.
+pub(super) fn preapply_trace_fd(
+    cmd: &PreparedCommand,
+    session: &mut Session,
+    release: bool,
+) -> (Option<Option<RawFd>>, Option<RawFd>) {
+    if !cmd
+        .assignments
+        .iter()
+        .any(|(name, _)| name == "BASH_XTRACEFD")
+    {
+        return (None, None);
+    }
+    let saved = session.trace_fd;
+    // A persistent binding does not shadow the caller's sink, so an empty
+    // value closes it at once, as GNU `xtrace_reset` does.
+    let persistent = persistent_prefix(cmd, session);
+    let protected = if persistent { None } else { saved };
+    let mut closed = false;
+    for (name, value) in &cmd.assignments {
+        if name == "BASH_XTRACEFD" {
+            closed |= persistent && value.is_empty() && session.trace_fd == saved;
+            session.step_prefix_trace_fd(value, protected);
+        }
+    }
+    // A sink the assignments already closed is never released again: its
+    // number may be reused by a redirection.
+    let pending =
+        saved.filter(|&previous| release && !closed && session.trace_fd != Some(previous));
+    (Some(saved), pending)
 }
 
 pub(super) fn compound_redirect_failure(session: &mut Session, status: u8, line: usize) -> Flow {

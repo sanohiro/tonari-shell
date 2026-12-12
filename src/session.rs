@@ -1006,6 +1006,9 @@ pub struct Session {
     pub ignoreeof_limit: usize,
     pub xtrace: bool,
     pub(crate) trace_fd: Option<std::os::fd::RawFd>,
+    // The caller's sink a persistent prefix releases after its command. A
+    // permanent redirection of that number in the body cancels the release.
+    pub(crate) owed_trace_release: Option<std::os::fd::RawFd>,
     pub onecmd: bool,
     pub subshell_depth: u32,
     // The user-visible counter can be assigned without changing job control or exec decisions.
@@ -1105,17 +1108,124 @@ pub(crate) struct SubstitutionPath {
     previous: Option<Variable>,
 }
 
+// Calendar-locale variables in the order `time_locale_after` reads them.
+const LOCALE_KEYS: [&str; 3] = ["LC_ALL", "LC_TIME", "LANG"];
+
 #[derive(Clone, Default)]
 pub struct Bindings {
     // A shadowed outer tracer retains ownership until its scope is restored.
     trace_fd: Option<std::os::fd::RawFd>,
     time_locale: Option<Rc<str>>,
+    // Locale variables in prefix order. GNU restores them in reverse.
+    locale_order: [&'static str; 3],
     variables: HashMap<String, Option<Variable>>,
     prefix_ifs: Option<Rc<str>>,
     opt_offset: Option<usize>,
     temporary: bool,
     set_options: Option<u32>,
     posix_settings: Option<PosixSettings>,
+}
+
+// Decide the calendar locale after one setlocale event. `get` reads LC_ALL,
+// LC_TIME or LANG by index, and is called only for the values GNU consults, so
+// a nameref to a dynamic variable advances it no more often. `known` is a
+// selection that was in effect before and needs no new validation.
+fn time_locale_after<'a>(
+    effective: Option<&str>,
+    changed: Option<&str>,
+    known: Option<&Rc<str>>,
+    get: &mut dyn FnMut(usize, bool) -> Option<Cow<'a, str>>,
+) -> Option<Rc<str>> {
+    // A hook first reads its own variable. LC_ALL and LANG then come from the
+    // copies that read updated, while LC_TIME is read again.
+    let own = changed.and_then(|c| LOCALE_KEYS.iter().position(|k| *k == c));
+    let own_value = own.map(|i| get(i, true));
+    // A borrowed or missing value comes from a plain variable, so reading
+    // LC_TIME again would return the same value.
+    let mut read = |i: usize| match &own_value {
+        Some(value) if own == Some(i) && (i != 1 || !matches!(value, Some(Cow::Owned(_)))) => {
+            value.clone()
+        }
+        _ => get(i, false),
+    };
+    let lc_all = read(0).filter(|s| !s.is_empty());
+    let lc_time = if lc_all.is_none() {
+        read(1).filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    // LANG as read, including an empty value.
+    let mut lang = (lc_all.is_none() && lc_time.is_none()).then(|| read(2));
+    let selected = lc_all
+        .as_deref()
+        .or(lc_time.as_deref())
+        .or(lang
+            .as_ref()
+            .and_then(|v| v.as_deref())
+            .filter(|s| !s.is_empty()))
+        .unwrap_or("C");
+    if effective == Some(selected) {
+        return None;
+    }
+    if let Some(known) = known.filter(|k| k.as_ref() == selected) {
+        return Some(known.clone());
+    }
+    if crate::shell_time::valid_locale(selected) {
+        return Some(Rc::from(selected));
+    }
+    // Only a non-empty invalid LC_ALL, or LC_TIME while LC_ALL is unset or
+    // empty, emits a setlocale warning. Changing LANG or clearing LC_ALL
+    // retries LC_TIME silently.
+    let warn_category = match changed {
+        Some("LC_ALL") if lc_all.is_some() => Some("LC_ALL"),
+        Some("LC_TIME") if lc_all.is_none() && lc_time.is_some() => Some("LC_TIME"),
+        _ => None,
+    };
+    if let Some(category) = warn_category {
+        // GNU reads LC_TIME once more for the message. LC_ALL is its copy.
+        let shown = if category == "LC_TIME" {
+            read(1).filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        let shown = shown.as_deref().unwrap_or(selected);
+        diagnostic!("warning: setlocale: {category}: cannot change locale ({shown})");
+    }
+    // LANG establishes a new base before a category override is retried.
+    // Clearing/unsetting LC_ALL likewise falls back to a valid LANG.
+    if matches!(changed, Some("LANG" | "LC_ALL"))
+        && lc_all.is_none()
+        && let Some(base) = lang
+            .get_or_insert_with(|| read(2))
+            .as_deref()
+            .filter(|s| crate::shell_time::valid_locale(s))
+    {
+        return Some(Rc::from(base));
+    }
+    if effective.is_none() {
+        let inherited = LOCALE_KEYS
+            .into_iter()
+            .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty()));
+        return Some(Rc::from(
+            inherited
+                .as_deref()
+                .filter(|n| crate::shell_time::valid_locale(n))
+                .unwrap_or("C"),
+        ));
+    }
+    None
+}
+
+impl Bindings {
+    // Record the binding order of a calendar-locale variable.
+    pub(crate) fn note_locale_variable(&mut self, name: &str) {
+        if let Some(key) = LOCALE_KEYS.into_iter().find(|&key| key == name)
+            && !self.locale_order.contains(&key)
+            && let Some(slot) = self.locale_order.iter_mut().find(|k| k.is_empty())
+        {
+            *slot = key;
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1215,6 +1325,21 @@ impl Session {
             .find_map(|key| self.scalar_setting(key).filter(|s| !s.is_empty()))
     }
 
+    // GNU's locale hooks look a variable up by name and do not follow a
+    // reference to an array element, so it reads as unset and its subscript
+    // is never evaluated.
+    fn locale_setting(&self, name: &str) -> Option<Cow<'_, str>> {
+        if !self.is_nameref(name) {
+            return self.scalar_setting(name);
+        }
+        // Resolve the chain once and read its final target directly.
+        match self.reference_name(name) {
+            Ok(target) if target.contains('[') => None,
+            Ok(target) => self.scalar_setting(&target),
+            Err(_) => self.scalar_setting(name),
+        }
+    }
+
     pub(crate) fn time_locale_variable(name: &str) -> bool {
         matches!(name, "LANG" | "LC_ALL" | "LC_TIME")
     }
@@ -1227,37 +1352,74 @@ impl Session {
             .unwrap_or("C".into())
     }
 
-    fn refresh_time_locale(&mut self, changed_lang: bool) {
-        let selected = self.locale_category("LC_TIME").unwrap_or("C".into());
-        if self.effective_time_locale.as_deref() == Some(selected.as_ref()) {
-            return;
+    fn refresh_time_locale(&mut self, changed: Option<&str>) {
+        let next = time_locale_after(
+            self.effective_time_locale.as_deref(),
+            changed,
+            None,
+            &mut |i, _| self.locale_setting(LOCALE_KEYS[i]),
+        );
+        if let Some(next) = next {
+            self.effective_time_locale = Some(next);
         }
-        if crate::shell_time::valid_locale(&selected) {
-            self.effective_time_locale = Some(Rc::from(selected.as_ref()));
-        } else {
-            // LANG establishes a new base before a category override is retried.
-            if changed_lang
-                && self.scalar_setting("LC_ALL").is_none_or(|s| s.is_empty())
-                && let Some(base) = self
-                    .scalar_setting("LANG")
-                    .filter(|s| crate::shell_time::valid_locale(s))
-            {
-                self.effective_time_locale = Some(Rc::from(base.as_ref()));
-                return;
-            }
-            diagnostic!("warning: setlocale: LC_TIME: cannot change locale ({selected})");
-            if self.effective_time_locale.is_none() {
-                let inherited = ["LC_ALL", "LC_TIME", "LANG"]
-                    .into_iter()
-                    .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty()));
-                self.effective_time_locale = Some(Rc::from(
-                    inherited
-                        .as_deref()
-                        .filter(|n| crate::shell_time::valid_locale(n))
-                        .unwrap_or("C"),
-                ));
+    }
+
+    // GNU restores every value of a scope, then runs each restored locale
+    // variable's setlocale hook in turn, the last prefix assignment or local
+    // declaration first. LC_TIME is read live, while LC_ALL and LANG come from
+    // copies that only their own hook updates. LC_ALL and LANG establish a
+    // base and retry LC_TIME silently. A restored invalid LC_TIME warns, and a
+    // failure keeps the locale that was in effect during the command.
+    fn restore_time_locale(
+        &mut self,
+        during: [Option<Cow<'static, str>>; 3],
+        restored: [bool; 3],
+        before: Option<Rc<str>>,
+        order: [&'static str; 3],
+    ) {
+        // A binding unset during the command has already been restored. One
+        // with no recorded order falls back to LC_ALL, LANG, LC_TIME.
+        let mut steps = order.map(|key| {
+            let present = LOCALE_KEYS
+                .iter()
+                .position(|k| *k == key)
+                .is_some_and(|i| restored[i]);
+            if present { key } else { "" }
+        });
+        if order.iter().all(|key| key.is_empty()) {
+            steps = ["LC_TIME", "LANG", "LC_ALL"].map(|key| {
+                let i = LOCALE_KEYS.iter().position(|k| *k == key).unwrap_or(0);
+                if restored[i] { key } else { "" }
+            });
+        }
+        let mut effective = self.effective_time_locale.clone();
+        // Copies of LC_ALL and LANG: the value during the command until the
+        // variable's own hook reads the restored one.
+        let mut during = during;
+        let mut copies: [Option<Option<Cow<'_, str>>>; 3] =
+            std::array::from_fn(|j| (restored[j] && j != 1).then(|| during[j].take()));
+        for key in steps.into_iter().rev().filter(|key| !key.is_empty()) {
+            // Values are read only when GNU's hook would read them.
+            let next = time_locale_after(
+                effective.as_deref(),
+                Some(key),
+                before.as_ref(),
+                &mut |j, own| match &copies[j] {
+                    Some(copy) if !own => copy.clone(),
+                    _ => {
+                        let value = self.locale_setting(LOCALE_KEYS[j]);
+                        if own && j != 1 {
+                            copies[j] = Some(value.clone());
+                        }
+                        value
+                    }
+                },
+            );
+            if let Some(next) = next {
+                effective = Some(next);
             }
         }
+        self.effective_time_locale = effective;
     }
 
     pub(crate) fn numeric_locale(&self) -> tonari_time_locales::numeric::Numeric {
@@ -1899,7 +2061,7 @@ impl Session {
                 return self.assoc_value(base, index).map(str::to_owned);
             }
             let i = self
-                .resolve_index(base, index)
+                .resolve_read_index(base, index)
                 .map_err(|error| {
                     if error == crate::session::SUBSCRIPT_RANGE {
                         self.bad_read_subscript(base);
@@ -2227,6 +2389,55 @@ impl Session {
         self.switch_trace_fd(next, saved);
     }
 
+    /// Applies one `BASH_XTRACEFD` assignment from a command prefix. Like GNU
+    /// `xtrace_set`, a valid value leaves an intermediate prefix descriptor
+    /// open. An empty value releases the current one, as `xtrace_reset` does.
+    /// The caller's `outer` sink survives a temporary binding.
+    pub(crate) fn step_prefix_trace_fd(&mut self, value: &str, outer: Option<std::os::fd::RawFd>) {
+        if value.is_empty() {
+            self.switch_trace_fd(None, outer);
+        } else if let Some(fd) = crate::execute::trace_descriptor(value) {
+            self.trace_fd = Some(fd);
+        } else {
+            diagnostic!("BASH_XTRACEFD: {value}: invalid value for trace file descriptor");
+        }
+    }
+
+    pub(crate) fn release_temp_trace_fd(&mut self, saved: Option<std::os::fd::RawFd>) {
+        if self.trace_fd != saved {
+            self.switch_trace_fd(None, saved);
+        }
+    }
+
+    pub(crate) fn reattach_trace_fd(&mut self, saved: Option<std::os::fd::RawFd>) {
+        self.trace_fd = saved.filter(|&fd| crate::execute::usable_trace_fd(fd));
+    }
+
+    pub(crate) fn reattach_restored_trace_fd(&mut self, fd: std::os::fd::RawFd) {
+        if self.trace_fd.is_none()
+            && self
+                .get("BASH_XTRACEFD")
+                .as_deref()
+                .and_then(crate::execute::trace_descriptor)
+                == Some(fd)
+        {
+            self.trace_fd = Some(fd);
+        }
+    }
+
+    pub(crate) fn release_replaced_trace_fd(&mut self, previous: std::os::fd::RawFd) {
+        if self.trace_fd != Some(previous)
+            && !self
+                .locals
+                .iter()
+                .any(|scope| scope.trace_fd == Some(previous))
+            && !crate::execute::fd::is_private(previous)
+        {
+            crate::execute::fd_replaced(self, previous, true);
+            unsafe { libc::close(previous) };
+        }
+    }
+
     pub(crate) fn trace_fd_closed(&mut self, fd: std::os::fd::RawFd) {
         // Tracing follows the number across a dup or reopen. A permanent
         // close relinquishes it so a later reuse is independent.
@@ -2262,7 +2473,7 @@ impl Session {
 
     fn refresh_binding_setting(&mut self, name: &str) {
         if Self::time_locale_variable(name) {
-            self.refresh_time_locale(name == "LANG");
+            self.refresh_time_locale(Some(name));
         }
         if name == "IFS" {
             self.prefix_ifs = None;
@@ -2944,7 +3155,12 @@ impl Session {
         &mut self,
         assignments: &mut Vec<(String, String)>,
         evaluated_input: bool,
+        preapplied_trace_fd: Option<Option<std::os::fd::RawFd>>,
     ) {
+        // A redirected command applied the prefix sink before its redirections
+        // and releases the caller's after undoing them.
+        let outer_trace = self.trace_fd;
+        let mut traced = false;
         for (name, value) in assignments.drain(..) {
             // A special builtin's environment persists in the nearest real
             // binding. A function prefix can itself hide another prefix.
@@ -2971,7 +3187,14 @@ impl Session {
                 .and_then(|v| v.letter_case);
             let value = self.convert_case(value, case);
             self.apply_variable_effects(&name, &value);
-            if let Some(setting) = BindingSetting::named(&name) {
+            if name == "BASH_XTRACEFD" {
+                if preapplied_trace_fd.is_none() {
+                    traced = true;
+                    // The binding persists, so an empty value closes the
+                    // caller's sink at once.
+                    self.step_prefix_trace_fd(&value, None);
+                }
+            } else if let Some(setting) = BindingSetting::named(&name) {
                 let array = self
                     .variables
                     .get(name.as_str())
@@ -2981,8 +3204,7 @@ impl Session {
             if name == "BASH_ARGV0" && !self.argv0_unset {
                 self.arg0.clone_from(&value);
             }
-            let time_locale = Self::time_locale_variable(&name);
-            let changed_lang = name == "LANG";
+            let time_locale = Self::time_locale_variable(&name).then(|| name.clone());
             let var = self.variables.entry(name.into()).or_default();
             var.exported = true;
             var.mark_assigned();
@@ -2995,30 +3217,40 @@ impl Session {
             } else {
                 *var.scalar_mut() = Some(value);
             }
-            if time_locale {
-                self.refresh_time_locale(changed_lang);
+            if let Some(locale_name) = time_locale {
+                self.refresh_time_locale(Some(&locale_name));
             }
+        }
+        // The persistent binding replaces the caller's global sink.
+        if traced && let Some(previous) = outer_trace {
+            self.release_replaced_trace_fd(previous);
         }
     }
 
     pub fn bind(&mut self, assignments: &[(String, String)]) -> Bindings {
-        self.bind_variables(assignments, false)
+        self.bind_variables(assignments, false, None)
     }
 
     pub(crate) fn bind_command(
         &mut self,
         assignments: &[(String, String)],
         arrays: &array::PrefixArrays,
+        preapplied_trace_fd: Option<Option<std::os::fd::RawFd>>,
     ) -> Bindings {
         // Preparation checked each operand when it was encountered. A later
         // current-shell substitution can make the caller's binding readonly.
         // The already accepted prefix still shadows it for this command.
-        let saved = self.bind_variables(assignments, true);
+        let saved = self.bind_variables(assignments, true, preapplied_trace_fd);
         arrays.install(self);
         saved
     }
 
-    fn bind_variables(&mut self, assignments: &[(String, String)], prepared: bool) -> Bindings {
+    fn bind_variables(
+        &mut self,
+        assignments: &[(String, String)],
+        prepared: bool,
+        preapplied_trace_fd: Option<Option<std::os::fd::RawFd>>,
+    ) -> Bindings {
         let mut saved = Bindings {
             variables: std::mem::take(&mut self.spare_bindings),
             ..Bindings::default()
@@ -3045,14 +3277,20 @@ impl Session {
             self.apply_variable_effects(name, value);
             if name == "BASH_XTRACEFD" {
                 if !saved.variables.contains_key(name) {
-                    saved.trace_fd = self.trace_fd;
+                    saved.trace_fd = preapplied_trace_fd.unwrap_or(self.trace_fd);
                 }
-                self.set_trace_fd(value, saved.trace_fd);
+                if preapplied_trace_fd.is_none() {
+                    self.step_prefix_trace_fd(value, saved.trace_fd);
+                }
             } else if let Some(setting) = BindingSetting::named(name) {
                 setting.apply(self, Some(value), false);
             }
-            if Self::time_locale_variable(name) && saved.time_locale.is_none() {
-                saved.time_locale = Some(Rc::from(self.time_locale().as_ref()));
+            if Self::time_locale_variable(name) {
+                // Only a selection that was put into effect is known to work.
+                if saved.locale_order.iter().all(|k| k.is_empty()) {
+                    saved.time_locale = self.effective_time_locale.clone();
+                }
+                saved.note_locale_variable(name);
             }
             let replacement = Variable {
                 origin: BindingOrigin::CommandPrefix,
@@ -3066,7 +3304,7 @@ impl Session {
                 saved.variables.insert(name.clone(), original);
             }
             if Self::time_locale_variable(name) {
-                self.refresh_time_locale(name == "LANG");
+                self.refresh_time_locale(Some(name));
             }
         }
         saved
@@ -3083,8 +3321,9 @@ impl Session {
         for (name, value) in assignments {
             // RHS command substitutions inherit the caller's active locale.
             // Staged assignment words become effective when the builtin runs.
+            // An inherited selection becomes effective only once validated.
             if Self::time_locale_variable(name) && self.effective_time_locale.is_none() {
-                self.effective_time_locale = Some(Rc::from(self.time_locale().as_ref()));
+                self.refresh_time_locale(None);
             }
             if activate_locale && Self::time_locale_variable(name) && saved.time_locale.is_none() {
                 saved.time_locale = self.effective_time_locale.clone();
@@ -3098,7 +3337,7 @@ impl Session {
             );
             saved.variables.entry(name.clone()).or_insert(previous);
             if activate_locale && Self::time_locale_variable(name) {
-                self.refresh_time_locale(name == "LANG");
+                self.refresh_time_locale(Some(name));
             }
         }
         saved
@@ -3230,6 +3469,25 @@ impl Session {
         if let Some(offset) = bindings.opt_offset {
             self.opt_offset = offset;
         }
+        // GNU restores locale variables one at a time. Keep the values the
+        // command saw so each step can be replayed.
+        let restored = LOCALE_KEYS.map(|key| bindings.variables.contains_key(key));
+        // Only a restored variable changes value, so only its value is kept.
+        let during = restored.contains(&true).then(|| {
+            let mut during = [None, None, None];
+            for (i, key) in LOCALE_KEYS.into_iter().enumerate() {
+                if restored[i] {
+                    // The common values need no allocation.
+                    during[i] = self.locale_setting(key).map(|v| match v.as_ref() {
+                        "" => Cow::Borrowed(""),
+                        "C" => Cow::Borrowed("C"),
+                        "POSIX" => Cow::Borrowed("POSIX"),
+                        _ => Cow::Owned(v.into_owned()),
+                    });
+                }
+            }
+            during
+        });
         // Restore the entire scope before resolving a setting. Its nameref
         // target can be another local in this same frame.
         let mut changed = Vec::new();
@@ -3242,13 +3500,15 @@ impl Session {
         if bindings.variables.capacity() <= 16 && self.spare_bindings.capacity() == 0 {
             self.spare_bindings = std::mem::take(&mut bindings.variables);
         }
-        // Both spellings of IGNOREEOF can leave scope together.
-        if changed.iter().any(|name| Self::time_locale_variable(name)) {
-            if let Some(saved) = bindings.time_locale {
-                self.effective_time_locale = Some(saved);
-            }
-            self.refresh_time_locale(changed.iter().any(|name| name == "LANG"));
+        if let Some(during) = during {
+            self.restore_time_locale(
+                during,
+                restored,
+                bindings.time_locale.take(),
+                bindings.locale_order,
+            );
         }
+        // Both spellings of IGNOREEOF can leave scope together.
         changed.sort_unstable();
         for name in changed {
             if name == "BASH_XTRACEFD" {

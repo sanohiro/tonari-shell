@@ -1,5 +1,138 @@
 # Startup and execution / 起動と実行性能
 
+<a id="round7-lang-restore-copy"></a>
+
+## 2026-12-11 · Round 7 fixes: no copy of the restored `LANG` / 第 7 回修正: 復元時の `LANG` 複製の廃止
+
+Native macOS arm64. With `LC_ALL=C` and a 64 KiB `val`, 4,000 × `LANG=$val true` took 74 ms on `5adc487` and 57 ms on the final build. The review measured 54–57 ms on `2c098ed`. The saved value is moved into the copy that the `LANG` hook replaces, so it is no longer cloned.
+
+`LANG` の復元で保存値を複製せず移動するようにし、74 ms → 57 ms に戻した。
+
+<a id="round6-own-hook-read"></a>
+
+## 2026-12-11 · Round 6 fixes: own-variable hook reads / 第 6 回修正: フック自身の変数の読み取り
+
+Native macOS arm64, `cargo build --release`: `2c098ed` `3,025,040 B` → `3,041,552 B` (one 16 KiB `__TEXT` page, the same size as `f1d0711`). 100,000 × `LC_TIME=C true`, five interleaved runs each, medians.
+
+| `LANG` | `f1d0711` (ms) | Final (ms) |
+|---|---:|---:|
+| `ja_JP.UTF-8` | 41 | 42 |
+| `C` | 38 | 40 |
+
+Each hook now reads its own variable first, as GNU's `sv_locale` does. A second `LC_TIME` read happens only for a dynamic or nameref value, because a plain variable returns the same value. Without that shortcut the loop took 44 and 43 ms. 20,000 × `BASH_XTRACEFD=7 true >/dev/null`: 241 ms on both builds.
+
+各フックが GNU と同じく最初に自分の変数を読むようになった。`LC_TIME` の再読み取りは動的変数・名前参照の場合だけに限定し、増加を 1〜2 ms/10 万回に抑えた。
+
+<a id="round5-lazy-locale"></a>
+
+## 2026-12-11 · Round 5 fixes: lazy locale reads / 第 5 回修正: ロケール変数の遅延読み取り
+
+Native macOS arm64, `cargo build --release`: `f1d0711` `3,041,552 B` → `3,025,040 B`, because `__TEXT` dropped back by one 16 KiB page. 100,000 × `LC_TIME=C true`, five interleaved runs each, medians.
+
+| `LANG` | `4dee46d` (ms) | Final (ms) |
+|---|---:|---:|
+| `ja_JP.UTF-8` | 40 | 39 |
+| `C` | 38 | 38 |
+
+The restore shortcut was replaced by a lazy replay that reads each locale variable only as GNU's hooks do. With `declare -n LANG=big` and a 64 KiB `big`, 10,000 × `LC_ALL=C true` took 162 ms on `4dee46d`, 132 ms on the final build and 89 ms in Bash.
+
+復元の近道を廃止し、GNU のフックと同じ範囲だけ変数を読む遅延再現にした。速度は `4dee46d` と同じだった。
+
+<a id="round4-nameref-length"></a>
+
+## 2026-12-11 · Round 4 fixes: nameref element length / 第 4 回修正: 名前参照の要素長
+
+Native macOS arm64, `cargo build --release`, GNU Bash 5.3.20. Each cell is the median of seven interleaved `4dee46d`/final runs and three Bash runs in a running shell. `__text` grew by 2,176 B. The file grew from `3,025,024 B` to `3,041,552 B` because `__TEXT` crossed into one more 16 KiB page.
+
+| Workload | `4dee46d` (ms) | Final (ms) | Bash (ms) |
+|---|---:|---:|---:|
+| 10,000 × `n=${#r}`, inherited 64 KiB `P`, `declare -n r='P[j]'`, `j=1` | 100 | 53 | 17 |
+| 20,000 × `LC_TIME=C true` (`LANG=ja_JP.UTF-8`) | 8 | 8 | 173 |
+| 20,000 × `n=${#s[0]}`, 64 KiB scalar | 22 | 21 | 852 |
+| 20,000 × `n=${#r}`, `r` → `a[i]` | 15 | 13 | 33 |
+| 20,000 × `n=${#BASH_ALIASES[k]}` | 10 | 11 | 35 |
+| 20,000 × `BASH_XTRACEFD=7 true >/dev/null` | 225 | 224 | 1,825 |
+
+The first Round 4 working version replayed the locale hooks whenever a temporary value differed from the earlier selection. With `LANG=ja_JP.UTF-8` it took 41 ms for 100,000 `LC_TIME=C true`, against 39 ms on `4dee46d`. The final version also accepts `C`, `POSIX` and empty values in the shortcut, keeps them without allocation, and reads each locale variable once (39 ms).
+
+`4dee46d` tested the inherited scalar for an assigned value twice: once in the nameref branch, then again in the direct `${#P[1]}` path it re-entered. The nameref branch now calls the shared element-length helper directly. The remaining gap to Bash comes from the direct path, which materializes the inherited scalar.
+
+`4dee46d` は継承スカラーの存在確認を名前参照側と直接経路で 2 回行っていた。要素長の共通処理を直接呼び、100 ms → 53 ms にした。ロケール復元の近道は `C`・`POSIX`・空値も既知として扱い、変数を 1 回ずつ読むことで `4dee46d` と同じ速度を保った。Bash との差は直接経路が継承値を複製するためで、既存の挙動。
+
+<a id="round3-locale-order"></a>
+
+## 2026-12-11 · Round 3 fixes: ordered locale restoration / 第 3 回修正: 順序付きロケール復元
+
+Native macOS arm64, `cargo build --release` (`86c5aab` `3,025,024 B` → `3,025,024 B`, `+0 B`), GNU Bash 5.3.20. Each cell is the median `time` of the loop in a running shell; seven interleaved base/new runs and three Bash runs. The same workloads as [Round 2](#round2-locale-restore).
+
+| Workload (20,000 iterations) | `86c5aab` (ms) | First working (ms) | Final (ms) | Bash (ms) |
+|---|---:|---:|---:|---:|
+| `LC_TIME=C true` | 8 | 9 | 8 | 111 |
+| `n=${#s[0]}`, 64 KiB scalar | 22 | 22 | 22 | 860 |
+| `n=${#r}`, `r` → `a[i]` | 15 | 16 | 15 | 32 |
+| `n=${#BASH_ALIASES[k]}` | 11 | 11 | 11 | 35 |
+| `BASH_XTRACEFD=7 true >/dev/null` | 224 | 225 | 226 | 1,821 |
+
+The first working version copied all three locale variables before and after each restore. The final version copies only the restored variables. They are copied before the scope is restored, while the pre-command shortcut and the hook replay run afterwards (*corrected 2026-12-11 in Round 4*). Behavior is checked by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`.
+
+最初の版は復元のたびにロケール変数 3 つを複製して 8 ms → 9 ms になった。復元された変数だけを複製して 8 ms に戻した（複製はスコープ復元前、近道の判定は復元後。第 4 回で訂正）。他の計測は誤差の範囲で同じだった。
+
+<a id="round2-locale-restore"></a>
+
+## 2026-12-11 · Round 2 fixes: locale restoration fast path / 第 2 回修正: ロケール復元の近道
+
+Native macOS arm64, `cargo build --release` (baseline `8f63f7c` `3,025,008 B` → optimized `3,025,024 B`, `+16 B`), GNU Bash 5.3.20 (`/opt/homebrew/bin/bash`). Each cell is the median `time` of the loop in a running shell; seven base/new interleaved runs and three Bash runs.
+
+| Workload (20,000 iterations unless noted) | Baseline `8f63f7c` (ms) | First working (ms) | Optimized (ms) | Bash (ms) |
+|---|---:|---:|---:|---:|
+| `LC_TIME=C true` | 8 | 10 | 7 | 109 |
+| `n=${#s[0]}`, 64 KiB scalar | 22 | 22 | 22 | 850 |
+| `n=${#r}`, `r` → `a[i]` | 15 | 15 | 15 | 32 |
+| `n=${#BASH_ALIASES[k]}` | 11 | 11 | 11 | 35 |
+| `BASH_XTRACEFD=7 true >/dev/null` | 222 | 222 | 222 | 1,724 |
+| 700 × `. /dev/null`, fds 16–239 occupied, `ulimit -n 240` | 9 | 9 | 9 | 9 |
+
+The first working version retried every restored locale variable, which validated the restored selection with `newlocale` on each command. The optimized version keeps the pre-command effective locale (an `Rc` clone instead of a new string) and reuses it without validation when the restored selection is the same string. That selection was already in effect, so it cannot warn. Behavior is checked by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration` and `ShellTests.test_clock_invalid_locale_retains_last_working_locale`.
+
+最初の版は復元のたびに `newlocale` で選択を検証していた。コマンド前の有効ロケールを `Rc` で保持し、復元後の選択が同じ文字列なら検証を省くことで 10 ms → 7 ms（修正前 8 ms、Bash 109 ms）にした。他の計測は修正前と同じだった。
+
+Reproduction: for each workload `w`, run `tonari --noprofile --norc -c "TIMEFORMAT=%3R; time { for ((i=0;i<20000;i++)); do $w; done; }"` alternately with the baseline and candidate binaries, then once per sample with Bash.
+
+<a id="compat-overnight-findings"></a>
+
+## 2026-12-11 · Single-evaluation zero-copy `${#a[...]}` length lookup / `${#a[...]}` の単一評価・ゼロコピー化
+
+Native macOS arm64, `cargo build --release` (baseline `c4dc7ba` `3,025,008 B` → first working `3,025,008 B` → optimized `3,025,008 B`, `+0 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Running-shell timing via `$EPOCHREALTIME` across 9 rotating 4-way interleaved samples (1 warmup dropped).
+
+| Workload | Baseline (ms) | First working (ms) | Optimized (ms) | Bash (ms) | Opt / Bash | First / Opt |
+|---|---:|---:|---:|---:|---:|---:|
+| `${#a[-1]}` (4 KiB element × 20,000) | 16.321 | 15.084 | 13.072 | 37.814 | 0.35x | 1.15x |
+| `${#a[0]}` (4 KiB element × 20,000) | 14.908 | 15.589 | 12.794 | 37.363 | 0.34x | 1.22x |
+| `${#a[idx]}` (4 KiB element × 20,000) | 15.374 | 16.610 | 13.696 | 40.109 | 0.34x | 1.21x |
+
+Reproduction command (set `BASE`, `FIRST`, `AFTER`, `REF_BASH` to the baseline, first-working, optimized, and reference Bash binaries):
+
+```sh
+python3 - <<'PY'
+import os, statistics, subprocess
+SHELLS = [("base", os.environ["BASE"]), ("first", os.environ["FIRST"]), ("after", os.environ["AFTER"]), ("bash", os.environ["REF_BASH"])]
+ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+def bench(label, expr, rounds=9):
+    script = f's=$(printf "%04096d" 0); a=("$s" "$s"); idx=1; t0=$EPOCHREALTIME; i=0; while (( i < 20000 )); do n={expr}; (( i += 1 )); done; t1=$EPOCHREALTIME; (( n == 4096 )) || exit 9; awk -v a="$t0" -v b="$t1" \'BEGIN{{printf "%.6f\\n", b-a}}\''
+    med = {k: [] for k, _ in SHELLS}
+    for r in range(rounds + 1):
+        for k, exe in SHELLS[r % 4:] + SHELLS[:r % 4]:
+            out = subprocess.check_output([exe, "--noprofile", "--norc", "-c", script], text=True, env=ENV)
+            if r > 0:
+                med[k].append(float(out.strip()) * 1000.0)
+    print(label, {k: round(statistics.median(v), 3) for k, v in med.items()})
+for expr in ('${#a[-1]}', '${#a[0]}', '${#a[idx]}'):
+    bench(expr, expr)
+PY
+```
+
+macOS arm64 実機（4 者交互実行 9 回の中央値、ローカル release 増分 `+0 B`）で、`${#base[index]}` の単一評価化・`stored_indexed_element` による要素クローン削減・`itoa::Buffer` 整形を適用し、初回修正版の `${#a[i++]}` 二重評価バグを解消しつつ 4 KiB 要素 20,000 回の文字数参照を初回修正版比 **1.15〜1.22 倍高速化（Bash 比 0.34〜0.35x）**した。
+
 <a id="missing-command-pipe-stderr"></a>
 
 ## 2026-12-10 · Single-scan `PATH` misses on child-fallback paths / 子プロセス経路での未発見コマンド重複 `PATH` 走査の解消

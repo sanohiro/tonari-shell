@@ -1,5 +1,205 @@
 # Engineering notes / 開発知見
 
+## 2026-12-11 · Round 8 review of the Round 7 fixes / 第 7 回修正の第 8 回レビュー対応
+
+The Round 8 review of `35273a7` reported two findings, both fixed in the follow-up commit. The user ended the review cycle here, so this commit has not been reviewed again.
+
+1. **A redirected persistent `eval` closed a descriptor its body reopened.** `BASH_XTRACEFD=8 eval 'exec 7>&-; exec 7>&2' 4>&1` released fd 7 by number after the body had reopened it. The single-prefix form has failed this way since `4dee46d`. `35273a7` extended it to `BASH_XTRACEFD=8 BASH_XTRACEFD=`. The owed release is now held in the session. A permanent redirection of that number in the body cancels it.
+2. **Locale reads resolved a scalar nameref chain twice.** A nameref is now resolved once and its final target read directly.
+
+Anomaly, cause unconfirmed: the 13 startup-file failures in `tests/shell.py` and the one in `tests/review_builtins.py` (GNU Bash failing the same checks) appeared in two consecutive runs, then both files passed.
+
+`35273a7` に対する第 8 回レビューの 2 件を修正した。利用者の判断でレビューはここで打ち切ったため、この修正は再レビューしていない。
+
+1. **永続前置代入付きのリダイレクトあり `eval` が、本体で開き直した fd を閉じていた**: 保留中の解放をセッションに持たせ、本体で同じ番号を恒久的にリダイレクトしたら取り消す（単一前置代入の形は `4dee46d` から発生）。
+2. **ロケール読み取りで名前参照を 2 回たどっていた**: 1 回だけ解決して最終的な参照先を直接読む。
+
+**異常（原因未確認）**: 起動ファイル関連の失敗（GNU Bash 側も同じ）が 2 回続けて出た後、両ファイルとも通った。
+
+## 2026-12-11 · Round 7 review of the Round 6 fixes / 第 6 回修正の第 7 回レビュー対応
+
+The Round 7 review of `5adc487` (macOS arm64, GNU Bash 5.3.20) reported three regressions. All are fixed in the follow-up commit and covered by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`.
+
+1. **The release decision was inferred from the final trace setting.** With `BASH_XTRACEFD=8 BASH_XTRACEFD= exec … 4>&1`, the final empty value hid the release still owed for fd 7, so the program inherited it. With `BASH_XTRACEFD= BASH_XTRACEFD=8 exec / {x}>&1 10>&2` under `execfail`, the empty value had already closed fd 10, `{x}` reused it, and the release after the failed launch closed the script's descriptor. Prefix assignment now records whether it closed the caller's sink.
+2. **A hook evaluated the subscript of an element reference.** `declare -n LC_TIME='a[RANDOM%1]'` advanced `RANDOM` even under `LC_ALL=C`. GNU's hooks look variables up by name and do not follow a reference to an array element, so it reads as unset. Tonari now does the same. As a side effect, `a=(fr_FR.UTF-8); declare -n LC_TIME='a[0]'` no longer selects French, which matches Bash.
+3. **Restoring `LANG` cloned its saved value.** The value is now moved into the copy that the hook replaces. 4,000 × `LANG=<64 KiB> true` under `LC_ALL=C`: 74 ms → 57 ms. `2c098ed` measured 54–57 ms.
+
+Anomaly, cause unconfirmed: one full run failed 13 startup-file tests in `tests/shell.py` and one in `tests/review_builtins.py`. GNU Bash failed the same checks, and both files passed on rerun. The same 13 failures appeared once in Round 6.
+
+`5adc487` に対する第 7 回レビューの 3 件（今回の修正による回帰）をすべて修正した。
+
+1. **解放判定を最終的なトレース設定から推測していた**: 前置代入の段階で呼び出し元のトレース先を閉じたかどうかを記録する。
+2. **配列要素への名前参照の添字をフックが評価していた**: GNU と同じく未設定として扱い、添字を評価しない（`a=(fr_FR.UTF-8); declare -n LC_TIME='a[0]'` も Bash と同じくフランス語を選ばない）。
+3. **`LANG` の復元で保存値を複製していた**: 複製せず移動する（74 ms → 57 ms）。
+
+**異常（原因未確認）**: 全体実行の 1 回で起動ファイル関連の 13 件（`tests/shell.py`）と 1 件（`tests/review_builtins.py`）が GNU Bash 側も含めて失敗し、再実行では通った。第 6 回でも同じ 13 件が 1 回出た。
+
+## 2026-12-11 · Round 6 review of the Round 5 fixes / 第 5 回修正の第 6 回レビュー対応
+
+The Round 6 review of `2c098ed` (macOS arm64, GNU Bash 5.3.20) reported six regressions in the changed paths. All are fixed in the follow-up commit and covered by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`.
+
+1. **The named-descriptor `exec` path predicted replacements from literal numbers.** `BASH_XTRACEFD= exec {x}>&2` let `{x}` reuse the number the empty value had just closed, and the release then closed it. `exec {x}>&1 >&/dev/null` missed the implicit fd 2. The release now checks the descriptors the scope actually installed. A sink that the empty value closed during assignment is never released again. This also fixes `BASH_XTRACEFD= : {x}>&2`, which has failed the same way since `4dee46d`.
+2. **`7>&7` counted as a replacement.** A self-duplication installs nothing, so the program inherited the former sink. Both paths now ignore it.
+3. **A failed launch reopened the retired sink.** With `execfail`, `BASH_XTRACEFD=8 exec / 7>&2` skipped the release because fd 7 was replaced, then undo restored the old sink. A skipped release now runs after a failed `exec` undoes its redirections.
+4. **Named `exec --help` skipped the release.** It dispatches as the help builtin. The release now depends on the command word, as on the ordinary path.
+5. **A hook did not read its own variable.** GNU's `sv_locale` reads the variable whose hook fired before selecting, and `LC_TIME` is read again through `get_locale_var`, and once more for a warning. `LC_TIME=C; declare -n LANG=RANDOM` now consumes one draw, `declare -n LC_TIME=RANDOM` three, as in Bash.
+6. **Restoration read `LANG` twice.** A later hook now reuses the `LC_ALL` or `LANG` copy an earlier restoration hook read, instead of reading the variable again.
+
+**Pre-existing, not changed:** a prefix assignment to a locale variable that is a nameref to `RANDOM` assigns through it in Bash and draws differently (`LC_TIME=C; declare -n LANG=RANDOM; RANDOM=1; LANG=fr_FR.UTF-8 true`). The same counts appear at `8f63f7c`. Outside a restoration, Tonari reads `LC_ALL` and `LANG` live where GNU uses copies kept since their last hook. The two differ only for dynamic or nameref values.
+
+`2c098ed` に対する第 6 回レビューの 6 件（今回の修正による回帰）をすべて修正した。
+
+1. **名前付き fd 経路の `exec` がリテラルの番号で置き換えを予測していた**: スコープが実際に設置した記述子で判定する。空文字で代入時に閉じたトレース先は再解放しない（`4dee46d` から生じていた `BASH_XTRACEFD= : {x}>&2` の失敗も解消）。
+2. **`7>&7` を置き換えとみなしていた**: 自己複製は何も設置しないため除外した。
+3. **起動失敗で旧トレース先が復活していた**: 置き換えで見送った解放を、失敗した `exec` の取り消し後に行う。
+4. **名前付き fd 経路の `exec --help` が解放しなかった**: コマンド語で判定する。
+5. **フックが自分の変数を読んでいなかった**: GNU と同じく最初に自分の変数を読み、`LC_TIME` は選択時と警告時に再度読む。
+6. **復元で `LANG` を 2 回読んでいた**: 先のフックが読んだ `LC_ALL`・`LANG` の複製を再利用する。
+
+**既存の差（未修正）**: `RANDOM` への名前参照になったロケール変数への前置代入は Bash では参照先に代入され、乱数の消費が異なる（`8f63f7c` から同じ）。復元以外では `LC_ALL`・`LANG` を毎回読み、GNU は直近のフック時の複製を使う（動的変数・名前参照の場合だけ差が出る）。
+
+## 2026-12-11 · Round 5 review of the Round 4 fixes / 第 4 回修正の第 5 回レビュー対応
+
+The Round 5 review of `f1d0711` (macOS arm64, GNU Bash 5.3.20) reported five findings. The two regressions from this batch are fixed in the follow-up commit and covered by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`. That test fails on `4dee46d`. The other three already behave the same at `8f63f7c` and are recorded below.
+
+1. **A failed `exec` redirection closed the caller's sink.** Round 4 released it before the redirections. `exec` now releases the sink after its redirections succeed and before the builtin runs. It skips the release when a redirection already replaced that number. The ordinary and named-descriptor paths behave alike. `BASH_XTRACEFD=8 exec >&99` and `exec {x}>&1 >&99` keep fd 7 for the `EXIT` trap, as in Bash. `BASH_XTRACEFD=8 exec --help 4>&7` can again duplicate fd 7.
+2. **Locale handling read masked dynamic variables.** With `declare -n LC_TIME=RANDOM` or `declare -n LANG=RANDOM`, `LC_ALL=C true` and `LC_TIME=C` consumed one or two draws. GNU's hooks read none. The locale decision is now a function that reads `LC_ALL`, then `LC_TIME`, then `LANG` lazily, only as far as GNU consults them. Restoration always replays the hooks through it, replacing the separate shortcut. A selection that was in effect before the command is reused without validation or allocation. Timings are unchanged: 100,000 `LC_TIME=C true` took 39 ms with `LANG=ja_JP.UTF-8` and 38 ms with `LANG=C`, the same as `4dee46d`. The 285-case locale sweep still matches Bash.
+
+**Pre-existing, not changed (unchanged since `8f63f7c`, cause per the review):**
+- `LANG=bad_A; LC_TIME=fr_FR.UTF-8; LC_ALL=C true` prints `janvier`, while Bash prints `January`. GNU keeps the temporary C locale when the `LANG` base fails. `LANG=bad_A; LC_TIME=C true` emits no warning, while Bash warns once.
+- `LANG=C; LC_ALL=C eval 'LANG='` selects C, while Bash passes the empty name to libc and gets the host default (`1月` on this Mac).
+- With an inherited invalid `LC_TIME`, `LC_TIME=C X=$? /usr/bin/true; :` does not warn on return from an external command, while Bash warns once. `LC_TIME=bad_A; f(){ unset LC_TIME; }; LC_TIME=C f` warns twice instead of three times.
+- In POSIX mode, `exec --help` returns status 2 without exiting the shell, while Bash exits.
+
+`f1d0711` に対する第 5 回レビューの 5 件のうち、今回の修正で生じた 2 件を直した。残りは `8f63f7c` から同じ挙動の既存差として記録した。
+
+1. **`exec` のリダイレクト失敗で呼び出し元のトレース先を閉じる**: リダイレクト成功後・本体実行前に解放する。リダイレクトが同じ番号を置き換えた場合は解放しない。
+2. **ロケール処理が名前参照越しに動的変数を読む**: `LC_ALL`・`LC_TIME`・`LANG` を GNU が参照する範囲だけ遅延して読む関数に統一し、復元は常にフックを再現する（近道を廃止）。直前に有効だった選択は検証も確保もせず再利用する。性能は `4dee46d` と同じ。
+
+**既存の差（未修正）**: 無効な `LANG` を基準にした復元、空の `LANG` によるホスト既定ロケール、外部コマンド後の前置代入復元と関数内 `unset LC_TIME` の警告回数、POSIX モードで `exec --help` がシェルを終了しない点。
+
+## 2026-12-11 · Round 4 review of the Round 3 fixes / 第 3 回修正の第 4 回レビュー対応
+
+The Round 4 review of `4dee46d` (macOS arm64, GNU Bash 5.3.20) reported eleven sibling findings. Nine are fixed in the follow-up commit and covered by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`. Two are recorded as known differences:
+
+1. **`exec` closed the descriptor it had just installed.** After `BASH_XTRACEFD=8 exec 7>&2`, the delayed release closed the new fd 7 by number. When `exec` replaced the process, the release never ran and the program inherited the old sink. `exec` keeps its redirections and may not return, so it now releases the caller's sink before running. Other persistent prefixes still release it after their redirections are undone.
+2. **`]](){ :; }` defined a function.** A function header without `function` puts the name in command position, which GNU rejects with status 2. `function ]] { :; }` is still accepted in both shells.
+3. **The restore shortcut skipped an intermediate warning.** In `LC_ALL=C; LC_TIME=bad_A; LC_ALL= LC_TIME=C true` the final selection equals the earlier `C`, but GNU's `LC_TIME` hook runs while its `LC_ALL` copy is still empty, so it warns. The shortcut now requires every value a hook can see to be empty or the earlier selection. A value is known when it is empty, `C`, `POSIX`, or the earlier selection. Otherwise the hooks are replayed, and the earlier selection is not validated again.
+4. **Staging a prefix adopted an unvalidated inherited locale.** `LC_TIME=fr_FR.UTF-8 X=$? true`, with an invalid inherited `LC_TIME`, stored the inherited name as the effective selection. Staging now validates it first.
+5. **An unset binding still ran its hook.** `unset LC_ALL` inside `LC_ALL=C f` removed the prefix binding, but its name stayed in the recorded order. The replay now skips bindings that are no longer restored.
+6. **The locale refresh read masked names eagerly.** With `declare -n LC_TIME=RANDOM`, assigning `LC_ALL=C` advanced `RANDOM`. A non-empty `LC_ALL` now decides without reading `LC_TIME` or `LANG`.
+7. **Nameref element length checked presence twice.** See [measurements](benchmarks.md#round4-nameref-length): 100 ms → 53 ms, matching the direct form.
+8. **The benchmark and these notes overstated the copy optimization.** Both now say that the restored values are copied before the shortcut.
+9. **The `BASH_XTRACEFD=7 true >/dev/null` median (235 ms vs. 224 ms recorded) was unconfirmed.** Interleaved runs gave 225 ms on `4dee46d` and 224 ms on the final build.
+
+Known differences, not fixed (cause confirmed): GNU runs restoration hooks in the order of its temporary-variable hash table. With seven or more ordinary prefix assignments (`… a= b= c= d= e= f= g= true`), or with a local that is unset and reinserted, its order and warning count change. Up to six extra assignments matched. Tonari keeps declaration order ([compatibility guide](compatibility.md#invocation-dynamic-variables)). A redirected `eval` under a persistent prefix can still write to the former sink while its body runs. The sink is released after the command, and GNU never releases it.
+
+`4dee46d` に対する第 4 回レビューの 11 件のうち 9 件を修正し、2 件を既知の差として記録した。
+
+1. **`exec` が直前に設置した fd を閉じる**: `exec` はリダイレクトを残しプロセスを置き換えうるため、実行前に呼び出し元のトレース先を解放する。
+2. **`]](){ :; }` が関数定義になる**: `function` なしの関数名はコマンド位置なので構文エラー（終了 2）にする。
+3. **復元の近道が途中の警告を省く**: フックが見るすべての値が空か直前の選択と等しい場合だけ近道し、それ以外はフックを再現する（直前の選択は再検証しない）。
+4. **前置代入の準備で未検証の継承ロケールを採用**: 準備時に検証する。
+5. **unset した束縛のフックが動く**: 復元対象から外れた変数は再現しない。
+6. **ロケール更新が名前参照越しに動的変数を読む**: 非空の `LC_ALL` があれば他を読まない。
+7. **名前参照の要素長で存在確認が 2 回**: 100 ms → 53 ms。
+8. **性能記録の記述過多**: 複製は近道の判定より前に行われると訂正した。
+9. **`BASH_XTRACEFD=7` ループの計測差**: 交互実行では `4dee46d` 225 ms、最終版 224 ms だった。
+
+**既知の差（未修正・原因確認済み）**: GNU の復元フックは一時変数のハッシュ表の順で動くため、7 個以上の前置代入や、unset して再挿入したローカルでは順序と警告回数が変わる。Tonari は宣言順を保つ。永続前置代入付きのリダイレクトあり `eval` は、本体の実行中はまだ旧トレース先に書ける（解放はコマンド後。GNU は解放しない）。
+
+## 2026-12-11 · Round 3 review of the Round 2 fixes / 第 2 回修正の第 3 回レビュー対応
+
+The Round 3 review of `86c5aab` (macOS arm64, GNU Bash 5.3.20) reported nine findings. All are fixed in the follow-up commit. `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration` covers them and fails on `86c5aab`:
+
+1. **A persistent prefix could reselect a released sink.** In `BASH_XTRACEFD= BASH_XTRACEFD=7 :` under `set -o posix`, the empty value kept the caller's fd 7 as if it were shadowed, so `7` selected it again and `echo stale >&7` succeeded. A persistent binding shadows nothing, so the empty value now closes fd 7 at once, as GNU `xtrace_reset` does. Also fixed with `7>&-` and `{x}>&1` redirections.
+2. **A failed redirection closed the caller's sink.** `BASH_XTRACEFD=8 : >&99` released fd 7 before the redirection failed, so an `EXIT` trap writing to fd 7 printed nothing. The valid→valid release now runs only after the redirections succeeded and were undone, in both the ordinary and the named-descriptor path.
+3. **The nameref length evaluated the subscript of an unassigned array.** `i=0; declare -n r='a[i++]'; echo "${#r} i=$i"` incremented `i`. As with `${#a[i++]}`, an unassigned array now yields `0` (or the `set -u` error) without evaluation.
+4. **An empty key was not fatal through a nameref.** For an initialized associative array, `${#r}` with `r='a[$k]'` and `k=` reported the error and continued. It now stops the command line with status 1, like `${#a[$k]}`.
+5. **`coproc ]] [[ 1 ]]` ran.** GNU rejects an unquoted `]]` in command position, including `]] x` and `coproc ]]`. The simple-command parser now does too, and `"]]"`, `echo ]]` and `x=1 ]]` still run. Remaining difference: `coproc x ]]` still runs in Tonari, while Bash reports a syntax error.
+6. **Locale restoration order.** GNU flushes the whole temporary scope and only then runs each variable's hook, the last assignment first. The `LC_TIME` hook sees the restored value, while the `LC_ALL` and `LANG` hooks consult private copies that earlier hooks still see as the command's values. So `LC_TIME=bad_A; LC_ALL=C LC_TIME=C true` warns once, and the reversed prefix warns twice. Tonari now records the prefix or local declaration order and replays the hooks with that view. A 285-case sweep matched Bash: 15 prefix shapes × 3 command kinds × 6 initial states, plus locals and inherited values.
+7. **An inherited invalid `LC_TIME` bypassed validation.** The restore shortcut compared against an unvalidated startup value. Only a selection that was put into effect is now reused, so with `LC_TIME=bad_A` in the environment, `LC_TIME=fr_FR.UTF-8 true` warns once and keeps `janvier`, as in Bash.
+8. **The compatibility guide overclaimed.** The inner-failure rule applies to braced `${…}` lookups. The unbraced `outer[inner[-10]]` is an arithmetic operand, which both shells read as 0.
+9. **The compatibility guide lacked three rules:** the empty associative key length (`declare -A a` versus `declare -A a=()`), the locale restoration warnings, and the private descriptor minimums.
+
+Timings were unchanged from `86c5aab` ([measurements](benchmarks.md#round3-locale-order)). An earlier draft kept the whole locale view per restore. The per-command cost rose from 8 ms to 9 ms for 20,000 `LC_TIME=C true`, so only restored variables are copied. *Corrected in Round 4:* those copies are taken before the shortcut, not after it.
+
+`86c5aab` に対する第 3 回レビュー（macOS arm64、GNU Bash 5.3.20）で指摘された 9 件をすべて修正した。回帰は `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration` で防ぎ、このテストは `86c5aab` では失敗する。
+
+1. **永続前置代入が解放済みのトレース先を再選択**: POSIX モードの `BASH_XTRACEFD= BASH_XTRACEFD=7 :` で、空値が呼び出し元の fd 7 を一時的な束縛と同様に残していた。永続束縛は何も隠さないため、空値で GNU の `xtrace_reset` と同じく直ちに閉じる。
+2. **リダイレクト失敗で呼び出し元のトレース先を閉じる**: 有効値から有効値への解放を、リダイレクトの成功と取り消しの後に行う（通常経路と名前付き fd 経路の両方）。
+3. **未代入配列でも名前参照の長さが添字を評価**: `${#a[i++]}` と同じく、未代入なら評価せず `0`（`set -u` ではエラー）を返す。
+4. **名前参照経由の空キーが致命的でない**: 初期化済み連想配列では `${#a[$k]}` と同じく終了値 1 でコマンド行を止める。
+5. **`coproc ]] [[ 1 ]]` が実行される**: コマンド位置の引用なしの `]]` を構文エラーにする。`"]]"`、`echo ]]`、`x=1 ]]` は実行される。`coproc x ]]` だけは Bash が構文エラー、Tonari は実行する差が残る。
+6. **ロケール復元の順序**: GNU は一時スコープの値をすべて戻してから、後ろの代入から順にフックを実行する。`LC_TIME` のフックは戻した値を読み、`LC_ALL` と `LANG` は内部の写しを使う。前置代入・ローカル宣言の順序を記録して同じ見え方で再現し、285 ケースで Bash と一致した。
+7. **継承された無効な `LC_TIME` が検証を素通り**: 近道は実際に有効になった選択だけを再利用する。
+8. **互換性ガイドの記述過多**: 内部失敗の規則は波括弧付きの `${…}` に限る。波括弧なしの `outer[inner[-10]]` は両シェルとも 0 として読む。
+9. **互換性ガイドの不足**: 連想配列の空キー長、ロケール復元の警告、内部 fd の下限列を追記した。
+
+性能は `86c5aab` と同じだった。途中の版は復元のたびにロケール変数を複製して 8 ms → 9 ms になったため、復元された変数だけを複製するようにした（第 4 回で訂正: 複製は近道の判定より前に行われる）。
+
+## 2026-12-11 · Round 2 review of the overnight fix batch / 夜間修正の第 2 回レビュー対応
+
+The incremental Round 2 review of `8f63f7c` (macOS arm64, GNU Bash 5.3.20) reported ten findings. All are fixed in the follow-up commit and covered by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`:
+
+1. **Redirect undo reopened a released trace sink.** `exec 7>&1; BASH_XTRACEFD=7; set -o posix; BASH_XTRACEFD= : 7>&-; echo stale >&7` printed `stale`. The persistent prefix released fd 7 while the redirection held a saved copy. The prefix and the permanent release now run before the redirection saves descriptors, so undo restores a closed fd 7.
+2. **A redirection changed which intermediate fd survived.** The redirected path applied only the final assignment; the unredirected path closed the previous fd on every valid assignment. Both now use `step_prefix_trace_fd`. `BASH_XTRACEFD=8 BASH_XTRACEFD= true >/dev/null` closes fd 8 and `BASH_XTRACEFD=8 BASH_XTRACEFD=9 true` keeps it, with or without a redirection, as in Bash.
+3. **Reattachment claimed a reused descriptor.** After `f(){ exec 7>&-; exec 7>&1; }; BASH_XTRACEFD=8 f 4>&1`, undo reattached the caller's sink to the function's new fd 7 by number, so `unset BASH_XTRACEFD` closed it. Reattachment now requires that the undo restored that descriptor. This is an intentional difference: Bash closes fd 7 in both forms ([compatibility guide](compatibility.md#invocation-dynamic-variables)).
+4. **`${#r}` re-expanded a stored subscript as shell syntax.** With `declare -n r='a[${k:=0}]'`, the length assigned `k`; `'a[$(…)]'` ran the command. The length now uses the stored-subscript evaluator of `"$r"` and fails with `invalid indirect array subscript`.
+5. **Arithmetic nameref reads swallowed inner subscript errors.** `read_name` now evaluates the stored index first and maps only the outer element's range error to an unset value.
+6. **Special-array element lengths ignored live and rebound arrays.** `has_assigned_value` consults `BASH_ALIASES`/`BASH_CMDS`, a stored binding that replaced an unset special array, and the unset state of `GROUPS` and `FUNCNAME`. A sweep of 11 special arrays × {initial, unset, unset+reassigned} × {top level, function} matched Bash except for the `BASH_SOURCE` file name and translated messages.
+7. **`coproc ]] { :; }` ran.** `]]` is now a reserved coprocess name (status 2); every other reserved word matched Bash.
+8. **Restoring an invalid `LC_TIME` reused the pre-command locale and could omit its warning.** Restoration now retries each restored variable (see item 8 below; the order was corrected in Round 3).
+9. **The month-name tests skipped silently.** The locale check normalized `de_DE.UTF-8` to `dede.utf8`. It now uses `de_de.utf8` and asserts on macOS that the locales exist.
+10. **These notes described earlier behavior.** Items 4, 5, 7 and 8 below now match the implementation in both languages.
+
+**Observation, cause unconfirmed (2026-12-11):** Tonari 0.2.4 (`/opt/homebrew/opt/tonari/libexec/tonari/bash`, `BASH_VERSION=5.2.0(1)-tonari`) ran a Claude Code tool command that wrote a script through `cat > perf.sh <<'EOF'` and then piped a loop into a multi-line single-quoted `python3 -c '…'` argument. It printed `tonari: warning: here-document reached end of input (wanted 'EOF')` and ran nothing. Bash was expected to write the file and run the loop. Replaying the same text from a file or through `-c` in Tonari 0.2.4, the current build and GNU Bash 5.3.20 did not reproduce it, so the tool's command wrapping may be involved. 原因未確認: Claude Code のツール経由で、引用付きヒアドキュメントの後に複数行の単一引用符引数を含むパイプラインを続けたコマンドが、終端 `EOF` を見つけられず何も実行しなかった。同じ本文をファイルや `-c` で再実行しても再現しない。
+
+**Not changed (pre-existing, outside this batch, cause confirmed):** in POSIX mode, `run_ordered` installs a regular builtin's redirections before it expands the prefix assignments. `exec 8>&1 9>&1; set -o posix; BASH_XTRACEFD=8 BASH_XTRACEFD=9 true 9>&-; echo a >&8` therefore warns that fd 9 is invalid and closes fd 8 in Tonari, both at `8f63f7c` and after this batch, while Bash prints `a`. A Bash-compatible fix needs the prefix applied before that ordered redirection path.
+
+`8f63f7c` に対する第 2 回の差分レビュー（macOS arm64、GNU Bash 5.3.20）で指摘された 10 件をすべて修正し、`ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration` で回帰を防ぐ。
+
+1. **復元で解放済みのトレース先が復活**: POSIX 特殊組み込みの永続前置代入が fd 7 を解放した後、リダイレクトの退避コピーから fd 7 が戻っていた。前置代入と恒久的な解放をリダイレクトの退避より前に行う。
+2. **リダイレクトの有無で途中の fd の扱いが変わる**: リダイレクトありは最終値のみ、なしは有効値ごとに前の fd を閉じていた。両経路を `step_prefix_trace_fd` に統一し、Bash と同じく `8 → 空` では 8 を閉じ、`8 → 9` では 8 を残す。
+3. **再利用された番号への再接続**: 関数内で fd 7 を閉じて開き直した後、復元処理が番号だけで呼び出し元のトレース先とみなし、`unset BASH_XTRACEFD` が関数の新しい fd 7 を閉じていた。復元処理が実際に戻した記述子にだけ再接続する。Bash はどちらの形でも fd 7 を閉じるが、Tonari は記述子の所有権を優先する（意図した差）。
+4. **`${#r}` が格納添字をシェル展開していた**: `a[${k:=0}]` で `k` へ代入し、`a[$(…)]` ではコマンドを実行していた。`"$r"` と同じ格納添字の評価器を使い、`invalid indirect array subscript` で失敗させる。
+5. **算術の名前参照が内側の添字エラーを握りつぶす**: 添字を先に評価し、外側要素の範囲外だけを未設定扱いにする。
+6. **特殊配列の要素長**: `BASH_ALIASES`・`BASH_CMDS` の実テーブル、unset 後に再代入した配列、`GROUPS`・`FUNCNAME` の unset 状態を参照する。特殊配列 11 種 × 3 状態 × 2 文脈で、ファイル名と翻訳文言以外は Bash と一致した。
+7. **`coproc ]] { :; }`**: `]]` を予約語として構文エラー（終了 2）にした。他の予約語も Bash と一致。
+8. **無効な `LC_TIME` の復元**: 復元した変数ごとに再試行する（下記 8 を参照。順序は第 3 回で訂正）。
+9. **月名テストのスキップ**: ロケール名の正規化を `de_de.utf8` に直し、macOS ではロケールの存在を確認する。
+10. **この記録の記述**: 下記 4・5・7・8 を実装に合わせて日英とも修正した。
+
+**別件（今回は未修正・既存・原因確認済み）**: POSIX モードの `run_ordered` は通常の組み込みのリダイレクトを前置代入の展開より先に適用する。そのため `exec 8>&1 9>&1; set -o posix; BASH_XTRACEFD=8 BASH_XTRACEFD=9 true 9>&-; echo a >&8` は修正前後とも fd 9 を無効と警告して fd 8 を閉じ、Bash は `a` を出力する。
+
+## 2026-12-11 · Overnight compatibility fixes and GNU Bash 5.3.20 defect catalog / 夜間互換探索の修正と GNU Bash 5.3.20 側不具合の記録
+
+An overnight compatibility and scaling sweep (2,303 rounds across `scale` 1,075/1,075 functions with zero scaling regressions and `compat` 1,228/1,459 functions) surfaced 8 genuine Tonari compatibility gaps against GNU Bash 5.3.20 and 6 cases where GNU Bash 5.3.20 itself is demonstrably wrong. All 8 Tonari fixes land with `+0 B` local release delta (`3,025,008 B` → `3,025,008 B`):
+
+1. **Assignment words before `()` (`src/parser.rs`)**: Unquoted assignment words (`foo=bar()`, `a+=b()`, `a[0]=b()`) no longer enter `function(false)` without the `function` keyword (syntax error status 2, matching Bash), while `function foo=bar`, `1=2()`, and `[0]=b()` continue to work.
+2. **Dynamic `coproc` name expansion (`src/parser.rs`, `src/parser/ast.rs`, `src/eval.rs`)**: `Command::Coprocess` stores `Option<Word>` (excluding reserved words like `if`/`then`/`do` from acting as a coproc name), expands dynamic or quoted names as a scalar at runtime (fast-pathing `Word::Literal` without `Expansion`), and diagnoses invalid identifiers with status 1.
+3. **Negative subscripts on non-array scalars and single-eval `${#a[...]}` (`src/session/array.rs`, `src/session.rs`, `src/word/modifier.rs`, `src/arithmetic/data.rs`)**: Added `read_last_index` / `read_relative_index` / `resolve_read_index` so reads (`${a[-1]}`, `${PATH[-1]}`, `$(( a[-1] ))`) and lengths (`${#a[-1]}`, `${#a[1-2]}`, `a=(); ${#a[-1]}`) reject negative subscripts on scalars and empty arrays while assignment targets (`a[-1]=x`, `printf -v 'a[-1]'`, `read 'a[-1]'`) still promote scalars to index 0. In `word::modifier::value`, consolidating `${#base[index]}` into a single pass fixes double arithmetic evaluation on `${#a[i++]}` (and skips evaluation on unset/unassigned arrays, matching Bash), avoids cloning stored elements via `stored_indexed_element`, and formats lengths with `itoa::Buffer` (`1.15–1.22x` faster than the first working version on 4 KiB elements, `0.34–0.35x` Bash; [Measurements](benchmarks.md#compat-overnight-findings)).
+4. **Associative empty subscript in parameter expansion (`src/word/modifier.rs`)**: `${seen[$p]}` and its modifiers (`:-0`, `:+yes`, `:?boom`, `set -u`) emit `seen: bad array subscript` and treat the value as unset instead of aborting the whole RHS expansion (so `seen[$p]=$(( ${seen[$p]:-0} + 1 ))` reaches the fatal LHS subscript error). `${#seen[$p]}` returns `0` without a diagnostic only while the map has no assigned value; for an initialized map it reports `[$p]: bad array subscript` and exits 1, as GNU Bash 5.3.20 does.
+5. **High-fd placement for `PrivateFile` (`src/execute/fd.rs`)**: `PrivateFile::new`, `PrivateFile::duplicate`, and `protect` place internal descriptors at `PRIVATE_FD_MAX` (255) in one `fcntl(F_DUPFD_CLOEXEC)` call, falling back across a fixed list of minimums (`255, 128, 64, 32, 16, 11, 10, 3`). Each minimum costs one call unless the returned descriptor is reserved by the redirect list; under a low `ulimit -n` the search can reach the eighth minimum, as `ulimit -n 10; . /dev/null` does. It never scans the descriptor range one number at a time, and it leaves fd 10 free so `exec {fd}>/dev/null` inside a script file yields `fd=10`.
+6. **Non-regular files in `history -r` / `history -n` (`src/history/commands.rs`)**: Reject `!meta.is_file()` (such as `/dev/null` and FIFOs) with `EINVAL` (status 1), matching GNU Readline’s `read_history_range`.
+7. **Prefix `BASH_XTRACEFD` ordering before redirections (`src/execute/builtin.rs`, `src/execute/named_fd.rs`, `src/session.rs`)**: Builtin and `exec` prefix assignments to `BASH_XTRACEFD` validate against the pre-redirect descriptor table before redirects open or close descriptors, and restore before redirect undo (so `BASH_XTRACEFD=4 exec 4>&2` warns while `exec 4>&2; BASH_XTRACEFD=4 true 4>&-; echo still >&4` succeeds without closing fd 4). Redirected and unredirected commands share one transition per prefix assignment (`Session::step_prefix_trace_fd`): a valid value keeps the intermediate descriptor open, as GNU `xtrace_set` does, and an empty value closes it. The prefix is applied before the redirection saves descriptors, so a sink that the prefix closes or that a POSIX special builtin releases stays closed after redirect undo. Undo reattaches the caller's sink only to a descriptor it actually restored.
+8. **`LC_TIME` setlocale warning scope (`src/session.rs`)**: Only a non-empty invalid `LC_ALL`, or (when `LC_ALL` is unset/empty) `LC_TIME`, emits a setlocale warning. Setting `LANG` or clearing/unsetting `LC_ALL` establishes the `LANG` base and retries `LC_TIME` silently. Restoring a prefix or local scope first restores every value, then runs each restored variable's hook, the last prefix assignment or local declaration first (*corrected in Round 3*); the `LC_TIME` hook reads the live value, while the `LC_ALL` and `LANG` hooks update copies that earlier hooks still see as the command's values: a restored invalid `LC_TIME` warns again, and the failure keeps the locale that was in effect during the command (`LC_TIME=bad_A; LC_TIME=C true` warns twice and leaves month names in the C locale).
+
+All 6 GNU Bash 5.3.20 defects surfaced during the same sweep (ANSI-C `$'...'` quote escaping inside associative subscripts, `SIGSEGV` on unbounded recursive functions, macOS `tr_TR.UTF-8` `${var^}`/`${var^^}`, macOS `LC_ALL=C` `printf '%S'`/`'%lS'` `EILSEQ` UB, `wait` leaking `this_shell_builtin` into the next command’s `$(...)` `SIGCHLD` trap timing, and `wait %1` marking finished jobs notified in `wait_for_job` while deferring deletion to a later cleanup pass so `;` vs newline diverge), plus GNU’s `set -u` `${#a[0]}` scalar bug surfaced in review, are preserved as intentional Tonari behavior in [the compatibility guide](compatibility.md#intentional-differences--tonari-が採用する動作) with regression tests in `ShellTests.test_intentional_differences_where_bash_53_is_wrong` and `ShellTests.test_overnight_compat_fixes_match_bash`.
+
+夜間探索（`scale` 1,075/1,075 関数完走・性能退行 0 件、`compat` 1,228/1,459 関数）から見つかった Tonari 側の互換修正 8 件を `+0 B`（`3,025,008 B` のまま）で一括反映し、GNU Bash 5.3.20 側が明らかに誤っている 6 件を [互換性ガイド](compatibility.md#intentional-differences--tonari-が採用する動作) と回帰テストに記録した。
+
+1. **代入語による `foo=bar()` 関数定義の拒否**: `function` キーワードなしの `foo=bar()`・`a+=b()`・`a[0]=b()` を構文エラー（終了 2）にし、`function foo=bar`・`1=2()`・`[0]=b()` は維持した。
+2. **`coproc` 名の展開と予約語除外**: `Command::Coprocess` に `Option<Word>` を持たせて予約語を除外し、`coproc CP_$i { ... }` や引用付き名前を実行時にスカラ展開して識別子検証する（`Word::Literal` は `Expansion` を省く）。
+3. **非配列スカラへの負添字参照と `${#a[...]}` の単一評価・ゼロコピー化**: 参照専用の `read_last_index` / `read_relative_index` / `resolve_read_index` を導入し、代入時のスカラ→配列変換を保ったまま `${a[-1]}`・`${PATH[-1]}`・`${#a[-1]}` を正しく拒否する。あわせて `${#base[index]}` の添字二重評価（`${#a[i++]}`）を解消し、`stored_indexed_element` と `itoa::Buffer` で 4 KiB 要素の文字数取得を初回修正版比 **1.15〜1.22 倍高速化（Bash 比 0.34〜0.35x）**した。[実測値](benchmarks.md#compat-overnight-findings)
+4. **連想配列の空キー展開**: `${seen[$p]}` 系を警告＋未設定扱いに統一し、`${seen[$p]:-0}` 等と `seen[$p]=$(( ${seen[$p]:-0} + 1 ))` の左辺エラーを Bash と揃えた。`${#seen[$p]}` が無警告で `0` を返すのは値が一つも代入されていない連想配列だけで、要素のある連想配列では `[$p]: bad array subscript` を出して終了値 1 で止まる（GNU Bash 5.3.20 と同じ）。
+5. **スクリプト FD の高位配置**: `PrivateFile` を 1 回の `fcntl(F_DUPFD_CLOEXEC, 255)` で高位へ移し、失敗時は固定の下限列 `255, 128, 64, 32, 16, 11, 10, 3` を順に試す。リダイレクトが予約した番号に当たらなければ下限ごとに 1 回の呼び出しで済み、低い `ulimit -n` では `ulimit -n 10; . /dev/null` のように 8 番目の下限まで進む。番号を 1 つずつ走査することはない。スクリプト実行中でも `exec {fd}>/dev/null` が `fd=10` から割り当たる。
+6. **`history -r` / `-n` の非通常ファイル拒否**: `/dev/null` や FIFO など `!meta.is_file()` を `EINVAL`（終了 1）で拒否した。
+7. **前置 `BASH_XTRACEFD` のリダイレクト前検証**: 組み込み・`exec` の前置 `BASH_XTRACEFD` をリダイレクト適用前に検証し、リダイレクト復元前に戻すことで `BASH_XTRACEFD=4 exec 4>&2` と `exec 4>&2; BASH_XTRACEFD=4 true 4>&-` の双方を一致させた。リダイレクトの有無にかかわらず前置代入ごとに同じ遷移（`Session::step_prefix_trace_fd`）を適用し、有効な値では途中の記述子を開いたまま残し（GNU の `xtrace_set` と同じ）、空文字では閉じる。前置代入はリダイレクトが記述子を退避する前に適用するため、前置代入が閉じた記述子や POSIX 特殊組み込みが手放した記述子はリダイレクトの復元後も閉じたままになる。呼び出し元のトレース先は、復元処理が実際に戻した記述子にだけ再接続する。
+8. **`LC_TIME` 警告の範囲**: 無効な非空の `LC_ALL`、または `LC_ALL` が空/未設定のときの `LC_TIME` だけが `setlocale` 警告を出す。`LANG` の変更と `LC_ALL` の解除は `LANG` を基準に設定してから `LC_TIME` を無警告で再試行する。前置代入やローカル変数のスコープ復元では、すべての値を戻してから、前置代入・ローカル宣言の後ろから順に変数ごとのフックを実行する（第 3 回で訂正）。`LC_TIME` のフックは現在値を読み、`LC_ALL` と `LANG` は自身のフックが動くまでコマンド中の値として扱う。無効な `LC_TIME` を復元すると再び警告し、失敗した場合はコマンド実行中のロケールを保つ（`LC_TIME=bad_A; LC_TIME=C true` は警告 2 回で、月名は C ロケールのまま）。
+
+同時に確認した Bash 5.3.20 側の不具合 6 件（連想添字内 `$'a\'b'` の誤解析、無限再帰での `SIGSEGV`、macOS `tr_TR.UTF-8` の `${var^}`/`${var^^}`、macOS `printf '%S'`/`'%lS'` の未定義動作、`wait` 直後のコマンド置換への `this_shell_builtin` リーク、`wait %1` の `;` と改行でのジョブ削除不整合）は Tonari の正しい挙動を維持し、証拠と回帰テストを残した。
+
 ## 2026-12-10 · Single-scan `PATH` misses and shebang-probe guard / 未発見コマンドの重複 `PATH` 走査解消と不要 `#!` 探索の抑止
 
 When a missing `PATH` command fell back to a child process, Tonari previously scanned every `PATH` directory **three times** on piped `stderr` or observed traps (`hash::resolve_command` in `run_simple`, `hash::search` in `start`, and `External::for_words`), and **two times** on pipelines such as `missing | :` (entering `start` directly through `start_raw`, then `External::for_words`), serialized the entire child environment for an empty candidate list, and then probed `missing_interpreter(Path::new(cmd_name))` in `report_exec_error` — opening any unrelated same-named file in the current directory (e.g., a symlink to `/dev/fd/3` advanced a caller-owned descriptor by 256 bytes and reported `126: bad interpreter` instead of `127: command not found`).
@@ -620,9 +820,9 @@ For associative append, a later item in an ordinary assignment sees writes from 
 
 連想配列の通常の追記と宣言経由の初期化では、後続要素に先行の更新が見える時点が異なる。整数属性の右辺から書き換えた兄弟要素、飛び番と空文字の区別、範囲外のスライスで引数が何個渡ったかを検証した。名前参照を二段つなぎ、削除後に同じ名前へ再代入すると、属性や格納先が誤って残る問題も検出できる。算術エラーでは診断に加え、呼び出し元の同じ行と次の入力のどちらが実行されたかを確認した。
 
-Compare time formatting at fixed instants on both sides of an offset change. Pacific/Apia skipped a calendar day, Australia/Lord_Howe repeats thirty minutes, and Asia/Kathmandu advanced fifteen minutes at the start of 1986. Python zoneinfo independently confirmed the date and offset at each instant. Darwin Bash can pair the old local calendar with a newer offset. The Linux `right/UTC` file has a distinct time scale and must display second 60 at its recorded leap. Formatting uses exported TZ and TZDIR, the effective calendar locale and, for case conversion, the character locale. The same tests exercise the history timestamp, prompt and printf consumers. A failing LC_TIME selection retains the last working value. Entering and returning from a temporary valid locale restores the caller's effective selection. Each platform's format comparison covered 19,760 combinations in the C locale.
+Compare time formatting at fixed instants on both sides of an offset change. Pacific/Apia skipped a calendar day, Australia/Lord_Howe repeats thirty minutes, and Asia/Kathmandu advanced fifteen minutes at the start of 1986. Python zoneinfo independently confirmed the date and offset at each instant. Darwin Bash can pair the old local calendar with a newer offset. The Linux `right/UTC` file has a distinct time scale and must display second 60 at its recorded leap. Formatting uses exported TZ and TZDIR, the effective calendar locale and, for case conversion, the character locale. The same tests exercise the history timestamp, prompt and printf consumers. A failing LC_TIME selection retains the last working value. Entering and returning from a temporary valid locale restores the caller's effective selection. *Updated 2026-12-11:* returning from a temporary binding now retries the restored `LC_TIME` as GNU Bash 5.3.20 does. When the restored value is invalid, the retry warns and keeps the locale the command used, so `LC_TIME=fr_FR.UTF-8; LC_TIME=unavailable_locale; LC_TIME=C true; printf '%(%B)T' 0` prints `January`. The earlier rule restored `janvier` and omitted the warning ([Round 2 record](#2026-12-11--round-2-review-of-the-overnight-fix-batch--夜間修正の第-2-回レビュー対応)). Each platform's format comparison covered 19,760 combinations in the C locale.
 
-日付の期待値は固定した秒数・地域・オフセットを組にして確認した。時刻表記と時差が同じ瞬間を指すこと、夏・冬の切り替え、うるう秒、履歴・プロンプトの表示、一時的な TZDIR とロケールの復元まで調べた。GNU の装飾指定と Darwin で未対応の指定は区別した。和暦や代替数字には Linux の日本語ロケールの実測を使った。
+日付の期待値は固定した秒数・地域・オフセットを組にして確認した。時刻表記と時差が同じ瞬間を指すこと、夏・冬の切り替え、うるう秒、履歴・プロンプトの表示、一時的な TZDIR とロケールの復元まで調べた。GNU の装飾指定と Darwin で未対応の指定は区別した。和暦や代替数字には Linux の日本語ロケールの実測を使った。2026-12-11 更新: 一時代入から戻るときは GNU Bash 5.3.20 と同じく復元した `LC_TIME` を再試行し、無効なら警告してコマンド実行中のロケールを保つ（以前は呼び出し前のロケールへ黙って戻していた）。
 
 The older nesting defect crossed function, eval and source entries. Commit `b55dcac` introduced guarded evaluator stacks. Finite calls at depths 8, 32, 64 and 128 returned through each entry with the expected status and state. The audit found a debugger defect on the return path. An argumentless source contributes its filename until the reader exits. An explicit source argument frame under extdebug remains visible during its RETURN trap. A nonempty source can establish the top-level invocation even if the first user read of BASH_ARGV follows a later `set --`. Observe the first bytes the reader accepts. File size alone misclassifies pipes and a descriptor positioned at EOF. General tail-call elimination would discard visible FUNCNAME, caller, dynamic locals or FUNCNEST state. We kept those frames and shared the positional snapshot where possible.
 

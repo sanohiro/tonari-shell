@@ -917,10 +917,41 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
         }
         Command::Coprocess(pair) => {
             let (name, body) = *pair;
-            crate::execute::coprocess::launch(session, name, body, status).unwrap_or_else(|e| {
-                diagnostic!("coproc: {}", crate::builtins::os_message(&e));
-                Flow::Continue(1)
-            })
+            let mut body_status = status;
+            let name = match name {
+                Some(word) => {
+                    let expanded = match word {
+                        crate::word::Word::Literal(s) => s,
+                        word => {
+                            let captured = std::cell::Cell::new(None);
+                            let mut env =
+                                crate::expansion::Expansion::new(session, status, &captured);
+                            match env.scalar(word) {
+                                Ok(expanded) => {
+                                    body_status = captured.get().unwrap_or(status);
+                                    expanded
+                                }
+                                Err(e) => {
+                                    e.report("");
+                                    return e.flow(session);
+                                }
+                            }
+                        }
+                    };
+                    if !crate::parser::is_identifier(&expanded) {
+                        diagnostic!("`{expanded}': not a valid identifier");
+                        return Flow::Continue(1);
+                    }
+                    expanded
+                }
+                None => String::from("COPROC"),
+            };
+            crate::execute::coprocess::launch(session, name, body, body_status).unwrap_or_else(
+                |e| {
+                    diagnostic!("coproc: {}", crate::builtins::os_message(&e));
+                    Flow::Continue(1)
+                },
+            )
         }
         Command::Background(body) => {
             let mut body = body.into_vec();
