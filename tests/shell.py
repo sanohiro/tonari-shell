@@ -13208,9 +13208,10 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
         self.read_until(fd, None)
 
     def test_overnight_compat_fixes_match_bash(self):
+        # These match GNU Bash 5.3.20; earlier releases differ in several cases.
         # 1. Unquoted assignment words cannot start `name()` without `function`.
         for invalid in ("foo=bar() { echo yes; }", "a+=b() { :; }", "a[0]=b() { :; }"):
-            for shell in self.shells_for(5):
+            for shell in self.shells_for((5, 3)):
                 r = self.command(shell, invalid)
                 self.assertEqual(r.returncode, 2, (shell, invalid, r))
                 self.assertTrue(r.stderr, (shell, invalid, r))
@@ -13219,7 +13220,7 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             'function bar=baz() { echo kwp; }; "bar=baz"; '
             "1=2() { echo num; }; 1=2; "
             "[0]=b() { echo brk; }; [0]=b",
-            0, b"kw\nkwp\nnum\nbrk\n", minimum=5,
+            0, b"kw\nkwp\nnum\nbrk\n", minimum=(5, 3),
         )
 
         # 2. `coproc` expands dynamic/quoted names, validates identifiers, propagates name status,
@@ -13232,19 +13233,19 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             'coproc [[ { ]]; wait "$!"; echo "b=$?"; '
             'true; coproc $(printf N; exit 17) { exit "$?"; }; wait "$N_PID"; echo "s1=$?"; '
             'false; coproc $(printf N) { exit "$?"; }; wait "$N_PID"; echo "s2=$?"',
-            0, b"hi\nlo\nkw\nt=14\nb=0\ns1=17\ns2=0\n", minimum=5,
+            0, b"hi\nlo\nkw\nt=14\nb=0\ns1=17\ns2=0\n", minimum=(5, 3),
         )
         for bad_name in ('i="a b"; coproc $i { echo hi; }; echo rc=$?',
                          'coproc "1bad" { :; }; echo rc=$?',
                          'i=""; coproc "$i" { echo hi; }; echo rc=$?'):
-            for shell in self.shells_for(5):
+            for shell in self.shells_for((5, 3)):
                 r = self.command(shell, bad_name)
                 self.assertEqual((r.returncode, r.stdout), (0, b"rc=1\n"), (shell, bad_name, r))
                 self.assertTrue(r.stderr, (shell, bad_name, r))
         for reserved in ("coproc if { echo hi; }", "coproc then { echo hi; }", "coproc do { echo hi; }",
                          'coproc x=${side:=set} { :; }; echo "after:$side"',
                          "coproc function f { :; }", "coproc coproc { :; }"):
-            for shell in self.shells_for(5):
+            for shell in self.shells_for((5, 3)):
                 r = self.command(shell, reserved)
                 self.assertEqual((r.returncode, r.stdout), (2, b""), (shell, reserved, r))
 
@@ -13257,7 +13258,7 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             ('a=hello; echo $(( a[-1] + 1 )) rc=$?', b"1 rc=0\n"),
             ('echo "v=${PATH[-1]}" rc=$?', b"v= rc=0\n"),
         ):
-            for shell in self.shells_for(5):
+            for shell in self.shells_for((5, 3)):
                 r = self.command(shell, cmd)
                 self.assertEqual((r.returncode, r.stdout), (0, expected_out), (shell, cmd, r))
                 self.assertTrue(r.stderr, (shell, cmd, r))
@@ -13275,7 +13276,7 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                 r = self.command(shell, cmd)
                 self.assertEqual((r.returncode, r.stdout), (1, b""), (shell, cmd, r))
                 self.assertTrue(r.stderr, (shell, cmd, r))
-        for shell in self.shells_for(5):
+        for shell in self.shells_for((5, 3)):
             r = self.command(shell, 'a=23; declare -n r="a[-1]"; echo "$((r++))"; echo "$a"')
             self.assertEqual((r.returncode, r.stdout), (0, b"0\n1\n"), (shell, r))
             self.assertTrue(r.stderr, (shell, r))
@@ -13287,7 +13288,7 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             'i=0; printf "bs=%s/%s\\n" "${#BASH_SOURCE[i++]}" "$i"; '
             'declare -A u; j=0; printf "ua=%s/%s\\n" "${#u[$((j++))]}" "$j"; '
             'a=(v); declare -n nr="a[0]"; k=0; printf "nr=%s/%s\\n" "${#nr[k++]}" "$k"',
-            0, b"ps=0\nbs=0/1\nua=0/0\nnr=0/0\n", minimum=5,
+            0, b"ps=0\nbs=0/1\nua=0/0\nnr=0/0\n", minimum=(5, 3),
         )
         self.compare(
             'unset a; echo "u=${#a[-1]}"; declare -a a; echo "d=${#a[-1]}"; '
@@ -13297,7 +13298,7 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             'j=-1; echo "neg=${#c[j--]} j=$j"; '
             'unset d; k=0; echo "un=${#d[k++]} k=$k"',
             0, b"u=0\nd=0\nassign=x\narith=42 b=42\npos=5 i=1\nneg=5 j=-2\nun=0 k=0\n",
-            minimum=5,
+            minimum=(5, 3),
         )
 
         # 4. Associative array empty subscript warns and acts unset for parameter modifiers (0 for `#`),
@@ -13310,7 +13311,7 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             ('declare -A seen; p=""; seen[$p]=$(( ${seen[$p]:-0} + 1 )); echo "after=$?"', 1, b"", True),
             ('set -u; declare -A seen; p=""; echo "v=${seen[$p]}" rc=$?', 127, b"", True),
         ):
-            for shell in self.shells_for(5):
+            for shell in self.shells_for((5, 3)):
                 r = self.command(shell, cmd)
                 self.assertEqual((r.returncode, r.stdout), (expected_rc, expected_out), (shell, cmd, r))
                 self.assertEqual(bool(r.stderr), expect_err, (shell, cmd, r))
@@ -13318,18 +13319,18 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
         # 5. Script-file private descriptors stay high so `exec {fd}` starts at 10.
         script = self.cwd / "script_fd.sh"
         script.write_text('exec {fd}>/dev/null; echo "fd=$fd"\n')
-        for shell in self.shells_for(5):
+        for shell in self.shells_for((5, 3)):
             r = subprocess.run([shell, str(script)], cwd=self.cwd, env=self.env, capture_output=True)
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"fd=10\n", b""), (shell, r))
 
         # 6. `history -r` and `history -n` reject non-regular files such as `/dev/null` and FIFOs.
         self.compare(
             'HISTFILE=/dev/null; history -r; echo "r=$?"; history -n; echo "n=$?"',
-            0, b"r=1\nn=1\n", minimum=5,
+            0, b"r=1\nn=1\n", minimum=(5, 3),
         )
         self.compare(
             'f=hist_fifo; mkfifo "$f"; (echo hi > "$f") & HISTFILE="$f"; history -r; echo "fifo=$?"; wait; rm -f "$f"',
-            0, b"fifo=1\n", minimum=5,
+            0, b"fifo=1\n", minimum=(5, 3),
         )
 
         # 7. Prefix `BASH_XTRACEFD` validates before redirections are installed and restores before undo.
@@ -13340,13 +13341,13 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             ('exec 4>&2; BASH_XTRACEFD=4 true 4>&-; echo still >&4; echo rc=$?', 0, b"rc=0\n", True),
             ('BASH_XTRACEFD=10 exec {fd}>/dev/null; echo "fd=$fd"', 0, b"fd=10\n", True),
         ):
-            for shell in self.shells_for(5):
+            for shell in self.shells_for((5, 3)):
                 r = self.command(shell, cmd)
                 self.assertEqual((r.returncode, r.stdout), (expected_rc, expected_out), (shell, cmd, r))
                 self.assertEqual(bool(r.stderr), expect_err, (shell, cmd, r))
         # Verify `exec 4>&2; BASH_XTRACEFD=4 true 4>&-` specifically kept fd 4 open and emitted no BASH_XTRACEFD warning,
         # plus trace rollback/intermediate/POSIX persistence edge cases from review.
-        for shell in self.shells_for(5):
+        for shell in self.shells_for((5, 3)):
             r = self.command(shell, 'exec 4>&2; BASH_XTRACEFD=4 true 4>&-; echo still >&4; echo rc=$?')
             self.assertEqual(r.stderr, b"still\n", (shell, r))
             r = self.command(shell, 'exec 7>&1 8>&1; BASH_XTRACEFD=7; BASH_XTRACEFD=8 true 7>&- 1>&99; set -x; : traced')
@@ -13370,13 +13371,13 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             ('export LC_ALL=; export LC_TIME=invalid_locale', True),
             ('export LC_ALL=invalid_locale', True),
         ):
-            for shell in self.shells_for(5):
+            for shell in self.shells_for((5, 3)):
                 r = self.command(shell, cmd)
                 self.assertEqual((r.returncode, r.stdout), (0, b""), (shell, cmd, r))
                 self.assertEqual(bool(r.stderr), expect_err, (shell, cmd, r))
         locale_env = dict(self.env, LANG="C", TZ="UTC0")
         locale_env.pop("LC_ALL", None)
-        for shell in self.shells_for(5):
+        for shell in self.shells_for((5, 3)):
             r = subprocess.run([shell, "-c", "LC_TIME=bad_A; LC_TIME=C true"],
                                cwd=self.cwd, env=locale_env, capture_output=True)
             self.assertEqual(r.stderr.count(b"bad_A"), 2, (shell, r))
@@ -13392,7 +13393,7 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                 ("LANG=de_DE.UTF-8; LC_TIME=fr_FR.UTF-8; LC_TIME=bad_A; LANG=C true; printf '%(%B)T\\n' 0", b"Januar\n"),
                 ("LANG=C; LC_TIME=fr_FR.UTF-8; LC_TIME=bad_locale; f(){ LANG=ja_JP.UTF-8; }; LC_ALL=C f; printf '%s %(%B)T\\n' \"$LANG\" 0", "ja_JP.UTF-8 1月\n".encode("utf-8")),
             ):
-                for shell in self.shells_for(5):
+                for shell in self.shells_for((5, 3)):
                     r = subprocess.run([shell, "-c", cmd], cwd=self.cwd, env=locale_env, capture_output=True)
                     self.assertEqual((r.returncode, r.stdout), (0, expected_out), (shell, cmd, r))
 
