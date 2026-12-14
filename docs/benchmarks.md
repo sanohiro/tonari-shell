@@ -1,4 +1,18 @@
 # Startup and execution / 起動と実行性能
+<a id="queued-tab-down"></a>
+
+## 2026-12-14 · Queued Tab and Down / Tab と ↓ の連続入力
+
+Pengwin WSL2 Linux x86-64, CPU 4, `cargo build --release --locked` (local GNU builds, not shipping packages). Two interleaved runs of 31 fresh PTYs per revision after three warmups, alternating order. Median / p95 in ms from writing Tab and ↓ together to reading `> far`. Bash has no equivalent picker.
+
+| Revision | File bytes | Callback calls | Run 1 | Run 2 |
+|---|---:|---:|---:|---:|
+| b6e84e3 | 3,689,600 | 2 | 0.299 / 0.386 | 0.309 / 0.444 |
+| 388b06d | 3,689,504 | 1 | 0.279 / 0.321 | 0.270 / 0.312 |
+
+Use `taskset -c 4 python3 tests/shell.py target/release/tonari -k queued_tab_down` for the stateful regression. For timing use the same PTY helper with INPUTRC=/dev/null, NO_COLOR=1 and bind CSI Down to history-search-forward. Register `choices(){ echo called >>calls; COMPREPLY=(far foo); }` with `complete -F choices pick`. Wait for `pick f` before the timed write, then send Enter twice and check that pick receives only `far`. Keeping the reply removes a second call, reduces latency in both runs and prevents early execution when replies change. The intermediate version 0352131 still replayed functions delegating to default completion.
+
+同じ候補を毎回返す関数で、Tab と ↓ をまとめて送ってから選択が見えるまでを計測した。初回の候補を保持すると両試行で短縮し、関数の実行も1回になった。標準補完に委ねた場合も再実行を防ぎ、候補が変わっても最初の Enter でコマンドを実行しない。
 
 <a id="round7-lang-restore-copy"></a>
 
@@ -348,6 +362,22 @@ Native macOS arm64, `cargo build --release` (untrained release profile, both bas
 Core `tools/bench.py --case core --runs 7` medians remained within target with no regression (`first prompt` 5.383 vs 5.406 ms, `-c :` 3.156 vs 3.146 ms, `external true` 4.433 vs 5.133 ms, `boolean builtins` 3.107 vs 3.169 ms, `100 builtin redirections` 4.435 vs 4.460 ms). Full validation passed `cargo test` (153 unit + 4 allocator_fork), `tests/shell.py` (780 tests, 7 skipped), `tests/review_runtime.py` (32 witnesses), and `tests/review_r3_runtime.py` (36 tests).
 
 macOS arm64 実機で変更前・変更後・GNU Bash 5.3.20 の 3 者を交互実行し（各 11 回の中央値、出力と終了値の一致を照合、リリースバイナリ増分 `+0 B`）、長い PATH での未発見コマンドは `2>/dev/null` で 49.7 倍、`>/dev/null 2>&1` で 45.7 倍、コマンド置換内でも 8.3 倍高速化した。`complete` の 256 コマンド反復登録も 1.47 倍高速化し、ヒープ確保を約 13.1 万回削減した。小ファイル `. file` のスタック読み込み試作は時間改善がなく不採用とした。
+
+<a id="home-tab-pengwin"></a>
+
+## 2026-12-08 · Selecting a home directory / ホームのディレクトリを選択する
+
+Ryzen 9 5950X, Pengwin WSL2 6.18.58.1, CPU 4, generic x86-64 static PIE. Base `2c78748` was 2,804,984 B. The corrected build was 2,804,344 B. Both used their own release PGO profiles. Each sample started a fresh PTY in `~/elsewhere` with visible directories `~/Documents` and `~/elsewhere` and one regular file. Time starts at the key write. For Tonari, the Tab marker was the first-page footer and the ↓ marker was the selected `> ~/Documents/` row. Every timed selection ended in a check of `$PWD`. Values are median / p95 milliseconds for 31 interleaved samples after three warmups.
+
+| Release and Down binding | First Tab | ↓ to selection |
+|---|---:|---:|
+| Base, default | 0.197 / 0.305 | 0.100 / 0.207 |
+| Corrected, default | 0.145 / 0.241 | 0.093 / 0.215 |
+| Base, explicit `history-search-forward` | Page shown | Page dismissed |
+| Corrected, explicit `history-search-forward` | 0.203 / 0.334 | 0.096 / 0.149 |
+| GNU Bash 5.2.37, explicit binding | 0.179 / 0.245 | — |
+
+Bash used `complete -o filenames -d cd` and `show-all-if-ambiguous on`. Its marker was the visible `Documents/` candidate. Typing `Doc<Tab><Enter>` after the list reached the same directory. Reproduce the Tonari interaction with `python3 tests/shell.py /path/to/tonari -k cd_home_tab_with_explicit`. The fix restores selection with Pengwin’s key binding.
 
 <a id="amd64-overnight-fixes"></a>
 

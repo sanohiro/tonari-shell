@@ -17,7 +17,7 @@ mod viewport;
 
 use bindings::{Action, Binding, Keymap};
 pub(crate) use input::poll_readable;
-use input::{Keys, Terminal, unbound_text};
+use input::{Arrow, Keys, Terminal, unbound_text};
 use search::ReverseSearch;
 use std::io::{self, Write};
 use undo::Undo;
@@ -1247,17 +1247,17 @@ pub fn line(
             last_tab = false;
             continue;
         }
-        let (binding, right_arrow) = if search.is_some()
+        let (binding, arrow) = if search.is_some()
             && session.bindings.map == Keymap::Command
             && first >= b' '
             && first != 127
         {
-            (Binding::Edit(Action::Insert), false)
+            (Binding::Edit(Action::Insert), None)
         } else if search.is_some()
             && session.bindings.map == Keymap::Command
             && matches!(first, 8 | 127)
         {
-            (Binding::Edit(Action::Rubout), false)
+            (Binding::Edit(Action::Rubout), None)
         } else {
             read_key!(
                 {
@@ -1276,6 +1276,7 @@ pub fn line(
                 }
             )
         };
+        let right_arrow = arrow == Some(Arrow::Right);
         if !matches!(
             binding,
             Binding::Edit(Action::PreviousToken | Action::NextToken)
@@ -1350,8 +1351,10 @@ pub fn line(
             Binding::Edit(a) => a,
         };
         let was_tab = std::mem::take(&mut last_tab);
-        let select_page =
-            was_tab && after_ambiguous_tab && action == Action::PrefixDown && !keys.anchor_history;
+        let select_page = was_tab
+            && after_ambiguous_tab
+            && action == Action::PrefixDown
+            && arrow == Some(Arrow::Down);
         let action = if select_page {
             Action::Complete
         } else {
@@ -1975,7 +1978,9 @@ pub fn line(
                         );
                         cursor = result.start + result.replacement.len();
                         ambiguous_tab = result.ambiguous;
-                        if tab == complete::Tab::Preview && result.choices.len() > 1 {
+                        // Typeahead skips drawing the page, but a queued Down
+                        // must not run a stateful completion script a second time.
+                        if !was_tab && result.choices.len() > 1 {
                             tab_preview = Some(result);
                         }
                     }

@@ -681,13 +681,17 @@ Syntax colors are a command-editor extension. Script execution, captured output 
 
 ## Interactive Tab and terminal ownership / 対話補完と端末入力
 
+For `cd ~/` from a different directory, GNU Bash 5.2.37 with bash-completion and fish 4.0.2 (`complete -C 'cd ~/'`) included the home directories and omitted a regular file. Tonari keeps the typed `~/` and lets ↓ select from the first Tab page even if inputrc explicitly assigns the default `history-search-forward` action to that arrow. Enter accepts the selection into the draft. A second Enter runs `cd`. Queuing Down immediately after Tab also reuses scripted candidates. The first Enter must leave the line editable (`-k queued_tab_down`).
+
+別のディレクトリで `cd ~/` を補完すると、bash-completion を読み込んだ Bash と fish はホーム配下のディレクトリを候補にした。Tonari は入力の `~/` を保ち、inputrc で ↓ に既定の履歴検索を明示した場合も、最初の Tab の候補一覧から ↓ で選べる。Enter で入力行に反映し、次の Enter で移動する。
+
 Bash supplies the completion definitions, quoting and script behavior. Fish supplies a reference for the ordinary interactive sequence from typing a prefix through accepting, changing or dismissing it. The editor keeps the user's spelling and the cursor in place when displaying a suffix. On a native PTY with empty history, fish 4.8.0 and Tonari both show `Projects/` for `cd Pr`, `readme.txt` for `cat rea`, and `"$PATH"` for `echo "$PA`. GNU Bash 5.3.20 completes names on Tab and leaves an idle draft at its typed length.
 
 | Everyday interaction | Tonari regression |
 |---|---|
 | Type, refine or erase a prefix before Tab, accept the displayed suffix, or submit the typed text | `-k inline_completion_without_history` |
 | Complete a variable, a command after `command`, a regular file after a redirect, or a registered word with its declared fallback | `-k inline_completion_everyday_operands`, `-k separated_redirect` |
-| Select the displayed first row with Down, then press Enter to edit. Filter beyond the initial page with a variable in the path | `-k down_selects_displayed`, `-k down_keeps_visible` |
+| Select the displayed first row with Down, including after `cd ~/<Tab>` with an explicit `history-search-forward` arrow binding. Press Enter to edit. Filter beyond the initial page with a variable in the path | `-k down_selects_displayed`, `-k down_keeps_visible`, `-k cd_home_tab_with_explicit` |
 | Recall a matching history token at point, including inside a substitution, then reverse the search | `-k history_token_search`, `-k token_recall_inside` |
 | Type the next argument immediately after accepting a file, static word or variable. Check the actual argv against Tab | `-k accepted_completion_uses`, `-k inline_variable_and_registered` |
 | Press Tab for an installed callback, even when a local filename shares the prefix | `-k inline_completion_honors_callback_candidate_ownership` |

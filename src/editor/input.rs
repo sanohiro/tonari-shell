@@ -126,6 +126,12 @@ fn paste_end_prefix(data: &[u8]) -> u8 {
         .unwrap_or(0) as u8
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Arrow {
+    Right,
+    Down,
+}
+
 #[derive(Default)]
 pub(super) struct Keys {
     pub(super) queued: VecDeque<u8>,
@@ -395,10 +401,14 @@ impl Keys {
         }
     }
 
-    pub(super) fn binding(&mut self, first: u8, session: &Session) -> io::Result<(Binding, bool)> {
+    pub(super) fn binding(
+        &mut self,
+        first: u8,
+        session: &Session,
+    ) -> io::Result<(Binding, Option<Arrow>)> {
         self.binding_key = first;
         if unbound_text(first, session) {
-            return Ok((Binding::Edit(Action::Insert), false));
+            return Ok((Binding::Edit(Action::Insert), None));
         }
         let fallback = if session.bindings.map != Keymap::Command && first >= 32 && first != 127 {
             Binding::Edit(Action::Insert)
@@ -411,7 +421,7 @@ impl Keys {
                 exact,
                 Some(Binding::Edit(Action::PrefixUp | Action::PrefixDown))
             ) && session.bindings.explicit(&[first]);
-            return Ok((exact.unwrap_or(fallback), false));
+            return Ok((exact.unwrap_or(fallback), None));
         }
         let mut seq = std::mem::take(&mut self.sequence);
         seq.clear();
@@ -452,13 +462,17 @@ impl Keys {
             && !session.bindings.explicit(&seq[..len]);
         if unknown_terminal {
             self.sequence = seq;
-            return Ok((Binding::Removed, false));
+            return Ok((Binding::Removed, None));
         }
         self.unread(&seq[len..]);
         self.binding_key = seq[len - 1];
-        let right = matches!(&seq[..len], b"\x1b[C" | b"\x1bOC");
+        let arrow = match &seq[..len] {
+            b"\x1b[C" | b"\x1bOC" => Some(Arrow::Right),
+            b"\x1b[B" | b"\x1bOB" => Some(Arrow::Down),
+            _ => None,
+        };
         self.sequence = seq;
-        Ok((action, right))
+        Ok((action, arrow))
     }
 
     // After the end marker one byte still belongs to the editor. It could be

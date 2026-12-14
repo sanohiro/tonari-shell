@@ -1,4 +1,9 @@
 # Engineering notes / 開発知見
+## 2026-12-14 · Queued Tab and Down / Tab と ↓ の連続入力
+
+On Linux x86-64 under Pengwin WSL2, `target/debug/tonari` at `b6e84e3` (BASH_VERSION `5.2.0(1)-tonari`) reproduced an early submission. With an explicit Down history binding and a completion function returning `far foo` only on its first call, sending `pick f<Tab><Down><Enter>` together executed `pick f`. A pause after Tab left `pick far` ready to edit. Typeahead skipped the preview and Down ran the function again. Retaining generated choices and their insertion metadata lets Down use the original result. At `0352131`, a callback setting `compopt -o default` only on its first call still reproduced the problem with files `far` and `foo`. Keep the fallback page too, including `bashdefault`. Verify both cursor modes, one callback and the final arguments with `python3 tests/shell.py target/debug/tonari -k queued_tab_down`. [PTY measurements / 実測](benchmarks.md#queued-tab-down)
+
+Pengwin WSL2 の上記デバッグ版で、↓ に履歴検索を割り当て、初回だけ候補を返す補完関数を登録した。Tab、↓、Enter を続けて送ると、候補の選択で止まるはずが未補完の `pick f` を実行した。先行入力で一覧表示を省いたときに ↓ が関数を再実行していた。初回のみ `compopt -o default` を指定する場合も同じ現象が起きたため、標準補完に委ねた場合を含めて候補と挿入に必要な情報を保持し、上記テストで両方のカーソルキーモード、呼び出し回数、確定後の引数を検証する。
 
 ## 2026-12-11 · Round 8 review of the Round 7 fixes / 第 7 回修正の第 8 回レビュー対応
 
@@ -304,6 +309,16 @@ When a command is absent across a long `PATH`, `hash::resolve_command` already c
 長い `PATH` で存在しないコマンドを実行すると、親の `hash::resolve_command` が既に `Err(hash::Absent)` を確定しているにもかかわらず、`2>/dev/null` や `>/dev/null 2>&1` が付くだけで親の早期返却を外れ、`External::for_words` が全 `PATH` 要素の `CString` を確保して `fork` し、子で全要素へ `execve` と `stat` をやり直していた。`External::for_words` でスタックバッファ `lookup::Candidate` と `stat` を使って存在しない項目やディレクトリを 0 確保で飛ばし、最初の実行可能ファイルで打ち切るようにした（非実行ファイル・bad `#!`・権限エラーの診断は維持）。さらに親で `Err(hash::Absent)` かつ検証済み `/dev/null` リダイレクト（`2>/dev/null`、`>/dev/null 2>&1`、および親出力可能な `>/dev/null`）のときは `fork` せず 127 を返す。
 
 また `complete` の登録では、`Request::parse` と `Request::targets` でコマンド名を二重複製したうえ、既存コマンドの上書き時も毎回キーを再確保していた。`Request<'a>` で引数スライスを借用し、`Registry` をコマンド用 `BTreeMap<String, Registered>` と特殊 3 枠（`-D`/`-E`/`-I`）に分けることで、上書き・検索・削除を 0 確保化した。あわせて試した小規模 `. file`（512 B 未満）のスタック読み込みは時間差が出なかったため不採用とした。[実測値と再現入力](benchmarks.md#overnight-path-and-complete)
+
+## 2026-12-08 · Home directory completion on Pengwin / Pengwin のホームディレクトリ補完
+
+In a fresh 80×42 login PTY on Linux amd64, `/usr/libexec/tonari/bash` 0.2.4 and main `2c78748` both showed eight of 19 home directories after `cd ~/<Tab>`. A second Tab, typing `Documents`, and pressing Enter twice changed to `~/Documents`. With Pengwin’s `"\e[B": history-search-forward` inputrc binding, pressing ↓ on the first page instead dismissed it despite the on-screen selection hint. The shell reported `5.2.0(1)-tonari` with `printf '%s\n' "${BASH_VERSION-}"`. The reported absence of the **first** page has not been reproduced.
+
+Linux amd64 の Pengwin でログイン端末を開き、`cd ~/` に続けて Tab を押すと、インストール版と上記コミットの両方で候補19件の先頭8件が表示された。Tab をもう一度押し、`Documents` を入力して Enter を2回押すと移動できた。一方、Pengwin の inputrc では最初の一覧で案内どおりに ↓ を押すと、選択に入らず一覧が消えた。報告にあった「最初の Tab で候補が見えない」症状の原因は未確認。
+
+The editor used an explicit history binding to rule out a ↓ selection, even when inputrc repeated the default action. The corrected check recognizes ↓ in both cursor-key modes and checks its assigned action. Verify selection, the resulting working directory and a custom Down action with `python3 tests/shell.py target/debug/tonari -k cd_home_tab_with_explicit`. [Native PTY timings](benchmarks.md#home-tab-pengwin)
+
+inputrc で ↓ に既定と同じ履歴操作を指定した場合も、エディタが候補選択から除外していた。修正後は端末が送る2種類の ↓ と割り当て先の操作を確認する。上記の端末試験で、候補選択、Enter 後の移動先、↓ に別の操作を割り当てた場合を検証できる。[実機の端末計測](benchmarks.md#home-tab-pengwin)
 
 ## 2026-12-07 · Validated amd64 findings / amd64 で検証した夜間の所見
 
