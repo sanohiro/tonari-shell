@@ -1905,12 +1905,11 @@ impl Reader {
                 text.push_str(raw);
                 // Like Bash, close a body that reached end of input so the
                 // printed definition can be read back without swallowing input.
-                if let Some(delimiter) = &extent.missing {
+                if let Some(closing) = &extent.closing {
                     if !text.ends_with('\n') {
                         text.push('\n');
                     }
-                    text.push_str(delimiter);
-                    text.push('\n');
+                    text.push_str(closing);
                 }
             }
         }

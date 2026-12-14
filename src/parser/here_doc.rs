@@ -721,7 +721,8 @@ pub(super) fn collect(
     let count = pending.len();
     for (i, doc) in pending.drain(..).enumerate() {
         skip(chars);
-        let start = source_len - chars.as_str().len();
+        let source = chars.as_str();
+        let start = source_len - source.len();
         let (text, unterminated) = body(
             chars,
             &doc,
@@ -732,10 +733,22 @@ pub(super) fn collect(
                 CompactClose::Disabled
             },
         )?;
+        let raw = &source[..source.len() - chars.as_str().len()];
+        let closing = unterminated.then(|| {
+            // A trailing backslash would join the added delimiter to the
+            // body's last line, so give it an empty line to continue into.
+            let last = raw.strip_suffix('\n').unwrap_or(raw);
+            let gap = if !doc.quoted && continues(last) {
+                "\n"
+            } else {
+                ""
+            };
+            format!("{gap}{}\n", doc.delimiter).into()
+        });
         let extent = super::lexer::HereExtent {
             start,
-            end: source_len - chars.as_str().len(),
-            missing: unterminated.then(|| doc.delimiter.into()),
+            end: start + raw.len(),
+            closing,
         };
         tokens[doc.index] = Token::HereBody(text, extent);
     }

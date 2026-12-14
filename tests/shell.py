@@ -8222,10 +8222,21 @@ B
         for definition, body in (("f() { cat <<EOF; echo done; }", b"done\n"),
                                  ("f() { cat <<EOF; }\nline", b"line\n"),
                                  ("f() { cat <<A; cat <<'B C'; }\na\nA\n$b", b"a\n$b\n")):
-            self.compare(f"""eval {shlex.quote(definition)} 2>/dev/null
+            self.compare(self.reread_function(definition), 0, b"after\ncall\n" + body)
+        # 行継続で終わる本文は補った終端語と連結しない（GNU Bash は読み直しで構文エラー）。
+        for definition, body in (("f() { cat <<EOF; }\nx\\", b"x\n"),
+                                 ("f() { cat <<EOF; }\nx\\\n", b"x\n"),
+                                 ("f() { cat <<'EOF'; }\nx\\", b"x\\\n")):
+            with self.subTest(definition=definition):
+                p = self.command(TONARI, self.reread_function(definition))
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"after\ncall\n" + body, b""))
+
+    @staticmethod
+    def reread_function(definition):
+        return f"""eval {shlex.quote(definition)} 2>/dev/null
 def=$(declare -f f)
 eval "$def"$'\\necho after'
-echo call; f""", 0, b"after\ncall\n" + body)
+echo call; f"""
 
     def test_heredoc_closer_prefix_is_body_data(self):
         for delimiter, line in (("<<E", "E) middle"), ("<<'E'", 'E)"'), ("<<-E", "\tE) middle")):

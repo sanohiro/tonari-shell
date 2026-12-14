@@ -845,7 +845,7 @@ impl Reader {
             .map(|e| super::lexer::HereExtent {
                 start: map(e.start),
                 end: map(e.end),
-                missing: e.missing.clone(),
+                closing: e.closing.clone(),
             })
             .collect();
         let source: std::rc::Rc<str> = source.into();
