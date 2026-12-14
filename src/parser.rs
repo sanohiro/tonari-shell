@@ -1906,7 +1906,8 @@ impl Reader {
                 // Like Bash, close a body that reached end of input so the
                 // printed definition can be read back without swallowing input.
                 if let Some(closing) = &extent.closing {
-                    if !text.ends_with('\n') {
+                    // An empty body follows whatever the previous one left.
+                    if raw.is_empty() && !text.ends_with('\n') {
                         text.push('\n');
                     }
                     text.push_str(closing);
@@ -1959,7 +1960,8 @@ impl Reader {
             ast::visit_locations(&mut body, &relocate);
         }
         if let Some(text) = rendered {
-            let trimmed = text.trim_end_matches('\n').len();
+            // Only the final newline: an empty delimiter's line must remain.
+            let trimmed = text.strip_suffix('\n').unwrap_or(&text).len();
             location.set_range(0..trimmed);
             location.unit = Rc::new(SourceUnit {
                 text: text.into(),

@@ -8223,8 +8223,12 @@ B
                                  ("f() { cat <<EOF; }\nline", b"line\n"),
                                  ("f() { cat <<A; cat <<'B C'; }\na\nA\n$b", b"a\n$b\n")):
             self.compare(self.reread_function(definition), 0, b"after\ncall\n" + body)
+        # 空の終端語は空行で閉じ、後続の定義を吸い込まない（$() は末尾の空行を落とすのでファイル経由）。
+        self.compare("""eval $'f() { cat <<\\'\\'; }\\nabc' 2>/dev/null; g() { echo g; }
+declare -f f g > def; unset -f f g; . ./def; f; g""", 0, b"abc\ng\n")
         # 行継続で終わる本文は補った終端語と連結しない（GNU Bash は読み直しで構文エラー）。
-        for definition, body in (("f() { cat <<EOF; }\nx\\", b"x\n"),
+        # 改行のない末尾のバックスラッシュは本文のデータなので残す（改行なしの本文は書けないので改行は付く）。
+        for definition, body in (("f() { cat <<EOF; }\nx\\", b"x\\\n"),
                                  ("f() { cat <<EOF; }\nx\\\n", b"x\n"),
                                  ("f() { cat <<'EOF'; }\nx\\", b"x\\\n")):
             with self.subTest(definition=definition):

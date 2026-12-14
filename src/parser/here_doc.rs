@@ -735,13 +735,16 @@ pub(super) fn collect(
         )?;
         let raw = &source[..source.len() - chars.as_str().len()];
         let closing = unterminated.then(|| {
-            // A trailing backslash would join the added delimiter to the
-            // body's last line, so give it an empty line to continue into.
-            let last = raw.strip_suffix('\n').unwrap_or(raw);
-            let gap = if !doc.quoted && continues(last) {
-                "\n"
-            } else {
-                ""
+            // The text appended to `raw` so the delimiter starts its own line.
+            // A continued last line takes an empty line; a final backslash
+            // with no newline was body data, so it is escaped instead.
+            let (last, newline) = raw
+                .strip_suffix('\n')
+                .map_or((raw, raw.is_empty()), |last| (last, true));
+            let gap = match (!doc.quoted && continues(last), newline) {
+                (true, true) | (false, false) => "\n",
+                (true, false) => "\\\n",
+                (false, true) => "",
             };
             format!("{gap}{}\n", doc.delimiter).into()
         });
