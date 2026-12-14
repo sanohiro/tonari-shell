@@ -1502,7 +1502,6 @@ pub fn for_tab(
     command: Option<&str>,
     prefix: &str,
     context: Option<&complete::Context<'_>>,
-    list: bool,
     status: u8,
 ) -> Option<Generated> {
     if !session.shopt.progcomp || session.completions.is_empty() {
@@ -1567,7 +1566,7 @@ pub fn for_tab(
         let (words, reload) = crate::editor::preview::with_input(
             !scripted || options.contains(CompOption::Typeahead),
             || {
-                let collect = list && spec.prefix.is_none() && spec.suffix.is_none();
+                let collect = spec.prefix.is_none() && spec.suffix.is_none();
                 spec.candidates(
                     session,
                     prefix,
@@ -1612,14 +1611,12 @@ pub fn for_tab(
         if session.bindings.unmarked_dirs || !filenames {
             extra_directories.extend(extra.iter().cloned());
         }
-        if list {
-            types.extend(
-                extra
-                    .iter()
-                    .cloned()
-                    .map(|w| (w, complete::Origin::Directory)),
-            );
-        }
+        types.extend(
+            extra
+                .iter()
+                .cloned()
+                .map(|w| (w, complete::Origin::Directory)),
+        );
         words.extend(extra);
     }
     if words.is_empty() && allows_default {
@@ -1679,7 +1676,7 @@ pub fn for_tab(
     let mut deferred_files = Vec::new();
     // On the first Tab, adding a slash can extend the common prefix only
     // when the shortest candidate is the parent of every other candidate.
-    let mark_all = list && context.is_none_or(|ctx| ctx.tab == complete::Tab::List);
+    let mark_all = context.is_none_or(|ctx| ctx.tab == complete::Tab::List);
     let directory_prefix = if filenames && !mark_all && words.len() > 1 {
         let (index, shortest) = words.iter().enumerate().min_by_key(|(_, w)| w.len())?;
         (!shortest.ends_with('/')
@@ -1693,7 +1690,7 @@ pub fn for_tab(
         None
     };
     let check_files = filenames && (mark_all || words.len() == 1);
-    let preview = filenames && list && !mark_all && words.len() > 1;
+    let preview = filenames && !mark_all && words.len() > 1;
     // A directory slash can change the spelling displayed even in monochrome.
     // Resolve the first page and any candidate the picker could move ahead of it.
     let preview_word = if preview && !options.contains(CompOption::Nosort) {
@@ -1933,7 +1930,7 @@ mod tests {
                 .replacement,
             "two\\ words "
         );
-        assert!(for_tab(&mut session, Some("demo"), "tw", None, true, 0).is_none());
+        assert!(for_tab(&mut session, Some("demo"), "tw", None, 0).is_none());
     }
 
     #[test]
@@ -1993,7 +1990,7 @@ mod tests {
             complete::at(line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
         assert_eq!(completion.replacement, "start ");
         session.shopt.progcomp = false;
-        assert!(for_tab(&mut session, Some("demo"), "sta", None, true, 0).is_none());
+        assert!(for_tab(&mut session, Some("demo"), "sta", None, 0).is_none());
     }
 
     #[test]
@@ -2021,7 +2018,7 @@ mod tests {
             0,
             false,
         );
-        assert!(for_tab(&mut session, Some("demo"), "discard", None, true, 0).is_none());
+        assert!(for_tab(&mut session, Some("demo"), "discard", None, 0).is_none());
     }
 
     #[test]
@@ -2033,7 +2030,7 @@ mod tests {
             &["-W", "\"$items\" $items ab;cd #hi /x*", "demo"],
         );
         session.assign("items", "two words");
-        let complete::Source::Words(known) = for_tab(&mut session, Some("demo"), "", None, true, 0)
+        let complete::Source::Words(known) = for_tab(&mut session, Some("demo"), "", None, 0)
             .unwrap()
             .source
         else {
@@ -2041,7 +2038,7 @@ mod tests {
         };
         assert_eq!(known, ["#hi", "/x*", "ab;cd", "two", "two words", "words"]);
         assert!(
-            matches!(for_tab(&mut session, Some("demo"), "$(echo two)", None, true, 0).unwrap().source,
+            matches!(for_tab(&mut session, Some("demo"), "$(echo two)", None, 0).unwrap().source,
                          complete::Source::Words(words) if words.is_empty())
         );
         assert_eq!(

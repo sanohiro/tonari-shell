@@ -1978,7 +1978,9 @@ pub fn line(
                         );
                         cursor = result.start + result.replacement.len();
                         ambiguous_tab = result.ambiguous;
-                        if tab == complete::Tab::Preview && result.choices.len() > 1 {
+                        // Typeahead skips drawing the page, but a queued Down
+                        // must not run a stateful completion script a second time.
+                        if !was_tab && result.choices.len() > 1 {
                             tab_preview = Some(result);
                         }
                     }

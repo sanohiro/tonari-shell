@@ -10827,6 +10827,26 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         send(b"\r\r", b"\x1b[?2004h")
         self.assertEqual((self.cwd / "result").read_bytes(), b"item-15|")
 
+    def test_queued_tab_down_reuses_scripted_candidates(self):
+        inputrc = self.cwd / ".inputrc"
+        inputrc.write_text('"\\e[B": history-search-forward\n"\\eOB": history-search-forward\n')
+        self.env.update(INPUTRC=str(inputrc), NO_COLOR="1")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"pick(){ printf '%s|' \"$@\" >result; }; "
+                     b"choices(){ COMPREPLY=(); [[ -f calls ]] || COMPREPLY=(far foo); "
+                     b"echo called >>calls; }; complete -F choices pick\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        for arrow in [b"\x1b[B", b"\x1bOB"]:
+            os.write(fd, b"pick f\t" + arrow + b"\r")
+            self.read_until(fd, PROMPT + b"pick far")
+            self.assertFalse((self.cwd / "result").exists())
+            self.assertEqual((self.cwd / "calls").read_text(), "called\n")
+            os.write(fd, b" X\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "result").read_bytes(), b"far|X|")
+            (self.cwd / "calls").unlink()
+            (self.cwd / "result").unlink()
+
     def test_cd_home_tab_with_explicit_prefix_history_arrows(self):
         (self.cwd / "Documents").mkdir()
         (self.cwd / "elsewhere").mkdir()

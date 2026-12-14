@@ -681,7 +681,7 @@ Syntax colors are a command-editor extension. Script execution, captured output 
 
 ## Interactive Tab and terminal ownership / 対話補完と端末入力
 
-For `cd ~/` from a different directory, GNU Bash 5.2.37 with bash-completion and fish 4.0.2 (`complete -C 'cd ~/'`) included the home directories and omitted a regular file. Tonari keeps the typed `~/` and lets ↓ select from the first Tab page even if inputrc explicitly assigns the default `history-search-forward` action to that arrow. Enter accepts the selection into the draft. A second Enter runs `cd`.
+For `cd ~/` from a different directory, GNU Bash 5.2.37 with bash-completion and fish 4.0.2 (`complete -C 'cd ~/'`) included the home directories and omitted a regular file. Tonari keeps the typed `~/` and lets ↓ select from the first Tab page even if inputrc explicitly assigns the default `history-search-forward` action to that arrow. Enter accepts the selection into the draft. A second Enter runs `cd`. Queuing Down immediately after Tab also reuses scripted candidates. The first Enter must leave the line editable (`-k queued_tab_down`).
 
 別のディレクトリで `cd ~/` を補完すると、bash-completion を読み込んだ Bash と fish はホーム配下のディレクトリを候補にした。Tonari は入力の `~/` を保ち、inputrc で ↓ に既定の履歴検索を明示した場合も、最初の Tab の候補一覧から ↓ で選べる。Enter で入力行に反映し、次の Enter で移動する。
 

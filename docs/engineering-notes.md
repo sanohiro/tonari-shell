@@ -1,4 +1,9 @@
 # Engineering notes / 開発知見
+## 2026-12-14 · Queued Tab and Down / Tab と ↓ の連続入力
+
+On Linux x86-64 under Pengwin WSL2, `target/debug/tonari` at `b6e84e3` (BASH_VERSION `5.2.0(1)-tonari`) reproduced an early submission. With an explicit Down history binding and a completion function returning `far foo` only on its first call, sending `pick f<Tab><Down><Enter>` together executed `pick f`. A pause after Tab left `pick far` ready to edit. Typeahead skipped the preview and Down ran the function again. Retaining generated choices and their insertion metadata lets Down use the original result. Verify both cursor modes, one callback and the final arguments with `python3 tests/shell.py target/debug/tonari -k queued_tab_down`.
+
+Pengwin WSL2 の上記デバッグ版で、↓ に履歴検索を割り当て、初回だけ候補を返す補完関数を登録した。Tab、↓、Enter を続けて送ると、候補の選択で止まるはずが未補完の `pick f` を実行した。先行入力で一覧表示を省いたときに ↓ が関数を再実行していた。生成済みの候補と挿入に必要な情報を保持し、上記テストで両方のカーソルキーモード、呼び出し回数、確定後の引数を検証する。
 
 ## 2026-12-11 · Round 8 review of the Round 7 fixes / 第 7 回修正の第 8 回レビュー対応
 

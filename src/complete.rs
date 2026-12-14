@@ -1061,7 +1061,6 @@ pub fn at(
             command,
             callback_prefix,
             Some(callback),
-            list,
             last_status,
         )
     } else {
