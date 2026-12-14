@@ -1,4 +1,18 @@
 # Startup and execution / 起動と実行性能
+<a id="queued-tab-down"></a>
+
+## 2026-12-14 · Queued Tab and Down / Tab と ↓ の連続入力
+
+Pengwin WSL2 Linux x86-64, CPU 4, `cargo build --release --locked` (local GNU builds, not shipping packages). Two interleaved runs of 31 fresh PTYs per revision after three warmups, alternating order. Median / p95 in ms from writing Tab and ↓ together to reading `> far`. Bash has no equivalent picker.
+
+| Revision | File bytes | Callback calls | Run 1 | Run 2 |
+|---|---:|---:|---:|---:|
+| b6e84e3 | 3,689,600 | 2 | 0.299 / 0.386 | 0.309 / 0.444 |
+| 388b06d | 3,689,504 | 1 | 0.279 / 0.321 | 0.270 / 0.312 |
+
+Use `taskset -c 4 python3 tests/shell.py target/release/tonari -k queued_tab_down` for the stateful regression. For timing use the same PTY helper with INPUTRC=/dev/null, NO_COLOR=1 and bind CSI Down to history-search-forward. Register `choices(){ echo called >>calls; COMPREPLY=(far foo); }` with `complete -F choices pick`. Wait for `pick f` before the timed write, then send Enter twice and check that pick receives only `far`. Keeping the reply removes a second call, reduces latency in both runs and prevents early execution when replies change. The intermediate version 0352131 still replayed functions delegating to default completion.
+
+同じ候補を毎回返す関数で、Tab と ↓ をまとめて送ってから選択が見えるまでを計測した。初回の候補を保持すると両試行で短縮し、関数の実行も1回になった。標準補完に委ねた場合も再実行を防ぎ、候補が変わっても最初の Enter でコマンドを実行しない。
 
 <a id="round7-lang-restore-copy"></a>
 
