@@ -379,8 +379,15 @@ impl Session {
         if name == "monitor" && enabled {
             self.jobs.init(self.interactive);
         }
-        if name == "history" && enabled && !self.interactive && self.history_lines().is_empty() {
-            crate::history::load_script_history(self);
+        if name == "history" && enabled && self.history_lines().is_empty() {
+            if !self.interactive {
+                crate::history::load_script_history(self);
+            } else if self.command_string
+                && self.get("HISTSIZE").is_none()
+                && self.history_capacity.is_none()
+            {
+                self.assign("HISTSIZE", "500");
+            }
         }
         if name == "histexpand" {
             self.command_history_expansion = enabled;
