@@ -11,12 +11,21 @@ pub(super) struct LexWord {
     pub(super) assignment: Option<std::num::NonZeroUsize>,
 }
 
+/// Source span of a here-document body. `missing` names the delimiter when
+/// the body reached end of input, so a definition's text can be completed.
+#[derive(Clone)]
+pub(super) struct HereExtent {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) missing: Option<Box<str>>,
+}
+
 #[derive(Clone)]
 pub(super) enum Token {
     Reserved(&'static str),
     TimeUtility,
     Word(LexWord),
-    HereBody(String, (usize, usize)),
+    HereBody(String, HereExtent),
     ArrayStart,
     LeftParen,
     RightParen,

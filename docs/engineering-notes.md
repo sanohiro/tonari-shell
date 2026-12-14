@@ -1,5 +1,13 @@
 # Engineering notes / 開発知見
 
+## 2026-12-14 · Overnight compat r1235: unterminated here-document in a printed function / 夜間互換性 r1235: 関数表示での未終端ヒアドキュメント
+
+`declare -f` printed `f() { cat <<EOF; echo done; }`, whose body reached end of input, without a closing `EOF`. Reading the output back with `eval "$def"$'\necho after'` swallowed the following line into the body. Bash 5.3.20 adds the delimiter. The lexer now records the missing delimiter with the body's source extent, and the function's rendered text appends it after the body. Covered by `ShellTests.test_printed_function_closes_unterminated_heredoc`.
+
+The other findings of the run were intentional differences or Bash defects: `BASH_LOADABLES_PATH` in `compgen -v` (no `enable -f`), Bash crashing with SIGSEGV on infinite recursion (r1409, r1483), and a Bash-only timeout (r1240).
+
+入力末尾で終わったヒアドキュメント本文を含む関数を `declare -f` が終端語なしで出力し、読み直すと後続行が本文に吸い込まれていた。字句解析で本文範囲と一緒に不足した終端語を記録し、関数の表示テキストで本文の後に補う（Bash 5.3.20 と同じ）。同じ実行の他の差分は意図的な差分か Bash 側の不具合だった。
+
 ## 2026-12-11 · Round 8 review of the Round 7 fixes / 第 7 回修正の第 8 回レビュー対応
 
 The Round 8 review of `35273a7` reported two findings, both fixed in the follow-up commit. The user ended the review cycle here, so this commit has not been reviewed again.

@@ -740,7 +740,7 @@ fn with_source_lines<T>(source: &str, lex: impl FnOnce() -> T) -> T {
 struct Reader {
     original_lex: usize,
     relexed: bool,
-    here_extents: Vec<(usize, usize)>,
+    here_extents: Vec<lexer::HereExtent>,
     invalid_array_end: Option<usize>,
     depth: usize,
     first_line: usize,
@@ -1893,9 +1893,9 @@ impl Reader {
                 expanded.physical_end(self.position() - 1, self)
             });
         let mut rendered = None;
-        for &(start, end) in &self.here_extents[first_here..] {
-            if start >= physical_end
-                && let Some(raw) = self.source.get(start..end)
+        for extent in &self.here_extents[first_here..] {
+            if extent.start >= physical_end
+                && let Some(raw) = self.source.get(extent.start..extent.end)
             {
                 let text = rendered.get_or_insert_with(|| {
                     let mut text = location.text().to_owned();
@@ -1903,6 +1903,15 @@ impl Reader {
                     text
                 });
                 text.push_str(raw);
+                // Like Bash, close a body that reached end of input so the
+                // printed definition can be read back without swallowing input.
+                if let Some(delimiter) = &extent.missing {
+                    if !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    text.push_str(delimiter);
+                    text.push('\n');
+                }
             }
         }
         // Persistent function locations need only their body, even when a

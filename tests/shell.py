@@ -8217,6 +8217,16 @@ B
                 self.assertEqual((result.returncode, result.stdout), (0, b"read\n"), result.stderr)
                 self.assertEqual(result.stderr.count(b"warning:"), expected, result.stderr)
 
+    def test_printed_function_closes_unterminated_heredoc(self):
+        # declare -f は入力末尾で終わった本文に終端語を補い、読み直しで後続行を吸い込まない。
+        for definition, body in (("f() { cat <<EOF; echo done; }", b"done\n"),
+                                 ("f() { cat <<EOF; }\nline", b"line\n"),
+                                 ("f() { cat <<A; cat <<'B C'; }\na\nA\n$b", b"a\n$b\n")):
+            self.compare(f"""eval {shlex.quote(definition)} 2>/dev/null
+def=$(declare -f f)
+eval "$def"$'\\necho after'
+echo call; f""", 0, b"after\ncall\n" + body)
+
     def test_heredoc_closer_prefix_is_body_data(self):
         for delimiter, line in (("<<E", "E) middle"), ("<<'E'", 'E)"'), ("<<-E", "\tE) middle")):
             for quote in ("", '"'):
