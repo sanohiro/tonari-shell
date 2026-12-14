@@ -13725,6 +13725,35 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                 os.waitpid(pid, 0)
             os.close(fd)
 
+    def test_noninteractive_unset_histsize(self):
+        # Non-interactive shells with HISTSIZE unset keep unlimited history
+        # until set -o history initializes HISTSIZE=500 or a numeric limit is set.
+        self.compare(
+            'for ((i=1;i<=600;i++)); do history -s "entry-$i"; done; history | wc -l | tr -d " "',
+            0, b"600\n",
+        )
+        self.compare(
+            'for ((i=1;i<=600;i++)); do history -s entry "$i"; done; '
+            'printf "%s:%s\\n" "$(history | wc -l | tr -d " ")" "$(history 1 | sed -E \'s/^ *[0-9]+ +//\')"',
+            0, b"600:entry 600\n",
+        )
+        (self.cwd / "hist600").write_text("".join(f"line-{i}\n" for i in range(1, 601)))
+        self.compare(
+            'history -r hist600; history | wc -l | tr -d " "',
+            0, b"600\n",
+        )
+        for cmd, expected, minimum in (
+            ('HISTSIZE=abc; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"600\n", (3, 2)),
+            ('HISTSIZE=10; HISTSIZE=abc; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"10\n", (3, 2)),
+            ('HISTSIZE=; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"600\n", (3, 2)),
+            ('HISTSIZE=-1; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"600\n", (4, 3)),
+            ('HISTSIZE=0; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"0\n", (3, 2)),
+            ('HISTSIZE=10 true; for ((i=1;i<=610;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"610\n", (3, 2)),
+            ('set -o history; printf "HS=%s\\n" "${HISTSIZE-unset}"; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"HS=500\n500\n", (3, 2)),
+            ('HISTSIZE=abc; set -o history; printf "HS=%s\\n" "${HISTSIZE-unset}"; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"HS=abc\n600\n", (3, 2)),
+        ):
+            self.compare(cmd, 0, expected, minimum=minimum)
+
     def read_until(self, fd, marker, *, initial=b""):
         deadline = time.monotonic() + 5
         data = initial

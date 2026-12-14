@@ -1,4 +1,19 @@
 # Startup and execution / 起動と実行性能
+<a id="noninteractive-unset-histsize"></a>
+
+## 2026-12-15 · Non-interactive unset `HISTSIZE` and `history -s` allocation / 非対話 `HISTSIZE` 未設定と `history -s` の割り当て削減
+
+Native macOS arm64, `cargo build --release --offline` (`9ee2821` + fix `3,041,552 B` → optimized `3,041,552 B`, `+0 B`), GNU Bash 5.3.20 (`/opt/homebrew/bin/bash`). Nine interleaved samples per workload after one warmup, with a 60-variable environment (`DUMMY_ENV_VAR_0..59`), medians in ms.
+
+| Workload (20,000 entries, `HISTSIZE` unset) | First working (ms) | Optimized (ms) | Delta | Bash 5.3.20 (ms) | Ratio vs Bash |
+|---|---:|---:|---:|---:|---:|
+| `for ((i=1;i<=20000;i++)); do history -s "entry-$i"; done; history \| wc -l` | 18.79 | 18.06 | -3.9% | 68.75 | 0.26x |
+| `for ((i=1;i<=20000;i++)); do history -s entry "$i"; done; history \| wc -l` | 14.54 | 14.35 | -1.4% | 70.87 | 0.20x |
+
+Passing `Cow<'_, str>` through `record_replay` and `push_history_limited` removes the `args.join(" ")` allocation on single-argument `history -s` and moves owned strings into `HistoryData::append_line` without a second clone, while guarding `discard_current` and `state.last_mut().after` skips unnecessary `Rc::make_mut` calls in non-interactive runs. Kept because it improves both workloads with zero binary-size increase and preserves all 12 `HISTSIZE` compatibility checks (`ShellTests.test_noninteractive_unset_histsize`).
+
+`record_replay` と `push_history_limited` に `Cow<'_, str>` を通すことで、1 引数 `history -s` での `args.join(" ")` 確保と `append_line` での二重複製を省き、非対話実行時の不要な `Rc::make_mut` も抑えた。バイナリサイズ増なしで両ワークロードが短縮し、互換性試験もすべて一致したため採用した。
+
 <a id="queued-tab-down"></a>
 
 ## 2026-12-14 · Queued Tab and Down / Tab と ↓ の連続入力
