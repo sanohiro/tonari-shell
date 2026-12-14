@@ -13751,8 +13751,30 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
             ('HISTSIZE=10 true; for ((i=1;i<=610;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"610\n", (3, 2)),
             ('set -o history; printf "HS=%s\\n" "${HISTSIZE-unset}"; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"HS=500\n500\n", (3, 2)),
             ('HISTSIZE=abc; set -o history; printf "HS=%s\\n" "${HISTSIZE-unset}"; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"HS=abc\n600\n", (3, 2)),
+            ('for ((i=0;i<300;i++)); do history -s "a$i"; HISTCONTROL=erasedups history -s "b$i"; done; HISTCONTROL=erasedups history -s "a0"; history | wc -l | tr -d " "', b"600\n", (5, 0)),
         ):
             self.compare(cmd, 0, expected, minimum=minimum)
+        # Startup `-o history` initializes HISTSIZE=500 and caps retention for both `-c` and stdin.
+        for shell in self.shells_for((3, 2)):
+            for args, stdin_bytes, expected in (
+                (
+                    ["--noprofile", "--norc", "-o", "history", "-c",
+                     'printf "HS=%s\\n" "${HISTSIZE-unset}"; for ((i=1;i<=505;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "'],
+                    b"", b"HS=500\n500\n",
+                ),
+                (
+                    ["--noprofile", "--norc", "-o", "history", "-c",
+                     'history -r hist600; history | wc -l | tr -d " "'],
+                    b"", b"500\n",
+                ),
+                (
+                    ["--noprofile", "--norc", "-o", "history"],
+                    b'printf "HS=%s\\n" "${HISTSIZE-unset}"\nhistory -r hist600\nhistory | wc -l | tr -d " "\n',
+                    b"HS=500\n500\n",
+                ),
+            ):
+                r = subprocess.run([shell, *args], cwd=self.cwd, env=self.env, input=stdin_bytes, capture_output=True)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, expected, b""), (shell, args, r))
 
     def read_until(self, fd, marker, *, initial=b""):
         deadline = time.monotonic() + 5

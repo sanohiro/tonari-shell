@@ -844,9 +844,6 @@ impl Session {
             return;
         }
         let h = self.history_mut();
-        if !policy.erase_duplicates {
-            h.erase_counts = None;
-        }
         h.append_line(text.into_owned(), policy.erase_duplicates, true, true);
         h.timestamps
             .push(unsafe { libc::time(std::ptr::null_mut()) });

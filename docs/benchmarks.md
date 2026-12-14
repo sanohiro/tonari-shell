@@ -5,14 +5,17 @@
 
 Native macOS arm64, `cargo build --release --offline` (`9ee2821` + fix `3,041,552 B` → optimized `3,041,552 B`, `+0 B`), GNU Bash 5.3.20 (`/opt/homebrew/bin/bash`). Nine interleaved samples per workload after one warmup, with a 60-variable environment (`DUMMY_ENV_VAR_0..59`), medians in ms.
 
-| Workload (20,000 entries, `HISTSIZE` unset) | First working (ms) | Optimized (ms) | Delta | Bash 5.3.20 (ms) | Ratio vs Bash |
+| Workload (`HISTSIZE` unset) | First working (ms) | Optimized (ms) | Delta | Bash 5.3.20 (ms) | Ratio vs Bash |
 |---|---:|---:|---:|---:|---:|
 | `for ((i=1;i<=20000;i++)); do history -s "entry-$i"; done; history \| wc -l` | 18.79 | 18.06 | -3.9% | 68.75 | 0.26x |
 | `for ((i=1;i<=20000;i++)); do history -s entry "$i"; done; history \| wc -l` | 14.54 | 14.35 | -1.4% | 70.87 | 0.20x |
+| Alternating `history -s a$i; HISTCONTROL=erasedups history -s b$i` (N=1,000, 5 samples) | 27.12 | 8.45 | -68.8% | 30.93 | 0.27x |
+| Alternating `history -s a$i; HISTCONTROL=erasedups history -s b$i` (N=2,000, 5 samples) | 84.48 | 10.02 | -88.1% | 53.39 | 0.19x |
+| Alternating `history -s a$i; HISTCONTROL=erasedups history -s b$i` (N=4,000, 5 samples) | 296.09 | 12.55 | -95.8% | 111.52 | 0.11x |
 
-Passing `Cow<'_, str>` through `record_replay` and `push_history_limited` removes the `args.join(" ")` allocation on single-argument `history -s` and moves owned strings into `HistoryData::append_line` without a second clone, while guarding `discard_current` and `state.last_mut().after` skips unnecessary `Rc::make_mut` calls in non-interactive runs. Kept because it improves both workloads with zero binary-size increase and preserves all 12 `HISTSIZE` compatibility checks (`ShellTests.test_noninteractive_unset_histsize`).
+Passing `Cow<'_, str>` through `record_replay` and `push_history_limited` removes the `args.join(" ")` allocation on single-argument `history -s` and moves owned strings into `HistoryData::append_line` without a second clone, while guarding `discard_current` and `state.last_mut().after` skips unnecessary `Rc::make_mut` calls in non-interactive runs. Retaining `erase_counts` across ordinary insertions lets `append_line` maintain the map incrementally instead of rebuilding it on every `HISTCONTROL=erasedups` call (23.6x faster at N=4,000). Kept because it improves all workloads with zero binary-size increase and preserves all compatibility checks (`ShellTests.test_noninteractive_unset_histsize`).
 
-`record_replay` と `push_history_limited` に `Cow<'_, str>` を通すことで、1 引数 `history -s` での `args.join(" ")` 確保と `append_line` での二重複製を省き、非対話実行時の不要な `Rc::make_mut` も抑えた。バイナリサイズ増なしで両ワークロードが短縮し、互換性試験もすべて一致したため採用した。
+`record_replay` と `push_history_limited` に `Cow<'_, str>` を通すことで、1 引数 `history -s` での `args.join(" ")` 確保と `append_line` での二重複製を省き、非対話実行時の不要な `Rc::make_mut` も抑えた。さらに通常挿入時に `erase_counts` を破棄せず `append_line` で差分維持することで、`HISTCONTROL=erasedups` との交互挿入時の $O(N^2)$ 再構築を解消した（N=4,000 で 23.6 倍高速化）。バイナリサイズ増なしで全ワークロードが短縮し、互換性試験もすべて一致したため採用した。
 
 <a id="queued-tab-down"></a>
 
