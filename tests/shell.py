@@ -13750,6 +13750,89 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                 os.waitpid(pid, 0)
             os.close(fd)
 
+    def test_noninteractive_unset_histsize(self):
+        # Non-interactive shells with HISTSIZE unset keep unlimited history
+        # until set -o history initializes HISTSIZE=500 or a numeric limit is set.
+        self.compare(
+            'for ((i=1;i<=600;i++)); do history -s "entry-$i"; done; history | wc -l | tr -d " "',
+            0, b"600\n",
+        )
+        self.compare(
+            'for ((i=1;i<=600;i++)); do history -s entry "$i"; done; '
+            'printf "%s:%s\\n" "$(history | wc -l | tr -d " ")" "$(history 1 | sed -E \'s/^ *[0-9]+ +//\')"',
+            0, b"600:entry 600\n",
+        )
+        (self.cwd / "hist600").write_text("".join(f"line-{i}\n" for i in range(1, 601)))
+        self.compare(
+            'history -r hist600; history | wc -l | tr -d " "',
+            0, b"600\n",
+        )
+        for cmd, expected, minimum in (
+            ('HISTSIZE=abc; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"600\n", (3, 2)),
+            ('HISTSIZE=10; HISTSIZE=abc; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"10\n", (3, 2)),
+            ('HISTSIZE=; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"600\n", (3, 2)),
+            ('HISTSIZE=-1; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"600\n", (4, 3)),
+            ('HISTSIZE=0; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"0\n", (3, 2)),
+            ('HISTSIZE=10 true; for ((i=1;i<=610;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"610\n", (3, 2)),
+            ('set -o history; printf "HS=%s\\n" "${HISTSIZE-unset}"; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"HS=500\n500\n", (3, 2)),
+            ('HISTSIZE=abc; set -o history; printf "HS=%s\\n" "${HISTSIZE-unset}"; for ((i=1;i<=600;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "', b"HS=abc\n600\n", (3, 2)),
+            ('for ((i=0;i<300;i++)); do history -s "a$i"; HISTCONTROL=erasedups history -s "b$i"; done; HISTCONTROL=erasedups history -s "a0"; history | wc -l | tr -d " "', b"600\n", (5, 0)),
+        ):
+            self.compare(cmd, 0, expected, minimum=minimum)
+        # Startup `-o history` initializes HISTSIZE=500 with the allexport state active at `-o history`,
+        # even if `+o history` or `-i` is also given, and `SHELLOPTS=history` covers `-i -c`.
+        for shell in self.shells_for((3, 2)):
+            for args, stdin_bytes, extra_env, expected in (
+                (
+                    ["--noprofile", "--norc", "-o", "history", "-c",
+                     'printf "HS=%s\\n" "${HISTSIZE-unset}"; for ((i=1;i<=505;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "'],
+                    b"", {}, b"HS=500\n500\n",
+                ),
+                (
+                    ["--noprofile", "--norc", "-o", "history", "-c",
+                     'history -r hist600; history | wc -l | tr -d " "'],
+                    b"", {}, b"500\n",
+                ),
+                (
+                    ["--noprofile", "--norc", "-o", "history"],
+                    b'printf "HS=%s\\n" "${HISTSIZE-unset}"\nhistory -r hist600\nhistory | wc -l | tr -d " "\n',
+                    {}, b"HS=500\n500\n",
+                ),
+                (
+                    ["--noprofile", "--norc", "-o", "history", "+o", "history", "-c",
+                     'printf "HS=%s\\n" "${HISTSIZE-unset}"; for ((i=1;i<=505;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "'],
+                    b"", {}, b"HS=500\n500\n",
+                ),
+                (
+                    ["--noprofile", "--norc", "-o", "history", "+o", "history"],
+                    b'printf "HS=%s\\n" "${HISTSIZE-unset}"\nfor ((i=1;i<=505;i++)); do history -s "e-$i"; done\nhistory | wc -l | tr -d " "\n',
+                    {}, b"HS=500\n500\n",
+                ),
+                (
+                    ["--noprofile", "--norc", "-i", "-o", "history", "-c",
+                     'printf "HS=%s\\n" "${HISTSIZE-unset}"; for ((i=1;i<=505;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "'],
+                    b"", {}, b"HS=500\n500\n",
+                ),
+                (
+                    ["--noprofile", "--norc", "-i", "-c",
+                     'printf "HS=%s\\n" "${HISTSIZE-unset}"; for ((i=1;i<=505;i++)); do history -s "e-$i"; done; history | wc -l | tr -d " "'],
+                    b"", {"SHELLOPTS": "history"}, b"HS=500\n500\n",
+                ),
+                (
+                    ["--noprofile", "--norc", "-o", "history", "-a", "-c",
+                     '/usr/bin/printenv HISTSIZE || echo NOENV'],
+                    b"", {}, b"NOENV\n",
+                ),
+                (
+                    ["--noprofile", "--norc", "-a", "-o", "history", "+a", "-c",
+                     '/usr/bin/printenv HISTSIZE || echo NOENV'],
+                    b"", {}, b"500\n",
+                ),
+            ):
+                env = dict(self.env, **extra_env)
+                r = subprocess.run([shell, *args], cwd=self.cwd, env=env, input=stdin_bytes, capture_output=True)
+                self.assertEqual((r.returncode, r.stdout), (0, expected), (shell, args, extra_env, r))
+
     def read_until(self, fd, marker, *, initial=b""):
         deadline = time.monotonic() + 5
         data = initial

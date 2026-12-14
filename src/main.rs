@@ -329,6 +329,15 @@ fn apply_invocation_options(
     session.interactive_invocation = invocation.interactive;
     session.login = invocation.login;
     session.history_enabled = invocation.options.history.unwrap_or(invocation.interactive);
+    if let Some(export_histsize) = invocation.options.history_init_export
+        && session.get("HISTSIZE").is_none()
+        && session.history_capacity.is_none()
+    {
+        let saved_allexport = session.allexport;
+        session.allexport = export_histsize;
+        session.assign("HISTSIZE", "500");
+        session.allexport = saved_allexport;
+    }
     session.histexpand = invocation.options.histexpand.unwrap_or(session.interactive);
     // The selected keymap is also observable in a forced interactive script.
     // Terminal capabilities are checked separately when opening the editor.

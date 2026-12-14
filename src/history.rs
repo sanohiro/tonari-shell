@@ -786,7 +786,7 @@ impl Session {
         self.history_capacity.unwrap_or_else(|| {
             self.scalar_setting("HISTSIZE")
                 .and_then(|s| history_size(&s))
-                .unwrap_or(DEFAULT_HISTSIZE)
+                .unwrap_or(usize::MAX)
         })
     }
     pub(crate) fn begin_history_line(&mut self, text: &str) -> bool {
@@ -809,11 +809,11 @@ impl Session {
             return false;
         };
         if !text.contains('\n') || self.shopt.cmdhist {
-            self.push_history_limited(text, true, limit, &policy);
+            self.push_history_limited(std::borrow::Cow::Borrowed(text), true, limit, &policy);
         } else {
             let mut count = 0;
             for line in text.split('\n').filter(|s| !s.is_empty()) {
-                self.push_history_limited(line, true, limit, &policy);
+                self.push_history_limited(std::borrow::Cow::Borrowed(line), true, limit, &policy);
                 count += 1;
             }
             self.history_mut().current_lines = count;
@@ -824,7 +824,7 @@ impl Session {
     fn push_history(&mut self, text: &str, current: bool) {
         let limit = self.history_limit();
         self.push_history_limited(
-            text,
+            std::borrow::Cow::Borrowed(text),
             current,
             limit,
             &HistoryInsertion {
@@ -835,7 +835,7 @@ impl Session {
 
     fn push_history_limited(
         &mut self,
-        text: &str,
+        text: std::borrow::Cow<'_, str>,
         current: bool,
         limit: usize,
         policy: &HistoryInsertion,
@@ -844,10 +844,7 @@ impl Session {
             return;
         }
         let h = self.history_mut();
-        if !policy.erase_duplicates {
-            h.erase_counts = None;
-        }
-        h.append_line(text.into(), policy.erase_duplicates, true, true);
+        h.append_line(text.into_owned(), policy.erase_duplicates, true, true);
         h.timestamps
             .push(unsafe { libc::time(std::ptr::null_mut()) });
         h.trim_to(limit);
@@ -899,14 +896,16 @@ impl Session {
         self.history_limit() > 0 && self.history_insertion(source, previous).is_some()
     }
 
-    fn record_replay(&mut self, text: &str) -> bool {
+    fn record_replay(&mut self, text: std::borrow::Cow<'_, str>) -> bool {
         let limit = self.history_limit();
         if limit != 0
-            && let Some(policy) = self.history_insertion(text, self.history_lines().last())
+            && let Some(policy) = self.history_insertion(&text, self.history_lines().last())
         {
             let after = JournalPosition::snapshot(self);
             self.push_history_limited(text, false, limit, &policy);
-            self.history_mut().state.last_mut().unwrap().after = after;
+            if after.is_some() {
+                self.history_mut().state.last_mut().unwrap().after = after;
+            }
             return true;
         }
         false

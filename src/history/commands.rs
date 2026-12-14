@@ -114,11 +114,21 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
     match operation {
         Some('s') => {
             if !args.is_empty() {
-                session.history_mut().discard_current();
-                let text = args.join(" ");
-                if session.record_replay(&text) && session.interactive {
+                if session
+                    .history
+                    .as_deref()
+                    .is_some_and(|h| h.current.is_some())
+                {
+                    session.history_mut().discard_current();
+                }
+                let text = match args {
+                    [single] => std::borrow::Cow::Borrowed(single.as_str()),
+                    _ => std::borrow::Cow::Owned(args.join(" ")),
+                };
+                if session.record_replay(text) && session.interactive {
+                    let line = session.history_lines().last().unwrap().clone();
                     let cwd = session.get("PWD");
-                    History::persist(session, &text, cwd.as_deref(), 0);
+                    History::persist(session, &line, cwd.as_deref(), 0);
                 }
             }
         }
@@ -1170,13 +1180,13 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
     if substitute || session.shopt.cmdhist {
         let entry = source.strip_suffix('\n').unwrap_or(&source);
         if !substitute && !session.shopt.lithist && entry.contains('\n') {
-            replayed += usize::from(session.record_replay(&crate::parser::history_command(entry)));
+            replayed += usize::from(session.record_replay(crate::parser::history_command(entry)));
         } else {
-            replayed += usize::from(session.record_replay(entry));
+            replayed += usize::from(session.record_replay(std::borrow::Cow::Borrowed(entry)));
         }
     } else {
         for line in source.lines() {
-            replayed += usize::from(session.record_replay(line));
+            replayed += usize::from(session.record_replay(std::borrow::Cow::Borrowed(line)));
         }
     }
     if session.interactive && replayed != 0 {

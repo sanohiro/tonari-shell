@@ -42,6 +42,7 @@ pub struct StartupOptions {
     pub nolog: bool,
     pub requests: Vec<OptionRequest>,
     pub entered_posix: bool,
+    pub history_init_export: Option<bool>,
     pub interactive_comments: Option<bool>,
     pub posix: Option<bool>,
 }
@@ -50,7 +51,12 @@ impl StartupOptions {
     fn set(&mut self, name: &str, enabled: bool) -> Result<(), String> {
         match name {
             "privileged" => self.privileged = enabled,
-            "history" => self.history = Some(enabled),
+            "history" => {
+                if enabled && self.history_init_export.is_none() {
+                    self.history_init_export = Some(self.allexport);
+                }
+                self.history = Some(enabled);
+            }
             "vi" => {
                 self.vi = Some(enabled);
                 if enabled {
