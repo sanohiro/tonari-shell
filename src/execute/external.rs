@@ -403,29 +403,60 @@ impl External {
             offset += word.len() + 1;
         }
         argv.push(std::ptr::null());
-        let name = std::ffi::OsStr::from_bytes(program.as_bytes());
         let cached = cmd.cached_path(session, &arguments[0]);
         let mut searching_path = cached.is_none() && !arguments[0].contains('/');
         let search_paths = if let Some(path) = cached {
             Some(vec![CString::new(path.as_os_str().as_bytes())?])
         } else {
-            (!arguments[0].contains('/'))
-                .then(|| {
-                    let path = lookup::path(cmd, session);
-                    if lookup::path_unset(&path, cmd, session) {
-                        // Bash executes the unqualified name directly after unset PATH.
-                        searching_path = false;
-                        return Ok(vec![program.clone()]);
+            searching_path.then(|| {
+                let path = lookup::path(cmd, session);
+                if lookup::path_unset(&path, cmd, session) {
+                    // Bash executes the unqualified name directly after unset PATH.
+                    searching_path = false;
+                    return vec![program.clone()];
+                }
+                if arguments[0].is_empty()
+                    || (cmd.missing_path
+                        && cmd.words.first().map(String::as_str) == Some(arguments[0].as_str()))
+                {
+                    return Vec::new();
+                }
+                let ignored = IgnoredExecutables::new(session);
+                let mut candidate = lookup::Candidate::new();
+                let mut found = Vec::new();
+                for dir in lookup::search_directories(&path) {
+                    let Some(c) = candidate.join(dir, &arguments[0]) else {
+                        continue;
+                    };
+                    let candidate_path =
+                        std::path::Path::new(std::ffi::OsStr::from_bytes(c.to_bytes()));
+                    if ignored.contains(candidate_path) {
+                        continue;
                     }
-                    let ignored = IgnoredExecutables::new(session);
-                    lookup::search_directories(&path)
-                        .map(|dir| dir.join(name))
-                        .filter(|path| !ignored.contains(path))
-                        .map(|path| CString::new(path.into_os_string().into_encoded_bytes()))
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .transpose()?
+                    match lookup::candidate_mode(c) {
+                        Ok(mode) if mode & libc::S_IFMT == libc::S_IFDIR => continue,
+                        Err(e)
+                            if matches!(
+                                e.raw_os_error(),
+                                Some(libc::ENOENT | libc::ENOTDIR)
+                            ) =>
+                        {
+                            continue;
+                        }
+                        Ok(mode)
+                            if mode & libc::S_IFMT == libc::S_IFREG
+                                && lookup::executable_mode(c, mode) =>
+                        {
+                            found.push(c.to_owned());
+                            break;
+                        }
+                        _ => found.push(c.to_owned()),
+                    }
+                }
+                found
+            })
         };
+        let empty_search = search_paths.as_deref() == Some(&[]);
         Ok(Self {
             argument_bytes,
             argv,
@@ -434,7 +465,7 @@ impl External {
             search_paths,
             searching_path,
             environment,
-            env: if environment == ChildEnvironment::Empty {
+            env: if environment == ChildEnvironment::Empty || empty_search {
                 Rc::new(Environment {
                     buffer: String::new(),
                     entries: Vec::new(),
@@ -588,11 +619,16 @@ impl External {
     fn exec_mode(&self, session: &Session, fallback_in_session: bool, forked: bool) -> u8 {
         let program = &self.program;
         if program.as_bytes().is_empty() {
-            write_error(b"", b": command not found");
-            return 127;
+            return report_exec_error(
+                session,
+                std::path::Path::new(""),
+                self.searching_path,
+                libc::ENOENT,
+            );
         }
         let mut error = libc::ENOENT;
         let mut failed_path = program.as_c_str();
+        let mut found_file = false;
         let paths = self
             .search_paths
             .as_deref()
@@ -616,6 +652,7 @@ impl External {
                         if candidate.is_file() {
                             error = failure;
                             failed_path = path;
+                            found_file = true;
                             break;
                         }
                     }
@@ -655,7 +692,7 @@ impl External {
         report_exec_error(
             session,
             path,
-            self.searching_path && error == libc::ENOENT,
+            self.searching_path && !found_file && error == libc::ENOENT,
             error,
         )
     }
@@ -691,6 +728,7 @@ pub(super) fn report_exec_error(
     error: i32,
 ) -> u8 {
     if error == libc::ENOENT
+        && !missing_command
         && let Some(interpreter) = missing_interpreter(path)
     {
         diagnostic!(

@@ -48,6 +48,16 @@ impl<W> ArrayItems<W> {
             .map(|m| std::mem::take(&mut m.pair_sources))
             .unwrap_or_default()
     }
+
+    pub(crate) fn single_plain_word(&self) -> Option<&W> {
+        if self.meta.is_some() {
+            return None;
+        }
+        match &self.words {
+            ArrayWords::One(word) => Some(word),
+            _ => None,
+        }
+    }
 }
 
 type Entry<W> = (Option<Subscript<String>>, W);

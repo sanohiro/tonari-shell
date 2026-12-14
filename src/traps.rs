@@ -589,7 +589,17 @@ fn trap_number(name: &str) -> Option<i32> {
 #[derive(Clone)]
 pub(crate) struct Entry {
     command: std::rc::Rc<str>,
-    original: Option<std::rc::Rc<libc::sigaction>>,
+    original: Option<libc::sigaction>,
+}
+
+fn share_command(command: &str) -> std::rc::Rc<str> {
+    if command.is_empty() {
+        thread_local! {
+            static EMPTY: std::rc::Rc<str> = std::rc::Rc::from("");
+        }
+        return EMPTY.with(std::rc::Rc::clone);
+    }
+    command.into()
 }
 
 // Only installed actions occupy storage. Signals and the three pseudo-traps
@@ -997,7 +1007,7 @@ impl Traps {
             ] {
                 let entry = self.entries.get(sig);
                 let old = match entry {
-                    Some(entry) => **entry.original.as_ref().unwrap(),
+                    Some(entry) => entry.original.unwrap(),
                     None => TerminalSignals::original(sig)?,
                 };
                 if old.sa_sigaction != libc::SIG_DFL {
@@ -1028,11 +1038,7 @@ impl Traps {
         let real = is_os_signal(sig) && sig != libc::SIGSTOP && sig != libc::SIGKILL;
         let mut original;
         if let Some(old) = self.entries.get(sig) {
-            original = old
-                .original
-                .as_deref()
-                .copied()
-                .unwrap_or_else(|| action(libc::SIG_DFL));
+            original = old.original.unwrap_or_else(|| action(libc::SIG_DFL));
         } else if let Some(old) = self.implicit_action(sig) {
             original = *old;
         } else if real {
@@ -1088,8 +1094,8 @@ impl Traps {
             self.entries.insert(
                 sig,
                 Entry {
-                    command: command.into(),
-                    original: real.then(|| std::rc::Rc::new(original)),
+                    command: share_command(command),
+                    original: real.then_some(original),
                 },
             );
         }
@@ -1208,10 +1214,9 @@ impl Traps {
                 if is_os_signal(sig)
                     && child
                         .original
-                        .as_ref()
                         .is_some_and(|a| a.sa_sigaction != libc::SIG_IGN)
                 {
-                    child.original = Some(std::rc::Rc::new(action(libc::SIG_DFL)));
+                    child.original = Some(action(libc::SIG_DFL));
                 }
                 self.entries.insert(sig, child);
             } else if is_os_signal(sig) && !matches!(sig, libc::SIGKILL | libc::SIGSTOP) {

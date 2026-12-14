@@ -133,11 +133,48 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
         && let Some((base, index)) = crate::session::array::subscript(operand)
         && !matches!(index, "@" | "*")
     {
-        let value = value(operand, env)?;
-        if value.is_none() && env.session.nounset && !env.session.initialized_array(base) {
-            return Err(env.missing(operand, "unbound variable"));
+        if env.session.is_associative(base) {
+            let target = env.session.reference_name(base)?;
+            if !env.session.has_assigned_value(&target) {
+                if env.session.nounset && !env.session.initialized_array(&target) {
+                    return Err(env.missing(operand, "unbound variable"));
+                }
+                return Ok(Some("0".to_owned()));
+            }
+            let key = env.expanded_key(index)?;
+            if key.is_empty() {
+                return Err(Error::discard(format!("[{index}]: bad array subscript")));
+            }
+            let value = env.session.assoc_value(base, &key);
+            if value.is_none() && env.session.nounset && !env.session.initialized_array(&target) {
+                return Err(env.missing(operand, "unbound variable"));
+            }
+            let count = value.map_or(0, character_count);
+            return Ok(Some(itoa::Buffer::new().format(count).to_owned()));
         }
-        return Ok(Some(value.map_or(0, |s| character_count(&s)).to_string()));
+        let shadowed = env.shadows(base);
+        let target = if shadowed {
+            std::borrow::Cow::Borrowed(base)
+        } else {
+            env.session.reference_name(base)?
+        };
+        if target.contains('[') {
+            if env.session.nounset {
+                return Err(env.missing(operand, "unbound variable"));
+            }
+            return Ok(Some("0".to_owned()));
+        }
+        if !shadowed && !env.session.has_assigned_value(&target) {
+            if env.session.nounset && !env.session.initialized_array(&target) {
+                return Err(env.missing(operand, "unbound variable"));
+            }
+            return Ok(Some("0".to_owned()));
+        }
+        let i = match crate::Session::plain_decimal(index) {
+            Some(n) => n,
+            None => env.arithmetic(index)?,
+        };
+        return indexed_length(env, operand, index, base, &target, shadowed, i);
     }
     if let Some(text) = env.borrowed_scalar(name) {
         return Ok(Some(text.to_owned()));
@@ -162,14 +199,48 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
         && !env.shadows(reference)
     {
         let target = env.session.reference_name(reference)?;
-        if array_elements_name(&target).is_some() {
+        if let Some((base, expr)) = crate::session::array::subscript(&target)
+            && !matches!(expr, "@" | "*")
+            && crate::Session::plain_decimal(expr).is_none()
+            && !env.shadows(base)
+        {
+            // A stored subscript follows the data-expression rules of "$r".
+            // Shell expansion would let a length query assign or run commands.
+            // As in the direct form, an unassigned array evaluates nothing.
+            if !env.session.has_assigned_value(base) {
+                if env.session.nounset && !env.session.initialized_array(base) {
+                    return Err(env.missing(&target, "unbound variable"));
+                }
+                return Ok(Some("0".to_owned()));
+            }
+            if env.session.is_associative(base) {
+                // An empty key aborts the expansion, as `${#a[$k]}` does.
+                let key = match crate::arithmetic::data_key(expr, env) {
+                    Ok(key) => key,
+                    Err("bad array subscript") => {
+                        return Err(Error::discard(format!("[{expr}]: bad array subscript")));
+                    }
+                    Err(e) => return Err(Error::from(e).in_expression(expr)),
+                };
+                let value = env.session.assoc_value(base, &key);
+                if value.is_none() && env.session.nounset && !env.session.initialized_array(base) {
+                    return Err(env.missing(&target, "unbound variable"));
+                }
+                let count = value.map_or(0, character_count);
+                return Ok(Some(itoa::Buffer::new().format(count).to_owned()));
+            }
+            let n = crate::arithmetic::stored_index(expr, env)
+                .map_err(|e| e.error(expr, env.session, true))?;
+            // The presence check above already covers a plain array.
+            if env.session.is_nameref(base) {
+                return value(&format!("#{base}[{n}]"), env);
+            }
+            return indexed_length(env, &target, expr, base, base, false, n);
+        }
+        if array_elements_name(&target).is_some()
+            || crate::session::array::subscript(&target).is_some()
+        {
             return value(&format!("#{target}"), env);
-        } else if crate::session::array::subscript(&target).is_some() {
-            let initialized = crate::session::array::subscript(&target)
-                .is_some_and(|(base, _)| env.session.initialized_array(base));
-            return Ok(value(reference, env)?
-                .map(|s| character_count(&s).to_string())
-                .or_else(|| initialized.then(|| "0".to_owned())));
         }
     }
     if env.session.is_nameref(name) && !env.shadows(name) {
@@ -206,7 +277,7 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
             }
             let n = crate::arithmetic::stored_index(&expr, env)
                 .map_err(|e| e.error(&expr, env.session, true))?;
-            let Ok(index) = env.session.relative_index(&base, n) else {
+            let Ok(index) = env.session.read_relative_index(&base, n) else {
                 diagnostic!("{base}: bad array subscript");
                 return Ok(None);
             };
@@ -218,21 +289,24 @@ pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String
         if env.shadows(base) && index == "0" {
             return Ok(env.lookup(base));
         }
-        if !matches!(index, "@" | "*") && env.session.is_associative(base.trim_start_matches('#')) {
-            let key = env.key(index)?;
-            let value = env.session.assoc_value(base.trim_start_matches('#'), &key);
-            return Ok(if base.starts_with('#') {
-                Some(value.map_or(0, character_count).to_string())
-            } else {
-                value.map(str::to_owned)
-            });
+        if !matches!(index, "@" | "*") && env.session.is_associative(base) {
+            let key = env.expanded_key(index)?;
+            if key.is_empty() {
+                diagnostic!("{base}: bad array subscript");
+                return Ok(None);
+            }
+            return Ok(env.session.assoc_value(base, &key).map(str::to_owned));
         }
         if !matches!(index, "@" | "*") && crate::Session::plain_decimal(index).is_none() {
             let i = env.arithmetic(index)?;
+            if env.shadows(base) && i < 0 {
+                diagnostic!("{base}: bad array subscript");
+                return Ok(None);
+            }
             if !env.shadows(base)
                 && crate::word::is_identifier(base)
                 && !env.session.is_nameref(base)
-                && let Ok(index) = env.session.relative_index(base, i)
+                && let Ok(index) = env.session.read_relative_index(base, i)
             {
                 return Ok(env.session.element(base, index));
             }
@@ -963,4 +1037,55 @@ mod tests {
             ["p", "issue", "pr"]
         );
     }
+}
+
+// The length of an indexed element whose array was found assigned.
+fn indexed_length(
+    env: &mut Expansion<'_>,
+    operand: &str,
+    index: &str,
+    base: &str,
+    target: &str,
+    shadowed: bool,
+    i: i64,
+) -> Result<Option<String>, Error> {
+    let resolved = if i < 0 {
+        let resolved = if shadowed {
+            Err(crate::session::SUBSCRIPT_RANGE)
+        } else {
+            env.session.read_relative_index(target, i)
+        };
+        let Ok(resolved) = resolved else {
+            if env.session.nounset && !env.session.initialized_array(target) {
+                return Err(env.missing(operand, "unbound variable"));
+            }
+            return Err(Error::discard(format!("[{index}]: bad array subscript")));
+        };
+        resolved
+    } else {
+        i
+    };
+    let count = if shadowed {
+        if resolved == 0 {
+            env.lookup(base).as_deref().map(character_count)
+        } else {
+            None
+        }
+    } else if let Some(elem) = env.session.stored_indexed_element(target, resolved) {
+        elem.map(character_count)
+    } else if resolved == 0
+        && let Some(scalar) = env.session.stored_scalar(target)
+    {
+        Some(character_count(scalar))
+    } else {
+        env.session
+            .element(target, resolved)
+            .as_deref()
+            .map(character_count)
+    };
+    if count.is_none() && env.session.nounset && !env.session.initialized_array(target) {
+        return Err(env.missing(operand, "unbound variable"));
+    }
+    let count = count.unwrap_or(0);
+    Ok(Some(itoa::Buffer::new().format(count).to_owned()))
 }

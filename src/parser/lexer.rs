@@ -1022,7 +1022,7 @@ fn process_start(source: &str) -> bool {
 }
 
 // These bytes never introduce quoting, expansion, assignment or a shell operator.
-pub(super) fn plain_byte(byte: u8) -> bool {
+pub(crate) fn plain_byte(byte: u8) -> bool {
     !byte.is_ascii()
         || byte.is_ascii_alphanumeric()
         || matches!(byte, b'_' | b'-' | b'/' | b'.' | b':')

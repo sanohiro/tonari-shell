@@ -1,5 +1,354 @@
 # Startup and execution / 起動と実行性能
 
+<a id="round7-lang-restore-copy"></a>
+
+## 2026-12-11 · Round 7 fixes: no copy of the restored `LANG` / 第 7 回修正: 復元時の `LANG` 複製の廃止
+
+Native macOS arm64. With `LC_ALL=C` and a 64 KiB `val`, 4,000 × `LANG=$val true` took 74 ms on `5adc487` and 57 ms on the final build. The review measured 54–57 ms on `2c098ed`. The saved value is moved into the copy that the `LANG` hook replaces, so it is no longer cloned.
+
+`LANG` の復元で保存値を複製せず移動するようにし、74 ms → 57 ms に戻した。
+
+<a id="round6-own-hook-read"></a>
+
+## 2026-12-11 · Round 6 fixes: own-variable hook reads / 第 6 回修正: フック自身の変数の読み取り
+
+Native macOS arm64, `cargo build --release`: `2c098ed` `3,025,040 B` → `3,041,552 B` (one 16 KiB `__TEXT` page, the same size as `f1d0711`). 100,000 × `LC_TIME=C true`, five interleaved runs each, medians.
+
+| `LANG` | `f1d0711` (ms) | Final (ms) |
+|---|---:|---:|
+| `ja_JP.UTF-8` | 41 | 42 |
+| `C` | 38 | 40 |
+
+Each hook now reads its own variable first, as GNU's `sv_locale` does. A second `LC_TIME` read happens only for a dynamic or nameref value, because a plain variable returns the same value. Without that shortcut the loop took 44 and 43 ms. 20,000 × `BASH_XTRACEFD=7 true >/dev/null`: 241 ms on both builds.
+
+各フックが GNU と同じく最初に自分の変数を読むようになった。`LC_TIME` の再読み取りは動的変数・名前参照の場合だけに限定し、増加を 1〜2 ms/10 万回に抑えた。
+
+<a id="round5-lazy-locale"></a>
+
+## 2026-12-11 · Round 5 fixes: lazy locale reads / 第 5 回修正: ロケール変数の遅延読み取り
+
+Native macOS arm64, `cargo build --release`: `f1d0711` `3,041,552 B` → `3,025,040 B`, because `__TEXT` dropped back by one 16 KiB page. 100,000 × `LC_TIME=C true`, five interleaved runs each, medians.
+
+| `LANG` | `4dee46d` (ms) | Final (ms) |
+|---|---:|---:|
+| `ja_JP.UTF-8` | 40 | 39 |
+| `C` | 38 | 38 |
+
+The restore shortcut was replaced by a lazy replay that reads each locale variable only as GNU's hooks do. With `declare -n LANG=big` and a 64 KiB `big`, 10,000 × `LC_ALL=C true` took 162 ms on `4dee46d`, 132 ms on the final build and 89 ms in Bash.
+
+復元の近道を廃止し、GNU のフックと同じ範囲だけ変数を読む遅延再現にした。速度は `4dee46d` と同じだった。
+
+<a id="round4-nameref-length"></a>
+
+## 2026-12-11 · Round 4 fixes: nameref element length / 第 4 回修正: 名前参照の要素長
+
+Native macOS arm64, `cargo build --release`, GNU Bash 5.3.20. Each cell is the median of seven interleaved `4dee46d`/final runs and three Bash runs in a running shell. `__text` grew by 2,176 B. The file grew from `3,025,024 B` to `3,041,552 B` because `__TEXT` crossed into one more 16 KiB page.
+
+| Workload | `4dee46d` (ms) | Final (ms) | Bash (ms) |
+|---|---:|---:|---:|
+| 10,000 × `n=${#r}`, inherited 64 KiB `P`, `declare -n r='P[j]'`, `j=1` | 100 | 53 | 17 |
+| 20,000 × `LC_TIME=C true` (`LANG=ja_JP.UTF-8`) | 8 | 8 | 173 |
+| 20,000 × `n=${#s[0]}`, 64 KiB scalar | 22 | 21 | 852 |
+| 20,000 × `n=${#r}`, `r` → `a[i]` | 15 | 13 | 33 |
+| 20,000 × `n=${#BASH_ALIASES[k]}` | 10 | 11 | 35 |
+| 20,000 × `BASH_XTRACEFD=7 true >/dev/null` | 225 | 224 | 1,825 |
+
+The first Round 4 working version replayed the locale hooks whenever a temporary value differed from the earlier selection. With `LANG=ja_JP.UTF-8` it took 41 ms for 100,000 `LC_TIME=C true`, against 39 ms on `4dee46d`. The final version also accepts `C`, `POSIX` and empty values in the shortcut, keeps them without allocation, and reads each locale variable once (39 ms).
+
+`4dee46d` tested the inherited scalar for an assigned value twice: once in the nameref branch, then again in the direct `${#P[1]}` path it re-entered. The nameref branch now calls the shared element-length helper directly. The remaining gap to Bash comes from the direct path, which materializes the inherited scalar.
+
+`4dee46d` は継承スカラーの存在確認を名前参照側と直接経路で 2 回行っていた。要素長の共通処理を直接呼び、100 ms → 53 ms にした。ロケール復元の近道は `C`・`POSIX`・空値も既知として扱い、変数を 1 回ずつ読むことで `4dee46d` と同じ速度を保った。Bash との差は直接経路が継承値を複製するためで、既存の挙動。
+
+<a id="round3-locale-order"></a>
+
+## 2026-12-11 · Round 3 fixes: ordered locale restoration / 第 3 回修正: 順序付きロケール復元
+
+Native macOS arm64, `cargo build --release` (`86c5aab` `3,025,024 B` → `3,025,024 B`, `+0 B`), GNU Bash 5.3.20. Each cell is the median `time` of the loop in a running shell; seven interleaved base/new runs and three Bash runs. The same workloads as [Round 2](#round2-locale-restore).
+
+| Workload (20,000 iterations) | `86c5aab` (ms) | First working (ms) | Final (ms) | Bash (ms) |
+|---|---:|---:|---:|---:|
+| `LC_TIME=C true` | 8 | 9 | 8 | 111 |
+| `n=${#s[0]}`, 64 KiB scalar | 22 | 22 | 22 | 860 |
+| `n=${#r}`, `r` → `a[i]` | 15 | 16 | 15 | 32 |
+| `n=${#BASH_ALIASES[k]}` | 11 | 11 | 11 | 35 |
+| `BASH_XTRACEFD=7 true >/dev/null` | 224 | 225 | 226 | 1,821 |
+
+The first working version copied all three locale variables before and after each restore. The final version copies only the restored variables. They are copied before the scope is restored, while the pre-command shortcut and the hook replay run afterwards (*corrected 2026-12-11 in Round 4*). Behavior is checked by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration`.
+
+最初の版は復元のたびにロケール変数 3 つを複製して 8 ms → 9 ms になった。復元された変数だけを複製して 8 ms に戻した（複製はスコープ復元前、近道の判定は復元後。第 4 回で訂正）。他の計測は誤差の範囲で同じだった。
+
+<a id="round2-locale-restore"></a>
+
+## 2026-12-11 · Round 2 fixes: locale restoration fast path / 第 2 回修正: ロケール復元の近道
+
+Native macOS arm64, `cargo build --release` (baseline `8f63f7c` `3,025,008 B` → optimized `3,025,024 B`, `+16 B`), GNU Bash 5.3.20 (`/opt/homebrew/bin/bash`). Each cell is the median `time` of the loop in a running shell; seven base/new interleaved runs and three Bash runs.
+
+| Workload (20,000 iterations unless noted) | Baseline `8f63f7c` (ms) | First working (ms) | Optimized (ms) | Bash (ms) |
+|---|---:|---:|---:|---:|
+| `LC_TIME=C true` | 8 | 10 | 7 | 109 |
+| `n=${#s[0]}`, 64 KiB scalar | 22 | 22 | 22 | 850 |
+| `n=${#r}`, `r` → `a[i]` | 15 | 15 | 15 | 32 |
+| `n=${#BASH_ALIASES[k]}` | 11 | 11 | 11 | 35 |
+| `BASH_XTRACEFD=7 true >/dev/null` | 222 | 222 | 222 | 1,724 |
+| 700 × `. /dev/null`, fds 16–239 occupied, `ulimit -n 240` | 9 | 9 | 9 | 9 |
+
+The first working version retried every restored locale variable, which validated the restored selection with `newlocale` on each command. The optimized version keeps the pre-command effective locale (an `Rc` clone instead of a new string) and reuses it without validation when the restored selection is the same string. That selection was already in effect, so it cannot warn. Behavior is checked by `ShellTests.test_round2_trace_fd_subscript_coproc_and_locale_restoration` and `ShellTests.test_clock_invalid_locale_retains_last_working_locale`.
+
+最初の版は復元のたびに `newlocale` で選択を検証していた。コマンド前の有効ロケールを `Rc` で保持し、復元後の選択が同じ文字列なら検証を省くことで 10 ms → 7 ms（修正前 8 ms、Bash 109 ms）にした。他の計測は修正前と同じだった。
+
+Reproduction: for each workload `w`, run `tonari --noprofile --norc -c "TIMEFORMAT=%3R; time { for ((i=0;i<20000;i++)); do $w; done; }"` alternately with the baseline and candidate binaries, then once per sample with Bash.
+
+<a id="compat-overnight-findings"></a>
+
+## 2026-12-11 · Single-evaluation zero-copy `${#a[...]}` length lookup / `${#a[...]}` の単一評価・ゼロコピー化
+
+Native macOS arm64, `cargo build --release` (baseline `c4dc7ba` `3,025,008 B` → first working `3,025,008 B` → optimized `3,025,008 B`, `+0 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Running-shell timing via `$EPOCHREALTIME` across 9 rotating 4-way interleaved samples (1 warmup dropped).
+
+| Workload | Baseline (ms) | First working (ms) | Optimized (ms) | Bash (ms) | Opt / Bash | First / Opt |
+|---|---:|---:|---:|---:|---:|---:|
+| `${#a[-1]}` (4 KiB element × 20,000) | 16.321 | 15.084 | 13.072 | 37.814 | 0.35x | 1.15x |
+| `${#a[0]}` (4 KiB element × 20,000) | 14.908 | 15.589 | 12.794 | 37.363 | 0.34x | 1.22x |
+| `${#a[idx]}` (4 KiB element × 20,000) | 15.374 | 16.610 | 13.696 | 40.109 | 0.34x | 1.21x |
+
+Reproduction command (set `BASE`, `FIRST`, `AFTER`, `REF_BASH` to the baseline, first-working, optimized, and reference Bash binaries):
+
+```sh
+python3 - <<'PY'
+import os, statistics, subprocess
+SHELLS = [("base", os.environ["BASE"]), ("first", os.environ["FIRST"]), ("after", os.environ["AFTER"]), ("bash", os.environ["REF_BASH"])]
+ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+def bench(label, expr, rounds=9):
+    script = f's=$(printf "%04096d" 0); a=("$s" "$s"); idx=1; t0=$EPOCHREALTIME; i=0; while (( i < 20000 )); do n={expr}; (( i += 1 )); done; t1=$EPOCHREALTIME; (( n == 4096 )) || exit 9; awk -v a="$t0" -v b="$t1" \'BEGIN{{printf "%.6f\\n", b-a}}\''
+    med = {k: [] for k, _ in SHELLS}
+    for r in range(rounds + 1):
+        for k, exe in SHELLS[r % 4:] + SHELLS[:r % 4]:
+            out = subprocess.check_output([exe, "--noprofile", "--norc", "-c", script], text=True, env=ENV)
+            if r > 0:
+                med[k].append(float(out.strip()) * 1000.0)
+    print(label, {k: round(statistics.median(v), 3) for k, v in med.items()})
+for expr in ('${#a[-1]}', '${#a[0]}', '${#a[idx]}'):
+    bench(expr, expr)
+PY
+```
+
+macOS arm64 実機（4 者交互実行 9 回の中央値、ローカル release 増分 `+0 B`）で、`${#base[index]}` の単一評価化・`stored_indexed_element` による要素クローン削減・`itoa::Buffer` 整形を適用し、初回修正版の `${#a[i++]}` 二重評価バグを解消しつつ 4 KiB 要素 20,000 回の文字数参照を初回修正版比 **1.15〜1.22 倍高速化（Bash 比 0.34〜0.35x）**した。
+
+<a id="missing-command-pipe-stderr"></a>
+
+## 2026-12-10 · Single-scan `PATH` misses on child-fallback paths / 子プロセス経路での未発見コマンド重複 `PATH` 走査の解消
+
+Native macOS arm64, `cargo build --release` (baseline `6e238d8` `3,025,008 B` → revised `3,025,008 B`, `+0 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Running-shell timing via `$EPOCHREALTIME` across 5 rotating 3-way interleaved samples (1 warmup dropped; `stderr` connected to a pipe via `subprocess.run(..., capture_output=True)` and verified to contain every `command not found` line).
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup |
+|---|---:|---:|---:|---:|---:|
+| 1,024 missing cmds × 1,026-entry relative `PATH` (piped `stderr`) | 2,049.4 | 1,084.3 | 1,333.8 | 0.81x | 1.89x |
+| 1,024 missing cmds × 1,026-entry relative `PATH` (`trap ':' USR1` fallback) | 2,053.2 | 1,073.9 | 1,328.1 | 0.81x | 1.91x |
+| 256 missing cmds × 1,026-entry relative `PATH` (pipeline `missing \| :`) | 464.6 | 350.7 | 354.8 | 0.99x | 1.32x |
+
+Reproduction command (set `BASE`, `AFTER`, `REF_BASH` to the baseline, candidate, and reference Bash binaries):
+
+```sh
+python3 - <<'PY'
+import os, statistics, subprocess
+SHELLS = [("base", os.environ["BASE"]), ("after", os.environ["AFTER"]), ("bash", os.environ["REF_BASH"])]
+ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+def run(label, script, expected_errs, rounds=5):
+    med = {k: [] for k, _ in SHELLS}
+    for r in range(rounds + 1):
+        for k, exe in SHELLS[r % 3:] + SHELLS[:r % 3]:
+            p = subprocess.run([exe, "--noprofile", "--norc", "-c", script], capture_output=True, text=True, env=ENV, check=True)
+            assert p.stderr.count("command not found") == expected_errs
+            if r > 0:
+                med[k].append(float(p.stdout.strip()) * 1000.0)
+    print(label, {k: round(statistics.median(v), 1) for k, v in med.items()})
+run("piped stderr", "export PATH=$(printf '%s:' $(seq 1 1024))/usr/bin:/bin; t0=$EPOCHREALTIME; for i in $(seq 1 1024); do restore_bindings; done; t1=$EPOCHREALTIME; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", 1024)
+run("trap USR1", "trap ':' USR1; export PATH=$(printf '%s:' $(seq 1 1024))/usr/bin:/bin; t0=$EPOCHREALTIME; for i in $(seq 1 1024); do restore_bindings; done; t1=$EPOCHREALTIME; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", 1024)
+run("pipeline", "export PATH=$(printf '%s:' $(seq 1 1024))/usr/bin:/bin; t0=$EPOCHREALTIME; for i in $(seq 1 256); do restore_bindings | :; done; t1=$EPOCHREALTIME; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", 256)
+PY
+```
+
+macOS arm64 実機（パイプ `stderr`・3 者交互実行 5 回の中央値、ローカル release 増分 `+0 B`）で、未発見コマンドが子プロセス経路へフォールバックする際の重複 `PATH` 走査（パイプ `stderr`・トラップ監視は 3 回→1 回、パイプラインは 2 回→1 回）を `PreparedCommand::missing_path` で 1 回に削減し、候補ゼロ時の `Environment::prepare` も省略した。1,024 件相対 `PATH` × 1,024 回未発見は **2,049.4 → 1,084.3 ms（1.89 倍高速化、Bash 比 0.81x）**、`trap ':' USR1` フォールバックも **2,053.2 → 1,073.9 ms（1.91 倍、Bash 比 0.81x）**、パイプライン `missing | :` は **464.6 → 350.7 ms（1.32 倍、Bash 比 0.99x）**に改善した（残余時間は同じ 100 万回 `stat` + 子 `fork` の OS コスト律速）。
+
+<a id="source-review-preexisting"></a>
+
+## 2026-12-10 · Pre-existing compatibility fixes and single `Atom::Choice` matching / 既存互換不具合修正と単一 `Atom::Choice` 照合の高速化
+
+Native macOS arm64, `cargo build --release` (baseline `2c78748` `2,991,904 B` → revised `2,991,920 B`, `+16 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Running-shell timing via `$EPOCHREALTIME` across 9 rotating interleaved samples (7 for the 160k scalar-copy loops; 1 warmup dropped).
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | vs Before |
+|---|---:|---:|---:|---:|---:|
+| Choice K=32 `first/last/first` × 2,048 | 5.159 | 3.509 | 27.199 | 0.13x | 1.47x |
+| Choice K=32 `first_only` × 2,048 | 4.959 | 3.555 | 25.816 | 0.14x | 1.39x |
+| Choice K=64 `first/last/first` × 2,048 | 7.523 | 5.129 | 39.966 | 0.13x | 1.47x |
+| Choice K=64 `first_only` × 2,048 | 8.176 | 4.177 | 33.052 | 0.13x | 1.96x |
+| Choice K=128 `first/last/first` × 2,048 | 12.445 | 7.374 | 57.606 | 0.13x | 1.69x |
+| Choice K=128 `first_only` × 2,048 | 12.265 | 5.935 | 50.063 | 0.12x | 2.07x |
+| `*@(*b|)a` shortest prefix N=2,000 | 0.042 | 0.047 | 0.028 | 1.68x | 0.89x |
+| `*@(*b|)a` shortest prefix N=4,000 | 0.046 | 0.052 | 0.036 | 1.44x | 0.88x |
+| `*@(@(*b)|)a` longest prefix N=4,000 | 0.196 | 0.141 | — (stalls >60s) | — | 1.39x |
+| `*@(@(*b)|)a` shortest miss N=4,000 | 0.194 | 0.255 | — (stalls >60s) | — | 0.76x |
+| `+(*b\|a)` longest prefix `a`×4,000 | 75.686 | 0.321 | — | — | 235.78x |
+| `*@(w001*\|…\|w128*)!` longest 16 KiB | 3.194 | 0.389 | 0.366 | 1.06x | 8.21x |
+| `x?(a)^2000` shortest prefix `x`+`a`×4,000 | 102.988 | 0.499 | 0.155 | 3.22x | 206.39x |
+| `Choice128` prefix miss × 10,000 (4,000 `z`) | 24.402 | 23.799 | — | — | 1.03x |
+| `Choice128?x` prefix miss × 10,000 (4,000 `z`) | 25.256 | 25.374 | — | — | 1.00x |
+| `x=$y` × 160,000 (1-byte dst name) | 46.144 | 46.877 | 374.613 | 0.13x | 0.98x |
+| `x=$y` × 160,000 (4,096-byte dst name) | 103.622 | 101.979 | 2,727.756 | 0.04x | 1.02x |
+
+Reproduction command (set `BASE`, `AFTER`, `REF_BASH` to the baseline, candidate, and reference Bash binaries):
+
+```sh
+python3 - <<'PY'
+import os, statistics, subprocess
+SHELLS = [("base", os.environ["BASE"]), ("after", os.environ["AFTER"]), ("bash", os.environ["REF_BASH"])]
+ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+def run(label, script, rounds=9, shells=SHELLS):
+    med = {k: [] for k, _ in shells}
+    for r in range(rounds + 1):
+        for k, exe in shells[r % len(shells):] + shells[:r % len(shells)]:
+            out = subprocess.check_output([exe, "--noprofile", "--norc", "-c", script], text=True, env=ENV)
+            if r > 0:
+                med[k].append(float(out.splitlines()[-1]) * 1000.0)
+    print(label, {k: round(statistics.median(v), 3) for k, v in med.items()})
+for k in (32, 64, 128):
+    pat = "@(" + "|".join(f"w{i:03d}" for i in range(k)) + ")"
+    for mode, seq in [("first/last/first", f"w000 w{k-1:03d} w000"), ("first_only", "w000 w000 w000")]:
+        run(f"Choice K={k} {mode}", f"shopt -s extglob; t0=$EPOCHREALTIME; hits=0; i=0\nwhile (( i < 2048 )); do for w in {seq}; do case $w in {pat}) (( hits += 1 ));; esac; done; (( i += 1 )); done\nt1=$EPOCHREALTIME; (( hits == 6144 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'")
+for n in (2000, 4000):
+    run(f"*@(*b|)a shortest N={n}", f"shopt -s extglob; p='*@(*b|)a'; s=\"a$(printf '%0{n}d' 0)\"; t0=$EPOCHREALTIME; r=${{s#$p}}; t1=$EPOCHREALTIME; (( ${{#r}} == {n} )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'")
+run("*@(@(*b)|)a longest N=4000", "shopt -s extglob; p='*@(@(*b)|)a'; s=\"a$(printf '%04000d' 0)\"; t0=$EPOCHREALTIME; r=${s##$p}; t1=$EPOCHREALTIME; (( ${#r} == 4000 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", shells=SHELLS[:2])
+run("*@(@(*b)|)a shortest miss N=4000", "shopt -s extglob; p='*@(@(*b)|)a'; s=\"$(printf '%04000d' 0)\"; t0=$EPOCHREALTIME; r=${s#$p}; t1=$EPOCHREALTIME; (( ${#r} == 4000 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", shells=SHELLS[:2])
+run("+(*b|a) longest a*4000", "shopt -s extglob; p='+(*b|a)'; s=\"$(printf 'a%.0s' {1..4000})\"; t0=$EPOCHREALTIME; r=${s##$p}; t1=$EPOCHREALTIME; [[ -z $r ]] || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{printf \"%.6f\\n\", b-a}'", rounds=7, shells=SHELLS[:2])
+pat_stars = "*@(" + "|".join(f"w{i:03d}*" for i in range(1, 129)) + ")!"
+words_16k = "".join(f"w{(i % 128) + 1:03d}" for i in range(4000)) + "!"
+run("*@(w001*|..|w128*)! 16k", f"shopt -s extglob; p='{pat_stars}'; s='{words_16k}'; t0=$EPOCHREALTIME; r=${{s##$p}}; t1=$EPOCHREALTIME; [[ -z $r ]] || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'", rounds=7)
+run("x?(a)^2000 # x+a*4000", f"shopt -s extglob; p='x{'?(a)'*2000}'; s=\"x$(printf 'a%.0s' {{1..4000}})\"; t0=$EPOCHREALTIME; r=${{s#$p}}; t1=$EPOCHREALTIME; (( ${{#r}} == 4000 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'", rounds=7)
+pat128 = "@(" + "|".join(f"w{i:03d}" for i in range(128)) + ")"
+for label, pat in [("Choice128 miss 10k", pat128), ("Choice128?x miss 10k", pat128 + "?x")]:
+    run(label, f"shopt -s extglob; p='{pat}'; s=\"$(printf 'z%.0s' {{1..4000}})\"; t0=$EPOCHREALTIME; i=0; while (( i < 10000 )); do r=${{s#$p}}; (( i += 1 )); done; t1=$EPOCHREALTIME; (( ${{#r}} == 4000 )) || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'", rounds=7, shells=SHELLS[:2])
+for dlen in (1, 4096):
+    d = "x" * dlen
+    run(f"x=$y 160k ({dlen}B dst)", f"{d}=old; src=y; t0=$EPOCHREALTIME; i=0; while (( i < 160000 )); do {d}=$src; (( i += 1 )); done; t1=$EPOCHREALTIME; [[ ${d} == y ]] || exit 9; awk -v a=\"$t0\" -v b=\"$t1\" 'BEGIN{{printf \"%.6f\\n\", b-a}}'", rounds=7)
+PY
+```
+
+macOS arm64 実機（実行中シェル計測・中央値、ローカル release 増分 `+16 B`）で、単一 `Atom::Choice` の二重走査を省く直接一致により K=32〜128 の `case` 照合は 1.39〜2.07 倍高速化した（Bash 比 0.12〜0.14x）。`endings_from` / `repeat_ends` の開始位置集合一括伝搬・先頭 `*` 分岐の初回限定評価・末尾 `*` 分岐の既覆範囲スキップ、および `run_prefix` の上限キャップ付き指数探索により、早期一致時は二次時間の走査を避けつつ（残余文字列のコピー自体は長さに比例する）、`*@(w001*|…|w128*)!`（0.389 ms・3.95 MiB RSS、基準版比 8.21x）、`+(*b|a)`（0.321 ms、基準版比 235.78x）、`x?(a)^2000`（0.499 ms、基準版比 206.39x）、`*@(@(*b)|)a` 最長除去（0.141 ms、基準版比 1.39x）、128 択有界ミスマッチ（23.80 ms、基準版比 1.03x）を大幅に改善または維持した。なお `*@(@(*b)|)a` の 4,000 B 最短ミスマッチ（0.255 ms 対 基準版 0.194 ms）は線形時間を保つ一方、指数探索の追加反復分だけ基準版より約 30% 遅い。`copy_existing_scalar` は `reaches_child_with` で二重ハッシュ検索を省き、4,096 B 変数名 16 万回コピーで基準版と同等（101.98 ms 対 103.62 ms、Bash 比 0.04x）を維持した。
+
+<a id="overnight-pack-five"></a>
+
+## 2026-12-10 · `/dev/null` redirect cache, parameter expansion fast paths, `: $((...))`, `arr+=("$x")`, and extended `eval` / `/dev/null` リダイレクトキャッシュ・パラメータ展開・`: $((...))`・配列追記・拡張 `eval` の高速化
+
+Native macOS arm64, `cargo build --release` (baseline `e9c768e` `3,008,448 B` → final post-review `3,025,008 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Each row runs 1 warmup plus 9 rotating 3-way interleaved samples (full `-c` execution, verifying identical stdout and exit status across before, after, and Bash), with total process heap allocations via `tools/ci/count-heap.c`.
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup | Total mallocs (before → after) |
+|---|---:|---:|---:|---:|---:|---:|
+| 5,000 × `printf "%s\n" "$S" >/dev/null` (stateless 2-FD check) | 81.92 | 8.79 | 101.37 | 0.09x | 9.32x | 50,211 → 234 |
+| 5,000 × `echo "$S" >/dev/null` (stateless 2-FD check) | 74.75 | 9.63 | 104.09 | 0.09x | 7.76x | 45,209 → 230 |
+| 5,000 × `unset _no_such_var 2>/dev/null` (`SilenceStderr`) | 74.29 | 12.07 | 98.85 | 0.12x | 6.16x | 5,224 → 5,225 |
+| 2,000 × `kill -0 $$ 2>/dev/null` (`SilenceStderr`) | 35.12 | 8.85 | 41.90 | 0.21x | 3.97x | 24,207 → 24,208 |
+| 5,000 × `: >/dev/null` (stateless 2-FD check) | 61.54 | 9.18 | 86.53 | 0.11x | 6.70x | 218 → 220 |
+| 20,000 × `r="${S:-fallback}"; r="${U:-fallback}"` | 27.04 | 10.52 | 81.10 | 0.13x | 2.57x | 260,222 → 223 |
+| 20,000 × `r="${S:4:10}"` (ASCII prefix slice) | 19.28 | 9.41 | 59.41 | 0.16x | 2.05x | 160,213 → 214 |
+| 2,048 × `${s:0:1}` / `${t:0:1}` on 64 KiB strings | 16.65 | 13.71 | 823.61 | 0.02x | 1.21x | — |
+| 10,000 × `r="${S,,}"` (ASCII case conversion) | 12.69 | 6.92 | 35.29 | 0.20x | 1.83x | 70,214 → 215 |
+| 10,000 × `r="${S//beta/BETA}"` (literal replace) | 15.31 | 7.87 | 44.69 | 0.18x | 1.95x | 120,217 → 218 |
+| 20,000 × `: $((i+=1))` | 16.91 | 10.37 | 73.25 | 0.14x | 1.63x | 120,236 → 236 |
+| 10,000 × `arr+=("$x")` | 9.30 | 7.67 | 40.81 | 0.19x | 1.21x | 30,217 → 10,217 |
+| 2,000 × `eval "nv_$i=hello"` (new scalar) | 8.56 | 7.95 | 18.22 | 0.44x | 1.08x | 32,318 → 20,215 |
+| 2,000 × `eval "va_$k+=x"` (append) | 7.55 | 6.35 | 18.42 | 0.34x | 1.19x | 24,640 → 16,344 |
+| 5,000 × `eval "arr[$i]=x"` (indexed array) | 13.49 | 9.47 | 31.63 | 0.30x | 1.42x | 75,214 → 45,213 |
+| Review scaling fix: 3 × 8,000 literal prefixes on `true` | 82.16 | 13.76 | — | — | 5.97x | — |
+| Review scaling fix: 65,536 private vars + 70 × `X=tmp true; /usr/bin/true` | 244.55 | 174.38 | — | — | 1.40x | — |
+| Discarded trial: 10,000 × `f() { local a=1 b=2; ... }` (`spare_bindings` in `enter_scope`) | 16.74 | 17.00 | 68.66 | 0.25x | 0.98x | 140,222 → 130,223 |
+
+Core `tools/bench.py --case core --runs 7` confirmed `100 builtin redirections` improved to `3.858 ms` vs Bash `6.533 ms` (`0.591x`). Full validation passed `cargo test` (153 + 4), `tests/review_runtime.py` (32), `tests/review_r3_runtime.py` (36), `tests/review_whole_process.py` (21 Tonari checks), `tests/review_language.py`, `tests/review_r3_language.py` (79), `tests/review_r3_state.py` (61), and `tests/shell.py` (795 tests, 7 skipped, including `test_overnight_review_regressions`).
+
+macOS arm64 実機（3 者交互実行の中央値）で、永続 FD を一切残さない 2-FD 予約検査と `SilenceStderr` による `/dev/null` 高速化は `printf`/`echo`/`: >/dev/null` が **6.7〜9.3 倍**、`unset`/`kill 2>/dev/null` が **4.0〜6.2 倍**、`${S:-d}`/`${S:4:10}`/`${S,,}`/`${S//a/b}` は **1.83〜2.57 倍**（反復内確保ゼロ化）、`: $((i+=1))` は **1.63 倍**、`arr+=("$x")` は **1.21 倍**、拡張 `eval` は **1.08〜1.42 倍**高速化した。独立レビューで検出された 8,000 前置代入（5.97 倍改善）・65,536 変数環境キャッシュ（1.40 倍改善）・64 KiB 固定長スライス（Bash 比 0.02x）も解消した。`enter_scope` での `spare_bindings` 再利用は不採用とした。
+
+<a id="overnight-pack-four"></a>
+
+## 2026-12-10 · Associative/indexed reads & writes, in-place array join, plain `eval` assignment, and trim fast paths / 連想・添字配列アクセス、配列結合、単純 `eval` 代入、トリム展開の高速化
+
+Native macOS arm64, `cargo build --release` (baseline `4b4c6fb` `2,991,920 B` → revised `3,008,448 B`, `+16,528 B` = +1 Mach-O page), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Each row runs 1 warmup plus 9 rotating 3-way interleaved samples (full `-c` execution including setup, verifying identical stdout and exit status across before, after, and Bash), with total process heap allocations via `tools/ci/count-heap.c`.
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup | Total mallocs (before → after) |
+|---|---:|---:|---:|---:|---:|---:|
+| 20,000 × `r="${MAP[key$k]}"` (64-entry assoc array) | 19.71 | 11.11 | 75.16 | 0.15x | 1.77x | 140,955 → 956 |
+| 20,000 × `r="${arr[$k]}"` (64-entry indexed array) | 23.64 | 12.02 | 75.13 | 0.16x | 1.97x | 200,625 → 626 |
+| 10,000 × `B["k$k"]="${A[k$k]}"` (assoc copy/overwrite) | 15.87 | 8.74 | 44.43 | 0.20x | 1.82x | 120,970 → 1,098 |
+| 10,000 × `s="${arr[*]}"` (64-entry array, `IFS=:`) | 14.99 | 11.92 | 93.46 | 0.13x | 1.26x | 60,625 → 626 |
+| 10,000 × `s="${arr[@]}"` (64-entry array, `IFS=:`) | 12.46 | 11.92 | 104.26 | 0.11x | 1.05x | 30,625 → 626 |
+| 5,000 × `eval "v_$k=hello_world"` (existing scalar) | 10.06 | 8.92 | 33.64 | 0.27x | 1.13x | 61,368 → 41,368 |
+| 20,000 × `r="${P#*beta_}"` (prefix shortest wildcard trim) | 16.99 | 9.18 | 67.81 | 0.14x | 1.85x | 140,215 → 216 |
+| 20,000 × `r="${P##*beta_}"` (prefix longest wildcard trim) | 17.14 | 8.80 | 69.54 | 0.13x | 1.95x | 140,215 → 216 |
+| 20,000 × `r="${S%.*}"` (suffix shortest wildcard trim) | 17.06 | 8.58 | 60.08 | 0.14x | 1.99x | 140,215 → 216 |
+| 20,000 × `r="${S%%.*}"` (suffix longest wildcard trim) | 16.50 | 8.65 | 66.64 | 0.13x | 1.91x | 140,215 → 216 |
+| 10,000 × `r="$S"; r="${r#*/}"; r="${r%%/*}"` (>128 B self-trim) | 18.60 | 9.18 | 81.92 | 0.11x | 2.03x | 140,247 → 247 |
+| 20,000 × `r="${P#prefix_}"; r="${r%_suffix}"` (literal trims) | 27.98 | 11.23 | 99.51 | 0.11x | 2.49x | 280,223 → 224 |
+
+Full validation passed `cargo test` (153 unit + 4 allocator_fork), `tests/review_language.py`, `tests/review_r3_language.py` (79 checks), `tests/review_r3_state.py` (61 cases), and `tests/shell.py` (790 tests, 7 skipped, including 4 new regression suites).
+
+macOS arm64 実機で 3 者を交互実行し（各 9 回の中央値、ローカル release バイナリ増分 `+16,528 B` = Mach-O 1 ページ）、連想/添字配列の要素参照・連想上書き代入は 1.77〜1.97 倍（反復内確保ゼロ化）、`IFS=:` 下の `s="${arr[*]}"` 配列結合は 1.26 倍（確保 60,625 → 626）、単純 `eval` 代入は 1.13 倍、`#`/`##`/`%`/`%%` のワイルドカード・自己代入・リテラルトリムは 1.85〜2.49 倍（反復内確保ゼロ化、Bash 比 0.11〜0.14x）それぞれ高速化した。
+
+<a id="overnight-pack-three"></a>
+
+## 2026-12-10 · Unquoted scalar reuse, direct extglob groups, `trap` lookup, and indexed array assignment / 引用なし変数・extglob・`trap`・配列代入の高速化
+
+Native macOS arm64, `cargo build --release` (baseline `38e353b` `2,991,904 B` → revised `2,991,920 B`, `+16 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Each row runs 1 warmup plus 11 rotating 3-way interleaved samples (`BODY_SH` only), checking identical stdout and exit status, with net `BODY_SH` allocations via `tools/ci/count-heap.c`.
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup | Net mallocs (before → after) |
+|---|---:|---:|---:|---:|---:|---:|
+| 20,000 × `while [ $i -lt 20000 ]; do s=$((s+i)); i=$((i+1)); done` | 14.16 | 7.68 | 74.13 | 0.10x | 1.84x | 180,043 → 20,057 |
+| 20,000 × `echo $x` (unquoted, redirected once) | 35.87 | 27.06 | 70.00 | 0.39x | 1.33x | 120,025 → 40 |
+| 20,000 × `[[ ab == @(a\|ab\|abc\|a*b) ]]` (literal arm hit) | 14.05 | 8.06 | 48.44 | 0.17x | 1.74x | 180,058 → 58 |
+| 20,000 × `[[ axxxb == @(a\|ab\|abc\|a*b) ]]` (star arm hit) | 14.94 | 8.12 | 49.92 | 0.16x | 1.84x | 160,058 → 58 |
+| 20,000 × `[[ axxxc == @(a\|ab\|abc\|a*b) ]]` (miss) | 12.34 | 5.48 | 36.55 | 0.15x | 2.25x | 160,056 → 56 |
+| 2,000 × `trap "" HUP INT TERM USR1 USR2 ALRM PIPE; trap - ...` | 11.43 | 9.40 | 22.72 | 0.41x | 1.22x | 28,092 → 93 |
+| 20,000 × `a[$i]=$i` | 19.09 | 5.70 | 40.26 | 0.14x | 3.35x | 180,025 → 20,025 |
+| 20,000 × `a[i]=$i` | 14.33 | 6.18 | 39.49 | 0.16x | 2.32x | 100,025 → 20,025 |
+
+Full validation passed `cargo test` (153 unit + 4 allocator_fork), `tests/review_language.py`, `tests/review_r3_language.py` (79 checks), and `tests/shell.py` (786 tests, 7 skipped).
+
+macOS arm64 実機で 3 者を交互実行し（各 11 回の中央値、リリースサイズ増分 `+16 B`）、`a[$i]=$i` は 3.35 倍、`a[i]=$i` は 2.32 倍、extglob 照合は 1.74〜2.25 倍（ヒープ確保ほぼゼロ化）、引用なし `while [ $i -lt 20000 ]` は 1.84 倍、`echo $x` は 1.33 倍（確保ゼロ化）、`trap` 反復設定・解除は 1.22 倍（確保ほぼゼロ化）それぞれ高速化した。
+
+<a id="overnight-literal-builtins"></a>
+
+## 2026-12-10 · Literal fast paths for `IFS= read` and quoted `[` / `test` / `IFS= read` と引用付き `[` / `test` の高速化
+
+Native macOS arm64, `cargo build --release` (both baseline `595c4c4` and revised binary `2,991,904 B`, `+0 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Each row runs 1 warmup plus 11 rotating 3-way interleaved samples (`BODY_SH` only), verifying identical stdout and status, with net `BODY_SH` allocations measured via `tools/ci/count-heap.c`.
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup | Net mallocs (before → after) |
+|---|---:|---:|---:|---:|---:|---:|
+| 5,000 × `while IFS= read -r line; do n=$((n+1)); done` | 12.34 | 10.42 | 26.94 | 0.39x | 1.18x | 60,054 → 25,069 |
+| 5,000 × `while IFS=, read -r a b c; do n=$((n+1)); done` | 13.47 | 11.04 | 31.25 | 0.35x | 1.22x | 80,067 → 30,088 |
+| 20,000 × `while [ "$i" -lt 20000 ]; do s=$((s+i)); i=$((i+1)); done` | 10.78 | 7.40 | 74.30 | 0.10x | 1.46x | 120,040 → 20,051 |
+| 20,000 × `test "$a" = "$b" && n=$((n+1))` | 9.57 | 7.00 | 74.89 | 0.09x | 1.37x | 100,032 → 20,045 |
+| 64 × `f` (256-iter `while [ "$i" -lt 256 ]` inside function) | 8.49 | 6.37 | 61.68 | 0.10x | 1.33x | 99,735 → 18,519 |
+| 50,000 × `X=1 :` (existing `X=0`) | 28.21 | 26.34 | 165.26 | 0.16x | 1.07x | 500,022 → 450,021 |
+
+Full validation passed `cargo test` (153 unit + 4 allocator_fork), `tests/review_r3_state.py` (61 cases), and `tests/shell.py` (782 tests, 7 skipped).
+
+macOS arm64 実機で 3 者を交互実行し（各 11 回の中央値、リリースサイズ差分 `+0 B`）、`while [ "$i" -lt 20000 ]` は 1.46 倍高速化（malloc 約 10 万回削減・Bash 比 `0.10x`）、`test "$a" = "$b"` は 1.37 倍高速化、`IFS= read` / `IFS=, read` は 1.18〜1.22 倍高速化（malloc 3.5〜5 万回削減）、`X=1 :` も 1.07 倍高速化した。
+
+<a id="overnight-path-and-complete"></a>
+
+## 2026-12-10 · Long-PATH misses and repeated `complete` registrations / 長い PATH の未発見探索と `complete` 反復登録
+
+Native macOS arm64, `cargo build --release` (untrained release profile, both baseline `2c78748` and revised binary `2,991,904 B`, `+0 B`), GNU Bash 5.3.20, `LC_ALL=C`, `PATH=/usr/bin:/bin`. Each row runs 1 warmup plus 11 rotating 3-way interleaved samples after `SETUP_SH` completes (`BODY_SH` only), checking identical stdout and exit status across before, after, and Bash. Heap counts measure net `BODY_SH` allocations via `tools/ci/count-heap.c`.
+
+| Workload | Before (ms) | After (ms) | Bash (ms) | After / Bash | Speedup | Net mallocs (before → after) |
+|---|---:|---:|---:|---:|---:|---:|
+| 256-entry `PATH`, 20 × `nonexistent_cmd 2>/dev/null` | 187.58 | 3.77 | 26.44 | 0.14x | 49.7x | 5,366 → 140 |
+| 256-entry `PATH`, 20 × `nonexistent_cmd >/dev/null 2>&1` | 168.55 | 3.69 | 25.51 | 0.14x | 45.7x | 5,387 → 161 |
+| 256-entry `PATH`, 20 × `x=$(nonexistent_cmd 2>/dev/null)` | 185.48 | 22.29 | 44.16 | 0.50x | 8.3x | (child) |
+| 256 × `complete -o filenames -S / -W "a b c" "${cmds[@]}"` (256 cmds) | 8.97 | 6.09 | 26.09 | 0.23x | 1.47x | 201,295 → 69,961 |
+| 256 × `complete $SPEC` (256-word split into command names) | 9.61 | 6.68 | 9.36 | 0.71x | 1.44x | 201,025 → 70,204 |
+| Discarded trial: 256 × `. ./f$i.sh` (`< 512 B` stack read) | 5.36 | 5.34 | 6.32 | 0.85x | 1.00x | 3,863 → 3,607 |
+
+Core `tools/bench.py --case core --runs 7` medians remained within target with no regression (`first prompt` 5.383 vs 5.406 ms, `-c :` 3.156 vs 3.146 ms, `external true` 4.433 vs 5.133 ms, `boolean builtins` 3.107 vs 3.169 ms, `100 builtin redirections` 4.435 vs 4.460 ms). Full validation passed `cargo test` (153 unit + 4 allocator_fork), `tests/shell.py` (780 tests, 7 skipped), `tests/review_runtime.py` (32 witnesses), and `tests/review_r3_runtime.py` (36 tests).
+
+macOS arm64 実機で変更前・変更後・GNU Bash 5.3.20 の 3 者を交互実行し（各 11 回の中央値、出力と終了値の一致を照合、リリースバイナリ増分 `+0 B`）、長い PATH での未発見コマンドは `2>/dev/null` で 49.7 倍、`>/dev/null 2>&1` で 45.7 倍、コマンド置換内でも 8.3 倍高速化した。`complete` の 256 コマンド反復登録も 1.47 倍高速化し、ヒープ確保を約 13.1 万回削減した。小ファイル `. file` のスタック読み込み試作は時間改善がなく不採用とした。
+
 <a id="home-tab-pengwin"></a>
 
 ## 2026-12-08 · Selecting a home directory / ホームのディレクトリを選択する

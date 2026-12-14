@@ -451,6 +451,24 @@ impl Word {
             .flatten()
     }
 
+    pub(crate) fn stored_single_field_parameter<'s>(
+        &self,
+        session: &'s crate::Session,
+    ) -> Option<&'s str> {
+        if self.quoted_parameter() {
+            return self.stored_parameter(session);
+        }
+        if session.ifs().as_ref() != DEFAULT_IFS {
+            return None;
+        }
+        let value = self.stored_parameter(session)?;
+        (!value.is_empty()
+            && value
+                .bytes()
+                .all(|b| b > b' ' && !matches!(b, b'*' | b'?' | b'[' | b'(' | b'\\')))
+        .then_some(value)
+    }
+
     pub(crate) fn quoted_parameter(&self) -> bool {
         matches!(self, Self::Expanded(parts) if matches!(&parts[..],
             [Part::Parameter { quoted: true, .. }]

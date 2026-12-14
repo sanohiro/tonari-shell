@@ -550,6 +550,7 @@ pub(crate) fn plain_assignment(command: &str) -> Option<(&str, &str)> {
 
 // Generated eval assignments often change just the value. Construct the same
 // literal assignment as the full parser. Attributes, traps and status stay live.
+pub(crate) use lexer::plain_byte;
 pub(crate) fn literal_assignment(source: &str, line: usize) -> Option<Statement> {
     let command = source.strip_suffix('\n').unwrap_or(source);
     let (name, raw) = command.split_once('=')?;
@@ -825,6 +826,11 @@ fn duplicate_stdout(line: usize) -> Redirect<Word> {
         target: Target::Duplicate,
         word: Word::Literal("1".into()),
     }
+}
+
+fn is_assignment_word(word: &LexWord) -> bool {
+    word.assignment
+        .is_some_and(|len| word.word.assignment_name(len).is_some_and(|n| !n.starts_with('[')))
 }
 
 fn exact_box<T>(v: Vec<T>) -> Box<[T]> {
@@ -1516,9 +1522,13 @@ impl Reader {
             Some("while" | "until") => self.while_clause(),
             Some("for" | "select") => self.for_clause(),
             Some("function") => self.function(true),
-            _ if matches!(self.peek(), Some(Token::Word(_)))
+            _ if matches!(self.peek(), Some(Token::Word(w)) if !is_assignment_word(w))
                 && matches!(self.tokens.get(1), Some(Token::LeftParen)) =>
             {
+                // Without `function`, the name is in command position.
+                if self.keyword() == Some("]]") {
+                    return Err(Error::Invalid("unexpected reserved word"));
+                }
                 self.function(false)
             }
             _ => return Ok(None),
@@ -1528,7 +1538,7 @@ impl Reader {
 
     fn coproc(&mut self) -> Result<Command, Error> {
         self.tokens.pop_front();
-        let named = match self.tokens.get(1) {
+        let compound_next = match self.tokens.get(1) {
             Some(Token::LeftParen | Token::Arithmetic(_)) => true,
             Some(w) => matches!(
                 w.keyword(),
@@ -1536,15 +1546,41 @@ impl Reader {
             ),
             _ => false,
         };
-        let name = if named && self.keyword().is_some_and(is_identifier) {
-            self.name()?
+        let name = if compound_next {
+            match self.peek() {
+                Some(Token::TimeUtility | Token::Reserved("time")) => {
+                    self.tokens.pop_front();
+                    Some(Word::Literal("time".into()))
+                }
+                Some(Token::Word(w))
+                    if !is_assignment_word(w)
+                        && (w.protected
+                            || !matches!(
+                                w.word.as_literal(),
+                                Some(
+                                    "[[" | "]]" | "{" | "}" | "!" | "if" | "then" | "elif" | "else"
+                                        | "fi" | "case" | "esac" | "for" | "select" | "while"
+                                        | "until" | "do" | "done" | "in" | "function" | "coproc"
+                                )
+                            )) =>
+                {
+                    match self.tokens.pop_front() {
+                        Some(Token::Word(word)) => Some(word.word),
+                        _ => unreachable!(),
+                    }
+                }
+                _ => None,
+            }
         } else {
-            String::from("COPROC")
+            None
         };
         if self.peek().is_none() {
             return Err(Error::incomplete_message("expected a coprocess command"));
         }
         let command = if let Some(compound) = self.nested(Self::compound)? {
+            if matches!(compound, Command::Function(_) | Command::Coprocess(_)) {
+                return Err(Error::Invalid("unexpected reserved word"));
+            }
             if self.has_redirect() {
                 Command::Pipeline(Box::new([self.compound_stage(compound)?]))
             } else {
@@ -1673,18 +1709,6 @@ impl Reader {
             condition: exact_box(condition),
             body: exact_box(body),
         })))
-    }
-
-    fn name(&mut self) -> Result<String, Error> {
-        match self.operand() {
-            Some(Token::Word(LexWord {
-                word: Word::Literal(name),
-                protected: false,
-                ..
-            })) if is_identifier(&name) => Ok(name),
-            None => Err(Error::incomplete_message("expected an identifier")),
-            _ => Err(Error::Invalid("expected an identifier")),
-        }
     }
 
     fn for_clause(&mut self) -> Result<Command, Error> {
@@ -2206,7 +2230,10 @@ impl Reader {
                         if cmd.assignments.is_empty()
                             && cmd.redirects.is_empty()
                             && !protected
-                            && word.as_literal().is_some_and(reserved)
+                            // GNU also reserves `]]` in command position.
+                            && word
+                                .as_literal()
+                                .is_some_and(|w| reserved(w) || w == "]]")
                         {
                             return Err(Error::Invalid("unexpected reserved word"));
                         }

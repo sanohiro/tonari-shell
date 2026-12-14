@@ -480,7 +480,7 @@ pub enum Command {
     Arithmetic(Box<crate::arithmetic::Expression>),
     ForArithmetic(Box<ArithmeticForClause>),
     Subshell(Box<[Statement]>),
-    Coprocess(Box<(String, Command)>),
+    Coprocess(Box<(Option<Word>, Command)>),
     Background(Box<[Statement]>),
     Case(Rc<CaseClause>),
     If(Box<IfClause>),

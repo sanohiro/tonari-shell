@@ -1073,11 +1073,12 @@ f() {
                         self.assertEqual((ref.returncode, ref.stdout, ref.stderr),
                                          (result.returncode, result.stdout, result.stderr))
 
-        for lhs, result in [('a', b'5:4:5'), ('r', b'5:4:5'),
-                            ('a[0]', b'5:4:5'), ('r[-1]', b'5:4:5')]:
+        for lhs, result, bad_sub in [('a', b'5:4:5', False), ('r', b'5:4:5', False),
+                                     ('a[0]', b'5:4:5', False), ('r[-1]', b'1:0:1', True)]:
             source = 'a=2; declare -n r=a; f(){ echo "$a:$v:$w"; }; a=4 v=$(('+lhs+'++)) w=$a f; echo "$a"'
             run = self.command(TONARI, source)
-            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, result + b'\n2\n', b''))
+            self.assertEqual((run.returncode, run.stdout), (0, result + b'\n2\n'))
+            self.assertEqual(bool(run.stderr), bad_sub, run.stderr)
         for target in ('a[2]', 'r[2]'):
             source = """export a=old; declare -n r=a
 trap 'declare -p a; echo "unrelated=$q"' EXIT
@@ -3862,12 +3863,15 @@ LC_TIME=fr_FR.UTF-8 ans=$(printf '%(%B)T' 0) f; printf '%(%B)T' 0""",
                      0, b"janvier\nJanuary", minimum=5)
         self.compare(r"""LC_TIME=fr_FR.UTF-8 ans=$(TZ=UTC0 printf '%(%B)T' 0) env | grep '^ans='""",
                      0, b"ans=January\n", minimum=5)
-        result = self.command(TONARI, r"""unset LC_ALL; export TZ=UTC0 LC_TIME=fr_FR.UTF-8
+        # Restoring the invalid LC_TIME retries it with a warning. As in GNU
+        # Bash 5.3.20, the failure keeps the locale that the command used.
+        for shell in self.shells_for((5, 3)):
+            result = self.command(shell, r"""unset LC_ALL; export TZ=UTC0 LC_TIME=fr_FR.UTF-8
 LC_TIME=unavailable_locale; printf '%(%B)T\n' 0
 LC_TIME=C printf '%(%B)T\n' 0
 printf '%(%B)T\n' 0""")
-        self.assertEqual((result.returncode, result.stdout), (0, b"janvier\nJanuary\njanvier\n"))
-        self.assertIn(b"unavailable_locale", result.stderr)
+            self.assertEqual((result.returncode, result.stdout), (0, b"janvier\nJanuary\nJanuary\n"), shell)
+            self.assertEqual(result.stderr.count(b"unavailable_locale"), 2, (shell, result))
 
     def test_source_captures_top_level_debug_arguments(self):
         for content, args, expected in ((":", "", b"2|end top"), (":", " X Y", b"2|end top"),
@@ -5090,6 +5094,640 @@ chmod -x later; hash -r; { later; echo denied=$?; } 2>err
 [ -e made ] && echo created; rm -f later made""",
                      0, b"missing=127\nfound\ndenied=126\nredirected=127\ncreated\n")
 
+    def test_missing_command_null_redirects_and_path_search_edge_cases(self):
+        self.compare("""mkdir -p d1 d2 d3 d4/asdir
+printf '#!/bin/sh\\necho ok-exec\\n' > d3/cmd_after_nonexec
+chmod +x d3/cmd_after_nonexec
+printf 'not exec\\n' > d1/cmd_after_nonexec
+printf 'only nonexec\\n' > d1/only_nonexec
+printf '#!/nonexistent/interp\\n' > d2/bad_interp
+chmod +x d2/bad_interp
+PATH="$PWD/no1:$PWD/no2:$PWD/d4:$PWD/d1:$PWD/d2:$PWD/d3:/usr/bin:/bin"
+no_such_cmd 2>/dev/null; echo "null2=$?"
+no_such_cmd >/dev/null 2>&1; echo "null12=$?"
+err=$(no_such_cmd >/dev/null 2>&1 >/dev/null; echo $?)
+no_such_cmd >/dev/null 2>errfile; echo "null1=$? haserr=$(test -s errfile && echo yes || echo no)"
+x=$(no_such_cmd 2>/dev/null); echo "sub=$?:$x"
+asdir 2>/dev/null; echo "dir=$?"
+x=$(cmd_after_nonexec); echo "after=$?:$x"
+only_nonexec 2>/dev/null; echo "nonexec=$?"
+x=$(only_nonexec 2>/dev/null); echo "subnonexec=$?"
+trap 'echo err:$?' ERR
+no_such_cmd 2>/dev/null; echo "trapped=$?"
+trap - ERR""",
+                     0,
+                     b"null2=127\nnull12=127\nnull1=127 haserr=yes\nsub=127:\ndir=127\n"
+                     b"after=0:ok-exec\nnonexec=126\nsubnonexec=126\n"
+                     b"err:127\ntrapped=127\n")
+        # Bash 5.3 changed missing-interpreter exit status from 127 to 126.
+        self.compare("""mkdir -p d2
+printf '#!/nonexistent/interp\n' > d2/bad_interp
+chmod +x d2/bad_interp
+PATH="$PWD/d2:/usr/bin:/bin"
+bad_interp 2>/dev/null; echo "interp=$?"
+x=$(bad_interp 2>/dev/null); echo "subinterp=$?" """,
+                     0,
+                     b"interp=126\nsubinterp=126\n",
+                     minimum=(5, 3))
+        self.compare("""command_not_found_handle() { echo "hook:$1"; return 42; }
+no_such_cmd 2>/dev/null; echo "hooked=$?" """,
+                     0,
+                     b"hook:no_such_cmd\nhooked=42\n",
+                     minimum=4)
+
+    def test_missing_command_pipe_stderr_preserves_sigpipe_and_long_diagnostics(self):
+        # Open-pipe stderr and trap fallback both report 127 without consuming unrelated CWD files,
+        # while a real PATH executable with a missing shebang interpreter still reports 126.
+        data = self.cwd / "data.txt"
+        data.write_text("#!/no/such/interp\n" + "x" * 300 + "\nline2\n", encoding="utf-8")
+        (self.cwd / "probe_cmd").symlink_to("/dev/fd/3")
+        bin_dir = self.cwd / "bin"
+        bin_dir.mkdir()
+        bad_script = bin_dir / "bad_shebang"
+        bad_script.write_text("#!/no-such-interpreter-9999\necho never\n", encoding="utf-8")
+        bad_script.chmod(0o755)
+        for shell in self.shells_for(4):
+            proc = self.command(
+                shell,
+                """exec 3<data.txt
+probe_cmd
+rc1=$?
+IFS= read -r first <&3
+trap ':' USR1
+no_such_pipe_cmd
+rc2=$?
+printf '%d:%s:%d\\n' "$rc1" "$first" "$rc2" """,
+            )
+            self.assertEqual(
+                (proc.returncode, proc.stdout),
+                (0, b"127:#!/no/such/interp:127\n"),
+                shell,
+            )
+            self.assertIn(b"probe_cmd: command not found", proc.stderr, shell)
+            self.assertIn(b"no_such_pipe_cmd: command not found", proc.stderr, shell)
+        # Bash 5.3+ exits 126 on a missing shebang interpreter; verify direct PATH execution too.
+        for shell in self.shells_for((5, 3)):
+            proc = subprocess.run(
+                [shell, "--noprofile", "--norc", "-c", "bad_shebang"],
+                cwd=self.cwd,
+                env={**self.env, "PATH": f"{bin_dir}:/usr/bin:/bin"},
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5,
+            )
+            self.assertEqual(proc.returncode, 126, shell)
+            self.assertIn(b"bad interpreter", proc.stderr, shell)
+        # Broken-pipe stderr: default & caught PIPE trap yield 141; ignored PIPE yields 127.
+        for shell in self.shells_for(4):
+            for script, expected in [
+                ('no_such_pipe_cmd; echo "after=$?"', b"after=141\n"),
+                ('trap "echo trapped" PIPE; no_such_pipe_cmd; echo "after=$?"', b"after=141\n"),
+                ('trap "" PIPE; no_such_pipe_cmd; echo "after=$?"', b"after=127\n"),
+            ]:
+                r_fd, w_fd = os.pipe()
+                os.close(r_fd)
+                try:
+                    proc = subprocess.run(
+                        [shell, "--noprofile", "--norc", "-c", script],
+                        cwd=self.cwd,
+                        env=self.env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=w_fd,
+                        timeout=5,
+                    )
+                finally:
+                    os.close(w_fd)
+                self.assertEqual((proc.returncode, proc.stdout), (0, expected), (shell, script))
+
+    def test_complete_overwrite_and_target_order_matches_bash(self):
+        self.compare("""complete -D -W "def1"
+complete -I -W "init1"
+complete -E -W "emp1"
+complete -W "one two" cmd_b cmd_a
+complete -o filenames -S / -W "three" cmd_a cmd_b cmd_c
+complete -W "solo" cmd_solo
+compopt -o nospace cmd_solo
+complete -p | LC_ALL=C sort
+complete -r cmd_b
+complete -p cmd_a cmd_c cmd_solo
+complete -p cmd_b 2>/dev/null; echo "removed=$?"
+complete -r -E
+complete -p -D -I
+complete -p -I""",
+                     0,
+                     b"complete -W 'def1' -D\n"
+                     b"complete -W 'emp1' -E\n"
+                     b"complete -W 'init1' -I\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_a\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_b\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_c\n"
+                     b"complete -o nospace -W 'solo' cmd_solo\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_a\n"
+                     b"complete -o filenames -W 'three' -S '/' cmd_c\n"
+                     b"complete -o nospace -W 'solo' cmd_solo\n"
+                     b"removed=1\n"
+                     b"complete -W 'def1' -D\n"
+                     b"complete -W 'init1' -I\n",
+                     minimum=5)
+
+    def test_literal_prefix_builtin_respects_attributes_and_restores(self):
+        self.compare("""printf '  a b  \\n  c d  \\n' > raw.txt
+printf 'x1,y1\\nx2,y2\\n' > csv.txt
+orig_ifs=$IFS
+out=""
+while IFS= read -r line; do out="${out}[$line]"; done < raw.txt
+[[ $IFS == "$orig_ifs" ]] && echo "ifs-restored:$out"
+out=""
+while IFS=, read -r a b; do out="${out}($a/$b)"; done < csv.txt
+[[ $IFS == "$orig_ifs" ]] && echo "csv-restored:$out"
+for k in 1 2 3 4; do
+  if [ "$k" -eq 4 ]; then
+    read() { printf 'fn:%s\\n' "$IFS"; }
+  fi
+  IFS=: read -r v <<< "p:q"
+done
+echo "after-fn:$v"
+unset -f read
+ro=init
+{
+  for k in 1 2 3 4; do
+    if [ "$k" -eq 4 ]; then readonly ro; fi
+    ro=changed printf 'ro:ok\\n'
+  done
+} 2>ro.err
+echo "after-ro:$ro err=$(test -s ro.err && echo yes || echo no)" """,
+                     0,
+                     b"ifs-restored:[  a b  ][  c d  ]\n"
+                     b"csv-restored:(x1/y1)(x2/y2)\n"
+                     b"fn::\n"
+                     b"after-fn:p:q\n"
+                     b"ro:ok\n"
+                     b"ro:ok\n"
+                     b"ro:ok\n"
+                     b"ro:ok\n"
+                     b"after-ro:init err=yes\n",
+                     minimum=5)
+
+    def test_literal_quoted_bracket_and_test_follow_live_bindings(self):
+        self.compare("""i=0; s=0
+while [ "$i" -lt 4 ]; do s=$((s+i)); i=$((i+1)); done
+echo "sum=$s"
+a=hi; b=hi
+for k in 1 2 3; do
+  if [ "$k" -eq 2 ]; then unset a; fi
+  if [ "$k" -eq 3 ]; then target=hi; declare -n a=target; fi
+  test "$a" = "$b" && echo "eq:$k" || echo "ne:$k"
+done
+unset -n a; a=1
+for k in 1 2; do
+  if [ "$k" -eq 2 ]; then test() { echo "fn-test:$*"; return 0; }; fi
+  test "$a" = 1 && echo "ok:$k"
+done
+unset -f test
+(set -u; a=1; for k in 1 2; do [ "$k" -eq 2 ] && unset a; [ "$a" = 1 ]; done) 2>/dev/null
+echo "nounset=$?" """,
+                     0,
+                     b"sum=6\n"
+                     b"eq:1\n"
+                     b"ne:2\n"
+                     b"eq:3\n"
+                     b"ok:1\n"
+                     b"fn-test:1 = 1\n"
+                     b"ok:2\n"
+                     b"nounset=1\n",
+                     minimum=5)
+
+    def test_unquoted_single_field_fast_path_respects_ifs_glob_and_empty(self):
+        self.compare("""touch f1.txt f2.txt
+x=hello
+for k in 1 2 3 4 5; do
+  case $k in
+    2) x="" ;;
+    3) x="a  b" ;;
+    4) x="f*.txt" ;;
+    5) IFS=:; x="p:q" ;;
+  esac
+  printf '<%s>' $x; echo ""
+done
+IFS=$' \\t\\n'
+i=0
+while [ $i -lt 3 ]; do
+  echo "n=$i"
+  i=$((i+1))
+done""",
+                     0,
+                     b"<hello>\n"
+                     b"<>\n"
+                     b"<a><b>\n"
+                     b"<f1.txt><f2.txt>\n"
+                     b"<p><q>\n"
+                     b"n=0\nn=1\nn=2\n",
+                     minimum=5)
+
+    def test_extglob_direct_group_matches_dotfile_and_nested_alternatives(self):
+        self.compare("""shopt -s extglob
+for s in "" a ab abc axxxb axxxc .a .hidden b cd cxxd; do
+  r1=0; [[ $s == @(a|ab|abc|a*b) ]] && r1=1
+  r2=0; [[ $s == ?(a|@(b|c*d)) ]] && r2=1
+  r3=0; [[ $s == @(|.a) ]] && r3=1
+  echo "$s:$r1:$r2:$r3"
+done
+touch .dot1 file1
+echo glob: @(*|x)""",
+                     0,
+                     b":0:1:1\na:1:1:0\nab:1:0:0\nabc:1:0:0\naxxxb:1:0:0\naxxxc:0:0:0\n"
+                     b".a:0:0:1\n.hidden:0:0:0\nb:0:1:0\ncd:0:1:0\ncxxd:0:1:0\n"
+                     b"glob: file1\n",
+                     minimum=5)
+
+    def test_indexed_array_fast_assign_handles_octal_negative_assoc_and_aliasing(self):
+        self.compare("""a=()
+for ((i=0;i<4;i++)); do a[$i]=v$i; done
+i=010; a[$i]=octal
+i=-1; a[$i]=last
+ref=2; i=ref; a[i]=indirect
+k=1; a[$k]=$a
+echo "a:${a[0]}:${a[1]}:${a[2]}:${a[3]}:${a[8]}"
+declare -A m=()
+for ((i=0;i<3;i++)); do m[$i]=m$i; done
+echo "m:${m[0]}:${m[1]}:${m[2]}"
+a=(one two); readonly a
+(i=0; a[$i]=fail) 2>/dev/null; echo "ro=$? val=${a[0]}" """,
+                     0,
+                     b"a:v0:v0:indirect:v3:last\n"
+                     b"m:m0:m1:m2\n"
+                     b"ro=1 val=one\n",
+                     minimum=5)
+
+    def test_trap_signal_number_lookup_and_ignored_reset(self):
+        self.compare("""trap '' hup sigint 15
+trap -p HUP INT TERM
+trap - HUP SIGINT 15
+trap -p HUP INT TERM
+trap '' SIGEXIT 2>/dev/null; echo "sigexit=$?" """,
+                     0,
+                     b"trap -- '' SIGHUP\n"
+                     b"trap -- '' SIGINT\n"
+                     b"trap -- '' SIGTERM\n"
+                     b"sigexit=1\n",
+                     minimum=5)
+
+    def test_assoc_and_indexed_fast_read_write_edge_cases(self):
+        self.compare("""declare -A A B
+k=7
+A["k$k"]="short"
+A["long"]="x$(printf '0123456789%.0s' {1..15})"
+B["k$k"]="${A[k$k]}"
+B['k$k']="literal_sq"
+B["long"]="${A[long]}"
+r=""
+r="${A[k$k]}"
+r2=""
+r2="${A[missing]}"
+arr=(zero one two)
+i=2
+ri=""
+ri="${arr[$i]}"
+idx=(sub0 sub1)
+A["p$idx"]="arr_sub"
+declare -l lower=""
+lower="${A[k$k]}"
+lower="UPPER"
+A[up]="HELLO"
+lower="${A[up]}"
+echo "b1=${B[k7]} bsq=${B['k$k']} blen=${#B[long]} r=$r r2=<$r2> ri=$ri p=${A[psub0]} low=$lower"
+(set -u; r="${A[missing]}") 2>/dev/null; echo "nounset_assoc=$?"
+(set -u; r="${arr[99]}") 2>/dev/null; echo "nounset_idx=$?"
+readonly A
+(A[k7]=fail) 2>/dev/null; echo "ro=$? keep=${A[k7]}" """,
+                     0,
+                     b"b1=short bsq=literal_sq blen=151 r=short r2=<> ri=two p=arr_sub low=hello\n"
+                     b"nounset_assoc=1\n"
+                     b"nounset_idx=1\n"
+                     b"ro=1 keep=short\n",
+                     minimum=5)
+
+    def test_array_join_fast_assign_respects_ifs_at_star_empty_and_self(self):
+        self.compare("""arr=(one two three)
+s="init"; t="init"
+s="${arr[*]}"; t="${arr[@]}"
+echo "def:s=<$s> t=<$t>"
+IFS=:
+s="${arr[*]}"; t="${arr[@]}"
+u=${arr[*]}; v=${arr[@]}
+echo "colon:s=<$s> t=<$t> u=<$u> v=<$v>"
+IFS=""
+s="${arr[*]}"; t="${arr[@]}"
+echo "emptyifs:s=<$s> t=<$t>"
+IFS=", "
+s="${arr[*]}"
+echo "multi:s=<$s>"
+IFS=:
+empty=()
+s="nonempty"; s="${empty[*]}"
+echo "emptyarr:s=<$s>"
+self=(a b)
+self="${self[*]}"
+echo "self=<${self[0]}:${#self[@]}>"
+nums=(2 3); IFS=+
+declare -i num=0
+num="${nums[*]}"
+echo "int=$num"
+readonly ro=fixed
+(ro="${arr[*]}") 2>/dev/null; echo "ro=$? val=$ro" """,
+                     0,
+                     b"def:s=<one two three> t=<one two three>\n"
+                     b"colon:s=<one:two:three> t=<one two three> u=<one:two:three> v=<one two three>\n"
+                     b"emptyifs:s=<onetwothree> t=<one two three>\n"
+                     b"multi:s=<one,two,three>\n"
+                     b"emptyarr:s=<>\n"
+                     b"self=<a:b:2>\n"
+                     b"int=5\n"
+                     b"ro=1 val=fixed\n",
+                     minimum=5)
+        self.env["LC_ALL"] = "en_US.UTF-8"
+        self.compare('arr=(one two three); IFS="・"; s="x"; s="${arr[*]}"; printf "<%s>\\n" "$s"',
+                     0, "one・two・three\n".replace("one", "<one").replace("\n", ">\n").encode(),
+                     minimum=5)
+
+    def test_eval_plain_assignment_fast_path_respects_guards_and_quotes(self):
+        self.compare("""v_1=init
+eval "v_1=hello_world"
+u="$_"
+eval "v_1='a b'"
+q="$v_1"
+eval "v_1="
+e="$v_1"
+eval "fresh=brand_new"
+eval "v_1=~"
+if [ "$v_1" = ~ ] && [ "$v_1" != "~" ]; then t=expanded; else t="raw:$v_1"; fi
+declare -u upper=init
+eval "upper=abc"
+declare -i num=1
+eval "num=2+3"
+eval "v_1=multi; echo side"
+echo "u=$u q=<$q> e=<$e> fresh=$fresh tilde=$t upper=$upper num=$num v1=$v_1"
+readonly rvar=keep
+(eval "rvar=bad") 2>/dev/null; echo "ro=$? rvar=$rvar"
+traced=$( (set -x; v_1=a; eval "v_1=traced") 2>&1 )
+case "$traced" in *v_1=traced*) echo "xtrace=ok" ;; *) echo "xtrace=miss:$traced" ;; esac
+dbg=0
+trap 'dbg=$((dbg+1))' DEBUG
+eval "v_1=after_dbg"
+trap - DEBUG
+echo "dbg=$((dbg >= 2)) v1=$v_1" """,
+                     0,
+                     b"side\n"
+                     b"u=v_1=hello_world q=<a b> e=<> fresh=brand_new tilde=expanded upper=ABC num=5 v1=multi\n"
+                     b"ro=1 rvar=keep\n"
+                     b"xtrace=ok\n"
+                     b"dbg=1 v1=after_dbg\n",
+                     minimum=5)
+
+    def test_trim_fast_assign_handles_wildcard_literal_quoted_self_and_fallback(self):
+        self.compare("""P="alpha_beta_gamma_beta_delta"
+S="dir/sub/dir/file.tar.gz"
+r=""
+r="${P#*beta_}"; a="$r"
+r="${P##*beta_}"; b="$r"
+r="${S%.*}"; c="$r"
+r="${S%%.*}"; d="$r"
+r="${P#alpha_}"; e="$r"
+r="${P%_delta}"; f="$r"
+Q="*foo_bar*"
+r="${Q#"*foo"}"; g="$r"
+r="${Q%"bar*"}"; h="$r"
+r="${P#*}"; i="$r"
+r="${P##*}"; j="$r"
+r="${P%*}"; k="$r"
+r="${P%%*}"; l="$r"
+M="xxa?byy"
+r="${M#*"a?b"}"; m="$r"
+r="${P#a*gamma_}"; n="$r"
+r="${P#?lpha_}"; o="$r"
+long="$(printf 'a/%.0s' {1..70})end"
+r="$long"; r="${r#*/}"; r="${r%%/*}"; p="$r"
+echo "a=$a|b=$b|c=$c|d=$d|e=$e|f=$f|g=$g|h=$h|i=$i|j=$j|k=$k|l=$l|m=$m|n=$n|o=$o|p=$p"
+unset U
+r="old"; r="${U#*x}"; echo "unset=<$r>"
+(set -u; r="${U#*x}") 2>/dev/null; echo "nounset=$?" """,
+                     0,
+                     b"a=gamma_beta_delta|b=delta|c=dir/sub/dir/file.tar|d=dir/sub/dir/file|"
+                     b"e=beta_gamma_beta_delta|f=alpha_beta_gamma_beta|g=_bar*|h=*foo_|"
+                     b"i=alpha_beta_gamma_beta_delta|j=|k=alpha_beta_gamma_beta_delta|l=|"
+                     b"m=yy|n=beta_delta|o=beta_gamma_beta_delta|p=a\n"
+                     b"unset=<>\n"
+                     b"nounset=1\n",
+                     minimum=5)
+
+    def test_devnull_redirect_cache_respects_ulimit_fd_protection_and_errors(self):
+        self.compare("""S="hello world"
+for ((i=0;i<5;i++)); do
+  printf '%s\\n' "$S" >/dev/null
+  echo "$S" >/dev/null
+  echo "$S" >>/dev/null
+  : >/dev/null
+  unset _never_set 2>/dev/null
+  kill -0 $$ 2>/dev/null
+done
+set -C
+echo noclobber >/dev/null
+echo "nc=$?"
+set +C
+printf '%d\\n' notnum >/dev/null 2>p5_err
+rc=$?
+[ -s p5_err ] && echo "p_err=yes:$rc" || echo "p_err=no:$rc"
+rm -f p5_err
+readonly ro_u=1
+unset ro_u 2>/dev/null; echo "ro_unset=$?"
+(ulimit -n 16; for fd in {3..15}; do eval "exec $fd>/dev/null" || exit 9; done; echo "ulimit_ok")
+""",
+                     0,
+                     b"nc=0\n"
+                     b"p_err=yes:1\n"
+                     b"ro_unset=1\n"
+                     b"ulimit_ok\n",
+                     minimum=5)
+
+    def test_parameter_alternative_slice_case_and_replace_fast_paths(self):
+        self.compare("""S="present"; U=""; unset low_unset
+r=""
+r="${S:-$(echo BOOM)}"; a="$r"
+r="${U:-fallback}"; b="$r"
+r="${U-fallback}"; c="$r"
+r="${low_unset:-from_unset}"; d="$r"
+r="${S:+alt}"; e="$r"
+r="${U:+$(echo BOOM)}"; f="$r"
+r="${U+empty_present}"; g="$r"
+echo "alt:$a|$b|<$c>|$d|$e|<$f>|$g"
+T="abcdefghijklmnopqrstuvwxyz"
+off=4; len=10
+r="${T:4:10}"; s1="$r"
+r="${T:20}"; s2="$r"
+r="${T:$off:$len}"; s3="$r"
+r="${T: -3}"; s4="$r"
+r="${T:99:5}"; s5="$r"
+echo "slice:$s1|$s2|$s3|$s4|<$s5>"
+C="Hello_World"
+r="${C,,}"; c1="$r"
+r="${C^^}"; c2="$r"
+r="${C,}"; c3="$r"
+r="${C^}"; c4="$r"
+r="${C~~}"; c5="$r"
+r="${C~}"; c6="$r"
+C2="MiXeD"; C2="${C2,,}"; c7="$C2"
+r="${C,,[HW]}"; c8="$r"
+echo "case:$c1|$c2|$c3|$c4|$c5|$c6|$c7|$c8"
+P="alpha_beta_gamma_beta_delta"
+r="${P//beta/BETA}"; p1="$r"
+r="${P/beta/BETA}"; p2="$r"
+r="${P/#alpha/ALPHA}"; p3="$r"
+r="${P/%delta/DELTA}"; p4="$r"
+r="${P/beta/[&]}"; p5="$r"
+r="pre:"; r+="${P/beta/B}"; p6="$r"
+P2="$P"; P2="${P2//beta/X}"; p7="$P2"
+echo "rep:$p1|$p2|$p3|$p4|$p5|$p6|$p7"
+""",
+                     0,
+                     b"alt:present|fallback|<>|from_unset|alt|<>|empty_present\n"
+                     b"slice:efghijklmn|uvwxyz|efghijklmn|xyz|<>\n"
+                     b"case:hello_world|HELLO_WORLD|hello_World|Hello_World|hELLO_wORLD|hello_World|mixed|hello_world\n"
+                     b"rep:alpha_BETA_gamma_BETA_delta|alpha_BETA_gamma_beta_delta|"
+                     b"ALPHA_beta_gamma_beta_delta|alpha_beta_gamma_beta_DELTA|"
+                     b"alpha_[beta]_gamma_beta_delta|pre:alpha_B_gamma_beta_delta|"
+                     b"alpha_X_gamma_X_delta\n",
+                     minimum=5)
+
+    def test_colon_arithmetic_and_single_array_append_fast_paths(self):
+        self.compare("""i=0
+: $((i+=1))
+u="$_"
+: $((i+=4))
+echo "i=$i u=$u"
+(: $((1/0))) 2>/dev/null; echo "div0=$?"
+arr=()
+x="hello world"
+long="$(printf '0123456789%.0s' {1..15})"
+arr+=("$x")
+arr+=("lit")
+arr+=("$long")
+sp="a b"
+arr+=($sp)
+touch g1.m g2.m
+arr+=(*.m)
+declare -l low=(); low+=("ABC")
+declare -i ints=(); ints+=("2+3")
+echo "n=${#arr[@]} a0=<${arr[0]}> a1=<${arr[1]}> a2len=${#arr[2]} a3=<${arr[3]}> a4=<${arr[4]}> a5=<${arr[5]}> a6=<${arr[6]}> low=${low[0]} int=${ints[0]}"
+readonly roa=(keep)
+(roa+=("bad")) 2>/dev/null; echo "ro=$? len=${#roa[@]}"
+""",
+                     0,
+                     b"i=5 u=1\n"
+                     b"div0=1\n"
+                     b"n=7 a0=<hello world> a1=<lit> a2len=150 a3=<a> a4=<b> a5=<g1.m> a6=<g2.m> low=abc int=5\n"
+                     b"ro=1 len=1\n",
+                     minimum=5)
+
+    def test_eval_new_append_and_indexed_fast_paths(self):
+        self.compare("""eval "nv_1=hello"
+eval "va_1+=abc"
+eval "va_1+=def"
+arr=(a b c)
+eval "arr[1]=B"
+eval "arr[4]=E"
+eval "arr[-1]=LAST"
+declare -i num=2
+eval "num+=3"
+set -a
+eval "exported_new=yes"
+set +a
+exp=$(sh -c 'printf "%s" "$exported_new"')
+echo "nv=$nv_1 va=$va_1 arr=${arr[0]}:${arr[1]}:${arr[4]} num=$num exp=$exp"
+readonly ro=keep
+(eval "ro+=x") 2>/dev/null; echo "ro=$? val=$ro"
+""",
+                     0,
+                     b"nv=hello va=abcdef arr=a:B:LAST num=5 exp=yes\n"
+                     b"ro=1 val=keep\n",
+                     minimum=5)
+
+    def test_overnight_review_regressions(self):
+        # D1: char_count invalidation after array join
+        # D2/D11: eval special setters (RANDOM, GROUPS) & synthesized append (PS4+=, OPTERR+=)
+        # D3/D5/D6/D7: /dev/null redirect descriptor visibility, read-only stdout, EMFILE at 64, pending dup
+        # D4: nocasematch on literal replace
+        # D8: GLOBIGNORE refresh on assoc element update
+        # D9: field splitting for unquoted : $((...))
+        # D10: PIPESTATUS live lookup in :- / :+
+        # D16: non-ASCII whitespace rejected in fast slice bounds
+        # D17: leading LF/VT accepted in trap numeric signal
+        self.compare("""s=long; n=${#s}; a=(x y); s="${a[*]}"; echo "join_len=${#s}"
+eval 'RANDOM=7'; r1=$RANDOM; r2=$RANDOM; echo "rand_diff=$((r1 != r2))"
+g=$GROUPS; eval 'GROUPS=99'; [[ $GROUPS == "$g" ]]; echo "groups_kept=$?"
+eval 'PS4+=foo'; echo "ps4=<$PS4>"
+eval 'OPTERR+=2'; echo "opterr=<$OPTERR>"
+(: >/dev/null 2>&12) 2>/dev/null; echo "baddup=$?"
+(echo hello 1</dev/null) 2>/dev/null; echo "ro_stdout=$?"
+echo ok >/dev/null; [[ -c /dev/fd/10 ]]; echo "fd10_exposed=$?"
+(ulimit -Sn 64; for fd in {3..62}; do eval "exec $fd>/dev/null" || exit 9; done; : >/dev/null; e1=$?; echo hi >/dev/null; e2=$?; unset _no_such 2>/dev/null; e3=$?; echo "emfile=$e1:$e2:$e3") 2>/dev/null
+shopt -s nocasematch; s=ABC; r=x; r=${s/b/x}; echo "ncm=$r"; shopt -u nocasematch
+mkdir -p gi_dir && (cd gi_dir && touch one two && declare -A GLOBIGNORE && word=one && GLOBIGNORE[0]=$word && echo gi *)
+f(){ IFS=2; : $((123)); echo "colon_u=$_"; : "$((123))"; echo "colon_q=$_"; }; f
+r=x; PIPESTATUS=xyz; false; r=${PIPESTATUS:-fallback}; echo "ps=$r"
+(x=abcdef; n=$'\\u00a02'; r=old; r=${x:$n:1}) 2>/dev/null; echo "nbsp_slice=$?"
+trap : $'\\n15'; echo "lf_trap=$?"
+trap - 15
+""",
+                     0,
+                     b"join_len=3\n"
+                     b"rand_diff=1\n"
+                     b"groups_kept=0\n"
+                     b"ps4=<+ foo>\n"
+                     b"opterr=<12>\n"
+                     b"baddup=1\n"
+                     b"ro_stdout=1\n"
+                     b"fd10_exposed=1\n"
+                     b"emfile=1:1:1\n"
+                     b"ncm=AxC\n"
+                     b"gi two\n"
+                     b"colon_u=3\n"
+                     b"colon_q=123\n"
+                     b"ps=1\n"
+                     b"nbsp_slice=1\n"
+                     b"lf_trap=0\n",
+                     minimum=5)
+        # R2-1..R2-5: UTF-8 slice safety, unset BASH_XTRACEFD 2>/dev/null, kill EXIT trap 2>/dev/null, missing-cmd EMFILE
+        self.compare("""(BASH_XTRACEFD=2; unset BASH_XTRACEFD 2>/dev/null; echo after >&2; echo "xtrace_rc=$?") 2>&1
+(: >/dev/null; ulimit -Sn 3; round2_absent_cmd 2>/dev/null; echo "absent_emfile=$?") 2>/dev/null
+""",
+                     0,
+                     b"after\nxtrace_rc=0\nabsent_emfile=1\n",
+                     minimum=5)
+        self.env["LC_ALL"] = "en_US.UTF-8"
+        self.compare("""s='é'; r=old; r=${s:0:1}; echo "utf8_slice=$r" """,
+                     0,
+                     "utf8_slice=é\n".encode(),
+                     minimum=5)
+        for shell in self.shells_for(minimum=5):
+            p = self.command(shell, """trap 'kill -l bad 2>&1' EXIT; f(){ kill -TERM "$$" 2>/dev/null; }; f""")
+            self.assertEqual(p.returncode, -signal.SIGTERM)
+            self.assertIn(b"invalid signal specification", p.stdout)
+        # D12: collation invalidation after case conversion and replace into LC_COLLATE (Darwin locale collation; musl strcoll_l is ASCII)
+        if sys.platform == "darwin":
+            self.compare("""unset LC_ALL
+shopt -u globasciiranges
+LC_COLLATE=C
+[[ B == [a-z] ]]; a=$?
+c=En_US.UTF-8; LC_COLLATE=${c,}
+[[ B == [a-z] ]]; b=$?
+s=en_US.UTF-8; LC_COLLATE=${s//en_US.UTF-8/C}
+[[ B == [a-z] ]]; d=$?
+echo "collate=$a:$b:$d" """,
+                         0,
+                         b"collate=1:0:1\n",
+                         minimum=5)
+
     def test_indexed_assignment_uses_the_live_subscript_once(self):
         self.compare("""x=1; y=2; a=(one two)
 a[$x$y]=twelve
@@ -5105,6 +5743,124 @@ printf '%s ' "$i" "${a[@]}"; printf '%s' "${a[12]}"
                      'return 0 2>/dev/null; echo "return=$?"',
                      0, b"list=0\nrepeat=1\nreturn=2\n", minimum=5)
         self.compare('return 1 2 2>/dev/null', 1, minimum=5)
+
+    def test_scalar_copy_refreshes_child_env_and_collation(self):
+        self.compare("""export x=old; y=new
+/usr/bin/printenv x
+x=$y
+/usr/bin/printenv x
+echo "$x"
+unset x
+x=init
+set -a
+x=$y
+/usr/bin/printenv x
+set +a""",
+                     0,
+                     b"old\nnew\nnew\nnew\n",
+                     minimum=4)
+        if sys.platform == "darwin":
+            self.compare("""unset LC_ALL
+shopt -u globasciiranges
+LC_COLLATE=C
+v=en_US.UTF-8
+[[ B == [a-z] ]]; a=$?
+LC_COLLATE=$v
+[[ B == [a-z] ]]; b=$?
+echo "$a:$b" """,
+                         0,
+                         b"1:0\n",
+                         minimum=(4, 3))
+
+    def test_complete_pr_lookup_nonregular_empty_command_and_histcmd_attr(self):
+        self.compare("""complete -a one
+complete -pr
+echo "rc1=$?"
+complete -p one
+complete -rp one
+echo "rc2=$?"
+complete -p one""",
+                     0,
+                     b"complete -a one\n"
+                     b"rc1=0\n"
+                     b"complete -a one\n"
+                     b"complete -a one\n"
+                     b"rc2=0\n"
+                     b"complete -a one\n",
+                     minimum=4)
+        self.compare("""PATH=/dev command -v null; echo "cv=$?"
+PATH=/dev type -P null; echo "tp=$?"
+PATH=/dev type -a null 2>/dev/null; echo "ta=$?"
+mkdir -p sub_dir
+PATH="$PWD" command -v sub_dir; echo "dir=$?"
+(set -o posix; PATH=/dev command -v null; echo "px=$?")
+rm -rf first second
+mkdir -p first second
+mkfifo -m 0600 first/tool
+mkfifo -m 0700 second/tool
+PATH="first:second" type -P tool; echo "fP=$?"
+PATH="first:second" command -v tool; echo "fv=$?"
+(set -o posix; out=$(PATH="first:second" command -v tool); rc=$?; echo "${out#"$PWD/"}"; echo "fp=$rc")
+PATH="first:second" type -a tool | wc -l | tr -d ' '
+rm -f first/tool second/tool
+mkfifo -m 0700 first/tool
+printf '#!/bin/sh\\n' >second/tool && chmod 0700 second/tool
+PATH="first:second" type -P tool; echo "rP=$?"
+PATH="first:second" type -a tool | wc -l | tr -d ' '""",
+                     0,
+                     b"/dev/null\ncv=0\n/dev/null\ntp=0\nta=1\ndir=1\npx=1\n"
+                     b"second/tool\nfP=0\nsecond/tool\nfv=0\nsecond/tool\nfp=0\n1\n"
+                     b"first/tool\nrP=0\n2\n",
+                     minimum=4)
+        self.compare("""(unset PATH; "") 2>&1 | grep -o "No such file or directory"
+(PATH=/usr/bin; "") 2>&1 | grep -o "command not found"
+HISTCMD=99
+printf '<%s:%s>\\n' "$HISTCMD" "${HISTCMD@a}" """,
+                     0,
+                     b"No such file or directory\ncommand not found\n<0:i>\n",
+                     minimum=5)
+
+    def test_extglob_star_followed_by_nullable_choice_or_plus_matches_empty_suffix(self):
+        # Intentional improvement over GNU Bash 5.3.20, which fails on *@(a|) and *+(a|) matching "b".
+        p = self.command(TONARI, """shopt -s extglob
+p='*@(a|)'; [[ b == $p ]]; a=$?
+q='*+(a|)'; [[ b == $q ]]; b=$?
+r='*@(a|c)'; [[ b == $r ]]; c=$?
+s='*+(a|c)'; [[ b == $s ]]; d=$?
+t='@(a|ab|abc)'; [[ ab == $t ]]; e=$?
+u='@(w000|w001|w002)'; case w002 in $u) f=0;; *) f=1;; esac
+echo "$a:$b:$c:$d:$e:$f" """)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"0:0:1:1:0:0\n", b""))
+        self.compare("""shopt -s extglob
+p='*@(*b|)a'
+s="a$(printf '%04000d' 0)"
+r=${s#$p}
+tail="$(printf 'é%.0s' {1..40})"
+u="x${tail}a${tail}"
+ru=${u#$p}
+lu=${u##$p}
+[[ $ru == "$tail" && $lu == "$tail" ]] && utf8=ok || utf8=bad
+echo "${#r}:${r:0:4}:${utf8}" """,
+                     0,
+                     b"4000:0000:ok\n",
+                     minimum=4)
+        # Longest-prefix and nested transparent groups on 4,000 bytes stall in Bash 5.3; verify Tonari directly.
+        p = self.command(TONARI, """shopt -s extglob
+p='*@(*b|)a'
+q='*@(@(*b)|)a'
+r='*+(@(*b)|)a'
+s="a$(printf '%04000d' 0)"
+miss="$(printf '%04000d' 0)"
+l1=${s##$p}; l2=${s##$q}; l3=${s##$r}
+m1=${miss#$q}; m2=${miss##$q}
+aa="$(printf 'a%.0s' {1..2000})"
+rep='+(*b|a)'; a1=${aa##$rep}
+opt="x$(printf '?(a)%.0s' {1..500})"; xa="x${aa}"; x1=${xa#$opt}
+optb="x$(printf '?(a)%.0s' {1..200})bc"
+s_hit="x$(printf 'a%.0s' {1..64})bcZ"; s_miss="x$(printf 'a%.0s' {1..64})bZ"
+h1=${s_hit#$optb}; m3=${s_miss#$optb}
+echo "${#l1}:${#l2}:${#l3}:${#m1}:${#m2}:${#a1}:${#x1}:${h1}:${#m3}" """)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"4000:4000:4000:4000:4000:0:2000:Z:67\n", b""))
 
     def test_arithmetic_error_discards_current_input_but_nounset_exits(self):
         for shell in self.shells_for(5):
@@ -8208,11 +8964,16 @@ case '*(a|b[)' in *(a|b[)) echo literal;; esac""", 0,
         script = r"""for p in '*!(a)' '*!(*)b' '*@(a|)' '?*@([ab]|*)'; do
 for v in '' a b x aa; do [[ $v == $p ]] && printf 1 || printf 0; done; echo; done"""
         for shell in self.shells_for(5):
-            # Bash accepts an empty subject despite the required trailing b.
-            negative = b"10000" if shell == BASH else b"00000"
+            # Bash accepts an empty subject despite the required trailing b,
+            # and conversely rejects empty suffixes for nullable @/+ groups after *.
+            expected = (
+                b"10111\n10000\n01001\n00001\n"
+                if shell == BASH
+                else b"10111\n00000\n11111\n01111\n"
+            )
             proc = self.command(shell, script)
             self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
-                             (0, b"10111\n" + negative + b"\n01001\n00001\n", b""))
+                             (0, expected, b""))
 
     def test_generated_extended_patterns_against_bash(self):
         if BASH not in self.shells_for(5):
@@ -8231,11 +8992,19 @@ for v in '' a b x aa; do [[ $v == $p ]] && printf 1 || printf 0; done; echo; don
         ref, proc = (self.command(shell, script) for shell in (BASH, TONARI))
         self.assertEqual((proc.returncode, proc.stderr, ref.returncode, ref.stderr), (0, b"", 0, b""))
         self.assertEqual(len(proc.stdout.splitlines()), len(patterns))
+        # Bash 5.3 rejects empty suffixes for nullable @/+ groups preceded by *.
+        nullable_after_star = {
+            "?*@([ab]|*)": b"0111111111",
+            "b*@(*|?@(ba?|))": b"0010000000",
+            "*+(?[[:digit:]]||@(b)[[:digit:]])": b"1111111111",
+        }
         for p, expected, actual in zip(patterns, ref.stdout.splitlines(), proc.stdout.splitlines(), strict=True):
             # None can accept empty: b and ? require input, and the middle
             # negation in the second pattern explicitly excludes empty.
             if p in ("*!(*)b", "*!(|@(|b)[ab][[:digit:]])*", "*!(b[ab])?"):
                 expected = b"0" + expected[1:]
+            elif p in nullable_after_star:
+                expected = nullable_after_star[p]
             self.assertEqual(actual, expected, p)
 
     def test_extglob_at_parse_time_and_invocation(self):
@@ -12466,6 +13235,432 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
         self.assertLess(out.index(b"FIRST_LINE\r\n"), out.index(b"SECOND_LINE\r\n"))
         os.write(fd, b"exit\r")
         self.read_until(fd, None)
+
+    def test_overnight_compat_fixes_match_bash(self):
+        # These match GNU Bash 5.3.20; earlier releases differ in several cases.
+        # 1. Unquoted assignment words cannot start `name()` without `function`.
+        for invalid in ("foo=bar() { echo yes; }", "a+=b() { :; }", "a[0]=b() { :; }"):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, invalid)
+                self.assertEqual(r.returncode, 2, (shell, invalid, r))
+                self.assertTrue(r.stderr, (shell, invalid, r))
+        self.compare(
+            'function foo=bar { echo kw; }; "foo=bar"; '
+            'function bar=baz() { echo kwp; }; "bar=baz"; '
+            "1=2() { echo num; }; 1=2; "
+            "[0]=b() { echo brk; }; [0]=b",
+            0, b"kw\nkwp\nnum\nbrk\n", minimum=(5, 3),
+        )
+
+        # 2. `coproc` expands dynamic/quoted names, validates identifiers, propagates name status,
+        #    accepts `time` as name, and rejects assignment words, reserved words, and function/coproc bodies.
+        self.compare(
+            'i=1; coproc CP_$i { echo hi; }; read -u ${CP_1[0]} x; echo "$x"; wait; '
+            'coproc "cp$i" { echo lo; }; read -u ${cp1[0]} y; echo "$y"; wait; '
+            'coproc if true; then echo kw; fi; read -u ${COPROC[0]} z; echo "$z"; wait; '
+            'coproc time { exit 14; }; wait "$time_PID"; echo "t=$?"; '
+            'coproc [[ { ]]; wait "$!"; echo "b=$?"; '
+            'true; coproc $(printf N; exit 17) { exit "$?"; }; wait "$N_PID"; echo "s1=$?"; '
+            'false; coproc $(printf N) { exit "$?"; }; wait "$N_PID"; echo "s2=$?"',
+            0, b"hi\nlo\nkw\nt=14\nb=0\ns1=17\ns2=0\n", minimum=(5, 3),
+        )
+        for bad_name in ('i="a b"; coproc $i { echo hi; }; echo rc=$?',
+                         'coproc "1bad" { :; }; echo rc=$?',
+                         'i=""; coproc "$i" { echo hi; }; echo rc=$?'):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, bad_name)
+                self.assertEqual((r.returncode, r.stdout), (0, b"rc=1\n"), (shell, bad_name, r))
+                self.assertTrue(r.stderr, (shell, bad_name, r))
+        for reserved in ("coproc if { echo hi; }", "coproc then { echo hi; }", "coproc do { echo hi; }",
+                         'coproc x=${side:=set} { :; }; echo "after:$side"',
+                         "coproc function f { :; }", "coproc coproc { :; }"):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, reserved)
+                self.assertEqual((r.returncode, r.stdout), (2, b""), (shell, reserved, r))
+
+        # 3. Negative subscripts on non-array scalars fail on read/length, keep scalar-to-array on assign,
+        #    and `${#a[i++]}` evaluates its subscript once (never when unset).
+        for cmd, expected_out in (
+            ('a=hello; echo "v=${a[-1]}" rc=$?', b"v= rc=0\n"),
+            ('a=hello; echo "v=${a[-1]:-def}" rc=$?', b"v=def rc=0\n"),
+            ('a=""; echo "v=${a[-1]}" rc=$?', b"v= rc=0\n"),
+            ('a=hello; echo $(( a[-1] + 1 )) rc=$?', b"1 rc=0\n"),
+            ('echo "v=${PATH[-1]}" rc=$?', b"v= rc=0\n"),
+        ):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, cmd)
+                self.assertEqual((r.returncode, r.stdout), (0, expected_out), (shell, cmd, r))
+                self.assertTrue(r.stderr, (shell, cmd, r))
+        for cmd in (
+            'a=hello; echo "len=${#a[-1]}" rc=$?',
+            'a=hello; echo "len=${#a[1-2]}" rc=$?',
+            'a=(); echo "len=${#a[-1]}" rc=$?',
+            'echo "len=${#PATH[-1]}" rc=$?',
+            'a=abc; declare -n r="a[-1]"; echo "${#r}"; echo next',
+            'declare -A a=(); k=; echo "${#a[$k]}"; echo next',
+            'declare -A a=([x]=v); k=; echo "${#a[$k]}"; echo next',
+        ):
+            # Earlier GNU releases accept some of these and continue.
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, cmd)
+                self.assertEqual((r.returncode, r.stdout), (1, b""), (shell, cmd, r))
+                self.assertTrue(r.stderr, (shell, cmd, r))
+        for shell in self.shells_for((5, 3)):
+            r = self.command(shell, 'a=23; declare -n r="a[-1]"; echo "$((r++))"; echo "$a"')
+            self.assertEqual((r.returncode, r.stdout), (0, b"0\n1\n"), (shell, r))
+            self.assertTrue(r.stderr, (shell, r))
+            r = self.command(shell, 'a=x; set -u; echo "${#a[-1]}"')
+            self.assertEqual((r.returncode, r.stdout), (127, b""), (shell, r))
+            self.assertTrue(r.stderr, (shell, r))
+        self.compare(
+            'echo "ps=${#PIPESTATUS[-1]}"; '
+            'i=0; printf "bs=%s/%s\\n" "${#BASH_SOURCE[i++]}" "$i"; '
+            'declare -A u; j=0; printf "ua=%s/%s\\n" "${#u[$((j++))]}" "$j"; '
+            'a=(v); declare -n nr="a[0]"; k=0; printf "nr=%s/%s\\n" "${#nr[k++]}" "$k"',
+            0, b"ps=0\nbs=0/1\nua=0/0\nnr=0/0\n", minimum=(5, 3),
+        )
+        self.compare(
+            'unset a; echo "u=${#a[-1]}"; declare -a a; echo "d=${#a[-1]}"; '
+            'a=hello; a[-1]=x; echo "assign=$a"; '
+            'b=hello; echo "arith=$(( b[-1] = 42 )) b=$b"; '
+            'c=(hello world); i=0; echo "pos=${#c[i++]} i=$i"; '
+            'j=-1; echo "neg=${#c[j--]} j=$j"; '
+            'unset d; k=0; echo "un=${#d[k++]} k=$k"',
+            0, b"u=0\nd=0\nassign=x\narith=42 b=42\npos=5 i=1\nneg=5 j=-2\nun=0 k=0\n",
+            minimum=(5, 3),
+        )
+
+        # 4. Associative array empty subscript warns and acts unset for parameter modifiers (0 for `#`),
+        #    allowing LHS assignment to report the fatal bad-subscript error.
+        for cmd, expected_rc, expected_out, expect_err in (
+            ('declare -A seen; p=""; echo "v=${seen[$p]}" rc=$?', 0, b"v= rc=0\n", True),
+            ('declare -A seen; p=""; echo "v=${seen[$p]:-0}" rc=$?', 0, b"v=0 rc=0\n", True),
+            ('declare -A seen; p=""; echo "v=${seen[$p]:+yes}" rc=$?', 0, b"v= rc=0\n", True),
+            ('declare -A seen; p=""; echo "len=${#seen[$p]}" rc=$?', 0, b"len=0 rc=0\n", False),
+            ('declare -A seen; p=""; seen[$p]=$(( ${seen[$p]:-0} + 1 )); echo "after=$?"', 1, b"", True),
+            ('set -u; declare -A seen; p=""; echo "v=${seen[$p]}" rc=$?', 127, b"", True),
+        ):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, cmd)
+                self.assertEqual((r.returncode, r.stdout), (expected_rc, expected_out), (shell, cmd, r))
+                self.assertEqual(bool(r.stderr), expect_err, (shell, cmd, r))
+
+        # 5. Script-file private descriptors stay high so `exec {fd}` starts at 10.
+        script = self.cwd / "script_fd.sh"
+        script.write_text('exec {fd}>/dev/null; echo "fd=$fd"\n')
+        for shell in self.shells_for((5, 3)):
+            r = subprocess.run([shell, str(script)], cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"fd=10\n", b""), (shell, r))
+
+        # 6. `history -r` and `history -n` reject non-regular files such as `/dev/null` and FIFOs.
+        self.compare(
+            'HISTFILE=/dev/null; history -r; echo "r=$?"; history -n; echo "n=$?"',
+            0, b"r=1\nn=1\n", minimum=(5, 3),
+        )
+        self.compare(
+            'f=hist_fifo; mkfifo "$f"; (echo hi > "$f") & HISTFILE="$f"; history -r; echo "fifo=$?"; wait; rm -f "$f"',
+            0, b"fifo=1\n", minimum=(5, 3),
+        )
+
+        # 7. Prefix `BASH_XTRACEFD` validates before redirections are installed and restores before undo.
+        for cmd, expected_rc, expected_out, expect_err in (
+            ('BASH_XTRACEFD=4 exec 4>&2; echo rc=$?', 0, b"rc=0\n", True),
+            ('exec 4>&2; BASH_XTRACEFD=4 exec 4>&-; echo rc=$?', 0, b"rc=0\n", False),
+            ('BASH_XTRACEFD=4 true 4>&2; echo rc=$?', 0, b"rc=0\n", True),
+            ('exec 4>&2; BASH_XTRACEFD=4 true 4>&-; echo still >&4; echo rc=$?', 0, b"rc=0\n", True),
+            ('BASH_XTRACEFD=10 exec {fd}>/dev/null; echo "fd=$fd"', 0, b"fd=10\n", True),
+        ):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, cmd)
+                self.assertEqual((r.returncode, r.stdout), (expected_rc, expected_out), (shell, cmd, r))
+                self.assertEqual(bool(r.stderr), expect_err, (shell, cmd, r))
+        # Verify `exec 4>&2; BASH_XTRACEFD=4 true 4>&-` specifically kept fd 4 open and emitted no BASH_XTRACEFD warning,
+        # plus trace rollback/intermediate/POSIX persistence edge cases from review.
+        for shell in self.shells_for((5, 3)):
+            r = self.command(shell, 'exec 4>&2; BASH_XTRACEFD=4 true 4>&-; echo still >&4; echo rc=$?')
+            self.assertEqual(r.stderr, b"still\n", (shell, r))
+            r = self.command(shell, 'exec 7>&1 8>&1; BASH_XTRACEFD=7; BASH_XTRACEFD=8 true 7>&- 1>&99; set -x; : traced')
+            self.assertIn(b"+ : traced\n", r.stdout, (shell, r))
+            r = self.command(shell, 'exec 3>&1 4>&2; BASH_XTRACEFD=3; BASH_XTRACEFD=4 : 3>&-; set -x; : TRACE')
+            self.assertIn(b"+ : TRACE\n", r.stdout, (shell, r))
+            r = self.command(shell, 'exec 7>&1 8>&1; BASH_XTRACEFD=7; BASH_XTRACEFD=8 true {x}>&1 8>&- 1>&99; echo keep >&8')
+            self.assertEqual((r.returncode, r.stdout), (0, b"keep\n"), (shell, r))
+            r = self.command(shell, 'exec 8>&1 9>&1; BASH_XTRACEFD=8 BASH_XTRACEFD=9 echo ok 1>&8; echo after >&8')
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"ok\nafter\n", b""), (shell, r))
+            r = self.command(shell, 'exec 7>&1; BASH_XTRACEFD=7; set -o posix; BASH_XTRACEFD= : >/dev/null; echo keep >&7')
+            self.assertEqual((r.returncode, r.stdout), (1, b""), (shell, r))
+            self.assertTrue(r.stderr, (shell, r))
+
+        # 8. `LC_TIME` only emits a setlocale warning on direct non-empty `LC_TIME` / `LC_ALL` assignment,
+        #    and restores LANG/LC_ALL/LC_TIME fallbacks cleanly across scopes.
+        for cmd, expect_err in (
+            ('export LC_TIME=invalid_locale; export LANG=; export LC_ALL=', False),
+            ('export LC_TIME=invalid_locale; unset LC_ALL', False),
+            ('export LC_ALL=; export LANG=invalid_locale', False),
+            ('export LC_ALL=; export LC_TIME=invalid_locale', True),
+            ('export LC_ALL=invalid_locale', True),
+        ):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, cmd)
+                self.assertEqual((r.returncode, r.stdout), (0, b""), (shell, cmd, r))
+                self.assertEqual(bool(r.stderr), expect_err, (shell, cmd, r))
+        locale_env = dict(self.env, LANG="C", TZ="UTC0")
+        locale_env.pop("LC_ALL", None)
+        for shell in self.shells_for((5, 3)):
+            r = subprocess.run([shell, "-c", "LC_TIME=bad_A; LC_TIME=C true"],
+                               cwd=self.cwd, env=locale_env, capture_output=True)
+            self.assertEqual(r.stderr.count(b"bad_A"), 2, (shell, r))
+        # `locale -a` spells these `de_DE.UTF-8` on macOS. Month names were
+        # verified there; Linux reference and musl tables are not checked.
+        installed_locales = {s.lower().replace("-", "") for s in
+                             subprocess.check_output(["locale", "-a"], text=True).splitlines()}
+        required_locales = {"de_de.utf8", "fr_fr.utf8", "ja_jp.utf8"}
+        if sys.platform == "darwin":
+            self.assertLessEqual(required_locales, installed_locales)
+        if sys.platform == "darwin" and required_locales <= installed_locales:
+            for cmd, expected_out in (
+                ("LANG=de_DE.UTF-8; LC_TIME=fr_FR.UTF-8; LC_TIME=bad_A; LANG=C true; printf '%(%B)T\\n' 0", b"Januar\n"),
+                ("LANG=C; LC_TIME=fr_FR.UTF-8; LC_TIME=bad_locale; f(){ LANG=ja_JP.UTF-8; }; LC_ALL=C f; printf '%s %(%B)T\\n' \"$LANG\" 0", "ja_JP.UTF-8 1月\n".encode("utf-8")),
+            ):
+                for shell in self.shells_for((5, 3)):
+                    r = subprocess.run([shell, "-c", cmd], cwd=self.cwd, env=locale_env, capture_output=True)
+                    self.assertEqual((r.returncode, r.stdout), (0, expected_out), (shell, cmd, r))
+
+    def test_round2_trace_fd_subscript_coproc_and_locale_restoration(self):
+        # Prefix BASH_XTRACEFD transitions are the same with and without
+        # redirections: a valid value keeps the intermediate descriptor open,
+        # an empty one closes it, and redirect undo cannot reopen a released sink.
+        for source, code, stdout in (
+            ('exec 7>&1; BASH_XTRACEFD=7; set -o posix; BASH_XTRACEFD= : 7>&-; echo stale >&7', 1, b""),
+            ('exec 7>&1; BASH_XTRACEFD=7; set -o posix; BASH_XTRACEFD= : 7>/dev/null; echo stale >&7', 1, b""),
+            ('exec 8>&1; BASH_XTRACEFD=8 BASH_XTRACEFD= true >/dev/null; echo leaked >&8', 1, b""),
+            ('exec 8>&1; BASH_XTRACEFD=8 BASH_XTRACEFD= true 8>&2; echo leaked >&8', 1, b""),
+            ('exec 8>&1 9>&1; BASH_XTRACEFD=8 BASH_XTRACEFD=9 true; echo kept >&8', 0, b"kept\n"),
+            ('exec 8>&1 9>&1; BASH_XTRACEFD=8 BASH_XTRACEFD=9 true >/dev/null; echo kept >&8', 0, b"kept\n"),
+            ('f(){ :; }; exec 8>&1 9>&1; BASH_XTRACEFD=8 BASH_XTRACEFD=9 f; echo kept >&8', 0, b"kept\n"),
+        ):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, source)
+                self.assertEqual((r.returncode, r.stdout), (code, stdout), (shell, source, r))
+        # A persistent prefix closes the caller's sink on an empty value, so a
+        # later value cannot reselect it. A failed redirection keeps the sink.
+        for suffix in ("", " 7>&-", " {x}>&1"):
+            for shell in self.shells_for((5, 3)):
+                source = ('exec 7>&1; BASH_XTRACEFD=7; set -o posix; '
+                          f'BASH_XTRACEFD= BASH_XTRACEFD=7 :{suffix}; echo stale >&7')
+                r = self.command(shell, source)
+                self.assertEqual((r.returncode, r.stdout), (1, b""), (shell, source, r))
+        for word in (":", "eval :", "exec", "exec {x}>&1"):
+            for shell in self.shells_for((5, 3)):
+                source = ('exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; '
+                          f'trap "echo keep >&7" EXIT; BASH_XTRACEFD=8 {word} >&99')
+                r = self.command(shell, source)
+                self.assertEqual((r.returncode, r.stdout), (1, b"keep\n"), (shell, source, r))
+        # `exec` keeps its redirections, so it releases the caller's sink first
+        # and never closes the descriptor it just installed at that number.
+        for source, out in (("BASH_XTRACEFD=8 exec 7>&2; echo ok >&7", b""),
+                            ("BASH_XTRACEFD=8 exec {x}>&1 7>&1; echo ok >&7", b"ok\n")):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, "exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; " + source)
+                self.assertEqual((r.returncode, r.stdout), (0, out), (shell, source, r))
+        r = self.command(TONARI, "exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; "
+                         "BASH_XTRACEFD=8 exec /bin/sh -c 'echo stale >&7' 4>&1")
+        self.assertEqual(r.stdout, b"", r)
+        # Only descriptors a redirection actually installed count as replacing
+        # the sink: a named fd may reuse a number the empty value closed, and
+        # `>&word` also installs fd 2.
+        for source in ("exec 10>&1; BASH_XTRACEFD=10; set -o posix; "
+                       "BASH_XTRACEFD= exec {x}>&2; echo ok >&$x >/dev/null",
+                       "exec 10>&1; BASH_XTRACEFD=10; set -o posix; "
+                       "BASH_XTRACEFD= : {x}>&2; echo ok >&$x >/dev/null",
+                       "exec 8>&1; BASH_XTRACEFD=2; set -o posix; "
+                       "BASH_XTRACEFD=8 exec {x}>&1 >&/dev/null; : >&2",
+                       # A body that reopened the sink's number cancels the release.
+                       "exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; "
+                       "BASH_XTRACEFD=8 eval 'exec 7>&-; exec 7>&2' 4>&1; echo new >&7",
+                       "exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; "
+                       "BASH_XTRACEFD=8 BASH_XTRACEFD= eval 'exec 7>&-; exec 7>&2' {x}>&1; echo new >&7",
+                       # An empty value closed fd 10 first, so the reused
+                       # number belongs to the script after a failed launch.
+                       "exec 10>&1 8>&2; BASH_XTRACEFD=10; set -o posix; shopt -s execfail; "
+                       "BASH_XTRACEFD= BASH_XTRACEFD=8 exec / {x}>&1 10>&2; echo new >&$x >/dev/null"):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, source)
+                self.assertEqual(r.returncode, 0, (shell, source, r))
+        # A self-duplication installs nothing, `exec --help` still releases,
+        # and a failed program launch releases the sink its undo reopened.
+        for source in ("BASH_XTRACEFD=8 exec /bin/sh -c 'echo stale >&7' 7>&7",
+                       "BASH_XTRACEFD=8 exec /bin/sh -c 'echo stale >&7' {x}>&1 7>&7",
+                       "shopt -s execfail; BASH_XTRACEFD=8 exec / 7>&2; echo stale >&7",
+                       "shopt -s execfail; BASH_XTRACEFD=8 exec / {x}>&1 7>&2; echo stale >&7",
+                       "if BASH_XTRACEFD=8 exec --help {x}>&1 >/dev/null; then :; fi; echo stale >&7",
+                       # The release owed for fd 7 survives a later empty value.
+                       "BASH_XTRACEFD=8 BASH_XTRACEFD= exec /bin/sh -c 'echo stale >&7' 4>&1",
+                       "BASH_XTRACEFD=8 BASH_XTRACEFD= : {x}>&1; echo stale >&7"):
+            r = self.command(TONARI, "exec 7>&1 8>&2; BASH_XTRACEFD=7; set -o posix; " + source)
+            self.assertNotIn(b"stale", r.stdout, (source, r))
+        # Redirect undo reattaches the caller's sink only to a descriptor it
+        # restored. The function's replacement fd 7 stays owned by the caller.
+        # GNU Bash 5.3.20 closes fd 7 on unset in both forms.
+        for redirect in ("", " 4>&1"):
+            r = self.command(TONARI, 'exec 7>&1 8>&2; BASH_XTRACEFD=7; f(){ exec 7>&-; exec 7>&1; }; '
+                                     f'BASH_XTRACEFD=8 f{redirect}; unset BASH_XTRACEFD; echo new >&7')
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"new\n", b""), (redirect, r))
+
+        # A length query uses the stored-subscript rules of "$r": no assignment
+        # or command substitution runs inside the subscript.
+        for target in ('a[${k:=0}]', 'a[$(echo run >&2; echo 0)]'):
+            r = self.command(TONARI, f"a=(abcd); declare -n r='{target}'; "
+                                     'printf "%s/%s\\n" "${#r}" "${k-unset}"')
+            self.assertEqual((r.returncode, r.stdout), (1, b""), (target, r))
+            self.assertIn(b"invalid indirect array subscript", r.stderr, (target, r))
+            self.assertNotIn(b"run", r.stderr.replace(b"$(echo run", b""), (target, r))
+        self.compare('a=(x yy); i=1; declare -n r="a[i++]"; echo "${#r} i=$i"', 0, b"2 i=2\n", minimum=(5, 3))
+        self.compare('i=0; declare -n r="a[i++]"; echo "${#r} i=$i"', 0, b"0 i=0\n", minimum=(5, 3))
+        self.compare('declare -n b=a; a=(x yyy); declare -n r="b[0+1]"; echo "${#r}"', 0, b"3\n", minimum=(5, 3))
+        self.compare('declare -A a; k=; declare -n r="a[\\$k]"; echo "${#r}"', 0, b"0\n", minimum=(5, 3))
+        for init in ("()", "([x]=v)"):
+            for shell in self.shells_for((5, 3)):
+                r = self.command(shell, f'declare -A a={init}; k=; declare -n r="a[\\$k]"; echo "${{#r}}"; echo after')
+                self.assertEqual((r.returncode, r.stdout), (1, b""), (shell, init, r))
+                self.assertIn(b"bad array subscript", r.stderr, (shell, init, r))
+        # Only the outer element of an arithmetic nameref read is optional.
+        r = self.command(TONARI, "outer=(9); declare -a inner; declare -n r='outer[${inner[-10]}]'; "
+                                 'v=$((r+1)); echo "v=$v"')
+        self.assertEqual((r.returncode, r.stdout), (1, b""), r)
+        for shell in self.shells_for((5, 3)):
+            r = self.command(shell, 'outer=(9); declare -n r="outer[-5]"; v=$((r+1)); echo "v=$v"')
+            self.assertEqual((r.returncode, r.stdout), (0, b"v=1\n"), (shell, r))
+            self.assertIn(b"outer: bad array subscript", r.stderr, (shell, r))
+
+        # Element lengths consult live tables and rebound special arrays.
+        self.compare('alias k=hello; echo "${#BASH_ALIASES[k]}"', 0, b"5\n", minimum=(5, 3))
+        self.compare('hash -p /usr/bin/true tt; echo "${#BASH_CMDS[tt]}"', 0, b"13\n", minimum=(5, 3))
+        self.compare('unset FUNCNAME; FUNCNAME=(abcd); echo "${#FUNCNAME[0]}"', 0, b"4\n", minimum=(5, 3))
+        self.compare('unset GROUPS; i=0; echo "${#GROUPS[i++]}" "i=$i"', 0, b"0 i=0\n", minimum=(5, 3))
+
+        # An unquoted `]]` cannot name a coprocess.
+        for shell in self.shells_for((5, 3)):
+            for source in ("coproc ]] { :; }; echo after", "coproc ]] [[ 1 ]]; echo after",
+                           "]] x; echo after"):
+                r = self.command(shell, source)
+                self.assertEqual((r.returncode, r.stdout), (2, b""), (shell, source, r))
+            r = self.command(shell, "]](){ :; }; echo after")
+            self.assertEqual((r.returncode, r.stdout), (2, b""), (shell, r))
+            r = self.command(shell, 'echo ]]; x=1 ]]; "]]"; echo after')
+            self.assertEqual(r.stdout, b"]]\nafter\n", (shell, r))
+
+        # Each restored locale variable retries in GNU order. A restored LC_TIME
+        # warns, and its failure keeps the locale in effect during the command.
+        locale_env = dict(self.env, LANG="C", TZ="UTC0")
+        locale_env.pop("LC_ALL", None)
+        for prefix, warnings in (("LANG=C LC_TIME=C", 2), ("LC_ALL=C LC_TIME=C", 1),
+                                 ("LC_TIME=C LC_ALL=C", 2), ("LANG=C LC_ALL=C LC_TIME=C", 1)):
+            for shell in self.shells_for((5, 3)):
+                r = subprocess.run([shell, "-c", f"f(){{ :; }}; LC_TIME=bad_A; {prefix} true; {prefix} f"],
+                                   cwd=self.cwd, env=locale_env, capture_output=True)
+                self.assertEqual(r.stderr.count(b"bad_A"), 1 + 2 * (warnings - 1), (shell, prefix, r))
+        # Hooks that see an invalid value still warn when the final selection
+        # equals the previous one; an unset binding runs no hook; a non-empty
+        # LC_ALL is read alone.
+        for source, warnings, out in (
+                ("LC_ALL=C; LC_TIME=bad_A; LC_ALL= LC_TIME=C true", 1, b""),
+                ("LC_TIME=bad_A; f(){ local LC_TIME=fr_FR.UTF-8; unset LC_ALL; }; LC_ALL=C f; "
+                 "printf '%(%B)T' 0", 2, b"janvier" if sys.platform == "darwin" else None),
+                ('LC_ALL=C; declare -n LC_TIME=RANDOM; RANDOM=1; LC_ALL=C; echo "$RANDOM"', 0, b"16807\n"),
+                ('LC_ALL=C; declare -n LC_TIME=RANDOM; RANDOM=1; LC_ALL=C true; echo "$RANDOM"', 0, b"16807\n"),
+                ('LC_TIME=C; declare -n LANG=RANDOM; RANDOM=1; LC_TIME=C; echo "$RANDOM"', 0, b"16807\n"),
+                ('LC_TIME=C; declare -n LANG=RANDOM; RANDOM=1; LC_TIME=C true; echo "$RANDOM"', 0, b"16807\n"),
+                # A hook reads its own variable first; LC_TIME is read again
+                # for the selection and the warning. Restoration hooks reuse
+                # the LANG copy an earlier hook read.
+                ('RANDOM=1; declare -n LC_TIME=RANDOM; echo "$RANDOM"', 0, b"13983\n"),
+                ('LC_ALL=C; RANDOM=1; declare -n LC_TIME=RANDOM; echo "$RANDOM"', 0, b"10791\n"),
+                ('LC_TIME=C; RANDOM=1; declare -n LANG=RANDOM; echo "$RANDOM"', 0, b"10791\n"),
+                ('declare -n LANG=RANDOM; f(){ local LC_ALL= LANG=fr_FR.UTF-8; RANDOM=1; }; f; '
+                 'echo "$RANDOM"', 0, b"10791\n"),
+                # A reference to an array element reads as unset to the hooks.
+                ('LC_ALL=C; a=(C); RANDOM=1; declare -n LC_TIME="a[RANDOM%1]"; echo "$RANDOM"', 0, b"16807\n"),
+                ('LC_ALL=C; a=(C); RANDOM=1; declare -n LANG="a[RANDOM%1]"; echo "$RANDOM"', 0, b"16807\n"),
+                ('a=(C); LC_ALL=C; f(){ local -n LC_TIME="a[RANDOM%1]"; RANDOM=1; }; f; echo "$RANDOM"',
+                 0, b"16807\n")):
+            for shell in self.shells_for((5, 3)):
+                r = subprocess.run([shell, "-c", source], cwd=self.cwd, env=locale_env, capture_output=True)
+                self.assertEqual(r.stderr.count(b"bad_A"), warnings, (shell, source, r))
+                if out is not None:
+                    self.assertEqual(r.stdout, out, (shell, source, r))
+        # Every value is restored before the hooks run, and local scopes keep
+        # declaration order: a later LC_TIME hook still sees the saved LC_ALL.
+        for source, warnings in (("f(){ local LC_ALL=C LC_TIME=C; }; f", 1),
+                                 ("f(){ local LC_TIME=C LC_ALL=C; }; f", 2)):
+            for shell in self.shells_for((5, 3)):
+                r = subprocess.run([shell, "-c", f"LC_TIME=bad_A; {source}"],
+                                   cwd=self.cwd, env=locale_env, capture_output=True)
+                self.assertEqual(r.stderr.count(b"bad_A"), warnings, (shell, source, r))
+        if sys.platform == "darwin":
+            for cmd, expected_out in (
+                ("LC_TIME=fr_FR.UTF-8; LC_TIME=bad_A; LC_TIME=C true; printf '%(%B)T\\n' 0", b"January\n"),
+                ("LC_TIME=fr_FR.UTF-8; LC_TIME=bad_A; LC_TIME=de_DE.UTF-8 true; printf '%(%B)T\\n' 0", b"Januar\n"),
+                ("LC_TIME=fr_FR.UTF-8; LC_TIME=bad_A; f(){ local LC_TIME=de_DE.UTF-8; }; f; printf '%(%B)T\\n' 0",
+                 b"Januar\n"),
+            ):
+                for shell in self.shells_for((5, 3)):
+                    r = subprocess.run([shell, "-c", cmd], cwd=self.cwd, env=locale_env, capture_output=True)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr.count(b"bad_A")),
+                                     (0, expected_out, 2), (shell, cmd, r))
+            # Clearing LC_ALL sees the restored LC_TIME, so the LANG base stays.
+            for shell in self.shells_for((5, 3)):
+                cmd = "LANG=de_DE.UTF-8; LC_TIME=bad_A; LC_TIME=C LC_ALL=C true; printf '%(%B)T\\n' 0"
+                r = subprocess.run([shell, "-c", cmd], cwd=self.cwd, env=locale_env, capture_output=True)
+                self.assertEqual((r.stdout, r.stderr.count(b"bad_A")), (b"Januar\n", 2), (shell, r))
+            # An inherited invalid LC_TIME was never in effect, so restoring it
+            # retries with a warning and keeps the temporary locale.
+            inherited = dict(locale_env, LC_TIME="bad_A")
+            for cmd in ("LC_TIME=fr_FR.UTF-8 true; printf '%(%B)T\\n' 0",
+                        "LC_TIME=fr_FR.UTF-8 X=$? true; printf '%(%B)T\\n' 0",
+                        "f(){ local LC_TIME=fr_FR.UTF-8; }; f; printf '%(%B)T\\n' 0"):
+                for shell in self.shells_for((5, 3)):
+                    r = subprocess.run([shell, "-c", cmd], cwd=self.cwd, env=inherited, capture_output=True)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr.count(b"bad_A")),
+                                     (0, b"janvier\n", 1), (shell, cmd, r))
+
+    def test_intentional_differences_where_bash_53_is_wrong(self):
+        # 1. ANSI-C quoting inside associative subscript (GNU Bash 5.3.20 fails with bad substitution).
+        r = self.command(TONARI, r"""declare -A H; H[$'a\'b']=1; echo "${H[$'a\'b']}" """)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"1\n", b""))
+
+        # 2. Unbounded function recursion (GNU Bash 5.3.20 crashes with SIGSEGV on macOS arm64).
+        r = self.command(TONARI, 'echo() { echo "func-echo"; }; echo')
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout, b"")
+        self.assertIn(b"stack budget", r.stderr)
+
+        # 3. Turkic locale ASCII case conversion (GNU Bash 5.3.20 on macOS prints `I I`).
+        env = dict(self.env, LC_ALL="tr_TR.UTF-8")
+        r = subprocess.run([TONARI, "-c", 'var=i; echo "${var^}" "${var^^}"'],
+                           cwd=self.cwd, env=env, capture_output=True)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "İ İ\n".encode("utf-8"), b""))
+
+        # 4. `printf '%S'` / `'%lS'` wide-string formatting (GNU Bash 5.3.20 on macOS hits EILSEQ UB).
+        r = self.command(TONARI, "printf '%S\\n' 'AAAA'; printf '%lS\\n' 'AB'")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"AAAA\nAB\n", b""))
+
+        # 5. `wait` does not leak internal builtin state into the next command's `$(...)` SIGCHLD timing.
+        r = self.command(TONARI, 'trap "echo got-chld" CHLD; wait; echo "a=$(echo hi)"')
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"a=hi\ngot-chld\n", b""))
+
+        # 6. `wait %1` removes the completed job consistently on `;` and newline (GNU Bash 5.3.20
+        #    keeps it once on `;` and fails on the 3rd wait, but removes it on newline).
+        for sep in ("; ", "\n"):
+            r = self.command(
+                TONARI,
+                f'(exit 7) & wait %1; echo "w1=$?"{sep}wait %1 2>/dev/null; echo "w2=$?"{sep}wait %1 2>/dev/null; echo "w3=$?"',
+            )
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"w1=7\nw2=127\nw3=127\n", b""), sep)
+
+        # 7. `set -u` scalar `${#a[0]}` matches `${a[0]}` (GNU Bash 5.3.20 aborts with unbound variable).
+        r = self.command(TONARI, 'set -u; a=abc; echo "${a[0]}"; echo "${#a[0]}"')
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"abc\n3\n", b""))
 
     def test_terminal(self):
         # Precreate count so ls has the same input regardless of stage launch order.
