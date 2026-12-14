@@ -10832,11 +10832,15 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         inputrc.write_text('"\\e[B": history-search-forward\n"\\eOB": history-search-forward\n')
         self.env.update(INPUTRC=str(inputrc), NO_COLOR="1")
         fd = self.terminal_session(editing=True)
-        os.write(fd, b"pick(){ printf '%s|' \"$@\" >result; }; "
-                     b"choices(){ COMPREPLY=(); [[ -f calls ]] || COMPREPLY=(far foo); "
-                     b"echo called >>calls; }; complete -F choices pick\r")
-        self.read_until(fd, b"\x1b[?2004h")
-        for arrow in [b"\x1b[B", b"\x1bOB"]:
+        (self.cwd / "far").touch()
+        (self.cwd / "foo").touch()
+        for arrow, reply in [(b"\x1b[B", b"COMPREPLY=(far foo)"),
+                             (b"\x1bOB", b"compopt -o default"),
+                             (b"\x1b[B", b"compopt -o bashdefault")]:
+            os.write(fd, b"pick(){ printf '%s|' \"$@\" >result; }; "
+                         b"choices(){ COMPREPLY=(); [[ -f calls ]] || " + reply +
+                         b"; echo called >>calls; }; complete -F choices pick\r")
+            self.read_until(fd, b"\x1b[?2004h")
             os.write(fd, b"pick f\t" + arrow + b"\r")
             self.read_until(fd, PROMPT + b"pick far")
             self.assertFalse((self.cwd / "result").exists())

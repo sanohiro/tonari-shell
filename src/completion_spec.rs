@@ -1502,6 +1502,7 @@ pub fn for_tab(
     command: Option<&str>,
     prefix: &str,
     context: Option<&complete::Context<'_>>,
+    tab: &mut complete::Tab,
     status: u8,
 ) -> Option<Generated> {
     if !session.shopt.progcomp || session.completions.is_empty() {
@@ -1550,6 +1551,11 @@ pub fn for_tab(
         };
         if let Some(generated) = registered.definition.native_generator(registered.options) {
             return Some(generated);
+        }
+        // Typeahead can skip drawing the first page, but queued Down must
+        // reuse these choices even if the callback delegates to a fallback.
+        if *tab == complete::Tab::Insert {
+            *tab = complete::Tab::Preview;
         }
         let callback_target = registered
             .definition
@@ -1930,7 +1936,7 @@ mod tests {
                 .replacement,
             "two\\ words "
         );
-        assert!(for_tab(&mut session, Some("demo"), "tw", None, 0).is_none());
+        assert!(for_tab(&mut session, Some("demo"), "tw", None, &mut List, 0).is_none());
     }
 
     #[test]
@@ -1990,7 +1996,7 @@ mod tests {
             complete::at(line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
         assert_eq!(completion.replacement, "start ");
         session.shopt.progcomp = false;
-        assert!(for_tab(&mut session, Some("demo"), "sta", None, 0).is_none());
+        assert!(for_tab(&mut session, Some("demo"), "sta", None, &mut List, 0).is_none());
     }
 
     #[test]
@@ -2018,7 +2024,7 @@ mod tests {
             0,
             false,
         );
-        assert!(for_tab(&mut session, Some("demo"), "discard", None, 0).is_none());
+        assert!(for_tab(&mut session, Some("demo"), "discard", None, &mut List, 0).is_none());
     }
 
     #[test]
@@ -2030,15 +2036,16 @@ mod tests {
             &["-W", "\"$items\" $items ab;cd #hi /x*", "demo"],
         );
         session.assign("items", "two words");
-        let complete::Source::Words(known) = for_tab(&mut session, Some("demo"), "", None, 0)
-            .unwrap()
-            .source
+        let complete::Source::Words(known) =
+            for_tab(&mut session, Some("demo"), "", None, &mut List, 0)
+                .unwrap()
+                .source
         else {
             panic!("expected a word list")
         };
         assert_eq!(known, ["#hi", "/x*", "ab;cd", "two", "two words", "words"]);
         assert!(
-            matches!(for_tab(&mut session, Some("demo"), "$(echo two)", None, 0).unwrap().source,
+            matches!(for_tab(&mut session, Some("demo"), "$(echo two)", None, &mut List, 0).unwrap().source,
                          complete::Source::Words(words) if words.is_empty())
         );
         assert_eq!(

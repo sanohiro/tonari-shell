@@ -1016,8 +1016,7 @@ pub fn at(
     files_only: bool,
     last_status: u8,
 ) -> Option<Completion> {
-    let (tab, key) = request;
-    let list = tab != Tab::Insert;
+    let (mut tab, key) = request;
     let mut context = Context::scan(line, cursor)?;
     context.key = key;
     context.tab = tab;
@@ -1061,11 +1060,13 @@ pub fn at(
             command,
             callback_prefix,
             Some(callback),
+            &mut tab,
             last_status,
         )
     } else {
         None
     };
+    let list = tab != Tab::Insert;
     if let Some(mut generated) = generated {
         let match_prefix = dequote(callback_prefix);
         let paths = matches!(generated.source, Source::Directories | Source::Files);
