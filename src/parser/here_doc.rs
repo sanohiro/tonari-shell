@@ -586,8 +586,9 @@ fn body(
     doc: &Pending,
     final_input: bool,
     compact: CompactClose,
-) -> Result<String, Error> {
+) -> Result<(String, bool), Error> {
     let mut body = String::new();
+    let mut unterminated = false;
     if doc.quoted && !doc.strip_tabs {
         // Literal lines have no continuation or tab processing. Retain their
         // source span and copy once, after finding the candidate delimiter.
@@ -638,6 +639,7 @@ fn body(
                 body.push_str(&continued);
                 body.push('\n');
             }
+            unterminated = true;
             break None;
         }
         let (physical, rest) = remaining.split_once('\n').unwrap_or((remaining, ""));
@@ -701,7 +703,7 @@ fn body(
             ),
         );
     }
-    Ok(body)
+    Ok((body, unterminated))
 }
 
 pub(super) fn collect(
@@ -719,8 +721,9 @@ pub(super) fn collect(
     let count = pending.len();
     for (i, doc) in pending.drain(..).enumerate() {
         skip(chars);
-        let start = source_len - chars.as_str().len();
-        let text = body(
+        let source = chars.as_str();
+        let start = source_len - source.len();
+        let (text, unterminated) = body(
             chars,
             &doc,
             final_input,
@@ -730,7 +733,27 @@ pub(super) fn collect(
                 CompactClose::Disabled
             },
         )?;
-        tokens[doc.index] = Token::HereBody(text, (start, source_len - chars.as_str().len()));
+        let raw = &source[..source.len() - chars.as_str().len()];
+        let closing = unterminated.then(|| {
+            // The text appended to `raw` so the delimiter starts its own line.
+            // A continued last line takes an empty line; a final backslash
+            // with no newline was body data, so it is escaped instead.
+            let (last, newline) = raw
+                .strip_suffix('\n')
+                .map_or((raw, raw.is_empty()), |last| (last, true));
+            let gap = match (!doc.quoted && continues(last), newline) {
+                (true, true) | (false, false) => "\n",
+                (true, false) => "\\\n",
+                (false, true) => "",
+            };
+            format!("{gap}{}\n", doc.delimiter).into()
+        });
+        let extent = super::lexer::HereExtent {
+            start,
+            end: start + raw.len(),
+            closing,
+        };
+        tokens[doc.index] = Token::HereBody(text, extent);
     }
     skip(chars);
     Ok(())

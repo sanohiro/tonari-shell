@@ -842,7 +842,11 @@ impl Reader {
         let extents: Vec<_> = self
             .here_extents
             .iter()
-            .map(|&(a, b)| (map(a), map(b)))
+            .map(|e| super::lexer::HereExtent {
+                start: map(e.start),
+                end: map(e.end),
+                closing: e.closing.clone(),
+            })
             .collect();
         let source: std::rc::Rc<str> = source.into();
         let old_start = if self.relexed {
@@ -858,9 +862,9 @@ impl Reader {
             (pos < start).then(|| source.as_ptr().addr() + pos)
         });
         let _here_scan = super::here_doc::Scan::enter(&source[start..], self.final_input);
-        for &(a, b) in &extents {
-            if a >= start && a < b {
-                super::here_doc::preserve(&source[a..b], 0, 0);
+        for e in &extents {
+            if e.start >= start && e.start < e.end {
+                super::here_doc::preserve(&source[e.start..e.end], 0, 0);
             }
         }
         let parsed = replacement(nested, || {
@@ -897,9 +901,9 @@ impl Reader {
         self.here_extents = extents;
         self.spans = spans;
         for token in &mut tokens {
-            if let Token::HereBody(_, (begin, end)) = token {
-                *begin += start;
-                *end += start;
+            if let Token::HereBody(_, extent) = token {
+                extent.start += start;
+                extent.end += start;
             }
         }
         self.tokens = tokens.into();
