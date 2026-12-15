@@ -100,17 +100,18 @@ def picker(shell, home):
     kana = "か\u3099".encode()
     with terminal(shell, home) as d:
         d.observe(b"", lambda: d.adjacent(PROMPT))
-        d.observe(b"pick \t\t" + kana, lambda: d.screen.cursor.x == 10
-                  and d.lines[0].rstrip() == "[0/0] pick" and d.lines[1].rstrip() == "filter> " + kana.decode()
-                  and d.lines[2].rstrip() == "(no matches)")
-        d.observe(b"\x7f", lambda: d.adjacent("filter> ") and d.lines[2].rstrip() == "> apple")
+        d.observe(b"pick \t\x13" + kana, lambda: (d.screen.cursor.x, d.screen.cursor.y) == (16, 2)
+                  and d.lines[0].rstrip() == PROMPT + "pick" and d.lines[1].rstrip() == "(no matches)"
+                  and d.lines[2].rstrip() == "[0/0] filter> " + kana.decode())
+        d.observe(b"\x7f", lambda: d.adjacent("[1/2] filter> ") and d.lines[1].rstrip() == "»apple"
+                  and d.lines[0].rstrip() == PROMPT + "pick apple")
         d.observe(b"\x07", lambda: d.adjacent(PROMPT + "pick "))
 
     words = " ".join(f"group-{i:03d}" for i in range(320))
     with (home / "rc").open("a") as rc:
         rc.write(f"complete -W '{words} group-Zed' delayed\n")
-    assert draft(shell, home, b"delayed \t\tZed\r") == "delayed group-Zed "
-    assert draft(shell, home, b"delayed \t\tMissing\x07") == "delayed group-"
+    assert draft(shell, home, b"delayed \t\x13Zed\r") == "delayed group-Zed "
+    assert draft(shell, home, b"delayed \t\x13Missing\x07") == "delayed group-"
 
 
 def enter_ownership(shell, home):
