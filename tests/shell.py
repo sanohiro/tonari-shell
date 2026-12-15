@@ -11412,6 +11412,12 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                     os.write(fd, b"save " + quote + parent + stem + tail + b"\x02" * len(tail) + b"\t\r")
                     self.read_until(fd, b"ARG<" + parent + expected + b"/File Name>\r\n")
 
+            if shell == TONARI:
+                for tail in (b' rest"', br' rest\"quoted"'):
+                    os.write(fd, b'save "one' + tail + b"\x02" * len(tail) + b"\t\r")
+                    expected = b'one dir/' + tail[:-1].replace(br'\"', b'"')
+                    self.read_until(fd, b"ARG<" + expected + b">\r\n")
+
     def test_completion_native_home_roots(self):
         for directory in ("~/Private", "Example Home/Projects", "$HOME/Present"):
             (self.cwd / directory).mkdir(parents=True)

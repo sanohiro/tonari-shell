@@ -2,6 +2,10 @@
 
 ## 2026-12-15 · Completion and editing / 補完と編集
 
+**Second Tab / 2回目の Tab** · With `COMPREPLY=(aa ab)`, GNU Bash 5.3.20 invokes the callback for `mode a` Tab Tab with `COMP_TYPE/COMP_KEY` of `9/9` then `63/9`. Tonari displays the matches immediately and selects from that list on the second Tab, calling only `9/9` so a stateful function cannot replace the displayed choices. Alt-? requests `63/63` in both. See [callback_keys](../tests/review_r3_editor.py).
+
+Bash は Tab を2回押すと補完関数を再実行する。Tonari は初回に一覧を表示し、2回目はその中から選ぶ。呼び出すたびに結果が変わる関数でも表示した候補を選べる。明示的に Alt-? で一覧を求める場合は Bash と同じ値を渡す。
+
 **Midline completion and history navigation / 行途中の補完と履歴移動** · GNU Bash 5.3.20 and Tonari leave the closing quote on the right intact in `save "/tm│/File Name"` Tab, so Enter passes /tmp/File Name as one argument. Both call the echo completion function for `echo>out zu` Tab. Tonari uses the literal directory for `\~/Pr` with native file and directory generators and their file fallback. Bash -d can leave this prefix unchanged. Tonari also quotes a space-containing HOME so the completed path stays one argument where Bash splits the expansion.
 
 After Ctrl-R finds the middle of three saved commands, Up/Ctrl-P and Down/Ctrl-N resume at the adjacent older and newer rows in both shells. Moving past the newest entry restores Tonari's original draft **and its cursor**. With `echo ta│il`, Ctrl-R middle Ctrl-N Ctrl-N X gives taXil in Tonari and tailX in Bash. Keeping the cursor follows Tonari’s usual draft recall rule. Tests in `tests/shell.py` cover `quoted_absolute_middle`, `adjacent_redirect_command`, `native_home_roots`, `filtered_single_arrow` and `reverse_search_navigation`.

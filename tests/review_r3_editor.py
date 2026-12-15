@@ -273,7 +273,7 @@ history -s 'echo old apple'"""))
         assert b"<found>: aa-middle|11</found>" in out, out
 
 
-def callback_keys(shell, home):
+def callback_keys(shell, home, tonari):
     rc = home / "key-rc"
     rc.write_text(r"""PS1='tonari$ '
 f(){ compopt > "$HOME/active-options"; printf '<mode=%s/%s>'  "$COMP_TYPE" "$COMP_KEY" >&2; COMPREPLY=(aa ab); }
@@ -282,7 +282,12 @@ complete -F f mode
     for keys, expected in [(b"\t", b"9/9"), (b"\t\t", b"63/9"), (b"\x1b?", b"63/63")]:
         with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
             os.write(fd, b"mode a" + keys)
-            read_until(fd, b"<mode=" + expected + b">")
+            if tonari and keys == b"\t\t":
+                # Select from the visible list without rerunning a stateful callback.
+                out = read_until(fd, b"Enter insert")
+                assert out.count(b"<mode=") == 1 and b"<mode=9/9>" in out, out
+            else:
+                read_until(fd, b"<mode=" + expected + b">")
             assert (home / "active-options").read_text().endswith(" mode\n")
     for target, flag, draft in [("Default", "D", b"missing-command a"),
                                 ("Empty", "E", b""), ("Initial", "I", b"qwertyprefix")]:
@@ -628,7 +633,7 @@ def main():
             if shell == args.tonari:
                 persisted_replay(shell.resolve(), home)
             editor_checks(shell.resolve(), home, shell == args.tonari)
-            callback_keys(shell.resolve(), home)
+            callback_keys(shell.resolve(), home, shell == args.tonari)
             nested_completion(shell.resolve(), home)
             vi_checks(shell.resolve(), home)
             vi_motion_checks(shell.resolve(), home)

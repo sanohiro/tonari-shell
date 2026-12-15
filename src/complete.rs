@@ -1619,9 +1619,9 @@ impl Context<'_> {
     ) -> Completion {
         let append_space = append_space && self.space_allowed(start);
         let mut continued = None;
+        let mut quoting = Quoting::default();
         let typed = &self.line[start..self.cursor];
         if typed.contains(['\'', '"']) {
-            let mut quoting = Quoting::default();
             for c in typed.chars() {
                 quoting.consume(c);
             }
@@ -1637,6 +1637,14 @@ impl Context<'_> {
         let existing_quote = continued
             .filter(|&q| suffix.starts_with(q))
             .map_or(0, char::len_utf8);
+        // Readline closes an unfinished directory before a following argument.
+        // A later unescaped closing quote keeps that blank inside the path.
+        let separate_argument = continued.is_some()
+            && suffix.starts_with([' ', '\t'])
+            && !suffix.chars().any(|c| {
+                quoting.consume(c);
+                matches!(quoting, Quoting::Unquoted)
+            });
         let quoting = ChoiceQuoting {
             event: self.event,
             literal_tilde: crate::completion_spec::literal_home_prefix(typed),
@@ -1646,6 +1654,7 @@ impl Context<'_> {
             continued: continued.or(auto_quote.then_some('"')),
             quote_first: quote_variable || typed.starts_with(['\'', '"']),
             close_quote: self.cursor == self.line.len(),
+            separate_argument,
             existing_quote,
             existing_slash: suffix[existing_quote..].starts_with('/'),
         };
@@ -1806,6 +1815,7 @@ struct ChoiceQuoting {
     auto_quote: bool,
     quote_first: bool,
     close_quote: bool,
+    separate_argument: bool,
     existing_quote: usize,
     existing_slash: bool,
 }
@@ -1889,7 +1899,9 @@ impl ChoiceQuoting {
                 || unique
                     && if directory {
                         !self.noquote
-                            && (self.close_quote || self.existing_quote != 0)
+                            && (self.close_quote
+                                || self.existing_quote != 0
+                                || self.separate_argument)
                             && (self.quote_first
                                 && (common.starts_with("/")
                                     || source.starts_with('$') && self.close_quote)

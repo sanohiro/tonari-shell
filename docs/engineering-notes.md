@@ -1,5 +1,11 @@
 # Engineering notes / 開発知見
 
+## 2026-12-15 · Directory quotes before a blank / 空白直前のディレクトリ補完
+
+On macOS arm64 at 73e0caf, completing `echo "sub d│ rest` left the quote open. GNU Bash 5.3.20 closes it before the slash so that `rest` stays separate. Scan a blank-leading suffix with the existing quote state. A later closing quote keeps that blank inside the path. Check `editor_checks` in `tests/review_r3_editor.py` and `test_completion_quoted_absolute_middle` in `tests/shell.py` for the draft and executed arguments.
+
+macOS arm64 の 73e0caf では上記の Tab 補完で引用符が閉じず、後続引数を分けられなかった。GNU Bash 5.3.20 と同様にスラッシュの前で引用を閉じる。右側に閉じ引用符があれば空白をパスに残す。上記の端末テストで入力行と実引数を検証する。
+
 ## 2026-12-15 · Follow-up to the second full review / 再点検後の修正
 
 macOS arm64, `target/debug/tonari` and `target/release/tonari` 0.2.4, base f97aab4. The five cases in the next section are fixed. File and directory generators resolve the physical parent for lookup and keep the original spelling for insertion, including later pages. A quote opened by the user stays open while the rest of the quoted path remains to the right. The command scanner retains the command name before an attached redirection. The picker decides whether a horizontal key returns to editing from the number of actual matches as well as the layout width.
