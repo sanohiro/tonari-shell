@@ -160,27 +160,23 @@ def sample(path, home, case):
             value = left + right
         elif case in PICKER_CASES:
             value = "pick unit"
-            d.observe(b"pick \t\t", lambda: any("filter>" in line for line in d.lines))
+            d.observe(b"pick \t\x13", lambda: any("filter>" in line for line in d.lines))
             if case == "picker-cancel":
                 result = d.observe(b"ZZZZZ\x07", lambda: d.adjacent(PROMPT + value))
             else:
                 if case == "picker-query":
-                    # With 35 drawing cells, the heading leaves 27 for the
-                    # tail of a query containing alternating one- and two-cell text.
                     packet = b"\x1b[200~" + ("a東" * 80 + "X").encode() + b"\x1b[201~"
-                    expected = "filter> 東" + "a東" * 8 + "X"
+                    expected = "[0/0] filter> …" + "a東" * 6 + "X"
                     def query_visible():
                         lines = [line.rstrip() for line in d.lines]
-                        # Older comparison binaries draw the filter on the first row.
-                        context = ["[0/0] pick unit"] if lines[0].startswith("[0/0]") else []
-                        frame = context + [expected, "(no matches)"]
+                        frame = [PROMPT + value, "(no matches)", expected]
                         return (lines == frame + [""] * (6 - len(frame))
-                                and (d.screen.cursor.x, d.screen.cursor.y) == (35, len(context)))
+                                and (d.screen.cursor.x, d.screen.cursor.y) == (34, 2))
                     result = d.observe(packet, query_visible)
                 elif case == "picker-miss":
                     result = d.observe(b"ZZZZZ", lambda: any(row.startswith("(no matches)") for row in d.lines[:3]))
                 else:
-                    result = d.observe(b"unit0001", lambda: any(row.startswith("> unit0001-") for row in d.lines[:3]))
+                    result = d.observe(b"unit0001", lambda: any(row.startswith("»unit0001-") for row in d.lines[:3]))
                 d.observe(b"\x07", lambda: d.adjacent(PROMPT + value))
         elif case == "tab":
             value = "zzuniquecmd "

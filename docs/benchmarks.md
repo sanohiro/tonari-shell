@@ -1,4 +1,78 @@
 # Startup and execution / 起動と実行性能
+
+<a id="search-navigation-20261215"></a>
+## 2026-12-15 · Leaving Ctrl-R with Ctrl-P / 逆検索からの履歴移動
+
+macOS arm64, local `cargo build --release --locked` (both builds 3,074,608 B), GNU Bash 5.3.20. Run `python3 tools/bench_completion_keys.py FIRST target/release/tonari --bash /opt/homebrew/bin/bash --search-navigation --runs 31`. Fresh PTYs, 8,003 saved commands, three warmups, alternating order. After Ctrl-R Z displays save ZMIDDLE, time Ctrl-P through visible OLDER. Enter verifies the previous command passed OLDER. A preliminary Bash probe expected contiguous text across Readline highlight escapes. The final probe waits for the unhighlighted suffix in both shells.
+
+| Median / p95 ms | First working / 初版 | Final / 最終版 | Bash |
+|---|---:|---:|---:|
+| 31 trials after build / ビルド後 | 0.075 / 0.089 | 0.019 / 0.051 | 0.051 / 0.073 |
+| 15 trials with concurrent builds and tests / 並行負荷あり | 0.137 / 0.602 | 0.055 / 1.340 | 0.092 / 0.367 |
+
+The first version counted substring hits to recover a rank even for the newest match. Reverse equality lookup avoids that scan for the usual case. Keep rank lookup for duplicates selected by repeated search and for directional searches. The median improved in both comparisons. The loaded p95 varied substantially.
+
+The final `sh tools/build-release.sh` artifact measured 2,149,232 B (+16,512 B). Mach-O __text was 1,936,620 B (+4,996 B) compared with the preceding local build below. The changes cover quote and parent resolution, command scanning, history positioning and one-result navigation. This is a whole-build comparison with a fresh profile, not per-function attribution. Only libSystem appeared in `otool -L`. The file is 149,232 B above the guideline and 350,768 B below the hard limit.
+
+実機で予備3回の後、順序を変えて交互に計測した。8,003件の保存履歴から Ctrl-R Z で一致行を表示し、Ctrl-P から直前の行が見えるまでを測り、Enter 後の引数も検査した。初版では最新の一致でも部分一致を数えていた。通常は同一行を末尾から探し、繰り返し検索や方向指定時だけ出現位置を区別する処理を維持した。両計測で中央値が改善したため採用。並行負荷時の p95 は変動が大きい。
+
+前回の配布用ビルドに対して全体で16,512 B、機械語部分で4,996 B 増えた。引用と検索先、リダイレクト、履歴位置、絞り込み後の移動を含むビルド全体の差で、関数別の増分は未計測。維持目安を超えるが、配布上限内で追加の動的依存はない。
+
+<a id="filter-review-20261215"></a>
+## 2026-12-15 · Filter edits and filename order / 絞り込み編集とファイル名順
+
+macOS arm64, en_US.UTF-8 PTY, fresh shells, one warmup and 11 alternating samples per size, median / max in ms. Local builds via `cargo build --release --locked`. Run `python3 tools/bench_interactive_review.py PREVIOUS target/release/tonari --focus --runs 11`. The first comparison uses the pre-review build (3,058,080 B) and f8ba08b0 (3,074,608 B). Tests and compilation also ran on this host. Every trial verifies argv.
+
+| Action / 操作 | Size / 規模 | Previous / 修正前 | Reviewed / 修正後 |
+|---|---:|---:|---:|
+| Filter edits / 絞り込み編集 | 1,024 B | 0.671 / 0.771 | 0.141 / 0.175 |
+| | 8,192 B | 4.000 / 4.024 | 0.139 / 0.160 |
+| | 32,768 B | 15.532 / 15.605 | 0.173 / 0.224 |
+| Filename hint / ファイル予測 | 32 | 0.336 / 0.630 | 0.472 / 0.767 |
+| | 1,024 | 0.711 / 0.984 | 1.084 / 1.138 |
+| | 4,096 | 1.831 / 2.082 | 2.814 / 3.227 |
+
+The filter starts with a pasted query. Time 32 insert/backspace pairs, Ctrl-U and bet through the visible filter, including Undo recording. Ctrl-_ playback is checked separately in PTY tests. Range-only recording in 5d75871e (3,074,608 B) eliminated full copies but still took 15.146 / 15.357 ms at 32 KiB. Skipping matcher construction for intermediate queued edits reduced that to 0.197 / 0.431 ms in the same run. A separate comparison with 07e01d5a (3,074,608 B) measured 16.159 / 22.558 vs 0.349 / 1.363 ms. The first correct locale-aware hint took 3.461 / 3.734 ms for 4,096 matching names vs 3.011 / 4.609 ms with reusable comparison buffers. Keep the buffers and accept the remaining cost over byte order for consistency with Tab. Bash lacks both passive hints and this filter.
+
+`python3 tools/bench_completion_keys.py PREVIOUS target/release/tonari --bash /opt/homebrew/bin/bash --runs 15` gave median / p95 in ms (three warmups). Down 0.079 / 0.131 → 0.082 / 0.186, Alt-Up 0.383 / 1.560 → 0.371 / 2.457, static hint 0.199 / 0.309 → 0.194 / 0.223, Right 0.071 / 0.112 → 0.066 / 0.078. Bash 5.3.20 Tab for the static word took 12.817 / 13.036 ms. This is a different operation.
+
+上表は実機で各1回予備、11回交互に計測した中央値と最大値。同じマシンでビルドとテストも実行した。貼り付け後に1文字入力と削除を32往復し、Ctrl-U と bet を送って表示までを測った。Undo の記録を含み、取り消し操作自体は別途端末で検証した。変更範囲だけの記録にしても中間状態の検索準備が残っていたため、移動・決定時の検索を維持しながら連続入力中の準備を省いた。ファイル名の予測は Tab と同じ順にするためにバイト順より時間がかかる。比較用の文字列を再利用して初版より中央値を短縮した。Bash の Tab は操作の起点が異なるため速度比は算出していない。
+
+A second 11-sample comparison after compilation, while the test suite was running, measured 14.925 / 15.206 → 0.146 / 0.152 ms for the 32 KiB filter and 1.852 / 2.188 → 2.846 / 2.896 ms for 4,096 filenames. The final native macOS arm64 distribution build (`sh tools/build-release.sh`, fresh profile) measured 2,132,720 B overall and 1,931,624 B in `__text` (`stat -f %z`, `size -m`). The file grew 32 B from the previous local distribution build below. It exceeds the maintenance guideline by 132,720 B and fits the 2,500,000 B hard limit. `otool -L` lists only libSystem. No Linux distribution measurement in this run.
+
+ビルド終了後、全体テストと並行した再測定でも、32 KiB の絞り込み編集は約15 ms から0.15 ms、4,096件の予測は約1.85 ms から2.85 ms になった。macOS 配布用は前回のローカル計測から32 B 増。維持目安を超えるが配布上限内で、追加の動的依存はない。Linux 配布用は今回未計測。
+
+<a id="editing-preview-20261215"></a>
+## 2026-12-15 · Preview and selection / 選択中の行表示
+
+macOS arm64, PTY, default Emacs, fresh shells with argv checks. `python3 tools/bench_completion_keys.py /path/to/v1 target/release/tonari --bash /opt/homebrew/bin/bash --runs 21`. Three warmups, alternating order. Both local builds use `cargo build --release --locked`. v1 is the first working preview before reusing its draft buffer (3,041,552 B). The revised build (3,058,080 B) also includes the safety checks, selection styling and filter changes. The separate native distribution build with `sh tools/build-release.sh` is 2,132,688 B and links only libSystem. The larger local builds are not distribution artifacts.
+
+| PTY action / 操作 | v1 median / p95 ms | Revised / 変更後 ms |
+|---|---:|---:|
+| ↓ to first selection / 先頭選択 | 0.037 / 0.069 | 0.050 / 0.074 |
+| Alt-↑ / 引数履歴 | 0.128 / 0.216 | 0.127 / 0.190 |
+| Input to static hint / 薄い候補 | 0.149 / 0.247 | 0.147 / 0.203 |
+| → to insertion / 採用 | 0.037 / 0.079 | 0.036 / 0.050 |
+
+Bash 5.3.20 Tab for the same static word took 12.561 / 14.320 ms. It has no equivalent passive hint. Buffer reuse removes an allocation on repeated navigation. The first Down still allocates. Before selection styling, a separate 21-run comparison measured 0.035 ms median for both versions on first Down. No reliable speedup on that action. Kept the shared buffer for repeated draws and the visual cue for the inserted range. The later first-selection measurement includes ANSI marker processing by the driver.
+
+実機 PTY で各3回予備、21回交互に実行。毎回引数を検査。選択中の下書きを再利用して移動ごとの割り当てを減らした。初回の ↓ では割り当てが必要で、強調表示前の別計測でも両版とも中央値 0.035 ms。初回の高速化は確認できず、強調表示を含む最終版では表の差が出た。連続移動時の再利用と挿入位置の識別を優先した。Bash の Tab と予測は開始点が異なる。配布用は上限内、維持目安超過。
+
+<a id="completion-keys-20261215"></a>
+## 2026-12-15 · Completion keys / 補完キー
+
+macOS arm64, native PTY, `f97aab4`, `cargo build --release --locked` (3,041,568 B, local build, no packaging), Bash 5.3.20. Run `python3 tools/bench_completion_keys.py target/release/tonari --bash /opt/homebrew/bin/bash --runs 15`. Three warmups, 15 samples per action. Each trial starts a new shell. The harness checks the submitted arguments. / 実機のローカルビルド（配布用処理なし）。各操作で予備3回、計測15回。毎回新しいシェルで実行引数も検証。
+
+| Operation / 操作 | Median / 中央値 (ms) | p95 (ms) |
+|---|---:|---:|
+| Tonari ↓ after first page, 8 matching files among 8,008 / 一覧から選択 | 0.048 | 0.060 |
+| Tonari Alt-↑, 8,001 history lines / 履歴の引数 | 0.121 | 0.182 |
+| Tonari input to hint, 8,001 static words / 入力から薄い表示 | 0.147 | 0.167 |
+| Tonari → after that hint / 表示後の採用 | 0.036 | 0.057 |
+| Bash Tab for the same word / 同じ語の補完 | 12.445 | 12.909 |
+
+These intervals start at different keys. They do not measure installed callbacks, terminal rendering or an end-to-end speed ratio. / 起点のキーが異なる。外部補完関数や端末の描画時間、操作全体の速度比は測っていない。
+
 <a id="noninteractive-unset-histsize"></a>
 
 ## 2026-12-15 · Non-interactive unset `HISTSIZE` and `history -s` allocation / 非対話 `HISTSIZE` 未設定と `history -s` の割り当て削減

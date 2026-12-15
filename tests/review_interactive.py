@@ -276,7 +276,7 @@ bind -x '"\\C-t":snapshot'
         (home / "palette-red").touch()
         (home / "palette-blue").touch()
         with terminal(tonari, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
-            os.write(fd, b": palette-\t\t")
+            os.write(fd, b": palette-\t\x13")
             read_until(fd, b"filter> ")
             os.write(fd, b"red")
             read_until(fd, b"filter> red")

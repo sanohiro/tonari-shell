@@ -10,10 +10,10 @@ Tonari runs Bash syntax in its own Rust interpreter. You can try it from your cu
 
 | Try this | What happens |
 |---|---|
-| Type `cd Pr` with a `Projects/` directory nearby | Even in a fresh history, Tonari shows `ojects/` in dim text. → accepts it. Enter executes only what you have typed or accepted. |
+| Type `cd Pr` with a `Projects/` directory nearby | Even in a fresh history, Tonari shows `ojects/` in dim text. At the end of the line, →, Ctrl-F, Ctrl-E or End accepts it. Enter executes only what you have typed or accepted. |
 | Type `git sw` | When a history suggestion appears, press → to accept it or Alt-F to take just the next argument. ↑ and ↓ browse saved commands that start with `git sw`. |
-| Press Tab | See the matches below the command and keep typing. Press Tab again to filter the list. Exact names and prefixes come first. Use ↑ or ↓ to preview a choice and Enter to insert it. |
-| Press Ctrl-R and type `ssh 15432` | Find commands across sessions containing both fragments, in either order. Select a command to edit, or press Ctrl-G to return to your draft. |
+| Press Tab | See the matches below the command and keep typing. Press Tab again or ↓ to preview the first choice. ↑ starts at the last one. Keep typing on the command line or press Ctrl-S to filter the list. |
+| Press Ctrl-R, Tab and type `ssh 15432` | Find commands across sessions containing both fragments, in either order. Select a command to edit, or press Ctrl-G to return to your draft. |
 
 These features work with the default settings. Tab also uses existing Bash completion definitions from tools such as Git and GitHub CLI. [Editing shortcuts and prompt setup](docs/guide.md#editing)
 

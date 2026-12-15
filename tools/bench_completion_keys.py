@@ -16,9 +16,15 @@ def sample(shell, home, case, bash, hashes):
     result = home / "selection"
     result.unlink(missing_ok=True)
     with terminal(shell, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT) as fd:
-        if case == "Down":
+        if case == "Search navigation":
+            os.write(fd, b"\x12Z")
+            read_until(fd, b"MIDDLE")
+            times[case] = timed(fd, b"\x10", b"OLDER")
+            os.write(fd, b"\r")
+            expected = b"OLDER|"
+        elif case == "Down":
             os.write(fd, b"save files/choice\t")
-            read_until(fd, b"Tab to filter")
+            read_until(fd, b"Tab select")
             times[case] = timed(fd, b"\x1b[B", b"> files/choice0")
             os.write(fd, b"\r\r")
             expected = b"files/choice0|"
@@ -58,6 +64,7 @@ def main():
     parser.add_argument("--bash", type=Path)
     parser.add_argument("--runs", type=int, default=31)
     parser.add_argument("--hashes", type=int, help="measure an idle hint after pasting this many literal hashes")
+    parser.add_argument("--search-navigation", action="store_true", help="measure Ctrl-P after Ctrl-R")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("use a positive number of trials")
@@ -79,12 +86,15 @@ def main():
             f"echo other-{i} 'field {i}'\n" for i in range(8000))
         (home / "xUNIQUEWITNESS").touch()
         cases = ("Literal hashes", "Quoted hashes") if args.hashes else ("Down", "Alt-Up", "Ghost")
+        if args.search_navigation:
+            cases = ("Search navigation",)
+            history = "save OLDER\nsave ZMIDDLE\n" + history
         for case in cases:
-            candidates = shells + ([args.bash.resolve()] if case == "Ghost" and args.bash else [])
+            candidates = shells + ([args.bash.resolve()] if case in ("Ghost", "Search navigation") and args.bash else [])
             samples = defaultdict(list)
             for run in range(3 + args.runs):
                 for shell in candidates[run % len(candidates):] + candidates[:run % len(candidates)]:
-                    (home / "replay").write_text(history if case == "Alt-Up" else "")
+                    (home / "replay").write_text(history if case in ("Alt-Up", "Search navigation") else "")
                     times = sample(shell, home, case, args.bash and shell == args.bash.resolve(), args.hashes)
                     if run >= 3:
                         for action, elapsed in times.items():

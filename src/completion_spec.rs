@@ -152,7 +152,7 @@ pub struct Registry {
     special: [Option<Registered>; 3],
     // GNU's first registration changes how removal of an absent name is reported.
     initialized: bool,
-    active: Option<(CompOptions, String)>,
+    active: Option<(CompOptions, String, String)>,
 }
 
 impl Registry {
@@ -739,6 +739,7 @@ impl Spec {
         registered: Option<(&mut CompOptions, Option<String>)>,
         mut origins: Option<&mut foldhash::HashMap<String, complete::Origin>>,
     ) -> Result<(Vec<String>, bool), crate::expansion::Error> {
+        let original_prefix = prefix;
         let callback_prefix = if context.is_some() {
             complete::callback_word(prefix)
         } else {
@@ -811,8 +812,17 @@ impl Spec {
                     continue;
                 }
                 CompAction::Directory | CompAction::File => {
+                    let decoded;
+                    let path = if context.is_none() {
+                        decoded = session
+                            .completions
+                            .path_word(prefix, action == CompAction::File);
+                        decoded.as_ref()
+                    } else {
+                        prefix
+                    };
                     let files = complete::generated_files(
-                        prefix,
+                        path,
                         action == CompAction::Directory,
                         false,
                         true,
@@ -900,13 +910,22 @@ impl Spec {
             // A nested compgen runs inside the active Tab callback. Only a new
             // registered target installs its own options and restores the parent.
             let parent = registered.and_then(|(opts, target)| {
-                target.map(|target| (session.completions.active.replace((*opts, target)), opts))
+                target.map(|target| {
+                    (
+                        session.completions.active.replace((
+                            *opts,
+                            target,
+                            original_prefix.to_owned(),
+                        )),
+                        opts,
+                    )
+                })
             });
             let (reply, retry) = callback(session, func, callback_prefix, last, context);
             reload = retry;
             words.extend(reply);
             if let Some((parent, active_options)) = parent
-                && let Some((options, _)) =
+                && let Some((options, _, _)) =
                     std::mem::replace(&mut session.completions.active, parent)
             {
                 *active_options = options;
@@ -1171,10 +1190,20 @@ fn apply(
         if options.contains(CompOption::Plusdirs)
             || words.is_empty() && options.contains(CompOption::Dirnames)
         {
-            words.extend(complete::file_names(prefix, true, false, session));
+            words.extend(complete::file_names(
+                &session.completions.path_word(prefix, false),
+                true,
+                false,
+                session,
+            ));
         }
         if words.is_empty() && options.contains(CompOption::Default) {
-            words = complete::file_names(prefix, false, false, session);
+            words = complete::file_names(
+                &session.completions.path_word(prefix, false),
+                false,
+                false,
+                session,
+            );
         }
         if let Some(name) = request.destination {
             return match session.store_completions(&name, words) {
@@ -1234,7 +1263,7 @@ fn apply(
         return Ok(0);
     }
     if builtin == CompBuiltin::Compopt && !has_targets {
-        if let Some((options, target)) = session.completions.active.as_mut() {
+        if let Some((options, target, _)) = session.completions.active.as_mut() {
             if request
                 .options
                 .iter()
@@ -1431,11 +1460,9 @@ impl Registry {
         if let Some(native) = spec.definition.native_generator(spec.options) {
             return Ok(Some(native));
         }
-        // An opaque tool callback owns its argument position. Only explicit
-        // fallback permits a speculative ordinary path if it has not run.
-        if spec.options.contains(CompOption::Default)
-            || spec.options.contains(CompOption::Bashdefault)
-        {
+        // A fallback is conditional on an empty callback result. Never run a
+        // function or speculate about that result while the user is typing.
+        if matches!(command, Some("cd" | "pushd")) {
             Ok(None)
         } else {
             Err(())
@@ -1454,6 +1481,22 @@ impl Registry {
                     && command.is_some_and(|cmd| session.aliases.get(cmd).is_some())))
     }
 
+    fn path_word<'a>(&self, raw: &'a str, file: bool) -> std::borrow::Cow<'a, str> {
+        let Some((_, _, original)) = &self.active else {
+            return raw.into();
+        };
+        // File generators often receive printf %q output on top of shell quoting.
+        let value = complete::dequote(raw);
+        if file && original != raw && value.contains(['\\', '\'', '"']) {
+            return complete::dequote(&value).into_owned().into();
+        }
+        value
+    }
+    pub(crate) fn literal_home(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|(_, _, raw)| literal_home_prefix(raw))
+    }
     pub(crate) fn in_callback(&self) -> bool {
         self.active.is_some()
     }
@@ -1479,7 +1522,12 @@ impl Registry {
             self.commands
                 .get_key_value(name)
                 .filter(|(_, entry)| keep(entry))
-                .map(|(key, entry)| (Target::Command(std::borrow::Cow::Borrowed(key.as_str())), entry))
+                .map(|(key, entry)| {
+                    (
+                        Target::Command(std::borrow::Cow::Borrowed(key.as_str())),
+                        entry,
+                    )
+                })
         };
         let get_special = |idx: usize| {
             self.special[idx]
@@ -1642,6 +1690,7 @@ pub fn for_tab(
             nosort: options.contains(CompOption::Nosort),
         });
     }
+    let literal_home = literal_home_prefix(prefix);
     if options.contains(CompOption::Nosort) {
         // Borrow the candidates while recording first occurrences, then compact in place.
         if words.len() > 1 {
@@ -1665,7 +1714,9 @@ pub fn for_tab(
         let duplicates: foldhash::HashSet<_> = words
             .iter()
             .filter(|w| {
-                !w.ends_with('/') && marked.contains(w.as_str()) && filename_is_dir(session, w)
+                !w.ends_with('/')
+                    && marked.contains(w.as_str())
+                    && filename_is_dir(session, w, literal_home)
             })
             .cloned()
             .collect();
@@ -1740,7 +1791,14 @@ pub fn for_tab(
                 }
                 continue;
             }
-            mark_filename(session, word, index, &mut unmarked, &mut literal_slashes);
+            mark_filename(
+                session,
+                word,
+                literal_home,
+                index,
+                &mut unmarked,
+                &mut literal_slashes,
+            );
         }
     }
     let nospace = options.contains(CompOption::Nospace) || words.len() == 1 && !unmarked.is_empty();
@@ -1770,7 +1828,27 @@ pub fn for_tab(
     })
 }
 
-fn filename_is_dir(session: &Session, word: &str) -> bool {
+pub(crate) fn literal_home_prefix(raw: &str) -> bool {
+    ["\\~", "'~", "\"~", "\\$HOME/", "'$HOME/"]
+        .iter()
+        .any(|p| raw.starts_with(p))
+}
+
+fn filename_is_dir(session: &Session, word: &str, literal_home: bool) -> bool {
+    if literal_home {
+        return Path::new(word).is_dir();
+    }
+    if let Some(user) = word.strip_prefix('~')
+        && !user.is_empty()
+        && !user.contains('/')
+    {
+        return crate::word::named_home(user).is_some();
+    }
+    if let Some(rest) = word.strip_prefix("$HOME/")
+        && let Some(home) = session.scalar_setting("HOME")
+    {
+        return Path::new(home.as_ref()).join(rest).is_dir();
+    }
     let directory = word
         .strip_prefix("~/")
         .and_then(|rest| session.tilde_path(rest));
@@ -1783,11 +1861,12 @@ fn filename_is_dir(session: &Session, word: &str) -> bool {
 pub(crate) fn mark_filename(
     session: &Session,
     word: &mut String,
+    literal_home: bool,
     index: usize,
     unmarked: &mut Vec<usize>,
     literal_slashes: &mut Vec<usize>,
 ) {
-    let is_directory = filename_is_dir(session, word);
+    let is_directory = filename_is_dir(session, word, literal_home);
     if word.ends_with('/') {
         if !is_directory {
             literal_slashes.insert(literal_slashes.partition_point(|&i| i < index), index);

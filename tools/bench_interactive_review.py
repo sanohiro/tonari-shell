@@ -12,6 +12,7 @@ from bench_history import PROMPT, read_until, terminal
 READY = b"\x1b[?2004h"
 RC = """PS1='tonari$ '
 LC_ALL=C.UTF-8
+TONARI_ASCII_MARKER=1
 HISTSIZE=20000
 save() { printf '%s\\0' "$#" "$@" >selected; }
 """
@@ -36,6 +37,14 @@ def sample(shell, case, n, home):
             rc += f"complete -o nosort -W '{' '.join(names)}' save\n"
         else:
             rc += f"pool=({' '.join(names)}); g() {{ COMPREPLY=(\"${{pool[@]}}\"); }}; complete -o filenames -F g save\n"
+    elif case == "filter undo":
+        rc += "complete -W 'alpha beta' save\n"
+    elif case == "file ordering":
+        directory = home / f"order-{n}"
+        if not directory.exists():
+            directory.mkdir()
+            for i in range(n):
+                (directory / f"item-{i:05d}").touch()
     elif case.startswith("filter"):
         word, query = ("東京旅行の資料", "京都") if case == "filter Japanese" else ("資料" * 28, "資料" * 14 + "葉")
         names = [f"q{i:06d}{word}" for i in range(n)] + ["entry-" + query]
@@ -67,6 +76,17 @@ def sample(shell, case, n, home):
             key(fd, b"\x03", READY)
             key(fd, b"save intact\r", READY)
             want = b"intact"
+        elif case == "filter undo":
+            key(fd, b"save \t\x13", b"filter> ")
+            key(fd, b"\x1b[200~" + b"x" * n + b"\x1b[201~", b"x" * 16)
+            elapsed = key(fd, b"y\x7f" * 32 + b"\x15bet", b"filter> bet")
+            key(fd, b"\r\r", READY)
+            want = b"beta"
+        elif case == "file ordering":
+            draft = f"save order-{n}/it".encode()
+            elapsed = key(fd, draft, b"\x1b[2mem-00000\x1b[0m")
+            key(fd, b"\x1b[C\r", READY)
+            want = draft[5:] + b"em-00000"
         elif case == "file ghost repeat":
             draft = f"save files-{n}/it".encode()
             marker = b"\x1b[2mem-final\x1b[0m"
@@ -95,9 +115,10 @@ def sample(shell, case, n, home):
             key(fd, b"\r", READY)
         else:
             key(fd, b"save ", b"save ")
-            first = key(fd, b"\t", b"Tab to filter")
-            opened = key(fd, b"\x1b[B" if case == "callback Down" else b"\t", b"\x1b[8A\r")
+            first = key(fd, b"\t", b"Tab select")
+            opened = key(fd, b"\x1b[B" if case == "callback Down" else b"\t", b"^S filter")
             want = ("entry-" + query).encode() if query else b"a000000"
+            key(fd, b"\x13", b"filter> ")
             filtered = key(fd, query.encode() if query else want, b"> " + want)
             elapsed = filtered if query else first if case == "nosort Tab" else opened
             key(fd, b"\r\r", READY)
@@ -111,12 +132,16 @@ def main():
     parser.add_argument("previous", type=Path)
     parser.add_argument("current", type=Path)
     parser.add_argument("--runs", type=int, default=9)
+    parser.add_argument("--focus", action="store_true", help="run filter undo and filename order")
     args = parser.parse_args()
     shells = [("previous", args.previous.resolve()), ("current", args.current.resolve())]
     with tempfile.TemporaryDirectory() as tmp:
-        for case in ("callback Down", "callback Tab", "nosort Tab", "filter Japanese",
-                     "filter overlap", "file ghost repeat", "Alt-Up", "Ctrl-R", "nested case"):
+        cases = ("filter undo", "file ordering") if args.focus else ("callback Down", "callback Tab", "nosort Tab", "filter Japanese",
+                     "filter overlap", "file ghost repeat", "Alt-Up", "Ctrl-R", "nested case")
+        for case in cases:
             sizes = (256, 512, 1024) if case in ("Ctrl-R", "nested case") else (32, 1024, 4096)
+            if case == "filter undo":
+                sizes = (1024, 8192, 32768)
             for n in sizes:
                 values = defaultdict(list)
                 for i in range(args.runs + 1):

@@ -15,7 +15,6 @@ enum Mode {
 pub(crate) struct Hint {
     insertion: String,
     separator: bool,
-    variable: Option<String>,
 }
 
 impl Hint {
@@ -23,16 +22,7 @@ impl Hint {
         &self.insertion[..self.insertion.len() - usize::from(self.separator)]
     }
 
-    pub(crate) fn accept(mut self, session: &Session) -> String {
-        if self
-            .variable
-            .is_some_and(|name| session.variable_is_directory(&name))
-        {
-            if self.separator {
-                self.insertion.pop();
-            }
-            self.insertion.push('/');
-        }
+    pub(crate) fn accept(self) -> String {
         self.insertion
     }
 
@@ -156,7 +146,7 @@ fn probe(
                 .next()
         })
         .flatten();
-    // Only read a variable's name. Even looking up its value can advance RANDOM.
+    // Passive lookup blocks dynamic reads (including RANDOM via namerefs).
     if generator.is_none()
         && let Some(tail) = raw.strip_prefix('$').or_else(|| raw.strip_prefix("\"$"))
     {
@@ -179,14 +169,23 @@ fn probe(
         if suffix.is_empty() {
             return None;
         }
-        let separator = ctx.space_allowed(ctx.start);
+        let directory = if let Some(value) = session.scalar_setting(&name) {
+            let path = std::path::PathBuf::from(value.as_ref());
+            crate::editor::probe::Worker::Inline
+                .run(deadline, waiting, move |_| Some(path.is_dir()))?
+        } else {
+            false
+        };
+        if directory {
+            suffix.push('/');
+        }
+        let separator = !directory && ctx.space_allowed(ctx.start);
         if separator {
             suffix.push(' ');
         }
         return Some(Hint {
             insertion: suffix,
             separator,
-            variable: Some(name),
         });
     }
     let quote = literal_quote(raw, event)?;
@@ -283,6 +282,7 @@ fn probe(
         .then(|| (session.shopt.glob.extglob, session.character_locale()));
     let lookup = Lookup {
         mode,
+        hide_dotfiles: session.bindings.hide_dotfiles,
         path,
         search,
         best,
@@ -295,21 +295,30 @@ fn probe(
         mark_links: session.bindings.mark_symlinked_dirs,
     };
     let worker = crate::editor::probe::Worker::Inline;
-    let found = if mode == Mode::File && lookup.ignore.is_empty() {
+    let order = if mode == Mode::Command {
+        None
+    } else {
+        crate::pattern::completion_order(session)
+    };
+    let found = if mode == Mode::File && lookup.ignore.is_empty() && lookup.hide_dotfiles {
         // Transfer ownership to the cancellable worker. No cache lock or live
         // directory descriptor survives a completed lookup in the editor.
         thread_local! { static FILE: std::cell::Cell<Option<FileMatch>> = const { std::cell::Cell::new(None) }; }
         let prior = FILE.take();
         worker
             .run(deadline, waiting, move |stop| {
-                lookup.first_file(prior, stop)
+                lookup.first_file(prior, order, stop)
             })
             .map(|(word, unmark, cached)| {
                 FILE.set(cached);
                 (word, unmark)
             })
     } else {
-        worker.run(deadline, waiting, move |stop| lookup.first(stop))
+        worker.run(deadline, waiting, move |stop| {
+            let locale = order.and_then(crate::pattern::worker_locale);
+            let guard = locale.as_ref().and_then(|locale| locale.enter());
+            lookup.first(stop, guard.is_some())
+        })
     };
     let Some((found, unmark)) = found else {
         return file_fallback
@@ -348,7 +357,6 @@ fn probe(
             Hint {
                 insertion,
                 separator,
-                variable: None,
             }
         });
     }
@@ -363,6 +371,52 @@ fn probe(
         append_space,
         noquote,
     )
+}
+
+// Share the literal-path checks with history validation. Stop at a shell
+// operator and bound the number of metadata requests per idle frame.
+pub(crate) fn operands(
+    line: &str,
+    session: &Session,
+) -> Vec<(std::ops::Range<usize>, PathBuf, bool)> {
+    let mut result = Vec::new();
+    let Some((command, _)) = line.split_once([' ', '\t']) else {
+        return result;
+    };
+    if !matches!(command, "cd" | "pushd" | "cat" | "ls" | "less") {
+        return result;
+    }
+    let mut syntax = Quoting::default();
+    let mut start = command.len();
+    for (pos, c) in line
+        .char_indices()
+        .skip(command.len())
+        .chain(std::iter::once((line.len(), ' ')))
+    {
+        if syntax.consume(c) != WordChar::Unquoted {
+            continue;
+        }
+        if c == '#' && pos == start {
+            break;
+        }
+        if !" \t\n;|&<>".contains(c) {
+            continue;
+        }
+        if pos > start
+            && let Some((path, dir)) =
+                required_path(&format!("{command} {}", &line[start..pos]), session)
+        {
+            result.push((start..pos, path, dir));
+            if result.len() >= 16 {
+                break;
+            }
+        }
+        if !matches!(c, ' ' | '\t') {
+            break;
+        }
+        start = pos + 1;
+    }
+    result
 }
 
 // A recorded input operand is only useful if it still exists in this cwd.
@@ -383,6 +437,12 @@ pub(crate) fn required_path(line: &str, session: &Session) -> Option<(PathBuf, b
         return None;
     }
     let raw = raw.trim_start_matches([' ', '\t']);
+    let trimmed = raw.trim_end_matches([' ', '\t']);
+    let raw = if trimmed.ends_with('\\') {
+        raw
+    } else {
+        trimmed
+    };
     let quote = literal_quote(raw, None)?;
     if !matches!(quote, Quoting::Unquoted) || raw.starts_with(['-', '~', '#']) {
         return None;
@@ -452,6 +512,7 @@ fn local_command(
 }
 
 struct Lookup {
+    hide_dotfiles: bool,
     mode: Mode,
     path: PathBuf,
     search: Option<std::ffi::OsString>,
@@ -466,22 +527,38 @@ struct Lookup {
 }
 
 struct FileMatch {
+    order: Option<(String, String)>,
     stamp: command_cache::Stamp,
     prefix: String,
     name: String,
     kind: u8,
 }
 
-fn visible_name(name: &str, leaf: &str) -> bool {
-    (!name.starts_with('.') || leaf.starts_with('.'))
+fn visible_name(name: &str, leaf: &str, hide: bool) -> bool {
+    (!hide || !name.starts_with('.') || leaf.starts_with('.'))
         && (!matches!(name, "." | "..") || name == leaf)
         && !name.chars().any(char::is_control)
+}
+
+// Compare the same spelling shown by Tab, including the directory slash.
+fn prefer_file(best: &mut String, scratch: &mut String, name: &str, directory: bool) -> bool {
+    scratch.clear();
+    scratch.push_str(name);
+    if directory {
+        scratch.push('/');
+    }
+    if !best.is_empty() && crate::pattern::collated_order(best, scratch).is_le() {
+        return false;
+    }
+    std::mem::swap(best, scratch);
+    true
 }
 
 impl Lookup {
     fn first_file(
         self,
         prior: Option<FileMatch>,
+        order: Option<(String, String)>,
         stop: &dyn Fn() -> bool,
     ) -> Option<(String, bool, Option<FileMatch>)> {
         use std::os::unix::fs::OpenOptionsExt;
@@ -492,12 +569,18 @@ impl Lookup {
             .ok()?;
         let stamp = command_cache::Stamp::new(&dir.metadata().ok()?);
         let prior = prior.filter(|p| {
-            p.stamp == stamp && self.leaf.starts_with(&p.prefix) && p.name.starts_with(&self.leaf)
+            p.order == order
+                && p.stamp == stamp
+                && self.leaf.starts_with(&p.prefix)
+                && p.name.starts_with(&self.leaf)
         });
         let cached = if let Some(prior) = prior {
             prior
         } else {
+            let locale = order.clone().and_then(crate::pattern::worker_locale);
+            let guard = locale.as_ref().and_then(|locale| locale.enter());
             let mut name = String::new();
+            let mut scratch = String::new();
             let mut kind = libc::DT_UNKNOWN;
             let mut visited = 0usize;
             let scanned = crate::pattern::directory::scan_checked(
@@ -508,24 +591,43 @@ impl Lookup {
                     if visited.is_multiple_of(128) && stop() {
                         return ControlFlow::Break(());
                     }
-                    if let Some(value) = raw.and_then(|s| s.to_str().ok())
-                        && (name.is_empty() || value < name.as_str())
-                        && visible_name(value, &self.leaf)
-                    {
+                    let Some(value) = raw.and_then(|s| s.to_str().ok()) else {
+                        return ControlFlow::Continue(());
+                    };
+                    if !visible_name(value, &self.leaf, self.hide_dotfiles) {
+                        return ControlFlow::Continue(());
+                    }
+                    if value == self.leaf {
                         name.clear();
                         name.push_str(value);
                         kind = entry_kind;
-                        if name == self.leaf {
-                            return ControlFlow::Break(());
-                        }
+                        return ControlFlow::Break(());
                     }
+                    if guard.is_some() {
+                        let directory = entry_kind == libc::DT_DIR
+                            || matches!(entry_kind, libc::DT_UNKNOWN | libc::DT_LNK)
+                                && self.path.join(value).is_dir();
+                        if !prefer_file(&mut name, &mut scratch, value, directory) {
+                            return ControlFlow::Continue(());
+                        }
+                    } else if name.is_empty() || value < name.as_str() {
+                        name.clear();
+                        name.push_str(value);
+                    } else {
+                        return ControlFlow::Continue(());
+                    }
+                    kind = entry_kind;
                     ControlFlow::Continue(())
                 },
             )?;
             if name.is_empty() || scanned.is_break() && name != self.leaf {
                 return None;
             }
+            if name.ends_with('/') {
+                name.pop();
+            }
             FileMatch {
+                order,
                 stamp,
                 prefix: self.leaf.clone(),
                 name,
@@ -545,9 +647,10 @@ impl Lookup {
         Some((name, unmark, cacheable.then_some(cached)))
     }
 
-    fn first(self, stop: &dyn Fn() -> bool) -> Option<(String, bool)> {
+    fn first(self, stop: &dyn Fn() -> bool, collate: bool) -> Option<(String, bool)> {
         let Self {
             mode,
+            hide_dotfiles,
             path,
             search,
             mut best,
@@ -573,6 +676,7 @@ impl Lookup {
         let mut candidate = crate::execute::Candidate::new();
         let mut visited = 0usize;
         let mut checked_fd = false;
+        let mut scratch = String::new();
         let mut inspect = |dir: &Path, cached: bool| {
             let mut visit = |raw: Option<&std::ffi::CStr>, kind| {
                 visited += 1;
@@ -582,7 +686,7 @@ impl Lookup {
                 let Some(name) = raw.and_then(|n| n.to_str().ok()) else {
                     return ControlFlow::Continue(());
                 };
-                if !visible_name(name, &leaf) {
+                if !visible_name(name, &leaf, hide_dotfiles) {
                     return ControlFlow::Continue(());
                 }
                 let slot = if suffixes
@@ -598,9 +702,10 @@ impl Lookup {
                 };
                 // Compare before checking execute permission or following a symlink.
                 // The exact leaf wins even when its display mark is a slash.
-                if slot
-                    .as_ref()
-                    .is_some_and(|old| old.trim_end_matches('/') <= name)
+                if !collate
+                    && slot
+                        .as_ref()
+                        .is_some_and(|old| old.trim_end_matches('/') <= name)
                 {
                     return ControlFlow::Continue(());
                 }
@@ -619,6 +724,12 @@ impl Lookup {
                 };
                 if eligible {
                     let word = slot.get_or_insert_with(String::new);
+                    if collate && name != leaf {
+                        if word.trim_end_matches('/') != leaf || word.is_empty() {
+                            prefer_file(word, &mut scratch, name, directory);
+                        }
+                        return ControlFlow::Continue(());
+                    }
                     word.clear();
                     word.push_str(name);
                     if directory {
@@ -685,7 +796,7 @@ fn spelling(
         Vec::new(),
         false,
         append_space,
-        source_prefix,
+        (source_prefix, false),
     );
     let separator = completion.append_space && !directory;
     let mut spelling = completion.replacement;
@@ -707,7 +818,6 @@ fn spelling(
         return Some(Hint {
             insertion: suffix.to_owned(),
             separator,
-            variable: None,
         });
     };
     // Protect the appended text even when the user picked a custom history
@@ -741,6 +851,5 @@ fn spelling(
     Some(Hint {
         insertion: protected,
         separator,
-        variable: None,
     })
 }
