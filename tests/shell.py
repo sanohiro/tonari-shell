@@ -8454,21 +8454,54 @@ echo ready
                      'wait "$p"; printf %s "$?"', 0, b"7", minimum=5)
 
     def test_process_substitution_wait_visible_to_inner_and_outer_wait(self):
+        def run_gated(shell, source):
+            with subprocess.Popen([shell, "-c", source], cwd=self.cwd, env=self.env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                try:
+                    self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+                    self.assertEqual(child.stdout.readline(), b"ready\n")
+                    # Both children are gated, so this sleep state is the outer wait.
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        if sys.platform.startswith("linux"):
+                            stat = Path(f"/proc/{child.pid}/stat").read_bytes()
+                            state = stat.rsplit(b")", 1)[1].split()[0]
+                        else:
+                            state = subprocess.check_output(["ps", "-o", "state=", "-p", str(child.pid)])
+                        if state.lstrip().startswith(b"S"):
+                            break
+                        time.sleep(.002)
+                    else:
+                        self.fail("shell did not enter wait")
+                    out, err = child.communicate(b"go\n", timeout=5)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                return child.returncode, out, err
+
+        gate = self.cwd / "release"
         for wait in ('wait "$p"', 'wait -n -p got "$p"'):
             with self.subTest(wait=wait):
-                source = (": <(sleep .08; exit 7); p=$!; trap 'wait \"$p\"; printf T%s \"$?\"' CHLD; "
-                          + wait + "; printf W%s \"$?\"")
                 shells = (TONARI, BASH) if bash_version() >= (5, 3) or wait == 'wait "$p"' and bash_version() >= (5, 0) else (TONARI,)
+                source = ("exec 3<&0\n"
+                          ": <(IFS= read -r line <&3; exit 7); p=$!\n"
+                          "trap 'wait \"$p\"; printf T%s \"$?\"' CHLD\n"
+                          "printf 'ready\\n'\n"
+                          + wait + "; printf W%s \"$?\"")
                 for shell in shells:
-                    result = self.command(shell, source)
-                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"T7W7", b""))
-                source = ("sh -c 'sleep .04; exit 7' & f=$!; "
-                          ": <(sh -c 'sleep .18; test -f gate && exit 42; exit 43'); p=$!; "
-                          "trap ': >gate' CHLD; " + wait + "; printf %s \"$?\"")
+                    self.assertEqual(run_gated(shell, source), (0, b"T7W7", b""))
+                source = ("exec 3<&0\n"
+                          "(IFS= read -r line <&3; exit 7) & f=$!\n"
+                          ": <(IFS= read -r line <release; exit 42); p=$!\n"
+                          "calls=0\n"
+                          "trap 'if ((++calls == 1)); then printf \"go\\n\" >release; fi' CHLD\n"
+                          "printf 'ready\\n'\n"
+                          + wait + "; printf %s \"$?\"")
                 for shell in shells:
-                    (self.cwd / "gate").unlink(missing_ok=True)
-                    result = self.command(shell, source)
-                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"42", b""))
+                    gate.unlink(missing_ok=True)
+                    os.mkfifo(gate)
+                    with os.fdopen(os.open(gate, os.O_RDWR), "rb"):
+                        self.assertEqual(run_gated(shell, source), (0, b"42", b""))
 
         # The slow process can exit only after the fast job triggers CHLD.
         source = """exec 3<&0
@@ -8477,38 +8510,17 @@ echo ready
 trap 'printf "go\\n" >release; wait "$slow"; printf T%s "$?"' CHLD
 printf 'ready\\n'
 wait -n -p got; r=$?; [[ $got = "$fast" ]]; printf 'W%s/isfast%s' "$r" "$?" """
-        gate = self.cwd / "release"
-        os.mkfifo(gate)
         for shell in ((TONARI, BASH) if bash_version() >= (5, 1) else (TONARI,)):
+            gate.unlink(missing_ok=True)
+            os.mkfifo(gate)
             with self.subTest(shell=shell), os.fdopen(os.open(gate, os.O_RDWR), "rb"):
-                with subprocess.Popen([shell, "-c", source], cwd=self.cwd, env=self.env,
-                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
-                    try:
-                        self.assertTrue(select.select([child.stdout], [], [], 5)[0])
-                        self.assertEqual(child.stdout.readline(), b"ready\n")
-                        # Bash 5.2 can drop an already finished job from wait -n.
-                        # Both children are gated, so this sleep state is the outer wait.
-                        deadline = time.monotonic() + 5
-                        while time.monotonic() < deadline:
-                            if sys.platform.startswith("linux"):
-                                stat = Path(f"/proc/{child.pid}/stat").read_bytes()
-                                state = stat.rsplit(b")", 1)[1].split()[0]
-                            else:
-                                state = subprocess.check_output(["ps", "-o", "state=", "-p", str(child.pid)])
-                            if state.lstrip().startswith(b"S"):
-                                break
-                            time.sleep(.002)
-                        else:
-                            self.fail("shell did not enter wait -n")
-                        out, err = child.communicate(b"go\n", timeout=5)
-                    finally:
-                        if child.poll() is None:
-                            child.kill()
-                    self.assertEqual((child.returncode, out), (0, b"T42W3/isfast0"), err)
-                    if shell == BASH and err:
-                        self.assertRegex(err, rb"^[^\n]+warning: run_pending_traps: bad value in trap_list\[\d+\]: 0x[0-9a-f]+\n$")
-                    else:
-                        self.assertEqual(err, b"")
+                # Bash 5.2 can drop an already finished job from wait -n.
+                rc, out, err = run_gated(shell, source)
+                self.assertEqual((rc, out), (0, b"T42W3/isfast0"), err)
+                if shell == BASH and err:
+                    self.assertRegex(err, rb"^[^\n]+warning: run_pending_traps: bad value in trap_list\[\d+\]: 0x[0-9a-f]+\n$")
+                else:
+                    self.assertEqual(err, b"")
 
     def test_selected_process_substitution_status_lifetime(self):
         for mode in ("", "set -o posix; "):
