@@ -60,7 +60,7 @@ impl Styles {
             return styles;
         }
         let (directory, command) = if cfg!(target_os = "macos") {
-            ("\x1b[34m", "\x1b[31m")
+            ("\x1b[34m", "\x1b[32m")
         } else {
             ("\x1b[01;34m", "\x1b[01;32m")
         };

@@ -186,12 +186,14 @@ impl Screen {
         let caret = pos;
         self.syntax
             .draw(text, cursor..end, width, &mut self.output, &mut pos);
+        self.had_hint = false;
         if end < text.len() {
             if marks {
                 draw_text("…", width, &mut self.output, &mut pos);
             }
         } else if !hint.is_empty() {
             let n = extent(hint, spare, width, false).0;
+            self.had_hint = n == hint.len();
             self.output.push_str("\x1b[2m");
             draw_text(&hint[..n], width, &mut self.output, &mut pos);
             if marks && n < hint.len() {
@@ -218,7 +220,6 @@ impl Screen {
         self.row = caret.row;
         self.column = caret.col;
         self.end_row = pos.row;
-        self.had_hint = !hint.is_empty();
         self.tail = (cursor == text.len() && hint.is_empty()).then_some(caret);
     }
 }

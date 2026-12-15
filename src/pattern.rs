@@ -42,6 +42,50 @@ pub(crate) fn session_locale(session: &crate::Session) -> Option<std::rc::Rc<Pat
     }
 }
 
+pub(crate) fn completion_locale(session: &crate::Session) -> Option<std::rc::Rc<PatternLocale>> {
+    session_locale(session)
+        .filter(|l| !matches!(l.collate.as_str(), "C" | "POSIX" | "C.UTF-8" | "C.utf8"))
+}
+
+// Locale handles are thread-local. Send only the names to the hint worker.
+pub(crate) fn completion_order(session: &crate::Session) -> Option<(String, String)> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let locale = completion_locale(session)?;
+    let ctype = session.locale_category("LC_CTYPE").unwrap_or_default();
+    Some((ctype.to_string(), locale.collate.clone()))
+}
+
+pub(crate) fn worker_locale(
+    (ctype, collate): (String, String),
+) -> Option<std::rc::Rc<PatternLocale>> {
+    glob_locale::resolve_names(&ctype, &collate)
+}
+
+// Both operands are reusable filename buffers. Match the Tab sort's byte tie-break.
+pub(crate) fn collated_order(left: &mut String, right: &mut String) -> std::cmp::Ordering {
+    left.push('\0');
+    right.push('\0');
+    // SAFETY: Both strings remain NUL-terminated until strcoll returns.
+    let order = unsafe { libc::strcoll(left.as_ptr().cast(), right.as_ptr().cast()) };
+    left.pop();
+    right.pop();
+    order
+        .cmp(&0)
+        .then_with(|| left.as_str().cmp(right.as_str()))
+}
+
+// Completion computes the common prefix in byte order before applying the
+// platform's display order. Do not reorder programmable or nosort candidates.
+pub(crate) fn sort_completion(names: &mut Vec<String>, session: &crate::Session) {
+    if let Some(locale) = completion_locale(session)
+        && let Some(_guard) = locale.enter()
+    {
+        order::append(std::mem::take(names), names, Collation::FixedLocale);
+    }
+}
+
 pub(crate) fn text_order(left: &str, right: &str, session: &crate::Session) -> std::cmp::Ordering {
     let locale = (session.shopt.compat > 40)
         .then(|| session_locale(session))

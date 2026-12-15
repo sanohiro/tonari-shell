@@ -45,6 +45,10 @@ actions! {
     RubFilename => "unix-filename-rubout" [],
     Newline => "tonari-insert-newline" [b"\x1b\r", b"\x1b\n", b"\x1b[13;3u", b"\x1b[27;3;13~"],
     TabInsert => "tab-insert" [],
+    Filter => "tonari-filter-completions" [],
+    Menu => "menu-complete" [],
+    MenuBack => "menu-complete-backward" [],
+    ReverseComplete => "tonari-previous-completion" [b"\x1b[Z"],
     Reload => "re-read-init-file" [b"\x18\x12"],
     HistoryExpand => "history-expand-line" [b"\x1b^"],
     MagicSpace => "magic-space" [],
@@ -324,6 +328,7 @@ pub(crate) struct Bindings {
     pub(crate) ignore_case: bool,
     pub(crate) map_case: bool,
     pub(crate) hide_dotfiles: bool,
+    pub(crate) duplicate_suffix: bool,
     pub(crate) unmarked_dirs: bool,
     pub(crate) mark_symlinked_dirs: bool,
     pub(super) comment_begin: Option<Rc<str>>,
@@ -391,6 +396,26 @@ impl Bindings {
         self.keys[self.map as usize]
             .as_deref()
             .is_some_and(|keys| keys.starts_with(byte))
+    }
+    pub(super) fn toggles_filter(&self, seq: &[u8]) -> bool {
+        matches!(
+            self.lookup(seq).0,
+            Some(Binding::Edit(Action::Filter | Action::ForwardSearch))
+        )
+    }
+    pub(super) fn filter_prefix(&self, seq: &[u8]) -> bool {
+        use std::ops::Bound::{Excluded, Unbounded};
+        self.keys[self.map as usize].as_ref().is_some_and(|keys| {
+            keys.sequences
+                .range::<[u8], _>((Excluded(seq), Unbounded))
+                .take_while(|(key, _)| key.starts_with(seq))
+                .any(|(_, binding)| {
+                    matches!(
+                        binding,
+                        Binding::Edit(Action::Filter | Action::ForwardSearch)
+                    )
+                })
+        })
     }
     pub(super) fn explicit(&self, seq: &[u8]) -> bool {
         self.keys[self.map as usize]
@@ -638,7 +663,6 @@ fn readline_setting(name: &str) -> bool {
             | "show-all-if-ambiguous"
             | "show-all-if-unmodified"
             | "show-mode-in-prompt"
-            | "skip-completed-text"
             | "bell-style"
             | "completion-display-width"
             | "completion-prefix-display-length"
@@ -673,6 +697,7 @@ macro_rules! boolean_settings {
 boolean_settings! {
     "completion-ignore-case" => ignore_case, false;
     "completion-map-case" => map_case, false;
+    "skip-completed-text" => duplicate_suffix, true;
     "match-hidden-files" => hide_dotfiles, true;
     "mark-directories" => unmarked_dirs, true;
     "mark-symlinked-directories" => mark_symlinked_dirs, false;
@@ -884,6 +909,7 @@ pub(crate) fn initialize(session: &mut Session) {
         return;
     }
     session.bindings.initialized = true;
+    session.bindings.hide_dotfiles = true;
     reload(session);
 }
 

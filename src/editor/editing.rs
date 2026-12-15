@@ -147,26 +147,6 @@ impl EditorState {
         }
     }
 
-    pub(super) fn accept_suggestion(
-        &mut self,
-        history: &mut super::History,
-        session: &Session,
-        view: &mut super::View,
-        text: &mut String,
-        cursor: &mut usize,
-    ) {
-        if text.is_empty() {
-            return;
-        }
-        history.ensure(session, view, &|| false);
-        if let Some(suffix) = self
-            .history_check
-            .select(history, session, view, text, &|| false)
-        {
-            self.undo.insert(text, cursor, suffix);
-        }
-    }
-
     pub(super) fn kill(
         &mut self,
         action: Action,

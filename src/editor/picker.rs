@@ -104,63 +104,43 @@ pub(super) fn compact_label(out: &mut String, text: &str, cells: usize) {
     super::push_visible(out, &text[fitting_suffix(text, budget - used)..]);
 }
 
-fn preview(out: &mut String, [before, word, after]: [&str; 3], cells: usize) {
-    let (end, word_width) = fitting_prefix(word, cells);
-    if end < word.len() {
-        compact_label(out, word, cells);
-        return;
+// Keep candidate text aligned when selection moves. The ASCII fallback
+// retains its separator to distinguish the marker from a literal '>'.
+fn selection_mark(session: &Session) -> (&'static str, &'static str) {
+    if session.scalar_setting("TONARI_ASCII_MARKER").as_deref() == Some("1") {
+        return ("> ", "  ");
     }
-    let left = end_label(out, before, cells - word_width);
-    super::push_visible(out, word);
-    label(out, after, cells - left - word_width);
-}
-
-enum Heading<'a> {
-    History,
-    Completion {
-        position: usize,
-        total: usize,
-        line: [&'a str; 3],
-    },
+    let utf8 = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .find_map(|key| session.scalar_setting(key).filter(|v| !v.is_empty()))
+        .is_some_and(|locale| {
+            let name = locale.split('@').next().unwrap_or_default();
+            let encoding = name.rsplit('.').next().unwrap_or_default();
+            encoding.eq_ignore_ascii_case("UTF-8") || encoding.eq_ignore_ascii_case("UTF8")
+        });
+    if utf8 && session.scalar_setting("TERM").as_deref() != Some("dumb") {
+        ("»", " ")
+    } else {
+        ("> ", "  ")
+    }
 }
 
 fn draw<'a>(
     screen: &mut Screen,
-    heading: Heading,
+    point: usize,
     page: &mut dyn Iterator<Item = Row<'a>>,
     selected_row: usize,
+    mark: (&str, &str),
     query: &str,
     empty: &str,
 ) {
     let out = &mut screen.output;
     super::begin_redraw(out, screen.row);
-    let context = matches!(heading, Heading::Completion { .. }) && screen.height >= 3;
-    let is_completion = matches!(heading, Heading::Completion { .. });
-    if let Heading::Completion {
-        position,
-        total,
-        line,
-    } = heading
-        && context
-    {
-        let counter = format!("[{position}/{total}] ");
-        let available = screen.width - label(out, &counter, screen.width);
-        preview(out, line, available);
-        out.push_str("\r\n");
-    }
-    let prefix = label(
-        out,
-        if is_completion {
-            "filter> "
-        } else {
-            "history> "
-        },
-        screen.width,
-    );
+    let prefix = label(out, "history> ", screen.width);
     let available = screen.width - prefix;
     let mut remaining = available;
-    let mut start = query.len();
-    for (i, cluster) in query.grapheme_indices(true).rev() {
+    let mut start = point;
+    for (i, cluster) in query[..point].grapheme_indices(true).rev() {
         let w = label_width(cluster);
         if w > remaining {
             break;
@@ -168,17 +148,18 @@ fn draw<'a>(
         remaining -= w;
         start = i;
     }
-    super::push_visible(out, &query[start..]);
+    super::push_visible(out, &query[start..point]);
+    label(out, &query[point..], remaining);
     let caret = screen.width - remaining;
     let mut shown = 0;
     for (row, choice) in page.enumerate() {
         out.push_str("\r\n");
         let prefix = label(
             out,
-            if row == selected_row { "> " } else { "  " },
+            if row == selected_row { mark.0 } else { mark.1 },
             screen.width,
         );
-        choice.draw(out, screen.width - prefix, is_completion);
+        choice.draw(out, screen.width - prefix, false);
         shown += 1;
     }
     if shown == 0 {
@@ -190,26 +171,40 @@ fn draw<'a>(
     if caret != 0 {
         let _ = write!(out, "\x1b[{caret}C");
     }
-    screen.row = usize::from(context);
+    screen.row = 0;
     screen.tail = None;
     screen.view.invalidate();
 }
 
 enum Key {
+    Replay(u8),
+    Paste,
     Changed,
     Up,
     Down,
+    Above,
+    Below,
     Accept,
     Cancel,
     Ignore,
+    Toggle,
+    Left,
+    Right,
+    Delete,
 }
 
 fn append_paste(keys: &mut Keys, query: &mut String) -> io::Result<Key> {
     query.push_str(&keys.resume_paste(&mut |_| Ok(()))?);
-    Ok(Key::Changed)
+    Ok(Key::Paste)
 }
 
-fn read_escape(keys: &mut Keys, session: &Session, query: &mut String) -> io::Result<Key> {
+fn read_escape(
+    filtering: bool,
+    single: bool,
+    keys: &mut Keys,
+    session: &Session,
+    query: &mut String,
+) -> io::Result<Key> {
     // Four parameter bytes rule out every recognized sequence. Keeping that
     // fourth byte lets a retry consume any longer sequence through its final.
     let mut prefix = [27, 0, 0, 0, 0, 0];
@@ -247,16 +242,54 @@ fn read_escape(keys: &mut Keys, session: &Session, query: &mut String) -> io::Re
             }
             (2.., 0x40..=0x7e) => {
                 return match (b, &prefix[..len]) {
-                    (b'A' | b'Z', [_, _]) => Ok(Key::Up),
-                    (b'B', [_, _]) => Ok(Key::Down),
+                    (b'Z', [_, _]) => Ok(Key::Up),
+                    (b'A', [_, _]) => Ok(Key::Above),
+                    (b'B', [_, _]) => Ok(Key::Below),
+                    (b'C' | b'D', [_, leader]) if single && !filtering => {
+                        keys.unread(&[27, *leader, b]);
+                        Ok(Key::Accept)
+                    }
+                    (b'C', [_, _]) => Ok(Key::Right),
+                    (b'D', [_, _]) => Ok(Key::Left),
+                    (b'~', b"\x1b[3") => Ok(Key::Delete),
+                    (b'~', b"\x1b[200") if !filtering => {
+                        keys.unread(b"\x1b[200~");
+                        Ok(Key::Accept)
+                    }
                     (b'~', b"\x1b[200") => append_paste(keys, query),
                     _ => Ok(Key::Ignore),
                 };
             }
             _ => {
-                keys.queued.push_front(b);
-                return Ok(if len == 1 { Key::Cancel } else { Key::Ignore });
+                // A Meta chord belongs to the current focus, including its CR.
+                if len == 1 && !filtering {
+                    keys.unread(&[27, b]);
+                    return Ok(Key::Accept);
+                }
+                if len == 1 && b >= 128 {
+                    keys.character(b)?;
+                }
+                return Ok(Key::Ignore);
             }
+        }
+    }
+}
+
+pub(super) struct Filter {
+    active: bool,
+    pinned: bool,
+    point: usize,
+    query: String,
+    undo: super::Undo,
+}
+impl Filter {
+    pub(super) fn new(active: bool, point: usize) -> Self {
+        Self {
+            active,
+            pinned: !active,
+            point,
+            query: String::new(),
+            undo: Default::default(),
         }
     }
 }
@@ -266,6 +299,70 @@ fn read_key(
     session: &Session,
     query: &mut String,
     history: bool,
+    single: bool,
+    filtering: bool,
+    point: &mut usize,
+    undo: &mut super::Undo,
+) -> io::Result<Key> {
+    let mut chunk = String::new();
+    let key = read_raw(keys, session, &mut chunk, history, single, filtering)?;
+    if !filtering {
+        return Ok(key);
+    }
+    if chunk == "\x1f" && matches!(key, Key::Changed) {
+        return Ok(if undo.apply(query, point) {
+            Key::Changed
+        } else {
+            Key::Ignore
+        });
+    }
+    if matches!(key, Key::Changed) && matches!(chunk.as_str(), "\x01" | "\x05") {
+        *point = if chunk == "\x01" { 0 } else { query.len() };
+        return Ok(Key::Ignore);
+    }
+    let at = *point;
+    let (range, value) = match key {
+        Key::Paste => (at..at, chunk.as_str()),
+        Key::Left => {
+            *point = super::previous(query, at);
+            return Ok(Key::Ignore);
+        }
+        Key::Right => {
+            *point = super::next(query, at);
+            return Ok(Key::Ignore);
+        }
+        Key::Delete => (at..super::next(query, at), ""),
+        Key::Changed => match chunk.as_str() {
+            "\x0b" => (at..query.len(), ""),
+            "\x15" => (0..at, ""),
+            "\x17" => {
+                let before = query[..at].trim_end();
+                let n = before
+                    .rfind(char::is_whitespace)
+                    .map_or(0, |i| super::next(before, i));
+                (n..at, "")
+            }
+            "\x7f" => (super::previous(query, at)..at, ""),
+            _ => (at..at, chunk.as_str()),
+        },
+        other => return Ok(other),
+    };
+    if range.is_empty() && value.is_empty() {
+        return Ok(Key::Ignore);
+    }
+    undo.record(query, range.clone(), value.len(), at, false);
+    *point = range.start + value.len();
+    query.replace_range(range, value);
+    Ok(Key::Changed)
+}
+
+fn read_raw(
+    keys: &mut Keys,
+    session: &Session,
+    query: &mut String,
+    history: bool,
+    single: bool,
+    filtering: bool,
 ) -> io::Result<Key> {
     if keys.pasting() {
         return append_paste(keys, query);
@@ -273,25 +370,46 @@ fn read_key(
     let Some(first) = keys.get()? else {
         return Ok(Key::Cancel);
     };
+    if !history && (first == 19 || session.bindings.custom_start(first)) {
+        if keys.filter_key(first, session)? {
+            return Ok(Key::Toggle);
+        }
+        if first == 19 {
+            return Ok(if filtering {
+                Key::Ignore
+            } else {
+                Key::Replay(first)
+            });
+        }
+    }
+    if !filtering && single && matches!(first, 2 | 6) {
+        return Ok(Key::Replay(first));
+    }
+    if !filtering && !matches!(first, 7 | 9 | 10 | 13 | 14 | 16 | 19 | 27 | 2 | 6) {
+        return Ok(Key::Replay(first));
+    }
     Ok(match first {
+        2 => Key::Left,
+        6 => Key::Right,
+        1 | 5 | 11 | 21 | 23 | 31 => {
+            query.push(first as char);
+            Key::Changed
+        }
         b'\r' | b'\n' => Key::Accept,
         b'\t' | 14 => Key::Down,
         18 if history => Key::Down,
         16 => Key::Up,
         7 => Key::Cancel,
         8 | 127 => {
-            query.truncate(super::previous(query, query.len()));
+            query.push('\x7f');
             Key::Changed
         }
-        27 => return read_escape(keys, session, query),
+        27 => return read_escape(filtering, single, keys, session, query),
         32.. => {
             keys.append_burst(first, session, query)?;
             Key::Changed
         }
-        _ => {
-            keys.queued.push_front(first);
-            Key::Cancel
-        }
+        _ => Key::Ignore,
     })
 }
 
@@ -434,6 +552,33 @@ fn ordered_index(row: usize, exact: Option<usize>) -> usize {
     }
 }
 
+// Use a stable cell width for the preview and for subsequent navigation.
+// Only sample the first page. A long name on a later page is clipped in its cell.
+fn columns(completion: &crate::complete::Completion, width: usize) -> usize {
+    let sample = &completion.choices[..completion.choices.len().min(crate::complete::PREVIEW_ROWS)];
+    if width < 96
+        || sample.len() < 2
+        || sample
+            .iter()
+            .any(|word| word.len() > width / 2 || word.contains(['\t', '\n']))
+    {
+        return 1;
+    }
+    let cells = sample.iter().map(|word| word.width()).max().unwrap_or(0) + 6;
+    (width / cells).clamp(1, 4.min(sample.len()))
+}
+
+fn cell(out: &mut String, width: usize, cols: usize, index: usize) -> usize {
+    let column = index % cols;
+    let cells = width / cols;
+    if column == 0 {
+        out.push_str("\r\n");
+    } else {
+        let _ = write!(out, "\r\x1b[{}C", column * cells);
+    }
+    cells
+}
+
 // The ordinary editor owns the next key. Reserve only the space below the
 // rendered draft, including its wrapped suffix and any visible history hint.
 pub(super) fn draw_choices(
@@ -454,10 +599,11 @@ pub(super) fn draw_choices(
     if available == 0 {
         return Ok(false);
     }
+    let cols = columns(completion, screen.width);
     let count = completion
         .choices
         .len()
-        .min(available.saturating_sub(1).max(1))
+        .min(available.saturating_sub(1).max(1) * cols)
         .min(crate::complete::PREVIEW_ROWS);
     let exact = exact_choice(
         completion,
@@ -478,15 +624,31 @@ pub(super) fn draw_choices(
     move_to(out, caret, end);
     for row in 0..count {
         let i = ordered_index(row, exact);
-        out.push_str("\r\n");
+        let width = cell(out, screen.width, cols, row);
         styles
             .row(completion, i, || completion.kind(i, session))
-            .draw(out, screen.width, true);
+            .draw(out, width, true);
     }
-    let mut bottom = screen.end_row + count;
-    if available > count {
+    let mut bottom = screen.end_row + count.div_ceil(cols);
+    if available > count.div_ceil(cols) {
         out.push_str("\r\n");
-        label(out, "Tab to filter, ↓ to select", screen.width);
+        label(
+            out,
+            if session.bindings.toggles_filter(&[19]) {
+                "Tab select, ^S filter"
+            } else {
+                "Tab select"
+            },
+            screen.width,
+        );
+        if screen.width >= 35 {
+            if completion.has_more() {
+                out.push_str("  …");
+            } else {
+                let _ = write!(out, "  {}", completion.choices.len());
+            }
+        }
+
         bottom += 1;
     }
     move_to(
@@ -524,9 +686,17 @@ pub(super) fn choose(
     keys: &mut Keys,
     screen: &mut Screen,
     session: &Session,
-    query: &mut String,
+    filter: &mut Filter,
     selected: &mut usize,
 ) -> io::Result<Option<usize>> {
+    let Filter {
+        active: filtering,
+        pinned,
+        query,
+        point,
+        undo,
+    } = filter;
+    let mark = selection_mark(session);
     let total = completion.choices.len();
     let styles = Styles::new(session);
     // The first page has at most eight rows, even in a directory with thousands
@@ -544,6 +714,12 @@ pub(super) fn choose(
     let mut matched = Vec::new();
     let mut dirty = true;
     let mut pending_move = None;
+    let mut draft = String::with_capacity(line.text.len());
+    let mut last_suffix = None;
+    let mut anchor = None;
+    let mut changed = false;
+    let cols = columns(completion, screen.width);
+    let mut single = cols == 1;
     let locale = session.character_locale();
     let shared_leaf = completion.shared_leaf_prefix().map(str::to_owned);
     let mut all = true;
@@ -567,7 +743,9 @@ pub(super) fn choose(
                     .as_deref()
                     .is_some_and(|leaf| matches!(prefix_rank(leaf), Some(2 | 3)));
         }
-        if dirty && !all {
+        // Skip building the substring matcher for intermediate edits in a
+        // queued burst. Navigation and acceptance still need the current hits.
+        if dirty && !all && (pending_move.is_some() || !keys.input_pending()) {
             for group in &mut hits {
                 group.clear();
             }
@@ -659,6 +837,7 @@ pub(super) fn choose(
             } else {
                 hits.iter().map(Vec::len).sum()
             };
+            single = cols == 1 || count == 1;
             *selected = (*selected).min(count.saturating_sub(1));
             let index = |mut row: usize| {
                 if all {
@@ -672,8 +851,20 @@ pub(super) fn choose(
                 }
                 unreachable!("row outside filtered candidates")
             };
+            if std::mem::take(&mut changed)
+                && let Some(old) = anchor.take()
+            {
+                *selected = (0..count).find(|&row| index(row) == old).unwrap_or(0);
+            }
             let mut empty = "(no matches)";
+            if matches!(
+                pending_move,
+                Some(Key::Up | Key::Down | Key::Above | Key::Below | Key::Left | Key::Right)
+            ) {
+                *pinned = true
+            }
             match pending_move.take() {
+                Some(Key::Toggle) if count > 0 => *filtering = !*filtering,
                 Some(Key::Accept) if *selected < count => {
                     let i = index(*selected);
                     completion.resolve_filename(i, session);
@@ -688,12 +879,28 @@ pub(super) fn choose(
                         "Esc"
                     };
                 }
-                Some(Key::Down) if selected.saturating_add(1) < count => *selected += 1,
-                Some(Key::Up) => *selected = selected.saturating_sub(1),
+                Some(key @ (Key::Above | Key::Below)) if count > cols => {
+                    let column = *selected % cols;
+                    let n = (count - column).div_ceil(cols);
+                    let step = if matches!(key, Key::Above) { n - 1 } else { 1 };
+                    *selected = column + ((*selected / cols + step) % n) * cols;
+                }
+                Some(key @ (Key::Left | Key::Right)) if count > 0 => {
+                    let row = *selected / cols * cols;
+                    let n = cols.min(count - row);
+                    let step = if matches!(key, Key::Left) { n - 1 } else { 1 };
+                    *selected = row + (*selected - row + step) % n;
+                }
+                Some(Key::Down | Key::Below) if count > 0 => *selected = (*selected + 1) % count,
+                Some(Key::Up | Key::Above) if count > 0 => {
+                    *selected = (*selected + count - 1) % count
+                }
                 _ => {}
             }
-            let offset = *selected / rows * rows;
-            let visible = offset..(offset + rows).min(count);
+            anchor = (*pinned && *selected < count).then(|| index(*selected));
+            let capacity = rows * cols;
+            let offset = *selected / capacity * capacity;
+            let visible = offset..(offset + capacity).min(count);
             for row in visible.clone() {
                 completion.resolve_filename(index(row), session);
             }
@@ -703,39 +910,156 @@ pub(super) fn choose(
                     *kinds[i].get_or_insert_with(|| completion.kind(i, session))
                 })
             });
-            let insertion = (*selected < count && screen.height >= 3)
-                .then(|| completion.select(index(*selected), line.cursor, session));
-            let preview = match &insertion {
-                Some((word, end)) => [&line.text[..completion.start], word, &line.text[*end..]],
-                None => [&line.text[..line.cursor], "", &line.text[line.cursor..]],
-            };
-            draw(
-                screen,
-                Heading::Completion {
-                    position: if count == 0 { 0 } else { *selected + 1 },
-                    total: count,
-                    line: preview,
-                },
-                &mut page,
-                *selected - offset,
-                query,
-                empty,
-            );
-            io::stderr().write_all(screen.output.as_bytes())?;
-        }
-        match read_key(keys, session, query, false)? {
-            Key::Changed => {
-                *selected = 0;
-                dirty = true;
+            draft.clear();
+            draft.push_str(line.text);
+            last_suffix = None;
+            let mut cursor = line.cursor;
+            if *selected < count {
+                let (word, end) = completion.select(index(*selected), line.text, cursor, session);
+                last_suffix = word
+                    .as_bytes()
+                    .last()
+                    .copied()
+                    .filter(|_| !word.ends_with("\\ "));
+                draft.replace_range(completion.start..end, &word);
+                cursor = completion.start + word.len();
             }
+            let height = screen.height;
+            screen.height = height
+                .saturating_sub(1 + count.div_ceil(cols).clamp(1, rows))
+                .max(1);
+            if *selected < count {
+                screen.syntax.preview(&draft, completion.start..cursor);
+            }
+            // The rows below the command are not part of the viewport cache.
+            screen.view.invalidate();
+            screen.frame(line.prompt, &draft, cursor, "");
+            screen.syntax.clear_preview();
+            screen.height = height;
+            let caret = Position {
+                row: screen.row,
+                col: screen.column,
+            };
+            let out = &mut screen.output;
+            move_to(
+                out,
+                caret,
+                Position {
+                    row: screen.end_row,
+                    col: 0,
+                },
+            );
+            let mut bottom = screen.end_row;
+            for (i, item) in page
+                .by_ref()
+                .enumerate()
+                .take(screen.height.saturating_sub(bottom + 2) * cols)
+            {
+                let width = cell(out, screen.width, cols, i);
+                let used = label(
+                    out,
+                    if i == *selected - offset {
+                        mark.0
+                    } else {
+                        mark.1
+                    },
+                    width,
+                );
+                let emphasize = screen.syntax.enabled && i == *selected - offset;
+                if emphasize {
+                    out.push_str("\x1b[4m");
+                }
+                item.draw(out, width - used, true);
+                if emphasize {
+                    out.push_str("\x1b[24m");
+                }
+                if i % cols == 0 {
+                    bottom += 1;
+                }
+            }
+            if bottom == screen.end_row && count == 0 && screen.height > bottom + 2 {
+                out.push_str("\r\n");
+                label(out, empty, screen.width);
+                bottom += 1;
+            }
+            out.push_str("\r\n");
+            bottom += 1;
+            let info = format!(
+                "[{}/{}] ",
+                if count == 0 { 0 } else { *selected + 1 },
+                count
+            );
+            let width = screen.width;
+            let used = if width >= 32 {
+                label(out, &info, width)
+            } else {
+                0
+            };
+            if *filtering {
+                let used = used + label(out, "filter> ", width - used);
+                let left = end_label(out, &query[..*point], width - used);
+                label(out, &query[*point..], width - used - left);
+                let _ = write!(out, "\r\x1b[{}C", used + left);
+                screen.row = bottom;
+            } else {
+                label(
+                    out,
+                    if query.is_empty() {
+                        if session.bindings.toggles_filter(&[19]) {
+                            "Enter insert, ^S filter, Esc cancel"
+                        } else {
+                            "Enter insert, Esc cancel"
+                        }
+                    } else {
+                        query
+                    },
+                    width - used,
+                );
+                out.push('\r');
+                move_to(
+                    out,
+                    Position {
+                        row: bottom,
+                        col: 0,
+                    },
+                    caret,
+                );
+            }
+            io::stderr().write_all(out.as_bytes())?;
+        }
+        match read_key(keys, session, query, false, single, *filtering, point, undo)? {
             Key::Cancel => return Ok(None),
-            key @ (Key::Accept | Key::Up | Key::Down) => pending_move = Some(key),
+            Key::Changed => {
+                dirty = true;
+                changed = true;
+                *selected = 0;
+            }
+            Key::Replay(byte) => {
+                if !matches!(byte, b'/' | b' ') || last_suffix != Some(byte) {
+                    keys.queued.push_front(byte);
+                }
+                pending_move = Some(Key::Accept);
+            }
+            Key::Paste => unreachable!(),
+            Key::Toggle => pending_move = Some(Key::Toggle),
+            Key::Delete => {
+                keys.unread(b"\x1b[3~");
+                pending_move = Some(Key::Accept);
+            }
+            key @ (Key::Accept
+            | Key::Up
+            | Key::Down
+            | Key::Above
+            | Key::Below
+            | Key::Left
+            | Key::Right) => pending_move = Some(key),
             Key::Ignore => {}
         }
     }
 }
 
 pub(super) fn history(
+    filter: &mut Filter,
     query: &mut String,
     history: &crate::history::History,
     session: &Session,
@@ -743,6 +1067,9 @@ pub(super) fn history(
     screen: &mut Screen,
     selected: &mut usize,
 ) -> io::Result<Option<String>> {
+    let mark = selection_mark(session);
+    let point = &mut filter.point;
+    let undo = &mut filter.undo;
     let rows = page_rows(screen, 1);
     let mut snapshot = None;
     let mut refresh = true;
@@ -752,9 +1079,10 @@ pub(super) fn history(
         if refresh {
             draw(
                 screen,
-                Heading::History,
+                *point,
                 &mut std::iter::empty(),
                 0,
+                mark,
                 query,
                 "(searching)",
             );
@@ -768,9 +1096,10 @@ pub(super) fn history(
             if let Some(first) = filter.hits.first() {
                 draw(
                     screen,
-                    Heading::History,
+                    *point,
                     &mut std::iter::once(Row::plain(first.as_ref())),
                     0,
+                    mark,
                     query,
                     "",
                 );
@@ -790,9 +1119,10 @@ pub(super) fn history(
             .map(|s| Row::plain(s.as_ref()));
         draw(
             screen,
-            Heading::History,
+            *point,
             &mut page,
             *selected - offset,
+            mark,
             query,
             if filter.exhausted() {
                 "(no matches)"
@@ -802,7 +1132,7 @@ pub(super) fn history(
         );
         io::stderr().write_all(screen.output.as_bytes())?;
         refresh = false;
-        match read_key(keys, session, query, true)? {
+        match read_key(keys, session, query, true, false, true, point, undo)? {
             Key::Cancel => return Ok(None),
             Key::Accept => {
                 filter.fill(session, query, *selected + 1, &|| {
@@ -814,17 +1144,23 @@ pub(super) fn history(
                 }
                 continue;
             }
-            Key::Up => {
+            Key::Up | Key::Above => {
                 *selected = selected.saturating_sub(1);
                 continue;
             }
-            Key::Down => {
+            Key::Down | Key::Below => {
                 if !filter.exhausted() || *selected + 1 < filter.hits.len() {
                     *selected += 1;
                 }
                 continue;
             }
-            Key::Ignore => continue,
+            Key::Replay(_)
+            | Key::Paste
+            | Key::Ignore
+            | Key::Left
+            | Key::Right
+            | Key::Toggle
+            | Key::Delete => continue,
             Key::Changed => {}
         }
         refresh = true;

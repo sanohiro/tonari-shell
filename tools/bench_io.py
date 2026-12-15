@@ -32,7 +32,7 @@ class MeasuredProcess(subprocess.Popen):
 
 # Benchmarks wait for visible command text as well as raw terminal protocol
 # markers. Only strip the editor's syntax SGR, preserving the hint and cursor.
-_SYNTAX = re.compile(rb"\x1b\[(?:0;(?:3[12356]|90|4)|39;24)m")
+_SYNTAX = re.compile(rb"\x1b\[(?:0;(?:3[12356]|90|4|4;36)|39;24|4|24)m")
 
 
 def read_until(fd, marker, initial=b"", *, timeout=10):
@@ -45,7 +45,7 @@ def read_until(fd, marker, initial=b"", *, timeout=10):
         # An earlier read can contain the whole next marker. Include the
         # boundary of the last read for a marker split across syntax SGR.
         start = max(0, search_from - 20 * len(marker) - 32)
-        if output.find(b"\x1b[39;24m", start) >= 0 and marker in _SYNTAX.sub(b"", output[start:]):
+        if output.find(b"\x1b[", start) >= 0 and marker in _SYNTAX.sub(b"", output[start:]):
             return _SYNTAX.sub(b"", output)
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:

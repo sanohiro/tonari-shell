@@ -27,8 +27,8 @@ def sample(shell, home, kind, filename, matched):
             line = b"save files/item-"
             os.write(fd, line)
             read_until(fd, PROMPT + line, initial=PROMPT)
-            timed(fd, b"\t", PROMPT + line)
-            timings["Open file choices"] = timed(fd, b"\t", b"> files/item-00000")
+            timed(fd, b"\t", b"Tab select")
+            timings["Open file choices"] = timed(fd, b"\x13", b"> files/item-00000")
             timings["Filter, many matches"] = timed(fd, b"item", b"> files/item-00000")
             timings["Filter, late match"] = timed(fd, b"-" + filename, b"> " + matched)
             timings["Extend a single match"] = timed(fd, b"-report", b"> " + matched)
@@ -44,7 +44,7 @@ def sample(shell, home, kind, filename, matched):
             # Wait for that settled frame before timing the next key.
             ready = PROMPT + line + b"\x1b[2mamber"
             read_until(fd, ready, initial=PROMPT)
-            timings[kind + ", first Tab"] = timed(fd, b"\t", ready)
+            timings[kind + ", first Tab"] = timed(fd, b"\t", b"Tab select")
             timings[kind + ", open choices"] = timed(fd, b"\t", b"  amber")
             expected = b"violet"
         os.write(fd, b"\r\r")

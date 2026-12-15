@@ -1,4 +1,101 @@
 # Engineering notes / 開発知見
+
+## 2026-12-15 · Follow-up to the second full review / 再点検後の修正
+
+macOS arm64, `target/debug/tonari` and `target/release/tonari` 0.2.4, base f97aab4. The five cases in the next section are fixed. File and directory generators resolve the physical parent for lookup and keep the original spelling for insertion, including later pages. A quote opened by the user stays open while the rest of the quoted path remains to the right. The command scanner retains the command name before an attached redirection. The picker decides whether a horizontal key returns to editing from the number of actual matches as well as the layout width.
+
+When Up/Down or Ctrl-P/N ends an incremental search, the editor transfers the matched occurrence to ordinary recall. The newest hit can use reverse equality lookup. A repeated search still needs the occurrence rank. A fresh session with saved history, repeated commands and the return to a partially typed draft are covered. See [compatibility](compatibility.md) and [measurements](benchmarks.md#search-navigation-20261215).
+
+Incremental review of a98c6ff8 also reproduced a stale parent after `complete -W 'x y' -o default save`. Only resolve the parent when the fallback actually runs. The native and fallback cases passed re-review on 8103fb7b. The draft-cursor regression witness passed on c0f1029c (prefixes of `git diff -- src tests/shell.py | shasum -a 256`). Run `REFERENCE_BASH=/opt/homebrew/bin/bash python3 tests/shell.py target/release/tonari -v -k adjacent_redirect -k quoted_absolute_middle -k native_home_roots -k filtered_single_arrow -k reverse_search_navigation`. An initial Bash fixture used multiple history -s commands in one interactive line and failed to populate all three rows. The cross-shell test now starts from a saved history file.
+
+次節の5件を修正した。ファイルとディレクトリの補完では実際に検索する親ディレクトリと行に残す表記を分け、後のページでも同じ変換を行う。カーソル右側に引用中のパスが続く場合は引用符を閉じない。コマンド名に続くリダイレクトを補完定義の検索キーに含めない。左右キーは端末幅に加えて絞り込み後の件数も考慮する。
+
+逆検索から履歴移動に切り替えるときは、一致した行の位置を引き継ぐ。最新の一致なら末尾から同じ行を探し、繰り返し検索では重複する履歴の何番目かを維持する。保存履歴を使った新規セッション、重複行、下書きとカーソルの復元を上記テストで確認。初期の試験では Bash の同一入力行の history -s で3件が揃わなかったため、共通試験の初期状態には保存済みファイルを使用した。
+
+再レビューでは単語リストからファイル補完へ切り替わった場合にもホームの取り違えを確認し、実際にファイル検索に入る時点で親を解決するよう修正した。追加の端末試験を含め、再レビューで残る指摘はなかった。
+
+## 2026-12-15 · Second full completion review / 補完の再点検
+
+A fresh full review after the incremental passes below found additional cases. macOS arm64 PTY, `target/release/tonari` 0.2.4, `5.2.0(1)-tonari`, base f97aab4 with source and shell-test diff 1f641cac, GNU Bash 5.3.20. Each case reproduced. Use `save(){ printf '<%s>' "$@"; }` to inspect arguments. The bar │ denotes the cursor.
+
+- `save "/tm│/File Name"` Tab Enter becomes `save "/tmp"/File Name"` and waits at PS2. Bash passes one argument. The absolute-directory quote closes before the remaining component.
+- Set HOME to Example Home, create Example Home/Projects and a literal ~/Private. Ordinary Tab completes `save \~/Pr` to the literal Private directory. With `complete -f save` or `complete -d save` it looks up Projects in HOME and passes the nonexistent literal ~/Projects/. The same generators leave `save $HOME/Pr` incomplete and split the argument. The nested callback guard does not cover native generators.
+- Add echo oldest, echo middle, echo newest in that order via history -s. Ctrl-R middle then Up or Ctrl-P recalls newest, Down or Ctrl-N stays on middle. Bash goes to oldest or newest, respectively. The editor transfers text without updating the recall index.
+- With `complete -W 'alpha beta gamma' save`, type `save ` Tab Tab Ctrl-S bet Ctrl-S Left Z Enter. At 80 columns this passes betaZ. At 110 columns it passes beta and Z separately because the one remaining candidate still uses grid navigation.
+- Separate existing scanner issue with `complete -F _foo echo`, a function returning zuper, and a local zulu directory. `echo>out zu` Tab skips the callback in Tonari. Bash calls it. With a space before > both call it.
+
+前節までの差分レビューに続き、全体の再確認で上記を再現した。引用した絶対パスは行途中で引用が閉じて継続入力になる。組み込みのファイル・ディレクトリ補完ではエスケープしたチルダの検索先と実行先が食い違い、空白を含む HOME でも引数が分かれる。逆検索から上下キーで抜けると履歴位置が一致しない。絞り込み後の1件から左へ移動すると、端末幅によって引数の数が変わる。別件として、コマンドに空白なしでリダイレクトを続けた場合の既存の補完関数呼び出し漏れも確認した。いずれも今回のレビュー時点で未修正。
+
+## 2026-12-15 · Completion review follow-up / 補完の再レビュー
+
+macOS arm64, `target/debug/tonari` 0.2.4 (`5.2.0(1)-tonari`), base f97aab45e5937cade8ee0a83786213a67c95fa8c. The open cases below were fixed. The review revisions are prefixes of `git diff -- src tests/shell.py | shasum -a 256`. Reproduce via `REFERENCE_BASH=/opt/homebrew/bin/bash python3 tests/shell.py target/debug/tonari -v -k completion -k picker -k inline_variable`.
+
+- 5d75871e kept Meta chords inside the filter, replayed one-column arrows verbatim and honored alternate filter bindings. Undo records the changed span. The variable directory check runs on the bounded worker before display. The hint and Tab use the macOS collation for filenames. Each worker owns its locale and the filename cache includes its ordering. The callback's raw prefix and actual results determine literal home handling and directory marks.
+- In that build the shell opened a double quote around a space-containing HOME but could leave it open at an untouched argument or on cancellation. 07e01d5a balanced generated quotes and reused filename comparison buffers. The next review reproduced a duplicated tail inside Projects. 516bdd1b compared the quoted spelling after removing the generated quotes. This also let the space in Foo bar consume part of the separate argument barista. f8ba08b0 restricts that comparison to literal characters. The final incremental review verified unique and ambiguous insertions, cancellation, trailing arguments, a semicolon and disabled overlap. No remaining in-scope finding.
+- The interrupted paste test once stalled before its first picker frame. Its setup printed ttyREADY before the editor disabled IXON. Wait for bracketed paste enable before sending Ctrl-S. The filter no longer constructs a matcher for each queued edit when the next key is ready. Navigation and acceptance still wait for the current results. [Measurements](benchmarks.md#filter-review-20261215)
+
+上記の未コミット差分で下記の未解決例を修正した。検索欄内の Meta キーを元の行へ流さず、1列表示の矢印は元のキー列で渡し、別の絞り込みキーにも対応。Undo は変更範囲だけを記録する。変数の値がディレクトリかどうかは表示前に時間制限付きで調べ、ファイルの予測と Tab で macOS の並び順を揃えた。補完関数に渡す前の引用状態を保持し、候補の追加やディレクトリ判定で関数の結果を尊重する。
+
+再レビューでは、空白のある HOME の補完で行途中や取り消し時に引用符が閉じない、Projects の途中で末尾が二重になる、Foo bar の補完が別引数 barista の先頭を消す、の順に再現した。自動追加した引用符を閉じ、重複判定をその外側でも文字どおり扱える部分に限定。単一・複数候補、取り消し、別引数、セミコロン、重複防止を無効にした場合まで最終差分で再確認し、対象内の指摘は残っていない。
+
+貼り付け中断テストで初回表示前に一度タイムアウトした。ttyREADY の出力時にはまだ端末が Ctrl-S を受け取る可能性があるので、編集開始を確認してから送るようにした。絞り込みの連続入力では中間状態の検索準備を省き、移動や確定の前には必ず最新結果を使う。上記の端末試験と計測で確認できる。
+
+The final release suite timed out in `test_inline_completion_never_reads_dynamic_locale` before its assertion. The driver had already consumed the prompt and received only `: unseen`. Test-only snapshot 1f641cac waits for this typed text, preserving the idle interval and RANDOM check. The incremental review and ten repetitions of `-k never_reads_dynamic_locale -k picker_resumes` passed.
+
+リリース版で上記テストが検証前にタイムアウトした。プロンプトを前の読み取りで受け取り済みのとき、差分描画では入力した文字だけが届く。テスト側でその文字を待つように修正。待機時間と RANDOM の検査は維持し、追加レビューと10回の反復試験で確認した。
+
+## 2026-12-15 · Completion review, open cases / 補完レビューでの未解決例
+
+Native macOS arm64 PTY, `target/release/tonari` 0.2.4, `5.2.0(1)-tonari`, working diff on f97aab45e5937cade8ee0a83786213a67c95fa8c (SHA-256 80e2591a5e8afdb680c0d0666cda5608b3b72db52cda98e91a5728012b3ee3c0 before this note). All cases below reproduced. Use `save(){ printf '<%s>' "$@"; }` to see arguments. No fixes in this review.
+
+- With `complete -W 'alpha beta' save`, type `save `, Tab, Ctrl-S, Alt-Enter (ESC CR). Instead of staying local, the existing escape fallback requeues CR and runs the draft. Alt-F inserts f. On an 80-column terminal with Ctrl-F bound to unix-line-discard, Tab twice then Right clears the draft because replay synthesizes Ctrl-F. A Ctrl-T binding for tonari-filter-completions opens the filter from the first page but fails once selection starts. Preserve key identity and focus through dispatch.
+- With `HOME='/Example Home'` and a filenames callback returning only literal `$HOME/Projects`, `save $HOME/Pr` Tab Enter passes two arguments. Bash 5.3.20 quotes the path and passes one. With the same callback returning only `~root/`, `save ~` Tab adds an unrelated `~/` in Tonari. Bash completes the unique result. With bash-completion 2.18.0, ~/Projects/ present and no local directory named ~, `cd \~/Pr` Tab Enter inserts a home match that fails as a literal relative path. Preserve quoting context in nested compgen.
+- In en_US.UTF-8 with zzz and zzé, `save zz` hints zzz but Tab lists zzé first. Inline lookup still compares bytes. With `ZDIRECTORY=.`, accepting the dim variable completion for `save "$ZDIRE` adds a slash absent from the preview.
+
+同じ端末で上記を再現。検索欄で Alt-Enter を押すと既存の Esc 処理が改行だけを元の行へ送り、下書きを実行する。選択時は右矢印が Ctrl-F に変換され、再割り当てによっては行全体が消える。絞り込み用の別キーも選択中は効かない。補完関数が返したホーム参照は空白で引数が分かれ、ユーザー候補には定義にないホームが加わる。エスケープしたチルダは検索先と実行先が異なる。さらに予測のバイト順と一覧のロケール順、変数の薄い表示と採用時の末尾スラッシュが一致しない。上記操作と実引数で検証可能。レビューのみで修正は未実施。
+
+## 2026-12-15 · Selection marker / 一覧の選択記号
+
+Selected UTF-8 rows now use `»name` and unselected rows reserve one space. This frees one cell for long names without moving the text on each arrow press. The ASCII fallback keeps `> name` and two spaces. Check `-k picker_marker -k picker_clips` for alignment and grapheme clipping.
+
+UTF-8 では選択行を `»名前`、ほかの行を先頭に空白1個として、移動時の桁を揃えながら長い名前に1桁多く使えるようにした。ASCII 表示は `> 名前` と空白2個を維持。上記テストで位置と長い文字列の省略を確認する。
+
+On macOS arm64, Core Text at 14 pt returned glyphs with equal advances for `>` and `»` (U+00BB) in Menlo, Monaco, Courier and Courier New. Osaka-Mono returned glyph 0 for U+00BB. Recheck with `CTFontGetGlyphsForCharacters` and `CTFontGetAdvancesForGlyphs` on the pair. A terminal can substitute another font. The shell cannot observe the rendered glyph. Use the single-cell marker in explicit UTF-8 locales and keep the ASCII marker for other locales, dumb terminals and `TONARI_ASCII_MARKER=1`. Run `tests/shell.py` with `-k picker_marker` to check the bytes for completion and history, including an ASCII override in a UTF-8 locale.
+
+macOS arm64 の Core Text で上記2文字を14ポイントで調べた。Menlo、Monaco、Courier、Courier New は同じ幅。Osaka-Mono の U+00BB はグリフ番号0で、フォント自体にはなかった。端末が別のフォントで補うかどうかはシェルから判定できない。UTF-8 が明示された環境では `»`、それ以外や `TERM=dumb` では `>` を使う。手動で `TONARI_ASCII_MARKER=1` を指定した場合も含め、上記の端末試験で補完・履歴の両方を確認できる。
+
+## 2026-12-15 · Keeping selection on the command line / 選択中も入力行を保つ
+
+macOS arm64, local `target/debug/tonari` and `target/release/tonari`, 0.2.4 working tree based on f97aab4, `printf '%s\n' "${BASH_VERSION-}"` reports 5.2.0(1)-tonari. The earlier observations below describe the old editor. Selection now previews on the original prompt. Only Ctrl-S directs ordinary input to the filter. The editor reuses the ambiguous page and starts fresh after a unique insertion. Tab callbacks still own programmable results. A skipped callback cannot establish that its file fallback applies. Hints suppress speculative fallback for opaque callbacks except simple directory navigation. An explicit Tab still invokes the definition.
+
+Intermediate builds reproduced a redraw loop with Alpha/ and Alps/ and `save A` Tab Ctrl-S zzz Ctrl-S X, lost filter focus on resize and accepted an extra history argument after selecting alpha and pressing Ctrl-F. The toggle now waits for the pending scan. Focus, pinned selection, caret and undo survive a resize. A replayed edit cannot accept a new hint. A clipped hint on a 4×24 terminal also used to accept the hidden final argument. Only a full display enables acceptance. Both unique and common prefix insertion and selection skip an exact suffix at point. Verify with `tests/shell.py` cases `completion_selection_and_filter_keep_the_draft`, `picker_resize_keeps_filter_cursor_and_choice`, `completion_replay_and_menu_bindings` and `completion_accept_only_visible_hint`. [Measurements](benchmarks.md#editing-preview-20261215)
+
+同じ macOS arm64 の開発版で確認。以下の旧版の観測を受け、選択中もプロンプトに仮表示し、Ctrl-S で明示的に検索欄に移る構成に変更した。候補が複数のときは一覧を再利用し、一意に確定したら次を新しい補完として扱う。補完関数を実行していない段階では通常ファイルへのフォールバックが成立したか分からないため、単純なディレクトリ移動を除き予測を控える。
+
+開発途中に上記キーの連打で再描画ループ、リサイズで入力先の切り替わり、alpha の選択直後の Ctrl-F で履歴の余分な引数が入る現象を再現した。検索結果が確定してから切り替え、検索欄の状態はリサイズ前後で維持する。選択直後のキーは新しい予測を採用しない。4行24列で省略された末尾の引数も入っていたため、表示が収まる場合だけ採用できるようにした。行途中の重複防止は単一候補・共通部分・選択に共通化した。上記の端末試験で Enter 後の実引数も確認できる。
+
+## 2026-12-15 · Editing focus and decoration / 補完中の入力先と行装飾
+
+macOS arm64, `target/release/tonari` 0.2.4 at `f97aab4`, `5.2.0(1)-tonari`, fresh PTYs. With Alpha/ and Alps/, `cd A<Tab><Tab>s` filters to Alps/. Ctrl-U cleared the draft and Ctrl-W left only `cd ` instead of editing the query. The picker requeues both keys on cancellation. With Apple.txt as the only match, `cat Ap<Right><Enter>`, `cd Beta` into a directory without that file, then `cat Ap` still offered the missing file. Tab reproduced it. Deleting the automatic trailing space before the first Enter restored the underline and prevented the stale suggestion. The simple path check excludes a final separator. Pausing at `ec` painted it red beside dim `ho`. At command position `.<Tab>` added a space instead of / and `~ro<Tab>` listed ~root/ twice. With qa!zz as the only match and history expansion active, `save "qa<Tab><Enter>` failed with event not found while Right passed qa!zz. With history `save some-text/else tail` then `save so`, Ctrl-R, soZ, Right, Enter executed the longer command despite the failed search showing the shorter one. This affects which command actually executes. See the [interaction proposal and witnesses](completion-design.ja.md) for scope and open causes.
+
+macOS arm64、上記の対話版で再現。Alpha/ と Alps/ があるとき `cd A<Tab><Tab>s` で絞ってから Ctrl-U で下書き全体が消え、Ctrl-W で `cd ` だけ残った。検索欄を閉じてキーを元の行に渡している。Apple.txt が唯一の一致のとき `cat Ap<→><Enter>`、ファイルのない Beta に cd 後の `cat Ap` でも古い候補が出た。Tab でも再現。最初の Enter 前に自動挿入された空白を消すと下線が戻り、古い候補も出ない。末尾に区切りがあると単純パスの検査から外れる。`ec` は赤、続く ho は薄くなる。コマンド位置の `.<Tab>` は / の代わりに空白を挿入し、`~ro<Tab>` は ~root/ を重複表示。履歴展開が有効で qa!zz だけが一致すると `save "qa<Tab><Enter>` は履歴展開エラー、→ は qa!zz を渡した。また `save some-text/else tail`、`save so` の順に履歴を入れ、Ctrl-R、soZ、→、Enter で検索失敗時に表示していた短い行と異なる長い方が実行された。実行内容に影響する。[操作案と再現例](completion-design.ja.md)に調査範囲と未確認点を記載。
+
+Additional PTY controls on the same release. With history `save prefix1`, `save prefix2`, `save new`, type `save pre`, Up twice, Ctrl-R, `save`, Enter using explicit prefix-search arrow bindings. Tonari ran new, GNU Bash 5.3.20 ran prefix1. The recalled index resets before reverse search. In a separate session, failing `zzmissingcmda` then `zzmissingcmdb` made the first failure eligible again at `zzmissingcmd`. An external removal of Apple.txt while refining `cat Ap` could also leave a stale suggestion. Recheck selection lifetime before trusting a preview. In en_US.UTF-8, `save zz<Tab>` ordered zzA, zzz, zzé by bytes, whereas `save zz*` kept macOS locale order. The difference is in completion only.
+
+同じ版で履歴を上記の順で入れ、矢印に前方一致検索を明示して `save pre`、↑↑、Ctrl-R、`save`、Enter を送ると、逆検索前に履歴位置が戻り Tonari は new、GNU Bash 5.3.20 は prefix1 を実行した。別の端末で未検出のコマンドを続けて2種類試すと、先の失敗が再び候補になった。入力中に Apple.txt を外から削除した場合も古い予測が残り得る。採用前の候補の有効性に注意。上記3ファイルの一覧はバイト順、glob は macOS のロケール順で、差は補完に限られた。
+
+While recording this entry through `/opt/homebrew/opt/tonari/libexec/tonari/bash` 0.2.4, `python3 - <<'PY'` with a bilingual note on stdin once reported a non-UTF-8 byte 0xe5 at line 10 rather than updating the file. A shorter Japanese heredoc decoded normally. Cause unconfirmed, including whether the text arrived intact. / 上記インストール版で日英の記録をヒアドキュメントで Python 3.9.6 に渡した際、更新の代わりに10行目で UTF-8 エラーが一度出た。短い日本語の入力では再現せず、入力の伝送を含め原因未確認。
+
+## 2026-12-15 · Completion keys / 補完キー
+
+On macOS arm64, `target/release/tonari` 0.2.4 at `f97aab4` (`BASH_VERSION=5.2.0(1)-tonari`, default Emacs bindings) reproduced two surprises in fresh PTYs. With only Book.txt matching, type `save Boo` and wait for dim `k.txt`. Ctrl-F leaves `Boo`, Right accepts `Book.txt`. Both map to forward-char, but only Right reaches hint acceptance (src/editor.rs). With Alpha/ and Alps/, `cd A<Tab><Up>` closes the list instead of selecting the last match as in fish 4.9.3. This matters when switching between history and completion. The first page intercepts only Down (src/editor.rs:1354). With history `save Alps/ EXTRA`, `save A<Tab><Up><Enter>` executes both arguments, whereas Down then Enter only inserts Alpha/.
+
+macOS arm64、上記リリースの標準 Emacs 設定で再現。Book.txt だけが一致するとき、`save Boo` に薄く `k.txt` が出てから Ctrl-F を押しても Boo のまま。→ は Book.txt を採用する。同じ forward-char でも src/editor.rs で右矢印だけが採用処理に進む。また Alpha/ と Alps/ がある場所で `cd A<Tab><↑>` は fish 4.9.3 のように末尾を選ばず一覧が閉じる。履歴移動との使い分けに影響する。最初の一覧で選択に切り替えるのは ↓ のみ（src/editor.rs:1354）。履歴に `save Alps/ EXTRA` があると `save A<Tab><↑><Enter>` は2引数で実行され、↓ なら Alpha/ の挿入で止まる。
+
+Load Homebrew bash-completion 2.18.0 in both shells, create ~/Projects/ and Book.txt, then try `cd ~<Tab><Enter>`, `ls ~/Pr<Tab>` and `ls "Boo<Tab>`. Tonari escapes the bare tilde (literal directory lookup) and leaves the last two prefixes unchanged. Bash 5.3.20 reaches HOME and completes both. Tonari without the script also succeeds. With either configuration, `cd ..<Tab><Tab>` already selects a row if the parent has multiple matches, unlike typing `cd ../<Tab>`. With Book.txt and the cursor just before .txt, Tab duplicates .txt in both Bash and Tonari. See [reproductions and open findings](completion-audit-2026-12-15.ja.md) and [PTY timings](benchmarks.md#completion-keys-20261215). No behavior changes.
+
+同じ環境で Homebrew 版 bash-completion 2.18.0 を読み、~/Projects/ と Book.txt を用意。上記の3操作で Tonari は ~ をエスケープして文字どおりの名前を探し、残り2件は補えない。Bash 5.3.20 と定義なしの Tonari はホームに移動し、両方を補完した。定義の有無を問わず、親に複数候補があると `cd ..<Tab><Tab>` は `cd ../<Tab>` と違って選択中になる。Book.txt の .txt 直前で Tab を押すと両シェルとも拡張子が重複した。[再現手順と未解決点](completion-audit-2026-12-15.ja.md)・[実測](benchmarks.md#completion-keys-20261215)。動作変更なし。
+
 ## 2026-12-15 · Non-interactive unset `HISTSIZE` / 非対話シェルで `HISTSIZE` 未設定時の履歴上限
 
 In a non-interactive shell with `HISTSIZE` unset (`set +o history`), `Session::history_limit` fell back to `DEFAULT_HISTSIZE` (500) instead of unlimited (`usize::MAX`). As a result, `history -s` and `history -r` silently truncated history at 500 entries, whereas GNU Bash 5.3.20 keeps all entries until `set -o history` (or startup `-o history`) initializes `HISTSIZE=500` or a numeric `HISTSIZE` is assigned (matching `HISTSIZE=`, `HISTSIZE=-1`, `HISTSIZE=abc`, and prefix restoration such as `HISTSIZE=10 true`). Startup `-o history` in `src/main.rs` now also initializes `HISTSIZE=500` when unset so `-o history -c` and `-o history` stdin retain the 500-entry limit. During the optimization and review pass, `history -s` and `record_replay` were updated to pass `Cow<'_, str>` into `push_history_limited` (avoiding `args.join(" ")` for single-argument calls and eliminating the redundant `String` clone on every call), skip `Rc::make_mut` when `current` / `JournalPosition::snapshot` are `None`, and stop clearing `erase_counts` on ordinary non-`erasedups` insertions (`HistoryData::append_line` already maintains it incrementally, removing an $O(N^2)$ rebuild when alternating `history -s` and `HISTCONTROL=erasedups history -s`). Verify with `REFERENCE_BASH=/opt/homebrew/bin/bash python3 tests/shell.py target/release/tonari ShellTests.test_noninteractive_unset_histsize`. [Measurements / 実測](benchmarks.md#noninteractive-unset-histsize)

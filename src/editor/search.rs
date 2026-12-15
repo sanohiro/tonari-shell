@@ -20,6 +20,7 @@ pub(super) struct ReverseSearch {
     pub(super) original_cursor: usize,
     pub(super) pending: Vec<SearchQuery>,
     // The rank is present when the user explicitly selected an occurrence.
+    pub(super) failed: bool,
     matched: Option<(String, Option<usize>)>,
     appended: usize,
     // Only a live history change needs to look up a manually chosen command again.
@@ -472,15 +473,40 @@ impl ReverseSearch {
         }
     }
 
+    // Resolve the occurrence only when a navigation key leaves incremental
+    // search. Ordinary acceptance must not load or scan the whole history.
+    pub(super) fn resume_recall(
+        self,
+        session: &Session,
+        text: &str,
+        recall: &mut super::recall::Recall,
+    ) {
+        if self.query.is_empty() {
+            return;
+        }
+        let lines = session.history_lines();
+        // The newest exact occurrence is also the newest matching occurrence.
+        // A repeated or directional search must instead retain its rank.
+        let ranked = self.index != 0 || self.local.is_some() || self.appended != 0;
+        let index = ranked
+            .then(|| self.direction_position(session, &self.query, self.index, text))
+            .filter(|&pos| lines.get(pos).is_some_and(|line| line == text))
+            .or_else(|| lines.iter().rposition(|line| line == text));
+        let Some(index) = index else {
+            return;
+        };
+        recall.resume_search(lines.len(), index, self.original, self.original_cursor);
+    }
+
     pub(super) fn accept(
-        mut self,
+        &mut self,
         text: &mut String,
         cursor: &mut usize,
         undo: &mut super::Undo,
         history: &mut History,
         session: &Session,
         view: &mut View,
-    ) {
+    ) -> bool {
         if !self.pending.is_empty()
             && let Ok(Some(found)) = self.find(history, session, view, &|| false)
         {
@@ -503,9 +529,11 @@ impl ReverseSearch {
             && let Some(at) = text.rfind(&self.query)
         {
             *cursor = at;
+            return true;
         } else if *text == self.original {
             *cursor = self.original_cursor;
         }
+        self.query.is_empty()
     }
 
     pub(super) fn edit_query(
@@ -548,15 +576,6 @@ impl ReverseSearch {
         Ok(shortest)
     }
 
-    pub(super) fn wants_picker(&self, action: super::Action) -> bool {
-        use super::Action;
-        matches!(
-            action,
-            Action::Complete | Action::Up | Action::Down | Action::PrefixUp | Action::PrefixDown
-        ) || (!self.query.chars().any(char::is_control)
-            && crate::history::fragments(&self.query).nth(1).is_some())
-    }
-
     pub(super) fn queue(&mut self, shortest: Option<usize>) {
         if self.index == 0 {
             self.appended = 0;
@@ -585,6 +604,7 @@ impl ReverseSearch {
                 explicit.is_none() && last.text.starts_with(prior) && text.contains(&last.text)
             })
         {
+            self.failed = false;
             self.matched = self.pending.pop().map(|q| (q.text, None));
             self.pending.clear();
             return None;
@@ -594,6 +614,8 @@ impl ReverseSearch {
         let result = self.find(history, session, view, input_ready).ok()?;
         let relocated = self.reselect.take().is_some();
         let last = self.pending.pop()?;
+        self.failed =
+            !last.text.is_empty() && !result.as_deref().unwrap_or(text).contains(&last.text);
         if let Some(hit) = &result {
             self.matched = hit.contains(&last.text).then_some((
                 last.text,
@@ -607,6 +629,9 @@ impl ReverseSearch {
     pub(super) fn prompt(&self, width: usize, display: &mut String) {
         let query = &self.query;
         display.clear();
+        if self.failed {
+            display.push_str("failed ");
+        }
         if let Some(reverse) = self.vi_direction {
             display.push(if reverse { '/' } else { '?' });
         } else if self.local.as_ref().is_some_and(|search| search.forward) {

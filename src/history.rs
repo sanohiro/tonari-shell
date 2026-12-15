@@ -441,7 +441,7 @@ fn decode_into(value: &str, out: &mut String) -> bool {
 
 pub(crate) mod arguments;
 mod filter;
-pub(crate) use filter::{Filter, fragments};
+pub(crate) use filter::Filter;
 pub(crate) mod commands;
 pub(crate) mod direction;
 pub(crate) mod expand;

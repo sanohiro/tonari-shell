@@ -126,12 +126,6 @@ fn paste_end_prefix(data: &[u8]) -> u8 {
         .unwrap_or(0) as u8
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Arrow {
-    Right,
-    Down,
-}
-
 #[derive(Default)]
 pub(super) struct Keys {
     pub(super) queued: VecDeque<u8>,
@@ -288,7 +282,9 @@ impl Keys {
             }
             match &seq[..len] {
                 [2] if !session.bindings.custom_start(2) => cursor = previous(text, cursor),
-                [6] if !session.bindings.custom_start(6) => cursor = next(text, cursor),
+                [6] if cursor < text.len() && !session.bindings.custom_start(6) => {
+                    cursor = next(text, cursor)
+                }
                 [27, b'[' | b'O', b'D'] => cursor = previous(text, cursor),
                 [27, b'[' | b'O', b'C'] if cursor < text.len() => cursor = next(text, cursor),
                 other => {
@@ -401,14 +397,48 @@ impl Keys {
         }
     }
 
-    pub(super) fn binding(
-        &mut self,
-        first: u8,
-        session: &Session,
-    ) -> io::Result<(Binding, Option<Arrow>)> {
+    // Only intercept a filter binding. Leave every other chord intact for
+    // picker navigation, paste decoding or replay in the line editor.
+    pub(super) fn filter_key(&mut self, first: u8, session: &Session) -> io::Result<bool> {
+        let mut matched = usize::from(session.bindings.toggles_filter(&[first]));
+        if !session.bindings.filter_prefix(&[first]) {
+            return Ok(matched != 0);
+        }
+        let mut seq = vec![first];
+        loop {
+            let mut delay = session.bindings.timeout();
+            if seq == [27] && !(1..=50).contains(&delay) {
+                delay = 50;
+            }
+            let next = if let Some(key) = self.immediate() {
+                Ok(Some(key))
+            } else {
+                wait_for_key(session, delay)
+                    .and_then(|ready| if ready { self.get() } else { Ok(None) })
+            };
+            match next {
+                Ok(Some(key)) => seq.push(key),
+                Ok(None) => break,
+                Err(e) => {
+                    self.unread(&seq);
+                    return Err(e);
+                }
+            }
+            if session.bindings.toggles_filter(&seq) {
+                matched = seq.len();
+            }
+            if !session.bindings.filter_prefix(&seq) {
+                break;
+            }
+        }
+        self.unread(&seq[matched.max(1)..]);
+        Ok(matched != 0)
+    }
+
+    pub(super) fn binding(&mut self, first: u8, session: &Session) -> io::Result<Binding> {
         self.binding_key = first;
         if unbound_text(first, session) {
-            return Ok((Binding::Edit(Action::Insert), None));
+            return Ok(Binding::Edit(Action::Insert));
         }
         let fallback = if session.bindings.map != Keymap::Command && first >= 32 && first != 127 {
             Binding::Edit(Action::Insert)
@@ -421,7 +451,7 @@ impl Keys {
                 exact,
                 Some(Binding::Edit(Action::PrefixUp | Action::PrefixDown))
             ) && session.bindings.explicit(&[first]);
-            return Ok((exact.unwrap_or(fallback), None));
+            return Ok(exact.unwrap_or(fallback));
         }
         let mut seq = std::mem::take(&mut self.sequence);
         seq.clear();
@@ -462,17 +492,12 @@ impl Keys {
             && !session.bindings.explicit(&seq[..len]);
         if unknown_terminal {
             self.sequence = seq;
-            return Ok((Binding::Removed, None));
+            return Ok(Binding::Removed);
         }
         self.unread(&seq[len..]);
         self.binding_key = seq[len - 1];
-        let arrow = match &seq[..len] {
-            b"\x1b[C" | b"\x1bOC" => Some(Arrow::Right),
-            b"\x1b[B" | b"\x1bOB" => Some(Arrow::Down),
-            _ => None,
-        };
         self.sequence = seq;
-        Ok((action, arrow))
+        Ok(action)
     }
 
     // After the end marker one byte still belongs to the editor. It could be

@@ -77,7 +77,7 @@ def query(binary, topic, recent, seed):
         'RESTORE returns it, CLEAR clears hashes, REL sets PATH=.:bin, ABS sets ./here:$HOME/bin, '
         'SWAP sets bin:., EXPLICIT binds q to bin/q.'
         if topic == 'lookup' else
-        'A fresh filtered picker on apple, berry, 雪 山. DOWN selects next, UP selects previous. At either end the selection stays there. '
+        'A fresh filtered picker on apple, berry, 雪 山. DOWN selects next, UP selects previous. At either end the selection wraps. '
         'APPLE, SNOW, MISS append apple, 雪, zzz to the filter. BS deletes one query character. '
         'NARROW and WIDE each take no arguments. There are initially three choices. '
         'After APPLE or SNOW there is one choice, after MISS there are none. '
@@ -193,42 +193,37 @@ def picker_frame(screen, query, matches, index):
     compact = screen.screen.lines == 2
     lines = [line.rstrip() for line in screen.lines]
     position = index + 1 if matches else 0
-    preview = 'pick ' + (matches[index].replace(' ', r'\ ') if matches else '')
-    if not compact and lines[0] != f'[{position}/{len(matches)}] {preview}'.rstrip():
-        return False
-    query_row = 0 if compact else 1
-    label = 'filter> ' + query
-    if lines[query_row] != label.rstrip() or screen.screen.cursor.y != query_row or not screen.adjacent(label):
-        return False
-    if not matches:
-        choices = ['(no matches)']
-    elif compact:
-        choices = ['> ' + matches[index]]
-    else:
-        choices = [('> ' if i == index else '  ') + word for i, word in enumerate(matches)]
-    first = query_row + 1
-    end = first + len(choices)
-    return lines[first:end] == choices and not any(lines[end:])
+    preview = 'ED> pick ' + (matches[index].replace(' ', r'\ ') if matches else '')
+    choices = [('»' if i == index else ' ') + word for i, word in enumerate(matches)] or ['(no matches)']
+    frame = [preview.rstrip()] + ([] if compact else choices)
+    label = f'[{position}/{len(matches)}] filter> ' + query
+    row = len(frame)
+    frame.append(label.rstrip())
+    return (lines[:len(frame)] == frame and not any(lines[len(frame):])
+            and screen.screen.cursor.y == row and screen.adjacent(label))
 
 
 def picker(binary, ops, observer):
     query_text, index, matches = '', 0, WORDS
     frames = []
+    pinned = False
     for op in ops[:-1]:
         if op in ('NARROW', 'WIDE'):
             key = op
         elif op == 'DOWN':
-            if index + 1 < len(matches):
-                index += 1
+            pinned = True
+            index = (index + 1) % max(1, len(matches))
             key = b'\x1b[B'
         elif op == 'UP':
-            index = max(0, index - 1)
+            pinned = True
+            index = (index - 1) % max(1, len(matches))
             key = b'\x1b[A'
         else:
             query_text = query_text[:-1] if op == 'BS' else query_text + PICK[op]
             key = b'\x7f' if op == 'BS' else PICK[op].encode()
+            old = matches[index] if matches and pinned else None
             matches = [word for word in WORDS if query_text in word]
-            index = 0
+            index = matches.index(old) if old in matches else 0
         frames.append((key, query_text, matches, index))
     accept = ops[-1] == 'ENTER'
     if accept and not matches:
@@ -244,7 +239,7 @@ complete -o filenames -o nosort -F items pick
 """)
         with observer['terminal'](binary, home) as screen:
             screen.observe(b'', lambda: screen.adjacent('ED> '))
-            screen.observe(b'pick \t\t', lambda: picker_frame(screen, '', WORDS, 0))
+            screen.observe(b'pick \t\x13', lambda: picker_frame(screen, '', WORDS, 0))
             for key, query_text, matches, index in frames:
                 def frame():
                     return picker_frame(screen, query_text, matches, index)

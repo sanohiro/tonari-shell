@@ -47,6 +47,9 @@ def visible(fd, packet, marker=FLAG):
 
 
 def sample(shell, home, name, packet, expected):
+    if name.startswith("Miss"):
+        version = subprocess.check_output([shell, "--norc", "-c", 'printf %s "$BASH_VERSION"'])
+        ready = PROMPT if version.endswith(b"-tonari") else b"\x1b[?2004h"
     started = time.perf_counter_ns()
     with terminal(shell, home, home, home / "rc", prompt=PROMPT) as fd:
         prompt_time = (time.perf_counter_ns() - started) / 1e6
@@ -65,7 +68,8 @@ def sample(shell, home, name, packet, expected):
         if name.startswith("Miss"):
             start = time.perf_counter_ns()
             os.write(fd, packet + b"\r")
-            read_until(fd, b"\x1b[?2004h")
+            # Tonari resumes editing. Bash submits and starts the next read.
+            read_until(fd, ready)
             elapsed = (time.perf_counter_ns() - start) / 1e6
         else:
             elapsed = visible(fd, packet)

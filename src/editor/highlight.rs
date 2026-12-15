@@ -11,6 +11,7 @@ enum Style {
     Comment,
     Command,
     Missing,
+    Selection,
     Path,
 }
 
@@ -23,6 +24,7 @@ impl Style {
             Self::Comment => "\x1b[0;90m",
             Self::Command => "\x1b[0;32m",
             Self::Missing => "\x1b[0;31m",
+            Self::Selection => "\x1b[0;4;36m",
             Self::Path => "\x1b[0;4m",
         }
     }
@@ -38,7 +40,7 @@ pub(super) struct Highlight {
     word_tail: Option<Style>,
     spans: Vec<(Range<usize>, Style)>,
     command: Option<(String, Style)>,
-    path: Option<(String, bool)>,
+    path: Option<(String, Vec<Range<usize>>)>,
 }
 
 const LIMIT: usize = 8192;
@@ -73,20 +75,28 @@ impl Highlight {
         self.word_tail = scan(text, self.comments, &mut self.spans);
         if let Some((word, style)) = &self.command
             && first_word(text) == Some(word)
+            && (*style != Style::Missing || text.trim_start().len() > word.len())
         {
             let start = text.len() - text.trim_start_matches([' ', '\t']).len();
             self.spans.insert(0, (start..start + word.len(), *style));
         }
-        if self
-            .path
-            .as_ref()
-            .is_some_and(|(line, found)| *found && line == text)
-        {
-            let raw = text.trim_start_matches([' ', '\t']);
-            let start = raw.find([' ', '\t']).unwrap();
-            let operand = raw[start..].trim_start_matches([' ', '\t']);
-            self.spans
-                .push((text.len() - operand.len()..text.len(), Style::Path));
+        if let Some((line, paths)) = &self.path {
+            for range in paths {
+                if line.get(range.clone()) == text.get(range.clone())
+                    && line[..range.end] == text[..range.end]
+                    && text[range.end..]
+                        .chars()
+                        .next()
+                        .is_none_or(|c| " \t\n;|&<>".contains(c))
+                {
+                    self.spans
+                        .retain(|(span, _)| span.end <= range.start || span.start >= range.end);
+                    let at = self
+                        .spans
+                        .partition_point(|(span, _)| span.end <= range.start);
+                    self.spans.insert(at, (range.clone(), Style::Path));
+                }
+            }
         }
         // Changing SGR in the middle of a grapheme can split the terminal cell.
         if !self.spans.is_empty() && !text.is_ascii() {
@@ -100,6 +110,23 @@ impl Highlight {
                 }
             }
         }
+    }
+
+    // The preview lives for one frame. Never let its spans enter the
+    // incremental paint cache for the real draft.
+    pub(super) fn preview(&mut self, text: &str, range: Range<usize>) {
+        self.prepare(text);
+        if self.enabled && text.len() <= LIMIT && !range.is_empty() {
+            let start = paint_boundary(text, range.start);
+            let end = paint_boundary(text, range.end);
+            self.spans.retain(|(r, _)| r.end <= start || r.start >= end);
+            let i = self.spans.partition_point(|(r, _)| r.end <= start);
+            self.spans.insert(i, (start..end, Style::Selection));
+        }
+    }
+    pub(super) fn clear_preview(&mut self) {
+        self.source.clear();
+        self.spans.clear();
     }
 
     pub(super) fn can_append(&mut self, text: &str, start: usize) -> bool {
@@ -276,20 +303,34 @@ impl Highlight {
         let line = text.trim_start_matches([' ', '\t']);
         if self.path.as_ref().is_none_or(|(line, _)| line != text)
             && !waiting()
-            && let Some((file, directory)) = session
-                .passive_lookup(|| crate::complete::inline::required_path(line, session))
-                .flatten()
-            && line.strip_prefix(word).is_some_and(|s| {
-                s.trim_start_matches([' ', '\t'])
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || "/._-+".contains(c))
-            })
-            && let Some(found) = check_path(waiting, move || {
-                file.metadata().is_ok_and(|m| !directory || m.is_dir())
-            })
+            && let Some(operands) =
+                session.passive_lookup(|| crate::complete::inline::operands(line, session))
+            && !operands.is_empty()
         {
-            self.path = Some((text.into(), found));
-            changed |= found;
+            let offset = text.len() - line.len();
+            if let Some(paths) = super::probe::Worker::Highlight.run(
+                std::time::Instant::now() + std::time::Duration::from_millis(20),
+                waiting,
+                move |stop| {
+                    let mut found = Vec::new();
+                    for (range, file, directory) in operands {
+                        if stop() {
+                            return None;
+                        }
+                        if file.metadata().is_ok_and(|m| !directory || m.is_dir()) {
+                            found.push(offset + range.start..offset + range.end)
+                        }
+                    }
+                    Some(found)
+                },
+            ) {
+                changed |= !paths.is_empty()
+                    || self
+                        .path
+                        .as_ref()
+                        .is_some_and(|(_, prior)| !prior.is_empty());
+                self.path = Some((text.into(), paths));
+            }
         }
         if changed {
             self.source.clear();
@@ -313,7 +354,7 @@ fn check_path(
 // positions and computed names still receive lexical highlighting.
 fn first_word(text: &str) -> Option<&str> {
     let text = text.trim_start_matches([' ', '\t']);
-    let word = text.split([' ', '\t', '\n']).next()?;
+    let word = text.split([' ', '\t', '\n', '|', ';', '&']).next()?;
     (!word.is_empty()
         && word
             .chars()

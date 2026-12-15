@@ -42,6 +42,16 @@ impl Recall {
         }
     }
 
+    pub(super) fn resume_search(&mut self, end: usize, index: usize, draft: String, cursor: usize) {
+        if self.index == self.end || self.end != end {
+            self.draft = draft;
+            self.cursor = cursor;
+        }
+        self.end = end;
+        self.index = index;
+        self.filter = None;
+    }
+
     pub(super) fn search(
         &mut self,
         lines: &[String],
