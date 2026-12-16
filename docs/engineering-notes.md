@@ -1,5 +1,27 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Replay admission and replacement / 再実行の記録と置換
+
+At 0ce2664 the admission decision also selected the evaluator. In a private
+interactive session with ignorespace, an excluded fc editor returning
+`echo !!` after `echo old` printed literal exclamation marks. A second fc
+on the same input line also lost its replacement slot. At 9fad0c4, edited
+input always follows the parser's replay path. Exclusion controls recording,
+including print-only expansion. Keep the last slot with its directory and
+status until the enclosing line finishes. Composite HISTIGNORE patterns need
+the actual previous command. Read the retained window on that path and
+keep the bounded tail probe for standalone `&`.
+
+Recheck with `tests/shell.py` filters `-k history_excluded_editor -k history_replay_boundaries
+-k history_ignore_previous`. Independent review closed at 9fad0c4.
+[Native comparison / 実測](benchmarks.md#pr101-replay)
+
+0ce2664 では履歴対象外の fc が別の評価経路を通り、上記の入力で感嘆符が展開されなかった。
+同じ入力行で次の fc が置換する対象も失われた。9fad0c4 では編集結果の解析経路を統一し、
+表示専用の展開も含めて履歴への記録だけを制御する。末尾の行と実行時の場所・終了状態を
+外側の入力が完了するまで保つ。HISTIGNORE の複合パターンでは前の入力そのものを使うため
+保持範囲を読み、単独の `&` は末尾だけを調べる。上記テストと独立レビューで確認した。
+
 ## 2026-12-17 · Edited commands and surviving rows / 編集したコマンドと残存行
 
 [PTY results / 端末実測](benchmarks.md#edited-history-20261217) ·

@@ -1,5 +1,23 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-17 · Chained fc and history filters / fc の連続実行と履歴フィルター
+
+With `echo OLD` followed by `fc -e :; fc -s OLD=REPLAY`, GNU Bash 5.3.20
+and Tonari print OLD, OLD, REPLAY and retain only the original and the
+replacement. After `echo two`, `fc -sl tw=xx -1` executes `echo xxo`.
+Substitution also wins for `fc -l -e - -1`. With ignorespace, a leading
+space on fc still allows `echo !!` in the editor to expand. Bash records
+the edit. Tonari deliberately excludes it, including `!!:p`, to preserve
+the user's history exclusion. With saved `echo abc`, HISTIGNORE set to
+`&*` suppresses `echo abcdef` and `*&` suppresses `echo prefix echo abc`.
+The previous command's wildcard characters are literal.
+
+同じ行で fc を続けると、上記の例では元の行と最後の置換結果だけが残る。
+一覧と置換の指定が重なる場合も Bash と同様に置換を優先する。ignorespace で除外した
+編集結果も履歴展開は行うが、除外を守るため Bash と異なり履歴に追加しない。
+保存済みの直前の入力も HISTIGNORE の複合パターンで参照できる。前の入力に含まれる
+ワイルドカードは文字として扱う。
+
 <a id="edited-history-20261217"></a>
 ## 2026-12-17 · Edited history / 履歴の編集と再実行
 

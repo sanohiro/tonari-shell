@@ -1,5 +1,30 @@
 # Startup and execution / 起動と実行性能
 
+<a id="pr101-replay"></a>
+## 2026-12-17 · Replay review / 再実行のレビュー後
+
+Same machine, commands, warmups and medians as [edited history](#edited-history-20261217).
+Use 0ce2664 and 9fad0c4 with `tools/bench_history_replay.py`. First submission in ms.
+
+| Input | 0ce2664 | 9fad0c4 | Bash 5.3.20 |
+|---|---:|---:|---:|
+| range | .405 | .399 | .445 |
+| replacement | .235 | .235 | .260 |
+| 128 | .608 | .597 | 1.216 |
+| 512 | .986 | 1.020 | 3.229 |
+| 1,024 | 1.491 | 1.648 | 6.033 |
+| 2,048 | 2.504 | 2.557 | 11.396 |
+
+Keep the corrections for chained fc, excluded edits and composite history
+filters. The 1,024-line median increased but remains below half of Bash time.
+At 2,048 lines the ranges overlap (2.385–2.707 and 2.392–2.871 ms).
+macOS arm64 file / code bytes 2,182,720 / 1,966,692 → 2,182,736 / 1,967,812.
+The new replay and filter handling adds 1,120 code bytes. Only libSystem linked.
+
+前節と同じ条件で初回入力を比較。1,024行は中央値が増えたが Bash の半分未満。
+2,048行は測定範囲が重なる。連続した fc、除外した編集結果、複合履歴フィルターを
+正しく扱う修正を採用。機械語は1,120 B、配布物は16 B 増、依存の追加なし。
+
 <a id="edited-history-20261217"></a>
 ## 2026-12-17 · Edited history and block writes / 編集履歴と一括保存
 
