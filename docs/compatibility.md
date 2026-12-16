@@ -1,5 +1,56 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="edited-history-20261217"></a>
+## 2026-12-17 · Edited history / 履歴の編集と再実行
+
+GNU Bash 5.3.20 and Tonari. Enter `echo aa`, `echo bb`, `fc -e : 1 2`,
+`fc -s`. The output is aa, bb, aa, bb, bb. Each echo has its own entry.
+A multiline if in the editor remains one entry with cmdhist on. A callback
+that runs `history 1` sees the preceding command, and a failed editor leaves
+no fc invocation. Edited `echo A` followed by `echo !!` prints A then echo A.
+The tests check a comment, error status 2 and the absence of the unread
+suffix after a syntax error or exit. The shared journal preserves executed
+duplicates even when erasedups removes them from the session list.
+
+With cmdhist off and an initial `echo before`, submit three lines
+`if true; then`, `history -d -1; history -s replacement`, `fi`.
+Both list the original echo, the opener and replacement in order. Tonari
+also journals them once each. Substituting `fc -s before=after echo`
+for the history insertion leaves `echo after` last.
+The previous exclusion rule remains in force for space-prefixed fc under
+ignorespace. Editing keys are unchanged from the fish 4.9.3 comparison.
+
+上記の4入力で aa、bb、aa、bb、bb を出力し、独立した各コマンドを別々に記録する。
+cmdhist 有効時の複数行の if は1件。編集関数から直前の入力を参照でき、編集失敗時は
+fc を残さない。履歴展開、コメント、構文エラーと未実行行も照合。erasedups で
+セッション上の重複を除いても共有履歴には実行した分を記録する。
+cmdhist 無効時の上記3行は最初の echo、if の開始行、置換後の行を1回ずつ保存する。
+ignorespace の除外方針と fish 4.9.3 と比較した編集キーは変更していない。
+
+**History resizing.** In an empty interactive session with ignorespace,
+enter `echo one` through `echo four`, ` history`, `HISTSIZE=2`, ` history`.
+GNU Bash 5.3.20 changes echo four from 4 to 3 and reuses 4 for HISTSIZE=2.
+Tonari keeps 4 for echo four and gives HISTSIZE=2 number 5. Otherwise a user
+deleting the printed event 4 would remove the wrong retained command.
+See `test_history_resize_preserves_published_numbers`. Explicit deletion can
+still renumber subsequent events. The same distinction applies during fc.
+
+**保持上限の変更**　上記の手順で Bash は echo four を4番から3番に変え、
+4番を HISTSIZE=2 に再利用する。直前に確認した4番を削除した際に別の行を
+消さないよう、Tonari は保持上限の縮小では4番を維持する。明示的な削除による
+後続番号の変更とは区別する。fc 内の上限変更も同様。
+
+Two edge observations from isolated interactive runs. For a replay ending
+in an unfinished if, both report status 2 and retain the input. Bash 5.3.20
+adds a trailing separator to the normalized line while Tonari omits it.
+For an edited `echo B` followed by `!!:p`, both record the expanded line
+without executing it again. In the piped Bash run the remaining input was
+not processed. Tonari continues reading the following commands.
+
+編集した if が未完の場合、両者とも終了状態2で入力を残す。Bash の正規化で付く
+末尾の区切りは Tonari では付かない。上記の表示専用の展開は再実行せずに記録する。
+パイプ入力で Bash は後続入力を処理しなかったが、Tonari は次の入力を続けて読む。
+
 <a id="history-replay-20261217"></a>
 ## 2026-12-17 · Excluded fc and current history ranges / 履歴対象外の fc と削除範囲
 

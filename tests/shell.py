@@ -10426,6 +10426,16 @@ fc -e ed
                 if shell == TONARI:
                     self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()], expected)
 
+    def test_history_resize_preserves_published_numbers(self):
+        # A previously printed number must still select the same retained command.
+        result = subprocess.run([TONARI, "--noprofile", "--norc", "-i"],
+                                input="echo one\necho two\necho three\necho four\n history 1\n"
+                                      "HISTSIZE=2\n history\n history -d 4\n history\n exit\n",
+                                cwd=self.cwd, env=dict(self.env, HISTCONTROL="ignorespace"),
+                                capture_output=True, text=True, timeout=5, check=True)
+        self.assertEqual(result.stdout.splitlines()[-4:],
+                         ["    4  echo four", "    4  echo four", "    5  HISTSIZE=2", "    4  HISTSIZE=2"])
+
     def test_history_replacement_inside_replay(self):
         journal = self.cwd / ".local/state/tonari/history"
         for tail in (r"cd /\nfalse", "set +o history", r"HISTSIZE=2\necho last"):

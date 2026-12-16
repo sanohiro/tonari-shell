@@ -1,5 +1,66 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Edited commands and surviving rows / 編集したコマンドと残存行
+
+[PTY results / 端末実測](benchmarks.md#edited-history-20261217) ·
+[Compatibility / 互換性](compatibility.md#edited-history-20261217)
+
+Update to the observations below. At 9d7222a, edited text was inserted as
+one command or preloaded by physical line. A builtin could see future inputs,
+and erasedups could make the recorded count exceed the surviving rows.
+90a7725 uses the existing parser to admit edits as they are consumed and removes
+the fc invocation before the editor runs. At 63a3c55 the review found that
+comments and failing units were skipped and a surviving prefix could inherit
+the previous status and a changed working directory. With cmdhist off, try
+`if true; then`, `cd /; false; history -s newer`, `fi` on separate lines in
+`target/debug/tonari`. The prefix should have the original directory and
+status 0. 864e6e0 tracks affected rows through the outer submission, excluding
+imports, and handles history expansion, comments and failed units. A replay
+does not read commands past a syntax error or exit.
+
+Journal each physical row separately under one lock per block. Bound the
+encoding buffer by flushing between records at 64 KiB, and update trailing
+imports once. At 2,048 rows the old loop visited 2,096,128 later slots even
+without imports. On write failure roll back to the previous complete boundary.
+Run `tests/shell.py` with `-k history_replay -k history_replacement -k history_large_replay`
+for the submitted rows, resulting journal and metadata.
+
+下記の別件を更新。9d7222a は編集結果を1件にまとめるか、全行を先に登録していた。
+後のコマンドが先に見え、erasedups で消えた分だけ過去の行まで再保存していた。
+90a7725 は編集前に fc を取り除き、既存のパーサーが読み終えた単位で登録する。
+63a3c55 のレビューでコメント・構文エラーの記録漏れと、上記入力の先頭部分に
+移動後の場所と直前の失敗状態が付く問題を確認。864e6e0 では置換時に対象行を
+追跡し、取込行を除いて元の入力の実行場所と終了状態で保存する。履歴展開と
+コメント・構文エラーも扱い、終了や構文エラーより後の未実行分は記録しない。
+
+各行の形式は維持し、ブロック単位でロックする。64 KiB に達したら行間で書き出し、
+後続の取込行の位置更新を1回にした。従来は2,048行で後続を延べ2,096,128回
+確認していた。書込失敗時は直前の完結行まで戻す。上記の回帰試験で確認する。
+
+At 864e6e0 a replacement inside the edited block could remain pending until
+all edits ended. In `target/debug/tonari +O cmdhist -i`, edit to a block with
+`history -s newer` followed by separate `cd /` and `false` commands. The
+block incorrectly inherited status 1. A later `set +o history` or HISTSIZE=2
+could instead lose rows. 89afcfc checks who owns the pending block on entry
+to each unit. All three `test_history_replacement_inside_replay` cases pass.
+The independent review closed at 89afcfc.
+
+864e6e0 では編集入力内の置換が後続の別コマンドまで保留され、上記の例で
+成功したブロックに終了状態1が付いた。履歴無効化や上限変更によっては保存が
+漏れた。89afcfc で各実行単位の開始時に保存の担当を判定し、3例とも修正した。
+同版で独立レビューを完了。
+
+PTY check, macOS, `target/debug/tonari` 89afcfc (5.2.0(1)-tonari).
+After `fc -e : 1 2`, Up, Ctrl-C, `fc -s`, a probe initially reported
+an empty response. The next read contained the expected echo bb. The driver
+matched a redraw of PS1 before the next input cycle. Waiting for bracketed
+paste enable plus PS1 passed with new and saved history after changing
+directory, including Bash 5.3.20. No shell data loss reproduced.
+
+上記端末試験で最初は fc -s の出力が空に見えたが、次の読込に echo bb があった。
+試験側が Ctrl-C 後の再描画を次の入力開始と誤認していた。ブラケットペースト開始と
+プロンプトを組で待つと、新規・保存済み履歴で場所を変えた後も両シェルで成功した。
+
 ## 2026-12-17 · History replay and deletion / 履歴の再実行と削除
 
 [Native timings / 実測](benchmarks.md#history-replay-20261217) ·

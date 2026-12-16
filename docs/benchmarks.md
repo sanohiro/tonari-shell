@@ -1,5 +1,74 @@
 # Startup and execution / 起動と実行性能
 
+<a id="edited-history-20261217"></a>
+## 2026-12-17 · Edited history and block writes / 編集履歴と一括保存
+
+M1, macOS 27.2.1, APFS, Python 3.14, GNU Bash 5.3.20. Native builds
+via `sh tools/build-release.sh`. FIRST is 90a7725, the initial per-unit
+implementation. NEW is 89afcfc. 9d7222a failed the range and replacement
+witnesses. Run the following with absolute paths to the two saved executables.
+
+```sh
+python3.14 tools/bench_history_replay.py "$FIRST" "$NEW" --bash /opt/homebrew/bin/bash
+python3.14 tools/bench_history_replay.py "$NEW" "$FIRST"
+```
+
+Fresh private PTYs, HISTSIZE and HISTFILESIZE 20,000, ignorespace, initial
+`echo a` and `echo b`. Rotate shells, discard two warmups. Time input to
+the next primary prompt twice per session, then verify the full numbered
+list and every Tonari journal command. Median ms, first / second.
+11 samples for `fc -e : 1 2` and the three-line replacement with cmdhist off.
+Five for each N-line brace group with distinct `: i` statements written by
+an editor function under `shopt -u cmdhist`. Timings include editor execution,
+parsing, output and immediate persistence. Bash writes its file on exit.
+Linux unmeasured.
+
+各回専用の端末で実行順を交替し、最初の2回を除く。入力から次のプロンプトまでの
+中央値を初回・2回目の順に記載。全履歴と Tonari の保存結果を照合する。範囲再実行と
+複数行中の置換は11回、編集関数で作る N 行のブロックは各5回。編集処理、構文解析、
+出力、即時保存を含む。Bash の終了時の保存は含まない。Linux 未測定。
+
+| Operation | FIRST | NEW | Bash |
+|---|---:|---:|---:|
+| fc range | 0.384 / 0.343 | 0.369 / 0.336 | 0.361 / 0.240 |
+| history -s | 0.269 / 0.209 | 0.225 / 0.166 | 0.223 / 0.210 |
+| 128 | 5.411 / 5.354 | 0.541 / 0.672 | 1.076 / 0.962 |
+| 512 | 20.589 / 20.400 | 0.912 / 0.843 | 3.035 / 2.895 |
+| 1,024 | 41.938 / 41.662 | 1.384 / 1.314 | 5.685 / 5.331 |
+| 2,048 | 92.133 / 94.219 | 2.320 / 2.316 | 11.234 / 10.777 |
+
+At 2,048 rows NEW ranged from 2.283 to 2.51 ms on first use. Reverse
+Tonari order gave 93.458 → 2.275 ms.
+Keep the bounded block writer. One lock and one trailing-position update
+replace per-row locks and triangular updates. Short edits still include
+a temporary file and terminal I/O, and do not consistently meet the
+two-thirds target.
+
+2,048行で順序を逆にしても短縮を確認し、まとめて保存する方式を採用。
+ファイルロックと後続の位置更新がブロックごとに1回になる。短い編集では
+一時ファイルと端末入出力が残り、Bash 比3分の2の目標を常には満たさない。
+
+Repeat the previous [interactive controls](#history-replay-20261217) under
+the same conditions. Median repeated times for 9d7222a / 89afcfc / Bash
+were .105 / .105 / .067 ms for echo, .060 / .059 / .064 for excluded fc
+and .185 / .146 / .186 for deletion. The file grew 16,512 bytes and
+machine code grew 2,008 bytes. No new native library.
+
+前回と同じ反復条件で通常の echo は新旧とも .105 ms、対象外の fc は .060 → .059 ms、
+削除は .185 → .146 ms。ファイルは16,512 B、機械語は2,008 B 増。依存の追加なし。
+
+- 9d7222a · 2,166,208 B / 1,964,684 B
+- 90a7725 · 2,166,192 B / 1,965,168 B
+- 89afcfc · 2,182,720 B / 1,966,692 B
+
+Whole file / machine code. The new input handling, retained metadata and
+batch writer are above the whole-file guideline but below the release limit.
+Only libSystem is linked. The 864e6e0 build failed three new nested replacement
+checks, all rerun on 89afcfc.
+
+ファイル全体・機械語の順。入力処理・メタデータ保持・一括保存の変更後も
+維持目安超過、配布上限内。864e6e0 で失敗した入れ子の置換3例を最終版で再試験。
+
 <a id="history-replay-20261217"></a>
 ## 2026-12-17 · Interactive replay and deletion / 対話時の履歴再実行と削除
 
