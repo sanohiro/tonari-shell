@@ -4814,6 +4814,25 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
                         self.assertEqual((run.returncode, run.stdout, run.stderr),
                                          (0, b"CHANGED\nend\n", b""))
 
+    def test_sourced_function_cache_rechecks_text_and_runs_initializers(self):
+        script = self.cwd / "defs"
+        template = '((++calls))\nf() {\n  local pad=' + 'x' * 512 + '\n  echo VALUE:$calls\n}\n'
+        (self.cwd / "replacement").write_text(template.replace("VALUE", "new"))
+        for shell in self.shells_for():
+            script.write_text(template.replace("VALUE", "old"))
+            run = self.command(shell, 'for i in 1 2 3; do . ./defs; f; done; '
+                               'cat replacement > defs; . ./defs; f')
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b"old:1\nold:2\nold:3\nnew:4\n", b""))
+
+    def test_loop_parameter_refresh_after_fallback(self):
+        for shell in self.shells_for():
+            run = self.command(shell, 'b=B; for a in 1 2 3 4 5; do '
+                               'if [[ $a = 4 ]]; then unset b; elif [[ $a = 5 ]]; then b=C; fi; '
+                               'printf "%s:%s\\n" "$a" "$b"; done')
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b"1:B\n2:B\n3:B\n4:\n5:C\n", b""))
+
     def test_large_sourced_group_keeps_next_alias_read(self):
         path = self.cwd / "commands"
         path.write_text("{\n#" + "p" * (32 * 1024) + "\nalias skip='echo CHANGED'\n}\nskip\n")
@@ -10696,6 +10715,32 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         enter(b"bind 'set skip-completed-text off'")
         enter(b"save Bo.txt" + b"\x02"*4 + b"\t")
         self.assertEqual((self.cwd / "chosen").read_text(), "<Book.txt.txt>")
+
+    def test_completion_large_listing_marks_and_paging(self):
+        for i in range(2100):
+            path = self.cwd / f"entry{i:04}"
+            path.touch()
+            path.chmod(0o755 if i % 2 else 0o644)
+        (self.cwd / "entrylink").symlink_to("entry0001")
+        (self.cwd / "entrymissing").symlink_to("absent")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"bind 'set completion-query-items 0'; bind 'set page-completions off'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b": entry\x1b?")
+        listing = self.read_until(fd, b"entrymissing")
+        self.assertEqual(re.findall(rb"entry\d{4}[*]?", listing),
+                         [f"entry{i:04}".encode() + (b"*" if i % 2 else b"") for i in range(2100)])
+        self.assertIn(b"entrylink*", listing)
+        os.write(fd, b"\x15bind 'set page-completions on'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b": entry\x1b?")
+        page = self.read_until(fd, b"--More--")
+        self.assertIn(b"entry0001*", page)
+        self.assertNotIn(b"entry2099", page)
+        os.write(fd, b" ")
+        self.read_until(fd, b"--More--")
+        os.write(fd, b"qZ")
+        self.read_until(fd, b"entryZ")
 
     def test_completion_wrapped_pager_paste(self):
         fd = self.terminal_session(editing=True)

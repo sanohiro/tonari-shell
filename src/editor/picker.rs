@@ -709,7 +709,19 @@ pub(super) fn choose(
         undo,
     } = filter;
     let mark = selection_mark(session);
-    let total = completion.choices.len();
+    // The generator keeps preview rows in place when it appends the rest.
+    let mut deferred = completion.total().filter(|&n| {
+        n > completion.choices.len()
+            && !*filtering
+            && *selected == 0
+            && query.is_empty()
+            && completion.shared_leaf_prefix().is_some()
+            && !session.bindings.ignore_case
+    });
+    if deferred.is_none() {
+        completion.expand_preview(session);
+    }
+    let mut total = completion.choices.len();
     let styles = Styles::new(session);
     // The first page has at most eight rows, even in a directory with thousands
     // of files. Query execute permission only when a row first becomes visible.
@@ -748,6 +760,22 @@ pub(super) fn choose(
             let end = crate::pattern::folded_prefix(name, query, locale)?;
             Some(if end == name.len() { 1 } else { 3 })
         };
+        // Entering filter mode needs the full set for the next key.
+        if deferred.is_some()
+            && match pending_move {
+                None | Some(Key::Accept | Key::PageUp) => false,
+                Some(Key::Down) => *selected + 1 >= rows * cols,
+                Some(Key::Up) => *selected == 0,
+                _ => true,
+            }
+        {
+            deferred = None;
+            completion.expand_preview(session);
+            total = completion.choices.len();
+            if styles.decorated() {
+                kinds.resize(total, None);
+            }
+        }
         if dirty {
             // If every basename begins with a longer, verified prefix, no exact
             // or lower-ranked match exists. Page the generator's order directly.
@@ -1022,7 +1050,7 @@ pub(super) fn choose(
             let info = format!(
                 "[{}/{}] ",
                 if count == 0 { 0 } else { *selected + 1 },
-                count
+                deferred.unwrap_or(count)
             );
             let width = screen.width;
             let used = if width >= 32 {

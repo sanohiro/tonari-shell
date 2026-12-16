@@ -186,9 +186,16 @@ pub(crate) fn execute(
     if matches!(format.as_str(), "%s\\n" | "%s\n") {
         string_lines(&mut output, values);
     } else {
+        let mut cached = None;
         loop {
             let count = args.values.len();
-            match render(format.as_bytes(), &mut args, &mut output, &mut variables) {
+            match render(
+                &mut cached,
+                format.as_bytes(),
+                &mut args,
+                &mut output,
+                &mut variables,
+            ) {
                 Ok(true) if !args.values.is_empty() && count != args.values.len() => {
                     args.drain_stdout(&mut output);
                     continue;
@@ -492,6 +499,7 @@ enum Number {
     Float(f64),
 }
 
+#[derive(Clone, Copy)]
 struct Spec {
     flags: u8,
     width: i32,
@@ -888,6 +896,7 @@ fn amount<'a>(
 }
 
 fn render<'args>(
+    cached: &mut Option<(usize, usize, Spec, u8)>,
     mut input: &[u8],
     args: &mut Arguments<'args>,
     out: &mut Vec<u8>,
@@ -913,7 +922,24 @@ fn render<'args>(
             }
             b'%' => {
                 let original = input;
-                let (mut spec, conversion) = Spec::parse(&mut input, args, out)?;
+                let (mut spec, conversion) = if let Some((at, len, spec, k)) = *cached
+                    && at == input.len()
+                {
+                    input = &input[len..];
+                    (spec, k)
+                } else {
+                    let (spec, k) = Spec::parse(&mut input, args, out)?;
+                    let len = original.len() - input.len();
+                    // Short literal fields cannot overflow or consume width arguments.
+                    if cached.is_none()
+                        && !args.values.is_empty()
+                        && len <= 10
+                        && !original[..len].contains(&b'*')
+                    {
+                        *cached = Some((original.len(), len, spec, k));
+                    }
+                    (spec, k)
+                };
                 match conversion {
                     b's' => spec.bytes(args.next().as_bytes(), out)?,
                     b'(' => {

@@ -19,6 +19,19 @@ def timed(fd, keys, marker):
     return (time.perf_counter_ns() - start) / 1e6
 
 
+def accept_first(shell, home):
+    result = home / "selection"
+    result.unlink(missing_ok=True)
+    with terminal(shell, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT) as fd:
+        os.write(fd, b"save files/item-\t")
+        read_until(fd, b"Tab select")
+        opened = timed(fd, b"\t", b"> item-00000")
+        accepted = timed(fd, b"\r\r", b"\x1b[?2004h")
+        if result.read_bytes() != b"files/item-00000-report":
+            raise ValueError("Incorrect first selection")
+        return {"Second Tab": opened, "Accept and execute": accepted}
+
+
 def sample(shell, home, kind, filename, matched):
     result = home / "selection"
     result.unlink(missing_ok=True)
@@ -83,6 +96,7 @@ def main():
     parser.add_argument("shell", nargs="+", type=Path)
     parser.add_argument("--runs", type=int, default=31)
     parser.add_argument("--files", type=int, default=20000)
+    parser.add_argument("--accept-first", action="store_true", help="second Tab through acceptance")
     parser.add_argument("--first-page", action="store_true", help="measure the first Tab and continued typing")
     parser.add_argument("--symlinks", action="store_true", help="create symlinks to a regular file for each match")
     parser.add_argument("--bash", type=Path, help="Readline show-all-if-ambiguous control for --first-page")
@@ -122,6 +136,8 @@ def main():
         }
         filename = f"{args.files - 1:05}".encode()
         matched = b"files/item-" + filename + b"-report"
+        if args.accept_first:
+            journals = {"First choice": ""}
         if args.first_page:
             (directory / "item-zz").touch()
             journals = {"First page": ""}
@@ -138,6 +154,8 @@ def main():
                     journal.write_text(contents)
                     if args.first_page:
                         observed = first_page(shell, home, args.bash and shell == args.bash.resolve())
+                    elif args.accept_first:
+                        observed = accept_first(shell, home)
                     else:
                         observed = sample(shell, home, kind, filename, matched)
                     if i >= 3:

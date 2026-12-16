@@ -132,6 +132,13 @@ impl Completion {
                 }
             });
         }
+        #[cfg(target_os = "macos")]
+        if matches!(
+            self.origins,
+            Origins::SiblingPaths(..) | Origins::Uniform(Origin::Path)
+        ) {
+            let _ = bulk_regular_files(&mut pending, &mut kinds);
+        }
         let workers = if pending.len() >= PARALLEL_FILE_KINDS {
             std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
         } else {
@@ -230,4 +237,89 @@ fn file_kind(path: &Path) -> Kind {
         Err(err) if err.raw_os_error() == Some(libc::EISDIR) => Kind::Directory,
         _ => Kind::File,
     }
+}
+
+// A second directory scan pays off only for dense listings. Restrict it to
+// bare filenames in the current directory. Links, missing attributes and
+// unresolved names still go through the ordinary following permission checks.
+#[cfg(target_os = "macos")]
+fn bulk_regular_files(rows: &mut Vec<(usize, Cow<'_, Path>)>, kinds: &mut [Kind]) -> Option<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+
+    if rows.len() < 2048
+        || rows
+            .iter()
+            .any(|(_, p)| p.as_os_str().as_bytes().contains(&b'/'))
+    {
+        return None;
+    }
+    let dir = std::fs::File::open(".").ok()?;
+    let mut limit = rows.len() * 2;
+    if dir.metadata().ok()?.nlink() > limit as u64 {
+        return None;
+    }
+    let mut index = foldhash::HashMap::default();
+    for (i, p) in rows.iter() {
+        index.insert(p.as_os_str().as_bytes(), *i);
+    }
+    let fields = libc::ATTR_CMN_RETURNED_ATTRS
+        | libc::ATTR_CMN_NAME
+        | libc::ATTR_CMN_OBJTYPE
+        | libc::ATTR_CMN_ACCESSMASK
+        | libc::ATTR_CMN_USERACCESS;
+    let mut attrs = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: fields,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0,
+    };
+    let mut resolved = vec![false; kinds.len()];
+    let mut buf = vec![0u8; 65536];
+    while limit > 0 {
+        crate::editor::preview::scan_input();
+        // Both buffers live through the call. Read packed fields as bytes
+        // because Darwin only guarantees four-byte alignment.
+        let n = unsafe {
+            libc::getattrlistbulk(
+                dir.as_raw_fd(),
+                std::ptr::from_mut(&mut attrs).cast(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+            )
+        };
+        if n <= 0 {
+            break;
+        }
+        limit = limit.saturating_sub(n as usize);
+        let mut data = &buf[..];
+        for _ in 0..n {
+            // Record length, attribute_set_t (five masks), attrreference_t
+            // (relative offset and length), vnode type, mode, user access.
+            let read = |at: usize| Some(u32::from_ne_bytes(data.get(at..at + 4)?.try_into().ok()?));
+            let len = read(0)? as usize;
+            const VREG: u32 = 1;
+            if len >= 44 && read(4)? == fields && read(32)? == VREG {
+                let start = 24 + read(24)? as usize;
+                let end = start + read(28)? as usize;
+                let name = data.get(..len)?.get(start..end)?.strip_suffix(&[0])?;
+                if let Some(&i) = index.get(name) {
+                    kinds[i] = if read(36)? & 0o111 != 0 && read(40)? & libc::X_OK as u32 != 0 {
+                        Kind::Command
+                    } else {
+                        Kind::File
+                    };
+                    resolved[i] = true;
+                }
+            }
+            data = data.get(len..)?;
+        }
+    }
+    drop(index);
+    rows.retain(|(i, _)| !resolved[*i]);
+    Some(())
 }

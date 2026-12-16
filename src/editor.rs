@@ -29,6 +29,8 @@ use crate::{
     history::{History, View},
 };
 
+const LAZY_LIST_MIN: usize = 128;
+
 pub enum Input {
     Line(String),
     End,
@@ -214,17 +216,42 @@ impl Screen {
             }
         }
         let styles = listing::Styles::new(session);
-        if styles.decorated() && kinds.len() != n {
+        let lazy = paginate && n >= LAZY_LIST_MIN && styles.decorated() && kinds.len() != n;
+        if !lazy && styles.decorated() && kinds.len() != n {
             *kinds = result.kinds(session);
         }
         let skip = result.label_start();
-        let row = |i: usize| styles.row(result, i, || kinds[i]).trim_parent(skip);
-        let widths: Vec<_> = (0..n).map(|i| row(i).width()).collect();
+        let row = |i: usize| {
+            styles
+                .row(result, i, || {
+                    if lazy {
+                        result.kind(i, session)
+                    } else {
+                        kinds[i]
+                    }
+                })
+                .trim_parent(skip)
+        };
+        // Reserve one mark per cell before looking up visible files.
+        let widths: Vec<_> = (0..n)
+            .map(|i| {
+                if lazy {
+                    styles
+                        .row(result, i, || complete::Kind::Command)
+                        .trim_parent(skip)
+                        .width()
+                } else {
+                    row(i).width()
+                }
+            })
+            .collect();
         let cell = widths.iter().max().copied().unwrap_or(0) + 2;
         let cols = ((self.width + 2) / cell).max(1);
         let height = self.height.saturating_sub(1).max(1);
         let mut used = 0;
         for (i, width) in widths.into_iter().enumerate() {
+            let item = row(i);
+            let width = if lazy { item.width() } else { width };
             if i % cols == 0 {
                 if i > 0 {
                     self.output.push_str("\r\n");
@@ -249,7 +276,6 @@ impl Screen {
                 }
                 used += lines;
             }
-            let item = row(i);
             item.draw(&mut self.output, usize::MAX, false);
             if i + 1 < n && (i + 1) % cols != 0 {
                 self.output.extend(std::iter::repeat_n(
@@ -2067,8 +2093,9 @@ pub fn line(
                             if listing
                                 && let Some(result) = &result
                                 && {
-                                    let (q, _) = session.bindings.listing_limits();
-                                    q == 0 || result.choices.len() < q
+                                    let (q, paging) = session.bindings.listing_limits();
+                                    (!paging || result.choices.len() < LAZY_LIST_MIN)
+                                        && (q == 0 || result.choices.len() < q)
                                 }
                                 && listing::Styles::new(session).decorated()
                             {
@@ -2119,7 +2146,6 @@ pub fn line(
                         let mut selected_row = if reverse { usize::MAX } else { 0 };
                         let first =
                             picker::exact_choice(&result, &text[result.start..cursor], session);
-                        result.expand_preview(session);
                         let selected = read_key!(picker::choose(
                             (&mut result, first),
                             LineView {

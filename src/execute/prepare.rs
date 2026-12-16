@@ -190,13 +190,8 @@ impl PreparedCommand {
                 _ => &statement.single_stage()?.words,
             };
             let raw = &all_words[self.refresh_from..];
-            // Validate the tail before copying the first value. A late missing
-            // parameter must run normal expansion, which will build its own argv.
-            if raw[1..].iter().any(|w| {
-                w.as_literal().is_none() && w.stored_single_field_parameter(session).is_none()
-            }) {
-                return None;
-            }
+            // Partial writes are private to this prepared command. Every
+            // dynamic slot is refreshed again before the next invocation.
             for (word, slot) in raw.iter().zip(&mut self.words[self.refresh_from..]) {
                 if word.as_literal().is_none() {
                     crate::session::copy_text(slot, word.stored_single_field_parameter(session)?);
