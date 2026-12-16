@@ -1,5 +1,19 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-16 · Selection and listing checks / 選択と一覧の検証
+
+On macOS arm64, `test_completion_paging_and_width_independent_accept` checks selection, page changes
+and the argument received after Enter. The first visible entries stay in place when the picker expands.
+Direct Ctrl-S opens the full filter. With paging enabled, large Alt-? listings reserve space for a possible
+mark, so a column can move to the next row near a width boundary. Check executable marks, links,
+page turns and queued input with `test_completion_large_listing_marks_and_paging`.
+The editing reference remains fish 4.9.3. The second Tab and explicit Ctrl-S are Tonari interactions.
+
+macOS arm64 で上記試験により選択・ページ移動・Enter 後の実引数を確認する。
+展開時も先頭の表示を保ち、直接 Ctrl-S で全件を絞り込む。ページ送りありの大きな Alt-? 一覧では
+印の幅を確保するため、幅の境界で列が次の行へ移る場合がある。実行印・リンク・ページ移動・
+先行入力も検証する。編集の参照は fish 4.9.3。2回目の Tab と明示的な Ctrl-S は Tonari 独自の操作。
+
 ## 2026-12-16 · A lone apostrophe and nonprinting characters / 単独の引用符と非表示文字
 
 GNU Bash 5.3.20 and Tonari now both emit `\'` for a lone apostrophe with `%#q` and `%#Q`. The output parses back to a single argument. Apple Bash 3.2 also differs from 5.3 on the exact spelling of `%q` for `~`, so the byte comparison uses Bash 5.3. Indexed array output follows the same locale-dependent printability check as scalar declarations. See `test_printf_q_ascii_bytes_and_tilde_positions`, `test_lone_quote_output_and_reparse` and `test_array_nonprinting_unicode_listing` in [shell.py](../tests/shell.py).

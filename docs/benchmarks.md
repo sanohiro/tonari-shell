@@ -1,5 +1,127 @@
 # Startup and execution / 起動と実行性能
 
+<a id="plan-trials-20261216"></a>
+## 2026-12-16 · First performance trials / 高速化計画の初回試行
+
+Apple M1, macOS 27.2, APFS, GNU Bash 5.3.20, Python 3.14, Homebrew bash-completion 2.18.0.
+Native `sh tools/build-release.sh` with independent stock training on e60e10b and bc71b22.
+Rebuild both revisions and run the following drivers from the updated tree with the two paths.
+Script timings exclude process startup. Terminal timings include the visible response.
+All times are milliseconds. Scripts and paged Alt-? show median [min–max], PTYs show median / p95 unless noted.
+
+Apple M1 実機で上記2版を通常の配布手順で個別に学習し、交互に測定した。単位はミリ秒。
+スクリプトは起動済みシェルで中央値と範囲、端末は特記以外は入力から画面までの中央値と95パーセンタイル。
+
+| Workload / 操作 | e60e10b | bc71b22 | Bash |
+|---|---:|---:|---:|
+| 20k files, second Tab / 2万件の2回目 | 9.736/10.259 | 0.079/0.193 | — |
+| Accept and execute / 確定と実行 | 0.630/0.690 | 0.428/0.510 | — |
+| Direct Ctrl-S / 直接絞り込み | 9.745/10.981 | 9.583/10.127 | — |
+| Filter last / 末尾まで絞る | 0.252/0.270 | 0.250/0.274 | — |
+| Alt-? first screen / 1万件の先頭画面 | 33.102 [30.870–36.472] | 5.755 [5.447–6.021] | — |
+| List 10k / 1万件全表示 | 36.819/38.907 | 17.586/18.432 | 92.701/95.372 |
+| List 10 / 10件全表示 | 0.239/0.388 | 0.236/0.331 | 0.142/0.227 |
+| Source ×2,000 / 再読込 | 31.550 [31.335–33.147] | 27.310 [26.771–28.133] | 50.049 [49.748–50.795] |
+| Format ×256 ×500 / 複数組 | 10.740 [10.617–11.021] | 10.126 [9.997–10.650] | 56.522 [55.988–57.054] |
+| Single ×30k / 1組 | 5.373 [5.154–5.711] | 5.564 [5.253–5.799] | 72.903 [70.714–78.596] |
+| Two parameters ×50k / 引数2つ | 9.675 [9.521–10.373] | 9.135 [8.969–9.482] | 137.529 [135.466–145.599] |
+| Unset fallback / 未設定 | 0.630 [0.596–0.714] | 0.638 [0.608–0.678] | 138.433 [135.591–145.574] |
+| Loaded login, range / 定義読込あり | 33.336 [31.190–44.863] | 33.897 [31.821–43.677] | 58.641 [56.507–64.555] |
+| First Tab, range / 初回補完 | 0.150 [0.132–0.168] | 0.147 [0.138–0.221] | 2.503 [2.249–2.831] |
+| Empty rc / 設定なし | 3.260/3.564 | 3.232/3.624 | 8.089/8.833 |
+| Append / 末尾入力 | 0.032/0.079 | 0.029/0.039 | — |
+| Insert near head / 先頭付近 | 0.115/0.137 | 0.116/0.198 | — |
+| Oldest of 32k hints / 最古の履歴候補 | 0.597/0.667 | 0.553/0.685 | — |
+
+Signed file / 署名済みファイル 2,149,568 → 2,166,160 B (+16,592).
+Mach-O `__text` 1,947,368 → 1,951,480 B (+4,112). Both link only libSystem. The batch adds a Darwin
+attribute reader, deferred picker and pager paths, and specialized format and argument handling.
+The result exceeds the maintenance guideline by 166,160 B and remains 333,840 B below the hard limit.
+The independently trained final release had no profile warnings.
+
+属性一括読取、選択・一覧での遅延処理、書式と引数の専用処理を加えた。維持目安を166,160バイト超過し、
+上限まで333,840バイト。最終配布版は個別に再学習し、プロファイル警告なし。
+
+```sh
+BASH_REF=/opt/homebrew/bin/bash
+python3.14 tools/bench_plan.py BASE FINAL "$BASH_REF" --runs 11
+python3.14 tools/bench_plan.py BASE FINAL --page --runs 11
+python3.14 tools/bench_picker.py BASE FINAL --accept-first --runs 11
+python3.14 tools/bench_picker.py BASE FINAL --runs 11
+python3.14 tools/bench_completion.py BASE FINAL --listing --bash "$BASH_REF" --runs 11
+python3.14 tools/bench_loaded_completion.py BASE FINAL "$BASH_REF" --runs 13 \
+  --bash-completion /opt/homebrew/share/bash-completion/bash_completion --compat-dir /opt/homebrew/etc/bash_completion.d
+python3.14 tools/bench_editing.py BASE FINAL --runs 17 --case append --case 'insert near head'
+python3.14 tools/bench_history.py BASE FINAL --runs 11 --local-hints --entries 32000
+python3.14 tools/bench_login.py FINAL --previous BASE --bash "$BASH_REF" --runs 21 --rcfile /dev/null
+```
+
+- **Picker.** First prototype, ordinary release, seven runs. Deferring expansion on Ctrl-S cut open time
+  from 10.048 to 0.081 but the first filter key went from 0.042 to 9.773. Skipping expansion for a shared
+  prefix moved the cost to a later match (0.226 → 9.713). Retain eager filter entry. Time ordinary Tab
+  separately through the saved argument. Bash has no equivalent live picker.
+- **Parsing.** A temporary timer around `session_source_at` during noninteractive sourcing of the installed
+  core with the site directory above summed 29.1–29.3 ms across calls over 10 µs in three runs. Nested calls
+  may overlap. This is a diagnostic, not a breakdown of interactive login. Test reuse with 2,000 reads of a
+  function containing a 512-byte literal. A fresh shell has no entries. Avoid persisting the AST until the
+  cost and correctness of serializing read options, diagnostics and source locations can be checked.
+- **Arguments.** The first prototype copied earlier arguments before discovering a missing parameter.
+  For the `fallback` case at 1,000,000 bytes × 1,500 iterations, six review trials took 47–57 → 91–106 ms.
+  After resolving the pair first, independent replay gave 37.07 → 38.11 ms median with a 475 ms cold outlier.
+  Bash exceeded the driver timeout at full scale. The shared control uses 131,072 bytes × 128.
+- **Listing.** `--page` times Alt-? through the first More prompt with confirmation off and checks the
+  next key after q. The full listing checks all 10,000 executable names with paging disabled. Only bare
+  names qualify for Darwin bulk reads. Network storage and Linux were unavailable for this run.
+
+Ctrl-S 遅延案は最初の絞り込み、次の試作は末尾への絞り込みに走査時間が移ったため見送った。
+通常の Tab を確定まで別に測る。解析時間の計装値は入れ子の可能性があり、対話起動の内訳には使わない。
+同一プロセスでの再読込を対象とし、永続化は解析条件・診断・位置情報の保存と復元の検証まで保留。
+引数の未設定時の二重コピーは2つの値を先に確認して解消。大きい再現例で Bash が時間切れになったため
+共通比較は縮小した。ページ送りは最初の画面、全件表示は最後まで検証した。ネットワーク上と Linux は未測定。
+
+**PGO trial / 学習条件の試行.** At 9e5c8f4 use the same trainer and stock workload, then merge one
+extra raw profile running the following with `LC_ALL=C` and `--norc --noprofile -c`.
+
+```bash
+a=one; b=two
+for ((i=0;i<128;i++)); do printf -v s "%s:%04d," "$a" 1 "$b" 2; done
+[[ $s == one:0001,two:0002, ]]
+```
+
+Compare both with `TONARI_PGO_PROFILE` using the drivers above (9 trials, 21 edits and startups).
+Both files were 2,166,160 B. Machine code grew from 1,951,744 to 1,955,416 B. Repeated fields
+improved from 10.680 to 9.511, empty startup 3.312 to 3.227. Append was 0.028 to 0.032 and
+oldest hint 0.590 to 0.634. Both experimental profiles discarded the same zero-count listing function
+after a control-flow edit. Keep stock training given mixed timings and no file saving. Retrain the final
+candidate from scratch.
+
+同じ学習用実行ファイルに上の処理を追加した試作は、書式の繰り返しが速くなった一方で履歴と入力に
+改善がなく、全体サイズは同じで機械語は3,672バイト増えた。両試作で一覧関数の未実行の計数が
+制御フロー変更により破棄された。学習手順は維持し、最終版は改めて学習した。
+
+**Controls / 対照試験.** Reversing the two Tonari builds (21 script, 31 loaded login, 51 edit trials)
+gave 31.080 → 26.541 for source, 10.653 → 10.092 for repeated fields and 9.637 → 9.050 for argument
+pairs. The single-group median rose again, 5.191 → 5.330 per 30,000 (about 5 ns per call). Keep
+the repeated-field gain. Loaded login was 32.982 → 32.986 with 438 functions and 166 registrations.
+Head insertion p95 was 0.137 → 0.136. No cold login improvement established. The 10-name listing
+remains slower than Bash by 0.094 ms in the main run.
+
+順番を逆にしても再読込、複数組の書式、引数2つで短縮した。書式1組は1回約5 ns 遅くなったが、
+複数組の短縮を採った。定義読込ありの起動はほぼ同じで、初回起動の短縮は確認できなかった。
+10件の全表示は Bash より0.094 ms 遅い。
+
+**Review / レビュー.** Independent diff and source review at 9e5c8f4, incremental fallback review at
+bc71b22. The final native binary passed 207 shell tests with two skips (`tests/shell.py FINAL -k picker
+-k completion -k printf -k source -k loop -k eval -k history`, Homebrew Bash reference).
+The earlier isolated hint timeout did not recur. Rust tests passed (154 + 4). Strict Clippy on the base
+and the trial both reported the same 16 test-target diagnostics. Future measurements could cover reverse
+paging with directory marks disabled and multiple fixed conversions per format.
+
+差分と関連ソースの独立レビュー後、引数未設定の修正を再確認した。最終配布版の関連試験は207件成功、
+2件スキップ。途中で一度出たヒントのタイムアウトは再現しなかった。Rust は158件成功。
+厳格な Clippy では基準と試作の両方でテスト対象に同じ16件の診断が出た。
+ディレクトリ印なしの逆順ページ移動と、書式内の複数の固定変換は追加計測の候補。
+
 <a id="shell-quoting-20261216"></a>
 ## 2026-12-16 · Shell quoting / 引用処理
 

@@ -1,5 +1,43 @@
 # Engineering notes / 開発知見
 
+## 2026-12-16 · First performance trials / 高速化の初回試行
+
+[Trial results and reproduction](benchmarks.md#plan-trials-20261216) · [Plan](performance-plan.md)
+
+- A preview already fixes the order of its visible siblings. A forward Tab can select them before the tail
+  is read. Deferring the tail on Ctrl-S, however, moved the scan to the first discriminating keystroke.
+  Expand on entering filter mode. Measure both acceptance and late filtering with `bench_picker.py`.
+- For paged Alt-?, reserve space for a mark and classify rows as they are drawn. For a dense unpaged
+  listing of bare filenames, Darwin can return mode and user access in one pass. Require both to mark
+  regular files executable. Let normal lookup follow links. Check `test_completion_large_listing_marks_and_paging`.
+- The source cache is process-local. Reuse parsed units under the existing source, line, EOF and parser-option
+  checks. Always execute initialization. Check a same-length edit with `test_sourced_function_cache_rechecks_text_and_runs_initializers`.
+- The fixed printf field is local to one invocation. Nine decimal digits fit in an i32, so limiting a cached
+  spec to ten bytes including its conversion avoids suppressing overflow diagnostics. Dynamic widths still read arguments.
+  For a loop with two parameter arguments, resolve both before copying. A missing second value otherwise doubles
+  the copy of a large first value. Run `bench_plan.py` and `test_loop_parameter_refresh_after_fallback`.
+
+- 表示済みの同じ親の候補は順番が固定される。通常の Tab では残りを読まずに選べる。
+  Ctrl-S まで遅延すると絞り込みを決める最初の打鍵で走査を待つので、絞り込み開始時に全件展開する。
+  上記ピッカー試験で確定と末尾への絞り込みを両方測る。
+- Alt-? のページ送りでは印の幅を確保して描画時に分類する。macOS で現在地の名前を大量に一覧する場合は
+  モードと利用者権限を一括取得し、両方が許す通常ファイルに実行印を付ける。リンクは従来通り追跡する。
+- 同じシェルで再読込した解析単位は本文・行・EOF・解析設定を照合して再利用し、初期化は毎回実行する。
+  上記の回帰試験で同じ長さの書き替えを検出できることを確認する。
+- printf の書式再利用は1回の呼び出し内に限定する。変換文字込みで10バイト以内なら十進数は最大9桁で
+  i32 の桁あふれ警告を飛ばさない。可変幅は毎回読む。ループ内の引数2つは両方を解決してからコピーする。
+  後者が未設定だと前者を二重にコピーしていたため、上記の試験に再現例を追加した。
+
+**PTY observation, 2026-12-16.** On macOS arm64, `/tmp/tonopt.VASF/current` (9e5c8f4,
+`BASH_VERSION=5.2.0(1)-tonari`) once displayed the history suffix `wxyz ` for `echo ne` in
+`test_completion_inline_directory_order_and_mutation` under en_US.UTF-8. The test expected the
+file suffix `wde` after creating `newde`. Ten isolated reruns each on e60e10b and 9e5c8f4 passed.
+Cause unconfirmed.
+
+**端末試験の観測、2026-12-16。** macOS arm64 の上記実行ファイルと試験で、en_US.UTF-8 に切り替え
+`newde` 作成後に `echo ne` と打つと、期待したファイルの続き `wde` に代わり履歴と一致する
+`wxyz ` が一度出た。変更前後とも単独10回では再現せず、原因未確認。
+
 ## 2026-12-16 · Planned performance experiments / 高速化の実験予定
 
 The [six-stage plan](performance-plan.md) starts with the second Tab. In the [M1 picker measurements](benchmarks.md#completion-grid),

@@ -2,23 +2,23 @@
 
 2026-12-16 · [Engineering notes / 開発知見](engineering-notes.md) · [Measurements / 実測記録](benchmarks.md)
 
-最初に試すのは **1. ピッカーの段階的な展開**。全6段階、7案を試す順に並べた。
+[初回の実測と判断](benchmarks.md#plan-trials-20261216)。全6段階、7案を試す順に並べた。
 優先度・期待度・難度は仮説。4a と 4b は効果の出る操作が違うので別々に判定する。
 各案の結果と見送り理由を末尾に追記し、再挑戦するときは前回から何が変わったかを残す。
 
-Start with **1. Incremental picker expansion**. The six stages below cover seven proposals in trial order.
+[First results and decisions](benchmarks.md#plan-trials-20261216). The six stages below cover seven proposals in trial order.
 Priority, expected benefit and difficulty are estimates. Evaluate 4a and 4b separately because they help
 different operations. Append decisions below, including why a trial was dropped and what changed on a retry.
 
 | 順 / Order | 実験 / Experiment | 優先度 / Priority | 期待度 / Benefit | 難度 / Difficulty | 状態 / Status |
 |---|---|---|---|---|---|
-| 1 | ピッカーの段階的な展開 / Incremental picker expansion | S | 高 / High | 中 / Medium | 予定 / Planned |
-| 2 | `printf` 書式解析の再利用 / Reuse parsed formats | A | 中 / Medium | 低 / Low | 予定 / Planned |
-| 3 | 起動スクリプトの解析結果の再利用 / Reuse parsed startup scripts | S | 高 / High | 高 / High | 予定 / Planned |
-| 4a | 一覧のファイル属性取得を遅らせる / Defer listing metadata | A | 高 / High | 中 / Medium | 予定 / Planned |
-| 4b | ファイル属性の一括取得 / Batch metadata reads | B | 中〜高 / Medium–high | 高 / High | 再検討 / Revisit |
-| 5 | 繰り返し処理の特殊化 / Specialize repeated operations | A | 高 / High | 高 / High | 予定 / Planned |
-| 6 | 実操作に合わせた PGO とサイズの再評価 / Retune PGO and recheck size | B | 中 / Medium | 低〜中 / Low–medium | 予定 / Planned |
+| 1 | ピッカーの段階的な展開 / Incremental picker expansion | S | 高 / High | 中 / Medium | 通常 Tab で採用 / Forward Tab |
+| 2 | `printf` 書式解析の再利用 / Reuse parsed formats | A | 中 / Medium | 低 / Low | 固定1箇所 / One fixed field |
+| 3 | 起動スクリプトの解析結果の再利用 / Reuse parsed startup scripts | S | 高 / High | 高 / High | 同一シェル内 / In process |
+| 4a | 一覧のファイル属性取得を遅らせる / Defer listing metadata | A | 高 / High | 中 / Medium | 採用 / Kept |
+| 4b | ファイル属性の一括取得 / Batch metadata reads | B | 中〜高 / Medium–high | 高 / High | macOS 限定 / macOS only |
+| 5 | 繰り返し処理の特殊化 / Specialize repeated operations | A | 高 / High | 高 / High | 引数2つ / Parameter pairs |
+| 6 | 実操作に合わせた PGO とサイズの再評価 / Retune PGO and recheck size | B | 中 / Medium | 低〜中 / Low–medium | 現状維持 / Stock training |
 
 ## 1. ピッカーの段階的な展開 / Incremental picker expansion
 
@@ -129,3 +129,19 @@ Append the date, stage, revisions, hypothesis, decision, reason and conditions f
 environment, interleaved native timings, variation and size in the benchmark record. Use Bash for compatibility,
 fish for editing and the previous Tonari implementation for unique behavior. Record reusable findings in both
 languages in the engineering notes.
+
+
+### 2026-12-16 · e60e10b → bc71b22
+
+[測定条件・試作・結果 / Methods, prototypes and results](benchmarks.md#plan-trials-20261216)
+
+- 1 / 4a / 4b — 通常の Tab は先頭候補をすぐ選択できる。Ctrl-S は走査を次のキーへ送らないため従来通り。
+  ページ表示は印の判定を遅らせ、macOS の現在地で多数の候補を全件表示するときは属性を一括取得する。
+  Forward Tab can select visible rows directly. Keep direct filter entry eager. Defer marks with paging and
+  batch metadata for dense listings in the current directory on macOS.
+- 2 / 3 / 5 — 固定書式1箇所、同じプロセスで繰り返し読む解析単位、ループ内の引数2つを対象にした。
+  複数書式の再利用、プロセス間の保存、より広い特殊化はまだ試す余地がある。
+  Reuse one fixed format field, repeated source units in the same shell and both lookups in a parameter pair.
+  Multi-field formats, persistent startup caches and broader specialization remain open.
+- 6 — 学習を変えても全体サイズは減らず、操作によって速度が上下した。実際の対話操作も学習する案で再検討する。
+  Keep stock PGO. Consider training on interactive operations if a repeatable gain can offset the extra code.

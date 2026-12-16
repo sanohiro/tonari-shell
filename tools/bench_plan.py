@@ -16,7 +16,7 @@ def scripts(home):
     yield "fields", ("set -- " + "a 1 " * 256 +
                      '; for ((i=0;i<500;i++)); do printf -v s "%s:%04d," "$@"; done; echo "${#s}"'), b"1792\n"
     yield "single", ('for ((i=0;i<30000;i++)); do printf -v s "%s:%04d" a 1; done; echo "$s"'), b"a:0001\n"
-    yield "fallback", ("printf -v a '%1000000s' x; b=b; for ((i=0;i<1500;i++)); do "
+    yield "fallback", ("printf -v a '%131072s' x; b=b; for ((i=0;i<128;i++)); do "
                        'if [[ $i == 4 ]]; then unset b; fi; : "$a" "$b"; done; echo ok'), b"ok\n"
     yield "parameters", ('a=one; b=two; for ((i=0;i<50000;i++)); do '
                          'printf -v s "%s:%s" "$a" "$b"; done; echo "$s"'), b"one:two\n"
