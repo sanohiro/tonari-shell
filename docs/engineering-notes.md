@@ -1,5 +1,24 @@
 # Engineering notes / 開発知見
 
+## 2026-12-16 · Large variable tables / 大量の変数とメモリ
+
+[Measurements and commands / 実測と再現手順](benchmarks.md#scalar-memory-20261216)
+
+The earlier 10k scalar case exceeded Bash on M1. Darwin retained pages from successive hash
+table allocations. Use the existing transient allocation scope at large table growth and keep
+capacity for reuse. Growth alone slightly slowed 4,096 assignments. A single mutable lookup
+and reuse of the process environment miss for a newly created private binding reversed that
+cost. Exported bindings still need a separate inheritance check when export is removed.
+Check child visibility with `test_scalar_exports_after_variable_table_growth`. Independent
+review through a2f8031 also matched Bash with 0, 64 and 1,024 extra bindings.
+
+前回 M1 で Bash よりメモリを使った通常変数1万個のケースでは、表の拡張で不要になった
+領域が macOS に残っていた。大きな表を拡張するときに既存の一時割り当て機構を使い、
+現在の表の容量は再利用する。この変更だけだと4,096個の作成が少し遅くなったため、
+更新時の二重検索を省き、新規の非公開変数では継承元に名前がなかった結果も再利用した。
+公開変数は公開解除後に継承元の確認が必要になる。上記のテストで子プロセスからの見え方を
+検証し、独立レビューでも追加変数が0、64、1,024個の場合に Bash と一致した。
+
 ## 2026-12-16 · Memory at the next prompt / 次の入力待ちで残るメモリ
 
 [Measurements and commands / 実測と再現手順](benchmarks.md#idle-memory-20261216)

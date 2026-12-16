@@ -2608,6 +2608,24 @@ f() { local ANSWER=inner; /bin/sh -c 'echo "$ANSWER"'; }
 f; /bin/sh -c 'echo "$ANSWER"'; unset ANSWER; /bin/sh -c 'echo "${ANSWER-missing}"'
 """, 0, b"q_a q_z\nq_a q_b\nq_a q_b q_c\n\ninner\nouter\nmissing\n")
 
+    def test_scalar_exports_after_variable_table_growth(self):
+        env = dict(self.env, QA_PARENT="original")
+        source = r'''
+show() { /bin/sh -c 'echo "${QA_PARENT-none}/${QA_NEW-none}"'; }
+for ((i=0;i<1000;i++)); do printf -v "p_$i" %s "$i"; done
+QA_NEW=private; QA_PARENT=updated; show
+export -n QA_PARENT; show
+set -a; QA_NEW=public; set +a; show
+f() { local QA_NEW=inner; show; }
+f; show
+unset QA_NEW; show
+'''
+        for shell in self.shells_for(4):
+            run = subprocess.run([shell, "-c", source], cwd=self.cwd, env=env,
+                                 capture_output=True, timeout=5)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b"updated/none\nnone/none\nnone/public\nnone/inner\nnone/public\nnone/none\n", b""))
+
     def test_repeated_scalar_assignments_keep_attributes(self):
         self.compare("""a=ab; b=; declare -u upper=old; declare -i n=0
 f() { for k in one two; do b="$a"; upper=$a; n=$1; done; }

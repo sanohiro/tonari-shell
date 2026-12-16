@@ -1,5 +1,55 @@
 # Startup and execution / 起動と実行性能
 
+<a id="scalar-memory-20261216"></a>
+## 2026-12-16 · Scalar variables / 通常変数
+
+Apple M1, macOS 27.2.1, APFS, Python 3.14, Bash 5.3.20, bash-completion 2.18.0.
+Independent PGO via `sh tools/build-release.sh` at d0ae01e and a2f8031. Rotating shell order,
+private homes. Medians for shell PID physical footprint (KiB, proc_pid_rusage) and elapsed ms.
+17 samples each, 5 for four cycles. Empty editor time measures Tab. Linux was not measured.
+
+各欄はシェル単体の物理メモリ KiB と時間 ms の中央値。順序を入れ替え各17回、
+作成と削除の4周は各5回。空の対話待機は Tab の時間。Linux は未測定。
+
+| Case / 条件 | d0ae01e | a2f8031 | Bash |
+|---|---:|---:|---:|
+| Empty / 空の対話待機 | 1184 / 0.073 | 1184 / 0.073 | 2736 / 0.054 |
+| Site login / 補完定義あり | 8720 / 33.134 | 8720 / 32.825 | 8992 / 57.705 |
+| Create 10k / 1万個作成 | 4048 / 6.562 | 2864 / 5.983 | 3376 / 26.322 |
+| Rewrite 10k / 上書き | 4112 / 4.477 | 2912 / 4.431 | 3376 / 26.405 |
+| Create and unset, cycle 4 / 作成と削除の4周目 | 4144 / 10.099 | 2112 / 9.765 | 3456 / 44.205 |
+
+Peak for cycle 4 was 4144 → 3888 KiB (Bash 3456). The larger saving is after release.
+In two 51-run comparisons starting in opposite orders, creation took 6.669 → 5.950 and
+6.631 → 6.003 ms (p95 7.070 → 6.736 and 7.040 → 6.395). Rewrite medians fell by
+0.157 and 0.164 ms, with mixed p95 (4.903 → 5.116 and 5.000 → 4.846). Cycle 4
+in 13-run comparisons took 10.365 → 9.698 and 10.207 → 9.621 ms.
+For 4096 names, use the same scalar-vars body with limit 4096 and verify
+`answer=$var0/$var4095` equals `0/4095` via bench_shell_memory.sample. The allocation change
+alone (b1bdd80) took 2.880 → 2.915 and 3.094 → 3.162 ms. With lookup reuse, two
+81-run checks gave 2.915 → 2.657 and 2.913 → 2.665 ms. Keep both changes.
+Whole file 2,166,176 → 2,166,160 B, __text 1,952,480 → 1,952,532 B, libSystem only.
+
+4周目のピークは 4144 → 3888 KiB で Bash の 3456 KiB より大きい。削除後の削減が特に大きい。
+4,096個の作成は割り当て変更だけで少し遅くなったが、検索結果の再利用も加えると
+順序を変えた2回とも約9%速くなったため両方を採用。上書きの p95 は上下した。
+
+```sh
+REF=/opt/homebrew/bin/bash
+python3.14 tools/bench_shell_memory.py "$OLD" "$NEW" "$REF" --only scalar-vars --runs 17
+python3.14 tools/bench_shell_memory.py "$OLD" "$NEW" "$REF" --growth --only scalar-release --cycles 4 --runs 5
+python3.14 tools/bench_shell_memory.py "$OLD" "$NEW" "$REF" --pty --runs 17
+python3.14 tools/bench_loaded_completion.py "$OLD" "$NEW" "$REF" --bash-completion /opt/homebrew/share/bash-completion/bash_completion --compat-dir /opt/homebrew/etc/bash_completion.d --runs 17
+python3.14 tools/bench_picker.py "$OLD" "$NEW" --files 20000 --runs 31
+```
+
+The 20k picker took 9.601 → 9.638 ms. Loaded first Tab took 0.152 → 0.149 ms
+(Bash 2.455). At 16,384 names the 15-run sweep gave 6672 → 4272 KiB (Bash 4160)
+and a slower rewrite (7.108 → 7.223 ms). Two 81-run checks with the first and last
+values verified gave 7.271 → 6.943 and 6.776 → 6.668 ms. No repeatable slowdown.
+2万件の一覧展開の差は約0.04 ms。16,384個では Bash より112 KiB多かった。
+上書きの遅れは各81回の再測定で再現しなかった。
+
 <a id="idle-memory-20261216"></a>
 ## 2026-12-16 · Memory while waiting / 入力待ちのメモリ
 
