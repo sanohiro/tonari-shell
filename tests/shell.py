@@ -10687,11 +10687,17 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             enter(line + b"\t")
             self.assertEqual((self.cwd / "chosen").read_text(), f"<{expected}>")
 
+        (self.cwd / "src").mkdir()
+        enter(b"""pick(){ COMPREPLY=('~/src'); }; complete -o filenames -F pick save""")
+        enter(b"save \t")
+        self.assertEqual((self.cwd / "chosen").read_text(), f"<{self.cwd}/src/>")
+        enter(b"complete -r save")
         (self.cwd / "~").mkdir()
         enter(b"save \t\x13~/\rxLiteral")
         self.assertEqual((self.cwd / "chosen").read_text(), "<~/xLiteral>")
 
     def test_completion_short_last_row(self):
+        self.env["NO_COLOR"] = "1"
         for i in range(1, 6):
             (self.cwd / f"aa{i:02}").mkdir()
         fd = self.terminal_session(editing=True)

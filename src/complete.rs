@@ -659,6 +659,7 @@ struct Common {
     text: String,
     unique: bool,
     unmark_dirs: bool,
+    local_names: bool,
     literal_slash: bool,
 }
 
@@ -670,6 +671,7 @@ impl Common {
             remaining: None,
             unique: true,
             unmark_dirs: false,
+            local_names: false,
             literal_slash: false,
         }
     }
@@ -989,6 +991,9 @@ impl Source {
                 {
                     common.text.pop();
                 }
+                // A directory entry named "~" is literal. A filenames callback
+                // may instead deliberately supply a shell home reference.
+                common.local_names = directory.dir.is_empty();
                 common.origins = if list
                     && !directory.base.is_empty()
                     && (directory.fold.is_none()
@@ -1726,11 +1731,7 @@ impl Context<'_> {
                 matches!(quoting, Quoting::Unquoted)
             });
         let literal_tilde = crate::completion_spec::literal_home_prefix(typed)
-            || !typed.starts_with('~')
-                && matches!(
-                    common.origins,
-                    Origins::Uniform(Origin::Path | Origin::Directory) | Origins::SiblingPaths(..)
-                );
+            || (common.local_names && !typed.starts_with('~'));
         let tilde = continued
             .and_then(|_| tilde_prefix(typed, &choices))
             .filter(|&n| common.text.starts_with(&typed[..n]));
