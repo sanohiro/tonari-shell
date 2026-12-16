@@ -1,5 +1,63 @@
 # Startup and execution / 起動と実行性能
 
+<a id="journal-read-20261217"></a>
+## 2026-12-17 · Reading the startup journal / 起動時の保存履歴の読み込み
+
+Apple M1, macOS 27.2.1, APFS, Python 3.14, Bash 5.3.20. Use `sh tools/build-release.sh`
+and save d96fcd6 as OLD and 7b26b1c as READ. Private PTYs with HISTSIZE and HISTFILESIZE
+60,000. Each Tonari home contains 50,000 v1 rows, each Bash home the equivalent plain
+history. Measure from sending `history 3 >result` through prompt redraw, check all three
+numbered lines including the command itself, repeat and verify `history -c; history >result`.
+Bash loads the file at startup. Tonari defers it to first use. Compare each run against
+its interleaved control. Linux not measured.
+
+独立した端末とホームで保存履歴5万件を用意。上限6万件で3件の表示指示から次のプロンプトまでを
+測り、履歴番号を含む全文と再実行、消去後の出力を確認した。Bash は起動中、Tonari は初回使用時に
+読み込む。各回の比較対象と交互に実行。Linux は未測定。
+
+| Median / p95 ms, first display / 初回表示 | OLD | READ | Bash |
+|---|---:|---:|---:|
+| 17 runs | 17.597 / 24.071 | 16.290 / 21.269 | 1.139 / 5.099 |
+| 17 reverse | 16.500 / 19.996 | 16.383 / 21.429 | — |
+| 41 including prototype | 17.323 / 20.353 | 16.553 / 18.957 | — |
+
+The prototype shared the editor's slice splitter. With a concurrent build the first 15-run
+sample varied widely (OLD 8.876 / 56.135, prototype 8.167 / 16.942). In isolation the prototype
+took 17.294 / 19.126. Keep the newline iterator and direct tab splits in READ. The 41-run
+repeat was 0.879 → 0.818 ms, clear 2.558 → 2.417. Peak at first display stayed 5344 KiB.
+At 100k, hint and old Ctrl-R medians were 0.202 → 0.208 and 0.625 → 0.594 ms (11 runs),
+then 0.234 → 0.214 and 0.607 → 0.610 (41 reversed). Distinct history first Tab took
+1.044 → 1.028 ms (19 runs). File bytes 2,166,160 → 2,166,176, __text 1,952,532 → 1,952,720.
+Only libSystem linked on macOS.
+
+行のコピーだけを省く試作では、ビルドと重なった15回の測定が不安定だった。単独の41回で
+試作はほぼ変化なし。改行検索とタブ区切り処理も変えた版では初回の中央値が約4%改善した。
+ピークは同じで、10万件のヒントと古い履歴の検索は測定順により増減した。
+
+```sh
+python3.14 tools/bench_shell_memory.py "$OLD" "$READ" /opt/homebrew/bin/bash --saved-history --runs 17
+python3.14 tools/bench_shell_memory.py "$READ" "$OLD" --saved-history --runs 17
+python3.14 tools/bench_shell_memory.py "$READ" "$PROTO" "$OLD" --saved-history --runs 41
+python3.14 tools/bench_history.py "$OLD" "$READ" --entries 0 100000 --bursts --runs 11
+python3.14 tools/bench_history.py "$READ" "$OLD" --entries 100000 --bursts --runs 41
+python3.14 tools/bench_picker.py "$OLD" "$READ" --files 20000 --runs 19
+```
+
+Reject reservation trial 9393907 (trainer started before the final capacity adjustment,
+so treat this as exploratory). Use the same saved-history driver with 21 runs each in
+RESERVE/OLD/READ/Bash and OLD/READ/RESERVE order. First display took 19.885/19.401/20.141/1.452
+and 18.821/17.397/17.817 ms respectively. Repeat READ → RESERVE took 0.762 → 0.802 and
+0.589 → 0.601 ms. Live footprint rose from 4960 and 4976 to 5632 KiB both times.
+File bytes matched READ but __text rose to 1,953,304 B. No consistent first-use win.
+事前確保は初回の優位が安定せず、2回目が両方で遅くなり、初回表示後のメモリも増えたので撤回。
+学習用ビルド開始後に確保容量を調整したため、この案の値は参考値。
+
+Final OLD/READ check with 35 runs, same driver, first median / p95 18.452 / 19.640 →
+17.331 / 19.215 ms, repeat 0.573 → 0.576 ms. First live footprint 4976 → 5296 KiB,
+peak 5328 for both. Live values varied in both directions. No memory gain claimed.
+最終35回は初回の中央値が約6%短縮し、再表示は3 µs増。表示後のメモリは測定順で逆転し、
+ピークは同じ。省メモリ効果は確認できなかった。
+
 <a id="scalar-memory-20261216"></a>
 ## 2026-12-16 · Scalar variables / 通常変数
 

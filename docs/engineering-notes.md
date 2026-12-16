@@ -1,5 +1,45 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Reading complete journal records / 履歴の完全な行を読む
+
+[Native PTY measurements and commands / 実測と再現手順](benchmarks.md#journal-read-20261217)
+
+The first `history 3` in a fresh shell loads the saved window. Later deletion, numbering,
+recall and edits depend on its state even after file replacement. Keep that behavior.
+Share the editor's buffered reader with startup import. Scan for newlines, borrow whole
+rows and copy only fragments across buffers. Advance the offset even for invalid complete
+records and retry interrupted reads. Test with
+`cargo test --locked history` and the saved-history driver. Independent review of
+7b26b1c found no regression. Up then Enter preserved quoted arguments across nine
+buffer-boundary cases. Reserving vectors from raw line counts did not pay off on M1.
+
+新しいシェルで最初に history 3 を実行すると、保持対象の保存履歴を読み込む。
+履歴ファイルの置換後も削除、番号、再呼び出し、編集がこの状態に依存するため維持した。
+エディタと初回読み込みで同じ処理を使い、改行を検索してバッファをまたぐ行だけをコピーする。
+不正な完結行も読み取り位置に反映し、割り込み時は再試行する。独立レビューで新たな回帰はなく、
+バッファ境界9条件で ↑ と Enter による引用引数を確認。行数に基づく領域の事前確保は M1 で見送った。
+
+## 2026-12-16 · Startup journal numbering and incomplete tails / 起動時の履歴番号と未完の末尾
+
+Independent PTY checks on macOS arm64 with `/tmp/tnhist.fEsm/old` (d96fcd6,
+`--norc --noprofile -i`, private HOME and XDG_STATE_HOME) exposed pre-existing differences.
+Seed three newline-terminated rows `1\t15\t0\t/\techo N` for N=0,1,2. With HISTSIZE=3,
+first `history` numbered echo 1 through history as 1–3. Up then Ctrl-C before the
+same command produced 2–4, as did Bash 5.3.20 on plain history with either sequence.
+First `history -d 2; history` deleted echo 2 directly and echo 1 after recall. Adding a
+malformed final row `bad\n` also lost echo 1 on direct display. With HISTSIZE=10,
+append a header and 8,192 x bytes without a newline instead. Running `:` before
+`history` hid all three saved rows. The complete rows should remain visible.
+Suspect startup limits applied after local insertion and the snapshot length check after
+tail repair. Causes unconfirmed. Track these baseline issues separately from read throughput.
+
+macOS arm64 で上記の変更前実行ファイルを隔離した端末で検証。履歴3件、HISTSIZE=3 で
+最初に history を実行すると番号は1〜3、先に ↑ と Ctrl-C を押すと Bash と同じ2〜4。
+history -d 2 の削除対象も echo 2 と echo 1 に分かれた。末尾に不正な行があると直接表示で
+echo 1 が消えた。HISTSIZE=10 で末尾に改行なしの長い行を置き、先に : を実行すると、
+表示されるはずの保存済み3件がすべて消えた。初回の上限適用順と末尾修復後の長さ判定を
+疑っているが原因未確認。読み込み速度の変更とは別の既存課題として記録する。
+
 ## 2026-12-16 · Large variable tables / 大量の変数とメモリ
 
 [Measurements and commands / 実測と再現手順](benchmarks.md#scalar-memory-20261216)
