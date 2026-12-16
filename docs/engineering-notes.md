@@ -1,5 +1,36 @@
 # Engineering notes / 開発知見
 
+## 2026-12-16 · Memory at the next prompt / 次の入力待ちで残るメモリ
+
+[Measurements and commands / 実測と再現手順](benchmarks.md#idle-memory-20261216)
+
+Measure a live shell at the prompt and after dismissal. An empty editor, the shared journal,
+a plain history import and loaded site definitions have different owners. Darwin can retain
+freed pages of growing vectors. Use the existing transient allocation scope during large history
+imports and preview expansion. When the full list has the exact preview prefix and no spelling
+rewrites are required, keep the returned vector. Rebuild from the visible rows when the directory
+changed their order. Do not shrink the 4 MiB journal search window. Earlier trials delayed old hits.
+
+起動直後と操作を閉じた後を同じプロセスで測る。空のエディタ、共有履歴の先読み、通常形式の履歴読込、
+補完定義の保持は別々に扱う。macOS は伸長中に解放した配列のページも保持することがある。大量の履歴読込と
+プレビュー展開では既存の一時領域の仕組みを使う。表示済みの先頭候補と全件の先頭が同じで表記を変える必要が
+なければ取得結果をそのまま使う。並びが変わった場合は表示済みの順を復元する。共有履歴の先読みは以前の
+縮小試験で古い項目の検索が遅くなったため4 MiBを維持した。
+
+### Separate history observation / 別件の履歴調査
+
+Independent review on macOS with `target/debug/tonari` at b15b429 reproduced a short initial
+history when a private journal contains malformed records. With HISTSIZE=4, store records for
+`echo A`, `echo B`, a line containing only `bad`, and `echo C`. Run `history` interactively.
+Expected A, B, C and the current command. Observed B, C and the current command.
+`history -c` followed by `history -r` recovers A. The existing initial load counts physical
+lines before validating records. This remains open outside the memory change.
+
+macOS の b15b429、`target/debug/tonari` で再現。HISTSIZE=4 で専用履歴に echo A、echo B、
+不正な1行 bad、echo C があると、最初の history で期待する A、B、C、実行中のコマンドのうち
+A が出ない。history -c と history -r で A が戻る。初回読込では検証前に物理行を数える。
+メモリ変更とは別件で未修正。
+
 ## 2026-12-16 · Picker redraw / ピッカーの差分描画
 
 [Measurements / 実測](benchmarks.md#picker-redraw-20261216) · [Neovim grid](https://github.com/neovim/neovim/blob/86f6103d35474337aa38a8a0468d5493dc3d645e/src/nvim/grid.c#L766-L817)

@@ -1,5 +1,93 @@
 # Startup and execution / 起動と実行性能
 
+<a id="idle-memory-20261216"></a>
+## 2026-12-16 · Memory while waiting / 入力待ちのメモリ
+
+Apple M1, macOS 27.2.1, APFS, Python 3.14, GNU Bash 5.3.20, Homebrew bash-completion 2.18.0.
+Use `sh tools/build-release.sh` with independent PGO at 6475afa and b15b429. Save as OLD and NEW.
+[All 25 script cases, PTYs and release cycles](native-2026-12-16-memory.csv) include RSS, footprint,
+peak footprint and latency. Tables show median physical footprint in KiB from `proc_pid_rusage` for the
+shell PID only. RSS includes shared code. The live measurement can differ substantially from the peak.
+Rotate shells in private homes. Linux memory was not measured.
+
+同一実機で旧版・変更後・Bash を交互に実行。表はシェル本体の物理フットプリントの中央値（KiB）。
+共有コードを含む RSS、ピーク、各操作の時間は CSV に記録。各試験は一時 HOME を使用。Linux は未測定。
+
+| Checkpoint / 測定点 | 6475afa | b15b429 | Bash |
+|---|---:|---:|---:|
+| Empty editor / 履歴なしの対話待機 | 1,168 | 1,184 | 2,736 |
+| Site completion login / 補完定義ありのログイン | 8,400 | 8,720 | 9,040 |
+| 50k saved commands at prompt / 保存履歴5万件で起動 | 2,384 | 2,400 | 7,024 |
+| Same shell after history 3 / 履歴を表示 | 6,032 | 5,360 | 7,024 |
+| Same shell after history -c / 履歴を消去 | 6,016 | 3,440 | 7,040 |
+| Explicit history -r, 50k / 別途5万件を手動読込 | 6,624 | 3,296 | 8,800 |
+| 1k choices closed ×3 / 1千件の一覧を3回開閉後 | 1,504 | 1,472 | 3,120 |
+| 5k choices closed ×3 / 5千件を同様に開閉後 | 2,112 | 1,856 | 3,504 |
+| 20k choices closed ×3 / 2万件を同様に開閉後 | 3,600 | 2,528 | 4,240 |
+| 10k named variables, recheck / 通常変数1万個の再測定 | 4,128 | 4,096 | 3,376 |
+| 50k associative keys, recheck / 連想配列5万件の再測定 | 5,856 | 5,856 | 6,304 |
+| 150k array released ×4 / 15万要素の配列を4回解放後 | 5,216 | 5,200 | 9,088 |
+
+```sh
+CORE=/opt/homebrew/share/bash-completion/bash_completion
+SITE=/opt/homebrew/etc/bash_completion.d
+REF=/opt/homebrew/bin/bash
+memory_trial() { python3.14 tools/bench_shell_memory.py "$OLD" "$NEW" "$REF" "$@"; }
+memory_trial --bash-completion "$CORE" --runs 5
+memory_trial --growth --cycles 4 --runs 3
+memory_trial --saved-history --runs 9
+memory_trial --pty --runs 11
+memory_trial --only history-import --runs 17
+memory_trial --only scalar-vars --only assoc-index --runs 11
+memory_trial --picker 1000 --runs 5
+memory_trial --picker 5000 --runs 5
+memory_trial --picker 20000 --runs 9
+python3.14 tools/bench_loaded_completion.py "$OLD" "$NEW" "$REF" --bash-completion "$CORE" --compat-dir "$SITE" --runs 21
+python3.14 tools/bench_picker.py "$OLD" "$NEW" --files 20000 --runs 31
+python3.14 tools/bench_history.py "$OLD" "$NEW" --entries 0 100000 --bursts --runs 17
+python3.14 tools/bench_login_memory.py "$NEW" --name tonari --cycles 128 --prefill
+```
+
+The picker fixture adds one sentinel to prevent common-prefix insertion. Tonari uses Tab, Ctrl-S,
+a filter, Ctrl-G and a suffix. Bash pages on Tab and quits with q. Both must pass files/item-Z.
+Idle is 100 ms after the third return. Peak at 20k was 3,600 → 3,632 KiB despite lower idle usage.
+With stock Cargo release builds, prepending the preview into the full vector alone left 3,248 KiB
+unchanged after three shared-prefix filter cycles. Transient allocations reduced that to 2,176 from 3,232
+in a second comparison but required 9.674 vs 9.550 ms to open the full list. Combining both took
+9.625 ms. Reusing an identical prefix directly avoids the temporary hash and moves.
+
+In the distribution builds the full list opened in 9.577 → 9.532 ms (31 trials), then 9.881 → 9.474
+with reversed starting order. Another 61 trials measured 9.933 → 9.697. A late match took
+0.276 → 0.283, 0.277 → 0.287 and 0.281 → 0.285 ms respectively. Explicit import took
+3.422 → 3.344 ms vs Bash 7.747. Native saved history defers materialization in Tonari.
+The first history display took 17.601 → 16.106 vs Bash 1.125 ms. Old Ctrl-R over 100k took
+0.567 → 0.571 ms and 0.656 → 0.651 in 41 reversed trials. Keep the 4 MiB read window for speed.
+
+With 438 functions and 166 registrations the login medians were 33.910 → 33.677 vs 58.974 ms.
+First Tab took 0.151 → 0.143 vs 2.525. Footprint ranges were 8,112–8,784 → 8,592–8,880 vs
+8,928–9,152 KiB. The live malloc count in bytes in a separate login with the same site definitions
+was 4,220,496 on both Tonari builds. The increased median footprint remains a cost.
+Another login control with HISTSIZE=64 and 50k long entries recorded 5,888 → 5,920 vs 2,624 KiB
+after 128 mixed cycles in single sessions. At 32 cycles Bash still held 7,248 KiB in a separate
+seven-run comparison. A supplemental mixed-login run stopped on a child setpgid diagnostic from
+a -bash session, implementation unconfirmed. The complete repeat passed.
+
+The signed file grew 2,166,160 → 2,166,176 B. Machine code fell 1,953,740 → 1,952,480 B.
+Only libSystem is linked. 159 Rust tests passed and 142 focused shell tests completed with one skip.
+
+共通接頭辞の自動挿入を防ぐ1件を加えた。Tonari は Tab、Ctrl-S、絞り込み、Ctrl-G、Bash は
+Tab のページ表示を q で終了し、両方とも末尾を追加入力して実引数を確認。3回目の終了から100 ms後に測定。
+2万件のピークは3,600 → 3,632 KiB。配列の再利用だけでは待機時に効果がなく、一時領域の利用だけでは
+一覧展開が微増した。先頭一致時のハッシュ作成を省いて採用。配布版で一覧展開は9.577 → 9.532 ms、
+末尾一致は0.276 → 0.283 ms。履歴の手動読込は3.422 → 3.344 ms。保存履歴の初回表示は遅延読込のため
+16.106 ms と Bash の1.125 msより遅い。古い履歴の検索速度を守るため先読み4 MiBは維持した。
+
+補完定義ありのログインは33.910 → 33.677 ms、初回 Tab は0.151 → 0.143 ms。確保中のヒープは同量でも
+フットプリントの中央値は320 KiB増えた。長い履歴5万件、HISTSIZE=64 のログインで128回の混合操作後は
+単発で5,888 → 5,920 KiB、Bash 2,624 KiB。別の32回試験では Bash も7,248 KiBを保持した。
+追加のログイン試験で一度、実装未確認の -bash が子の setpgid 診断を出し中断、再試験は完走。
+配布版は全体で16 B増、機械語1,260 B減。Rust 159件成功、関連シェル試験142件中1件スキップ。
+
 <a id="picker-redraw-20261216"></a>
 ## 2026-12-16 · Moving within a picker page / 同一ページの選択移動
 

@@ -1,5 +1,16 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-16 · Preview expansion and history import / 一覧展開と履歴の読込
+
+`test_picker_expansion_keeps_preview_order_after_directory_changes` selects the second of 80 names.
+Even when item-00 disappears and item-000 appears before Ctrl-S, the original preview stays first
+and Enter passes only item-01. The editing reference remains fish 4.9.3. The [memory tests](benchmarks.md#idle-memory-20261216)
+check the last saved command, history clearing and the argument after dismissing a list in both shells.
+
+80件のプレビュー後、Ctrl-S の前に item-00 を消し item-000 を作っても、先頭の表示順を維持し
+2番目の item-01 だけを渡す。編集の参照は fish 4.9.3。メモリ試験では両シェルの保存履歴末尾、
+履歴消去、一覧を閉じた後の引数も確認する。
+
 ## 2026-12-16 · Selection redraw / 選択移動の描画
 
 `test_picker_repaints_changed_cells_and_resets_on_page_and_resize` moves with Tab and Down,
