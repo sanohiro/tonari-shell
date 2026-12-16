@@ -1148,6 +1148,10 @@ impl Session {
         }
     }
 
+    pub(crate) fn history_deferred(&self) -> bool {
+        self.history.as_ref().is_some_and(|h| h.deferred)
+    }
+
     pub(crate) fn persist_current_history(
         &mut self,
         cwd: Option<&str>,
@@ -1162,9 +1166,6 @@ impl Session {
         // input loop owns the final status. Imports are never part of it.
         let deferred = h.deferred;
         let (start, index) = if deferred {
-            if window.is_none() {
-                return;
-            }
             let Some(start) = h.state.iter().position(|r| r.deferred) else {
                 self.history_mut().deferred = false;
                 return;

@@ -142,9 +142,7 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                     [single] => std::borrow::Cow::Borrowed(single.as_str()),
                     _ => std::borrow::Cow::Owned(args.join(" ")),
                 };
-                if session.record_replay(text)
-                    && session.interactive
-                    && !session.history.as_ref().unwrap().deferred
+                if session.record_replay(text) && session.interactive && !session.history_deferred()
                 {
                     let line = session.history_lines().last().unwrap().clone();
                     let cwd = session.get("PWD");

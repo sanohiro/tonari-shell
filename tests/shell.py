@@ -10426,6 +10426,25 @@ fc -e ed
                 if shell == TONARI:
                     self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()], expected)
 
+    def test_history_replacement_inside_replay(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        for tail in (r"cd /\nfalse", "set +o history", r"HISTSIZE=2\necho last"):
+            with self.subTest(tail=tail):
+                journal.unlink(missing_ok=True)
+                script = (" ed(){ printf 'if true; then\\nhistory -s newer\\nfi\\n"
+                          + tail + "\\n' > \"$1\"; }\necho OLD\nfc -e ed\n exit\n")
+                subprocess.run([TONARI, "--noprofile", "--norc", "+O", "cmdhist", "-i"], input=script,
+                               cwd=self.cwd, env=dict(self.env, HISTCONTROL="ignorespace"),
+                               capture_output=True, text=True, timeout=5)
+                rows = [s.split("\t") for s in journal.read_text().splitlines()]
+                self.assertEqual([r[-1] for r in rows[:4]],
+                                 ["echo OLD", "if true; then", "history -s newer", "newer"])
+                self.assertTrue(all(r[2] == "0" for r in rows[:4]))
+                if tail.startswith("cd"):
+                    self.assertEqual(rows[-2][2], "0")
+                    self.assertEqual(Path(rows[-2][3]).resolve(), self.cwd.resolve())
+                    self.assertEqual(rows[-1][2:], ["1", "/", "false"])
+
     def test_history_ignored_fc_replay(self):
         self.env.update(HISTCONTROL="ignorespace", HISTSIZE="100", HISTFILESIZE="100")
         journal = self.cwd / ".local/state/tonari/history"

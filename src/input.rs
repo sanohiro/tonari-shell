@@ -364,7 +364,7 @@ fn history_input<'a>(
     }
     if event.print {
         if session.begin_history_line(&event.text) {
-            if session.interactive {
+            if session.interactive && !session.history_deferred() {
                 session.persist_current_history(session.get("PWD").as_deref(), 0, None);
             }
             session.finish_history_line();
@@ -1378,11 +1378,10 @@ fn text_units(
                 && (!session.interactive || session.command_history_expansion)
                 && session.begin_history_line(text)
         };
-        let cwd = if replay && remember && session.interactive {
-            session.get("PWD")
-        } else {
-            None
-        };
+        // A replacement that starts in this unit must be flushed before
+        // the next edit. An enclosing block still owns its own records.
+        let persist = replay && remember && session.interactive && !session.history_deferred();
+        let cwd = if persist { session.get("PWD") } else { None };
         let failed = matches!(parsed, Parsed::Failed(_));
         let flow = match parsed {
             Parsed::ReadMore => unreachable!(),
@@ -1398,7 +1397,7 @@ fn text_units(
             }
         };
         if remember {
-            if replay && session.interactive {
+            if persist {
                 session.persist_current_history(
                     cwd.as_deref(),
                     flow.map_or(state.status, Flow::child_status),
