@@ -731,6 +731,7 @@ pub(crate) struct Entries {
     // Continuations were admitted with the first line, even if deletion
     // or HISTSIZE later leaves just one of them.
     current_block: bool,
+    replay_context: Option<(Option<String>, u8)>,
     deferred: bool,
     // A later history -r/-n can interleave imported entries with local edits.
     state: HistoryWindow<RecordState>,
@@ -1069,6 +1070,16 @@ impl Session {
         } else {
             text.split('\n').find(|line| !line.is_empty()).unwrap_or("")
         };
+        // A pattern containing the previous command needs its text, not
+        // just the exact-match result of the bounded tail probe.
+        if self.initial_history.is_some()
+            && self.history_lines().is_empty()
+            && self
+                .scalar_setting("HISTIGNORE")
+                .is_some_and(|s| split_histignore(&s).any(|p| p != "&" && p.contains('&')))
+        {
+            self.load_initial_history();
+        }
         let Some(mut policy) = self.history_insertion(first, self.history_lines().last()) else {
             return false;
         };
@@ -1138,6 +1149,7 @@ impl Session {
         h.timestamps
             .push(unsafe { libc::time(std::ptr::null_mut()) });
         h.trim_to(limit);
+        h.replay_context = None;
         h.current = current.then(|| h.lines.len() - 1);
         h.current_lines = usize::from(current);
         h.current_block = false;
@@ -1145,6 +1157,13 @@ impl Session {
     pub(crate) fn finish_history_line(&mut self) {
         if let Some(data) = &mut self.history {
             std::rc::Rc::make_mut(data).current = None;
+        }
+    }
+
+    pub(crate) fn keep_replay_context(&mut self, cwd: Option<String>, status: u8) {
+        let h = self.history_mut();
+        if h.current.is_some() && h.replay_context.is_none() {
+            h.replay_context = Some((cwd, status));
         }
     }
 
@@ -1175,6 +1194,10 @@ impl Session {
             let Some(index) = h.current else { return };
             ((index + 1).saturating_sub(h.current_lines.max(1)), index)
         };
+        let (cwd, status) = h
+            .replay_context
+            .as_ref()
+            .map_or((cwd, status), |(dir, code)| (dir.as_deref(), *code));
         let accepted = self.history_enabled
             && (deferred
                 || h.current_block
@@ -1194,6 +1217,7 @@ impl Session {
         };
         let h = self.history_mut();
         h.deferred = false;
+        h.replay_context = None;
         for i in start..=index {
             if deferred && !std::mem::take(&mut h.state[i].deferred) {
                 continue;
@@ -1272,7 +1296,8 @@ impl Session {
                         ignore_duplicates = true;
                         previous == Some(text)
                     } else {
-                        crate::pattern::extended::case_sensitive_session(text, p, session)
+                        let pattern = expand_histignore(p, previous);
+                        crate::pattern::extended::case_sensitive_session(text, &pattern, session)
                     })
             })
         }) {
@@ -1283,6 +1308,25 @@ impl Session {
             erase_duplicates,
         })
     }
+}
+
+fn expand_histignore<'a>(pattern: &'a str, previous: Option<&str>) -> std::borrow::Cow<'a, str> {
+    let Some(previous) = previous.filter(|_| pattern.contains('&')) else {
+        return std::borrow::Cow::Borrowed(pattern);
+    };
+    let mut expanded = String::new();
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                expanded.push(c);
+                expanded.extend(chars.next());
+            }
+            '&' => crate::pattern::quote_pattern(&mut expanded, previous, true),
+            _ => expanded.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(expanded)
 }
 
 fn split_histignore(s: &str) -> impl Iterator<Item = &str> {
@@ -1502,6 +1546,7 @@ impl Entries {
     }
 
     fn discard_current(&mut self) {
+        self.replay_context = None;
         if let Some(i) = self.current {
             self.remove(i);
         }

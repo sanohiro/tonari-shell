@@ -348,6 +348,7 @@ fn history_input<'a>(
     session: &mut Session,
     text: &'a str,
     quote: Option<char>,
+    record: bool,
 ) -> Option<std::borrow::Cow<'a, str>> {
     let event = match crate::history::expand::expand_line(session, text, quote) {
         Ok(event) => event,
@@ -363,7 +364,7 @@ fn history_input<'a>(
         }
     }
     if event.print {
-        if session.begin_history_line(&event.text) {
+        if record && session.begin_history_line(&event.text) {
             if session.interactive && !session.history_deferred() {
                 session.persist_current_history(session.get("PWD").as_deref(), 0, None);
             }
@@ -874,7 +875,7 @@ fn run(
             let Ok(line) = std::str::from_utf8(&input[line_start..]) else {
                 return error("expected UTF-8 command text", 2);
             };
-            match history_input(session, line, state.history_quote) {
+            match history_input(session, line, state.history_quote, true) {
                 Some(std::borrow::Cow::Owned(replacement)) => {
                     input.truncate(line_start);
                     input.extend_from_slice(replacement.as_bytes());
@@ -1146,15 +1147,22 @@ pub(crate) fn backquote_text(
 enum TextMode<'a> {
     Eval(Option<usize>),
     Backquote(usize, &'a mut parser::BackquoteAliases),
-    Replay,
+    Replay { record: bool },
 }
 
-pub(crate) fn replay_text(session: &mut Session, source: &str, status: u8) -> Flow {
+pub(crate) fn replay_text(session: &mut Session, source: &str, status: u8, record: bool) -> Flow {
     if crate::stack_budget_exceeded() {
         diagnostic!("command nesting limit exceeded");
         return Flow::Unwind(1);
     }
-    text_units(session, source, status, false, false, TextMode::Replay)
+    text_units(
+        session,
+        source,
+        status,
+        false,
+        false,
+        TextMode::Replay { record },
+    )
 }
 
 fn text_units(
@@ -1165,11 +1173,12 @@ fn text_units(
     check: bool,
     mode: TextMode<'_>,
 ) -> Flow {
-    let replay = matches!(mode, TextMode::Replay);
+    let replay = matches!(mode, TextMode::Replay { .. });
+    let excluded = matches!(mode, TextMode::Replay { record: false });
     let (eval_line, mut backquote) = match mode {
         TextMode::Eval(line) => (line, None),
         TextMode::Backquote(line, aliases) => (Some(line), Some(aliases)),
-        TextMode::Replay => (None, None),
+        TextMode::Replay { .. } => (None, None),
     };
     let _reader = enter_string_reader();
     let mut first_line = eval_line.unwrap_or(1);
@@ -1233,7 +1242,7 @@ fn text_units(
             && session.history_enabled
             && (!session.command_string || session.command_history_expansion);
         if expand_history && state.here_doc.is_none() {
-            match history_input(session, line, state.history_quote) {
+            match history_input(session, line, state.history_quote, !excluded) {
                 Some(std::borrow::Cow::Borrowed(_)) => {
                     if let Some(edited) = &mut edited {
                         edited.push_str(line);
@@ -1371,7 +1380,9 @@ fn text_units(
         // Admit consumed edits, including comments and syntax errors,
         // without exposing unread commands to a running history builtin.
         let remember = if replay {
-            (!session.interactive || session.history_enabled) && session.begin_replay_line(text)
+            !excluded
+                && (!session.interactive || session.history_enabled)
+                && session.begin_replay_line(text)
         } else {
             matches!(parsed, Parsed::Execute(_))
                 && tail
@@ -1396,7 +1407,11 @@ fn text_units(
                 Some(flow.finish_input_unit())
             }
         };
-        if remember {
+        // The last edited command still occupies the caller's replaceable
+        // slot. A subsequent fc or history -s can replace it on this line.
+        if persist && last && !session.history_deferred() {
+            session.keep_replay_context(cwd, flow.map_or(state.status, Flow::child_status));
+        } else if remember {
             if persist {
                 session.persist_current_history(
                     cwd.as_deref(),

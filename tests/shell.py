@@ -10299,10 +10299,50 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"signals=0\n", b""))
             self.assertEqual([(self.cwd / f).stat().st_size for f in ("a", "b")], [266, 268])
 
+    def test_history_excluded_editor_expands_without_recording(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        for content, output in [("echo !!", "echo old\n"), ("!!:p", "")]:
+            with self.subTest(content=content):
+                journal.unlink(missing_ok=True)
+                script = (f" ed(){{ printf '{content}\\n' > \"$1\"; }}\n"
+                          "echo old\n fc -e ed\n history\n exit\n")
+                result = subprocess.run([TONARI, "--noprofile", "--norc", "-i"], input=script,
+                                        cwd=self.cwd, env=dict(self.env, HISTCONTROL="ignorespace"),
+                                        capture_output=True, text=True, timeout=5, check=True)
+                self.assertEqual(result.stdout, "old\n" + output + "    1  echo old\n")
+                self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()], ["echo old"])
+
+    def test_history_ignore_previous_in_pattern(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        for shell in self.shells_for(5):
+            for pattern, previous, command, ignored in [
+                    ("&*", "echo abc", "echo abcdef", True),
+                    ("*&", "echo abc", "echo prefix echo abc", True),
+                    ("&*", ": 'ab*'", ": 'abc'", False),
+                    (r"\&*", "echo abc", "echo abcdef", False)]:
+                with self.subTest(shell=shell, pattern=pattern, previous=previous):
+                    (self.cwd / ".bash_history").write_text(previous + "\n")
+                    journal.write_text("1\t9\t0\t/\t" + previous + "\n")
+                    result = subprocess.run([shell, "--noprofile", "--norc", "-i"],
+                                            input=command + "\n history >out\n exit\n", cwd=self.cwd,
+                                            env=dict(self.env, HISTCONTROL="ignorespace", HISTIGNORE=pattern),
+                                            capture_output=True, text=True, timeout=5, check=True)
+                    expected = [previous] if ignored else [previous, command]
+                    self.assertEqual((self.cwd / "out").read_text().splitlines(),
+                                     [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+                    if shell == TONARI:
+                        self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()],
+                                         expected)
+
     def test_history_replay_boundaries(self):
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
         cases = [
+            ("echo OLD\nfc -e :; fc -s OLD=REPLAY", ["OLD", "OLD", "REPLAY"], ["echo OLD", "echo REPLAY"]),
+            ("echo OLD\nfc -e :; history -s NEW", ["OLD", "OLD"], ["echo OLD", "NEW"]),
+            ("echo two\nfc -sl tw=xx -1", ["two", "xxo"], ["echo two", "echo xxo"]),
+            ("echo two\nfc -l -e - -1", ["two", "two"], ["echo two", "echo two"]),
             ("echo aa\necho bb\nfc -e : 1 2\nfc -s", ["aa", "bb", "aa", "bb", "bb"],
              ["echo aa", "echo bb", "echo aa", "echo bb", "echo bb"]),
             ("echo OLD\nfc -e false\n echo $?", ["OLD", "1"], ["echo OLD"]),

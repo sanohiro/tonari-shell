@@ -1074,6 +1074,7 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
         }
     }
     substitute |= editor == Some("-");
+    list &= !substitute;
     let replacements = if substitute {
         args.iter().take_while(|word| word.contains('=')).count()
     } else {
@@ -1200,10 +1201,12 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
     // Replaying it must neither expose excluded text nor leave a stale
     // current entry for the next fc. Scripted fc still records its replay.
     stderr_text!("{source}");
+    if !substitute {
+        return Ok(crate::input::replay_text(
+            session, &source, status, !excluded,
+        ));
+    }
     if !excluded {
-        if !substitute {
-            return Ok(crate::input::replay_text(session, &source, status));
-        }
         let entry = source.strip_suffix('\n').unwrap_or(&source);
         if session.record_replay(std::borrow::Cow::Borrowed(entry)) && session.interactive {
             let h = session.history_mut();
