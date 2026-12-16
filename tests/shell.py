@@ -7933,6 +7933,10 @@ show @(entry-???-?.log|x?.t.xt)
                 expected = self.command(BASH, source)
                 self.assertEqual((expected.returncode, expected.stderr), (0, b""))
                 self.compare(source, 0, expected.stdout)
+        # PATH_LOCALE may select data the table cannot read; keep libc order.
+        self.env.update(LC_ALL="ar_AE.UTF-8", PATH_LOCALE="/usr/share/locale")
+        expected = self.command(BASH, source)
+        self.compare(source, 0, expected.stdout)
 
     def test_numeric_glob_sorts_large_decimal_filenames(self):
         names = ["10", "8", "008", "90000000000000000000", "100000000000000000000",

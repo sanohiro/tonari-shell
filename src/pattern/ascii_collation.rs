@@ -11,7 +11,6 @@ use std::cmp::Ordering;
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 const LEVELS: usize = 4;
@@ -63,11 +62,15 @@ fn file_weights(name: &CStr) -> Option<[[u32; 128]; LEVELS]> {
     if name.is_empty() || name.contains('/') || name.starts_with('.') {
         return None;
     }
-    // Apple Libc reads PATH_LOCALE unless the process is set-id.
-    let root = std::env::var_os("PATH_LOCALE")
-        .filter(|path| !path.is_empty() && unsafe { libc::issetugid() } == 0)
-        .map_or_else(|| PathBuf::from("/usr/share/locale"), PathBuf::from);
-    let file = File::open(root.join(name).join("LC_COLLATE")).ok()?;
+    // Libc may load another tree for PATH_LOCALE, and a different chain list
+    // there would be invisible to the weight checks. Use only the system tree.
+    if std::env::var_os("PATH_LOCALE").is_some_and(|path| !path.is_empty()) {
+        return None;
+    }
+    let path = std::path::Path::new("/usr/share/locale")
+        .join(name)
+        .join("LC_COLLATE");
+    let file = File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
     let mut head = [0u8; file::INFO as usize + file::INFO_LEN];
     file.read_exact_at(&mut head, 0).ok()?;
