@@ -1,5 +1,11 @@
 # Engineering notes / 開発知見
 
+## 2026-12-16 · PR runners / PR のランナー
+
+In [PR #98](https://github.com/sanohiro/tonari-shell/actions/runs/49755043367/attempts/1) GitHub cancelled macOS arm64 checks after 15 minutes without assigning a runner. PR verification runs on Linux, including both Linux package architectures when packaging changes. Use local macOS builds for PR measurements. The macOS integration workflow accepts a comparison base on main or a tag. Tagged packages still require the macOS build and Homebrew test before publication. Run `ruby tools/ci/check-pr-runners.rb` and check that a ready PR allocates only Linux jobs.
+
+[PR #98](https://github.com/sanohiro/tonari-shell/actions/runs/49755043367/attempts/1) では macOS arm64 のランナーが割り当てられず15分でキャンセルされた。今後の PR は Linux のみで検証し、パッケージ変更時は Linux 2機種を対象にする。PR の macOS 計測には手元の Mac を使う。macOS 統合試験は main またはタグで比較元を指定して手動実行できる。リリース公開には引き続き macOS 版のビルドと Homebrew 試験が必要。上記のコマンドと Ready 後のジョブ一覧で Linux のみであることを確認する。
+
 ## 2026-12-16 · Following a collated hint / 照合順の候補に沿った入力
 
 On macOS arm64 at 0609d8f, the exact-name check added in #97 ran before echoing an edit. A delayed `lstat` held up the next key. Keep the exact-name rule, echo first and recheck on the cancellable inline worker. A regular file cannot supersede a directory hint, and executable hints require a directory or an executable. A possible match still goes through the scanner for case-sensitive spelling. Replay `bench_inline_completion.py --slow-lstat` and `test_completion_inline_locale_order`.
