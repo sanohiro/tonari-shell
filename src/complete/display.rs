@@ -109,10 +109,17 @@ impl Completion {
         } else {
             1
         };
-        if workers == 1 {
-            for (i, path) in &pending {
+        // Typeahead stays visible while this thread classifies its rows.
+        let classify_own = |kinds: &mut [Kind], rows: &[(usize, Cow<'_, Path>)]| {
+            for (n, (i, path)) in rows.iter().enumerate() {
+                if n % 64 == 63 {
+                    crate::editor::preview::scan_input();
+                }
                 kinds[*i] = file_kind(path);
             }
+        };
+        if workers == 1 {
+            classify_own(&mut kinds, &pending);
             return kinds;
         }
         let chunk = pending.len().div_ceil(workers);
@@ -129,9 +136,7 @@ impl Completion {
                     (part, spawned)
                 })
                 .collect();
-            for (i, path) in own {
-                kinds[*i] = file_kind(path);
-            }
+            classify_own(&mut kinds, own);
             for (part, spawned) in threads {
                 let classified = match spawned {
                     Ok(worker) => worker.join().unwrap(),
@@ -169,8 +174,15 @@ impl Completion {
                 let expanded = if let Some((len, parent)) = &self.display_parent {
                     // A repeated separator must not make the rest absolute.
                     Some(parent.join(word[*len..].trim_start_matches('/')))
+                } else if self.quoting.literal_tilde {
+                    None
                 } else if let Some(tail) = word.strip_prefix("~/") {
                     session.tilde_path(tail)
+                } else if let Some(tail) = word.strip_prefix("$HOME/") {
+                    // Callbacks may return the variable spelling, as the directory check reads it.
+                    session
+                        .scalar_setting("HOME")
+                        .map(|home| Path::new(home.as_ref()).join(tail))
                 } else if let Some((user, tail)) =
                     word.strip_prefix('~').and_then(|w| w.split_once('/'))
                 {

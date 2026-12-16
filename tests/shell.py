@@ -10831,6 +10831,28 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"demo mark-\x1b?")
         self.read_until(fd, b"mark-run  mark-dir  mark-data/")
+        # A callback may spell the home directory as $HOME; its file keeps the mark.
+        os.write(fd, b"\x15HOME=$PWD; pick() { COMPREPLY=('$HOME/mark-file' '$HOME/mark-run'); }; "
+                     b"complete -o filenames -F pick show\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"show $HOME/mark-\x1b?")
+        self.read_until(fd, b"$HOME/mark-file  $HOME/mark-run*")
+        # Typeahead is drawn while a large listing checks its files, before the rows.
+        slow = self.cwd / "slow"
+        slow.mkdir()
+        for i in range(4000):
+            path = slow / f"s{i:04}"
+            path.touch()
+            path.chmod(0o755)
+        os.write(fd, b"\x15: slow/s\x1b?")
+        time.sleep(0.002)
+        os.write(fd, b"@")
+        data = self.read_until(fd, b"slow/s3999*")
+        # Linux checks permissions too quickly for the key to arrive in time.
+        if sys.platform == "darwin":
+            self.assertIn(b"@", data[:data.index(b"slow/s0000*")], data[:400])
+        os.write(fd, b"\x01echo \x05\r")
+        self.read_until(fd, b"slow/s@\r\n")
 
     def test_down_keeps_visible_variable_paths_when_directory_changes(self):
         directory = self.cwd / "d"
@@ -11509,6 +11531,32 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 self.assertEqual(rows[1].rstrip(b"\r"), f"{directory}/{first}".encode(), shown)
                 if absent:
                     self.assertNotIn(absent.encode(), shown)
+
+        # The hint names Tab's first row. Shift_JIS cannot convert the parent "あ/",
+        # so strcoll compares the whole spelling by bytes and "zB" comes first.
+        (self.cwd / "あ").mkdir()
+        for name in ("za", "zB"):
+            (self.cwd / "あ" / name).touch()
+        self.env.pop("LC_ALL", None)
+        self.env.update(LC_CTYPE="ja_JP.SJIS", LC_COLLATE="en_US.UTF-8")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, "echo あ/z".encode())
+        self.read_until(fd, b"\x1b[2mB\x1b[0m")
+        os.write(fd, b"\t")
+        shown = self.read_until(fd, b"Tab select")
+        self.assertLess(shown.index("あ/zB".encode()), shown.index("あ/za".encode()))
+
+        # A cached hint for a shorter leaf still yields to the exact name.
+        self.env.pop("LC_CTYPE")
+        self.env.pop("LC_COLLATE")
+        self.env["LC_ALL"] = "en_US.UTF-8"
+        for name in ("fa_IR", "fa_IR.UTF-8"):
+            (self.cwd / "cache" / name).mkdir(parents=True)
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"echo cache/fa_I")
+        self.read_until(fd, b"\x1b[0m")
+        os.write(fd, b"R")
+        self.read_until(fd, b"R\x1b[2m/\x1b[0m")
 
     def test_completion_quoted_absolute_middle(self):
         (self.cwd / "one dir").mkdir()

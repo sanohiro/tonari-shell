@@ -15,6 +15,9 @@ enum Mode {
 pub(crate) struct Hint {
     insertion: String,
     separator: bool,
+    // In locale order a longer name can precede an exact shorter one. Keep the
+    // directory and the leaf typed so far to recheck that rule while typing.
+    collated: Option<(PathBuf, String)>,
 }
 
 impl Hint {
@@ -30,6 +33,16 @@ impl Hint {
         let rest = self.visible().strip_prefix(typed)?;
         if rest.is_empty() {
             return None;
+        }
+        if let Some((dir, leaf)) = &mut self.collated {
+            // Quoted text no longer spells the name; look it up again.
+            if typed.contains(['\\', '\'', '"', '/']) {
+                return None;
+            }
+            leaf.push_str(typed);
+            if dir.join(&*leaf).symlink_metadata().is_ok() {
+                return None;
+            }
         }
         self.insertion.drain(..typed.len());
         Some(self)
@@ -186,6 +199,7 @@ fn probe(
         return Some(Hint {
             insertion: suffix,
             separator,
+            collated: None,
         });
     }
     let quote = literal_quote(raw, event)?;
@@ -300,6 +314,7 @@ fn probe(
     } else {
         crate::pattern::completion_order(session)
     };
+    let collated = order.is_some().then(|| (lookup.path.clone(), lookup.leaf.clone()));
     let found = if mode == Mode::File && lookup.ignore.is_empty() && lookup.hide_dotfiles {
         // Transfer ownership to the cancellable worker. No cache lock or live
         // directory descriptor survives a completed lookup in the editor.
@@ -357,12 +372,13 @@ fn probe(
             Hint {
                 insertion,
                 separator,
+                collated: None,
             }
         });
     }
     let mut common = Common::new(format!("{parent}{found}"));
     common.unmark_dirs = unmark;
-    spelling(
+    let mut hint = spelling(
         &ctx,
         common,
         if tilde { 2 } else { 0 },
@@ -370,7 +386,9 @@ fn probe(
         event,
         append_space,
         noquote,
-    )
+    )?;
+    hint.collated = collated;
+    Some(hint)
 }
 
 // Share the literal-path checks with history validation. Stop at a shell
@@ -541,20 +559,32 @@ fn visible_name(name: &str, leaf: &str, hide: bool) -> bool {
 }
 
 // Compare the same spelling shown by Tab, including the directory slash.
+// The fast table orders basenames as their full paths. The C library may not:
+// a name it cannot convert makes it compare the whole string by bytes.
 fn prefer_file(
     best: &mut String,
     scratch: &mut String,
     name: &str,
     directory: bool,
     fast: Option<&crate::pattern::FastCollation>,
+    parent: &str,
 ) -> bool {
     scratch.clear();
     scratch.push_str(name);
     if directory {
         scratch.push('/');
     }
-    if !best.is_empty() && crate::pattern::collated_order(best, scratch, fast).is_le() {
-        return false;
+    if !best.is_empty() {
+        let order = if fast.is_some() || parent.is_empty() {
+            crate::pattern::collated_order(best, scratch, fast)
+        } else {
+            let mut left = format!("{parent}{best}");
+            let mut right = format!("{parent}{scratch}");
+            crate::pattern::collated_order(&mut left, &mut right, None)
+        };
+        if order.is_le() {
+            return false;
+        }
     }
     std::mem::swap(best, scratch);
     true
@@ -580,7 +610,24 @@ impl Lookup {
                 && self.leaf.starts_with(&p.prefix)
                 && p.name.starts_with(&self.leaf)
         });
-        let cached = if let Some(prior) = prior {
+        let cached = if let Some(mut prior) = prior {
+            // The earlier scan skipped the exact rule for this longer leaf.
+            if prior.name != self.leaf
+                && !self.leaf.is_empty()
+                && visible_name(&self.leaf, &self.leaf, self.hide_dotfiles)
+                && let Ok(meta) = self.path.join(&self.leaf).symlink_metadata()
+            {
+                let kind = meta.file_type();
+                prior.kind = if kind.is_dir() {
+                    libc::DT_DIR
+                } else if kind.is_symlink() {
+                    libc::DT_LNK
+                } else {
+                    libc::DT_REG
+                };
+                prior.name.clone_from(&self.leaf);
+                prior.prefix.clone_from(&self.leaf);
+            }
             prior
         } else {
             let locale = order.clone().and_then(crate::pattern::worker_locale);
@@ -617,8 +664,14 @@ impl Lookup {
                         let directory = entry_kind == libc::DT_DIR
                             || matches!(entry_kind, libc::DT_UNKNOWN | libc::DT_LNK)
                                 && self.path.join(value).is_dir();
-                        if !prefer_file(&mut name, &mut scratch, value, directory, fast.as_deref())
-                        {
+                        if !prefer_file(
+                            &mut name,
+                            &mut scratch,
+                            value,
+                            directory,
+                            fast.as_deref(),
+                            &self.display_parent,
+                        ) {
                             return ControlFlow::Continue(());
                         }
                     } else if name.is_empty() || value < name.as_str() {
@@ -738,7 +791,14 @@ impl Lookup {
                     let word = slot.get_or_insert_with(String::new);
                     if collate && name != leaf {
                         if word.trim_end_matches('/') != leaf || word.is_empty() {
-                            prefer_file(word, &mut scratch, name, directory, fast.as_deref());
+                            prefer_file(
+                                word,
+                                &mut scratch,
+                                name,
+                                directory,
+                                fast.as_deref(),
+                                &display_parent,
+                            );
                         }
                         return ControlFlow::Continue(());
                     }
@@ -830,6 +890,7 @@ fn spelling(
         return Some(Hint {
             insertion: suffix.to_owned(),
             separator,
+            collated: None,
         });
     };
     // Protect the appended text even when the user picked a custom history
@@ -863,5 +924,6 @@ fn spelling(
     Some(Hint {
         insertion: protected,
         separator,
+        collated: None,
     })
 }

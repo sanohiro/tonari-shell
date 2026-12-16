@@ -187,15 +187,14 @@ impl Screen {
         text: &str,
         result: &complete::Completion,
         session: &Session,
+        mut kinds: Vec<complete::Kind>,
     ) -> io::Result<()> {
         self.frame(prompt, text, text.len(), "");
         self.output.push_str("\r\n");
         let styles = listing::Styles::new(session);
-        let kinds = if styles.decorated() {
-            result.kinds(session)
-        } else {
-            Vec::new()
-        };
+        if styles.decorated() && kinds.len() != result.choices.len() {
+            kinds = result.kinds(session);
+        }
         for i in 0..result.choices.len() {
             if i != 0 {
                 self.output.push_str("  ");
@@ -1953,6 +1952,9 @@ pub fn line(
                     complete::Tab::Preview
                 };
                 let completion_key = if select_page { b'\t' } else { keys.binding_key };
+                // A large listing checks every file; keep typeahead visible meanwhile.
+                let listing = action == Action::List && !menu_key;
+                let mut kinds = Vec::new();
                 let result = if cycle.is_some() {
                     None
                 } else if let Some(result) = page.filter(|_| select_page) {
@@ -1969,14 +1971,21 @@ pub fn line(
                         session.bindings.clone(),
                         edit.overwrite,
                         || {
-                            complete::at(
+                            let result = complete::at(
                                 &text,
                                 cursor,
                                 session,
                                 (tab, completion_key),
                                 read.unwrap_or(false),
                                 status,
-                            )
+                            );
+                            if listing
+                                && let Some(result) = &result
+                                && listing::Styles::new(session).decorated()
+                            {
+                                kinds = result.kinds(session);
+                            }
+                            result
                         },
                     )
                 };
@@ -2047,7 +2056,7 @@ pub fn line(
                         }
                     } else if action == Action::List {
                         if !result.choices.is_empty() {
-                            screen.list_choices(prompt, &text, &result, session)?;
+                            screen.list_choices(prompt, &text, &result, session, kinds)?;
                         }
                     } else {
                         edit.undo.replace(
