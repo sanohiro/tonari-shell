@@ -142,6 +142,7 @@ impl Styles {
                 };
             }
             Kind::Directory => (&*self.directory, ""),
+            Kind::Command if matches!(name.as_str(), "." | ":") => (&*self.command, ""),
             Kind::Command => (&*self.command, "*"),
             Kind::File => (&*self.file, ""),
             Kind::Plain => ("", ""),
@@ -161,6 +162,19 @@ pub(super) struct Row<'a> {
 }
 
 impl<'a> Row<'a> {
+    pub(super) fn width(&self) -> usize {
+        use unicode_width::UnicodeWidthStr;
+        if self.name.bytes().all(|b| (32..127).contains(&b)) {
+            return self.name.len() + self.suffix.len();
+        }
+        self.name.width()
+            + self.suffix.len()
+            + self.name.chars().filter(|c| c.is_control()).count() * 2
+    }
+    pub(super) fn trim_parent(mut self, skip: usize) -> Self {
+        self.name = self.name.get(skip..).unwrap_or(self.name);
+        self
+    }
     pub(super) fn plain(name: &'a str) -> Self {
         Self {
             name,

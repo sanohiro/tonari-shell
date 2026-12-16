@@ -16,7 +16,7 @@ pub struct Completion {
     pub end: usize,
     pub choices: Vec<String>,
     pub(crate) ambiguous: bool,
-    remaining: Option<(Source, String)>,
+    remaining: Option<(Source, String, Option<usize>)>,
     deferred_files: Vec<bool>,
     pub(crate) nosort: bool,
     origins: Origins,
@@ -654,11 +654,12 @@ pub(crate) fn shared_prefix<'a>(first: &'a str, other: &str) -> &'a str {
 }
 
 struct Common {
-    remaining: Option<(Source, String)>,
+    remaining: Option<(Source, String, Option<usize>)>,
     origins: Origins,
     text: String,
     unique: bool,
     unmark_dirs: bool,
+    local_names: bool,
     literal_slash: bool,
 }
 
@@ -670,6 +671,7 @@ impl Common {
             remaining: None,
             unique: true,
             unmark_dirs: false,
+            local_names: false,
             literal_slash: false,
         }
     }
@@ -828,7 +830,7 @@ impl Source {
                                 let _ = entry.narrow(name, prefix);
                             }
                             if !more && !first.contains(&name) {
-                                if first.len() < PREVIEW_ROWS {
+                                if first.len() < PREVIEW_ITEMS {
                                     first.push(name);
                                 } else {
                                     more = true;
@@ -846,6 +848,7 @@ impl Source {
                                     keep_order,
                                 },
                                 prefix.to_owned(),
+                                None,
                             ));
                         }
                         return Some((common, first.into_iter().map(str::to_owned).collect()));
@@ -869,7 +872,7 @@ impl Source {
                     );
                     let choices = if list {
                         let visible = if tab == Tab::Preview {
-                            &matches[..matches.len().min(PREVIEW_ROWS)]
+                            &matches[..matches.len().min(PREVIEW_ITEMS)]
                         } else {
                             matches
                         };
@@ -880,6 +883,7 @@ impl Source {
                                     keep_order,
                                 },
                                 prefix.to_owned(),
+                                Some(matches.len()),
                             ));
                         }
                         visible.iter().map(|&r| source.word(r).to_owned()).collect()
@@ -987,6 +991,9 @@ impl Source {
                 {
                     common.text.pop();
                 }
+                // A directory entry named "~" is literal. A filenames callback
+                // may instead deliberately supply a shell home reference.
+                common.local_names = directory.dir.is_empty();
                 common.origins = if list
                     && !directory.base.is_empty()
                     && (directory.fold.is_none()
@@ -1029,7 +1036,7 @@ impl Source {
     }
 }
 
-pub(crate) const PREVIEW_ROWS: usize = 8;
+pub(crate) const PREVIEW_ITEMS: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -1243,7 +1250,7 @@ pub fn at(
             return Some(result);
         }
     }
-    if line[start..cursor].starts_with("\\~/") {
+    if line[start..cursor].starts_with("\\~") && prefix.contains('/') {
         let relative = format!("./{prefix}");
         let source = if matches!(command, Some("cd" | "pushd")) && !files_only {
             Source::Directories
@@ -1256,7 +1263,7 @@ pub fn at(
             if tab == Tab::Preview { Tab::List } else { tab },
         )?;
         for word in std::iter::once(&mut common.text).chain(&mut choices) {
-            if word.starts_with("./~/") {
+            if word.starts_with("./~") {
                 word.drain(..2);
             }
         }
@@ -1403,15 +1410,31 @@ fn ordinary(
         })
 }
 
+fn typed_home(raw: &str) -> Option<&'static str> {
+    let (head, _) = raw.split_once('/')?;
+    match head {
+        "$HOME" | "\"$HOME" | "\"$HOME\"" => Some("$HOME/"),
+        "${HOME}" | "\"${HOME}" | "\"${HOME}\"" => Some("${HOME}/"),
+        _ => None,
+    }
+}
+
+pub(crate) fn home_tail(word: &str) -> Option<&str> {
+    word.strip_prefix("$HOME/")
+        .or_else(|| word.strip_prefix("${HOME}/"))
+}
+
 fn path_parent<'a>(raw: &str, prefix: &'a str, session: &Session) -> Option<(&'a str, String)> {
     if crate::completion_spec::literal_home_prefix(raw) {
         let end = prefix.find('/')? + 1;
         let display = &prefix[..end];
         return Some((display, format!("./{display}")));
     }
-    if raw.strip_prefix('"').unwrap_or(raw).starts_with("$HOME/") && prefix.starts_with("$HOME/") {
+    if let Some(display) = typed_home(raw)
+        && prefix.starts_with(display)
+    {
         let home = session.scalar_setting("HOME")?;
-        return Some(("$HOME/", format!("{}/", home.trim_end_matches('/'))));
+        return Some((display, format!("{}/", home.trim_end_matches('/'))));
     }
     None
 }
@@ -1445,6 +1468,12 @@ fn expanded_path(
         && (head.starts_with('$') && outer != Some('\'')
             || head.starts_with('~') && (session.shopt.direxpand || outer.is_some()))
     {
+        // Variable completion closes the double quote before appending slash.
+        let head = if outer == Some('"') && head.starts_with('$') {
+            head.strip_suffix('"').unwrap_or(head)
+        } else {
+            head
+        };
         let value = if head == "~" {
             session.tilde_home().map(|home| {
                 if home.is_empty() {
@@ -1495,9 +1524,9 @@ fn expanded_path(
                     // A corrected parent is a literal path, with no source prefix.
                     // Preserve only syntax typed by the user. Names read from
                     // the directory remain literal even if they contain '$'.
-                    let display = &raw[..head.len() + 1];
+                    let display = format!("{head}/");
                     for name in std::iter::once(&mut common.text).chain(&mut choices) {
-                        name.replace_range(..parent.len(), display);
+                        name.replace_range(..parent.len(), &display);
                     }
                     offset = display.len();
                     if !session.shopt.complete_fullquote {
@@ -1596,10 +1625,13 @@ fn variable_completion(context: &Context<'_>, session: &Session, list: bool) -> 
 // inserted unique result may carry no choices; its common text decides.
 fn home_source_prefix(typed: &str, common: Option<&str>, choices: &[String]) -> usize {
     let all = |prefix: &str| {
-        common.is_none_or(|c| c.starts_with(prefix)) && choices.iter().all(|w| w.starts_with(prefix))
+        common.is_none_or(|c| c.starts_with(prefix))
+            && choices.iter().all(|w| w.starts_with(prefix))
     };
-    if typed.strip_prefix('"').unwrap_or(typed).starts_with("$HOME/") && all("$HOME/") {
-        "$HOME/".len()
+    if let Some(display) = typed_home(typed)
+        && all(display)
+    {
+        display.len()
     } else {
         usize::from(typed.starts_with('~') && all("~"))
     }
@@ -1612,6 +1644,22 @@ fn quotes_home(session: &Session, source_prefix: usize, noquote: bool) -> bool {
         && session
             .scalar_setting("HOME")
             .is_some_and(|v| needs_quotes(session, &v))
+}
+
+// A quote in the leaf must leave the entire typed tilde prefix live.
+fn tilde_prefix(typed: &str, choices: &[String]) -> Option<usize> {
+    let (head, _) = typed.strip_prefix('~')?.split_once('/')?;
+    if !head
+        .chars()
+        .all(|c| c.is_alphanumeric() || "_-+.".contains(c))
+    {
+        return None;
+    }
+    let len = head.len() + 2;
+    choices
+        .iter()
+        .all(|w| w.starts_with(&typed[..len]))
+        .then_some(len)
 }
 
 // How callback choices typed as `typed` will spell a home prefix once
@@ -1627,7 +1675,7 @@ pub(crate) fn home_spelling(
     let open = open_quote(typed).0;
     crate::completion_spec::HomeSpelling::from_insertion(
         open.or((quote_variable && open.is_none()).then_some('"')),
-        quote_variable || typed.starts_with(['\'', '"']),
+        open.is_some() && tilde_prefix(typed, choices).is_some(),
         source_prefix,
         noquote,
         crate::completion_spec::literal_home_prefix(typed),
@@ -1682,7 +1730,11 @@ impl Context<'_> {
                 quoting.consume(c);
                 matches!(quoting, Quoting::Unquoted)
             });
-        let literal_tilde = crate::completion_spec::literal_home_prefix(typed);
+        let literal_tilde = crate::completion_spec::literal_home_prefix(typed)
+            || (common.local_names && !typed.starts_with('~'));
+        let tilde = continued
+            .and_then(|_| tilde_prefix(typed, &choices))
+            .filter(|&n| common.text.starts_with(&typed[..n]));
         let continued = continued.or(auto_quote.then_some('"'));
         let quote_first = quote_variable || typed.starts_with(['\'', '"']);
         let quoting = ChoiceQuoting {
@@ -1690,13 +1742,13 @@ impl Context<'_> {
             literal_tilde,
             home: crate::completion_spec::HomeSpelling::from_insertion(
                 continued,
-                quote_first,
+                tilde.is_some(),
                 source_prefix,
                 noquote,
                 literal_tilde,
             ),
             noquote,
-            source_prefix,
+            source_prefix: tilde.unwrap_or(source_prefix),
             auto_quote,
             continued,
             quote_first,
@@ -1732,7 +1784,18 @@ impl Context<'_> {
             start,
             end: self.cursor
                 + if !self.duplicate_suffix {
-                    quoting.overlap(typed, suffix, &replacement, consumed)
+                    quoting.overlap(
+                        typed,
+                        suffix,
+                        &replacement,
+                        consumed,
+                        common.unique
+                            && matches!(
+                                common.origins,
+                                Origins::Uniform(Origin::Path)
+                                    | Origins::SiblingPaths(Origin::Path, _)
+                            ),
+                    )
                 } else {
                     consumed
                 },
@@ -1753,12 +1816,14 @@ impl Context<'_> {
 }
 
 impl Completion {
-    pub(crate) fn has_more(&self) -> bool {
-        self.remaining.is_some()
+    pub(crate) fn total(&self) -> Option<usize> {
+        self.remaining
+            .as_ref()
+            .map_or(Some(self.choices.len()), |r| r.2)
     }
 
     pub(crate) fn expand_preview(&mut self, session: &Session) {
-        if let Some((source, prefix)) = self.remaining.take()
+        if let Some((source, prefix, _)) = self.remaining.take()
             && let Some((common, mut choices)) = source.matches(&prefix, session, Tab::List)
         {
             // Preserve the displayed rows even if the directory changes while the
@@ -1846,8 +1911,13 @@ impl Completion {
         let n = if session.bindings.duplicate_suffix {
             consumed
         } else {
-            self.quoting
-                .overlap(&line[self.start..cursor], &line[cursor..], &word, consumed)
+            self.quoting.overlap(
+                &line[self.start..cursor],
+                &line[cursor..],
+                &word,
+                consumed,
+                self.origin(index) == Origin::Path,
+            )
         };
         (word, cursor + n)
     }
@@ -1874,7 +1944,14 @@ fn literal_completion_char(c: char) -> bool {
 }
 
 impl ChoiceQuoting {
-    fn overlap(&self, typed: &str, suffix: &str, word: &str, consumed: usize) -> usize {
+    fn overlap(
+        &self,
+        typed: &str,
+        suffix: &str,
+        word: &str,
+        consumed: usize,
+        filename: bool,
+    ) -> usize {
         if consumed != 0 || suffix.is_empty() {
             return consumed;
         }
@@ -1885,6 +1962,25 @@ impl ChoiceQuoting {
         } else {
             (typed.into(), word.into())
         };
+        // A partially typed stem can leave a complete extension at point.
+        // Consume only that literal extension, never the next argument.
+        if filename
+            && let Some(added) = word.strip_prefix(typed.as_ref())
+            && suffix.starts_with('.')
+            && self.continued.is_none()
+            && !self.noquote
+        {
+            let ext = suffix.split([' ', '\t', '\n']).next().unwrap_or_default();
+            if ext.len() > 1
+                && ext
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "._-".contains(c))
+                && added.ends_with(ext)
+                && self.event.is_none_or(|c| !ext.contains(c))
+            {
+                return ext.len();
+            }
+        }
         word.strip_prefix(typed.as_ref())
             // Outside the inserted quotes, blanks separate arguments and
             // shell operators or expansions belong to the remaining input.
@@ -1917,7 +2013,13 @@ impl ChoiceQuoting {
             };
             let (source, literal) = common.split_at(prefix);
             let mut replacement = String::new();
-            if self.quote_first {
+            if q == '\'' && source.starts_with('$') {
+                // A single quote opened in the leaf must not quote the variable.
+                replacement.push('"');
+                replacement.push_str(source);
+                replacement.push('"');
+                replacement.push(q);
+            } else if self.quote_first {
                 replacement.push(q);
                 replacement.push_str(source);
             } else {
@@ -2495,9 +2597,10 @@ impl<'a> Directory<'a> {
             _ if session.completions.literal_home() && !dir.is_empty() => Path::new(dir).to_owned(),
             Some(rest) => session.tilde_path(rest)?,
             None if session.completions.in_callback()
-                && let Some(rest) = dir.strip_prefix("$HOME/") =>
+                && let Some(rest) = home_tail(dir) =>
             {
-                Path::new(session.scalar_setting("HOME")?.as_ref()).join(rest)
+                Path::new(session.scalar_setting("HOME")?.as_ref())
+                    .join(rest.trim_start_matches('/'))
             }
             None if let Some(name) = dir.strip_prefix('~') => {
                 let (name, rest) = name.split_once('/')?;
@@ -2653,14 +2756,14 @@ impl<'a> Directory<'a> {
             .flatten();
         let collate = guard.is_some();
         let include_parent = collate && fast.is_none();
-        let mut page = Vec::<String>::with_capacity(PREVIEW_ROWS + 1);
+        let mut page = Vec::<String>::with_capacity(PREVIEW_ITEMS + 1);
         let mut common = None::<Common>;
         let mut shortest = usize::MAX;
         let mut shortest_dir = false;
-        let mut truncated = false;
+        let mut total = 0;
         let mut word = String::new();
         self.visit_filtered(filter, false, true, |name, kind, is_dir| {
-            truncated |= page.len() == PREVIEW_ROWS;
+            total += 1;
             if name.len() < shortest {
                 shortest = name.len();
                 shortest_dir =
@@ -2675,18 +2778,18 @@ impl<'a> Directory<'a> {
             }
             if collate {
                 // Collation compares the spelling Tab lists, parent and slash included.
+                if matches!(filter, FileFilter::Any)
+                    && matches!(kind, libc::DT_LNK | libc::DT_UNKNOWN)
+                    && page.len() == PREVIEW_ITEMS
+                    && outside_page(&page[PREVIEW_ITEMS - 1], name, fast.as_deref())
+                {
+                    return;
+                }
                 word.clear();
                 if include_parent {
                     word.push_str(&self.dir);
                 }
                 word.push_str(name);
-                if matches!(filter, FileFilter::Any)
-                    && matches!(kind, libc::DT_LNK | libc::DT_UNKNOWN)
-                    && page.len() == PREVIEW_ROWS
-                    && outside_page(&page[PREVIEW_ROWS - 1], name, fast.as_deref())
-                {
-                    return;
-                }
                 if is_dir || matches!(filter, FileFilter::Any) && self.is_directory(name, kind) {
                     word.push('/');
                 }
@@ -2694,8 +2797,8 @@ impl<'a> Directory<'a> {
                     crate::pattern::collated_order(&mut page[i], word, fast.as_deref())
                 };
                 // Like the byte-order page, a name after the last row is not kept.
-                if page.len() == PREVIEW_ROWS
-                    && !collated(&mut page, &mut word, PREVIEW_ROWS - 1).is_gt()
+                if page.len() == PREVIEW_ITEMS
+                    && !collated(&mut page, &mut word, PREVIEW_ITEMS - 1).is_gt()
                 {
                     return;
                 }
@@ -2708,7 +2811,7 @@ impl<'a> Directory<'a> {
                         high = mid;
                     }
                 }
-                if page.len() == PREVIEW_ROWS {
+                if page.len() == PREVIEW_ITEMS {
                     // Reuse the dropped row's buffer for the next name.
                     let mut last = page.pop().unwrap_or_default();
                     std::mem::swap(&mut last, &mut word);
@@ -2718,7 +2821,7 @@ impl<'a> Directory<'a> {
                 }
                 return;
             }
-            if page.len() == PREVIEW_ROWS && name >= page[PREVIEW_ROWS - 1].as_str() {
+            if page.len() == PREVIEW_ITEMS && name >= page[PREVIEW_ITEMS - 1].as_str() {
                 return;
             }
             let mut word = name.to_owned();
@@ -2727,12 +2830,12 @@ impl<'a> Directory<'a> {
             }
             let at = page.partition_point(|other| other < &word);
             page.insert(at, word);
-            page.truncate(PREVIEW_ROWS);
+            page.truncate(PREVIEW_ITEMS);
         });
         drop(guard);
         let mut common = common?;
-        if truncated {
-            common.remaining = Some((source, prefix.to_owned()));
+        if total > PREVIEW_ITEMS {
+            common.remaining = Some((source, prefix.to_owned(), Some(total)));
         }
         let parent = if include_parent { &self.dir[..] } else { "" };
         if common.unique {
@@ -2744,7 +2847,7 @@ impl<'a> Directory<'a> {
                 .any(|word| word[parent.len()..].trim_end_matches('/') == common.text)
         {
             // The exact basename must exist. In byte order only a directory's
-            // slash can place it after eight longer names ("a!" before "a/");
+            // slash can place it after multiple longer names ("a!" before "a/");
             // a collating locale can also move a file there (Hungarian "dz").
             let slash = if shortest_dir { "/" } else { "" };
             page.push(format!("{parent}{}{slash}", common.text));

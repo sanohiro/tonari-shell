@@ -187,28 +187,80 @@ impl Screen {
         text: &str,
         result: &complete::Completion,
         session: &Session,
-        mut kinds: Vec<complete::Kind>,
+        kinds: &mut Vec<complete::Kind>,
+        keys: &mut Keys,
     ) -> io::Result<()> {
         self.frame(prompt, text, text.len(), "");
         self.output.push_str("\r\n");
-        let styles = listing::Styles::new(session);
-        if styles.decorated() && kinds.len() != result.choices.len() {
-            kinds = result.kinds(session);
-        }
-        for i in 0..result.choices.len() {
-            if i != 0 {
-                self.output.push_str("  ");
+        let (query, paginate) = session.bindings.listing_limits();
+        let n = result.choices.len();
+        self.row = 0;
+        self.tail = None;
+        self.view.invalidate();
+        if query > 0 && n >= query {
+            self.output
+                .push_str(&format!("Display all {n} possibilities? (y or n) "));
+            io::stderr().write_all(self.output.as_bytes())?;
+            self.output.clear();
+            let answer = keys.get()?;
+            io::stderr().write_all(b"\r\n")?;
+            if !matches!(answer, Some(b'y' | b'Y' | b' ')) {
+                if let Some(b) = answer
+                    && !matches!(b, b'n' | b'N' | 7 | 3 | b'\r' | b'\n')
+                {
+                    keys.unread(&[b]);
+                }
+                return Ok(());
             }
-            styles
-                .row(result, i, || kinds[i])
-                .draw(&mut self.output, usize::MAX, false);
+        }
+        let styles = listing::Styles::new(session);
+        if styles.decorated() && kinds.len() != n {
+            *kinds = result.kinds(session);
+        }
+        let skip = result.label_start();
+        let row = |i: usize| styles.row(result, i, || kinds[i]).trim_parent(skip);
+        let widths: Vec<_> = (0..n).map(|i| row(i).width()).collect();
+        let cell = widths.iter().max().copied().unwrap_or(0) + 2;
+        let cols = ((self.width + 2) / cell).max(1);
+        let height = self.height.saturating_sub(1).max(1);
+        let mut used = 0;
+        for (i, width) in widths.into_iter().enumerate() {
+            if i % cols == 0 {
+                if i > 0 {
+                    self.output.push_str("\r\n");
+                }
+                let lines = width.div_ceil(self.width + 1).max(1);
+                if paginate && used > 0 && used + lines > height {
+                    self.output.push_str("--More--");
+                    io::stderr().write_all(self.output.as_bytes())?;
+                    self.output.clear();
+                    let answer = keys.get()?;
+                    io::stderr().write_all(b"\r\x1b[K")?;
+                    if !matches!(answer, Some(b' ' | b'\r' | b'\n' | b'y' | b'Y')) {
+                        // Keep paste openers, UTF-8 and arrow sequences intact.
+                        if let Some(b) = answer
+                            && !matches!(b, b'q' | b'Q' | b'n' | b'N' | 7 | 3)
+                        {
+                            keys.unread(&[b]);
+                        }
+                        break;
+                    }
+                    used = 0;
+                }
+                used += lines;
+            }
+            let item = row(i);
+            item.draw(&mut self.output, usize::MAX, false);
+            if i + 1 < n && (i + 1) % cols != 0 {
+                self.output.extend(std::iter::repeat_n(
+                    ' ',
+                    if n <= cols { 2 } else { cell - width },
+                ));
+            }
         }
         self.output.push_str("\r\n");
         io::stderr().write_all(self.output.as_bytes())?;
-        self.row = 0;
-        // The draft now lies above the listing; replayed keys must redraw it.
-        self.tail = None;
-        self.view.invalidate();
+
         Ok(())
     }
 
@@ -2014,6 +2066,10 @@ pub fn line(
                             );
                             if listing
                                 && let Some(result) = &result
+                                && {
+                                    let (q, _) = session.bindings.listing_limits();
+                                    q == 0 || result.choices.len() < q
+                                }
                                 && listing::Styles::new(session).decorated()
                             {
                                 kinds = result.kinds(session);
@@ -2089,7 +2145,9 @@ pub fn line(
                         }
                     } else if action == Action::List {
                         if !result.choices.is_empty() {
-                            screen.list_choices(prompt, &text, &result, session, kinds)?;
+                            read_key!(screen.list_choices(
+                                prompt, &text, &result, session, &mut kinds, &mut keys
+                            ));
                         }
                     } else {
                         edit.undo.replace(
@@ -2107,6 +2165,8 @@ pub fn line(
                             tab_preview = Some(result);
                         }
                     }
+                } else if !menu_key && !keys.input_pending() {
+                    io::stderr().write_all(b"\x07")?;
                 }
             }
             Action::PrefixUp

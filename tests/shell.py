@@ -8,6 +8,7 @@ import os
 import pty
 import resource
 import random
+import re
 import select
 import shlex
 import shutil
@@ -10609,6 +10610,114 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                         os.write(fd, b"regular\rtail\r")
                         self.read_until(fd, b"ARGS[2|regular/|tail]\r\n\x1b[?2004h")
 
+    @staticmethod
+    def grid_rows(frame):
+        # Treat the absolute horizontal cursor moves between cells as separators.
+        return re.sub(rb"\x1b\[\d+C", b"\n", frame.replace(b"\r", b""))
+
+    def test_completion_paging_and_width_independent_accept(self):
+        for i in range(1, 66):
+            (self.cwd / f"aa{i:02}").mkdir()
+        self.env["NO_COLOR"] = "1"
+        for width in (18, 80, 96, 97):
+            fd = self.terminal_session(editing=True)
+            os.write(fd, b'save(){ printf %s "$1" > chosen; }\r')
+            self.read_until(fd, b"\x1b[?2004h")
+            termios.tcsetwinsize(fd, (24, width))
+            os.write(fd, b"save aa\t")
+            page = self.read_until(fd, b"Tab select")
+            if width > 18:
+                self.assertIn(b"aa32/", page)
+                self.assertNotIn(b"aa33/", page)
+            os.write(fd, b"\x1b[B\x1b[C")
+            self.read_until(fd, b"> aa02/")
+            os.write(fd, b"\x1b[6~")
+            self.read_until(fd, b"> aa10/" if width == 18 else b"> aa34/")
+            os.write(fd, b"\x1b[5~\rX\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "chosen").read_text(), "aa02/X")
+
+    def test_completion_quoted_variable_and_extension(self):
+        (self.cwd / "Project One").mkdir()
+        (self.cwd / "$HOME/Project One").mkdir(parents=True)
+        (self.cwd / "Book.txt").touch()
+        fd = self.terminal_session(editing=True)
+        def enter(line):
+            os.write(fd, line + b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+        enter(b'save(){ printf "<%s>" "$@" > chosen; }')
+        for line in (b'save "$HOM\tPr\t', b'save "${HOME}"/Pr\t'):
+            enter(line)
+            self.assertEqual((self.cwd / "chosen").read_text(), f"<{self.cwd}/Project One/>")
+        enter(b"save Bo.txt X" + b"\x02"*6 + b"\t")
+        self.assertEqual((self.cwd / "chosen").read_text(), "<Book.txt><X>")
+        enter(b"bind 'set skip-completed-text off'")
+        enter(b"save Bo.txt" + b"\x02"*4 + b"\t")
+        self.assertEqual((self.cwd / "chosen").read_text(), "<Book.txt.txt>")
+
+    def test_completion_wrapped_pager_paste(self):
+        fd = self.terminal_session(editing=True)
+        words = b" ".join(bytes([c])*26 for c in b"abcd")
+        os.write(fd, b"save(){ echo ran > ran; }; complete -W '" + words +
+                 b"' save; bind 'set page-completions on'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        termios.tcsetwinsize(fd, (5, 20))
+        os.write(fd, b"save \x1b?")
+        page = self.read_until(fd, b"--More--")
+        self.assertIn(b"b"*26, page)
+        self.assertNotIn(b"c"*26, page)
+        os.write(fd, b"\x1b[200~hi\nhello\x1b[201~")
+        self.read_until(fd, b"hello")
+        self.assertFalse((self.cwd / "ran").exists())
+        os.write(fd, b"\x03")
+
+    def test_completion_path_source_and_quoted_leaf(self):
+        (self.cwd / "my dir").mkdir()
+        (self.cwd / "my dir/xFile").touch()
+        (self.cwd / "~root").mkdir()
+        (self.cwd / "~root/xLiteral").touch()
+        fd = self.terminal_session(editing=True)
+        def enter(line):
+            os.write(fd, line + b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+        enter(b"""D='my dir'; save(){ printf '<%s>' "$@" > chosen; }""")
+        for line, expected in [(b"""save "$D"/'x""", "my dir/xFile"),
+                               (b'save ~/"my', f"{self.cwd}/my dir/"),
+                               (b'save \\~root/x', "~root/xLiteral")]:
+            enter(line + b"\t")
+            self.assertEqual((self.cwd / "chosen").read_text(), f"<{expected}>")
+
+        (self.cwd / "src").mkdir()
+        enter(b"""pick(){ COMPREPLY=('~/src'); }; complete -o filenames -F pick save""")
+        enter(b"save \t")
+        self.assertEqual((self.cwd / "chosen").read_text(), f"<{self.cwd}/src/>")
+        enter(b"complete -r save")
+        (self.cwd / "~").mkdir()
+        enter(b"save \t\x13~/\rxLiteral")
+        self.assertEqual((self.cwd / "chosen").read_text(), "<~/xLiteral>")
+
+    def test_completion_short_last_row(self):
+        self.env["NO_COLOR"] = "1"
+        for i in range(1, 6):
+            (self.cwd / f"aa{i:02}").mkdir()
+        fd = self.terminal_session(editing=True)
+        termios.tcsetwinsize(fd, (24, 97))
+        os.write(fd, b"echo aa\t\t\x1b[C\x1b[B")
+        self.read_until(fd, b"> aa03/")
+        os.write(fd, b"\x07\x15echo aa\t\t\x1b[B\x1b[D")
+        self.read_until(fd, b"> aa04/")
+
+    def test_completion_list_confirmation(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"complete -W 'alpha beta gamma' save; bind 'set completion-query-items 3'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        for key in [b"n", b"y"]:
+            os.write(fd, b"\x15save \x1b?")
+            self.read_until(fd, b"Display all 3 possibilities?")
+            os.write(fd, key)
+            output = self.read_until(fd, PROMPT + b"save ")
+            self.assertEqual(b"alpha  beta  gamma" in output, key == b"y")
+
     def test_native_completion_insertion_listing_and_typeahead(self):
         self.env["PATH"] = f"{self.cwd}:{self.cwd}"
         (self.cwd / "safe path").mkdir()
@@ -10638,7 +10747,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         send(clear + b"complete -W 'start stop start' demo\r", b"\x1b[?2004h")
         send(b"demo s\t", PROMPT + b"demo st")
         listing = send(b"\t", b"  stop")
-        self.assertIn(b"> start\n  stop", listing.replace(b"\r", b""))
+        self.assertIn(b"> start\n  stop", self.grid_rows(listing))
 
     def test_transposed_command_suggestion(self):
         self.env["PATH"] = str(self.cwd)
@@ -10793,7 +10902,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"printf '<%s>' mark-\t\x13")
         data = self.read_until(fd, b"mark-run*\x1b[0m")
         self.assertIn(b"\x1b[35mmark-dir/\x1b[0m", data)
-        self.assertIn(b"  mark-file\n", data.replace(b"\r", b""))
+        self.assertIn(b"  mark-file\n", self.grid_rows(data))
         self.assertIn(b"\x1b[36mmark-run*", data)
         os.write(fd, b"run\r>chosen\r")
         self.read_until(fd, b"\x1b[?2004h")
@@ -10825,8 +10934,10 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 path.touch()
                 expected.append(f"many/m{i:03}")
         os.write(fd, b"\x15: many/m\x1b?")
-        data = self.read_until(fd, expected[-1].encode())
-        self.assertIn("  ".join(expected).encode(), data.replace(b"\r", b"").replace(b"\n", b""))
+        self.read_until(fd, b"Display all 900 possibilities?")
+        os.write(fd, b"y")
+        data = self.read_until(fd, expected[-1][5:].encode())
+        self.assertEqual(re.findall(rb"m\d{3}[/*]?", data), [x[5:].encode() for x in expected])
         os.write(fd, b"\x15complete -o nosort -W 'mark-run mark-dir mark-data/' demo\r")
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"demo mark-\x1b?")
@@ -10940,17 +11051,19 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             path = slow / f"s{i:05}"
             path.touch()
             path.chmod(0o755)
-        os.write(fd, b"\x15: slow/s\x1b?")
+        os.write(fd, b"\x15bind 'set completion-query-items 0'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b": slow/s\x1b?")
         time.sleep(0.002)
         os.write(fd, b"@")
-        data = self.read_until(fd, b"slow/s19999*")
+        data = self.read_until(fd, b"s19999*")
         # The replayed key redraws the whole draft below the listing. The redraw
         # may arrive in the same read as the last row.
-        rest = data[data.index(b"slow/s19999*") + len(b"slow/s19999*"):]
+        rest = data[data.index(b"s19999*") + len(b"s19999*"):]
         self.read_until(fd, b": slow/s@", initial=rest)
         # Linux checks permissions too quickly for the key to arrive in time.
         if sys.platform == "darwin":
-            self.assertIn(b"@", data[:data.index(b"slow/s00000*")], data[:400])
+            self.assertIn(b"@", data[:data.index(b"s00000*")], data[:400])
         os.write(fd, b"\x01echo \x05\r")
         self.read_until(fd, b"slow/s@\r\n")
 
@@ -11149,7 +11262,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"pick s\t")
         frame = self.read_until(fd, b"Tab select")
         self.assertIn(PROMPT + b"pick sta", frame)
-        self.assertIn(b"stash\nstatus", frame.replace(b"\r", b""))
+        self.assertIn(b"stash\nstatus", self.grid_rows(frame))
         self.assertNotIn(b"filter>", frame)
         os.write(fd, b"t\r")
         self.read_until(fd, b"\x1b[?2004h")
@@ -11174,9 +11287,10 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"pick al\t")
         frame = self.read_until(fd, b"Tab select").replace(b"\r", b"")
+        frame = self.grid_rows(frame)
         self.assertIn(b"\nalpha/\nalpha!00\n", frame)
-        self.assertIn(b"\nalpha!06\nTab select", frame)
-        self.assertNotIn(b"alpha!07", frame)
+        self.assertIn(b"\nalpha!15\nTab select", frame)
+        self.assertIn(b"alpha!07", frame)
         os.write(fd, b"\x13!15\r\r")
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "chosen").read_bytes(), b"alpha!15")
@@ -11219,7 +11333,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         for typed, first in [(b"real/", b"real/"), (b"GHOST/", b"ghost/")]:
             os.write(fd, b"pick " + typed + b"\t")
             page = self.read_until(fd, b"Tab select").replace(b"\r", b"")
-            self.assertIn(b"\n" + first + b"\nalpha\n", page)
+            self.assertIn(b"\n" + first + b"\nalpha\n", self.grid_rows(page))
             os.write(fd, b"\t")
             self.read_until(fd, b"> " + first)
             os.write(fd, b"\x07\x15")
@@ -11275,7 +11389,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"filter> ")
         os.write(fd, b"cat")
         page = self.read_until(fd, b"  a5-cat*").replace(b"\r", b"")
-        self.assertIn(b"> cat*\n  catalog*\n  a0-cat*\n  a1-cat*", page)
+        self.assertIn(b"> cat*\n  catalog*\n  a0-cat*\n  a1-cat*", self.grid_rows(page))
         self.assertIn(b"cat ", page)
         os.write(fd, b"\r")
         self.read_until(fd, PROMPT + b"cat ")
@@ -11295,13 +11409,11 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 28, 0, 0))
         line = b"printf %s " + parent.encode() + b"/"
         os.write(fd, line + b"\t\x13")
-        self.read_until(fd, b"/catalog")
+        self.read_until(fd, b"  catalog")
         os.write(fd, b"cat")
-        frame = self.read_until(fd, b"/a-cat").replace(b"\r", b"")
+        frame = self.grid_rows(self.read_until(fd, b"  a-cat"))
         self.assertIn(b"/cat ", frame)
-        self.assertIn(b"/cat\n", frame)
-        self.assertIn(b"/catalog\n", frame)
-        self.assertIn("…".encode(), frame)
+        self.assertIn(b"> cat\n  catalog\n  a-cat", frame)
         os.write(fd, b"\r>chosen\r")
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "chosen").read_text(), parent + "/cat")
@@ -11485,8 +11597,8 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             enter(b"save alpha extra")
             os.write(fd,b"save \t\t")
             self.read_until(fd,b"^S filter")
-            enter(key)
-            self.assertEqual((self.cwd / "result").read_text(), "<alpha>")
+            enter(key + (b"\r" if key == b"\x06" else b""))
+            self.assertEqual((self.cwd / "result").read_text(), "<beta>" if key == b"\x06" else "<alpha>")
         enter(br"""bind 'TAB: menu-complete'; bind '"\e[Z":menu-complete-backward'""")
         for keys, value in ((b"\t", "alpha"),(b"\t\t","beta"),(b"\x1b[Z","beta"),(b"\t\t\x1b[Z","alpha")):
             enter(b"save " + keys)
@@ -11502,8 +11614,8 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         enter(b"""save(){ printf '<%s>' "$@" > result; }; complete -W 'alpha beta' save""")
         enter(br"""bind '"\C-f": unix-line-discard'; bind '"\C-t": tonari-filter-completions'; bind '"\ex": tonari-filter-completions'""")
         for key in (b"\x1b[C", b"\x1bOC"):
-            enter(b"save \t\t" + key)
-            self.assertEqual((self.cwd / "result").read_text(), "<alpha>")
+            enter(b"save \t\t" + key + b"\r")
+            self.assertEqual((self.cwd / "result").read_text(), "<beta>")
         for key in (b"\x13", b"\x14", b"\x1bx"):
             (self.cwd / "result").unlink()
             os.write(fd, b"save \t\t" + key)
@@ -11672,7 +11784,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 shown = self.read_until(fd, b"Tab select").decode()
                 rows = [shown.index(name) for name in head + [eighth]]
                 self.assertEqual(rows, sorted(rows), shown)
-                self.assertNotIn(ninth, shown)
+                self.assertGreater(shown.index(ninth), shown.index(eighth))
 
         # Review witnesses. Arabic "u064B" is one element whose pairs all compose,
         # a Shift_JIS character set makes strcoll see the trailing "あ", and a
@@ -11696,10 +11808,12 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 fd = self.terminal_session(editing=True)
                 os.write(fd, f"echo {directory}/{typed}\t".encode())
                 shown = self.read_until(fd, b"Tab select")
-                rows = [line for line in shown.split(b"\n") if directory.encode() + b"/" in line]
-                self.assertEqual(rows[1].rstrip(b"\r"), f"{directory}/{first}".encode(), shown)
-                if absent:
+                rows = self.grid_rows(shown.split(b"\n", 1)[1]).splitlines()
+                self.assertEqual(rows[0], first.encode(), shown)
+                if absent == "dz/":
                     self.assertNotIn(absent.encode(), shown)
+                elif absent:
+                    self.assertIn(absent.encode(), shown)
 
         # The hint names Tab's first row. Shift_JIS cannot convert the parent "あ/";
         # where strcoll then compares the whole spelling by bytes (recent macOS),
@@ -11721,7 +11835,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\t")
         shown = self.read_until(fd, b"Tab select")
         other = b"a" if first == b"B" else b"B"
-        self.assertLess(shown.index("あ/z".encode() + first), shown.index("あ/z".encode() + other))
+        self.assertLess(shown.index(b"z" + first), shown.index(b"z" + other))
         os.write(fd, b"\x1b")
         self.read_until(fd, "echo あ/z".encode())
 
@@ -11916,10 +12030,10 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 self.read_until(fd, b"\x1b[?2004h")
                 os.write(fd, b"pick \t\t")
                 pad = " " * len(mark)
-                frame = self.read_until(fd, ("\n" + pad + "beta").encode())
+                frame = self.read_until(fd, ("\x1b[10C" + pad + "beta").encode())
                 self.assertIn(("\n" + mark + "alpha").encode(), frame)
                 os.write(fd, b"\x1b[B")
-                frame = self.read_until(fd, ("\n" + mark + "beta").encode())
+                frame = self.read_until(fd, ("\x1b[10C" + mark + "beta").encode())
                 self.assertIn(("\n" + pad + "alpha").encode(), frame)
                 os.write(fd, b"\x07\x15\x12marker-test\t")
                 self.read_until(fd, ("\n"+mark+"echo marker-test").encode())
@@ -11973,11 +12087,11 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\x1b[")
         time.sleep(0.02)
         os.write(fd, b"B\x1b[3~\r")
-        self.read_until(fd, b"paper-18 >chosen")
+        self.read_until(fd, b"paper-13 >chosen")
         self.assertFalse((self.cwd / "chosen").exists())
         os.write(fd, b"X\r")
         self.read_until(fd, b"\x1b[?2004h")
-        self.assertEqual((self.cwd / "chosen").read_text(), "paper-18X")
+        self.assertEqual((self.cwd / "chosen").read_text(), "paper-13X")
         os.write(fd, b"printf '%s' paper- >cancelled" + b"\x02" * 11 + b"\t\x13")
         self.read_until(fd, b"> paper-00")
         os.write(fd, b"19")
@@ -12021,14 +12135,14 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         fd = self.terminal_session(editing=True)
         os.write(fd, b"tool --model \t\x13")
         out = self.read_until(fd, b"  alder").replace(b"\r", b"")
-        self.assertIn(b"> cedar\n  birch\n  birch-2\n  alder", out)
+        self.assertIn(b"> cedar\n  birch\n  birch-2\n  alder", self.grid_rows(out))
         os.write(fd, b"bir\x1b[B\r")
         self.read_until(fd, PROMPT + b"tool --model birch-2 ")
         os.write(fd, b"\x15complete -o nosort -W 'zeta zeta alpha amber alpha' tool\r")
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"tool \t\t")
         out = self.read_until(fd, b"  amber").replace(b"\r", b"")
-        self.assertIn(b"> zeta\n  alpha\n  amber", out)
+        self.assertIn(b"> zeta\n  alpha\n  amber", self.grid_rows(out))
 
     def test_history_argument_preserves_directory_requirements(self):
         (self.cwd / "foo").mkdir()
@@ -12062,7 +12176,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"tool --model \t\x13")
         frame = self.read_until(fd, b"filter>").replace(b"\r", b"")
-        self.assertIn(b"> red\n  green tea\n  blue", frame)
+        self.assertIn(b"> red\n  green tea\n  blue", self.grid_rows(frame))
         self.assertNotIn(b"bad", frame)
         self.assertNotIn(b"relative/other", frame)
         os.write(fd, b"green\r\r")

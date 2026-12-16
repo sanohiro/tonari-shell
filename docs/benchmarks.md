@@ -1,5 +1,29 @@
 # Startup and execution / 起動と実行性能
 
+<a id="completion-grid"></a>
+## 2026-12-16 · Completion layout and navigation / 補完一覧と候補移動
+
+macOS arm64 M1, APFS, GNU Bash 5.3.20, `cargo build --release --locked`, fresh PTYs and rotating order. Median / p95 in ms. Base bc33211 (3,107,808 B), first working grid (3,107,824 B), a9ce86d (3,107,824 B), before distribution packaging. The prototype measured each cell again during output and copied the basename before the collation cutoff. The final version reuses measured widths, counts ASCII cells directly and rejects losing symlinks before copying names.
+
+| Key to visible response / 入力から表示まで | Base | Prototype | Final | Bash |
+|---|---:|---:|---:|---:|
+| Tab, 4,000 symlinks / リンク4千件 | 2.262 / 2.673 | 2.649 / 2.900 | 2.678 / 2.942 | 38.113 / 40.356 |
+| Next character / 次の文字 | 0.020 / 0.033 | 0.021 / 0.067 | 0.021 / 0.071 | — |
+| Open picker, 20,000 files / 2万件を展開 | 9.989 / 10.306 | 9.869 / 10.367 | 9.930 / 10.136 | — |
+| Last match / 末尾へ絞り込み | 0.235 / 0.382 | 0.214 / 0.252 | 0.211 / 0.224 | — |
+| List 10 / 10件表示 | 0.210 / 0.254 | 0.211 / 0.292 | 0.217 / 0.250 | 0.153 / 0.202 |
+| List 10,000 / 1万件表示 | 36.619 / 46.267 | 36.427 / 49.791 | 36.603 / 44.241 | 92.769 / 101.884 |
+
+```sh
+python3 tools/bench_picker.py BASE PROTOTYPE FINAL --locale ja_JP.UTF-8 --files 4000 --symlinks --first-page --runs 13 --bash /opt/homebrew/bin/bash
+python3 tools/bench_picker.py BASE PROTOTYPE FINAL --locale ja_JP.UTF-8 --runs 9
+python3 tools/bench_completion.py BASE PROTOTYPE FINAL --listing --runs 19 --bash /opt/homebrew/bin/bash
+```
+
+The first marker is the eighth visible filename. The test checks the continued argument. Bash uses show-all-if-ambiguous. The listing fixture disables confirmation and paging and checks all names plus a queued character. Bash has no equivalent live picker. A separate 13-run list comparison gave 33.224, 33.860 and 32.901 ms for 10,000 names. Width reuse avoided duplicate scans but the timing gain varied. At 80×24 the 14-file fixture now shows all 14 on Tab instead of eight. Retaining up to 32 names adds about 0.42 ms to the link-heavy first page. Keep the bounded page for visibility. A ten-entry listing took 0.064 ms longer than Bash and missed the ratio target.
+
+同じ実機で通常リリース版を交互に実行し、中央値と95パーセンタイルを記録した。初回は8件目が見えるまでを測り、続けて入力した引数を確認した。全件表示は確認とページ送りを無効にし、全候補と先行入力を検証した。試作後は表示幅を再利用し、ASCII は直接数え、照合順で圏外のリンクは名前のコピー前に除外した。別の13回比較で1万件表示は順に33.224、33.860、32.901 ms。重複走査は減ったが短縮幅にはばらつきがある。80桁24行で14件中8件しか見えなかった例が全件表示になった。最大32件を保持するためリンクが多い初回表示は約0.42 ms 増えたが、表示件数を優先した。10件表示は Bash より0.064 ms 長く目標比に届いていない。
+
 <a id="completion-continuation-20261216"></a>
 ## 2026-12-16 · Completion after #97 / #97 後の補完
 

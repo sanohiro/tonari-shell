@@ -338,6 +338,15 @@ pub(crate) struct Bindings {
     other_settings: Option<Rc<BTreeMap<String, String>>>,
 }
 impl Bindings {
+    pub(super) fn listing_limits(&self) -> (usize, bool) {
+        let setting = |name: &str| self.other_settings.as_ref()?.get(name);
+        let query = setting("completion-query-items")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(100);
+        let page =
+            setting("page-completions").is_some_and(|s| s.eq_ignore_ascii_case("on") || s == "1");
+        (query, page)
+    }
     pub(super) fn paste(&self) -> bool {
         self.bracketed_paste.unwrap_or(true)
     }
