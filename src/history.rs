@@ -1044,6 +1044,10 @@ impl Session {
         if !self.history_enabled {
             return false;
         }
+        self.begin_replay_line(text)
+    }
+
+    pub(crate) fn begin_replay_line(&mut self, text: &str) -> bool {
         let limit = self.history_limit();
         if limit == 0 {
             return false;
@@ -1146,8 +1150,9 @@ impl Session {
         &mut self,
         cwd: Option<&str>,
         status: u8,
-        history: &mut History,
+        history: Option<&mut History>,
     ) {
+        let mut window = history.map(|h| &mut h.window);
         let Some(h) = self.history.as_deref() else {
             return;
         };
@@ -1166,7 +1171,7 @@ impl Session {
                     cwd,
                     status,
                     h.timestamps[i],
-                    Some(&mut history.window),
+                    window.as_deref_mut(),
                 )
             {
                 self.history_mut().mark_journaled(i, position);

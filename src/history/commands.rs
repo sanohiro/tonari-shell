@@ -28,7 +28,7 @@ pub(crate) fn run(session: &mut Session, words: &[String], status: u8) -> Flow {
             }
         }
     } else {
-        match history(session, args) {
+        match history(session, args, status) {
             Ok(status) => Flow::Continue(status),
             Err(e) => {
                 diagnostic!("history: {}", crate::builtins::os_message(&e));
@@ -46,7 +46,22 @@ fn error(message: &str) -> io::Error {
     io::Error::other(message)
 }
 
-fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
+// A replacement owns only the last slot. Journal any surviving prefix
+// before installing a new current command or persisting history -s.
+fn discard_replaced_line(session: &mut Session, status: u8) {
+    session.history_mut().discard_current();
+    if session.interactive
+        && session
+            .history
+            .as_ref()
+            .is_some_and(|h| h.current.is_some())
+    {
+        session.persist_current_history(session.get("PWD").as_deref(), status, None);
+        session.finish_history_line();
+    }
+}
+
+fn history(session: &mut Session, mut args: &[String], status: u8) -> io::Result<u8> {
     let mut file_operation = None;
     let (mut clear, mut store, mut print) = (false, false, false);
     let mut position_arg = None;
@@ -121,7 +136,7 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                     .as_deref()
                     .is_some_and(|h| h.current.is_some())
                 {
-                    session.history_mut().discard_current();
+                    discard_replaced_line(session, status);
                 }
                 let text = match args {
                     [single] => std::borrow::Cow::Borrowed(single.as_str()),
@@ -1162,6 +1177,12 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
             source = source.replace(before, after);
         }
     }
+    // An editor function may inspect, replace or clear history. Remove
+    // the invocation first and keep its admission decision across the call.
+    let excluded = session.interactive && h.current.is_none();
+    if !excluded {
+        discard_replaced_line(session, status);
+    }
     if !substitute {
         let program = editor
             .map(str::to_owned)
@@ -1177,31 +1198,18 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
     // An ignored interactive invocation has no history slot to replace.
     // Replaying it must neither expose excluded text nor leave a stale
     // current entry for the next fc. Scripted fc still records its replay.
-    if session.interactive && session.history.as_ref().is_none_or(|h| h.current.is_none()) {
-        stderr_text!("{source}");
-        return Ok(crate::eval_text(session, &source, status));
-    }
-    session.history_mut().discard_current();
-    let mut replayed = 0;
-    if substitute || session.shopt.cmdhist {
-        let entry = source.strip_suffix('\n').unwrap_or(&source);
-        if !substitute && !session.shopt.lithist && entry.contains('\n') {
-            replayed += usize::from(session.record_replay(crate::parser::history_command(entry)));
-        } else {
-            replayed += usize::from(session.record_replay(std::borrow::Cow::Borrowed(entry)));
-        }
-    } else {
-        for line in source.lines() {
-            replayed += usize::from(session.record_replay(std::borrow::Cow::Borrowed(line)));
-        }
-    }
-    if session.interactive && replayed != 0 {
-        let h = session.history_mut();
-        h.current = h.lines.len().checked_sub(1);
-        h.current_lines = replayed;
-        h.current_block = replayed > 1;
-    }
     stderr_text!("{source}");
+    if !excluded {
+        if !substitute {
+            return Ok(crate::input::replay_text(session, &source, status));
+        }
+        let entry = source.strip_suffix('\n').unwrap_or(&source);
+        if session.record_replay(std::borrow::Cow::Borrowed(entry)) && session.interactive {
+            let h = session.history_mut();
+            h.current = h.lines.len().checked_sub(1);
+            h.current_lines = 1;
+        }
+    }
     Ok(crate::eval_text(session, &source, status))
 }
 

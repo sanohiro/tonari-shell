@@ -10299,6 +10299,78 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"signals=0\n", b""))
             self.assertEqual([(self.cwd / f).stat().st_size for f in ("a", "b")], [266, 268])
 
+    def test_history_replay_boundaries(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        cases = [
+            ("echo aa\necho bb\nfc -e : 1 2\nfc -s", ["aa", "bb", "aa", "bb", "bb"],
+             ["echo aa", "echo bb", "echo aa", "echo bb", "echo bb"]),
+            ("echo OLD\nfc -e false\n echo $?", ["OLD", "1"], ["echo OLD"]),
+            (r""" ed(){ history 1; history -s 'echo ADDED'; printf 'echo A\n' > "$1"; }
+echo OLD
+fc -e ed
+fc -s""", ["OLD", "    1  echo OLD", "A", "A"],
+             ["echo OLD", "echo ADDED", "echo A", "echo A"]),
+            (r""" ed(){ printf 'history 2\nif true; then\necho A\nfi\necho B\n' > "$1"; }
+echo OLD
+fc -e ed""", ["OLD", "    1  echo OLD", "    2  history 2", "A", "B"],
+             ["echo OLD", "history 2", "if true; then echo A; fi", "echo B"]),
+        ]
+        for shell in self.shells_for(5):
+            for script, output, expected in cases:
+                with self.subTest(shell=shell, script=script):
+                    (self.cwd / ".bash_history").unlink(missing_ok=True)
+                    journal.unlink(missing_ok=True)
+                    result = subprocess.run([shell, "--noprofile", "--norc", "-i"],
+                                            input=script + "\n history\n exit\n", cwd=self.cwd,
+                                            env=dict(self.env, HISTCONTROL="ignorespace"),
+                                            capture_output=True, text=True, timeout=5, check=True)
+                    self.assertEqual(result.stdout.splitlines(), output +
+                                     [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+                    if shell == TONARI:
+                        self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()],
+                                         expected)
+
+    def test_history_replacement_after_deletion(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        for shell in self.shells_for(5):
+            for op, last in [("fc -s before=after echo", "echo after"), ("history -s replacement", "replacement")]:
+                with self.subTest(shell=shell, op=op):
+                    (self.cwd / ".bash_history").unlink(missing_ok=True)
+                    journal.unlink(missing_ok=True)
+                    script = f"echo before\nif true; then\nhistory -d -1; {op}\nfi\n history\n exit\n"
+                    result = subprocess.run([shell, "--noprofile", "--norc", "+O", "cmdhist", "-i"],
+                                            input=script, cwd=self.cwd, env=dict(self.env, HISTCONTROL="ignorespace"),
+                                            capture_output=True, text=True, timeout=5, check=True)
+                    expected = ["echo before", "if true; then", last]
+                    self.assertEqual(result.stdout.splitlines()[-3:],
+                                     [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+                    if shell == TONARI:
+                        self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()],
+                                         expected)
+
+    def test_history_replay_erasedups_and_exit(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                journal.unlink(missing_ok=True)
+                (self.cwd / ".bash_history").unlink(missing_ok=True)
+                script = r""" ed(){ printf 'echo A\necho A\nhistory 3\nexit 9\necho unseen\n' > "$1"; }
+echo OLD
+fc -e ed
+"""
+                result = subprocess.run([shell, "--noprofile", "--norc", "+O", "cmdhist", "-i"],
+                                        input=script, cwd=self.cwd, capture_output=True, text=True, timeout=5,
+                                        env=dict(self.env, HISTCONTROL="ignorespace:erasedups"))
+                self.assertEqual(result.returncode, 9)
+                self.assertEqual(result.stdout.splitlines(),
+                                 ["OLD", "A", "A", "    1  echo OLD", "    2  echo A", "    3  history 3"])
+                if shell == TONARI:
+                    self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()],
+                                     ["echo OLD", "echo A", "echo A", "history 3", "exit 9"])
+
     def test_history_ignored_fc_replay(self):
         self.env.update(HISTCONTROL="ignorespace", HISTSIZE="100", HISTFILESIZE="100")
         journal = self.cwd / ".local/state/tonari/history"
