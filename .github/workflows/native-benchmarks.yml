@@ -10,9 +10,9 @@ on:
         description: Workflow run whose saved inventory timings should be replayed by budget-extra
         type: string
       matrix:
-        description: Native runners and suites to measure
+        description: Native runners (macos-15 only on main or tags) and suites to measure
         type: string
-        default: '{"runner":["ubuntu-24.04","ubuntu-24.04-arm","macos-15"],"suite":["editing","completion","execution","rcfiles","profiles","inventory"],"include":[{"runner":"ubuntu-24.04","suite":"inventory-ubuntu"},{"runner":"ubuntu-24.04-arm","suite":"inventory-ubuntu"}]}'
+        default: '{"runner":["ubuntu-24.04","ubuntu-24.04-arm"],"suite":["editing","completion","execution","rcfiles","profiles","inventory"],"include":[{"runner":"ubuntu-24.04","suite":"inventory-ubuntu"},{"runner":"ubuntu-24.04-arm","suite":"inventory-ubuntu"}]}'
 
 permissions:
   contents: read
@@ -24,7 +24,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(inputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
+    # Only main and tags can select a non-Linux host. native-build.sh
+    # rejects mismatched requests before collecting any measurements.
+    runs-on: >-
+      ${{ (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && matrix.runner ||
+          (matrix.runner == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 180
     env:
       SUITE: ${{ matrix.suite }}
