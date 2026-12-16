@@ -71,6 +71,16 @@ pub(crate) fn single_quoted_chunks(text: &str, mut push: impl FnMut(&str)) {
     push("'");
 }
 
+// Shell punctuation shared by assignment listings and printf %q.
+// A comma additionally gets a backslash in %q, but not in a listing.
+pub(crate) fn shell_special(b: u8) -> bool {
+    matches!(
+        b,
+        b'!' | b'"' | b'$' | b'&'..=b'*' | b';' | b'<' | b'>' | b'?'
+        | b'['..=b'^' | b'`' | b'{'..=b'}'
+    )
+}
+
 pub(crate) fn tilde_at(bytes: &[u8], i: usize) -> bool {
     bytes[i] == b'~' && (i == 0 || matches!(bytes[i - 1], b'=' | b':'))
 }

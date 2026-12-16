@@ -1078,7 +1078,8 @@ fn push_quote(out: &mut Vec<u8>, data: &[u8], session: &Session, single: bool) {
     }
     let mut start = 0;
     for (i, &b) in data.iter().enumerate() {
-        if matches!(b, b' ' | b'!' | b'"' | b'$' | b'&'..=b'*' | b',' | b';' | b'<' | b'>' | b'?' | b'['..=b'^' | b'`' | b'{'..=b'}')
+        if matches!(b, b' ' | b',')
+            || crate::word::quote::shell_special(b)
             || i == 0 && b == b'#'
             || crate::word::quote::tilde_at(data, i)
         {
