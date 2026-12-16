@@ -10865,7 +10865,10 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             ("-o noquote", "$HOME/many", "'$HOME/ma", "<$HOME/many>"),
             ("-o noquote", "~/many", '"~/ma', "<~/many>"),
             ("", "~/many", '"$HOME/ma', "<~/many>"),
-            ("-o noquote", "$HOME/many", "'$HOME'/ma", None),
+            ("-o noquote", "$HOME/many", "'$HOME'/ma", "/many/"),
+            ("", "~/many", "~/ma", "/many/"),
+            ("", "$HOME/many", "$HOME/'ma|' next", "/many/><next"),
+            ("", "~+/.", "~+/", "/./"),
             ("-o noquote", "$HOME/many", "x'ma", "<$HOME/many>"),
             ("", "~/many", '$HOME/"ma', "<~/many>"),
             ("", f"~{user.pw_name}/.", f"~{user.pw_name}/", f"<{user.pw_dir}/./>"),
@@ -10874,15 +10877,18 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 os.write(fd, f"\x15complete -r save; pick() {{ COMPREPLY=('{reply}'); }}; "
                              f"complete -o filenames {options} -F pick save\r".encode())
                 self.read_until(fd, b"\x1b[?2004h")
-                os.write(fd, f"save {typed}\t".encode())
+                # "|" marks the cursor; the rest of the line follows it.
+                before, _, after = typed.partition("|")
+                os.write(fd, f"save {before}{after}".encode() + b"\x1b[D" * len(after) + b"\t")
                 self.read_until(fd, reply.rsplit("/", 1)[1].encode())
                 os.write(fd, b"\r")
                 self.read_until(fd, b"\x1b[?2004h")
                 result = (self.cwd / "result").read_text()
-                if expected is None:
-                    # Expanded under HOME, which this session set to its directory.
-                    self.assertTrue(result.startswith("</") and result.endswith("/many/>"), result)
-                    self.assertEqual(os.path.realpath(result[1:-7]), os.path.realpath(self.cwd))
+                if not expected.startswith("<"):
+                    # Expanded under HOME or PWD, both this session's directory.
+                    self.assertTrue(result.startswith("</") and result.endswith(expected + ">"), result)
+                    base = result[1:-len(expected) - 1]
+                    self.assertEqual(os.path.realpath(base), os.path.realpath(self.cwd))
                 else:
                     self.assertEqual(result, expected)
         os.write(fd, b"pick() { COMPREPLY=('$HOME/mark-file' '$HOME/mark-run'); }; "

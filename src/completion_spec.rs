@@ -1690,14 +1690,12 @@ pub fn for_tab(
             nosort: options.contains(CompOption::Nosort),
         });
     }
-    // Classify the path the accepted word will name. Tab keeps "$HOME/" as a
-    // variable only after a typed "$HOME/" prefix and when every word has it;
-    // -o noquote inserts every word unchanged.
-    let home = HomeSpelling::new(
+    // Classify the path the accepted word will name.
+    let home = complete::home_spelling(
+        session,
         prefix,
+        &words,
         options.contains(CompOption::Noquote),
-        prefix.strip_prefix('"').unwrap_or(prefix).starts_with("$HOME/")
-            && words.iter().all(|w| w.starts_with("$HOME/")),
     );
     if options.contains(CompOption::Nosort) {
         // Borrow the candidates while recording first occurrences, then compact in place.
@@ -1844,52 +1842,70 @@ pub(crate) fn literal_home_prefix(raw: &str) -> bool {
 
 #[derive(Clone, Copy)]
 pub(crate) struct HomeSpelling {
-    // The accepted word's leading "~" stays unquoted, so the shell expands it.
+    // The accepted word's leading tilde prefix stays unquoted, so it expands.
     pub(crate) tilde: bool,
     // The accepted word keeps "$HOME/" where the shell expands it.
     pub(crate) variable: bool,
 }
 
 impl HomeSpelling {
-    // Insertion keeps a quote the typed word leaves open, wherever it began,
-    // around the whole choice: single quotes keep "$HOME" literal and either
-    // quote keeps "~" literal. Closed quotes are respelled unquoted, where an
-    // escaped home prefix stays literal unless -o noquote inserts the choice
-    // unchanged. keeps_variable: insertion keeps a typed "$HOME/" unescaped.
-    pub(crate) fn new(typed: &str, noquote: bool, keeps_variable: bool) -> Self {
-        let variable = noquote || keeps_variable;
-        match crate::complete::open_quote_char(typed) {
-            Some('\'') => Self {
+    // Mirror ChoiceQuoting::spell. Inside a kept quote the first source_prefix
+    // bytes go before the quote unless quote_first; a tilde followed by a
+    // quoted slash never expands, and "$" stays live only in double quotes
+    // when it is copied as typed or noquote. Otherwise the word is respelled
+    // unquoted: copied bytes and noquote stay live, and a leading tilde stays
+    // unescaped unless the user escaped or quoted it.
+    pub(crate) fn from_insertion(
+        continued: Option<char>,
+        quote_first: bool,
+        source_prefix: usize,
+        noquote: bool,
+        literal_tilde: bool,
+    ) -> Self {
+        let copied = source_prefix > 1;
+        match continued {
+            Some(q) => Self {
                 tilde: false,
-                variable: false,
-            },
-            Some(_) => Self {
-                tilde: false,
-                variable,
+                variable: copied && !quote_first || q == '"' && (copied || noquote),
             },
             None => Self {
-                tilde: noquote || !literal_home_prefix(typed),
-                variable,
+                tilde: noquote || source_prefix > 0 || !literal_tilde,
+                variable: copied || noquote,
             },
         }
     }
 }
 
-// "~user/tail" as the shell expands it; a repeated slash stays under the home.
-pub(crate) fn user_path(user: &str, tail: &str) -> Option<std::path::PathBuf> {
-    crate::word::named_home(user).map(|home| format!("{home}/{tail}").into())
+// The directory a word's leading tilde prefix names, as the shell expands it:
+// HOME, ~+, ~-, directory stack entries and named users. A repeated slash
+// after the prefix stays below it.
+pub(crate) fn tilde_word_path(session: &Session, word: &str) -> Option<std::path::PathBuf> {
+    let (prefix, tail) = match word.split_once('/') {
+        Some((prefix, tail)) => (prefix, Some(tail)),
+        None => (word, None),
+    };
+    if !prefix.starts_with('~') {
+        return None;
+    }
+    let home = crate::word::tilde_with(prefix, session, |name| {
+        session.scalar_setting(name).map(std::borrow::Cow::into_owned)
+    });
+    if home == prefix {
+        return None;
+    }
+    Some(match tail {
+        Some(tail) => format!("{home}/{tail}").into(),
+        None => home.into(),
+    })
 }
 
 // Classify the path the accepted word names.
 fn filename_is_dir(session: &Session, word: &str, home: HomeSpelling) -> bool {
     if home.tilde
-        && let Some(user) = word.strip_prefix('~')
-        && !user.is_empty()
+        && word.starts_with('~')
+        && let Some(path) = tilde_word_path(session, word)
     {
-        return match user.split_once('/') {
-            None => crate::word::named_home(user).is_some(),
-            Some((user, tail)) => user_path(user, tail).is_some_and(|path| path.is_dir()),
-        };
+        return path.is_dir();
     }
     if let Some(rest) = word.strip_prefix("$HOME/")
         && home.variable
@@ -1897,14 +1913,7 @@ fn filename_is_dir(session: &Session, word: &str, home: HomeSpelling) -> bool {
     {
         return Path::new(&format!("{home}/{rest}")).is_dir();
     }
-    let directory = word
-        .strip_prefix("~/")
-        .filter(|_| home.tilde)
-        .and_then(|rest| session.tilde_path(rest));
-    directory
-        .as_deref()
-        .unwrap_or_else(|| Path::new(word))
-        .is_dir()
+    Path::new(word).is_dir()
 }
 
 pub(crate) fn mark_filename(

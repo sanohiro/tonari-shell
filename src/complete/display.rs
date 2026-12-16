@@ -174,10 +174,8 @@ impl Completion {
                 let expanded = if let Some((len, parent)) = &self.display_parent {
                     // A repeated separator must not make the rest absolute.
                     Some(parent.join(word[*len..].trim_start_matches('/')))
-                } else if let Some(tail) = word.strip_prefix("~/")
-                    && self.quoting.home.tilde
-                {
-                    session.tilde_path(tail)
+                } else if word.starts_with('~') && self.quoting.home.tilde {
+                    crate::completion_spec::tilde_word_path(session, word)
                 } else if let Some(tail) = word.strip_prefix("$HOME/")
                     && self.quoting.home.variable
                 {
@@ -186,11 +184,6 @@ impl Completion {
                     session
                         .scalar_setting("HOME")
                         .map(|home| PathBuf::from(format!("{home}/{tail}")))
-                } else if let Some((user, tail)) =
-                    word.strip_prefix('~').and_then(|w| w.split_once('/'))
-                    && self.quoting.home.tilde
-                {
-                    crate::completion_spec::user_path(user, tail)
                 } else {
                     None
                 };
