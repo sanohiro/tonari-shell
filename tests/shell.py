@@ -10845,6 +10845,21 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"show $HOME//mark-\x1b?")
         self.read_until(fd, b"$HOME//mark-file  $HOME//mark-run*")
+        # A literal "$HOME//many" names no directory here, so Tab adds no slash.
+        # With -o noquote the word is inserted unchanged and names HOME's file.
+        os.write(fd, b"\x15bind 'set mark-directories on'; pick() { COMPREPLY=('$HOME//many'); }; "
+                     b"save() { printf '<%s>' \"$@\" > result; }; complete -o filenames -F pick save\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"save b\t")
+        self.read_until(fd, b"HOME//many")
+        os.write(fd, b"\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_text(), "<$HOME//many>")
+        os.write(fd, b"pick() { COMPREPLY=('$HOME/mark-file' '$HOME/mark-run'); }; "
+                     b"complete -o filenames -o noquote -F pick show\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"show \\$HOME/mark-\x1b?")
+        self.read_until(fd, b"$HOME/mark-file  $HOME/mark-run*")
         # Typeahead is drawn while a large listing checks its files, before the rows.
         slow = self.cwd / "slow"
         slow.mkdir()
@@ -10856,8 +10871,10 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         time.sleep(0.002)
         os.write(fd, b"@")
         data = self.read_until(fd, b"slow/s3999*")
-        # The replayed key redraws the whole draft below the listing.
-        data += self.read_until(fd, b": slow/s@")
+        # The replayed key redraws the whole draft below the listing. The redraw
+        # may arrive in the same read as the last row.
+        rest = data[data.index(b"slow/s3999*") + len(b"slow/s3999*"):]
+        self.read_until(fd, b": slow/s@", initial=rest)
         # Linux checks permissions too quickly for the key to arrive in time.
         if sys.platform == "darwin":
             self.assertIn(b"@", data[:data.index(b"slow/s0000*")], data[:400])

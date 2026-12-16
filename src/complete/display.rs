@@ -174,12 +174,12 @@ impl Completion {
                 let expanded = if let Some((len, parent)) = &self.display_parent {
                     // A repeated separator must not make the rest absolute.
                     Some(parent.join(word[*len..].trim_start_matches('/')))
-                } else if self.quoting.literal_tilde {
+                } else if self.quoting.home().literal {
                     None
                 } else if let Some(tail) = word.strip_prefix("~/") {
                     session.tilde_path(tail)
                 } else if let Some(tail) = word.strip_prefix("$HOME/")
-                    && (self.quoting.noquote || self.quoting.source_prefix > 1)
+                    && self.quoting.home().variable
                 {
                     // Only a kept variable spelling expands once accepted. Join as
                     // the shell does: "$HOME//x" is not the absolute path "/x".

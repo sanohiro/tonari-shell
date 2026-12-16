@@ -1767,7 +1767,7 @@ impl Completion {
             crate::completion_spec::mark_filename(
                 session,
                 &mut self.choices[index],
-                self.quoting.literal_tilde,
+                self.quoting.home(),
                 index,
                 &mut self.unmarked,
                 literal,
@@ -1817,6 +1817,16 @@ struct ChoiceQuoting {
     separate_argument: bool,
     existing_quote: usize,
     existing_slash: bool,
+}
+
+impl ChoiceQuoting {
+    // How an accepted choice spells the home directory; see Self::replacement.
+    pub(crate) fn home(&self) -> crate::completion_spec::HomeSpelling {
+        crate::completion_spec::HomeSpelling {
+            literal: self.literal_tilde && !self.noquote,
+            variable: self.noquote || self.source_prefix > 1,
+        }
+    }
 }
 
 fn literal_completion_char(c: char) -> bool {

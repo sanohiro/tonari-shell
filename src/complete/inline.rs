@@ -546,7 +546,8 @@ struct Lookup {
 
 struct FileMatch {
     order: Option<(String, String)>,
-    parent: String,
+    // Set when the C library compared parent-prefixed spellings.
+    parent: Option<String>,
     stamp: command_cache::Stamp,
     prefix: String,
     name: String,
@@ -605,13 +606,13 @@ impl Lookup {
             .open(&self.path)
             .ok()?;
         let stamp = command_cache::Stamp::new(&dir.metadata().ok()?);
-        // Without the ASCII table the parent's spelling takes part in the order.
-        // In locale order an exact name can follow a longer one; rescan when the
+        // Without the ASCII table the parent's spelling takes part in the order
+        // (FileMatch::parent). In locale order an exact name can follow a longer one; rescan when the
         // leaf may exist. The scan matches its spelling byte for byte.
         let prior = prior.filter(|p| {
             p.order == order
                 && p.stamp == stamp
-                && p.parent == self.display_parent
+                && p.parent.as_ref().is_none_or(|parent| *parent == self.display_parent)
                 && self.leaf.starts_with(&p.prefix)
                 && p.name.starts_with(&self.leaf)
                 && (order.is_none()
@@ -684,7 +685,7 @@ impl Lookup {
             }
             FileMatch {
                 order,
-                parent: self.display_parent.clone(),
+                parent: (guard.is_some() && fast.is_none()).then(|| self.display_parent.clone()),
                 stamp,
                 prefix: self.leaf.clone(),
                 name,

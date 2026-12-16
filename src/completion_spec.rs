@@ -1690,7 +1690,16 @@ pub fn for_tab(
             nosort: options.contains(CompOption::Nosort),
         });
     }
-    let literal_home = literal_home_prefix(prefix);
+    // Classify the path the accepted word will name. Tab keeps "$HOME/" as a
+    // variable only after a typed "$HOME/" prefix and when every word has it;
+    // -o noquote inserts every word unchanged.
+    let noquote = options.contains(CompOption::Noquote);
+    let home = HomeSpelling {
+        literal: literal_home_prefix(prefix) && !noquote,
+        variable: noquote
+            || prefix.strip_prefix('"').unwrap_or(prefix).starts_with("$HOME/")
+                && words.iter().all(|w| w.starts_with("$HOME/")),
+    };
     if options.contains(CompOption::Nosort) {
         // Borrow the candidates while recording first occurrences, then compact in place.
         if words.len() > 1 {
@@ -1716,7 +1725,7 @@ pub fn for_tab(
             .filter(|w| {
                 !w.ends_with('/')
                     && marked.contains(w.as_str())
-                    && filename_is_dir(session, w, literal_home)
+                    && filename_is_dir(session, w, home)
             })
             .cloned()
             .collect();
@@ -1794,7 +1803,7 @@ pub fn for_tab(
             mark_filename(
                 session,
                 word,
-                literal_home,
+                home,
                 index,
                 &mut unmarked,
                 &mut literal_slashes,
@@ -1834,8 +1843,16 @@ pub(crate) fn literal_home_prefix(raw: &str) -> bool {
         .any(|p| raw.starts_with(p))
 }
 
-fn filename_is_dir(session: &Session, word: &str, literal_home: bool) -> bool {
-    if literal_home {
+#[derive(Clone, Copy)]
+pub(crate) struct HomeSpelling {
+    // The typed word quotes "~" or "$HOME": the accepted word stays literal.
+    pub(crate) literal: bool,
+    // Acceptance keeps "$HOME/" unquoted, so the shell expands it.
+    pub(crate) variable: bool,
+}
+
+fn filename_is_dir(session: &Session, word: &str, home: HomeSpelling) -> bool {
+    if home.literal {
         return Path::new(word).is_dir();
     }
     if let Some(user) = word.strip_prefix('~')
@@ -1845,6 +1862,7 @@ fn filename_is_dir(session: &Session, word: &str, literal_home: bool) -> bool {
         return crate::word::named_home(user).is_some();
     }
     if let Some(rest) = word.strip_prefix("$HOME/")
+        && home.variable
         && let Some(home) = session.scalar_setting("HOME")
     {
         return Path::new(&format!("{home}/{rest}")).is_dir();
@@ -1861,12 +1879,12 @@ fn filename_is_dir(session: &Session, word: &str, literal_home: bool) -> bool {
 pub(crate) fn mark_filename(
     session: &Session,
     word: &mut String,
-    literal_home: bool,
+    home: HomeSpelling,
     index: usize,
     unmarked: &mut Vec<usize>,
     literal_slashes: &mut Vec<usize>,
 ) {
-    let is_directory = filename_is_dir(session, word, literal_home);
+    let is_directory = filename_is_dir(session, word, home);
     if word.ends_with('/') {
         if !is_directory {
             literal_slashes.insert(literal_slashes.partition_point(|&i| i < index), index);
