@@ -1,5 +1,557 @@
 # Startup and execution / 起動と実行性能
 
+<a id="pr101-replay"></a>
+## 2026-12-17 · Replay review / 再実行のレビュー後
+
+Same machine, commands, warmups and medians as [edited history](#edited-history-20261217).
+Use 0ce2664 and 9fad0c4 with `tools/bench_history_replay.py`. First submission in ms.
+
+| Input | 0ce2664 | 9fad0c4 | Bash 5.3.20 |
+|---|---:|---:|---:|
+| range | .405 | .399 | .445 |
+| replacement | .235 | .235 | .260 |
+| 128 | .608 | .597 | 1.216 |
+| 512 | .986 | 1.020 | 3.229 |
+| 1,024 | 1.491 | 1.648 | 6.033 |
+| 2,048 | 2.504 | 2.557 | 11.396 |
+
+Keep the corrections for chained fc, excluded edits and composite history
+filters. The 1,024-line median increased but remains below half of Bash time.
+At 2,048 lines the ranges overlap (2.385–2.707 and 2.392–2.871 ms).
+macOS arm64 file / code bytes 2,182,720 / 1,966,692 → 2,182,736 / 1,967,812.
+The new replay and filter handling adds 1,120 code bytes. Only libSystem linked.
+
+前節と同じ条件で初回入力を比較。1,024行は中央値が増えたが Bash の半分未満。
+2,048行は測定範囲が重なる。連続した fc、除外した編集結果、複合履歴フィルターを
+正しく扱う修正を採用。機械語は1,120 B、配布物は16 B 増、依存の追加なし。
+
+<a id="edited-history-20261217"></a>
+## 2026-12-17 · Edited history and block writes / 編集履歴と一括保存
+
+M1, macOS 27.2.1, APFS, Python 3.14, GNU Bash 5.3.20. Native builds
+via `sh tools/build-release.sh`. FIRST is 90a7725, the initial per-unit
+implementation. NEW is 89afcfc. 9d7222a failed the range and replacement
+witnesses. Run the following with absolute paths to the two saved executables.
+
+```sh
+python3.14 tools/bench_history_replay.py "$FIRST" "$NEW" --bash /opt/homebrew/bin/bash
+python3.14 tools/bench_history_replay.py "$NEW" "$FIRST"
+```
+
+Fresh private PTYs, HISTSIZE and HISTFILESIZE 20,000, ignorespace, initial
+`echo a` and `echo b`. Rotate shells, discard two warmups. Time input to
+the next primary prompt twice per session, then verify the full numbered
+list and every Tonari journal command. Median ms, first / second.
+11 samples for `fc -e : 1 2` and the three-line replacement with cmdhist off.
+Five for each N-line brace group with distinct `: i` statements written by
+an editor function under `shopt -u cmdhist`. Timings include editor execution,
+parsing, output and immediate persistence. Bash writes its file on exit.
+Linux unmeasured.
+
+各回専用の端末で実行順を交替し、最初の2回を除く。入力から次のプロンプトまでの
+中央値を初回・2回目の順に記載。全履歴と Tonari の保存結果を照合する。範囲再実行と
+複数行中の置換は11回、編集関数で作る N 行のブロックは各5回。編集処理、構文解析、
+出力、即時保存を含む。Bash の終了時の保存は含まない。Linux 未測定。
+
+| Operation | FIRST | NEW | Bash |
+|---|---:|---:|---:|
+| fc range | 0.384 / 0.343 | 0.369 / 0.336 | 0.361 / 0.240 |
+| history -s | 0.269 / 0.209 | 0.225 / 0.166 | 0.223 / 0.210 |
+| 128 | 5.411 / 5.354 | 0.541 / 0.672 | 1.076 / 0.962 |
+| 512 | 20.589 / 20.400 | 0.912 / 0.843 | 3.035 / 2.895 |
+| 1,024 | 41.938 / 41.662 | 1.384 / 1.314 | 5.685 / 5.331 |
+| 2,048 | 92.133 / 94.219 | 2.320 / 2.316 | 11.234 / 10.777 |
+
+At 2,048 rows NEW ranged from 2.283 to 2.51 ms on first use. Reverse
+Tonari order gave 93.458 → 2.275 ms.
+Keep the bounded block writer. One lock and one trailing-position update
+replace per-row locks and triangular updates. Short edits still include
+a temporary file and terminal I/O, and do not consistently meet the
+two-thirds target.
+
+2,048行で順序を逆にしても短縮を確認し、まとめて保存する方式を採用。
+ファイルロックと後続の位置更新がブロックごとに1回になる。短い編集では
+一時ファイルと端末入出力が残り、Bash 比3分の2の目標を常には満たさない。
+
+Repeat the previous [interactive controls](#history-replay-20261217) under
+the same conditions. Median repeated times for 9d7222a / 89afcfc / Bash
+were .105 / .105 / .067 ms for echo, .060 / .059 / .064 for excluded fc
+and .185 / .146 / .186 for deletion. The file grew 16,512 bytes and
+machine code grew 2,008 bytes. No new native library.
+
+前回と同じ反復条件で通常の echo は新旧とも .105 ms、対象外の fc は .060 → .059 ms、
+削除は .185 → .146 ms。ファイルは16,512 B、機械語は2,008 B 増。依存の追加なし。
+
+- 9d7222a · 2,166,208 B / 1,964,684 B
+- 90a7725 · 2,166,192 B / 1,965,168 B
+- 89afcfc · 2,182,720 B / 1,966,692 B
+
+Whole file / machine code. The new input handling, retained metadata and
+batch writer are above the whole-file guideline but below the release limit.
+Only libSystem is linked. The 864e6e0 build failed three new nested replacement
+checks, all rerun on 89afcfc.
+
+ファイル全体・機械語の順。入力処理・メタデータ保持・一括保存の変更後も
+維持目安超過、配布上限内。864e6e0 で失敗した入れ子の置換3例を最終版で再試験。
+
+<a id="history-replay-20261217"></a>
+## 2026-12-17 · Interactive replay and deletion / 対話時の履歴再実行と削除
+
+Apple M1, macOS 27.2.1, APFS, Python 3.14, GNU Bash 5.3.20.
+`sh tools/build-release.sh` for 4c00cfc (OLD), 8313569 (FIRST), 3145b05 (NEW).
+OLD duplicates entries. FIRST failed the single surviving space-prefixed
+continuation test, fixed in NEW. The measured block has two survivors.
+Use private homes, default journal and `tools/bench_history.py` terminal with
+`prompt=PROMPT`. Set PS1 to `tonari$ `, PS2 to `cont> `, HISTCONTROL=ignorespace,
+HISTSIZE=500 and `shopt -u cmdhist`. Submit `echo before` once. Time each
+input below through the next bracketed-paste enable and primary prompt,
+first alone and then 20 more times in the same shell. Rotate shell order
+for 17 rounds after two warmups. Check ` history >out` and the Tonari journal
+against the expected rows. Medians in ms, first / repeated per submission.
+Linux unmeasured. Reproduce correctness checks with
+
+```sh
+REFERENCE_BASH=/opt/homebrew/bin/bash python3.14 tests/shell.py "$NEW" -k history_ignored_fc -k history_delete_current
+```
+
+専用の端末で上記設定を使い、各入力から次のプロンプトまでを初回と同じシェルでの
+20回反復に分けて測定。順番を交替し、最初の2回を除く17回の中央値（ms）。
+旧版は重複があり、初版は空白付き継続行が1行だけ残る試験で保存に失敗した。
+計測では2行が残る。Linux 未測定。
+
+| Input | OLD | FIRST | NEW | Bash |
+|---|---|---|---|---|
+| ` fc -s` | .122 / .084 | .084 / .064 | .078 / .067 | .094 / .090 |
+| `if true; then`, `history -d -2`, `fi` on separate lines | .327 / .247 | .270 / .200 | .295 / .197 | .230 / .211 |
+| `echo before` | .123 / .112 | .136 / .110 | .139 / .117 | .104 / .095 |
+
+NEW first-input ranges were .073–.114, .259–.406 and .118–.194 ms.
+A second run in reverse Tonari order gave repeated OLD → NEW times
+.085 → .065, .241 → .201 and .117 → .114 ms. Excluded fc skips replay
+insertion and deletion avoids an extra journal append. No clear change
+in ordinary repeated input. First block submission and ordinary input
+remain above the Bash target. OLD / FIRST / NEW file sizes were
+2,166,192 / 2,166,192 / 2,166,208 bytes, __text 1,964,392 / 1,964,748 /
+1,964,684. NEW adds 292 code bytes for replay and range handling, above
+the maintenance guideline for the whole file but under the hard limit.
+Only libSystem linked.
+
+逆順でも対象外の fc の追加処理と、削除時の余計な追記を省いた効果を確認。
+通常入力の反復に明確な差はない。複数行の初回と通常入力は Bash 比の目標未達。
+修正前より機械語292 B、ファイル全体16 B 増。維持目安を超えるが配布上限内。
+
+<a id="history-duplicates-20261217"></a>
+## 2026-12-17 · First duplicate before recall / 初回参照前の履歴重複
+
+M1, macOS 27.2.1, APFS, Python 3.14, GNU Bash 5.3.20. Native releases
+via `sh tools/build-release.sh`. Fresh private PTYs, HISTSIZE and HISTFILESIZE
+both N+10, v1 journal and plain Bash history. Rotate shell order, discard two
+warmups, median ms. Time through prompt, re-enter the last command through the
+next prompt, enter a new command, then list the last three entries through an
+output marker. Check numbers and commands. FIRST is a local prototype on
+3866a87 with the new rule flags, loading the retained window unconditionally
+on the first duplicate check (replace the last_matches call at f42882c with
+its None branch). NEXT is f42882c before compaction, NEW is 86a3f4e.
+The original 3866a87 failed the duplicate witness. Linux unmeasured.
+
+各回専用の端末で順序を交替し、最初の2回を除いた中央値。保存件数より10件多く保持。
+起動、末尾の再入力、別コマンド、履歴3件の表示を別々に測り番号と内容を照合した。
+FIRST は初回判定時に保持範囲を読む試作、NEXT は一括削除前、NEW は採用版。
+3866a87 は重複判定が誤るため対象外。Linux 未測定。
+
+```sh
+python3.14 tools/bench_history_duplicates.py "$FIRST" "$NEW" /opt/homebrew/bin/bash
+python3.14 tools/bench_history_duplicates.py "$NEW" "$FIRST"
+python3.14 tools/bench_history_duplicates.py --count 500 --runs 13 "$FIRST" "$NEW" /opt/homebrew/bin/bash
+for n in 16000 32000 64000; do
+  python3.14 tools/bench_history_duplicates.py --dense --count "$n" --runs 5 "$NEXT" "$NEW" /opt/homebrew/bin/bash
+done
+```
+
+50,000 distinct `echo N` entries, 11 rounds. Columns show startup / duplicate / new / list.
+
+| HISTCONTROL | FIRST | NEW | Bash |
+|---|---|---|---|
+| default | 5.098 / .169 / .099 / 4.882 | 5.066 / .165 / .098 / 4.884 | 18.481 / .190 / .126 / .322 |
+| ignoredups | 5.099 / 4.796 / .198 / .173 | 5.076 / .089 / .150 / 4.863 | 18.610 / .199 / .130 / .314 |
+| erasedups | 5.190 / 5.927 / .128 / .171 | 5.174 / 5.887 / .130 / .160 | 18.619 / .334 / .310 / .415 |
+| ignoredups:erasedups | 5.166 / 4.782 / 1.218 / .186 | 5.016 / .089 / 5.927 / .172 | 18.704 / .190 / .320 / .428 |
+
+Keep the 4096-byte probe. Reverse order confirmed 4.755 → .090 ms for
+ignoredups. At 500 rows it took .150 → .085 ms (Bash .089), erasedups
+.260 → .248 (Bash .094). Loading moves to the first listing or the first
+accepted erasedups entry. Those operations still miss the Bash target.
+Bash pays more at startup. The default path skips the probe.
+
+末尾4096バイトの確認を採用。逆順と500件でも短縮を確認。全体の読込は最初の一覧表示か
+erasedups で初めて追加する時点に移り、そこは Bash 比の目標未達。Bash は起動時の負担が大きい。
+既定設定では末尾の確認を行わない。
+
+First Enter with erasedups, 5 rounds. Alternate `: i` with `:` and submit
+`:`, or use distinct `: i` and repeat the last. Each cell is NEXT / NEW / Bash.
+
+| Rows | Alternating / 交互 | Distinct / 重複なし |
+|---:|---|---|
+| 16,000 | 31.337 / 2.213 / 3.998 | 2.163 / 2.189 / .167 |
+| 32,000 | 122.365 / 4.073 / 15.213 | 4.042 / 4.075 / .266 |
+| 64,000 | 480.572 / 7.958 / 75.526 | 8.017 / 8.077 / .455 |
+
+Repeated removals shifted up to one suffix per match in three parallel
+buffers. A single pass now moves each survivor at most once before truncating.
+At 64k the following distinct command took .222 / .171 / .238 ms.
+Whole file / __text bytes for 3866a87, FIRST, NEXT and NEW were
+2,166,208 / 1,962,584, 2,166,208 / 1,963,040, 2,166,192 / 1,963,700
+and 2,166,192 / 1,964,392. NEW adds 1,808 code bytes over 3866a87
+for admission, snapshot handling and compaction. Still above the 2 MB
+guideline and below the 2.5 MB limit. Only libSystem in `otool -L`.
+
+一致ごとに3配列の後続部分をずらす処理を、残す各行を最大1回移す方法に変更。
+64,000件で次の別コマンドは上記順に .222 / .171 / .238 ms。判定・履歴保持・一括削除で
+機械語は修正前より1,808 B 増、ファイル全体は16 B 減。維持目安超過、配布上限内。
+
+<a id="history-count-20261217"></a>
+## 2026-12-17 · History numbers beyond HISTSIZE / 履歴上限を超えた番号
+
+M1, macOS 27.2.1, APFS, Python 3.14 and GNU Bash 5.3.20. Native
+`sh tools/build-release.sh` at 8efcd4e (OLD), e5b1cf1 (FIRST), d04c012 (BLOCK) and c7ac015 (NEW).
+OLD displayed incorrect event numbers. The other versions must match Bash.
+100,000 commands with HISTSIZE=500, HISTFILESIZE=200000, 17 measured rounds after
+two warmups. Medians in ms. Rotate starting shell, then reverse Tonari order.
+Times run from fork through prompt, Up to visible recall, Ctrl-U and first
+numbered listing through a completion marker, then a repeated listing. Linux unmeasured.
+
+保存10万件、保持上限500件で起動からプロンプト、↑から表示、Ctrl-U と初回の番号付き表示、
+再表示を個別に測定。最初の2回を除く17回の中央値。順序を交替し Tonari の逆順も確認。
+変更前の番号は誤りで、初回修正版以降は Bash と同じ番号を確認した。Linux は未測定。
+
+| Revision / 版 | Prompt | Up | First list | Repeat |
+|---|---:|---:|---:|---:|
+| OLD | 5.337 | 0.126 | 0.185 | 0.209 |
+| FIRST | 5.173 | 0.137 | 6.037 | 0.218 |
+| BLOCK | 5.276 | 0.133 | 6.596 | 0.240 |
+| NEW | 5.164 | 0.134 | 6.049 | 0.259 |
+| Bash | 27.531 | 0.040 | 0.268 | 0.295 |
+| NEW reverse | 5.166 | 0.135 | 6.044 | 0.209 |
+| BLOCK reverse | 5.202 | 0.133 | 6.584 | 0.208 |
+| FIRST reverse | 5.228 | 0.133 | 6.017 | 0.216 |
+| OLD reverse | 5.234 | 0.126 | 0.177 | 0.204 |
+
+The first absolute lookup counts valid entries outside the retained window. Keep this
+cost off normal recall. FIRST could lose the count on rotation. BLOCK pinned the file
+and specialized counting of UTF-8 blocks. Reusing the ordinary parser with dynamic
+dispatch at the input buffer boundary saved about 0.54 ms vs BLOCK in both orders.
+A separate 50k case within HISTSIZE took 16.656 → 17.171 ms (p95 18.240 → 18.817)
+and 16.665 → 16.738 reversed, vs Bash 0.859. At 100k, Tab took 0.156 → 0.172,
+hint 0.188 → 0.190 and old Ctrl-R 0.541 → 0.536 ms. OLD → NEW file size
+2,166,176 → 2,166,208 B, __text 1,952,636 → 1,962,584 B. Only libSystem linked.
+A pre-fix release failed the rewrite test. All 123 focused tests passed on NEW.
+
+正しい番号を得るため初回の番号参照時に保持範囲外を集計する。↑ での呼び出しは引き続き
+保持範囲だけを読む。初回修正版にはファイル移動で件数を失う問題があった。記述子を保持した
+うえで、ブロック専用の集計を通常の読込処理に戻すと両順序で約0.54 ms短縮した。
+上限内5万件の初回表示は0.073〜0.515 ms増。ファイル書き直し試験は対策前に失敗し、
+最終版は関連123件を通過した。
+
+Reproduce from the repository root with the four archived executables.
+同一の作業ツリーから保存した各実行ファイルを指定して再現する。
+
+```sh
+PYTHONPATH=tools python3.14 - "$OLD" "$FIRST" "$BLOCK" "$NEW" /opt/homebrew/bin/bash <<'PY'
+import os, statistics, sys, tempfile, time
+from pathlib import Path
+from bench_history import PROMPT, read_until, terminal
+old, first, block, new, bash = sys.argv[1:]
+with tempfile.TemporaryDirectory() as tmp:
+    home = Path(tmp)
+    journal = home / ".local/state/tonari/history"
+    journal.parent.mkdir(parents=True)
+    rc = home / "rc"
+    rc.write_text("PS1='tonari$ '; HISTSIZE=500; HISTFILESIZE=200000\n")
+    rows = [f"echo row-{i:06d}\n".encode() for i in range(100000)]
+    journal.write_bytes(b"".join(b"1\t15\t0\t/\t" + row for row in rows))
+    (home / ".bash_history").write_bytes(b"".join(rows))
+    size = journal.stat().st_size
+    now = time.perf_counter_ns
+    for order in ([old, first, block, new, bash], [new, first, old]):
+        samples = {s: [] for s in order}
+        for i in range(19):
+            for shell in order:
+                os.truncate(journal, size)
+                start = now()
+                with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+                    ready = now()
+                    os.write(fd, b"\x1b[A")
+                    read_until(fd, rows[-1].rstrip())
+                    recall = now()
+                    times = [start, ready, recall]
+                    for j in range(2):
+                        os.write(fd, (b"" if j else b"\x15") + b"history 3 >out; echo DON''E\r")
+                        read_until(fd, b"DONE\r\n")
+                        times.append(now())
+                        out = (home / "out").read_bytes().splitlines()
+                        n = (500 if shell == old else 100000) + j
+                        assert [int(row.split()[0]) for row in out] == [n-1, n, n+1]
+                        assert rows[-1].rstrip() in out[1-j]
+                    if i >= 2:
+                        samples[shell].append([(b-a)/1e6 for a,b in zip(times, times[1:])])
+            order = order[1:] + order[:1]
+        for shell, data in samples.items():
+            print(shell, *map(statistics.median, zip(*data)))
+PY
+python3.14 tools/bench_shell_memory.py "$OLD" "$NEW" /opt/homebrew/bin/bash --saved-history --runs 17
+python3.14 tools/bench_shell_memory.py "$NEW" "$OLD" --saved-history --runs 17
+python3.14 tools/bench_history.py "$OLD" "$NEW" --entries 0 100000 --bursts --runs 15
+```
+
+<a id="journal-recovery-20261217"></a>
+## 2026-12-17 · Startup history recovery / 保存履歴の復旧
+
+Apple M1, macOS 27.2.1, APFS, Python 3.14, Bash 5.3.20. Independent native
+`sh tools/build-release.sh` at 523cd33 (OLD), b38e8f4 (FIX), eda635d (NEW).
+17 runs, median / p95 ms, exact numbered output, private PTYs. Linux not measured.
+
+| Saved 50k / 保存5万件 | OLD | NEW | Bash |
+|---|---:|---:|---:|
+| First display / 初回 | 17.551 / 24.325 | 16.355 / 25.033 | 1.078 / 1.733 |
+| Repeat / 再表示 | 0.774 / 1.738 | 0.787 / 1.486 | 0.853 / 1.032 |
+| First, reversed / 逆順初回 | 15.819 / 23.167 | 16.573 / 20.868 | — |
+| Repeat, reversed / 逆順再表示 | 0.707 / 1.067 | 0.723 / 1.542 | — |
+
+First display varied by order. At 100k, Tab took 0.212 → 0.192, hint 0.222 → 0.231
+and old Ctrl-R 0.616 → 0.609 ms (15 runs). Whole files all 2,166,176 B,
+__text 1,952,720 → 1,953,408 → 1,952,636 B. NEW links libSystem only.
+
+```sh
+REFERENCE_BASH=/opt/homebrew/bin/bash python3.14 tests/shell.py "$NEW" -k test_startup_history_
+python3.14 tools/bench_shell_memory.py "$OLD" "$NEW" /opt/homebrew/bin/bash --saved-history --runs 17
+python3.14 tools/bench_shell_memory.py "$NEW" "$OLD" --saved-history --runs 17
+python3.14 tools/bench_history.py "$OLD" "$NEW" --entries 0 100000 --bursts --runs 15
+```
+
+Recovery trials use tools/bench_history.py terminal with a private rc setting HISTSIZE=3
+and HISTFILESIZE=500. Rewrite the private journal before each run with three v1
+`echo N` records (0–2). Time launch to PS1 and `history >result; echo DON''E` to
+DONE separately. Check numbers 2–4 and text. Alternate FIX and NEW for 19 pairs,
+discard two warmups, repeat in reverse order. A clean launch took 5.513 → 5.681 and
+5.094 → 4.996 ms. Prepend a v1 command of 8 MiB of x and append `bad\n`.
+Display fell from 4.656 → 0.357 and 4.807 → 0.358 ms by bounding the extra reads to
+the current block. Instead append an 8 MiB v1 command without a newline. Larger
+scan blocks reduced launch time from 8.090 → 7.455 and 8.453 → 7.338 ms. The scan
+still depends on incomplete tail length. An early PTY fixture waited for a prompt
+or a newline immediately before DONE and could read stale output or time out.
+The final test waits for the command marker regardless of preceding terminal controls.
+
+保存5万件の初回表示は実行順で差が逆転。各17回の中央値と95パーセンタイルを掲載。
+復旧試験は上限3件で echo 0〜2 を保存し、初回修正版と最終版を交互に測定。
+先頭に8 MiBのコマンド、末尾に不正行を置くと、余分な読込範囲を制限して表示が
+約4.7 msから0.36 msに短縮。末尾だけを8 MiBの未完の行に替えると、読み取り単位の
+拡大で起動が約7.4 msに短縮した。未完部分の長さには依存する。初期試験の出力待ちで
+前回の結果を読んだり時間切れになったため、端末制御列に依存せず実行完了を待つよう修正。
+
+<a id="journal-read-20261217"></a>
+## 2026-12-17 · Reading the startup journal / 起動時の保存履歴の読み込み
+
+Apple M1, macOS 27.2.1, APFS, Python 3.14, Bash 5.3.20. Use `sh tools/build-release.sh`
+and save d96fcd6 as OLD and 7b26b1c as READ. Private PTYs with HISTSIZE and HISTFILESIZE
+60,000. Each Tonari home contains 50,000 v1 rows, each Bash home the equivalent plain
+history. Measure from sending `history 3 >result` through prompt redraw, check all three
+numbered lines including the command itself, repeat and verify `history -c; history >result`.
+Bash loads the file at startup. Tonari defers it to first use. Compare each run against
+its interleaved control. Linux not measured.
+
+独立した端末とホームで保存履歴5万件を用意。上限6万件で3件の表示指示から次のプロンプトまでを
+測り、履歴番号を含む全文と再実行、消去後の出力を確認した。Bash は起動中、Tonari は初回使用時に
+読み込む。各回の比較対象と交互に実行。Linux は未測定。
+
+| Median / p95 ms, first display / 初回表示 | OLD | READ | Bash |
+|---|---:|---:|---:|
+| 17 runs | 17.597 / 24.071 | 16.290 / 21.269 | 1.139 / 5.099 |
+| 17 reverse | 16.500 / 19.996 | 16.383 / 21.429 | — |
+| 41 including prototype | 17.323 / 20.353 | 16.553 / 18.957 | — |
+
+The prototype shared the editor's slice splitter. With a concurrent build the first 15-run
+sample varied widely (OLD 8.876 / 56.135, prototype 8.167 / 16.942). In isolation the prototype
+took 17.294 / 19.126. Keep the newline iterator and direct tab splits in READ. The 41-run
+repeat was 0.879 → 0.818 ms, clear 2.558 → 2.417. Peak at first display stayed 5344 KiB.
+At 100k, hint and old Ctrl-R medians were 0.202 → 0.208 and 0.625 → 0.594 ms (11 runs),
+then 0.234 → 0.214 and 0.607 → 0.610 (41 reversed). Distinct history first Tab took
+1.044 → 1.028 ms (19 runs). File bytes 2,166,160 → 2,166,176, __text 1,952,532 → 1,952,720.
+Only libSystem linked on macOS.
+
+行のコピーだけを省く試作では、ビルドと重なった15回の測定が不安定だった。単独の41回で
+試作はほぼ変化なし。改行検索とタブ区切り処理も変えた版では初回の中央値が約4%改善した。
+ピークは同じで、10万件のヒントと古い履歴の検索は測定順により増減した。
+
+```sh
+python3.14 tools/bench_shell_memory.py "$OLD" "$READ" /opt/homebrew/bin/bash --saved-history --runs 17
+python3.14 tools/bench_shell_memory.py "$READ" "$OLD" --saved-history --runs 17
+python3.14 tools/bench_shell_memory.py "$READ" "$PROTO" "$OLD" --saved-history --runs 41
+python3.14 tools/bench_history.py "$OLD" "$READ" --entries 0 100000 --bursts --runs 11
+python3.14 tools/bench_history.py "$READ" "$OLD" --entries 100000 --bursts --runs 41
+python3.14 tools/bench_picker.py "$OLD" "$READ" --files 20000 --runs 19
+```
+
+Reject reservation trial 9393907 (trainer started before the final capacity adjustment,
+so treat this as exploratory). Use the same saved-history driver with 21 runs each in
+RESERVE/OLD/READ/Bash and OLD/READ/RESERVE order. First display took 19.885/19.401/20.141/1.452
+and 18.821/17.397/17.817 ms respectively. Repeat READ → RESERVE took 0.762 → 0.802 and
+0.589 → 0.601 ms. Live footprint rose from 4960 and 4976 to 5632 KiB both times.
+File bytes matched READ but __text rose to 1,953,304 B. No consistent first-use win.
+事前確保は初回の優位が安定せず、2回目が両方で遅くなり、初回表示後のメモリも増えたので撤回。
+学習用ビルド開始後に確保容量を調整したため、この案の値は参考値。
+
+Final OLD/READ check with 35 runs, same driver, first median / p95 18.452 / 19.640 →
+17.331 / 19.215 ms, repeat 0.573 → 0.576 ms. First live footprint 4976 → 5296 KiB,
+peak 5328 for both. Live values varied in both directions. No memory gain claimed.
+最終35回は初回の中央値が約6%短縮し、再表示は3 µs増。表示後のメモリは測定順で逆転し、
+ピークは同じ。省メモリ効果は確認できなかった。
+
+<a id="scalar-memory-20261216"></a>
+## 2026-12-16 · Scalar variables / 通常変数
+
+Apple M1, macOS 27.2.1, APFS, Python 3.14, Bash 5.3.20, bash-completion 2.18.0.
+Independent PGO via `sh tools/build-release.sh` at d0ae01e and a2f8031. Rotating shell order,
+private homes. Medians for shell PID physical footprint (KiB, proc_pid_rusage) and elapsed ms.
+17 samples each, 5 for four cycles. Empty editor time measures Tab. Linux was not measured.
+
+各欄はシェル単体の物理メモリ KiB と時間 ms の中央値。順序を入れ替え各17回、
+作成と削除の4周は各5回。空の対話待機は Tab の時間。Linux は未測定。
+
+| Case / 条件 | d0ae01e | a2f8031 | Bash |
+|---|---:|---:|---:|
+| Empty / 空の対話待機 | 1184 / 0.073 | 1184 / 0.073 | 2736 / 0.054 |
+| Site login / 補完定義あり | 8720 / 33.134 | 8720 / 32.825 | 8992 / 57.705 |
+| Create 10k / 1万個作成 | 4048 / 6.562 | 2864 / 5.983 | 3376 / 26.322 |
+| Rewrite 10k / 上書き | 4112 / 4.477 | 2912 / 4.431 | 3376 / 26.405 |
+| Create and unset, cycle 4 / 作成と削除の4周目 | 4144 / 10.099 | 2112 / 9.765 | 3456 / 44.205 |
+
+Peak for cycle 4 was 4144 → 3888 KiB (Bash 3456). The larger saving is after release.
+In two 51-run comparisons starting in opposite orders, creation took 6.669 → 5.950 and
+6.631 → 6.003 ms (p95 7.070 → 6.736 and 7.040 → 6.395). Rewrite medians fell by
+0.157 and 0.164 ms, with mixed p95 (4.903 → 5.116 and 5.000 → 4.846). Cycle 4
+in 13-run comparisons took 10.365 → 9.698 and 10.207 → 9.621 ms.
+For 4096 names, use the same scalar-vars body with limit 4096 and verify
+`answer=$var0/$var4095` equals `0/4095` via bench_shell_memory.sample. The allocation change
+alone (b1bdd80) took 2.880 → 2.915 and 3.094 → 3.162 ms. With lookup reuse, two
+81-run checks gave 2.915 → 2.657 and 2.913 → 2.665 ms. Keep both changes.
+Whole file 2,166,176 → 2,166,160 B, __text 1,952,480 → 1,952,532 B, libSystem only.
+
+4周目のピークは 4144 → 3888 KiB で Bash の 3456 KiB より大きい。削除後の削減が特に大きい。
+4,096個の作成は割り当て変更だけで少し遅くなったが、検索結果の再利用も加えると
+順序を変えた2回とも約9%速くなったため両方を採用。上書きの p95 は上下した。
+
+```sh
+REF=/opt/homebrew/bin/bash
+python3.14 tools/bench_shell_memory.py "$OLD" "$NEW" "$REF" --only scalar-vars --runs 17
+python3.14 tools/bench_shell_memory.py "$OLD" "$NEW" "$REF" --growth --only scalar-release --cycles 4 --runs 5
+python3.14 tools/bench_shell_memory.py "$OLD" "$NEW" "$REF" --pty --runs 17
+python3.14 tools/bench_loaded_completion.py "$OLD" "$NEW" "$REF" --bash-completion /opt/homebrew/share/bash-completion/bash_completion --compat-dir /opt/homebrew/etc/bash_completion.d --runs 17
+python3.14 tools/bench_picker.py "$OLD" "$NEW" --files 20000 --runs 31
+```
+
+The 20k picker took 9.601 → 9.638 ms. Loaded first Tab took 0.152 → 0.149 ms
+(Bash 2.455). At 16,384 names the 15-run sweep gave 6672 → 4272 KiB (Bash 4160)
+and a slower rewrite (7.108 → 7.223 ms). Two 81-run checks with the first and last
+values verified gave 7.271 → 6.943 and 6.776 → 6.668 ms. No repeatable slowdown.
+2万件の一覧展開の差は約0.04 ms。16,384個では Bash より112 KiB多かった。
+上書きの遅れは各81回の再測定で再現しなかった。
+
+Recheck a2f8031 against Bash 5.3.20 with the first command above replacing
+`--only scalar-vars --runs 17` with `--bash-completion /opt/homebrew/share/bash-completion/bash_completion --runs 5`.
+Of 25 cases Tonari had lower median footprint in 22 after first use and 23 after repeat.
+Exceptions in KiB (Tonari/Bash) were assoc-index on first use (5808/5760), functions
+(3120/3008 then 3120/3088) and sourcing bash-completion (3616/3408 then 3952/3616).
+25種の物理メモリ中央値は初回22種、反復後23種で Tonari が小さかった。例外は初回の
+連想配列、関数定義と bash-completion の読み込み。
+
+<a id="idle-memory-20261216"></a>
+## 2026-12-16 · Memory while waiting / 入力待ちのメモリ
+
+Apple M1, macOS 27.2.1, APFS, Python 3.14, GNU Bash 5.3.20, Homebrew bash-completion 2.18.0.
+Use `sh tools/build-release.sh` with independent PGO at 6475afa and b15b429. Save as OLD and NEW.
+[All 25 script cases, PTYs and release cycles](native-2026-12-16-memory.csv) include RSS, footprint,
+peak footprint and latency. Tables show median physical footprint in KiB from `proc_pid_rusage` for the
+shell PID only. RSS includes shared code. The live measurement can differ substantially from the peak.
+Rotate shells in private homes. Linux memory was not measured.
+
+同一実機で旧版・変更後・Bash を交互に実行。表はシェル本体の物理フットプリントの中央値（KiB）。
+共有コードを含む RSS、ピーク、各操作の時間は CSV に記録。各試験は一時 HOME を使用。Linux は未測定。
+
+| Checkpoint / 測定点 | 6475afa | b15b429 | Bash |
+|---|---:|---:|---:|
+| Empty editor / 履歴なしの対話待機 | 1,168 | 1,184 | 2,736 |
+| Site completion login / 補完定義ありのログイン | 8,400 | 8,720 | 9,040 |
+| 50k saved commands at prompt / 保存履歴5万件で起動 | 2,384 | 2,400 | 7,024 |
+| Same shell after history 3 / 履歴を表示 | 6,032 | 5,360 | 7,024 |
+| Same shell after history -c / 履歴を消去 | 6,016 | 3,440 | 7,040 |
+| Explicit history -r, 50k / 別途5万件を手動読込 | 6,624 | 3,296 | 8,800 |
+| 1k choices closed ×3 / 1千件の一覧を3回開閉後 | 1,504 | 1,472 | 3,120 |
+| 5k choices closed ×3 / 5千件を同様に開閉後 | 2,112 | 1,856 | 3,504 |
+| 20k choices closed ×3 / 2万件を同様に開閉後 | 3,600 | 2,528 | 4,240 |
+| 10k named variables, recheck / 通常変数1万個の再測定 | 4,128 | 4,096 | 3,376 |
+| 50k associative keys, recheck / 連想配列5万件の再測定 | 5,856 | 5,856 | 6,304 |
+| 150k array released ×4 / 15万要素の配列を4回解放後 | 5,216 | 5,200 | 9,088 |
+
+```sh
+CORE=/opt/homebrew/share/bash-completion/bash_completion
+SITE=/opt/homebrew/etc/bash_completion.d
+REF=/opt/homebrew/bin/bash
+memory_trial() { python3.14 tools/bench_shell_memory.py "$OLD" "$NEW" "$REF" "$@"; }
+memory_trial --bash-completion "$CORE" --runs 5
+memory_trial --growth --cycles 4 --runs 3
+memory_trial --saved-history --runs 9
+memory_trial --pty --runs 11
+memory_trial --only history-import --runs 17
+memory_trial --only scalar-vars --only assoc-index --runs 11
+memory_trial --picker 1000 --runs 5
+memory_trial --picker 5000 --runs 5
+memory_trial --picker 20000 --runs 9
+python3.14 tools/bench_loaded_completion.py "$OLD" "$NEW" "$REF" --bash-completion "$CORE" --compat-dir "$SITE" --runs 21
+python3.14 tools/bench_picker.py "$OLD" "$NEW" --files 20000 --runs 31
+python3.14 tools/bench_history.py "$OLD" "$NEW" --entries 0 100000 --bursts --runs 17
+python3.14 tools/bench_login_memory.py "$NEW" --name tonari --cycles 128 --prefill
+```
+
+The picker fixture adds one sentinel to prevent common-prefix insertion. Tonari uses Tab, Ctrl-S,
+a filter, Ctrl-G and a suffix. Bash pages on Tab and quits with q. Both must pass files/item-Z.
+Idle is 100 ms after the third return. Peak at 20k was 3,600 → 3,632 KiB despite lower idle usage.
+With stock Cargo release builds, prepending the preview into the full vector alone left 3,248 KiB
+unchanged after three shared-prefix filter cycles. Transient allocations reduced that to 2,176 from 3,232
+in a second comparison but required 9.674 vs 9.550 ms to open the full list. Combining both took
+9.625 ms. Reusing an identical prefix directly avoids the temporary hash and moves.
+
+In the distribution builds the full list opened in 9.577 → 9.532 ms (31 trials), then 9.881 → 9.474
+with reversed starting order. Another 61 trials measured 9.933 → 9.697. A late match took
+0.276 → 0.283, 0.277 → 0.287 and 0.281 → 0.285 ms respectively. Explicit import took
+3.422 → 3.344 ms vs Bash 7.747. Native saved history defers materialization in Tonari.
+The first history display took 17.601 → 16.106 vs Bash 1.125 ms. Old Ctrl-R over 100k took
+0.567 → 0.571 ms and 0.656 → 0.651 in 41 reversed trials. Keep the 4 MiB read window for speed.
+
+With 438 functions and 166 registrations the login medians were 33.910 → 33.677 vs 58.974 ms.
+First Tab took 0.151 → 0.143 vs 2.525. Footprint ranges were 8,112–8,784 → 8,592–8,880 vs
+8,928–9,152 KiB. The live malloc count in bytes in a separate login with the same site definitions
+was 4,220,496 on both Tonari builds. The increased median footprint remains a cost.
+Another login control with HISTSIZE=64 and 50k long entries recorded 5,888 → 5,920 vs 2,624 KiB
+after 128 mixed cycles in single sessions. At 32 cycles Bash still held 7,248 KiB in a separate
+seven-run comparison. A supplemental mixed-login run stopped on a child setpgid diagnostic from
+a -bash session, implementation unconfirmed. The complete repeat passed.
+
+The signed file grew 2,166,160 → 2,166,176 B. Machine code fell 1,953,740 → 1,952,480 B.
+Only libSystem is linked. 159 Rust tests passed and 142 focused shell tests completed with one skip.
+
+共通接頭辞の自動挿入を防ぐ1件を加えた。Tonari は Tab、Ctrl-S、絞り込み、Ctrl-G、Bash は
+Tab のページ表示を q で終了し、両方とも末尾を追加入力して実引数を確認。3回目の終了から100 ms後に測定。
+2万件のピークは3,600 → 3,632 KiB。配列の再利用だけでは待機時に効果がなく、一時領域の利用だけでは
+一覧展開が微増した。先頭一致時のハッシュ作成を省いて採用。配布版で一覧展開は9.577 → 9.532 ms、
+末尾一致は0.276 → 0.283 ms。履歴の手動読込は3.422 → 3.344 ms。保存履歴の初回表示は遅延読込のため
+16.106 ms と Bash の1.125 msより遅い。古い履歴の検索速度を守るため先読み4 MiBは維持した。
+
+補完定義ありのログインは33.910 → 33.677 ms、初回 Tab は0.151 → 0.143 ms。確保中のヒープは同量でも
+フットプリントの中央値は320 KiB増えた。長い履歴5万件、HISTSIZE=64 のログインで128回の混合操作後は
+単発で5,888 → 5,920 KiB、Bash 2,624 KiB。別の32回試験では Bash も7,248 KiBを保持した。
+追加のログイン試験で一度、実装未確認の -bash が子の setpgid 診断を出し中断、再試験は完走。
+配布版は全体で16 B増、機械語1,260 B減。Rust 159件成功、関連シェル試験142件中1件スキップ。
+
 <a id="picker-redraw-20261216"></a>
 ## 2026-12-16 · Moving within a picker page / 同一ページの選択移動
 

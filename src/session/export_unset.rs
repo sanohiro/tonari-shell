@@ -242,6 +242,7 @@ impl Session {
             return;
         }
         if name == "HISTSIZE" {
+            self.load_initial_history();
             self.history_capacity = Some(usize::MAX);
         }
         if name == "OPTIND" {

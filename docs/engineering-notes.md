@@ -1,5 +1,341 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Replay admission and replacement / 再実行の記録と置換
+
+At 0ce2664 the admission decision also selected the evaluator. In a private
+interactive session with ignorespace, an excluded fc editor returning
+`echo !!` after `echo old` printed literal exclamation marks. A second fc
+on the same input line also lost its replacement slot. At 9fad0c4, edited
+input always follows the parser's replay path. Exclusion controls recording,
+including print-only expansion. Keep the last slot with its directory and
+status until the enclosing line finishes. Composite HISTIGNORE patterns need
+the actual previous command. Read the retained window on that path and
+keep the bounded tail probe for standalone `&`.
+
+Recheck with `tests/shell.py` filters `-k history_excluded_editor -k history_replay_boundaries
+-k history_ignore_previous`. Independent review closed at 9fad0c4.
+[Native comparison / 実測](benchmarks.md#pr101-replay)
+
+0ce2664 では履歴対象外の fc が別の評価経路を通り、上記の入力で感嘆符が展開されなかった。
+同じ入力行で次の fc が置換する対象も失われた。9fad0c4 では編集結果の解析経路を統一し、
+表示専用の展開も含めて履歴への記録だけを制御する。末尾の行と実行時の場所・終了状態を
+外側の入力が完了するまで保つ。HISTIGNORE の複合パターンでは前の入力そのものを使うため
+保持範囲を読み、単独の `&` は末尾だけを調べる。上記テストと独立レビューで確認した。
+
+## 2026-12-17 · Edited commands and surviving rows / 編集したコマンドと残存行
+
+[PTY results / 端末実測](benchmarks.md#edited-history-20261217) ·
+[Compatibility / 互換性](compatibility.md#edited-history-20261217)
+
+Update to the observations below. At 9d7222a, edited text was inserted as
+one command or preloaded by physical line. A builtin could see future inputs,
+and erasedups could make the recorded count exceed the surviving rows.
+90a7725 uses the existing parser to admit edits as they are consumed and removes
+the fc invocation before the editor runs. At 63a3c55 the review found that
+comments and failing units were skipped and a surviving prefix could inherit
+the previous status and a changed working directory. With cmdhist off, try
+`if true; then`, `cd /; false; history -s newer`, `fi` on separate lines in
+`target/debug/tonari`. The prefix should have the original directory and
+status 0. 864e6e0 tracks affected rows through the outer submission, excluding
+imports, and handles history expansion, comments and failed units. A replay
+does not read commands past a syntax error or exit.
+
+Journal each physical row separately under one lock per block. Bound the
+encoding buffer by flushing between records at 64 KiB, and update trailing
+imports once. At 2,048 rows the old loop visited 2,096,128 later slots even
+without imports. On write failure roll back to the previous complete boundary.
+Run `tests/shell.py` with `-k history_replay -k history_replacement -k history_large_replay`
+for the submitted rows, resulting journal and metadata.
+
+下記の別件を更新。9d7222a は編集結果を1件にまとめるか、全行を先に登録していた。
+後のコマンドが先に見え、erasedups で消えた分だけ過去の行まで再保存していた。
+90a7725 は編集前に fc を取り除き、既存のパーサーが読み終えた単位で登録する。
+63a3c55 のレビューでコメント・構文エラーの記録漏れと、上記入力の先頭部分に
+移動後の場所と直前の失敗状態が付く問題を確認。864e6e0 では置換時に対象行を
+追跡し、取込行を除いて元の入力の実行場所と終了状態で保存する。履歴展開と
+コメント・構文エラーも扱い、終了や構文エラーより後の未実行分は記録しない。
+
+各行の形式は維持し、ブロック単位でロックする。64 KiB に達したら行間で書き出し、
+後続の取込行の位置更新を1回にした。従来は2,048行で後続を延べ2,096,128回
+確認していた。書込失敗時は直前の完結行まで戻す。上記の回帰試験で確認する。
+
+At 864e6e0 a replacement inside the edited block could remain pending until
+all edits ended. In `target/debug/tonari +O cmdhist -i`, edit to a block with
+`history -s newer` followed by separate `cd /` and `false` commands. The
+block incorrectly inherited status 1. A later `set +o history` or HISTSIZE=2
+could instead lose rows. 89afcfc checks who owns the pending block on entry
+to each unit. All three `test_history_replacement_inside_replay` cases pass.
+The independent review closed at 89afcfc.
+
+864e6e0 では編集入力内の置換が後続の別コマンドまで保留され、上記の例で
+成功したブロックに終了状態1が付いた。履歴無効化や上限変更によっては保存が
+漏れた。89afcfc で各実行単位の開始時に保存の担当を判定し、3例とも修正した。
+同版で独立レビューを完了。
+
+PTY check, macOS, `target/debug/tonari` 89afcfc (5.2.0(1)-tonari).
+After `fc -e : 1 2`, Up, Ctrl-C, `fc -s`, a probe initially reported
+an empty response. The next read contained the expected echo bb. The driver
+matched a redraw of PS1 before the next input cycle. Waiting for bracketed
+paste enable plus PS1 passed with new and saved history after changing
+directory, including Bash 5.3.20. No shell data loss reproduced.
+
+上記端末試験で最初は fc -s の出力が空に見えたが、次の読込に echo bb があった。
+試験側が Ctrl-C 後の再描画を次の入力開始と誤認していた。ブラケットペースト開始と
+プロンプトを組で待つと、新規・保存済み履歴で場所を変えた後も両シェルで成功した。
+
+## 2026-12-17 · History replay and deletion / 履歴の再実行と削除
+
+[Native timings / 実測](benchmarks.md#history-replay-20261217) ·
+[Bash witnesses / Bash との照合](compatibility.md#history-replay-20261217)
+
+Update to the two observations below. At 4c00cfc the input loop skipped both
+persistence and cleanup for an excluded command, but interactive fc still created
+a replacement entry. Execute the replay without allocating a replacement when
+there is no current entry. This keeps excluded text out of subsequent recall.
+When deleting rows, transform both ends of the current range. Tracking only its
+last index could reappend older rows or lose the entire block. At 8313569
+a single surviving continuation was rechecked against ignorespace and lost.
+3145b05 keeps the original admission decision across deletion and trimming.
+Run `tests/shell.py -k history_ignored_fc -k history_delete_current` with the
+executable as the first argument.
+
+下記2件の追記。4c00cfc では履歴対象外の入力に保存・後処理がない一方、fc が
+置換用の履歴を作っていた。対話時に置換対象がなければ実行だけを行う。
+また、削除時に現在の入力の末尾だけを追うと、過去の行を再保存したり入力全体を
+失ったりするため、両端を更新する。8313569 では継続行だけが1行残ると ignorespace
+で除外されていた。3145b05 では削除・上限による切り詰めの後も入力時の判定を保つ。
+上記の回帰試験で表示と保存結果を確認する。
+
+Separate pre-existing observations, macOS, `/tmp/tnfc.p6LK/old` (4c00cfc)
+and `target/debug/tonari` (3145b05), piped `--noprofile --norc -i`.
+With `+O cmdhist`, enter `echo before`, `if true; then`,
+`history -d -1; history -s replacement`, `fi` on separate lines.
+The visible opener is missing from the private journal, also with
+`fc -s before=after echo` in place of `history -s replacement`.
+With default cmdhist, `echo aa`, `echo bb`, `fc -e : 1 2` replays both
+but records one combined event where Bash 5.3.20 records two.
+Causes not independently confirmed. A separate scaling concern is that
+mark_journaled revisits later memory-only rows after each append of a large
+block. No timing conclusion for that path here.
+
+別件。上記の両版で再現。cmdhist 無効で末尾削除と履歴置換を同じ行で続けると、
+表示には残る if の開始行が保存されない。既定設定で fc の編集で2件を再実行すると、
+Bash の2件に対し1件にまとめて記録する。原因は未確定。大きな入力の保存中に
+mark_journaled が後続行を繰り返し処理する点も別途計測が必要。
+
+## 2026-12-17 · Duplicate checks before recall / 初回の履歴参照前の重複判定
+
+[Native PTY results / 端末での実測](benchmarks.md#history-duplicates-20261217)
+
+Update to the observation at e5b1cf1 below. At 3866a87 the first admission check
+only saw local commands. A prior recall could change the result. Compare the last
+complete startup record for ignoredups, ignoreboth and HISTIGNORE's standalone
+`&`. Fall back to the normal decoder for long or malformed tails. A match keeps
+one private descriptor until import, clear or exit so renaming the journal cannot
+undo that decision. Reads use explicit offsets even in a subshell. This protects
+against rename, not in-place replacement of bytes in the same inode.
+
+For erasedups, import the retained window before inserting. When several records
+match, compact commands, timestamps and write state together, checking actual text
+even on hash hits. With cmdhist off, testing continuations independently could
+delete a prior line of the same block and write an unrelated command again.
+Test the first line and retain the continuations. Run `tests/shell.py` with
+`-k startup_history_duplicate` for Bash witnesses, rotation and malformed input.
+
+下記 e5b1cf1 の記録を更新。3866a87 では最初の重複判定がセッション内の入力しか見ず、
+先に履歴を呼び出したかで結果が変わった。ignoredups、ignoreboth、HISTIGNORE の単独の
+`&` では起動時の末尾を比較し、長い行や不正な行なら通常の読込に戻す。一致時には
+読込・消去・終了まで専用の記述子を1本保持し、改名後も同じ履歴を参照する。子でも
+読込位置を明示する。同じ inode 内での上書きまでは保護しない。
+
+erasedups は保持範囲を先に読み、同じ行が複数あれば本文も照合して時刻・書込状態ごと
+一巡で詰める。cmdhist 無効時に継続行にも削除を適用すると、同じ入力内の行が消え、
+無関係な履歴まで再保存されていた。先頭行で判定し、継続行を残す。上記テストで
+Bash との照合、改名、不正な末尾を確認する。
+
+Separate observations on macOS, reproduced with `/tmp/tndup.7RIg/old` (3866a87)
+and `target/debug/tonari` (86a3f4e), piped `--noprofile --norc +O cmdhist -i`.
+With ignorespace and empty history, `echo before`, ` fc -s`, ` history` execute
+twice but list two entries instead of GNU Bash 5.3.20's one. With one saved
+`echo saved`, empty HISTCONTROL and separate lines `if true; then`, `history -d 2`,
+`fi`, `history`, `exit`, both list the saved command once but Tonari persists it
+twice. Causes unconfirmed. These predate the startup fix.
+
+別件。上記両版でパイプ入力により再現。ignorespace で空の履歴から空白付きの
+`fc -s` を実行すると、実行は2回でよいが履歴は Bash の1件に対し2件。保存1件、
+重複設定なしで上記の複数行入力中に `history -d 2` を実行すると、表示は1件でも
+保存済みコマンドが再び書かれる。どちらも修正前からあり原因未確認。
+
+## 2026-12-17 · Event numbers outside HISTSIZE / 保持範囲外の履歴と番号
+
+[Native PTY comparison / 端末での実測](benchmarks.md#history-count-20261217)
+
+Update to the two separate observations below. At 8efcd4e the startup reader discarded the
+number of older valid commands. With five saved commands and HISTSIZE=3, event 4 could delete
+the current command instead of the fourth saved command. Use the same base for listing,
+absolute expansion, fc and deletion. Count short prefixes on load. For larger prefixes,
+keep a private descriptor until the first absolute request and use positional reads so a
+rename or a child sharing the file offset cannot redirect the count. Reject absolute
+deletion if truncation prevents counting. A fork before the parent fills the cache can
+still count in each child. Reading HISTCMD before recall counts the snapshot on demand.
+A disabled history starts at zero.
+
+The private incremental importer now uses the same reader as startup. Skip invalid complete
+rows, advance past their bytes and leave incomplete rows for a later read. Keep plain
+file errors distinct. Test with `tests/shell.py` filters `-k startup_event -k history_cold_prefix
+-k history_event_count -k history_zero_capacity -k incremental_import_skips`.
+
+下記の別件2件を更新。8efcd4e では保持範囲より古い有効な履歴の件数を失い、保存5件、
+上限3件で4番を削除すると現在の入力を消すことがあった。表示、番号指定の展開、fc、削除で
+起点を統一した。短い範囲は読込時に数える。長い範囲では最初の番号参照まで専用の記述子を
+保持し、ファイル名変更や子プロセスの読み取り位置に左右されないよう位置指定で読む。
+切り詰めで件数を確定できない場合は番号指定の削除を止める。親で件数を確定する前に
+fork すると、子ごとに再計算する場合がある。HISTCMD の先行参照時は必要な時点で数える。
+上限0での起動は0番とする。
+
+共有履歴の追加読込は起動時と同じ処理を使い、不正な完結行のバイトを読み飛ばして
+未完の行だけを次回に残す。通常ファイルのエラー処理は維持した。上記の端末テストで検証する。
+
+Separate pre-existing observation from the macOS debug review (target/debug/tonari,
+e5b1cf1). Six saved `echo N` rows, HISTSIZE=4, HISTCONTROL=ignoredups and a plain prompt,
+then `echo 6` followed by `echo $HISTCMD`, produced 8 instead of Bash 5.3.20's 7.
+A numbered prompt gave 7. A sibling erasedups probe also retained a duplicate. The order
+of duplicate checks and lazy loading needs separate investigation.
+別件として、保存6件、上限4件、ignoredups で最後の echo 6 を再入力した後の HISTCMD は
+通常プロンプトで8、番号付きプロンプトと Bash では7。erasedups でも重複が残った。
+重複判定と遅延読込の順序は別途確認が必要。
+
+## 2026-12-17 · Startup journal fixes / 起動時の履歴の修正
+
+[Measurements / 実測](benchmarks.md#journal-recovery-20261217)
+
+The December 16 numbering and repair cases reproduced on 523cd33. The lazy import
+subtracted live rows before loading, bypassing the normal eviction that advances
+the base. It also treated physical lines as valid entries and saved the raw length
+of a journal that the writer could shorten. Snapshot the last complete newline,
+backfill missing valid rows in bounded blocks and trim the combined list. Apply
+the old limit before changing or unsetting HISTSIZE. Check with
+`REFERENCE_BASH=/opt/homebrew/bin/bash python3.14 tests/shell.py "$NEW" -k test_startup_history_`.
+The PTY waits for an explicit completion marker after cancellation because a prompt
+redraw can precede the command's output.
+
+12月16日に記録した番号と末尾修復の問題を 523cd33 で再現。遅延読込時に現在の行数を
+先に引いたため、通常の追い出しで起点番号が進まなかった。また、不正な行を件数に含め、
+書き込み時に短くなるファイルの長さを保存していた。最後の改行までを起動時の対象とし、
+不足分を前のブロックから補い、結合後に件数制限を適用する。HISTSIZE の変更・解除前にも
+元の上限を適用する。取消後のプロンプト再描画と実行完了を区別するため、上記の端末試験では
+完了を示す出力を待つ。
+
+Separate observations on macOS arm64, `/tmp/tnfix.wvjB/old` (523cd33) and debug
+eda635d, private PTYs. With five saved commands and HISTSIZE=3, the first `history`
+on eda635d shows the retained commands and input numbered 2–4. Bash 5.3.20 shows
+4–6. The private journal counts the startup window. Also, after a successful initial
+list, append byte FF, newline and a valid peer record to the journal. Two `history -n`
+calls both returned 1 and omitted the peer in both revisions. Expected the later
+record to be reachable. The explicit import error policy needs separate review.
+
+別件として、保存5件で HISTSIZE=3 のとき、初回表示の番号は修正後の Tonari で2〜4、
+Bash 5.3.20 で4〜6。共有履歴は起動時の保持範囲から数える。また初回表示後に不正な
+バイト FF と改行、続けて正常な他端末の行を追記すると、新旧とも history -n が2回とも
+終了状態1になり、後続の行を取り込めない。正常な行まで到達できることを期待した。
+明示的な追加読込のエラー処理は別件として要確認。
+
+## 2026-12-17 · Reading complete journal records / 履歴の完全な行を読む
+
+[Native PTY measurements and commands / 実測と再現手順](benchmarks.md#journal-read-20261217)
+
+The first `history 3` in a fresh shell loads the saved window. Later deletion, numbering,
+recall and edits depend on its state even after file replacement. Keep that behavior.
+Share the editor's buffered reader with startup import. Scan for newlines, borrow whole
+rows and copy only fragments across buffers. Advance the offset even for invalid complete
+records and retry interrupted reads. Test with
+`cargo test --locked history` and the saved-history driver. Independent review of
+7b26b1c found no regression. Up then Enter preserved quoted arguments across nine
+buffer-boundary cases. Reserving vectors from raw line counts did not pay off on M1.
+
+新しいシェルで最初に history 3 を実行すると、保持対象の保存履歴を読み込む。
+履歴ファイルの置換後も削除、番号、再呼び出し、編集がこの状態に依存するため維持した。
+エディタと初回読み込みで同じ処理を使い、改行を検索してバッファをまたぐ行だけをコピーする。
+不正な完結行も読み取り位置に反映し、割り込み時は再試行する。独立レビューで新たな回帰はなく、
+バッファ境界9条件で ↑ と Enter による引用引数を確認。行数に基づく領域の事前確保は M1 で見送った。
+
+## 2026-12-16 · Startup journal numbering and incomplete tails / 起動時の履歴番号と未完の末尾
+
+Independent PTY checks on macOS arm64 with `/tmp/tnhist.fEsm/old` (d96fcd6,
+`--norc --noprofile -i`, private HOME and XDG_STATE_HOME) exposed pre-existing differences.
+Seed three newline-terminated rows `1\t15\t0\t/\techo N` for N=0,1,2. With HISTSIZE=3,
+first `history` numbered echo 1 through history as 1–3. Up then Ctrl-C before the
+same command produced 2–4, as did Bash 5.3.20 on plain history with either sequence.
+First `history -d 2; history` deleted echo 2 directly and echo 1 after recall. Adding a
+malformed final row `bad\n` also lost echo 1 on direct display. With HISTSIZE=10,
+append a header and 8,192 x bytes without a newline instead. Running `:` before
+`history` hid all three saved rows. The complete rows should remain visible.
+Suspect startup limits applied after local insertion and the snapshot length check after
+tail repair. Causes unconfirmed. Track these baseline issues separately from read throughput.
+
+macOS arm64 で上記の変更前実行ファイルを隔離した端末で検証。履歴3件、HISTSIZE=3 で
+最初に history を実行すると番号は1〜3、先に ↑ と Ctrl-C を押すと Bash と同じ2〜4。
+history -d 2 の削除対象も echo 2 と echo 1 に分かれた。末尾に不正な行があると直接表示で
+echo 1 が消えた。HISTSIZE=10 で末尾に改行なしの長い行を置き、先に : を実行すると、
+表示されるはずの保存済み3件がすべて消えた。初回の上限適用順と末尾修復後の長さ判定を
+疑っているが原因未確認。読み込み速度の変更とは別の既存課題として記録する。
+
+## 2026-12-16 · Large variable tables / 大量の変数とメモリ
+
+[Measurements and commands / 実測と再現手順](benchmarks.md#scalar-memory-20261216)
+
+The earlier 10k scalar case exceeded Bash on M1. Darwin retained pages from successive hash
+table allocations. Use the existing transient allocation scope at large table growth and keep
+capacity for reuse. Growth alone slightly slowed 4,096 assignments. A single mutable lookup
+and reuse of the process environment miss for a newly created private binding reversed that
+cost. Exported bindings still need a separate inheritance check when export is removed.
+Check child visibility with `test_scalar_exports_after_variable_table_growth`. Independent
+review through a2f8031 also matched Bash with 0, 64 and 1,024 extra bindings.
+
+前回 M1 で Bash よりメモリを使った通常変数1万個のケースでは、表の拡張で不要になった
+領域が macOS に残っていた。大きな表を拡張するときに既存の一時割り当て機構を使い、
+現在の表の容量は再利用する。この変更だけだと4,096個の作成が少し遅くなったため、
+更新時の二重検索を省き、新規の非公開変数では継承元に名前がなかった結果も再利用した。
+公開変数は公開解除後に継承元の確認が必要になる。上記のテストで子プロセスからの見え方を
+検証し、独立レビューでも追加変数が0、64、1,024個の場合に Bash と一致した。
+
+The [25-case recheck](benchmarks.md#scalar-memory-20261216) on M1 usually favored Tonari.
+Separate sourcing bash-completion in a script from interactive login with site definitions.
+The footprint ordering reversed between those workloads.
+M1 の25種の再測定では多くの場合 Tonari が小さかった。スクリプトから補完を読み込む場合と
+サイト定義込みの対話ログインでは大小関係が逆転するため区別する。
+
+## 2026-12-16 · Memory at the next prompt / 次の入力待ちで残るメモリ
+
+[Measurements and commands / 実測と再現手順](benchmarks.md#idle-memory-20261216)
+
+Measure a live shell at the prompt and after dismissal. An empty editor, the shared journal,
+a plain history import and loaded site definitions have different owners. Darwin can retain
+freed pages of growing vectors. Use the existing transient allocation scope during large history
+imports and preview expansion. When the full list has the exact preview prefix and no spelling
+rewrites are required, keep the returned vector. Rebuild from the visible rows when the directory
+changed their order. Do not shrink the 4 MiB journal search window. Earlier trials delayed old hits.
+
+起動直後と操作を閉じた後を同じプロセスで測る。空のエディタ、共有履歴の先読み、通常形式の履歴読込、
+補完定義の保持は別々に扱う。macOS は伸長中に解放した配列のページも保持することがある。大量の履歴読込と
+プレビュー展開では既存の一時領域の仕組みを使う。表示済みの先頭候補と全件の先頭が同じで表記を変える必要が
+なければ取得結果をそのまま使う。並びが変わった場合は表示済みの順を復元する。共有履歴の先読みは以前の
+縮小試験で古い項目の検索が遅くなったため4 MiBを維持した。
+
+### Separate history observation / 別件の履歴調査
+
+Independent review on macOS with `target/debug/tonari` at b15b429 reproduced a short initial
+history when a private journal contains malformed records. With HISTSIZE=4, store records for
+`echo A`, `echo B`, a line containing only `bad`, and `echo C`. Run `history` interactively.
+Expected A, B, C and the current command. Observed B, C and the current command.
+`history -c` followed by `history -r` recovers A. The existing initial load counts physical
+lines before validating records. This remains open outside the memory change.
+
+macOS の b15b429、`target/debug/tonari` で再現。HISTSIZE=4 で専用履歴に echo A、echo B、
+不正な1行 bad、echo C があると、最初の history で期待する A、B、C、実行中のコマンドのうち
+A が出ない。history -c と history -r で A が戻る。初回読込では検証前に物理行を数える。
+メモリ変更とは別件で未修正。
+
 ## 2026-12-16 · Picker redraw / ピッカーの差分描画
 
 [Measurements / 実測](benchmarks.md#picker-redraw-20261216) · [Neovim grid](https://github.com/neovim/neovim/blob/86f6103d35474337aa38a8a0468d5493dc3d645e/src/nvim/grid.c#L766-L817)

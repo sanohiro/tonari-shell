@@ -8,7 +8,11 @@ use crate::Session;
 
 pub(super) const DEFAULT_HISTSIZE: usize = 500;
 
-fn tail_lines_offset(file: &fs::File, len: u64, mut lines: usize) -> std::io::Result<u64> {
+fn tail_lines_offset(file: &fs::File, len: u64, lines: usize) -> std::io::Result<u64> {
+    tail_start(file, len, lines, false)
+}
+
+fn tail_start(file: &fs::File, len: u64, mut lines: usize, backfill: bool) -> std::io::Result<u64> {
     if lines == 0 {
         return Ok(len);
     }
@@ -20,7 +24,14 @@ fn tail_lines_offset(file: &fs::File, len: u64, mut lines: usize) -> std::io::Re
         file.read_exact_at(&mut block[..n], pos)?;
         for i in memchr::memrchr_iter(b'\n', &block[..n]) {
             if lines == 0 {
-                return Ok(pos + i as u64 + 1);
+                // On malformed input reuse the rest of this block, without
+                // pulling in a potentially huge command from the next block.
+                let boundary = if backfill {
+                    memchr::memchr(b'\n', &block[..i]).unwrap_or(i)
+                } else {
+                    i
+                };
+                return Ok(pos + boundary as u64 + 1);
             }
             lines -= 1;
         }
@@ -397,14 +408,79 @@ struct JournalRecord<'a> {
 
 fn journal_record(row: &str) -> Option<JournalRecord<'_>> {
     let (body, time) = journal_fields(row)?;
-    let mut fields = body.splitn(4, '\t');
+    let (pid, rest) = body.split_once('\t')?;
+    let (status, rest) = rest.split_once('\t')?;
+    let (dir, command) = rest.split_once('\t')?;
     Some(JournalRecord {
         time,
-        pid: fields.next()?,
-        status: fields.next()?,
-        dir: fields.next()?,
-        command: fields.next()?,
+        pid,
+        status,
+        dir,
+        command,
     })
+}
+
+// Borrow complete rows from the reader. Only records crossing a buffer
+// boundary need a copy. Keep the offset at the last complete newline even
+// when the record is malformed or the final row is still being written.
+fn read_journal(
+    mut reader: impl BufRead,
+    mut input_ready: impl FnMut() -> bool,
+    offset: &mut u64,
+    mut visit: impl FnMut(JournalRecord<'_>),
+) -> std::io::Result<bool> {
+    let mut partial = Vec::new();
+    loop {
+        if input_ready() {
+            return Ok(false);
+        }
+        let chunk = match reader.fill_buf() {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if chunk.is_empty() {
+            return Ok(true);
+        }
+        let mut start = 0;
+        for end in memchr::memchr_iter(b'\n', chunk) {
+            let line = &chunk[start..end];
+            start = end + 1;
+            *offset += (partial.len() + line.len() + 1) as u64;
+            let row = if partial.is_empty() {
+                line
+            } else {
+                partial.extend_from_slice(line);
+                &partial
+            };
+            if let Ok(row) = std::str::from_utf8(row)
+                && let Some(record) = journal_record(row.strip_suffix('\r').unwrap_or(row))
+            {
+                visit(record);
+            }
+            partial.clear();
+        }
+        partial.extend_from_slice(&chunk[start..]);
+        let length = chunk.len();
+        reader.consume(length);
+    }
+}
+
+// Share the record parser with imports, including its treatment of invalid
+// rows. Dispatch once per input block rather than specializing for each reader.
+fn count_records(mut input: impl Read) -> std::io::Result<usize> {
+    let reader: &mut dyn Read = &mut input;
+    let mut count = 0;
+    read_journal(
+        BufReader::with_capacity(64 * 1024, reader),
+        || false,
+        &mut 0,
+        |row| {
+            if !row.command.contains('\\') || decode(row.command).is_some() {
+                count += 1;
+            }
+        },
+    )?;
+    Ok(count)
 }
 
 fn command_field(row: &str) -> Option<&str> {
@@ -536,7 +612,9 @@ fn complete_journal_end(
     if last == [b'\n'] {
         return Ok(end);
     }
-    let mut block = [0; 4096];
+    // Only a torn tail needs a backwards scan. Batch long partial writes
+    // without reserving a large stack buffer for the common case.
+    let mut block = vec![0; end.min(128 * 1024) as usize];
     while end > 0 {
         if waiting() {
             return Err(std::io::ErrorKind::Interrupted.into());
@@ -553,6 +631,7 @@ fn complete_journal_end(
 
 #[derive(Clone, Default)]
 struct RecordState {
+    deferred: bool,
     pending: bool,
     memory_only: bool,
     after: Option<std::rc::Rc<JournalPosition>>,
@@ -605,14 +684,55 @@ impl std::ops::DerefMut for LocalLines {
     }
 }
 
+// Keep the same inode across rotation until the first absolute lookup.
+// A positional read lets forked shells count without sharing a seek offset.
+enum PrefixCount {
+    Pending(crate::execute::fd::PrivateFile, u64),
+    Known(usize),
+}
+
+struct PrefixReader<'a> {
+    file: &'a fs::File,
+    offset: u64,
+    end: u64,
+}
+
+impl Read for PrefixReader<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let want = (self.end - self.offset).min(out.len() as u64) as usize;
+        if want == 0 {
+            return Ok(0);
+        }
+        let n = self.file.read_at(&mut out[..want], self.offset)?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        self.offset += n as u64;
+        // Truncation followed by a rewrite can leave enough bytes but
+        // split a record at what was the saved window's first boundary.
+        if self.offset == self.end && out[n - 1] != b'\n' {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(n)
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Entries {
     lines: LocalLines,
     erase_counts: Option<foldhash::HashMap<u64, usize>>,
     timestamps: HistoryWindow<libc::time_t>,
     base: usize,
+    // Absolute event numbers need the count outside the saved window.
+    // Ordinary recall only uses indices within the window.
+    startup: Option<std::rc::Rc<std::cell::RefCell<PrefixCount>>>,
     current: Option<usize>,
     current_lines: usize,
+    // Continuations were admitted with the first line, even if deletion
+    // or HISTSIZE later leaves just one of them.
+    current_block: bool,
+    replay_context: Option<(Option<String>, u8)>,
+    deferred: bool,
     // A later history -r/-n can interleave imported entries with local edits.
     state: HistoryWindow<RecordState>,
     memory_only: usize,
@@ -631,12 +751,20 @@ pub(crate) struct InitialJournal {
     identity: (u64, u64),
     len: u64,
     modified: (i64, i64),
+    events: std::cell::OnceCell<usize>,
+    pinned: Option<crate::execute::fd::PrivateFile>,
+}
+
+// Large imports grow several parallel vectors. Release superseded buffers
+// during growth and the final buffers when the shell clears its history.
+fn import_pages(limit: usize, bytes: u64) -> crate::TransientPages {
+    crate::TransientPages::enter(limit >= 4096 && bytes >= 64 * 1024)
 }
 
 impl InitialJournal {
     pub(crate) fn snapshot(session: &Session) -> Option<Self> {
         let path = file(session)?;
-        let m = fs::metadata(&path).ok()?;
+        let (journal, m) = open_journal(&path).ok()?;
         if session
             .history
             .as_deref()
@@ -645,48 +773,158 @@ impl InitialJournal {
         {
             return None;
         }
-        (m.is_file() && m.len() > 0).then(|| Self {
+        // A later append can truncate an unfinished record. Only committed
+        // bytes belong to the startup snapshot and the history -n cursor.
+        let len = complete_journal_end(&journal, m.len(), || false).ok()?;
+        (len > 0).then(|| Self {
             path,
             identity: (m.dev(), m.ino()),
-            len: m.len(),
+            len,
             modified: (m.mtime(), m.mtime_nsec()),
+            events: Default::default(),
+            pinned: None,
         })
+    }
+
+    fn open(&self) -> Option<fs::File> {
+        if let Some(saved) = &self.pinned {
+            return saved.with_file(|f| {
+                (f.metadata().ok()?.len() >= self.len).then(|| f.try_clone().ok())?
+            });
+        }
+        let (file, meta) = open_journal(&self.path).ok()?;
+        ((meta.dev(), meta.ino()) == self.identity && meta.len() >= self.len).then_some(file)
+    }
+
+    // The snapshot ends at a complete newline. A long or invalid last
+    // record needs the normal reader to find the most recent valid command.
+    fn last_matches(&mut self, text: &str) -> Option<bool> {
+        let file = self.open()?;
+        let mut buf = [0; 4096];
+        let n = self.len.min(buf.len() as u64) as usize;
+        file.read_exact_at(&mut buf[..n], self.len - n as u64)
+            .ok()?;
+        let bytes = buf[..n].strip_suffix(b"\n")?;
+        let start = match memchr::memrchr(b'\n', bytes) {
+            Some(i) => i + 1,
+            None if n as u64 == self.len => 0,
+            None => return None,
+        };
+        let row = std::str::from_utf8(&bytes[start..]).ok()?;
+        let command = command_field(row.strip_suffix('\r').unwrap_or(row))?;
+        let matched = if command.contains('\\') {
+            decode(command)? == text
+        } else {
+            command == text
+        };
+        // Once a saved command determines admission, a rename before
+        // recall must not make that same command disappear.
+        if matched && self.pinned.is_none() {
+            self.pinned = Some(crate::execute::fd::PrivateFile::new(file).ok()?);
+        }
+        Some(matched)
+    }
+
+    fn events(&self) -> usize {
+        if let Some(count) = self.events.get() {
+            return *count;
+        }
+        // A temporary failure to open the file must not become a cached zero.
+        if let Some(file) = self.open()
+            && let Ok(count) = count_records(PrefixReader {
+                file: &file,
+                offset: 0,
+                end: self.len,
+            })
+        {
+            let _ = self.events.set(count);
+            return count;
+        }
+        0
     }
 
     // The editor already reads the shared journal in windows. History builtins
     // need only the startup suffix permitted by HISTSIZE, on first access.
     fn load(&self, session: &mut Session) -> std::io::Result<()> {
-        let (mut journal, m) = open_journal(&self.path)?;
-        if (m.dev(), m.ino()) != self.identity || m.len() < self.len {
+        let Some(journal) = self.open() else {
+            // Keep event numbers already published by HISTCMD on rotation.
+            session.history_mut().base += self.events.get().copied().unwrap_or(0);
             return Ok(());
-        }
-        let available = session
-            .history_limit()
-            .saturating_sub(session.history_lines().len());
-        let pos = tail_lines_offset(&journal, self.len, available)?;
-        journal.seek(SeekFrom::Start(pos))?;
+        };
+        // Select the same saved window as an immediate recall. Local
+        // commands evict its oldest entries and advance the history base.
+        let limit = session.history_limit();
+        let mut end = self.len;
+        let mut start = tail_lines_offset(&journal, end, limit)?;
+        let _pages = import_pages(limit, end - start);
         let mut older = Vec::new();
         let mut timestamps = Vec::new();
-        let mut reader = BufReader::new(journal.take(self.len - pos));
-        let mut row = Vec::new();
-        let mut complete = pos;
-        while reader.read_until(b'\n', &mut row)? != 0 {
-            let Some(record) = row.strip_suffix(b"\n") else {
-                break;
-            };
-            complete += row.len() as u64;
-            if let Some(record) = std::str::from_utf8(record).ok().and_then(journal_record)
-                && let Some(text) = decode(record.command)
-            {
-                older.push(text);
-                timestamps.push(
-                    record
-                        .time
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(UNKNOWN_TIME),
-                );
+        loop {
+            let reader = BufReader::new(PrefixReader {
+                file: &journal,
+                offset: start,
+                end,
+            });
+            let mut complete = start;
+            let first = older.len();
+            read_journal(
+                reader,
+                || false,
+                &mut complete,
+                |record| {
+                    if let Some(text) = decode(record.command) {
+                        older.push(text);
+                        timestamps.push(
+                            record
+                                .time
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(UNKNOWN_TIME),
+                        );
+                    }
+                },
+            )?;
+            if complete != end {
+                return Ok(());
             }
-            row.clear();
+            let done = start == 0 || older.len() >= limit;
+            // Malformed records do not occupy history slots. Only when
+            // backfilling, collect batches newest first and reverse once.
+            if !done || end != self.len {
+                older[first..].reverse();
+                timestamps[first..].reverse();
+            }
+            if done {
+                break;
+            }
+            end = start;
+            start = tail_start(&journal, end, limit - older.len(), true)?;
+        }
+        let extra = older.len().saturating_sub(limit);
+        if end != self.len {
+            older.truncate(limit);
+            timestamps.truncate(limit);
+            older.reverse();
+            timestamps.reverse();
+        }
+        // Resolve short prefixes with the open file. For large journals
+        // defer the scan until a number is needed, and skip the loaded rows.
+        let mut skipped = extra;
+        let mut prefix = None;
+        if limit != 0 && start != 0 {
+            if let Some(count) = self.events.get() {
+                skipped = count.saturating_sub(older.len());
+            } else if start <= 16384 {
+                skipped += count_records(PrefixReader {
+                    file: &journal,
+                    offset: 0,
+                    end: start,
+                })?;
+            } else {
+                let file = crate::execute::fd::PrivateFile::new(journal)?;
+                prefix = Some(std::rc::Rc::new(std::cell::RefCell::new(
+                    PrefixCount::Pending(file, start),
+                )));
+            }
         }
         let h = session.history_mut();
         let n = older.len();
@@ -696,8 +934,11 @@ impl InitialJournal {
         h.timestamps.prepend(timestamps);
         h.state.prepend(vec![RecordState::default(); n]);
         h.written += n;
+        h.base += skipped;
+        h.startup = prefix;
+        h.trim_to(limit);
         h.imported = Some(Self {
-            len: complete,
+            pinned: None,
             ..self.clone()
         });
         Ok(())
@@ -713,17 +954,25 @@ fn history_size(value: &str) -> Option<usize> {
 }
 
 struct HistoryInsertion {
+    ignore_duplicates: bool,
     erase_duplicates: bool,
 }
 
 impl Session {
     pub(crate) fn history_number(&self) -> usize {
-        self.history
-            .as_ref()
-            .map_or(1, |h| h.base + h.current.unwrap_or(h.lines.len()) + 1)
+        self.history.as_ref().map_or(1, |h| {
+            h.base().unwrap_or(h.base) + h.current.unwrap_or(h.lines.len()) + 1
+        })
     }
     pub(crate) fn history_command_number(&self) -> usize {
-        self.history.as_ref().map_or(0, |h| h.base + h.lines.len())
+        self.initial_history
+            .as_ref()
+            .filter(|_| self.history_limit() != 0)
+            .map_or(0, |journal| journal.events())
+            + self
+                .history
+                .as_ref()
+                .map_or(0, |h| h.base().unwrap_or(h.base) + h.lines.len())
     }
     pub(crate) fn history_lines(&self) -> &[String] {
         self.history.as_deref().map_or(&[], |h| &h.lines[..])
@@ -748,6 +997,11 @@ impl Session {
             return;
         };
         if name == "HISTSIZE" {
+            // Apply the old bound before changing it, just as if the user
+            // had already recalled an entry. Raising it cannot undo eviction.
+            if self.initial_history.is_some() && self.history_limit() != limit {
+                self.load_initial_history();
+            }
             self.history_capacity = Some(limit);
             if let Some(history) = self.history.as_mut() {
                 std::rc::Rc::make_mut(history).trim_to(limit);
@@ -793,6 +1047,10 @@ impl Session {
         if !self.history_enabled {
             return false;
         }
+        self.begin_replay_line(text)
+    }
+
+    pub(crate) fn begin_replay_line(&mut self, text: &str) -> bool {
         let limit = self.history_limit();
         if limit == 0 {
             return false;
@@ -805,18 +1063,60 @@ impl Session {
         } else {
             text
         };
-        let Some(policy) = self.history_insertion(text, self.history_lines().last()) else {
+        // When cmdhist is off, only the first physical line is tested
+        // against HISTCONTROL and HISTIGNORE. Continuations stay together.
+        let first = if self.shopt.cmdhist {
+            text
+        } else {
+            text.split('\n').find(|line| !line.is_empty()).unwrap_or("")
+        };
+        // A pattern containing the previous command needs its text, not
+        // just the exact-match result of the bounded tail probe.
+        if self.initial_history.is_some()
+            && self.history_lines().is_empty()
+            && self
+                .scalar_setting("HISTIGNORE")
+                .is_some_and(|s| split_histignore(&s).any(|p| p != "&" && p.contains('&')))
+        {
+            self.load_initial_history();
+        }
+        let Some(mut policy) = self.history_insertion(first, self.history_lines().last()) else {
             return false;
         };
+        if policy.ignore_duplicates
+            && self.history_lines().is_empty()
+            && let Some(saved) = &mut self.initial_history
+        {
+            match std::rc::Rc::make_mut(saved).last_matches(first) {
+                Some(true) => return false,
+                Some(false) => {}
+                None => {
+                    self.load_initial_history();
+                    if self
+                        .history_lines()
+                        .last()
+                        .is_some_and(|last| last == first)
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        if policy.erase_duplicates {
+            self.load_initial_history();
+        }
         if !text.contains('\n') || self.shopt.cmdhist {
             self.push_history_limited(std::borrow::Cow::Borrowed(text), true, limit, &policy);
         } else {
             let mut count = 0;
             for line in text.split('\n').filter(|s| !s.is_empty()) {
                 self.push_history_limited(std::borrow::Cow::Borrowed(line), true, limit, &policy);
+                policy.erase_duplicates = false;
                 count += 1;
             }
-            self.history_mut().current_lines = count;
+            let h = self.history_mut();
+            h.current_lines = count.min(limit);
+            h.current_block = count > 1;
         }
         true
     }
@@ -828,6 +1128,7 @@ impl Session {
             current,
             limit,
             &HistoryInsertion {
+                ignore_duplicates: false,
                 erase_duplicates: false,
             },
         );
@@ -848,8 +1149,10 @@ impl Session {
         h.timestamps
             .push(unsafe { libc::time(std::ptr::null_mut()) });
         h.trim_to(limit);
+        h.replay_context = None;
         h.current = current.then(|| h.lines.len() - 1);
         h.current_lines = usize::from(current);
+        h.current_block = false;
     }
     pub(crate) fn finish_history_line(&mut self) {
         if let Some(data) = &mut self.history {
@@ -857,37 +1160,84 @@ impl Session {
         }
     }
 
+    pub(crate) fn keep_replay_context(&mut self, cwd: Option<String>, status: u8) {
+        let h = self.history_mut();
+        if h.current.is_some() && h.replay_context.is_none() {
+            h.replay_context = Some((cwd, status));
+        }
+    }
+
+    pub(crate) fn history_deferred(&self) -> bool {
+        self.history.as_ref().is_some_and(|h| h.deferred)
+    }
+
     pub(crate) fn persist_current_history(
         &mut self,
         cwd: Option<&str>,
         status: u8,
-        history: &mut History,
+        history: Option<&mut History>,
     ) {
+        let window = history.map(|h| &mut h.window);
         let Some(h) = self.history.as_deref() else {
             return;
         };
-        let Some(index) = h.current else { return };
-        let start = (index + 1).saturating_sub(h.current_lines.max(1));
-        if !self.history_enabled {
-            return;
-        }
+        // When a builtin replaces the tail of a block, the original
+        // input loop owns the final status. Imports are never part of it.
+        let deferred = h.deferred;
+        let (start, index) = if deferred {
+            let Some(start) = h.state.iter().position(|r| r.deferred) else {
+                self.history_mut().deferred = false;
+                return;
+            };
+            (start, h.state.iter().rposition(|r| r.deferred).unwrap())
+        } else {
+            let Some(index) = h.current else { return };
+            ((index + 1).saturating_sub(h.current_lines.max(1)), index)
+        };
+        let (cwd, status) = h
+            .replay_context
+            .as_ref()
+            .map_or((cwd, status), |(dir, code)| (dir.as_deref(), *code));
+        let accepted = self.history_enabled
+            && (deferred
+                || h.current_block
+                || self.accept_history(&h.lines[index], h.lines[..index].last()));
+        let position = if accepted {
+            let mut rows = (start..=index)
+                .filter(|&i| !deferred || h.state[i].deferred)
+                .map(|i| (h.lines[i].as_str(), h.timestamps[i]));
+            History::append(self, &mut rows, cwd, status, window)
+        } else {
+            None
+        };
+        let after = if position.is_none() {
+            JournalPosition::snapshot(self)
+        } else {
+            None
+        };
+        let h = self.history_mut();
+        h.deferred = false;
+        h.replay_context = None;
         for i in start..=index {
-            let h = self.history.as_deref().unwrap();
-            let line = &h.lines[i];
-            if (i != index || self.accept_history(line, h.lines[..i].last()))
-                && let Some(position) = History::append(
-                    self,
-                    line,
-                    cwd,
-                    status,
-                    h.timestamps[i],
-                    Some(&mut history.window),
-                )
-            {
-                self.history_mut().mark_journaled(i, position);
+            if deferred && !std::mem::take(&mut h.state[i].deferred) {
+                continue;
+            }
+            if position.is_some() {
+                h.mark_journaled(i);
             } else {
-                let after = JournalPosition::snapshot(self);
-                self.history_mut().state[i].after = after;
+                h.state[i].after.clone_from(&after);
+            }
+        }
+        // Only imports after the block need its final offset.
+        if let Some(position) = position
+            && h.memory_only != 0
+            && index + 1 < h.state.len()
+        {
+            let after = Some(std::rc::Rc::new(position));
+            for state in &mut h.state[index + 1..] {
+                if state.memory_only {
+                    state.after.clone_from(&after);
+                }
             }
         }
     }
@@ -923,6 +1273,7 @@ impl Session {
         }
         let previous = previous.map(String::as_str);
         let control = session.scalar_setting("HISTCONTROL").unwrap_or_default();
+        let mut ignore_duplicates = false;
         let mut erase_duplicates = false;
         for rule in control.split(':') {
             if rule == "erasedups" {
@@ -931,24 +1282,51 @@ impl Session {
             if matches!(rule, "ignorespace" | "ignoreboth") && text.starts_with(' ') {
                 return None;
             }
-            if matches!(rule, "ignoredups" | "ignoreboth") && previous == Some(text) {
-                return None;
+            if matches!(rule, "ignoredups" | "ignoreboth") {
+                ignore_duplicates = true;
+                if previous == Some(text) {
+                    return None;
+                }
             }
         }
         if session.scalar_setting("HISTIGNORE").is_some_and(|s| {
             split_histignore(&s).any(|p| {
                 !p.is_empty()
                     && (if p == "&" {
+                        ignore_duplicates = true;
                         previous == Some(text)
                     } else {
-                        crate::pattern::extended::case_sensitive_session(text, p, session)
+                        let pattern = expand_histignore(p, previous);
+                        crate::pattern::extended::case_sensitive_session(text, &pattern, session)
                     })
             })
         }) {
             return None;
         }
-        Some(HistoryInsertion { erase_duplicates })
+        Some(HistoryInsertion {
+            ignore_duplicates,
+            erase_duplicates,
+        })
     }
+}
+
+fn expand_histignore<'a>(pattern: &'a str, previous: Option<&str>) -> std::borrow::Cow<'a, str> {
+    let Some(previous) = previous.filter(|_| pattern.contains('&')) else {
+        return std::borrow::Cow::Borrowed(pattern);
+    };
+    let mut expanded = String::new();
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                expanded.push(c);
+                expanded.extend(chars.next());
+            }
+            '&' => crate::pattern::quote_pattern(&mut expanded, previous, true),
+            _ => expanded.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(expanded)
 }
 
 fn split_histignore(s: &str) -> impl Iterator<Item = &str> {
@@ -986,6 +1364,28 @@ fn split_histignore(s: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Entries {
+    fn base(&self) -> std::io::Result<usize> {
+        let Some(prefix) = &self.startup else {
+            return Ok(self.base);
+        };
+        let mut prefix = prefix.borrow_mut();
+        let count = match &*prefix {
+            PrefixCount::Known(n) => *n,
+            PrefixCount::Pending(file, len) => {
+                let n = file.with_file(|file| {
+                    count_records(PrefixReader {
+                        file,
+                        offset: 0,
+                        end: *len,
+                    })
+                })?;
+                *prefix = PrefixCount::Known(n);
+                n
+            }
+        };
+        Ok(self.base + count)
+    }
+
     fn mark_incomplete(&mut self, identity: (u64, u64), hard: bool) {
         if let Some((_, prior)) = self
             .incomplete_files
@@ -1007,18 +1407,8 @@ impl Entries {
             && fs::metadata(path).is_ok_and(|m| self.incomplete_inode((m.dev(), m.ino())))
     }
 
-    fn mark_journaled(&mut self, i: usize, position: JournalPosition) {
+    fn mark_journaled(&mut self, i: usize) {
         self.state[i].after = None;
-        // A builtin can import records after its command was entered but
-        // before its journal append. Its imports follow it in recall order.
-        if self.memory_only > 1 && i + 1 < self.state.len() {
-            let after = Some(std::rc::Rc::new(position));
-            for state in &mut self.state[i + 1..] {
-                if state.memory_only {
-                    state.after.clone_from(&after);
-                }
-            }
-        }
         if std::mem::take(&mut self.state[i].memory_only) {
             self.memory_only -= 1;
         }
@@ -1037,7 +1427,10 @@ impl Entries {
             });
             let hash = counts.hasher().hash_one(&line);
             let mut remaining = counts.get(&hash).copied().unwrap_or(0);
-            if remaining == 1 && self.lines.first() == Some(&line) {
+            if remaining > 1 {
+                self.erase_repeated(&line);
+                remaining = 0;
+            } else if remaining == 1 && self.lines.first() == Some(&line) {
                 self.remove(0);
                 remaining = 0;
             }
@@ -1058,6 +1451,7 @@ impl Entries {
             self.written += 1;
         }
         self.state.push(RecordState {
+            deferred: self.deferred && pending,
             pending,
             memory_only,
             after: None,
@@ -1065,6 +1459,33 @@ impl Entries {
         self.memory_only += usize::from(memory_only);
         self.lines.push(line);
     }
+    // Move survivors into the holes in order, then discard all matches
+    // together. Repeated middle deletions shift the same suffix many times.
+    fn erase_repeated(&mut self, text: &str) {
+        let mut kept = 0;
+        let mut written = 0;
+        let mut current = None;
+        let lines = &mut self.lines[..];
+        for i in 0..lines.len() {
+            if lines[i] == text {
+                continue;
+            }
+            written += usize::from(i < self.written);
+            if self.current == Some(i) {
+                current = Some(kept);
+            }
+            if i != kept {
+                lines.swap(kept, i);
+                self.timestamps.swap(kept, i);
+                self.state.swap(kept, i);
+            }
+            kept += 1;
+        }
+        self.remove_range(kept, self.lines.len());
+        self.current = current;
+        self.written = written;
+    }
+
     fn forget_lines(&mut self, start: usize, end: usize) {
         use std::hash::BuildHasher;
         if let Some(counts) = &mut self.erase_counts {
@@ -1093,7 +1514,7 @@ impl Entries {
             self.state.discard(count);
             self.base += count;
             self.written = self.written.saturating_sub(count);
-            self.current = self.current.and_then(|index| index.checked_sub(count));
+            self.adjust_current(0, count);
         }
     }
 
@@ -1111,15 +1532,21 @@ impl Entries {
             .count();
         self.state.remove(start, end);
         self.written -= end.min(self.written).saturating_sub(start);
-        self.current = self.current.and_then(|j| {
-            if (start..end).contains(&j) {
-                None
-            } else {
-                Some(j - if j >= end { end - start } else { 0 })
-            }
-        });
+        self.adjust_current(start, end);
     }
+
+    // Map both boundaries of the submitted block through the deletion.
+    // Removing its last row can still leave earlier rows to journal.
+    fn adjust_current(&mut self, start: usize, end: usize) {
+        let Some(last) = self.current else { return };
+        let shift = |i: usize| i - i.min(end).saturating_sub(start);
+        let next = shift(last + 1);
+        self.current_lines = next - shift((last + 1).saturating_sub(self.current_lines));
+        self.current = (self.current_lines != 0).then(|| next - 1);
+    }
+
     fn discard_current(&mut self) {
+        self.replay_context = None;
         if let Some(i) = self.current {
             self.remove(i);
         }
@@ -1298,9 +1725,17 @@ impl History {
             .and_then(|h| h.timestamps.last())
             .copied()
             .unwrap_or(UNKNOWN_TIME);
-        if let Some(position) = Self::append(session, source, cwd, status, stamp, None) {
+        if Self::append(
+            session,
+            &mut std::iter::once((source, stamp)),
+            cwd,
+            status,
+            None,
+        )
+        .is_some()
+        {
             let h = session.history_mut();
-            h.mark_journaled(h.lines.len() - 1, position);
+            h.mark_journaled(h.lines.len() - 1);
         }
     }
 
@@ -1331,15 +1766,13 @@ impl History {
         self.window.prepare(session, waiting);
     }
 
-    fn append(
+    fn append<'a>(
         session: &Session,
-        source: &str,
+        rows: &mut dyn Iterator<Item = (&'a str, i64)>,
         cwd: Option<&str>,
         status: u8,
-        timestamp: i64,
         window: Option<&mut window::Window>,
     ) -> Option<JournalPosition> {
-        let text = source.strip_suffix('\n').unwrap_or(source);
         let path = file(session)?;
         let dir = path.parent().unwrap();
         if !dir.is_dir()
@@ -1364,21 +1797,6 @@ impl History {
         if !meta.is_file() {
             return None;
         }
-        // One line per entry, including pastes with embedded tabs and newlines.
-        let mut entry = if session.get("HISTTIMEFORMAT").is_some() {
-            let timestamp = if timestamp == UNKNOWN_TIME {
-                unsafe { libc::time(std::ptr::null_mut()) }
-            } else {
-                timestamp
-            };
-            format!("2\t{timestamp}\t{}\t{status}\t", std::process::id())
-        } else {
-            format!("1\t{}\t{status}\t", std::process::id())
-        };
-        encode(cwd.unwrap_or(""), &mut entry);
-        entry.push('\t');
-        encode(text, &mut entry);
-        entry.push('\n');
         // A writer that exited mid-record left no complete newline. Discard
         // just that suffix while holding the same lock used by every writer.
         let mut len = meta.len();
@@ -1392,17 +1810,48 @@ impl History {
                 len = complete;
             }
         }
+        // One line per entry, including pastes with embedded tabs and newlines.
+        use std::fmt::Write as _;
+        let timed = session.get("HISTTIMEFORMAT").is_some();
+        let mut entry = String::new();
+        let pid = std::process::id();
+        let mut flushed = 0;
+        for (source, timestamp) in rows {
+            // Bound scratch space even when a long cwd repeats on every row.
+            if entry.len() >= 64 * 1024 {
+                if journal.write_all(entry.as_bytes()).is_err() {
+                    let _ = journal.set_len(len);
+                    return None;
+                }
+                flushed += entry.len() as u64;
+                entry.clear();
+            }
+            if timed {
+                let timestamp = if timestamp == UNKNOWN_TIME {
+                    unsafe { libc::time(std::ptr::null_mut()) }
+                } else {
+                    timestamp
+                };
+                write!(entry, "2\t{timestamp}\t{pid}\t{status}\t").unwrap();
+            } else {
+                write!(entry, "1\t{pid}\t{status}\t").unwrap();
+            }
+            encode(cwd.unwrap_or(""), &mut entry);
+            entry.push('\t');
+            encode(source.strip_suffix('\n').unwrap_or(source), &mut entry);
+            entry.push('\n');
+        }
         if journal.write_all(entry.as_bytes()).is_err() {
             // Keep the next writer from joining its record to a partial write.
             let _ = journal.set_len(len);
             return None;
         }
-        if let Some(cache) = tracked {
+        if let Some(cache) = tracked.filter(|_| flushed == 0) {
             cache.appended(&journal, entry.as_bytes());
         }
         Some(JournalPosition {
             identity: (meta.dev(), meta.ino()),
-            end: len + entry.len() as u64,
+            end: len + flushed + entry.len() as u64,
         })
     }
 
@@ -1518,45 +1967,12 @@ impl History {
         done
     }
 
-    fn read_records(
-        &mut self,
-        mut reader: impl BufRead,
-        mut input_ready: impl FnMut() -> bool,
-    ) -> bool {
+    fn read_records(&mut self, reader: impl BufRead, input_ready: impl FnMut() -> bool) -> bool {
         crate::session::copy_text(&mut self.shared_hint.query, "");
-        let mut partial = Vec::new();
-        loop {
-            if input_ready() {
-                return false;
-            }
-            let Ok(chunk) = reader.fill_buf() else {
-                return true;
-            };
-            if chunk.is_empty() {
-                return true;
-            }
-            for piece in chunk.split_inclusive(|&b| b == b'\n') {
-                let Some(line) = piece.strip_suffix(b"\n") else {
-                    partial.extend_from_slice(piece);
-                    continue;
-                };
-                self.offset += (partial.len() + piece.len()) as u64;
-                let row = if partial.is_empty() {
-                    line
-                } else {
-                    partial.extend_from_slice(line);
-                    &partial
-                };
-                if let Ok(row) = std::str::from_utf8(row)
-                    && let Some(command) = command_field(row)
-                {
-                    self.shared.push(command);
-                }
-                partial.clear();
-            }
-            let length = chunk.len();
-            reader.consume(length);
-        }
+        read_journal(reader, input_ready, &mut self.offset, |record| {
+            self.shared.push(record.command);
+        })
+        .unwrap_or(true)
     }
 
     // Search complete blocks backwards. Most blocks can be ruled out with
@@ -2207,6 +2623,41 @@ mod tests {
     }
 
     #[test]
+    fn journal_reader_resumes_at_complete_records_across_short_reads() {
+        struct InterruptedOnce<'a>(&'a [u8], bool);
+        impl Read for InterruptedOnce<'_> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::take(&mut self.1) {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                self.0.read(out)
+            }
+        }
+        let bytes = b"1\t1\t0\t/\ta\n\xff\nbad\n2\t42\t1\t0\t/\tb\tmore\npartial";
+        for size in 1..=bytes.len() {
+            let reader = BufReader::with_capacity(size, InterruptedOnce(bytes, true));
+            let mut offset = 7;
+            let mut rows = Vec::new();
+            assert!(
+                read_journal(
+                    reader,
+                    || false,
+                    &mut offset,
+                    |r| {
+                        rows.push((r.time.map(str::to_owned), r.command.to_owned()));
+                    }
+                )
+                .unwrap()
+            );
+            assert_eq!(offset, 7 + (bytes.len() - b"partial".len()) as u64);
+            assert_eq!(
+                rows,
+                [(None, "a".into()), (Some("42".into()), "b\tmore".into())]
+            );
+        }
+    }
+
+    #[test]
     fn lazy_builtin_history_keeps_complete_rows_and_resumes_after_rotation() {
         let root = std::env::temp_dir().join(format!("tonari-fc-journal-{}", std::process::id()));
         fs::create_dir_all(root.join("tonari")).unwrap();
@@ -2437,10 +2888,9 @@ mod tests {
         );
         History::append(
             &session,
-            "new 🌱",
+            &mut std::iter::once(("new 🌱", UNKNOWN_TIME)),
             None,
             0,
-            UNKNOWN_TIME,
             Some(&mut history.window),
         );
         assert!(history.window.complete(&session).is_some());

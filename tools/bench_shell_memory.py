@@ -168,6 +168,11 @@ def growth_workloads(root):
     row = "x" * 29
     (root / "large-lines").write_text((row + "\n") * 300000)
     return {
+        "scalar-release": (
+            "export keep=outer",
+            'for ((i=0;i<10000;i++)); do printf -v "var$i" %s "$i"; done; '
+            'last=$var9999; for ((i=0;i<10000;i++)); do unset "var$i"; done; '
+            'answer=$last/$keep/${var0-unset}/${var9999-unset}', "9999/outer/unset/unset"),
         "capture-release": ("", 'v=$(/bin/cat large-lines) && answer=${#v}; unset v', "8999999"),
         "mapfile-release": ("", 'mapfile -t a < large-lines && answer=${#a[@]}/${a[-1]}; unset a', "300000/" + row),
         "array-release": ("", 'a=(); for ((i=0;i<150000;i++)); do a+=("$i"); done; answer=${#a[@]}/${a[-1]}; unset a', "150000/149999"),
@@ -243,6 +248,74 @@ def interactive(shell, root, saved):
         if (root / "argv").read_bytes() != b"<candidate><X>":
             raise ValueError("unexpected completed arguments")
         return rows
+
+
+def saved_history(shell, home):
+    """Observe native startup history separately from an explicit history -r."""
+    journal = home / ".local/state/tonari/history"
+    journal.parent.mkdir(parents=True)
+    with journal.open("wb") as shared, (home / ".bash_history").open("wb") as plain:
+        for i in range(50000):
+            line = f": saved-{i:05d}\n".encode()
+            shared.write(b"1\t1\t0\t/tmp\t" + line)
+            plain.write(line)
+    rc = home / "rc"
+    rc.write_text("PS1='tonari$ '; HISTSIZE=60000; HISTFILESIZE=60000\n")
+    with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT, with_pid=True) as (pid, fd):
+        time.sleep(.1)
+        yield "ready", *memory(pid), 0.
+        expected = {
+            "first": b"49999  : saved-49998\n50000  : saved-49999\n50001  history 3 >result\n",
+            "repeat": b"50000  : saved-49999\n50001  history 3 >result\n50002  history 3 >result\n",
+            "clear": b"",
+        }
+        for phase in expected:
+            (home / "result").unlink(missing_ok=True)
+            start = time.perf_counter_ns()
+            os.write(fd, b"history -c; history >result\r" if phase == "clear" else b"history 3 >result\r")
+            read_until(fd, PROMPT, initial=read_until(fd, b"\x1b[?2004h"))
+            ms = (time.perf_counter_ns() - start) / 1e6
+            output = (home / "result").read_bytes()
+            if output != expected[phase]:
+                raise ValueError(f"incorrect saved history during {phase}")
+            yield phase, *memory(pid), ms
+
+
+def picker_memory(shell, home, directory):
+    # Bash pages the listing on Tab. Tonari can also expand the preview
+    # and filter all names. Both dismiss it before typing the last byte.
+    (home / "files").symlink_to(directory, target_is_directory=True)
+    rc = home / "rc"
+    rc.write_text("""PS1='tonari$ '
+save(){ printf %s "$1" >result; }
+bind 'set show-all-if-ambiguous on'
+bind 'set page-completions on'
+bind 'set completion-query-items 0'
+""")
+    with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT, with_pid=True) as (pid, fd):
+        os.write(fd, b'echo "$BASH_VERSION"\r')
+        banner = read_until(fd, PROMPT, initial=read_until(fd, b"\x1b[?2004l"))
+        is_tonari = b"-tonari\r\n" in banner
+        yield "ready", *memory(pid), 0.
+
+        def step(keys, marker):
+            start = time.perf_counter_ns()
+            os.write(fd, keys)
+            read_until(fd, marker)
+            ms = (time.perf_counter_ns() - start) / 1e6
+            return (*memory(pid), ms)
+
+        for turn in range(1, 4):
+            (home / "result").unlink(missing_ok=True)
+            yield f"tab-{turn}", *step(b"save files/item-\t", b"Tab select" if is_tonari else b"--More--")
+            if is_tonari:
+                yield f"open-{turn}", *step(b"\x13", b"filter> ")
+                yield f"filter-{turn}", *step(b"item-0", b"filter> item-0")
+            yield f"close-{turn}", *step((b"\x07" if is_tonari else b"q") + b"Z\r", b"\x1b[?2004h")
+            if (home / "result").read_bytes() != b"files/item-Z":
+                raise ValueError("wrong argument after closing completion")
+        time.sleep(.1)
+        yield "idle", *memory(pid), 0.
 
 
 def journal_turns(shell, home):
@@ -325,6 +398,8 @@ def main():
     mode.add_argument("--caches", action="store_true", help="measure associative keys and stored functions")
     mode.add_argument("--journal-turns", action="store_true", help="repeat Ctrl-R/Ctrl-S on a 28 MB Tonari journal")
     mode.add_argument("--growth", action="store_true", help="measure allocate/use/release cycles in the same shell")
+    mode.add_argument("--saved-history", action="store_true", help="compare native history at startup and after history -c")
+    mode.add_argument("--picker", type=int, help="measure opening and dismissing a file list three times")
     mode.add_argument("--pty", action="store_true", help="measure the editor with empty and imported history")
     parser.add_argument("--cycles", type=int, default=8, help="cycles per shell with --growth (default 8)")
     parser.add_argument("--only", action="append", default=[])
@@ -351,7 +426,18 @@ def main():
                 parser.error(f"unknown builtin probes: {sorted(missing)}")
             builtin_probes(shells, root, args.runs, args.only or names, writer)
             return
-        if args.journal_turns:
+        if args.picker is not None:
+            if args.picker < 512:
+                parser.error("--picker requires at least 512 files for paging")
+            directory = root / "names"
+            directory.mkdir()
+            for i in range(args.picker):
+                (directory / f"item-{i:05}-report").touch()
+            (directory / "item-zz").touch()
+            cases = {f"picker-{args.picker}": directory}
+        elif args.saved_history:
+            cases = {"saved-history": None}
+        elif args.journal_turns:
             cases = {"journal-direction": None}
         elif args.pty:
             cases = {"empty-editor": 0, "saved-editor": 50000}
@@ -369,13 +455,18 @@ def main():
                 for shell in shells:
                     verify_cache_output(shell, root, name, cases[name][0])
             results = defaultdict(list)
+            phases_by_shell = {}
             for i in range(args.runs):
                 index = i % len(shells)
                 for shell in shells[index:] + shells[:index]:
-                    if args.journal_turns:
+                    if args.journal_turns or args.picker or args.saved_history:
                         with tempfile.TemporaryDirectory(dir=root) as home:
-                            samples = list(journal_turns(shell, Path(home)))
-                            journal_phases = [row[0] for row in samples]
+                            if args.picker:
+                                samples = list(picker_memory(shell, Path(home), directory))
+                            else:
+                                measure = saved_history if args.saved_history else journal_turns
+                                samples = list(measure(shell, Path(home)))
+                            phases_by_shell[shell] = [row[0] for row in samples]
                             rows = [row[1:] for row in samples]
                     elif args.pty:
                         with tempfile.TemporaryDirectory(dir=root) as home:
@@ -386,8 +477,8 @@ def main():
             for shell, runs in results.items():
                 phases = ("ready", "search", "tab") if name == "saved-editor" else (
                     ("ready", "tab") if args.pty else ("ready", "first", "repeat"))
-                if args.journal_turns:
-                    phases = journal_phases
+                if shell in phases_by_shell:
+                    phases = phases_by_shell[shell]
                 elif args.growth:
                     phases = ("ready", *(f"cycle-{i}" for i in range(1, args.cycles + 1)))
                 for phase, measurements in zip(phases, zip(*runs)):

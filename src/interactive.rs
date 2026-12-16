@@ -481,7 +481,7 @@ pub(super) fn interactive_loop(
                         paste_offset = paste.len();
                     }
                     if record {
-                        session.persist_current_history(cwd.as_deref(), status, &mut history);
+                        session.persist_current_history(cwd.as_deref(), status, Some(&mut history));
                         session.finish_history_line();
                     }
                     if session.onecmd || matches!(flow, Flow::Exit(_) | Flow::Return(_)) {
@@ -505,7 +505,7 @@ pub(super) fn interactive_loop(
                         session.persist_current_history(
                             session.get("PWD").as_deref(),
                             status,
-                            &mut history,
+                            Some(&mut history),
                         );
                         session.finish_history_line();
                     }

@@ -1,5 +1,128 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-17 · Chained fc and history filters / fc の連続実行と履歴フィルター
+
+With `echo OLD` followed by `fc -e :; fc -s OLD=REPLAY`, GNU Bash 5.3.20
+and Tonari print OLD, OLD, REPLAY and retain only the original and the
+replacement. After `echo two`, `fc -sl tw=xx -1` executes `echo xxo`.
+Substitution also wins for `fc -l -e - -1`. With ignorespace, a leading
+space on fc still allows `echo !!` in the editor to expand. Bash records
+the edit. Tonari deliberately excludes it, including `!!:p`, to preserve
+the user's history exclusion. With saved `echo abc`, HISTIGNORE set to
+`&*` suppresses `echo abcdef` and `*&` suppresses `echo prefix echo abc`.
+The previous command's wildcard characters are literal.
+
+同じ行で fc を続けると、上記の例では元の行と最後の置換結果だけが残る。
+一覧と置換の指定が重なる場合も Bash と同様に置換を優先する。ignorespace で除外した
+編集結果も履歴展開は行うが、除外を守るため Bash と異なり履歴に追加しない。
+保存済みの直前の入力も HISTIGNORE の複合パターンで参照できる。前の入力に含まれる
+ワイルドカードは文字として扱う。
+
+<a id="edited-history-20261217"></a>
+## 2026-12-17 · Edited history / 履歴の編集と再実行
+
+GNU Bash 5.3.20 and Tonari. Enter `echo aa`, `echo bb`, `fc -e : 1 2`,
+`fc -s`. The output is aa, bb, aa, bb, bb. Each echo has its own entry.
+A multiline if in the editor remains one entry with cmdhist on. A callback
+that runs `history 1` sees the preceding command, and a failed editor leaves
+no fc invocation. Edited `echo A` followed by `echo !!` prints A then echo A.
+The tests check a comment, error status 2 and the absence of the unread
+suffix after a syntax error or exit. The shared journal preserves executed
+duplicates even when erasedups removes them from the session list.
+
+With cmdhist off and an initial `echo before`, submit three lines
+`if true; then`, `history -d -1; history -s replacement`, `fi`.
+Both list the original echo, the opener and replacement in order. Tonari
+also journals them once each. Substituting `fc -s before=after echo`
+for the history insertion leaves `echo after` last.
+The previous exclusion rule remains in force for space-prefixed fc under
+ignorespace. Editing keys are unchanged from the fish 4.9.3 comparison.
+
+上記の4入力で aa、bb、aa、bb、bb を出力し、独立した各コマンドを別々に記録する。
+cmdhist 有効時の複数行の if は1件。編集関数から直前の入力を参照でき、編集失敗時は
+fc を残さない。履歴展開、コメント、構文エラーと未実行行も照合。erasedups で
+セッション上の重複を除いても共有履歴には実行した分を記録する。
+cmdhist 無効時の上記3行は最初の echo、if の開始行、置換後の行を1回ずつ保存する。
+ignorespace の除外方針と fish 4.9.3 と比較した編集キーは変更していない。
+
+**History resizing.** In an empty interactive session with ignorespace,
+enter `echo one` through `echo four`, ` history`, `HISTSIZE=2`, ` history`.
+GNU Bash 5.3.20 changes echo four from 4 to 3 and reuses 4 for HISTSIZE=2.
+Tonari keeps 4 for echo four and gives HISTSIZE=2 number 5. Otherwise a user
+deleting the printed event 4 would remove the wrong retained command.
+See `test_history_resize_preserves_published_numbers`. Explicit deletion can
+still renumber subsequent events. The same distinction applies during fc.
+
+**保持上限の変更**　上記の手順で Bash は echo four を4番から3番に変え、
+4番を HISTSIZE=2 に再利用する。直前に確認した4番を削除した際に別の行を
+消さないよう、Tonari は保持上限の縮小では4番を維持する。明示的な削除による
+後続番号の変更とは区別する。fc 内の上限変更も同様。
+
+Two edge observations from isolated interactive runs. For a replay ending
+in an unfinished if, both report status 2 and retain the input. Bash 5.3.20
+adds a trailing separator to the normalized line while Tonari omits it.
+For an edited `echo B` followed by `!!:p`, both record the expanded line
+without executing it again. In the piped Bash run the remaining input was
+not processed. Tonari continues reading the following commands.
+
+編集した if が未完の場合、両者とも終了状態2で入力を残す。Bash の正規化で付く
+末尾の区切りは Tonari では付かない。上記の表示専用の展開は再実行せずに記録する。
+パイプ入力で Bash は後続入力を処理しなかったが、Tonari は次の入力を続けて読む。
+
+<a id="history-replay-20261217"></a>
+## 2026-12-17 · Excluded fc and current history ranges / 履歴対象外の fc と削除範囲
+
+With HISTCONTROL=ignorespace, enter `echo before`, ` fc -s`, ` history`.
+GNU Bash 5.3.20 and Tonari print before twice and list one command. Without
+the leading space, `fc -s` produces a second history entry. For
+` fc -s before=after` both print after. Bash replaces the previous command
+with `echo after`. Tonari preserves `echo before`, since an excluded invocation
+has no entry to replace. Similarly ` fc -e true` adds a replay in Bash only.
+Tonari keeps excluded input out of both recall and the journal.
+
+With cmdhist disabled, one saved `echo saved` and separate lines
+`if true; then`, `history -d 2`, ` fi`, both shells retain the saved row,
+the deletion command and the last line. A range of 2-3 leaves just the
+last line alongside the saved row even with ignorespace. Deleting the last
+row with -1 keeps both earlier lines. The shared Tonari journal appends
+survivors without rewriting other sessions' records. Verified with
+`test_history_ignored_fc_replay` and `test_history_delete_current_block`.
+The editing reference remains fish 4.9.3. No key bindings changed.
+
+ignorespace で先頭に空白を付けた fc -s は2回目の実行を行い、履歴は1件のまま。
+空白がなければ2件になる。空白付きで置換すると Bash は直前の履歴まで書き換える。
+Tonari は対象外の入力で過去の履歴を変更せず、編集による再実行も同様に除外する。
+cmdhist 無効時は先頭・途中・末尾・範囲を削除しても残った行を一度だけ追記する。
+空白で始まる継続行だけが残る場合も同じ。fish 4.9.3 と比較したキー操作は変更なし。
+
+## 2026-12-17 · Startup duplicates / 起動直後の履歴重複
+
+GNU Bash 5.3.20 and Tonari, six saved commands `echo 1` through `echo 6`,
+HISTSIZE=4. With ignoredups, ignoreboth, ignoredups:erasedups or HISTIGNORE
+set to `unused:&`, re-enter `echo 6`. With erasedups alone, enter `echo 5`.
+The next `echo $HISTCMD` prints 7 with or without Up then Ctrl-C. The saved
+arguments visible alongside that command are 4, 5, 6 or, for erasedups, 4, 6, 5.
+With cmdhist disabled and erasedups, two consecutive `echo x` continuations
+inside an if block both remain. See `test_startup_history_duplicate_rules_before_recall`
+and `test_startup_history_duplicate_continuations`. Editing keys are unchanged
+from the fish 4.9.3 comparison.
+
+保存6件、保持上限4件で上記の重複設定を使い、末尾の再入力または erasedups で
+直前の1件前を再入力する。↑と Ctrl-C の有無にかかわらず次は7番で、表示順も
+Bash と一致する。cmdhist 無効時は if 内で繰り返す継続行を両方残す。
+fish 4.9.3 と比較した編集キーの動作は変更していない。
+
+## 2026-12-16 · Preview expansion and history import / 一覧展開と履歴の読込
+
+`test_picker_expansion_keeps_preview_order_after_directory_changes` selects the second of 80 names.
+Even when item-00 disappears and item-000 appears before Ctrl-S, the original preview stays first
+and Enter passes only item-01. The editing reference remains fish 4.9.3. The [memory tests](benchmarks.md#idle-memory-20261216)
+check the last saved command, history clearing and the argument after dismissing a list in both shells.
+
+80件のプレビュー後、Ctrl-S の前に item-00 を消し item-000 を作っても、先頭の表示順を維持し
+2番目の item-01 だけを渡す。編集の参照は fish 4.9.3。メモリ試験では両シェルの保存履歴末尾、
+履歴消去、一覧を閉じた後の引数も確認する。
+
 ## 2026-12-16 · Selection redraw / 選択移動の描画
 
 `test_picker_repaints_changed_cells_and_resets_on_page_and_resize` moves with Tab and Down,
@@ -622,6 +745,27 @@ The default Bash grammar accepts unquoted punctuation in function names. A funct
 `printf '%(%F %T %Z %z)T\n' 0` formats an epoch second. With `TZ=America/New_York` exported it prints `1969-12-31 19:00:00 EST -0500`. A missing argument or `-1` uses the current time, and `-2` uses shell startup time. Repeated conversions and `printf -v` follow Bash argument consumption. Named UTF-8 time locales supply weekday/month names and the local date/time formats. Under the static Linux release, `LC_ALL=ja_JP.UTF-8 TZ=UTC0 printf '%(%EY)T\n' 1556668800` prints `令和元年`. The Linux executable includes the time fields of 336 GNU locales (including POSIX). macOS uses its installed locale definitions. The date formatter returns the complete result even for 128 or more bytes. In the long-format regression GNU Bash 5.2 returned an empty string. [Regression cases](../tests/shell.py) · [Implementation notes](engineering-notes.md)
 
 `printf` の日時変換は `-v`、現在時刻、シェルの起動時刻、過去の夏時間に対応します。表示言語を切り替えた後も同じシェルで反映されます。Linux 静的版は日本語の元号と代替数字も扱います。地域データの版による表記差はあり、例えばフランス語の `%c` にタイムゾーン名を付けるかは GNU 地域データの版で変わります。長い日時文字列は最後まで返します。
+
+With HISTSIZE=3 and saved commands `echo 0`, `echo 1`, `echo 2`, GNU Bash 5.3.20
+and Tonari list `echo 1`, `echo 2` and the current command as events 2–4. Running
+`history -d 2; history` instead removes `echo 1`, both directly and after Up then
+Ctrl-C. Shrinking to one and raising to ten before first display leaves just the current
+command. Tonari skips malformed startup journal rows and defers unfinished rows until
+a complete newline. As of 2026-12-17, with five saved commands and HISTSIZE=3,
+both shells show events 4–6 and HISTCMD=6 on the first command. Running
+`history -d 4; history` first removes the fourth saved command. For the native journal,
+`history -n` skips a complete invalid UTF-8 record, imports a subsequent valid record once
+and returns 0 on both calls. A truncated deferred prefix fails absolute deletion. [PTY cases](../tests/shell.py)
+
+HISTSIZE=3 で echo 0、echo 1、echo 2 を保存した場合、Bash 5.3.20 と Tonari は
+echo 1、echo 2、現在の入力を2〜4番として表示する。最初に history -d 2 を実行すると、
+↑ と Ctrl-C を先に押しても押さなくても echo 1 が消える。初回表示前に上限を1に縮めて
+10に戻しても、残るのは現在のコマンドだけ。Tonari は起動時に不正な行を飛ばし、改行前の
+未完の行を取り込まない。2026-12-17 更新。保存5件、上限3件で初回は両シェルとも4〜6番、
+HISTCMD は6となり、最初に history -d 4 を実行すると保存した4件目を削除する。
+共有履歴の history -n は不正な UTF-8 の完結行を読み飛ばし、後続の正常な行は2回実行しても
+1回だけ取り込む。両方とも終了状態は0。未集計の古い履歴が切り詰められた場合、番号指定の
+削除は失敗する。
 
 A Bash history file can put a line such as #1699999000 before a command. With HISTTIMEFORMAT set, timestamp markers delimit multiline entries. The history builtin preserves the seconds on import, append and export. Incremental imports can finish a marker left at the previous end of file. The private journal records the epoch when timestamp persistence is enabled and continues reading the older journal format. Previously saved entries with no recoverable timestamp display two question marks when a timestamp is requested. File trimming keeps the timestamp and command together. [History regressions](../tests/shell.py) · [GNU Bash history file format](https://www.gnu.org/software/bash/manual/html_node/Bash-History-Facilities.html)
 

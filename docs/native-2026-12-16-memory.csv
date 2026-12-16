@@ -1,0 +1,433 @@
+suite,runs,case,shell,phase,rss_KiB,pss_KiB,footprint_KiB,peak_KiB,ms,p95_ms
+overall,5,idle,6475afa,ready,2816,,1136,1136,0.0,0.0
+overall,5,idle,6475afa,first,2848,,1136,1136,0.052,0.071
+overall,5,idle,6475afa,repeat,2864,,1136,1136,0.022,0.033
+overall,5,idle,b15b429,ready,2832,,1152,1152,0.0,0.0
+overall,5,idle,b15b429,first,2896,,1152,1152,0.044,0.108
+overall,5,idle,b15b429,repeat,2912,,1152,1152,0.019,0.059
+overall,5,idle,Bash 5.3.20,ready,6480,,1824,1824,0.0,0.0
+overall,5,idle,Bash 5.3.20,first,6496,,1840,1840,0.046,0.067
+overall,5,idle,Bash 5.3.20,repeat,6512,,1856,1856,0.03,0.034
+overall,5,loop-if-case,6475afa,ready,2832,,1136,1136,0.0,0.0
+overall,5,loop-if-case,6475afa,first,2896,,1136,1136,0.775,0.815
+overall,5,loop-if-case,6475afa,repeat,2912,,1136,1136,0.697,0.782
+overall,5,loop-if-case,b15b429,ready,2832,,1152,1152,0.0,0.0
+overall,5,loop-if-case,b15b429,first,2928,,1152,1152,0.719,0.886
+overall,5,loop-if-case,b15b429,repeat,2944,,1152,1152,0.742,1.073
+overall,5,loop-if-case,Bash 5.3.20,ready,6512,,1840,1840,0.0,0.0
+overall,5,loop-if-case,Bash 5.3.20,first,6592,,1904,1904,7.123,7.562
+overall,5,loop-if-case,Bash 5.3.20,repeat,6608,,1920,1920,7.027,7.294
+overall,5,printf,6475afa,ready,2848,,1136,1136,0.0,0.0
+overall,5,printf,6475afa,first,2960,,1136,1136,6.021,11.682
+overall,5,printf,6475afa,repeat,2976,,1136,1136,5.69,7.999
+overall,5,printf,b15b429,ready,2832,,1152,1152,0.0,0.0
+overall,5,printf,b15b429,first,2960,,1152,1152,6.212,6.623
+overall,5,printf,b15b429,repeat,2976,,1152,1152,5.367,7.064
+overall,5,printf,Bash 5.3.20,ready,6496,,1824,1824,0.0,0.0
+overall,5,printf,Bash 5.3.20,first,6544,,1856,1856,12.458,15.059
+overall,5,printf,Bash 5.3.20,repeat,6592,,1904,1904,11.977,15.94
+overall,5,dense-array,6475afa,ready,2848,,1136,1136,0.0,0.0
+overall,5,dense-array,6475afa,first,5280,,3376,3376,21.478,25.116
+overall,5,dense-array,6475afa,repeat,5344,,3440,3440,20.045,22.343
+overall,5,dense-array,b15b429,ready,2832,,1152,1152,0.0,0.0
+overall,5,dense-array,b15b429,first,5296,,3376,3376,21.681,23.879
+overall,5,dense-array,b15b429,repeat,5360,,3440,3440,19.911,20.743
+overall,5,dense-array,Bash 5.3.20,ready,6496,,1824,1824,0.0,0.0
+overall,5,dense-array,Bash 5.3.20,first,9008,,4320,4320,99.845,102.662
+overall,5,dense-array,Bash 5.3.20,repeat,9056,,4384,4384,99.15,107.049
+overall,5,sparse-array,6475afa,ready,2848,,1136,1136,0.0,0.0
+overall,5,sparse-array,6475afa,first,4064,,2112,2112,7.317,7.739
+overall,5,sparse-array,6475afa,repeat,4144,,2192,2192,7.142,8.019
+overall,5,sparse-array,b15b429,ready,2832,,1152,1152,0.0,0.0
+overall,5,sparse-array,b15b429,first,4064,,2096,2096,6.912,9.077
+overall,5,sparse-array,b15b429,repeat,4192,,2224,2224,6.855,7.149
+overall,5,sparse-array,Bash 5.3.20,ready,6512,,1840,1840,0.0,0.0
+overall,5,sparse-array,Bash 5.3.20,first,7072,,2384,2384,21.163,22.682
+overall,5,sparse-array,Bash 5.3.20,repeat,7104,,2432,2432,21.015,21.356
+overall,5,assoc-index,6475afa,ready,2896,,1136,1136,0.0,0.0
+overall,5,assoc-index,6475afa,first,6944,,5056,5648,30.249,33.275
+overall,5,assoc-index,6475afa,repeat,7024,,5120,6016,28.908,30.69
+overall,5,assoc-index,b15b429,ready,2912,,1152,1152,0.0,0.0
+overall,5,assoc-index,b15b429,first,7728,,5808,5888,30.59,34.132
+overall,5,assoc-index,b15b429,repeat,7808,,5872,6272,30.585,31.192
+overall,5,assoc-index,Bash 5.3.20,ready,6512,,1840,1840,0.0,0.0
+overall,5,assoc-index,Bash 5.3.20,first,10432,,5744,5744,91.853,99.315
+overall,5,assoc-index,Bash 5.3.20,repeat,10992,,6320,6320,95.308,100.722
+overall,5,assoc-list,6475afa,ready,7680,,5808,5888,0.0,0.0
+overall,5,assoc-list,6475afa,first,12960,,11072,11072,14.374,18.823
+overall,5,assoc-list,6475afa,repeat,12976,,11072,11072,6.503,7.991
+overall,5,assoc-list,b15b429,ready,6944,,5072,5904,0.0,0.0
+overall,5,assoc-list,b15b429,first,13008,,11072,11072,15.084,16.332
+overall,5,assoc-list,b15b429,repeat,13040,,11088,11088,6.554,9.116
+overall,5,assoc-list,Bash 5.3.20,ready,10432,,5760,5760,0.0,0.0
+overall,5,assoc-list,Bash 5.3.20,first,16384,,11728,11728,55.743,56.947
+overall,5,assoc-list,Bash 5.3.20,repeat,16416,,11760,11760,55.518,58.152
+overall,5,scalar-vars,6475afa,ready,2832,,1136,1136,0.0,0.0
+overall,5,scalar-vars,6475afa,first,5856,,4048,4048,6.822,7.196
+overall,5,scalar-vars,6475afa,repeat,5920,,4096,4096,4.728,6.256
+overall,5,scalar-vars,b15b429,ready,2832,,1152,1152,0.0,0.0
+overall,5,scalar-vars,b15b429,first,5856,,4064,4064,6.808,7.143
+overall,5,scalar-vars,b15b429,repeat,5920,,4112,4112,4.868,5.807
+overall,5,scalar-vars,Bash 5.3.20,ready,6512,,1840,1840,0.0,0.0
+overall,5,scalar-vars,Bash 5.3.20,first,8064,,3392,3392,27.63,32.692
+overall,5,scalar-vars,Bash 5.3.20,repeat,8080,,3408,3408,27.336,27.86
+overall,5,mapfile,6475afa,ready,2848,,1136,1136,0.0,0.0
+overall,5,mapfile,6475afa,first,4624,,2720,2720,1.452,1.528
+overall,5,mapfile,6475afa,repeat,5584,,3664,3664,1.263,1.367
+overall,5,mapfile,b15b429,ready,2832,,1152,1152,0.0,0.0
+overall,5,mapfile,b15b429,first,4640,,2720,2720,1.501,1.535
+overall,5,mapfile,b15b429,repeat,5600,,3664,3664,1.302,1.754
+overall,5,mapfile,Bash 5.3.20,ready,6496,,1840,1840,0.0,0.0
+overall,5,mapfile,Bash 5.3.20,first,8944,,4240,4240,4.389,4.64
+overall,5,mapfile,Bash 5.3.20,repeat,8976,,4288,4288,4.949,4.968
+overall,5,mapfile-edit,6475afa,ready,4512,,2704,2704,0.0,0.0
+overall,5,mapfile-edit,6475afa,first,4624,,2704,2704,0.053,0.057
+overall,5,mapfile-edit,6475afa,repeat,4640,,2704,2704,0.022,0.024
+overall,5,mapfile-edit,b15b429,ready,4512,,2704,2704,0.0,0.0
+overall,5,mapfile-edit,b15b429,first,4640,,2704,2704,0.06,0.083
+overall,5,mapfile-edit,b15b429,repeat,4656,,2704,2704,0.024,0.028
+overall,5,mapfile-edit,Bash 5.3.20,ready,8896,,4208,4208,0.0,0.0
+overall,5,mapfile-edit,Bash 5.3.20,first,8928,,4224,4224,0.195,0.246
+overall,5,mapfile-edit,Bash 5.3.20,repeat,8944,,4240,4240,0.164,0.209
+overall,5,glob,6475afa,ready,2816,,1136,1136,0.0,0.0
+overall,5,glob,6475afa,first,3648,,1696,1696,2.254,2.471
+overall,5,glob,6475afa,repeat,3728,,1776,1776,2.025,2.195
+overall,5,glob,b15b429,ready,2832,,1152,1152,0.0,0.0
+overall,5,glob,b15b429,first,3664,,1696,1696,2.11,2.23
+overall,5,glob,b15b429,repeat,3744,,1776,1776,1.837,1.873
+overall,5,glob,Bash 5.3.20,ready,6480,,1824,1824,0.0,0.0
+overall,5,glob,Bash 5.3.20,first,7408,,2688,2688,327.992,341.886
+overall,5,glob,Bash 5.3.20,repeat,7440,,2720,2720,313.843,332.955
+overall,5,expand,6475afa,ready,2880,,1136,1136,0.0,0.0
+overall,5,expand,6475afa,first,2976,,1136,1136,0.811,0.818
+overall,5,expand,6475afa,repeat,2992,,1136,1136,0.785,0.806
+overall,5,expand,b15b429,ready,2880,,1152,1152,0.0,0.0
+overall,5,expand,b15b429,first,2960,,1152,1152,0.792,0.855
+overall,5,expand,b15b429,repeat,2976,,1152,1152,0.827,0.952
+overall,5,expand,Bash 5.3.20,ready,6512,,1840,1840,0.0,0.0
+overall,5,expand,Bash 5.3.20,first,6624,,1920,1920,10.064,10.843
+overall,5,expand,Bash 5.3.20,repeat,6656,,1952,1952,9.569,10.271
+overall,5,eval,6475afa,ready,2864,,1136,1136,0.0,0.0
+overall,5,eval,6475afa,first,3008,,1200,1200,0.539,0.561
+overall,5,eval,6475afa,repeat,3024,,1200,1200,0.489,0.505
+overall,5,eval,b15b429,ready,2880,,1152,1152,0.0,0.0
+overall,5,eval,b15b429,first,3040,,1200,1200,0.54,0.565
+overall,5,eval,b15b429,repeat,3056,,1200,1200,0.507,0.623
+overall,5,eval,Bash 5.3.20,ready,6512,,1840,1840,0.0,0.0
+overall,5,eval,Bash 5.3.20,first,6608,,1936,1936,5.312,6.023
+overall,5,eval,Bash 5.3.20,repeat,6624,,1952,1952,5.034,5.999
+overall,5,functions,6475afa,ready,2816,,1136,1136,0.0,0.0
+overall,5,functions,6475afa,first,4912,,3168,3168,2.42,2.509
+overall,5,functions,6475afa,repeat,4928,,3168,3168,2.306,3.604
+overall,5,functions,b15b429,ready,2832,,1152,1152,0.0,0.0
+overall,5,functions,b15b429,first,4928,,3152,3152,2.489,2.583
+overall,5,functions,b15b429,repeat,4944,,3152,3152,2.531,2.721
+overall,5,functions,Bash 5.3.20,ready,6512,,1856,1856,0.0,0.0
+overall,5,functions,Bash 5.3.20,first,7680,,3008,3008,3.752,6.515
+overall,5,functions,Bash 5.3.20,repeat,7760,,3104,3104,3.42,4.79
+overall,5,pipeline,6475afa,ready,2848,,1136,1136,0.0,0.0
+overall,5,pipeline,6475afa,first,3184,,1184,1184,2.627,2.932
+overall,5,pipeline,6475afa,repeat,3200,,1184,1184,2.674,3.06
+overall,5,pipeline,b15b429,ready,2848,,1152,1152,0.0,0.0
+overall,5,pipeline,b15b429,first,3216,,1200,1200,2.691,2.766
+overall,5,pipeline,b15b429,repeat,3232,,1200,1200,2.585,2.795
+overall,5,pipeline,Bash 5.3.20,ready,6480,,1824,1824,0.0,0.0
+overall,5,pipeline,Bash 5.3.20,first,6544,,1904,1904,3.339,3.636
+overall,5,pipeline,Bash 5.3.20,repeat,6544,,1904,1904,3.348,4.528
+overall,5,substitution,6475afa,ready,2864,,1136,1136,0.0,0.0
+overall,5,substitution,6475afa,first,2960,,1152,1152,0.046,0.091
+overall,5,substitution,6475afa,repeat,2976,,1152,1152,0.019,0.034
+overall,5,substitution,b15b429,ready,2880,,1152,1152,0.0,0.0
+overall,5,substitution,b15b429,first,3008,,1168,1168,0.054,0.08
+overall,5,substitution,b15b429,repeat,3024,,1168,1168,0.02,0.061
+overall,5,substitution,Bash 5.3.20,ready,6480,,1824,1824,0.0,0.0
+overall,5,substitution,Bash 5.3.20,first,6528,,1904,1904,1.083,1.388
+overall,5,substitution,Bash 5.3.20,repeat,6560,,1936,1936,0.954,1.229
+overall,5,heredoc,6475afa,ready,2880,,1136,1136,0.0,0.0
+overall,5,heredoc,6475afa,first,2992,,1136,1136,0.056,0.073
+overall,5,heredoc,6475afa,repeat,3008,,1136,1136,0.022,0.029
+overall,5,heredoc,b15b429,ready,2896,,1152,1152,0.0,0.0
+overall,5,heredoc,b15b429,first,3008,,1152,1152,0.054,0.07
+overall,5,heredoc,b15b429,repeat,3024,,1152,1152,0.023,0.088
+overall,5,heredoc,Bash 5.3.20,ready,6480,,1824,1824,0.0,0.0
+overall,5,heredoc,Bash 5.3.20,first,6512,,1840,1840,0.074,0.099
+overall,5,heredoc,Bash 5.3.20,repeat,6544,,1872,1872,0.045,0.056
+overall,5,path-cache,6475afa,ready,2880,,1136,1136,0.0,0.0
+overall,5,path-cache,6475afa,first,3200,,1200,1200,0.872,1.015
+overall,5,path-cache,6475afa,repeat,3216,,1200,1200,0.847,0.933
+overall,5,path-cache,b15b429,ready,2880,,1152,1152,0.0,0.0
+overall,5,path-cache,b15b429,first,3248,,1216,1216,0.994,1.531
+overall,5,path-cache,b15b429,repeat,3264,,1216,1216,0.767,0.984
+overall,5,path-cache,Bash 5.3.20,ready,6496,,1840,1840,0.0,0.0
+overall,5,path-cache,Bash 5.3.20,first,6576,,1920,1920,1.117,1.363
+overall,5,path-cache,Bash 5.3.20,repeat,6608,,1952,1952,1.057,1.151
+overall,5,service-lookup,6475afa,ready,2848,,1136,1136,0.0,0.0
+overall,5,service-lookup,6475afa,first,3888,,2016,2016,1.604,3.881
+overall,5,service-lookup,6475afa,repeat,3904,,2016,2016,0.112,0.158
+overall,5,service-lookup,b15b429,ready,2832,,1152,1152,0.0,0.0
+overall,5,service-lookup,b15b429,first,3888,,2016,2016,1.698,2.582
+overall,5,service-lookup,b15b429,repeat,3904,,2016,2016,0.142,0.192
+overall,5,service-lookup,Bash 5.3.20,ready,6496,,1840,1840,0.0,0.0
+overall,5,service-lookup,Bash 5.3.20,first,8064,,3344,3344,6.327,6.607
+overall,5,service-lookup,Bash 5.3.20,repeat,8256,,3536,3536,5.887,6.374
+overall,5,service-repeat,6475afa,ready,2848,,1136,1136,0.0,0.0
+overall,5,service-repeat,6475afa,first,3968,,2112,2112,18.225,22.932
+overall,5,service-repeat,6475afa,repeat,3984,,2112,2112,12.327,50.268
+overall,5,service-repeat,b15b429,ready,2832,,1152,1152,0.0,0.0
+overall,5,service-repeat,b15b429,first,3984,,2112,2112,15.294,26.442
+overall,5,service-repeat,b15b429,repeat,4000,,2112,2112,12.674,14.462
+overall,5,service-repeat,Bash 5.3.20,ready,6496,,1824,1824,0.0,0.0
+overall,5,service-repeat,Bash 5.3.20,first,8960,,4240,4240,1152.46,1252.993
+overall,5,service-repeat,Bash 5.3.20,repeat,8960,,4144,4240,1164.756,1182.882
+overall,5,large-export,6475afa,ready,3744,,1936,1936,0.0,0.0
+overall,5,large-export,6475afa,first,4320,,2304,2304,18.222,19.932
+overall,5,large-export,6475afa,repeat,4320,,2304,2304,18.189,20.344
+overall,5,large-export,b15b429,ready,3744,,1952,1952,0.0,0.0
+overall,5,large-export,b15b429,first,4320,,2320,2320,18.185,21.406
+overall,5,large-export,b15b429,repeat,4320,,2320,2320,17.362,19.875
+overall,5,large-export,Bash 5.3.20,ready,7680,,3024,3024,0.0,0.0
+overall,5,large-export,Bash 5.3.20,first,8688,,4080,4080,20.735,22.194
+overall,5,large-export,Bash 5.3.20,repeat,8720,,4112,4112,20.723,23.671
+overall,5,env-mutation,6475afa,ready,2848,,1136,1136,0.0,0.0
+overall,5,env-mutation,6475afa,first,3088,,1136,1136,20.587,22.218
+overall,5,env-mutation,6475afa,repeat,3088,,1136,1136,21.16,21.462
+overall,5,env-mutation,b15b429,ready,2864,,1152,1152,0.0,0.0
+overall,5,env-mutation,b15b429,first,3120,,1152,1152,21.707,23.628
+overall,5,env-mutation,b15b429,repeat,3120,,1152,1152,20.345,20.362
+overall,5,env-mutation,Bash 5.3.20,ready,6480,,1824,1824,0.0,0.0
+overall,5,env-mutation,Bash 5.3.20,first,6544,,1920,1920,25.443,26.926
+overall,5,env-mutation,Bash 5.3.20,repeat,6576,,1952,1952,25.083,25.627
+overall,5,child-env,6475afa,ready,3024,,1280,1280,0.0,0.0
+overall,5,child-env,6475afa,first,3680,,1696,1696,6.072,6.904
+overall,5,child-env,6475afa,repeat,3872,,1872,1872,5.939,6.633
+overall,5,child-env,b15b429,ready,3056,,1296,1296,0.0,0.0
+overall,5,child-env,b15b429,first,3712,,1696,1696,6.172,7.66
+overall,5,child-env,b15b429,repeat,3920,,1888,1888,5.43,6.531
+overall,5,child-env,Bash 5.3.20,ready,6672,,2016,2016,0.0,0.0
+overall,5,child-env,Bash 5.3.20,first,7360,,2736,2736,6.769,7.729
+overall,5,child-env,Bash 5.3.20,repeat,7504,,2880,2880,7.092,7.791
+overall,5,history-import,6475afa,ready,2944,,1136,1136,0.0,0.0
+overall,5,history-import,6475afa,first,8624,,6656,6656,4.265,4.427
+overall,5,history-import,6475afa,repeat,8688,,6704,6704,4.406,4.949
+overall,5,history-import,b15b429,ready,2976,,1152,1152,0.0,0.0
+overall,5,history-import,b15b429,first,5232,,3200,3200,3.449,3.697
+overall,5,history-import,b15b429,repeat,5312,,3280,3968,3.731,5.196
+overall,5,history-import,Bash 5.3.20,ready,6624,,1904,1904,0.0,0.0
+overall,5,history-import,Bash 5.3.20,first,10816,,6144,6144,8.207,8.806
+overall,5,history-import,Bash 5.3.20,repeat,10832,,6160,6160,9.834,10.003
+overall,5,bash-completion,6475afa,ready,2864,,1136,1136,0.0,0.0
+overall,5,bash-completion,6475afa,first,5792,,3456,3584,4.794,5.122
+overall,5,bash-completion,6475afa,repeat,6160,,3824,3952,4.542,5.427
+overall,5,bash-completion,b15b429,ready,2880,,1152,1152,0.0,0.0
+overall,5,bash-completion,b15b429,first,5936,,3616,3744,4.258,4.872
+overall,5,bash-completion,b15b429,repeat,6256,,3936,4064,4.51,4.93
+overall,5,bash-completion,Bash 5.3.20,ready,6512,,1840,1840,0.0,0.0
+overall,5,bash-completion,Bash 5.3.20,first,9072,,3408,3440,11.337,12.495
+overall,5,bash-completion,Bash 5.3.20,repeat,9296,,3648,3648,7.777,8.753
+growth,3,capture-release,6475afa,ready,2880,,1136,1136,0.0,0.0
+growth,3,capture-release,6475afa,cycle-1,4432,,2320,19936,7.858,8.992
+growth,3,capture-release,6475afa,cycle-2,4496,,2400,20016,8.766,8.843
+growth,3,capture-release,6475afa,cycle-3,4512,,2416,20032,7.755,8.73
+growth,3,capture-release,6475afa,cycle-4,4512,,2416,20032,9.298,10.266
+growth,3,capture-release,b15b429,ready,2880,,1152,1152,0.0,0.0
+growth,3,capture-release,b15b429,cycle-1,4416,,2336,19952,8.503,8.51
+growth,3,capture-release,b15b429,cycle-2,4464,,2400,20016,8.135,8.201
+growth,3,capture-release,b15b429,cycle-3,4496,,2432,20048,8.571,9.456
+growth,3,capture-release,b15b429,cycle-4,4496,,2432,20048,8.937,9.022
+growth,3,capture-release,Bash 5.3.20,ready,6480,,1824,1824,0.0,0.0
+growth,3,capture-release,Bash 5.3.20,cycle-1,26480,,21856,21856,43.204,43.328
+growth,3,capture-release,Bash 5.3.20,cycle-2,35408,,30800,30800,43.826,45.191
+growth,3,capture-release,Bash 5.3.20,cycle-3,44256,,39648,39648,45.526,47.225
+growth,3,capture-release,Bash 5.3.20,cycle-4,53104,,48496,48496,45.279,45.328
+growth,3,mapfile-release,6475afa,ready,2848,,1136,1136,0.0,0.0
+growth,3,mapfile-release,6475afa,cycle-1,6496,,4576,11552,14.414,14.755
+growth,3,mapfile-release,6475afa,cycle-2,7536,,5600,12576,13.524,14.004
+growth,3,mapfile-release,6475afa,cycle-3,7600,,5664,12640,13.984,15.243
+growth,3,mapfile-release,6475afa,cycle-4,7600,,5664,12640,12.529,12.965
+growth,3,mapfile-release,b15b429,ready,2832,,1152,1152,0.0,0.0
+growth,3,mapfile-release,b15b429,cycle-1,6480,,4560,11536,12.937,14.518
+growth,3,mapfile-release,b15b429,cycle-2,6560,,4624,11600,11.635,12.703
+growth,3,mapfile-release,b15b429,cycle-3,6560,,4624,11600,12.448,14.53
+growth,3,mapfile-release,b15b429,cycle-4,6560,,4624,11600,12.829,13.6
+growth,3,mapfile-release,Bash 5.3.20,ready,6480,,1824,1824,0.0,0.0
+growth,3,mapfile-release,Bash 5.3.20,cycle-1,25408,,4464,20704,53.257,56.03
+growth,3,mapfile-release,Bash 5.3.20,cycle-2,25424,,4496,20704,53.273,58.412
+growth,3,mapfile-release,Bash 5.3.20,cycle-3,25456,,4528,20704,53.828,65.069
+growth,3,mapfile-release,Bash 5.3.20,cycle-4,25456,,4528,20704,53.218,60.317
+growth,3,array-release,6475afa,ready,2864,,1152,1152,0.0,0.0
+growth,3,array-release,6475afa,cycle-1,7056,,5152,8672,26.688,27.169
+growth,3,array-release,6475afa,cycle-2,7120,,5216,8736,22.357,23.396
+growth,3,array-release,6475afa,cycle-3,7120,,5216,8736,22.82,23.507
+growth,3,array-release,6475afa,cycle-4,7120,,5216,8736,24.14,24.518
+growth,3,array-release,b15b429,ready,2832,,1152,1152,0.0,0.0
+growth,3,array-release,b15b429,cycle-1,7040,,5136,8656,24.341,25.819
+growth,3,array-release,b15b429,cycle-2,7104,,5200,8720,23.937,24.135
+growth,3,array-release,b15b429,cycle-3,7104,,5200,8720,23.779,24.006
+growth,3,array-release,b15b429,cycle-4,7104,,5200,8720,23.145,23.629
+growth,3,array-release,Bash 5.3.20,ready,6512,,1840,1840,0.0,0.0
+growth,3,array-release,Bash 5.3.20,cycle-1,13728,,9040,9040,318.354,364.41
+growth,3,array-release,Bash 5.3.20,cycle-2,13744,,9072,9072,317.215,317.532
+growth,3,array-release,Bash 5.3.20,cycle-3,13760,,9088,9088,324.029,345.511
+growth,3,array-release,Bash 5.3.20,cycle-4,13760,,9088,9088,317.553,317.863
+saved,9,saved-history,6475afa,ready,4272,,2384,2384,0.0,0.0
+saved,9,saved-history,6475afa,first,8160,,6032,6032,17.601,21.298
+saved,9,saved-history,6475afa,repeat,8160,,6032,6032,0.747,1.091
+saved,9,saved-history,6475afa,clear,8144,,6016,6032,2.13,3.769
+saved,9,saved-history,b15b429,ready,4320,,2400,2400,0.0,0.0
+saved,9,saved-history,b15b429,first,7488,,5360,5360,16.106,17.613
+saved,9,saved-history,b15b429,repeat,7504,,5376,5376,0.774,1.12
+saved,9,saved-history,b15b429,clear,5584,,3440,5568,1.339,2.444
+saved,9,saved-history,Bash 5.3.20,ready,12848,,7024,7024,0.0,0.0
+saved,9,saved-history,Bash 5.3.20,first,12896,,7024,7024,1.125,1.603
+saved,9,saved-history,Bash 5.3.20,repeat,12896,,7024,7024,0.766,0.96
+saved,9,saved-history,Bash 5.3.20,clear,12912,,7040,7040,4.243,6.367
+editor,11,empty-editor,6475afa,ready,3232,,1168,1168,0.0,0.0
+editor,11,empty-editor,6475afa,tab,3344,,1168,1168,0.074,0.12
+editor,11,empty-editor,b15b429,ready,3264,,1184,1184,0.0,0.0
+editor,11,empty-editor,b15b429,tab,3376,,1184,1184,0.072,0.096
+editor,11,empty-editor,Bash 5.3.20,ready,8608,,2736,2736,0.0,0.0
+editor,11,empty-editor,Bash 5.3.20,tab,8624,,2736,2736,0.053,0.066
+editor,11,saved-editor,6475afa,ready,8656,,6624,6624,0.0,0.0
+editor,11,saved-editor,6475afa,search,8736,,6624,6624,0.089,0.103
+editor,11,saved-editor,6475afa,tab,8912,,6624,6624,0.055,0.061
+editor,11,saved-editor,b15b429,ready,5360,,3296,3296,0.0,0.0
+editor,11,saved-editor,b15b429,search,5440,,3296,3296,0.083,0.1
+editor,11,saved-editor,b15b429,tab,5616,,3296,3296,0.052,0.072
+editor,11,saved-editor,Bash 5.3.20,ready,14656,,8800,8800,0.0,0.0
+editor,11,saved-editor,Bash 5.3.20,search,14656,,8800,8800,0.163,0.208
+editor,11,saved-editor,Bash 5.3.20,tab,14704,,8816,8816,0.045,0.084
+import,17,history-import,6475afa,ready,2944,,1136,1136,0.0,0.0
+import,17,history-import,6475afa,first,8624,,6656,6656,3.422,4.342
+import,17,history-import,6475afa,repeat,8688,,6704,6704,3.622,4.352
+import,17,history-import,b15b429,ready,2976,,1152,1152,0.0,0.0
+import,17,history-import,b15b429,first,5360,,3328,3328,3.344,3.738
+import,17,history-import,b15b429,repeat,5440,,3408,4096,3.586,3.91
+import,17,history-import,Bash 5.3.20,ready,6624,,1904,1904,0.0,0.0
+import,17,history-import,Bash 5.3.20,first,10800,,6128,6128,7.747,8.363
+import,17,history-import,Bash 5.3.20,repeat,10800,,6128,6128,8.84,9.676
+picker,9,picker-20000,6475afa,ready,3264,,1136,1136,0.0,0.0
+picker,9,picker-20000,6475afa,tab-1,3456,,1200,1200,11.846,14.186
+picker,9,picker-20000,6475afa,open-1,5392,,3120,3120,12.885,14.641
+picker,9,picker-20000,6475afa,filter-1,5776,,3504,3504,0.855,0.998
+picker,9,picker-20000,6475afa,close-1,5824,,3504,3504,0.664,10.77
+picker,9,picker-20000,6475afa,tab-2,5840,,3520,3520,9.764,12.094
+picker,9,picker-20000,6475afa,open-2,5872,,3552,3552,9.974,17.303
+picker,9,picker-20000,6475afa,filter-2,5872,,3552,3552,0.685,0.715
+picker,9,picker-20000,6475afa,close-2,5888,,3568,3568,0.546,0.641
+picker,9,picker-20000,6475afa,tab-3,5904,,3584,3584,8.687,9.939
+picker,9,picker-20000,6475afa,open-3,5904,,3584,3584,9.393,10.965
+picker,9,picker-20000,6475afa,filter-3,5920,,3600,3600,0.67,0.814
+picker,9,picker-20000,6475afa,close-3,5920,,3600,3600,0.525,0.678
+picker,9,picker-20000,6475afa,idle,5920,,3600,3600,0.0,0.0
+picker,9,picker-20000,b15b429,ready,3264,,1152,1152,0.0,0.0
+picker,9,picker-20000,b15b429,tab-1,3440,,1200,1200,10.664,13.905
+picker,9,picker-20000,b15b429,open-1,4736,,2496,3104,11.593,12.98
+picker,9,picker-20000,b15b429,filter-1,5120,,2896,3104,0.859,1.148
+picker,9,picker-20000,b15b429,close-1,4688,,2416,3104,0.638,0.772
+picker,9,picker-20000,b15b429,tab-2,4720,,2432,3104,9.644,10.569
+picker,9,picker-20000,b15b429,open-2,5248,,2960,3600,9.864,10.832
+picker,9,picker-20000,b15b429,filter-2,5248,,2960,3600,0.702,0.754
+picker,9,picker-20000,b15b429,close-2,4784,,2496,3600,0.56,0.694
+picker,9,picker-20000,b15b429,tab-3,4800,,2512,3600,8.243,8.429
+picker,9,picker-20000,b15b429,open-3,5280,,2992,3632,9.387,9.969
+picker,9,picker-20000,b15b429,filter-3,5296,,3008,3632,0.698,0.729
+picker,9,picker-20000,b15b429,close-3,4816,,2528,3632,0.55,0.624
+picker,9,picker-20000,b15b429,idle,4816,,2528,3632,0.0,0.0
+picker,9,picker-20000,Bash 5.3.20,ready,8592,,2736,2736,0.0,0.0
+picker,9,picker-20000,Bash 5.3.20,tab-1,10080,,4096,4096,211.545,215.585
+picker,9,picker-20000,Bash 5.3.20,close-1,10096,,4128,4128,0.552,0.619
+picker,9,picker-20000,Bash 5.3.20,tab-2,10192,,4224,4224,204.867,220.385
+picker,9,picker-20000,Bash 5.3.20,close-2,10192,,4224,4224,0.563,1.663
+picker,9,picker-20000,Bash 5.3.20,tab-3,10208,,4240,4240,204.532,222.827
+picker,9,picker-20000,Bash 5.3.20,close-3,10208,,4240,4240,0.545,0.582
+picker,9,picker-20000,Bash 5.3.20,idle,10208,,4240,4240,0.0,0.0
+medium,5,picker-5000,6475afa,ready,3264,,1136,1136,0.0,0.0
+medium,5,picker-5000,6475afa,tab-1,3456,,1200,1200,2.535,2.861
+medium,5,picker-5000,6475afa,open-1,4080,,1808,1808,2.643,3.282
+medium,5,picker-5000,6475afa,filter-1,4256,,1984,1984,0.333,0.35
+medium,5,picker-5000,6475afa,close-1,4304,,1984,1984,0.379,0.409
+medium,5,picker-5000,6475afa,tab-2,4320,,2000,2000,2.34,2.837
+medium,5,picker-5000,6475afa,open-2,4368,,2048,2048,2.777,2.856
+medium,5,picker-5000,6475afa,filter-2,4368,,2048,2048,0.329,0.818
+medium,5,picker-5000,6475afa,close-2,4368,,2048,2048,0.371,0.581
+medium,5,picker-5000,6475afa,tab-3,4400,,2080,2080,2.446,3.011
+medium,5,picker-5000,6475afa,open-3,4416,,2096,2096,2.851,3.095
+medium,5,picker-5000,6475afa,filter-3,4432,,2112,2112,0.334,0.343
+medium,5,picker-5000,6475afa,close-3,4432,,2112,2112,0.392,0.537
+medium,5,picker-5000,6475afa,idle,4432,,2112,2112,0.0,0.0
+medium,5,picker-5000,b15b429,ready,3264,,1152,1152,0.0,0.0
+medium,5,picker-5000,b15b429,tab-1,3440,,1200,1200,2.557,5.519
+medium,5,picker-5000,b15b429,open-1,3984,,1760,1888,2.781,3.209
+medium,5,picker-5000,b15b429,filter-1,4096,,1872,1888,0.328,0.335
+medium,5,picker-5000,b15b429,close-1,4016,,1744,1888,0.378,0.428
+medium,5,picker-5000,b15b429,tab-2,4048,,1760,1888,2.476,2.545
+medium,5,picker-5000,b15b429,open-2,4240,,1952,2064,2.778,2.862
+medium,5,picker-5000,b15b429,filter-2,4240,,1952,2064,0.315,0.361
+medium,5,picker-5000,b15b429,close-2,4112,,1824,2064,0.354,0.394
+medium,5,picker-5000,b15b429,tab-3,4128,,1840,2064,2.352,3.008
+medium,5,picker-5000,b15b429,open-3,4256,,1968,2096,2.683,2.784
+medium,5,picker-5000,b15b429,filter-3,4272,,1984,2096,0.315,0.35
+medium,5,picker-5000,b15b429,close-3,4144,,1856,2096,0.363,0.435
+medium,5,picker-5000,b15b429,idle,4144,,1856,2096,0.0,0.0
+medium,5,picker-5000,Bash 5.3.20,ready,8576,,2720,2720,0.0,0.0
+medium,5,picker-5000,Bash 5.3.20,tab-1,9344,,3360,3360,49.965,62.689
+medium,5,picker-5000,Bash 5.3.20,close-1,9360,,3392,3392,0.475,0.7
+medium,5,picker-5000,Bash 5.3.20,tab-2,9440,,3472,3472,49.587,51.792
+medium,5,picker-5000,Bash 5.3.20,close-2,9440,,3472,3472,0.373,0.412
+medium,5,picker-5000,Bash 5.3.20,tab-3,9472,,3504,3504,49.191,50.537
+medium,5,picker-5000,Bash 5.3.20,close-3,9472,,3504,3504,0.369,0.491
+medium,5,picker-5000,Bash 5.3.20,idle,9472,,3504,3504,0.0,0.0
+small,5,picker-1000,6475afa,ready,3264,,1136,1136,0.0,0.0
+small,5,picker-1000,6475afa,tab-1,3456,,1200,1200,0.868,1.046
+small,5,picker-1000,6475afa,open-1,3648,,1360,1360,0.643,0.922
+small,5,picker-1000,6475afa,filter-1,3664,,1376,1376,0.124,0.188
+small,5,picker-1000,6475afa,close-1,3712,,1376,1376,0.376,0.487
+small,5,picker-1000,6475afa,tab-2,3728,,1392,1392,0.64,0.724
+small,5,picker-1000,6475afa,open-2,3760,,1424,1424,0.603,0.664
+small,5,picker-1000,6475afa,filter-2,3760,,1424,1424,0.096,0.101
+small,5,picker-1000,6475afa,close-2,3776,,1440,1440,0.249,0.28
+small,5,picker-1000,6475afa,tab-3,3792,,1456,1456,0.644,0.684
+small,5,picker-1000,6475afa,open-3,3792,,1456,1456,0.612,0.648
+small,5,picker-1000,6475afa,filter-3,3840,,1504,1504,0.103,0.113
+small,5,picker-1000,6475afa,close-3,3840,,1504,1504,0.282,0.297
+small,5,picker-1000,6475afa,idle,3840,,1504,1504,0.0,0.0
+small,5,picker-1000,b15b429,ready,3264,,1152,1152,0.0,0.0
+small,5,picker-1000,b15b429,tab-1,3440,,1200,1200,0.776,0.836
+small,5,picker-1000,b15b429,open-1,3600,,1344,1344,0.658,0.724
+small,5,picker-1000,b15b429,filter-1,3632,,1376,1376,0.109,0.205
+small,5,picker-1000,b15b429,close-1,3680,,1376,1376,0.249,0.423
+small,5,picker-1000,b15b429,tab-2,3712,,1392,1392,0.785,0.804
+small,5,picker-1000,b15b429,open-2,3760,,1440,1440,0.681,0.859
+small,5,picker-1000,b15b429,filter-2,3776,,1456,1456,0.099,0.301
+small,5,picker-1000,b15b429,close-2,3792,,1472,1472,0.262,0.534
+small,5,picker-1000,b15b429,tab-3,3792,,1472,1472,0.669,0.883
+small,5,picker-1000,b15b429,open-3,3792,,1472,1472,0.668,0.761
+small,5,picker-1000,b15b429,filter-3,3792,,1472,1472,0.099,0.115
+small,5,picker-1000,b15b429,close-3,3792,,1472,1472,0.254,0.385
+small,5,picker-1000,b15b429,idle,3792,,1472,1472,0.0,0.0
+small,5,picker-1000,Bash 5.3.20,ready,8608,,2752,2752,0.0,0.0
+small,5,picker-1000,Bash 5.3.20,tab-1,8976,,2992,2992,11.034,12.163
+small,5,picker-1000,Bash 5.3.20,close-1,8976,,2992,2992,0.387,0.449
+small,5,picker-1000,Bash 5.3.20,tab-2,9088,,3104,3104,10.805,12.285
+small,5,picker-1000,Bash 5.3.20,close-2,9088,,3104,3104,0.356,0.456
+small,5,picker-1000,Bash 5.3.20,tab-3,9104,,3120,3120,9.829,11.499
+small,5,picker-1000,Bash 5.3.20,close-3,9104,,3120,3120,0.301,0.323
+small,5,picker-1000,Bash 5.3.20,idle,9104,,3120,3120,0.0,0.0
+recheck,11,scalar-vars,b15b429,ready,2832,,1152,1152,0.0,0.0
+recheck,11,scalar-vars,b15b429,first,5840,,4048,4048,6.789,7.224
+recheck,11,scalar-vars,b15b429,repeat,5904,,4096,4096,4.326,4.644
+recheck,11,scalar-vars,6475afa,ready,2832,,1136,1136,0.0,0.0
+recheck,11,scalar-vars,6475afa,first,5872,,4064,4064,6.759,7.097
+recheck,11,scalar-vars,6475afa,repeat,5952,,4128,4128,4.543,4.722
+recheck,11,scalar-vars,Bash 5.3.20,ready,6496,,1824,1824,0.0,0.0
+recheck,11,scalar-vars,Bash 5.3.20,first,8032,,3360,3360,26.258,27.027
+recheck,11,scalar-vars,Bash 5.3.20,repeat,8048,,3376,3376,26.522,26.994
+recheck,11,assoc-index,b15b429,ready,2912,,1152,1152,0.0,0.0
+recheck,11,assoc-index,b15b429,first,7712,,5792,5888,28.836,30.278
+recheck,11,assoc-index,b15b429,repeat,7792,,5856,6272,27.823,30.409
+recheck,11,assoc-index,6475afa,ready,2896,,1136,1136,0.0,0.0
+recheck,11,assoc-index,6475afa,first,7680,,5792,5888,29.001,29.543
+recheck,11,assoc-index,6475afa,repeat,7760,,5856,6272,28.565,29.189
+recheck,11,assoc-index,Bash 5.3.20,ready,6512,,1840,1840,0.0,0.0
+recheck,11,assoc-index,Bash 5.3.20,first,10432,,5744,5744,89.219,91.791
+recheck,11,assoc-index,Bash 5.3.20,repeat,10976,,6304,6304,89.535,92.845

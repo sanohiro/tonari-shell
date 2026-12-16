@@ -348,6 +348,7 @@ fn history_input<'a>(
     session: &mut Session,
     text: &'a str,
     quote: Option<char>,
+    record: bool,
 ) -> Option<std::borrow::Cow<'a, str>> {
     let event = match crate::history::expand::expand_line(session, text, quote) {
         Ok(event) => event,
@@ -363,8 +364,12 @@ fn history_input<'a>(
         }
     }
     if event.print {
-        session.begin_history_line(&event.text);
-        session.finish_history_line();
+        if record && session.begin_history_line(&event.text) {
+            if session.interactive && !session.history_deferred() {
+                session.persist_current_history(session.get("PWD").as_deref(), 0, None);
+            }
+            session.finish_history_line();
+        }
         return None;
     }
     Some(event.text)
@@ -870,7 +875,7 @@ fn run(
             let Ok(line) = std::str::from_utf8(&input[line_start..]) else {
                 return error("expected UTF-8 command text", 2);
             };
-            match history_input(session, line, state.history_quote) {
+            match history_input(session, line, state.history_quote, true) {
                 Some(std::borrow::Cow::Owned(replacement)) => {
                     input.truncate(line_start);
                     input.extend_from_slice(replacement.as_bytes());
@@ -1100,7 +1105,14 @@ pub fn text(
     check: bool,
     eval_line: Option<usize>,
 ) -> Flow {
-    text_units(session, source, status, tail, check, eval_line, None)
+    text_units(
+        session,
+        source,
+        status,
+        tail,
+        check,
+        TextMode::Eval(eval_line),
+    )
 }
 
 pub(crate) fn backquote_text(
@@ -1118,8 +1130,7 @@ pub(crate) fn backquote_text(
             status,
             false,
             false,
-            Some(line),
-            Some(&mut aliases),
+            TextMode::Backquote(line, &mut aliases),
         );
         let Some((next, first)) = aliases.next.take() else {
             return flow;
@@ -1133,20 +1144,48 @@ pub(crate) fn backquote_text(
     }
 }
 
+enum TextMode<'a> {
+    Eval(Option<usize>),
+    Backquote(usize, &'a mut parser::BackquoteAliases),
+    Replay { record: bool },
+}
+
+pub(crate) fn replay_text(session: &mut Session, source: &str, status: u8, record: bool) -> Flow {
+    if crate::stack_budget_exceeded() {
+        diagnostic!("command nesting limit exceeded");
+        return Flow::Unwind(1);
+    }
+    text_units(
+        session,
+        source,
+        status,
+        false,
+        false,
+        TextMode::Replay { record },
+    )
+}
+
 fn text_units(
     session: &mut Session,
     source: &str,
     status: u8,
     tail: bool,
     check: bool,
-    eval_line: Option<usize>,
-    mut backquote: Option<&mut parser::BackquoteAliases>,
+    mode: TextMode<'_>,
 ) -> Flow {
+    let replay = matches!(mode, TextMode::Replay { .. });
+    let excluded = matches!(mode, TextMode::Replay { record: false });
+    let (eval_line, mut backquote) = match mode {
+        TextMode::Eval(line) => (line, None),
+        TextMode::Backquote(line, aliases) => (Some(line), Some(aliases)),
+        TextMode::Replay { .. } => (None, None),
+    };
     let _reader = enter_string_reader();
     let mut first_line = eval_line.unwrap_or(1);
     let mut source = source;
     let mut state = ScriptState::new(status);
-    if !(session.verbose
+    if !(replay
+        || session.verbose
         || session.history_enabled
         || session.histexpand
         || backquote.is_some() && session.reads_aliases())
@@ -1178,6 +1217,7 @@ fn text_units(
     // additional traversal of the source beyond the ordinary per-command window.
     const WINDOW: usize = 8192;
     let mut scan_budget = source.len();
+    let replay_markers = replay && source.contains(['!', '^']);
     let mut check_tail = check && !session.verbose && source.len() <= 1024 * 1024;
     let mut edited: Option<String> = None;
     let mut fragment = BodyFragment::default();
@@ -1194,12 +1234,15 @@ fn text_units(
         let new_command = start == end;
         end += line.len();
         let mut last = end == source.len();
-        let expand_history = tail
+        let expand_history = (tail
+            || replay
+                && session.interactive
+                && (replay_markers || session.scalar_setting("histchars").is_some()))
             && session.histexpand
             && session.history_enabled
             && (!session.command_string || session.command_history_expansion);
         if expand_history && state.here_doc.is_none() {
-            match history_input(session, line, state.history_quote) {
+            match history_input(session, line, state.history_quote, !excluded) {
                 Some(std::borrow::Cow::Borrowed(_)) => {
                     if let Some(edited) = &mut edited {
                         edited.push_str(line);
@@ -1225,7 +1268,7 @@ fn text_units(
         }
         state.here_doc = None;
         let mut text = edited.as_deref().unwrap_or(&source[start..end]);
-        if new_command && blank_or_comment(text, session) {
+        if !replay && new_command && blank_or_comment(text, session) {
             if !check
                 && tail
                 && (!session.interactive || session.command_history_expansion)
@@ -1288,7 +1331,11 @@ fn text_units(
                 .min(end.saturating_add(WINDOW).saturating_add(scan_budget));
             // A sourced file has no per-input history or command-number
             // update. Preserve those boundaries for command strings and eval.
-            let batch = if !tail && eval_line.is_none() && (check || session.source_depth > 0) {
+            let batch = if !replay
+                && !tail
+                && eval_line.is_none()
+                && (check || session.source_depth > 0)
+            {
                 lookahead::function_run(text, &source.as_bytes()[end..], session, |size| {
                     parser::session_source_at(&source[start..end + size], false, session, base_line)
                 })
@@ -1326,27 +1373,58 @@ fn text_units(
                 }
             }
         }
-        match state.parsed(result, !last, session, check, base_line) {
-            Parsed::ReadMore => continue,
-            Parsed::Skip => {}
-            Parsed::Failed(flow) => return flow,
+        let parsed = state.parsed(result, !last, session, check, base_line);
+        if matches!(parsed, Parsed::ReadMore) {
+            continue;
+        }
+        // Admit consumed edits, including comments and syntax errors,
+        // without exposing unread commands to a running history builtin.
+        let remember = if replay {
+            !excluded
+                && (!session.interactive || session.history_enabled)
+                && session.begin_replay_line(text)
+        } else {
+            matches!(parsed, Parsed::Execute(_))
+                && tail
+                && (!session.interactive || session.command_history_expansion)
+                && session.begin_history_line(text)
+        };
+        // A replacement that starts in this unit must be flushed before
+        // the next edit. An enclosing block still owns its own records.
+        let persist = replay && remember && session.interactive && !session.history_deferred();
+        let cwd = if persist { session.get("PWD") } else { None };
+        let failed = matches!(parsed, Parsed::Failed(_));
+        let flow = match parsed {
+            Parsed::ReadMore => unreachable!(),
+            Parsed::Skip => None,
+            Parsed::Failed(flow) => Some(flow),
             Parsed::Execute(program) => {
-                let remember = tail
-                    && (!session.interactive || session.command_history_expansion)
-                    && session.begin_history_line(text);
                 if tail && session.command_string {
                     session.command_string_at_end = last;
                 }
                 let flow = program.run(session, state.status, tail && last);
                 session.command_number += usize::from(tail && !session.interactive);
-                if remember {
-                    session.finish_history_line();
-                }
-                match flow.finish_input_unit() {
-                    Flow::Continue(code) => state.record(code),
-                    other => return other,
-                }
+                Some(flow.finish_input_unit())
             }
+        };
+        // The last edited command still occupies the caller's replaceable
+        // slot. A subsequent fc or history -s can replace it on this line.
+        if persist && last && !session.history_deferred() {
+            session.keep_replay_context(cwd, flow.map_or(state.status, Flow::child_status));
+        } else if remember {
+            if persist {
+                session.persist_current_history(
+                    cwd.as_deref(),
+                    flow.map_or(state.status, Flow::child_status),
+                    None,
+                );
+            }
+            session.finish_history_line();
+        }
+        match flow {
+            Some(Flow::Continue(code)) if !failed => state.record(code),
+            Some(other) => return other,
+            None => {}
         }
         base_line = line_number + 1;
         start = end;

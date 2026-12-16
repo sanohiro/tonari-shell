@@ -1848,39 +1848,53 @@ impl Completion {
     }
 
     pub(crate) fn expand_preview(&mut self, session: &Session) {
-        if let Some((source, prefix, _)) = self.remaining.take()
-            && let Some((common, mut choices)) = source.matches(&prefix, session, Tab::List)
+        if let Some((source, prefix, count)) = self.remaining.take()
+            && let Some((common, mut choices)) = {
+                // Return temporary name and sort buffers to the OS on large scans.
+                let _pages = crate::TransientPages::enter(count.is_some_and(|n| n >= 2048));
+                source.matches(&prefix, session, Tab::List)
+            }
         {
-            // Preserve the displayed rows even if the directory changes while the
-            // user reads them. The generator returns filesystem paths; restore a
-            // typed variable prefix before comparing or passing them to the editor.
-            let displayed: foldhash::HashSet<_> = self.choices.iter().map(String::as_str).collect();
-            let parent = self.display_parent.as_ref().and_then(|(len, path)| {
-                path.to_str()
-                    .map(|expanded| (&self.choices[0][..*len], expanded))
-            });
-            let mut next = self.choices.len();
-            choices.retain_mut(|word| {
-                if let Some((display, expanded)) = parent {
-                    if !word.starts_with(expanded) {
+            // The full list usually starts with exactly the visible rows.
+            // Keep its allocation and skip hashing every name in that case.
+            if self.display_parent.is_none()
+                && !common.unmark_dirs
+                && choices.starts_with(&self.choices)
+            {
+                self.choices = choices;
+            } else {
+                // Preserve the displayed rows even if the directory changes while the
+                // user reads them. The generator returns filesystem paths; restore a
+                // typed variable prefix before comparing or passing them to the editor.
+                let displayed: foldhash::HashSet<_> =
+                    self.choices.iter().map(String::as_str).collect();
+                let parent = self.display_parent.as_ref().and_then(|(len, path)| {
+                    path.to_str()
+                        .map(|expanded| (&self.choices[0][..*len], expanded))
+                });
+                let mut next = self.choices.len();
+                choices.retain_mut(|word| {
+                    if let Some((display, expanded)) = parent {
+                        if !word.starts_with(expanded) {
+                            return false;
+                        }
+                        word.replace_range(..expanded.len(), display);
+                    }
+                    let unmarked = common.unmark_dirs && word.ends_with('/');
+                    if unmarked {
+                        word.pop();
+                    }
+                    if displayed.contains(word.as_str()) {
                         return false;
                     }
-                    word.replace_range(..expanded.len(), display);
-                }
-                let unmarked = common.unmark_dirs && word.ends_with('/');
-                if unmarked {
-                    word.pop();
-                }
-                if displayed.contains(word.as_str()) {
-                    return false;
-                }
-                if unmarked {
-                    self.unmarked.insert(next);
-                }
-                next += 1;
-                true
-            });
-            self.choices.append(&mut choices);
+                    if unmarked {
+                        self.unmarked.insert(next);
+                    }
+                    next += 1;
+                    true
+                });
+                self.choices.append(&mut choices);
+            }
         }
         // Mixed callbacks can give a directory a word origin. Its appended slash
         // participates in suffix ranking. Settle those spellings before filtering.

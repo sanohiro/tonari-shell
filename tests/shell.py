@@ -2608,6 +2608,24 @@ f() { local ANSWER=inner; /bin/sh -c 'echo "$ANSWER"'; }
 f; /bin/sh -c 'echo "$ANSWER"'; unset ANSWER; /bin/sh -c 'echo "${ANSWER-missing}"'
 """, 0, b"q_a q_z\nq_a q_b\nq_a q_b q_c\n\ninner\nouter\nmissing\n")
 
+    def test_scalar_exports_after_variable_table_growth(self):
+        env = dict(self.env, QA_PARENT="original")
+        source = r'''
+show() { /bin/sh -c 'echo "${QA_PARENT-none}/${QA_NEW-none}"'; }
+for ((i=0;i<1000;i++)); do printf -v "p_$i" %s "$i"; done
+QA_NEW=private; QA_PARENT=updated; show
+export -n QA_PARENT; show
+set -a; QA_NEW=public; set +a; show
+f() { local QA_NEW=inner; show; }
+f; show
+unset QA_NEW; show
+'''
+        for shell in self.shells_for(4):
+            run = subprocess.run([shell, "-c", source], cwd=self.cwd, env=env,
+                                 capture_output=True, timeout=5)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b"updated/none\nnone/none\nnone/public\nnone/inner\nnone/public\nnone/none\n", b""))
+
     def test_repeated_scalar_assignments_keep_attributes(self):
         self.compare("""a=ab; b=; declare -u upper=old; declare -i n=0
 f() { for k in one two; do b="$a"; upper=$a; n=$1; done; }
@@ -10281,6 +10299,527 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"signals=0\n", b""))
             self.assertEqual([(self.cwd / f).stat().st_size for f in ("a", "b")], [266, 268])
 
+    def test_history_excluded_editor_expands_without_recording(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        for content, output in [("echo !!", "echo old\n"), ("!!:p", "")]:
+            with self.subTest(content=content):
+                journal.unlink(missing_ok=True)
+                script = (f" ed(){{ printf '{content}\\n' > \"$1\"; }}\n"
+                          "echo old\n fc -e ed\n history\n exit\n")
+                result = subprocess.run([TONARI, "--noprofile", "--norc", "-i"], input=script,
+                                        cwd=self.cwd, env=dict(self.env, HISTCONTROL="ignorespace"),
+                                        capture_output=True, text=True, timeout=5, check=True)
+                self.assertEqual(result.stdout, "old\n" + output + "    1  echo old\n")
+                self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()], ["echo old"])
+
+    def test_history_ignore_previous_in_pattern(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        for shell in self.shells_for(5):
+            for pattern, previous, command, ignored in [
+                    ("&*", "echo abc", "echo abcdef", True),
+                    ("*&", "echo abc", "echo prefix echo abc", True),
+                    ("&*", ": 'ab*'", ": 'abc'", False),
+                    (r"\&*", "echo abc", "echo abcdef", False)]:
+                with self.subTest(shell=shell, pattern=pattern, previous=previous):
+                    (self.cwd / ".bash_history").write_text(previous + "\n")
+                    journal.write_text("1\t9\t0\t/\t" + previous + "\n")
+                    result = subprocess.run([shell, "--noprofile", "--norc", "-i"],
+                                            input=command + "\n history >out\n exit\n", cwd=self.cwd,
+                                            env=dict(self.env, HISTCONTROL="ignorespace", HISTIGNORE=pattern),
+                                            capture_output=True, text=True, timeout=5, check=True)
+                    expected = [previous] if ignored else [previous, command]
+                    self.assertEqual((self.cwd / "out").read_text().splitlines(),
+                                     [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+                    if shell == TONARI:
+                        self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()],
+                                         expected)
+
+    def test_history_replay_boundaries(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        cases = [
+            ("echo OLD\nfc -e :; fc -s OLD=REPLAY", ["OLD", "OLD", "REPLAY"], ["echo OLD", "echo REPLAY"]),
+            ("echo OLD\nfc -e :; history -s NEW", ["OLD", "OLD"], ["echo OLD", "NEW"]),
+            ("echo two\nfc -sl tw=xx -1", ["two", "xxo"], ["echo two", "echo xxo"]),
+            ("echo two\nfc -l -e - -1", ["two", "two"], ["echo two", "echo two"]),
+            ("echo aa\necho bb\nfc -e : 1 2\nfc -s", ["aa", "bb", "aa", "bb", "bb"],
+             ["echo aa", "echo bb", "echo aa", "echo bb", "echo bb"]),
+            ("echo OLD\nfc -e false\n echo $?", ["OLD", "1"], ["echo OLD"]),
+            (r""" ed(){ history 1; history -s 'echo ADDED'; printf 'echo A\n' > "$1"; }
+echo OLD
+fc -e ed
+fc -s""", ["OLD", "    1  echo OLD", "A", "A"],
+             ["echo OLD", "echo ADDED", "echo A", "echo A"]),
+            (r""" ed(){ printf 'history 2\nif true; then\necho A\nfi\necho B\n' > "$1"; }
+echo OLD
+fc -e ed""", ["OLD", "    1  echo OLD", "    2  history 2", "A", "B"],
+             ["echo OLD", "history 2", "if true; then echo A; fi", "echo B"]),
+        ]
+        for shell in self.shells_for(5):
+            for script, output, expected in cases:
+                with self.subTest(shell=shell, script=script):
+                    (self.cwd / ".bash_history").unlink(missing_ok=True)
+                    journal.unlink(missing_ok=True)
+                    result = subprocess.run([shell, "--noprofile", "--norc", "-i"],
+                                            input=script + "\n history\n exit\n", cwd=self.cwd,
+                                            env=dict(self.env, HISTCONTROL="ignorespace"),
+                                            capture_output=True, text=True, timeout=5, check=True)
+                    self.assertEqual(result.stdout.splitlines(), output +
+                                     [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+                    if shell == TONARI:
+                        self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()],
+                                         expected)
+
+    def test_history_replacement_after_deletion(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        for shell in self.shells_for(5):
+            for op, last in [("fc -s before=after echo", "echo after"), ("history -s replacement", "replacement")]:
+                with self.subTest(shell=shell, op=op):
+                    (self.cwd / ".bash_history").unlink(missing_ok=True)
+                    journal.unlink(missing_ok=True)
+                    script = f"echo before\nif true; then\nhistory -d -1; {op}\nfi\n history\n exit\n"
+                    result = subprocess.run([shell, "--noprofile", "--norc", "+O", "cmdhist", "-i"],
+                                            input=script, cwd=self.cwd, env=dict(self.env, HISTCONTROL="ignorespace"),
+                                            capture_output=True, text=True, timeout=5, check=True)
+                    expected = ["echo before", "if true; then", last]
+                    self.assertEqual(result.stdout.splitlines()[-3:],
+                                     [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+                    if shell == TONARI:
+                        self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()],
+                                         expected)
+
+    def test_history_replay_erasedups_and_exit(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                journal.unlink(missing_ok=True)
+                (self.cwd / ".bash_history").unlink(missing_ok=True)
+                script = r""" ed(){ printf 'echo A\necho A\nhistory 3\nexit 9\necho unseen\n' > "$1"; }
+echo OLD
+fc -e ed
+"""
+                result = subprocess.run([shell, "--noprofile", "--norc", "+O", "cmdhist", "-i"],
+                                        input=script, cwd=self.cwd, capture_output=True, text=True, timeout=5,
+                                        env=dict(self.env, HISTCONTROL="ignorespace:erasedups"))
+                self.assertEqual(result.returncode, 9)
+                self.assertEqual(result.stdout.splitlines(),
+                                 ["OLD", "A", "A", "    1  echo OLD", "    2  echo A", "    3  history 3"])
+                if shell == TONARI:
+                    self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()],
+                                     ["echo OLD", "echo A", "echo A", "history 3", "exit 9"])
+
+    def test_history_large_replay_journal(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        journal.write_bytes(b"1\t9\t0\t/\techo OLD\nunfinished")
+        block = ["{"] + [f": row-{i:04}-雪" for i in range(1800)] + ["}"]
+        script = " ed(){ printf '%s\\n' '" + "\n".join(block) + "' > \"$1\"; }\nfc -e ed\necho LAST\n exit\n"
+        result = subprocess.run([TONARI, "--noprofile", "--norc", "+O", "cmdhist", "-i"],
+                                input=script, cwd=self.cwd, capture_output=True, text=True, timeout=10,
+                                env=dict(self.env, HISTCONTROL="ignorespace", HISTSIZE="5000",
+                                         HISTFILESIZE="5000", HISTTIMEFORMAT="%s"))
+        self.assertEqual(result.stdout, "LAST\n")
+        self.assertEqual(result.returncode, 0)
+        rows = journal.read_text().splitlines()
+        self.assertGreater(journal.stat().st_size, 65536)
+        self.assertEqual([s.split("\t")[-1] for s in rows], ["echo OLD", *block, "echo LAST"])
+        self.assertTrue(all(s.startswith("2\t") for s in rows[1:]))
+
+    def test_history_replacement_keeps_submission_metadata(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        for op in ("history -s newer", "fc -s echo"):
+            with self.subTest(op=op):
+                journal.unlink(missing_ok=True)
+                script = f"echo OLD\nif true; then\ncd /; false; {op}\nfi\n exit\n"
+                subprocess.run([TONARI, "--noprofile", "--norc", "+O", "cmdhist", "-i"],
+                               input=script, cwd=self.cwd, env=dict(self.env, HISTCONTROL="ignorespace"),
+                               capture_output=True, text=True, timeout=5, check=True)
+                rows = [s.split("\t") for s in journal.read_text().splitlines()]
+                self.assertEqual([r[-1] for r in rows], ["echo OLD", "if true; then", f"cd /; false; {op}",
+                                                        "newer" if op.startswith("history") else "echo OLD"])
+                for row in rows:
+                    self.assertEqual(row[2], "0")
+                    self.assertEqual(Path(row[3]).resolve(), self.cwd.resolve())
+
+    def test_history_replay_consumed_input(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                journal.unlink(missing_ok=True)
+                (self.cwd / ".bash_history").unlink(missing_ok=True)
+                script = r""" ed(){ printf '# comment\necho A\necho !!\n)\necho unseen\n' > "$1"; }
+echo OLD
+fc -e ed
+ echo status=$?
+ history
+ exit
+"""
+                result = subprocess.run([shell, "--noprofile", "--norc", "-i"], input=script, cwd=self.cwd,
+                                        env=dict(self.env, HISTCONTROL="ignorespace"),
+                                        capture_output=True, text=True, timeout=5, check=True)
+                expected = ["echo OLD", "# comment", "echo A", "echo echo A", ")"]
+                self.assertEqual(result.stdout.splitlines(), ["OLD", "A", "echo A", "status=2"] +
+                                 [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+                if shell == TONARI:
+                    self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()], expected)
+
+    def test_history_resize_preserves_published_numbers(self):
+        # A previously printed number must still select the same retained command.
+        result = subprocess.run([TONARI, "--noprofile", "--norc", "-i"],
+                                input="echo one\necho two\necho three\necho four\n history 1\n"
+                                      "HISTSIZE=2\n history\n history -d 4\n history\n exit\n",
+                                cwd=self.cwd, env=dict(self.env, HISTCONTROL="ignorespace"),
+                                capture_output=True, text=True, timeout=5, check=True)
+        self.assertEqual(result.stdout.splitlines()[-4:],
+                         ["    4  echo four", "    4  echo four", "    5  HISTSIZE=2", "    4  HISTSIZE=2"])
+
+    def test_history_replacement_inside_replay(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        for tail in (r"cd /\nfalse", "set +o history", r"HISTSIZE=2\necho last"):
+            with self.subTest(tail=tail):
+                journal.unlink(missing_ok=True)
+                script = (" ed(){ printf 'if true; then\\nhistory -s newer\\nfi\\n"
+                          + tail + "\\n' > \"$1\"; }\necho OLD\nfc -e ed\n exit\n")
+                subprocess.run([TONARI, "--noprofile", "--norc", "+O", "cmdhist", "-i"], input=script,
+                               cwd=self.cwd, env=dict(self.env, HISTCONTROL="ignorespace"),
+                               capture_output=True, text=True, timeout=5)
+                rows = [s.split("\t") for s in journal.read_text().splitlines()]
+                self.assertEqual([r[-1] for r in rows[:4]],
+                                 ["echo OLD", "if true; then", "history -s newer", "newer"])
+                self.assertTrue(all(r[2] == "0" for r in rows[:4]))
+                if tail.startswith("cd"):
+                    self.assertEqual(rows[-2][2], "0")
+                    self.assertEqual(Path(rows[-2][3]).resolve(), self.cwd.resolve())
+                    self.assertEqual(rows[-1][2:], ["1", "/", "false"])
+
+    def test_history_ignored_fc_replay(self):
+        self.env.update(HISTCONTROL="ignorespace", HISTSIZE="100", HISTFILESIZE="100")
+        journal = self.cwd / ".local/state/tonari/history"
+        for shell in self.shells_for(5):
+            for invocation in (" fc -s", " fc -s before=after", "fc -s"):
+                with self.subTest(shell=shell, invocation=invocation):
+                    journal.unlink(missing_ok=True)
+                    (self.cwd / ".bash_history").unlink(missing_ok=True)
+                    fd = self.terminal_session(editing=True, shell=shell)
+                    os.write(fd, b"echo before\r")
+                    self.read_until(fd, b"before\r\n" + (b"\x1b[?2004h" if shell == TONARI else b""))
+                    os.write(fd, invocation.encode() + b"\r")
+                    result = b"after" if "=" in invocation else b"before"
+                    self.read_until(fd, b"\r\n" + result + b"\r\n")
+                    os.write(fd, b" history >out; echo DON''E\r")
+                    self.read_until(fd, b"DONE\r\n")
+                    expected = ["echo before"]
+                    if not invocation.startswith(" "):
+                        expected.append("echo before")
+                    elif "=" in invocation and shell != TONARI:
+                        # Bash overwrites an unrelated entry for an excluded invocation.
+                        expected = ["echo after"]
+                    self.assertEqual((self.cwd / "out").read_text().splitlines(),
+                                     [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+                    if shell == TONARI:
+                        self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()],
+                                         expected)
+
+    def test_history_delete_current_block(self):
+        self.env.update(HISTCONTROL="ignorespace")
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        for shell in self.shells_for(5):
+            for arg, removed in [("2", [2]), ("-2", [3]), ("-1", [4]),
+                                 ("2-3", [2, 3]), ("2-4", [2, 3, 4]), ("1", [1])]:
+                with self.subTest(shell=shell, arg=arg):
+                    (self.cwd / ".bash_history").write_text("echo saved\n")
+                    journal.write_text("1\t9\t0\t/\techo saved\n")
+                    block = ["if true; then", f"history -d {arg}", " fi"]
+                    result = subprocess.run([shell, "--noprofile", "--norc", "+O", "cmdhist", "-i"],
+                                            input="\n".join(block + ["history", "exit", ""]),
+                                            cwd=self.cwd, env=self.env, capture_output=True,
+                                            text=True, timeout=5, check=True)
+                    expected = [s for i, s in enumerate(["echo saved"] + block, 1) if i not in removed]
+                    self.assertEqual(result.stdout.splitlines(),
+                                     [f"{i:5}  {s}" for i, s in enumerate(expected + ["history"], 1)])
+                    if shell == TONARI:
+                        # The shared journal is append-only even when an older row is deleted.
+                        saved = ["echo saved"] + [s for i, s in enumerate(block, 2) if i not in removed]
+                        self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()],
+                                         saved + ["history", "exit"])
+
+    def test_startup_history_duplicate_continuations(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        rc = self.cwd / "rc"
+        block = ["if true; then", "echo x", "echo x", "fi"]
+        for shell in self.shells_for(5):
+            for rule, previous, added in [("erasedups", "echo x", block),
+                                          ("erasedups", block[0], block[1:]),
+                                          ("ignoredups", block[0], [])]:
+                with self.subTest(shell=shell, rule=rule, previous=previous):
+                    saved = ["echo before", previous]
+                    (self.cwd / ".bash_history").write_text("".join(s + "\n" for s in saved))
+                    journal.write_text("".join("1\t9\t0\t/\t" + s + "\n" for s in saved))
+                    rc.write_text(f"shopt -u cmdhist; HISTCONTROL={rule}; HISTSIZE=99; HISTFILESIZE=200\n")
+                    result = subprocess.run([shell, "--noprofile", "--rcfile", str(rc), "-i"],
+                                            input="\n".join(block + ["history", "exit", ""]),
+                                            cwd=self.cwd, env=self.env, capture_output=True,
+                                            text=True, timeout=5, check=True)
+                    expected = saved + added + ["history"]
+                    self.assertEqual(result.stdout.splitlines(), ["x", "x"] +
+                                     [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+                    if shell == TONARI:
+                        self.assertEqual(journal.read_text().count("\techo before\n"), 1)
+                        self.assertEqual(journal.read_text().count("\techo x\n"), expected.count("echo x"))
+
+    def test_startup_history_duplicate_rotation_after_match(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        journal.write_text("1\t9\t0\t/\techo earlier\n1\t9\t0\t/\techo dup\n")
+        self.env.update(HISTCONTROL="ignoreboth", HISTSIZE="100", HISTFILESIZE="100")
+        fd = self.terminal_session(editing=True)
+        for i, command in enumerate([b"echo dup", b"echo dup", b"echo other", b"echo other"]):
+            os.write(fd, command + b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            if i == 0:
+                journal.rename(self.cwd / "old")
+        os.write(fd, b" history >out; echo DON''E\r")
+        self.read_until(fd, b"DONE\r\n")
+        self.assertEqual((self.cwd / "out").read_text().splitlines(),
+                         ["    1  echo earlier", "    2  echo dup", "    3  echo other"])
+        self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()], ["echo other"])
+
+    def test_startup_history_duplicate_compaction(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTCONTROL="erasedups", HISTSIZE="5000", HISTFILESIZE="5000")
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                rows = [s for i in range(2000) for s in (f": {i}", ":")]
+                (self.cwd / ".bash_history").write_text("".join(s + "\n" for s in rows))
+                journal.write_text("".join("1\t9\t0\t/\t" + s + "\n" for s in rows))
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b":\r: 0\rhistory >out; echo DON''E\r")
+                self.read_until(fd, b"DONE\r\n")
+                expected = rows[2::2] + [":", ": 0", "history >out; echo DON''E"]
+                self.assertEqual((self.cwd / "out").read_text().splitlines(),
+                                 [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+
+    def test_startup_history_duplicate_rules_before_recall(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="4", HISTFILESIZE="100")
+        rows = [f"echo {i}\n" for i in range(1, 7)]
+        saved = "".join("1\t15\t0\t/\t" + row for row in rows)
+        for shell in self.shells_for(5):
+            for rule in ("ignoredups", "ignoreboth", "erasedups", "ignoredups:erasedups", "&"):
+                for recall in (False, True):
+                    with self.subTest(shell=shell, rule=rule, recall=recall):
+                        self.env.update(HISTCONTROL="" if rule == "&" else rule,
+                                        HISTIGNORE="unused:&" if rule == "&" else "")
+                        (self.cwd / ".bash_history").write_text("".join(rows))
+                        journal.write_text(saved)
+                        fd = self.terminal_session(editing=True, shell=shell)
+                        if recall:
+                            os.write(fd, b"\x1b[A")
+                            self.read_until(fd, b"echo 6")
+                            os.write(fd, b"\x03")
+                            self.read_until(fd, PROMPT)
+                        erase = rule == "erasedups"
+                        os.write(fd, b"echo 5\r" if erase else b"echo 6\r")
+                        self.read_until(fd, b"5\r\n" if erase else b"6\r\n")
+                        cmd = "echo $HISTCMD >num; history >out; echo DON''E"
+                        os.write(fd, cmd.encode() + b"\r")
+                        self.read_until(fd, b"DONE\r\n")
+                        self.assertEqual((self.cwd / "num").read_text(), "7\n")
+                        expected = [4, 6, 5] if erase else [4, 5, 6]
+                        self.assertEqual((self.cwd / "out").read_text().splitlines(),
+                                         [f"{n:5}  echo {v}" for n, v in enumerate(expected, 4)]
+                                         + [f"    7  {cmd}"])
+                        if shell == TONARI:
+                            self.assertEqual(journal.read_text().count("\techo 6\n"), 1)
+
+    def test_startup_history_duplicate_uses_last_valid_snapshot_record(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTCONTROL="ignoredups", HISTSIZE="10", HISTFILESIZE="100")
+        for command, suffix in [(b"echo hi", b"bad\n1\t9\t0\t/\tbad\\q\n"),
+                                (b"echo hi", b"1\t9\t0\t/\tpartial"),
+                                (b"echo hi", b""), (b"echo a\\ b", b""),
+                                (b": " + b"x" * 5000, b"")]:
+            with self.subTest(length=len(command), suffix=suffix):
+                saved = (b"2\t42\t9\t0\t/\t" + command.replace(b"\\", b"\\\\") + b"\r\n")
+                journal.write_bytes(saved + suffix)
+                fd = self.terminal_session(editing=True)
+                if not suffix:
+                    with journal.open("ab") as stream:
+                        stream.write(b"1\t9\t0\t/\techo peer\n")
+                os.write(fd, command + b"\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, b"history >out; echo DON''E\r")
+                self.read_until(fd, b"DONE\r\n")
+                self.assertEqual((self.cwd / "out").read_bytes().splitlines(),
+                                 [b"    1  " + command, b"    2  history >out; echo DON''E"])
+
+    def test_startup_event_numbers_beyond_retained_window(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="3", HISTFILESIZE="500")
+        for shell in self.shells_for(5):
+            for recall in (False, True):
+                for op in ("history", "history -d 4; history", "echo $HISTCMD"):
+                    with self.subTest(shell=shell, recall=recall, op=op):
+                        rows = [f"echo {i}\n" for i in range(5)]
+                        (self.cwd / ".bash_history").write_text("".join(rows))
+                        journal.write_text("".join("1\t15\t0\t/\t" + row for row in rows))
+                        fd = self.terminal_session(editing=True, shell=shell)
+                        if recall:
+                            os.write(fd, b"\x1b[A")
+                            self.read_until(fd, b"echo 4")
+                            os.write(fd, b"\x03")
+                            self.read_until(fd, PROMPT)
+                        cmd = op + " >result; echo DON''E"
+                        os.write(fd, cmd.encode() + b"\r")
+                        self.read_until(fd, b"DONE\r\n")
+                        expected = {"history": f"    4  echo 3\n    5  echo 4\n    6  {cmd}\n",
+                                    "history -d 4; history": f"    4  echo 4\n    5  {cmd}\n",
+                                    "echo $HISTCMD": "6\n"}
+                        self.assertEqual((self.cwd / "result").read_text(), expected[op])
+
+    def test_history_event_count_excludes_invalid_records_and_survives_rotation(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="3", HISTFILESIZE="5000")
+        journal.write_bytes(b"1\t15\t0\t/\techo ok\r\n" * 4000
+                            + b"invalid\n1\t15\t0\t/\tbad\\q\n\xff\n"
+                            + b"1\t15\t0\t/\t" + b"x" * 70000 + b"\n"
+                            + b"1\t15\t0\t/\techo last\r\n" * 5)
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"echo $HISTCMD >number; mv .local/state/tonari/history prev; "
+                     b"history >out; echo $HISTCMD >>number; echo DON''E\r")
+        self.read_until(fd, b"DONE\r\n")
+        self.assertEqual((self.cwd / "number").read_bytes(), b"4007\n4007\n")
+        self.assertTrue((self.cwd / "out").read_bytes().startswith(b" 4007  echo "))
+
+    def test_history_cold_prefix_stays_with_recalled_file(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="3", HISTFILESIZE="5000")
+        for change in ("rotate", "truncate", "rewrite"):
+            with self.subTest(change=change):
+                journal.write_bytes(b"".join(b"1\t15\t0\t/\techo %d\n" % i for i in range(2500)))
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"\x1b[A")
+                self.read_until(fd, b"echo 2499")
+                if change == "truncate":
+                    journal.write_bytes(b"")
+                elif change == "rewrite":
+                    journal.write_bytes(b"1\t15\t0\t/\t" + b"x" * 70000 + b"\n")
+                else:
+                    journal.replace(self.cwd / "prev")
+                os.write(fd, b"\x15history -d 3; echo $? >status; history -s marker; echo DON''E\r")
+                self.read_until(fd, b"DONE\r\n")
+                self.assertNotEqual((self.cwd / "status").read_text(), "0\n")
+                if change == "rotate":
+                    os.write(fd, b"history >out; echo DON''E\r")
+                    self.read_until(fd, b"DONE\r\n")
+                    self.assertTrue((self.cwd / "out").read_bytes().startswith(b" 2500  echo 2499\n"))
+
+    def test_history_zero_capacity_does_not_count_saved_events(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="0", HISTFILESIZE="500")
+        for shell in self.shells_for(5):
+            (self.cwd / ".bash_history").write_text("echo prev\n")
+            journal.write_bytes(b"1\t15\t0\t/\techo prev\n")
+            fd = self.terminal_session(editing=True, shell=shell)
+            os.write(fd, b"echo $HISTCMD >number; history >>number; echo $HISTCMD >>number; echo DON''E\r")
+            self.read_until(fd, b"DONE\r\n")
+            self.assertEqual((self.cwd / "number").read_bytes(), b"0\n0\n")
+
+    def test_history_incremental_import_skips_invalid_journal_bytes(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        journal.write_bytes(b"1\t15\t0\t/\techo start\n")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"history >start; echo DON''E\r")
+        self.read_until(fd, b"DONE\r\n")
+        with journal.open("ab") as stream:
+            stream.write(b"1\t15\t0\t/\t" + b"x" * 9000 + b"\xff\n2\t42\t15\t0\t/\techo peer\r\n")
+        os.write(fd, b"history -n; echo $? >code; history -n; echo $? >>code; history >out; echo DON''E\r")
+        self.read_until(fd, b"DONE\r\n")
+        self.assertEqual((self.cwd / "code").read_bytes(), b"0\n0\n")
+        self.assertTrue((self.cwd / "out").read_bytes().endswith(b"    4  echo peer\n"))
+        self.assertEqual((self.cwd / "out").read_bytes().count(b"echo peer"), 1)
+
+    def test_startup_history_numbering_after_recall(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="3", HISTFILESIZE="500")
+        for shell in self.shells_for(5):
+            for recall in (False, True):
+                for delete in (False, True):
+                    with self.subTest(shell=shell, recall=recall, delete=delete):
+                        rows = [f"echo {i}\n" for i in range(3)]
+                        (self.cwd / ".bash_history").write_text("".join(rows))
+                        journal.write_text("".join("1\t15\t0\t/\t" + row for row in rows))
+                        fd = self.terminal_session(editing=True, shell=shell)
+                        if recall:
+                            os.write(fd, b"\x1b[A")
+                            self.read_until(fd, b"echo 2")
+                            os.write(fd, b"\x03")
+                            self.read_until(fd, PROMPT)
+                        cmd = (b"history -d 2; " if delete else b"") + b"history >result; echo DON''E"
+                        os.write(fd, cmd + b"\r")
+                        self.read_until(fd, b"DONE\r\n")
+                        expected = (b"    2  echo 2\n    3  " if delete else
+                                    b"    2  echo 1\n    3  echo 2\n    4  ")
+                        self.assertEqual((self.cwd / "result").read_bytes(), expected + cmd + b"\n")
+
+    def test_startup_history_limit_changes_do_not_restore_evicted_rows(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="3", HISTFILESIZE="500")
+        for shell in self.shells_for(5):
+            for change in ("HISTSIZE=1; HISTSIZE=10", "unset HISTSIZE", "HISTSIZE=10"):
+                with self.subTest(shell=shell, change=change):
+                    rows = [f"echo {i}\n" for i in range(3)]
+                    (self.cwd / ".bash_history").write_text("".join(rows))
+                    journal.write_text("".join("1\t15\t0\t/\t" + row for row in rows))
+                    fd = self.terminal_session(editing=True, shell=shell)
+                    cmd = change + "; history >result; echo DON''E"
+                    os.write(fd, cmd.encode() + b"\r")
+                    self.read_until(fd, b"DONE\r\n")
+                    lines = (self.cwd / "result").read_text().splitlines()
+                    expected = [] if change.startswith("HISTSIZE=1;") else ["echo 1", "echo 2"]
+                    self.assertEqual([row.split(None, 1)[1] for row in lines], expected + [cmd])
+
+    def test_startup_history_ignores_bad_rows(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        rows = b"".join(b"1\t15\t0\t/\techo %d\n" % i for i in range(3))
+        self.env.update(HISTSIZE="3", HISTFILESIZE="500")
+        journal.write_bytes(rows + b"bad\n" * 600 + b"1\t15\t0\t/\tbad\\q\n\xff\n")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"history >result\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(),
+                         b"    2  echo 1\n    3  echo 2\n    4  history >result\n")
+
+    def test_startup_history_repaired_tail_before_first_import(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        rows = b"".join(b"1\t15\t0\t/\techo %d\n" % i for i in range(3))
+        self.env.update(HISTSIZE="10", HISTFILESIZE="500")
+        journal.write_bytes(rows + b"1\t15\t0\t/\t" + b"x" * 32768)
+        fd = self.terminal_session(editing=True)
+        for cmd in (b":", b"history -n", b"history -n", b"history >result"):
+            os.write(fd, cmd + b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(),
+                         b"    1  echo 0\n    2  echo 1\n    3  echo 2\n    4  :\n"
+                         b"    5  history -n\n    6  history -n\n    7  history >result\n")
+
     def test_history_import_checks_owner_bytes_and_partial_peer_rows(self):
         cases = [
             (r"""history -s anchor; history -w log; echo peer >> log; history -s mine; history -a log
@@ -12163,6 +12702,25 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 self.assertIn(("\n" + pad + "alpha").encode(), frame)
                 os.write(fd, b"\x07\x15\x12marker-test\t")
                 self.read_until(fd, ("\n"+mark+"echo marker-test").encode())
+
+    def test_picker_expansion_keeps_preview_order_after_directory_changes(self):
+        for i in range(80):
+            (self.cwd / f"item-{i:02}").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'pick(){ printf %s "$1" >chosen; }\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        for changed in (False, True):
+            os.write(fd, b"pick item-\t")
+            self.read_until(fd, b"Tab select")
+            if changed:
+                (self.cwd / "item-00").unlink()
+                (self.cwd / "item-000").touch()
+            os.write(fd, b"\x13")
+            self.read_until(fd, b"[1/81] filter> " if changed else b"[1/80] filter> ")
+            os.write(fd, b"\t\r\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "chosen").read_text(), "item-01")
+            (self.cwd / "chosen").unlink()
 
     def test_picker_repaints_changed_cells_and_resets_on_page_and_resize(self):
         import struct
