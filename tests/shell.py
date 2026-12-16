@@ -10646,13 +10646,60 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             os.write(fd, line + b"\r")
             self.read_until(fd, b"\x1b[?2004h")
         enter(b'save(){ printf "<%s>" "$@" > chosen; }')
-        enter(b'save "$HOM\tPr\t')
-        self.assertEqual((self.cwd / "chosen").read_text(), f"<{self.cwd}/Project One/>")
+        for line in (b'save "$HOM\tPr\t', b'save "${HOME}"/Pr\t'):
+            enter(line)
+            self.assertEqual((self.cwd / "chosen").read_text(), f"<{self.cwd}/Project One/>")
         enter(b"save Bo.txt X" + b"\x02"*6 + b"\t")
         self.assertEqual((self.cwd / "chosen").read_text(), "<Book.txt><X>")
         enter(b"bind 'set skip-completed-text off'")
         enter(b"save Bo.txt" + b"\x02"*4 + b"\t")
         self.assertEqual((self.cwd / "chosen").read_text(), "<Book.txt.txt>")
+
+    def test_completion_wrapped_pager_paste(self):
+        fd = self.terminal_session(editing=True)
+        words = b" ".join(bytes([c])*26 for c in b"abcd")
+        os.write(fd, b"save(){ echo ran > ran; }; complete -W '" + words +
+                 b"' save; bind 'set page-completions on'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        termios.tcsetwinsize(fd, (5, 20))
+        os.write(fd, b"save \x1b?")
+        page = self.read_until(fd, b"--More--")
+        self.assertIn(b"b"*26, page)
+        self.assertNotIn(b"c"*26, page)
+        os.write(fd, b"\x1b[200~hi\nhello\x1b[201~")
+        self.read_until(fd, b"hello")
+        self.assertFalse((self.cwd / "ran").exists())
+        os.write(fd, b"\x03")
+
+    def test_completion_path_source_and_quoted_leaf(self):
+        (self.cwd / "my dir").mkdir()
+        (self.cwd / "my dir/xFile").touch()
+        (self.cwd / "~root").mkdir()
+        (self.cwd / "~root/xLiteral").touch()
+        fd = self.terminal_session(editing=True)
+        def enter(line):
+            os.write(fd, line + b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+        enter(b"""D='my dir'; save(){ printf '<%s>' "$@" > chosen; }""")
+        for line, expected in [(b"""save "$D"/'x""", "my dir/xFile"),
+                               (b'save ~/"my', f"{self.cwd}/my dir/"),
+                               (b'save \\~root/x', "~root/xLiteral")]:
+            enter(line + b"\t")
+            self.assertEqual((self.cwd / "chosen").read_text(), f"<{expected}>")
+
+        (self.cwd / "~").mkdir()
+        enter(b"save \t\x13~/\rxLiteral")
+        self.assertEqual((self.cwd / "chosen").read_text(), "<~/xLiteral>")
+
+    def test_completion_short_last_row(self):
+        for i in range(1, 6):
+            (self.cwd / f"aa{i:02}").mkdir()
+        fd = self.terminal_session(editing=True)
+        termios.tcsetwinsize(fd, (24, 97))
+        os.write(fd, b"echo aa\t\t\x1b[C\x1b[B")
+        self.read_until(fd, b"> aa03/")
+        os.write(fd, b"\x07\x15echo aa\t\t\x1b[B\x1b[D")
+        self.read_until(fd, b"> aa04/")
 
     def test_completion_list_confirmation(self):
         fd = self.terminal_session(editing=True)
@@ -12123,7 +12170,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"tool --model \t\x13")
         frame = self.read_until(fd, b"filter>").replace(b"\r", b"")
-        self.assertIn(b"> red\n  green tea\n  blue", frame)
+        self.assertIn(b"> red\n  green tea\n  blue", self.grid_rows(frame))
         self.assertNotIn(b"bad", frame)
         self.assertNotIn(b"relative/other", frame)
         os.write(fd, b"green\r\r")

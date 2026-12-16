@@ -1835,9 +1835,17 @@ pub fn for_tab(
 }
 
 pub(crate) fn literal_home_prefix(raw: &str) -> bool {
-    ["\\~", "'~", "\"~", "\\$HOME/", "'$HOME/"]
-        .iter()
-        .any(|p| raw.starts_with(p))
+    [
+        "\\~",
+        "'~",
+        "\"~",
+        "\\$HOME/",
+        "'$HOME/",
+        "\\${HOME}/",
+        "'${HOME}/",
+    ]
+    .iter()
+    .any(|p| raw.starts_with(p))
 }
 
 #[derive(Clone, Copy)]
@@ -1849,15 +1857,11 @@ pub(crate) struct HomeSpelling {
 }
 
 impl HomeSpelling {
-    // Mirror ChoiceQuoting::spell. Inside a kept quote the first source_prefix
-    // bytes go before the quote unless quote_first; a tilde followed by a
-    // quoted slash never expands, and "$" stays live only in double quotes
-    // when it is copied as typed or noquote. Otherwise the word is respelled
-    // unquoted: copied bytes and noquote stay live, and a leading tilde stays
-    // unescaped unless the user escaped or quoted it.
+    // Mirror ChoiceQuoting::spell. A copied variable remains live even when
+    // a later single quote encloses the leaf. A tilde needs its slash outside.
     pub(crate) fn from_insertion(
         continued: Option<char>,
-        quote_first: bool,
+        tilde_prefix: bool,
         source_prefix: usize,
         noquote: bool,
         literal_tilde: bool,
@@ -1865,8 +1869,8 @@ impl HomeSpelling {
         let copied = source_prefix > 1;
         match continued {
             Some(q) => Self {
-                tilde: false,
-                variable: copied && !quote_first || q == '"' && (copied || noquote),
+                tilde: tilde_prefix,
+                variable: copied || q == '"' && noquote,
             },
             None => Self {
                 tilde: noquote || source_prefix > 0 || !literal_tilde,
@@ -1915,7 +1919,7 @@ fn filename_is_dir(session: &Session, word: &str, home: HomeSpelling) -> bool {
             return path.is_dir();
         }
     }
-    if let Some(rest) = word.strip_prefix("$HOME/")
+    if let Some(rest) = complete::home_tail(word)
         && home.variable
         && let Some(home) = session.scalar_setting("HOME")
     {

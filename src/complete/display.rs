@@ -204,7 +204,7 @@ impl Completion {
                     Some(parent.join(word[*len..].trim_start_matches('/')))
                 } else if word.starts_with('~') && self.quoting.home.tilde {
                     crate::completion_spec::tilde_word_path(session, word)
-                } else if let Some(tail) = word.strip_prefix("$HOME/")
+                } else if let Some(tail) = home_tail(word)
                     && self.quoting.home.variable
                 {
                     // Only a kept variable spelling expands once accepted. Join as

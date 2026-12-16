@@ -223,19 +223,31 @@ impl Screen {
         let cell = widths.iter().max().copied().unwrap_or(0) + 2;
         let cols = ((self.width + 2) / cell).max(1);
         let height = self.height.saturating_sub(1).max(1);
+        let mut used = 0;
         for (i, width) in widths.into_iter().enumerate() {
-            if i > 0 && i % cols == 0 {
-                self.output.push_str("\r\n");
-                if paginate && (i / cols).is_multiple_of(height) {
+            if i % cols == 0 {
+                if i > 0 {
+                    self.output.push_str("\r\n");
+                }
+                let lines = width.div_ceil(self.width + 1).max(1);
+                if paginate && used > 0 && used + lines > height {
                     self.output.push_str("--More--");
                     io::stderr().write_all(self.output.as_bytes())?;
                     self.output.clear();
                     let answer = keys.get()?;
                     io::stderr().write_all(b"\r\x1b[K")?;
                     if !matches!(answer, Some(b' ' | b'\r' | b'\n' | b'y' | b'Y')) {
+                        // Keep paste openers, UTF-8 and arrow sequences intact.
+                        if let Some(b) = answer
+                            && !matches!(b, b'q' | b'Q' | b'n' | b'N' | 7 | 3)
+                        {
+                            keys.unread(&[b]);
+                        }
                         break;
                     }
+                    used = 0;
                 }
+                used += lines;
             }
             let item = row(i);
             item.draw(&mut self.output, usize::MAX, false);

@@ -1245,7 +1245,7 @@ pub fn at(
             return Some(result);
         }
     }
-    if line[start..cursor].starts_with("\\~/") {
+    if line[start..cursor].starts_with("\\~") && prefix.contains('/') {
         let relative = format!("./{prefix}");
         let source = if matches!(command, Some("cd" | "pushd")) && !files_only {
             Source::Directories
@@ -1258,7 +1258,7 @@ pub fn at(
             if tab == Tab::Preview { Tab::List } else { tab },
         )?;
         for word in std::iter::once(&mut common.text).chain(&mut choices) {
-            if word.starts_with("./~/") {
+            if word.starts_with("./~") {
                 word.drain(..2);
             }
         }
@@ -1405,8 +1405,18 @@ fn ordinary(
         })
 }
 
-fn typed_home(raw: &str) -> bool {
-    raw.starts_with("$HOME/") || raw.starts_with("\"$HOME/") || raw.starts_with("\"$HOME\"/")
+fn typed_home(raw: &str) -> Option<&'static str> {
+    let (head, _) = raw.split_once('/')?;
+    match head {
+        "$HOME" | "\"$HOME" | "\"$HOME\"" => Some("$HOME/"),
+        "${HOME}" | "\"${HOME}" | "\"${HOME}\"" => Some("${HOME}/"),
+        _ => None,
+    }
+}
+
+pub(crate) fn home_tail(word: &str) -> Option<&str> {
+    word.strip_prefix("$HOME/")
+        .or_else(|| word.strip_prefix("${HOME}/"))
 }
 
 fn path_parent<'a>(raw: &str, prefix: &'a str, session: &Session) -> Option<(&'a str, String)> {
@@ -1415,9 +1425,11 @@ fn path_parent<'a>(raw: &str, prefix: &'a str, session: &Session) -> Option<(&'a
         let display = &prefix[..end];
         return Some((display, format!("./{display}")));
     }
-    if typed_home(raw) && prefix.starts_with("$HOME/") {
+    if let Some(display) = typed_home(raw)
+        && prefix.starts_with(display)
+    {
         let home = session.scalar_setting("HOME")?;
-        return Some(("$HOME/", format!("{}/", home.trim_end_matches('/'))));
+        return Some((display, format!("{}/", home.trim_end_matches('/'))));
     }
     None
 }
@@ -1611,8 +1623,10 @@ fn home_source_prefix(typed: &str, common: Option<&str>, choices: &[String]) -> 
         common.is_none_or(|c| c.starts_with(prefix))
             && choices.iter().all(|w| w.starts_with(prefix))
     };
-    if typed_home(typed) && all("$HOME/") {
-        "$HOME/".len()
+    if let Some(display) = typed_home(typed)
+        && all(display)
+    {
+        display.len()
     } else {
         usize::from(typed.starts_with('~') && all("~"))
     }
@@ -1625,6 +1639,22 @@ fn quotes_home(session: &Session, source_prefix: usize, noquote: bool) -> bool {
         && session
             .scalar_setting("HOME")
             .is_some_and(|v| needs_quotes(session, &v))
+}
+
+// A quote in the leaf must leave the entire typed tilde prefix live.
+fn tilde_prefix(typed: &str, choices: &[String]) -> Option<usize> {
+    let (head, _) = typed.strip_prefix('~')?.split_once('/')?;
+    if !head
+        .chars()
+        .all(|c| c.is_alphanumeric() || "_-+.".contains(c))
+    {
+        return None;
+    }
+    let len = head.len() + 2;
+    choices
+        .iter()
+        .all(|w| w.starts_with(&typed[..len]))
+        .then_some(len)
 }
 
 // How callback choices typed as `typed` will spell a home prefix once
@@ -1640,7 +1670,7 @@ pub(crate) fn home_spelling(
     let open = open_quote(typed).0;
     crate::completion_spec::HomeSpelling::from_insertion(
         open.or((quote_variable && open.is_none()).then_some('"')),
-        quote_variable || typed.starts_with(['\'', '"']),
+        open.is_some() && tilde_prefix(typed, choices).is_some(),
         source_prefix,
         noquote,
         crate::completion_spec::literal_home_prefix(typed),
@@ -1695,7 +1725,15 @@ impl Context<'_> {
                 quoting.consume(c);
                 matches!(quoting, Quoting::Unquoted)
             });
-        let literal_tilde = crate::completion_spec::literal_home_prefix(typed);
+        let literal_tilde = crate::completion_spec::literal_home_prefix(typed)
+            || !typed.starts_with('~')
+                && matches!(
+                    common.origins,
+                    Origins::Uniform(Origin::Path | Origin::Directory) | Origins::SiblingPaths(..)
+                );
+        let tilde = continued
+            .and_then(|_| tilde_prefix(typed, &choices))
+            .filter(|&n| common.text.starts_with(&typed[..n]));
         let continued = continued.or(auto_quote.then_some('"'));
         let quote_first = quote_variable || typed.starts_with(['\'', '"']);
         let quoting = ChoiceQuoting {
@@ -1703,13 +1741,13 @@ impl Context<'_> {
             literal_tilde,
             home: crate::completion_spec::HomeSpelling::from_insertion(
                 continued,
-                quote_first,
+                tilde.is_some(),
                 source_prefix,
                 noquote,
                 literal_tilde,
             ),
             noquote,
-            source_prefix,
+            source_prefix: tilde.unwrap_or(source_prefix),
             auto_quote,
             continued,
             quote_first,
@@ -1974,7 +2012,13 @@ impl ChoiceQuoting {
             };
             let (source, literal) = common.split_at(prefix);
             let mut replacement = String::new();
-            if self.quote_first {
+            if q == '\'' && source.starts_with('$') {
+                // A single quote opened in the leaf must not quote the variable.
+                replacement.push('"');
+                replacement.push_str(source);
+                replacement.push('"');
+                replacement.push(q);
+            } else if self.quote_first {
                 replacement.push(q);
                 replacement.push_str(source);
             } else {
@@ -2552,9 +2596,10 @@ impl<'a> Directory<'a> {
             _ if session.completions.literal_home() && !dir.is_empty() => Path::new(dir).to_owned(),
             Some(rest) => session.tilde_path(rest)?,
             None if session.completions.in_callback()
-                && let Some(rest) = dir.strip_prefix("$HOME/") =>
+                && let Some(rest) = home_tail(dir) =>
             {
-                Path::new(session.scalar_setting("HOME")?.as_ref()).join(rest)
+                Path::new(session.scalar_setting("HOME")?.as_ref())
+                    .join(rest.trim_start_matches('/'))
             }
             None if let Some(name) = dir.strip_prefix('~') => {
                 let (name, rest) = name.split_once('/')?;
