@@ -14,6 +14,12 @@ If Tonari handled the input, promptly record a dated observation in [the enginee
 
 Tonari で起きたら、一度きりでもその時点で[開発ノート](docs/engineering-notes.md)に日付付きで記録する。分かる範囲で実行ファイルのパスと Tonari の版（`--version`）またはコミット、機密値を伏せたコマンドやキー操作、期待した結果と実際の結果、再現状況を残す。原因を確認するまでは「原因未確認」とする。
 
+# Commit and pull request language / コミットと PR の言語
+
+Write commit messages, pull request titles and descriptions, and comments on pull requests, issues and reviews in English, including when the conversation with the maintainer is in another language. Documentation keeps the English and Japanese rule above.
+
+コミットメッセージ、PR のタイトルと本文、PR・issue・レビューへのコメントは、作業中の会話の言語にかかわらず英語で書く。ドキュメントは上記のとおり英語と日本語で記録する。
+
 # Runtime dependencies
 
 Use the Rust standard library or a pure Rust crate for individual algorithms, including editing, Unicode processing, history, completion and expansion. Use native APIs for OS facilities such as process control and terminal I/O. Additional native dependencies need a concrete functional or measured performance reason. Check behavior, latency, binary size and transitive native dependencies when adding a crate. Ship one executable per target. The Linux releases use static musl and must pass the build script’s static PIE and shared dependency checks. Inspect macOS linkage with `otool -L`. Sort Linux pathname expansions by UTF-8 byte order in all locales. Preserve macOS locale collation and explicit completion order such as `complete -o nosort`.

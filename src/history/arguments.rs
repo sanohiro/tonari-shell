@@ -30,14 +30,18 @@ fn recent_journal(session: &Session) -> Option<(Vec<u8>, usize)> {
     Some((data, first))
 }
 
-fn successful_rows<'a>(bytes: &'a [u8], needle: &str) -> Vec<(&'a str, &'a str, usize)> {
+fn successful_rows<'a>(
+    bytes: &'a [u8],
+    needle: &str,
+    editing: bool,
+) -> Vec<(&'a str, &'a str, usize)> {
     // Group identical journal commands before parsing words and probing paths.
     // The first occurrence in the reverse scan sets the recency tie-break.
     let mut groups = Vec::new();
     let mut positions = HashMap::new();
     for (i, row) in bytes.rsplit(|&b| b == b'\n').enumerate() {
-        if i % 64 == 0 {
-            crate::editor::preview::poll_typeahead();
+        if editing && i % 64 == 0 {
+            crate::editor::preview::scan_input();
         }
         let Ok(row) = std::str::from_utf8(row) else {
             continue;
@@ -94,14 +98,17 @@ pub(crate) fn candidates(
     } else {
         prefix
     };
-    let groups = successful_rows(bytes, needle);
+    // An idle tty poll costs tens of microseconds on macOS; asking for the
+    // queued byte count keeps typeahead responsive without that cost.
+    let editing = crate::editor::preview::active();
+    let groups = successful_rows(bytes, needle, editing);
     let mut directories = HashMap::new();
     let mut path_kinds = HashMap::new();
     let mut best = 0;
     let mut scores = HashMap::new();
     for (i, (raw_dir, raw_line, occurrences)) in groups.into_iter().enumerate() {
-        if i % 64 == 0 {
-            crate::editor::preview::poll_typeahead();
+        if editing && i % 64 == 0 {
+            crate::editor::preview::scan_input();
         }
         let Some(dir) = decode(raw_dir) else { continue };
         let dir = Path::new(&dir);

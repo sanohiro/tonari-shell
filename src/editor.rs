@@ -191,15 +191,18 @@ impl Screen {
         self.frame(prompt, text, text.len(), "");
         self.output.push_str("\r\n");
         let styles = listing::Styles::new(session);
+        let kinds = if styles.decorated() {
+            result.kinds(session)
+        } else {
+            Vec::new()
+        };
         for i in 0..result.choices.len() {
             if i != 0 {
                 self.output.push_str("  ");
             }
-            styles.row(result, i, || result.kind(i, session)).draw(
-                &mut self.output,
-                usize::MAX,
-                false,
-            );
+            styles
+                .row(result, i, || kinds[i])
+                .draw(&mut self.output, usize::MAX, false);
         }
         self.output.push_str("\r\n");
         io::stderr().write_all(self.output.as_bytes())?;

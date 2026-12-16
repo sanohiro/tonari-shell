@@ -302,22 +302,46 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
     if locale == 0 || locale == usize::MAX {
         return false;
     }
+    // ASCII names whose adjacent pairs compose compare through a weight table
+    // instead of the locale's per-character chain search.
+    let fast = super::ascii_collation::for_locale(locale as libc::locale_t);
+    let covered: Vec<bool> = match &fast {
+        Some(table) => paths.iter().map(|p| table.covers(p.as_bytes())).collect(),
+        None => vec![false; paths.len()],
+    };
     // Darwin strcoll converts both operands to wide strings before wcscoll.
     // In a UTF-8 locale each Rust scalar is exactly one Darwin wchar_t.
+    // A mixed comparison needs both wide strings. Skip them only when every
+    // name takes the table.
+    let all_covered = covered.iter().all(|&c| c);
     let mut wide = Vec::new();
     let mut offsets = Vec::new();
-    if wide.try_reserve_exact(bytes).is_err() || offsets.try_reserve_exact(paths.len()).is_err() {
+    if !all_covered
+        && (wide.try_reserve_exact(bytes).is_err()
+            || offsets.try_reserve_exact(paths.len()).is_err())
+    {
         return false;
     }
-    for path in paths.iter() {
-        offsets.push(wide.len());
-        wide.extend(path.chars().map(|c| c as libc::wchar_t));
-        wide.push(0);
+    if !all_covered {
+        for path in paths.iter() {
+            offsets.push(wide.len());
+            wide.extend(path.chars().map(|c| c as libc::wchar_t));
+            wide.push(0);
+        }
     }
     // Use one comparator type for whole names and suffixes in all sort workers.
     let comparator = |skip: usize| {
-        let (wide, offsets) = (&wide, &offsets);
+        let (wide, offsets, covered, fast) = (&wide, &offsets, &covered, fast.as_deref());
         move |&i: &usize, &j: &usize| {
+            if let Some(table) = fast
+                && covered[i]
+                && covered[j]
+            {
+                // ASCII: the skipped prefix has as many bytes as characters.
+                return table
+                    .compare(&paths[i].as_bytes()[skip..], &paths[j].as_bytes()[skip..])
+                    .then_with(|| paths[i].cmp(&paths[j]));
+            }
             let order = unsafe {
                 wcscoll_l(
                     wide[offsets[i] + skip..].as_ptr(),

@@ -923,11 +923,10 @@ impl Source {
                     && list
                     && crate::pattern::completion_locale(session).is_some();
                 let (mut common, mut choices) = if tab == Tab::Preview
-                    && !collate
                     && directory.fold.is_none()
                     && ignored.is_none()
                 {
-                    directory.first_page(&filter, self, prefix)?
+                    directory.first_page(&filter, self, prefix, collate.then_some(session))?
                 } else if list {
                     let mut choices = Vec::new();
                     directory.collect(&filter, true, true, &mut choices);
@@ -2365,7 +2364,7 @@ pub(crate) fn corrected_directory(input: &Path) -> Option<PathBuf> {
         let editing = crate::editor::preview::active();
         let _ = scan(parent, &[], &mut |raw, kind| {
             if editing && visited.is_multiple_of(256) {
-                crate::editor::preview::poll_typeahead();
+                crate::editor::preview::scan_input();
             }
             visited += 1;
             if !matches!(kind, libc::DT_DIR | libc::DT_LNK | libc::DT_UNKNOWN) {
@@ -2588,25 +2587,77 @@ impl<'a> Directory<'a> {
         });
     }
 
+    // Keep the first rows in display order without sorting the directory.
+    // With a collating locale the rows are whole paths in that order.
     fn first_page(
         &self,
         filter: &FileFilter,
         source: Source,
         prefix: &str,
+        collate: Option<&Session>,
     ) -> Option<(Common, Vec<String>)> {
+        let locale = collate.and_then(crate::pattern::completion_locale);
+        let guard = locale.as_ref().and_then(|locale| locale.enter());
+        let fast = guard
+            .is_some()
+            .then(crate::pattern::thread_collation)
+            .flatten();
+        let collate = guard.is_some();
         let mut page = Vec::<String>::with_capacity(PREVIEW_ROWS + 1);
         let mut common = None::<Common>;
         let mut shortest = usize::MAX;
+        let mut shortest_dir = false;
         let mut truncated = false;
-        self.visit_filtered(filter, false, true, |name, kind, is_dir| {
+        let mut word = String::new();
+        self.visit_filtered(filter, collate, true, |name, kind, is_dir| {
             truncated |= page.len() == PREVIEW_ROWS;
-            shortest = shortest.min(name.len());
+            if name.len() < shortest {
+                shortest = name.len();
+                shortest_dir =
+                    is_dir || matches!(filter, FileFilter::Any) && self.is_directory(name, kind);
+            }
             if let Some(prefix) = &mut common {
                 if prefix.unique || !name.starts_with(&prefix.text) {
                     let _ = prefix.narrow(name, self.base);
                 }
             } else {
                 common = Some(Common::new(name.to_owned()));
+            }
+            if collate {
+                // Collation compares the spelling Tab lists, parent and slash included.
+                word.clear();
+                word.push_str(&self.dir);
+                word.push_str(name);
+                if is_dir {
+                    word.push('/');
+                }
+                let collated = |page: &mut [String], word: &mut String, i: usize| {
+                    crate::pattern::collated_order(&mut page[i], word, fast.as_deref())
+                };
+                // Like the byte-order page, a name after the last row is not kept.
+                if page.len() == PREVIEW_ROWS
+                    && !collated(&mut page, &mut word, PREVIEW_ROWS - 1).is_gt()
+                {
+                    return;
+                }
+                let (mut low, mut high) = (0, page.len());
+                while low < high {
+                    let mid = (low + high) / 2;
+                    if collated(&mut page, &mut word, mid).is_lt() {
+                        low = mid + 1;
+                    } else {
+                        high = mid;
+                    }
+                }
+                if page.len() == PREVIEW_ROWS {
+                    // Reuse the dropped row's buffer for the next name.
+                    let mut last = page.pop().unwrap_or_default();
+                    std::mem::swap(&mut last, &mut word);
+                    page.insert(low, last);
+                } else {
+                    page.insert(low, std::mem::take(&mut word));
+                }
+                return;
             }
             if page.len() == PREVIEW_ROWS && name >= page[PREVIEW_ROWS - 1].as_str() {
                 return;
@@ -2619,23 +2670,31 @@ impl<'a> Directory<'a> {
             page.insert(at, word);
             page.truncate(PREVIEW_ROWS);
         });
+        drop(guard);
         let mut common = common?;
         if truncated {
             common.remaining = Some((source, prefix.to_owned()));
         }
+        let parent = if collate { &self.dir[..] } else { "" };
         if common.unique {
             common.text.clone_from(&page[0]);
+            common.text.drain(..parent.len());
         } else if shortest == common.text.len()
             && !page
                 .iter()
-                .any(|word| word.trim_end_matches('/') == common.text)
+                .any(|word| word[parent.len()..].trim_end_matches('/') == common.text)
         {
-            // The exact basename must exist. Only a directory's appended slash
-            // can place it after eight longer names (e.g. "a!" before "a/").
-            page.push(format!("{}/", common.text));
+            // The exact basename must exist. In byte order only a directory's
+            // slash can place it after eight longer names ("a!" before "a/");
+            // a collating locale can also move a file there (Hungarian "dz").
+            let slash = if shortest_dir { "/" } else { "" };
+            page.push(format!("{parent}{}{slash}", common.text));
         }
-        for name in std::iter::once(&mut common.text).chain(&mut page) {
-            name.insert_str(0, &self.dir);
+        common.text.insert_str(0, &self.dir);
+        if !collate {
+            for name in &mut page {
+                name.insert_str(0, &self.dir);
+            }
         }
         Some((common, page))
     }
