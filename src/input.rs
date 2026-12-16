@@ -363,8 +363,12 @@ fn history_input<'a>(
         }
     }
     if event.print {
-        session.begin_history_line(&event.text);
-        session.finish_history_line();
+        if session.begin_history_line(&event.text) {
+            if session.interactive {
+                session.persist_current_history(session.get("PWD").as_deref(), 0, None);
+            }
+            session.finish_history_line();
+        }
         return None;
     }
     Some(event.text)
@@ -1204,6 +1208,7 @@ fn text_units(
     // additional traversal of the source beyond the ordinary per-command window.
     const WINDOW: usize = 8192;
     let mut scan_budget = source.len();
+    let replay_markers = replay && source.contains(['!', '^']);
     let mut check_tail = check && !session.verbose && source.len() <= 1024 * 1024;
     let mut edited: Option<String> = None;
     let mut fragment = BodyFragment::default();
@@ -1220,7 +1225,10 @@ fn text_units(
         let new_command = start == end;
         end += line.len();
         let mut last = end == source.len();
-        let expand_history = tail
+        let expand_history = (tail
+            || replay
+                && session.interactive
+                && (replay_markers || session.scalar_setting("histchars").is_some()))
             && session.histexpand
             && session.history_enabled
             && (!session.command_string || session.command_history_expansion);
@@ -1251,7 +1259,7 @@ fn text_units(
         }
         state.here_doc = None;
         let mut text = edited.as_deref().unwrap_or(&source[start..end]);
-        if new_command && blank_or_comment(text, session) {
+        if !replay && new_command && blank_or_comment(text, session) {
             if !check
                 && tail
                 && (!session.interactive || session.command_history_expansion)
@@ -1356,41 +1364,53 @@ fn text_units(
                 }
             }
         }
-        match state.parsed(result, !last, session, check, base_line) {
-            Parsed::ReadMore => continue,
-            Parsed::Skip => {}
-            Parsed::Failed(flow) => return flow,
+        let parsed = state.parsed(result, !last, session, check, base_line);
+        if matches!(parsed, Parsed::ReadMore) {
+            continue;
+        }
+        // Admit consumed edits, including comments and syntax errors,
+        // without exposing unread commands to a running history builtin.
+        let remember = if replay {
+            (!session.interactive || session.history_enabled) && session.begin_replay_line(text)
+        } else {
+            matches!(parsed, Parsed::Execute(_))
+                && tail
+                && (!session.interactive || session.command_history_expansion)
+                && session.begin_history_line(text)
+        };
+        let cwd = if replay && remember && session.interactive {
+            session.get("PWD")
+        } else {
+            None
+        };
+        let failed = matches!(parsed, Parsed::Failed(_));
+        let flow = match parsed {
+            Parsed::ReadMore => unreachable!(),
+            Parsed::Skip => None,
+            Parsed::Failed(flow) => Some(flow),
             Parsed::Execute(program) => {
-                // Edited fc input follows parser boundaries. Executing one
-                // command must not expose later edits to history builtins.
-                let remember = if replay {
-                    (!session.interactive || session.history_enabled)
-                        && session.begin_replay_line(text)
-                } else {
-                    tail && (!session.interactive || session.command_history_expansion)
-                        && session.begin_history_line(text)
-                };
-                let cwd = if replay && remember && session.interactive {
-                    session.get("PWD")
-                } else {
-                    None
-                };
                 if tail && session.command_string {
                     session.command_string_at_end = last;
                 }
                 let flow = program.run(session, state.status, tail && last);
                 session.command_number += usize::from(tail && !session.interactive);
-                if remember {
-                    if replay && session.interactive {
-                        session.persist_current_history(cwd.as_deref(), flow.child_status(), None);
-                    }
-                    session.finish_history_line();
-                }
-                match flow.finish_input_unit() {
-                    Flow::Continue(code) => state.record(code),
-                    other => return other,
-                }
+                Some(flow.finish_input_unit())
             }
+        };
+        if remember {
+            if replay && session.interactive {
+                session.persist_current_history(
+                    cwd.as_deref(),
+                    flow.map_or(state.status, Flow::child_status),
+                    None,
+                );
+            }
+            session.finish_history_line();
+        }
+        match flow {
+            Some(Flow::Continue(code)) if !failed => state.record(code),
+            Some(other) => return other,
+            None => {}
         }
         base_line = line_number + 1;
         start = end;

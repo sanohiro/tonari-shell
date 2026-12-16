@@ -631,6 +631,7 @@ fn complete_journal_end(
 
 #[derive(Clone, Default)]
 struct RecordState {
+    deferred: bool,
     pending: bool,
     memory_only: bool,
     after: Option<std::rc::Rc<JournalPosition>>,
@@ -730,6 +731,7 @@ pub(crate) struct Entries {
     // Continuations were admitted with the first line, even if deletion
     // or HISTSIZE later leaves just one of them.
     current_block: bool,
+    deferred: bool,
     // A later history -r/-n can interleave imported entries with local edits.
     state: HistoryWindow<RecordState>,
     memory_only: usize,
@@ -1156,38 +1158,61 @@ impl Session {
         let Some(h) = self.history.as_deref() else {
             return;
         };
-        let Some(index) = h.current else { return };
-        let start = (index + 1).saturating_sub(h.current_lines.max(1));
-        if !self.history_enabled {
-            return;
-        }
-        // Keep one record per physical line but lock and append the
-        // submitted block together. Only later imports need its final offset.
-        let accepted =
-            h.current_block || self.accept_history(&h.lines[index], h.lines[..index].last());
+        // When a builtin replaces the tail of a block, the original
+        // input loop owns the final status. Imports are never part of it.
+        let deferred = h.deferred;
+        let (start, index) = if deferred {
+            if window.is_none() {
+                return;
+            }
+            let Some(start) = h.state.iter().position(|r| r.deferred) else {
+                self.history_mut().deferred = false;
+                return;
+            };
+            (start, h.state.iter().rposition(|r| r.deferred).unwrap())
+        } else {
+            let Some(index) = h.current else { return };
+            ((index + 1).saturating_sub(h.current_lines.max(1)), index)
+        };
+        let accepted = self.history_enabled
+            && (deferred
+                || h.current_block
+                || self.accept_history(&h.lines[index], h.lines[..index].last()));
         let position = if accepted {
-            let mut rows = (start..=index).map(|i| (h.lines[i].as_str(), h.timestamps[i]));
+            let mut rows = (start..=index)
+                .filter(|&i| !deferred || h.state[i].deferred)
+                .map(|i| (h.lines[i].as_str(), h.timestamps[i]));
             History::append(self, &mut rows, cwd, status, window)
         } else {
             None
         };
-        if let Some(position) = position {
-            let h = self.history_mut();
-            for i in start..=index {
-                h.mark_journaled(i);
-            }
-            if h.memory_only != 0 && index + 1 < h.state.len() {
-                let after = Some(std::rc::Rc::new(position));
-                for state in &mut h.state[index + 1..] {
-                    if state.memory_only {
-                        state.after.clone_from(&after);
-                    }
-                }
-            }
+        let after = if position.is_none() {
+            JournalPosition::snapshot(self)
         } else {
-            let after = JournalPosition::snapshot(self);
-            for state in &mut self.history_mut().state[start..=index] {
-                state.after.clone_from(&after);
+            None
+        };
+        let h = self.history_mut();
+        h.deferred = false;
+        for i in start..=index {
+            if deferred && !std::mem::take(&mut h.state[i].deferred) {
+                continue;
+            }
+            if position.is_some() {
+                h.mark_journaled(i);
+            } else {
+                h.state[i].after.clone_from(&after);
+            }
+        }
+        // Only imports after the block need its final offset.
+        if let Some(position) = position
+            && h.memory_only != 0
+            && index + 1 < h.state.len()
+        {
+            let after = Some(std::rc::Rc::new(position));
+            for state in &mut h.state[index + 1..] {
+                if state.memory_only {
+                    state.after.clone_from(&after);
+                }
             }
         }
     }
@@ -1381,6 +1406,7 @@ impl Entries {
             self.written += 1;
         }
         self.state.push(RecordState {
+            deferred: self.deferred && pending,
             pending,
             memory_only,
             after: None,

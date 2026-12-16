@@ -10388,6 +10388,44 @@ fc -e ed
         self.assertEqual([s.split("\t")[-1] for s in rows], ["echo OLD", *block, "echo LAST"])
         self.assertTrue(all(s.startswith("2\t") for s in rows[1:]))
 
+    def test_history_replacement_keeps_submission_metadata(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        for op in ("history -s newer", "fc -s echo"):
+            with self.subTest(op=op):
+                journal.unlink(missing_ok=True)
+                script = f"echo OLD\nif true; then\ncd /; false; {op}\nfi\n exit\n"
+                subprocess.run([TONARI, "--noprofile", "--norc", "+O", "cmdhist", "-i"],
+                               input=script, cwd=self.cwd, env=dict(self.env, HISTCONTROL="ignorespace"),
+                               capture_output=True, text=True, timeout=5, check=True)
+                rows = [s.split("\t") for s in journal.read_text().splitlines()]
+                self.assertEqual([r[-1] for r in rows], ["echo OLD", "if true; then", f"cd /; false; {op}",
+                                                        "newer" if op.startswith("history") else "echo OLD"])
+                for row in rows:
+                    self.assertEqual(row[2], "0")
+                    self.assertEqual(Path(row[3]).resolve(), self.cwd.resolve())
+
+    def test_history_replay_consumed_input(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                journal.unlink(missing_ok=True)
+                (self.cwd / ".bash_history").unlink(missing_ok=True)
+                script = r""" ed(){ printf '# comment\necho A\necho !!\n)\necho unseen\n' > "$1"; }
+echo OLD
+fc -e ed
+ echo status=$?
+ history
+ exit
+"""
+                result = subprocess.run([shell, "--noprofile", "--norc", "-i"], input=script, cwd=self.cwd,
+                                        env=dict(self.env, HISTCONTROL="ignorespace"),
+                                        capture_output=True, text=True, timeout=5, check=True)
+                expected = ["echo OLD", "# comment", "echo A", "echo echo A", ")"]
+                self.assertEqual(result.stdout.splitlines(), ["OLD", "A", "echo A", "status=2"] +
+                                 [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+                if shell == TONARI:
+                    self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()], expected)
+
     def test_history_ignored_fc_replay(self):
         self.env.update(HISTCONTROL="ignorespace", HISTSIZE="100", HISTFILESIZE="100")
         journal = self.cwd / ".local/state/tonari/history"

@@ -28,7 +28,7 @@ pub(crate) fn run(session: &mut Session, words: &[String], status: u8) -> Flow {
             }
         }
     } else {
-        match history(session, args, status) {
+        match history(session, args) {
             Ok(status) => Flow::Continue(status),
             Err(e) => {
                 diagnostic!("history: {}", crate::builtins::os_message(&e));
@@ -46,22 +46,22 @@ fn error(message: &str) -> io::Error {
     io::Error::other(message)
 }
 
-// A replacement owns only the last slot. Journal any surviving prefix
-// before installing a new current command or persisting history -s.
-fn discard_replaced_line(session: &mut Session, status: u8) {
-    session.history_mut().discard_current();
-    if session.interactive
-        && session
-            .history
-            .as_ref()
-            .is_some_and(|h| h.current.is_some())
-    {
-        session.persist_current_history(session.get("PWD").as_deref(), status, None);
-        session.finish_history_line();
+// A replacement owns only the last slot. Keep surviving physical
+// lines with the original submission until its cwd and result are known.
+fn discard_replaced_line(session: &mut Session) {
+    let interactive = session.interactive;
+    let h = session.history_mut();
+    h.discard_current();
+    if interactive && let Some(last) = h.current.take() {
+        h.deferred = true;
+        let start = (last + 1).saturating_sub(h.current_lines);
+        for row in &mut h.state[start..=last] {
+            row.deferred = true;
+        }
     }
 }
 
-fn history(session: &mut Session, mut args: &[String], status: u8) -> io::Result<u8> {
+fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
     let mut file_operation = None;
     let (mut clear, mut store, mut print) = (false, false, false);
     let mut position_arg = None;
@@ -136,13 +136,16 @@ fn history(session: &mut Session, mut args: &[String], status: u8) -> io::Result
                     .as_deref()
                     .is_some_and(|h| h.current.is_some())
                 {
-                    discard_replaced_line(session, status);
+                    discard_replaced_line(session);
                 }
                 let text = match args {
                     [single] => std::borrow::Cow::Borrowed(single.as_str()),
                     _ => std::borrow::Cow::Owned(args.join(" ")),
                 };
-                if session.record_replay(text) && session.interactive {
+                if session.record_replay(text)
+                    && session.interactive
+                    && !session.history.as_ref().unwrap().deferred
+                {
                     let line = session.history_lines().last().unwrap().clone();
                     let cwd = session.get("PWD");
                     History::persist(session, &line, cwd.as_deref(), 0);
@@ -1181,7 +1184,7 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
     // the invocation first and keep its admission decision across the call.
     let excluded = session.interactive && h.current.is_none();
     if !excluded {
-        discard_replaced_line(session, status);
+        discard_replaced_line(session);
     }
     if !substitute {
         let program = editor
