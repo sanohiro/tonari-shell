@@ -691,7 +691,7 @@ enum PrefixCount {
 }
 
 struct PrefixReader<'a> {
-    file: &'a crate::execute::fd::PrivateFile,
+    file: &'a fs::File,
     offset: u64,
     end: u64,
 }
@@ -746,6 +746,7 @@ pub(crate) struct InitialJournal {
     len: u64,
     modified: (i64, i64),
     events: std::cell::OnceCell<usize>,
+    pinned: Option<crate::execute::fd::PrivateFile>,
 }
 
 // Large imports grow several parallel vectors. Release superseded buffers
@@ -775,17 +776,23 @@ impl InitialJournal {
             len,
             modified: (m.mtime(), m.mtime_nsec()),
             events: Default::default(),
+            pinned: None,
         })
     }
 
     fn open(&self) -> Option<fs::File> {
+        if let Some(saved) = &self.pinned {
+            return saved.with_file(|f| {
+                (f.metadata().ok()?.len() >= self.len).then(|| f.try_clone().ok())?
+            });
+        }
         let (file, meta) = open_journal(&self.path).ok()?;
         ((meta.dev(), meta.ino()) == self.identity && meta.len() >= self.len).then_some(file)
     }
 
     // The snapshot ends at a complete newline. A long or invalid last
     // record needs the normal reader to find the most recent valid command.
-    fn last_matches(&self, text: &str) -> Option<bool> {
+    fn last_matches(&mut self, text: &str) -> Option<bool> {
         let file = self.open()?;
         let mut buf = [0; 4096];
         let n = self.len.min(buf.len() as u64) as usize;
@@ -799,11 +806,17 @@ impl InitialJournal {
         };
         let row = std::str::from_utf8(&bytes[start..]).ok()?;
         let command = command_field(row.strip_suffix('\r').unwrap_or(row))?;
-        Some(if command.contains('\\') {
+        let matched = if command.contains('\\') {
             decode(command)? == text
         } else {
             command == text
-        })
+        };
+        // Once a saved command determines admission, a rename before
+        // recall must not make that same command disappear.
+        if matched && self.pinned.is_none() {
+            self.pinned = Some(crate::execute::fd::PrivateFile::new(file).ok()?);
+        }
+        Some(matched)
     }
 
     fn events(&self) -> usize {
@@ -812,7 +825,11 @@ impl InitialJournal {
         }
         // A temporary failure to open the file must not become a cached zero.
         if let Some(file) = self.open()
-            && let Ok(count) = count_records(file.take(self.len))
+            && let Ok(count) = count_records(PrefixReader {
+                file: &file,
+                offset: 0,
+                end: self.len,
+            })
         {
             let _ = self.events.set(count);
             return count;
@@ -823,7 +840,7 @@ impl InitialJournal {
     // The editor already reads the shared journal in windows. History builtins
     // need only the startup suffix permitted by HISTSIZE, on first access.
     fn load(&self, session: &mut Session) -> std::io::Result<()> {
-        let Some(mut journal) = self.open() else {
+        let Some(journal) = self.open() else {
             // Keep event numbers already published by HISTCMD on rotation.
             session.history_mut().base += self.events.get().copied().unwrap_or(0);
             return Ok(());
@@ -837,8 +854,11 @@ impl InitialJournal {
         let mut older = Vec::new();
         let mut timestamps = Vec::new();
         loop {
-            journal.seek(SeekFrom::Start(start))?;
-            let reader = BufReader::new((&journal).take(end - start));
+            let reader = BufReader::new(PrefixReader {
+                file: &journal,
+                offset: start,
+                end,
+            });
             let mut complete = start;
             let first = older.len();
             read_journal(
@@ -888,8 +908,11 @@ impl InitialJournal {
             if let Some(count) = self.events.get() {
                 skipped = count.saturating_sub(older.len());
             } else if start <= 16384 {
-                journal.rewind()?;
-                skipped += count_records(journal.take(start))?;
+                skipped += count_records(PrefixReader {
+                    file: &journal,
+                    offset: 0,
+                    end: start,
+                })?;
             } else {
                 let file = crate::execute::fd::PrivateFile::new(journal)?;
                 prefix = Some(std::rc::Rc::new(std::cell::RefCell::new(
@@ -908,7 +931,10 @@ impl InitialJournal {
         h.base += skipped;
         h.startup = prefix;
         h.trim_to(limit);
-        h.imported = Some(self.clone());
+        h.imported = Some(Self {
+            pinned: None,
+            ..self.clone()
+        });
         Ok(())
     }
 }
@@ -1027,25 +1053,37 @@ impl Session {
         } else {
             text
         };
-        let Some(policy) = self.history_insertion(text, self.history_lines().last()) else {
+        // When cmdhist is off, only the first physical line is tested
+        // against HISTCONTROL and HISTIGNORE. Continuations stay together.
+        let first = if self.shopt.cmdhist {
+            text
+        } else {
+            text.split('\n').find(|line| !line.is_empty()).unwrap_or("")
+        };
+        let Some(mut policy) = self.history_insertion(first, self.history_lines().last()) else {
             return false;
         };
-        if let Some(saved) = &self.initial_history {
-            if policy.ignore_duplicates && self.history_lines().is_empty() {
-                match saved.last_matches(text) {
-                    Some(true) => return false,
-                    Some(false) => {}
-                    None => {
-                        self.load_initial_history();
-                        if self.history_lines().last().is_some_and(|last| last == text) {
-                            return false;
-                        }
+        if policy.ignore_duplicates
+            && self.history_lines().is_empty()
+            && let Some(saved) = &mut self.initial_history
+        {
+            match std::rc::Rc::make_mut(saved).last_matches(first) {
+                Some(true) => return false,
+                Some(false) => {}
+                None => {
+                    self.load_initial_history();
+                    if self
+                        .history_lines()
+                        .last()
+                        .is_some_and(|last| last == first)
+                    {
+                        return false;
                     }
                 }
             }
-            if policy.erase_duplicates {
-                self.load_initial_history();
-            }
+        }
+        if policy.erase_duplicates {
+            self.load_initial_history();
         }
         if !text.contains('\n') || self.shopt.cmdhist {
             self.push_history_limited(std::borrow::Cow::Borrowed(text), true, limit, &policy);
@@ -1053,6 +1091,7 @@ impl Session {
             let mut count = 0;
             for line in text.split('\n').filter(|s| !s.is_empty()) {
                 self.push_history_limited(std::borrow::Cow::Borrowed(line), true, limit, &policy);
+                policy.erase_duplicates = false;
                 count += 1;
             }
             self.history_mut().current_lines = count;
@@ -1114,7 +1153,7 @@ impl Session {
         for i in start..=index {
             let h = self.history.as_deref().unwrap();
             let line = &h.lines[i];
-            if (i != index || self.accept_history(line, h.lines[..i].last()))
+            if (h.current_lines > 1 || self.accept_history(line, h.lines[..i].last()))
                 && let Some(position) = History::append(
                     self,
                     line,
@@ -1242,10 +1281,12 @@ impl Entries {
         let count = match &*prefix {
             PrefixCount::Known(n) => *n,
             PrefixCount::Pending(file, len) => {
-                let n = count_records(PrefixReader {
-                    file,
-                    offset: 0,
-                    end: *len,
+                let n = file.with_file(|file| {
+                    count_records(PrefixReader {
+                        file,
+                        offset: 0,
+                        end: *len,
+                    })
                 })?;
                 *prefix = PrefixCount::Known(n);
                 n
@@ -1305,7 +1346,10 @@ impl Entries {
             });
             let hash = counts.hasher().hash_one(&line);
             let mut remaining = counts.get(&hash).copied().unwrap_or(0);
-            if remaining == 1 && self.lines.first() == Some(&line) {
+            if remaining > 1 {
+                self.erase_repeated(&line);
+                remaining = 0;
+            } else if remaining == 1 && self.lines.first() == Some(&line) {
                 self.remove(0);
                 remaining = 0;
             }
@@ -1333,6 +1377,33 @@ impl Entries {
         self.memory_only += usize::from(memory_only);
         self.lines.push(line);
     }
+    // Move survivors into the holes in order, then discard all matches
+    // together. Repeated middle deletions shift the same suffix many times.
+    fn erase_repeated(&mut self, text: &str) {
+        let mut kept = 0;
+        let mut written = 0;
+        let mut current = None;
+        let lines = &mut self.lines[..];
+        for i in 0..lines.len() {
+            if lines[i] == text {
+                continue;
+            }
+            written += usize::from(i < self.written);
+            if self.current == Some(i) {
+                current = Some(kept);
+            }
+            if i != kept {
+                lines.swap(kept, i);
+                self.timestamps.swap(kept, i);
+                self.state.swap(kept, i);
+            }
+            kept += 1;
+        }
+        self.remove_range(kept, self.lines.len());
+        self.current = current;
+        self.written = written;
+    }
+
     fn forget_lines(&mut self, start: usize, end: usize) {
         use std::hash::BuildHasher;
         if let Some(counts) = &mut self.erase_counts {

@@ -10299,6 +10299,64 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"signals=0\n", b""))
             self.assertEqual([(self.cwd / f).stat().st_size for f in ("a", "b")], [266, 268])
 
+    def test_startup_history_duplicate_continuations(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        rc = self.cwd / "rc"
+        block = ["if true; then", "echo x", "echo x", "fi"]
+        for shell in self.shells_for(5):
+            for rule, previous, added in [("erasedups", "echo x", block),
+                                          ("erasedups", block[0], block[1:]),
+                                          ("ignoredups", block[0], [])]:
+                with self.subTest(shell=shell, rule=rule, previous=previous):
+                    saved = ["echo before", previous]
+                    (self.cwd / ".bash_history").write_text("".join(s + "\n" for s in saved))
+                    journal.write_text("".join("1\t9\t0\t/\t" + s + "\n" for s in saved))
+                    rc.write_text(f"shopt -u cmdhist; HISTCONTROL={rule}; HISTSIZE=99; HISTFILESIZE=200\n")
+                    result = subprocess.run([shell, "--noprofile", "--rcfile", str(rc), "-i"],
+                                            input="\n".join(block + ["history", "exit", ""]),
+                                            cwd=self.cwd, env=self.env, capture_output=True,
+                                            text=True, timeout=5, check=True)
+                    expected = saved + added + ["history"]
+                    self.assertEqual(result.stdout.splitlines(), ["x", "x"] +
+                                     [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+                    if shell == TONARI:
+                        self.assertEqual(journal.read_text().count("\techo before\n"), 1)
+                        self.assertEqual(journal.read_text().count("\techo x\n"), expected.count("echo x"))
+
+    def test_startup_history_duplicate_rotation_after_match(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        journal.write_text("1\t9\t0\t/\techo earlier\n1\t9\t0\t/\techo dup\n")
+        self.env.update(HISTCONTROL="ignoreboth", HISTSIZE="100", HISTFILESIZE="100")
+        fd = self.terminal_session(editing=True)
+        for i, command in enumerate([b"echo dup", b"echo dup", b"echo other", b"echo other"]):
+            os.write(fd, command + b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            if i == 0:
+                journal.rename(self.cwd / "old")
+        os.write(fd, b" history >out; echo DON''E\r")
+        self.read_until(fd, b"DONE\r\n")
+        self.assertEqual((self.cwd / "out").read_text().splitlines(),
+                         ["    1  echo earlier", "    2  echo dup", "    3  echo other"])
+        self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()], ["echo other"])
+
+    def test_startup_history_duplicate_compaction(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTCONTROL="erasedups", HISTSIZE="5000", HISTFILESIZE="5000")
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                rows = [s for i in range(2000) for s in (f": {i}", ":")]
+                (self.cwd / ".bash_history").write_text("".join(s + "\n" for s in rows))
+                journal.write_text("".join("1\t9\t0\t/\t" + s + "\n" for s in rows))
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b":\r: 0\rhistory >out; echo DON''E\r")
+                self.read_until(fd, b"DONE\r\n")
+                expected = rows[2::2] + [":", ": 0", "history >out; echo DON''E"]
+                self.assertEqual((self.cwd / "out").read_text().splitlines(),
+                                 [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+
     def test_startup_history_duplicate_rules_before_recall(self):
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)

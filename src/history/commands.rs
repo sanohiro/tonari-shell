@@ -12,7 +12,9 @@ pub(crate) fn run(session: &mut Session, words: &[String], status: u8) -> Flow {
     let args = &words[1..];
     if let Some(snapshot) = session.initial_history.take() {
         if words[0] == "history" && args.len() == 1 && args[0] == "-c" {
-            session.history_mut().imported = Some(std::rc::Rc::unwrap_or_clone(snapshot));
+            let mut seen = std::rc::Rc::unwrap_or_clone(snapshot);
+            seen.pinned = None;
+            session.history_mut().imported = Some(seen);
         } else {
             let _ = snapshot.load(session);
         }
@@ -859,6 +861,7 @@ fn read_history_file(
         len: marker_offset.unwrap_or(offset),
         modified: (meta.mtime(), meta.mtime_nsec()),
         events: Default::default(),
+        pinned: None,
     });
     result
 }
@@ -977,6 +980,7 @@ fn write_history_file(
                 len: new.len(),
                 modified: (new.mtime(), new.mtime_nsec()),
                 events: Default::default(),
+                pinned: None,
             });
         } else if start < new.len() {
             for (span, hash) in recorded {
