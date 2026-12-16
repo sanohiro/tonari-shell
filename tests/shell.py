@@ -10324,6 +10324,33 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
                                     "echo $HISTCMD": "6\n"}
                         self.assertEqual((self.cwd / "result").read_text(), expected[op])
 
+    def test_history_event_count_excludes_invalid_records_and_survives_rotation(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="3", HISTFILESIZE="5000")
+        journal.write_bytes(b"1\t15\t0\t/\techo ok\r\n" * 4000
+                            + b"invalid\n1\t15\t0\t/\tbad\\q\n\xff\n"
+                            + b"1\t15\t0\t/\t" + b"x" * 70000 + b"\n"
+                            + b"1\t15\t0\t/\techo last\r\n" * 5)
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"echo $HISTCMD >number; mv .local/state/tonari/history prev; "
+                     b"history >out; echo $HISTCMD >>number; echo DON''E\r")
+        self.read_until(fd, b"DONE\r\n")
+        self.assertEqual((self.cwd / "number").read_bytes(), b"4007\n4007\n")
+        self.assertTrue((self.cwd / "out").read_bytes().startswith(b" 4007  echo "))
+
+    def test_history_zero_capacity_does_not_count_saved_events(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="0", HISTFILESIZE="500")
+        for shell in self.shells_for(5):
+            (self.cwd / ".bash_history").write_text("echo prev\n")
+            journal.write_bytes(b"1\t15\t0\t/\techo prev\n")
+            fd = self.terminal_session(editing=True, shell=shell)
+            os.write(fd, b"echo $HISTCMD >number; history >>number; echo $HISTCMD >>number; echo DON''E\r")
+            self.read_until(fd, b"DONE\r\n")
+            self.assertEqual((self.cwd / "number").read_bytes(), b"0\n0\n")
+
     def test_history_incremental_import_skips_invalid_journal_bytes(self):
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
@@ -10332,11 +10359,11 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
         os.write(fd, b"history >start; echo DON''E\r")
         self.read_until(fd, b"DONE\r\n")
         with journal.open("ab") as stream:
-            stream.write(b"1\t15\t0\t/\t" + b"x" * 9000 + b"\xff\n2\t42\t15\t0\t/\techo peer\n")
+            stream.write(b"1\t15\t0\t/\t" + b"x" * 9000 + b"\xff\n2\t42\t15\t0\t/\techo peer\r\n")
         os.write(fd, b"history -n; echo $? >code; history -n; echo $? >>code; history >out; echo DON''E\r")
         self.read_until(fd, b"DONE\r\n")
         self.assertEqual((self.cwd / "code").read_bytes(), b"0\n0\n")
-        self.assertEqual((self.cwd / "out").read_bytes().splitlines()[-1], b"    4  echo peer")
+        self.assertTrue((self.cwd / "out").read_bytes().endswith(b"    4  echo peer\n"))
         self.assertEqual((self.cwd / "out").read_bytes().count(b"echo peer"), 1)
 
     def test_startup_history_numbering_after_recall(self):

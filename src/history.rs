@@ -453,7 +453,7 @@ fn read_journal(
                 &partial
             };
             if let Ok(row) = std::str::from_utf8(row)
-                && let Some(record) = journal_record(row)
+                && let Some(record) = journal_record(row.strip_suffix('\r').unwrap_or(row))
             {
                 visit(record);
             }
@@ -466,9 +466,35 @@ fn read_journal(
 }
 
 fn count_records(input: impl Read) -> std::io::Result<usize> {
+    let mut reader = BufReader::with_capacity(64 * 1024, input);
     let mut count = 0;
+    // Validate ordinary blocks together. No command or timestamp is needed
+    // for counting. Fall back to the record reader on long or malformed rows.
+    loop {
+        let bytes = match reader.fill_buf() {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if bytes.is_empty() {
+            return Ok(count);
+        }
+        let Some(last) = memchr::memrchr(b'\n', bytes) else {
+            break;
+        };
+        let Ok(block) = std::str::from_utf8(&bytes[..=last]) else {
+            break;
+        };
+        for row in block.split_terminator('\n') {
+            if let Some(command) = command_field(row.strip_suffix('\r').unwrap_or(row))
+                && (!command.contains('\\') || decode(command).is_some())
+            {
+                count += 1;
+            }
+        }
+        reader.consume(last + 1);
+    }
     read_journal(
-        BufReader::with_capacity(64 * 1024, input),
+        reader,
         || false,
         &mut 0,
         |row| {
@@ -688,7 +714,7 @@ pub(crate) struct Entries {
     base: usize,
     // Absolute event numbers need the count outside the saved window.
     // Ordinary recall only uses indices within the window.
-    startup: Option<Box<(InitialJournal, usize)>>,
+    startup: Option<std::rc::Rc<InitialJournal>>,
     current: Option<usize>,
     current_lines: usize,
     // A later history -r/-n can interleave imported entries with local edits.
@@ -743,24 +769,32 @@ impl InitialJournal {
     }
 
     fn events(&self) -> usize {
-        *self.events.get_or_init(|| {
-            let Ok((file, meta)) = open_journal(&self.path) else {
-                return 0;
-            };
-            if (meta.dev(), meta.ino()) != self.identity || meta.len() < self.len {
-                return 0;
-            }
-            count_records(file.take(self.len)).unwrap_or(0)
-        })
+        if let Some(count) = self.events.get() {
+            return *count;
+        }
+        // A temporary failure to open the file must not become a cached zero.
+        if let Ok((file, meta)) = open_journal(&self.path)
+            && (meta.dev(), meta.ino()) == self.identity
+            && meta.len() >= self.len
+            && let Ok(count) = count_records(file.take(self.len))
+        {
+            let _ = self.events.set(count);
+            return count;
+        }
+        0
     }
 
     // The editor already reads the shared journal in windows. History builtins
     // need only the startup suffix permitted by HISTSIZE, on first access.
     fn load(&self, session: &mut Session) -> std::io::Result<()> {
-        let (mut journal, m) = open_journal(&self.path)?;
-        if (m.dev(), m.ino()) != self.identity || m.len() < self.len {
+        let Some((mut journal, _)) = open_journal(&self.path)
+            .ok()
+            .filter(|(_, m)| (m.dev(), m.ino()) == self.identity && m.len() >= self.len)
+        else {
+            // Keep event numbers already published by HISTCMD on rotation.
+            session.history_mut().base += self.events.get().copied().unwrap_or(0);
             return Ok(());
-        }
+        };
         // Select the same saved window as an immediate recall. Local
         // commands evict its oldest entries and advance the history base.
         let limit = session.history_limit();
@@ -806,12 +840,29 @@ impl InitialJournal {
             end = start;
             start = tail_start(&journal, end, limit - older.len(), true)?;
         }
-        let overflow = start > 0 || older.len() > limit;
+        let extra = older.len().saturating_sub(limit);
         if end != self.len {
             older.truncate(limit);
             timestamps.truncate(limit);
             older.reverse();
             timestamps.reverse();
+        }
+        // Resolve short prefixes with the open file. For large journals
+        // defer the scan until a number is needed, and skip the loaded rows.
+        let mut skipped = extra;
+        let mut prefix = None;
+        if limit != 0 && start != 0 {
+            if let Some(count) = self.events.get() {
+                skipped = count.saturating_sub(older.len());
+            } else if start <= 16384 {
+                journal.rewind()?;
+                skipped += count_records(journal.take(start))?;
+            } else {
+                prefix = Some(std::rc::Rc::new(Self {
+                    len: start,
+                    ..self.clone()
+                }));
+            }
         }
         let h = session.history_mut();
         let n = older.len();
@@ -821,9 +872,8 @@ impl InitialJournal {
         h.timestamps.prepend(timestamps);
         h.state.prepend(vec![RecordState::default(); n]);
         h.written += n;
-        if overflow {
-            h.startup = Some(Box::new((self.clone(), n)));
-        }
+        h.base += skipped;
+        h.startup = prefix;
         h.trim_to(limit);
         h.imported = Some(self.clone());
         Ok(())
@@ -851,6 +901,7 @@ impl Session {
     pub(crate) fn history_command_number(&self) -> usize {
         self.initial_history
             .as_ref()
+            .filter(|_| self.history_limit() != 0)
             .map_or(0, |journal| journal.events())
             + self
                 .history
@@ -1124,10 +1175,7 @@ fn split_histignore(s: &str) -> impl Iterator<Item = &str> {
 
 impl Entries {
     fn base(&self) -> usize {
-        self.base
-            + self.startup.as_deref().map_or(0, |(journal, retained)| {
-                journal.events().saturating_sub(*retained)
-            })
+        self.base + self.startup.as_deref().map_or(0, InitialJournal::events)
     }
 
     fn mark_incomplete(&mut self, identity: (u64, u64), hard: bool) {
