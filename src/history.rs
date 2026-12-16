@@ -778,14 +778,40 @@ impl InitialJournal {
         })
     }
 
+    fn open(&self) -> Option<fs::File> {
+        let (file, meta) = open_journal(&self.path).ok()?;
+        ((meta.dev(), meta.ino()) == self.identity && meta.len() >= self.len).then_some(file)
+    }
+
+    // The snapshot ends at a complete newline. A long or invalid last
+    // record needs the normal reader to find the most recent valid command.
+    fn last_matches(&self, text: &str) -> Option<bool> {
+        let file = self.open()?;
+        let mut buf = [0; 4096];
+        let n = self.len.min(buf.len() as u64) as usize;
+        file.read_exact_at(&mut buf[..n], self.len - n as u64)
+            .ok()?;
+        let bytes = buf[..n].strip_suffix(b"\n")?;
+        let start = match memchr::memrchr(b'\n', bytes) {
+            Some(i) => i + 1,
+            None if n as u64 == self.len => 0,
+            None => return None,
+        };
+        let row = std::str::from_utf8(&bytes[start..]).ok()?;
+        let command = command_field(row.strip_suffix('\r').unwrap_or(row))?;
+        Some(if command.contains('\\') {
+            decode(command)? == text
+        } else {
+            command == text
+        })
+    }
+
     fn events(&self) -> usize {
         if let Some(count) = self.events.get() {
             return *count;
         }
         // A temporary failure to open the file must not become a cached zero.
-        if let Ok((file, meta)) = open_journal(&self.path)
-            && (meta.dev(), meta.ino()) == self.identity
-            && meta.len() >= self.len
+        if let Some(file) = self.open()
             && let Ok(count) = count_records(file.take(self.len))
         {
             let _ = self.events.set(count);
@@ -797,10 +823,7 @@ impl InitialJournal {
     // The editor already reads the shared journal in windows. History builtins
     // need only the startup suffix permitted by HISTSIZE, on first access.
     fn load(&self, session: &mut Session) -> std::io::Result<()> {
-        let Some((mut journal, _)) = open_journal(&self.path)
-            .ok()
-            .filter(|(_, m)| (m.dev(), m.ino()) == self.identity && m.len() >= self.len)
-        else {
+        let Some(mut journal) = self.open() else {
             // Keep event numbers already published by HISTCMD on rotation.
             session.history_mut().base += self.events.get().copied().unwrap_or(0);
             return Ok(());
@@ -899,6 +922,7 @@ fn history_size(value: &str) -> Option<usize> {
 }
 
 struct HistoryInsertion {
+    ignore_duplicates: bool,
     erase_duplicates: bool,
 }
 
@@ -1006,6 +1030,23 @@ impl Session {
         let Some(policy) = self.history_insertion(text, self.history_lines().last()) else {
             return false;
         };
+        if let Some(saved) = &self.initial_history {
+            if policy.ignore_duplicates && self.history_lines().is_empty() {
+                match saved.last_matches(text) {
+                    Some(true) => return false,
+                    Some(false) => {}
+                    None => {
+                        self.load_initial_history();
+                        if self.history_lines().last().is_some_and(|last| last == text) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            if policy.erase_duplicates {
+                self.load_initial_history();
+            }
+        }
         if !text.contains('\n') || self.shopt.cmdhist {
             self.push_history_limited(std::borrow::Cow::Borrowed(text), true, limit, &policy);
         } else {
@@ -1026,6 +1067,7 @@ impl Session {
             current,
             limit,
             &HistoryInsertion {
+                ignore_duplicates: false,
                 erase_duplicates: false,
             },
         );
@@ -1121,6 +1163,7 @@ impl Session {
         }
         let previous = previous.map(String::as_str);
         let control = session.scalar_setting("HISTCONTROL").unwrap_or_default();
+        let mut ignore_duplicates = false;
         let mut erase_duplicates = false;
         for rule in control.split(':') {
             if rule == "erasedups" {
@@ -1129,14 +1172,18 @@ impl Session {
             if matches!(rule, "ignorespace" | "ignoreboth") && text.starts_with(' ') {
                 return None;
             }
-            if matches!(rule, "ignoredups" | "ignoreboth") && previous == Some(text) {
-                return None;
+            if matches!(rule, "ignoredups" | "ignoreboth") {
+                ignore_duplicates = true;
+                if previous == Some(text) {
+                    return None;
+                }
             }
         }
         if session.scalar_setting("HISTIGNORE").is_some_and(|s| {
             split_histignore(&s).any(|p| {
                 !p.is_empty()
                     && (if p == "&" {
+                        ignore_duplicates = true;
                         previous == Some(text)
                     } else {
                         crate::pattern::extended::case_sensitive_session(text, p, session)
@@ -1145,7 +1192,10 @@ impl Session {
         }) {
             return None;
         }
-        Some(HistoryInsertion { erase_duplicates })
+        Some(HistoryInsertion {
+            ignore_duplicates,
+            erase_duplicates,
+        })
     }
 }
 

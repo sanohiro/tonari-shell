@@ -10299,6 +10299,62 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"signals=0\n", b""))
             self.assertEqual([(self.cwd / f).stat().st_size for f in ("a", "b")], [266, 268])
 
+    def test_startup_history_duplicate_rules_before_recall(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="4", HISTFILESIZE="100")
+        rows = [f"echo {i}\n" for i in range(1, 7)]
+        saved = "".join("1\t15\t0\t/\t" + row for row in rows)
+        for shell in self.shells_for(5):
+            for rule in ("ignoredups", "ignoreboth", "erasedups", "ignoredups:erasedups", "&"):
+                for recall in (False, True):
+                    with self.subTest(shell=shell, rule=rule, recall=recall):
+                        self.env.update(HISTCONTROL="" if rule == "&" else rule,
+                                        HISTIGNORE="unused:&" if rule == "&" else "")
+                        (self.cwd / ".bash_history").write_text("".join(rows))
+                        journal.write_text(saved)
+                        fd = self.terminal_session(editing=True, shell=shell)
+                        if recall:
+                            os.write(fd, b"\x1b[A")
+                            self.read_until(fd, b"echo 6")
+                            os.write(fd, b"\x03")
+                            self.read_until(fd, PROMPT)
+                        erase = rule == "erasedups"
+                        os.write(fd, b"echo 5\r" if erase else b"echo 6\r")
+                        self.read_until(fd, b"5\r\n" if erase else b"6\r\n")
+                        cmd = "echo $HISTCMD >num; history >out; echo DON''E"
+                        os.write(fd, cmd.encode() + b"\r")
+                        self.read_until(fd, b"DONE\r\n")
+                        self.assertEqual((self.cwd / "num").read_text(), "7\n")
+                        expected = [4, 6, 5] if erase else [4, 5, 6]
+                        self.assertEqual((self.cwd / "out").read_text().splitlines(),
+                                         [f"{n:5}  echo {v}" for n, v in enumerate(expected, 4)]
+                                         + [f"    7  {cmd}"])
+                        if shell == TONARI:
+                            self.assertEqual(journal.read_text().count("\techo 6\n"), 1)
+
+    def test_startup_history_duplicate_uses_last_valid_snapshot_record(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTCONTROL="ignoredups", HISTSIZE="10", HISTFILESIZE="100")
+        for command, suffix in [(b"echo hi", b"bad\n1\t9\t0\t/\tbad\\q\n"),
+                                (b"echo hi", b"1\t9\t0\t/\tpartial"),
+                                (b"echo hi", b""), (b"echo a\\ b", b""),
+                                (b": " + b"x" * 5000, b"")]:
+            with self.subTest(length=len(command), suffix=suffix):
+                saved = (b"2\t42\t9\t0\t/\t" + command.replace(b"\\", b"\\\\") + b"\r\n")
+                journal.write_bytes(saved + suffix)
+                fd = self.terminal_session(editing=True)
+                if not suffix:
+                    with journal.open("ab") as stream:
+                        stream.write(b"1\t9\t0\t/\techo peer\n")
+                os.write(fd, command + b"\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, b"history >out; echo DON''E\r")
+                self.read_until(fd, b"DONE\r\n")
+                self.assertEqual((self.cwd / "out").read_bytes().splitlines(),
+                                 [b"    1  " + command, b"    2  history >out; echo DON''E"])
+
     def test_startup_event_numbers_beyond_retained_window(self):
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
