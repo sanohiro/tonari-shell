@@ -156,3 +156,21 @@ languages in the engineering notes.
   for explicit ordering or disabled directory marks.
 - 2 — 解析を再利用する範囲を先頭4か所に広げ、1バイト区切りでの文字列探索を省いた。
   Reuse up to four fixed conversions within a call and skip the search across a single separator.
+
+### 2026-12-16 · [Targeted source review / 10件の実装調査](benchmarks.md#oss-filter-20261216)
+
+Each link pins the particular routine examined. Only the last two inspired new picker changes in this round.
+各リンクは確認した処理と版を示す。今回の補完に新しく取り入れたのは最後の2件。
+
+| Source / 参照箇所 | Technique and decision | 手法と判断 |
+|---|---|---|
+| [fish](https://github.com/fish-shell/fish-shell/blob/329cd695e4316a32bf2679d0bde157d2a2d3a3a0/src/history/history.rs#L1046-L1051) | Decode history entries by offset. Tonari already skips raw journal misses. Measure cold searches before indexing. | 位置から履歴を復元。現状も不一致行の復元を省く。索引化は初回検索で比較する。 |
+| [dash](https://github.com/herbertx/dash/blob/0a896bfccbefdd5e79ae8ef6061f7e17e20c03f4/src/exec.c#L429-L465) | Delay PATH rechecks after cd. Tonari skips absolute paths. Check hash visibility before delaying relative entries. | cd 後の再検査を遅延。絶対パスは既に除外。相対パスは hash の表示を要確認。 |
+| [Neovim](https://github.com/neovim/neovim/blob/86f6103d35474337aa38a8a0468d5493dc3d645e/src/nvim/grid.c#L766-L817) | Compare grid text and attributes. Next measure picker redraw bytes and latency, including resize and color changes. | 文字と属性の変化した範囲を描画。次は色変更とリサイズを含めて選択移動の出力バイト数と時間を測る。 |
+| [CPython](https://github.com/python/cpython/blob/c710551691189c331c5e0f58b88195fcfb7f82ee/Python/specialize.c#L1378-L1428) | Guard global slots with dictionary versions. Tonari specializes loops. Further caching needs shadowing and scope guards. | 辞書の世代で参照先を検証。ループは特殊化済み。追加の再利用には同名定義やスコープの検証が必要。 |
+| [SQLite](https://github.com/sqlite/sqlite/blob/002a9ab0b6f5e3c3fb9c49832db6d914e476540d/src/select.c#L1105-L1181) | Defer heavy columns through sorting. Tonari already holds row IDs and resolves visible marks. | ソート中の重い列の取得を遅延。候補番号と表示分の印で既に同じ考え方を利用。 |
+| [Lua](https://github.com/lua/lua/blob/bd1578bdc53afd234e4ad8dd59bc0e99ea3ddc1f/ltable.c#L819-L835) | Only larger tables track free slots. Keep Rust maps until profiling shows a lookup cost. | 大きい表だけ空き位置を保持。探索コストが確認できるまでは Rust のマップを維持。 |
+| [zsh](https://github.com/zsh-users/zsh/blob/9e406d540a75fd8da0aec701d914f397520a0c87/Src/parse.c#L3795-L3828) | Check compiled files and timestamps. Tonari reuses parses within a process. Persistent reuse needs alias and parser option validation. | コンパイル済みファイルと更新時刻を検証。解析結果は同一プロセスで再利用中。永続化には別名と解析オプションの検証も必要。 |
+| [ksh93](https://github.com/ksh93/ksh/blob/40254f130ae75b02985785dc898015e7c4c9f7b5/src/cmd/ksh93/sh/arith.c#L648-L658) | Compile arithmetic expressions. Repeated::compiled already reuses the arithmetic program. | 算術式をコンパイル。Repeated::compiled で既に再利用。 |
+| [fzf](https://github.com/junegunn/fzf/blob/afbcb9450b2d2e644930ea4180ae054557fec324/src/cache.go#L71-L97) | Reuse a prefix or suffix subset. Adopted for one picker with bounded storage and fresh ranking. | 前方・後方が一致する検索結果を再利用。ピッカー内で上限を設け、順位を再計算する形で採用。 |
+| [ripgrep](https://github.com/BurntSushi/ripgrep/blob/3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f/crates/regex/src/literal.rs#L10-L29) | Test required literals first. Adopted for runs of ASCII digits before folding mixed names. | 必須文字列で事前に除外。大小変換の前に連続する ASCII 数字を調べる形で採用。 |

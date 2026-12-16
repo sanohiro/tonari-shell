@@ -1,5 +1,17 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-16 · Picker corrections / 絞り込みの訂正
+
+With case ignored, `test_picker_filter_correction_and_prepend_recheck_rank` enters Ctrl-S after Tab,
+types `BC12`, adds a stray `z`, then uses Backspace and Ctrl-A followed by `A`. Counts go from
+3 to 0 to 3 to 2. Two Enters pass only `abc12`. The [Alt-Up benchmark](benchmarks.md#oss-filter-20261216)
+checks the older matching word on Enter in a fresh session. These are Tonari bindings.
+The editing reference remains fish 4.9.3.
+
+大小を区別せず Tab、Ctrl-S、`BC12`、余分な `z`、Backspace、Ctrl-A、`A` と入力すると
+候補は3→0→3→2件になり、Enter 2回で `abc12` だけを渡す。Alt＋↑ は新しいセッションで
+古い履歴の一致語が Enter で渡ることも確認する。いずれも Tonari 固有の操作で、編集の参照は fish 4.9.3。
+
 ## 2026-12-16 · Repeated formats and slash filters / 反復書式とスラッシュ絞り込み
 
 GNU Bash 5.3.20 and Tonari both print `002:  q:abc:%:0f:0005:6;007:x :def:%:10:0008:9;`

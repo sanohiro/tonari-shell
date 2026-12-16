@@ -1,5 +1,96 @@
 # Startup and execution / 起動と実行性能
 
+<a id="oss-filter-20261216"></a>
+## 2026-12-16 · Picker edits and Alt-Up / 絞り込みの編集と履歴単語
+
+Apple M1, macOS 27.2, APFS, Python 3.14. Run `sh tools/build-release.sh` at 7526130 and 7798988
+and save the executables as old and post. Rotate fresh PTYs with isolated HOME, no locale variables
+and verified argv. These Tonari editing operations have no direct Bash benchmark.
+
+```sh
+for n in 5000 10000 20000; do
+  for q in report 報告; do
+    python3.14 tools/bench_picker.py ./old ./post --files "$n" --filter-edits "$q" --runs 11
+  done
+done
+python3.14 tools/bench_picker.py ./old ./post --runs 11
+python3.14 tools/bench_plan.py ./old ./post --recall --runs 9
+```
+
+Ctrl-S after Tab, case ignored. Search for the last number and suffix, add Z, delete it, then
+prepend a hyphen with Ctrl-A. Median/p95 ms to visible response after three warmups.
+Tab 後に Ctrl-S で大小を区別せず末尾の番号と接尾語を検索。Z を余分に打ち、削除してから
+Ctrl-A で先頭にハイフンを追加。各版を交互に実行し、予備3回を除く11回の表示までの中央値/p95（ms）。
+一時 HOME で毎回端末を開き、確定した引数も照合。Bash に直接対応する操作はない。
+
+| Files / 件数 | Edit / 操作 | 7526130 | 7798988 |
+|---|---|---:|---:|
+| 5000 report | First match | 0.159/0.168 | 0.163/0.253 |
+| 5000 report | Correct typo | 0.138/0.142 | 0.026/0.057 |
+| 5000 report | Prepend | 0.150/0.160 | 0.041/0.047 |
+| 5000 報告 | First match | 0.676/0.750 | 0.219/0.279 |
+| 5000 報告 | Correct typo | 0.542/0.620 | 0.033/0.042 |
+| 5000 報告 | Prepend | 0.549/0.578 | 0.042/0.053 |
+| 10000 report | First match | 0.280/0.361 | 0.296/0.352 |
+| 10000 report | Correct typo | 0.263/0.438 | 0.033/0.048 |
+| 10000 report | Prepend | 0.268/0.313 | 0.046/0.070 |
+| 10000 報告 | First match | 1.173/1.260 | 0.307/0.348 |
+| 10000 報告 | Correct typo | 1.034/1.129 | 0.036/0.055 |
+| 10000 報告 | Prepend | 1.044/1.094 | 0.052/0.082 |
+| 20000 report | First match | 0.486/0.495 | 0.503/0.626 |
+| 20000 report | Correct typo | 0.461/0.483 | 0.038/0.044 |
+| 20000 report | Prepend | 0.483/0.506 | 0.046/0.060 |
+| 20000 報告 | First match | 2.247/2.443 | 0.429/0.965 |
+| 20000 報告 | Correct typo | 2.013/2.354 | 0.036/0.083 |
+| 20000 報告 | Prepend | 2.034/2.216 | 0.057/0.079 |
+| Control / 対照 | Open file choices | 9.943/10.747 | 9.921/11.043 |
+| Control / 対照 | Filter, many matches | 0.045/0.070 | 0.045/0.060 |
+| Control / 対照 | Filter, late match | 0.252/0.274 | 0.276/0.317 |
+| Control / 対照 | Extend a single match | 0.037/0.082 | 0.039/0.050 |
+| Control / 対照 | Extend a miss | 0.036/0.053 | 0.031/0.041 |
+| Control / 対照 | Repeated history, first Tab | 0.532/0.567 | 0.523/0.578 |
+| Control / 対照 | Repeated history, open choices | 0.027/0.036 | 0.025/0.043 |
+| Control / 対照 | Distinct history, first Tab | 0.992/1.086 | 0.975/1.018 |
+| Control / 対照 | Distinct history, open choices | 0.026/0.034 | 0.027/0.029 |
+
+Alt-Up after pasting a query of N/2 copies of a followed by b. Skip the newer word of N copies
+of a and the indicated suffix. Accept the older query plus WIN. Median [min–max] ms over nine runs.
+検索語は a を N/2 個と b。貼り付け後の Alt＋↑ で a が N 個と表の末尾文字からなる新しい単語を飛ばし、
+古い一致語（検索語＋WIN）を確定。9回の中央値［最小–最大］（ms）。é は C ロケールでの非 ASCII 入力。
+
+| N | Suffix / 末尾 | 7526130 | 7798988 |
+|---:|---|---:|---:|
+| 4096 | x | 3.927 [3.826–5.744] | 0.19 [0.154–0.297] |
+| 4096 | é | 5.927 [5.601–7.82] | 0.321 [0.301–0.452] |
+| 8192 | x | 14.91 [14.681–15.429] | 0.268 [0.251–0.291] |
+| 8192 | é | 21.824 [21.456–22.326] | 0.37 [0.336–0.406] |
+| 16384 | x | 58.181 [57.682–58.662] | 0.388 [0.373–0.424] |
+| 16384 | é | 85.006 [84.16–85.374] | 0.504 [0.453–0.542] |
+
+Reversing the initial order for 31 runs at 20k confirmed a small cost on ASCII first search
+(0.484 → 0.498 ms) and the late-match control (0.248 → 0.267). Correction fell from 0.462
+to 0.031 ms. Keep the change for edits, mixed names and long near misses. With plain
+`cargo build --release --locked`, 17 runs on 20k 報告 names gave baseline / first prototype /
+b5e81ee medians of 1.046 / 0.364 / 0.383 ms for first search and 0.886 / 0.038 / 0.034 for
+correction. Sharing a finder slot and reading saved rows directly saved 16 B (3,107,904 to
+3,107,888) with mixed timing results. The first unbracketed 16k PTY trial stalled during input.
+Use bracketed paste before starting the timer and different command names to exclude line hints.
+
+Native PGO file bytes fell from 2,166,176 to 2,166,160, above the maintenance guideline.
+Mach-O `__text` grew from 1,951,468 to 1,952,088 B. Only libSystem appears in `otool -L`.
+Independent review of b5e81ee and recheck through 7798988 covered interrupted scans, ranking,
+locale boundaries and history recall. 159 Rust tests and 127 picker/completion/recall/history
+tests passed. Linux timing remains unmeasured.
+
+2万件で先に実行する版を逆にして31回測定。ASCII 初回は 0.484 → 0.498 ms、末尾一致の対照は
+0.248 → 0.267 ms と微増した。訂正は 0.462 → 0.031 ms。訂正・混在名・長い不一致語での効果から採用。
+通常 release の「報告」2万件17回で、変更前・初版・b5e81ee の順に初回は 1.046 / 0.364 / 0.383 ms、
+訂正は 0.886 / 0.038 / 0.034 ms。探索器の格納先を共用し保存した番号を直接読む変更は速度に一長一短が
+あり、16 B 小さい版を残した。16k の通常入力で計測前に停止したため貼り付けモードを使い、履歴の
+コマンド名も変えて行のヒントを除外した。配布版は全体で16 B 減、機械語は620 B 増。維持目安は超過。
+独立レビューと再確認で走査中断・順位・ロケール境界・履歴を検証。Rust 159件と関連端末試験127件が通過。
+Linux の速度は未測定。
+
 <a id="reverse-fields-20261216"></a>
 ## 2026-12-16 · Picker traversal and printf fields / 候補巡回と書式の繰り返し
 

@@ -1,5 +1,22 @@
 # Engineering notes / 開発知見
 
+## 2026-12-16 · Reusing filter results / 絞り込み結果の再利用
+
+[Source review / 参照実装](performance-plan.md#oss-filter-20261216) · [PTY measurements / 端末計測](benchmarks.md#oss-filter-20261216)
+
+A substring matching a longer query also matches its prefix and suffix. Keep one completed subset
+in generator order within the picker (up to 1,024 indices and 256 query bytes). Recheck membership
+and rank after a correction. Discard incomplete scans. A required run of two or more ASCII digits
+survives case folding, so its absence rules out a mixed name before conversion. Independent review
+also found repeated prefix comparisons in Alt-Up. Above 32 ASCII bytes use the same linear substring
+search as folded Unicode. The threshold bounds comparisons even when the anchor occurs everywhere.
+
+部分文字列が長い検索語に一致すれば、その先頭・末尾の部分にも一致する。ピッカー内で走査が完了した
+結果を生成順に1組だけ保存し（候補番号1,024件、検索語256バイトまで）、訂正後は一致と順位を再計算する。
+中断した結果は使わない。連続した ASCII 数字2桁以上は大小変換でも変わらず、含まない候補は変換前に除外できる。
+独立レビューで Alt＋↑ の接頭辞の反復比較も判明した。ASCII 検索語が32バイトを超えたら Unicode と同じ
+線形の部分文字列探索を使い、同じ文字が続く場合の比較量を抑える。
+
 ## 2026-12-16 · Reverse paging and repeated fields / 逆順のページ移動と繰り返し書式
 
 [Native trials and controls](benchmarks.md#reverse-fields-20261216)
