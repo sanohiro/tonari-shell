@@ -1094,7 +1094,7 @@ impl Session {
                 policy.erase_duplicates = false;
                 count += 1;
             }
-            self.history_mut().current_lines = count;
+            self.history_mut().current_lines = count.min(limit);
         }
         true
     }
@@ -1432,7 +1432,7 @@ impl Entries {
             self.state.discard(count);
             self.base += count;
             self.written = self.written.saturating_sub(count);
-            self.current = self.current.and_then(|index| index.checked_sub(count));
+            self.adjust_current(0, count);
         }
     }
 
@@ -1450,14 +1450,19 @@ impl Entries {
             .count();
         self.state.remove(start, end);
         self.written -= end.min(self.written).saturating_sub(start);
-        self.current = self.current.and_then(|j| {
-            if (start..end).contains(&j) {
-                None
-            } else {
-                Some(j - if j >= end { end - start } else { 0 })
-            }
-        });
+        self.adjust_current(start, end);
     }
+
+    // Map both boundaries of the submitted block through the deletion.
+    // Removing its last row can still leave earlier rows to journal.
+    fn adjust_current(&mut self, start: usize, end: usize) {
+        let Some(last) = self.current else { return };
+        let shift = |i: usize| i - i.min(end).saturating_sub(start);
+        let next = shift(last + 1);
+        self.current_lines = next - shift((last + 1).saturating_sub(self.current_lines));
+        self.current = (self.current_lines != 0).then(|| next - 1);
+    }
+
     fn discard_current(&mut self) {
         if let Some(i) = self.current {
             self.remove(i);

@@ -10299,6 +10299,57 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"signals=0\n", b""))
             self.assertEqual([(self.cwd / f).stat().st_size for f in ("a", "b")], [266, 268])
 
+    def test_history_ignored_fc_replay(self):
+        self.env.update(HISTCONTROL="ignorespace", HISTSIZE="100", HISTFILESIZE="100")
+        journal = self.cwd / ".local/state/tonari/history"
+        for shell in self.shells_for(5):
+            for invocation in (" fc -s", " fc -s before=after", "fc -s"):
+                with self.subTest(shell=shell, invocation=invocation):
+                    journal.unlink(missing_ok=True)
+                    (self.cwd / ".bash_history").unlink(missing_ok=True)
+                    fd = self.terminal_session(editing=True, shell=shell)
+                    os.write(fd, b"echo before\r")
+                    self.read_until(fd, b"before\r\n\x1b[?2004h")
+                    os.write(fd, invocation.encode() + b"\r")
+                    result = b"after" if "=" in invocation else b"before"
+                    self.read_until(fd, result + b"\r\n\x1b[?2004h")
+                    os.write(fd, b" history >out; echo DON''E\r")
+                    self.read_until(fd, b"DONE\r\n")
+                    expected = ["echo before"]
+                    if not invocation.startswith(" "):
+                        expected.append("echo before")
+                    elif "=" in invocation and shell != TONARI:
+                        # Bash overwrites an unrelated entry for an excluded invocation.
+                        expected = ["echo after"]
+                    self.assertEqual((self.cwd / "out").read_text().splitlines(),
+                                     [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
+                    if shell == TONARI:
+                        self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()],
+                                         expected)
+
+    def test_history_delete_current_block(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        for shell in self.shells_for(5):
+            for arg, removed in [("2", [2]), ("-2", [3]), ("-1", [4]),
+                                 ("2-3", [2, 3]), ("2-4", [2, 3, 4]), ("1", [1])]:
+                with self.subTest(shell=shell, arg=arg):
+                    (self.cwd / ".bash_history").write_text("echo saved\n")
+                    journal.write_text("1\t9\t0\t/\techo saved\n")
+                    block = ["if true; then", f"history -d {arg}", "fi"]
+                    result = subprocess.run([shell, "--noprofile", "--norc", "+O", "cmdhist", "-i"],
+                                            input="\n".join(block + ["history", "exit", ""]),
+                                            cwd=self.cwd, env=self.env, capture_output=True,
+                                            text=True, timeout=5, check=True)
+                    expected = [s for i, s in enumerate(["echo saved"] + block, 1) if i not in removed]
+                    self.assertEqual(result.stdout.splitlines(),
+                                     [f"{i:5}  {s}" for i, s in enumerate(expected + ["history"], 1)])
+                    if shell == TONARI:
+                        # The shared journal is append-only even when an older row is deleted.
+                        saved = ["echo saved"] + [s for i, s in enumerate(block, 2) if i not in removed]
+                        self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()],
+                                         saved + ["history", "exit"])
+
     def test_startup_history_duplicate_continuations(self):
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)

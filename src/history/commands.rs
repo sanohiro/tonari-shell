@@ -1174,6 +1174,13 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
             Err(f) => return Ok(f),
         };
     }
+    // An ignored interactive invocation has no history slot to replace.
+    // Replaying it must neither expose excluded text nor leave a stale
+    // current entry for the next fc. Scripted fc still records its replay.
+    if session.interactive && session.history.as_ref().is_none_or(|h| h.current.is_none()) {
+        stderr_text!("{source}");
+        return Ok(crate::eval_text(session, &source, status));
+    }
     session.history_mut().discard_current();
     let mut replayed = 0;
     if substitute || session.shopt.cmdhist {
