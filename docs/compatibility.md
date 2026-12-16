@@ -639,16 +639,21 @@ and Tonari list `echo 1`, `echo 2` and the current command as events 2–4. Runn
 `history -d 2; history` instead removes `echo 1`, both directly and after Up then
 Ctrl-C. Shrinking to one and raising to ten before first display leaves just the current
 command. Tonari skips malformed startup journal rows and defers unfinished rows until
-a complete newline. With more saved rows than HISTSIZE the private journal numbers its
-retained window, while Bash can count earlier file entries. For five saved commands
-and HISTSIZE=3 the first listing shows 2–4 vs 4–6. [PTY cases](../tests/shell.py)
+a complete newline. As of 2026-12-17, with five saved commands and HISTSIZE=3,
+both shells show events 4–6 and HISTCMD=6 on the first command. Running
+`history -d 4; history` first removes the fourth saved command. For the native journal,
+`history -n` skips a complete invalid UTF-8 record, imports a subsequent valid record once
+and returns 0 on both calls. A truncated deferred prefix fails absolute deletion. [PTY cases](../tests/shell.py)
 
 HISTSIZE=3 で echo 0、echo 1、echo 2 を保存した場合、Bash 5.3.20 と Tonari は
 echo 1、echo 2、現在の入力を2〜4番として表示する。最初に history -d 2 を実行すると、
 ↑ と Ctrl-C を先に押しても押さなくても echo 1 が消える。初回表示前に上限を1に縮めて
 10に戻しても、残るのは現在のコマンドだけ。Tonari は起動時に不正な行を飛ばし、改行前の
-未完の行を取り込まない。保存件数が上限を超える場合は番号に差がある。保存5件、上限3件で
-Tonari は保持範囲から数えて2〜4番、Bash はファイルの先頭から数えて4〜6番になる。
+未完の行を取り込まない。2026-12-17 更新。保存5件、上限3件で初回は両シェルとも4〜6番、
+HISTCMD は6となり、最初に history -d 4 を実行すると保存した4件目を削除する。
+共有履歴の history -n は不正な UTF-8 の完結行を読み飛ばし、後続の正常な行は2回実行しても
+1回だけ取り込む。両方とも終了状態は0。未集計の古い履歴が切り詰められた場合、番号指定の
+削除は失敗する。
 
 A Bash history file can put a line such as #1699999000 before a command. With HISTTIMEFORMAT set, timestamp markers delimit multiline entries. The history builtin preserves the seconds on import, append and export. Incremental imports can finish a marker left at the previous end of file. The private journal records the epoch when timestamp persistence is enabled and continues reading the older journal format. Previously saved entries with no recoverable timestamp display two question marks when a timestamp is requested. File trimming keeps the timestamp and command together. [History regressions](../tests/shell.py) · [GNU Bash history file format](https://www.gnu.org/software/bash/manual/html_node/Bash-History-Facilities.html)
 

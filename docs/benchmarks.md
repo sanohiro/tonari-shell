@@ -1,5 +1,99 @@
 # Startup and execution / 起動と実行性能
 
+<a id="history-count-20261217"></a>
+## 2026-12-17 · History numbers beyond HISTSIZE / 履歴上限を超えた番号
+
+M1, macOS 27.2.1, APFS, Python 3.14 and GNU Bash 5.3.20. Native
+`sh tools/build-release.sh` at 8efcd4e (OLD), e5b1cf1 (FIRST), d04c012 (BLOCK) and c7ac015 (NEW).
+OLD displayed incorrect event numbers. The other versions must match Bash.
+100,000 commands with HISTSIZE=500, HISTFILESIZE=200000, 17 measured rounds after
+two warmups. Medians in ms. Rotate starting shell, then reverse Tonari order.
+Times run from fork through prompt, Up to visible recall, Ctrl-U and first
+numbered listing through a completion marker, then a repeated listing. Linux unmeasured.
+
+保存10万件、保持上限500件で起動からプロンプト、↑から表示、Ctrl-U と初回の番号付き表示、
+再表示を個別に測定。最初の2回を除く17回の中央値。順序を交替し Tonari の逆順も確認。
+変更前の番号は誤りで、初回修正版以降は Bash と同じ番号を確認した。Linux は未測定。
+
+| Revision / 版 | Prompt | Up | First list | Repeat |
+|---|---:|---:|---:|---:|
+| OLD | 5.337 | 0.126 | 0.185 | 0.209 |
+| FIRST | 5.173 | 0.137 | 6.037 | 0.218 |
+| BLOCK | 5.276 | 0.133 | 6.596 | 0.240 |
+| NEW | 5.164 | 0.134 | 6.049 | 0.259 |
+| Bash | 27.531 | 0.040 | 0.268 | 0.295 |
+| NEW reverse | 5.166 | 0.135 | 6.044 | 0.209 |
+| BLOCK reverse | 5.202 | 0.133 | 6.584 | 0.208 |
+| FIRST reverse | 5.228 | 0.133 | 6.017 | 0.216 |
+| OLD reverse | 5.234 | 0.126 | 0.177 | 0.204 |
+
+The first absolute lookup counts valid entries outside the retained window. Keep this
+cost off normal recall. FIRST could lose the count on rotation. BLOCK pinned the file
+and specialized counting of UTF-8 blocks. Reusing the ordinary parser with dynamic
+dispatch at the input buffer boundary saved about 0.54 ms vs BLOCK in both orders.
+A separate 50k case within HISTSIZE took 16.656 → 17.171 ms (p95 18.240 → 18.817)
+and 16.665 → 16.738 reversed, vs Bash 0.859. At 100k, Tab took 0.156 → 0.172,
+hint 0.188 → 0.190 and old Ctrl-R 0.541 → 0.536 ms. OLD → NEW file size
+2,166,176 → 2,166,208 B, __text 1,952,636 → 1,962,584 B. Only libSystem linked.
+A pre-fix release failed the rewrite test. All 123 focused tests passed on NEW.
+
+正しい番号を得るため初回の番号参照時に保持範囲外を集計する。↑ での呼び出しは引き続き
+保持範囲だけを読む。初回修正版にはファイル移動で件数を失う問題があった。記述子を保持した
+うえで、ブロック専用の集計を通常の読込処理に戻すと両順序で約0.54 ms短縮した。
+上限内5万件の初回表示は0.073〜0.515 ms増。ファイル書き直し試験は対策前に失敗し、
+最終版は関連123件を通過した。
+
+Reproduce from the repository root with the four archived executables.
+同一の作業ツリーから保存した各実行ファイルを指定して再現する。
+
+```sh
+PYTHONPATH=tools python3.14 - "$OLD" "$FIRST" "$BLOCK" "$NEW" /opt/homebrew/bin/bash <<'PY'
+import os, statistics, sys, tempfile, time
+from pathlib import Path
+from bench_history import PROMPT, read_until, terminal
+old, first, block, new, bash = sys.argv[1:]
+with tempfile.TemporaryDirectory() as tmp:
+    home = Path(tmp)
+    journal = home / ".local/state/tonari/history"
+    journal.parent.mkdir(parents=True)
+    rc = home / "rc"
+    rc.write_text("PS1='tonari$ '; HISTSIZE=500; HISTFILESIZE=200000\n")
+    rows = [f"echo row-{i:06d}\n".encode() for i in range(100000)]
+    journal.write_bytes(b"".join(b"1\t15\t0\t/\t" + row for row in rows))
+    (home / ".bash_history").write_bytes(b"".join(rows))
+    size = journal.stat().st_size
+    now = time.perf_counter_ns
+    for order in ([old, first, block, new, bash], [new, first, old]):
+        samples = {s: [] for s in order}
+        for i in range(19):
+            for shell in order:
+                os.truncate(journal, size)
+                start = now()
+                with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT) as fd:
+                    ready = now()
+                    os.write(fd, b"\x1b[A")
+                    read_until(fd, rows[-1].rstrip())
+                    recall = now()
+                    times = [start, ready, recall]
+                    for j in range(2):
+                        os.write(fd, (b"" if j else b"\x15") + b"history 3 >out; echo DON''E\r")
+                        read_until(fd, b"DONE\r\n")
+                        times.append(now())
+                        out = (home / "out").read_bytes().splitlines()
+                        n = (500 if shell == old else 100000) + j
+                        assert [int(row.split()[0]) for row in out] == [n-1, n, n+1]
+                        assert rows[-1].rstrip() in out[1-j]
+                    if i >= 2:
+                        samples[shell].append([(b-a)/1e6 for a,b in zip(times, times[1:])])
+            order = order[1:] + order[:1]
+        for shell, data in samples.items():
+            print(shell, *map(statistics.median, zip(*data)))
+PY
+python3.14 tools/bench_shell_memory.py "$OLD" "$NEW" /opt/homebrew/bin/bash --saved-history --runs 17
+python3.14 tools/bench_shell_memory.py "$NEW" "$OLD" --saved-history --runs 17
+python3.14 tools/bench_history.py "$OLD" "$NEW" --entries 0 100000 --bursts --runs 15
+```
+
 <a id="journal-recovery-20261217"></a>
 ## 2026-12-17 · Startup history recovery / 保存履歴の復旧
 

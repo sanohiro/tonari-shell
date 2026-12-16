@@ -1,5 +1,44 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Event numbers outside HISTSIZE / 保持範囲外の履歴と番号
+
+[Native PTY comparison / 端末での実測](benchmarks.md#history-count-20261217)
+
+Update to the two separate observations below. At 8efcd4e the startup reader discarded the
+number of older valid commands. With five saved commands and HISTSIZE=3, event 4 could delete
+the current command instead of the fourth saved command. Use the same base for listing,
+absolute expansion, fc and deletion. Count short prefixes on load. For larger prefixes,
+keep a private descriptor until the first absolute request and use positional reads so a
+rename or a child sharing the file offset cannot redirect the count. Reject absolute
+deletion if truncation prevents counting. A fork before the parent fills the cache can
+still count in each child. Reading HISTCMD before recall counts the snapshot on demand.
+A disabled history starts at zero.
+
+The private incremental importer now uses the same reader as startup. Skip invalid complete
+rows, advance past their bytes and leave incomplete rows for a later read. Keep plain
+file errors distinct. Test with `tests/shell.py` filters `-k startup_event -k history_cold_prefix
+-k history_event_count -k history_zero_capacity -k incremental_import_skips`.
+
+下記の別件2件を更新。8efcd4e では保持範囲より古い有効な履歴の件数を失い、保存5件、
+上限3件で4番を削除すると現在の入力を消すことがあった。表示、番号指定の展開、fc、削除で
+起点を統一した。短い範囲は読込時に数える。長い範囲では最初の番号参照まで専用の記述子を
+保持し、ファイル名変更や子プロセスの読み取り位置に左右されないよう位置指定で読む。
+切り詰めで件数を確定できない場合は番号指定の削除を止める。親で件数を確定する前に
+fork すると、子ごとに再計算する場合がある。HISTCMD の先行参照時は必要な時点で数える。
+上限0での起動は0番とする。
+
+共有履歴の追加読込は起動時と同じ処理を使い、不正な完結行のバイトを読み飛ばして
+未完の行だけを次回に残す。通常ファイルのエラー処理は維持した。上記の端末テストで検証する。
+
+Separate pre-existing observation from the macOS debug review (target/debug/tonari,
+e5b1cf1). Six saved `echo N` rows, HISTSIZE=4, HISTCONTROL=ignoredups and a plain prompt,
+then `echo 6` followed by `echo $HISTCMD`, produced 8 instead of Bash 5.3.20's 7.
+A numbered prompt gave 7. A sibling erasedups probe also retained a duplicate. The order
+of duplicate checks and lazy loading needs separate investigation.
+別件として、保存6件、上限4件、ignoredups で最後の echo 6 を再入力した後の HISTCMD は
+通常プロンプトで8、番号付きプロンプトと Bash では7。erasedups でも重複が残った。
+重複判定と遅延読込の順序は別途確認が必要。
+
 ## 2026-12-17 · Startup journal fixes / 起動時の履歴の修正
 
 [Measurements / 実測](benchmarks.md#journal-recovery-20261217)
