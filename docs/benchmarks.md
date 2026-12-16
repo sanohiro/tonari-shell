@@ -1,5 +1,88 @@
 # Startup and execution / 起動と実行性能
 
+<a id="reverse-fields-20261216"></a>
+## 2026-12-16 · Picker traversal and printf fields / 候補巡回と書式の繰り返し
+
+Apple M1, macOS 27.2, APFS, Python 3.14, GNU Bash 5.3.20. Compare 1130bb7 and 70864f3 built with
+`sh tools/build-release.sh` and fresh native PGO. Rotate binaries between runs. Median [min–max] in ms.
+
+| Workload / 操作 | 1130bb7 | 70864f3 | Bash |
+|---|---:|---:|---:|
+| source | 27.207 [26.115–47.502] | 28.093 [26.237–58.146] | 50.065 [48.59–56.574] |
+| fields | 10.459 [9.994–10.926] | 9.785 [9.424–10.878] | 57.513 [55.852–61.953] |
+| fixed-2 | 14.069 [14.026–15.266] | 12.925 [12.78–13.036] | 60.897 [60.468–61.567] |
+| fixed-4 | 14.807 [14.748–14.982] | 13.104 [12.93–15.296] | 61.477 [60.265–65.521] |
+| fixed-8 | 15.81 [15.39–16.782] | 14.603 [14.093–15.413] | 66.429 [60.235–81.362] |
+| single | 5.271 [5.205–5.593] | 5.394 [5.243–6.491] | 71.343 [70.242–81.777] |
+| fallback | 0.632 [0.599–0.664] | 0.623 [0.571–0.738] | 135.162 [134.603–136.993] |
+| parameters | 9.002 [8.881–9.893] | 9.062 [8.748–9.359] | 134.977 [133.684–139.162] |
+| nosort slash 4096 | 5.299 [5.206–5.431] | 0.108 [0.106–0.109] | — |
+| unmarked slash 4096 | 5.487 [5.299–10.835] | 0.082 [0.08–0.163] | — |
+| reverse 4096 | 10.098 [9.743–14.017] | 8.678 [8.454–9.524] | — |
+| forward 4096 | 8.837 [8.455–9.026] | 8.596 [8.45–8.908] | — |
+| nosort slash 8192 | 10.484 [10.299–10.664] | 0.177 [0.173–0.182] | — |
+| unmarked slash 8192 | 10.639 [10.286–10.892] | 0.134 [0.13–0.145] | — |
+| reverse 8192 | 22.469 [21.965–22.843] | 17.444 [17.142–18.856] | — |
+| forward 8192 | 18.086 [17.673–18.379] | 17.846 [17.382–18.164] | — |
+| nosort slash 16384 | 20.61 [20.19–20.829] | 0.298 [0.288–0.352] | — |
+| unmarked slash 16384 | 21.838 [20.627–22.688] | 0.247 [0.24–0.255] | — |
+| reverse 16384 | 53.763 [53.595–56.114] | 34.543 [34.066–35.037] | — |
+| forward 16384 | 35.167 [35.016–35.928] | 34.471 [33.8–34.93] | — |
+
+```sh
+python3.14 tools/bench_plan.py BASE FINAL /opt/homebrew/bin/bash --runs 9
+for n in 4096 8192 16384; do
+    python3.14 tools/bench_plan.py BASE FINAL --traverse "$n" --runs 5
+done
+python3.14 tools/bench_picker.py BASE FINAL --runs 9
+python3.14 tools/bench_picker.py BASE FINAL --runs 9 --accept-first
+python3.14 tools/bench_completion.py BASE FINAL --listing --runs 5
+```
+
+- **Picker.** With a filename callback and 32 choices per screen, start at the first or last row, time
+  the sequence of PageDown or PageUp keys through each visible counter and verify the resulting argument.
+  The 16,384-entry result covers 511 page turns. The slash cases time one `/` in Ctrl-S through the
+  updated footer or empty result. Both continue typing after selection and check the saved argument.
+  A first driver waited for an uncolored filename after Backspace and timed out on SGR. Use the footer.
+- **Printf.** Format 512 integers 500 times per sample in an already running shell, varying only the
+  number of `%04d,` conversions in the format. Check the complete last output, stderr and status.
+  An ordinary release comparison (11 rotations, 3,107,888 → 3,107,904 → 3,107,904 B) at four
+  conversions took 11.463 → 10.310 → 9.933 ms with four cached slots then the one-byte separator shortcut.
+  The mixed `%s:%04d,` control took 8.337 → 8.388 → 7.804 ms. These exploratory runs overlapped compilation.
+  Only use the separate distribution comparison above for final timings.
+
+M1 実機で配布版を個別に学習し、交互に測った。表はミリ秒の中央値と範囲。
+1画面32件で順方向と逆方向に移動し、各ページの表示を待つ。16,384件の値は511回の合計。
+絞り込みは Ctrl-S 内の `/` 1打から表示まで。どちらも続けて入力し、確定後の実引数を検証する。
+初回の試験は色付きの名前を待ち損ねたためフッターを使った。printf は整数512個を500回処理し、
+1書式内の変換数だけを変えて結果を検証した。通常リリースの試作比較はビルドが並行したため参考値。
+
+**Size and verification / サイズと検証.** At 1130bb7 / cc6a103 / 70864f3 the signed file was
+2,166,160 / 2,166,176 / 2,166,176 B. Machine code was 1,951,480 / 1,950,552 / 1,951,468 B.
+The changes to the bit sets, format loop and filter left whole-file size 16 B higher and machine code
+12 B smaller. The final build links only libSystem and exceeds the maintenance guideline by 166,176 B.
+No Linux or network filesystem measurements. Independent diff and source review of cc6a103
+and incremental review of 70864f3 found no outstanding defects. A separate 100-pair comparison
+on ordinary releases matched Bash stdout, stderr and status. Pair the ten conversions
+`%d %02d %*s %.*d %.2Q %q %s %b %02x %+d` as A and B, use `A:B%%A!B%s%04d\n` and pass
+`3 2 4 1` eight times per call. See also the [compatibility checks](compatibility.md).
+
+変更前から配布ファイルは16バイト増え、機械語は12バイト減った。維持目安を166,176バイト超える。
+Linux とネットワーク上は未計測。差分・関連コードの独立レビューと追加差分の再確認で未解決の指摘はない。
+通常リリースの上記100組の試験では Bash と出力、診断、終了値が一致した。
+
+**Controls / 対照試験.** A reversed 17-run comparison without Bash gave 14.707 → 13.092 ms
+for four fields (outliers at 90.485 and 60.025), 5.356 → 5.341 for one group and 28.331 → 28.324
+for sourcing. Second Tab at 20,000 files took 0.077 → 0.075 ms, late filtering 0.247 → 0.252,
+listing 10,000 files 16.829 → 16.915. The speedups are specific to repeated fields, reverse
+paging and slash filters. Rust tests passed (155 + 4). The final distribution executable passed
+141 tests with two skips in `tests/shell.py FINAL -k completion -k picker -k printf -k slash -k quote -k compgen`
+using Homebrew Bash.
+
+順番を逆にした17回の再計測でも固定4変換は短縮し、1組だけの書式と再読込はほぼ同じ。
+効果を確認した範囲は複数の反復変換、逆方向のページ送り、スラッシュによる絞り込み。
+Rust 試験159件、配布版の関連試験141件が成功し、2件はスキップした。
+
 <a id="plan-trials-20261216"></a>
 ## 2026-12-16 · First performance trials / 高速化計画の初回試行
 

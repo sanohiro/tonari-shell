@@ -13,7 +13,7 @@ different operations. Append decisions below, including why a trial was dropped 
 | 順 / Order | 実験 / Experiment | 優先度 / Priority | 期待度 / Benefit | 難度 / Difficulty | 状態 / Status |
 |---|---|---|---|---|---|
 | 1 | ピッカーの段階的な展開 / Incremental picker expansion | S | 高 / High | 中 / Medium | 通常 Tab で採用 / Forward Tab |
-| 2 | `printf` 書式解析の再利用 / Reuse parsed formats | A | 中 / Medium | 低 / Low | 固定1箇所 / One fixed field |
+| 2 | `printf` 書式解析の再利用 / Reuse parsed formats | A | 中 / Medium | 低 / Low | 最大4箇所 / Up to four fields |
 | 3 | 起動スクリプトの解析結果の再利用 / Reuse parsed startup scripts | S | 高 / High | 高 / High | 同一シェル内 / In process |
 | 4a | 一覧のファイル属性取得を遅らせる / Defer listing metadata | A | 高 / High | 中 / Medium | 採用 / Kept |
 | 4b | ファイル属性の一括取得 / Batch metadata reads | B | 中〜高 / Medium–high | 高 / High | macOS 限定 / macOS only |
@@ -145,3 +145,14 @@ languages in the engineering notes.
   Multi-field formats, persistent startup caches and broader specialization remain open.
 - 6 — 学習を変えても全体サイズは減らず、操作によって速度が上下した。実際の対話操作も学習する案で再検討する。
   Keep stock PGO. Consider training on interactive operations if a repeatable gain can offset the extra code.
+
+### 2026-12-16 · 1130bb7 → cc6a103 → 70864f3
+
+[逆順の移動・書式・絞り込みの実測 / Traversal, format and filter results](benchmarks.md#reverse-fields-20261216)
+
+- 1 / 4a — 画面外の候補を逆順に解決しても、ディレクトリと文字通りのスラッシュの印を一定時間で参照できる。
+  `nosort` とディレクトリ印なしの各条件で、絞り込みに影響しない確認を省いた。
+  Use separate bit sets for hidden directory marks and literal slashes. Skip irrelevant filename checks
+  for explicit ordering or disabled directory marks.
+- 2 — 解析を再利用する範囲を先頭4か所に広げ、1バイト区切りでの文字列探索を省いた。
+  Reuse up to four fixed conversions within a call and skip the search across a single separator.

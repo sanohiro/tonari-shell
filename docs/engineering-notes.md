@@ -1,5 +1,41 @@
 # Engineering notes / 開発知見
 
+## 2026-12-16 · Reverse paging and repeated fields / 逆順のページ移動と繰り返し書式
+
+[Native trials and controls](benchmarks.md#reverse-fields-20261216)
+
+A filename callback can supply a literal trailing slash or a directory with its slash hidden by
+`mark-directories off`. Both used sorted row numbers. Visiting earlier pages shifted the entire
+recorded suffix on each insertion. Separate bit sets keep those two meanings distinct and let
+the picker resolve rows in any order. Run `marks_survive_reverse_and_sparse_selection`,
+`test_registered_word_ending_in_slash_preserves_argument_boundaries` and the forward and reverse
+PTY traversal. The bit sets grow to the highest marked row, so a single late mark can cost more
+memory than a sparse list.
+
+Each pass of a repeated printf starts at the same format byte. Cache up to four parsed fields in
+encounter order. The simple %s and %% paths bypass those slots every time. A dynamic field occupies a
+position but reads fresh arguments on each pass. Precision mutations use a copy. A one-byte separator
+immediately before the next field needs no search. Compare Bash in
+`test_printf_repeated_fields_keep_dynamic_width_and_fallback`.
+
+補完関数が返した末尾のスラッシュと、`mark-directories off` で印を隠したディレクトリは意味が違う。
+両方とも行番号を整列していたため、前のページを調べるたびに後続の番号が移動していた。
+それぞれをビット集合にして順序に依存せず記録する。末尾の1件だけに印がある場合はメモリが増え得る。
+上記の境界試験、実引数試験、端末での双方向のページ送りで検証する。
+
+printf の書式は毎回同じ順に読み始める。単純な %s と %% を除き、先頭4か所まで解析結果を保持する。
+可変幅の位置でも順番は進め、引数は毎回読み直す。精度の変更はコピーに限定する。
+次の変換まで区切りが1バイトなら探索を省く。上記の Bash 比較試験で確認する。
+
+In the slash filter a word already ending in `/` keeps that spelling. With `nosort` it also keeps
+its rank. With directory marking off, an unmarked word cannot gain a slash. Skip offscreen
+classification in these two cases. Visible and accepted rows still need the directory check for
+spacing. Test with `test_picker_slash_filter_preserves_literal_and_hidden_directories`.
+
+末尾に既に `/` があれば照合文字列は変わらず、`nosort` なら順位も変わらない。印を付けない設定なら
+末尾に `/` がない語へ新たに付くこともない。この2条件で画面外の分類を省き、表示・確定する行は
+従来どおり調べる。上記の端末試験で空白の有無と実引数を確認する。
+
 ## 2026-12-16 · First performance trials / 高速化の初回試行
 
 [Trial results and reproduction](benchmarks.md#plan-trials-20261216) · [Plan](performance-plan.md)

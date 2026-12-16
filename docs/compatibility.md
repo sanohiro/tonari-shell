@@ -1,5 +1,19 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-16 · Repeated formats and slash filters / 反復書式とスラッシュ絞り込み
+
+GNU Bash 5.3.20 and Tonari both print `002:  q:abc:%:0f:0005:6;007:x :def:%:10:0008:9;`
+for `test_printf_repeated_fields_keep_dynamic_width_and_fallback`. Each repetition consumes a
+new width. In Tonari's Ctrl-S filter, `test_picker_slash_filter_preserves_literal_and_hidden_directories`
+uses 128 directories, `nosort`, `mark-directories off` and a literal `missing/`. Filtering on `/` and
+typing X after insertion passes two arguments, `missing/` and `X`. Selecting `d127` and continuing
+passes one argument, `d127X`. This tests Tonari's picker. The editing reference remains fish 4.9.3.
+
+上記の反復書式で GNU Bash 5.3.20 と Tonari の出力は一致し、幅は反復ごとに読み直す。
+Tonari 独自の Ctrl-S 試験ではディレクトリ印を隠し、候補順を保持する。文字通りの `missing/`
+を選んで X を続けると2引数、実ディレクトリ `d127` を選んで続けると `d127X` の1引数になる。
+編集の参照は fish 4.9.3。
+
 ## 2026-12-16 · Selection and listing checks / 選択と一覧の検証
 
 On macOS arm64, `test_completion_paging_and_width_independent_accept` checks selection, page changes
