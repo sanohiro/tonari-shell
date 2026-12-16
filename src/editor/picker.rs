@@ -434,24 +434,27 @@ pub(super) fn query_matcher(
         Some(needle.as_bytes())
     };
     let finder = literal.map(memchr::memmem::Finder::new);
+    // Checking every possible start is cheap only for a bounded needle.
+    // Repeated prefixes in long history words otherwise give quadratic work.
+    let short_ascii = needle.len() <= 32 && needle.is_ascii();
     let anchor = (ignore_case
         && locale != crate::session::CharacterLocale::Turkic
         && !needle.is_empty()
-        && needle.is_ascii())
-    .then(|| {
-        // Numbered choices often share their first letters. A digit can
-        // locate the same substring without checking every shared prefix.
-        let bytes = needle.as_bytes();
-        let at = bytes.iter().rposition(u8::is_ascii_digit).unwrap_or(0);
-        (
-            at,
-            bytes[at].to_ascii_lowercase(),
-            bytes[at].to_ascii_uppercase(),
-        )
-    });
+        && short_ascii)
+        .then(|| {
+            // Numbered choices often share their first letters. A digit can
+            // locate the same substring without checking every shared prefix.
+            let bytes = needle.as_bytes();
+            let at = bytes.iter().rposition(u8::is_ascii_digit).unwrap_or(0);
+            (
+                at,
+                bytes[at].to_ascii_lowercase(),
+                bytes[at].to_ascii_uppercase(),
+            )
+        });
     // Fold each scalar once. A long repeated Unicode prefix otherwise gets
     // compared from every possible start in the same candidate.
-    let unicode = (ignore_case && !needle.is_ascii()).then(|| {
+    let unicode = (ignore_case && !short_ascii).then(|| {
         let folded: String = needle
             .chars()
             .map(|c| crate::pattern::lower_char(c, locale))
@@ -1278,6 +1281,20 @@ mod tests {
     #[test]
     fn picker_matches_overlapping_and_folded_queries() {
         for (query, choice, fold, locale, expected) in [
+            (
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaak",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK",
+                true,
+                Utf8,
+                true,
+            ),
+            (
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaai",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI",
+                true,
+                Turkic,
+                false,
+            ),
             ("z0", "v0Z0", true, Utf8, true),
             ("z0", "000000000000", true, Utf8, false),
             ("a1a", "A1A1a", true, Utf8, true),

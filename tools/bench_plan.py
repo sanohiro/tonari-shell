@@ -27,6 +27,28 @@ def scripts(home):
                          'printf -v s "%s:%s" "$a" "$b"; done; echo "$s"'), b"one:two\n"
 
 
+def recall(binary, home, size, suffix):
+    journal = home / ".local/state/tonari/history"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    query = "a" * (size // 2) + "b"
+    miss = "a" * size + suffix
+    journal.write_text(f"1\t1\t0\t{home}\tother {query}WIN\n1\t1\t0\t{home}\tother {miss}\n")
+    (home / "rc").write_text("PS1='tonari$ '\n" 'take(){ printf %s "$1" >result; }\n')
+    (home / "result").unlink(missing_ok=True)
+    with terminal(binary, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT) as fd:
+        os.write(fd, b"\x1b[200~take " + query.encode() + b"\x1b[201~")
+        read_until(fd, b"ab")
+        start = time.perf_counter_ns()
+        os.write(fd, b"\x1b[1;3A")
+        read_until(fd, b"bWIN")
+        elapsed = (time.perf_counter_ns() - start) / 1e6
+        os.write(fd, b"\r")
+        read_until(fd, b"\x1b[?2004h")
+        if (home / "result").read_text() != query + "WIN":
+            raise ValueError("incorrect history word")
+        return elapsed
+
+
 def page(binary, home):
     with terminal(binary, home, home, home / "rc", prompt=PROMPT) as fd:
         os.write(fd, b": item-")
@@ -100,12 +122,19 @@ def main():
     p.add_argument("shell", nargs="+", type=Path)
     p.add_argument("--runs", type=int, default=11)
     mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--recall", action="store_true", help="Alt-Up across long similar history words")
     mode.add_argument("--page", action="store_true", help="Tonari only")
     mode.add_argument("--traverse", type=int, help="Tonari only, directory count divisible by 32")
     args = p.parse_args()
     shells = [s.resolve() for s in args.shell]
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
+        if args.recall:
+            for size in (4096, 8192, 16384):
+                for suffix in ("x", "é"):
+                    compare(f"recall {size} {suffix}", shells, args.runs,
+                            lambda s: recall(s, home, size, suffix))
+            return
         if args.traverse is not None:
             count = args.traverse
             if not 64 <= count <= 99968 or count % 32:
