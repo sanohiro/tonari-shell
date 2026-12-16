@@ -258,7 +258,7 @@ pub(super) fn print_variable_value(
                     chunk.clear();
                     print_value(out, value, locale)?;
                 } else {
-                    if locale == CharacterLocale::Ascii && !value.is_ascii()
+                    if !value.is_ascii()
                         || value
                             .bytes()
                             .any(|b| b.is_ascii_control() || double_quote_escape(b))

@@ -6972,6 +6972,32 @@ d" $'x\ty\nz' $'\303\251\xC3\xA9' $'a\0discard'b
             self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
                              (0, expected.stdout, b""), locale)
 
+    @unittest.skipUnless(bash_version() >= (5, 3), "Bash 5.3 alternate quoting")
+    def test_lone_quote_output_and_reparse(self):
+        self.compare(r"""x="'"
+printf '%#q|%#Q|%#.1Q|%s\n' "$x" "$x" "${x}x" "${x@Q}"
+printf -v y '%#q' "$x"
+eval "set -- $y"
+printf '<%s:%s>\n' "$#" "$1"
+alias a="$x"
+alias a
+trap "$x" USR1
+trap -p USR1
+trap - USR1
+complete -W "$x" cmd
+complete -p cmd""", 0, b"\\'|\\'|\\'|\\'\n<1:'>\nalias a=\\'\ntrap -- \\' SIGUSR1\ncomplete -W \\' cmd\n")
+
+    def test_array_nonprinting_unicode_listing(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        for code in (0x85, 0xad, 0x200b):
+            text = chr(code)
+            expected = ("$'" + "".join(f"\\{b:03o}" for b in text.encode()) + "'").encode()
+            for length in (0, 4092, 4096):
+                arg = text + 'x'*length
+                proc = self.command(TONARI, r"""a=("$1"); declare -p a; printf '%s\n' "${a[@]@A}" """, 'sh', arg)
+                token = expected[:-1] + b'x'*length + b"'"
+                self.assertEqual((proc.returncode, proc.stderr, proc.stdout.count(token)), (0, b"", 2))
+
     def test_printf_q_round_trip(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         words = ["", "a b", "\t\n", "\\", "'", '"', "`", "$x", "$(echo oops)", "a; b", "*?[", "雪🌱"]

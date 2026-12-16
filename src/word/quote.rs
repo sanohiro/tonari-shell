@@ -56,6 +56,10 @@ pub(crate) fn push_single_quote(output: &mut String, text: &str) {
 }
 
 pub(crate) fn single_quoted_chunks(text: &str, mut push: impl FnMut(&str)) {
+    if text == "'" {
+        push("\\'");
+        return;
+    }
     push("'");
     let mut start = 0;
     for at in memchr::memchr_iter(b'\'', text.as_bytes()) {
