@@ -56,6 +56,10 @@ pub(crate) fn push_single_quote(output: &mut String, text: &str) {
 }
 
 pub(crate) fn single_quoted_chunks(text: &str, mut push: impl FnMut(&str)) {
+    if text == "'" {
+        push("\\'");
+        return;
+    }
     push("'");
     let mut start = 0;
     for at in memchr::memchr_iter(b'\'', text.as_bytes()) {
@@ -65,6 +69,16 @@ pub(crate) fn single_quoted_chunks(text: &str, mut push: impl FnMut(&str)) {
     }
     push(&text[start..]);
     push("'");
+}
+
+// Shell punctuation shared by assignment listings and printf %q.
+// A comma additionally gets a backslash in %q, but not in a listing.
+pub(crate) fn shell_special(b: u8) -> bool {
+    matches!(
+        b,
+        b'!' | b'"' | b'$' | b'&'..=b'*' | b';' | b'<' | b'>' | b'?'
+        | b'['..=b'^' | b'`' | b'{'..=b'}'
+    )
 }
 
 pub(crate) fn tilde_at(bytes: &[u8], i: usize) -> bool {

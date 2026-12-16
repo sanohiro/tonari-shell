@@ -422,25 +422,39 @@ pub(super) fn query_matcher(
     ignore_case: bool,
     locale: crate::session::CharacterLocale,
 ) -> impl Fn(&str) -> bool + '_ {
-    let exact = (!ignore_case).then(|| memchr::memmem::Finder::new(needle.as_bytes()));
+    // A decimal run survives case folding unchanged. Reject impossible
+    // Unicode candidates before converting their characters one by one.
+    let literal = if ignore_case {
+        needle
+            .as_bytes()
+            .split(|b| !b.is_ascii_digit())
+            .filter(|run| run.len() >= 2)
+            .max_by_key(|run| run.len())
+    } else {
+        Some(needle.as_bytes())
+    };
+    let finder = literal.map(memchr::memmem::Finder::new);
+    // Checking every possible start is cheap only for a bounded needle.
+    // Repeated prefixes in long history words otherwise give quadratic work.
+    let short_ascii = needle.len() <= 32 && needle.is_ascii();
     let anchor = (ignore_case
         && locale != crate::session::CharacterLocale::Turkic
         && !needle.is_empty()
-        && needle.is_ascii())
-    .then(|| {
-        // Numbered choices often share their first letters. A digit can
-        // locate the same substring without checking every shared prefix.
-        let bytes = needle.as_bytes();
-        let at = bytes.iter().rposition(u8::is_ascii_digit).unwrap_or(0);
-        (
-            at,
-            bytes[at].to_ascii_lowercase(),
-            bytes[at].to_ascii_uppercase(),
-        )
-    });
+        && short_ascii)
+        .then(|| {
+            // Numbered choices often share their first letters. A digit can
+            // locate the same substring without checking every shared prefix.
+            let bytes = needle.as_bytes();
+            let at = bytes.iter().rposition(u8::is_ascii_digit).unwrap_or(0);
+            (
+                at,
+                bytes[at].to_ascii_lowercase(),
+                bytes[at].to_ascii_uppercase(),
+            )
+        });
     // Fold each scalar once. A long repeated Unicode prefix otherwise gets
     // compared from every possible start in the same candidate.
-    let unicode = (ignore_case && !needle.is_ascii()).then(|| {
+    let unicode = (ignore_case && !short_ascii).then(|| {
         let folded: String = needle
             .chars()
             .map(|c| crate::pattern::lower_char(c, locale))
@@ -451,9 +465,6 @@ pub(super) fn query_matcher(
         )
     });
     move |value| {
-        if let Some(finder) = &exact {
-            return finder.find(value.as_bytes()).is_some();
-        }
         if let Some((at, lower, upper)) = anchor
             && value.is_ascii()
         {
@@ -490,6 +501,12 @@ pub(super) fn query_matcher(
                 let i = next + offset;
                 value[i + at] == lower && matches_tail(i)
             });
+        }
+        if let Some(finder) = &finder {
+            let found = finder.find(value.as_bytes()).is_some();
+            if !ignore_case || !found {
+                return found;
+            }
         }
         if let Some((finder, buffer)) = &unicode {
             let mut buf = buffer.borrow_mut();
@@ -709,7 +726,19 @@ pub(super) fn choose(
         undo,
     } = filter;
     let mark = selection_mark(session);
-    let total = completion.choices.len();
+    // The generator keeps preview rows in place when it appends the rest.
+    let mut deferred = completion.total().filter(|&n| {
+        n > completion.choices.len()
+            && !*filtering
+            && *selected == 0
+            && query.is_empty()
+            && completion.shared_leaf_prefix().is_some()
+            && !session.bindings.ignore_case
+    });
+    if deferred.is_none() {
+        completion.expand_preview(session);
+    }
+    let mut total = completion.choices.len();
     let styles = Styles::new(session);
     // The first page has at most eight rows, even in a directory with thousands
     // of files. Query execute permission only when a row first becomes visible.
@@ -720,8 +749,10 @@ pub(super) fn choose(
     };
     // Exact spelling, folded exact, prefix, folded prefix, suffix, then interior substring.
     let mut hits: [Vec<usize>; 6] = Default::default();
-    // Store the last completed search in generator order. An appended query
-    // can only drop matches. Widening or interrupting a scan starts it afresh.
+    // Keep one small earlier result for corrections after a miss. Store
+    // generator order only, since a different query changes ranking.
+    let mut saved_query = String::new();
+    let mut saved_rows = Vec::new();
     let mut previous_query = String::new();
     let mut matched = Vec::new();
     let mut dirty = true;
@@ -736,6 +767,15 @@ pub(super) fn choose(
     let locale = session.character_locale();
     let shared_leaf = completion.shared_leaf_prefix().map(str::to_owned);
     let mut all = true;
+    // Arbitrary prompt escapes may clear the rows we intend to keep.
+    let safe_prompt = line.prompt.split('\x1b').skip(1).all(|escape| {
+        escape.strip_prefix('[').is_some_and(|params| {
+            params
+                .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ';' | ':'))
+                .starts_with('m')
+        })
+    });
+    let mut painted = None;
     let rows = page_rows(screen, if screen.height >= 3 { 2 } else { 1 });
     loop {
         let prefix_rank = |name: &str| {
@@ -748,6 +788,23 @@ pub(super) fn choose(
             let end = crate::pattern::folded_prefix(name, query, locale)?;
             Some(if end == name.len() { 1 } else { 3 })
         };
+        // Entering filter mode needs the full set for the next key.
+        if deferred.is_some()
+            && match pending_move {
+                None | Some(Key::Accept | Key::PageUp) => false,
+                Some(Key::Down) => *selected + 1 >= rows * cols,
+                Some(Key::Up) => *selected == 0,
+                _ => true,
+            }
+        {
+            painted = None;
+            deferred = None;
+            completion.expand_preview(session);
+            total = completion.choices.len();
+            if styles.decorated() {
+                kinds.resize(total, None);
+            }
+        }
         if dirty {
             // If every basename begins with a longer, verified prefix, no exact
             // or lower-ranked match exists. Page the generator's order directly.
@@ -765,12 +822,20 @@ pub(super) fn choose(
             let contains = query_matcher(query, session.bindings.ignore_case, locale);
             let rank_leaf = !query.contains('/');
             dirty = false;
-            let refine = !previous_query.is_empty() && query.starts_with(&previous_query);
+            let narrows =
+                |old: &str| !old.is_empty() && (query.starts_with(old) || query.ends_with(old));
+            let refine = narrows(&previous_query);
+            let restore = !refine && narrows(&saved_query);
+            if refine && !matched.is_empty() && matched.len() <= 1024 && previous_query.len() <= 256
+            {
+                saved_query.clone_from(&previous_query);
+                saved_rows.clone_from(&matched);
+            }
             let limit = if refine {
                 matched.len()
             } else {
                 matched.clear();
-                total
+                if restore { saved_rows.len() } else { total }
             };
             let mut kept = 0;
             for pos in 0..limit {
@@ -789,18 +854,29 @@ pub(super) fn choose(
                         break;
                     }
                 }
-                let i = if refine { matched[pos] } else { pos };
+                let i = if refine {
+                    matched[pos]
+                } else if restore {
+                    saved_rows[pos]
+                } else {
+                    pos
+                };
                 // A synthesized directory mark can introduce a match only at the
                 // end of a slash-terminated query. Other filters rank the raw basename.
                 let raw = &completion.choices[i];
                 if completion.filename_pending(i)
-                    && (raw.ends_with('/') && contains(raw)
-                        || query.strip_suffix('/').is_some_and(|prefix| {
-                            raw.ends_with(prefix)
-                                || session.bindings.ignore_case
-                                    && crate::pattern::strip_folded_suffix(raw, prefix, locale)
-                                        .is_some()
-                        }))
+                    && if raw.ends_with('/') {
+                        // A literal slash affects ranking, but never membership.
+                        !completion.nosort && contains(raw)
+                    } else {
+                        !session.bindings.unmarked_dirs
+                            && query.strip_suffix('/').is_some_and(|prefix| {
+                                raw.ends_with(prefix)
+                                    || session.bindings.ignore_case
+                                        && crate::pattern::strip_folded_suffix(raw, prefix, locale)
+                                            .is_some()
+                            })
+                    }
                 {
                     completion.resolve_filename(i, session);
                 }
@@ -872,6 +948,7 @@ pub(super) fn choose(
             {
                 *selected = (0..count).find(|&row| index(row) == old).unwrap_or(0);
             }
+            let moving = pending_move.is_some();
             let mut empty = "(no matches)";
             if matches!(
                 pending_move,
@@ -937,14 +1014,6 @@ pub(super) fn choose(
             for row in visible.clone() {
                 completion.resolve_filename(index(row), session);
             }
-            let mut page = visible.map(|row| {
-                let i = index(row);
-                styles
-                    .row(completion, i, || {
-                        *kinds[i].get_or_insert_with(|| completion.kind(i, session))
-                    })
-                    .trim_parent(skip)
-            });
             draft.clear();
             draft.push_str(line.text);
             last_suffix = None;
@@ -975,7 +1044,26 @@ pub(super) fn choose(
                 row: screen.row,
                 col: screen.column,
             };
+            // Selection changes only the old and new cells on a stable page.
+            // Keep the other cells on the terminal. Wrapped drafts, filter edits
+            // and a new picker after resize must establish a fresh frame.
+            let stable = safe_prompt
+                && screen.height >= 3
+                && !*filtering
+                && count > 0
+                && screen.end_row == 0
+                && !screen.windowed;
+            const CLEAR: &str = "\r\x1b[J";
+            let old = painted.take().filter(|&i| {
+                stable && moving && visible.contains(&i) && screen.output.starts_with(CLEAR)
+            });
+            if stable {
+                painted = Some(*selected);
+            }
             let out = &mut screen.output;
+            if old.is_some() {
+                out.replace_range(..CLEAR.len(), "\r\x1b[K");
+            }
             move_to(
                 out,
                 caret,
@@ -985,11 +1073,25 @@ pub(super) fn choose(
                 },
             );
             let mut bottom = screen.end_row;
-            for (i, item) in page
-                .by_ref()
+            for (i, row) in visible
                 .enumerate()
                 .take(screen.height.saturating_sub(bottom + 2) * cols)
             {
+                if i % cols == 0 {
+                    bottom += 1;
+                }
+                if old.is_some_and(|prev| row != prev && row != *selected) {
+                    if i % cols == 0 {
+                        out.push_str("\r\n");
+                    }
+                    continue;
+                }
+                let j = index(row);
+                let item = styles
+                    .row(completion, j, || {
+                        *kinds[j].get_or_insert_with(|| completion.kind(j, session))
+                    })
+                    .trim_parent(skip);
                 let width = cell(out, cells, cols, i);
                 let used = label(
                     out,
@@ -1008,9 +1110,6 @@ pub(super) fn choose(
                 if emphasize {
                     out.push_str("\x1b[24m");
                 }
-                if i % cols == 0 {
-                    bottom += 1;
-                }
             }
             if bottom == screen.end_row && count == 0 && screen.height > bottom + 2 {
                 out.push_str("\r\n");
@@ -1019,10 +1118,13 @@ pub(super) fn choose(
             }
             out.push_str("\r\n");
             bottom += 1;
+            if old.is_some() {
+                out.push_str("\x1b[K");
+            }
             let info = format!(
                 "[{}/{}] ",
                 if count == 0 { 0 } else { *selected + 1 },
-                count
+                deferred.unwrap_or(count)
             );
             let width = screen.width;
             let used = if width >= 32 {
@@ -1065,6 +1167,7 @@ pub(super) fn choose(
         match read_key(keys, session, query, false, single, *filtering, point, undo)? {
             Key::Cancel => return Ok(None),
             Key::Changed => {
+                painted = None;
                 dirty = true;
                 changed = true;
                 *selected = 0;
@@ -1215,12 +1318,32 @@ mod tests {
     #[test]
     fn picker_matches_overlapping_and_folded_queries() {
         for (query, choice, fold, locale, expected) in [
+            (
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaak",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK",
+                true,
+                Utf8,
+                true,
+            ),
+            (
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaai",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI",
+                true,
+                Turkic,
+                false,
+            ),
             ("z0", "v0Z0", true, Utf8, true),
             ("z0", "000000000000", true, Utf8, false),
             ("a1a", "A1A1a", true, Utf8, true),
             ("item12", "12", true, Utf8, false),
             ("z0", "v0Z0", false, Utf8, false),
             ("k0", "K0", true, Utf8, true),
+            ("k123", "K123", true, Utf8, true),
+            ("k123", "K123", false, Utf8, false),
+            ("İ12報告345", "i12報告345", true, Turkic, true),
+            ("İ12報告345", "i12報告346", true, Turkic, false),
+            ("Ab12", "Ab12", false, Utf8, true),
+            ("Ab12", "ab12", false, Utf8, false),
             ("i1", "İ1", true, Turkic, true),
             ("i1", "I1", true, Turkic, false),
         ] {

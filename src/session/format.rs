@@ -173,31 +173,9 @@ fn contains_shell_syntax(value: &str) -> bool {
     value.starts_with('#')
         || memchr::memchr_iter(b'~', value.as_bytes())
             .any(|i| crate::word::quote::tilde_at(value.as_bytes(), i))
-        || value.bytes().any(|c| {
-            c.is_ascii_whitespace()
-                || matches!(
-                    c,
-                    b'^' | b'!'
-                        | b'$'
-                        | b'&'
-                        | b'*'
-                        | b'('
-                        | b')'
-                        | b'{'
-                        | b'}'
-                        | b'['
-                        | b']'
-                        | b';'
-                        | b'<'
-                        | b'>'
-                        | b'?'
-                        | b'\\'
-                        | b'"'
-                        | b'\''
-                        | b'|'
-                        | 0x60
-                )
-        })
+        || value
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || crate::word::quote::shell_special(b))
 }
 
 fn print_key(out: &mut dyn Write, key: &str, locale: CharacterLocale) -> io::Result<()> {
@@ -258,7 +236,7 @@ pub(super) fn print_variable_value(
                     chunk.clear();
                     print_value(out, value, locale)?;
                 } else {
-                    if locale == CharacterLocale::Ascii && !value.is_ascii()
+                    if !value.is_ascii()
                         || value
                             .bytes()
                             .any(|b| b.is_ascii_control() || double_quote_escape(b))

@@ -669,9 +669,9 @@ impl Spec {
             literal_slashes: if matches!(source, complete::Source::LiteralWords { .. }) {
                 complete::LiteralSlashes::All
             } else {
-                complete::LiteralSlashes::Indices(Vec::new())
+                complete::LiteralSlashes::Indices(complete::MarkedRows::default())
             },
-            unmarked: Vec::new(),
+            unmarked: complete::MarkedRows::default(),
             source,
             nosort: options.contains(CompOption::Nosort),
             noquote: options.contains(CompOption::Noquote),
@@ -1411,7 +1411,7 @@ pub fn run(name: &str, args: &[String], last: u8, session: &mut Session) -> u8 {
 pub struct Generated {
     pub(crate) deferred_files: Vec<bool>,
     pub(crate) origins: Option<complete::Origins>,
-    pub unmarked: Vec<usize>,
+    pub unmarked: complete::MarkedRows,
     pub(crate) literal_slashes: complete::LiteralSlashes,
     pub source: complete::Source,
     pub fallback: bool,
@@ -1681,8 +1681,8 @@ pub fn for_tab(
             deferred_files: Vec::new(),
             origins: None,
             source: complete::Source::Files,
-            unmarked: Vec::new(),
-            literal_slashes: complete::LiteralSlashes::Indices(Vec::new()),
+            unmarked: complete::MarkedRows::default(),
+            literal_slashes: complete::LiteralSlashes::Indices(complete::MarkedRows::default()),
             fallback: false,
             filenames_fallback: false,
             noquote: false,
@@ -1734,8 +1734,8 @@ pub fn for_tab(
             });
         }
     }
-    let mut unmarked = Vec::new();
-    let mut literal_slashes = Vec::new();
+    let mut unmarked = complete::MarkedRows::default();
+    let mut literal_slashes = complete::MarkedRows::default();
     let mut deferred_files = Vec::new();
     // On the first Tab, adding a slash can extend the common prefix only
     // when the shortest candidate is the parent of every other candidate.
@@ -1774,7 +1774,7 @@ pub fn for_tab(
         for (index, word) in words.iter_mut().enumerate() {
             if extra_directories.contains(word) {
                 if session.bindings.unmarked_dirs {
-                    unmarked.push(index);
+                    unmarked.insert(index);
                 }
                 continue;
             }
@@ -1793,7 +1793,7 @@ pub fn for_tab(
                     deferred_files.resize(words_len, false);
                     deferred_files[index] = true;
                 } else if word.ends_with('/') {
-                    literal_slashes.push(index);
+                    literal_slashes.insert(index);
                 }
                 continue;
             }
@@ -1933,17 +1933,17 @@ pub(crate) fn mark_filename(
     word: &mut String,
     home: HomeSpelling,
     index: usize,
-    unmarked: &mut Vec<usize>,
-    literal_slashes: &mut Vec<usize>,
+    unmarked: &mut complete::MarkedRows,
+    literal_slashes: &mut complete::MarkedRows,
 ) {
     let is_directory = filename_is_dir(session, word, home);
     if word.ends_with('/') {
         if !is_directory {
-            literal_slashes.insert(literal_slashes.partition_point(|&i| i < index), index);
+            literal_slashes.insert(index);
         }
     } else if is_directory {
         if session.bindings.unmarked_dirs {
-            unmarked.insert(unmarked.partition_point(|&i| i < index), index);
+            unmarked.insert(index);
         } else {
             word.push('/');
         }

@@ -723,6 +723,10 @@ printf '/%s:%s:%s\n' "$#" "$1" "$2"
 for p in "$@"; do set --; break; done
 printf '/%s:%s\n' "$p" "$#" """, 0, b"<a b>[][z]<><z>/2:x:y\n/x:0\n")
 
+    def test_printf_repeated_fields_keep_dynamic_width_and_fallback(self):
+        self.compare('printf "%03d:%*s:%s:%%:%02x:%04d:%d;" 2 3 q abc 15 5 6 7 -2 x def 16 8 9',
+                     0, b"002:  q:abc:%:0f:0005:6;007:x :def:%:10:0008:9;")
+
     def test_loop_printf_refreshes_argv_before_builtin_and_fallback(self):
         self.compare(r"""v='a b'
 for i in 1 2 3 4 5 6; do
@@ -4814,6 +4818,25 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
                         self.assertEqual((run.returncode, run.stdout, run.stderr),
                                          (0, b"CHANGED\nend\n", b""))
 
+    def test_sourced_function_cache_rechecks_text_and_runs_initializers(self):
+        script = self.cwd / "defs"
+        template = '((++calls))\nf() {\n  local pad=' + 'x' * 512 + '\n  echo VALUE:$calls\n}\n'
+        (self.cwd / "replacement").write_text(template.replace("VALUE", "new"))
+        for shell in self.shells_for():
+            script.write_text(template.replace("VALUE", "old"))
+            run = self.command(shell, 'for i in 1 2 3; do . ./defs; f; done; '
+                               'cat replacement > defs; . ./defs; f')
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b"old:1\nold:2\nold:3\nnew:4\n", b""))
+
+    def test_loop_parameter_refresh_after_fallback(self):
+        for shell in self.shells_for():
+            run = self.command(shell, 'b=B; for a in 1 2 3 4 5; do '
+                               'if [[ $a = 4 ]]; then unset b; elif [[ $a = 5 ]]; then b=C; fi; '
+                               'printf "%s:%s\\n" "$a" "$b"; done')
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, b"1:B\n2:B\n3:B\n4:\n5:C\n", b""))
+
     def test_large_sourced_group_keeps_next_alias_read(self):
         path = self.cwd / "commands"
         path.write_text("{\n#" + "p" * (32 * 1024) + "\nalias skip='echo CHANGED'\n}\nskip\n")
@@ -6959,6 +6982,48 @@ d" $'x\ty\nz' $'\303\251\xC3\xA9' $'a\0discard'b
         self.compare(source, 0, expected)
         if int(self.command(BASH, 'echo "${BASH_VERSINFO[0]}"').stdout) >= 5:
             self.compare(r"""printf '%s\0' $'\u96EA\U0001F331'""", 0, "雪🌱\0".encode())
+
+    @unittest.skipUnless(bash_version() >= (5, 3), "exact Bash 5.3 quoting")
+    def test_printf_q_ascii_bytes_and_tilde_positions(self):
+        words = [chr(c) for c in range(1, 128)] + [
+            "a" * 1024, "!*" * 512, "a#b", "x=~", "x:~", "a~", "雪\n", "é"]
+        for locale in ("C", "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"):
+            self.env["LC_ALL"] = locale
+            cmd = r"""printf '%q\0' "$@" """
+            actual = self.command(TONARI, cmd, "sh", *words)
+            expected = self.command(BASH, cmd, "sh", *words)
+            self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
+                             (0, expected.stdout, b""), locale)
+
+    @unittest.skipUnless(bash_version() >= (5, 3), "Bash 5.3 alternate quoting")
+    def test_lone_quote_output_and_reparse(self):
+        self.compare(r"""x="'"
+printf '%#q|%#Q|%#.1Q|%s\n' "$x" "$x" "${x}x" "${x@Q}"
+printf -v y '%#q' "$x"
+eval "set -- $y"
+printf '<%s:%s>\n' "$#" "$1"
+alias a="$x"
+alias a
+trap "$x" USR1
+trap -p USR1
+trap - USR1
+complete -W "$x" cmd
+complete -p cmd""", 0, b"\\'|\\'|\\'|\\'\n<1:'>\nalias a=\\'\ntrap -- \\' SIGUSR1\ncomplete -W \\' cmd\n")
+
+    def test_array_nonprinting_unicode_listing(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        for code in (0x85, 0xad, 0x200b):
+            text = chr(code)
+            expected = ("$'" + "".join(f"\\{b:03o}" for b in text.encode()) + "'").encode()
+            for length in (0, 4092, 4096):
+                arg = text + 'x'*length
+                proc = self.command(TONARI, r"""a=("$1"); declare -p a; printf '%s\n' "${a[@]@A}" """, 'sh', arg)
+                # The platform locale decides which format characters are printable.
+                scalar = self.command(TONARI, 'v=$1; declare -p v', 'sh', arg)
+                token = scalar.stdout.rstrip(b"\n").split(b"=", 1)[1]
+                if code == 0x85 or sys.platform == "darwin":
+                    self.assertEqual(token, expected[:-1] + b'x'*length + b"'")
+                self.assertEqual((proc.returncode, proc.stderr, proc.stdout.count(token)), (0, b"", 2))
 
     def test_printf_q_round_trip(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
@@ -10655,6 +10720,51 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         enter(b"save Bo.txt" + b"\x02"*4 + b"\t")
         self.assertEqual((self.cwd / "chosen").read_text(), "<Book.txt.txt>")
 
+    def test_completion_large_listing_marks_and_paging(self):
+        for i in range(2100):
+            path = self.cwd / f"entry{i:04}"
+            path.touch()
+            path.chmod(0o755 if i % 2 else 0o644)
+        (self.cwd / "entrylink").symlink_to("entry0001")
+        (self.cwd / "entrymissing").symlink_to("absent")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"bind 'set completion-query-items 0'; bind 'set page-completions off'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b": entry\x1b?")
+        listing = self.read_until(fd, b"entrymissing")
+        self.assertEqual(re.findall(rb"entry\d{4}[*]?", listing),
+                         [f"entry{i:04}".encode() + (b"*" if i % 2 else b"") for i in range(2100)])
+        self.assertIn(b"entrylink*", listing)
+        os.write(fd, b"\x15bind 'set page-completions on'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b": entry\x1b?")
+        page = self.read_until(fd, b"--More--")
+        self.assertIn(b"entry0001*", page)
+        self.assertNotIn(b"entry2099", page)
+        os.write(fd, b" ")
+        self.read_until(fd, b"--More--")
+        os.write(fd, b"qZ")
+        self.read_until(fd, b"entryZ")
+
+    def test_picker_slash_filter_preserves_literal_and_hidden_directories(self):
+        for i in range(128):
+            (self.cwd / f"d{i:03}").mkdir()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"""save(){ printf '<%s>' "$@" >picked; }; """
+                 b"""rows(){ COMPREPLY=(d* missing/); }; complete -o filenames -o nosort -F rows save; """
+                 b"""bind 'set mark-directories off'\r""")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"save \t\x13/")
+        self.read_until(fd, b"[1/1] filter> /")
+        os.write(fd, b"\rX\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "picked").read_text(), "<missing/><X>")
+        os.write(fd, b"save \t\x13d127")
+        self.read_until(fd, b"[1/1] filter> d127")
+        os.write(fd, b"\rX\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "picked").read_text(), "<d127X>")
+
     def test_completion_wrapped_pager_paste(self):
         fd = self.terminal_session(editing=True)
         words = b" ".join(bytes([c])*26 for c in b"abcd")
@@ -11375,6 +11485,22 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         send(b">literal\r", b"\x1b[?2004h")
         self.assertEqual((self.cwd / "literal").read_text(), "pick-dollar$(bad)")
 
+    def test_picker_filter_correction_and_prepend_recheck_rank(self):
+        self.env["NO_COLOR"] = "1"
+        fd = self.terminal_session(editing=True)
+        def send(keys, marker):
+            os.write(fd, keys)
+            return self.read_until(fd, marker)
+        send(b"""pick(){ printf '<%s>' "$@" >chosen; }; bind 'set completion-ignore-case on'; """
+             b"""complete -W 'abc12 bc12 xabc12 unrelated' pick\r""", b"\x1b[?2004h")
+        send(b"pick \t\x13", b"filter> ")
+        send(b"BC12", b"[1/3] filter> BC12")
+        send(b"z", b"(no matches)")
+        send(b"\x7f", b"[1/3] filter> BC12")
+        send(b"\x01A", b"[1/2] filter> ABC12")
+        send(b"\r\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_text(), "<abc12>")
+
     def test_picker_exact_prefix_and_substring_order(self):
         self.env["NO_COLOR"] = "1"
         bindir = self.cwd / "bin"
@@ -12037,6 +12163,37 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 self.assertIn(("\n" + pad + "alpha").encode(), frame)
                 os.write(fd, b"\x07\x15\x12marker-test\t")
                 self.read_until(fd, ("\n"+mark+"echo marker-test").encode())
+
+    def test_picker_repaints_changed_cells_and_resets_on_page_and_resize(self):
+        import struct
+        self.env["TONARI_ASCII_MARKER"] = "1"
+        self.env.pop("NO_COLOR", None)
+        fd = self.terminal_session(editing=True)
+
+        def send(keys, marker):
+            os.write(fd, keys)
+            return self.read_until(fd, marker)
+
+        choices = b" ".join(b"item-%02d" % i for i in range(64))
+        send(b"pick(){ printf %s \"$1\" >chosen; }; complete -W '" + choices + b"' pick\r",
+             b"\x1b[?2004h")
+        send(b"pick item-\t\t", b"[1/64]")
+        frame = send(b"\t", b"[2/64]")
+        self.assertIn(b"  item-00", frame)
+        self.assertIn(b"item-01", frame)
+        self.assertNotIn(b"item-31", frame)
+        self.assertNotIn(b"\x1b[J", frame)
+        frame = send(b"\x1b[B", b"[6/64]")
+        self.assertIn(b"  item-01", frame)
+        self.assertNotIn(b"item-31", frame)
+        frame = send(b"\x1b[6~", b"[38/64]")
+        self.assertIn(b"item-63", frame)
+        self.assertIn(b"\x1b[J", frame)
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 40, 0, 0))
+        self.assertIn(b"item-24", self.read_until(fd, b"[38/64]"))
+        send(b"\x1b[Z", b"[37/64]")
+        send(b"\r\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_text(), "item-36")
 
     def test_picker_resize_keeps_filter_cursor_and_choice(self):
         import struct

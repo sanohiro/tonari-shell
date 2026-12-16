@@ -1,5 +1,60 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-16 · Selection redraw / 選択移動の描画
+
+`test_picker_repaints_changed_cells_and_resets_on_page_and_resize` moves with Tab and Down,
+pages to 38/64, resizes to 40×12 and uses Shift-Tab. Enter twice passes only `item-36`.
+The picker keeps Tonari's row order and bindings. The editing reference remains fish 4.9.3.
+
+Tab と下矢印で移動し、PageDown で38/64へ進む。40桁12行に縮めて Shift-Tab で戻り、Enter 2回で
+`item-36` だけを渡す。候補の並びとキー操作は従来通り。編集の参照は fish 4.9.3。
+
+## 2026-12-16 · Picker corrections / 絞り込みの訂正
+
+With case ignored, `test_picker_filter_correction_and_prepend_recheck_rank` enters Ctrl-S after Tab,
+types `BC12`, adds a stray `z`, then uses Backspace and Ctrl-A followed by `A`. Counts go from
+3 to 0 to 3 to 2. Two Enters pass only `abc12`. The [Alt-Up benchmark](benchmarks.md#oss-filter-20261216)
+checks the older matching word on Enter in a fresh session. These are Tonari bindings.
+The editing reference remains fish 4.9.3.
+
+大小を区別せず Tab、Ctrl-S、`BC12`、余分な `z`、Backspace、Ctrl-A、`A` と入力すると
+候補は3→0→3→2件になり、Enter 2回で `abc12` だけを渡す。Alt＋↑ は新しいセッションで
+古い履歴の一致語が Enter で渡ることも確認する。いずれも Tonari 固有の操作で、編集の参照は fish 4.9.3。
+
+## 2026-12-16 · Repeated formats and slash filters / 反復書式とスラッシュ絞り込み
+
+GNU Bash 5.3.20 and Tonari both print `002:  q:abc:%:0f:0005:6;007:x :def:%:10:0008:9;`
+for `test_printf_repeated_fields_keep_dynamic_width_and_fallback`. Each repetition consumes a
+new width. In Tonari's Ctrl-S filter, `test_picker_slash_filter_preserves_literal_and_hidden_directories`
+uses 128 directories, `nosort`, `mark-directories off` and a literal `missing/`. Filtering on `/` and
+typing X after insertion passes two arguments, `missing/` and `X`. Selecting `d127` and continuing
+passes one argument, `d127X`. This tests Tonari's picker. The editing reference remains fish 4.9.3.
+
+上記の反復書式で GNU Bash 5.3.20 と Tonari の出力は一致し、幅は反復ごとに読み直す。
+Tonari 独自の Ctrl-S 試験ではディレクトリ印を隠し、候補順を保持する。文字通りの `missing/`
+を選んで X を続けると2引数、実ディレクトリ `d127` を選んで続けると `d127X` の1引数になる。
+編集の参照は fish 4.9.3。
+
+## 2026-12-16 · Selection and listing checks / 選択と一覧の検証
+
+On macOS arm64, `test_completion_paging_and_width_independent_accept` checks selection, page changes
+and the argument received after Enter. The first visible entries stay in place when the picker expands.
+Direct Ctrl-S opens the full filter. With paging enabled, large Alt-? listings reserve space for a possible
+mark, so a column can move to the next row near a width boundary. Check executable marks, links,
+page turns and queued input with `test_completion_large_listing_marks_and_paging`.
+The editing reference remains fish 4.9.3. The second Tab and explicit Ctrl-S are Tonari interactions.
+
+macOS arm64 で上記試験により選択・ページ移動・Enter 後の実引数を確認する。
+展開時も先頭の表示を保ち、直接 Ctrl-S で全件を絞り込む。ページ送りありの大きな Alt-? 一覧では
+印の幅を確保するため、幅の境界で列が次の行へ移る場合がある。実行印・リンク・ページ移動・
+先行入力も検証する。編集の参照は fish 4.9.3。2回目の Tab と明示的な Ctrl-S は Tonari 独自の操作。
+
+## 2026-12-16 · A lone apostrophe and nonprinting characters / 単独の引用符と非表示文字
+
+GNU Bash 5.3.20 and Tonari now both emit `\'` for a lone apostrophe with `%#q` and `%#Q`. The output parses back to a single argument. Apple Bash 3.2 also differs from 5.3 on the exact spelling of `%q` for `~`, so the byte comparison uses Bash 5.3. Indexed array output follows the same locale-dependent printability check as scalar declarations. See `test_printf_q_ascii_bytes_and_tilde_positions`, `test_lone_quote_output_and_reparse` and `test_array_nonprinting_unicode_listing` in [shell.py](../tests/shell.py).
+
+単独の引用符に対する `%#q` と `%#Q` は GNU Bash 5.3.20 と同じ `\'` を出力し、読み直しても1引数になる。Apple Bash 3.2 は `~` の `%q` 表記が5.3と異なるため、バイト単位の照合には5.3を使う。添字配列もスカラー変数と同じロケールの表示可否判定を使う。再現は上記3試験。
+
 ## 2026-12-16 · Selection and partial names / 候補選択と入力途中の名前
 
 On macOS arm64, GNU Bash 5.3.20 with `skip-completed-text on` repeats the extension in `Bo│.txt` when completing `Book.txt`. Tonari follows fish 4.9.3 here to pass the existing filename. The setting off still permits duplication. After accepting `"$HOME"/`, Tab must use the actual home even if a literal local `$HOME/` exists. Bash can choose the local directory. See `test_completion_quoted_variable_and_extension` and `test_completion_paging_and_width_independent_accept`. The picker keeps generator order across each row so Tab advances in that order. Fish usually fills columns first.

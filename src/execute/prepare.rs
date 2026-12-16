@@ -190,16 +190,31 @@ impl PreparedCommand {
                 _ => &statement.single_stage()?.words,
             };
             let raw = &all_words[self.refresh_from..];
-            // Validate the tail before copying the first value. A late missing
-            // parameter must run normal expansion, which will build its own argv.
-            if raw[1..].iter().any(|w| {
-                w.as_literal().is_none() && w.stored_single_field_parameter(session).is_none()
-            }) {
-                return None;
-            }
-            for (word, slot) in raw.iter().zip(&mut self.words[self.refresh_from..]) {
-                if word.as_literal().is_none() {
-                    crate::session::copy_text(slot, word.stored_single_field_parameter(session)?);
+            let slots = &mut self.words[self.refresh_from..];
+            // Resolve a pair once, before copying either value. A missing
+            // parameter must fall back without copying a large earlier one.
+            if let [first, second] = raw
+                && second.as_literal().is_none()
+            {
+                let a = first.stored_single_field_parameter(session)?;
+                let b = second.stored_single_field_parameter(session)?;
+                crate::session::copy_text(&mut slots[0], a);
+                crate::session::copy_text(&mut slots[1], b);
+            } else {
+                // Validate the tail before copying the first value. A late missing
+                // parameter must run normal expansion, which will build its own argv.
+                if raw[1..].iter().any(|w| {
+                    w.as_literal().is_none() && w.stored_single_field_parameter(session).is_none()
+                }) {
+                    return None;
+                }
+                for (word, slot) in raw.iter().zip(slots) {
+                    if word.as_literal().is_none() {
+                        crate::session::copy_text(
+                            slot,
+                            word.stored_single_field_parameter(session)?,
+                        );
+                    }
                 }
             }
         }

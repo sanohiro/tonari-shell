@@ -1,5 +1,398 @@
 # Startup and execution / 起動と実行性能
 
+<a id="picker-redraw-20261216"></a>
+## 2026-12-16 · Moving within a picker page / 同一ページの選択移動
+
+Apple M1, macOS 27.2, APFS, Python 3.14. Save native PGO builds from `sh tools/build-release.sh`
+at 2422434 and 8d5af6b as old and post. Rotate fresh PTYs, TERM=xterm-256color, default 80×24.
+With 64 words from `complete -W`, show 32, then repeat seven Tabs and seven Shift-Tabs.
+Wait for each counter and final cursor restoration. Check Enter passes item-00.
+This measures terminal output arrival, excluding initial Tab and emulator painting.
+Bash lacks this picker. Median [min–max] ms per sequence, 51 runs.
+
+```sh
+python3.14 tools/bench_plan.py ./old ./post --move --runs 51
+python3.14 tools/bench_plan.py ./post ./old --move --runs 51
+python3.14 tools/bench_plan.py ./old ./post --traverse 1024 --runs 11
+```
+
+| Moves / 移動回数 | 2422434 | 8d5af6b | Reversed start, medians / 逆順の中央値 |
+|---:|---:|---:|---:|
+| 14 | 0.258 [0.236–0.365] | 0.218 [0.196–0.345] | 0.258 → 0.219 |
+| 28 | 0.492 [0.454–0.582] | 0.420 [0.372–0.505] | 0.502 → 0.412 |
+| 56 | 0.946 [0.887–1.229] | 0.801 [0.723–0.948] | 0.969 → 0.782 |
+
+Mean bytes per move fell from 568 to 166.4. With stock Cargo release builds the initial prototype
+cut 56 moves from 0.894 to 0.790 ms over 21 runs. Keep the guarded version, which resolves names
+before drafting and preserves full redraw for arbitrary prompt control sequences. Page traversal
+controls measured 2.030 → 2.009 ms backwards and 2.136 → 2.020 forwards. Both distributions are
+2,166,160 B, above the maintenance guideline. Mach-O `__text` grew 1,952,088 → 1,953,740 B.
+Only libSystem in `otool -L`. Linux unmeasured.
+
+tmux 3.8 pane captures with attributes and cursor coordinates matched for both releases through
+navigation, paging, resizing to 40×12, filtering and Escape. Checked plain, highlighted, SGR and
+erase-screen prompts and Japanese labels. Independent diff and source review at 8d5af6b,
+159 Rust tests and 128 editor-related tests passed for the changed behavior.
+
+64候補のうち32件を表示して Tab 7回と Shift-Tab 7回を反復し、毎回件数とカーソル復帰まで待つ。
+Enter で item-00 を確認。初回 Tab と端末側の描画は含めず、操作列ごとの中央値［最小–最大］を
+ms で示す。Bash に同じ操作はない。1移動の平均は568 → 166.4 B。通常 release の試作も21回の
+中央値で56移動が0.894 → 0.790 ms。候補の解決順とプロンプト制御の安全性を保つ版を採用した。
+別ページ移動は逆順2.030 → 2.009 ms、順方向2.136 → 2.020 ms。配布物全体は維持目安を超えたまま
+同サイズで機械語は1,652 B 増。Linux は未測定。tmux 3.8 で装飾の有無、色・画面消去付きプロンプト、
+日本語候補を比較し、移動・ページ切替・縮小・絞り込み・取消後の属性とカーソル位置を含め一致した。
+
+<a id="oss-filter-20261216"></a>
+## 2026-12-16 · Picker edits and Alt-Up / 絞り込みの編集と履歴単語
+
+Apple M1, macOS 27.2, APFS, Python 3.14. Run `sh tools/build-release.sh` at 7526130 and 7798988
+and save the executables as old and post. Rotate fresh PTYs with isolated HOME, no locale variables
+and verified argv. These Tonari editing operations have no direct Bash benchmark.
+
+```sh
+for n in 5000 10000 20000; do
+  for q in report 報告; do
+    python3.14 tools/bench_picker.py ./old ./post --files "$n" --filter-edits "$q" --runs 11
+  done
+done
+python3.14 tools/bench_picker.py ./old ./post --runs 11
+python3.14 tools/bench_plan.py ./old ./post --recall --runs 9
+```
+
+Ctrl-S after Tab, case ignored. Search for the last number and suffix, add Z, delete it, then
+prepend a hyphen with Ctrl-A. Median/p95 ms to visible response after three warmups.
+Tab 後に Ctrl-S で大小を区別せず末尾の番号と接尾語を検索。Z を余分に打ち、削除してから
+Ctrl-A で先頭にハイフンを追加。各版を交互に実行し、予備3回を除く11回の表示までの中央値/p95（ms）。
+一時 HOME で毎回端末を開き、確定した引数も照合。Bash に直接対応する操作はない。
+
+| Files / 件数 | Edit / 操作 | 7526130 | 7798988 |
+|---|---|---:|---:|
+| 5000 report | First match | 0.159/0.168 | 0.163/0.253 |
+| 5000 report | Correct typo | 0.138/0.142 | 0.026/0.057 |
+| 5000 report | Prepend | 0.150/0.160 | 0.041/0.047 |
+| 5000 報告 | First match | 0.676/0.750 | 0.219/0.279 |
+| 5000 報告 | Correct typo | 0.542/0.620 | 0.033/0.042 |
+| 5000 報告 | Prepend | 0.549/0.578 | 0.042/0.053 |
+| 10000 report | First match | 0.280/0.361 | 0.296/0.352 |
+| 10000 report | Correct typo | 0.263/0.438 | 0.033/0.048 |
+| 10000 report | Prepend | 0.268/0.313 | 0.046/0.070 |
+| 10000 報告 | First match | 1.173/1.260 | 0.307/0.348 |
+| 10000 報告 | Correct typo | 1.034/1.129 | 0.036/0.055 |
+| 10000 報告 | Prepend | 1.044/1.094 | 0.052/0.082 |
+| 20000 report | First match | 0.486/0.495 | 0.503/0.626 |
+| 20000 report | Correct typo | 0.461/0.483 | 0.038/0.044 |
+| 20000 report | Prepend | 0.483/0.506 | 0.046/0.060 |
+| 20000 報告 | First match | 2.247/2.443 | 0.429/0.965 |
+| 20000 報告 | Correct typo | 2.013/2.354 | 0.036/0.083 |
+| 20000 報告 | Prepend | 2.034/2.216 | 0.057/0.079 |
+| Control / 対照 | Open file choices | 9.943/10.747 | 9.921/11.043 |
+| Control / 対照 | Filter, many matches | 0.045/0.070 | 0.045/0.060 |
+| Control / 対照 | Filter, late match | 0.252/0.274 | 0.276/0.317 |
+| Control / 対照 | Extend a single match | 0.037/0.082 | 0.039/0.050 |
+| Control / 対照 | Extend a miss | 0.036/0.053 | 0.031/0.041 |
+| Control / 対照 | Repeated history, first Tab | 0.532/0.567 | 0.523/0.578 |
+| Control / 対照 | Repeated history, open choices | 0.027/0.036 | 0.025/0.043 |
+| Control / 対照 | Distinct history, first Tab | 0.992/1.086 | 0.975/1.018 |
+| Control / 対照 | Distinct history, open choices | 0.026/0.034 | 0.027/0.029 |
+
+Alt-Up after pasting a query of N/2 copies of a followed by b. Skip the newer word of N copies
+of a and the indicated suffix. Accept the older query plus WIN. Median [min–max] ms over nine runs.
+検索語は a を N/2 個と b。貼り付け後の Alt＋↑ で a が N 個と表の末尾文字からなる新しい単語を飛ばし、
+古い一致語（検索語＋WIN）を確定。9回の中央値［最小–最大］（ms）。é は C ロケールでの非 ASCII 入力。
+
+| N | Suffix / 末尾 | 7526130 | 7798988 |
+|---:|---|---:|---:|
+| 4096 | x | 3.927 [3.826–5.744] | 0.19 [0.154–0.297] |
+| 4096 | é | 5.927 [5.601–7.82] | 0.321 [0.301–0.452] |
+| 8192 | x | 14.91 [14.681–15.429] | 0.268 [0.251–0.291] |
+| 8192 | é | 21.824 [21.456–22.326] | 0.37 [0.336–0.406] |
+| 16384 | x | 58.181 [57.682–58.662] | 0.388 [0.373–0.424] |
+| 16384 | é | 85.006 [84.16–85.374] | 0.504 [0.453–0.542] |
+
+Reversing the initial order for 31 runs at 20k confirmed a small cost on ASCII first search
+(0.484 → 0.498 ms) and the late-match control (0.248 → 0.267). Correction fell from 0.462
+to 0.031 ms. Keep the change for edits, mixed names and long near misses. With plain
+`cargo build --release --locked`, 17 runs on 20k 報告 names gave baseline / first prototype /
+b5e81ee medians of 1.046 / 0.364 / 0.383 ms for first search and 0.886 / 0.038 / 0.034 for
+correction. Sharing a finder slot and reading saved rows directly saved 16 B (3,107,904 to
+3,107,888) with mixed timing results. The first unbracketed 16k PTY trial stalled during input.
+Use bracketed paste before starting the timer and different command names to exclude line hints.
+
+Native PGO file bytes fell from 2,166,176 to 2,166,160, above the maintenance guideline.
+Mach-O `__text` grew from 1,951,468 to 1,952,088 B. Only libSystem appears in `otool -L`.
+Independent review of b5e81ee and recheck through 7798988 covered interrupted scans, ranking,
+locale boundaries and history recall. 159 Rust tests and 127 picker/completion/recall/history
+tests passed. Linux timing remains unmeasured.
+
+2万件で先に実行する版を逆にして31回測定。ASCII 初回は 0.484 → 0.498 ms、末尾一致の対照は
+0.248 → 0.267 ms と微増した。訂正は 0.462 → 0.031 ms。訂正・混在名・長い不一致語での効果から採用。
+通常 release の「報告」2万件17回で、変更前・初版・b5e81ee の順に初回は 1.046 / 0.364 / 0.383 ms、
+訂正は 0.886 / 0.038 / 0.034 ms。探索器の格納先を共用し保存した番号を直接読む変更は速度に一長一短が
+あり、16 B 小さい版を残した。16k の通常入力で計測前に停止したため貼り付けモードを使い、履歴の
+コマンド名も変えて行のヒントを除外した。配布版は全体で16 B 減、機械語は620 B 増。維持目安は超過。
+独立レビューと再確認で走査中断・順位・ロケール境界・履歴を検証。Rust 159件と関連端末試験127件が通過。
+Linux の速度は未測定。
+
+<a id="reverse-fields-20261216"></a>
+## 2026-12-16 · Picker traversal and printf fields / 候補巡回と書式の繰り返し
+
+Apple M1, macOS 27.2, APFS, Python 3.14, GNU Bash 5.3.20. Compare 1130bb7 and 70864f3 built with
+`sh tools/build-release.sh` and fresh native PGO. Rotate binaries between runs. Median [min–max] in ms.
+
+| Workload / 操作 | 1130bb7 | 70864f3 | Bash |
+|---|---:|---:|---:|
+| source | 27.207 [26.115–47.502] | 28.093 [26.237–58.146] | 50.065 [48.59–56.574] |
+| fields | 10.459 [9.994–10.926] | 9.785 [9.424–10.878] | 57.513 [55.852–61.953] |
+| fixed-2 | 14.069 [14.026–15.266] | 12.925 [12.78–13.036] | 60.897 [60.468–61.567] |
+| fixed-4 | 14.807 [14.748–14.982] | 13.104 [12.93–15.296] | 61.477 [60.265–65.521] |
+| fixed-8 | 15.81 [15.39–16.782] | 14.603 [14.093–15.413] | 66.429 [60.235–81.362] |
+| single | 5.271 [5.205–5.593] | 5.394 [5.243–6.491] | 71.343 [70.242–81.777] |
+| fallback | 0.632 [0.599–0.664] | 0.623 [0.571–0.738] | 135.162 [134.603–136.993] |
+| parameters | 9.002 [8.881–9.893] | 9.062 [8.748–9.359] | 134.977 [133.684–139.162] |
+| nosort slash 4096 | 5.299 [5.206–5.431] | 0.108 [0.106–0.109] | — |
+| unmarked slash 4096 | 5.487 [5.299–10.835] | 0.082 [0.08–0.163] | — |
+| reverse 4096 | 10.098 [9.743–14.017] | 8.678 [8.454–9.524] | — |
+| forward 4096 | 8.837 [8.455–9.026] | 8.596 [8.45–8.908] | — |
+| nosort slash 8192 | 10.484 [10.299–10.664] | 0.177 [0.173–0.182] | — |
+| unmarked slash 8192 | 10.639 [10.286–10.892] | 0.134 [0.13–0.145] | — |
+| reverse 8192 | 22.469 [21.965–22.843] | 17.444 [17.142–18.856] | — |
+| forward 8192 | 18.086 [17.673–18.379] | 17.846 [17.382–18.164] | — |
+| nosort slash 16384 | 20.61 [20.19–20.829] | 0.298 [0.288–0.352] | — |
+| unmarked slash 16384 | 21.838 [20.627–22.688] | 0.247 [0.24–0.255] | — |
+| reverse 16384 | 53.763 [53.595–56.114] | 34.543 [34.066–35.037] | — |
+| forward 16384 | 35.167 [35.016–35.928] | 34.471 [33.8–34.93] | — |
+
+```sh
+python3.14 tools/bench_plan.py BASE FINAL /opt/homebrew/bin/bash --runs 9
+for n in 4096 8192 16384; do
+    python3.14 tools/bench_plan.py BASE FINAL --traverse "$n" --runs 5
+done
+python3.14 tools/bench_picker.py BASE FINAL --runs 9
+python3.14 tools/bench_picker.py BASE FINAL --runs 9 --accept-first
+python3.14 tools/bench_completion.py BASE FINAL --listing --runs 5
+```
+
+- **Picker.** With a filename callback and 32 choices per screen, start at the first or last row, time
+  the sequence of PageDown or PageUp keys through each visible counter and verify the resulting argument.
+  The 16,384-entry result covers 511 page turns. The slash cases time one `/` in Ctrl-S through the
+  updated footer or empty result. Both continue typing after selection and check the saved argument.
+  A first driver waited for an uncolored filename after Backspace and timed out on SGR. Use the footer.
+- **Printf.** Format 512 integers 500 times per sample in an already running shell, varying only the
+  number of `%04d,` conversions in the format. Check the complete last output, stderr and status.
+  An ordinary release comparison (11 rotations, 3,107,888 → 3,107,904 → 3,107,904 B) at four
+  conversions took 11.463 → 10.310 → 9.933 ms with four cached slots then the one-byte separator shortcut.
+  The mixed `%s:%04d,` control took 8.337 → 8.388 → 7.804 ms. These exploratory runs overlapped compilation.
+  Only use the separate distribution comparison above for final timings.
+
+M1 実機で配布版を個別に学習し、交互に測った。表はミリ秒の中央値と範囲。
+1画面32件で順方向と逆方向に移動し、各ページの表示を待つ。16,384件の値は511回の合計。
+絞り込みは Ctrl-S 内の `/` 1打から表示まで。どちらも続けて入力し、確定後の実引数を検証する。
+初回の試験は色付きの名前を待ち損ねたためフッターを使った。printf は整数512個を500回処理し、
+1書式内の変換数だけを変えて結果を検証した。通常リリースの試作比較はビルドが並行したため参考値。
+
+**Size and verification / サイズと検証.** At 1130bb7 / cc6a103 / 70864f3 the signed file was
+2,166,160 / 2,166,176 / 2,166,176 B. Machine code was 1,951,480 / 1,950,552 / 1,951,468 B.
+The changes to the bit sets, format loop and filter left whole-file size 16 B higher and machine code
+12 B smaller. The final build links only libSystem and exceeds the maintenance guideline by 166,176 B.
+No Linux or network filesystem measurements. Independent diff and source review of cc6a103
+and incremental review of 70864f3 found no outstanding defects. A separate 100-pair comparison
+on ordinary releases matched Bash stdout, stderr and status. Pair the ten conversions
+`%d %02d %*s %.*d %.2Q %q %s %b %02x %+d` as A and B, use `A:B%%A!B%s%04d\n` and pass
+`3 2 4 1` eight times per call. See also the [compatibility checks](compatibility.md).
+
+変更前から配布ファイルは16バイト増え、機械語は12バイト減った。維持目安を166,176バイト超える。
+Linux とネットワーク上は未計測。差分・関連コードの独立レビューと追加差分の再確認で未解決の指摘はない。
+通常リリースの上記100組の試験では Bash と出力、診断、終了値が一致した。
+
+**Controls / 対照試験.** A reversed 17-run comparison without Bash gave 14.707 → 13.092 ms
+for four fields (outliers at 90.485 and 60.025), 5.356 → 5.341 for one group and 28.331 → 28.324
+for sourcing. Second Tab at 20,000 files took 0.077 → 0.075 ms, late filtering 0.247 → 0.252,
+listing 10,000 files 16.829 → 16.915. The speedups are specific to repeated fields, reverse
+paging and slash filters. Rust tests passed (155 + 4). The final distribution executable passed
+141 tests with two skips in `tests/shell.py FINAL -k completion -k picker -k printf -k slash -k quote -k compgen`
+using Homebrew Bash.
+
+順番を逆にした17回の再計測でも固定4変換は短縮し、1組だけの書式と再読込はほぼ同じ。
+効果を確認した範囲は複数の反復変換、逆方向のページ送り、スラッシュによる絞り込み。
+Rust 試験159件、配布版の関連試験141件が成功し、2件はスキップした。
+
+<a id="plan-trials-20261216"></a>
+## 2026-12-16 · First performance trials / 高速化計画の初回試行
+
+Apple M1, macOS 27.2, APFS, GNU Bash 5.3.20, Python 3.14, Homebrew bash-completion 2.18.0.
+Native `sh tools/build-release.sh` with independent stock training on e60e10b and bc71b22.
+Rebuild both revisions and run the following drivers from the updated tree with the two paths.
+Script timings exclude process startup. Terminal timings include the visible response.
+All times are milliseconds. Scripts and paged Alt-? show median [min–max], PTYs show median / p95 unless noted.
+
+Apple M1 実機で上記2版を通常の配布手順で個別に学習し、交互に測定した。単位はミリ秒。
+スクリプトは起動済みシェルで中央値と範囲、端末は特記以外は入力から画面までの中央値と95パーセンタイル。
+
+| Workload / 操作 | e60e10b | bc71b22 | Bash |
+|---|---:|---:|---:|
+| 20k files, second Tab / 2万件の2回目 | 9.736/10.259 | 0.079/0.193 | — |
+| Accept and execute / 確定と実行 | 0.630/0.690 | 0.428/0.510 | — |
+| Direct Ctrl-S / 直接絞り込み | 9.745/10.981 | 9.583/10.127 | — |
+| Filter last / 末尾まで絞る | 0.252/0.270 | 0.250/0.274 | — |
+| Alt-? first screen / 1万件の先頭画面 | 33.102 [30.870–36.472] | 5.755 [5.447–6.021] | — |
+| List 10k / 1万件全表示 | 36.819/38.907 | 17.586/18.432 | 92.701/95.372 |
+| List 10 / 10件全表示 | 0.239/0.388 | 0.236/0.331 | 0.142/0.227 |
+| Source ×2,000 / 再読込 | 31.550 [31.335–33.147] | 27.310 [26.771–28.133] | 50.049 [49.748–50.795] |
+| Format ×256 ×500 / 複数組 | 10.740 [10.617–11.021] | 10.126 [9.997–10.650] | 56.522 [55.988–57.054] |
+| Single ×30k / 1組 | 5.373 [5.154–5.711] | 5.564 [5.253–5.799] | 72.903 [70.714–78.596] |
+| Two parameters ×50k / 引数2つ | 9.675 [9.521–10.373] | 9.135 [8.969–9.482] | 137.529 [135.466–145.599] |
+| Unset fallback / 未設定 | 0.630 [0.596–0.714] | 0.638 [0.608–0.678] | 138.433 [135.591–145.574] |
+| Loaded login, range / 定義読込あり | 33.336 [31.190–44.863] | 33.897 [31.821–43.677] | 58.641 [56.507–64.555] |
+| First Tab, range / 初回補完 | 0.150 [0.132–0.168] | 0.147 [0.138–0.221] | 2.503 [2.249–2.831] |
+| Empty rc / 設定なし | 3.260/3.564 | 3.232/3.624 | 8.089/8.833 |
+| Append / 末尾入力 | 0.032/0.079 | 0.029/0.039 | — |
+| Insert near head / 先頭付近 | 0.115/0.137 | 0.116/0.198 | — |
+| Oldest of 32k hints / 最古の履歴候補 | 0.597/0.667 | 0.553/0.685 | — |
+
+Signed file / 署名済みファイル 2,149,568 → 2,166,160 B (+16,592).
+Mach-O `__text` 1,947,368 → 1,951,480 B (+4,112). Both link only libSystem. The batch adds a Darwin
+attribute reader, deferred picker and pager paths, and specialized format and argument handling.
+The result exceeds the maintenance guideline by 166,160 B and remains 333,840 B below the hard limit.
+The independently trained final release had no profile warnings.
+
+属性一括読取、選択・一覧での遅延処理、書式と引数の専用処理を加えた。維持目安を166,160バイト超過し、
+上限まで333,840バイト。最終配布版は個別に再学習し、プロファイル警告なし。
+
+```sh
+BASH_REF=/opt/homebrew/bin/bash
+python3.14 tools/bench_plan.py BASE FINAL "$BASH_REF" --runs 11
+python3.14 tools/bench_plan.py BASE FINAL --page --runs 11
+python3.14 tools/bench_picker.py BASE FINAL --accept-first --runs 11
+python3.14 tools/bench_picker.py BASE FINAL --runs 11
+python3.14 tools/bench_completion.py BASE FINAL --listing --bash "$BASH_REF" --runs 11
+python3.14 tools/bench_loaded_completion.py BASE FINAL "$BASH_REF" --runs 13 \
+  --bash-completion /opt/homebrew/share/bash-completion/bash_completion --compat-dir /opt/homebrew/etc/bash_completion.d
+python3.14 tools/bench_editing.py BASE FINAL --runs 17 --case append --case 'insert near head'
+python3.14 tools/bench_history.py BASE FINAL --runs 11 --local-hints --entries 32000
+python3.14 tools/bench_login.py FINAL --previous BASE --bash "$BASH_REF" --runs 21 --rcfile /dev/null
+```
+
+- **Picker.** First prototype, ordinary release, seven runs. Deferring expansion on Ctrl-S cut open time
+  from 10.048 to 0.081 but the first filter key went from 0.042 to 9.773. Skipping expansion for a shared
+  prefix moved the cost to a later match (0.226 → 9.713). Retain eager filter entry. Time ordinary Tab
+  separately through the saved argument. Bash has no equivalent live picker.
+- **Parsing.** A temporary timer around `session_source_at` during noninteractive sourcing of the installed
+  core with the site directory above summed 29.1–29.3 ms across calls over 10 µs in three runs. Nested calls
+  may overlap. This is a diagnostic, not a breakdown of interactive login. Test reuse with 2,000 reads of a
+  function containing a 512-byte literal. A fresh shell has no entries. Avoid persisting the AST until the
+  cost and correctness of serializing read options, diagnostics and source locations can be checked.
+- **Arguments.** The first prototype copied earlier arguments before discovering a missing parameter.
+  For the `fallback` case at 1,000,000 bytes × 1,500 iterations, six review trials took 47–57 → 91–106 ms.
+  After resolving the pair first, independent replay gave 37.07 → 38.11 ms median with a 475 ms cold outlier.
+  Bash exceeded the driver timeout at full scale. The shared control uses 131,072 bytes × 128.
+- **Listing.** `--page` times Alt-? through the first More prompt with confirmation off and checks the
+  next key after q. The full listing checks all 10,000 executable names with paging disabled. Only bare
+  names qualify for Darwin bulk reads. Network storage and Linux were unavailable for this run.
+
+Ctrl-S 遅延案は最初の絞り込み、次の試作は末尾への絞り込みに走査時間が移ったため見送った。
+通常の Tab を確定まで別に測る。解析時間の計装値は入れ子の可能性があり、対話起動の内訳には使わない。
+同一プロセスでの再読込を対象とし、永続化は解析条件・診断・位置情報の保存と復元の検証まで保留。
+引数の未設定時の二重コピーは2つの値を先に確認して解消。大きい再現例で Bash が時間切れになったため
+共通比較は縮小した。ページ送りは最初の画面、全件表示は最後まで検証した。ネットワーク上と Linux は未測定。
+
+**PGO trial / 学習条件の試行.** At 9e5c8f4 use the same trainer and stock workload, then merge one
+extra raw profile running the following with `LC_ALL=C` and `--norc --noprofile -c`.
+
+```bash
+a=one; b=two
+for ((i=0;i<128;i++)); do printf -v s "%s:%04d," "$a" 1 "$b" 2; done
+[[ $s == one:0001,two:0002, ]]
+```
+
+Compare both with `TONARI_PGO_PROFILE` using the drivers above (9 trials, 21 edits and startups).
+Both files were 2,166,160 B. Machine code grew from 1,951,744 to 1,955,416 B. Repeated fields
+improved from 10.680 to 9.511, empty startup 3.312 to 3.227. Append was 0.028 to 0.032 and
+oldest hint 0.590 to 0.634. Both experimental profiles discarded the same zero-count listing function
+after a control-flow edit. Keep stock training given mixed timings and no file saving. Retrain the final
+candidate from scratch.
+
+同じ学習用実行ファイルに上の処理を追加した試作は、書式の繰り返しが速くなった一方で履歴と入力に
+改善がなく、全体サイズは同じで機械語は3,672バイト増えた。両試作で一覧関数の未実行の計数が
+制御フロー変更により破棄された。学習手順は維持し、最終版は改めて学習した。
+
+**Controls / 対照試験.** Reversing the two Tonari builds (21 script, 31 loaded login, 51 edit trials)
+gave 31.080 → 26.541 for source, 10.653 → 10.092 for repeated fields and 9.637 → 9.050 for argument
+pairs. The single-group median rose again, 5.191 → 5.330 per 30,000 (about 5 ns per call). Keep
+the repeated-field gain. Loaded login was 32.982 → 32.986 with 438 functions and 166 registrations.
+Head insertion p95 was 0.137 → 0.136. No cold login improvement established. The 10-name listing
+remains slower than Bash by 0.094 ms in the main run.
+
+順番を逆にしても再読込、複数組の書式、引数2つで短縮した。書式1組は1回約5 ns 遅くなったが、
+複数組の短縮を採った。定義読込ありの起動はほぼ同じで、初回起動の短縮は確認できなかった。
+10件の全表示は Bash より0.094 ms 遅い。
+
+**Review / レビュー.** Independent diff and source review at 9e5c8f4, incremental fallback review at
+bc71b22. The final native binary passed 207 shell tests with two skips (`tests/shell.py FINAL -k picker
+-k completion -k printf -k source -k loop -k eval -k history`, Homebrew Bash reference).
+The earlier isolated hint timeout did not recur. Rust tests passed (154 + 4). Strict Clippy on the base
+and the trial both reported the same 16 test-target diagnostics. Future measurements could cover reverse
+paging with directory marks disabled and multiple fixed conversions per format.
+
+差分と関連ソースの独立レビュー後、引数未設定の修正を再確認した。最終配布版の関連試験は207件成功、
+2件スキップ。途中で一度出たヒントのタイムアウトは再現しなかった。Rust は158件成功。
+厳格な Clippy では基準と試作の両方でテスト対象に同じ16件の診断が出た。
+ディレクトリ印なしの逆順ページ移動と、書式内の複数の固定変換は追加計測の候補。
+
+<a id="shell-quoting-20261216"></a>
+## 2026-12-16 · Shell quoting / 引用処理
+
+Apple M1, macOS 27.2, LC_ALL=C, GNU Bash 5.3.20. Ordinary `cargo build --release --locked` binaries are all 3,107,824 B before packaging. The driver checks stdout, stderr and status against the expected bytes and Bash. It starts each shell, waits for a ready line, then sources the script, with one warmup and nine rotating samples. The three long cases use `printf -v dst %q` 2,000 times on 1,792-byte operands. Short cases print 12 arguments per invocation. Medians in ms.
+
+| Case / 入力 | 1910926 | Fixes e5e8598 | Shared predicate 4e36640 | Bash |
+|---|---:|---:|---:|---:|
+| Short / 短い語 | 3.775 | 3.624 | 3.554 | 13.055 |
+| Newline / 改行 | 3.642 | 3.687 | 3.470 | 13.098 |
+| Single quoting / 単一引用 | 3.740 | 3.757 | 3.660 | 18.828 |
+| Path / パス | 18.561 | 9.509 | 8.070 | 58.339 |
+| Spaces / 空白あり | 17.311 | 9.638 | 8.711 | 59.030 |
+| Dense punctuation / 記号のみ | 16.304 | 16.355 | 16.259 | 61.043 |
+
+```sh
+python3 tools/bench_loop_allocations.py BASE FIXES FINAL /opt/homebrew/bin/bash --bash /opt/homebrew/bin/bash --samples 9 --only quote quote-ansi quote-single quote-path quote-spaces quote-dense
+```
+
+Path ranges were 18.250–18.863 and 7.542–8.540 ms, spaces 17.067–17.712 and 8.540–10.690. Dense punctuation stayed within noise. The initial optimization alone (d97cc10) measured 9.268 and 9.280 ms for the first two long cases. Sharing all ASCII whitespace tests increased the latter from 9.317 to 11.942 ms in a separate run. Keep the common punctuation predicate and let printf check only space after ANSI quoting has handled controls. Apple Bash 3.2 differed on tilde spelling, so the exact check requires Bash 5.3. An early test invocation ran before the binary copy finished and failed. Rerunning on the completed artifact passed 114 with two skipped.
+
+同じ実機の起動済みシェルで1回予熱し、順番を交替して9回測った。長い入力は1,792バイトを2,000回引用する。通常のパスの範囲は18.250～18.863から7.542～8.540 ms、空白ありは17.067～17.712から8.540～10.690 ms。記号だけでは差は小さい。最初の高速化だけではそれぞれ9.268、9.280 ms。空白判定も共通化した試作は空白ありで9.317から11.942 ms に伸びた。制御文字を処理済みの printf はスペースだけを判定し、記号の判定を共有する。Apple Bash 3.2 はチルダの出力が異なる。バイナリのコピー前に開始した試験は失敗し、コピー完了後の再試験で114件成功、2件スキップ。
+
+### Apple arm64 shipping build / macOS arm64 配布版
+
+At 4e36640, `tools/build-release.sh` on the M1 (nightly-2026-11-20) produced 2,165,936 B, including 1,954,608 B in `__TEXT,__text`. Reuse its saved profile with `TONARI_PGO_PROFILE` and build cb7ef75 at threshold 56. The signed file measured 2,149,584 B and machine code 1,947,324 B. The whole file fell by 16,352 B and machine code by 7,284 B. A threshold-48 screen used separate training and measured 2,149,728 B. Its associative join was slower twice (3.973 → 4.219 and 3.870 → 4.035 ms). Training differs, so this does not isolate the effect of 48.
+
+| Native median, ms / 実機中央値 | 64 | 56 | Bash 5.3.20 |
+|---|---:|---:|---:|
+| Clean startup / 起動 | 3.149 | 3.086 | 7.933 |
+| Startup, 8 MiB journal / 履歴あり | 3.948 | 3.898 | — |
+| Associative joins / 連想配列の結合 | 3.848 | 3.868 | 23.279 |
+| Function definitions / 関数定義 | 1.294 | 1.281 | 3.631 |
+| Indexed listing / 添字配列の表示 | 2.379 | 2.359 | 4.506 |
+| Scalar declaration / 変数の表示 | 6.688 | 6.645 | 16.974 |
+| Open picker / 一覧の展開 | 9.860 | 9.900 | — |
+| Filter to last / 末尾へ絞り込み | 0.233 | 0.234 | — |
+| Distinct history, first Tab / 異なる履歴 | 0.952 | 0.944 | — |
+| Plain ASCII key / 英字入力 | 0.052 | 0.052 | — |
+| Japanese commit / 日本語入力 | 0.129 | 0.132 | — |
+
+```sh
+python3 tools/bench_startup.py T64 T56 --bash /opt/homebrew/bin/bash --runs 11
+python3 tools/bench_scripts.py T56 --previous T64 --bash /opt/homebrew/bin/bash --runs 31 --timing started --case r7-array-assoc --case function-definitions --case declare-indexed-list --case r7-declare
+python3 tools/bench_picker.py T56 T64 --runs 31 --locale ja_JP.UTF-8
+python3 tools/bench_key_paint.py T56 --previous T64 --runs 31 --case 'plain ASCII' --case 'Japanese commit'
+```
+
+An initial 11-run filter sample raised p95 from 0.279 to 0.584 ms. Reversing the order and running in isolation gave 0.241 and 0.242 ms. Reversing key tests for 41 samples gave 0.122 → 0.123 ms for ASCII and 0.081 → 0.074 ms for Japanese. The small differences varied between runs. Keep 56 on Apple arm64. Linux flags are unchanged.
+
+M1 で同一の学習結果を使い、LLVM が繰り返し現れる機械語を共通化する閾値を64から56に変更した。配布ファイルは16,352バイト、機械語は7,284バイト減った。48の試作では連想配列の結合が2回とも遅くなったが、別途学習したため閾値単独の影響は未確定。初回11回の比較では絞り込みの95パーセンタイルが0.279から0.584 ms に伸びた。順序を逆にし、他の計測と重ねず31回測ると0.241と0.242 ms だった。キー入力も順序を逆にして41回測り、英字は0.122 → 0.123 ms、日本語は0.081 → 0.074 ms。差は試行ごとに変わるため macOS arm64 だけ56を採用した。
+
+**Fresh training.** The shipping recipe at cb7ef75 produced 2,149,568 B (1,946,824 B machine code), versus 2,165,936 B (1,954,492 B) at 1910926. Both use only libSystem. Repeat the first loop command with these two artifacts and Bash. In that order the medians were 24.887 / 11.559 / 58.451 ms for paths, 22.427 / 12.491 / 56.416 ms with spaces and 23.657 / 23.784 / 58.327 ms for dense punctuation. The latter ranges overlapped (23.623–23.716 vs 23.324–24.430 ms). The new shipping build passed 114 focused checks with two platform skips.
+
+**再学習。** 通常の配布手順で学習し直すと、1910926 の2,165,936バイトから2,149,568バイトに縮んだ。維持目安を149,568バイト超える。上のループ試験で通常のパスは24.887から11.559 ms、空白ありは22.427から12.491 ms に短縮した。記号だけの入力は23.657から23.784 ms で測定範囲が重なった。配布版で関連試験114件が成功し、プラットフォーム依存の2件をスキップした。
+
 <a id="completion-grid"></a>
 ## 2026-12-16 · Completion layout and navigation / 補完一覧と候補移動
 

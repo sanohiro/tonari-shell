@@ -1,5 +1,155 @@
 # Engineering notes / 開発知見
 
+## 2026-12-16 · Picker redraw / ピッカーの差分描画
+
+[Measurements / 実測](benchmarks.md#picker-redraw-20261216) · [Neovim grid](https://github.com/neovim/neovim/blob/86f6103d35474337aa38a8a0468d5493dc3d645e/src/nvim/grid.c#L766-L817)
+
+Moving the selection changes two cells, including their attributes. Within one picker invocation
+remember the previous selection and repaint both cells in full. Keep repainting the draft and footer,
+clearing each line to remove stale suffixes. A page change, a wrapped draft, a new candidate set,
+filter editing, prompt escapes other than SGR or a fresh picker after resize requires a full frame.
+The work still includes visiting up to 32 visible entries and preparing the draft on every move.
+
+選択移動で内容や属性が変わる候補は2件。ピッカー内で前の選択位置だけを覚え、新旧のセルを丸ごと描く。
+入力行とフッターは行末の残りを消して毎回描き直す。ページ切替、折り返し、候補集合の変更、絞り込み編集、
+色や装飾以外のプロンプト制御、リサイズ後の再開時は全面描画する。最大32件の表示範囲の走査と入力行の
+組み立ては毎回行う。
+
+### Open observation / 未解決の観測
+
+On a 1×80 PTY both macOS releases (`/tmp/tnmove.BHlJ/old` at 2422434 and
+`/tmp/tnmove.BHlJ/post` at 8d5af6b) reproduce a separate issue. Run
+`complete -W 'q00 q01 q02 q03 q04 q05 q06 q07' echo`, type `echo q` and press Tab three times.
+The selected draft should stay visible. The unconditional newline before the footer scrolls it
+away, leaving [2/8]. Enter still selects q01. Selective repaint is disabled below three rows.
+
+上記の macOS 変更前後の両版で高さ1行・幅80桁にすると再現する別件。上記の補完定義で
+`echo q` に Tab 3回。選択した入力行を残したいが、フッター直前の改行で画面外へ流れ
+[2/8] の案内だけが残る。Enter は q01 を選択する。3行未満では差分描画を使わない。
+
+## 2026-12-16 · Reusing filter results / 絞り込み結果の再利用
+
+[Source review / 参照実装](performance-plan.md#oss-filter-20261216) · [PTY measurements / 端末計測](benchmarks.md#oss-filter-20261216)
+
+A substring matching a longer query also matches its prefix and suffix. Keep one completed subset
+in generator order within the picker (up to 1,024 indices and 256 query bytes). Recheck membership
+and rank after a correction. Discard incomplete scans. A required run of two or more ASCII digits
+survives case folding, so its absence rules out a mixed name before conversion. Independent review
+also found repeated prefix comparisons in Alt-Up. Above 32 ASCII bytes use the same linear substring
+search as folded Unicode. The threshold bounds comparisons even when the anchor occurs everywhere.
+
+部分文字列が長い検索語に一致すれば、その先頭・末尾の部分にも一致する。ピッカー内で走査が完了した
+結果を生成順に1組だけ保存し（候補番号1,024件、検索語256バイトまで）、訂正後は一致と順位を再計算する。
+中断した結果は使わない。連続した ASCII 数字2桁以上は大小変換でも変わらず、含まない候補は変換前に除外できる。
+独立レビューで Alt＋↑ の接頭辞の反復比較も判明した。ASCII 検索語が32バイトを超えたら Unicode と同じ
+線形の部分文字列探索を使い、同じ文字が続く場合の比較量を抑える。
+
+## 2026-12-16 · Reverse paging and repeated fields / 逆順のページ移動と繰り返し書式
+
+[Native trials and controls](benchmarks.md#reverse-fields-20261216)
+
+A filename callback can supply a literal trailing slash or a directory with its slash hidden by
+`mark-directories off`. Both used sorted row numbers. Visiting earlier pages shifted the entire
+recorded suffix on each insertion. Separate bit sets keep those two meanings distinct and let
+the picker resolve rows in any order. Run `marks_survive_reverse_and_sparse_selection`,
+`test_registered_word_ending_in_slash_preserves_argument_boundaries` and the forward and reverse
+PTY traversal. The bit sets grow to the highest marked row, so a single late mark can cost more
+memory than a sparse list.
+
+Each pass of a repeated printf starts at the same format byte. Cache up to four parsed fields in
+encounter order. The simple %s and %% paths bypass those slots every time. A dynamic field occupies a
+position but reads fresh arguments on each pass. Precision mutations use a copy. A one-byte separator
+immediately before the next field needs no search. Compare Bash in
+`test_printf_repeated_fields_keep_dynamic_width_and_fallback`.
+
+補完関数が返した末尾のスラッシュと、`mark-directories off` で印を隠したディレクトリは意味が違う。
+両方とも行番号を整列していたため、前のページを調べるたびに後続の番号が移動していた。
+それぞれをビット集合にして順序に依存せず記録する。末尾の1件だけに印がある場合はメモリが増え得る。
+上記の境界試験、実引数試験、端末での双方向のページ送りで検証する。
+
+printf の書式は毎回同じ順に読み始める。単純な %s と %% を除き、先頭4か所まで解析結果を保持する。
+可変幅の位置でも順番は進め、引数は毎回読み直す。精度の変更はコピーに限定する。
+次の変換まで区切りが1バイトなら探索を省く。上記の Bash 比較試験で確認する。
+
+In the slash filter a word already ending in `/` keeps that spelling. With `nosort` it also keeps
+its rank. With directory marking off, an unmarked word cannot gain a slash. Skip offscreen
+classification in these two cases. Visible and accepted rows still need the directory check for
+spacing. Test with `test_picker_slash_filter_preserves_literal_and_hidden_directories`.
+
+末尾に既に `/` があれば照合文字列は変わらず、`nosort` なら順位も変わらない。印を付けない設定なら
+末尾に `/` がない語へ新たに付くこともない。この2条件で画面外の分類を省き、表示・確定する行は
+従来どおり調べる。上記の端末試験で空白の有無と実引数を確認する。
+
+## 2026-12-16 · First performance trials / 高速化の初回試行
+
+[Trial results and reproduction](benchmarks.md#plan-trials-20261216) · [Plan](performance-plan.md)
+
+- A preview already fixes the order of its visible siblings. A forward Tab can select them before the tail
+  is read. Deferring the tail on Ctrl-S, however, moved the scan to the first discriminating keystroke.
+  Expand on entering filter mode. Measure both acceptance and late filtering with `bench_picker.py`.
+- For paged Alt-?, reserve space for a mark and classify rows as they are drawn. For a dense unpaged
+  listing of bare filenames, Darwin can return mode and user access in one pass. Require both to mark
+  regular files executable. Let normal lookup follow links. Check `test_completion_large_listing_marks_and_paging`.
+- The source cache is process-local. Reuse parsed units under the existing source, line, EOF and parser-option
+  checks. Always execute initialization. Check a same-length edit with `test_sourced_function_cache_rechecks_text_and_runs_initializers`.
+- The fixed printf field is local to one invocation. Nine decimal digits fit in an i32, so limiting a cached
+  spec to ten bytes including its conversion avoids suppressing overflow diagnostics. Dynamic widths still read arguments.
+  For a loop with two parameter arguments, resolve both before copying. A missing second value otherwise doubles
+  the copy of a large first value. Run `bench_plan.py` and `test_loop_parameter_refresh_after_fallback`.
+
+- 表示済みの同じ親の候補は順番が固定される。通常の Tab では残りを読まずに選べる。
+  Ctrl-S まで遅延すると絞り込みを決める最初の打鍵で走査を待つので、絞り込み開始時に全件展開する。
+  上記ピッカー試験で確定と末尾への絞り込みを両方測る。
+- Alt-? のページ送りでは印の幅を確保して描画時に分類する。macOS で現在地の名前を大量に一覧する場合は
+  モードと利用者権限を一括取得し、両方が許す通常ファイルに実行印を付ける。リンクは従来通り追跡する。
+- 同じシェルで再読込した解析単位は本文・行・EOF・解析設定を照合して再利用し、初期化は毎回実行する。
+  上記の回帰試験で同じ長さの書き替えを検出できることを確認する。
+- printf の書式再利用は1回の呼び出し内に限定する。変換文字込みで10バイト以内なら十進数は最大9桁で
+  i32 の桁あふれ警告を飛ばさない。可変幅は毎回読む。ループ内の引数2つは両方を解決してからコピーする。
+  後者が未設定だと前者を二重にコピーしていたため、上記の試験に再現例を追加した。
+
+**PTY observation, 2026-12-16.** On macOS arm64, `/tmp/tonopt.VASF/current` (9e5c8f4,
+`BASH_VERSION=5.2.0(1)-tonari`) once displayed the history suffix `wxyz ` for `echo ne` in
+`test_completion_inline_directory_order_and_mutation` under en_US.UTF-8. The test expected the
+file suffix `wde` after creating `newde`. Ten isolated reruns each on e60e10b and 9e5c8f4 passed.
+Cause unconfirmed.
+
+**端末試験の観測、2026-12-16。** macOS arm64 の上記実行ファイルと試験で、en_US.UTF-8 に切り替え
+`newde` 作成後に `echo ne` と打つと、期待したファイルの続き `wde` に代わり履歴と一致する
+`wxyz ` が一度出た。変更前後とも単独10回では再現せず、原因未確認。
+
+## 2026-12-16 · Planned performance experiments / 高速化の実験予定
+
+The [six-stage plan](performance-plan.md) starts with the second Tab. In the [M1 picker measurements](benchmarks.md#completion-grid),
+opening 20,000 choices took much longer than filtering them. Test whether the visible choices can be selected
+before expanding the rest. Time selection and cancellation as well as the first mark so delays remain visible.
+The plan tracks proposed trials, earlier evidence and reasons to revisit deferred ideas.
+
+[全6段階の計画](performance-plan.md)は2回目の Tab から始める。[M1 での計測](benchmarks.md#completion-grid)では
+2万件を開く時間が絞り込みより長かった。表示済みの候補を残りの展開前に選べるか試す。
+待ち時間が後に移っていないか、選択印が出るまでと確定・取消までを測る。試す案、過去の実測、
+保留案を再検討する条件は計画にまとめた。
+
+## 2026-12-16 · Shell quoting and array listings / 引用と配列の表示
+
+On macOS arm64 with LC_ALL=en_US.UTF-8, `/Users/hiro/Projects/tonari-shell/target/release/tonari` 0.2.5 (1910926, `BASH_VERSION=5.2.0(1)-tonari`) reproduced two differences from GNU Bash 5.3.20.
+
+- `printf '%#q' "'"` returned six bytes instead of Bash's two bytes `\'`. Both parsed as one apostrophe. The generic single-quoted writer added empty quote pairs on either side. Handle this one-byte operand once for alternate printf output, parameter quoting, aliases, traps and completion definitions. Run `test_lone_quote_output_and_reparse`.
+- `a=($'\302\205'); declare -p a` and `${a[@]@A}` showed a raw U+0085 in short indexed values. Bash emitted `$'\302\205'`. The 4,096-byte chunk shortcut checked ASCII controls alone under UTF-8. Route high bytes through the scalar formatter and let the locale decide printability. Run `test_array_nonprinting_unicode_listing` at both sides of the boundary.
+
+In `printf %q`, ASCII controls require ANSI quoting in either locale. Only high bytes require reading LC_CTYPE. Copy whole unescaped spans. Share shell punctuation with assignment output and keep the comma rule local to printf. See [measurements](benchmarks.md#shell-quoting-20261216).
+
+macOS arm64 の上記実行ファイルとロケールで、GNU Bash 5.3.20 と異なる挙動を2件再現した。
+
+- `printf '%#q' "'"` は Bash の2バイト `\'` に対して6バイト。どちらも読み直すと単一引用符1文字だが、汎用の引用処理が両側に空の引用を加えていた。単独の引用符を共通処理で扱い、パラメーター展開、エイリアス、トラップ、補完定義も上記試験で確認する。
+- `a=($'\302\205'); declare -p a` と `${a[@]@A}` が短い添字配列で U+0085 をそのまま出力した。Bash は `$'\302\205'`。4,096バイト未満の経路は UTF-8 で ASCII 制御文字しか調べていなかった。非 ASCII の値を通常の表示処理に渡し、ロケールに応じて判定する。上記試験で境界の前後を確認する。
+
+`printf %q` は ASCII 制御文字をどのロケールでも引用するため、非 ASCII を含む場合だけ LC_CTYPE を調べる。通常の文字はまとめてコピーし、変数一覧と記号判定を共通化した。コンマの扱いは printf に残した。[実測](benchmarks.md#shell-quoting-20261216)
+
+**Shipping decision, 2026-12-16.** Keep the Apple arm64 outliner threshold at 56 after comparing 64 and 56 with the same training profile. Reversed key and picker runs showed no consistent slowdown. A separate threshold-48 trial with independent training slowed associative joins. Verify with the [native timings and build conditions](benchmarks.md#shell-quoting-20261216).
+
+**2026-12-16 配布設定。** Apple arm64 は同一の学習データで64と56を比べ、機械語を共通化する閾値に56を採用した。キー入力と候補選択は順序を逆にしても一貫した遅延がなかった。別途学習した48の試作は連想配列の結合が遅かった。[実機計測と条件](benchmarks.md#shell-quoting-20261216)
+
 ## 2026-12-16 · Completion through Enter / 補完から Enter まで
 
 Reproduced in isolated tmux sessions on macOS arm64 with `/Users/hiro/Projects/tonari-shell/target/release/tonari` 0.2.5 (bc33211, `BASH_VERSION=5.2.0(1)-tonari`). The original observations follow. See the follow-up below for the diagnosis and regression checks.

@@ -32,6 +32,14 @@ def workloads(directory):
         command = "printf " + shlex.quote(fmt) + " "
         yield name, ("{ for ((i=0;i<2000;i++)); do " + command + " ".join([shlex.quote(arg)] * 12)
                      + "; done; } >/dev/null; " + command + shlex.quote(arg)), result
+    for name, value, quoted in (
+        ("quote-path", "pkg/module-10/" * 128, "pkg/module-10/" * 128),
+        ("quote-spaces", "pkg/a b/" * 224, "pkg/a\\ b/" * 224),
+        ("quote-dense", "!*" * 896, "\\!\\*" * 896),
+    ):
+        yield name, ("src=" + shlex.quote(value) +
+                     '; for ((i=0;i<2000;i++)); do printf -v dst %q "$src"; done; '
+                     'printf %s "$dst"'), quoted
     for name, value, result in (("target", "42", "00000042"), ("target-live", '"$i"', "00011999")):
         yield name, ('for ((i=0;i<12000;i++)); do printf -v out %08d ' + value
                      + '; done; echo "$out"'), result + "\n"

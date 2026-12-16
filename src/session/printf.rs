@@ -186,9 +186,16 @@ pub(crate) fn execute(
     if matches!(format.as_str(), "%s\\n" | "%s\n") {
         string_lines(&mut output, values);
     } else {
+        let mut cached = [None; 4];
         loop {
             let count = args.values.len();
-            match render(format.as_bytes(), &mut args, &mut output, &mut variables) {
+            match render(
+                &mut cached,
+                format.as_bytes(),
+                &mut args,
+                &mut output,
+                &mut variables,
+            ) {
                 Ok(true) if !args.values.is_empty() && count != args.values.len() => {
                     args.drain_stdout(&mut output);
                     continue;
@@ -492,6 +499,7 @@ enum Number {
     Float(f64),
 }
 
+#[derive(Clone, Copy)]
 struct Spec {
     flags: u8,
     width: i32,
@@ -888,12 +896,14 @@ fn amount<'a>(
 }
 
 fn render<'args>(
+    cached: &mut [Option<(usize, Spec, u8)>],
     mut input: &[u8],
     args: &mut Arguments<'args>,
     out: &mut Vec<u8>,
     variables: &mut Variables<'_, 'args>,
 ) -> Result<bool, std::borrow::Cow<'static, str>> {
     let start = out.len();
+    let mut fields = cached.iter_mut();
     while let Some((&byte, rest)) = input.split_first() {
         input = rest;
         match byte {
@@ -913,7 +923,26 @@ fn render<'args>(
             }
             b'%' => {
                 let original = input;
-                let (mut spec, conversion) = Spec::parse(&mut input, args, out)?;
+                // Every pass starts at the same byte. Even a dynamic field
+                // occupies its own slot, but it still consumes fresh arguments.
+                let slot = fields.next();
+                let (mut spec, conversion) =
+                    if let Some((len, spec, k)) = slot.as_deref().copied().flatten() {
+                        input = &input[len..];
+                        (spec, k)
+                    } else {
+                        let (spec, k) = Spec::parse(&mut input, args, out)?;
+                        let len = original.len() - input.len();
+                        // At most nine decimal digits, so no overflow diagnostic is lost.
+                        if let Some(slot) = slot
+                            && !args.values.is_empty()
+                            && len <= 10
+                            && !original[..len].contains(&b'*')
+                        {
+                            *slot = Some((len, spec, k));
+                        }
+                        (spec, k)
+                    };
                 match conversion {
                     b's' => spec.bytes(args.next().as_bytes(), out)?,
                     b'(' => {
@@ -1050,9 +1079,12 @@ fn render<'args>(
             }
             _ => {
                 out.push(byte);
-                let n = memchr::memchr2(b'%', b'\\', input).unwrap_or(input.len());
-                out.extend_from_slice(&input[..n]);
-                input = &input[n..];
+                // A single separator between fields needs no substring search.
+                if !matches!(input.first(), None | Some(b'%' | b'\\')) {
+                    let n = memchr::memchr2(b'%', b'\\', input).unwrap_or(input.len());
+                    out.extend_from_slice(&input[..n]);
+                    input = &input[n..];
+                }
             }
         }
     }
@@ -1064,7 +1096,8 @@ fn push_quote(out: &mut Vec<u8>, data: &[u8], session: &Session, single: bool) {
         out.extend_from_slice(b"''");
         return;
     }
-    let ascii_locale = session.ascii_quoting();
+    // Only high bytes depend on LC_CTYPE. ASCII controls still need ANSI quoting.
+    let ascii_locale = !data.is_ascii() && session.ascii_quoting();
     if needs_ansi(data, ascii_locale) {
         push_ansi_quote(out, data, ascii_locale);
         return;
@@ -1075,16 +1108,19 @@ fn push_quote(out: &mut Vec<u8>, data: &[u8], session: &Session, single: bool) {
         });
         return;
     }
+    let mut start = 0;
     for (i, &b) in data.iter().enumerate() {
-        if b.is_ascii_whitespace()
-            || b"!\"$&'()*,;<>?[\\]^`{|}".contains(&b)
+        if matches!(b, b' ' | b',')
+            || crate::word::quote::shell_special(b)
             || i == 0 && b == b'#'
             || crate::word::quote::tilde_at(data, i)
         {
+            out.extend_from_slice(&data[start..i]);
             out.push(b'\\');
+            start = i;
         }
-        out.push(b);
     }
+    out.extend_from_slice(&data[start..]);
 }
 
 #[cfg(test)]

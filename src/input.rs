@@ -1240,13 +1240,11 @@ fn text_units(
         }
         let probe = new_command && !last && !session.verbose && !expand_history;
         let parse = |session: &mut Session, unit: &str, eof| {
-            // A one-line sourced file has the same complete parser input on each
-            // visit. The eval cache keys the bytes, line and active read options.
+            // Share the bounded eval cache for repeated source units. Avoid
+            // filling it with short setup lines from larger scripts.
             if eval_line.is_some()
                 || (session.source_depth != 0
-                    && start == 0
-                    && last
-                    && line_number == first_line
+                    && (unit.len() >= 128 || start == 0 && last && line_number == first_line)
                     && !session.reads_aliases())
             {
                 eval::parse(session, unit, eof, base_line)
