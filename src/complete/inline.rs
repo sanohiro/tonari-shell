@@ -57,6 +57,9 @@ impl Hint {
         let Some(file) = self.file.take() else {
             return true;
         };
+        if file.stamp.is_none() {
+            return false;
+        }
         self.file = crate::editor::probe::Worker::Inline.run(
             Instant::now() + Duration::from_millis(80),
             waiting,
@@ -373,7 +376,7 @@ fn probe(
             .run(deadline, waiting, move |stop| {
                 let locale = order.and_then(crate::pattern::worker_locale);
                 let guard = locale.as_ref().and_then(|locale| locale.enter());
-                let stamp = if mode == Mode::Command {
+                let mut stamp = if mode == Mode::Command {
                     None
                 } else {
                     lookup
@@ -382,7 +385,7 @@ fn probe(
                         .ok()
                         .map(|m| command_cache::Stamp::new(&m))
                 };
-                Some((lookup.first(stop, guard.is_some())?, stamp))
+                Some((lookup.first(stop, guard.is_some(), &mut stamp)?, stamp))
             })
             .map(|(found, stamp)| {
                 if let Some(file) = &mut file {
@@ -680,6 +683,9 @@ impl Lookup {
                     || self.leaf.is_empty()
                     || self.path.join(&self.leaf).symlink_metadata().is_err())
         });
+        // A link target may change without touching this directory. Even
+        // a losing link can outrank the winner when its slash disappears.
+        let mut followed_link = false;
         let cached = if let Some(prior) = prior {
             prior
         } else {
@@ -719,6 +725,7 @@ impl Lookup {
                     {
                         return ControlFlow::Continue(());
                     }
+                    followed_link |= matches!(entry_kind, libc::DT_UNKNOWN | libc::DT_LNK);
                     let directory = entry_kind == libc::DT_DIR
                         || matches!(entry_kind, libc::DT_UNKNOWN | libc::DT_LNK)
                             && self.path.join(value).is_dir();
@@ -760,11 +767,18 @@ impl Lookup {
         if dir {
             name.push('/');
         }
-        let cacheable = cached.stamp.can_cache();
+        let cacheable = !followed_link
+            && !matches!(cached.kind, libc::DT_UNKNOWN | libc::DT_LNK)
+            && cached.stamp.can_cache();
         Some((name, unmark, cacheable.then_some(cached)))
     }
 
-    fn first(self, stop: &dyn Fn() -> bool, collate: bool) -> Option<(String, bool)> {
+    fn first(
+        self,
+        stop: &dyn Fn() -> bool,
+        collate: bool,
+        stamp: &mut Option<command_cache::Stamp>,
+    ) -> Option<(String, bool)> {
         let Self {
             mode,
             hide_dotfiles,
@@ -825,6 +839,9 @@ impl Lookup {
                         || (!collate && name != leaf && old.as_str() <= name)
                 }) {
                     return ControlFlow::Continue(());
+                }
+                if matches!(kind, libc::DT_UNKNOWN | libc::DT_LNK) {
+                    *stamp = None;
                 }
                 let directory = mode != Mode::Command
                     && (kind == libc::DT_DIR

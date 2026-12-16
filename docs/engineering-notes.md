@@ -14,6 +14,10 @@ macOS arm64 の 0609d8f では、#97 で加えた完全一致の確認が入力�
 
 **2026-12-16 レビュー追記。** 0609d8f で3件再現した。C ロケールで `abc/` と `abc-file` があると、Tab と違って薄い候補は末尾の印を除いて比較していた。両走査で印を含めて比較し、入力と完全に一致する名前は優先する。表示中に `newde` を削除した場合も次の打鍵で古い候補を引き継いでいたため、どちらの順序でも親の更新を確認する。履歴の検査結果は OS 文字列をキーにする。Rust の Path では上記3通りの綴りが等しくても、通常ファイルを指せるのは最初だけである。9f90c25 では文字と右矢印の連続入力で検査が中断される回帰も見つかった。明示的な確定時に直前の表示内容を再検証する。再現は上記の3試験を使う。
 
+**Incremental review, 8eea3fa.** Replacing the directory targeted by `files/abc -> ../target` with a file changes the order against `abc-file` without updating `files/`. Discard both the cached winner and the continuation when a link or unknown type required a lookup. Check `test_completion_inline_link_target_changes` with and without FIGNORE, both while typing and after Ctrl-U.
+
+**追加レビュー、8eea3fa。** 上記リンクの参照先をディレクトリからファイルに替えると、親の更新時刻が変わらなくても順位が逆転する。リンクや種類不明の項目を調べたときは、先頭候補のキャッシュも入力中の候補も再利用しない。上記のテストで FIGNORE の有無と、続けて入力する場合・Ctrl-U で打ち直す場合を確認する。
+
 ## 2026-12-16 · Completion follow-ups / 補完の残件
 
 macOS arm64, base 5ce5727. Four issues left open by the completion speed audit, each covered by a terminal test that fails on the base build:

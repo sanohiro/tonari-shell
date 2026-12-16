@@ -11571,6 +11571,30 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 os.write(fd, b"e" + key + b"\r")
                 self.read_until(fd, f"\x1b[?2004l{i}sample-long\r".encode())
 
+    def test_completion_inline_link_target_changes(self):
+        files = self.cwd / "files"
+        files.mkdir()
+        (files / "abc").symlink_to("../target")
+        (files / "abc-file").touch()
+        target = self.cwd / "target"
+        for settings in (b"", b"FIGNORE=.tmp\r"):
+            for edit in (b"b", b"\x15echo files/ab"):
+                with self.subTest(settings=settings, edit=edit):
+                    target.mkdir()
+                    fd = self.terminal_session(editing=True)
+                    if settings:
+                        os.write(fd, settings)
+                        self.read_until(fd, b"\x1b[?2004h")
+                    os.write(fd, b"echo files/a")
+                    self.read_until(fd, b"\x1b[2mbc-file\x1b[0m")
+                    target.rmdir()
+                    target.touch()
+                    try:
+                        os.write(fd, edit)
+                        self.read_until(fd, b"\x1b[2mc\x1b[0m")
+                    finally:
+                        target.unlink()
+
     def test_completion_inline_directory_order_and_mutation(self):
         (self.cwd / "abc").mkdir()
         (self.cwd / "abc-file").touch()
