@@ -727,6 +727,9 @@ pub(crate) struct Entries {
     startup: Option<std::rc::Rc<std::cell::RefCell<PrefixCount>>>,
     current: Option<usize>,
     current_lines: usize,
+    // Continuations were admitted with the first line, even if deletion
+    // or HISTSIZE later leaves just one of them.
+    current_block: bool,
     // A later history -r/-n can interleave imported entries with local edits.
     state: HistoryWindow<RecordState>,
     memory_only: usize,
@@ -1094,7 +1097,9 @@ impl Session {
                 policy.erase_duplicates = false;
                 count += 1;
             }
-            self.history_mut().current_lines = count.min(limit);
+            let h = self.history_mut();
+            h.current_lines = count.min(limit);
+            h.current_block = count > 1;
         }
         true
     }
@@ -1129,6 +1134,7 @@ impl Session {
         h.trim_to(limit);
         h.current = current.then(|| h.lines.len() - 1);
         h.current_lines = usize::from(current);
+        h.current_block = false;
     }
     pub(crate) fn finish_history_line(&mut self) {
         if let Some(data) = &mut self.history {
@@ -1153,7 +1159,7 @@ impl Session {
         for i in start..=index {
             let h = self.history.as_deref().unwrap();
             let line = &h.lines[i];
-            if (h.current_lines > 1 || self.accept_history(line, h.lines[..i].last()))
+            if (h.current_block || self.accept_history(line, h.lines[..i].last()))
                 && let Some(position) = History::append(
                     self,
                     line,

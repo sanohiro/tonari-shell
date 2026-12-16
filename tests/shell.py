@@ -10309,10 +10309,10 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
                     (self.cwd / ".bash_history").unlink(missing_ok=True)
                     fd = self.terminal_session(editing=True, shell=shell)
                     os.write(fd, b"echo before\r")
-                    self.read_until(fd, b"before\r\n\x1b[?2004h")
+                    self.read_until(fd, b"before\r\n" + (b"\x1b[?2004h" if shell == TONARI else b""))
                     os.write(fd, invocation.encode() + b"\r")
                     result = b"after" if "=" in invocation else b"before"
-                    self.read_until(fd, result + b"\r\n\x1b[?2004h")
+                    self.read_until(fd, b"\r\n" + result + b"\r\n")
                     os.write(fd, b" history >out; echo DON''E\r")
                     self.read_until(fd, b"DONE\r\n")
                     expected = ["echo before"]
@@ -10328,6 +10328,7 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
                                          expected)
 
     def test_history_delete_current_block(self):
+        self.env.update(HISTCONTROL="ignorespace")
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
         for shell in self.shells_for(5):
@@ -10336,7 +10337,7 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
                 with self.subTest(shell=shell, arg=arg):
                     (self.cwd / ".bash_history").write_text("echo saved\n")
                     journal.write_text("1\t9\t0\t/\techo saved\n")
-                    block = ["if true; then", f"history -d {arg}", "fi"]
+                    block = ["if true; then", f"history -d {arg}", " fi"]
                     result = subprocess.run([shell, "--noprofile", "--norc", "+O", "cmdhist", "-i"],
                                             input="\n".join(block + ["history", "exit", ""]),
                                             cwd=self.cwd, env=self.env, capture_output=True,

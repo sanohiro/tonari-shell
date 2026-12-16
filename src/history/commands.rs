@@ -1199,6 +1199,7 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
         let h = session.history_mut();
         h.current = h.lines.len().checked_sub(1);
         h.current_lines = replayed;
+        h.current_block = replayed > 1;
     }
     stderr_text!("{source}");
     Ok(crate::eval_text(session, &source, status))
