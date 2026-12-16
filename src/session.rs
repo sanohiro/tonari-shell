@@ -671,14 +671,10 @@ impl Variables {
         if is_collate_variable(name) {
             self.collate_generation = next_collate_generation();
         }
-        let reached = self
-            .entries
-            .get(name)
-            .is_some_and(|var| allexport || self.reaches_child(name, var));
-        if reached {
+        let var = self.entries.get_mut(name)?;
+        if allexport || Self::reaches_child_with(&self.inherited_names, name, var) {
             self.env_generation = self.env_generation.wrapping_add(1);
         }
-        let var = self.entries.get_mut(name)?;
         if allexport && !var.exported {
             self.environment_names.take();
             VariablePrefix::invalidate_on_export(self.prefix_names.get_mut(), name);
@@ -2598,9 +2594,16 @@ impl Session {
             return;
         }
         let exported = self.allexport || self.is_exported(name);
+        // A new non-exported name already missed the process environment
+        // in is_exported. An exported name may also be shell-only.
+        let inherited = std::cell::OnceCell::new();
+        if !exported {
+            let _ = inherited.set(false);
+        }
         self.variables.insert(
             name.into(),
             Variable {
+                inherited,
                 dynamic: live,
                 integer: dynamic::integer_attribute(name),
                 declared: true,
