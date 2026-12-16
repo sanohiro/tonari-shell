@@ -689,7 +689,7 @@ fn import_pages(limit: usize, bytes: u64) -> crate::TransientPages {
 impl InitialJournal {
     pub(crate) fn snapshot(session: &Session) -> Option<Self> {
         let path = file(session)?;
-        let m = fs::metadata(&path).ok()?;
+        let (journal, m) = open_journal(&path).ok()?;
         if session
             .history
             .as_deref()
@@ -698,10 +698,13 @@ impl InitialJournal {
         {
             return None;
         }
-        (m.is_file() && m.len() > 0).then(|| Self {
+        // A later append can truncate an unfinished record. Only committed
+        // bytes belong to the startup snapshot and the history -n cursor.
+        let len = complete_journal_end(&journal, m.len(), || false).ok()?;
+        (len > 0).then(|| Self {
             path,
             identity: (m.dev(), m.ino()),
-            len: m.len(),
+            len,
             modified: (m.mtime(), m.mtime_nsec()),
         })
     }
@@ -713,32 +716,57 @@ impl InitialJournal {
         if (m.dev(), m.ino()) != self.identity || m.len() < self.len {
             return Ok(());
         }
-        let available = session
-            .history_limit()
-            .saturating_sub(session.history_lines().len());
-        let pos = tail_lines_offset(&journal, self.len, available)?;
-        journal.seek(SeekFrom::Start(pos))?;
-        let _pages = import_pages(available, self.len - pos);
+        // Select the same saved window as an immediate recall. Local
+        // commands evict its oldest entries and advance the history base.
+        let limit = session.history_limit();
+        let mut end = self.len;
+        let mut start = tail_lines_offset(&journal, end, limit)?;
+        let _pages = import_pages(limit, end - start);
         let mut older = Vec::new();
         let mut timestamps = Vec::new();
-        let reader = BufReader::new(journal.take(self.len - pos));
-        let mut complete = pos;
-        read_journal(
-            reader,
-            || false,
-            &mut complete,
-            |record| {
-                if let Some(text) = decode(record.command) {
-                    older.push(text);
-                    timestamps.push(
-                        record
-                            .time
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(UNKNOWN_TIME),
-                    );
-                }
-            },
-        )?;
+        loop {
+            journal.seek(SeekFrom::Start(start))?;
+            let reader = BufReader::new((&journal).take(end - start));
+            let mut complete = start;
+            let first = older.len();
+            read_journal(
+                reader,
+                || false,
+                &mut complete,
+                |record| {
+                    if let Some(text) = decode(record.command) {
+                        older.push(text);
+                        timestamps.push(
+                            record
+                                .time
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(UNKNOWN_TIME),
+                        );
+                    }
+                },
+            )?;
+            if complete != end {
+                return Ok(());
+            }
+            let done = start == 0 || older.len() >= limit;
+            // Malformed records do not occupy history slots. Only when
+            // backfilling, collect batches newest first and reverse once.
+            if !done || end != self.len {
+                older[first..].reverse();
+                timestamps[first..].reverse();
+            }
+            if done {
+                break;
+            }
+            end = start;
+            start = tail_lines_offset(&journal, end, (limit - older.len()).max(256))?;
+        }
+        if end != self.len {
+            older.truncate(limit);
+            timestamps.truncate(limit);
+            older.reverse();
+            timestamps.reverse();
+        }
         let h = session.history_mut();
         let n = older.len();
         h.erase_counts = None;
@@ -747,10 +775,8 @@ impl InitialJournal {
         h.timestamps.prepend(timestamps);
         h.state.prepend(vec![RecordState::default(); n]);
         h.written += n;
-        h.imported = Some(Self {
-            len: complete,
-            ..self.clone()
-        });
+        h.trim_to(limit);
+        h.imported = Some(self.clone());
         Ok(())
     }
 }

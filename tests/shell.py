@@ -10299,6 +10299,56 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"signals=0\n", b""))
             self.assertEqual([(self.cwd / f).stat().st_size for f in ("a", "b")], [266, 268])
 
+    def test_startup_history_numbering_after_recall(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="3", HISTFILESIZE="500")
+        for shell in self.shells_for(5):
+            for recall in (False, True):
+                for delete in (False, True):
+                    with self.subTest(shell=shell, recall=recall, delete=delete):
+                        rows = [f"echo {i}\n" for i in range(3)]
+                        (self.cwd / ".bash_history").write_text("".join(rows))
+                        journal.write_text("".join("1\t15\t0\t/\t" + row for row in rows))
+                        fd = self.terminal_session(editing=True, shell=shell)
+                        if recall:
+                            os.write(fd, b"\x1b[A")
+                            self.read_until(fd, b"echo 2")
+                            os.write(fd, b"\x03")
+                            self.read_until(fd, PROMPT)
+                        cmd = (b"history -d 2; " if delete else b"") + b"history >result; echo DON''E"
+                        os.write(fd, cmd + b"\r")
+                        self.read_until(fd, b"DONE\r\n")
+                        expected = (b"    2  echo 2\n    3  " if delete else
+                                    b"    2  echo 1\n    3  echo 2\n    4  ")
+                        self.assertEqual((self.cwd / "result").read_bytes(), expected + cmd + b"\n")
+
+    def test_startup_history_ignores_bad_rows(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        rows = b"".join(b"1\t15\t0\t/\techo %d\n" % i for i in range(3))
+        self.env.update(HISTSIZE="3", HISTFILESIZE="500")
+        journal.write_bytes(rows + b"bad\n" * 600 + b"1\t15\t0\t/\tbad\\q\n\xff\n")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"history >result\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(),
+                         b"    2  echo 1\n    3  echo 2\n    4  history >result\n")
+
+    def test_startup_history_repaired_tail_before_first_import(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        rows = b"".join(b"1\t15\t0\t/\techo %d\n" % i for i in range(3))
+        self.env.update(HISTSIZE="10", HISTFILESIZE="500")
+        journal.write_bytes(rows + b"1\t15\t0\t/\t" + b"x" * 32768)
+        fd = self.terminal_session(editing=True)
+        for cmd in (b":", b"history -n", b"history -n", b"history >result"):
+            os.write(fd, cmd + b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(),
+                         b"    1  echo 0\n    2  echo 1\n    3  echo 2\n    4  :\n"
+                         b"    5  history -n\n    6  history -n\n    7  history >result\n")
+
     def test_history_import_checks_owner_bytes_and_partial_peer_rows(self):
         cases = [
             (r"""history -s anchor; history -w log; echo peer >> log; history -s mine; history -a log
