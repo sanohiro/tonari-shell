@@ -1878,14 +1878,19 @@ impl HomeSpelling {
 
 // The directory a word's leading tilde prefix names, as the shell expands it:
 // HOME, ~+, ~-, directory stack entries and named users. A repeated slash
-// after the prefix stays below it.
+// after the prefix stays below it. Without a slash only a named user counts:
+// insertion escapes the tilde of a slashless word unless the mark adds one.
 pub(crate) fn tilde_word_path(session: &Session, word: &str) -> Option<std::path::PathBuf> {
     let (prefix, tail) = match word.split_once('/') {
         Some((prefix, tail)) => (prefix, Some(tail)),
         None => (word, None),
     };
-    if !prefix.starts_with('~') {
-        return None;
+    let user = prefix.strip_prefix('~')?;
+    if tail.is_none() {
+        return (!user.is_empty())
+            .then(|| crate::word::named_home(user))
+            .flatten()
+            .map(Into::into);
     }
     let home = crate::word::tilde_with(prefix, session, |name| {
         session.scalar_setting(name).map(std::borrow::Cow::into_owned)

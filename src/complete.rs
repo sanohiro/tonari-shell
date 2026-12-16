@@ -1985,14 +1985,7 @@ impl ChoiceQuoting {
                 replacement.push_str("'\n'");
                 continue;
             }
-            // Like Bash, leave a leading tilde live unless the word names an
-            // existing file as written: a picked unmarked "~+" expands, while a
-            // directory entry named "~" stays literal.
-            let leading_tilde = i == 0
-                && c == '~'
-                && (common.contains('/') || directory)
-                && !self.literal_tilde
-                && std::fs::metadata(common.trim_end_matches('/')).is_err();
+            let leading_tilde = i == 0 && c == '~' && common.contains('/') && !self.literal_tilde;
             let ordinary = literal_completion_char(c) && self.event != Some(c);
             if !leading_tilde && !ordinary {
                 replacement.push('\\');
