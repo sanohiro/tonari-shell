@@ -182,11 +182,14 @@ pub(crate) fn candidates(
                 absolute = dir.join(path);
                 absolute.as_path()
             };
-            let is_dir = if let Some(kind) = path_kinds.get(lookup) {
+            // Path equality ignores a trailing slash and "/.", both of
+            // which require the preceding component to be a directory.
+            let key = lookup.as_os_str();
+            let is_dir = if let Some(kind) = path_kinds.get(key) {
                 *kind
             } else {
                 let kind = lookup.metadata().ok().map(|m| m.is_dir());
-                path_kinds.insert(lookup.to_owned(), kind);
+                path_kinds.insert(key.to_owned(), kind);
                 kind
             };
             if (dirs && is_dir != Some(true)) || (rank < 4 && is_dir.is_none()) {

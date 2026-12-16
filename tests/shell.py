@@ -11560,6 +11560,51 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         enter(br"save \~/Pr" + b"\t")
         self.assertEqual((self.cwd / "result").read_text(), "<~/Private/>")
 
+    def test_completion_queued_hint_acceptance(self):
+        self.env["LC_ALL"] = "en_US.UTF-8"
+        for i, key in enumerate((b"\x1b[C", b"\x06", b"\x05", b"\x1b[F", b"\x1bf", b"\x1b[1;5C")):
+            with self.subTest(key=key):
+                (self.cwd / f"{i}sample-long").touch()
+                fd = self.terminal_session(editing=True)
+                os.write(fd, f"echo {i}sampl".encode())
+                self.read_until(fd, b"\x1b[2me-long\x1b[0m")
+                os.write(fd, b"e" + key + b"\r")
+                self.read_until(fd, f"\x1b[?2004l{i}sample-long\r".encode())
+
+    def test_completion_inline_directory_order_and_mutation(self):
+        (self.cwd / "abc").mkdir()
+        (self.cwd / "abc-file").touch()
+        (self.cwd / "abzz").touch()
+        for settings in (b"", b"FIGNORE=.tmp\r"):
+            fd = self.terminal_session(editing=True)
+            if settings:
+                os.write(fd, settings)
+                self.read_until(fd, b"\x1b[?2004h")
+            os.write(fd, b"echo ab")
+            self.read_until(fd, b"\x1b[2mc-file\x1b[0m")
+            os.write(fd, b"c")
+            self.read_until(fd, b"abc\x1b[2m/\x1b[0m")
+            os.write(fd, b"\x15echo ab\t")
+            shown = self.read_until(fd, b"Tab select")
+            self.assertLess(shown.index(b"abc-file"), shown.index(b"abc/"))
+
+        (self.cwd / "newxyz").touch()
+        for locale in ("C", "en_US.UTF-8"):
+            with self.subTest(locale=locale):
+                self.env["LC_ALL"] = locale
+                (self.cwd / ".local/state/tonari/history").unlink(missing_ok=True)
+                (self.cwd / ".bash_history").unlink(missing_ok=True)
+                old = self.cwd / "newde"
+                old.touch()
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"echo ne")
+                self.read_until(fd, b"\x1b[2mwde\x1b[0m")
+                old.unlink()
+                os.write(fd, b"w")
+                self.read_until(fd, b"\x1b[2mxyz\x1b[0m")
+                os.write(fd, b"\x1b[C\r")
+                self.read_until(fd, b"\x1b[?2004lnewxyz\r")
+
     @unittest.skipUnless(sys.platform == "darwin", "macOS filename collation")
     def test_completion_inline_locale_order(self):
         self.env["LC_ALL"] = "en_US.UTF-8"
@@ -11960,6 +12005,20 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"tool \t\t")
         out = self.read_until(fd, b"  amber").replace(b"\r", b"")
         self.assertIn(b"> zeta\n  alpha\n  amber", out)
+
+    def test_history_argument_preserves_directory_requirements(self):
+        (self.cwd / "foo").mkdir()
+        (self.cwd / "foo/abc").touch()
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        for args in ("foo/abc foo/abc/", "foo/abc/ foo/abc", "foo/abc/. foo/abc"):
+            with self.subTest(args=args):
+                journal.write_text(f"1\t1\t0\t{self.cwd}\tprintf {args}\n")
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"echo ab\t")
+                self.read_until(fd, PROMPT + b"echo foo/abc ")
+                os.write(fd, b"\r")
+                self.read_until(fd, b"\x1b[?2004lfoo/abc\r")
 
     def test_history_literal_and_parsed_option_ties(self):
         (self.cwd / ".git").mkdir()

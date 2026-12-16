@@ -14,7 +14,7 @@ const LISTING_BUDGET: usize = 2 * 1024 * 1024;
 // All cached directories together stay within this bound.
 const TOTAL_BUDGET: usize = 8 * 1024 * 1024;
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Stamp {
     identity: (u64, u64),
     modified: (i64, i64),
