@@ -174,12 +174,12 @@ impl Completion {
                 let expanded = if let Some((len, parent)) = &self.display_parent {
                     // A repeated separator must not make the rest absolute.
                     Some(parent.join(word[*len..].trim_start_matches('/')))
-                } else if self.quoting.home().literal {
-                    None
-                } else if let Some(tail) = word.strip_prefix("~/") {
+                } else if let Some(tail) = word.strip_prefix("~/")
+                    && self.quoting.home.tilde
+                {
                     session.tilde_path(tail)
                 } else if let Some(tail) = word.strip_prefix("$HOME/")
-                    && self.quoting.home().variable
+                    && self.quoting.home.variable
                 {
                     // Only a kept variable spelling expands once accepted. Join as
                     // the shell does: "$HOME//x" is not the absolute path "/x".
@@ -188,6 +188,7 @@ impl Completion {
                         .map(|home| PathBuf::from(format!("{home}/{tail}")))
                 } else if let Some((user, tail)) =
                     word.strip_prefix('~').and_then(|w| w.split_once('/'))
+                    && self.quoting.home.tilde
                 {
                     crate::word::named_home(user).map(|home| Path::new(&home).join(tail))
                 } else {

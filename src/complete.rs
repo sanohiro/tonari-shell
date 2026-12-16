@@ -1647,6 +1647,7 @@ impl Context<'_> {
         let quoting = ChoiceQuoting {
             event: self.event,
             literal_tilde: crate::completion_spec::literal_home_prefix(typed),
+            home: crate::completion_spec::HomeSpelling::new(typed, noquote, source_prefix > 1),
             noquote,
             source_prefix,
             auto_quote,
@@ -1767,7 +1768,7 @@ impl Completion {
             crate::completion_spec::mark_filename(
                 session,
                 &mut self.choices[index],
-                self.quoting.home(),
+                self.quoting.home,
                 index,
                 &mut self.unmarked,
                 literal,
@@ -1807,6 +1808,8 @@ impl Completion {
 
 struct ChoiceQuoting {
     literal_tilde: bool,
+    // How an accepted choice spells the home directory, for classification.
+    pub(crate) home: crate::completion_spec::HomeSpelling,
     event: Option<char>,
     noquote: bool,
     source_prefix: usize,
@@ -1817,16 +1820,6 @@ struct ChoiceQuoting {
     separate_argument: bool,
     existing_quote: usize,
     existing_slash: bool,
-}
-
-impl ChoiceQuoting {
-    // How an accepted choice spells the home directory; see Self::replacement.
-    pub(crate) fn home(&self) -> crate::completion_spec::HomeSpelling {
-        crate::completion_spec::HomeSpelling {
-            literal: self.literal_tilde && !self.noquote,
-            variable: self.noquote || self.source_prefix > 1,
-        }
-    }
 }
 
 fn literal_completion_char(c: char) -> bool {

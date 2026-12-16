@@ -1693,13 +1693,12 @@ pub fn for_tab(
     // Classify the path the accepted word will name. Tab keeps "$HOME/" as a
     // variable only after a typed "$HOME/" prefix and when every word has it;
     // -o noquote inserts every word unchanged.
-    let noquote = options.contains(CompOption::Noquote);
-    let home = HomeSpelling {
-        literal: literal_home_prefix(prefix) && !noquote,
-        variable: noquote
-            || prefix.strip_prefix('"').unwrap_or(prefix).starts_with("$HOME/")
-                && words.iter().all(|w| w.starts_with("$HOME/")),
-    };
+    let home = HomeSpelling::new(
+        prefix,
+        options.contains(CompOption::Noquote),
+        prefix.strip_prefix('"').unwrap_or(prefix).starts_with("$HOME/")
+            && words.iter().all(|w| w.starts_with("$HOME/")),
+    );
     if options.contains(CompOption::Nosort) {
         // Borrow the candidates while recording first occurrences, then compact in place.
         if words.len() > 1 {
@@ -1845,17 +1844,29 @@ pub(crate) fn literal_home_prefix(raw: &str) -> bool {
 
 #[derive(Clone, Copy)]
 pub(crate) struct HomeSpelling {
-    // The typed word quotes "~" or "$HOME": the accepted word stays literal.
-    pub(crate) literal: bool,
-    // Acceptance keeps "$HOME/" unquoted, so the shell expands it.
+    // The accepted word's leading "~" stays unquoted, so the shell expands it.
+    pub(crate) tilde: bool,
+    // The accepted word keeps "$HOME/" where the shell expands it.
     pub(crate) variable: bool,
 }
 
-fn filename_is_dir(session: &Session, word: &str, home: HomeSpelling) -> bool {
-    if home.literal {
-        return Path::new(word).is_dir();
+impl HomeSpelling {
+    // Insertion keeps a quote the user opened. Single quotes keep "$HOME"
+    // literal, and either quote keeps "~" literal. Otherwise an escaped home
+    // prefix stays literal unless -o noquote inserts the word unchanged.
+    pub(crate) fn new(typed: &str, noquote: bool, keeps_variable: bool) -> Self {
+        let quoted = typed.starts_with(['\'', '"']);
+        Self {
+            tilde: !quoted && (noquote || !literal_home_prefix(typed)),
+            variable: !typed.starts_with('\'') && (noquote || keeps_variable),
+        }
     }
-    if let Some(user) = word.strip_prefix('~')
+}
+
+// Classify the path the accepted word names.
+fn filename_is_dir(session: &Session, word: &str, home: HomeSpelling) -> bool {
+    if home.tilde
+        && let Some(user) = word.strip_prefix('~')
         && !user.is_empty()
         && !user.contains('/')
     {
@@ -1869,6 +1880,7 @@ fn filename_is_dir(session: &Session, word: &str, home: HomeSpelling) -> bool {
     }
     let directory = word
         .strip_prefix("~/")
+        .filter(|_| home.tilde)
         .and_then(|rest| session.tilde_path(rest));
     directory
         .as_deref()

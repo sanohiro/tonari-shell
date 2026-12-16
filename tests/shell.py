@@ -10855,6 +10855,22 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\r")
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "result").read_text(), "<$HOME//many>")
+        # A quote the user opened stays in the inserted word: single quotes keep
+        # $HOME literal and either quote keeps ~ literal, even with -o noquote.
+        for options, reply, typed, expected in [
+            ("-o noquote", "$HOME/many", "'$HOME/ma", "<$HOME/many>"),
+            ("-o noquote", "~/many", '"~/ma', "<~/many>"),
+            ("", "~/many", '"$HOME/ma', "<~/many>"),
+        ]:
+            with self.subTest(options=options, typed=typed):
+                os.write(fd, f"\x15complete -r save; pick() {{ COMPREPLY=('{reply}'); }}; "
+                             f"complete -o filenames {options} -F pick save\r".encode())
+                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, f"save {typed}\t".encode())
+                self.read_until(fd, b"many")
+                os.write(fd, b"\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "result").read_text(), expected)
         os.write(fd, b"pick() { COMPREPLY=('$HOME/mark-file' '$HOME/mark-run'); }; "
                      b"complete -o filenames -o noquote -F pick show\r")
         self.read_until(fd, b"\x1b[?2004h")
