@@ -1,5 +1,17 @@
 # Engineering notes / 開発知見
 
+## 2026-12-16 · Planned performance experiments / 高速化の実験予定
+
+The [six-stage plan](performance-plan.md) starts with the second Tab. In the [M1 picker measurements](benchmarks.md#completion-grid),
+opening 20,000 choices took much longer than filtering them. Test whether the visible choices can be selected
+before expanding the rest. Time selection and cancellation as well as the first mark so delays remain visible.
+The plan tracks proposed trials, earlier evidence and reasons to revisit deferred ideas.
+
+[全6段階の計画](performance-plan.md)は2回目の Tab から始める。[M1 での計測](benchmarks.md#completion-grid)では
+2万件を開く時間が絞り込みより長かった。表示済みの候補を残りの展開前に選べるか試す。
+待ち時間が後に移っていないか、選択印が出るまでと確定・取消までを測る。試す案、過去の実測、
+保留案を再検討する条件は計画にまとめた。
+
 ## 2026-12-16 · Shell quoting and array listings / 引用と配列の表示
 
 On macOS arm64 with LC_ALL=en_US.UTF-8, `/Users/hiro/Projects/tonari-shell/target/release/tonari` 0.2.5 (1910926, `BASH_VERSION=5.2.0(1)-tonari`) reproduced two differences from GNU Bash 5.3.20.
