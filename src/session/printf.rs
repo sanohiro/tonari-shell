@@ -1064,7 +1064,8 @@ fn push_quote(out: &mut Vec<u8>, data: &[u8], session: &Session, single: bool) {
         out.extend_from_slice(b"''");
         return;
     }
-    let ascii_locale = session.ascii_quoting();
+    // Only high bytes depend on LC_CTYPE. ASCII controls still need ANSI quoting.
+    let ascii_locale = !data.is_ascii() && session.ascii_quoting();
     if needs_ansi(data, ascii_locale) {
         push_ansi_quote(out, data, ascii_locale);
         return;
@@ -1075,16 +1076,18 @@ fn push_quote(out: &mut Vec<u8>, data: &[u8], session: &Session, single: bool) {
         });
         return;
     }
+    let mut start = 0;
     for (i, &b) in data.iter().enumerate() {
-        if b.is_ascii_whitespace()
-            || b"!\"$&'()*,;<>?[\\]^`{|}".contains(&b)
+        if matches!(b, b' ' | b'!' | b'"' | b'$' | b'&'..=b'*' | b',' | b';' | b'<' | b'>' | b'?' | b'['..=b'^' | b'`' | b'{'..=b'}')
             || i == 0 && b == b'#'
             || crate::word::quote::tilde_at(data, i)
         {
+            out.extend_from_slice(&data[start..i]);
             out.push(b'\\');
+            start = i;
         }
-        out.push(b);
     }
+    out.extend_from_slice(&data[start..]);
 }
 
 #[cfg(test)]

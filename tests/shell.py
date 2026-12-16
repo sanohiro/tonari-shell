@@ -6960,6 +6960,17 @@ d" $'x\ty\nz' $'\303\251\xC3\xA9' $'a\0discard'b
         if int(self.command(BASH, 'echo "${BASH_VERSINFO[0]}"').stdout) >= 5:
             self.compare(r"""printf '%s\0' $'\u96EA\U0001F331'""", 0, "雪🌱\0".encode())
 
+    def test_printf_q_ascii_bytes_and_tilde_positions(self):
+        words = [chr(c) for c in range(1, 128)] + [
+            "a" * 1024, "!*" * 512, "a#b", "x=~", "x:~", "a~", "雪\n", "é"]
+        for locale in ("C", "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"):
+            self.env["LC_ALL"] = locale
+            cmd = r"""printf '%q\0' "$@" """
+            actual = self.command(TONARI, cmd, "sh", *words)
+            expected = self.command(BASH, cmd, "sh", *words)
+            self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
+                             (0, expected.stdout, b""), locale)
+
     def test_printf_q_round_trip(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         words = ["", "a b", "\t\n", "\\", "'", '"', "`", "$x", "$(echo oops)", "a; b", "*?[", "雪🌱"]
