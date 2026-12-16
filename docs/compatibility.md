@@ -1,5 +1,11 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-16 · A lone apostrophe and nonprinting characters / 単独の引用符と非表示文字
+
+GNU Bash 5.3.20 and Tonari now both emit `\'` for a lone apostrophe with `%#q` and `%#Q`. The output parses back to a single argument. Apple Bash 3.2 also differs from 5.3 on the exact spelling of `%q` for `~`, so the byte comparison uses Bash 5.3. Indexed array output follows the same locale-dependent printability check as scalar declarations. See `test_printf_q_ascii_bytes_and_tilde_positions`, `test_lone_quote_output_and_reparse` and `test_array_nonprinting_unicode_listing` in [shell.py](../tests/shell.py).
+
+単独の引用符に対する `%#q` と `%#Q` は GNU Bash 5.3.20 と同じ `\'` を出力し、読み直しても1引数になる。Apple Bash 3.2 は `~` の `%q` 表記が5.3と異なるため、バイト単位の照合には5.3を使う。添字配列もスカラー変数と同じロケールの表示可否判定を使う。再現は上記3試験。
+
 ## 2026-12-16 · Selection and partial names / 候補選択と入力途中の名前
 
 On macOS arm64, GNU Bash 5.3.20 with `skip-completed-text on` repeats the extension in `Bo│.txt` when completing `Book.txt`. Tonari follows fish 4.9.3 here to pass the existing filename. The setting off still permits duplication. After accepting `"$HOME"/`, Tab must use the actual home even if a literal local `$HOME/` exists. Bash can choose the local directory. See `test_completion_quoted_variable_and_extension` and `test_completion_paging_and_width_independent_accept`. The picker keeps generator order across each row so Tab advances in that order. Fish usually fills columns first.

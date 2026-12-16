@@ -1,5 +1,60 @@
 # Startup and execution / 起動と実行性能
 
+<a id="shell-quoting-20261216"></a>
+## 2026-12-16 · Shell quoting / 引用処理
+
+Apple M1, macOS 27.2, LC_ALL=C, GNU Bash 5.3.20. Ordinary `cargo build --release --locked` binaries are all 3,107,824 B before packaging. The driver checks stdout, stderr and status against the expected bytes and Bash. It starts each shell, waits for a ready line, then sources the script, with one warmup and nine rotating samples. The three long cases use `printf -v dst %q` 2,000 times on 1,792-byte operands. Short cases print 12 arguments per invocation. Medians in ms.
+
+| Case / 入力 | 1910926 | Fixes e5e8598 | Shared predicate 4e36640 | Bash |
+|---|---:|---:|---:|---:|
+| Short / 短い語 | 3.775 | 3.624 | 3.554 | 13.055 |
+| Newline / 改行 | 3.642 | 3.687 | 3.470 | 13.098 |
+| Single quoting / 単一引用 | 3.740 | 3.757 | 3.660 | 18.828 |
+| Path / パス | 18.561 | 9.509 | 8.070 | 58.339 |
+| Spaces / 空白あり | 17.311 | 9.638 | 8.711 | 59.030 |
+| Dense punctuation / 記号のみ | 16.304 | 16.355 | 16.259 | 61.043 |
+
+```sh
+python3 tools/bench_loop_allocations.py BASE FIXES FINAL /opt/homebrew/bin/bash --bash /opt/homebrew/bin/bash --samples 9 --only quote quote-ansi quote-single quote-path quote-spaces quote-dense
+```
+
+Path ranges were 18.250–18.863 and 7.542–8.540 ms, spaces 17.067–17.712 and 8.540–10.690. Dense punctuation stayed within noise. The initial optimization alone (d97cc10) measured 9.268 and 9.280 ms for the first two long cases. Sharing all ASCII whitespace tests increased the latter from 9.317 to 11.942 ms in a separate run. Keep the common punctuation predicate and let printf check only space after ANSI quoting has handled controls. Apple Bash 3.2 differed on tilde spelling, so the exact check requires Bash 5.3. An early test invocation ran before the binary copy finished and failed. Rerunning on the completed artifact passed 114 with two skipped.
+
+同じ実機の起動済みシェルで1回予熱し、順番を交替して9回測った。長い入力は1,792バイトを2,000回引用する。通常のパスの範囲は18.250～18.863から7.542～8.540 ms、空白ありは17.067～17.712から8.540～10.690 ms。記号だけでは差は小さい。最初の高速化だけではそれぞれ9.268、9.280 ms。空白判定も共通化した試作は空白ありで9.317から11.942 ms に伸びた。制御文字を処理済みの printf はスペースだけを判定し、記号の判定を共有する。Apple Bash 3.2 はチルダの出力が異なる。バイナリのコピー前に開始した試験は失敗し、コピー完了後の再試験で114件成功、2件スキップ。
+
+### Apple arm64 shipping build / macOS arm64 配布版
+
+At 4e36640, `tools/build-release.sh` on the M1 (nightly-2026-11-20) produced 2,165,936 B, including 1,954,608 B in `__TEXT,__text`. Reuse its saved profile with `TONARI_PGO_PROFILE` and build cb7ef75 at threshold 56. The signed file measured 2,149,584 B and machine code 1,947,324 B. The whole file fell by 16,352 B and machine code by 7,284 B. A threshold-48 screen used separate training and measured 2,149,728 B. Its associative join was slower twice (3.973 → 4.219 and 3.870 → 4.035 ms). Training differs, so this does not isolate the effect of 48.
+
+| Native median, ms / 実機中央値 | 64 | 56 | Bash 5.3.20 |
+|---|---:|---:|---:|
+| Clean startup / 起動 | 3.149 | 3.086 | 7.933 |
+| Startup, 8 MiB journal / 履歴あり | 3.948 | 3.898 | — |
+| Associative joins / 連想配列の結合 | 3.848 | 3.868 | 23.279 |
+| Function definitions / 関数定義 | 1.294 | 1.281 | 3.631 |
+| Indexed listing / 添字配列の表示 | 2.379 | 2.359 | 4.506 |
+| Scalar declaration / 変数の表示 | 6.688 | 6.645 | 16.974 |
+| Open picker / 一覧の展開 | 9.860 | 9.900 | — |
+| Filter to last / 末尾へ絞り込み | 0.233 | 0.234 | — |
+| Distinct history, first Tab / 異なる履歴 | 0.952 | 0.944 | — |
+| Plain ASCII key / 英字入力 | 0.052 | 0.052 | — |
+| Japanese commit / 日本語入力 | 0.129 | 0.132 | — |
+
+```sh
+python3 tools/bench_startup.py T64 T56 --bash /opt/homebrew/bin/bash --runs 11
+python3 tools/bench_scripts.py T56 --previous T64 --bash /opt/homebrew/bin/bash --runs 31 --timing started --case r7-array-assoc --case function-definitions --case declare-indexed-list --case r7-declare
+python3 tools/bench_picker.py T56 T64 --runs 31 --locale ja_JP.UTF-8
+python3 tools/bench_key_paint.py T56 --previous T64 --runs 31 --case 'plain ASCII' --case 'Japanese commit'
+```
+
+An initial 11-run filter sample raised p95 from 0.279 to 0.584 ms. Reversing the order and running in isolation gave 0.241 and 0.242 ms. Reversing key tests for 41 samples gave 0.122 → 0.123 ms for ASCII and 0.081 → 0.074 ms for Japanese. The small differences varied between runs. Keep 56 on Apple arm64. Linux flags are unchanged.
+
+M1 で同一の学習結果を使い、LLVM が繰り返し現れる機械語を共通化する閾値を64から56に変更した。配布ファイルは16,352バイト、機械語は7,284バイト減った。48の試作では連想配列の結合が2回とも遅くなったが、別途学習したため閾値単独の影響は未確定。初回11回の比較では絞り込みの95パーセンタイルが0.279から0.584 ms に伸びた。順序を逆にし、他の計測と重ねず31回測ると0.241と0.242 ms だった。キー入力も順序を逆にして41回測り、英字は0.122 → 0.123 ms、日本語は0.081 → 0.074 ms。差は試行ごとに変わるため macOS arm64 だけ56を採用した。
+
+**Fresh training.** The shipping recipe at cb7ef75 produced 2,149,568 B (1,946,824 B machine code), versus 2,165,936 B (1,954,492 B) at 1910926. Both use only libSystem. Repeat the first loop command with these two artifacts and Bash. In that order the medians were 24.887 / 11.559 / 58.451 ms for paths, 22.427 / 12.491 / 56.416 ms with spaces and 23.657 / 23.784 / 58.327 ms for dense punctuation. The latter ranges overlapped (23.623–23.716 vs 23.324–24.430 ms). The new shipping build passed 114 focused checks with two platform skips.
+
+**再学習。** 通常の配布手順で学習し直すと、1910926 の2,165,936バイトから2,149,568バイトに縮んだ。維持目安を149,568バイト超える。上のループ試験で通常のパスは24.887から11.559 ms、空白ありは22.427から12.491 ms に短縮した。記号だけの入力は23.657から23.784 ms で測定範囲が重なった。配布版で関連試験114件が成功し、プラットフォーム依存の2件をスキップした。
+
 <a id="completion-grid"></a>
 ## 2026-12-16 · Completion layout and navigation / 補完一覧と候補移動
 

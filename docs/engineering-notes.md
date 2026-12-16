@@ -1,5 +1,25 @@
 # Engineering notes / 開発知見
 
+## 2026-12-16 · Shell quoting and array listings / 引用と配列の表示
+
+On macOS arm64 with LC_ALL=en_US.UTF-8, `/Users/hiro/Projects/tonari-shell/target/release/tonari` 0.2.5 (1910926, `BASH_VERSION=5.2.0(1)-tonari`) reproduced two differences from GNU Bash 5.3.20.
+
+- `printf '%#q' "'"` returned six bytes instead of Bash's two bytes `\'`. Both parsed as one apostrophe. The generic single-quoted writer added empty quote pairs on either side. Handle this one-byte operand once for alternate printf output, parameter quoting, aliases, traps and completion definitions. Run `test_lone_quote_output_and_reparse`.
+- `a=($'\302\205'); declare -p a` and `${a[@]@A}` showed a raw U+0085 in short indexed values. Bash emitted `$'\302\205'`. The 4,096-byte chunk shortcut checked ASCII controls alone under UTF-8. Route high bytes through the scalar formatter and let the locale decide printability. Run `test_array_nonprinting_unicode_listing` at both sides of the boundary.
+
+In `printf %q`, ASCII controls require ANSI quoting in either locale. Only high bytes require reading LC_CTYPE. Copy whole unescaped spans. Share shell punctuation with assignment output and keep the comma rule local to printf. See [measurements](benchmarks.md#shell-quoting-20261216).
+
+macOS arm64 の上記実行ファイルとロケールで、GNU Bash 5.3.20 と異なる挙動を2件再現した。
+
+- `printf '%#q' "'"` は Bash の2バイト `\'` に対して6バイト。どちらも読み直すと単一引用符1文字だが、汎用の引用処理が両側に空の引用を加えていた。単独の引用符を共通処理で扱い、パラメーター展開、エイリアス、トラップ、補完定義も上記試験で確認する。
+- `a=($'\302\205'); declare -p a` と `${a[@]@A}` が短い添字配列で U+0085 をそのまま出力した。Bash は `$'\302\205'`。4,096バイト未満の経路は UTF-8 で ASCII 制御文字しか調べていなかった。非 ASCII の値を通常の表示処理に渡し、ロケールに応じて判定する。上記試験で境界の前後を確認する。
+
+`printf %q` は ASCII 制御文字をどのロケールでも引用するため、非 ASCII を含む場合だけ LC_CTYPE を調べる。通常の文字はまとめてコピーし、変数一覧と記号判定を共通化した。コンマの扱いは printf に残した。[実測](benchmarks.md#shell-quoting-20261216)
+
+**Shipping decision, 2026-12-16.** Keep the Apple arm64 outliner threshold at 56 after comparing 64 and 56 with the same training profile. Reversed key and picker runs showed no consistent slowdown. A separate threshold-48 trial with independent training slowed associative joins. Verify with the [native timings and build conditions](benchmarks.md#shell-quoting-20261216).
+
+**2026-12-16 配布設定。** Apple arm64 は同一の学習データで64と56を比べ、機械語を共通化する閾値に56を採用した。キー入力と候補選択は順序を逆にしても一貫した遅延がなかった。別途学習した48の試作は連想配列の結合が遅かった。[実機計測と条件](benchmarks.md#shell-quoting-20261216)
+
 ## 2026-12-16 · Completion through Enter / 補完から Enter まで
 
 Reproduced in isolated tmux sessions on macOS arm64 with `/Users/hiro/Projects/tonari-shell/target/release/tonari` 0.2.5 (bc33211, `BASH_VERSION=5.2.0(1)-tonari`). The original observations follow. See the follow-up below for the diagnosis and regression checks.
