@@ -10934,21 +10934,23 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         # Typeahead is drawn while a large listing checks its files, before the rows.
         slow = self.cwd / "slow"
         slow.mkdir()
-        for i in range(4000):
-            path = slow / f"s{i:04}"
+        # Enough files that a runner with few cores is still classifying when
+        # the key arrives.
+        for i in range(20000):
+            path = slow / f"s{i:05}"
             path.touch()
             path.chmod(0o755)
         os.write(fd, b"\x15: slow/s\x1b?")
         time.sleep(0.002)
         os.write(fd, b"@")
-        data = self.read_until(fd, b"slow/s3999*")
+        data = self.read_until(fd, b"slow/s19999*")
         # The replayed key redraws the whole draft below the listing. The redraw
         # may arrive in the same read as the last row.
-        rest = data[data.index(b"slow/s3999*") + len(b"slow/s3999*"):]
+        rest = data[data.index(b"slow/s19999*") + len(b"slow/s19999*"):]
         self.read_until(fd, b": slow/s@", initial=rest)
         # Linux checks permissions too quickly for the key to arrive in time.
         if sys.platform == "darwin":
-            self.assertIn(b"@", data[:data.index(b"slow/s0000*")], data[:400])
+            self.assertIn(b"@", data[:data.index(b"slow/s00000*")], data[:400])
         os.write(fd, b"\x01echo \x05\r")
         self.read_until(fd, b"slow/s@\r\n")
 
@@ -11630,29 +11632,37 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 if absent:
                     self.assertNotIn(absent.encode(), shown)
 
-        # The hint names Tab's first row. Shift_JIS cannot convert the parent "あ/",
-        # so strcoll compares the whole spelling by bytes and "zB" comes first.
+        # The hint names Tab's first row. Shift_JIS cannot convert the parent "あ/";
+        # where strcoll then compares the whole spelling by bytes (recent macOS),
+        # "zB" comes first. Either way the hint and Tab agree.
         (self.cwd / "あ").mkdir()
         for name in ("za", "zB"):
             (self.cwd / "あ" / name).touch()
         self.env.pop("LC_ALL", None)
         self.env.update(LC_CTYPE="ja_JP.SJIS", LC_COLLATE="en_US.UTF-8")
         fd = self.terminal_session(editing=True)
-        os.write(fd, "echo あ/z".encode())
-        self.read_until(fd, b"\x1b[2mB\x1b[0m")
+
+        def hint(line):
+            os.write(fd, b"\x15" + line.encode())
+            data = self.read_until(fd, b"\x1b[0m")
+            return data[data.rindex(b"\x1b[2m") + 4:data.rindex(b"\x1b[0m")]
+
+        first = hint("echo あ/z")
+        self.assertIn(first, (b"a", b"B"))
         os.write(fd, b"\t")
         shown = self.read_until(fd, b"Tab select")
-        self.assertLess(shown.index("あ/zB".encode()), shown.index("あ/za".encode()))
+        other = b"a" if first == b"B" else b"B"
+        self.assertLess(shown.index("あ/z".encode() + first), shown.index("あ/z".encode() + other))
+        os.write(fd, b"\x1b")
+        self.read_until(fd, "echo あ/z".encode())
 
         # A cached winner for the parent "い/" (a symlink to ".") does not
         # carry over to the same directory spelled without it.
         for name in ("za", "zB"):
             (self.cwd / name).touch()
         (self.cwd / "い").symlink_to(".")
-        os.write(fd, "\x15echo い/z".encode())
-        self.read_until(fd, b"\x1b[2mB\x1b[0m")
-        os.write(fd, b"\x15echo z")
-        self.read_until(fd, b"\x1b[2ma\x1b[0m")
+        self.assertEqual(hint("echo い/z"), first)
+        self.assertEqual(hint("echo z"), b"a")
 
         # A case-insensitive volume finds "ColorS" as "Colors"; the cached
         # hint must still name ColorSync.
