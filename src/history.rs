@@ -1152,7 +1152,7 @@ impl Session {
         status: u8,
         history: Option<&mut History>,
     ) {
-        let mut window = history.map(|h| &mut h.window);
+        let window = history.map(|h| &mut h.window);
         let Some(h) = self.history.as_deref() else {
             return;
         };
@@ -1161,23 +1161,33 @@ impl Session {
         if !self.history_enabled {
             return;
         }
-        for i in start..=index {
-            let h = self.history.as_deref().unwrap();
-            let line = &h.lines[i];
-            if (h.current_block || self.accept_history(line, h.lines[..i].last()))
-                && let Some(position) = History::append(
-                    self,
-                    line,
-                    cwd,
-                    status,
-                    h.timestamps[i],
-                    window.as_deref_mut(),
-                )
-            {
-                self.history_mut().mark_journaled(i, position);
-            } else {
-                let after = JournalPosition::snapshot(self);
-                self.history_mut().state[i].after = after;
+        // Keep one record per physical line but lock and append the
+        // submitted block together. Only later imports need its final offset.
+        let accepted =
+            h.current_block || self.accept_history(&h.lines[index], h.lines[..index].last());
+        let position = if accepted {
+            let mut rows = (start..=index).map(|i| (h.lines[i].as_str(), h.timestamps[i]));
+            History::append(self, &mut rows, cwd, status, window)
+        } else {
+            None
+        };
+        if let Some(position) = position {
+            let h = self.history_mut();
+            for i in start..=index {
+                h.mark_journaled(i);
+            }
+            if h.memory_only != 0 && index + 1 < h.state.len() {
+                let after = Some(std::rc::Rc::new(position));
+                for state in &mut h.state[index + 1..] {
+                    if state.memory_only {
+                        state.after.clone_from(&after);
+                    }
+                }
+            }
+        } else {
+            let after = JournalPosition::snapshot(self);
+            for state in &mut self.history_mut().state[start..=index] {
+                state.after.clone_from(&after);
             }
         }
     }
@@ -1327,18 +1337,8 @@ impl Entries {
             && fs::metadata(path).is_ok_and(|m| self.incomplete_inode((m.dev(), m.ino())))
     }
 
-    fn mark_journaled(&mut self, i: usize, position: JournalPosition) {
+    fn mark_journaled(&mut self, i: usize) {
         self.state[i].after = None;
-        // A builtin can import records after its command was entered but
-        // before its journal append. Its imports follow it in recall order.
-        if self.memory_only > 1 && i + 1 < self.state.len() {
-            let after = Some(std::rc::Rc::new(position));
-            for state in &mut self.state[i + 1..] {
-                if state.memory_only {
-                    state.after.clone_from(&after);
-                }
-            }
-        }
         if std::mem::take(&mut self.state[i].memory_only) {
             self.memory_only -= 1;
         }
@@ -1653,9 +1653,17 @@ impl History {
             .and_then(|h| h.timestamps.last())
             .copied()
             .unwrap_or(UNKNOWN_TIME);
-        if let Some(position) = Self::append(session, source, cwd, status, stamp, None) {
+        if Self::append(
+            session,
+            &mut std::iter::once((source, stamp)),
+            cwd,
+            status,
+            None,
+        )
+        .is_some()
+        {
             let h = session.history_mut();
-            h.mark_journaled(h.lines.len() - 1, position);
+            h.mark_journaled(h.lines.len() - 1);
         }
     }
 
@@ -1686,15 +1694,13 @@ impl History {
         self.window.prepare(session, waiting);
     }
 
-    fn append(
+    fn append<'a>(
         session: &Session,
-        source: &str,
+        rows: &mut dyn Iterator<Item = (&'a str, i64)>,
         cwd: Option<&str>,
         status: u8,
-        timestamp: i64,
         window: Option<&mut window::Window>,
     ) -> Option<JournalPosition> {
-        let text = source.strip_suffix('\n').unwrap_or(source);
         let path = file(session)?;
         let dir = path.parent().unwrap();
         if !dir.is_dir()
@@ -1719,21 +1725,6 @@ impl History {
         if !meta.is_file() {
             return None;
         }
-        // One line per entry, including pastes with embedded tabs and newlines.
-        let mut entry = if session.get("HISTTIMEFORMAT").is_some() {
-            let timestamp = if timestamp == UNKNOWN_TIME {
-                unsafe { libc::time(std::ptr::null_mut()) }
-            } else {
-                timestamp
-            };
-            format!("2\t{timestamp}\t{}\t{status}\t", std::process::id())
-        } else {
-            format!("1\t{}\t{status}\t", std::process::id())
-        };
-        encode(cwd.unwrap_or(""), &mut entry);
-        entry.push('\t');
-        encode(text, &mut entry);
-        entry.push('\n');
         // A writer that exited mid-record left no complete newline. Discard
         // just that suffix while holding the same lock used by every writer.
         let mut len = meta.len();
@@ -1747,17 +1738,48 @@ impl History {
                 len = complete;
             }
         }
+        // One line per entry, including pastes with embedded tabs and newlines.
+        use std::fmt::Write as _;
+        let timed = session.get("HISTTIMEFORMAT").is_some();
+        let mut entry = String::new();
+        let pid = std::process::id();
+        let mut flushed = 0;
+        for (source, timestamp) in rows {
+            // Bound scratch space even when a long cwd repeats on every row.
+            if entry.len() >= 64 * 1024 {
+                if journal.write_all(entry.as_bytes()).is_err() {
+                    let _ = journal.set_len(len);
+                    return None;
+                }
+                flushed += entry.len() as u64;
+                entry.clear();
+            }
+            if timed {
+                let timestamp = if timestamp == UNKNOWN_TIME {
+                    unsafe { libc::time(std::ptr::null_mut()) }
+                } else {
+                    timestamp
+                };
+                write!(entry, "2\t{timestamp}\t{pid}\t{status}\t").unwrap();
+            } else {
+                write!(entry, "1\t{pid}\t{status}\t").unwrap();
+            }
+            encode(cwd.unwrap_or(""), &mut entry);
+            entry.push('\t');
+            encode(source.strip_suffix('\n').unwrap_or(source), &mut entry);
+            entry.push('\n');
+        }
         if journal.write_all(entry.as_bytes()).is_err() {
             // Keep the next writer from joining its record to a partial write.
             let _ = journal.set_len(len);
             return None;
         }
-        if let Some(cache) = tracked {
+        if let Some(cache) = tracked.filter(|_| flushed == 0) {
             cache.appended(&journal, entry.as_bytes());
         }
         Some(JournalPosition {
             identity: (meta.dev(), meta.ino()),
-            end: len + entry.len() as u64,
+            end: len + flushed + entry.len() as u64,
         })
     }
 
@@ -2794,10 +2816,9 @@ mod tests {
         );
         History::append(
             &session,
-            "new 🌱",
+            &mut std::iter::once(("new 🌱", UNKNOWN_TIME)),
             None,
             0,
-            UNKNOWN_TIME,
             Some(&mut history.window),
         );
         assert!(history.window.complete(&session).is_some());

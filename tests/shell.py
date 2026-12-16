@@ -10371,6 +10371,23 @@ fc -e ed
                     self.assertEqual([s.split("\t")[-1] for s in journal.read_text().splitlines()],
                                      ["echo OLD", "echo A", "echo A", "history 3", "exit 9"])
 
+    def test_history_large_replay_journal(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        journal.write_bytes(b"1\t9\t0\t/\techo OLD\nunfinished")
+        block = ["{"] + [f": row-{i:04}-雪" for i in range(1800)] + ["}"]
+        script = " ed(){ printf '%s\\n' '" + "\n".join(block) + "' > \"$1\"; }\nfc -e ed\necho LAST\n exit\n"
+        result = subprocess.run([TONARI, "--noprofile", "--norc", "+O", "cmdhist", "-i"],
+                                input=script, cwd=self.cwd, capture_output=True, text=True, timeout=10,
+                                env=dict(self.env, HISTCONTROL="ignorespace", HISTSIZE="5000",
+                                         HISTFILESIZE="5000", HISTTIMEFORMAT="%s"))
+        self.assertEqual(result.stdout, "LAST\n")
+        self.assertEqual(result.returncode, 0)
+        rows = journal.read_text().splitlines()
+        self.assertGreater(journal.stat().st_size, 65536)
+        self.assertEqual([s.split("\t")[-1] for s in rows], ["echo OLD", *block, "echo LAST"])
+        self.assertTrue(all(s.startswith("2\t") for s in rows[1:]))
+
     def test_history_ignored_fc_replay(self):
         self.env.update(HISTCONTROL="ignorespace", HISTSIZE="100", HISTFILESIZE="100")
         journal = self.cwd / ".local/state/tonari/history"
