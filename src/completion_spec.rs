@@ -1902,13 +1902,14 @@ pub(crate) fn tilde_word_path(session: &Session, word: &str) -> Option<std::path
 // Classify the path the accepted word names.
 fn filename_is_dir(session: &Session, word: &str, home: HomeSpelling) -> bool {
     if home.tilde && word.starts_with('~') {
-        // A bare known user gains the slash that keeps its tilde live on
-        // insertion, even with a missing home, as Bash expands it. Other bare
-        // forms stay literal words; insertion escapes their tilde.
+        // As on main: a bare known user gains the slash that keeps its tilde
+        // live on insertion, even with a missing home, as Bash expands it.
+        // Other "~x" words stay literal; a bare "~" checks the literal path.
         if !word.contains('/') {
-            return word.len() > 1 && crate::word::named_home(&word[1..]).is_some();
-        }
-        if let Some(path) = tilde_word_path(session, word) {
+            if word.len() > 1 {
+                return crate::word::named_home(&word[1..]).is_some();
+            }
+        } else if let Some(path) = tilde_word_path(session, word) {
             return path.is_dir();
         }
     }

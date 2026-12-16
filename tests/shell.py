@@ -10893,10 +10893,22 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                     self.assertEqual(result, expected)
         os.write(fd, b"\x15bind 'set mark-directories off'\r")
         self.read_until(fd, b"\x1b[?2004h")
-        # A filesystem directory named "~" stays literal when picked.
         tilde_dir = self.cwd / "tl"
         (tilde_dir / "~").mkdir(parents=True)
         (tilde_dir / "other").mkdir()
+        # A callback's bare "~" beside a literal "./~" directory gains a slash
+        # and continues as a path, as on Bash.
+        os.write(fd, b"cd tl; bind 'set mark-directories on'; complete -r save; pick() { COMPREPLY=('~'); }; "
+                     b"complete -o filenames -o noquote -F pick save\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"save b\t")
+        self.read_until(fd, b"~/")
+        os.write(fd, b"child\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertTrue((self.cwd / "tl" / "result").read_text().endswith("/child>"))
+        os.write(fd, b"cd ..; bind 'set mark-directories off'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        # A filesystem directory named "~" stays literal when picked.
         for spec in (b"complete -r save", b"complete -f save", b"complete -o plusdirs -W xyz save"):
             with self.subTest(spec=spec):
                 os.write(fd, b"cd tl; " + spec + b"\r")
