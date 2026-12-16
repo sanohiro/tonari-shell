@@ -7908,6 +7908,32 @@ show @(entry-???-?.log|x?.t.xt)
                     self.assertEqual(expected.stdout.count(b"\0"), count)
                     self.compare(source, 0, expected.stdout)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin locale collation")
+    def test_ascii_glob_collation_matches_strcoll(self):
+        # ASCII names take a weight table. Contractions such as Czech "ch",
+        # Danish "aa" and Hungarian "cs" must keep the C library order.
+        rng = random.Random(7)
+        # A few non-ASCII names check comparisons between the two paths.
+        names = {"chata", "cesta", "hrad", "Chata", "aarhus", "Aa", "ab", "zz", "csak", "cz",
+                 "a-b", "a_b", "ab.", "AB", "a b", "#x", "~y", "10", "9", "a.txt", "A.txt",
+                 "é1", "zé", "ač", "あ", "Å", "cha-é", "ab\u0301",
+                 # Arabic, Ukrainian and Chinese elements whose pairs compose.
+                 "zu064B", "za", "zuA676", "zv", "z\\uFDD0A", "z\\uFDD0", "dz", "dzs"}
+        while len(names) < 4200:
+            names.add("".join(rng.choices("aAbBcChHsSzZ09-_. #~", k=rng.randint(1, 9))))
+        directory = self.cwd / "ascii"
+        directory.mkdir()
+        for name in names:
+            (directory / name).touch()
+        source = r'cd ascii && printf "%s\0" * && printf "%s\0" [ach]*'
+        for locale in ["ja_JP.UTF-8", "en_US.UTF-8", "cs_CZ.UTF-8", "da_DK.UTF-8", "hu_HU.UTF-8",
+                       "ar_AE.UTF-8", "uk_UA.UTF-8", "zh_CN.UTF-8", "fr_CA.UTF-8"]:
+            with self.subTest(locale=locale):
+                self.env["LC_ALL"] = locale
+                expected = self.command(BASH, source)
+                self.assertEqual((expected.returncode, expected.stderr), (0, b""))
+                self.compare(source, 0, expected.stdout)
+
     def test_numeric_glob_sorts_large_decimal_filenames(self):
         names = ["10", "8", "008", "90000000000000000000", "100000000000000000000",
                  "+7", "90000000000000000000z"]
@@ -10773,6 +10799,30 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b": mark-\x1b?")
         data = self.read_until(fd, b"mark-dir/  mark-file  mark-run*")
         self.assertNotIn(b"\x1b[35m", data)
+        # A repeated slash after an expanded parent still names that parent's file.
+        os.write(fd, b"\x15D=$PWD\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b": $D//mark-r\x1b?")
+        self.read_until(fd, b"$D//mark-run*")
+        # Large listings classify their files on worker threads in row order.
+        many = self.cwd / "many"
+        many.mkdir()
+        expected = []
+        for i in range(900):
+            path = many / f"m{i:03}"
+            if i % 50 == 7:
+                path.mkdir()
+                expected.append(f"many/m{i:03}/")
+            elif i * i % 7 < 3:
+                path.touch()
+                path.chmod(0o755)
+                expected.append(f"many/m{i:03}*")
+            else:
+                path.touch()
+                expected.append(f"many/m{i:03}")
+        os.write(fd, b"\x15: many/m\x1b?")
+        data = self.read_until(fd, expected[-1].encode())
+        self.assertIn("  ".join(expected).encode(), data.replace(b"\r", b"").replace(b"\n", b""))
         os.write(fd, b"\x15complete -o nosort -W 'mark-run mark-dir mark-data/' demo\r")
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"demo mark-\x1b?")
@@ -11395,6 +11445,66 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\t")
         page = self.read_until(fd, b"Tab select")
         self.assertLess(page.index("zzé".encode()), page.index(b"zzz"))
+
+        # ASCII names take the weight table; byte order would pick "-d".
+        # Czech "ch" is one collating element after "d" and keeps strcoll.
+        for directory, names, locale, hint in [
+            ("ascii", ("zz-d", "zza", "zzB", "zz_c"), "en_US.UTF-8", b"_c"),
+            ("czech", ("zzch", "zzi", "zzd"), "cs_CZ.UTF-8", b"d"),
+        ]:
+            with self.subTest(locale=locale):
+                (self.cwd / directory).mkdir()
+                for name in names:
+                    (self.cwd / directory / name).touch()
+                self.env["LC_ALL"] = locale
+                fd = self.terminal_session(editing=True)
+                os.write(fd, f"echo {directory}/zz".encode())
+                self.read_until(fd, b"\x1b[2m" + hint + b"\x1b[0m")
+
+        # The preview keeps the first eight rows in locale order, not byte order.
+        page = self.cwd / "page"
+        page.mkdir()
+        for name in ("zzB", "zz_c", "zz-d", "zza", "zzE", "zzf", "zzH", "zz~i", "zzJ",
+                     "zz#k", "zzl", "zzch", "zzd"):
+            (page / name).touch()
+        (page / "zz.g").mkdir()
+        head = ["zz_c", "zz-d", "zz.g/", "zz#k", "zz~i", "zza", "zzB"]
+        for locale, eighth, ninth in [("en_US.UTF-8", "zzch", "zzd"), ("cs_CZ.UTF-8", "zzd", "zzE")]:
+            with self.subTest(locale=locale, page=True):
+                self.env["LC_ALL"] = locale
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"echo page/zz\t")
+                shown = self.read_until(fd, b"Tab select").decode()
+                rows = [shown.index(name) for name in head + [eighth]]
+                self.assertEqual(rows, sorted(rows), shown)
+                self.assertNotIn(ninth, shown)
+
+        # Review witnesses. Arabic "u064B" is one element whose pairs all compose,
+        # a Shift_JIS character set makes strcoll see the trailing "あ", and a
+        # Hungarian exact file can sort after eight longer names. The picker lists
+        # an exact name first; it must keep its real spelling.
+        cases = [
+            ("ar", ["zu064B"] + [f"za{i}" for i in range(8)], {"LC_ALL": "ar_AE.UTF-8"},
+             "z", "zu064B", None),
+            ("sj", ["zz_cあ"] + [f"zz-d{i}" for i in range(8)],
+             {"LC_CTYPE": "ja_JP.SJIS", "LC_COLLATE": "en_US.UTF-8"}, "zz", "zz-d0", "zz_c"),
+            ("hu", ["dz"] + [f"dzあ{i}" for i in range(8)], {"LC_ALL": "hu_HU.UTF-8"},
+             "dz", "dz", "dz/"),
+        ]
+        for directory, names, env, typed, first, absent in cases:
+            with self.subTest(witness=directory):
+                (self.cwd / directory).mkdir()
+                for name in names:
+                    (self.cwd / directory / name).touch()
+                self.env.pop("LC_ALL", None)
+                self.env.update(env)
+                fd = self.terminal_session(editing=True)
+                os.write(fd, f"echo {directory}/{typed}\t".encode())
+                shown = self.read_until(fd, b"Tab select")
+                rows = [line for line in shown.split(b"\n") if directory.encode() + b"/" in line]
+                self.assertEqual(rows[1].rstrip(b"\r"), f"{directory}/{first}".encode(), shown)
+                if absent:
+                    self.assertNotIn(absent.encode(), shown)
 
     def test_completion_quoted_absolute_middle(self):
         (self.cwd / "one dir").mkdir()

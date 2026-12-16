@@ -541,13 +541,19 @@ fn visible_name(name: &str, leaf: &str, hide: bool) -> bool {
 }
 
 // Compare the same spelling shown by Tab, including the directory slash.
-fn prefer_file(best: &mut String, scratch: &mut String, name: &str, directory: bool) -> bool {
+fn prefer_file(
+    best: &mut String,
+    scratch: &mut String,
+    name: &str,
+    directory: bool,
+    fast: Option<&crate::pattern::FastCollation>,
+) -> bool {
     scratch.clear();
     scratch.push_str(name);
     if directory {
         scratch.push('/');
     }
-    if !best.is_empty() && crate::pattern::collated_order(best, scratch).is_le() {
+    if !best.is_empty() && crate::pattern::collated_order(best, scratch, fast).is_le() {
         return false;
     }
     std::mem::swap(best, scratch);
@@ -579,6 +585,10 @@ impl Lookup {
         } else {
             let locale = order.clone().and_then(crate::pattern::worker_locale);
             let guard = locale.as_ref().and_then(|locale| locale.enter());
+            let fast = guard
+                .is_some()
+                .then(crate::pattern::thread_collation)
+                .flatten();
             let mut name = String::new();
             let mut scratch = String::new();
             let mut kind = libc::DT_UNKNOWN;
@@ -607,7 +617,8 @@ impl Lookup {
                         let directory = entry_kind == libc::DT_DIR
                             || matches!(entry_kind, libc::DT_UNKNOWN | libc::DT_LNK)
                                 && self.path.join(value).is_dir();
-                        if !prefer_file(&mut name, &mut scratch, value, directory) {
+                        if !prefer_file(&mut name, &mut scratch, value, directory, fast.as_deref())
+                        {
                             return ControlFlow::Continue(());
                         }
                     } else if name.is_empty() || value < name.as_str() {
@@ -677,6 +688,7 @@ impl Lookup {
         let mut visited = 0usize;
         let mut checked_fd = false;
         let mut scratch = String::new();
+        let fast = collate.then(crate::pattern::thread_collation).flatten();
         let mut inspect = |dir: &Path, cached: bool| {
             let mut visit = |raw: Option<&std::ffi::CStr>, kind| {
                 visited += 1;
@@ -726,7 +738,7 @@ impl Lookup {
                     let word = slot.get_or_insert_with(String::new);
                     if collate && name != leaf {
                         if word.trim_end_matches('/') != leaf || word.is_empty() {
-                            prefer_file(word, &mut scratch, name, directory);
+                            prefer_file(word, &mut scratch, name, directory, fast.as_deref());
                         }
                         return ControlFlow::Continue(());
                     }

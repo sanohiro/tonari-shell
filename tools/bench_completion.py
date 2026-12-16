@@ -6,9 +6,11 @@ import math
 import os
 from pathlib import Path
 import re
+import select
 import statistics
 import tempfile
 import time
+import unicodedata
 
 from bench_history import PROMPT, read_until, terminal
 
@@ -178,18 +180,87 @@ def listing(shell, home, bash, expected, prefix):
         return elapsed
 
 
+class EditLine:
+    """Track one edited row, keeping dim suggestion cells apart from typed text."""
+    _TOKEN = re.compile(rb"\x1b\[([0-9;?]*)([A-Za-z])|\r|\n|[^\x1b\r\n]+")
+
+    def __init__(self):
+        self.cells, self.col, self.dim, self.pending = [], 0, False, b""
+
+    def feed(self, data):
+        data = self.pending + bytes(data)
+        # Keep an incomplete escape or UTF-8 sequence for the next read.
+        cut = data.rfind(b"\x1b")
+        if cut >= 0 and not re.match(rb"\x1b\[[0-9;?]*[A-Za-z]", data[cut:]):
+            data, self.pending = data[:cut], data[cut:]
+        else:
+            cut = len(data) - self._partial_utf8(data)
+            data, self.pending = data[:cut], data[cut:]
+        for token in self._TOKEN.finditer(data):
+            text = token[0]
+            if token[2]:
+                n = int(token[1] or 1) if token[1].isdigit() else 1
+                if token[2] == b"m":
+                    codes = token[1].split(b";")
+                    self.dim = b"2" in codes or (self.dim and codes[0] not in (b"", b"0"))
+                elif token[2] == b"C":
+                    self.col += n
+                elif token[2] == b"D":
+                    self.col = max(0, self.col - n)
+                elif token[2] in (b"J", b"K"):
+                    del self.cells[self.col:]
+            elif text in (b"\r", b"\n"):
+                self.col = 0
+                if text == b"\n":
+                    self.cells = []
+            else:
+                for char in text.decode(errors="replace"):
+                    width = 2 if unicodedata.east_asian_width(char) in "WF" else 1
+                    self.cells.extend([None] * (self.col + width - len(self.cells)))
+                    self.cells[self.col:self.col + width] = [None if self.dim else char] + [""] * (width - 1)
+                    self.col += width
+
+    @staticmethod
+    def _partial_utf8(data):
+        # Bytes of a UTF-8 sequence cut off at the end of this read.
+        for back in range(1, min(4, len(data)) + 1):
+            lead = data[-back]
+            if lead < 0x80:
+                return 0
+            if lead >= 0xC0:
+                need = 2 if lead < 0xE0 else 3 if lead < 0xF0 else 4
+                return back if back < need else 0
+        return 0
+
+    def typed(self):
+        return "".join(c for c in self.cells if c)
+
+
+def typed_key(fd, key, view, expected):
+    # The editor may clear a hint or repaint the line around the echoed key.
+    start = time.perf_counter_ns()
+    os.write(fd, key)
+    deadline = time.monotonic() + 10
+    while view.typed() != expected:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            raise TimeoutError(f"waiting for {expected!r}: {view.typed()!r}")
+        view.feed(os.read(fd, 4096))
+    return (time.perf_counter_ns() - start) / 1e6
+
+
 def typing(shell, home, bindir, metrics):
     with terminal(shell, home, bindir) as fd:
         os.write(fd, b"p")
         read_until(fd, b"\x1b[2mrintf entry-099999")
         for case, word in [("recent hint", "printf entry-"), ("no hint", "zebra42雪abc")]:
             os.write(fd, b"\x15")
-            read_until(fd, b"\r\x1b[J" + PROMPT)
-            line = PROMPT
+            view = EditLine()
+            view.feed(read_until(fd, b"\r\x1b[J" + PROMPT).rsplit(b"\r\x1b[J", 1)[1])
+            line = PROMPT.decode()
             for char in word:
-                key = char.encode()
-                metrics[case].append(timed_keys(fd, key, line + key, initial=line))
-                line += key
+                line += char
+                metrics[case].append(typed_key(fd, char.encode(), view, line))
         os.write(fd, b"\x15")
         read_until(fd, b"\r\x1b[J" + PROMPT)
         start = time.perf_counter_ns()

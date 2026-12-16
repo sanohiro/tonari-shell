@@ -1,6 +1,7 @@
 // Classification travels with the generator. A programmable word can have the
 // same spelling as an executable or directory in the current working directory.
 use super::*;
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -84,8 +85,70 @@ impl Completion {
     }
 
     pub(crate) fn kind(&self, index: usize, session: &Session) -> Kind {
+        self.known_kind(index, session)
+            .unwrap_or_else(|path| file_kind(&path))
+    }
+
+    // Classify every row of a listing. Only the per-file checks leave the
+    // session's thread; they dominate a large listing on macOS, where an
+    // executable-permission check costs several microseconds.
+    pub(crate) fn kinds(&self, session: &Session) -> Vec<Kind> {
+        let mut kinds = Vec::with_capacity(self.choices.len());
+        let mut pending = Vec::new();
+        for i in 0..self.choices.len() {
+            kinds.push(match self.known_kind(i, session) {
+                Ok(kind) => kind,
+                Err(path) => {
+                    pending.push((i, path));
+                    Kind::File
+                }
+            });
+        }
+        let workers = if pending.len() >= PARALLEL_FILE_KINDS {
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+        } else {
+            1
+        };
+        if workers == 1 {
+            for (i, path) in &pending {
+                kinds[*i] = file_kind(path);
+            }
+            return kinds;
+        }
+        let chunk = pending.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let mut parts = pending.chunks(chunk);
+            let own = parts.next().unwrap_or_default();
+            let threads: Vec<_> = parts
+                .map(|part| {
+                    let spawned = std::thread::Builder::new().spawn_scoped(scope, move || {
+                        part.iter()
+                            .map(|(_, path)| file_kind(path))
+                            .collect::<Vec<_>>()
+                    });
+                    (part, spawned)
+                })
+                .collect();
+            for (i, path) in own {
+                kinds[*i] = file_kind(path);
+            }
+            for (part, spawned) in threads {
+                let classified = match spawned {
+                    Ok(worker) => worker.join().unwrap(),
+                    Err(_) => part.iter().map(|(_, path)| file_kind(path)).collect(),
+                };
+                for ((i, _), kind) in part.iter().zip(classified) {
+                    kinds[*i] = kind;
+                }
+            }
+        });
+        kinds
+    }
+
+    // Err carries the path whose file type and permissions decide the kind.
+    fn known_kind(&self, index: usize, session: &Session) -> Result<Kind, Cow<'_, Path>> {
         let word = &self.choices[index];
-        match self.origin(index) {
+        Ok(match self.origin(index) {
             Origin::Word if self.variable_directory(word, session) => Kind::Directory,
             Origin::Word => Kind::Plain,
             Origin::Directory => Kind::Directory,
@@ -104,7 +167,8 @@ impl Completion {
             }
             _ => {
                 let expanded = if let Some((len, parent)) = &self.display_parent {
-                    Some(parent.join(&word[*len..]))
+                    // A repeated separator must not make the rest absolute.
+                    Some(parent.join(word[*len..].trim_start_matches('/')))
                 } else if let Some(tail) = word.strip_prefix("~/") {
                     session.tilde_path(tail)
                 } else if let Some((user, tail)) =
@@ -114,14 +178,19 @@ impl Completion {
                 } else {
                     None
                 };
-                match crate::execute::check_executable(
-                    expanded.as_deref().unwrap_or_else(|| Path::new(word)),
-                ) {
-                    Ok(true) => Kind::Command,
-                    Err(err) if err.raw_os_error() == Some(libc::EISDIR) => Kind::Directory,
-                    _ => Kind::File,
-                }
+                return Err(expanded.map_or(Cow::Borrowed(Path::new(word)), Cow::Owned));
             }
-        }
+        })
+    }
+}
+
+// Spawning workers costs more than a few hundred permission checks.
+const PARALLEL_FILE_KINDS: usize = 512;
+
+fn file_kind(path: &Path) -> Kind {
+    match crate::execute::check_executable(path) {
+        Ok(true) => Kind::Command,
+        Err(err) if err.raw_os_error() == Some(libc::EISDIR) => Kind::Directory,
+        _ => Kind::File,
     }
 }

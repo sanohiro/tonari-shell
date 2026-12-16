@@ -1,8 +1,32 @@
 mod bracket;
 pub(crate) use bracket::{portable_symbol, posix_list_item};
+#[cfg(target_os = "macos")]
+mod ascii_collation;
 pub(crate) mod directory;
 pub(crate) mod extended;
 mod glob_locale;
+#[cfg(target_os = "macos")]
+pub(crate) use ascii_collation::AsciiCollation as FastCollation;
+
+// Other systems order completion and pathnames by bytes, never by strcoll.
+#[cfg(not(target_os = "macos"))]
+pub(crate) enum FastCollation {}
+
+#[cfg(not(target_os = "macos"))]
+impl FastCollation {
+    pub(crate) fn order(&self, _: &[u8], _: &[u8]) -> Option<std::cmp::Ordering> {
+        match *self {}
+    }
+}
+
+// The table for the calling thread's LC_COLLATE, as strcoll would use it.
+pub(crate) fn thread_collation() -> Option<std::sync::Arc<FastCollation>> {
+    #[cfg(target_os = "macos")]
+    return ascii_collation::current();
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 pub(crate) use glob_locale::{Cached as PatternLocale, sync_ranges};
 
 thread_local! {
@@ -64,7 +88,14 @@ pub(crate) fn worker_locale(
 }
 
 // Both operands are reusable filename buffers. Match the Tab sort's byte tie-break.
-pub(crate) fn collated_order(left: &mut String, right: &mut String) -> std::cmp::Ordering {
+pub(crate) fn collated_order(
+    left: &mut String,
+    right: &mut String,
+    fast: Option<&FastCollation>,
+) -> std::cmp::Ordering {
+    if let Some(order) = fast.and_then(|table| table.order(left.as_bytes(), right.as_bytes())) {
+        return order.then_with(|| left.as_str().cmp(right.as_str()));
+    }
     left.push('\0');
     right.push('\0');
     // SAFETY: Both strings remain NUL-terminated until strcoll returns.
