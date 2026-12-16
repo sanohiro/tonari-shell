@@ -10323,6 +10323,24 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
                                     b"    2  echo 1\n    3  echo 2\n    4  ")
                         self.assertEqual((self.cwd / "result").read_bytes(), expected + cmd + b"\n")
 
+    def test_startup_history_limit_changes_do_not_restore_evicted_rows(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="3", HISTFILESIZE="500")
+        for shell in self.shells_for(5):
+            for change in ("HISTSIZE=1; HISTSIZE=10", "unset HISTSIZE", "HISTSIZE=10"):
+                with self.subTest(shell=shell, change=change):
+                    rows = [f"echo {i}\n" for i in range(3)]
+                    (self.cwd / ".bash_history").write_text("".join(rows))
+                    journal.write_text("".join("1\t15\t0\t/\t" + row for row in rows))
+                    fd = self.terminal_session(editing=True, shell=shell)
+                    cmd = change + "; history >result; echo DON''E"
+                    os.write(fd, cmd.encode() + b"\r")
+                    self.read_until(fd, b"DONE\r\n")
+                    lines = (self.cwd / "result").read_text().splitlines()
+                    expected = [] if change.startswith("HISTSIZE=1;") else ["echo 1", "echo 2"]
+                    self.assertEqual([row.split(None, 1)[1] for row in lines], expected + [cmd])
+
     def test_startup_history_ignores_bad_rows(self):
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)

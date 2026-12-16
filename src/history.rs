@@ -8,7 +8,11 @@ use crate::Session;
 
 pub(super) const DEFAULT_HISTSIZE: usize = 500;
 
-fn tail_lines_offset(file: &fs::File, len: u64, mut lines: usize) -> std::io::Result<u64> {
+fn tail_lines_offset(file: &fs::File, len: u64, lines: usize) -> std::io::Result<u64> {
+    tail_start(file, len, lines, false)
+}
+
+fn tail_start(file: &fs::File, len: u64, mut lines: usize, backfill: bool) -> std::io::Result<u64> {
     if lines == 0 {
         return Ok(len);
     }
@@ -20,7 +24,14 @@ fn tail_lines_offset(file: &fs::File, len: u64, mut lines: usize) -> std::io::Re
         file.read_exact_at(&mut block[..n], pos)?;
         for i in memchr::memrchr_iter(b'\n', &block[..n]) {
             if lines == 0 {
-                return Ok(pos + i as u64 + 1);
+                // On malformed input reuse the rest of this block, without
+                // pulling in a potentially huge command from the next block.
+                let boundary = if backfill {
+                    memchr::memchr(b'\n', &block[..i]).unwrap_or(i)
+                } else {
+                    i
+                };
+                return Ok(pos + boundary as u64 + 1);
             }
             lines -= 1;
         }
@@ -583,7 +594,9 @@ fn complete_journal_end(
     if last == [b'\n'] {
         return Ok(end);
     }
-    let mut block = [0; 4096];
+    // Only a torn tail needs a backwards scan. Batch long partial writes
+    // without reserving a large stack buffer for the common case.
+    let mut block = vec![0; end.min(128 * 1024) as usize];
     while end > 0 {
         if waiting() {
             return Err(std::io::ErrorKind::Interrupted.into());
@@ -759,7 +772,7 @@ impl InitialJournal {
                 break;
             }
             end = start;
-            start = tail_lines_offset(&journal, end, (limit - older.len()).max(256))?;
+            start = tail_start(&journal, end, limit - older.len(), true)?;
         }
         if end != self.len {
             older.truncate(limit);
@@ -825,6 +838,11 @@ impl Session {
             return;
         };
         if name == "HISTSIZE" {
+            // Apply the old bound before changing it, just as if the user
+            // had already recalled an entry. Raising it cannot undo eviction.
+            if self.initial_history.is_some() && self.history_limit() != limit {
+                self.load_initial_history();
+            }
             self.history_capacity = Some(limit);
             if let Some(history) = self.history.as_mut() {
                 std::rc::Rc::make_mut(history).trim_to(limit);
