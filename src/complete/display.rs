@@ -190,7 +190,7 @@ impl Completion {
                     word.strip_prefix('~').and_then(|w| w.split_once('/'))
                     && self.quoting.home.tilde
                 {
-                    crate::word::named_home(user).map(|home| Path::new(&home).join(tail))
+                    crate::completion_spec::user_path(user, tail)
                 } else {
                     None
                 };

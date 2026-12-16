@@ -1851,16 +1851,33 @@ pub(crate) struct HomeSpelling {
 }
 
 impl HomeSpelling {
-    // Insertion keeps a quote the user opened. Single quotes keep "$HOME"
-    // literal, and either quote keeps "~" literal. Otherwise an escaped home
-    // prefix stays literal unless -o noquote inserts the word unchanged.
+    // Insertion keeps a quote the typed word leaves open, wherever it began,
+    // around the whole choice: single quotes keep "$HOME" literal and either
+    // quote keeps "~" literal. Closed quotes are respelled unquoted, where an
+    // escaped home prefix stays literal unless -o noquote inserts the choice
+    // unchanged. keeps_variable: insertion keeps a typed "$HOME/" unescaped.
     pub(crate) fn new(typed: &str, noquote: bool, keeps_variable: bool) -> Self {
-        let quoted = typed.starts_with(['\'', '"']);
-        Self {
-            tilde: !quoted && (noquote || !literal_home_prefix(typed)),
-            variable: !typed.starts_with('\'') && (noquote || keeps_variable),
+        let variable = noquote || keeps_variable;
+        match crate::complete::open_quote_char(typed) {
+            Some('\'') => Self {
+                tilde: false,
+                variable: false,
+            },
+            Some(_) => Self {
+                tilde: false,
+                variable,
+            },
+            None => Self {
+                tilde: noquote || !literal_home_prefix(typed),
+                variable,
+            },
         }
     }
+}
+
+// "~user/tail" as the shell expands it; a repeated slash stays under the home.
+pub(crate) fn user_path(user: &str, tail: &str) -> Option<std::path::PathBuf> {
+    crate::word::named_home(user).map(|home| format!("{home}/{tail}").into())
 }
 
 // Classify the path the accepted word names.
@@ -1868,9 +1885,11 @@ fn filename_is_dir(session: &Session, word: &str, home: HomeSpelling) -> bool {
     if home.tilde
         && let Some(user) = word.strip_prefix('~')
         && !user.is_empty()
-        && !user.contains('/')
     {
-        return crate::word::named_home(user).is_some();
+        return match user.split_once('/') {
+            None => crate::word::named_home(user).is_some(),
+            Some((user, tail)) => user_path(user, tail).is_some_and(|path| path.is_dir()),
+        };
     }
     if let Some(rest) = word.strip_prefix("$HOME/")
         && home.variable

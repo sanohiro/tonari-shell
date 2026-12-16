@@ -10857,20 +10857,34 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.assertEqual((self.cwd / "result").read_text(), "<$HOME//many>")
         # A quote the user opened stays in the inserted word: single quotes keep
         # $HOME literal and either quote keeps ~ literal, even with -o noquote.
+        # A closed quote is respelled unquoted, and a quote opened mid-word
+        # still encloses the inserted choice. "~user/x" names that user's home.
+        import pwd
+        user = pwd.getpwuid(os.getuid())
         for options, reply, typed, expected in [
             ("-o noquote", "$HOME/many", "'$HOME/ma", "<$HOME/many>"),
             ("-o noquote", "~/many", '"~/ma', "<~/many>"),
             ("", "~/many", '"$HOME/ma', "<~/many>"),
+            ("-o noquote", "$HOME/many", "'$HOME'/ma", None),
+            ("-o noquote", "$HOME/many", "x'ma", "<$HOME/many>"),
+            ("", "~/many", '$HOME/"ma', "<~/many>"),
+            ("", f"~{user.pw_name}/.", f"~{user.pw_name}/", f"<{user.pw_dir}/./>"),
         ]:
             with self.subTest(options=options, typed=typed):
                 os.write(fd, f"\x15complete -r save; pick() {{ COMPREPLY=('{reply}'); }}; "
                              f"complete -o filenames {options} -F pick save\r".encode())
                 self.read_until(fd, b"\x1b[?2004h")
                 os.write(fd, f"save {typed}\t".encode())
-                self.read_until(fd, b"many")
+                self.read_until(fd, reply.rsplit("/", 1)[1].encode())
                 os.write(fd, b"\r")
                 self.read_until(fd, b"\x1b[?2004h")
-                self.assertEqual((self.cwd / "result").read_text(), expected)
+                result = (self.cwd / "result").read_text()
+                if expected is None:
+                    # Expanded under HOME, which this session set to its directory.
+                    self.assertTrue(result.startswith("</") and result.endswith("/many/>"), result)
+                    self.assertEqual(os.path.realpath(result[1:-7]), os.path.realpath(self.cwd))
+                else:
+                    self.assertEqual(result, expected)
         os.write(fd, b"pick() { COMPREPLY=('$HOME/mark-file' '$HOME/mark-run'); }; "
                      b"complete -o filenames -o noquote -F pick show\r")
         self.read_until(fd, b"\x1b[?2004h")

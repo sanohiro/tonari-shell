@@ -1602,6 +1602,27 @@ fn variable_completion(context: &Context<'_>, session: &Session, list: bool) -> 
     ))
 }
 
+// The quote a typed word leaves open. Insertion keeps it around the choice.
+fn open_quote(typed: &str) -> (Option<char>, Quoting) {
+    let mut quoting = Quoting::default();
+    if !typed.contains(['\'', '"']) {
+        return (None, quoting);
+    }
+    for c in typed.chars() {
+        quoting.consume(c);
+    }
+    let open = match quoting {
+        Quoting::Single => Some('\''),
+        Quoting::Double | Quoting::DoubleEscape => Some('"'),
+        _ => None,
+    };
+    (open, quoting)
+}
+
+pub(crate) fn open_quote_char(typed: &str) -> Option<char> {
+    open_quote(typed).0
+}
+
 impl Context<'_> {
     fn space_allowed(&self, start: usize) -> bool {
         !(self.quoted_command || self.current == 0 && self.line[..start].ends_with('`'))
@@ -1617,19 +1638,8 @@ impl Context<'_> {
         (source_prefix, quote_variable): (usize, bool),
     ) -> Completion {
         let append_space = append_space && self.space_allowed(start);
-        let mut continued = None;
-        let mut quoting = Quoting::default();
         let typed = &self.line[start..self.cursor];
-        if typed.contains(['\'', '"']) {
-            for c in typed.chars() {
-                quoting.consume(c);
-            }
-            continued = match quoting {
-                Quoting::Single => Some('\''),
-                Quoting::Double | Quoting::DoubleEscape => Some('"'),
-                _ => None,
-            };
-        }
+        let (continued, mut quoting) = open_quote(typed);
         // Only user-entered quotes may remain open across a completion.
         let auto_quote = quote_variable && continued.is_none();
         let suffix = &self.line[self.cursor..];
