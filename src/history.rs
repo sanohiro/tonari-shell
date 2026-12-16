@@ -727,15 +727,25 @@ enum PrefixCount {
 struct PrefixReader<'a> {
     file: &'a crate::execute::fd::PrivateFile,
     offset: u64,
+    end: u64,
 }
 
 impl Read for PrefixReader<'_> {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.file.read_at(out, self.offset)?;
-        if n == 0 && !out.is_empty() {
+        let want = (self.end - self.offset).min(out.len() as u64) as usize;
+        if want == 0 {
+            return Ok(0);
+        }
+        let n = self.file.read_at(&mut out[..want], self.offset)?;
+        if n == 0 {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
         self.offset += n as u64;
+        // Truncation followed by a rewrite can leave enough bytes but
+        // split a record at what was the saved window's first boundary.
+        if self.offset == self.end && out[n - 1] != b'\n' {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
         Ok(n)
     }
 }
@@ -1216,7 +1226,11 @@ impl Entries {
         let count = match &*prefix {
             PrefixCount::Known(n) => *n,
             PrefixCount::Pending(file, len) => {
-                let n = count_records(PrefixReader { file, offset: 0 }.take(*len))?;
+                let n = count_records(PrefixReader {
+                    file,
+                    offset: 0,
+                    end: *len,
+                })?;
                 *prefix = PrefixCount::Known(n);
                 n
             }

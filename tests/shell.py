@@ -10343,20 +10343,22 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
         self.env.update(HISTSIZE="3", HISTFILESIZE="5000")
-        for truncate in (False, True):
-            with self.subTest(truncate=truncate):
+        for change in ("rotate", "truncate", "rewrite"):
+            with self.subTest(change=change):
                 journal.write_bytes(b"".join(b"1\t15\t0\t/\techo %d\n" % i for i in range(2500)))
                 fd = self.terminal_session(editing=True)
                 os.write(fd, b"\x1b[A")
                 self.read_until(fd, b"echo 2499")
-                if truncate:
+                if change == "truncate":
                     journal.write_bytes(b"")
+                elif change == "rewrite":
+                    journal.write_bytes(b"1\t15\t0\t/\t" + b"x" * 70000 + b"\n")
                 else:
                     journal.replace(self.cwd / "prev")
                 os.write(fd, b"\x15history -d 3; echo $? >status; history -s marker; echo DON''E\r")
                 self.read_until(fd, b"DONE\r\n")
                 self.assertNotEqual((self.cwd / "status").read_text(), "0\n")
-                if not truncate:
+                if change == "rotate":
                     os.write(fd, b"history >out; echo DON''E\r")
                     self.read_until(fd, b"DONE\r\n")
                     self.assertTrue((self.cwd / "out").read_bytes().startswith(b" 2500  echo 2499\n"))
