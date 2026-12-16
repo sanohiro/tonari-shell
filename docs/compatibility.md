@@ -1,5 +1,11 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-16 · Completion order and arguments / 補完順と引数
+
+On macOS arm64, `test_completion_inline_locale_order` checks the en_US.UTF-8 preview and full picker under `場所/` with directory and dangling links. Selecting the filtered result passes `場所/zzb63`. Fish 4.9.3 (`complete -C 'echo src/complete/inl'`) returns `src/complete/inline.rs`. GNU Bash 5.3.20 and Tonari both pass `files/item-Z` after typing Z after an ambiguous Tab in the symlink test. Tonari's live picker and ranked journal are extensions. `test_history_literal_and_parsed_option_ties` mixes plain, quoted and pipeline records, then verifies that Enter passes `--model` and `green tea` as two arguments.
+
+macOS arm64 で上記の試験はディレクトリへのリンクと切れたリンクを使い、先頭表示と展開後の順序、絞り込み後の実引数を確認する。fish 4.9.3 でも上記の入力に対応するパスを確認した。リンクの試験で候補が複数ある Tab の直後に Z を打つと GNU Bash 5.3.20 と Tonari はともに `files/item-Z` を渡す。絞り込みと履歴の順位付けは独自機能。単純行・引用・パイプラインが混じる履歴から選んでも `green tea` は一引数になる。
+
 ## 2026-12-15 · Completion and editing / 補完と編集
 
 **Second Tab / 2回目の Tab** · With `COMPREPLY=(aa ab)`, GNU Bash 5.3.20 invokes the callback for `mode a` Tab Tab with `COMP_TYPE/COMP_KEY` of `9/9` then `63/9`. Tonari displays the matches immediately and selects from that list on the second Tab, calling only `9/9` so a stateful function cannot replace the displayed choices. Alt-? requests `63/63` in both. See [callback_keys](../tests/review_r3_editor.py).

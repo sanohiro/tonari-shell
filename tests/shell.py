@@ -11689,6 +11689,26 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"R")
         self.read_until(fd, b"R\x1b[2m/\x1b[0m")
 
+        # A symlink may need its slash to sort correctly. Check the first
+        # page and the expanded picker under a non-ASCII parent.
+        parent = self.cwd / "場所"
+        parent.mkdir()
+        (parent / "target").mkdir()
+        (parent / "zz.g").symlink_to("target")
+        for name in ["zz-d", "zz_c", "zza"] + [f"zzb{i:02}" for i in range(64)]:
+            (parent / name).symlink_to("missing")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, "echo 場所/zz\t".encode())
+        shown = self.read_until(fd, b"Tab select")
+        self.assertLess(shown.index(b"zz_c"), shown.index(b"zz-d"))
+        self.assertLess(shown.index(b"zz.g/"), shown.index(b"zza"))
+        os.write(fd, b"\x13")
+        full = self.read_until(fd, b"filter>")
+        self.assertLess(full.index(b"zz_c"), full.index(b"zz-d"))
+        self.assertLess(full.index(b"zz.g/"), full.index(b"zza"))
+        os.write(fd, b"b63\r\r")
+        self.read_until(fd, "\x1b[?2004l場所/zzb63\r".encode())
+
     def test_completion_quoted_absolute_middle(self):
         (self.cwd / "one dir").mkdir()
         (self.cwd / "only").mkdir()
@@ -11940,6 +11960,31 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"tool \t\t")
         out = self.read_until(fd, b"  amber").replace(b"\r", b"")
         self.assertIn(b"> zeta\n  alpha\n  amber", out)
+
+    def test_history_literal_and_parsed_option_ties(self):
+        (self.cwd / ".git").mkdir()
+        (self.cwd / "other").mkdir()
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        rows = [
+            ("other", "to'ol' --mo'del' blue"),
+            ("other", "tool --model relative/other"),
+            (".", "echo ok | tool --model 'green tea'"),
+            (".", "tool --model bad; if"),
+            (".", "tool --model red --tag=1"),
+        ]
+        journal.write_text("".join(f"1\t1\t0\t{self.cwd / d}\t{cmd}\n" for d, cmd in rows))
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"tool() { printf '<%s>' \"$@\" > selected; }\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"tool --model \t\x13")
+        frame = self.read_until(fd, b"filter>").replace(b"\r", b"")
+        self.assertIn(b"> red\n  green tea\n  blue", frame)
+        self.assertNotIn(b"bad", frame)
+        self.assertNotIn(b"relative/other", frame)
+        os.write(fd, b"green\r\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "selected").read_text(), "<--model><green tea>")
 
     def test_completion_keeps_terminal_input_with_its_owner(self):
         for shell in self.shells_for(5):

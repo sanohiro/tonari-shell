@@ -67,6 +67,19 @@ fn successful_rows<'a>(
     groups
 }
 
+// A journal escape, shell syntax, assignment prefix or reserved command
+// needs the real decoder and parser. Borrow only unambiguous literal fields.
+fn plain_command(line: &str) -> Option<(&str, impl Iterator<Item = &str>)> {
+    if !line.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_' | b'.' | b'/' | b'=' | b':')
+    }) {
+        return None;
+    }
+    let mut fields = line.split_ascii_whitespace();
+    let program = fields.next()?;
+    (!program.contains('=') && !parser::reserved(program)).then_some((program, fields))
+}
+
 pub(crate) fn candidates(
     session: &Session,
     words: &[String],
@@ -110,24 +123,118 @@ pub(crate) fn candidates(
         if editing && i % 64 == 0 {
             crate::editor::preview::scan_input();
         }
-        let Some(dir) = decode(raw_dir) else { continue };
-        let dir = Path::new(&dir);
-        let dir = if dir == cwd || dir == Path::new(&logical) {
-            cwd.as_path()
-        } else {
-            let resolved = directories.entry(dir.to_owned()).or_insert_with(|| {
-                let resolved = dir.canonicalize().ok()?;
-                (resolved == cwd
-                    || root
-                        .is_some_and(|r| resolved.starts_with(r) && project(&resolved) == Some(r)))
-                .then_some(resolved)
-            });
-            let Some(path) = resolved.as_deref() else {
-                continue;
-            };
-            path
+        let resolved = directories.entry(raw_dir).or_insert_with(|| {
+            let dir = decode(raw_dir)?;
+            let dir = Path::new(&dir);
+            if dir == cwd || dir == Path::new(&logical) {
+                return Some(cwd.clone());
+            }
+            let resolved = dir.canonicalize().ok()?;
+            (resolved == cwd
+                || root.is_some_and(|r| resolved.starts_with(r) && project(&resolved) == Some(r)))
+            .then_some(resolved)
+        });
+        let Some(dir) = resolved.as_deref() else {
+            continue;
         };
         let same_dir = dir == cwd;
+        // Outside this directory only an option match can beat rank one.
+        if !same_dir && best > 1 && option.is_none() {
+            continue;
+        }
+        // A quoted or escaped spelling can produce a literal that does
+        // not occur verbatim. Otherwise the rank bounds apply before parsing.
+        if (best >= 3 || !same_dir && best > 1)
+            && (!raw_line.contains(command)
+                || (best == 4 || !same_dir) && option.is_some_and(|o| !raw_line.contains(o)))
+            && !raw_line.contains(['\\', '\'', '"'])
+        {
+            continue;
+        }
+        let mut consider = |program: &str, previous: Option<&str>, arg: &str| {
+            if arg.is_empty() || arg.starts_with('-') {
+                return;
+            }
+            let same_option = program == command && option.is_some() && previous == option;
+            if prefix.is_empty() && !same_option {
+                return;
+            }
+            if !arg.starts_with(prefix) && !arg.split('/').any(|s| s.starts_with(prefix)) {
+                return;
+            }
+            let path = Path::new(arg);
+            let rank = if same_option && (same_dir || !arg.contains('/') || path.is_absolute()) {
+                4
+            } else if program == command && same_dir {
+                3
+            } else if same_dir {
+                2
+            } else {
+                1
+            };
+            if rank < best {
+                return;
+            }
+            let absolute;
+            let lookup = if same_dir || path.is_absolute() {
+                path
+            } else {
+                absolute = dir.join(path);
+                absolute.as_path()
+            };
+            let is_dir = if let Some(kind) = path_kinds.get(lookup) {
+                *kind
+            } else {
+                let kind = lookup.metadata().ok().map(|m| m.is_dir());
+                path_kinds.insert(lookup.to_owned(), kind);
+                kind
+            };
+            if (dirs && is_dir != Some(true)) || (rank < 4 && is_dir.is_none()) {
+                return;
+            }
+            if rank > best {
+                scores.clear();
+                best = rank;
+            }
+            let mut value = if rank < 4 && !same_dir && !path.is_absolute() {
+                lookup
+                    .strip_prefix(&cwd)
+                    .unwrap_or(lookup)
+                    .to_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(arg)
+                    .to_owned()
+            } else {
+                arg.to_owned()
+            };
+            if is_dir == Some(true) && !value.ends_with('/') {
+                value.push('/');
+            }
+            let order = scores.len();
+            let origin = if is_dir == Some(true) {
+                crate::complete::Origin::Directory
+            } else if rank < 4 {
+                crate::complete::Origin::Path
+            } else {
+                crate::complete::Origin::Word
+            };
+            let (count, _, last_row, _) =
+                scores
+                    .entry(value)
+                    .or_insert((0usize, order, usize::MAX, origin));
+            if *last_row != i {
+                *count += occurrences;
+                *last_row = i;
+            }
+        };
+        if let Some((program, args)) = plain_command(raw_line) {
+            let mut previous = program;
+            for arg in args {
+                consider(program, Some(previous), arg);
+                previous = arg;
+            }
+            continue;
+        }
         let Some(line) = decode(raw_line) else {
             continue;
         };
@@ -155,76 +262,7 @@ pub(crate) fn candidates(
                     let Some(arg) = pair[1].as_literal() else {
                         continue;
                     };
-                    if arg.is_empty() || arg.starts_with('-') {
-                        continue;
-                    }
-                    let same_option =
-                        program == command && option.is_some() && pair[0].as_literal() == option;
-                    if prefix.is_empty() && !same_option {
-                        continue;
-                    }
-                    if !arg.starts_with(prefix) && !arg.split('/').any(|s| s.starts_with(prefix)) {
-                        continue;
-                    }
-                    let path = Path::new(arg);
-                    let rank =
-                        if same_option && (same_dir || !arg.contains('/') || path.is_absolute()) {
-                            4
-                        } else if program == command && same_dir {
-                            3
-                        } else if same_dir {
-                            2
-                        } else {
-                            1
-                        };
-                    if rank < best {
-                        continue;
-                    }
-                    let absolute = dir.join(path);
-                    let is_dir = if let Some(kind) = path_kinds.get(&absolute) {
-                        *kind
-                    } else {
-                        let kind = absolute.metadata().ok().map(|m| m.is_dir());
-                        path_kinds.insert(absolute.clone(), kind);
-                        kind
-                    };
-                    if (dirs && is_dir != Some(true)) || (rank < 4 && is_dir.is_none()) {
-                        continue;
-                    }
-                    if rank > best {
-                        scores.clear();
-                        best = rank;
-                    }
-                    let mut value = if rank < 4 && !same_dir && !path.is_absolute() {
-                        absolute
-                            .strip_prefix(&cwd)
-                            .unwrap_or(&absolute)
-                            .to_str()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(arg)
-                            .to_owned()
-                    } else {
-                        arg.to_owned()
-                    };
-                    if is_dir == Some(true) && !value.ends_with('/') {
-                        value.push('/');
-                    }
-                    let order = scores.len();
-                    let origin = if is_dir == Some(true) {
-                        crate::complete::Origin::Directory
-                    } else if rank < 4 {
-                        crate::complete::Origin::Path
-                    } else {
-                        crate::complete::Origin::Word
-                    };
-                    let (count, _, last_row, _) =
-                        scores
-                            .entry(value)
-                            .or_insert((0usize, order, usize::MAX, origin));
-                    if *last_row != i {
-                        *count += occurrences;
-                        *last_row = i;
-                    }
+                    consider(program, pair[0].as_literal(), arg);
                 }
             }
         }

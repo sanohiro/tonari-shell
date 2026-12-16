@@ -1,5 +1,15 @@
 # Engineering notes / 開発知見
 
+## 2026-12-16 · Following a collated hint / 照合順の候補に沿った入力
+
+On macOS arm64 at 0609d8f, the exact-name check added in #97 ran before echoing an edit. A delayed `lstat` held up the next key. Keep the exact-name rule, echo first and recheck on the cancellable inline worker. A regular file cannot supersede a directory hint, and executable hints require a directory or an executable. A possible match still goes through the scanner for case-sensitive spelling. Replay `bench_inline_completion.py --slow-lstat` and `test_completion_inline_locale_order`.
+
+A first page already has display order. Only the full list needs a locale sort, and only folded matching needs byte order before that sort. The verified UTF-8 table excludes chains crossing a slash, so the shared parent can be omitted. Skip following a symlink only when a primary weight before either end proves both spellings lose. The picker checks queued bytes during a bounded scan and keeps polling at the boundary. Journal ranking borrows plain fields, resolves each encoded directory once per request and retains the parser for syntax. See [PTY evidence](benchmarks.md#completion-continuation-20261216).
+
+macOS arm64 の 0609d8f では、#97 で加えた完全一致の確認が入力の描画より先に走り、遅い `lstat` が次のキーを止めた。入力を描画してから中断可能なワーカーで調べる。ディレクトリ補完では通常ファイルを、実行可能名の補完では実行できない通常ファイルを除く。一致の可能性があれば走査で大文字小文字も確かめる。再現は上記の端末試験を使う。
+
+先頭ページは既に表示順なので全件表示だけを照合順に並べる。その前にバイト順を要するのは大小文字などを同一視するときだけ。検証済みの UTF-8 表では `/` をまたぐ照合要素がないため共通の親を省ける。末尾より前の一次重みで圏外と確定するリンクだけ追跡を省く。ピッカーの走査中は入力バイト数を調べ、走査の境界では poll を保つ。履歴は単純な語を借用し、同じ符号化済みディレクトリを毎回の補完で一度だけ解決する。構文を含む行には従来のパーサーを使う。[実測](benchmarks.md#completion-continuation-20261216)
+
 ## 2026-12-16 · Completion follow-ups / 補完の残件
 
 macOS arm64, base 5ce5727. Four issues left open by the completion speed audit, each covered by a terminal test that fails on the base build:

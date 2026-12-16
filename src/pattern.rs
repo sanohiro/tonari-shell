@@ -14,6 +14,9 @@ pub(crate) enum FastCollation {}
 
 #[cfg(not(target_os = "macos"))]
 impl FastCollation {
+    pub(crate) fn primary_difference(&self, _: &[u8], _: &[u8]) -> Option<std::cmp::Ordering> {
+        match *self {}
+    }
     pub(crate) fn order(&self, _: &[u8], _: &[u8]) -> Option<std::cmp::Ordering> {
         match *self {}
     }
@@ -107,13 +110,13 @@ pub(crate) fn collated_order(
         .then_with(|| left.as_str().cmp(right.as_str()))
 }
 
-// Completion computes the common prefix in byte order before applying the
-// platform's display order. Do not reorder programmable or nosort candidates.
-pub(crate) fn sort_completion(names: &mut Vec<String>, session: &crate::Session) {
-    if let Some(locale) = completion_locale(session)
-        && let Some(_guard) = locale.enter()
-    {
+// Apply display order after finding the common prefix. Do not reorder
+// programmable or nosort candidates.
+pub(crate) fn sort_completion(names: &mut Vec<String>, locale: &PatternLocale) {
+    if let Some(_guard) = locale.enter() {
         order::append(std::mem::take(names), names, Collation::FixedLocale);
+    } else {
+        names.sort_unstable();
     }
 }
 

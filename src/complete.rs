@@ -919,14 +919,14 @@ impl Source {
                     .then(|| session.get("FIGNORE"))
                     .flatten()
                     .filter(|s| !s.is_empty());
-                let collate = cfg!(target_os = "macos")
-                    && list
-                    && crate::pattern::completion_locale(session).is_some();
-                let (mut common, mut choices) = if tab == Tab::Preview
+                let locale = (cfg!(target_os = "macos") && list)
+                    .then(|| crate::pattern::completion_locale(session))
+                    .flatten();
+                let (mut common, choices) = if tab == Tab::Preview
                     && directory.fold.is_none()
                     && ignored.is_none()
                 {
-                    directory.first_page(&filter, self, prefix, collate.then_some(session))?
+                    directory.first_page(&filter, self, prefix, locale.as_deref())?
                 } else if list {
                     let mut choices = Vec::new();
                     directory.collect(&filter, true, true, &mut choices);
@@ -935,23 +935,30 @@ impl Source {
                         ignored.as_deref(),
                         session.shopt.force_fignore,
                     );
-                    let choices = crate::pattern::sorted_names(choices);
-                    let common = if let Some(locale) = directory.fold {
-                        let mut common = Common::new(choices.first()?.clone());
-                        for name in &choices[1..] {
-                            if common
-                                .narrow_folded(name, prefix, locale, directory.map_case, None)
-                                .is_break()
-                            {
-                                break;
-                            }
-                        }
-                        common
+                    let common = if locale.is_some() && directory.fold.is_none() {
+                        Common::from_names(choices.iter().map(String::as_str), prefix)?
                     } else {
-                        let first = choices.first()?;
-                        let last = choices.last()?;
-                        Common::endpoints(first, last, first != last, prefix)
+                        choices = crate::pattern::sorted_names(choices);
+                        if let Some(locale) = directory.fold {
+                            let mut common = Common::new(choices.first()?.clone());
+                            for name in &choices[1..] {
+                                if common
+                                    .narrow_folded(name, prefix, locale, directory.map_case, None)
+                                    .is_break()
+                                {
+                                    break;
+                                }
+                            }
+                            common
+                        } else {
+                            let first = choices.first()?;
+                            let last = choices.last()?;
+                            Common::endpoints(first, last, first != last, prefix)
+                        }
                     };
+                    if let Some(locale) = locale {
+                        crate::pattern::sort_completion(&mut choices, &locale);
+                    }
                     (common, choices)
                 } else {
                     let suffixes: Vec<_> = ignored
@@ -964,9 +971,6 @@ impl Source {
                         common_file(&directory, &filter, &suffixes, session.shopt.force_fignore);
                     (common?, Vec::new())
                 };
-                if collate {
-                    crate::pattern::sort_completion(&mut choices, session);
-                }
                 common.unmark_dirs = session.bindings.unmarked_dirs
                     || (common.unique
                         && !session.bindings.mark_symlinked_dirs
@@ -2640,22 +2644,22 @@ impl<'a> Directory<'a> {
         filter: &FileFilter,
         source: Source,
         prefix: &str,
-        collate: Option<&Session>,
+        locale: Option<&crate::pattern::PatternLocale>,
     ) -> Option<(Common, Vec<String>)> {
-        let locale = collate.and_then(crate::pattern::completion_locale);
-        let guard = locale.as_ref().and_then(|locale| locale.enter());
+        let guard = locale.and_then(|locale| locale.enter());
         let fast = guard
             .is_some()
             .then(crate::pattern::thread_collation)
             .flatten();
         let collate = guard.is_some();
+        let include_parent = collate && fast.is_none();
         let mut page = Vec::<String>::with_capacity(PREVIEW_ROWS + 1);
         let mut common = None::<Common>;
         let mut shortest = usize::MAX;
         let mut shortest_dir = false;
         let mut truncated = false;
         let mut word = String::new();
-        self.visit_filtered(filter, collate, true, |name, kind, is_dir| {
+        self.visit_filtered(filter, false, true, |name, kind, is_dir| {
             truncated |= page.len() == PREVIEW_ROWS;
             if name.len() < shortest {
                 shortest = name.len();
@@ -2672,9 +2676,18 @@ impl<'a> Directory<'a> {
             if collate {
                 // Collation compares the spelling Tab lists, parent and slash included.
                 word.clear();
-                word.push_str(&self.dir);
+                if include_parent {
+                    word.push_str(&self.dir);
+                }
                 word.push_str(name);
-                if is_dir {
+                if matches!(filter, FileFilter::Any)
+                    && matches!(kind, libc::DT_LNK | libc::DT_UNKNOWN)
+                    && page.len() == PREVIEW_ROWS
+                    && outside_page(&page[PREVIEW_ROWS - 1], name, fast.as_deref())
+                {
+                    return;
+                }
+                if is_dir || matches!(filter, FileFilter::Any) && self.is_directory(name, kind) {
                     word.push('/');
                 }
                 let collated = |page: &mut [String], word: &mut String, i: usize| {
@@ -2721,7 +2734,7 @@ impl<'a> Directory<'a> {
         if truncated {
             common.remaining = Some((source, prefix.to_owned()));
         }
-        let parent = if collate { &self.dir[..] } else { "" };
+        let parent = if include_parent { &self.dir[..] } else { "" };
         if common.unique {
             common.text.clone_from(&page[0]);
             common.text.drain(..parent.len());
@@ -2737,7 +2750,7 @@ impl<'a> Directory<'a> {
             page.push(format!("{parent}{}{slash}", common.text));
         }
         common.text.insert_str(0, &self.dir);
-        if !collate {
+        if !include_parent {
             for name in &mut page {
                 name.insert_str(0, &self.dir);
             }
@@ -2749,6 +2762,13 @@ impl<'a> Directory<'a> {
         kind == libc::DT_DIR
             || matches!(kind, libc::DT_LNK | libc::DT_UNKNOWN) && self.path.join(name).is_dir()
     }
+}
+
+// A primary weight difference before either end survives appending '/'.
+// Prefixes, ties and contractions must still follow the link.
+fn outside_page(limit: &str, name: &str, fast: Option<&crate::pattern::FastCollation>) -> bool {
+    fast.and_then(|table| table.primary_difference(limit.as_bytes(), name.as_bytes()))
+        .is_some_and(|o| o.is_lt())
 }
 
 fn alternatives(names: Vec<String>, prefix: &str) -> Option<(Common, Vec<String>)> {

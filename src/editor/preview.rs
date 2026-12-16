@@ -167,8 +167,7 @@ pub(crate) fn statement() {
 // Native scans already checked that this process owns a preview. Asking the
 // tty for its queued byte count avoids registering a poll waiter when idle.
 pub(crate) fn scan_input() {
-    let mut queued: libc::c_int = 0;
-    if unsafe { libc::ioctl(0, libc::FIONREAD, &mut queued) } < 0 || queued > 0 {
+    if super::input::may_have_input() {
         poll_typeahead();
     }
 }

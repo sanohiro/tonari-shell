@@ -17,7 +17,7 @@ pub(crate) struct Hint {
     separator: bool,
     // In locale order a longer name can precede an exact shorter one. Keep the
     // directory and the leaf typed so far to recheck that rule while typing.
-    collated: Option<(PathBuf, String)>,
+    collated: Option<(PathBuf, String, Mode)>,
 }
 
 impl Hint {
@@ -34,18 +34,39 @@ impl Hint {
         if rest.is_empty() {
             return None;
         }
-        if let Some((dir, leaf)) = &mut self.collated {
+        if let Some((_, leaf, _)) = &mut self.collated {
             // Quoted text no longer spells the name; look it up again.
             if typed.contains(['\\', '\'', '"', '/']) {
                 return None;
             }
             leaf.push_str(typed);
-            if dir.join(&*leaf).symlink_metadata().is_ok() {
-                return None;
-            }
         }
         self.insertion.drain(..typed.len());
         Some(self)
+    }
+
+    // The editor has echoed the edit. Reuse the hint only if an exact
+    // candidate couldn't take precedence. A hit still needs a spelling
+    // check by the scanner on case-insensitive volumes.
+    pub(crate) fn recheck(self, waiting: &dyn Fn() -> bool) -> Option<Self> {
+        if self.collated.is_none() {
+            return Some(self);
+        }
+        crate::editor::probe::Worker::Inline.run(
+            Instant::now() + Duration::from_millis(80),
+            waiting,
+            move |_| {
+                let (dir, leaf, mode) = self.collated.as_ref()?;
+                let path = dir.join(leaf);
+                let possible = match mode {
+                    Mode::Directory => path.is_dir(),
+                    Mode::Executable => crate::execute::check_executable(&path)
+                        .unwrap_or_else(|e| e.raw_os_error() == Some(libc::EISDIR)),
+                    _ => path.symlink_metadata().is_ok(),
+                };
+                (!possible).then_some(self)
+            },
+        )
     }
 }
 
@@ -314,7 +335,9 @@ fn probe(
     } else {
         crate::pattern::completion_order(session)
     };
-    let collated = order.is_some().then(|| (lookup.path.clone(), lookup.leaf.clone()));
+    let collated = order
+        .is_some()
+        .then(|| (lookup.path.clone(), lookup.leaf.clone(), mode));
     let found = if mode == Mode::File && lookup.ignore.is_empty() && lookup.hide_dotfiles {
         // Transfer ownership to the cancellable worker. No cache lock or live
         // directory descriptor survives a completed lookup in the editor.
@@ -654,6 +677,11 @@ impl Lookup {
                         return ControlFlow::Break(());
                     }
                     if guard.is_some() {
+                        if matches!(entry_kind, libc::DT_LNK | libc::DT_UNKNOWN)
+                            && outside_page(&name, value, fast.as_deref())
+                        {
+                            return ControlFlow::Continue(());
+                        }
                         let directory = entry_kind == libc::DT_DIR
                             || matches!(entry_kind, libc::DT_UNKNOWN | libc::DT_LNK)
                                 && self.path.join(value).is_dir();

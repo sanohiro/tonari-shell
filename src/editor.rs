@@ -1135,17 +1135,18 @@ pub fn line(
             && !last_tab
             && !session.bindings.disable_completion
         {
-            continuation.or_else(|| {
-                session
-                    .passive_lookup(|| {
-                        complete::inline::suffix(&text, session, &|| {
-                            keys.input_pending()
-                                || crate::traps::input_interrupted()
-                                || RESIZED.load(std::sync::atomic::Ordering::Relaxed)
-                        })
-                    })
-                    .flatten()
-            })
+            let waiting = || {
+                keys.input_pending()
+                    || crate::traps::input_interrupted()
+                    || RESIZED.load(std::sync::atomic::Ordering::Relaxed)
+            };
+            continuation
+                .and_then(|hint: complete::inline::Hint| hint.recheck(&waiting))
+                .or_else(|| {
+                    session
+                        .passive_lookup(|| complete::inline::suffix(&text, session, &waiting))
+                        .flatten()
+                })
         } else {
             None
         };
@@ -1255,7 +1256,7 @@ pub fn line(
                 && screen.had_hint
                 && edit.appended == Some(start)
             {
-                // Typing along the displayed literal cannot change the winner.
+                // Defer any filesystem check until after echoing the key.
                 remaining_inline = suffix.after_typing(&text[start..]);
             }
             blink = session.bindings.blink_matching_paren

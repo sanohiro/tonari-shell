@@ -79,7 +79,7 @@ def slow_probe(shell, home, library):
         return ms
 
 
-def delay_library(home):
+def delay_library(home, *, link=False):
     import subprocess
     source = home / "slow.c"
     library = home / "slow.dylib"
@@ -93,12 +93,13 @@ static int slow_stat(const char *path, struct stat *out) {
         write(2, "<slow-stat>", 11);
         usleep(100000);
     }
-    return stat(path, out);
+    return PROBE(path, out);
 }
 __attribute__((used, section("__DATA,__interpose")))
-static const struct { void *new_function, *old_function; } hook = {slow_stat, stat};
+static const struct { void *new_function, *old_function; } hook = {slow_stat, PROBE};
 ''')
-    subprocess.run(["cc", "-dynamiclib", str(source), "-o", str(library)], check=True)
+    probe = "lstat" if link else "stat"
+    subprocess.run(["cc", "-dynamiclib", f"-DPROBE={probe}", str(source), "-o", str(library)], check=True)
     (home / "sample").touch(mode=0o755)
     return library
 

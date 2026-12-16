@@ -4,6 +4,7 @@ from collections import defaultdict
 import math
 import os
 from pathlib import Path
+import shlex
 import statistics
 import tempfile
 import time
@@ -82,6 +83,7 @@ def main():
     parser.add_argument("--first-page", action="store_true", help="measure the first Tab and continued typing")
     parser.add_argument("--symlinks", action="store_true", help="create symlinks to a regular file for each match")
     parser.add_argument("--bash", type=Path, help="Readline show-all-if-ambiguous control for --first-page")
+    parser.add_argument("--locale", help="set LC_ALL for filename collation")
     args = parser.parse_args()
     if not 2 <= args.files <= 99999 or args.runs < 1:
         parser.error("use 2..99999 files and a positive number of trials")
@@ -102,6 +104,9 @@ def main():
                 entry.touch()
         (home / "rc").write_text(f"PS1='{PROMPT.decode()}'\n"
                                  'save() { if [[ $1 == --model ]]; then shift; fi; printf %s "$1" > selection; }\n')
+        if args.locale:
+            with (home / "rc").open("a") as rc:
+                rc.write(f"export TONARI_ASCII_MARKER=1 LC_ALL={shlex.quote(args.locale)}\n")
         journal = home / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
         # Rebuild between trials because accepting the measured command appends a record.

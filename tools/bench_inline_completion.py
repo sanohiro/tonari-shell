@@ -28,12 +28,18 @@ def sample(shell, home, prefix, expected, rc=None):
         return points
 
 
-def slow_sample(shell, home, library):
+def slow_sample(shell, home, library, collated):
     rc = home / "delayrc"
-    rc.write_text(f"export DYLD_INSERT_LIBRARIES={shlex.quote(str(library))}\n"
+    rc.write_text(("export LC_ALL=ja_JP.UTF-8\n" if collated else "") +
+                  f"export DYLD_INSERT_LIBRARIES={shlex.quote(str(library))}\n"
                   f"exec {shlex.quote(str(shell))} --norc -i\n")
     with terminal(shell, home, home / "bin", rc, prompt=PROMPT) as fd:
-        os.write(fd, b"cd sa")
+        if collated:
+            os.write(fd, b"echo sampl")
+            read_until(fd, b"\x1b[2me-long\x1b[0m")
+            os.write(fd, b"e")
+        else:
+            os.write(fd, b"cd sa")
         read_until(fd, b"<slow-stat>")
         start = time.perf_counter_ns()
         os.write(fd, b"x")
@@ -43,7 +49,7 @@ def slow_sample(shell, home, library):
         (home / "chosen").unlink(missing_ok=True)
         os.write(fd, b"\x1b[C\x01printf '%s|' \x05 >chosen\r")
         read_until(fd, b"\x1b[?2004h")
-        if (home / "chosen").read_bytes() != b"cd|sax|":
+        if (home / "chosen").read_bytes() != (b"echo|samplex|" if collated else b"cd|sax|"):
             raise ValueError("accepted an expired hint")
         return elapsed
 
@@ -55,20 +61,30 @@ def main():
     parser.add_argument("--files", type=int, default=20000)
     parser.add_argument("--saved", action="store_true", help="seed a missing and a usable history operand")
     parser.add_argument("--slow-stat", action="store_true", help="interrupt a delayed directory stat on macOS")
+    parser.add_argument("--slow-lstat", action="store_true", help="interrupt a delayed collated hint recheck on macOS")
     args = parser.parse_args()
     shells = [p.resolve() for p in args.shell]
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
-        if args.slow_stat:
+        if args.slow_stat or args.slow_lstat:
             from bench_completion_display import delay_library
-            library = delay_library(home)
+            library = delay_library(home, link=args.slow_lstat)
             (home / "sample").unlink()
-            (home / "Projects").mkdir()
-            (home / "sample").symlink_to(home / "Projects", target_is_directory=True)
-            for shell in shells:
-                samples = [slow_sample(shell, home, library) for _ in range(args.runs + 3)][3:]
-                print(shell.name, "key during 100 ms stat", statistics.median(samples),
-                      sorted(samples)[math.ceil(.95 * len(samples)) - 1])
+            if args.slow_lstat:
+                (home / "sample-long").touch()
+            else:
+                (home / "Projects").mkdir()
+                (home / "sample").symlink_to(home / "Projects", target_is_directory=True)
+            delays = {s: [] for s in shells}
+            for i in range(args.runs + 3):
+                for shell in shells[i % len(shells):] + shells[:i % len(shells)]:
+                    elapsed = slow_sample(shell, home, library, args.slow_lstat)
+                    if i >= 3:
+                        delays[shell].append(elapsed)
+            probe = "lstat" if args.slow_lstat else "stat"
+            for shell, points in delays.items():
+                print(shell.name, f"key during 100 ms {probe}", statistics.median(points),
+                      sorted(points)[math.ceil(.95 * len(points)) - 1])
             return
         (home / "Pictures").mkdir()
         (home / "Projects").mkdir()
