@@ -8,9 +8,11 @@ use crate::Session;
 
 pub(super) const DEFAULT_HISTSIZE: usize = 500;
 
-fn tail_lines_offset(file: &fs::File, len: u64, mut lines: usize) -> std::io::Result<u64> {
+// Return both the offset and the number of complete rows in the suffix.
+fn tail_lines(file: &fs::File, len: u64, limit: usize) -> std::io::Result<(u64, usize)> {
+    let mut lines = limit;
     if lines == 0 {
-        return Ok(len);
+        return Ok((len, 0));
     }
     let mut pos = len;
     let mut block = [0u8; 16384];
@@ -20,12 +22,12 @@ fn tail_lines_offset(file: &fs::File, len: u64, mut lines: usize) -> std::io::Re
         file.read_exact_at(&mut block[..n], pos)?;
         for i in memchr::memrchr_iter(b'\n', &block[..n]) {
             if lines == 0 {
-                return Ok(pos + i as u64 + 1);
+                return Ok((pos + i as u64 + 1, limit));
             }
             lines -= 1;
         }
     }
-    Ok(0)
+    Ok((0, limit - lines))
 }
 
 pub(crate) struct SearchQuery {
@@ -713,14 +715,17 @@ impl InitialJournal {
         if (m.dev(), m.ino()) != self.identity || m.len() < self.len {
             return Ok(());
         }
-        let available = session
-            .history_limit()
-            .saturating_sub(session.history_lines().len());
-        let pos = tail_lines_offset(&journal, self.len, available)?;
+        let local = session.history_lines().len();
+        let available = session.history_limit().saturating_sub(local);
+        let (pos, rows) = tail_lines(&journal, self.len, available)?;
         journal.seek(SeekFrom::Start(pos))?;
         let _pages = import_pages(available, self.len - pos);
-        let mut older = Vec::new();
-        let mut timestamps = Vec::new();
+        // Keep space for the local suffix when prepending. Malformed rows
+        // can inflate the count, so bound speculative allocation.
+        // Leave room for new commands without resizing on the next Enter.
+        let capacity = (rows.min(65536) + local + 1).next_power_of_two();
+        let mut older = Vec::with_capacity(capacity);
+        let mut timestamps = Vec::with_capacity(capacity);
         let reader = BufReader::new(journal.take(self.len - pos));
         let mut complete = pos;
         read_journal(
@@ -745,7 +750,9 @@ impl InitialJournal {
         h.lines.prepend(older);
         h.current = h.current.map(|index| index + n);
         h.timestamps.prepend(timestamps);
-        h.state.prepend(vec![RecordState::default(); n]);
+        let mut state = Vec::with_capacity((n + local + 1).next_power_of_two());
+        state.resize_with(n, RecordState::default);
+        h.state.prepend(state);
         h.written += n;
         h.imported = Some(Self {
             len: complete,
