@@ -206,6 +206,8 @@ impl Screen {
         self.output.push_str("\r\n");
         io::stderr().write_all(self.output.as_bytes())?;
         self.row = 0;
+        // The draft now lies above the listing; replayed keys must redraw it.
+        self.tail = None;
         self.view.invalidate();
         Ok(())
     }

@@ -546,6 +546,7 @@ struct Lookup {
 
 struct FileMatch {
     order: Option<(String, String)>,
+    parent: String,
     stamp: command_cache::Stamp,
     prefix: String,
     name: String,
@@ -604,30 +605,21 @@ impl Lookup {
             .open(&self.path)
             .ok()?;
         let stamp = command_cache::Stamp::new(&dir.metadata().ok()?);
+        // Without the ASCII table the parent's spelling takes part in the order.
+        // In locale order an exact name can follow a longer one; rescan when the
+        // leaf may exist. The scan matches its spelling byte for byte.
         let prior = prior.filter(|p| {
             p.order == order
                 && p.stamp == stamp
+                && p.parent == self.display_parent
                 && self.leaf.starts_with(&p.prefix)
                 && p.name.starts_with(&self.leaf)
+                && (order.is_none()
+                    || p.name == self.leaf
+                    || self.leaf.is_empty()
+                    || self.path.join(&self.leaf).symlink_metadata().is_err())
         });
-        let cached = if let Some(mut prior) = prior {
-            // The earlier scan skipped the exact rule for this longer leaf.
-            if prior.name != self.leaf
-                && !self.leaf.is_empty()
-                && visible_name(&self.leaf, &self.leaf, self.hide_dotfiles)
-                && let Ok(meta) = self.path.join(&self.leaf).symlink_metadata()
-            {
-                let kind = meta.file_type();
-                prior.kind = if kind.is_dir() {
-                    libc::DT_DIR
-                } else if kind.is_symlink() {
-                    libc::DT_LNK
-                } else {
-                    libc::DT_REG
-                };
-                prior.name.clone_from(&self.leaf);
-                prior.prefix.clone_from(&self.leaf);
-            }
+        let cached = if let Some(prior) = prior {
             prior
         } else {
             let locale = order.clone().and_then(crate::pattern::worker_locale);
@@ -692,6 +684,7 @@ impl Lookup {
             }
             FileMatch {
                 order,
+                parent: self.display_parent.clone(),
                 stamp,
                 prefix: self.leaf.clone(),
                 name,

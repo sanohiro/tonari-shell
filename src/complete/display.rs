@@ -178,11 +178,14 @@ impl Completion {
                     None
                 } else if let Some(tail) = word.strip_prefix("~/") {
                     session.tilde_path(tail)
-                } else if let Some(tail) = word.strip_prefix("$HOME/") {
-                    // Callbacks may return the variable spelling, as the directory check reads it.
+                } else if let Some(tail) = word.strip_prefix("$HOME/")
+                    && (self.quoting.noquote || self.quoting.source_prefix > 1)
+                {
+                    // Only a kept variable spelling expands once accepted. Join as
+                    // the shell does: "$HOME//x" is not the absolute path "/x".
                     session
                         .scalar_setting("HOME")
-                        .map(|home| Path::new(home.as_ref()).join(tail))
+                        .map(|home| PathBuf::from(format!("{home}/{tail}")))
                 } else if let Some((user, tail)) =
                     word.strip_prefix('~').and_then(|w| w.split_once('/'))
                 {

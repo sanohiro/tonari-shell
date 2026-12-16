@@ -10837,6 +10837,14 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"show $HOME/mark-\x1b?")
         self.read_until(fd, b"$HOME/mark-file  $HOME/mark-run*")
+        # Tab inserts \$HOME literally unless the typed word starts with $HOME/.
+        os.write(fd, b"\x15show m\x1b?")
+        self.read_until(fd, b"$HOME/mark-file  $HOME/mark-run\r\r\n")
+        # The shell joins "$HOME//x" under HOME, not at the root.
+        os.write(fd, b"\x15pick() { COMPREPLY=('$HOME//mark-file' '$HOME//mark-run'); }\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"show $HOME//mark-\x1b?")
+        self.read_until(fd, b"$HOME//mark-file  $HOME//mark-run*")
         # Typeahead is drawn while a large listing checks its files, before the rows.
         slow = self.cwd / "slow"
         slow.mkdir()
@@ -10848,6 +10856,8 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         time.sleep(0.002)
         os.write(fd, b"@")
         data = self.read_until(fd, b"slow/s3999*")
+        # The replayed key redraws the whole draft below the listing.
+        data += self.read_until(fd, b": slow/s@")
         # Linux checks permissions too quickly for the key to arrive in time.
         if sys.platform == "darwin":
             self.assertIn(b"@", data[:data.index(b"slow/s0000*")], data[:400])
@@ -11545,6 +11555,29 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\t")
         shown = self.read_until(fd, b"Tab select")
         self.assertLess(shown.index("あ/zB".encode()), shown.index("あ/za".encode()))
+
+        # A cached winner for the parent "い/" (a symlink to ".") does not
+        # carry over to the same directory spelled without it.
+        for name in ("za", "zB"):
+            (self.cwd / name).touch()
+        (self.cwd / "い").symlink_to(".")
+        os.write(fd, "\x15echo い/z".encode())
+        self.read_until(fd, b"\x1b[2mB\x1b[0m")
+        os.write(fd, b"\x15echo z")
+        self.read_until(fd, b"\x1b[2ma\x1b[0m")
+
+        # A case-insensitive volume finds "ColorS" as "Colors"; the cached
+        # hint must still name ColorSync.
+        for name in ("ColorSync", "Colors"):
+            (self.cwd / "cs" / name).mkdir(parents=True)
+        for locale in ("C", "en_US.UTF-8"):
+            with self.subTest(case_locale=locale):
+                self.env.update(LC_CTYPE=locale, LC_COLLATE=locale)
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"echo cs/Color")
+                self.read_until(fd, b"\x1b[0m")
+                os.write(fd, b"\x15echo cs/ColorS")
+                self.read_until(fd, b"\x1b[2mync/\x1b[0m")
 
         # A cached hint for a shorter leaf still yields to the exact name.
         self.env.pop("LC_CTYPE")

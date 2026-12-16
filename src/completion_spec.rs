@@ -1847,7 +1847,7 @@ fn filename_is_dir(session: &Session, word: &str, literal_home: bool) -> bool {
     if let Some(rest) = word.strip_prefix("$HOME/")
         && let Some(home) = session.scalar_setting("HOME")
     {
-        return Path::new(home.as_ref()).join(rest).is_dir();
+        return Path::new(&format!("{home}/{rest}")).is_dir();
     }
     let directory = word
         .strip_prefix("~/")
