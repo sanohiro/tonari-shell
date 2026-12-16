@@ -1,5 +1,47 @@
 # Startup and execution / 起動と実行性能
 
+<a id="picker-redraw-20261216"></a>
+## 2026-12-16 · Moving within a picker page / 同一ページの選択移動
+
+Apple M1, macOS 27.2, APFS, Python 3.14. Save native PGO builds from `sh tools/build-release.sh`
+at 2422434 and 8d5af6b as old and post. Rotate fresh PTYs, TERM=xterm-256color, default 80×24.
+With 64 words from `complete -W`, show 32, then repeat seven Tabs and seven Shift-Tabs.
+Wait for each counter and final cursor restoration. Check Enter passes item-00.
+This measures terminal output arrival, excluding initial Tab and emulator painting.
+Bash lacks this picker. Median [min–max] ms per sequence, 51 runs.
+
+```sh
+python3.14 tools/bench_plan.py ./old ./post --move --runs 51
+python3.14 tools/bench_plan.py ./post ./old --move --runs 51
+python3.14 tools/bench_plan.py ./old ./post --traverse 1024 --runs 11
+```
+
+| Moves / 移動回数 | 2422434 | 8d5af6b | Reversed start, medians / 逆順の中央値 |
+|---:|---:|---:|---:|
+| 14 | 0.258 [0.236–0.365] | 0.218 [0.196–0.345] | 0.258 → 0.219 |
+| 28 | 0.492 [0.454–0.582] | 0.420 [0.372–0.505] | 0.502 → 0.412 |
+| 56 | 0.946 [0.887–1.229] | 0.801 [0.723–0.948] | 0.969 → 0.782 |
+
+Mean bytes per move fell from 568 to 166.4. With stock Cargo release builds the initial prototype
+cut 56 moves from 0.894 to 0.790 ms over 21 runs. Keep the guarded version, which resolves names
+before drafting and preserves full redraw for arbitrary prompt control sequences. Page traversal
+controls measured 2.030 → 2.009 ms backwards and 2.136 → 2.020 forwards. Both distributions are
+2,166,160 B, above the maintenance guideline. Mach-O `__text` grew 1,952,088 → 1,953,740 B.
+Only libSystem in `otool -L`. Linux unmeasured.
+
+tmux 3.8 pane captures with attributes and cursor coordinates matched for both releases through
+navigation, paging, resizing to 40×12, filtering and Escape. Checked plain, highlighted, SGR and
+erase-screen prompts and Japanese labels. Independent diff and source review at 8d5af6b,
+159 Rust tests and 128 editor-related tests passed for the changed behavior.
+
+64候補のうち32件を表示して Tab 7回と Shift-Tab 7回を反復し、毎回件数とカーソル復帰まで待つ。
+Enter で item-00 を確認。初回 Tab と端末側の描画は含めず、操作列ごとの中央値［最小–最大］を
+ms で示す。Bash に同じ操作はない。1移動の平均は568 → 166.4 B。通常 release の試作も21回の
+中央値で56移動が0.894 → 0.790 ms。候補の解決順とプロンプト制御の安全性を保つ版を採用した。
+別ページ移動は逆順2.030 → 2.009 ms、順方向2.136 → 2.020 ms。配布物全体は維持目安を超えたまま
+同サイズで機械語は1,652 B 増。Linux は未測定。tmux 3.8 で装飾の有無、色・画面消去付きプロンプト、
+日本語候補を比較し、移動・ページ切替・縮小・絞り込み・取消後の属性とカーソル位置を含め一致した。
+
 <a id="oss-filter-20261216"></a>
 ## 2026-12-16 · Picker edits and Alt-Up / 絞り込みの編集と履歴単語
 

@@ -1,5 +1,32 @@
 # Engineering notes / 開発知見
 
+## 2026-12-16 · Picker redraw / ピッカーの差分描画
+
+[Measurements / 実測](benchmarks.md#picker-redraw-20261216) · [Neovim grid](https://github.com/neovim/neovim/blob/86f6103d35474337aa38a8a0468d5493dc3d645e/src/nvim/grid.c#L766-L817)
+
+Moving the selection changes two cells, including their attributes. Within one picker invocation
+remember the previous selection and repaint both cells in full. Keep repainting the draft and footer,
+clearing each line to remove stale suffixes. A page change, a wrapped draft, a new candidate set,
+filter editing, prompt escapes other than SGR or a fresh picker after resize requires a full frame.
+The work still includes visiting up to 32 visible entries and preparing the draft on every move.
+
+選択移動で内容や属性が変わる候補は2件。ピッカー内で前の選択位置だけを覚え、新旧のセルを丸ごと描く。
+入力行とフッターは行末の残りを消して毎回描き直す。ページ切替、折り返し、候補集合の変更、絞り込み編集、
+色や装飾以外のプロンプト制御、リサイズ後の再開時は全面描画する。最大32件の表示範囲の走査と入力行の
+組み立ては毎回行う。
+
+### Open observation / 未解決の観測
+
+On a 1×80 PTY both macOS releases (`/tmp/tnmove.BHlJ/old` at 2422434 and
+`/tmp/tnmove.BHlJ/post` at 8d5af6b) reproduce a separate issue. Run
+`complete -W 'q00 q01 q02 q03 q04 q05 q06 q07' echo`, type `echo q` and press Tab three times.
+The selected draft should stay visible. The unconditional newline before the footer scrolls it
+away, leaving [2/8]. Enter still selects q01. Selective repaint is disabled below three rows.
+
+上記の macOS 変更前後の両版で高さ1行・幅80桁にすると再現する別件。上記の補完定義で
+`echo q` に Tab 3回。選択した入力行を残したいが、フッター直前の改行で画面外へ流れ
+[2/8] の案内だけが残る。Enter は q01 を選択する。3行未満では差分描画を使わない。
+
 ## 2026-12-16 · Reusing filter results / 絞り込み結果の再利用
 
 [Source review / 参照実装](performance-plan.md#oss-filter-20261216) · [PTY measurements / 端末計測](benchmarks.md#oss-filter-20261216)

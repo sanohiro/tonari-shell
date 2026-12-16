@@ -1,5 +1,14 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-16 · Selection redraw / 選択移動の描画
+
+`test_picker_repaints_changed_cells_and_resets_on_page_and_resize` moves with Tab and Down,
+pages to 38/64, resizes to 40×12 and uses Shift-Tab. Enter twice passes only `item-36`.
+The picker keeps Tonari's row order and bindings. The editing reference remains fish 4.9.3.
+
+Tab と下矢印で移動し、PageDown で38/64へ進む。40桁12行に縮めて Shift-Tab で戻り、Enter 2回で
+`item-36` だけを渡す。候補の並びとキー操作は従来通り。編集の参照は fish 4.9.3。
+
 ## 2026-12-16 · Picker corrections / 絞り込みの訂正
 
 With case ignored, `test_picker_filter_correction_and_prepend_recheck_rank` enters Ctrl-S after Tab,

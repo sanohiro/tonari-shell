@@ -159,14 +159,14 @@ languages in the engineering notes.
 
 ### 2026-12-16 · [Targeted source review / 10件の実装調査](benchmarks.md#oss-filter-20261216)
 
-Each link pins the particular routine examined. Only the last two inspired new picker changes in this round.
-各リンクは確認した処理と版を示す。今回の補完に新しく取り入れたのは最後の2件。
+Each link pins the particular routine examined. The first round used fzf and ripgrep. The next used Neovim.
+各リンクは確認した処理と版を示す。最初に fzf と ripgrep、続いて Neovim の手法を採用した。
 
 | Source / 参照箇所 | Technique and decision | 手法と判断 |
 |---|---|---|
 | [fish](https://github.com/fish-shell/fish-shell/blob/329cd695e4316a32bf2679d0bde157d2a2d3a3a0/src/history/history.rs#L1046-L1051) | Decode history entries by offset. Tonari already skips raw journal misses. Measure cold searches before indexing. | 位置から履歴を復元。現状も不一致行の復元を省く。索引化は初回検索で比較する。 |
 | [dash](https://github.com/herbertx/dash/blob/0a896bfccbefdd5e79ae8ef6061f7e17e20c03f4/src/exec.c#L429-L465) | Delay PATH rechecks after cd. Tonari skips absolute paths. Check hash visibility before delaying relative entries. | cd 後の再検査を遅延。絶対パスは既に除外。相対パスは hash の表示を要確認。 |
-| [Neovim](https://github.com/neovim/neovim/blob/86f6103d35474337aa38a8a0468d5493dc3d645e/src/nvim/grid.c#L766-L817) | Compare grid text and attributes. Next measure picker redraw bytes and latency, including resize and color changes. | 文字と属性の変化した範囲を描画。次は色変更とリサイズを含めて選択移動の出力バイト数と時間を測る。 |
+| [Neovim](https://github.com/neovim/neovim/blob/86f6103d35474337aa38a8a0468d5493dc3d645e/src/nvim/grid.c#L766-L817) | Compare grid text and attributes. Adopted [selective picker redraw](benchmarks.md#picker-redraw-20261216) on stable pages. | 文字と属性の変化した範囲を描画。同一ページの選択移動で採用。 |
 | [CPython](https://github.com/python/cpython/blob/c710551691189c331c5e0f58b88195fcfb7f82ee/Python/specialize.c#L1378-L1428) | Guard global slots with dictionary versions. Tonari specializes loops. Further caching needs shadowing and scope guards. | 辞書の世代で参照先を検証。ループは特殊化済み。追加の再利用には同名定義やスコープの検証が必要。 |
 | [SQLite](https://github.com/sqlite/sqlite/blob/002a9ab0b6f5e3c3fb9c49832db6d914e476540d/src/select.c#L1105-L1181) | Defer heavy columns through sorting. Tonari already holds row IDs and resolves visible marks. | ソート中の重い列の取得を遅延。候補番号と表示分の印で既に同じ考え方を利用。 |
 | [Lua](https://github.com/lua/lua/blob/bd1578bdc53afd234e4ad8dd59bc0e99ea3ddc1f/ltable.c#L819-L835) | Only larger tables track free slots. Keep Rust maps until profiling shows a lookup cost. | 大きい表だけ空き位置を保持。探索コストが確認できるまでは Rust のマップを維持。 |
