@@ -152,7 +152,7 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                         })?;
                         let index = match n {
                             0 => 0,
-                            1.. => n - 1 - h.base() as i64,
+                            1.. => n - 1 - h.base()? as i64,
                             _ => end as i64 + n,
                         };
                         usize::try_from(index)
@@ -228,7 +228,7 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                 let mut list = |stamp: &dyn Fn(i64) -> String| -> io::Result<()> {
                     let mut last_time = None;
                     let mut timestamp = String::new();
-                    let base = h.base();
+                    let base = h.base()?;
                     for i in h.lines.len().saturating_sub(count)..h.lines.len() {
                         let time = h.timestamps[i];
                         if format.is_some() && last_time != Some(time) {
@@ -260,7 +260,7 @@ fn position(h: &Entries, arg: &str, end: usize) -> io::Result<usize> {
     let i = if n < 0 {
         end as i64 + n
     } else {
-        n - 1 - h.base() as i64
+        n - 1 - h.base()? as i64
     };
     usize::try_from(i)
         .ok()
@@ -1103,7 +1103,7 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
             if n == i64::MAX {
                 return Ok(end - 1);
             }
-            let index = (n as usize).checked_sub(h.base() + 1);
+            let index = (n as usize).checked_sub(h.base()? + 1);
             Ok(index
                 .filter(|i| *i < end)
                 .unwrap_or(if first && !substitute { 0 } else { end - 1 }))
@@ -1130,10 +1130,11 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
     }
     let mut source = String::new();
     let mut out = list.then(|| io::LineWriter::new(crate::builtins::StdoutFd(None)));
+    let base = if list && numbers { h.base()? } else { 0 };
     for step in 0..=last - first {
         let i = if reverse { last - step } else { first + step };
         if list && numbers {
-            source.push_str(itoa::Buffer::new().format(h.base() + i + 1));
+            source.push_str(itoa::Buffer::new().format(base + i + 1));
         }
         if list {
             source.push_str(if session.posix { "\t" } else { "\t " });

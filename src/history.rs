@@ -484,11 +484,22 @@ fn count_records(input: impl Read) -> std::io::Result<usize> {
         let Ok(block) = std::str::from_utf8(&bytes[..=last]) else {
             break;
         };
+        if block.contains('\\') {
+            break;
+        }
         for row in block.split_terminator('\n') {
-            if let Some(command) = command_field(row.strip_suffix('\r').unwrap_or(row))
-                && (!command.contains('\\') || decode(command).is_some())
-            {
-                count += 1;
+            if let Some((body, _)) = journal_fields(row) {
+                // pid, status and directory must each end in a tab.
+                let mut tabs = 0;
+                for byte in body.bytes() {
+                    if byte == b'\t' {
+                        tabs += 1;
+                        if tabs == 3 {
+                            count += 1;
+                            break;
+                        }
+                    }
+                }
             }
         }
         reader.consume(last + 1);
@@ -706,6 +717,29 @@ impl std::ops::DerefMut for LocalLines {
     }
 }
 
+// Keep the same inode across rotation until the first absolute lookup.
+// A positional read lets forked shells count without sharing a seek offset.
+enum PrefixCount {
+    Pending(crate::execute::fd::PrivateFile, u64),
+    Known(usize),
+}
+
+struct PrefixReader<'a> {
+    file: &'a crate::execute::fd::PrivateFile,
+    offset: u64,
+}
+
+impl Read for PrefixReader<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.file.read_at(out, self.offset)?;
+        if n == 0 && !out.is_empty() {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        self.offset += n as u64;
+        Ok(n)
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Entries {
     lines: LocalLines,
@@ -714,7 +748,7 @@ pub(crate) struct Entries {
     base: usize,
     // Absolute event numbers need the count outside the saved window.
     // Ordinary recall only uses indices within the window.
-    startup: Option<std::rc::Rc<InitialJournal>>,
+    startup: Option<std::rc::Rc<std::cell::RefCell<PrefixCount>>>,
     current: Option<usize>,
     current_lines: usize,
     // A later history -r/-n can interleave imported entries with local edits.
@@ -858,10 +892,10 @@ impl InitialJournal {
                 journal.rewind()?;
                 skipped += count_records(journal.take(start))?;
             } else {
-                prefix = Some(std::rc::Rc::new(Self {
-                    len: start,
-                    ..self.clone()
-                }));
+                let file = crate::execute::fd::PrivateFile::new(journal)?;
+                prefix = Some(std::rc::Rc::new(std::cell::RefCell::new(
+                    PrefixCount::Pending(file, start),
+                )));
             }
         }
         let h = session.history_mut();
@@ -894,9 +928,9 @@ struct HistoryInsertion {
 
 impl Session {
     pub(crate) fn history_number(&self) -> usize {
-        self.history
-            .as_ref()
-            .map_or(1, |h| h.base() + h.current.unwrap_or(h.lines.len()) + 1)
+        self.history.as_ref().map_or(1, |h| {
+            h.base().unwrap_or(h.base) + h.current.unwrap_or(h.lines.len()) + 1
+        })
     }
     pub(crate) fn history_command_number(&self) -> usize {
         self.initial_history
@@ -906,7 +940,7 @@ impl Session {
             + self
                 .history
                 .as_ref()
-                .map_or(0, |h| h.base() + h.lines.len())
+                .map_or(0, |h| h.base().unwrap_or(h.base) + h.lines.len())
     }
     pub(crate) fn history_lines(&self) -> &[String] {
         self.history.as_deref().map_or(&[], |h| &h.lines[..])
@@ -1174,8 +1208,20 @@ fn split_histignore(s: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Entries {
-    fn base(&self) -> usize {
-        self.base + self.startup.as_deref().map_or(0, InitialJournal::events)
+    fn base(&self) -> std::io::Result<usize> {
+        let Some(prefix) = &self.startup else {
+            return Ok(self.base);
+        };
+        let mut prefix = prefix.borrow_mut();
+        let count = match &*prefix {
+            PrefixCount::Known(n) => *n,
+            PrefixCount::Pending(file, len) => {
+                let n = count_records(PrefixReader { file, offset: 0 }.take(*len))?;
+                *prefix = PrefixCount::Known(n);
+                n
+            }
+        };
+        Ok(self.base + count)
     }
 
     fn mark_incomplete(&mut self, identity: (u64, u64), hard: bool) {

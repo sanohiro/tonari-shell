@@ -10339,6 +10339,28 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
         self.assertEqual((self.cwd / "number").read_bytes(), b"4007\n4007\n")
         self.assertTrue((self.cwd / "out").read_bytes().startswith(b" 4007  echo "))
 
+    def test_history_cold_prefix_stays_with_recalled_file(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="3", HISTFILESIZE="5000")
+        for truncate in (False, True):
+            with self.subTest(truncate=truncate):
+                journal.write_bytes(b"".join(b"1\t15\t0\t/\techo %d\n" % i for i in range(2500)))
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"\x1b[A")
+                self.read_until(fd, b"echo 2499")
+                if truncate:
+                    journal.write_bytes(b"")
+                else:
+                    journal.replace(self.cwd / "prev")
+                os.write(fd, b"\x15history -d 3; echo $? >status; history -s marker; echo DON''E\r")
+                self.read_until(fd, b"DONE\r\n")
+                self.assertNotEqual((self.cwd / "status").read_text(), "0\n")
+                if not truncate:
+                    os.write(fd, b"history >out; echo DON''E\r")
+                    self.read_until(fd, b"DONE\r\n")
+                    self.assertTrue((self.cwd / "out").read_bytes().startswith(b" 2500  echo 2499\n"))
+
     def test_history_zero_capacity_does_not_count_saved_events(self):
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
