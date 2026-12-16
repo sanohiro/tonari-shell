@@ -6960,6 +6960,7 @@ d" $'x\ty\nz' $'\303\251\xC3\xA9' $'a\0discard'b
         if int(self.command(BASH, 'echo "${BASH_VERSINFO[0]}"').stdout) >= 5:
             self.compare(r"""printf '%s\0' $'\u96EA\U0001F331'""", 0, "雪🌱\0".encode())
 
+    @unittest.skipUnless(bash_version() >= (5, 3), "exact Bash 5.3 quoting")
     def test_printf_q_ascii_bytes_and_tilde_positions(self):
         words = [chr(c) for c in range(1, 128)] + [
             "a" * 1024, "!*" * 512, "a#b", "x=~", "x:~", "a~", "雪\n", "é"]
