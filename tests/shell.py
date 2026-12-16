@@ -10831,6 +10831,128 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"demo mark-\x1b?")
         self.read_until(fd, b"mark-run  mark-dir  mark-data/")
+        # A callback may spell the home directory as $HOME; its file keeps the mark.
+        os.write(fd, b"\x15HOME=$PWD; pick() { COMPREPLY=('$HOME/mark-file' '$HOME/mark-run'); }; "
+                     b"complete -o filenames -F pick show\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"show $HOME/mark-\x1b?")
+        self.read_until(fd, b"$HOME/mark-file  $HOME/mark-run*")
+        # Tab inserts \$HOME literally unless the typed word starts with $HOME/.
+        os.write(fd, b"\x15show m\x1b?")
+        self.read_until(fd, b"$HOME/mark-file  $HOME/mark-run\r\r\n")
+        # The shell joins "$HOME//x" under HOME, not at the root.
+        os.write(fd, b"\x15pick() { COMPREPLY=('$HOME//mark-file' '$HOME//mark-run'); }\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"show $HOME//mark-\x1b?")
+        self.read_until(fd, b"$HOME//mark-file  $HOME//mark-run*")
+        # A literal "$HOME//many" names no directory here, so Tab adds no slash.
+        # With -o noquote the word is inserted unchanged and names HOME's file.
+        os.write(fd, b"\x15bind 'set mark-directories on'; pick() { COMPREPLY=('$HOME//many'); }; "
+                     b"save() { printf '<%s>' \"$@\" > result; }; complete -o filenames -F pick save\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"save b\t")
+        self.read_until(fd, b"HOME//many")
+        os.write(fd, b"\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_text(), "<$HOME//many>")
+        # A quote the user opened stays in the inserted word: single quotes keep
+        # $HOME literal and either quote keeps ~ literal, even with -o noquote.
+        # A closed quote is respelled unquoted, and a quote opened mid-word
+        # still encloses the inserted choice. "~user/x" names that user's home.
+        import pwd
+        user = pwd.getpwuid(os.getuid())
+        for options, reply, typed, expected in [
+            ("-o noquote", "$HOME/many", "'$HOME/ma", "<$HOME/many>"),
+            ("-o noquote", "~/many", '"~/ma', "<~/many>"),
+            ("", "~/many", '"$HOME/ma', "<~/many>"),
+            ("-o noquote", "$HOME/many", "'$HOME'/ma", "/many/"),
+            ("", "~/many", "~/ma", "/many/"),
+            ("", "$HOME/many", "$HOME/'ma|' next", "/many/><next"),
+            ("", "~+/.", "~+/", "/./"),
+            ("-o noquote", "$HOME/many", "x'ma", "<$HOME/many>"),
+            ("", "~/many", '$HOME/"ma', "<~/many>"),
+            ("", f"~{user.pw_name}/.", f"~{user.pw_name}/", f"<{user.pw_dir}/./>"),
+        ]:
+            with self.subTest(options=options, typed=typed):
+                os.write(fd, f"\x15complete -r save; pick() {{ COMPREPLY=('{reply}'); }}; "
+                             f"complete -o filenames {options} -F pick save\r".encode())
+                self.read_until(fd, b"\x1b[?2004h")
+                # "|" marks the cursor; the rest of the line follows it.
+                before, _, after = typed.partition("|")
+                os.write(fd, f"save {before}{after}".encode() + b"\x1b[D" * len(after) + b"\t")
+                self.read_until(fd, reply.rsplit("/", 1)[1].encode())
+                os.write(fd, b"\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                result = (self.cwd / "result").read_text()
+                if not expected.startswith("<"):
+                    # Expanded under HOME or PWD, both this session's directory.
+                    self.assertTrue(result.startswith("</") and result.endswith(expected + ">"), result)
+                    base = result[1:-len(expected) - 1]
+                    self.assertEqual(os.path.realpath(base), os.path.realpath(self.cwd))
+                else:
+                    self.assertEqual(result, expected)
+        os.write(fd, b"\x15bind 'set mark-directories off'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        tilde_dir = self.cwd / "tl"
+        (tilde_dir / "~").mkdir(parents=True)
+        (tilde_dir / "other").mkdir()
+        # A callback's bare "~" beside a literal "./~" directory gains a slash
+        # and continues as a path, as on Bash.
+        os.write(fd, b"cd tl; bind 'set mark-directories on'; complete -r save; pick() { COMPREPLY=('~'); }; "
+                     b"complete -o filenames -o noquote -F pick save\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"save b\t")
+        self.read_until(fd, b"~/")
+        os.write(fd, b"child\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertTrue((self.cwd / "tl" / "result").read_text().endswith("/child>"))
+        os.write(fd, b"cd ..; bind 'set mark-directories off'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        # A filesystem directory named "~" stays literal when picked.
+        for spec in (b"complete -r save", b"complete -f save", b"complete -o plusdirs -W xyz save"):
+            with self.subTest(spec=spec):
+                os.write(fd, b"cd tl; " + spec + b"\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, b"save \t")
+                self.read_until(fd, b"other")
+                os.write(fd, b"\t")
+                self.read_until(fd, b"Enter insert")
+                os.write(fd, b"\x13~\r")
+                self.read_until(fd, b"\x1b[J")
+                os.write(fd, b"\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((tilde_dir / "result").read_text(), "<~>")
+                os.write(fd, b"cd ..\r")
+                self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"bind 'set mark-directories on'\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"pick() { COMPREPLY=('$HOME/mark-file' '$HOME/mark-run'); }; "
+                     b"complete -o filenames -o noquote -F pick show\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"show \\$HOME/mark-\x1b?")
+        self.read_until(fd, b"$HOME/mark-file  $HOME/mark-run*")
+        # Typeahead is drawn while a large listing checks its files, before the rows.
+        slow = self.cwd / "slow"
+        slow.mkdir()
+        # Enough files that a runner with few cores is still classifying when
+        # the key arrives.
+        for i in range(20000):
+            path = slow / f"s{i:05}"
+            path.touch()
+            path.chmod(0o755)
+        os.write(fd, b"\x15: slow/s\x1b?")
+        time.sleep(0.002)
+        os.write(fd, b"@")
+        data = self.read_until(fd, b"slow/s19999*")
+        # The replayed key redraws the whole draft below the listing. The redraw
+        # may arrive in the same read as the last row.
+        rest = data[data.index(b"slow/s19999*") + len(b"slow/s19999*"):]
+        self.read_until(fd, b": slow/s@", initial=rest)
+        # Linux checks permissions too quickly for the key to arrive in time.
+        if sys.platform == "darwin":
+            self.assertIn(b"@", data[:data.index(b"slow/s00000*")], data[:400])
+        os.write(fd, b"\x01echo \x05\r")
+        self.read_until(fd, b"slow/s@\r\n")
 
     def test_down_keeps_visible_variable_paths_when_directory_changes(self):
         directory = self.cwd / "d"
@@ -11509,6 +11631,63 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 self.assertEqual(rows[1].rstrip(b"\r"), f"{directory}/{first}".encode(), shown)
                 if absent:
                     self.assertNotIn(absent.encode(), shown)
+
+        # The hint names Tab's first row. Shift_JIS cannot convert the parent "あ/";
+        # where strcoll then compares the whole spelling by bytes (recent macOS),
+        # "zB" comes first. Either way the hint and Tab agree.
+        (self.cwd / "あ").mkdir()
+        for name in ("za", "zB"):
+            (self.cwd / "あ" / name).touch()
+        self.env.pop("LC_ALL", None)
+        self.env.update(LC_CTYPE="ja_JP.SJIS", LC_COLLATE="en_US.UTF-8")
+        fd = self.terminal_session(editing=True)
+
+        def hint(line):
+            os.write(fd, b"\x15" + line.encode())
+            data = self.read_until(fd, b"\x1b[0m")
+            return data[data.rindex(b"\x1b[2m") + 4:data.rindex(b"\x1b[0m")]
+
+        first = hint("echo あ/z")
+        self.assertIn(first, (b"a", b"B"))
+        os.write(fd, b"\t")
+        shown = self.read_until(fd, b"Tab select")
+        other = b"a" if first == b"B" else b"B"
+        self.assertLess(shown.index("あ/z".encode() + first), shown.index("あ/z".encode() + other))
+        os.write(fd, b"\x1b")
+        self.read_until(fd, "echo あ/z".encode())
+
+        # A cached winner for the parent "い/" (a symlink to ".") does not
+        # carry over to the same directory spelled without it.
+        for name in ("za", "zB"):
+            (self.cwd / name).touch()
+        (self.cwd / "い").symlink_to(".")
+        self.assertEqual(hint("echo い/z"), first)
+        self.assertEqual(hint("echo z"), b"a")
+
+        # A case-insensitive volume finds "ColorS" as "Colors"; the cached
+        # hint must still name ColorSync.
+        for name in ("ColorSync", "Colors"):
+            (self.cwd / "cs" / name).mkdir(parents=True)
+        for locale in ("C", "en_US.UTF-8"):
+            with self.subTest(case_locale=locale):
+                self.env.update(LC_CTYPE=locale, LC_COLLATE=locale)
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"echo cs/Color")
+                self.read_until(fd, b"\x1b[0m")
+                os.write(fd, b"\x15echo cs/ColorS")
+                self.read_until(fd, b"\x1b[2mync/\x1b[0m")
+
+        # A cached hint for a shorter leaf still yields to the exact name.
+        self.env.pop("LC_CTYPE")
+        self.env.pop("LC_COLLATE")
+        self.env["LC_ALL"] = "en_US.UTF-8"
+        for name in ("fa_IR", "fa_IR.UTF-8"):
+            (self.cwd / "cache" / name).mkdir(parents=True)
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"echo cache/fa_I")
+        self.read_until(fd, b"\x1b[0m")
+        os.write(fd, b"R")
+        self.read_until(fd, b"R\x1b[2m/\x1b[0m")
 
     def test_completion_quoted_absolute_middle(self):
         (self.cwd / "one dir").mkdir()

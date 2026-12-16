@@ -1690,7 +1690,13 @@ pub fn for_tab(
             nosort: options.contains(CompOption::Nosort),
         });
     }
-    let literal_home = literal_home_prefix(prefix);
+    // Classify the path the accepted word will name.
+    let home = complete::home_spelling(
+        session,
+        prefix,
+        &words,
+        options.contains(CompOption::Noquote),
+    );
     if options.contains(CompOption::Nosort) {
         // Borrow the candidates while recording first occurrences, then compact in place.
         if words.len() > 1 {
@@ -1716,7 +1722,7 @@ pub fn for_tab(
             .filter(|w| {
                 !w.ends_with('/')
                     && marked.contains(w.as_str())
-                    && filename_is_dir(session, w, literal_home)
+                    && filename_is_dir(session, w, home)
             })
             .cloned()
             .collect();
@@ -1794,7 +1800,7 @@ pub fn for_tab(
             mark_filename(
                 session,
                 word,
-                literal_home,
+                home,
                 index,
                 &mut unmarked,
                 &mut literal_slashes,
@@ -1834,39 +1840,97 @@ pub(crate) fn literal_home_prefix(raw: &str) -> bool {
         .any(|p| raw.starts_with(p))
 }
 
-fn filename_is_dir(session: &Session, word: &str, literal_home: bool) -> bool {
-    if literal_home {
-        return Path::new(word).is_dir();
+#[derive(Clone, Copy)]
+pub(crate) struct HomeSpelling {
+    // The accepted word's leading tilde prefix stays unquoted, so it expands.
+    pub(crate) tilde: bool,
+    // The accepted word keeps "$HOME/" where the shell expands it.
+    pub(crate) variable: bool,
+}
+
+impl HomeSpelling {
+    // Mirror ChoiceQuoting::spell. Inside a kept quote the first source_prefix
+    // bytes go before the quote unless quote_first; a tilde followed by a
+    // quoted slash never expands, and "$" stays live only in double quotes
+    // when it is copied as typed or noquote. Otherwise the word is respelled
+    // unquoted: copied bytes and noquote stay live, and a leading tilde stays
+    // unescaped unless the user escaped or quoted it.
+    pub(crate) fn from_insertion(
+        continued: Option<char>,
+        quote_first: bool,
+        source_prefix: usize,
+        noquote: bool,
+        literal_tilde: bool,
+    ) -> Self {
+        let copied = source_prefix > 1;
+        match continued {
+            Some(q) => Self {
+                tilde: false,
+                variable: copied && !quote_first || q == '"' && (copied || noquote),
+            },
+            None => Self {
+                tilde: noquote || source_prefix > 0 || !literal_tilde,
+                variable: copied || noquote,
+            },
+        }
     }
-    if let Some(user) = word.strip_prefix('~')
-        && !user.is_empty()
-        && !user.contains('/')
-    {
-        return crate::word::named_home(user).is_some();
+}
+
+// The directory a word's leading tilde prefix names, as the shell expands it:
+// HOME, ~+, ~-, directory stack entries and named users. A repeated slash
+// after the prefix stays below it. Only slashed words: see filename_is_dir.
+pub(crate) fn tilde_word_path(session: &Session, word: &str) -> Option<std::path::PathBuf> {
+    let (prefix, tail) = match word.split_once('/') {
+        Some((prefix, tail)) => (prefix, Some(tail)),
+        None => (word, None),
+    };
+    if !prefix.starts_with('~') || tail.is_none() {
+        return None;
+    }
+    let home = crate::word::tilde_with(prefix, session, |name| {
+        session.scalar_setting(name).map(std::borrow::Cow::into_owned)
+    });
+    if home == prefix {
+        return None;
+    }
+    Some(match tail {
+        Some(tail) => format!("{home}/{tail}").into(),
+        None => home.into(),
+    })
+}
+
+// Classify the path the accepted word names.
+fn filename_is_dir(session: &Session, word: &str, home: HomeSpelling) -> bool {
+    if home.tilde && word.starts_with('~') {
+        // As on main: a bare known user gains the slash that keeps its tilde
+        // live on insertion, even with a missing home, as Bash expands it.
+        // Other "~x" words stay literal; a bare "~" checks the literal path.
+        if !word.contains('/') {
+            if word.len() > 1 {
+                return crate::word::named_home(&word[1..]).is_some();
+            }
+        } else if let Some(path) = tilde_word_path(session, word) {
+            return path.is_dir();
+        }
     }
     if let Some(rest) = word.strip_prefix("$HOME/")
+        && home.variable
         && let Some(home) = session.scalar_setting("HOME")
     {
-        return Path::new(home.as_ref()).join(rest).is_dir();
+        return Path::new(&format!("{home}/{rest}")).is_dir();
     }
-    let directory = word
-        .strip_prefix("~/")
-        .and_then(|rest| session.tilde_path(rest));
-    directory
-        .as_deref()
-        .unwrap_or_else(|| Path::new(word))
-        .is_dir()
+    Path::new(word).is_dir()
 }
 
 pub(crate) fn mark_filename(
     session: &Session,
     word: &mut String,
-    literal_home: bool,
+    home: HomeSpelling,
     index: usize,
     unmarked: &mut Vec<usize>,
     literal_slashes: &mut Vec<usize>,
 ) {
-    let is_directory = filename_is_dir(session, word, literal_home);
+    let is_directory = filename_is_dir(session, word, home);
     if word.ends_with('/') {
         if !is_directory {
             literal_slashes.insert(literal_slashes.partition_point(|&i| i < index), index);

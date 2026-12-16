@@ -112,6 +112,12 @@ fn file_weights(name: &CStr) -> Option<[[u32; 128]; LEVELS]> {
     let mut chain = vec![0u8; (chains * file::CHAIN_LEN) as usize];
     file.read_exact_at(&mut chain, chain_table).ok()?;
     for entry in chain.as_chunks::<{ file::CHAIN_LEN as usize }>().0 {
+        // Callers compare names without their shared directory prefix, which
+        // ends in a slash. No element may span it.
+        let mut chars = (0..24).map(|i| int(entry, 4 * i)).take_while(|&c| c != 0);
+        if chars.any(|c| c == 0x2f) {
+            return None;
+        }
         if let Ok(first) = usize::try_from(int(entry, 0))
             && first < 128
         {

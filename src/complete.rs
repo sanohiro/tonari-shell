@@ -1151,19 +1151,7 @@ pub fn at(
             if let Some(origins) = generated.origins.take() {
                 common.origins = origins;
             }
-            let common_tilde =
-                common.text.starts_with('~') && choices.iter().all(|name| name.starts_with('~'));
-            let source_prefix = if callback_prefix
-                .strip_prefix('"')
-                .unwrap_or(callback_prefix)
-                .starts_with("$HOME/")
-                && common.text.starts_with("$HOME/")
-                && choices.iter().all(|w| w.starts_with("$HOME/"))
-            {
-                "$HOME/".len()
-            } else {
-                usize::from(callback_prefix.starts_with('~') && common_tilde)
-            };
+            let source_prefix = home_source_prefix(callback_prefix, Some(&common.text), &choices);
             let mut completion = context.completion(
                 callback.start,
                 common,
@@ -1172,11 +1160,7 @@ pub fn at(
                 !generated.nospace && cursor == line.len(),
                 (
                     source_prefix,
-                    source_prefix > 1
-                        && !generated.noquote
-                        && session
-                            .scalar_setting("HOME")
-                            .is_some_and(|v| needs_quotes(session, &v)),
+                    quotes_home(session, source_prefix, generated.noquote),
                 ),
             );
             if !generated.unmarked.is_empty() {
@@ -1602,6 +1586,67 @@ fn variable_completion(context: &Context<'_>, session: &Session, list: bool) -> 
     ))
 }
 
+// Callback choices keep a typed "$HOME/" or leading "~" unescaped when every
+// choice and the inserted common text share it; ChoiceQuoting::spell copies
+// this many bytes as typed. Before the common text exists, pass None. An
+// inserted unique result may carry no choices; its common text decides.
+fn home_source_prefix(typed: &str, common: Option<&str>, choices: &[String]) -> usize {
+    let all = |prefix: &str| {
+        common.is_none_or(|c| c.starts_with(prefix)) && choices.iter().all(|w| w.starts_with(prefix))
+    };
+    if typed.strip_prefix('"').unwrap_or(typed).starts_with("$HOME/") && all("$HOME/") {
+        "$HOME/".len()
+    } else {
+        usize::from(typed.starts_with('~') && all("~"))
+    }
+}
+
+// A kept "$HOME/" whose value needs quoting goes inside an added double quote.
+fn quotes_home(session: &Session, source_prefix: usize, noquote: bool) -> bool {
+    source_prefix > 1
+        && !noquote
+        && session
+            .scalar_setting("HOME")
+            .is_some_and(|v| needs_quotes(session, &v))
+}
+
+// How callback choices typed as `typed` will spell a home prefix once
+// inserted, for directory marks made before the completion is assembled.
+pub(crate) fn home_spelling(
+    session: &Session,
+    typed: &str,
+    choices: &[String],
+    noquote: bool,
+) -> crate::completion_spec::HomeSpelling {
+    let source_prefix = home_source_prefix(typed, None, choices);
+    let quote_variable = quotes_home(session, source_prefix, noquote);
+    let open = open_quote(typed).0;
+    crate::completion_spec::HomeSpelling::from_insertion(
+        open.or((quote_variable && open.is_none()).then_some('"')),
+        quote_variable || typed.starts_with(['\'', '"']),
+        source_prefix,
+        noquote,
+        crate::completion_spec::literal_home_prefix(typed),
+    )
+}
+
+// The quote a typed word leaves open. Insertion keeps it around the choice.
+fn open_quote(typed: &str) -> (Option<char>, Quoting) {
+    let mut quoting = Quoting::default();
+    if !typed.contains(['\'', '"']) {
+        return (None, quoting);
+    }
+    for c in typed.chars() {
+        quoting.consume(c);
+    }
+    let open = match quoting {
+        Quoting::Single => Some('\''),
+        Quoting::Double | Quoting::DoubleEscape => Some('"'),
+        _ => None,
+    };
+    (open, quoting)
+}
+
 impl Context<'_> {
     fn space_allowed(&self, start: usize) -> bool {
         !(self.quoted_command || self.current == 0 && self.line[..start].ends_with('`'))
@@ -1617,19 +1662,8 @@ impl Context<'_> {
         (source_prefix, quote_variable): (usize, bool),
     ) -> Completion {
         let append_space = append_space && self.space_allowed(start);
-        let mut continued = None;
-        let mut quoting = Quoting::default();
         let typed = &self.line[start..self.cursor];
-        if typed.contains(['\'', '"']) {
-            for c in typed.chars() {
-                quoting.consume(c);
-            }
-            continued = match quoting {
-                Quoting::Single => Some('\''),
-                Quoting::Double | Quoting::DoubleEscape => Some('"'),
-                _ => None,
-            };
-        }
+        let (continued, mut quoting) = open_quote(typed);
         // Only user-entered quotes may remain open across a completion.
         let auto_quote = quote_variable && continued.is_none();
         let suffix = &self.line[self.cursor..];
@@ -1644,14 +1678,24 @@ impl Context<'_> {
                 quoting.consume(c);
                 matches!(quoting, Quoting::Unquoted)
             });
+        let literal_tilde = crate::completion_spec::literal_home_prefix(typed);
+        let continued = continued.or(auto_quote.then_some('"'));
+        let quote_first = quote_variable || typed.starts_with(['\'', '"']);
         let quoting = ChoiceQuoting {
             event: self.event,
-            literal_tilde: crate::completion_spec::literal_home_prefix(typed),
+            literal_tilde,
+            home: crate::completion_spec::HomeSpelling::from_insertion(
+                continued,
+                quote_first,
+                source_prefix,
+                noquote,
+                literal_tilde,
+            ),
             noquote,
             source_prefix,
             auto_quote,
-            continued: continued.or(auto_quote.then_some('"')),
-            quote_first: quote_variable || typed.starts_with(['\'', '"']),
+            continued,
+            quote_first,
             close_quote: self.cursor == self.line.len(),
             separate_argument,
             existing_quote,
@@ -1767,7 +1811,7 @@ impl Completion {
             crate::completion_spec::mark_filename(
                 session,
                 &mut self.choices[index],
-                self.quoting.literal_tilde,
+                self.quoting.home,
                 index,
                 &mut self.unmarked,
                 literal,
@@ -1807,6 +1851,8 @@ impl Completion {
 
 struct ChoiceQuoting {
     literal_tilde: bool,
+    // How an accepted choice spells the home directory, for classification.
+    pub(crate) home: crate::completion_spec::HomeSpelling,
     event: Option<char>,
     noquote: bool,
     source_prefix: usize,
