@@ -64,6 +64,30 @@ def page(binary, home):
         return elapsed
 
 
+def move_selection(binary, home, steps):
+    (home / "selection").unlink(missing_ok=True)
+    with terminal(binary, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT) as fd:
+        os.write(fd, b"save item-\t\t")
+        # Wait through the final cursor restore so a split read cannot
+        # charge part of the previous frame to this movement.
+        end = b"\x1b[9A\r\x1b[21C"
+        read_until(fd, end, initial=read_until(fd, b"[1/64]"))
+        size = 0
+        start = time.perf_counter_ns()
+        for i in range(steps):
+            rank = i % 14
+            rank = 2 + rank if rank < 7 else 14 - rank
+            os.write(fd, b"\t" if i % 14 < 7 else b"\x1b[Z")
+            frame = read_until(fd, f"[{rank}/64]".encode())
+            size += len(read_until(fd, end, initial=frame))
+        elapsed = (time.perf_counter_ns() - start) / 1e6
+        os.write(fd, b"\r\r")
+        read_until(fd, b"\x1b[?2004h")
+        if (home / "selection").read_text() != f"item-{rank - 1:02}":
+            raise ValueError("incorrect selection after moving")
+        return elapsed, size
+
+
 def traverse(binary, home, count, reverse):
     (home / "selection").unlink(missing_ok=True)
     with terminal(binary, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT) as fd:
@@ -122,6 +146,7 @@ def main():
     p.add_argument("shell", nargs="+", type=Path)
     p.add_argument("--runs", type=int, default=11)
     mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--move", action="store_true", help="Tab and Shift-Tab on one page")
     mode.add_argument("--recall", action="store_true", help="Alt-Up across long similar history words")
     mode.add_argument("--page", action="store_true", help="Tonari only")
     mode.add_argument("--traverse", type=int, help="Tonari only, directory count divisible by 32")
@@ -129,6 +154,22 @@ def main():
     shells = [s.resolve() for s in args.shell]
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
+        if args.move:
+            choices = " ".join(f"item-{i:02}" for i in range(64))
+            (home / "rc").write_text("PS1='tonari$ '\n" 'save() { printf %s "$1" >selection; }\n'
+                                     f"complete -W '{choices}' save\n")
+            for steps in (14, 28, 56):
+                sizes = {s: [] for s in shells}
+
+                def sample_move(shell):
+                    ms, size = move_selection(shell, home, steps)
+                    sizes[shell].append(size)
+                    return ms
+
+                compare(f"move {steps}", shells, args.runs, sample_move)
+                for shell, amounts in sizes.items():
+                    print(shell.name, "median bytes per move", round(statistics.median(amounts) / steps, 1))
+            return
         if args.recall:
             for size in (4096, 8192, 16384):
                 for suffix in ("x", "é"):

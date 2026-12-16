@@ -767,6 +767,15 @@ pub(super) fn choose(
     let locale = session.character_locale();
     let shared_leaf = completion.shared_leaf_prefix().map(str::to_owned);
     let mut all = true;
+    // Arbitrary prompt escapes may clear the rows we intend to keep.
+    let safe_prompt = line.prompt.split('\x1b').skip(1).all(|escape| {
+        escape.strip_prefix('[').is_some_and(|params| {
+            params
+                .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, ';' | ':'))
+                .starts_with('m')
+        })
+    });
+    let mut painted = None;
     let rows = page_rows(screen, if screen.height >= 3 { 2 } else { 1 });
     loop {
         let prefix_rank = |name: &str| {
@@ -788,6 +797,7 @@ pub(super) fn choose(
                 _ => true,
             }
         {
+            painted = None;
             deferred = None;
             completion.expand_preview(session);
             total = completion.choices.len();
@@ -938,6 +948,7 @@ pub(super) fn choose(
             {
                 *selected = (0..count).find(|&row| index(row) == old).unwrap_or(0);
             }
+            let moving = pending_move.is_some();
             let mut empty = "(no matches)";
             if matches!(
                 pending_move,
@@ -1003,14 +1014,6 @@ pub(super) fn choose(
             for row in visible.clone() {
                 completion.resolve_filename(index(row), session);
             }
-            let mut page = visible.map(|row| {
-                let i = index(row);
-                styles
-                    .row(completion, i, || {
-                        *kinds[i].get_or_insert_with(|| completion.kind(i, session))
-                    })
-                    .trim_parent(skip)
-            });
             draft.clear();
             draft.push_str(line.text);
             last_suffix = None;
@@ -1041,7 +1044,26 @@ pub(super) fn choose(
                 row: screen.row,
                 col: screen.column,
             };
+            // Selection changes only the old and new cells on a stable page.
+            // Keep the other cells on the terminal. Wrapped drafts, filter edits
+            // and a new picker after resize must establish a fresh frame.
+            let stable = safe_prompt
+                && screen.height >= 3
+                && !*filtering
+                && count > 0
+                && screen.end_row == 0
+                && !screen.windowed;
+            const CLEAR: &str = "\r\x1b[J";
+            let old = painted.take().filter(|&i| {
+                stable && moving && visible.contains(&i) && screen.output.starts_with(CLEAR)
+            });
+            if stable {
+                painted = Some(*selected);
+            }
             let out = &mut screen.output;
+            if old.is_some() {
+                out.replace_range(..CLEAR.len(), "\r\x1b[K");
+            }
             move_to(
                 out,
                 caret,
@@ -1051,11 +1073,25 @@ pub(super) fn choose(
                 },
             );
             let mut bottom = screen.end_row;
-            for (i, item) in page
-                .by_ref()
+            for (i, row) in visible
                 .enumerate()
                 .take(screen.height.saturating_sub(bottom + 2) * cols)
             {
+                if i % cols == 0 {
+                    bottom += 1;
+                }
+                if old.is_some_and(|prev| row != prev && row != *selected) {
+                    if i % cols == 0 {
+                        out.push_str("\r\n");
+                    }
+                    continue;
+                }
+                let j = index(row);
+                let item = styles
+                    .row(completion, j, || {
+                        *kinds[j].get_or_insert_with(|| completion.kind(j, session))
+                    })
+                    .trim_parent(skip);
                 let width = cell(out, cells, cols, i);
                 let used = label(
                     out,
@@ -1074,9 +1110,6 @@ pub(super) fn choose(
                 if emphasize {
                     out.push_str("\x1b[24m");
                 }
-                if i % cols == 0 {
-                    bottom += 1;
-                }
             }
             if bottom == screen.end_row && count == 0 && screen.height > bottom + 2 {
                 out.push_str("\r\n");
@@ -1085,6 +1118,9 @@ pub(super) fn choose(
             }
             out.push_str("\r\n");
             bottom += 1;
+            if old.is_some() {
+                out.push_str("\x1b[K");
+            }
             let info = format!(
                 "[{}/{}] ",
                 if count == 0 { 0 } else { *selected + 1 },
@@ -1131,6 +1167,7 @@ pub(super) fn choose(
         match read_key(keys, session, query, false, single, *filtering, point, undo)? {
             Key::Cancel => return Ok(None),
             Key::Changed => {
+                painted = None;
                 dirty = true;
                 changed = true;
                 *selected = 0;

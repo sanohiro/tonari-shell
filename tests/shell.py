@@ -12164,6 +12164,37 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 os.write(fd, b"\x07\x15\x12marker-test\t")
                 self.read_until(fd, ("\n"+mark+"echo marker-test").encode())
 
+    def test_picker_repaints_changed_cells_and_resets_on_page_and_resize(self):
+        import struct
+        self.env["TONARI_ASCII_MARKER"] = "1"
+        self.env.pop("NO_COLOR", None)
+        fd = self.terminal_session(editing=True)
+
+        def send(keys, marker):
+            os.write(fd, keys)
+            return self.read_until(fd, marker)
+
+        choices = b" ".join(b"item-%02d" % i for i in range(64))
+        send(b"pick(){ printf %s \"$1\" >chosen; }; complete -W '" + choices + b"' pick\r",
+             b"\x1b[?2004h")
+        send(b"pick item-\t\t", b"[1/64]")
+        frame = send(b"\t", b"[2/64]")
+        self.assertIn(b"  item-00", frame)
+        self.assertIn(b"item-01", frame)
+        self.assertNotIn(b"item-31", frame)
+        self.assertNotIn(b"\x1b[J", frame)
+        frame = send(b"\x1b[B", b"[6/64]")
+        self.assertIn(b"  item-01", frame)
+        self.assertNotIn(b"item-31", frame)
+        frame = send(b"\x1b[6~", b"[38/64]")
+        self.assertIn(b"item-63", frame)
+        self.assertIn(b"\x1b[J", frame)
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 40, 0, 0))
+        self.assertIn(b"item-24", self.read_until(fd, b"[38/64]"))
+        send(b"\x1b[Z", b"[37/64]")
+        send(b"\r\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_text(), "item-36")
+
     def test_picker_resize_keeps_filter_cursor_and_choice(self):
         import struct
         fd = self.terminal_session(editing=True)
