@@ -367,7 +367,7 @@ pub(super) fn limit_plain_file(
             return Ok(());
         }
     } else if limit > 0 {
-        pos = super::tail_lines(&source, pos, limit)?.0;
+        pos = super::tail_lines_offset(&source, pos, limit)?;
         if pos == 0 {
             return Ok(());
         }
@@ -607,7 +607,7 @@ fn bounded_journal(file: &mut File, len: u64, limit: usize) -> io::Result<Option
     if len < 128 * 1024 || limit == 0 || limit as u64 > len / 8 {
         return Ok(None);
     }
-    let (start, _) = super::tail_lines(file, len, limit)?;
+    let start = super::tail_lines_offset(file, len, limit)?;
     if start == 0 {
         return Ok(None);
     }
