@@ -465,47 +465,13 @@ fn read_journal(
     }
 }
 
-fn count_records(input: impl Read) -> std::io::Result<usize> {
-    let mut reader = BufReader::with_capacity(64 * 1024, input);
+// Share the record parser with imports, including its treatment of invalid
+// rows. Dispatch once per input block rather than specializing for each reader.
+fn count_records(mut input: impl Read) -> std::io::Result<usize> {
+    let reader: &mut dyn Read = &mut input;
     let mut count = 0;
-    // Validate ordinary blocks together. No command or timestamp is needed
-    // for counting. Fall back to the record reader on long or malformed rows.
-    loop {
-        let bytes = match reader.fill_buf() {
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            result => result?,
-        };
-        if bytes.is_empty() {
-            return Ok(count);
-        }
-        let Some(last) = memchr::memrchr(b'\n', bytes) else {
-            break;
-        };
-        let Ok(block) = std::str::from_utf8(&bytes[..=last]) else {
-            break;
-        };
-        if block.contains('\\') {
-            break;
-        }
-        for row in block.split_terminator('\n') {
-            if let Some((body, _)) = journal_fields(row) {
-                // pid, status and directory must each end in a tab.
-                let mut tabs = 0;
-                for byte in body.bytes() {
-                    if byte == b'\t' {
-                        tabs += 1;
-                        if tabs == 3 {
-                            count += 1;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        reader.consume(last + 1);
-    }
     read_journal(
-        reader,
+        BufReader::with_capacity(64 * 1024, reader),
         || false,
         &mut 0,
         |row| {
