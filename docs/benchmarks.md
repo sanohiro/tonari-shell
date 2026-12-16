@@ -1,5 +1,50 @@
 # Startup and execution / 起動と実行性能
 
+<a id="journal-recovery-20261217"></a>
+## 2026-12-17 · Startup history recovery / 保存履歴の復旧
+
+Apple M1, macOS 27.2.1, APFS, Python 3.14, Bash 5.3.20. Independent native
+`sh tools/build-release.sh` at 523cd33 (OLD), b38e8f4 (FIX), eda635d (NEW).
+17 runs, median / p95 ms, exact numbered output, private PTYs. Linux not measured.
+
+| Saved 50k / 保存5万件 | OLD | NEW | Bash |
+|---|---:|---:|---:|
+| First display / 初回 | 17.551 / 24.325 | 16.355 / 25.033 | 1.078 / 1.733 |
+| Repeat / 再表示 | 0.774 / 1.738 | 0.787 / 1.486 | 0.853 / 1.032 |
+| First, reversed / 逆順初回 | 15.819 / 23.167 | 16.573 / 20.868 | — |
+| Repeat, reversed / 逆順再表示 | 0.707 / 1.067 | 0.723 / 1.542 | — |
+
+First display varied by order. At 100k, Tab took 0.212 → 0.192, hint 0.222 → 0.231
+and old Ctrl-R 0.616 → 0.609 ms (15 runs). Whole files all 2,166,176 B,
+__text 1,952,720 → 1,953,408 → 1,952,636 B. NEW links libSystem only.
+
+```sh
+REFERENCE_BASH=/opt/homebrew/bin/bash python3.14 tests/shell.py "$NEW" -k test_startup_history_
+python3.14 tools/bench_shell_memory.py "$OLD" "$NEW" /opt/homebrew/bin/bash --saved-history --runs 17
+python3.14 tools/bench_shell_memory.py "$NEW" "$OLD" --saved-history --runs 17
+python3.14 tools/bench_history.py "$OLD" "$NEW" --entries 0 100000 --bursts --runs 15
+```
+
+Recovery trials use tools/bench_history.py terminal with a private rc setting HISTSIZE=3
+and HISTFILESIZE=500. Rewrite the private journal before each run with three v1
+`echo N` records (0–2). Time launch to PS1 and `history >result; echo DON''E` to
+DONE separately. Check numbers 2–4 and text. Alternate FIX and NEW for 19 pairs,
+discard two warmups, repeat in reverse order. A clean launch took 5.513 → 5.681 and
+5.094 → 4.996 ms. Prepend a v1 command of 8 MiB of x and append `bad\n`.
+Display fell from 4.656 → 0.357 and 4.807 → 0.358 ms by bounding the extra reads to
+the current block. Instead append an 8 MiB v1 command without a newline. Larger
+scan blocks reduced launch time from 8.090 → 7.455 and 8.453 → 7.338 ms. The scan
+still depends on incomplete tail length. An early PTY fixture waited for a prompt
+or a newline immediately before DONE and could read stale output or time out.
+The final test waits for the command marker regardless of preceding terminal controls.
+
+保存5万件の初回表示は実行順で差が逆転。各17回の中央値と95パーセンタイルを掲載。
+復旧試験は上限3件で echo 0〜2 を保存し、初回修正版と最終版を交互に測定。
+先頭に8 MiBのコマンド、末尾に不正行を置くと、余分な読込範囲を制限して表示が
+約4.7 msから0.36 msに短縮。末尾だけを8 MiBの未完の行に替えると、読み取り単位の
+拡大で起動が約7.4 msに短縮した。未完部分の長さには依存する。初期試験の出力待ちで
+前回の結果を読んだり時間切れになったため、端末制御列に依存せず実行完了を待つよう修正。
+
 <a id="journal-read-20261217"></a>
 ## 2026-12-17 · Reading the startup journal / 起動時の保存履歴の読み込み
 

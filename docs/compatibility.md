@@ -634,6 +634,22 @@ The default Bash grammar accepts unquoted punctuation in function names. A funct
 
 `printf` の日時変換は `-v`、現在時刻、シェルの起動時刻、過去の夏時間に対応します。表示言語を切り替えた後も同じシェルで反映されます。Linux 静的版は日本語の元号と代替数字も扱います。地域データの版による表記差はあり、例えばフランス語の `%c` にタイムゾーン名を付けるかは GNU 地域データの版で変わります。長い日時文字列は最後まで返します。
 
+With HISTSIZE=3 and saved commands `echo 0`, `echo 1`, `echo 2`, GNU Bash 5.3.20
+and Tonari list `echo 1`, `echo 2` and the current command as events 2–4. Running
+`history -d 2; history` instead removes `echo 1`, both directly and after Up then
+Ctrl-C. Shrinking to one and raising to ten before first display leaves just the current
+command. Tonari skips malformed startup journal rows and defers unfinished rows until
+a complete newline. With more saved rows than HISTSIZE the private journal numbers its
+retained window, while Bash can count earlier file entries. For five saved commands
+and HISTSIZE=3 the first listing shows 2–4 vs 4–6. [PTY cases](../tests/shell.py)
+
+HISTSIZE=3 で echo 0、echo 1、echo 2 を保存した場合、Bash 5.3.20 と Tonari は
+echo 1、echo 2、現在の入力を2〜4番として表示する。最初に history -d 2 を実行すると、
+↑ と Ctrl-C を先に押しても押さなくても echo 1 が消える。初回表示前に上限を1に縮めて
+10に戻しても、残るのは現在のコマンドだけ。Tonari は起動時に不正な行を飛ばし、改行前の
+未完の行を取り込まない。保存件数が上限を超える場合は番号に差がある。保存5件、上限3件で
+Tonari は保持範囲から数えて2〜4番、Bash はファイルの先頭から数えて4〜6番になる。
+
 A Bash history file can put a line such as #1699999000 before a command. With HISTTIMEFORMAT set, timestamp markers delimit multiline entries. The history builtin preserves the seconds on import, append and export. Incremental imports can finish a marker left at the previous end of file. The private journal records the epoch when timestamp persistence is enabled and continues reading the older journal format. Previously saved entries with no recoverable timestamp display two question marks when a timestamp is requested. File trimming keeps the timestamp and command together. [History regressions](../tests/shell.py) · [GNU Bash history file format](https://www.gnu.org/software/bash/manual/html_node/Bash-History-Facilities.html)
 
 Bash 形式の履歴を読み書きするときは、日時行を後続のコマンドに関連付けます。HISTTIMEFORMAT を指定した状態なら複数行の履歴も 1 件として扱います。Tonari の既存の履歴ジャーナルは引き続き読めます。保存時刻が記録されていない古い履歴に対しては、日時表示の要求に「??」を返します。

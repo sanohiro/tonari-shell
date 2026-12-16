@@ -1,5 +1,40 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Startup journal fixes / 起動時の履歴の修正
+
+[Measurements / 実測](benchmarks.md#journal-recovery-20261217)
+
+The December 16 numbering and repair cases reproduced on 523cd33. The lazy import
+subtracted live rows before loading, bypassing the normal eviction that advances
+the base. It also treated physical lines as valid entries and saved the raw length
+of a journal that the writer could shorten. Snapshot the last complete newline,
+backfill missing valid rows in bounded blocks and trim the combined list. Apply
+the old limit before changing or unsetting HISTSIZE. Check with
+`REFERENCE_BASH=/opt/homebrew/bin/bash python3.14 tests/shell.py "$NEW" -k test_startup_history_`.
+The PTY waits for an explicit completion marker after cancellation because a prompt
+redraw can precede the command's output.
+
+12月16日に記録した番号と末尾修復の問題を 523cd33 で再現。遅延読込時に現在の行数を
+先に引いたため、通常の追い出しで起点番号が進まなかった。また、不正な行を件数に含め、
+書き込み時に短くなるファイルの長さを保存していた。最後の改行までを起動時の対象とし、
+不足分を前のブロックから補い、結合後に件数制限を適用する。HISTSIZE の変更・解除前にも
+元の上限を適用する。取消後のプロンプト再描画と実行完了を区別するため、上記の端末試験では
+完了を示す出力を待つ。
+
+Separate observations on macOS arm64, `/tmp/tnfix.wvjB/old` (523cd33) and debug
+eda635d, private PTYs. With five saved commands and HISTSIZE=3, the first `history`
+on eda635d shows the retained commands and input numbered 2–4. Bash 5.3.20 shows
+4–6. The private journal counts the startup window. Also, after a successful initial
+list, append byte FF, newline and a valid peer record to the journal. Two `history -n`
+calls both returned 1 and omitted the peer in both revisions. Expected the later
+record to be reachable. The explicit import error policy needs separate review.
+
+別件として、保存5件で HISTSIZE=3 のとき、初回表示の番号は修正後の Tonari で2〜4、
+Bash 5.3.20 で4〜6。共有履歴は起動時の保持範囲から数える。また初回表示後に不正な
+バイト FF と改行、続けて正常な他端末の行を追記すると、新旧とも history -n が2回とも
+終了状態1になり、後続の行を取り込めない。正常な行まで到達できることを期待した。
+明示的な追加読込のエラー処理は別件として要確認。
+
 ## 2026-12-17 · Reading complete journal records / 履歴の完全な行を読む
 
 [Native PTY measurements and commands / 実測と再現手順](benchmarks.md#journal-read-20261217)
