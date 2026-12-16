@@ -1878,19 +1878,14 @@ impl HomeSpelling {
 
 // The directory a word's leading tilde prefix names, as the shell expands it:
 // HOME, ~+, ~-, directory stack entries and named users. A repeated slash
-// after the prefix stays below it. Without a slash only a named user counts:
-// insertion escapes the tilde of a slashless word unless the mark adds one.
+// after the prefix stays below it. Only slashed words: see filename_is_dir.
 pub(crate) fn tilde_word_path(session: &Session, word: &str) -> Option<std::path::PathBuf> {
     let (prefix, tail) = match word.split_once('/') {
         Some((prefix, tail)) => (prefix, Some(tail)),
         None => (word, None),
     };
-    let user = prefix.strip_prefix('~')?;
-    if tail.is_none() {
-        return (!user.is_empty())
-            .then(|| crate::word::named_home(user))
-            .flatten()
-            .map(Into::into);
+    if !prefix.starts_with('~') || tail.is_none() {
+        return None;
     }
     let home = crate::word::tilde_with(prefix, session, |name| {
         session.scalar_setting(name).map(std::borrow::Cow::into_owned)
@@ -1906,11 +1901,16 @@ pub(crate) fn tilde_word_path(session: &Session, word: &str) -> Option<std::path
 
 // Classify the path the accepted word names.
 fn filename_is_dir(session: &Session, word: &str, home: HomeSpelling) -> bool {
-    if home.tilde
-        && word.starts_with('~')
-        && let Some(path) = tilde_word_path(session, word)
-    {
-        return path.is_dir();
+    if home.tilde && word.starts_with('~') {
+        // A bare known user gains the slash that keeps its tilde live on
+        // insertion, even with a missing home, as Bash expands it. Other bare
+        // forms stay literal words; insertion escapes their tilde.
+        if !word.contains('/') {
+            return word.len() > 1 && crate::word::named_home(&word[1..]).is_some();
+        }
+        if let Some(path) = tilde_word_path(session, word) {
+            return path.is_dir();
+        }
     }
     if let Some(rest) = word.strip_prefix("$HOME/")
         && home.variable
