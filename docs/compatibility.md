@@ -1,5 +1,31 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="history-replay-20261217"></a>
+## 2026-12-17 · Excluded fc and current history ranges / 履歴対象外の fc と削除範囲
+
+With HISTCONTROL=ignorespace, enter `echo before`, ` fc -s`, ` history`.
+GNU Bash 5.3.20 and Tonari print before twice and list one command. Without
+the leading space, `fc -s` produces a second history entry. For
+` fc -s before=after` both print after. Bash replaces the previous command
+with `echo after`. Tonari preserves `echo before`, since an excluded invocation
+has no entry to replace. Similarly ` fc -e true` adds a replay in Bash only.
+Tonari keeps excluded input out of both recall and the journal.
+
+With cmdhist disabled, one saved `echo saved` and separate lines
+`if true; then`, `history -d 2`, ` fi`, both shells retain the saved row,
+the deletion command and the last line. A range of 2-3 leaves just the
+last line alongside the saved row even with ignorespace. Deleting the last
+row with -1 keeps both earlier lines. The shared Tonari journal appends
+survivors without rewriting other sessions' records. Verified with
+`test_history_ignored_fc_replay` and `test_history_delete_current_block`.
+The editing reference remains fish 4.9.3. No key bindings changed.
+
+ignorespace で先頭に空白を付けた fc -s は2回目の実行を行い、履歴は1件のまま。
+空白がなければ2件になる。空白付きで置換すると Bash は直前の履歴まで書き換える。
+Tonari は対象外の入力で過去の履歴を変更せず、編集による再実行も同様に除外する。
+cmdhist 無効時は先頭・途中・末尾・範囲を削除しても残った行を一度だけ追記する。
+空白で始まる継続行だけが残る場合も同じ。fish 4.9.3 と比較したキー操作は変更なし。
+
 ## 2026-12-17 · Startup duplicates / 起動直後の履歴重複
 
 GNU Bash 5.3.20 and Tonari, six saved commands `echo 1` through `echo 6`,

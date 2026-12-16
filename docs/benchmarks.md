@@ -1,5 +1,51 @@
 # Startup and execution / 起動と実行性能
 
+<a id="history-replay-20261217"></a>
+## 2026-12-17 · Interactive replay and deletion / 対話時の履歴再実行と削除
+
+Apple M1, macOS 27.2.1, APFS, Python 3.14, GNU Bash 5.3.20.
+`sh tools/build-release.sh` for 4c00cfc (OLD), 8313569 (FIRST), 3145b05 (NEW).
+OLD duplicates entries. FIRST failed the single surviving space-prefixed
+continuation test, fixed in NEW. The measured block has two survivors.
+Use private homes, default journal and `tools/bench_history.py` terminal with
+`prompt=PROMPT`. Set PS1 to `tonari$ `, PS2 to `cont> `, HISTCONTROL=ignorespace,
+HISTSIZE=500 and `shopt -u cmdhist`. Submit `echo before` once. Time each
+input below through the next bracketed-paste enable and primary prompt,
+first alone and then 20 more times in the same shell. Rotate shell order
+for 17 rounds after two warmups. Check ` history >out` and the Tonari journal
+against the expected rows. Medians in ms, first / repeated per submission.
+Linux unmeasured. Reproduce correctness checks with
+
+```sh
+REFERENCE_BASH=/opt/homebrew/bin/bash python3.14 tests/shell.py "$NEW" -k history_ignored_fc -k history_delete_current
+```
+
+専用の端末で上記設定を使い、各入力から次のプロンプトまでを初回と同じシェルでの
+20回反復に分けて測定。順番を交替し、最初の2回を除く17回の中央値（ms）。
+旧版は重複があり、初版は空白付き継続行が1行だけ残る試験で保存に失敗した。
+計測では2行が残る。Linux 未測定。
+
+| Input | OLD | FIRST | NEW | Bash |
+|---|---|---|---|---|
+| ` fc -s` | .122 / .084 | .084 / .064 | .078 / .067 | .094 / .090 |
+| `if true; then`, `history -d -2`, `fi` on separate lines | .327 / .247 | .270 / .200 | .295 / .197 | .230 / .211 |
+| `echo before` | .123 / .112 | .136 / .110 | .139 / .117 | .104 / .095 |
+
+NEW first-input ranges were .073–.114, .259–.406 and .118–.194 ms.
+A second run in reverse Tonari order gave repeated OLD → NEW times
+.085 → .065, .241 → .201 and .117 → .114 ms. Excluded fc skips replay
+insertion and deletion avoids an extra journal append. No clear change
+in ordinary repeated input. First block submission and ordinary input
+remain above the Bash target. OLD / FIRST / NEW file sizes were
+2,166,192 / 2,166,192 / 2,166,208 bytes, __text 1,964,392 / 1,964,748 /
+1,964,684. NEW adds 292 code bytes for replay and range handling, above
+the maintenance guideline for the whole file but under the hard limit.
+Only libSystem linked.
+
+逆順でも対象外の fc の追加処理と、削除時の余計な追記を省いた効果を確認。
+通常入力の反復に明確な差はない。複数行の初回と通常入力は Bash 比の目標未達。
+修正前より機械語292 B、ファイル全体16 B 増。維持目安を超えるが配布上限内。
+
 <a id="history-duplicates-20261217"></a>
 ## 2026-12-17 · First duplicate before recall / 初回参照前の履歴重複
 

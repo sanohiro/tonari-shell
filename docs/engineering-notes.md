@@ -1,5 +1,45 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · History replay and deletion / 履歴の再実行と削除
+
+[Native timings / 実測](benchmarks.md#history-replay-20261217) ·
+[Bash witnesses / Bash との照合](compatibility.md#history-replay-20261217)
+
+Update to the two observations below. At 4c00cfc the input loop skipped both
+persistence and cleanup for an excluded command, but interactive fc still created
+a replacement entry. Execute the replay without allocating a replacement when
+there is no current entry. This keeps excluded text out of subsequent recall.
+When deleting rows, transform both ends of the current range. Tracking only its
+last index could reappend older rows or lose the entire block. At 8313569
+a single surviving continuation was rechecked against ignorespace and lost.
+3145b05 keeps the original admission decision across deletion and trimming.
+Run `tests/shell.py -k history_ignored_fc -k history_delete_current` with the
+executable as the first argument.
+
+下記2件の追記。4c00cfc では履歴対象外の入力に保存・後処理がない一方、fc が
+置換用の履歴を作っていた。対話時に置換対象がなければ実行だけを行う。
+また、削除時に現在の入力の末尾だけを追うと、過去の行を再保存したり入力全体を
+失ったりするため、両端を更新する。8313569 では継続行だけが1行残ると ignorespace
+で除外されていた。3145b05 では削除・上限による切り詰めの後も入力時の判定を保つ。
+上記の回帰試験で表示と保存結果を確認する。
+
+Separate pre-existing observations, macOS, `/tmp/tnfc.p6LK/old` (4c00cfc)
+and `target/debug/tonari` (3145b05), piped `--noprofile --norc -i`.
+With `+O cmdhist`, enter `echo before`, `if true; then`,
+`history -d -1; history -s replacement`, `fi` on separate lines.
+The visible opener is missing from the private journal, also with
+`fc -s before=after echo` in place of `history -s replacement`.
+With default cmdhist, `echo aa`, `echo bb`, `fc -e : 1 2` replays both
+but records one combined event where Bash 5.3.20 records two.
+Causes not independently confirmed. A separate scaling concern is that
+mark_journaled revisits later memory-only rows after each append of a large
+block. No timing conclusion for that path here.
+
+別件。上記の両版で再現。cmdhist 無効で末尾削除と履歴置換を同じ行で続けると、
+表示には残る if の開始行が保存されない。既定設定で fc の編集で2件を再実行すると、
+Bash の2件に対し1件にまとめて記録する。原因は未確定。大きな入力の保存中に
+mark_journaled が後続行を繰り返し処理する点も別途計測が必要。
+
 ## 2026-12-17 · Duplicate checks before recall / 初回の履歴参照前の重複判定
 
 [Native PTY results / 端末での実測](benchmarks.md#history-duplicates-20261217)
