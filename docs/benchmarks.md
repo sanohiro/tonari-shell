@@ -1,5 +1,74 @@
 # Startup and execution / 起動と実行性能
 
+<a id="history-duplicates-20261217"></a>
+## 2026-12-17 · First duplicate before recall / 初回参照前の履歴重複
+
+M1, macOS 27.2.1, APFS, Python 3.14, GNU Bash 5.3.20. Native releases
+via `sh tools/build-release.sh`. Fresh private PTYs, HISTSIZE and HISTFILESIZE
+both N+10, v1 journal and plain Bash history. Rotate shell order, discard two
+warmups, median ms. Time through prompt, re-enter the last command through the
+next prompt, enter a new command, then list the last three entries through an
+output marker. Check numbers and commands. FIRST is a local prototype on
+3866a87 with the new rule flags, loading the retained window unconditionally
+on the first duplicate check (replace the last_matches call at f42882c with
+its None branch). NEXT is f42882c before compaction, NEW is 86a3f4e.
+The original 3866a87 failed the duplicate witness. Linux unmeasured.
+
+各回専用の端末で順序を交替し、最初の2回を除いた中央値。保存件数より10件多く保持。
+起動、末尾の再入力、別コマンド、履歴3件の表示を別々に測り番号と内容を照合した。
+FIRST は初回判定時に保持範囲を読む試作、NEXT は一括削除前、NEW は採用版。
+3866a87 は重複判定が誤るため対象外。Linux 未測定。
+
+```sh
+python3.14 tools/bench_history_duplicates.py "$FIRST" "$NEW" /opt/homebrew/bin/bash
+python3.14 tools/bench_history_duplicates.py "$NEW" "$FIRST"
+python3.14 tools/bench_history_duplicates.py --count 500 --runs 13 "$FIRST" "$NEW" /opt/homebrew/bin/bash
+for n in 16000 32000 64000; do
+  python3.14 tools/bench_history_duplicates.py --dense --count "$n" --runs 5 "$NEXT" "$NEW" /opt/homebrew/bin/bash
+done
+```
+
+50,000 distinct `echo N` entries, 11 rounds. Columns show startup / duplicate / new / list.
+
+| HISTCONTROL | FIRST | NEW | Bash |
+|---|---|---|---|
+| default | 5.098 / .169 / .099 / 4.882 | 5.066 / .165 / .098 / 4.884 | 18.481 / .190 / .126 / .322 |
+| ignoredups | 5.099 / 4.796 / .198 / .173 | 5.076 / .089 / .150 / 4.863 | 18.610 / .199 / .130 / .314 |
+| erasedups | 5.190 / 5.927 / .128 / .171 | 5.174 / 5.887 / .130 / .160 | 18.619 / .334 / .310 / .415 |
+| ignoredups:erasedups | 5.166 / 4.782 / 1.218 / .186 | 5.016 / .089 / 5.927 / .172 | 18.704 / .190 / .320 / .428 |
+
+Keep the 4096-byte probe. Reverse order confirmed 4.755 → .090 ms for
+ignoredups. At 500 rows it took .150 → .085 ms (Bash .089), erasedups
+.260 → .248 (Bash .094). Loading moves to the first listing or the first
+accepted erasedups entry. Those operations still miss the Bash target.
+Bash pays more at startup. The default path skips the probe.
+
+末尾4096バイトの確認を採用。逆順と500件でも短縮を確認。全体の読込は最初の一覧表示か
+erasedups で初めて追加する時点に移り、そこは Bash 比の目標未達。Bash は起動時の負担が大きい。
+既定設定では末尾の確認を行わない。
+
+First Enter with erasedups, 5 rounds. Alternate `: i` with `:` and submit
+`:`, or use distinct `: i` and repeat the last. Each cell is NEXT / NEW / Bash.
+
+| Rows | Alternating / 交互 | Distinct / 重複なし |
+|---:|---|---|
+| 16,000 | 31.337 / 2.213 / 3.998 | 2.163 / 2.189 / .167 |
+| 32,000 | 122.365 / 4.073 / 15.213 | 4.042 / 4.075 / .266 |
+| 64,000 | 480.572 / 7.958 / 75.526 | 8.017 / 8.077 / .455 |
+
+Repeated removals shifted up to one suffix per match in three parallel
+buffers. A single pass now moves each survivor at most once before truncating.
+At 64k the following distinct command took .222 / .171 / .238 ms.
+Whole file / __text bytes for 3866a87, FIRST, NEXT and NEW were
+2,166,208 / 1,962,584, 2,166,208 / 1,963,040, 2,166,192 / 1,963,700
+and 2,166,192 / 1,964,392. NEW adds 1,808 code bytes over 3866a87
+for admission, snapshot handling and compaction. Still above the 2 MB
+guideline and below the 2.5 MB limit. Only libSystem in `otool -L`.
+
+一致ごとに3配列の後続部分をずらす処理を、残す各行を最大1回移す方法に変更。
+64,000件で次の別コマンドは上記順に .222 / .171 / .238 ms。判定・履歴保持・一括削除で
+機械語は修正前より1,808 B 増、ファイル全体は16 B 減。維持目安超過、配布上限内。
+
 <a id="history-count-20261217"></a>
 ## 2026-12-17 · History numbers beyond HISTSIZE / 履歴上限を超えた番号
 

@@ -1,5 +1,22 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-17 · Startup duplicates / 起動直後の履歴重複
+
+GNU Bash 5.3.20 and Tonari, six saved commands `echo 1` through `echo 6`,
+HISTSIZE=4. With ignoredups, ignoreboth, ignoredups:erasedups or HISTIGNORE
+set to `unused:&`, re-enter `echo 6`. With erasedups alone, enter `echo 5`.
+The next `echo $HISTCMD` prints 7 with or without Up then Ctrl-C. The saved
+arguments visible alongside that command are 4, 5, 6 or, for erasedups, 4, 6, 5.
+With cmdhist disabled and erasedups, two consecutive `echo x` continuations
+inside an if block both remain. See `test_startup_history_duplicate_rules_before_recall`
+and `test_startup_history_duplicate_continuations`. Editing keys are unchanged
+from the fish 4.9.3 comparison.
+
+保存6件、保持上限4件で上記の重複設定を使い、末尾の再入力または erasedups で
+直前の1件前を再入力する。↑と Ctrl-C の有無にかかわらず次は7番で、表示順も
+Bash と一致する。cmdhist 無効時は if 内で繰り返す継続行を両方残す。
+fish 4.9.3 と比較した編集キーの動作は変更していない。
+
 ## 2026-12-16 · Preview expansion and history import / 一覧展開と履歴の読込
 
 `test_picker_expansion_keeps_preview_order_after_directory_changes` selects the second of 80 names.

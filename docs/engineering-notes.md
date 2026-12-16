@@ -1,5 +1,48 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Duplicate checks before recall / 初回の履歴参照前の重複判定
+
+[Native PTY results / 端末での実測](benchmarks.md#history-duplicates-20261217)
+
+Update to the observation at e5b1cf1 below. At 3866a87 the first admission check
+only saw local commands. A prior recall could change the result. Compare the last
+complete startup record for ignoredups, ignoreboth and HISTIGNORE's standalone
+`&`. Fall back to the normal decoder for long or malformed tails. A match keeps
+one private descriptor until import, clear or exit so renaming the journal cannot
+undo that decision. Reads use explicit offsets even in a subshell. This protects
+against rename, not in-place replacement of bytes in the same inode.
+
+For erasedups, import the retained window before inserting. When several records
+match, compact commands, timestamps and write state together, checking actual text
+even on hash hits. With cmdhist off, testing continuations independently could
+delete a prior line of the same block and write an unrelated command again.
+Test the first line and retain the continuations. Run `tests/shell.py` with
+`-k startup_history_duplicate` for Bash witnesses, rotation and malformed input.
+
+下記 e5b1cf1 の記録を更新。3866a87 では最初の重複判定がセッション内の入力しか見ず、
+先に履歴を呼び出したかで結果が変わった。ignoredups、ignoreboth、HISTIGNORE の単独の
+`&` では起動時の末尾を比較し、長い行や不正な行なら通常の読込に戻す。一致時には
+読込・消去・終了まで専用の記述子を1本保持し、改名後も同じ履歴を参照する。子でも
+読込位置を明示する。同じ inode 内での上書きまでは保護しない。
+
+erasedups は保持範囲を先に読み、同じ行が複数あれば本文も照合して時刻・書込状態ごと
+一巡で詰める。cmdhist 無効時に継続行にも削除を適用すると、同じ入力内の行が消え、
+無関係な履歴まで再保存されていた。先頭行で判定し、継続行を残す。上記テストで
+Bash との照合、改名、不正な末尾を確認する。
+
+Separate observations on macOS, reproduced with `/tmp/tndup.7RIg/old` (3866a87)
+and `target/debug/tonari` (86a3f4e), piped `--noprofile --norc +O cmdhist -i`.
+With ignorespace and empty history, `echo before`, ` fc -s`, ` history` execute
+twice but list two entries instead of GNU Bash 5.3.20's one. With one saved
+`echo saved`, empty HISTCONTROL and separate lines `if true; then`, `history -d 2`,
+`fi`, `history`, `exit`, both list the saved command once but Tonari persists it
+twice. Causes unconfirmed. These predate the startup fix.
+
+別件。上記両版でパイプ入力により再現。ignorespace で空の履歴から空白付きの
+`fc -s` を実行すると、実行は2回でよいが履歴は Bash の1件に対し2件。保存1件、
+重複設定なしで上記の複数行入力中に `history -d 2` を実行すると、表示は1件でも
+保存済みコマンドが再び書かれる。どちらも修正前からあり原因未確認。
+
 ## 2026-12-17 · Event numbers outside HISTSIZE / 保持範囲外の履歴と番号
 
 [Native PTY comparison / 端末での実測](benchmarks.md#history-count-20261217)
