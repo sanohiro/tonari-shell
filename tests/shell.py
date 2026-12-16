@@ -10891,6 +10891,22 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                     self.assertEqual(os.path.realpath(base), os.path.realpath(self.cwd))
                 else:
                     self.assertEqual(result, expected)
+        # With marks off, a picked bare "~+" stays a tilde expression, as a
+        # unique "~+" does.
+        os.write(fd, b"\x15bind 'set mark-directories off'; complete -r save; "
+                     b"pick() { COMPREPLY=('~+' 'z'); }; complete -o filenames -o nosort -F pick save\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"save b\t")
+        self.read_until(fd, b"z")
+        os.write(fd, b"\t")
+        self.read_until(fd, b"Enter insert")
+        os.write(fd, b"\r")
+        self.read_until(fd, b"\x1b[J")
+        os.write(fd, b"\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual(os.path.realpath((self.cwd / "result").read_text()[1:-1]), os.path.realpath(self.cwd))
+        os.write(fd, b"bind 'set mark-directories on'\r")
+        self.read_until(fd, b"\x1b[?2004h")
         os.write(fd, b"pick() { COMPREPLY=('$HOME/mark-file' '$HOME/mark-run'); }; "
                      b"complete -o filenames -o noquote -F pick show\r")
         self.read_until(fd, b"\x1b[?2004h")

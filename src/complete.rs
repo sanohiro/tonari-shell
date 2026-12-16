@@ -1985,7 +1985,11 @@ impl ChoiceQuoting {
                 replacement.push_str("'\n'");
                 continue;
             }
-            let leading_tilde = i == 0 && c == '~' && common.contains('/') && !self.literal_tilde;
+            // An unmarked directory such as "~+" names its expansion too.
+            let leading_tilde = i == 0
+                && c == '~'
+                && (common.contains('/') || directory)
+                && !self.literal_tilde;
             let ordinary = literal_completion_char(c) && self.event != Some(c);
             if !leading_tilde && !ordinary {
                 replacement.push('\\');
