@@ -50,6 +50,14 @@ values verified gave 7.271 → 6.943 and 6.776 → 6.668 ms. No repeatable slowd
 2万件の一覧展開の差は約0.04 ms。16,384個では Bash より112 KiB多かった。
 上書きの遅れは各81回の再測定で再現しなかった。
 
+Recheck a2f8031 against Bash 5.3.20 with the first command above replacing
+`--only scalar-vars --runs 17` with `--bash-completion /opt/homebrew/share/bash-completion/bash_completion --runs 5`.
+Of 25 cases Tonari had lower median footprint in 22 after first use and 23 after repeat.
+Exceptions in KiB (Tonari/Bash) were assoc-index on first use (5808/5760), functions
+(3120/3008 then 3120/3088) and sourcing bash-completion (3616/3408 then 3952/3616).
+25種の物理メモリ中央値は初回22種、反復後23種で Tonari が小さかった。例外は初回の
+連想配列、関数定義と bash-completion の読み込み。
+
 <a id="idle-memory-20261216"></a>
 ## 2026-12-16 · Memory while waiting / 入力待ちのメモリ
 

@@ -19,6 +19,12 @@ review through a2f8031 also matched Bash with 0, 64 and 1,024 extra bindings.
 公開変数は公開解除後に継承元の確認が必要になる。上記のテストで子プロセスからの見え方を
 検証し、独立レビューでも追加変数が0、64、1,024個の場合に Bash と一致した。
 
+The [25-case recheck](benchmarks.md#scalar-memory-20261216) on M1 usually favored Tonari.
+Separate sourcing bash-completion in a script from interactive login with site definitions.
+The footprint ordering reversed between those workloads.
+M1 の25種の再測定では多くの場合 Tonari が小さかった。スクリプトから補完を読み込む場合と
+サイト定義込みの対話ログインでは大小関係が逆転するため区別する。
+
 ## 2026-12-16 · Memory at the next prompt / 次の入力待ちで残るメモリ
 
 [Measurements and commands / 実測と再現手順](benchmarks.md#idle-memory-20261216)
