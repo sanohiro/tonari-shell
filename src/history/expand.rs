@@ -552,7 +552,7 @@ fn expand_markers<'a>(
                 if negative {
                     hist.len().checked_sub(n)
                 } else {
-                    n.checked_sub(history.map_or(0, |h| h.base) + 1)
+                    n.checked_sub(history.map_or(0, |h| h.base()) + 1)
                 }
             })
             .and_then(|n| hist.get(n))

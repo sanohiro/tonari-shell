@@ -465,6 +465,21 @@ fn read_journal(
     }
 }
 
+fn count_records(input: impl Read) -> std::io::Result<usize> {
+    let mut count = 0;
+    read_journal(
+        BufReader::with_capacity(64 * 1024, input),
+        || false,
+        &mut 0,
+        |row| {
+            if !row.command.contains('\\') || decode(row.command).is_some() {
+                count += 1;
+            }
+        },
+    )?;
+    Ok(count)
+}
+
 fn command_field(row: &str) -> Option<&str> {
     Some(journal_record(row)?.command)
 }
@@ -671,6 +686,9 @@ pub(crate) struct Entries {
     erase_counts: Option<foldhash::HashMap<u64, usize>>,
     timestamps: HistoryWindow<libc::time_t>,
     base: usize,
+    // Absolute event numbers need the count outside the saved window.
+    // Ordinary recall only uses indices within the window.
+    startup: Option<Box<(InitialJournal, usize)>>,
     current: Option<usize>,
     current_lines: usize,
     // A later history -r/-n can interleave imported entries with local edits.
@@ -691,6 +709,7 @@ pub(crate) struct InitialJournal {
     identity: (u64, u64),
     len: u64,
     modified: (i64, i64),
+    events: std::cell::OnceCell<usize>,
 }
 
 // Large imports grow several parallel vectors. Release superseded buffers
@@ -719,6 +738,19 @@ impl InitialJournal {
             identity: (m.dev(), m.ino()),
             len,
             modified: (m.mtime(), m.mtime_nsec()),
+            events: Default::default(),
+        })
+    }
+
+    fn events(&self) -> usize {
+        *self.events.get_or_init(|| {
+            let Ok((file, meta)) = open_journal(&self.path) else {
+                return 0;
+            };
+            if (meta.dev(), meta.ino()) != self.identity || meta.len() < self.len {
+                return 0;
+            }
+            count_records(file.take(self.len)).unwrap_or(0)
         })
     }
 
@@ -774,6 +806,7 @@ impl InitialJournal {
             end = start;
             start = tail_start(&journal, end, limit - older.len(), true)?;
         }
+        let overflow = start > 0 || older.len() > limit;
         if end != self.len {
             older.truncate(limit);
             timestamps.truncate(limit);
@@ -788,6 +821,9 @@ impl InitialJournal {
         h.timestamps.prepend(timestamps);
         h.state.prepend(vec![RecordState::default(); n]);
         h.written += n;
+        if overflow {
+            h.startup = Some(Box::new((self.clone(), n)));
+        }
         h.trim_to(limit);
         h.imported = Some(self.clone());
         Ok(())
@@ -810,10 +846,16 @@ impl Session {
     pub(crate) fn history_number(&self) -> usize {
         self.history
             .as_ref()
-            .map_or(1, |h| h.base + h.current.unwrap_or(h.lines.len()) + 1)
+            .map_or(1, |h| h.base() + h.current.unwrap_or(h.lines.len()) + 1)
     }
     pub(crate) fn history_command_number(&self) -> usize {
-        self.history.as_ref().map_or(0, |h| h.base + h.lines.len())
+        self.initial_history
+            .as_ref()
+            .map_or(0, |journal| journal.events())
+            + self
+                .history
+                .as_ref()
+                .map_or(0, |h| h.base() + h.lines.len())
     }
     pub(crate) fn history_lines(&self) -> &[String] {
         self.history.as_deref().map_or(&[], |h| &h.lines[..])
@@ -1081,6 +1123,13 @@ fn split_histignore(s: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Entries {
+    fn base(&self) -> usize {
+        self.base
+            + self.startup.as_deref().map_or(0, |(journal, retained)| {
+                journal.events().saturating_sub(*retained)
+            })
+    }
+
     fn mark_incomplete(&mut self, identity: (u64, u64), hard: bool) {
         if let Some((_, prior)) = self
             .incomplete_files

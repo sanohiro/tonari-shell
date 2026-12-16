@@ -152,7 +152,7 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                         })?;
                         let index = match n {
                             0 => 0,
-                            1.. => n - 1 - h.base as i64,
+                            1.. => n - 1 - h.base() as i64,
                             _ => end as i64 + n,
                         };
                         usize::try_from(index)
@@ -228,6 +228,7 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                 let mut list = |stamp: &dyn Fn(i64) -> String| -> io::Result<()> {
                     let mut last_time = None;
                     let mut timestamp = String::new();
+                    let base = h.base();
                     for i in h.lines.len().saturating_sub(count)..h.lines.len() {
                         let time = h.timestamps[i];
                         if format.is_some() && last_time != Some(time) {
@@ -238,7 +239,7 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                             };
                             last_time = Some(time);
                         }
-                        writeln!(out, "{:5}  {timestamp}{}", h.base + i + 1, h.lines[i])?;
+                        writeln!(out, "{:5}  {timestamp}{}", base + i + 1, h.lines[i])?;
                     }
                     out.flush()
                 };
@@ -259,7 +260,7 @@ fn position(h: &Entries, arg: &str, end: usize) -> io::Result<usize> {
     let i = if n < 0 {
         end as i64 + n
     } else {
-        n - 1 - h.base as i64
+        n - 1 - h.base() as i64
     };
     usize::try_from(i)
         .ok()
@@ -613,16 +614,7 @@ fn bounded_journal(file: &mut File, len: u64, limit: usize) -> io::Result<Option
     }
     let mut count = |start, bytes| -> io::Result<usize> {
         file.seek(SeekFrom::Start(start))?;
-        let mut rows = 0usize;
-        let mut reader = BufReader::new((&*file).take(bytes));
-        read_history_lines(&mut reader, true, |line, _| {
-            if let Some(command) = super::command_field(line)
-                && (!command.contains('\\') || super::decode(command).is_some())
-            {
-                rows += 1;
-            }
-        })?;
-        Ok(rows)
+        super::count_records((&*file).take(bytes))
     };
     if count(start, len - start)? < limit {
         return Ok(None);
@@ -755,42 +747,46 @@ fn read_history_file(
         .flatten();
     let h = session.history_mut();
     let mut pending: Option<(String, i64)> = None;
-    let mut previous = if skip > 0 {
+    let mut previous = if !private && skip > 0 {
         h.state.iter().rposition(|s| !s.pending)
     } else {
         None
     };
-    let visit = |line: &str, n: usize| {
-        let start = offset;
-        offset += n as u64;
-        if !local.is_empty() {
-            let i = local.partition_point(|span| span.end <= start);
-            if local.get(i).is_some_and(|span| span.contains(&start)) {
-                if let Some((value, time)) = pending.take() {
-                    import_entry(h, value, time, limit, private, &after);
+    let result = if private {
+        super::read_journal(
+            &mut reader,
+            || false,
+            &mut offset,
+            |record| {
+                if limit == 0 || op == 'n' && record.pid.parse::<u32>().ok() == Some(owner) {
+                    return;
                 }
-                previous = None;
-                timestamp = None;
-                marker_offset = None;
-                return;
+                if let Some(value) = super::decode(record.command) {
+                    let seconds = record
+                        .time
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(super::UNKNOWN_TIME);
+                    import_entry(h, value, seconds, limit, true, &after);
+                }
+            },
+        )
+        .map(|_| ())
+    } else {
+        let visit = |line: &str, n: usize| {
+            let start = offset;
+            offset += n as u64;
+            if !local.is_empty() {
+                let i = local.partition_point(|span| span.end <= start);
+                if local.get(i).is_some_and(|span| span.contains(&start)) {
+                    if let Some((value, time)) = pending.take() {
+                        import_entry(h, value, time, limit, private, &after);
+                    }
+                    previous = None;
+                    timestamp = None;
+                    marker_offset = None;
+                    return;
+                }
             }
-        }
-        let (value, seconds) = if private {
-            let Some(record) = super::journal_record(line) else {
-                return;
-            };
-            let pid = record.pid.parse::<u32>().ok();
-            if op == 'n' && pid == Some(owner) {
-                return;
-            }
-            (
-                super::decode(record.command),
-                record
-                    .time
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(super::UNKNOWN_TIME),
-            )
-        } else {
             if offset == n as u64
                 && line.starts_with('#')
                 && line.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
@@ -829,25 +825,20 @@ fn read_history_file(
                 return;
             }
             marker_offset = None;
-            (
-                Some(line.to_owned()),
-                timestamp.take().unwrap_or(default_time),
-            )
-        };
-        if let Some(value) = value
-            && limit != 0
-        {
-            if multiline && !private {
-                pending = Some((value, seconds));
-            } else {
-                import_entry(h, value, seconds, limit, private, &after);
+            let seconds = timestamp.take().unwrap_or(default_time);
+            if limit != 0 {
+                if multiline {
+                    pending = Some((line.to_owned(), seconds));
+                } else {
+                    import_entry(h, line.to_owned(), seconds, limit, false, &after);
+                }
             }
+        };
+        if bounded_plain && !marked && reader.buffer().len() >= 2 {
+            read_bounded_plain(&mut reader, h, limit, &after, &mut offset)
+        } else {
+            read_history_lines(&mut reader, meta.is_file(), visit)
         }
-    };
-    let result = if bounded_plain && !marked && reader.buffer().len() >= 2 {
-        read_bounded_plain(&mut reader, h, limit, &after, &mut offset)
-    } else {
-        read_history_lines(&mut reader, private || meta.is_file(), visit)
     };
     if let Some((value, time)) = pending {
         import_entry(h, value, time, limit, private, &after);
@@ -867,6 +858,7 @@ fn read_history_file(
         identity,
         len: marker_offset.unwrap_or(offset),
         modified: (meta.mtime(), meta.mtime_nsec()),
+        events: Default::default(),
     });
     result
 }
@@ -984,6 +976,7 @@ fn write_history_file(
                 identity,
                 len: new.len(),
                 modified: (new.mtime(), new.mtime_nsec()),
+                events: Default::default(),
             });
         } else if start < new.len() {
             for (span, hash) in recorded {
@@ -1110,7 +1103,7 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
             if n == i64::MAX {
                 return Ok(end - 1);
             }
-            let index = (n as usize).checked_sub(h.base + 1);
+            let index = (n as usize).checked_sub(h.base() + 1);
             Ok(index
                 .filter(|i| *i < end)
                 .unwrap_or(if first && !substitute { 0 } else { end - 1 }))
@@ -1140,7 +1133,7 @@ fn fc(session: &mut Session, mut args: &[String], status: u8) -> io::Result<Flow
     for step in 0..=last - first {
         let i = if reverse { last - step } else { first + step };
         if list && numbers {
-            source.push_str(itoa::Buffer::new().format(h.base + i + 1));
+            source.push_str(itoa::Buffer::new().format(h.base() + i + 1));
         }
         if list {
             source.push_str(if session.posix { "\t" } else { "\t " });

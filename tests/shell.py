@@ -10299,6 +10299,46 @@ complete -p name""", 0, b"complete -o nospace -d -v -W 'one' -P 'pre' name\n")
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"signals=0\n", b""))
             self.assertEqual([(self.cwd / f).stat().st_size for f in ("a", "b")], [266, 268])
 
+    def test_startup_event_numbers_beyond_retained_window(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="3", HISTFILESIZE="500")
+        for shell in self.shells_for(5):
+            for recall in (False, True):
+                for op in ("history", "history -d 4; history", "echo $HISTCMD"):
+                    with self.subTest(shell=shell, recall=recall, op=op):
+                        rows = [f"echo {i}\n" for i in range(5)]
+                        (self.cwd / ".bash_history").write_text("".join(rows))
+                        journal.write_text("".join("1\t15\t0\t/\t" + row for row in rows))
+                        fd = self.terminal_session(editing=True, shell=shell)
+                        if recall:
+                            os.write(fd, b"\x1b[A")
+                            self.read_until(fd, b"echo 4")
+                            os.write(fd, b"\x03")
+                            self.read_until(fd, PROMPT)
+                        cmd = op + " >result; echo DON''E"
+                        os.write(fd, cmd.encode() + b"\r")
+                        self.read_until(fd, b"DONE\r\n")
+                        expected = {"history": f"    4  echo 3\n    5  echo 4\n    6  {cmd}\n",
+                                    "history -d 4; history": f"    4  echo 4\n    5  {cmd}\n",
+                                    "echo $HISTCMD": "6\n"}
+                        self.assertEqual((self.cwd / "result").read_text(), expected[op])
+
+    def test_history_incremental_import_skips_invalid_journal_bytes(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        journal.write_bytes(b"1\t15\t0\t/\techo start\n")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"history >start; echo DON''E\r")
+        self.read_until(fd, b"DONE\r\n")
+        with journal.open("ab") as stream:
+            stream.write(b"1\t15\t0\t/\t" + b"x" * 9000 + b"\xff\n2\t42\t15\t0\t/\techo peer\n")
+        os.write(fd, b"history -n; echo $? >code; history -n; echo $? >>code; history >out; echo DON''E\r")
+        self.read_until(fd, b"DONE\r\n")
+        self.assertEqual((self.cwd / "code").read_bytes(), b"0\n0\n")
+        self.assertEqual((self.cwd / "out").read_bytes().splitlines()[-1], b"    4  echo peer")
+        self.assertEqual((self.cwd / "out").read_bytes().count(b"echo peer"), 1)
+
     def test_startup_history_numbering_after_recall(self):
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
