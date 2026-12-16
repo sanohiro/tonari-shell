@@ -168,6 +168,11 @@ def growth_workloads(root):
     row = "x" * 29
     (root / "large-lines").write_text((row + "\n") * 300000)
     return {
+        "scalar-release": (
+            "export keep=outer",
+            'for ((i=0;i<10000;i++)); do printf -v "var$i" %s "$i"; done; '
+            'last=$var9999; for ((i=0;i<10000;i++)); do unset "var$i"; done; '
+            'answer=$last/$keep/${var0-unset}/${var9999-unset}', "9999/outer/unset/unset"),
         "capture-release": ("", 'v=$(/bin/cat large-lines) && answer=${#v}; unset v', "8999999"),
         "mapfile-release": ("", 'mapfile -t a < large-lines && answer=${#a[@]}/${a[-1]}; unset a', "300000/" + row),
         "array-release": ("", 'a=(); for ((i=0;i<150000;i++)); do a+=("$i"); done; answer=${#a[@]}/${a[-1]}; unset a', "150000/149999"),

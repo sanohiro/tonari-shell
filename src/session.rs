@@ -608,6 +608,11 @@ impl Variables {
         } else {
             self.environment_names.take();
         }
+        // As with associative arrays, release the old table on the next
+        // resize instead of leaving its pages charged to the idle shell.
+        let _pages = crate::TransientPages::enter(
+            self.entries.len() >= 256 && self.entries.len() == self.entries.capacity(),
+        );
         self.entries.insert(name, var)
     }
 
