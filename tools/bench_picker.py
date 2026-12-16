@@ -32,6 +32,29 @@ def accept_first(shell, home):
         return {"Second Tab": opened, "Accept and execute": accepted}
 
 
+def filter_edits(shell, home, filename, suffix):
+    result = home / "selection"
+    result.unlink(missing_ok=True)
+    query = filename + b"-" + suffix
+    expected = b"files/item-" + query
+    timings = {}
+    with terminal(shell, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT) as fd:
+        os.write(fd, b"save files/item-\t")
+        read_until(fd, b"Tab select")
+        os.write(fd, b"\x13")
+        read_until(fd, b"filter> ")
+        marker = b"[1/1] filter> " + query
+        timings["First match"] = timed(fd, query, marker)
+        timed(fd, b"Z", b"(no matches)")
+        timings["Correct typo"] = timed(fd, b"\x7f", marker)
+        timings["Prepend"] = timed(fd, b"\x01-", b"[1/1] filter> -" + query)
+        os.write(fd, b"\r\r")
+        read_until(fd, b"\x1b[?2004h")
+        if result.read_bytes() != expected:
+            raise ValueError(f"Incorrect edited selection from {shell}")
+    return timings
+
+
 def sample(shell, home, kind, filename, matched):
     result = home / "selection"
     result.unlink(missing_ok=True)
@@ -96,8 +119,10 @@ def main():
     parser.add_argument("shell", nargs="+", type=Path)
     parser.add_argument("--runs", type=int, default=31)
     parser.add_argument("--files", type=int, default=20000)
-    parser.add_argument("--accept-first", action="store_true", help="second Tab through acceptance")
-    parser.add_argument("--first-page", action="store_true", help="measure the first Tab and continued typing")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--filter-edits", choices=["report", "報告"], help="time corrections in a folded search")
+    mode.add_argument("--accept-first", action="store_true", help="second Tab through acceptance")
+    mode.add_argument("--first-page", action="store_true", help="measure the first Tab and continued typing")
     parser.add_argument("--symlinks", action="store_true", help="create symlinks to a regular file for each match")
     parser.add_argument("--bash", type=Path, help="Readline show-all-if-ambiguous control for --first-page")
     parser.add_argument("--locale", help="set LC_ALL for filename collation")
@@ -113,8 +138,9 @@ def main():
         directory.mkdir()
         target = home / "target"
         target.touch()
+        suffix = args.filter_edits or "report"
         for i in range(args.files):
-            entry = directory / f"item-{i:05}-report"
+            entry = directory / f"item-{i:05}-{suffix}"
             if args.symlinks:
                 entry.symlink_to(target)
             else:
@@ -136,6 +162,10 @@ def main():
         }
         filename = f"{args.files - 1:05}".encode()
         matched = b"files/item-" + filename + b"-report"
+        if args.filter_edits:
+            journals = {"Filter edits": ""}
+            with (home / "rc").open("a") as rc:
+                rc.write("bind 'set completion-ignore-case on'\n")
         if args.accept_first:
             journals = {"First choice": ""}
         if args.first_page:
@@ -154,6 +184,8 @@ def main():
                     journal.write_text(contents)
                     if args.first_page:
                         observed = first_page(shell, home, args.bash and shell == args.bash.resolve())
+                    elif args.filter_edits:
+                        observed = filter_edits(shell, home, filename, suffix.encode())
                     elif args.accept_first:
                         observed = accept_first(shell, home)
                     else:

@@ -422,7 +422,18 @@ pub(super) fn query_matcher(
     ignore_case: bool,
     locale: crate::session::CharacterLocale,
 ) -> impl Fn(&str) -> bool + '_ {
-    let exact = (!ignore_case).then(|| memchr::memmem::Finder::new(needle.as_bytes()));
+    // A decimal run survives case folding unchanged. Reject impossible
+    // Unicode candidates before converting their characters one by one.
+    let literal = if ignore_case {
+        needle
+            .as_bytes()
+            .split(|b| !b.is_ascii_digit())
+            .filter(|run| run.len() >= 2)
+            .max_by_key(|run| run.len())
+    } else {
+        Some(needle.as_bytes())
+    };
+    let finder = literal.map(memchr::memmem::Finder::new);
     let anchor = (ignore_case
         && locale != crate::session::CharacterLocale::Turkic
         && !needle.is_empty()
@@ -451,9 +462,6 @@ pub(super) fn query_matcher(
         )
     });
     move |value| {
-        if let Some(finder) = &exact {
-            return finder.find(value.as_bytes()).is_some();
-        }
         if let Some((at, lower, upper)) = anchor
             && value.is_ascii()
         {
@@ -490,6 +498,12 @@ pub(super) fn query_matcher(
                 let i = next + offset;
                 value[i + at] == lower && matches_tail(i)
             });
+        }
+        if let Some(finder) = &finder {
+            let found = finder.find(value.as_bytes()).is_some();
+            if !ignore_case || !found {
+                return found;
+            }
         }
         if let Some((finder, buffer)) = &unicode {
             let mut buf = buffer.borrow_mut();
@@ -732,8 +746,10 @@ pub(super) fn choose(
     };
     // Exact spelling, folded exact, prefix, folded prefix, suffix, then interior substring.
     let mut hits: [Vec<usize>; 6] = Default::default();
-    // Store the last completed search in generator order. An appended query
-    // can only drop matches. Widening or interrupting a scan starts it afresh.
+    // Keep one small earlier result for corrections after a miss. Store
+    // generator order only, since a different query changes ranking.
+    let mut saved_query = String::new();
+    let mut saved_rows = Vec::new();
     let mut previous_query = String::new();
     let mut matched = Vec::new();
     let mut dirty = true;
@@ -793,12 +809,20 @@ pub(super) fn choose(
             let contains = query_matcher(query, session.bindings.ignore_case, locale);
             let rank_leaf = !query.contains('/');
             dirty = false;
-            let refine = !previous_query.is_empty() && query.starts_with(&previous_query);
+            let narrows =
+                |old: &str| !old.is_empty() && (query.starts_with(old) || query.ends_with(old));
+            let refine = narrows(&previous_query);
+            let restore = !refine && narrows(&saved_query);
+            if refine && !matched.is_empty() && matched.len() <= 1024 && previous_query.len() <= 256
+            {
+                saved_query.clone_from(&previous_query);
+                saved_rows.clone_from(&matched);
+            }
             let limit = if refine {
                 matched.len()
             } else {
                 matched.clear();
-                total
+                if restore { saved_rows.len() } else { total }
             };
             let mut kept = 0;
             for pos in 0..limit {
@@ -817,7 +841,13 @@ pub(super) fn choose(
                         break;
                     }
                 }
-                let i = if refine { matched[pos] } else { pos };
+                let i = if refine {
+                    matched[pos]
+                } else if restore {
+                    saved_rows[pos]
+                } else {
+                    pos
+                };
                 // A synthesized directory mark can introduce a match only at the
                 // end of a slash-terminated query. Other filters rank the raw basename.
                 let raw = &completion.choices[i];
@@ -1254,6 +1284,12 @@ mod tests {
             ("item12", "12", true, Utf8, false),
             ("z0", "v0Z0", false, Utf8, false),
             ("k0", "K0", true, Utf8, true),
+            ("k123", "K123", true, Utf8, true),
+            ("k123", "K123", false, Utf8, false),
+            ("İ12報告345", "i12報告345", true, Turkic, true),
+            ("İ12報告345", "i12報告346", true, Turkic, false),
+            ("Ab12", "Ab12", false, Utf8, true),
+            ("Ab12", "ab12", false, Utf8, false),
             ("i1", "İ1", true, Turkic, true),
             ("i1", "I1", true, Turkic, false),
         ] {

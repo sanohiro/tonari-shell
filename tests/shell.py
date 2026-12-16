@@ -11485,6 +11485,22 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         send(b">literal\r", b"\x1b[?2004h")
         self.assertEqual((self.cwd / "literal").read_text(), "pick-dollar$(bad)")
 
+    def test_picker_filter_correction_and_prepend_recheck_rank(self):
+        self.env["NO_COLOR"] = "1"
+        fd = self.terminal_session(editing=True)
+        def send(keys, marker):
+            os.write(fd, keys)
+            return self.read_until(fd, marker)
+        send(b"""pick(){ printf '<%s>' "$@" >chosen; }; bind 'set completion-ignore-case on'; """
+             b"""complete -W 'abc12 bc12 xabc12 unrelated' pick\r""", b"\x1b[?2004h")
+        send(b"pick \t\x13", b"filter> ")
+        send(b"BC12", b"[1/3] filter> BC12")
+        send(b"z", b"(no matches)")
+        send(b"\x7f", b"[1/3] filter> BC12")
+        send(b"\x01A", b"[1/2] filter> ABC12")
+        send(b"\r\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_text(), "<abc12>")
+
     def test_picker_exact_prefix_and_substring_order(self):
         self.env["NO_COLOR"] = "1"
         bindir = self.cwd / "bin"
