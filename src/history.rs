@@ -397,14 +397,61 @@ struct JournalRecord<'a> {
 
 fn journal_record(row: &str) -> Option<JournalRecord<'_>> {
     let (body, time) = journal_fields(row)?;
-    let mut fields = body.splitn(4, '\t');
+    let (pid, rest) = body.split_once('\t')?;
+    let (status, rest) = rest.split_once('\t')?;
+    let (dir, command) = rest.split_once('\t')?;
     Some(JournalRecord {
         time,
-        pid: fields.next()?,
-        status: fields.next()?,
-        dir: fields.next()?,
-        command: fields.next()?,
+        pid,
+        status,
+        dir,
+        command,
     })
+}
+
+// Borrow complete rows from the reader. Only records crossing a buffer
+// boundary need a copy. Keep the offset at the last complete newline even
+// when the record is malformed or the final row is still being written.
+fn read_journal(
+    mut reader: impl BufRead,
+    mut input_ready: impl FnMut() -> bool,
+    offset: &mut u64,
+    mut visit: impl FnMut(JournalRecord<'_>),
+) -> std::io::Result<bool> {
+    let mut partial = Vec::new();
+    loop {
+        if input_ready() {
+            return Ok(false);
+        }
+        let chunk = match reader.fill_buf() {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if chunk.is_empty() {
+            return Ok(true);
+        }
+        let mut start = 0;
+        for end in memchr::memchr_iter(b'\n', chunk) {
+            let line = &chunk[start..end];
+            start = end + 1;
+            *offset += (partial.len() + line.len() + 1) as u64;
+            let row = if partial.is_empty() {
+                line
+            } else {
+                partial.extend_from_slice(line);
+                &partial
+            };
+            if let Ok(row) = std::str::from_utf8(row)
+                && let Some(record) = journal_record(row)
+            {
+                visit(record);
+            }
+            partial.clear();
+        }
+        partial.extend_from_slice(&chunk[start..]);
+        let length = chunk.len();
+        reader.consume(length);
+    }
 }
 
 fn command_field(row: &str) -> Option<&str> {
@@ -674,27 +721,24 @@ impl InitialJournal {
         let _pages = import_pages(available, self.len - pos);
         let mut older = Vec::new();
         let mut timestamps = Vec::new();
-        let mut reader = BufReader::new(journal.take(self.len - pos));
-        let mut row = Vec::new();
+        let reader = BufReader::new(journal.take(self.len - pos));
         let mut complete = pos;
-        while reader.read_until(b'\n', &mut row)? != 0 {
-            let Some(record) = row.strip_suffix(b"\n") else {
-                break;
-            };
-            complete += row.len() as u64;
-            if let Some(record) = std::str::from_utf8(record).ok().and_then(journal_record)
-                && let Some(text) = decode(record.command)
-            {
-                older.push(text);
-                timestamps.push(
-                    record
-                        .time
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(UNKNOWN_TIME),
-                );
-            }
-            row.clear();
-        }
+        read_journal(
+            reader,
+            || false,
+            &mut complete,
+            |record| {
+                if let Some(text) = decode(record.command) {
+                    older.push(text);
+                    timestamps.push(
+                        record
+                            .time
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(UNKNOWN_TIME),
+                    );
+                }
+            },
+        )?;
         let h = session.history_mut();
         let n = older.len();
         h.erase_counts = None;
@@ -1525,45 +1569,12 @@ impl History {
         done
     }
 
-    fn read_records(
-        &mut self,
-        mut reader: impl BufRead,
-        mut input_ready: impl FnMut() -> bool,
-    ) -> bool {
+    fn read_records(&mut self, reader: impl BufRead, input_ready: impl FnMut() -> bool) -> bool {
         crate::session::copy_text(&mut self.shared_hint.query, "");
-        let mut partial = Vec::new();
-        loop {
-            if input_ready() {
-                return false;
-            }
-            let Ok(chunk) = reader.fill_buf() else {
-                return true;
-            };
-            if chunk.is_empty() {
-                return true;
-            }
-            for piece in chunk.split_inclusive(|&b| b == b'\n') {
-                let Some(line) = piece.strip_suffix(b"\n") else {
-                    partial.extend_from_slice(piece);
-                    continue;
-                };
-                self.offset += (partial.len() + piece.len()) as u64;
-                let row = if partial.is_empty() {
-                    line
-                } else {
-                    partial.extend_from_slice(line);
-                    &partial
-                };
-                if let Ok(row) = std::str::from_utf8(row)
-                    && let Some(command) = command_field(row)
-                {
-                    self.shared.push(command);
-                }
-                partial.clear();
-            }
-            let length = chunk.len();
-            reader.consume(length);
-        }
+        read_journal(reader, input_ready, &mut self.offset, |record| {
+            self.shared.push(record.command);
+        })
+        .unwrap_or(true)
     }
 
     // Search complete blocks backwards. Most blocks can be ruled out with
@@ -2210,6 +2221,41 @@ mod tests {
             let cancelled =
                 History::best_match::<usize>(std::slice::from_ref(&query), &mut |_, _| Err(()));
             assert_eq!(cancelled, Err(()));
+        }
+    }
+
+    #[test]
+    fn journal_reader_resumes_at_complete_records_across_short_reads() {
+        struct InterruptedOnce<'a>(&'a [u8], bool);
+        impl Read for InterruptedOnce<'_> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::take(&mut self.1) {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                self.0.read(out)
+            }
+        }
+        let bytes = b"1\t1\t0\t/\ta\n\xff\nbad\n2\t42\t1\t0\t/\tb\tmore\npartial";
+        for size in 1..=bytes.len() {
+            let reader = BufReader::with_capacity(size, InterruptedOnce(bytes, true));
+            let mut offset = 7;
+            let mut rows = Vec::new();
+            assert!(
+                read_journal(
+                    reader,
+                    || false,
+                    &mut offset,
+                    |r| {
+                        rows.push((r.time.map(str::to_owned), r.command.to_owned()));
+                    }
+                )
+                .unwrap()
+            );
+            assert_eq!(offset, 7 + (bytes.len() - b"partial".len()) as u64);
+            assert_eq!(
+                rows,
+                [(None, "a".into()), (Some("42".into()), "b\tmore".into())]
+            );
         }
     }
 

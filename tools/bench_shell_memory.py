@@ -264,14 +264,19 @@ def saved_history(shell, home):
     with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT, with_pid=True) as (pid, fd):
         time.sleep(.1)
         yield "ready", *memory(pid), 0.
-        for phase in ("first", "repeat", "clear"):
+        expected = {
+            "first": b"49999  : saved-49998\n50000  : saved-49999\n50001  history 3 >result\n",
+            "repeat": b"50000  : saved-49999\n50001  history 3 >result\n50002  history 3 >result\n",
+            "clear": b"",
+        }
+        for phase in expected:
             (home / "result").unlink(missing_ok=True)
             start = time.perf_counter_ns()
             os.write(fd, b"history -c; history >result\r" if phase == "clear" else b"history 3 >result\r")
             read_until(fd, PROMPT, initial=read_until(fd, b"\x1b[?2004h"))
             ms = (time.perf_counter_ns() - start) / 1e6
             output = (home / "result").read_bytes()
-            if (output if phase == "clear" else b"saved-49999" not in output):
+            if output != expected[phase]:
                 raise ValueError(f"incorrect saved history during {phase}")
             yield phase, *memory(pid), ms
 
