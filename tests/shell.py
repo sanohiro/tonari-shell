@@ -10746,6 +10746,25 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"qZ")
         self.read_until(fd, b"entryZ")
 
+    def test_picker_slash_filter_preserves_literal_and_hidden_directories(self):
+        for i in range(128):
+            (self.cwd / f"d{i:03}").mkdir()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"""save(){ printf '<%s>' "$@" >picked; }; """
+                 b"""rows(){ COMPREPLY=(d* missing/); }; complete -o filenames -o nosort -F rows save; """
+                 b"""bind 'set mark-directories off'\r""")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"save \t\x13/")
+        self.read_until(fd, b"[1/1] filter> /")
+        os.write(fd, b"\rX\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "picked").read_text(), "<missing/><X>")
+        os.write(fd, b"save \t\x13d127")
+        self.read_until(fd, b"[1/1] filter> d127")
+        os.write(fd, b"\rX\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "picked").read_text(), "<d127X>")
+
     def test_completion_wrapped_pager_paste(self):
         fd = self.terminal_session(editing=True)
         words = b" ".join(bytes([c])*26 for c in b"abcd")

@@ -822,13 +822,18 @@ pub(super) fn choose(
                 // end of a slash-terminated query. Other filters rank the raw basename.
                 let raw = &completion.choices[i];
                 if completion.filename_pending(i)
-                    && (raw.ends_with('/') && contains(raw)
-                        || query.strip_suffix('/').is_some_and(|prefix| {
-                            raw.ends_with(prefix)
-                                || session.bindings.ignore_case
-                                    && crate::pattern::strip_folded_suffix(raw, prefix, locale)
-                                        .is_some()
-                        }))
+                    && if raw.ends_with('/') {
+                        // A literal slash affects ranking, but never membership.
+                        !completion.nosort && contains(raw)
+                    } else {
+                        !session.bindings.unmarked_dirs
+                            && query.strip_suffix('/').is_some_and(|prefix| {
+                                raw.ends_with(prefix)
+                                    || session.bindings.ignore_case
+                                        && crate::pattern::strip_folded_suffix(raw, prefix, locale)
+                                            .is_some()
+                            })
+                    }
                 {
                     completion.resolve_filename(i, session);
                 }

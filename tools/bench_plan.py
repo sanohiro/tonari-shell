@@ -62,6 +62,28 @@ def traverse(binary, home, count, reverse):
         return elapsed
 
 
+def slash_filter(binary, home, nosort):
+    (home / "selection").unlink(missing_ok=True)
+    with terminal(binary, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT) as fd:
+        os.write(fd, b"save d\t")
+        read_until(fd, b"Tab select")
+        os.write(fd, b"\x13")
+        read_until(fd, b"filter> ")
+        start = time.perf_counter_ns()
+        os.write(fd, b"/")
+        read_until(fd, b"filter> /" if nosort else b"(no matches)")
+        elapsed = (time.perf_counter_ns() - start) / 1e6
+        if not nosort:
+            os.write(fd, b"\x7f")
+            read_until(fd, b"] filter> ")
+        os.write(fd, b"\rX\r")
+        read_until(fd, b"\x1b[?2004h")
+        expected = "d00000/X" if nosort else "d00000X"
+        if (home / "selection").read_text() != expected:
+            raise ValueError("incorrect filtered selection")
+        return elapsed
+
+
 def compare(name, shells, runs, measure):
     points = {s: [] for s in shells}
     for _ in range(runs):
@@ -90,10 +112,13 @@ def main():
                 p.error("use a multiple of 32 between 64 and 99968")
             for i in range(count):
                 (home / f"d{i:05}").mkdir()
-            (home / "rc").write_text(
-                "PS1='tonari$ '\nbind 'set mark-directories off'\n"
-                'save() { printf %s "$1" >selection; }\n'
-                '_dirs() { COMPREPLY=(d*); }\ncomplete -o filenames -F _dirs save\n')
+            setup = ("PS1='tonari$ '\n" 'save() { printf %s "$1" >selection; }\n')
+            (home / "rc").write_text(setup + '_dirs() { COMPREPLY=(d*/); }\n'
+                                     'complete -o nosort -o filenames -F _dirs save\n')
+            compare("nosort slash", shells, args.runs, lambda s: slash_filter(s, home, True))
+            (home / "rc").write_text(setup + "bind 'set mark-directories off'\n"
+                                     '_dirs() { COMPREPLY=(d*); }\ncomplete -o filenames -F _dirs save\n')
+            compare("unmarked slash", shells, args.runs, lambda s: slash_filter(s, home, False))
             for reverse in (True, False):
                 compare("reverse" if reverse else "forward", shells, args.runs,
                         lambda s: traverse(s, home, count, reverse))
