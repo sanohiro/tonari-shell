@@ -23,21 +23,46 @@ pub struct Completion {
     display_parent: Option<(usize, PathBuf)>,
     quoting: ChoiceQuoting,
     append_space: bool,
-    unmarked: Vec<usize>,
+    unmarked: MarkedRows,
     literal_slashes: LiteralSlashes,
+}
+
+// The picker can resolve filenames in reverse or filtered order. Store
+// one bit per row so discovering a mark never shifts earlier entries.
+#[derive(Default)]
+pub(crate) struct MarkedRows(Vec<u64>);
+
+impl MarkedRows {
+    pub(crate) fn insert(&mut self, index: usize) {
+        let slot = index / 64;
+        if slot >= self.0.len() {
+            self.0.resize(slot + 1, 0);
+        }
+        self.0[slot] |= 1 << (index % 64);
+    }
+
+    fn contains(&self, index: usize) -> bool {
+        self.0
+            .get(index / 64)
+            .is_some_and(|bits| bits & (1 << (index % 64)) != 0)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 // Registered words may contain their own trailing slash as argument data.
 pub(crate) enum LiteralSlashes {
     All,
-    Indices(Vec<usize>),
+    Indices(MarkedRows),
 }
 
 impl LiteralSlashes {
     fn contains(&self, index: usize) -> bool {
         match self {
             Self::All => true,
-            Self::Indices(rows) => rows.binary_search(&index).is_ok(),
+            Self::Indices(rows) => rows.contains(index),
         }
     }
 }
@@ -1140,7 +1165,7 @@ pub fn at(
             if !generated.filenames_fallback || files {
                 return None;
             }
-            generated.literal_slashes = LiteralSlashes::Indices(Vec::new());
+            generated.literal_slashes = LiteralSlashes::Indices(MarkedRows::default());
             lookup(Source::Files, false)
         });
         if matches.is_some() || !generated.fallback || generated.filenames_fallback {
@@ -1153,7 +1178,7 @@ pub fn at(
                     word.replace_range(..parent.len(), display);
                 }
             }
-            if common.unique && generated.unmarked.as_slice() == [0] {
+            if common.unique && generated.unmarked.contains(0) {
                 common.text.push('/');
                 common.unmark_dirs = true;
             } else if common.unique && common.text.ends_with('/') {
@@ -1757,7 +1782,7 @@ impl Context<'_> {
             existing_quote,
             existing_slash: suffix[existing_quote..].starts_with('/'),
         };
-        let mut unmarked = Vec::new();
+        let mut unmarked = MarkedRows::default();
         // A callback may offer alternatives unrelated to the current word.
         // With no common bytes, Readline preserves the user's original spelling.
         let (replacement, consumed) = if !common.unique && common.text.is_empty() {
@@ -1776,7 +1801,7 @@ impl Context<'_> {
             for (i, name) in choices.iter_mut().enumerate() {
                 if name.ends_with('/') {
                     name.pop();
-                    unmarked.push(i);
+                    unmarked.insert(i);
                 }
             }
         }
@@ -1810,7 +1835,7 @@ impl Context<'_> {
             quoting,
             append_space,
             unmarked,
-            literal_slashes: LiteralSlashes::Indices(Vec::new()),
+            literal_slashes: LiteralSlashes::Indices(MarkedRows::default()),
         }
     }
 }
@@ -1850,7 +1875,7 @@ impl Completion {
                     return false;
                 }
                 if unmarked {
-                    self.unmarked.push(next);
+                    self.unmarked.insert(next);
                 }
                 next += 1;
                 true
@@ -1895,7 +1920,7 @@ impl Completion {
         cursor: usize,
         session: &Session,
     ) -> (String, usize) {
-        let unmarked = self.unmarked.binary_search(&index).is_ok();
+        let unmarked = self.unmarked.contains(index);
         let word = &self.choices[index];
         let marked;
         let word = if self.variable_directory(word, session) {
@@ -3172,6 +3197,18 @@ pub(crate) fn generated_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_survive_reverse_and_sparse_selection() {
+        let mut rows = MarkedRows::default();
+        assert!(rows.is_empty());
+        for i in [127, 64, 63, 0, 127, 4096] {
+            rows.insert(i);
+        }
+        for i in 0..4200 {
+            assert_eq!(rows.contains(i), matches!(i, 0 | 63 | 64 | 127 | 4096));
+        }
+    }
 
     #[test]
     fn pathname_prefix_removes_only_active_line_continuations() {

@@ -186,7 +186,7 @@ pub(crate) fn execute(
     if matches!(format.as_str(), "%s\\n" | "%s\n") {
         string_lines(&mut output, values);
     } else {
-        let mut cached = None;
+        let mut cached = [None; 4];
         loop {
             let count = args.values.len();
             match render(
@@ -896,13 +896,14 @@ fn amount<'a>(
 }
 
 fn render<'args>(
-    cached: &mut Option<(usize, usize, Spec, u8)>,
+    cached: &mut [Option<(usize, Spec, u8)>],
     mut input: &[u8],
     args: &mut Arguments<'args>,
     out: &mut Vec<u8>,
     variables: &mut Variables<'_, 'args>,
 ) -> Result<bool, std::borrow::Cow<'static, str>> {
     let start = out.len();
+    let mut fields = cached.iter_mut();
     while let Some((&byte, rest)) = input.split_first() {
         input = rest;
         match byte {
@@ -922,24 +923,26 @@ fn render<'args>(
             }
             b'%' => {
                 let original = input;
-                let (mut spec, conversion) = if let Some((at, len, spec, k)) = *cached
-                    && at == input.len()
-                {
-                    input = &input[len..];
-                    (spec, k)
-                } else {
-                    let (spec, k) = Spec::parse(&mut input, args, out)?;
-                    let len = original.len() - input.len();
-                    // Short literal fields cannot overflow or consume width arguments.
-                    if cached.is_none()
-                        && !args.values.is_empty()
-                        && len <= 10
-                        && !original[..len].contains(&b'*')
-                    {
-                        *cached = Some((original.len(), len, spec, k));
-                    }
-                    (spec, k)
-                };
+                // Every pass starts at the same byte. Even a dynamic field
+                // occupies its own slot, but it still consumes fresh arguments.
+                let slot = fields.next();
+                let (mut spec, conversion) =
+                    if let Some((len, spec, k)) = slot.as_deref().copied().flatten() {
+                        input = &input[len..];
+                        (spec, k)
+                    } else {
+                        let (spec, k) = Spec::parse(&mut input, args, out)?;
+                        let len = original.len() - input.len();
+                        // At most nine decimal digits, so no overflow diagnostic is lost.
+                        if let Some(slot) = slot
+                            && !args.values.is_empty()
+                            && len <= 10
+                            && !original[..len].contains(&b'*')
+                        {
+                            *slot = Some((len, spec, k));
+                        }
+                        (spec, k)
+                    };
                 match conversion {
                     b's' => spec.bytes(args.next().as_bytes(), out)?,
                     b'(' => {
@@ -1076,9 +1079,12 @@ fn render<'args>(
             }
             _ => {
                 out.push(byte);
-                let n = memchr::memchr2(b'%', b'\\', input).unwrap_or(input.len());
-                out.extend_from_slice(&input[..n]);
-                input = &input[n..];
+                // A single separator between fields needs no substring search.
+                if !matches!(input.first(), None | Some(b'%' | b'\\')) {
+                    let n = memchr::memchr2(b'%', b'\\', input).unwrap_or(input.len());
+                    out.extend_from_slice(&input[..n]);
+                    input = &input[n..];
+                }
             }
         }
     }

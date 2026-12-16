@@ -723,6 +723,10 @@ printf '/%s:%s:%s\n' "$#" "$1" "$2"
 for p in "$@"; do set --; break; done
 printf '/%s:%s\n' "$p" "$#" """, 0, b"<a b>[][z]<><z>/2:x:y\n/x:0\n")
 
+    def test_printf_repeated_fields_keep_dynamic_width_and_fallback(self):
+        self.compare('printf "%03d:%*s:%s:%%:%02x:%04d:%d;" 2 3 q abc 15 5 6 7 -2 x def 16 8 9',
+                     0, b"002:  q:abc:%:0f:0005:6;007:x :def:%:10:0008:9;")
+
     def test_loop_printf_refreshes_argv_before_builtin_and_fallback(self):
         self.compare(r"""v='a b'
 for i in 1 2 3 4 5 6; do

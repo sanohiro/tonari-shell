@@ -195,12 +195,10 @@ impl Completion {
             Origin::Command if crate::completion_spec::KEYWORDS.contains(&word.as_str()) => {
                 Kind::Plain
             }
-            Origin::Command
-                if !word.ends_with('/') && self.unmarked.binary_search(&index).is_err() =>
-            {
+            Origin::Command if !word.ends_with('/') && !self.unmarked.contains(index) => {
                 Kind::Command
             }
-            _ if self.unmarked.binary_search(&index).is_ok()
+            _ if self.unmarked.contains(index)
                 || word.ends_with('/') && !self.literal_slashes.contains(index) =>
             {
                 Kind::Directory

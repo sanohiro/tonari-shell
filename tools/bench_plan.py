@@ -15,6 +15,11 @@ def scripts(home):
     yield "source", "for ((i=0;i<2000;i++)); do . ./defs; done; f", b"ok\n"
     yield "fields", ("set -- " + "a 1 " * 256 +
                      '; for ((i=0;i<500;i++)); do printf -v s "%s:%04d," "$@"; done; echo "${#s}"'), b"1792\n"
+    for n in (2, 4, 8):
+        fmt = "%04d," * n
+        yield f"fixed-{n}", ("set -- " + "1 " * 512 +
+                             f'; for ((i=0;i<500;i++)); do printf -v s "{fmt}" "$@"; done; echo "$s"'), (
+                                 b"0001," * 512 + b"\n")
     yield "single", ('for ((i=0;i<30000;i++)); do printf -v s "%s:%04d" a 1; done; echo "$s"'), b"a:0001\n"
     yield "fallback", ("printf -v a '%131072s' x; b=b; for ((i=0;i<128;i++)); do "
                        'if [[ $i == 4 ]]; then unset b; fi; : "$a" "$b"; done; echo ok'), b"ok\n"
@@ -37,6 +42,26 @@ def page(binary, home):
         return elapsed
 
 
+def traverse(binary, home, count, reverse):
+    (home / "selection").unlink(missing_ok=True)
+    with terminal(binary, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT) as fd:
+        os.write(fd, b"save d\t")
+        read_until(fd, b"Tab select")
+        os.write(fd, b"\x1b[Z" if reverse else b"\t")
+        start, step, key = (count, -32, b"\x1b[5~") if reverse else (1, 32, b"\x1b[6~")
+        read_until(fd, f"[{start}/{count}]".encode())
+        begin = time.perf_counter_ns()
+        for index in range(start + step, 0 if reverse else count, step):
+            os.write(fd, key)
+            read_until(fd, f"[{index}/{count}]".encode())
+        elapsed = (time.perf_counter_ns() - begin) / 1e6
+        os.write(fd, b"\rX\r")
+        read_until(fd, b"\x1b[?2004h")
+        if (home / "selection").read_text() != f"d{index - 1:05}X":
+            raise ValueError("incorrect directory selection")
+        return elapsed
+
+
 def compare(name, shells, runs, measure):
     points = {s: [] for s in shells}
     for _ in range(runs):
@@ -52,11 +77,27 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("shell", nargs="+", type=Path)
     p.add_argument("--runs", type=int, default=11)
-    p.add_argument("--page", action="store_true", help="Tonari only")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--page", action="store_true", help="Tonari only")
+    mode.add_argument("--traverse", type=int, help="Tonari only, directory count divisible by 32")
     args = p.parse_args()
     shells = [s.resolve() for s in args.shell]
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
+        if args.traverse is not None:
+            count = args.traverse
+            if not 64 <= count <= 99968 or count % 32:
+                p.error("use a multiple of 32 between 64 and 99968")
+            for i in range(count):
+                (home / f"d{i:05}").mkdir()
+            (home / "rc").write_text(
+                "PS1='tonari$ '\nbind 'set mark-directories off'\n"
+                'save() { printf %s "$1" >selection; }\n'
+                '_dirs() { COMPREPLY=(d*); }\ncomplete -o filenames -F _dirs save\n')
+            for reverse in (True, False):
+                compare("reverse" if reverse else "forward", shells, args.runs,
+                        lambda s: traverse(s, home, count, reverse))
+            return
         if args.page:
             (home / "rc").write_text("PS1='tonari$ '\nbind 'set completion-query-items 0'\n"
                                      "bind 'set page-completions on'\n")
