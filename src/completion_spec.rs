@@ -1779,7 +1779,7 @@ pub fn for_tab(
                 continue;
             }
             let on_page = preview
-                && (index < complete::PREVIEW_ROWS
+                && (index < complete::PREVIEW_ITEMS
                     || preview_word.as_ref().is_some_and(|typed| {
                         let name = word.trim_end_matches('/');
                         name == typed
@@ -1888,7 +1888,9 @@ pub(crate) fn tilde_word_path(session: &Session, word: &str) -> Option<std::path
         return None;
     }
     let home = crate::word::tilde_with(prefix, session, |name| {
-        session.scalar_setting(name).map(std::borrow::Cow::into_owned)
+        session
+            .scalar_setting(name)
+            .map(std::borrow::Cow::into_owned)
     });
     if home == prefix {
         return None;

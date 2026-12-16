@@ -28,15 +28,18 @@ def sample(shell, home, kind, filename, matched):
             line = b"save files/item-"
             os.write(fd, line)
             read_until(fd, PROMPT + line, initial=PROMPT)
-            timed(fd, b"\t", b"Tab select")
-            timings["Open file choices"] = timed(fd, b"\x13", b"> files/item-00000")
-            timings["Filter, many matches"] = timed(fd, b"item", b"> files/item-00000")
-            timings["Filter, late match"] = timed(fd, b"-" + filename, b"> " + matched)
-            timings["Extend a single match"] = timed(fd, b"-report", b"> " + matched)
+            os.write(fd, b"\t")
+            page = read_until(fd, b"Tab select")
+            parent = b"files/" if b"files/item-00000" in page else b""
+            selected = b"> " + parent + matched.split(b"/")[-1]
+            timings["Open file choices"] = timed(fd, b"\x13", b"> " + parent + b"item-00000")
+            timings["Filter, many matches"] = timed(fd, b"item", b"> " + parent + b"item-00000")
+            timings["Filter, late match"] = timed(fd, b"-" + filename, selected)
+            timings["Extend a single match"] = timed(fd, b"-report", selected)
             timed(fd, b"Z", b"(no matches)")
             timings["Extend a miss"] = timed(fd, b"Q", b"(no matches)")
             os.write(fd, b"\x7f\x7f")
-            read_until(fd, b"> " + matched)
+            read_until(fd, selected)
             expected = matched
         else:
             line = b"save --model "

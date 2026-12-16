@@ -182,6 +182,8 @@ enum Key {
     Changed,
     Up,
     Down,
+    PageUp,
+    PageDown,
     Above,
     Below,
     Accept,
@@ -251,6 +253,8 @@ fn read_escape(
                     }
                     (b'C', [_, _]) => Ok(Key::Right),
                     (b'D', [_, _]) => Ok(Key::Left),
+                    (b'~', b"\x1b[5") => Ok(Key::PageUp),
+                    (b'~', b"\x1b[6") => Ok(Key::PageDown),
                     (b'~', b"\x1b[3") => Ok(Key::Delete),
                     (b'~', b"\x1b[200") if !filtering => {
                         keys.unread(b"\x1b[200~");
@@ -554,23 +558,27 @@ fn ordered_index(row: usize, exact: Option<usize>) -> usize {
 
 // Use a stable cell width for the preview and for subsequent navigation.
 // Only sample the first page. A long name on a later page is clipped in its cell.
-fn columns(completion: &crate::complete::Completion, width: usize) -> usize {
-    let sample = &completion.choices[..completion.choices.len().min(crate::complete::PREVIEW_ROWS)];
-    if width < 96
-        || sample.len() < 2
-        || sample
-            .iter()
-            .any(|word| word.len() > width / 2 || word.contains(['\t', '\n']))
-    {
-        return 1;
-    }
-    let cells = sample.iter().map(|word| word.width()).max().unwrap_or(0) + 6;
-    (width / cells).clamp(1, 4.min(sample.len()))
+fn columns(completion: &crate::complete::Completion, width: usize, skip: usize) -> (usize, usize) {
+    let sample = &completion.choices[..completion.choices.len().min(8)];
+    let max = sample
+        .iter()
+        .map(|word| {
+            let name = &word[skip..];
+            if name.contains(['\t', '\n']) {
+                width
+            } else {
+                name.width()
+            }
+        })
+        .max()
+        .unwrap_or(0);
+    let cells = max + 5;
+    let cols = (width / cells).min(4).min(sample.len()).max(1);
+    (cols, if cols == 1 { width } else { cells })
 }
 
-fn cell(out: &mut String, width: usize, cols: usize, index: usize) -> usize {
+fn cell(out: &mut String, cells: usize, cols: usize, index: usize) -> usize {
     let column = index % cols;
-    let cells = width / cols;
     if column == 0 {
         out.push_str("\r\n");
     } else {
@@ -599,12 +607,13 @@ pub(super) fn draw_choices(
     if available == 0 {
         return Ok(false);
     }
-    let cols = columns(completion, screen.width);
+    let skip = completion.label_start();
+    let (cols, cells) = columns(completion, screen.width, skip);
     let count = completion
         .choices
         .len()
         .min(available.saturating_sub(1).max(1) * cols)
-        .min(crate::complete::PREVIEW_ROWS);
+        .min(8 * cols);
     let exact = exact_choice(
         completion,
         &line.text[completion.start..line.cursor],
@@ -624,9 +633,10 @@ pub(super) fn draw_choices(
     move_to(out, caret, end);
     for row in 0..count {
         let i = ordered_index(row, exact);
-        let width = cell(out, screen.width, cols, row);
+        let width = cell(out, cells, cols, row);
         styles
             .row(completion, i, || completion.kind(i, session))
+            .trim_parent(skip)
             .draw(out, width, true);
     }
     let mut bottom = screen.end_row + count.div_ceil(cols);
@@ -634,7 +644,9 @@ pub(super) fn draw_choices(
         out.push_str("\r\n");
         label(
             out,
-            if session.bindings.toggles_filter(&[19]) {
+            if screen.width >= 58 && session.bindings.toggles_filter(&[19]) {
+                "Tab select, ^S filter, Down first, Up last"
+            } else if session.bindings.toggles_filter(&[19]) {
                 "Tab select, ^S filter"
             } else {
                 "Tab select"
@@ -642,10 +654,10 @@ pub(super) fn draw_choices(
             screen.width,
         );
         if screen.width >= 35 {
-            if completion.has_more() {
-                out.push_str("  …");
+            if let Some(n) = completion.total() {
+                let _ = write!(out, "  {n}");
             } else {
-                let _ = write!(out, "  {}", completion.choices.len());
+                out.push_str("  …");
             }
         }
 
@@ -718,8 +730,9 @@ pub(super) fn choose(
     let mut last_suffix = None;
     let mut anchor = None;
     let mut changed = false;
-    let cols = columns(completion, screen.width);
-    let mut single = cols == 1;
+    let skip = completion.label_start();
+    let (cols, cells) = columns(completion, screen.width, skip);
+    let mut single = false;
     let locale = session.character_locale();
     let shared_leaf = completion.shared_leaf_prefix().map(str::to_owned);
     let mut all = true;
@@ -840,7 +853,7 @@ pub(super) fn choose(
             } else {
                 hits.iter().map(Vec::len).sum()
             };
-            single = cols == 1 || count == 1;
+            single = count == 1;
             *selected = (*selected).min(count.saturating_sub(1));
             let index = |mut row: usize| {
                 if all {
@@ -862,7 +875,16 @@ pub(super) fn choose(
             let mut empty = "(no matches)";
             if matches!(
                 pending_move,
-                Some(Key::Up | Key::Down | Key::Above | Key::Below | Key::Left | Key::Right)
+                Some(
+                    Key::PageUp
+                        | Key::PageDown
+                        | Key::Up
+                        | Key::Down
+                        | Key::Above
+                        | Key::Below
+                        | Key::Left
+                        | Key::Right
+                )
             ) {
                 *pinned = true
             }
@@ -882,20 +904,28 @@ pub(super) fn choose(
                         "Esc"
                     };
                 }
-                Some(key @ (Key::Above | Key::Below)) if count > cols => {
+                Some(Key::PageDown) if count > 0 => {
+                    *selected = (*selected + rows * cols).min(count - 1)
+                }
+                Some(Key::PageUp) => *selected = selected.saturating_sub(rows * cols),
+                Some(key @ (Key::Above | Key::Below)) if count > cols + *selected % cols => {
                     let column = *selected % cols;
                     let n = (count - column).div_ceil(cols);
                     let step = if matches!(key, Key::Above) { n - 1 } else { 1 };
                     *selected = column + ((*selected / cols + step) % n) * cols;
                 }
-                Some(key @ (Key::Left | Key::Right)) if count > 0 => {
+                Some(key @ (Key::Left | Key::Right))
+                    if cols > 1 && *selected / cols * cols + 1 < count =>
+                {
                     let row = *selected / cols * cols;
                     let n = cols.min(count - row);
                     let step = if matches!(key, Key::Left) { n - 1 } else { 1 };
                     *selected = row + (*selected - row + step) % n;
                 }
-                Some(Key::Down | Key::Below) if count > 0 => *selected = (*selected + 1) % count,
-                Some(Key::Up | Key::Above) if count > 0 => {
+                Some(Key::Down | Key::Below | Key::Right) if count > 0 => {
+                    *selected = (*selected + 1) % count
+                }
+                Some(Key::Up | Key::Above | Key::Left) if count > 0 => {
                     *selected = (*selected + count - 1) % count
                 }
                 _ => {}
@@ -909,9 +939,11 @@ pub(super) fn choose(
             }
             let mut page = visible.map(|row| {
                 let i = index(row);
-                styles.row(completion, i, || {
-                    *kinds[i].get_or_insert_with(|| completion.kind(i, session))
-                })
+                styles
+                    .row(completion, i, || {
+                        *kinds[i].get_or_insert_with(|| completion.kind(i, session))
+                    })
+                    .trim_parent(skip)
             });
             draft.clear();
             draft.push_str(line.text);
@@ -958,7 +990,7 @@ pub(super) fn choose(
                 .enumerate()
                 .take(screen.height.saturating_sub(bottom + 2) * cols)
             {
-                let width = cell(out, screen.width, cols, i);
+                let width = cell(out, cells, cols, i);
                 let used = label(
                     out,
                     if i == *selected - offset {
@@ -1052,6 +1084,8 @@ pub(super) fn choose(
             key @ (Key::Accept
             | Key::Up
             | Key::Down
+            | Key::PageUp
+            | Key::PageDown
             | Key::Above
             | Key::Below
             | Key::Left
@@ -1157,7 +1191,9 @@ pub(super) fn history(
                 }
                 continue;
             }
-            Key::Replay(_)
+            Key::PageUp
+            | Key::PageDown
+            | Key::Replay(_)
             | Key::Paste
             | Key::Ignore
             | Key::Left

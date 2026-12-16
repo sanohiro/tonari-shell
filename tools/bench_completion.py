@@ -438,7 +438,8 @@ def main():
                 (few / name.decode()).touch(mode=0o755)
             for folder in (few, bindir):
                 prompt = f"PS1='{PROMPT.decode()}'\n"
-                (folder / "rc").write_text(prompt)
+                (folder / "rc").write_text(prompt + "bind 'set completion-query-items 0'\n"
+                                           "bind 'set page-completions off'\n")
                 (folder / "bashrc").write_text(prompt + "bind 'set completion-query-items 0'\n"
                                                "bind 'set page-completions off'\n")
             cases = [(few, small, b"item-0000"), (bindir, expected, b"item-0")]

@@ -1,5 +1,19 @@
 # Engineering notes / 開発知見
 
+## 2026-12-16 · Completion through Enter / 補完から Enter まで
+
+Reproduced in isolated tmux sessions on macOS arm64 with `/Users/hiro/Projects/tonari-shell/target/release/tonari` 0.2.5 (bc33211, `BASH_VERSION=5.2.0(1)-tonari`). These are observations only. The cause of the path substitution is unconfirmed.
+
+- From a scratch working directory with `"$HOME/Project One"` under the real home, type `cd "$HOM`, accept the hint with Right, type `Pr`, then Tab and Enter. Expect to enter the home directory's child. The hint leaves `cd "$HOME"/`. The next completion leaves `Pr` incomplete, or escapes the dollar sign with bash-completion 2.18.0. Both fail. Add a second directory with `mkdir -p '$HOME/Project One'` in the working directory and repeat. Both now succeed **in the wrong directory**. Verify `pwd`, not just status. Bash 5.3.20 starting at `cd "$HOME"/Pr` also chooses the literal local path when present. Without it Bash goes home as intended. Typing `cd "$HOME/Pr` directly works in both shells.
+- With only `aa01/` through `aa05/`, type `echo aa`, Tab, Down, Right, Enter. At 96×24 Right exits the picker and Enter runs `echo aa01/`. At 97×24 Right selects the second item and Enter only inserts `aa02/`. At that width Down on the second item stays there because the second row only has one item. A change of width can thus change whether the same keys execute the line.
+- With only `Book.txt`, complete `Bo│.txt` and print the argument. Tonari and Bash 5.3.20 with `skip-completed-text on` pass `Book.txt.txt`. Only the end of the added `ok.txt` overlaps. fish 4.9.3 passes the existing name `Book.txt`. All three pass it from `Book│.txt`.
+
+macOS arm64 の隔離した tmux で上記実行ファイルと版を確認し、次の挙動を再現した。パスが置き換わる原因は未確認。
+
+- ホームに `Project One/` を作り、別の作業ディレクトリで `cd "$HOM`、→ で薄い候補を採用、`Pr`、Tab、Enter と入力。ホーム配下へ移るはずが、`cd "$HOME"/` に続く `Pr` が補完されない。bash-completion 2.18.0 を読み込むとドル記号がエスケープされ、やはり失敗する。作業場所にも `mkdir -p '$HOME/Project One'` で文字どおりの名前を作ると、どちらもそちらへ移って成功する。終了値だけでなく `pwd` を確認する。Bash 5.3.20 も `cd "$HOME"/Pr` から補完すると、同名のローカルパスがある場合のみ誤った場所へ移る。`cd "$HOME/Pr` からなら両者とも期待どおり。
+- `aa01/` ～ `aa05/` のみの場所で `echo aa`、Tab、↓、→、Enter。96×24 では → で選択を抜け、Enter で `echo aa01/` が実行される。97×24 では → で2件目に移り、Enter は `aa02/` の挿入まで。2行目に1件しかないため、2件目で ↓ を押しても動かない。端末幅で同じ打鍵が実行に至るかどうかまで変わる。
+- `Book.txt` のみの場所で `Bo│.txt` を補完して引数を表示する。追加する `ok.txt` の末尾だけが重なるため、Tonari と `skip-completed-text on` の Bash 5.3.20 は `Book.txt.txt`、fish 4.9.3 は実在する `Book.txt` を渡す。`Book│.txt` からなら3者とも `Book.txt` になる。
+
 ## 2026-12-16 · PR runners / PR のランナー
 
 In [PR #98](https://github.com/sanohiro/tonari-shell/actions/runs/49755043367/attempts/1) GitHub cancelled macOS arm64 checks after 15 minutes without assigning a runner. PR verification runs on Linux, including both Linux package architectures when packaging changes. Use local macOS builds for PR measurements. Manual benchmarks default to Linux and restrict runner selection to Linux on branches other than main, even for custom matrices. The macOS integration workflow accepts a comparison base on main or a tag. Tagged packages still require the macOS build and Homebrew test before publication. Run `ruby tools/ci/check-pr-runners.rb` and check that a ready PR allocates only Linux jobs.

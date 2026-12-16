@@ -35,6 +35,34 @@ pub(crate) enum Kind {
 }
 
 impl Completion {
+    pub(crate) fn label_start(&self) -> usize {
+        if !matches!(
+            self.origins,
+            Origins::Uniform(Origin::Path | Origin::Directory) | Origins::SiblingPaths(..)
+        ) {
+            return 0;
+        }
+        let Some(first) = self.choices.first() else {
+            return 0;
+        };
+        if self.choices.len() == 1 || first.starts_with(['$', '~']) {
+            return 0;
+        }
+        let Some((dir, _)) = first.trim_end_matches('/').rsplit_once('/') else {
+            return 0;
+        };
+        let parent = &first[..dir.len() + 1];
+        if self
+            .choices
+            .iter()
+            .all(|name| name.starts_with(parent) && name.len() > parent.len())
+        {
+            parent.len()
+        } else {
+            0
+        }
+    }
+
     pub(crate) fn origin(&self, index: usize) -> Origin {
         let word = &self.choices[index];
         match &self.origins {
