@@ -712,6 +712,7 @@ fn read_history_file(
         local.sort_unstable_by_key(|span| span.start);
     }
     const PLAIN_BLOCK: usize = 64 * 1024;
+    let _pages = super::import_pages(limit, meta.len().saturating_sub(skip));
     // A full block cannot contain more than one nonempty command per two bytes.
     let bounded_plain = op == 'r'
         && !private

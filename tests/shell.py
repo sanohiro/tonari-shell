@@ -12164,6 +12164,25 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 os.write(fd, b"\x07\x15\x12marker-test\t")
                 self.read_until(fd, ("\n"+mark+"echo marker-test").encode())
 
+    def test_picker_expansion_keeps_preview_order_after_directory_changes(self):
+        for i in range(80):
+            (self.cwd / f"item-{i:02}").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'pick(){ printf %s "$1" >chosen; }\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        for changed in (False, True):
+            os.write(fd, b"pick item-\t")
+            self.read_until(fd, b"Tab select")
+            if changed:
+                (self.cwd / "item-00").unlink()
+                (self.cwd / "item-000").touch()
+            os.write(fd, b"\x13")
+            self.read_until(fd, b"[1/81] filter> " if changed else b"[1/80] filter> ")
+            os.write(fd, b"\t\r\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "chosen").read_text(), "item-01")
+            (self.cwd / "chosen").unlink()
+
     def test_picker_repaints_changed_cells_and_resets_on_page_and_resize(self):
         import struct
         self.env["TONARI_ASCII_MARKER"] = "1"

@@ -633,6 +633,12 @@ pub(crate) struct InitialJournal {
     modified: (i64, i64),
 }
 
+// Large imports grow several parallel vectors. Release superseded buffers
+// during growth and the final buffers when the shell clears its history.
+fn import_pages(limit: usize, bytes: u64) -> crate::TransientPages {
+    crate::TransientPages::enter(limit >= 4096 && bytes >= 64 * 1024)
+}
+
 impl InitialJournal {
     pub(crate) fn snapshot(session: &Session) -> Option<Self> {
         let path = file(session)?;
@@ -665,6 +671,7 @@ impl InitialJournal {
             .saturating_sub(session.history_lines().len());
         let pos = tail_lines_offset(&journal, self.len, available)?;
         journal.seek(SeekFrom::Start(pos))?;
+        let _pages = import_pages(available, self.len - pos);
         let mut older = Vec::new();
         let mut timestamps = Vec::new();
         let mut reader = BufReader::new(journal.take(self.len - pos));
