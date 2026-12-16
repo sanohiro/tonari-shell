@@ -1,5 +1,29 @@
 # Engineering notes / 開発知見
 
+## 2026-12-16 · PR runners / PR のランナー
+
+In [PR #98](https://github.com/sanohiro/tonari-shell/actions/runs/49755043367/attempts/1) GitHub cancelled macOS arm64 checks after 15 minutes without assigning a runner. PR verification runs on Linux, including both Linux package architectures when packaging changes. Use local macOS builds for PR measurements. Manual benchmarks default to Linux and restrict runner selection to Linux on branches other than main, even for custom matrices. The macOS integration workflow accepts a comparison base on main or a tag. Tagged packages still require the macOS build and Homebrew test before publication. Run `ruby tools/ci/check-pr-runners.rb` and check that a ready PR allocates only Linux jobs.
+
+[PR #98](https://github.com/sanohiro/tonari-shell/actions/runs/49755043367/attempts/1) では macOS arm64 のランナーが割り当てられず15分でキャンセルされた。今後の PR は Linux のみで検証し、パッケージ変更時は Linux 2機種を対象にする。PR の macOS 計測には手元の Mac を使う。手動ベンチマークの既定は Linux とし、main 以外のブランチは行列を指定しても Linux のみに制限する。macOS 統合試験は main またはタグで比較元を指定して手動実行できる。リリース公開には引き続き macOS 版のビルドと Homebrew 試験が必要。上記のコマンドと Ready 後のジョブ一覧で Linux のみであることを確認する。
+
+## 2026-12-16 · Following a collated hint / 照合順の候補に沿った入力
+
+On macOS arm64 at 0609d8f, the exact-name check added in #97 ran before echoing an edit. A delayed `lstat` held up the next key. Keep the exact-name rule, echo first and recheck on the cancellable inline worker. A regular file cannot supersede a directory hint, and executable hints require a directory or an executable. A possible match still goes through the scanner for case-sensitive spelling. Replay `bench_inline_completion.py --slow-lstat` and `test_completion_inline_locale_order`.
+
+A first page already has display order. Only the full list needs a locale sort, and only folded matching needs byte order before that sort. The verified UTF-8 table excludes chains crossing a slash, so the shared parent can be omitted. Skip following a symlink only when a primary weight before either end proves both spellings lose. The picker checks queued bytes during a bounded scan and keeps polling at the boundary. Journal ranking borrows plain fields, resolves each encoded directory once per request and retains the parser for syntax. See [PTY evidence](benchmarks.md#completion-continuation-20261216).
+
+macOS arm64 の 0609d8f では、#97 で加えた完全一致の確認が入力の描画より先に走り、遅い `lstat` が次のキーを止めた。入力を描画してから中断可能なワーカーで調べる。ディレクトリ補完では通常ファイルを、実行可能名の補完では実行できない通常ファイルを除く。一致の可能性があれば走査で大文字小文字も確かめる。再現は上記の端末試験を使う。
+
+先頭ページは既に表示順なので全件表示だけを照合順に並べる。その前にバイト順を要するのは大小文字などを同一視するときだけ。検証済みの UTF-8 表では `/` をまたぐ照合要素がないため共通の親を省ける。末尾より前の一次重みで圏外と確定するリンクだけ追跡を省く。ピッカーの走査中は入力バイト数を調べ、走査の境界では poll を保つ。履歴は単純な語を借用し、同じ符号化済みディレクトリを毎回の補完で一度だけ解決する。構文を含む行には従来のパーサーを使う。[実測](benchmarks.md#completion-continuation-20261216)
+
+**Review update, 2026-12-16.** The independent source pass reproduced three problems on 0609d8f. With a directory `abc/` and a file `abc-file`, C order put the file first on Tab but the hint compared unmarked names. Compare the marked spelling in both file scanners, preserving priority for an exact typed leaf. Removing `newde` while a hint was visible still allowed Right to accept it after another character. Validate the parent stamp before continuing in either order. Finally, Rust Path equality merges `foo/abc`, `foo/abc/` and `foo/abc/.`. A regular file only satisfies the first spelling. Cache metadata under the exact OS string. The diff review caught a regression at 9f90c25. A queued Right cancelled the check triggered by the preceding character. Revalidate the visible suffix on explicit acceptance. This also covers Ctrl-F, Ctrl-E, End, Alt-F and Ctrl-Right. Run `tests/shell.py` with `-k directory_order_and_mutation -k directory_requirements -k queued_hint`.
+
+**2026-12-16 レビュー追記。** 0609d8f で3件再現した。C ロケールで `abc/` と `abc-file` があると、Tab と違って薄い候補は末尾の印を除いて比較していた。両走査で印を含めて比較し、入力と完全に一致する名前は優先する。表示中に `newde` を削除した場合も次の打鍵で古い候補を引き継いでいたため、どちらの順序でも親の更新を確認する。履歴の検査結果は OS 文字列をキーにする。Rust の Path では上記3通りの綴りが等しくても、通常ファイルを指せるのは最初だけである。9f90c25 では文字と右矢印の連続入力で検査が中断される回帰も見つかった。明示的な確定時に直前の表示内容を再検証する。再現は上記の3試験を使う。
+
+**Incremental review, 8eea3fa.** Replacing the directory targeted by `files/abc -> ../target` with a file changes the order against `abc-file` without updating `files/`. Discard both the cached winner and the continuation when a link or unknown type required a lookup. Check `test_completion_inline_link_target_changes` with and without FIGNORE, both while typing and after Ctrl-U.
+
+**追加レビュー、8eea3fa。** 上記リンクの参照先をディレクトリからファイルに替えると、親の更新時刻が変わらなくても順位が逆転する。リンクや種類不明の項目を調べたときは、先頭候補のキャッシュも入力中の候補も再利用しない。上記のテストで FIGNORE の有無と、続けて入力する場合・Ctrl-U で打ち直す場合を確認する。
+
 ## 2026-12-16 · Completion follow-ups / 補完の残件
 
 macOS arm64, base 5ce5727. Four issues left open by the completion speed audit, each covered by a terminal test that fails on the base build:

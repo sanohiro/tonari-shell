@@ -768,7 +768,10 @@ pub(super) fn choose(
                     {
                         return Err(io::ErrorKind::Interrupted.into());
                     }
-                    if pending_move.is_none() && keys.input_pending() {
+                    if pending_move.is_none()
+                        && super::input::may_have_input()
+                        && keys.input_pending()
+                    {
                         dirty = true;
                         break;
                     }

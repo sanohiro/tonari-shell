@@ -92,6 +92,13 @@ fn byte() -> io::Result<Option<u8>> {
     }
 }
 
+// During a bounded scan, avoid registering an idle poll waiter on every
+// chunk. Callers still poll at the boundary for hangups and on ioctl failure.
+pub(super) fn may_have_input() -> bool {
+    let mut queued: libc::c_int = 0;
+    unsafe { libc::ioctl(0, libc::FIONREAD, &mut queued) < 0 || queued > 0 }
+}
+
 pub(crate) fn poll_readable(fd: RawFd, ms: i32) -> bool {
     let mut p = libc::pollfd {
         fd,

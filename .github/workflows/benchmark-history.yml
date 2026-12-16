@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       matrix:
-        description: Native runners and history shards
+        description: Native runners (macos-15 only on main or tags) and history shards
         type: string
-        default: '{"runner":["ubuntu-24.04","ubuntu-24.04-arm","macos-15"],"shard":[0,1,2,3,4,5]}'
+        default: '{"runner":["ubuntu-24.04","ubuntu-24.04-arm"],"shard":[0,1,2,3,4,5]}'
       revisions:
         description: Space-separated commit prefixes (empty replays the whole shard)
         type: string
@@ -18,7 +18,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(inputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
+    # Only main and tags can select a non-Linux host. native-build.sh
+    # rejects mismatched requests before collecting any measurements.
+    runs-on: >-
+      ${{ (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && matrix.runner ||
+          (matrix.runner == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
     timeout-minutes: 180
     env:
       NATIVE_RUNNER: ${{ matrix.runner }}

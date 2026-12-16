@@ -1,5 +1,35 @@
 # Startup and execution / 起動と実行性能
 
+<a id="completion-continuation-20261216"></a>
+## 2026-12-16 · Completion after #97 / #97 後の補完
+
+macOS arm64 M1, APFS, GNU Bash 5.3.20, `cargo build --release --locked` at 0609d8f and 9f90c25 (3,091,264 → 3,091,296 B before distribution packaging). Fresh PTYs, three warmups and rotating order. Each trial checks the resulting argument. Medians / p95 in ms, ja_JP.UTF-8.
+
+| Operation / 操作 | Base / 変更前 | Candidate / 変更後 | Bash |
+|---|---:|---:|---:|
+| Next key during 100 ms lstat / 遅延中の次のキー | 110.069 / 110.351 | 1.520 / 1.599 | — |
+| First page, 4,000 symlinks / リンク4千件 | 14.155 / 15.021 | 2.278 / 2.440 | 37.925 / 38.905 |
+| Expand picker, 20,000 files / 2万件を展開 | 10.334 / 10.911 | 10.093 / 10.812 | — |
+| Filter to last file / 末尾の1件 | 1.682 / 1.964 | 0.225 / 0.268 | — |
+| First Tab, 2,001 distinct records / 異なる履歴 | 3.393 / 3.514 | 0.863 / 0.931 | — |
+| First Tab, repeated records / 重複履歴 | 0.465 / 0.529 | 0.444 / 0.495 | — |
+
+```sh
+python3 tools/bench_inline_completion.py BASE NEW --slow-lstat --runs 11
+python3 tools/bench_picker.py BASE NEW --locale ja_JP.UTF-8 --files 4000 --symlinks --first-page --runs 15 --bash /opt/homebrew/bin/bash
+python3 tools/bench_picker.py BASE NEW --locale ja_JP.UTF-8 --runs 21
+```
+
+The injected delay starts when typing the e in `echo sample` along the hint for `sample-long`. The measured key is the following x. A first picker run waited for the ASCII selection mark under UTF-8 and timed out. The locale fixture now requests that mark explicitly. Bash has no equivalent journal, idle hint or filter. The first working literal scanner and directory cache took 1.097 / 1.183 ms for distinct rows. Skipping impossible ranks and borrowing current-directory paths for metadata cache hits reduced that to 0.855 / 0.963 in 15 interleaved trials. In a separate 21-trial comparison the filter still took 1.804 / 2.086 before replacing 157 idle polls with queued-byte checks, then 0.221 / 0.250. The shared-prefix filter (`item`) stayed at 0.037–0.038 ms. The full picker still enumerates the directory.
+
+We dropped per-worker Candidate buffers. With `python3 tools/bench_completion.py A B --listing --runs 31`, 10,000 executable marks measured 35.331 / 38.073 vs 35.090 / 38.883 ms. A preceding 15-run comparison gave 36.005 vs 33.730 ms (Bash 91.635). A local C control alternating 10,000 fstatat/faccessat pairs on executable files seven levels down gave 63–65 ms with both AT_FDCWD and a parent descriptor after warmup. The small differences do not justify extra path and descriptor handling.
+
+実機の通常リリース版で3回予熱し、順番を交替した。表は中央値と95パーセンタイル。薄い候補に沿って e を打つと検査を100 ms 遅らせ、続く x の描画を測る。初回は UTF-8 の選択記号が違って時間切れになり、試験側で ASCII 表示を指定した。履歴・薄い候補・絞り込みは独自機能。単純行の読み取りとディレクトリ再利用を実装した時点の1.097 ms から、順位による除外と現在地のパスの借用で0.855 ms になった。絞り込みは157回の空振りの poll を入力バイト数の確認に替え、1.804 ms から0.221 ms に短縮した。一覧の作業バッファ再利用と親ディレクトリの記述子を使う案は安定した効果が小さく見送った。
+
+**Review rerun at 8eea3fa** (3,107,808 B). The same commands gave 110.103 → 1.519 ms during lstat, 13.411 → 2.120 ms for symlinks (Bash 36.664), 9.397 → 9.073 ms to open, 1.737 → 0.202 ms to filter and 3.139 → 0.797 ms for distinct history. In C order, `python3 tools/bench_inline_completion.py BASE NEW --runs 11` gave 7.619 → 7.629 ms for the initial 20,000-file hint and 0.106 → 0.157 ms for its continuation. The extra 51 µs validates the directory after mutation. A separate 11-run rotating check of `set -- 場所/folder/…/*; printf '%s\n' "$@"` (eight folder levels, 2,000 files item-0000 through item-1999, ja_JP.UTF-8, full output checked, fresh shells) gave medians 10.880 → 5.787 ms vs Bash 73.471. Before skipping the shared parent, the first implementation took 10.951 ms.
+
+**レビュー後の再測定。** 上記コマンドで遅延中の入力、リンク、絞り込み、履歴の改善を再確認した。C 順で通常ファイル候補を引き継ぐ場合は親の更新を調べるため51 µs 増えた。日本語の親の下に8階層を置いた2千件の展開では共通部分の省略で10.951 ms が5.787 ms になった。
+
 <a id="completion-speed-20261216"></a>
 ## 2026-12-16 · Completion speed audit after #94 / #94 後の補完速度の見直し
 

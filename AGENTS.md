@@ -36,7 +36,13 @@ Every shipped executable must fit within its hard release limit, inclusive, meas
 
 出荷する実行ファイルは、圧縮前のファイル全体を十進バイトで測る。macOS は 2,500,000 B 以下、Linux は amd64・arm64 とも 3,000,000 B 以下を必須とし、1 B でも超えたらリリースを止める。
 
-For PRs affecting the distribution, review the native CI comparison of the target branch and proposed merge, including whole-file and machine-code bytes. The guideline applies to the complete file, including growth accumulated across PRs. When merging above it, record what grew and what improved in the PR. Give native timings for a speed gain or the case fixed for a compatibility change. Keep the faster implementation when shrinking it slows input, history, completion or startup. An overage does not raise the guideline.
+## Pull request runners / PR のランナー
+
+Never schedule a macOS runner for a pull request, including package checks and manually dispatched PR benchmarks. Use Linux runners for PR CI and check macOS locally. Reserve hosted macOS for releases and independent runs outside PRs. Run `ruby tools/ci/check-pr-runners.rb` after workflow changes.
+
+PR ではパッケージ検証・手動で起動する PR 用ベンチマークも含めて macOS ランナーを使用しない。PR の CI は Linux で行い、macOS は手元で確認する。ホスト型 macOS はリリースや PR とは独立した実行に限る。ワークフローを変更したら上記のコマンドで検証する。
+
+For PRs affecting the distribution, review the native comparison of the target branch and proposed merge, including whole-file and machine-code bytes. The guideline applies to the complete file, including growth accumulated across PRs. When merging above it, record what grew and what improved in the PR. Give native timings for a speed gain or the case fixed for a compatibility change. Keep the faster implementation when shrinking it slows input, history, completion or startup. An overage does not raise the guideline.
 
 配布物に影響する PR は、同じ実機でビルドしたマージ先と変更後のファイル全体・機械語のバイト数と差分を確認する。維持目安は過去の PR の増加を含むファイル全体に適用する。超過したまま採用するときは、増えた箇所と改善内容を PR に残す。高速化なら対象操作の実測、互換性修正なら直ったケースを示す。入力・履歴・補完・起動が遅くなるときは速い実装を残す。超過に合わせて目安を自動で引き上げない。
 

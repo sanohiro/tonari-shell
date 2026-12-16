@@ -171,6 +171,11 @@ impl AsciiCollation {
     // the difference is final. In a UTF-8 locale later characters cannot
     // change it. None means the C library must compare them.
     pub(crate) fn order(&self, a: &[u8], b: &[u8]) -> Option<Ordering> {
+        self.primary_difference(a, b)
+            .or_else(|| (self.covers(a) && self.covers(b)).then(|| self.compare(a, b)))
+    }
+
+    pub(crate) fn primary_difference(&self, a: &[u8], b: &[u8]) -> Option<Ordering> {
         let primary = &self.weights[0];
         for (&x, &y) in a.iter().zip(b) {
             if !self.usable(x) || x != y && !self.usable(y) {
@@ -181,7 +186,7 @@ impl AsciiCollation {
                 return Some(wx.cmp(&wy));
             }
         }
-        (self.covers(a) && self.covers(b)).then(|| self.compare(a, b))
+        None
     }
 
     // Both operands must be covered. Equal means equal collation weights;

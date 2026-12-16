@@ -305,8 +305,20 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
     // ASCII names whose adjacent pairs compose compare through a weight table
     // instead of the locale's per-character chain search.
     let fast = super::ascii_collation::for_locale(locale as libc::locale_t);
+    // A verified table excludes chains spanning '/'. Strip an identical
+    // parent once, before both ASCII coverage checks and wide conversion.
+    let prefix = paths[0].rfind('/').map_or("", |last| &paths[0][..=last]);
+    let shared = !prefix.is_empty() && paths.iter().all(|p| p.starts_with(prefix));
+    let start = if shared && fast.is_some() {
+        prefix.len()
+    } else {
+        0
+    };
     let covered: Vec<bool> = match &fast {
-        Some(table) => paths.iter().map(|p| table.covers(p.as_bytes())).collect(),
+        Some(table) => paths
+            .iter()
+            .map(|p| table.covers(&p.as_bytes()[start..]))
+            .collect(),
         None => vec![false; paths.len()],
     };
     // Darwin strcoll converts both operands to wide strings before wcscoll.
@@ -325,7 +337,7 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
     if !all_covered {
         for path in paths.iter() {
             offsets.push(wide.len());
-            wide.extend(path.chars().map(|c| c as libc::wchar_t));
+            wide.extend(path[start..].chars().map(|c| c as libc::wchar_t));
             wide.push(0);
         }
     }
@@ -339,7 +351,10 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
             {
                 // ASCII: the skipped prefix has as many bytes as characters.
                 return table
-                    .compare(&paths[i].as_bytes()[skip..], &paths[j].as_bytes()[skip..])
+                    .compare(
+                        &paths[i].as_bytes()[start + skip..],
+                        &paths[j].as_bytes()[start + skip..],
+                    )
                     .then_with(|| paths[i].cmp(&paths[j]));
             }
             let order = unsafe {
@@ -381,9 +396,7 @@ fn sort_utf8(paths: &[String], bytes: usize, indices: &mut [usize]) -> bool {
             // Comparing a shared directory thousands of times is expensive in Darwin locales.
             // The final adaptive sort verifies full pathname order, even if collation rules
             // give a different result across the directory boundary.
-            let first = &paths[0];
-            let prefix = first.rfind('/').map_or("", |last| &first[..=last]);
-            let skip = if !prefix.is_empty() && paths.iter().all(|p| p.starts_with(prefix)) {
+            let skip = if start == 0 && shared {
                 prefix.chars().count()
             } else {
                 0

@@ -1128,24 +1128,29 @@ pub fn line(
                 screen.draw(visible_prompt, &text, cursor, hint)?;
             }
         }
-        let continuation = remaining_inline.take();
-        let inline_hint = if show_hint
+        let mut continuation: Option<complete::inline::Hint> = remaining_inline.take();
+        let mut deferred = None;
+        let mut inline_hint = if show_hint
             && primary_prompt
             && !screen.had_hint
             && !last_tab
             && !session.bindings.disable_completion
         {
-            continuation.or_else(|| {
+            let waiting = || {
+                keys.input_pending()
+                    || crate::traps::input_interrupted()
+                    || RESIZED.load(std::sync::atomic::Ordering::Relaxed)
+            };
+            if let Some(hint) = &mut continuation
+                && hint.recheck(&waiting)
+            {
+                continuation
+            } else {
+                deferred = continuation;
                 session
-                    .passive_lookup(|| {
-                        complete::inline::suffix(&text, session, &|| {
-                            keys.input_pending()
-                                || crate::traps::input_interrupted()
-                                || RESIZED.load(std::sync::atomic::Ordering::Relaxed)
-                        })
-                    })
+                    .passive_lookup(|| complete::inline::suffix(&text, session, &waiting))
                     .flatten()
-            })
+            }
         } else {
             None
         };
@@ -1255,7 +1260,7 @@ pub fn line(
                 && screen.had_hint
                 && edit.appended == Some(start)
             {
-                // Typing along the displayed literal cannot change the winner.
+                // Defer any filesystem check until after echoing the key.
                 remaining_inline = suffix.after_typing(&text[start..]);
             }
             blink = session.bindings.blink_matching_paren
@@ -1292,6 +1297,32 @@ pub fn line(
                 }
             )
         };
+        // A motion queued with the edit can cancel the passive check.
+        // Validate only on explicit acceptance, ignoring later typeahead.
+        // Never substitute a different candidate the user hasn't seen.
+        if !screen.had_hint
+            && matches!(
+                binding,
+                // NextDirectory becomes ForwardWord on a nonempty line.
+                Binding::Edit(
+                    Action::Forward | Action::End | Action::ForwardWord | Action::NextDirectory
+                )
+            )
+            && let Some(previous) = deferred
+            && let Some(verified) = session
+                .passive_lookup(|| {
+                    complete::inline::suffix(&text, session, &|| {
+                        crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
+                            || crate::traps::input_interrupted()
+                            || RESIZED.load(std::sync::atomic::Ordering::Relaxed)
+                    })
+                })
+                .flatten()
+            && verified.visible() == previous.visible()
+        {
+            screen.draw(visible_prompt, &text, cursor, verified.visible())?;
+            inline_hint = Some(verified);
+        }
         let accepting = search.is_none()
             && read.is_none()
             && session.bindings.map != Keymap::Command
