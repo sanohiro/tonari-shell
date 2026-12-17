@@ -894,12 +894,15 @@ impl Word {
                 if uses_subject
                     && let Some((base, at, false)) = array_elements_name(name)
                     && !env.shadows(base)
-                    && (env.session.referenced_array_len(base) == Some(0)
-                        || env.session.referenced_array_len(base).is_none()
-                            && env.lookup(base).is_none()
-                            && env
-                                .lookup(&array_indexes_key(base))
-                                .is_none_or(|indexes| indexes.is_empty()))
+                    && env.session.referenced_array_len(base).map_or_else(
+                        || {
+                            env.lookup(base).is_none()
+                                && env
+                                    .lookup(&array_indexes_key(base))
+                                    .is_none_or(|indexes| indexes.is_empty())
+                        },
+                        |len| len == 0,
+                    )
                 {
                     *part = Part::Elements {
                         values: Vec::new(),

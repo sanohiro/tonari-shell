@@ -4710,6 +4710,17 @@ s+=東; x=${ref:2048:1}; echo "$x"
 """, 0, ("<> 0\n<> 0\n<> 1\n<> 1\na雪猫🚀/a雪猫🚀\n猫🚀a雪/猫🚀a雪\n"
          "雪猫🚀a/雪猫🚀a\n雪猫🚀a/雪猫🚀a\na雪猫🚀\n東\n").encode(), minimum=5)
 
+    def test_absent_slice_subject_and_long_positional(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare(r"""set --; declare -n r=missing
+printf '<%s>\n' "${2:0:-1}" "${r:0:-1}" "${!:0:-1}"
+printf -v s '%065536d' 0
+set -- 雪"$s" 2 3 4 5 6 7 8 9 🚀"$s"
+n=; n=${#1}; printf '%s/%s/%s/%s\n' "$n" "${1:0:2}" "${#10}" "${10:0:2}"
+shift; echo "${#1}/${1:0:1}"
+""", 0, "<>\n<>\n<>\n65537/雪0/65537/🚀0\n1/2\n".encode(), minimum=5)
+        self.compare('set -- ""; echo "${1:0:-1}"', 1)
+
     def test_array_slice_at_greatest_representable_index(self):
         # GNU Bash 5.3 wraps the exclusive endpoint of this valid sparse array.
         source = ('a=([9223372036854775806]=before [9223372036854775807]=last); '

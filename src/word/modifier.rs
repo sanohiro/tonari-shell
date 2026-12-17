@@ -671,10 +671,12 @@ impl Modification {
                 if let (Some(start), Some(len)) = (
                     bound(offset),
                     length.as_ref().map_or(Some(None), |w| bound(w).map(Some)),
-                ) && let Some(text) = env.borrowed_scalar(name)
+                ) && let Some(text) = env
+                    .borrowed_scalar(name)
+                    .or_else(|| env.session.positional_value(name))
                 {
                     let part = stored_slice(text, start, len, || {
-                        if env.shadows(name) {
+                        if env.shadows(name) || name.starts_with(|c: char| c.is_ascii_digit()) {
                             return None;
                         }
                         env.session
@@ -684,14 +686,7 @@ impl Modification {
                 }
                 // Nonconstant bounds can assign to the parameter being sliced.
                 // Snapshot ordinary scalars before either arithmetic expression.
-                let constant = |word: &Word| {
-                    word.as_literal()
-                        .is_some_and(|s| crate::Session::plain_decimal(s.trim_ascii()).is_some())
-                };
-                if !(constant(offset) && length.as_ref().is_none_or(constant))
-                    && !matches!(name, "@" | "*")
-                    && array_elements_name(name).is_none()
-                {
+                if !matches!(name, "@" | "*") && array_elements_name(name).is_none() {
                     let Some(before) = value(name, env)? else {
                         if env.session.nounset {
                             return Err(env.missing(name, "unbound variable"));
@@ -712,7 +707,7 @@ impl Modification {
                     }
                 }
                 let start = as_number(offset, env)?;
-                if matches!(name, "@" | "*") || array_elements_name(name).is_some() {
+                {
                     let at = array_elements_name(name).map_or(name == "@", |(_, at, _)| at);
                     if length.is_some() {
                         let max = if let Some((base, _, _)) = array_elements_name(name) {
@@ -817,23 +812,8 @@ impl Modification {
                         };
                         (values, name == "@")
                     };
-                    return Ok(Part::Elements { values, at, quoted });
+                    Ok(Part::Elements { values, at, quoted })
                 }
-                let len = length.as_mut().map(|w| as_number(w, env)).transpose()?;
-                if let Some(text) = env.borrowed_scalar(name) {
-                    return Ok(scalar(substring(text, start, len)?.to_owned()));
-                }
-                let v = value(name, env)?;
-                if env.session.nounset && v.is_none() {
-                    return Err(env.missing(name, "unbound variable"));
-                }
-                let v = v.unwrap_or_default();
-                let result = substring(&v, start, len)?;
-                Ok(scalar(if result.len() == v.len() {
-                    v
-                } else {
-                    result.to_owned()
-                }))
             }
         }
     }
@@ -848,8 +828,10 @@ pub(crate) fn stored_slice(
     if start.unsigned_abs() > text.len() as u64 {
         return Ok("");
     }
+    // A short slice should not prime a full character count on a cold value.
+    let span = start.unsigned_abs().max(len.unwrap_or(0).unsigned_abs());
     if text.len() >= 256
-        && (start.unsigned_abs() >= 128 || len.is_some_and(|n| n.unsigned_abs() >= 128))
+        && span >= (text.len() / 8) as u64
         && let Some(count) = count()
     {
         let end = count as i64;
