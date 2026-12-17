@@ -20,18 +20,28 @@ qa = runpy.run_path(str(CI / "qwen-cases.py"))
 
 class QaOracleTests(unittest.TestCase):
     def test_picker_rejects_stale_count_order_and_duplicate_selection(self):
-        lines = ["[2/3] pick berry", "filter>", "  apple", "> berry", "  雪 山", ""]
-        display = SimpleNamespace(lines=lines, screen=SimpleNamespace(lines=24, cursor=SimpleNamespace(y=1)),
-                                  adjacent=lambda text: text == "filter> ")
+        lines = ["ED> pick berry", " apple    »berry     雪 山", "[2/3] filter>", ""]
+        display = SimpleNamespace(lines=lines, screen=SimpleNamespace(lines=24, cursor=SimpleNamespace(y=2)),
+                                  adjacent=lambda text: text == "[2/3] filter> ")
+
         def matches():
             return qa["picker_frame"](display, "", qa["WORDS"], 1)
+
         self.assertTrue(matches())
-        for row, wrong in ((0, "[1/3] pick berry"), (0, "[2/3] pick apple"), (2, "> apple"), (3, "> berry extra"),
-                           (4, ""), (4, "  apple"), (5, "  extra")):
+        for row, wrong in ((0, "ED> pick apple"), (1, "»apple    »berry     雪 山"),
+                           (1, " 雪 山    »berry     apple"), (1, " apple    »berry extra"),
+                           (1, " apple    »berry"), (2, "[1/3] filter>"), (3, " extra")):
             with self.subTest(row=row, wrong=wrong):
                 display.lines = lines.copy()
                 display.lines[row] = wrong
                 self.assertFalse(matches())
+
+        display.screen.lines = 2
+        display.screen.cursor.y = 1
+        display.lines = [lines[0], lines[2]]
+        self.assertTrue(matches())
+        display.screen.cursor.y = 0
+        self.assertFalse(matches())
 
     @unittest.skipUnless(os.getenv("TONARI_QA_BINARY"), "needs a Tonari release and pyte")
     def test_config_failure_completes_batch_with_seeded_lookup_cases(self):
@@ -68,7 +78,9 @@ class QaOracleTests(unittest.TestCase):
     @unittest.skipUnless(os.getenv("TONARI_QA_BINARY"), "needs a Tonari release and pyte")
     def test_numbered_proposal_hole_preserves_pty_endings(self):
         lines = ["1. APPLE", "2. SNOW", "4. MISS", "5. DOWN UP", "6. NARROW"]
-        with tempfile.TemporaryDirectory() as state, sqlite3.connect(Path(state, "qa.sqlite3")) as db:
+        with tempfile.TemporaryDirectory() as state, contextlib.closing(
+            sqlite3.connect(Path(state, "qa.sqlite3"))
+        ) as db:
             db.execute("CREATE TABLE batches (id INTEGER PRIMARY KEY, time INTEGER, context TEXT, topic TEXT, stats TEXT)")
             db.execute("INSERT INTO batches VALUES (1,0,'fixture','lookup','{}')")
             db.commit()

@@ -80,9 +80,9 @@ impl Values {
 
 // Count UTF-8 leading bytes eight at a time. Every byte lane holds at most
 // 16 ones and their sum fits in the high byte of the final multiplication.
-fn utf8_count(text: &str) -> usize {
+fn utf8_count(bytes: &[u8]) -> usize {
     const ONES: u64 = 0x0101_0101_0101_0101;
-    let (words, tail) = text.as_bytes().as_chunks::<8>();
+    let (words, tail) = bytes.as_chunks::<8>();
     let mut total = 0;
     for chunk in words.chunks(16) {
         let mut lanes = 0u64;
@@ -95,17 +95,19 @@ fn utf8_count(text: &str) -> usize {
     total + tail.iter().filter(|&&b| b & 0xc0 != 0x80).count()
 }
 
-// Only ASCII blocks precede the first mixed block, so its start is a UTF-8
-// boundary. A non-ASCII character near the end never forces a second full scan.
+// Count lead bytes even when a scalar straddles two blocks. A single
+// non-ASCII character need not slow down the remaining ASCII blocks.
 pub(crate) fn character_count(text: &str) -> usize {
-    const BLOCK: usize = 1024;
-    for (i, bytes) in text.as_bytes().chunks(BLOCK).enumerate() {
-        if !bytes.is_ascii() {
-            let ascii = i * BLOCK;
-            return ascii + utf8_count(&text[ascii..]);
-        }
-    }
-    text.len()
+    text.as_bytes()
+        .chunks(1024)
+        .map(|block| {
+            if block.is_ascii() {
+                block.len()
+            } else {
+                utf8_count(block)
+            }
+        })
+        .sum()
 }
 
 pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String>, Error> {
@@ -669,55 +671,30 @@ impl Modification {
                 if let (Some(start), Some(len)) = (
                     bound(offset),
                     length.as_ref().map_or(Some(None), |w| bound(w).map(Some)),
-                ) && let Some(text) = env.borrowed_scalar(name)
+                ) && let Some(text) = env
+                    .borrowed_scalar(name)
+                    .or_else(|| env.session.positional_value(name))
                 {
-                    let ascii = text.len() >= 256
-                        && !env.shadows(name)
-                        && env.session.stored_char_count(name, false) == Some(text.len());
-                    if ascii {
-                        let end = text.len() as i64;
-                        let from = if start < 0 { end + start } else { start };
-                        if from < 0 || from > end {
-                            return Ok(scalar(String::new()));
+                    let part = stored_slice(text, start, len, || {
+                        if env.shadows(name) || name.starts_with(|c: char| c.is_ascii_digit()) {
+                            return None;
                         }
-                        let to = match len {
-                            None => end,
-                            Some(n) if n < 0 && end + n < from => {
-                                return Err(Error::discard_line("negative substring length"));
-                            }
-                            Some(n) if n < 0 => end + n,
-                            Some(n) => from.saturating_add(n).min(end),
-                        };
-                        return Ok(scalar(
-                            text.get(from as usize..to as usize)
-                                .unwrap_or("")
-                                .to_owned(),
-                        ));
-                    }
-                    return Ok(scalar(substring(text, start, len)?.to_owned()));
+                        env.session
+                            .stored_char_count(name, !env.has_pending_assignments())
+                    })?;
+                    return Ok(scalar(part.to_owned()));
                 }
                 // Nonconstant bounds can assign to the parameter being sliced.
                 // Snapshot ordinary scalars before either arithmetic expression.
-                let constant = |word: &Word| {
-                    word.as_literal()
-                        .is_some_and(|s| crate::Session::plain_decimal(s.trim_ascii()).is_some())
-                };
-                if !(constant(offset) && length.as_ref().is_none_or(constant))
-                    && super::is_identifier(name)
-                {
-                    let before = value(name, env)?;
-                    if env.session.nounset && before.is_none() {
-                        return Err(env.missing(name, "unbound variable"));
-                    }
+                if !matches!(name, "@" | "*") && array_elements_name(name).is_none() {
+                    let Some(before) = value(name, env)? else {
+                        if env.session.nounset {
+                            return Err(env.missing(name, "unbound variable"));
+                        }
+                        return Ok(scalar(String::new()));
+                    };
                     let start = as_number(offset, env)?;
-                    return scalar_slice(
-                        before.as_deref().unwrap_or(""),
-                        start,
-                        length,
-                        env,
-                        None,
-                        quoted,
-                    );
+                    return scalar_slice(&before, start, length, env, None, quoted);
                 }
                 if let Some((base, at, false)) = array_elements_name(name) {
                     let target = env.session.reference_name(base)?;
@@ -730,7 +707,7 @@ impl Modification {
                     }
                 }
                 let start = as_number(offset, env)?;
-                if matches!(name, "@" | "*") || array_elements_name(name).is_some() {
+                {
                     let at = array_elements_name(name).map_or(name == "@", |(_, at, _)| at);
                     if length.is_some() {
                         let max = if let Some((base, _, _)) = array_elements_name(name) {
@@ -835,75 +812,94 @@ impl Modification {
                         };
                         (values, name == "@")
                     };
-                    return Ok(Part::Elements { values, at, quoted });
+                    Ok(Part::Elements { values, at, quoted })
                 }
-                let len = length.as_mut().map(|w| as_number(w, env)).transpose()?;
-                if let Some(text) = env.borrowed_scalar(name) {
-                    return Ok(scalar(substring(text, start, len)?.to_owned()));
-                }
-                let v = value(name, env)?;
-                if env.session.nounset && v.is_none() {
-                    return Err(env.missing(name, "unbound variable"));
-                }
-                let v = v.unwrap_or_default();
-                let result = substring(&v, start, len)?;
-                Ok(scalar(if result.len() == v.len() {
-                    v
-                } else {
-                    result.to_owned()
-                }))
             }
         }
     }
 }
 
+pub(crate) fn stored_slice(
+    text: &str,
+    start: i64,
+    len: Option<i64>,
+    count: impl FnOnce() -> Option<usize>,
+) -> Result<&str, Error> {
+    if start.unsigned_abs() > text.len() as u64 {
+        return Ok("");
+    }
+    // A short slice should not prime a full character count on a cold value.
+    let span = start.unsigned_abs().max(len.unwrap_or(0).unsigned_abs());
+    if text.len() >= 256
+        && span >= (text.len() / 8) as u64
+        && let Some(count) = count()
+    {
+        let end = count as i64;
+        let from = if start < 0 { end + start } else { start };
+        if from < 0 || from > end {
+            return Ok("");
+        }
+        let to = match len {
+            None => end,
+            Some(n) if n < 0 && end + n < from => {
+                return Err(Error::discard_line("negative substring length"));
+            }
+            Some(n) if n < 0 => end + n,
+            Some(n) => from.saturating_add(n).min(end),
+        };
+        if count == text.len() {
+            return Ok(&text[from as usize..to as usize]);
+        }
+        // With a known scalar count either end can locate the
+        // same boundary. Reuse the first cut for short slices.
+        if from == to {
+            return Ok("");
+        }
+        let offset = if from > end - from { from - end } else { from };
+        let size = (to != end).then_some(if end - to < to - from {
+            to - end
+        } else {
+            to - from
+        });
+        return substring(text, offset, size);
+    }
+    substring(text, start, len)
+}
+
 fn character_boundary(s: &str, n: i64) -> Option<usize> {
     // Positive bounds only need the requested prefix. Negative bounds
     // count from the far end, independent of the UTF-8 byte width.
-    let magnitude = n.unsigned_abs() as usize;
-    if magnitude > s.len() {
-        return None;
-    }
-    let bytes = s.as_bytes();
-    let part = if n < 0 {
-        &bytes[s.len() - magnitude..]
-    } else {
-        &bytes[..magnitude]
-    };
-    if part.is_ascii() {
-        return Some(if n < 0 {
-            s.len() - magnitude
-        } else {
-            magnitude
-        });
-    }
+    let mut left = n.unsigned_abs() as usize;
     let mut rest = s;
-    let mut left = magnitude;
-    // Count UTF-8 lead bytes in machine words. Consume
-    // whole chunks before resolving the final character boundary.
-    const BLOCK: usize = 1024;
-    while left >= BLOCK && rest.len() >= BLOCK {
+    // Each remaining scalar needs at least one byte. Consume that many
+    // bytes rounded inward, then locate only the missing scalars.
+    while left >= 32 {
+        if left > rest.len() {
+            return None;
+        }
         if n < 0 {
-            let mut cut = rest.len() - BLOCK;
-            while !rest.is_char_boundary(cut) {
-                cut += 1;
-            }
-            left -= utf8_count(&rest[cut..]);
+            let cut = rest.ceil_char_boundary(rest.len() - left);
+            left -= character_count(&rest[cut..]);
             rest = &rest[..cut];
         } else {
-            let mut cut = BLOCK;
-            while !rest.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            left -= utf8_count(&rest[..cut]);
+            let cut = rest.floor_char_boundary(left);
+            left -= character_count(&rest[..cut]);
             rest = &rest[cut..];
         }
     }
-    if left == 0 {
+    if left > rest.len() {
+        return None;
+    }
+    let part = if n < 0 {
+        &rest.as_bytes()[rest.len() - left..]
+    } else {
+        &rest.as_bytes()[..left]
+    };
+    if part.is_ascii() {
         return Some(if n < 0 {
-            rest.len()
+            rest.len() - left
         } else {
-            s.len() - rest.len()
+            s.len() - rest.len() + left
         });
     }
     if n < 0 {
@@ -974,6 +970,32 @@ mod tests {
                     .nth(n)
                     .map_or(suffix.len(), |(i, _)| i);
                 assert_eq!(character_count(&suffix[..end]), n);
+            }
+        }
+    }
+
+    #[test]
+    fn substring_boundaries_match_scalar_offsets_in_both_directions() {
+        for value in [
+            "a".repeat(2049) + "é雪🚀",
+            "🚀雪éa".repeat(777),
+            "🚀".repeat(1025),
+        ] {
+            let offsets: Vec<_> = value
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain([value.len()])
+                .collect();
+            for (n, &offset) in offsets.iter().enumerate() {
+                assert_eq!(character_boundary(&value, n as i64), Some(offset));
+                let back = offsets.len() - 1 - n;
+                if back != 0 {
+                    assert_eq!(character_boundary(&value, -(back as i64)), Some(offset));
+                }
+            }
+            for n in [offsets.len() as i64, i64::MAX] {
+                assert_eq!(character_boundary(&value, n), None);
+                assert_eq!(character_boundary(&value, -n), None);
             }
         }
     }

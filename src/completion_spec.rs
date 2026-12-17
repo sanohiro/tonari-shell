@@ -2027,23 +2027,24 @@ mod tests {
         invoke(&mut session, "complete", &["-W", words, "demo"]);
         session.assign("IFS", "😀");
         let line = "demo se";
-        let first = complete::at(line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
+        let first =
+            complete::at(None, line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
         assert_eq!(first.replacement, "sea");
         assert!(first.choices.is_empty());
-        let list = complete::at(line, line.len(), &mut session, (List, 9), false, 0).unwrap();
+        let list = complete::at(None, line, line.len(), &mut session, (List, 9), false, 0).unwrap();
         assert_eq!(list.choices, ["sea", "seat"]);
         invoke(&mut session, "compopt", &["-o", "nosort", "demo"]);
-        let list = complete::at(line, line.len(), &mut session, (List, 9), false, 0).unwrap();
+        let list = complete::at(None, line, line.len(), &mut session, (List, 9), false, 0).unwrap();
         assert_eq!(list.choices, ["seat", "sea"]);
         invoke(&mut session, "compopt", &["+o", "nosort", "demo"]);
         session.assign("IFS", "");
-        let list = complete::at(line, line.len(), &mut session, (List, 9), false, 0).unwrap();
+        let list = complete::at(None, line, line.len(), &mut session, (List, 9), false, 0).unwrap();
         assert_eq!(list.choices, [words]);
         session.assign("IFS", " ");
         invoke(&mut session, "complete", &["-W", "same same", "demo"]);
         let line = "demo sa";
         assert_eq!(
-            complete::at(line, line.len(), &mut session, (Insert, 9), false, 0)
+            complete::at(None, line, line.len(), &mut session, (Insert, 9), false, 0)
                 .unwrap()
                 .replacement,
             "same "
@@ -2063,12 +2064,12 @@ mod tests {
             &["-W", "'two words' test", "demo", "sibling"],
         );
         let line = "printf x | demo tw";
-        let c = complete::at(line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
+        let c = complete::at(None, line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
         assert_eq!(&line[c.start..], "tw");
         assert_eq!(c.replacement, "two\\ words ");
         invoke(&mut session, "compopt", &["-o", "nospace", "demo"]);
         assert_eq!(
-            complete::at(line, line.len(), &mut session, (Insert, 9), false, 0)
+            complete::at(None, line, line.len(), &mut session, (Insert, 9), false, 0)
                 .unwrap()
                 .replacement,
             "two\\ words"
@@ -2080,7 +2081,7 @@ mod tests {
         );
         invoke(&mut session, "complete", &["-r", "demo"]);
         assert_eq!(
-            complete::at("sibling tw", 10, &mut session, (Insert, 9), false, 0)
+            complete::at(None, "sibling tw", 10, &mut session, (Insert, 9), false, 0)
                 .unwrap()
                 .replacement,
             "two\\ words "
@@ -2102,7 +2103,7 @@ mod tests {
         invoke(&mut session, "complete", &["-F", "choose", "demo"]);
         let line = "demo α be later";
         let cursor = line.find(" later").unwrap();
-        let result = complete::at(line, cursor, &mut session, (List, 9), false, 0).unwrap();
+        let result = complete::at(None, line, cursor, &mut session, (List, 9), false, 0).unwrap();
         assert_eq!(result.choices, ["demo:α:be:α:later:2:9"]);
         assert!(!result.replacement.ends_with(' '));
         assert_eq!(session.get("COMP_LINE").as_deref(), Some("saved"));
@@ -2123,7 +2124,7 @@ mod tests {
                 "complete",
                 &["-o", "nosort", "-F", "choose", "demo"],
             );
-            let result = complete::at("demo ", 5, &mut session, (List, 9), false, 0).unwrap();
+            let result = complete::at(None, "demo ", 5, &mut session, (List, 9), false, 0).unwrap();
             assert_eq!(result.choices, ["zeta", "alpha", "amber"]);
             assert_eq!(session.array_values("COMPREPLY"), ["saved"]);
         }
@@ -2142,7 +2143,7 @@ mod tests {
         invoke(&mut session, "complete", &["-D", "-F", "load"]);
         let line = "demo sta";
         let completion =
-            complete::at(line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
+            complete::at(None, line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
         assert_eq!(completion.replacement, "start ");
         session.shopt.progcomp = false;
         assert!(for_tab(&mut session, Some("demo"), "sta", None, &mut List, 0).is_none());
@@ -2163,7 +2164,7 @@ mod tests {
         );
         invoke(&mut session, "complete", &["-D", "-F", "load"]);
         let line = "demo fo";
-        let c = complete::at(line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
+        let c = complete::at(None, line, line.len(), &mut session, (Insert, 9), false, 0).unwrap();
         assert_eq!(c.replacement, "foobar ");
         invoke(&mut session, "complete", &["-r", "-D"]);
         let unchanged = "load() { COMPREPLY=(discarded); return 124; }";

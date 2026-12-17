@@ -172,6 +172,7 @@ fn draw<'a>(
         let _ = write!(out, "\x1b[{caret}C");
     }
     screen.row = 0;
+    screen.column = caret;
     screen.tail = None;
     screen.view.invalidate();
 }
@@ -710,7 +711,7 @@ pub(super) fn clear_choices(screen: &mut Screen) -> io::Result<()> {
 }
 
 pub(super) fn choose(
-    (completion, exact): (&mut crate::complete::Completion, Option<usize>),
+    (completion, exact): (&mut crate::complete::Completion, &mut Option<usize>),
     line: super::LineView,
     keys: &mut Keys,
     screen: &mut Screen,
@@ -736,7 +737,7 @@ pub(super) fn choose(
             && !session.bindings.ignore_case
     });
     if deferred.is_none() {
-        completion.expand_preview(session);
+        completion.expand_preview(session, exact);
     }
     let mut total = completion.choices.len();
     let styles = Styles::new(session);
@@ -754,7 +755,8 @@ pub(super) fn choose(
     let mut saved_query = String::new();
     let mut saved_rows = Vec::new();
     let mut previous_query = String::new();
-    let mut matched = Vec::new();
+    let mut matched = Vec::<usize>::new();
+    let mut mixed = false;
     let mut dirty = true;
     let mut pending_move = None;
     let mut draft = String::with_capacity(line.text.len());
@@ -799,9 +801,12 @@ pub(super) fn choose(
         {
             painted = None;
             deferred = None;
-            completion.expand_preview(session);
+            completion.expand_preview(session, exact);
             total = completion.choices.len();
             if styles.decorated() {
+                // Only the sorted page keeps its indices. The extra exact
+                // basename may have moved to its natural position.
+                kinds.truncate(crate::complete::PREVIEW_ITEMS);
                 kinds.resize(total, None);
             }
         }
@@ -821,6 +826,13 @@ pub(super) fn choose(
             }
             let contains = query_matcher(query, session.bindings.ignore_case, locale);
             let rank_leaf = !query.contains('/');
+            // A slash-free match cannot straddle the parent boundary. If the
+            // shared parent misses, rank hits by basename alone. Keep the
+            // full haystack for the vectorized substring search.
+            let leaf_only = rank_leaf
+                && skip != 0
+                && shared_leaf.is_some()
+                && !contains(&completion.choices[0][..skip]);
             dirty = false;
             let narrows =
                 |old: &str| !old.is_empty() && (query.starts_with(old) || query.ends_with(old));
@@ -838,6 +850,8 @@ pub(super) fn choose(
                 if restore { saved_rows.len() } else { total }
             };
             let mut kept = 0;
+            let mut first_rank = 0;
+            mixed = false;
             for pos in 0..limit {
                 if pos.is_multiple_of(128) {
                     if crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
@@ -888,16 +902,21 @@ pub(super) fn choose(
                     0
                 } else {
                     let name_part = completion.match_name(i);
-                    let mut best = prefix_rank(name).unwrap_or(4);
-                    if name_part.len() != name.len() {
-                        best = best.min(prefix_rank(name_part).unwrap_or(4));
-                    }
-                    if rank_leaf
-                        && let Some((_, leaf)) = name_part.rsplit_once('/')
-                        && completion.origin(i) != crate::complete::Origin::Word
-                    {
-                        best = best.min(prefix_rank(leaf).unwrap_or(4));
-                    }
+                    let mut best = if leaf_only {
+                        prefix_rank(&name_part[skip..]).unwrap_or(4)
+                    } else {
+                        let mut rank = prefix_rank(name).unwrap_or(4);
+                        if name_part.len() != name.len() {
+                            rank = rank.min(prefix_rank(name_part).unwrap_or(4));
+                        }
+                        if rank_leaf
+                            && let Some((_, leaf)) = name_part.rsplit_once('/')
+                            && completion.origin(i) != crate::complete::Origin::Word
+                        {
+                            rank = rank.min(prefix_rank(leaf).unwrap_or(4));
+                        }
+                        rank
+                    };
                     if best == 4
                         && !name_part.ends_with(query.as_str())
                         && !(session.bindings.ignore_case
@@ -908,7 +927,17 @@ pub(super) fn choose(
                     }
                     best
                 };
-                hits[rank].push(i);
+                // One rank is already in display order. Materialize the
+                // buckets only if another rank actually appears.
+                if kept == 0 {
+                    first_rank = rank;
+                } else if !mixed && first_rank != rank {
+                    hits[first_rank].extend_from_slice(&matched[..kept]);
+                    mixed = true;
+                }
+                if mixed {
+                    hits[rank].push(i);
+                }
                 if refine {
                     matched[kept] = i;
                 } else {
@@ -924,16 +953,15 @@ pub(super) fn choose(
         }
         if all || !dirty {
             dirty = false;
-            let count = if all {
-                total
-            } else {
-                hits.iter().map(Vec::len).sum()
-            };
+            let count = if all { total } else { matched.len() };
             single = count == 1;
             *selected = (*selected).min(count.saturating_sub(1));
             let index = |mut row: usize| {
                 if all {
                     return ordered_index(row, exact.filter(|_| query.is_empty()));
+                }
+                if !mixed {
+                    return matched[row];
                 }
                 for group in &hits {
                     if row < group.len() {
@@ -1011,8 +1039,11 @@ pub(super) fn choose(
             let capacity = rows * cols;
             let offset = *selected / capacity * capacity;
             let visible = offset..(offset + capacity).min(count);
-            for row in visible.clone() {
-                completion.resolve_filename(index(row), session);
+            // A move within a painted page cannot introduce unresolved names.
+            if !moving || !painted.is_some_and(|old| visible.contains(&old)) {
+                for row in visible.clone() {
+                    completion.resolve_filename(index(row), session);
+                }
             }
             draft.clear();
             draft.push_str(line.text);
@@ -1073,26 +1104,49 @@ pub(super) fn choose(
                 },
             );
             let mut bottom = screen.end_row;
-            for (i, row) in visible
-                .enumerate()
-                .take(screen.height.saturating_sub(bottom + 2) * cols)
-            {
-                if i % cols == 0 {
-                    bottom += 1;
-                }
-                if old.is_some_and(|prev| row != prev && row != *selected) {
-                    if i % cols == 0 {
-                        out.push_str("\r\n");
-                    }
+            let shown = visible
+                .len()
+                .min(screen.height.saturating_sub(bottom + 2) * cols);
+            let damage = old.map(|prev| [prev - offset, *selected - offset]);
+            let steps = damage.map_or(shown, |[a, b]| 1 + usize::from(a != b));
+            for step in 0..steps {
+                let i = damage.map_or(step, |pair| pair[step]);
+                if i >= shown {
                     continue;
                 }
-                let j = index(row);
+                let j = index(offset + i);
                 let item = styles
                     .row(completion, j, || {
                         *kinds[j].get_or_insert_with(|| completion.kind(j, session))
                     })
                     .trim_parent(skip);
-                let width = cell(out, cells, cols, i);
+                let width = if old.is_some() {
+                    // The page already exists. Jump directly to each changed cell.
+                    let target = screen.end_row + 1 + i / cols;
+                    let col = i % cols * cells;
+                    if target == bottom + 1 && col == 0 {
+                        out.push_str("\r\n");
+                    } else {
+                        if bottom == target {
+                            out.push('\r');
+                        }
+                        move_to(
+                            out,
+                            Position {
+                                row: bottom,
+                                col: 0,
+                            },
+                            Position { row: target, col },
+                        );
+                    }
+                    bottom = target;
+                    cells
+                } else {
+                    if i % cols == 0 {
+                        bottom += 1;
+                    }
+                    cell(out, cells, cols, i)
+                };
                 let used = label(
                     out,
                     if i == *selected - offset {
@@ -1111,15 +1165,29 @@ pub(super) fn choose(
                     out.push_str("\x1b[24m");
                 }
             }
-            if bottom == screen.end_row && count == 0 && screen.height > bottom + 2 {
-                out.push_str("\r\n");
-                label(out, empty, screen.width);
-                bottom += 1;
-            }
-            out.push_str("\r\n");
-            bottom += 1;
             if old.is_some() {
+                let footer = screen.end_row + shown.div_ceil(cols) + 1;
+                move_to(
+                    out,
+                    Position {
+                        row: bottom,
+                        col: 0,
+                    },
+                    Position {
+                        row: footer,
+                        col: 0,
+                    },
+                );
+                bottom = footer;
                 out.push_str("\x1b[K");
+            } else {
+                if bottom == screen.end_row && count == 0 && screen.height > bottom + 2 {
+                    out.push_str("\r\n");
+                    label(out, empty, screen.width);
+                    bottom += 1;
+                }
+                out.push_str("\r\n");
+                bottom += 1;
             }
             let info = format!(
                 "[{}/{}] ",
@@ -1213,10 +1281,14 @@ pub(super) fn history(
     let rows = page_rows(screen, 1);
     let mut snapshot = None;
     let mut refresh = true;
+    let mut previous_query = String::new();
+    let mut painted = None;
     loop {
         let offset = *selected / rows * rows;
         let wanted = offset + rows;
-        if refresh {
+        let opening = snapshot.is_none();
+        if opening {
+            // Opening the journal can block on an external filesystem.
             draw(
                 screen,
                 *point,
@@ -1231,13 +1303,33 @@ pub(super) fn history(
         let filter = snapshot.get_or_insert_with(|| crate::history::Filter::new(session, history));
         let waiting = &|| keys.input_pending();
         if refresh {
-            filter.rewind(session);
-            filter.fill(session, query, 1, waiting);
-            if let Some(first) = filter.hits.first() {
+            painted = None;
+            filter.refine(session, &previous_query, query);
+            previous_query.clear();
+            if query.len() <= 1024 {
+                previous_query.push_str(query);
+            }
+            // Echo before I/O. A complete retained page needs only one frame.
+            if filter.hits.is_empty() {
+                if !opening {
+                    draw(
+                        screen,
+                        *point,
+                        &mut std::iter::empty(),
+                        0,
+                        mark,
+                        query,
+                        "(searching)",
+                    );
+                    io::stderr().write_all(screen.output.as_bytes())?;
+                }
+                filter.fill(session, query, 1, waiting);
+            }
+            if !filter.hits.is_empty() && filter.hits.len() < wanted && !filter.exhausted() {
                 draw(
                     screen,
                     *point,
-                    &mut std::iter::once(Row::plain(first.as_ref())),
+                    &mut std::iter::once(Row::plain(&filter.hits[0])),
                     0,
                     mark,
                     query,
@@ -1251,25 +1343,49 @@ pub(super) fn history(
             *selected = (*selected).min(filter.hits.len().saturating_sub(1));
         }
         let offset = *selected / rows * rows;
-        let mut page = filter
-            .hits
-            .iter()
-            .skip(offset)
-            .take(rows)
-            .map(|s| Row::plain(s.as_ref()));
-        draw(
-            screen,
-            *point,
-            &mut page,
-            *selected - offset,
-            mark,
-            query,
-            if filter.exhausted() {
-                "(no matches)"
-            } else {
-                "(searching)"
-            },
-        );
+        let end = (offset + rows).min(filter.hits.len());
+        let stable = screen.height > rows && screen.width >= mark.0.len() && *selected < end;
+        if let Some((old, old_end)) = painted
+            && stable
+            && old_end == end
+            && (offset..end).contains(&old)
+            && old != *selected
+        {
+            let out = &mut screen.output;
+            out.clear();
+            let from = old - offset + 1;
+            let to = *selected - offset + 1;
+            let _ = write!(
+                out,
+                "\r\x1b[{from}B{}\r\x1b[{}{}{}",
+                mark.1,
+                from.abs_diff(to),
+                if to > from { 'B' } else { 'A' },
+                mark.0
+            );
+            Row::plain(&filter.hits[*selected]).draw(out, screen.width - mark.1.len(), false);
+            let _ = write!(out, "\x1b[{to}A\r\x1b[{}C", screen.column);
+        } else {
+            draw(
+                screen,
+                *point,
+                &mut filter
+                    .hits
+                    .iter()
+                    .skip(offset)
+                    .take(rows)
+                    .map(|s| Row::plain(s)),
+                *selected - offset,
+                mark,
+                query,
+                if filter.exhausted() {
+                    "(no matches)"
+                } else {
+                    "(searching)"
+                },
+            );
+        }
+        painted = stable.then_some((*selected, end));
         io::stderr().write_all(screen.output.as_bytes())?;
         refresh = false;
         match read_key(keys, session, query, true, false, true, point, undo)? {

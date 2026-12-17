@@ -360,14 +360,15 @@ pub(crate) fn trap_text(session: &mut Session, sig: i32, source: &Rc<str>, statu
 
 fn run_trap_text(session: &mut Session, source: &Rc<str>, status: u8) -> Flow {
     let _reader = super::enter_string_reader();
-    if source.contains('\n')
+    let multiline = source.contains('\n');
+    if multiline
         && trap_cache_allowed(session)
         && let Some(prepared) = TrapLines::prepare(session, source)
     {
         return prepared.run(session, status);
     }
     if !session.verbose
-        && !source.contains('\n')
+        && !multiline
         && !session.reads_aliases()
         && let Some(program) = cached(session, source, true, 1)
     {

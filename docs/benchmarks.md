@@ -1,5 +1,521 @@
 # Startup and execution / 起動と実行性能
 
+<a id="scalar-reuse"></a>
+## 2026-12-17 · Repeated scalar work / 文字列処理の重複
+
+Apple M1, macOS 27.2.1 arm64, local APFS, native PGO via
+`sh tools/build-release.sh`, GNU Bash 5.3.20, Python 3.14. Runs alternate
+the three binaries after five warmups. Each script verifies status, stdout
+and empty stderr. Existing r7 cases retain their own settings. New scalar
+slices use en_US.UTF-8. Other new cases use the driver's default C locale.
+Tables show median/p95 ms after startup, then whole-script median ms
+in base, candidate, Bash order. Linux unmeasured.
+
+### Slices / 部分文字列
+
+25a94d0 → 1e84e6c, nine runs. Repeat each named case with
+`python3.14 tools/bench_scripts.py "$candidate" --previous "$base" --bash /opt/homebrew/bin/bash --timing both --runs 9 --case NAME`.
+For intermediate builds use `--timing started`. On r7-slice (500 cuts at
+60,000), 2ddc66d reduced 4.272 to 1.581 ms (6 runs) by counting lead
+bytes only in mixed blocks and consuming the requested byte span rounded
+inward. 4ab23b8 reduced 4.151 to .795 ms (9 runs) by using the closer
+end with the stored character count and sharing the path with
+resolve_simple_rhs. At 1e84e6c short slices avoid priming a full count.
+The cold case refreshes a 65,536-byte value before each cut at 128.
+The positional cases borrow argv for 1,000 short slices or 500 lengths.
+The array case checks the single lookup in Word::resolve.
+
+先頭に日本語がある場合でも ASCII 区間はそのまま進める。代入と通常の展開で
+同じ処理を使い、保持済みの文字数から近い端を選ぶ。短い切り出しは全体を数えず、
+位置引数は全文の複製を避ける。配列は空判定時の長さの二重取得を省いた。
+
+| Case / 操作 | Base | Candidate | Bash | Whole B / C / Bash |
+|---|---:|---:|---:|---:|
+| scalar-slice-ascii | 0.908/1.869 | 0.719/1.023 | 52.766/54.927 | 5.378 / 5.274 / 64.870 |
+| scalar-slice-mixed | 2.470/2.741 | 0.735/0.849 | 53.310/59.759 | 6.721 / 5.040 / 63.151 |
+| scalar-slice-reverse | 2.642/2.795 | 0.732/1.053 | 43.641/47.066 | 6.925 / 4.673 / 53.067 |
+| scalar-slice-dense | 2.556/2.654 | 0.767/2.032 | 86.865/89.577 | 6.971 / 5.069 / 95.908 |
+| scalar-slice-middle | 2.158/2.458 | 1.086/1.322 | 76.132/78.027 | 6.827 / 5.474 / 86.034 |
+| scalar-slice-short | 0.718/0.867 | 0.612/0.715 | 1.862/2.129 | 4.937 / 4.537 / 11.108 |
+| review-length-ascii-wide | 0.645/0.959 | 0.615/0.768 | 1.559/1.681 | 4.811 / 5.092 / 10.549 |
+| review-length-mixed-wide | 0.666/0.860 | 0.651/0.750 | 12.208/12.651 | 4.925 / 5.022 / 21.554 |
+| r7-slice | 4.117/4.517 | 0.777/1.332 | 105.796/110.263 | 8.589 / 5.149 / 115.810 |
+| scalar-slice-positional | 2.333/3.128 | 1.246/1.339 | 173.542/198.005 | 6.794 / 5.632 / 182.842 |
+| scalar-slice-arg-length | 4.182/4.677 | 1.402/1.811 | 25.948/28.616 | 8.818 / 5.544 / 35.418 |
+| scalar-slice-cold | 1.317/1.725 | 1.240/1.970 | 152.727/155.142 | 5.518 / 5.152 / 162.271 |
+| scalar-slice-array | 3.849/4.879 | 3.404/3.715 | 12.201/13.236 | 7.849 / 7.714 / 21.578 |
+
+### Literal replacement / 文字列置換
+
+1e84e6c → 2703281, same driver with `--runs 7 --timing both`.
+`Session::assign_existing_replace` uses the same finder and adjacent-run
+copying as `word::replace::literal`. The assignment retains its buffer
+but a shrinking global replacement no longer reserves the entire input
+length. A dynamic miss can return its original String. Defer rendering
+the replacement until a match exists. The amp case uses a 1,024-byte
+pattern and 1,024 ampersands with a one-byte nonmatching subject.
+The folded case searches 8,192 a's for 2,048 a's followed by b four times.
+Over 32 bytes, non-Turkic ASCII searches fold the buffers first and map
+byte offsets back to the original for ampersands.
+
+代入でも検索の準備を繰り返さず、連続した一致は展開済みの結果を複製する。
+短くなる全置換で入力サイズ分を先取りしない。不一致なら動的な対象をそのまま
+返し、置換文字列内の & を展開しない。大小文字を無視する長い ASCII パターンは
+トルコ語系を除き小文字の列で検索し、& には元の文字列を使う。
+
+| Case / 操作 | Base | Candidate | Bash | Whole B / C / Bash |
+|---|---:|---:|---:|---:|
+| literal-dense | 3.322/3.543 | 0.637/0.680 | 49.098/49.977 | 7.364 / 4.781 / 57.890 |
+| literal-spaced | 4.056/4.564 | 2.422/2.687 | 70.784/73.565 | 8.183 / 6.799 / 76.803 |
+| literal-dynamic-miss | 1.426/1.627 | 1.233/1.366 | 29.307/33.468 | 5.767 / 5.440 / 38.167 |
+| literal-amp-miss | 1.323/1.640 | 0.797/1.021 | 0.953/1.042 | 5.308 / 4.873 / 10.154 |
+| literal-folded-miss | 54.016/55.187 | 0.770/1.331 | 216.822/226.991 | 58.789 / 4.846 / 226.336 |
+| r7-replace | 12.565/12.697 | 0.722/0.884 | 730.653/739.070 | 16.583 / 5.106 / 742.711 |
+| r7-replace-miss | 5.671/7.743 | 2.472/2.655 | 143.636/148.502 | 9.793 / 6.843 / 149.933 |
+
+The ampersand miss exceeded the 2/3 target on the first replacement build.
+The expression still expands the operands and compiles the dynamic
+pattern. A side-effecting operand cannot be skipped on a miss. An
+additional 9-run control exposed a regression for long folded literals.
+The 2703281 first match rose from 1.342 to 4.960 ms and absent first byte
+from 1.273 to 5.113 ms (100 iterations each). Delay full folding until
+after four candidate starts. The overlap witness uses 100 zeros.
+
+初回置換版の & を含む不一致は Bash 比 2/3 を超えた。動的パターンと置換の
+引数展開には副作用があり、不一致でも処理が必要になる。長い ASCII 検索は
+先頭一致と先頭バイトがない場合の悪化を確認し、4候補までは直接調べる方式にした。
+
+### Assignment, printf and traps / 代入・printf・トラップ
+
+2703281 → eb76721. Eleven runs of the same driver with both timings.
+The long DEBUG trap includes an 8 KiB comment to stay below the 16 KiB
+cache limit. A direct string join on the first trial lowered the many
+argument time from 5.170 to 4.134 ms and raised the pair from 2.098 to
+2.310 ms. It was replaced by the existing reusable buffer (retention
+limit 4,096 B). `printf-field-wide` isolates finding the first NUL in
+formatted bytes. `size-printf-list-target` is a command substitution
+control with private variable state, still above target.
+
+初回案では多数の引数で改善したが、2引数で遅くなった。既存の出力バッファを
+利用する案に切り替えた。長い DEBUG トラップは解析結果を再利用できるように
+コメントを 8 KiB にした。コマンド置換の独立状態を含む対照例は目標未達。
+
+| Case / 操作 | Base | Candidate | Bash | Whole B / C / Bash |
+|---|---:|---:|---:|---:|
+| printf-join-many | 5.170/8.527 | 4.134/4.411 | 35.272/39.685 | 9.458 / 8.403 / 44.710 |
+| printf-join-pair | 2.098/2.481 | 2.310/2.655 | 27.108/27.445 | 6.455 / 6.317 / 36.139 |
+| printf-join-wide | 18.926/21.424 | 3.218/4.127 | 169.146/173.964 | 22.792 / 7.753 / 178.703 |
+| printf-field-wide | 16.982/17.857 | 2.090/2.574 | 13.344/14.601 | 21.104 / 6.467 / 22.525 |
+| size-printf-list-target | 49.724/60.532 | 49.431/70.543 | 57.574/66.740 | 46.848 / 48.235 / 64.239 |
+| assign-composite | 4.955/5.386 | 4.796/5.541 | 14.653/15.407 | 9.462 / 9.624 / 24.299 |
+| assign-uppercase | 4.637/4.983 | 4.436/4.897 | 14.964/15.483 | 8.959 / 8.918 / 23.710 |
+| trap-long-line | 9.296/9.784 | 6.771/7.490 | 482.331/493.885 | 13.710 / 10.779 / 498.035 |
+| r7-trap | 2.934/3.454 | 2.957/3.192 | 19.235/19.770 | 7.274 / 7.300 / 28.175 |
+
+### Recheck / 採用候補の再計測
+
+fb742e6. Slices and lengths versus 25a94d0, seven runs. Literal cases
+versus 1e84e6c, seven runs and nine for the early hit, absent byte and
+sparse deletion. Assignment and traps versus 2703281, nine runs. These
+are started runs. For printf use 2703281, eleven runs with both timings.
+
+| Case / 操作 | Base | Candidate | Bash | Whole B / C / Bash |
+|---|---:|---:|---:|---:|
+| scalar-slice-ascii | 0.915/1.031 | 0.619/0.675 | 52.159/52.814 | — |
+| scalar-slice-mixed | 2.441/2.595 | 0.674/0.867 | 52.700/52.957 | — |
+| scalar-slice-reverse | 2.543/2.698 | 0.648/0.798 | 42.756/43.100 | — |
+| scalar-slice-dense | 2.665/2.741 | 0.794/1.068 | 85.017/92.481 | — |
+| scalar-slice-middle | 2.243/2.390 | 1.096/1.235 | 75.120/75.491 | — |
+| scalar-slice-short | 0.701/0.733 | 0.555/0.660 | 1.813/1.834 | — |
+| review-length-ascii-wide | 0.591/2.266 | 0.516/0.657 | 1.454/1.665 | — |
+| review-length-mixed-wide | 0.595/0.718 | 0.535/0.626 | 12.164/12.744 | — |
+| r7-slice | 4.157/4.201 | 0.721/0.770 | 104.393/106.080 | — |
+| scalar-slice-positional | 2.278/2.506 | 1.181/1.362 | 171.569/172.404 | — |
+| scalar-slice-arg-length | 4.149/4.569 | 1.339/1.409 | 25.500/25.877 | — |
+| scalar-slice-cold | 1.201/1.310 | 1.144/1.346 | 151.492/156.357 | — |
+| scalar-slice-array | 3.446/3.647 | 3.437/3.721 | 11.948/12.164 | — |
+| literal-dense | 3.139/3.719 | 0.544/0.662 | 48.296/49.091 | — |
+| literal-spaced | 3.668/3.784 | 2.332/2.494 | 66.080/66.549 | — |
+| literal-dynamic-miss | 1.384/1.417 | 1.107/2.010 | 28.502/29.625 | — |
+| literal-amp-miss | 1.281/1.481 | 0.759/0.847 | 0.918/1.260 | — |
+| literal-folded-miss | 53.842/58.843 | 0.763/0.997 | 214.506/215.919 | — |
+| r7-replace | 12.340/12.676 | 0.654/0.732 | 722.059/732.821 | — |
+| r7-replace-miss | 5.745/6.309 | 2.228/2.274 | 138.668/139.318 | — |
+| literal-folded-first | 1.245/1.863 | 1.250/1.488 | 22.606/23.100 | — |
+| literal-folded-absent | 1.339/2.022 | 1.417/1.596 | 35.193/37.014 | — |
+| literal-sparse-delete | 1.007/1.636 | 0.759/0.992 | 44.887/47.106 | — |
+| assign-composite | 4.865/5.519 | 4.884/5.047 | 14.635/15.752 | — |
+| assign-uppercase | 4.469/4.675 | 4.451/4.688 | 14.534/15.279 | — |
+| trap-long-line | 9.410/10.687 | 6.866/7.251 | 481.357/548.860 | — |
+| r7-trap | 2.979/3.189 | 2.847/3.178 | 19.141/19.690 | — |
+| printf-join-many | 5.691/6.801 | 4.890/5.592 | 39.058/40.582 | 11.540 / 9.466 / 49.132 |
+| printf-join-pair | 2.209/2.694 | 2.346/2.768 | 30.197/38.253 | 6.191 / 5.863 / 35.623 |
+| printf-join-wide | 19.286/21.668 | 3.884/5.055 | 167.199/188.701 | 24.386 / 8.474 / 190.915 |
+| printf-field-wide | 16.728/17.228 | 2.060/2.491 | 13.143/13.531 | 21.215 / 6.354 / 22.460 |
+| size-printf-list-target | 40.666/48.212 | 40.735/47.870 | 51.688/61.126 | 44.419 / 44.862 / 60.568 |
+
+The long trap still improved. Ordinary assignment and the small array
+slice varied across builds. Their final medians are close to the base.
+Only the long trap, repeated replacements, scalar cuts, positional
+lengths and larger printf cases are counted as substantial improvements.
+The ampersand miss and private printf capture remain above the 2/3
+Bash target. The latter includes isolated shell state in a substitution.
+No timing baseline was updated.
+
+長いトラップの短縮は再現した。通常の代入と小さい配列はビルド間の変動があり、
+最終版では変更前に近い。& の不一致とコマンド置換内の printf は Bash 比 2/3 の
+目標を超えた。性能ベースラインは変更していない。
+
+| Revision / 版 | File B | `__text` B |
+|---|---:|---:|
+| 25a94d0 | 2,182,736 | 1,974,612 |
+| 2ddc66d | 2,182,736 | 1,974,452 |
+| 4ab23b8 | 2,182,736 | 1,975,456 |
+| 1e84e6c | 2,182,736 | 1,974,180 |
+| 2703281 | 2,182,720 | 1,975,164 |
+| eb76721 | 2,182,736 | 1,974,864 |
+| fb742e6 | 2,182,736 | 1,974,100 |
+
+Only libSystem linked (`otool -L`). The file remains 182,736 B above
+the maintenance guideline, unchanged from the base. Machine code fell
+by 512 B. Some intermediate changes affected only tests and benchmark
+inputs. Whole-file sizes are decimal bytes before compression.
+
+With reversed order, 37 started runs, 25a94d0 → fb742e6 medians in ms
+were 1.917 → 1.891 for printf-join-pair, 1.146 → 1.101 for
+literal-folded-first, 1.090 → 1.194 for literal-folded-absent, 3.204 →
+3.119 for scalar-slice-array, .513 → .465 for review-length-ascii-wide,
+1.203 → .659 for literal-amp-miss, 4.618 → 4.575 for assign-composite,
+4.114 → 4.172 for assign-uppercase and 2.700 → 2.660 for r7-trap.
+The absent first byte still costs about one extra microsecond per
+64 KiB operation. Retain the bounded initial search for the large gain
+on repeated prefixes. After four candidates, folded search may allocate
+a lowercase copy of the subject and pattern.
+
+逆順37回では短い printf の遅れは再現しなかった。先頭バイトがない条件では
+64 KiB 当たり約1 µs の負担が残る。共通接頭辞が繰り返される条件での大幅な
+短縮を優先した。4候補の確認後は対象とパターンの小文字コピーを確保し得る。
+
+<a id="sibling-rank"></a>
+## 2026-12-17 · Sibling ranking and history blocks / 同一親の候補順位と履歴の走査
+
+Apple M1, macOS 27.2.1, APFS, native arm64 PGO via `sh tools/build-release.sh`.
+44c92a9 → 74813d2 → 8539319. Private xterm-256color PTYs under Python 3.14,
+three warmups then rotating binary order. Key to visible result in ms,
+median/p95. Both scripts check the accepted arguments. These are Tonari
+bindings and journal completion, without a GNU Bash equivalent. Linux unmeasured.
+
+```sh
+python3.14 tools/bench_reuse.py "$base" "$new" --runs 31
+python3.14 tools/bench_picker.py "$base" "$new" --runs 21 --files 20000
+python3.14 tools/bench_reuse.py "$new" "$base" --runs 25
+```
+
+The first trial (5e033af, 2,182,720 B, 1,972,868 B of machine code)
+searched only basenames after excluding the shared parent. With 23 runs
+of the first command, matching all report suffixes fell from 1.150 to
+0.756 ms, but narrowing to the last file rose from 0.281 to 0.456 ms.
+In 13 picker runs the late match also rose from 0.298 to 0.489 ms.
+Keep the full string for the substring search and use the known offset
+only when ranking hits. Slash queries and parent matches retain full
+path ranking.
+
+初回案では親を除いて短い名前だけを検索した。全件一致は速くなったが末尾の1件に
+絞る操作が両方の試験で遅くなった。部分文字列の検索はフルパスのままにして、
+一致後の順位付けに限り親を省く。親に一致する検索やスラッシュを含む検索では
+元の順位付けを使う。
+
+| Case / 操作 | Base | First block scan (74813d2) |
+|---|---:|---:|
+| 16k unrelated rows, first Tab | .463/.570 | .222/.351 |
+| Repeat Tab | .409/.549 | .173/.313 |
+| Tab after file replacement | .464/.559 | .231/.377 |
+| 20k suffix hits | 1.175/1.371 | .616/.922 |
+| Filter footprint delta KiB | 48/64 | 48/64 |
+| Narrow suffix to one | .291/.351 | .270/.602 |
+| Open 20k choices | 9.852/10.979 | 9.860/10.562 |
+| Late file match | .296/.371 | .290/.339 |
+| 2,001 repeated history rows, Tab | .504/.577 | .487/.554 |
+| 2,001 distinct history rows, Tab | 1.036/1.251 | 1.006/1.120 |
+
+Reversing the order reproduced the first Tab (.462 → .222), repeat
+(.401 → .172), replacement (.460 → .226) and all-hit gains (1.150 →
+.593). Narrowing was .273/.329 → .264/.366. Its p95 was higher in
+both trials. In 101 additional runs the same narrowing was .282/.413 → .272/.346.
+No speedup claimed for narrowing or opening. File size
+2,182,720 → 2,182,736 B (+16), `__text` 1,972,996 → 1,973,020 B (+24).
+Both link only libSystem. Retain the small increase above the 2 MB
+guideline for faster broad ranking, sparse journal scans and correct
+selection at the page and journal boundaries.
+
+順序を逆にしても初回、反復、履歴差し替え後の Tab と全件一致で改善を確認。
+1件へ絞る操作は両試行とも p95 が上がった。展開と1件への絞り込みは高速化と
+みなさない。全体は16バイト増え維持目安を超えるが、検索と履歴走査の改善に加え
+ページと履歴の境界で正しい候補が選べるため採用した。
+
+For mixed histories, replace every fourth, 32nd or 256th padding record
+with a quoted word in complete batches. All runs still check the argument
+after replacing the journal. At 74813d2 a block with quotes but no search
+term paid for a full reverse search before falling back to individual rows.
+Check quotes first at block level. The per-row search still prefers the
+literal position to distinguish metadata from the command.
+
+```sh
+python3.14 tools/bench_reuse.py "$base" "$new" --mixed --runs 21
+```
+
+4、32、256行ごとに引用符付きの履歴を混ぜた。74813d2 では検索語がない
+範囲を最後まで逆検索した後、引用符のために各行を再検索していた。範囲全体では
+引用符を先に調べ、各行ではメタデータとコマンドを区別するため検索語の位置を
+優先する。
+
+| First Tab / 初回 Tab | Base | 74813d2 | Base rerun | 8539319 |
+|---|---:|---:|---:|---:|
+| Quoted every 4 | .762/.881 | .824/1.088 | .813/1.555 | .837/3.206 |
+| Every 32 | .505/.658 | .580/1.336 | .522/.663 | .532/.589 |
+| Every 256 | .459/.544 | .382/.438 | .486/.784 | .363/.654 |
+
+Final 8539319 against 44c92a9 on the original commands above.
+2,182,736 B (+16), `__text` 1,974,612 B (+1,616), libSystem only.
+The distribution is still above the 2,000,000 B maintenance guideline.
+
+| Case / 操作 | Base | Final |
+|---|---:|---:|
+| First Tab | .452/.558 | .221/.249 |
+| Repeated Tab | .400/.476 | .175/.260 |
+| Tab after replacement | .469/.515 | .246/.369 |
+| All suffix hits | 1.124/1.276 | .596/.767 |
+| Filter delta KiB | 48/64 | 64/64 |
+| Narrow to one | .272/.338 | .267/.302 |
+| Open 20k choices | 9.887/11.159 | 9.828/10.687 |
+| Late match | .295/.316 | .289/.327 |
+| Repeated history Tab | .500/1.179 | .480/.580 |
+| Distinct history Tab | 1.067/1.344 | 1.032/1.416 |
+
+With reversed order the first Tab fell from .467 to .218 ms and all
+suffix hits from 1.187 to .625 ms. The footprint increase while filtering
+was again 48 → 64 KiB at the median. This measures the edit, not idle
+memory. Prioritize the measured latency reduction.
+
+順序を入れ替えても初回 Tab と全件一致の改善は再現した。絞り込み操作中の
+メモリ増分の中央値は48から64 KiB になった。待機時の測定ではない。
+今回は応答速度の改善を優先した。
+
+With `tools/bench_reuse.py "$new" "$base" --mixed --runs 81` first Tab
+was .731/.836 → .740/.884 (every 4), .498/.623 → .524/.685 (every 32)
+and .456/.517 → .351/.404 (every 256). Dense quotes still cost
+9–26 µs at the median. The 3.206 ms p95 did not repeat. Keep the change
+for sparse searches and avoid caching prior results across file changes.
+
+逆順81回でも引用符が多いと初回 Tab の中央値は9〜26 µs 遅い。p95 の
+3.206 ms は再現しなかった。該当行が少ない場合の改善が大きいため採用し、
+ファイル変更をまたぐ結果の再利用は行わない。
+
+<a id="completion-reuse"></a>
+## 2026-12-17 · Argument history and picker indices / 引数履歴と候補番号
+
+Apple M1, macOS 27.2.1, local APFS, arm64 PGO via `sh tools/build-release.sh`.
+Base bae655b → 54cd7a1. File size 2,182,720 B each. `__text` 1,970,972 →
+1,972,996 B. Only libSystem linked. Python 3.14, xterm-256color private
+PTYs, three warmups and rotating order. Tonari-specific operations.
+Times from key to visible marker, median/p95 in ms. Linux unmeasured.
+
+For arguments, populate 16,000 unrelated rows then one `save --model amber`.
+Measure Tab twice after the visible hint, then replace the file with an
+equal-sized journal ending in green before the third Tab. The filter test
+starts from Ctrl-S after opening file choices. Type report, sample the
+change in live footprint, prepend the last filename number, then check
+the submitted argument. 19 runs with 20,000 files.
+
+| Case / 操作 | Base | Candidate |
+|---|---:|---:|
+| First Tab | 1.725/1.871 | .446/.510 |
+| Repeated Tab | 1.728/2.115 | .399/.450 |
+| Tab after rotation | 1.699/2.020 | .455/.511 |
+| All suffix matches | 1.275/2.083 | 1.135/1.262 |
+| Filter delta KiB | 192/192 | 48/64 |
+| Narrow to last | .306/2.253 | .274/2.271 |
+
+Reversed the order with `tools/bench_reuse.py "$new" "$base" --files 20000 --runs 41`
+at f0ff7d8 with explicit argument boundaries. In base → candidate order
+the medians were 1.756 → .455, 1.685 → .405, 1.744 → .465, 1.177 → 1.131,
+192 → 48 KiB and .271 → .271 ms. The memory delta covers filtering only.
+実行順を逆にした41回でも、初回と再度の Tab と絞り込み中の追加メモリの差を確認した。
+
+At 5k/10k files, median broad filter time was .342/.617 → .325/.598 ms,
+footprint delta 144/208 → 64/48 KiB. The 5k candidate p95 was noisy at
+8.154 ms. Single-rank results write N indices instead of 2N. At 20k that
+saves 160,000 logical bytes on arm64, independent of allocator page reuse.
+Mixed ranks still keep both orders. The separate 2,001-row repeated and
+distinct history controls (15 runs) took .539/.659 → .481/.966 and
+1.054/1.140 → 1.022/1.518 ms. Japanese folded first match took
+.424/.638 → .428/.489 ms.
+
+An intermediate build (2,182,720 B, text 1,972,328 B) only reused the
+history bytes for arguments. Its first and repeated medians were
+1.738 → 1.714 and 1.680 → 1.680 ms. On a window hit it removed a read
+of up to 256 KiB and its buffer. Both paths still visited about 14,560
+records. The final byte prefilter passed only one row to journal parsing
+in this fixture, including on rotation. It keeps the 64-row input checks.
+
+The same prototype borrowed search terms from a copy of the Ctrl-R query
+and retained a reverse finder. It prepared once instead of five times
+for the first hit, the rest of the page and three further pages. Times for
+24 Down keys over an externally changed 100k journal were .448/.523 →
+.448/.528 ms (41 runs), query extension .019/.028 → .022/.030 ms. Drop
+that prototype to preserve the 1,024-byte retention bound.
+
+一致しない履歴が多い場合、既読範囲の再利用だけでは時間差が小さかった。
+約1万4560行を走査しても、該当する1行だけ履歴形式を解析すると初回・再度・
+ファイル交換後のいずれも短縮した。2万件が同じ順位なら候補番号の書き込みは
+4万回から2万回になる。Ctrl-R は準備回数を5回から1回にしても移動が速くならず、
+検索語の保持上限を残した。
+
+```sh
+for n in 5000 10000 20000; do
+  python3.14 tools/bench_reuse.py "$base" "$new" --files "$n" --runs 19
+done
+python3.14 tools/bench_picker.py "$base" "$new" --files 20000 --runs 15
+python3.14 tools/bench_picker.py "$base" "$new" --files 20000 --runs 15 --filter-edits 報告
+python3.14 tools/bench_editor_damage.py "$base" "$trial" --entries 100000 --runs 41
+```
+
+<a id="shift-read"></a>
+## 2026-12-17 · Journal reads and cell shifts / 履歴の読み込みと文字の移動
+
+Apple M1, macOS 27.2.1, APFS, native arm64 PGO (`sh tools/build-release.sh`),
+eeb1348 → 256e62d. Whole files 2,182,720 B each, `__text` 1,969,292 →
+1,970,972 B, libSystem only. Prototype with 16 KiB reuse and direct draft
+assembly 2,182,720 B / 1,971,608 B. Python 3.14, fresh xterm-256color PTYs,
+syntax off. Three warmups then 41 rotating samples twice. Median/p95 ms in
+the first series. Each insert or Backspace sequence has 12 separate PTY
+round trips, with Ctrl-L and the final argument check outside the timer.
+
+| Operation / 操作 | Base | Candidate | Bash 5.3.20 | Bytes before → after |
+|---|---:|---:|---:|---:|
+| Insert before 3 cells | .146/.197 | .129/.198 | .414/.508 | 132 → 48 |
+| Backspace before 3 cells | .125/.220 | .118/.171 | .400/.469 | 870 → 48 |
+| Insert before 40 cells | .138/.167 | .131/.161 | .433/.523 | 588 → 48 |
+| Backspace before 40 cells | .122/.150 | .119/.140 | .425/.486 | 870 → 48 |
+| Open after external append | .123/.144 | .123/.140 | | |
+| Down 24 times | .437/.510 | .439/.562 | | |
+
+Second series medians in row order were .139/.122/.137/.122/.128/.500 →
+.131/.117/.130/.116/.122/.452. Bash used 60 bytes for each 12-key sequence.
+Timings include protocol-dependent PTY handling. For single operations
+see [the earlier screen check](#editor-damage).
+
+On 100,000 rows after an external append, the median footprint delta at
+open and after cancellation was +16 → 0 KiB twice. The new reader still
+allocates 4 KiB, below a 16 KiB page. In a separate instrumented debug
+build log `part.len()` just before `read_exact_at` in `Filter::fill`.
+With the same memory fixture and 10,000 rows, Tab read 2 × 16 KiB and
+three further pages raised that to 5 × 16 KiB. Reuse reduced both to one
+16 KiB read. A smaller first read reduced both to one 4 KiB read. Keep
+this for less I/O and memory. Local 24-key time was flat. Old match,
+typeahead and mixed duplicate page controls took .532/.643, .081/.098,
+5.088/5.553 → .551/.593, .080/.100, 5.109/5.757 ms.
+
+Rejected the direct prefix + selection + suffix draft prototype. It saves
+one suffix move when the replacement length changes, but the draft is
+still laid out again. For 56 moves over 64 choices with 0/1/2/4 KiB
+after the cursor, two rotating 31-run series gave median milliseconds
+.763/1.902/2.383/3.244 → .796/1.857/2.331/3.242 and
+.792/1.861/2.306/3.246 → .798/1.877/2.342/3.256.
+No repeatable win. The final binary retains the original draft code.
+
+3桁・40桁の手前で挿入と後退削除を各12回実行。2回の測定とも中央値が短縮し、
+出力は各48バイトになった。履歴は外部追記後の一覧と24回の移動で合計80 KiB
+読んでいたものが4 KiBになった。追加の物理メモリの中央値が0 KiBでも
+バッファ自体は確保する。移動時間は同等。補完中の仮入力を3分割して組み立てる
+案は効果が安定しなかったので戻した。Linux は未計測。
+
+```sh
+python3.14 tools/bench_editor_damage.py "$base" "$new" --entries 100000 --runs 41 --bash /opt/homebrew/bin/bash
+for n in 0 1024 2048 4096; do
+  python3.14 tools/bench_plan.py "$base" "$trial" --move --suffix "$n" --runs 31
+done
+python3.14 tools/bench_history_fields.py "$base" "$new" --entries 100000 --runs 21
+python3.14 tools/bench_history_fields.py "$base" "$new" --entries 100000 --runs 13 --deep-page --mixed-records --alternating
+```
+
+<a id="editor-damage"></a>
+## 2026-12-17 · Editor redraw and history / 再描画と履歴
+
+Apple M1, macOS 27.2.1, local APFS, native arm64 PGO via
+`sh tools/build-release.sh`, 8f770be → e718e4d. File size 2,182,736 → 2,182,720 B,
+`__text` 1,967,812 → 1,969,292 B. Only libSystem in `otool -L` on the
+candidate. Python 3.14, fresh private PTYs, three warmups then 31 rotating
+samples per build. Milliseconds, median/p95 to PTY output, including the
+reader. No emulator rendering time. GNU Bash 5.3.20 has the same middle
+edit, the two pickers are Tonari controls.
+
+| Operation / 操作 | Base | Candidate | PTY bytes before → after |
+|---|---:|---:|---:|
+| Insert 12 times before `end` | .153/.193 | .137/.194 | 882 → 132 |
+| Ctrl-R, pick token, time Tab | .121/.189 | .123/.162 | 338 → 338 |
+| Down seven then Up seven | .235/.294 | .217/.350 | 3,262 → 616 |
+| Extend query with `-0` | .075/.141 | .019/.052 | 344 → 235 |
+| Recent match visible | .139/.194 | .145/.178 | |
+| Old match visible | .569/.678 | .567/.675 | |
+| Typeahead match visible | .079/.105 | .079/.109 | |
+
+Bash middle insertion took .445/.569 ms and 60 B. Syntax highlighting was
+disabled for the first four rows. The draft had 40 x's before the caret.
+The history held 100,000 distinct entries. After appending externally
+between search and Tab, the median extra live footprint relative to pre-Tab
+was 144 → 16 KiB both at the page and after Ctrl-G. At 50k/200k entries
+the corresponding open deltas were 128 → 16 and 144 → 16 KiB. Refinement
+medians at those sizes were .079 → .018 and .081 → .021 ms.
+The memory figures measure incremental cost inside a running shell.
+
+A first prototype delayed intermediate frames by up to 250 µs between
+polls. Opening took .126 → .099 ms but typeahead echo went from .046
+to .087 ms (15 samples of the fields control). Keep immediate progress and
+skip redundant frames only when known results suffice. The final echo
+control was .045 → .045 ms. Down after mixed duplicate rows took
+5.027/5.547 → 5.052/5.742 ms (15 samples).
+
+Tab and Shift-Tab across the same page used 166.4 → 149.1 B per move.
+Median times for 14/28/56 moves were .215/.404/.790 → .214/.395/.787 ms
+(71 runs). Forward/reverse traversal through 1,024 directories took
+2.249/2.050 → 2.101/2.075 ms (15 runs). At 20k files first match, typo
+correction and prepend took .507/.034/.047 → .506/.038/.054 ms (11 runs).
+These controls show no clear speed win for completion. Keep the smaller
+output and bounded visits on stable pages. They still rebuild the draft.
+
+The terminal-model check (pyte 0.8.2, 21 runs, visible text and caret,
+then verify the whole draft) gave these median/p95 times in milliseconds.
+A single insertion remains slower than Bash by tens of microseconds.
+The 12-edit test above includes repeated PTY round trips and different
+redisplay sequences. Neither result establishes general Bash parity.
+The emoji and long command exercise unchanged fallbacks.
+
+| Input | Base | Candidate | Bash |
+|---|---:|---:|---:|
+| Single ASCII | .075/.120 | .064/.144 | .051/.112 |
+| Single emoji | .105/.161 | .090/.145 | .060/.087 |
+| Insert into 4 KiB line | .141/.218 | .136/.225 | .091/.127 |
+
+同じ端末で実行順を交替し、入力から PTY 出力までを計測した。履歴10万件で
+外部追記後の一覧表示と取消後の追加メモリはともに中央値 144 → 16 KiB。
+検索語の追加と行途中の挿入は短縮した。一定時間待って描画をまとめる案は
+先行入力の表示を遅らせたため不採用。補完移動は時間短縮を確認できず、
+同一ページで調べるセル数と出力の削減に効果があった。単発の挿入でカーソル位置まで確認すると
+Bash の方が数十 µs 速い。Linux は未計測。
+
+```sh
+for n in 50000 100000 200000; do
+  python3.14 tools/bench_editor_damage.py "$base" "$new" --bash /opt/homebrew/bin/bash --entries "$n" --runs 31
+done
+python3.14 tools/bench_history_fields.py "$base" "$new" --entries 100000 --runs 31
+python3.14 tools/bench_history_fields.py "$base" "$new" --entries 100000 --runs 15 --deep-page --mixed-records --alternating
+python3.14 tools/bench_plan.py "$base" "$new" --move --runs 71
+python3.14 tools/bench_plan.py "$base" "$new" --traverse 1024 --runs 15
+python3.14 tools/bench_picker.py "$base" "$new" --files 20000 --runs 11 --filter-edits report
+python tools/ci/whole-editor.py --shell base="$base" --shell final="$new" --shell bash=/opt/homebrew/bin/bash --case single-key --case single-emoji --case mid-insert --runs 21 --require final --output editor.jsonl
+```
+
 <a id="pr101-replay"></a>
 ## 2026-12-17 · Replay review / 再実行のレビュー後
 

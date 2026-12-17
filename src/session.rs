@@ -2559,7 +2559,10 @@ impl Session {
         if self.live_dirstack(name) || self.protected_array(name) {
             return;
         }
-        if self.variables.get(name).is_some_and(|v| v.revive_dynamic) {
+        let current = self.variables.get(name);
+        let special = current.is_none_or(|v| v.dynamic || v.revive_dynamic);
+        let mut letter_case = current.and_then(|v| v.letter_case);
+        if current.is_some_and(|v| v.revive_dynamic) {
             let var = self.variables.value_mut(name, false).unwrap();
             var.mark_assigned();
             if name == "DIRSTACK" {
@@ -2569,13 +2572,15 @@ impl Session {
             var.revive_dynamic = false;
             var.dynamic = true;
         }
-        let special = self.variables.get(name).is_none_or(|v| v.dynamic);
-        if special && self.assign_special_scalar(name, &value) {
-            return;
+        if special {
+            if self.assign_special_scalar(name, &value) {
+                return;
+            }
+            letter_case = self.variables.get(name).and_then(|v| v.letter_case);
         }
         let live = special
             && (dynamic::is_dynamic(name) || matches!(name, "BASH_ARGV0" | "COMP_WORDBREAKS"));
-        if let Some(upper) = self.variables.get(name).and_then(|v| v.letter_case) {
+        if let Some(upper) = letter_case {
             value = Cow::Owned(self.convert_case(value.into_owned(), Some(upper)));
         }
         self.apply_variable_effects(name, &value);
@@ -2769,7 +2774,6 @@ impl Session {
         replacement: &str,
         mode: crate::word::ReplaceMode,
     ) -> bool {
-        use crate::word::ReplaceMode;
         if dst == src
             || needle.is_empty()
             || self.allexport
@@ -2803,41 +2807,8 @@ impl Session {
         };
         let buf = destination.value.get_or_insert_with(String::new);
         buf.clear();
-        match mode {
-            ReplaceMode::Prefix => {
-                if let Some(rest) = text.strip_prefix(needle) {
-                    buf.push_str(replacement);
-                    buf.push_str(rest);
-                } else {
-                    buf.push_str(text);
-                }
-            }
-            ReplaceMode::Suffix => {
-                if let Some(rest) = text.strip_suffix(needle) {
-                    buf.push_str(rest);
-                    buf.push_str(replacement);
-                } else {
-                    buf.push_str(text);
-                }
-            }
-            ReplaceMode::First => {
-                if let Some(pos) = text.find(needle) {
-                    buf.push_str(&text[..pos]);
-                    buf.push_str(replacement);
-                    buf.push_str(&text[pos + needle.len()..]);
-                } else {
-                    buf.push_str(text);
-                }
-            }
-            ReplaceMode::All => {
-                let mut rest = text;
-                while let Some(pos) = rest.find(needle) {
-                    buf.push_str(&rest[..pos]);
-                    buf.push_str(replacement);
-                    rest = &rest[pos + needle.len()..];
-                }
-                buf.push_str(rest);
-            }
+        if !crate::word::literal_into(buf, text, needle, replacement, mode, false) {
+            buf.push_str(text);
         }
         destination.char_count.set(0);
         destination.declared = true;
@@ -3024,7 +2995,18 @@ impl Session {
         None
     }
 
+    pub(crate) fn positional_value(&self, name: &str) -> Option<&str> {
+        if !name.as_bytes().first()?.is_ascii_digit() {
+            return None;
+        }
+        let index = name.parse::<usize>().ok()?.checked_sub(1)?;
+        self.positional.as_slice().get(index).map(String::as_str)
+    }
+
     pub(crate) fn stored_char_count(&self, name: &str, follow_refs: bool) -> Option<usize> {
+        if let Some(value) = self.positional_value(name) {
+            return Some(crate::word::character_count(value));
+        }
         let name = if follow_refs && self.is_nameref(name) {
             self.scalar_reference_target(name)?
         } else {
@@ -3778,6 +3760,20 @@ pub(crate) fn hostname() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_all_matches_does_not_reserve_the_subject_length() {
+        let mut shell = Session::default();
+        shell.assign("src", &"0".repeat(1024 * 1024));
+        shell.assign("dst", "");
+        assert!(shell.assign_existing_replace("dst", "src", "0", "", crate::word::ReplaceMode::All));
+        let dst = shell.variables.get("dst").unwrap().value.as_ref().unwrap();
+        assert!(dst.is_empty());
+        assert!(dst.capacity() < 8192);
+        shell.assign("src", &("a".repeat(65536) + "0"));
+        assert!(shell.assign_existing_replace("dst", "src", "0", "", crate::word::ReplaceMode::All));
+        assert_eq!(shell.stored_scalar("dst").unwrap(), "a".repeat(65536));
+    }
 
     #[test]
     fn sparse_environment_index_balances_key_copies_and_private_table_scans() {

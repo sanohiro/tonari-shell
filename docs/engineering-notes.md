@@ -1,5 +1,342 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Picker QA frames / ピッカーの画面判定
+
+The QA fixture failed even on 8f770be without launching a shell.
+With pyte 0.8.2 on macOS arm64, the real 80×24 PTY put apple, berry
+and 雪 山 on one row at columns 1, 11 and 21 including selection marks.
+The oracle expected three rows and timed out before checking argv.
+At 48×2 only the preview and filter remain. Keep exact frame and caret
+checks at both sizes. Run
+`TONARI_QA_BINARY="$release" python3 -m unittest discover -s tests/compat -p test_qwen_cases.py`
+with pyte installed to include the PTY cases.
+
+8f770be でもシェルを起動しない QA テストが失敗した。macOS arm64 と
+pyte 0.8.2 で確認すると、80×24 では選択記号を含む3候補の開始位置は同じ行の
+1、11、21列だった。判定側は縦3行を待ち続け、確定した引数の検査まで進まなかった。
+48×2 では入力行とフィルターだけが残る。上記コマンドで両サイズの表示と
+カーソル位置、確定した引数を検査する。
+
+## 2026-12-17 · Scalar bounds and literal substitution / 部分文字列の境界と文字列置換
+
+[Native comparisons and commands / 実測と再現手順](benchmarks.md#scalar-reuse).
+
+Tonari 0.2.5 at 25a94d0 (/tmp/tndraw.5fBu/final, macOS arm64)
+evaluated the length in `set -- abc; i=0; echo "${1:9:i++}" "$i"`
+and printed 1 instead of 0. GNU Bash 5.3.20 checks the offset first.
+Reproduced for offsets past either end. At 4ab23b8 the dynamic case
+passed but `set --; echo "<${2:0:-1}>"` still raised a negative length
+error. The constant path had collapsed an absent subject into an empty
+one. Resolve the subject once before evaluating expressions that may
+modify it. An absent subject skips both bounds unless nounset requires
+an error. An explicitly empty subject still checks the length.
+
+On large stored strings, a known character count lets either end locate
+the same cut. Small prefixes can use the requested bytes alone. Count
+UTF-8 lead bytes independently in each mixed block, including characters
+split at byte 1024. See `cargo test --locked substring_boundaries` and
+`tests/shell.py -k slice`. Check assignment, quoted expansion, append,
+shift and changes through a nameref.
+
+macOS arm64 の Tonari 0.2.5（25a94d0、/tmp/tndraw.5fBu/final）では上の
+位置引数の例で範囲外でも長さ式を評価し、GNU Bash 5.3.20 の 0 に対し 1 を
+出力した。両端で再現した。4ab23b8 でも定数の場合は未設定と空文字列を同一視し、
+負の長さのエラーになった。副作用を持つ式より先に対象を一度だけ取り出す。
+未設定なら nounset によるエラーを除き両方の式を省く。空文字列では長さを検査する。
+
+長い文字列の文字数が分かる場合は近い端から境界を探す。短い接頭辞なら全体を
+数えない。1024バイト境界に文字がまたがっても UTF-8 の先頭バイトを各区間で
+数えればよい。上記試験で代入、引用、追記、shift、名前参照を確認できる。
+
+The general literal path already had a reusable finder. The existing
+destination path rebuilt a search at every match. Use the same writer
+and keep the destination buffer, but do not preallocate a full copy
+when shrinking. At b531af5 a 1 MiB source could leave nearly 1 MiB in an
+empty variable. The capacity assertion and sparse control at 2703281
+cover this (`cargo test --locked deleting_all_matches`). On a miss an
+ampersand template needs no rendering. With long folded ASCII patterns,
+a leading-byte search compared most of a failing pattern at each offset.
+Retain the original bytes for matched text. See
+`test_reused_literal_assignment_and_long_folded_matches` and
+`test_literal_replacement_with_adjacent_and_separated_matches`.
+
+通常の置換で検索に使う処理を既存変数への代入でも再利用し、一致のたびに
+検索を準備し直す処理を省いた。b531af5 では 1 MiB の全削除後にほぼ 1 MiB が
+空変数に残り得た。2703281 では縮小時の一括確保をやめ、全削除と1文字だけの
+削除の両方を確認した。不一致時は & の展開を省く。長い ASCII パターンで
+大小文字を無視するときは、各位置から同じ接頭辞を比較し直す処理を避け、
+一致した文字列には元の表記を使う。
+
+At 2703281, lowercasing a full 64 KiB subject for a long ASCII pattern
+regressed both a hit at byte zero and an absent first byte. At fb742e6,
+try up to four first-byte positions directly. Only fold when another
+candidate exists. Restart the non-overlapping search from the beginning
+and suppress already consumed matches. Test the overlap with 100 zeros
+and a 33-zero pattern. The output is XXX0.
+
+2703281 では長い ASCII パターンのために 64 KiB 全体を小文字にすると、
+先頭一致と先頭バイトがない場合がともに遅くなった。fb742e6 では最初の
+4候補を直接調べ、さらに候補があれば小文字に変換する。重なりの規則を保つ
+ため先頭から検索し、処理済みの一致を省く。0 が100個の入力で33個の 0 を
+X に置換すると XXX0 になる。
+
+A printf variable target with repeated %s fields needs no numeric
+operand scan. Concatenating into a temporary String hurt the two-word
+case at eb76721. Use the same output buffer as other formats and keep
+the first-NUL and UTF-8 checks before assignment. A variable's dynamic
+setter can change its metadata, so reuse the pre-write lookup only for
+ordinary bindings. Single-line traps can reuse the newline check. Keep
+the parser options and source equality checks on cache hits.
+
+printf の変数代入で %s を繰り返す場合は数値引数の確認を省く。eb76721 で
+一時文字列に連結すると2引数の場合に遅くなったので、通常の出力バッファを
+使い、最初の NUL と UTF-8 の検査を残した。動的変数は設定時に属性が変化
+し得るため、書き込み前の参照結果は通常の変数だけで再利用する。トラップは
+改行判定を再利用し、解析オプションとソースの照合は残す。
+
+Independent reviews covered scalar counts and callers at 4ab23b8 and
+1e84e6c, literal replacement at b531af5 and 2703281, printf, assignments
+and traps at eb76721, then the revised probes and buffer at fb742e6.
+A final check for repeated calls within ten source lines left mainly
+exclusive branches, small flag tests, lookups in different tables or
+checks after mutation. For example, assignment still reads case flags
+again after a dynamic setter. The two finds in simple trimming serve
+different arms. These checks do not rule out costs in other workloads.
+
+独立レビューは部分文字列、置換、printf、代入、トラップと修正差分を対象にした。
+最後に10行以内の同じ呼び出しを再確認した。別分岐、軽いフラグ検査、別の表の
+参照や変更後の再確認が主に残った。動的変数の設定後は属性を再取得し、文字列の
+切り詰めでは別々の分岐に検索がある。別の負荷での改善余地は残る。
+
+## 2026-12-17 · Filter order and history blocks / 絞り込み順と履歴の走査
+
+[Native trials / 実測](benchmarks.md#sibling-rank).
+On macOS arm64, Tonari 0.2.5 at 44c92a9 (/tmp/tndraw.5fBu/reuse2)
+repeatedly passed ./aa/ instead of ./aa!33 for the 33rd result after
+Tab, Ctrl-S and a in the C locale. The preview added an exact entry
+outside its sorted page. Expansion treated it as part of that page.
+Keep exact promotion for the empty filter and restore the extra entry
+to generator order for ties. In the first fix (2ec578f, target/debug/tonari),
+opening the picker before filtering on !33 still displayed aa!33/ because
+the cached mark stayed at index 32. Invalidate marks beyond the sorted
+page. See tests/shell.py with -k restores_exact and -k filters_sibling.
+
+macOS arm64 の Tonari 0.2.5（44c92a9、/tmp/tndraw.5fBu/reuse2）で
+C ロケールの Tab、Ctrl-S、a の後に33番目を選ぶと、./aa!33 の代わりに
+./aa/ が渡る現象を再現した。先頭ページの外から追加した完全一致を展開後も
+ページ内として扱っていた。空の検索では先頭に出し、絞り込みの同順位では
+生成順に戻す。初回修正（2ec578f、target/debug/tonari）では先にピッカーを
+開いて !33 で絞ると aa!33/ と表示された。移動前の位置に残った属性を再利用
+しないよう、先頭ページを超えた分を破棄する。上記の端末試験で確認できる。
+
+The same release passed am instead of amber after Tab when a saved
+argument started exactly 262,144 bytes from EOF. Reproduced with
+`test_project_argument_starting_exactly_at_window_boundary`. Read one
+preceding byte to distinguish that complete record from a fragment.
+Search whole blocks before splitting rows. Only skip a block if it has
+neither the literal nor quotes or escapes. Align to newlines and poll
+input even when skipping. See `cargo test --locked history::arguments`.
+
+同じ版で末尾からちょうど262,144バイトの位置に始まる保存行を使うと、Tab 後に
+amber が渡らず am のままだった。上記のテストで再現した。直前の1バイトで
+完全な行か断片かを判定する。改行で区切った範囲に検索語も引用符もエスケープも
+ない場合は行ごとの処理を省く。読み飛ばすときも入力確認を続ける。
+
+At 74813d2, independent reviews checked both callers of expand_preview
+and both journal read paths. Reran the picker and project argument
+reproductions. For an additional PTY comparison against 44c92a9, create
+item/ and files item-日本, item-枝, ix-日, ix-枝, item-早朝, ix-朝 and
+item-file under 親/枝/. Type pick 親/枝/i, Tab, Ctrl-S, then one of 親,
+枝, /枝/i, 日, item, 朝, ix-, 枝/ix or file and accept twice. Toggle
+directory marks and case folding independently. Include ITEM and FILE
+when folding. All 40 accepted argument lists matched the base.
+
+74813d2 の独立レビューで展開の呼び出し元と履歴のメモリ・ファイル両経路を
+確認し、端末で再現試験を行った。さらに上記の日本語パスで記号表示と大小文字の
+設定を切り替え、40通りすべてで確定した引数が 44c92a9 と一致した。
+
+At 8539319 check quotes before searching an entire block and defer
+the project walk until another directory needs it. Dense quotes limit
+the benefit and still incur a small cost. Incremental review found no
+remaining issue. The 40 PTY cases also passed on the final release.
+
+8539319 では範囲全体の逆検索より先に引用符を調べる。プロジェクトの探索は
+別のディレクトリとの比較が必要な場合に限る。引用符が多いと小さな負担は残る。
+差分レビューの指摘はなく、最終配布用ビルドでも端末40例が一致した。
+
+## 2026-12-17 · Reuse in history and completion / 履歴・補完での再利用
+
+[Native trials and commands / 実測・再現手順](benchmarks.md#completion-reuse).
+The editor can lend argument completion the last 256 KiB when the open
+file still matches the window stamp and every requested byte is present.
+A matching stamp alone is insufficient after interrupted preparation.
+Clip partial rows on both paths. Still resolve the current directory and
+check paths for each request. The byte prefilter must admit quotes and
+escapes even when the only literal occurrence is in the directory field.
+See `cargo test --locked history::arguments` and `tests/shell.py` with
+`-k project_argument -k history_argument`. The rotation witness changes
+amber to green in a file of the same length between the hint and Tab.
+Also append a different option before the next Tab.
+
+A single rank is already in generator order. Read the matching indices
+directly and create rank buckets on the first rank change, including the
+earlier matches. This avoids a second vector without rescanning on
+refinement. Test `-k picker_one_rank -k picker_filter_correction`. Compare
+`pick` with aaab, aab, caab and other. Filter by b, prepend aa, cause a
+miss, undo the miss, then move down. The exact aab precedes aaab and
+Enter must pass aaab. Keep the existing bounded query copy in Ctrl-R.
+The prepared-search trial saved repeated construction but added retained
+data without a reliable interactive gain.
+
+履歴引数補完は、開いたファイルの識別情報などが一致し、必要な末尾最大256 KiBを
+すべて保持している場合に既読範囲を借りる。中断時には一致しても読みかけの場合が
+ある。前後の不完全な行は除外し、ディレクトリとパスは毎回確認する。引用・エスケープで
+分割された単語は、検索語がディレクトリ欄だけに現れる場合も解析対象に残す。
+上記試験ではヒント表示後の同じ長さのファイルへの差し替えと、別のオプションの
+外部追記について Tab の結果を確認する。
+
+同じ順位だけなら一致した候補番号を直接使う。別の順位が初めて出た時点で、それまでの
+一致も含めて順位別に分ける。先頭への追加、0件からの復元、確定後の引数は上記の
+試験で確認する。Ctrl-R の検索準備の保持は速度差が安定しないため見送った。
+
+Independent review closed at f0ff7d8. The rotation and append test and
+the benchmark with separate argument checks passed.
+f0ff7d8 で差分レビューを完了し、履歴の交換・追記と引数境界の検証が通った。
+
+## 2026-12-17 · Reusing reads and shifting cells / 再読の削減と文字の移動
+
+[Native results / 実測](benchmarks.md#shift-read) supersede the 16 KiB
+initial read in the earlier redraw trials. On a history window miss,
+`Filter::fill` can serve the first hit and following pages from one read,
+as in the head-buffer check in [less](https://github.com/gwsw/less/blob/master/ch.c).
+Remember the start only after a complete read. Limit the slice to the
+unvisited prefix. A partial record at the boundary still needs an earlier
+read. Use `-k history_resume_uncached -k history_fragment` in tests/shell.py
+to check an external append, a 150 kB row and unfinished records.
+
+Like [tmux](https://github.com/tmux/tmux/blob/master/tty.c), restrict
+ICH/DCH to terminals where we expect cell shifts. Use the xterm, screen
+and tmux names with or without the -256color suffix. Only shift one
+printable ASCII cell on an unwrapped line with a plain prompt and no styled
+suffix before or after the edit. Repaint if the syntax changes. Test with
+`-k middle_shift -k middle_quoted -k replay_middle`. In the pyte 0.8.2
+model from tools/ci/whole-editor.py, compare the top four rows including
+attributes and caret after typing `echo abc` followed by end, 40 x's,
+a quoted word, Japanese text or $USER. Move back over that suffix, insert
+two letters, Backspace, Ctrl-D and repeat around Home and End. With
+highlighting on/off and 36/80 columns, 300 snapshots agreed. Real
+terminal implementations beyond the model were not checked individually.
+
+The direct picker assembly trial saved a copy but had no consistent
+effect on movement through a PTY. Retain the original code. Check
+`tools/bench_plan.py --move --suffix 4096` for the selected word and
+remaining argument. Independent review closed at 81cbb50. Split PTY reads could
+charge Readline's Ctrl-L cursor restoration to Backspace. Drain the full
+sequence before timing. Force one-byte reads to verify both Bash erase
+counts stay at 60 B per 12 keys.
+
+前回の初回16 KiB読み込みを見直した。履歴キャッシュ外では4 KiBから始め、
+読み切ったバッファだけを使い回す。既読部分を除き、行頭が欠ける場合は前の
+範囲を読み直す。上記テストで外部追記、長い行、未完の行を確認した。
+
+xterm・screen・tmux と各 -256color で、単純なプロンプト、折り返しのない
+印字可能 ASCII 1行、編集前後とも後半に装飾がない場合に限り、1文字の
+挿入・削除に端末命令を使う。色の有無と幅を変えた端末モデルで300時点の
+文字・属性・カーソルが一致した。各端末の実機では未検証。補完の仮入力を
+直接組み立てる案は速度差が安定せず不採用。独立レビューで見つかった
+Ctrl-L 後の計測誤差を修正し、1バイトずつ受信しても Bash の後退削除12回が
+60バイトになることを確認した。
+
+## 2026-12-17 · Work per visible frame / 画面更新ごとの処理
+
+[Measurements / 実測](benchmarks.md#editor-damage) on native macOS arm64.
+At e718e4d a stable completion page resolves no filenames again and visits
+at most two cells instead of walking up to 32 twice. It jumps to the
+footer only when the page is already present. History moves erase the old
+marker and repaint the selected entry, preserving the header. A single
+printable ASCII line can repaint from an insertion if the prefix styles
+match. Wrapped lines, complex prompts and Unicode keep full layout.
+
+Completion already checks for input every 128 candidates. In the history
+picker, a literal query extension can only remove matches from the scanned
+prefix. Keep at most 32 hits for refinement and remember queries up to
+1,024 bytes. Resume the existing cursor for more hits. Rewind on widening.
+Skip progress frames for complete retained pages. An uncached recent page
+starts with 16 KiB and scans older blocks at 128 KiB. Run
+`tests/shell.py` with `-k middle_insert -k page_refine -k history_fragment`.
+Check the initial page, movement, zero hits, widening, page crossings,
+cancellation and executed arguments.
+
+同一ページ内の補完移動では最大32件を二度たどる処理を省き、変更する最大2件と
+フッターに直接移動する。履歴では旧選択印を消して新しい選択行だけを書き直す。
+行途中の挿入は、印字可能な ASCII 1行で前半の色が変わらないときだけ部分更新する。
+折り返しや日本語、複雑なプロンプトは従来の描画を使う。
+
+補完には既に128件ごとの入力確認がある。履歴検索語の末尾への追加入力では
+既読範囲の候補が増えないため、最大32件を絞って続きから読む。保持する検索語は
+1,024バイトまでとし、条件が広がると先頭から検索する。表示分が揃えば途中経過は
+描かない。キャッシュ外の読み込みは直近16 KiBから始め、以後は128 KiBを使う。
+上記テストで該当なしからの復元、ページ移動、取消と実引数を再確認できる。
+
+For a screen check, use the PTY and pyte model in
+`tools/ci/whole-editor.py` at 80×24, 36×6 and 120×30. Compare the visible
+characters and caret after each key packet, allowing 25 ms of quiet.
+With 70 `name-NN` choices, use Tab, Shift-Tab, arrows and page keys.
+With 32 `echo pick-NN 桜` records, use Ctrl-R, `pick-`, Tab, nine Down,
+four Up, `02x`, Backspace, Down and Ctrl-G. Also insert text, quotes
+and 桜 before the end of `echo helloend`. All 207 snapshots agreed
+between 8f770be and e718e4d. This comparison does not check color.
+
+上記3サイズで補完70件の移動、履歴32件の絞り込み・取消、英字・引用符・桜の
+途中挿入を比較した。色を除く表示文字とカーソル位置は計207時点で一致した。
+
+Independent review found a stale prefix on 0.2.5 c7f5d42
+(`/tmp/tndraw.5fBu/next`). With highlighting off, bind Ctrl-T to
+`\t\C-hAZ\C-hB`, type `zzzzfoo`, Ctrl-B three times, then Ctrl-T.
+The display showed `zzzzBfoo` until Ctrl-L revealed `zzzABfoo`. Replay
+skips paints so matching columns do not guarantee equal prefixes. Reproduced
+and fixed in e718e4d. Only ordinary text dispatch can request a partial
+insert. Replay, traps and resizes invalidate it. Use `-k replay_middle`
+and `-k picker_marker` for the adjacent-row CRLF and marker widths in five
+locale/override combinations. Independent review closed at 9173876 after
+the Bash 3.2 and 5.3 command-output witness passed. An independent source
+read also suggested that resizing while ranking a queued completion could
+lose a pending action. This is an unverified pre-existing hypothesis about
+the interrupted ranking loop, outside the redraw changes.
+
+独立レビューで上記の再生操作を確認した。c7f5d42 では描画を省いた間に同じ列の
+手前の文字が変わり、実際は `zzzABfoo` なのに `zzzzBfoo` と見えていた。
+e718e4d で通常入力だけを部分更新の対象にし、再生・トラップ・サイズ変更後には
+使わない。隣接行への移動は CRLF を使い、5条件の選択印も確認した。Bash 3.2 と
+5.3 で実行結果を照合し、9173876 で再レビューを完了した。別途、補完の順位計算中に
+端末サイズを変えると保留中のキー操作を失う可能性が挙がった。従来の中断処理に
+関する未再現の仮説で、今回の描画変更の対象外。
+
+## 2026-12-17 · Long hint timing probe / 長いヒントの計測
+
+With the native 8f770be release copied to `/tmp/tndraw.5fBu/base`,
+`tools/bench_history_fields.py --entries 10000 --runs 1` (base and
+`target/debug/tonari`) timed out once on Alt-F after typing ` save long-`.
+The probe expected the full prefix followed immediately by the dim suffix.
+The captured tail ended at the prefix after a viewport redraw. Cause and
+reproducibility initially unconfirmed. The picker measurements also require
+Tab after Ctrl-R and the query to open the list.
+
+同日の上記比較で ` save long-` の後の Alt-F が一度タイムアウトした。
+計測側は補った全文の直後に薄い表示を期待したが、取得した末尾は再描画後の
+接頭辞だった。記録時点で原因・再現性は未確認。履歴一覧の計測には
+Ctrl-R と検索語に続く Tab も必要。
+
+Confirmed on 0.2.5 at 8f770be and the prototype. With 4,096 trailing
+words the viewport ends in an ellipsis. Enter passed `long-` both immediately
+and after waiting. `Screen::window_frame` deliberately disables acceptance
+of clipped hints. Use 128 trailing words to time a visible acceptance.
+The old long-hint numbers used a different workload.
+
+0.2.5 の 8f770be と試作版で再現。後続4,096語では末尾が省略され、待ってからでも
+実引数は `long-` だった。画面に収まらない候補の採用を防ぐ仕様を確認したので、
+採用時間の測定は後続128語に変更した。旧測定と直接比較しない。
+
 ## 2026-12-17 · Replay admission and replacement / 再実行の記録と置換
 
 At 0ce2664 the admission decision also selected the evaluator. In a private

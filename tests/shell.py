@@ -723,6 +723,15 @@ printf '/%s:%s:%s\n' "$#" "$1" "$2"
 for p in "$@"; do set --; break; done
 printf '/%s:%s\n' "$p" "$#" """, 0, b"<a b>[][z]<><z>/2:x:y\n/x:0\n")
 
+    def test_printf_variable_concatenation_preserves_values_and_nul(self):
+        self.compare(r"""v=old
+printf -v v %s; echo "<$v>"
+printf -v v %s 'a b' '' '%s' 雪 '\\'; echo "<$v>"
+printf -v 'a[2]' %s one two; echo "${a[2]}"
+printf -v v 'ab\0cd%s' after; echo "<$v>"
+printf -v v '%s:%s' a b c d; echo "$v"
+""", 0, "<>\n<a b%s雪\\\\>\nonetwo\n<ab>\na:bc:d\n".encode(), minimum=4)
+
     def test_printf_repeated_fields_keep_dynamic_width_and_fallback(self):
         self.compare('printf "%03d:%*s:%s:%%:%02x:%04d:%d;" 2 3 q abc 15 5 6 7 -2 x def 16 8 9',
                      0, b"002:  q:abc:%:0f:0005:6;007:x :def:%:10:0008:9;")
@@ -4696,6 +4705,31 @@ test -t 5 5<&-; echo $?; test -t 5 5</dev/null; echo $?; test -t 5 5<&0; echo $?
                      0, "<😀a>\n<bc>\n<😀ab>\n<>\n<>\n<>\n<猫😀abc>\n".encode())
         self.compare('v=abc; printf "%s" "${v:2:-2}"', 1)
 
+    def test_slice_counted_scalar_and_skipped_positional_bounds(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare(r"""set -- abc; i=0
+printf '<%s> %s\n' "${1:9:i++}" "$i" "${2:i++:i++}" "$i" "${1:3:i++}" "$i" "${1:9:1/0}" "$i"
+s=雪猫🚀a; for ((j=0;j<9;j++)); do s+=$s; done
+x=
+for spec in 2043 -2043 1024 -1024; do
+    x=${s:spec:4}; echo "$x/${s:spec:4}"
+done
+declare -n ref=s; x=${ref:2043:-1}; echo "$x"
+s+=東; x=${ref:2048:1}; echo "$x"
+""", 0, ("<> 0\n<> 0\n<> 1\n<> 1\na雪猫🚀/a雪猫🚀\n猫🚀a雪/猫🚀a雪\n"
+         "雪猫🚀a/雪猫🚀a\n雪猫🚀a/雪猫🚀a\na雪猫🚀\n東\n").encode(), minimum=5)
+
+    def test_absent_slice_subject_and_long_positional(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare(r"""set --; declare -n r=missing
+printf '<%s>\n' "${2:0:-1}" "${r:0:-1}" "${!:0:-1}"
+printf -v s '%065536d' 0
+set -- 雪"$s" 2 3 4 5 6 7 8 9 🚀"$s"
+n=; n=${#1}; printf '%s/%s/%s/%s\n' "$n" "${1:0:2}" "${#10}" "${10:0:2}"
+shift; echo "${#1}/${1:0:1}"
+""", 0, "<>\n<>\n<>\n65537/雪0/65537/🚀0\n1/2\n".encode(), minimum=5)
+        self.compare('set -- ""; echo "${1:0:-1}"', 1)
+
     def test_array_slice_at_greatest_representable_index(self):
         # GNU Bash 5.3 wraps the exclusive endpoint of this valid sparse array.
         source = ('a=([9223372036854775806]=before [9223372036854775807]=last); '
@@ -6686,6 +6720,32 @@ unset private_7; /usr/bin/printenv private_7 || echo unset
             result = self.command(shell, source, "probe", *subjects)
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (0, ("\n".join(expected) + "\n").encode(), b""))
+
+    def test_reused_literal_assignment_and_long_folded_matches(self):
+        self.compare(r"""d=; s=abababababababab_abababab
+d=${s//ab/X}; echo "$d"
+d=${s//ab/}; echo "$d"
+d=${s//ab/ab}; echo "$d"
+s=gap; d=${s//ab/X}; echo "$d"
+p=ab; r='&'; d=${s//$p/$r}; echo "$d"
+shopt -s nocasematch patsub_replacement
+p=abcdefghijklmnopqrstuvwxyz123456789
+s=${p^^}:${p}
+d=${s//$p/<&>}; echo "$d"
+d=${s/$p/!}; echo "$d"
+d=${p//$s/no}; echo "$d"
+""", 0, (b"XXXXXXXX_XXXX\n_\nabababababababab_abababab\ngap\ngap\n"
+         b"<ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789>:<abcdefghijklmnopqrstuvwxyz123456789>\n"
+         b"!:abcdefghijklmnopqrstuvwxyz123456789\nabcdefghijklmnopqrstuvwxyz123456789\n"), minimum=(5, 2))
+
+        # Cross the direct-probe limit with overlapping starts. A consumed
+        # match must not be emitted twice when the search changes strategy.
+        self.compare(r"""shopt -s nocasematch
+printf -v p '%033d' 0
+printf -v s '%0100d' 0
+d=${s//$p/X}; echo "$d"
+s=0000X$p; d=${s/$p/Y}; echo "$d"
+""", 0, b"XXX0\n0000XY\n", minimum=5)
 
     def test_fixed_width_parameter_patterns(self):
         code = r"""s=ab-12:cd-34
@@ -11944,6 +12004,56 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "chosen").read_bytes(), b"alpha!15")
 
+    def test_picker_filter_restores_exact_directory_sort_position(self):
+        self.env.update(NO_COLOR="1", LC_ALL="C")
+        (self.cwd / "aa").mkdir()
+        for n in range(1, 41):
+            (self.cwd / f"aa!{n:02d}").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'pick(){ printf "<%s>" "$@" >chosen; }\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        for query in (b"a", b"."):
+            os.write(fd, b"pick ./aa\t")
+            self.read_until(fd, b"Tab select")
+            os.write(fd, b"\x13" + query)
+            self.read_until(fd, b"[1/41] filter> " + query)
+            os.write(fd, b"\t" * 32 + b"\r\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "chosen").read_bytes(), b"<./aa!33>")
+            (self.cwd / "chosen").unlink()
+
+        # Open the deferred page first to cache the promoted directory mark.
+        os.write(fd, b"pick ./aa\t")
+        self.read_until(fd, b"Tab select")
+        os.write(fd, b"\t")
+        self.read_until(fd, b"[1/41] ")
+        os.write(fd, b"\x13!33")
+        frame = self.read_until(fd, b"[1/1] filter> !33")
+        self.assertIn(b"> aa!33", frame)
+        self.assertNotIn(b"> aa!33/", frame)
+        os.write(fd, b"\r\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"<./aa!33>")
+        (self.cwd / "chosen").unlink()
+
+        # Revert to exact-first order after filtering. A hidden directory
+        # mark must suppress the space even after its index has changed.
+        for marked in (True, False):
+            if not marked:
+                os.write(fd, b"bind 'set mark-directories off'\r")
+                self.read_until(fd, b"\x1b[?2004h")
+            os.write(fd, b"pick ./aa\t")
+            self.read_until(fd, b"Tab select")
+            os.write(fd, b"\x13!")
+            self.read_until(fd, b"[1/40] filter> !")
+            os.write(fd, b"\x7f")
+            self.read_until(fd, b"[1/41] filter> ")
+            os.write(fd, b"\rX\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            expected = b"<./aa/X>" if marked else b"<./aaX>"
+            self.assertEqual((self.cwd / "chosen").read_bytes(), expected)
+            (self.cwd / "chosen").unlink()
+
     def test_first_tab_in_short_terminal_and_filter_guidance(self):
         self.env["NO_COLOR"] = "1"
         fd = self.terminal_session(editing=True)
@@ -12023,6 +12133,63 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         send(b"dollar\r", b"pick-dollar\\$\\(bad\\) ")
         send(b">literal\r", b"\x1b[?2004h")
         self.assertEqual((self.cwd / "literal").read_text(), "pick-dollar$(bad)")
+
+    def test_picker_one_rank_becomes_mixed_and_recovers(self):
+        self.env["NO_COLOR"] = "1"
+        fd = self.terminal_session(editing=True)
+        def send(keys, marker):
+            os.write(fd, keys)
+            return self.read_until(fd, marker)
+        send(b"""pick(){ printf '<%s>' "$@" >chosen; }; """
+             b"""complete -W 'aaab aab caab other' pick\r""", b"\x1b[?2004h")
+        send(b"pick \t\x13", b"filter> ")
+        first = send(b"b", b"[1/3] filter> b")
+        self.assertIn(b"> aaab", first)
+        mixed = send(b"\x01aa", b"[1/3] filter> aab")
+        self.assertIn(b"> aab", mixed)
+        send(b"X", b"(no matches)")
+        send(b"\x7f", b"[1/3] filter> aab")
+        send(b"\x1b[B\r\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"<aaab>")
+
+    def test_project_argument_starting_exactly_at_window_boundary(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        line = b"printf '<%s>' --model am"
+        row = f"1\t1\t0\t{self.cwd}\t".encode() + line + b"ber\n"
+        pad = b"1\t1\t1\t/\t: "
+        journal.write_bytes(b"1\t1\t0\t/\t: older\n" + row + pad +
+                            b"x" * (256 * 1024 - len(row) - len(pad) - 1) + b"\n")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, line + b"\t >chosen\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"<--model><amber>")
+
+    def test_project_argument_refreshes_after_rotation(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        def replace(value):
+            temp = journal.with_suffix(".new")
+            temp.write_text("1\t1\t0\t/\t: padding\n" * 16000 +
+                            f"1\t1\t0\t{self.cwd}\tsave --model {value}\n")
+            temp.replace(journal)
+        replace("amber")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"save --model ")
+        self.read_until(fd, b"\x1b[2mamber")
+        os.write(fd, b"\t")
+        self.read_until(fd, PROMPT + b"save --model amber ")
+        os.write(fd, b"\x15save --model ")
+        self.read_until(fd, b"\x1b[2mamber")
+        replace("green")
+        os.write(fd, b"\t")
+        self.read_until(fd, PROMPT + b"save --model green ")
+        os.write(fd, b"\x15save --other ")
+        self.read_until(fd, b"save --other ")
+        with journal.open("a") as out:
+            out.write(f"1\t1\t0\t{self.cwd}\tsave --other purple\n")
+        os.write(fd, b"\t")
+        self.read_until(fd, PROMPT + b"save --other purple ")
 
     def test_picker_filter_correction_and_prepend_recheck_rank(self):
         self.env["NO_COLOR"] = "1"
@@ -12126,6 +12293,35 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\rchild\x01printf %s \x05 >draft\r")
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "draft").read_text(), ":" + str(self.cwd / "child"))
+
+    def test_picker_filters_sibling_paths_and_ranks_directory_names(self):
+        self.env.update(NO_COLOR="1", LC_ALL="C")
+        parent = self.cwd / "group"
+        parent.mkdir()
+        (parent / "item").mkdir()
+        for name in ["item-more", "item-report", "ix-report"]:
+            (parent / name).touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'pick(){ printf "<%s>" "$@" >chosen; }\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        for query, count, choice in [
+            (b"item", 3, b"item/"),
+            (b"report", 2, b"item-report"),
+            (b"roup", 4, b"item-more"),
+            (b"up/ix", 1, b"ix-report"),
+            (b"ITEM", 3, b"item/"),
+        ]:
+            if query == b"ITEM":
+                os.write(fd, b"bind 'set completion-ignore-case on'\r")
+                self.read_until(fd, b"\x1b[?2004h")
+            os.write(fd, b"pick group/i\t\x13")
+            self.read_until(fd, b"filter> ")
+            os.write(fd, query)
+            self.read_until(fd, f"[1/{count}] filter> ".encode() + query)
+            os.write(fd, b"\r\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "chosen").read_bytes(), b"<group/" + choice + b">")
+            (self.cwd / "chosen").unlink()
 
     def test_picker_ranks_names_without_generated_punctuation(self):
         self.env.update(NO_COLOR="1", PICK_Cat="one", PICK_cat_more="two")
@@ -14244,6 +14440,109 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
         os.write(fd, b"\r\r")
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "flag").read_bytes(), b"reached")
+
+    def test_replay_middle_insert_repaints_changed_prefix(self):
+        self.env["TONARI_SYNTAX_HIGHLIGHT"] = "0"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"""bind '"\\C-t":"\\t\\C-hAZ\\C-hB"'\r""")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"zzzzfoo\x02\x02\x02\x14")
+        self.read_until(fd, PROMPT + b"zzzABfoo")
+        os.write(fd, b"\x01printf %s \x05 >replayed\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "replayed").read_bytes(), b"zzzABfoo")
+
+    def test_middle_insert_redraw_and_argv(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        for shell in self.shells_for():
+            with self.subTest(shell=shell):
+                self.env["TONARI_SYNTAX_HIGHLIGHT"] = "0"
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"printf %s startend")
+                self.read_until(fd, b"startend")
+                os.write(fd, b"\x02" * 3 + b"XY")
+                if shell == TONARI:
+                    self.read_until(fd, b"XYend\x1b[3D")
+                os.write(fd, "桜".encode() + b"\x05 >middle; echo wit''nessOK\r")
+                self.read_until(fd, b"witnessOK\r\n")
+                self.assertEqual((self.cwd / "middle").read_text(), "startXY桜end")
+                (self.cwd / "middle").unlink()
+
+    def test_middle_shift_cells_and_argv(self):
+        for shell in self.shells_for():
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"printf %s startend")
+                self.read_until(fd, b"startend")
+                os.write(fd, b"\x02" * 3 + b"X")
+                if shell == TONARI:
+                    self.read_until(fd, b"\x1b[@X")
+                os.write(fd, b"\x7f")
+                if shell == TONARI:
+                    self.read_until(fd, b"\x08\x1b[P")
+                os.write(fd, b"\x04")
+                if shell == TONARI:
+                    self.read_until(fd, b"\x1b[P")
+                os.write(fd, b"Y\x05 >shifted; echo wit''nessOK\r")
+                self.read_until(fd, b"witnessOK\r\n")
+                self.assertEqual((self.cwd / "shifted").read_bytes(), b"startYnd")
+                (self.cwd / "shifted").unlink()
+
+    def test_middle_quoted_suffix_repaints_color(self):
+        self.env.pop("TONARI_SYNTAX_HIGHLIGHT")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"printf %s 'startend'")
+        self.read_until(fd, b"startend")
+        os.write(fd, b"\x02" * 4 + b"X")
+        frame = self.read_until(fd, b"\x1b[0;33mXend'")
+        self.assertNotIn(b"\x1b[@", frame)
+        os.write(fd, b"\x7f\x05 >quoted; echo wit''nessOK\r")
+        self.read_until(fd, b"witnessOK\r\n")
+        self.assertEqual((self.cwd / "quoted").read_bytes(), b"startend")
+
+    def test_history_resume_uncached_prefix_across_long_record(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        row = b"1\t9\t0\t/tmp\t"
+        journal.write_bytes(row + b"printf %s pick-older >chosen\n"
+                            + row + b": " + b"x" * 150000 + b"\n"
+                            + b"".join(row + f": pick-{i}\n".encode() for i in range(8)))
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"\x12pick-")
+        self.read_until(fd, b"': : pick-7")
+        with journal.open("ab") as output:
+            output.write(row + b": changed\n")
+        os.write(fd, b"\t")
+        self.read_until(fd, b"pick-0")
+        os.write(fd, b"\x1b[B" * 8)
+        self.read_until(fd, b"> printf %s pick-older")
+        os.write(fd, b"\r\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"pick-older")
+
+    def test_history_page_refine_then_broaden(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        journal.write_text("".join(
+            f"1\t4\t0\t/tmp\tprintf %s pick-{n:02} >selected\n"
+            for n in reversed(range(18))))
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"\x12pick-\t")
+        self.read_until(fd, b"pick-07 >selected")
+        os.write(fd, b"\x1b[B")
+        frame = self.read_until(fd, b"> printf %s pick-01 >selected")
+        self.assertNotIn(b"pick-07", frame)
+        os.write(fd, b"1")
+        self.read_until(fd, b"pick-17 >selected")
+        os.write(fd, b"9")
+        self.read_until(fd, b"(no matches)")
+        os.write(fd, b"\x7f\x7f")
+        self.read_until(fd, b"pick-07 >selected")
+        os.write(fd, b"\x1b[B" * 8)
+        self.read_until(fd, b"> printf %s pick-08 >selected")
+        os.write(fd, b"\x1b[A\r\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "selected").read_text(), "pick-07")
 
     def test_history_fragment_picker_select_cancel_and_paste(self):
         journal = self.cwd / ".local/state/tonari/history"

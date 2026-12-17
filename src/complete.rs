@@ -1072,6 +1072,7 @@ pub enum Tab {
 }
 
 pub fn at(
+    history: Option<&crate::history::History>,
     line: &str,
     cursor: usize,
     session: &mut Session,
@@ -1309,7 +1310,7 @@ pub fn at(
     {
         return Some(variable);
     }
-    let (common, choices) = ordinary(&context, prefix, session, command, tab, files_only)?;
+    let (common, choices) = ordinary(&context, prefix, session, command, tab, files_only, history)?;
     Some(context.completion(
         start,
         common,
@@ -1347,6 +1348,7 @@ fn ordinary(
     command: Option<&str>,
     tab: Tab,
     files_only: bool,
+    journal: Option<&crate::history::History>,
 ) -> Option<(Common, Vec<String>)> {
     let list = tab != Tab::Insert;
     let first = context.current == 0;
@@ -1357,6 +1359,7 @@ fn ordinary(
     let history = || {
         let mut kinds = Vec::new();
         let names = crate::history::arguments::candidates(
+            journal,
             session,
             &context.words,
             context.current,
@@ -1847,7 +1850,7 @@ impl Completion {
             .map_or(Some(self.choices.len()), |r| r.2)
     }
 
-    pub(crate) fn expand_preview(&mut self, session: &Session) {
+    pub(crate) fn expand_preview(&mut self, session: &Session, exact: &mut Option<usize>) {
         if let Some((source, prefix, count)) = self.remaining.take()
             && let Some((common, mut choices)) = {
                 // Return temporary name and sort buffers to the OS on large scans.
@@ -1866,6 +1869,18 @@ impl Completion {
                 // Preserve the displayed rows even if the directory changes while the
                 // user reads them. The generator returns filesystem paths; restore a
                 // typed variable prefix before comparing or passing them to the editor.
+                // first_page can carry one extra exact basename outside the
+                // sorted page. Promote it only for the unfiltered picker.
+                let mut extra = None;
+                if self.choices.len() == PREVIEW_ITEMS + 1 {
+                    let word = self.choices.pop().unwrap();
+                    let unmarked = self.unmarked.contains(PREVIEW_ITEMS);
+                    if unmarked {
+                        self.unmarked.0[PREVIEW_ITEMS / 64] &= !(1 << (PREVIEW_ITEMS % 64));
+                    }
+                    extra = Some((word, unmarked));
+                }
+                let mut relocated = PREVIEW_ITEMS;
                 let displayed: foldhash::HashSet<_> =
                     self.choices.iter().map(String::as_str).collect();
                 let parent = self.display_parent.as_ref().and_then(|(len, path)| {
@@ -1884,6 +1899,10 @@ impl Completion {
                     if unmarked {
                         word.pop();
                     }
+                    if extra.as_ref().is_some_and(|(name, _)| name == word) {
+                        relocated = next;
+                        extra = None;
+                    }
                     if displayed.contains(word.as_str()) {
                         return false;
                     }
@@ -1894,6 +1913,17 @@ impl Completion {
                     true
                 });
                 self.choices.append(&mut choices);
+                // Keep a vanished preview entry selectable like the other rows.
+                if let Some((name, unmarked)) = extra {
+                    relocated = self.choices.len();
+                    if unmarked {
+                        self.unmarked.insert(relocated);
+                    }
+                    self.choices.push(name);
+                }
+                if *exact == Some(PREVIEW_ITEMS) {
+                    *exact = Some(relocated);
+                }
             }
         }
         // Mixed callbacks can give a directory a word origin. Its appended slash

@@ -800,6 +800,9 @@ struct EditorState {
     killing: bool,
     yank: Option<usize>,
     motion: bool,
+    // First affected byte and the previous caret. A single deletion ends
+    // at the new caret, an insertion advances it beyond the affected byte.
+    middle: Option<(usize, usize)>,
     appended: Option<usize>,
     erased: Option<usize>,
     last_argument: Option<(usize, bool)>,
@@ -847,6 +850,7 @@ impl EditorState {
             cursor,
         } = line;
         let moving = std::mem::take(&mut self.motion);
+        let middle = self.middle.take();
         if replaying {
             self.appended = None;
             self.erased = None;
@@ -859,6 +863,54 @@ impl EditorState {
             && !text.contains('\n')
         {
             screen.move_short(prompt, text, cursor)?;
+        } else if let Some((start, old_cursor)) = middle
+            && !searching
+            && hint.is_empty()
+            && !screen.had_hint
+            && !screen.windowed
+            && screen.row == 0
+            && screen.end_row == 0
+            && cursor < text.len()
+            && text.len() < VIEWPORT_THRESHOLD
+            && prompt.len() + text.len() + usize::from(start == cursor) < screen.width
+            && screen.column == prompt.len() + old_cursor
+            && prompt
+                .bytes()
+                .chain(text.bytes())
+                .all(|b| (32..127).contains(&b))
+            && screen.syntax.can_edit(text, start, cursor)
+        {
+            use std::fmt::Write as _;
+            screen.output.clear();
+            if old_cursor != start {
+                screen.output.push('\x08');
+            }
+            if cursor - start <= 1 && screen.syntax.can_shift(start) {
+                if cursor == start {
+                    screen.output.push_str("\x1b[P");
+                } else {
+                    screen.output.push_str("\x1b[@");
+                    screen.output.push_str(&text[start..cursor]);
+                }
+            } else {
+                screen.output.push_str("\x1b[J");
+                let mut pos = Position {
+                    row: 0,
+                    col: prompt.len() + start,
+                };
+                screen.syntax.draw(
+                    text,
+                    start..text.len(),
+                    screen.width,
+                    &mut screen.output,
+                    &mut pos,
+                );
+                let _ = write!(screen.output, "\x1b[{}D", text.len() - cursor);
+            }
+            screen.column = prompt.len() + cursor;
+            screen.view.invalidate();
+            screen.tail = None;
+            io::stderr().write_all(screen.output.as_bytes())?;
         } else if let Some(start) = self.appended.take()
             && cursor == text.len()
             && !searching
@@ -1044,6 +1096,7 @@ pub fn line(
             menu = None;
             last_tab = false;
             watch = None;
+            edit.middle = None;
             if let Some(outcome) = read_trap(&mut term, session, status, &mut screen, &mut recall)?
             {
                 session.editor_queue = std::mem::take(&mut keys.queued);
@@ -1051,6 +1104,7 @@ pub fn line(
             }
         }
         if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            edit.middle = None;
             screen.resize();
         }
         if let Some(state) = &mut search {
@@ -1334,6 +1388,11 @@ pub fn line(
             let start = cursor;
             edit.appended =
                 read_key!(edit.insert(&mut keys, first, session, &mut text, &mut cursor));
+            // Replay can change the prefix without painting it, even when
+            // the last edit happens at the previous screen column.
+            if !replaying && !edit.overwrite && cursor > start && cursor < text.len() {
+                edit.middle = Some((start, start));
+            }
             if let Some(suffix) = inline_hint
                 && screen.had_hint
                 && edit.appended == Some(start)
@@ -1881,6 +1940,14 @@ pub fn line(
             Action::Forward if !accepting => cursor = next(&text, cursor),
             Action::Delete => {
                 let end = next(&text, cursor);
+                if !replaying
+                    && visible_prompt == prompt
+                    && end == cursor + 1
+                    && end < text.len()
+                    && (32..127).contains(&text.as_bytes()[cursor])
+                {
+                    edit.middle = Some((cursor, cursor));
+                }
                 edit.undo.record(&text, cursor..end, 0, cursor, false);
                 text.replace_range(cursor..end, "");
             }
@@ -1891,6 +1958,14 @@ pub fn line(
                     && text.as_bytes()[start].is_ascii_graphic()
                 {
                     edit.erased = Some(1usize);
+                } else if !replaying
+                    && visible_prompt == prompt
+                    && !edit.overwrite
+                    && cursor < text.len()
+                    && cursor == start + 1
+                    && (32..127).contains(&text.as_bytes()[start])
+                {
+                    edit.middle = Some((start, cursor));
                 }
                 cursor = rubout(&mut text, cursor, edit.overwrite, Some(&mut edit.undo));
             }
@@ -2083,6 +2158,7 @@ pub fn line(
                         edit.overwrite,
                         || {
                             let result = complete::at(
+                                Some(history),
                                 &text,
                                 cursor,
                                 session,
@@ -2114,7 +2190,7 @@ pub fn line(
                 screen.view.invalidate();
                 let result = if menu_key && result.as_ref().is_some_and(|r| r.choices.len() > 1) {
                     let mut options = result.unwrap();
-                    options.expand_preview(session);
+                    options.expand_preview(session, &mut None);
                     let original = options.choices.len();
                     cycle = Some((options, text.clone(), cursor, original));
                     None
@@ -2144,10 +2220,10 @@ pub fn line(
                         last_tab = false;
                         let mut filter = picker::Filter::new(filtering, 0);
                         let mut selected_row = if reverse { usize::MAX } else { 0 };
-                        let first =
+                        let mut first =
                             picker::exact_choice(&result, &text[result.start..cursor], session);
                         let selected = read_key!(picker::choose(
-                            (&mut result, first),
+                            (&mut result, &mut first),
                             LineView {
                                 prompt,
                                 text: &text,

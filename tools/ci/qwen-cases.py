@@ -195,7 +195,11 @@ def picker_frame(screen, query, matches, index):
     position = index + 1 if matches else 0
     preview = 'ED> pick ' + (matches[index].replace(' ', r'\ ') if matches else '')
     choices = [('»' if i == index else ' ') + word for i, word in enumerate(matches)] or ['(no matches)']
-    frame = [preview.rstrip()] + ([] if compact else choices)
+    # At 80 columns these three fixed choices occupy one row with
+    # ten-cell columns. The only wide label is always last.
+    frame = [preview.rstrip()]
+    if not compact:
+        frame.append(''.join(choice.ljust(10) for choice in choices).rstrip())
     label = f'[{position}/{len(matches)}] filter> ' + query
     row = len(frame)
     frame.append(label.rstrip())
