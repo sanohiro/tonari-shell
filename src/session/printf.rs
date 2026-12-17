@@ -162,9 +162,18 @@ pub(crate) fn execute(
     };
     if let Some(name) = target
         && format == "%s"
-        && values.len() <= 1
     {
-        let text = values.first().map_or("", String::as_str);
+        // Repeating an unadorned %s produces the concatenation of the
+        // original UTF-8 arguments, with no numeric or escape processing.
+        let joined;
+        let text = match values {
+            [] => "",
+            [one] => one.as_str(),
+            _ => {
+                joined = values.concat();
+                &joined
+            }
+        };
         // Shell variables stop at the first NUL even on the borrowed path.
         return variables.assign_output(name, text.split('\0').next().unwrap_or(""), bindings, 0);
     }
@@ -211,7 +220,7 @@ pub(crate) fn execute(
         }
     }
     if let Some(name) = target {
-        let bytes = output.split(|&v| v == 0).next().unwrap_or_default();
+        let bytes = &output[..memchr::memchr(0, &output).unwrap_or(output.len())];
         let result = if let Ok(value) = std::str::from_utf8(bytes) {
             variables.assign_output(name, value, bindings, args.status)
         } else {

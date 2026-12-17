@@ -2559,7 +2559,10 @@ impl Session {
         if self.live_dirstack(name) || self.protected_array(name) {
             return;
         }
-        if self.variables.get(name).is_some_and(|v| v.revive_dynamic) {
+        let current = self.variables.get(name);
+        let special = current.is_none_or(|v| v.dynamic || v.revive_dynamic);
+        let mut letter_case = current.and_then(|v| v.letter_case);
+        if current.is_some_and(|v| v.revive_dynamic) {
             let var = self.variables.value_mut(name, false).unwrap();
             var.mark_assigned();
             if name == "DIRSTACK" {
@@ -2569,13 +2572,15 @@ impl Session {
             var.revive_dynamic = false;
             var.dynamic = true;
         }
-        let special = self.variables.get(name).is_none_or(|v| v.dynamic);
-        if special && self.assign_special_scalar(name, &value) {
-            return;
+        if special {
+            if self.assign_special_scalar(name, &value) {
+                return;
+            }
+            letter_case = self.variables.get(name).and_then(|v| v.letter_case);
         }
         let live = special
             && (dynamic::is_dynamic(name) || matches!(name, "BASH_ARGV0" | "COMP_WORDBREAKS"));
-        if let Some(upper) = self.variables.get(name).and_then(|v| v.letter_case) {
+        if let Some(upper) = letter_case {
             value = Cow::Owned(self.convert_case(value.into_owned(), Some(upper)));
         }
         self.apply_variable_effects(name, &value);
