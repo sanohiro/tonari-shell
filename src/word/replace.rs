@@ -123,6 +123,71 @@ fn trim_string(mut text: String) -> String {
     text
 }
 
+// Stream one folded scalar at a time. The failure links reuse overlapping
+// prefixes without allocating a folded copy or an offset map for the subject.
+fn folded_starts(
+    text: &str,
+    needle: &str,
+    locale: crate::session::CharacterLocale,
+    mut emit: impl FnMut(usize, usize) -> bool,
+) {
+    // Skip entire matches. Pay for preprocessing only after failed probes.
+    let lower = |c| crate::pattern::lower_char(c, locale);
+    let first = needle.chars().next().unwrap();
+    let folded_first = lower(first);
+    let mut offset = 0;
+    let mut misses = 0;
+    while misses < 4 {
+        let Some(i) = text[offset..].find(|c| c == first || lower(c) == folded_first) else {
+            return;
+        };
+        offset += i;
+        if let Some(n) = crate::pattern::folded_prefix(&text[offset..], needle, locale) {
+            if emit(offset, n) {
+                return;
+            }
+            offset += n;
+        } else {
+            misses += 1;
+            offset += text[offset..].chars().next().unwrap().len_utf8();
+        }
+    }
+    let text = &text[offset..];
+    // Each remaining scalar can match at most four pattern bytes. Avoid
+    // building tables for a long pattern against many tiny array values.
+    if needle.len() > text.len().saturating_mul(4) {
+        return;
+    }
+    let pattern: Vec<_> = needle.chars().map(lower).collect();
+    let mut links = vec![0; pattern.len()];
+    let advance = |mut n: usize, c, links: &[usize]| {
+        while n > 0 && pattern[n] != c {
+            n = links[n - 1];
+        }
+        n + usize::from(pattern[n] == c)
+    };
+    for i in 1..pattern.len() {
+        links[i] = advance(links[i - 1], pattern[i], &links);
+    }
+    let mut n = 0;
+    for (at, c) in text.char_indices() {
+        n = advance(n, lower(c), &links);
+        if n == pattern.len() {
+            // Folded and original UTF-8 widths can differ. Only walk back
+            // over completed, non-overlapping matches.
+            let start = text[..at + c.len_utf8()]
+                .char_indices()
+                .nth_back(n - 1)
+                .unwrap()
+                .0;
+            if emit(offset + start, at + c.len_utf8() - start) {
+                return;
+            }
+            n = 0;
+        }
+    }
+}
+
 pub(crate) fn substitute(
     text: String,
     compiled: &crate::pattern::ParameterPattern<'_>,
@@ -222,8 +287,8 @@ fn substitute_inner(
     }
     if let Some(locale) = fold
         && !pattern.is_empty()
-        && !crate::pattern::has_magic(pattern, false)
-        && !(extglob && crate::pattern::extended::has_group(pattern))
+        // ParameterPattern already compiled every folded glob and extglob.
+        && compiled.group.is_none()
     {
         let needle = crate::pattern::unescape(pattern);
         if mode == Suffix {
@@ -237,18 +302,21 @@ fn substitute_inner(
         }
         let mut out = String::new();
         let mut copied = 0;
-        let mut replace_at = |start| {
+        let mut emit = |start, width: Option<usize>| {
             if start < copied {
                 return false;
             }
-            if let Some(n) = crate::pattern::folded_prefix(&text[start..], &needle, locale) {
-                out.push_str(&text[copied..start]);
-                copied = start + n;
-                write_replacement(&mut out, template, &text[start..copied], expand_amp);
-                return mode != All;
-            }
-            false
+            let Some(n) =
+                width.or_else(|| crate::pattern::folded_prefix(&text[start..], &needle, locale))
+            else {
+                return false;
+            };
+            out.push_str(&text[copied..start]);
+            copied = start + n;
+            write_replacement(&mut out, template, &text[start..copied], expand_amp);
+            mode != All
         };
+        let mut replace_at = |start| emit(start, None);
         if mode == Prefix {
             replace_at(0);
         } else if locale != crate::session::CharacterLocale::Turkic
@@ -268,14 +336,16 @@ fn substitute_inner(
                 starts.any(&mut replace_at);
             } else if !starts.by_ref().take(4).any(&mut replace_at) && starts.next().is_some() {
                 // Fold only after repeated candidate starts. Search from zero
-                // to preserve non-overlap. replace_at skips consumed matches.
+                // to preserve non-overlap. emit skips consumed matches.
                 let lower = text.to_ascii_lowercase();
                 let pattern = needle.to_ascii_lowercase();
                 memchr::memmem::find_iter(lower.as_bytes(), pattern.as_bytes())
                     .any(&mut replace_at);
             }
-        } else {
+        } else if needle.len() <= 32 {
             text.char_indices().any(|(start, _)| replace_at(start));
+        } else {
+            folded_starts(&text, &needle, locale, |start, n| emit(start, Some(n)));
         }
         if copied == 0 {
             return text;

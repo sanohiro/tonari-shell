@@ -340,6 +340,21 @@ echo "$i"
         "shopt -s nocasematch; printf -v p '%040d' 0; printf -v s '%65536s' x", 100),
     "literal-folded-miss": eval_loop('d=${s//$p/X}', 'echo "${#d}"', "8192",
         "shopt -s nocasematch; s=a; for ((j=0;j<11;j++)); do s+=$s; done; p=${s}b; s+=$s; s+=$s", 4),
+    **{f"literal-unicode-miss-{1 << power}": eval_loop('d=${s//$p/X}', 'echo "${#d}"',
+            str(2 << power), "shopt -s nocasematch; s=雪; "
+            f"for ((j=0;j<{power};j++)); do s+=$s; done; p=${{s}}z; s+=$s", 2)
+       for power in (9, 10, 11)},
+    **{"literal-unicode-" + label: eval_loop(body, 'echo "${#d}"', expected,
+            "shopt -s nocasematch; s=雪; for ((j=0;j<12;j++)); do s+=$s; done; " + setup, 20)
+       for label, body, expected, setup in [
+           ("first", 'd=${s/$p/X}', "4065", "p=${s:0:32}"),
+           ("dense", 'd=${s//$p/X}', "128", "p=${s:0:32}"),
+           ("absent", 'd=${s//$p/X}', "4096", "p=猫${s:0:32}"),
+           ("short", 'd=${s//雪雪/X}', "2048", ""),
+       ]},
+    "literal-unicode-array": eval_loop('d=("${a[@]//$p/X}")', 'echo "${#d[@]}/${d[0]}"',
+        "64/雪雪雪雪雪", "shopt -s nocasematch; p=雪; for ((j=0;j<10;j++)); do p+=$p; done; "
+        "a=(); for ((j=0;j<64;j++)); do a+=(雪雪雪雪雪); done", 10),
     "printf-join-many": eval_loop('printf -v t %s "$@"', 'echo "${#t}/${t: -4}"',
         "4096/1024", "set -- {0001..1024}", 150),
     "printf-join-pair": eval_loop('printf -v t %s "$a" "$b"', 'echo "$t"', "ab",
@@ -1129,7 +1144,7 @@ def main():
                         (leaf / f"item-{k:02}.txt").touch()
         for case in args.case or CASES:
             case_env = env
-            if case.startswith(("glob-extension-", "scalar-slice-")) or case in PREFIX_GLOBS or case in (
+            if case.startswith(("glob-extension-", "scalar-slice-", "literal-unicode-")) or case in PREFIX_GLOBS or case in (
                 "substitute-single-scalar", "field-split-unicode", "glob-utf8-sort", "glob-utf8-once", "glob-utf8-large", "glob-utf8-large-repeat",
                 "glob-ignore-large", "glob-nocase-large", "glob-utf8-100k", "glob-utf8-mixed-40k",
             ):

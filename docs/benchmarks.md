@@ -1,5 +1,120 @@
 # Startup and execution / 起動と実行性能
 
+<a id="unicode-literal"></a>
+## 2026-12-17 · Unicode literal substitution / Unicode 文字列の置換
+
+Apple M1, macOS 27.2.1 arm64, local APFS. Native PGO releases built with
+`sh tools/build-release.sh`. Base eb5a75a, candidate d085068, GNU Bash
+5.3.20. Python 3.14 alternates the three executables after five warmups,
+checking stdout, stderr and status. Each row gives median/p95 ms in a
+running shell, then whole-script medians including startup. Reproduce
+each row with `python3.14 tools/bench_scripts.py "$candidate" --previous "$base" --bash /opt/homebrew/bin/bash --runs 7 --timing both --case NAME`.
+Linux unmeasured.
+
+`literal-unicode-miss-N` runs `${s//$p/X}` twice on 2N copies of 雪 with
+p set to N copies and a final z. First, dense, absent and short each run
+20 substitutions on 4,096 copies, using 32 copies for the first two,
+猫 plus 32 copies for absent and two copies for short. Array runs ten
+expansions of 64 five-character values against 1,024 copies. All use
+`nocasematch` with en_US.UTF-8. The existing ASCII controls use C.
+
+同じマシンで5回の予熱後に各版を交互に7回測定した。各欄は起動後の処理時間の
+中央値と p95（ms）、右端は起動込みの中央値を旧版、採用版、Bash の順に示す。
+末尾だけ違う検索語での2回の置換に加え、先頭一致、連続一致、先頭文字なし、
+短い検索語、配列、ASCII の各条件を上記コマンドで再現できる。
+
+| Case / 操作 | Base | Candidate | Bash | Whole B / C / Bash |
+|---|---:|---:|---:|---:|
+| literal-unicode-array | 5.593/6.867 | 1.175/1.744 | 13.134/15.917 | 10.084 / 5.954 / 23.026 |
+| literal-unicode-miss-512 | 3.393/3.796 | 0.927/1.033 | 51.318/54.053 | 8.063 / 6.097 / 64.299 |
+| literal-unicode-miss-1024 | 11.677/12.103 | 0.954/1.089 | 199.635/202.691 | 16.405 / 5.875 / 213.205 |
+| literal-unicode-miss-2048 | 43.927/45.578 | 1.256/1.391 | 801.658/821.717 | 48.369 / 5.736 / 818.296 |
+| literal-unicode-first | 0.621/0.707 | 0.753/1.024 | 4.526/5.254 | 5.033 / 4.911 / 14.462 |
+| literal-unicode-dense | 1.336/1.585 | 1.135/1.265 | 95.273/95.735 | 5.962 / 5.986 / 113.242 |
+| literal-unicode-absent | 6.001/6.430 | 3.248/3.791 | 6.828/7.590 | 10.166 / 8.044 / 16.742 |
+| literal-unicode-short | 1.788/1.871 | 1.791/1.997 | 1304.411/1327.856 | 6.123 / 6.005 / 1303.575 |
+| literal-folded-first | 1.378/1.947 | 1.268/1.391 | 23.054/23.661 | 5.965 / 5.676 / 32.401 |
+| literal-folded-absent | 1.358/1.568 | 1.341/1.874 | 32.581/33.056 | 5.780 / 5.465 / 42.048 |
+| literal-folded-miss | 0.795/0.919 | 0.773/0.929 | 219.271/220.207 | 5.608 / 5.446 / 227.841 |
+
+The small first-hit batch did slow slightly. A repeat with
+`--case literal-unicode-first --runs 31` measured 0.608/0.779 →
+0.734/0.881 ms after startup, 4.796 → 4.843 ms whole. Raising only
+the case's iteration count from 20 to 2,000 and using
+`--runs 9 --timing started` gave 4.819/6.244 → 4.808/5.135 ms
+(Bash 337.191/365.997). The extra time did not scale with repetitions.
+
+先頭一致を31回測り直すと20回置換の中央値は 0.126 ms 増加した。
+同じケースで置換回数だけを2,000回にすると 4.819 → 4.808 ms となり、
+繰り返し回数に比例する悪化は見られなかった。
+
+The initial KMP prototype (59a5f66) reduced miss-2048 from 46.271
+to 1.265 ms but prepared tables even after successful matches.
+Dense hits rose from 1.394 to 4.200 ms. With the array workload added
+in a067e24 it took 28.547 ms vs 5.709 ms at base. These diagnostic runs
+overlapped compilation on some controls. The second pass (a067e24)
+consumed successful matches directly, bounded setup by remaining
+input length and reused `ParameterPattern::new`'s glob classification
+across array elements. Dense fell to 0.852 ms (base 1.238) and array to
+0.996 ms (base 5.529). The absent case still took 5.647 ms vs Bash
+7.047 ms, over the 2/3 target. In d085068 the probe folds the first
+pattern character once instead of repeating it at every position.
+
+初版では長い不一致が速くなったが、連続一致と短い配列要素で検索表の準備が
+無駄になった。2版目では一致した範囲を飛ばし、検索語が収まらないときに表を
+作らず、各要素の glob 判定も再利用した。先頭文字が存在しないケースはまだ
+Bash の 2/3 を超えたため、3版目では検索語の先頭文字の小文字変換をループ外へ
+移した。試作段階の一部の対照測定はビルドと重なった。
+
+Keep d085068. In the final interleaved comparison the absent case took
+3.248 ms against 6.001 ms at base and 6.828 ms in Bash. Miss-2048
+fell from 43.927 to 1.256 ms for two replacements. This approximately
+35× gain is specific to long, overlapping near-matches.
+
+先頭文字なしは 6.001 → 3.248 ms（Bash 6.828 ms）となり、3版目を採用した。
+末尾だけ違う 2,048 文字と z の検索では2回合計 43.927 → 1.256 ms。
+約35倍という差は、長い一致部分が重なるこの条件での値。
+
+On arm64 the file remained 2,182,736 B, above the 2,000,000 B
+guideline and below the 2,500,000 B release limit. Mach-O `__text`
+grew from 1,974,100 to 1,974,776 B (+676 B), with only libSystem
+linked. Check `wc -c`, `size -m` and `otool -L` on both binaries.
+
+macOS arm64 のファイル全体は 2,182,736 B のまま。維持目安を超え、上限内に
+収まる。機械語は 676 B 増加し、リンク先は libSystem のみ。
+
+### Repeated requests / 同一シェルでの再実行
+
+Additional diagnostic on the same releases in en_US.UTF-8. Let x contain
+N copies of the listed character. Time a fresh process with
+`--noprofile --norc -c` and this script (insert x literally after
+`shopt -s nocasematch`). Check three lengths of 2N+1 and empty stderr.
+Alternate versions for two warmups and seven runs. Values are median/max
+ms including startup, base then candidate. Bash was measured on the
+main workload above. This check isolates changes of pattern and reuse.
+
+```sh
+shopt -s nocasematch
+# x is the generated literal / x に生成した文字列を代入
+s=$x$x🚀
+for tail in b c b; do p=$x$tail; d=${s//$p/X}; echo "${#d}"; done
+```
+
+同じシェル内で末尾を b、c、b と変えて検索した。各文字を N 個並べた x を使い、
+3回とも長さ 2N+1 のままになることを検査する。起動込みの中央値と最大値（ms）。
+
+| Character / 文字 | N | Base | Candidate |
+|---|---:|---:|---:|
+| a | 1024 | 9.014/9.490 | 4.709/5.532 |
+| a | 2048 | 22.069/22.543 | 5.089/5.830 |
+| a | 4096 | 72.210/72.951 | 5.300/6.144 |
+| 日 | 1024 | 21.049/22.201 | 5.150/5.639 |
+| 日 | 2048 | 69.037/69.320 | 5.737/6.867 |
+| 日 | 4096 | 261.701/319.986 | 6.647/7.351 |
+| 🚀 | 1024 | 20.946/21.726 | 5.463/6.033 |
+| 🚀 | 2048 | 68.838/69.793 | 6.015/6.551 |
+| 🚀 | 4096 | 260.592/263.650 | 6.227/6.860 |
+
 <a id="scalar-reuse"></a>
 ## 2026-12-17 · Repeated scalar work / 文字列処理の重複
 

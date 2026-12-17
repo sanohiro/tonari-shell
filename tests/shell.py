@@ -5897,6 +5897,10 @@ printf '<%s:%s>\\n' "$HISTCMD" "${HISTCMD@a}" """,
                      minimum=5)
 
     def test_extglob_star_followed_by_nullable_choice_or_plus_matches_empty_suffix(self):
+        # Suffix replacement also admits an empty alternative after the subject.
+        p = self.command(TONARI, """shopt -s extglob nocasematch
+p='@(|q)'; s=A; echo "${s/%$p/[&]}" """)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"A[]\n", b""))
         # Intentional improvement over GNU Bash 5.3.20, which fails on *@(a|) and *+(a|) matching "b".
         p = self.command(TONARI, """shopt -s extglob
 p='*@(a|)'; [[ b == $p ]]; a=$?
@@ -6746,6 +6750,35 @@ printf -v s '%0100d' 0
 d=${s//$p/X}; echo "$d"
 s=0000X$p; d=${s/$p/Y}; echo "$d"
 """, 0, b"XXX0\n0000XY\n", minimum=5)
+
+    def test_unicode_literal_replacement(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        # The Kelvin sign and k compare equal but occupy different byte widths.
+        p = "k" * 33
+        a = "K" + "K" * 32
+        self.compare(f"""shopt -s nocasematch patsub_replacement
+p={p}; a={a}; s=Kkkkkk:$a$p$p!
+echo "${{s//$p/<&>}}"
+echo "${{s/$p/X}}"
+echo "${{s//$a/Y}}"
+s=$a$p$p$p; echo "${{s//$p/Z}}"
+p=雪雪雪雪雪雪雪雪雪雪雪z; s=雪
+for ((i=0;i<8;i++)); do s+=$s; done
+d=${{s//$p/X}}; echo "${{#d}}"
+s+=Z; d=${{s//$p/X}}; echo "${{#d}}/${{d: -1}}"
+""", 0, (f"Kkkkkk:<{a}><{p}><{p}>!\nKkkkkk:X{p}{p}!\n"
+         "Kkkkkk:YYY!\nZZZZ\n256\n246/X\n").encode(), minimum=(5, 2))
+
+        self.compare("""shopt -s nocasematch extglob
+a=(雪雪雪雪雪 雪雪雪雪雪)
+p=雪; for ((i=0;i<10;i++)); do p+=$p; done
+d=("${a[@]//$p/X}"); echo "${#d[@]}/${d[*]}"
+p=雪雪雪雪雪雪雪雪雪雪雪Z
+s=${p}雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪z
+echo "${s//$p/X}"
+p='@(雪|z)'; echo "${a[0]//$p/X}"
+p='[z]'; s=Zz; echo "${s//$p/X}"
+""", 0, "2/雪雪雪雪雪 雪雪雪雪雪\nX雪雪雪雪雪X\nXXXXX\nXX\n".encode(), minimum=5)
 
     def test_fixed_width_parameter_patterns(self):
         code = r"""s=ab-12:cd-34
