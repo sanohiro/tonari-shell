@@ -2190,7 +2190,7 @@ pub fn line(
                 screen.view.invalidate();
                 let result = if menu_key && result.as_ref().is_some_and(|r| r.choices.len() > 1) {
                     let mut options = result.unwrap();
-                    options.expand_preview(session);
+                    options.expand_preview(session, &mut None);
                     let original = options.choices.len();
                     cycle = Some((options, text.clone(), cursor, original));
                     None
@@ -2220,10 +2220,10 @@ pub fn line(
                         last_tab = false;
                         let mut filter = picker::Filter::new(filtering, 0);
                         let mut selected_row = if reverse { usize::MAX } else { 0 };
-                        let first =
+                        let mut first =
                             picker::exact_choice(&result, &text[result.start..cursor], session);
                         let selected = read_key!(picker::choose(
-                            (&mut result, first),
+                            (&mut result, &mut first),
                             LineView {
                                 prompt,
                                 text: &text,

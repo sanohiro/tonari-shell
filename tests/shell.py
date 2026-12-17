@@ -11944,6 +11944,42 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "chosen").read_bytes(), b"alpha!15")
 
+    def test_picker_filter_restores_exact_directory_sort_position(self):
+        self.env.update(NO_COLOR="1", LC_ALL="C")
+        (self.cwd / "aa").mkdir()
+        for n in range(1, 41):
+            (self.cwd / f"aa!{n:02d}").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'pick(){ printf "<%s>" "$@" >chosen; }\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        for query in (b"a", b"."):
+            os.write(fd, b"pick ./aa\t")
+            self.read_until(fd, b"Tab select")
+            os.write(fd, b"\x13" + query)
+            self.read_until(fd, b"[1/41] filter> " + query)
+            os.write(fd, b"\t" * 32 + b"\r\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "chosen").read_bytes(), b"<./aa!33>")
+            (self.cwd / "chosen").unlink()
+
+        # Revert to exact-first order after filtering. A hidden directory
+        # mark must suppress the space even after its index has changed.
+        for marked in (True, False):
+            if not marked:
+                os.write(fd, b"bind 'set mark-directories off'\r")
+                self.read_until(fd, b"\x1b[?2004h")
+            os.write(fd, b"pick ./aa\t")
+            self.read_until(fd, b"Tab select")
+            os.write(fd, b"\x13!")
+            self.read_until(fd, b"[1/40] filter> !")
+            os.write(fd, b"\x7f")
+            self.read_until(fd, b"[1/41] filter> ")
+            os.write(fd, b"\rX\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            expected = b"<./aa/X>" if marked else b"<./aaX>"
+            self.assertEqual((self.cwd / "chosen").read_bytes(), expected)
+            (self.cwd / "chosen").unlink()
+
     def test_first_tab_in_short_terminal_and_filter_guidance(self):
         self.env["NO_COLOR"] = "1"
         fd = self.terminal_session(editing=True)

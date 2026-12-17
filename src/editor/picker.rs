@@ -711,7 +711,7 @@ pub(super) fn clear_choices(screen: &mut Screen) -> io::Result<()> {
 }
 
 pub(super) fn choose(
-    (completion, exact): (&mut crate::complete::Completion, Option<usize>),
+    (completion, exact): (&mut crate::complete::Completion, &mut Option<usize>),
     line: super::LineView,
     keys: &mut Keys,
     screen: &mut Screen,
@@ -737,7 +737,7 @@ pub(super) fn choose(
             && !session.bindings.ignore_case
     });
     if deferred.is_none() {
-        completion.expand_preview(session);
+        completion.expand_preview(session, exact);
     }
     let mut total = completion.choices.len();
     let styles = Styles::new(session);
@@ -801,7 +801,7 @@ pub(super) fn choose(
         {
             painted = None;
             deferred = None;
-            completion.expand_preview(session);
+            completion.expand_preview(session, exact);
             total = completion.choices.len();
             if styles.decorated() {
                 kinds.resize(total, None);
@@ -824,7 +824,8 @@ pub(super) fn choose(
             let contains = query_matcher(query, session.bindings.ignore_case, locale);
             let rank_leaf = !query.contains('/');
             // A slash-free match cannot straddle the parent boundary. If the
-            // shared parent misses, only the basename can match or rank.
+            // shared parent misses, rank hits by basename alone. Keep the
+            // full haystack for the vectorized substring search.
             let leaf_only = rank_leaf
                 && skip != 0
                 && shared_leaf.is_some()
@@ -891,29 +892,28 @@ pub(super) fn choose(
                     completion.resolve_filename(i, session);
                 }
                 let name = &completion.choices[i];
-                let name = if leaf_only { &name[skip..] } else { name };
                 if !contains(name) {
                     continue;
                 }
                 let rank = if completion.nosort {
                     0
                 } else {
-                    let name_part = if leaf_only {
-                        name.strip_suffix('/').unwrap_or(name)
+                    let name_part = completion.match_name(i);
+                    let mut best = if leaf_only {
+                        prefix_rank(&name_part[skip..]).unwrap_or(4)
                     } else {
-                        completion.match_name(i)
+                        let mut rank = prefix_rank(name).unwrap_or(4);
+                        if name_part.len() != name.len() {
+                            rank = rank.min(prefix_rank(name_part).unwrap_or(4));
+                        }
+                        if rank_leaf
+                            && let Some((_, leaf)) = name_part.rsplit_once('/')
+                            && completion.origin(i) != crate::complete::Origin::Word
+                        {
+                            rank = rank.min(prefix_rank(leaf).unwrap_or(4));
+                        }
+                        rank
                     };
-                    let mut best = prefix_rank(name).unwrap_or(4);
-                    if name_part.len() != name.len() {
-                        best = best.min(prefix_rank(name_part).unwrap_or(4));
-                    }
-                    if rank_leaf
-                        && !leaf_only
-                        && let Some((_, leaf)) = name_part.rsplit_once('/')
-                        && completion.origin(i) != crate::complete::Origin::Word
-                    {
-                        best = best.min(prefix_rank(leaf).unwrap_or(4));
-                    }
                     if best == 4
                         && !name_part.ends_with(query.as_str())
                         && !(session.bindings.ignore_case
