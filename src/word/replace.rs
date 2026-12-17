@@ -123,6 +123,45 @@ fn trim_string(mut text: String) -> String {
     text
 }
 
+// Stream one folded scalar at a time. The failure links reuse overlapping
+// prefixes without allocating a folded copy or an offset map for the subject.
+fn folded_starts(
+    text: &str,
+    needle: &str,
+    locale: crate::session::CharacterLocale,
+    mut replace_at: impl FnMut(usize) -> bool,
+) {
+    let lower = |c| crate::pattern::lower_char(c, locale);
+    let pattern: Vec<_> = needle.chars().map(lower).collect();
+    let mut links = vec![0; pattern.len()];
+    let advance = |mut n: usize, c, links: &[usize]| {
+        while n > 0 && pattern[n] != c {
+            n = links[n - 1];
+        }
+        n + usize::from(pattern[n] == c)
+    };
+    for i in 1..pattern.len() {
+        links[i] = advance(links[i - 1], pattern[i], &links);
+    }
+    let mut n = 0;
+    for (at, c) in text.char_indices() {
+        n = advance(n, lower(c), &links);
+        if n == pattern.len() {
+            // Folded and original UTF-8 widths can differ. Only walk back
+            // over completed, non-overlapping matches.
+            let start = text[..at + c.len_utf8()]
+                .char_indices()
+                .nth_back(n - 1)
+                .unwrap()
+                .0;
+            if replace_at(start) {
+                return;
+            }
+            n = 0;
+        }
+    }
+}
+
 pub(crate) fn substitute(
     text: String,
     compiled: &crate::pattern::ParameterPattern<'_>,
@@ -274,8 +313,16 @@ fn substitute_inner(
                 memchr::memmem::find_iter(lower.as_bytes(), pattern.as_bytes())
                     .any(&mut replace_at);
             }
-        } else {
+        } else if needle.len() <= 32 {
             text.char_indices().any(|(start, _)| replace_at(start));
+        } else {
+            let first = needle.chars().next().unwrap();
+            let mut starts = text
+                .char_indices()
+                .filter_map(|(i, c)| crate::pattern::same_letter(c, first, locale).then_some(i));
+            if !starts.by_ref().take(4).any(&mut replace_at) && starts.next().is_some() {
+                folded_starts(&text, &needle, locale, replace_at);
+            }
         }
         if copied == 0 {
             return text;

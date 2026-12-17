@@ -6747,6 +6747,24 @@ d=${s//$p/X}; echo "$d"
 s=0000X$p; d=${s/$p/Y}; echo "$d"
 """, 0, b"XXX0\n0000XY\n", minimum=5)
 
+    def test_unicode_literal_replacement(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        # The Kelvin sign and k compare equal but occupy different byte widths.
+        p = "k" * 33
+        a = "K" + "K" * 32
+        self.compare(f"""shopt -s nocasematch patsub_replacement
+p={p}; a={a}; s=Kkkkkk:$a$p$p!
+echo "${{s//$p/<&>}}"
+echo "${{s/$p/X}}"
+echo "${{s//$a/Y}}"
+s=$a$p$p$p; echo "${{s//$p/Z}}"
+p=雪雪雪雪雪雪雪雪雪雪雪z; s=雪
+for ((i=0;i<8;i++)); do s+=$s; done
+d=${{s//$p/X}}; echo "${{#d}}"
+s+=Z; d=${{s//$p/X}}; echo "${{#d}}/${{d: -1}}"
+""", 0, (f"Kkkkkk:<{a}><{p}><{p}>!\nKkkkkk:X{p}{p}!\n"
+         "Kkkkkk:YYY!\nZZZZ\n256\n246/X\n").encode(), minimum=(5, 2))
+
     def test_fixed_width_parameter_patterns(self):
         code = r"""s=ab-12:cd-34
 p='??-??'; printf '%s\n' "${s/$p/X}" "${s//$p/(&)}" "${s/#$p/H}" "${s/%$p/T}"
