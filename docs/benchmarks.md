@@ -25,6 +25,12 @@ the submitted argument. 19 runs with 20,000 files.
 | Filter delta KiB | 192/192 | 48/64 |
 | Narrow to last | .306/2.253 | .274/2.271 |
 
+Reversed the order with `tools/bench_reuse.py "$new" "$base" --files 20000 --runs 41`
+at f0ff7d8 with explicit argument boundaries. In base → candidate order
+the medians were 1.756 → .455, 1.685 → .405, 1.744 → .465, 1.177 → 1.131,
+192 → 48 KiB and .271 → .271 ms. The memory delta covers filtering only.
+実行順を逆にした41回でも、初回と再度の Tab と絞り込み中の追加メモリの差を確認した。
+
 At 5k/10k files, median broad filter time was .342/.617 → .325/.598 ms,
 footprint delta 144/208 → 64/48 KiB. The 5k candidate p95 was noisy at
 8.154 ms. Single-rank results write N indices instead of 2N. At 20k that

@@ -35,6 +35,10 @@ data without a reliable interactive gain.
 一致も含めて順位別に分ける。先頭への追加、0件からの復元、確定後の引数は上記の
 試験で確認する。Ctrl-R の検索準備の保持は速度差が安定しないため見送った。
 
+Independent review closed at f0ff7d8. The rotation and append test and
+the benchmark with separate argument checks passed.
+f0ff7d8 で差分レビューを完了し、履歴の交換・追記と引数境界の検証が通った。
+
 ## 2026-12-17 · Reusing reads and shifting cells / 再読の削減と文字の移動
 
 [Native results / 実測](benchmarks.md#shift-read) supersede the 16 KiB
