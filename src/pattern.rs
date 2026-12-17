@@ -544,10 +544,13 @@ pub(crate) use case::{lower_char, printable_utf8};
 // Substitution consumes whole hits. Span rows also need overlapping hits.
 // Leave the choice of state after a full match to the caller.
 pub(crate) fn kmp_step<T: Eq>(pattern: &[T], links: &[usize], mut n: usize, c: &T) -> usize {
-    while n > 0 && &pattern[n] != c {
+    while &pattern[n] != c {
+        if n == 0 {
+            return 0;
+        }
         n = links[n - 1];
     }
-    n + usize::from(&pattern[n] == c)
+    n + 1
 }
 
 pub(crate) fn kmp_links<T: Eq>(pattern: &[T]) -> Vec<usize> {

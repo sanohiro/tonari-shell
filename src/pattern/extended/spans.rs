@@ -221,20 +221,23 @@ fn kmp_folded(
     let pattern: Vec<_> = needle.chars().map(lower).collect();
     let m = pattern.len();
     let links = kmp_links(&pattern);
-    // Keep a second cursor one pattern width behind. Folded characters
-    // can change byte width, so byte subtraction cannot locate the start.
-    let mut starts = text.char_indices();
+    // Original byte offsets are needed for overlapping matches when
+    // folding changes UTF-8 width. Keep just the last m scalar starts.
+    let mut starts = vec![0; m];
+    let mut slot = 0;
     let mut n = 0;
-    for (i, (at, c)) in text.char_indices().enumerate() {
+    for (at, c) in text.char_indices() {
+        starts[slot] = at;
+        slot += 1;
+        if slot == m {
+            slot = 0;
+        }
         n = kmp_step(&pattern, &links, n, &lower(c));
-        if i + 1 >= m {
-            let (start, _) = starts.next().unwrap();
-            if n == m {
-                if emit(start, at + c.len_utf8()) {
-                    return;
-                }
-                n = links[n - 1];
+        if n == m {
+            if emit(starts[slot], at + c.len_utf8()) {
+                return;
             }
+            n = links[n - 1];
         }
     }
 }
