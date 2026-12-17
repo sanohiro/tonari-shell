@@ -14267,8 +14267,8 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
                 os.write(fd, b"\x02" * 3 + b"XY")
                 if shell == TONARI:
                     self.read_until(fd, b"XYend\x1b[3D")
-                os.write(fd, "桜".encode() + b"\x05 >middle\r")
-                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, "桜".encode() + b"\x05 >middle; echo wit''nessOK\r")
+                self.read_until(fd, b"witnessOK\r\n")
                 self.assertEqual((self.cwd / "middle").read_text(), "startXY桜end")
                 (self.cwd / "middle").unlink()
 
