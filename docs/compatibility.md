@@ -1,5 +1,32 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-17 · Unicode replacement / Unicode 文字列の置換
+
+The historical 572-line comparison at fc25e76 predates the empty-suffix
+fix. On eb5a75a and d085068 the same [script](../tests/compat/nocasematch.bash)
+matches GNU Bash 5.3.20 on 567 lines in en_US.UTF-8 on macOS. For all
+five subjects, `@(|q)` can match an empty suffix. With `shopt -s extglob nocasematch; p='@(|q)'; s=A; echo "${s/%$p/[&]}"`,
+Tonari prints `A[]` and Bash prints `A`. The suffix can start at the end,
+so Tonari keeps the empty match. See
+`test_extglob_star_followed_by_nullable_choice_or_plus_matches_empty_suffix`.
+
+過去の572行一致は空の末尾の照合を修正する前の結果。今回の変更前後はともに
+567行が GNU Bash と一致した。5件の違いはすべて上記の空の選択肢であり、
+末尾で空文字列に一致した結果を置換する挙動を維持する。
+
+With `nocasematch` and `patsub_replacement`, let p be 33 copies of k and
+a be K followed by 32 copies of K. For `s=Kkkkkk:$a$p$p!`, GNU Bash
+5.3.20 and Tonari on macOS arm64 in en_US.UTF-8 both produce
+`Kkkkkk:<$a><$p><$p>!` (variables expanded) for `${s//$p/<&>}`.
+The first six characters stay untouched. The Kelvin sign occupies three
+bytes and matches a single ASCII k. See `test_unicode_literal_replacement`
+in [the integration suite](../tests/shell.py).
+
+同じ条件で先頭の6文字とコロンはそのまま残り、後続の3件だけが山括弧で囲まれる。
+ケルビン記号 K は UTF-8 で3バイトだが、照合時は k と同じ1文字として扱う。
+`&` は元の大文字・小文字や記号を保持する。上記テストで先頭1件の置換、逆方向の
+照合、配列、拡張パターンも確認する。
+
 ## 2026-12-17 · Scalar slice evaluation / 部分文字列の式評価
 
 With GNU Bash 5.3.20 and Tonari, `set -- abc; i=0; printf '<%s> %s\n' "${1:9:i++}" "$i"`

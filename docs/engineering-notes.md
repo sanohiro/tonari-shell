@@ -1,5 +1,42 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Empty suffix witness / 空の末尾の照合
+
+On macOS arm64, en_US.UTF-8, `tests/compat/nocasematch.bash` unexpectedly
+differed from the historical 572-line match with GNU Bash. Tonari 0.2.5
+(`/tmp/tndraw.5fBu/unifold`, d085068, BASH_VERSION 5.2.0(1)-tonari)
+and eb5a75a agree on every line. Five lines differ from Bash 5.3.20.
+`shopt -s extglob nocasematch; p='@(|q)'; s=A; echo "${s/%$p/[&]}"`
+reproduces A[] vs A. This follows the [empty alternative rule](compatibility.md)
+in Tonari. The empty alternative consumes zero characters at the end.
+
+上記の照合で従来の572行一致とは異なり、GNU Bash 5.3.20 と5行の差が出た。
+上記の入力で再現し、Tonari の変更前後では全行が一致した。空の選択肢は末尾で
+0文字に一致するので、Tonari では A の後に [] が付く。この挙動を維持する。
+
+## 2026-12-17 · Overlapping literal searches / 重なる検索開始位置
+
+On eb5a75a with `nocasematch`, searching 2N copies of 雪 for N copies
+followed by z retried N matched scalars at each of the first N positions.
+One emoji also moved an otherwise ASCII subject onto this path.
+After four failed probes, `word::replace::folded_starts` now reuses matched
+prefixes with Knuth–Morris–Pratt failure links. It walks back only over
+complete, disjoint hits to recover the original bytes for `&`. Temporary
+storage scales with the pattern. The first prototype also prepared the
+table on dense hits and tiny array values. Count failed probes only and
+skip setup when even four pattern bytes per remaining input byte cannot
+fit. See [native controls and commands](benchmarks.md#unicode-literal)
+and `test_unicode_literal_replacement` in `tests/shell.py`.
+
+eb5a75a で `nocasematch` を有効にし、雪を 2N 個並べた文字列から雪 N 個と
+末尾の z を探すと、先頭 N か所で毎回 N 文字を比較し直した。ASCII の末尾に
+絵文字が1つあるだけでもこの経路を通る。4回の照合失敗後は KMP 法で一致した
+接頭辞の情報を再利用する。置換時の `&` には元の表記が必要なので、一致した
+範囲だけ文字数をさかのぼる。各範囲は重ならず、作業領域は検索語の長さに比例する。
+試作版では連続して一致する場合や短い配列要素でも表を作っていた。失敗だけを
+数え、残りの入力バイト数の4倍を超える検索語では表を作らない。
+[実測と再現手順](benchmarks.md#unicode-literal)と上記の回帰試験で確認できる。
+
 ## 2026-12-17 · Picker QA frames / ピッカーの画面判定
 
 The QA fixture failed even on 8f770be without launching a shell.

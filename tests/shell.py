@@ -5897,6 +5897,10 @@ printf '<%s:%s>\\n' "$HISTCMD" "${HISTCMD@a}" """,
                      minimum=5)
 
     def test_extglob_star_followed_by_nullable_choice_or_plus_matches_empty_suffix(self):
+        # Suffix replacement also admits an empty alternative after the subject.
+        p = self.command(TONARI, """shopt -s extglob nocasematch
+p='@(|q)'; s=A; echo "${s/%$p/[&]}" """)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"A[]\n", b""))
         # Intentional improvement over GNU Bash 5.3.20, which fails on *@(a|) and *+(a|) matching "b".
         p = self.command(TONARI, """shopt -s extglob
 p='*@(a|)'; [[ b == $p ]]; a=$?
