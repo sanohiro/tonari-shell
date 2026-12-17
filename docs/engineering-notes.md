@@ -1,5 +1,52 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Console login with SELinux / SELinux 有効時のログイン
+
+In isolated x86_64 QEMU guests with SELinux enforcing, install the signed
+0.2.6 test RPM, register `/usr/libexec/tonari/bash` in `/etc/shells`, and
+use `usermod -s` to switch an ordinary test account from `/usr/bin/bash`
+to that path between console logins. Compare `getenforce`, `ls -Z` and
+the following `~/.bash_profile` on each login through serial-getty and PAM.
+
+```sh
+echo "LOGIN-OK $0 $BASH_VERSION"
+id -Z
+a=(6 7); echo $((a[0]*a[1]))
+```
+
+Fedora Cloud 45, openSUSE Leap 16.0 and Tumbleweed Minimal VM all printed
+`-bash 5.2.0(1)-tonari` and 42. The distro shells printed 5.3.15, 5.2.37
+and 5.3.20 respectively and 42. Both sessions ran in `unconfined_t` even
+though the executable types were `bin_t` for Tonari and `shell_exec_t`
+for Bash. No local policy changes were required. The guests used
+agetty autologin on a disconnected serial port, so this checks session
+startup, not password authentication or confined accounts.
+
+Do not substitute a direct `login -f` from cloud-init for serial-getty.
+On Fedora that probe reported `no shell: Permission denied`. The AVC
+identified a denied transition from `cloud_init_t` to `unconfined_t`.
+The console test started login in `local_login_t`.
+
+SELinux が Enforcing の x86_64 仮想マシン3環境で、テスト鍵による
+0.2.6 の RPM を導入し、専用の bash パスを /etc/shells に登録した。
+一般ユーザーのログインシェルを切り替え、上記の設定ファイルを実行した。
+実行ファイルのラベルは Tonari が bin_t、システムの Bash が shell_exec_t
+だったが、どちらも unconfined_t で起動し、計算結果は42だった。独自の
+ポリシーは不要だった。隔離したシリアル端末での自動ログインのため、
+パスワード認証と制限付きアカウントは対象外。Fedora の cloud-init から
+直接 login を呼ぶとドメイン遷移を拒否された。通常のコンソールからの
+login は local_login_t で動作するため、実際の起動経路で確認する。
+
+On both openSUSE guests, run `su -s /usr/bin/bash - tntrial -c 'echo "$BASH_VERSION"'`
+and `su - tntrial -c 'echo "$BASH_VERSION"'` with Tonari as the account's
+shell. Both commands failed under cloud-init. The audit log showed the
+same denied transition for each executable. From a root console session
+both printed the corresponding version, still in enforcing mode.
+
+openSUSE の両環境で、Tonari を登録した試験アカウントに対し、上記2通りの
+su を cloud-init から起動するとシステムの Bash も同じ遷移で拒否された。
+通常の管理者コンソールから実行すると、Enforcing のまま両方の版を確認できた。
+
 ## 2026-12-18 · RPM installation and cached updates / RPM の導入と更新
 
 On Docker Desktop for M1, Fedora 45, openSUSE Leap 16.0 and Tumbleweed
