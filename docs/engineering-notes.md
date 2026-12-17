@@ -1,5 +1,95 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Work per visible frame / 画面更新ごとの処理
+
+[Measurements / 実測](benchmarks.md#editor-damage) on native macOS arm64.
+At e718e4d a stable completion page resolves no filenames again and visits
+at most two cells instead of walking up to 32 twice. It jumps to the
+footer only when the page is already present. History moves erase the old
+marker and repaint the selected entry, preserving the header. A single
+printable ASCII line can repaint from an insertion if the prefix styles
+match. Wrapped lines, complex prompts and Unicode keep full layout.
+
+Completion already checks for input every 128 candidates. In the history
+picker, a literal query extension can only remove matches from the scanned
+prefix. Keep at most 32 hits for refinement and remember queries up to
+1,024 bytes. Resume the existing cursor for more hits. Rewind on widening.
+Skip progress frames for complete retained pages. An uncached recent page
+starts with 16 KiB and scans older blocks at 128 KiB. Run
+`tests/shell.py` with `-k middle_insert -k page_refine -k history_fragment`.
+Check the initial page, movement, zero hits, widening, page crossings,
+cancellation and executed arguments.
+
+同一ページ内の補完移動では最大32件を二度たどる処理を省き、変更する最大2件と
+フッターに直接移動する。履歴では旧選択印を消して新しい選択行だけを書き直す。
+行途中の挿入は、印字可能な ASCII 1行で前半の色が変わらないときだけ部分更新する。
+折り返しや日本語、複雑なプロンプトは従来の描画を使う。
+
+補完には既に128件ごとの入力確認がある。履歴検索語の末尾への追加入力では
+既読範囲の候補が増えないため、最大32件を絞って続きから読む。保持する検索語は
+1,024バイトまでとし、条件が広がると先頭から検索する。表示分が揃えば途中経過は
+描かない。キャッシュ外の読み込みは直近16 KiBから始め、以後は128 KiBを使う。
+上記テストで該当なしからの復元、ページ移動、取消と実引数を再確認できる。
+
+For a screen check, use the PTY and pyte model in
+`tools/ci/whole-editor.py` at 80×24, 36×6 and 120×30. Compare the visible
+characters and caret after each key packet, allowing 25 ms of quiet.
+With 70 `name-NN` choices, use Tab, Shift-Tab, arrows and page keys.
+With 32 `echo pick-NN 桜` records, use Ctrl-R, `pick-`, Tab, nine Down,
+four Up, `02x`, Backspace, Down and Ctrl-G. Also insert text, quotes
+and 桜 before the end of `echo helloend`. All 207 snapshots agreed
+between 8f770be and e718e4d. This comparison does not check color.
+
+上記3サイズで補完70件の移動、履歴32件の絞り込み・取消、英字・引用符・桜の
+途中挿入を比較した。色を除く表示文字とカーソル位置は計207時点で一致した。
+
+Independent review found a stale prefix on 0.2.5 c7f5d42
+(`/tmp/tndraw.5fBu/next`). With highlighting off, bind Ctrl-T to
+`\t\C-hAZ\C-hB`, type `zzzzfoo`, Ctrl-B three times, then Ctrl-T.
+The display showed `zzzzBfoo` until Ctrl-L revealed `zzzABfoo`. Replay
+skips paints so matching columns do not guarantee equal prefixes. Reproduced
+and fixed in e718e4d. Only ordinary text dispatch can request a partial
+insert. Replay, traps and resizes invalidate it. Use `-k replay_middle`
+and `-k picker_marker` for the adjacent-row CRLF and marker widths in five
+locale/override combinations. Independent review closed at 9173876 after
+the Bash 3.2 and 5.3 command-output witness passed. An independent source
+read also suggested that resizing while ranking a queued completion could
+lose a pending action. This is an unverified pre-existing hypothesis about
+the interrupted ranking loop, outside the redraw changes.
+
+独立レビューで上記の再生操作を確認した。c7f5d42 では描画を省いた間に同じ列の
+手前の文字が変わり、実際は `zzzABfoo` なのに `zzzzBfoo` と見えていた。
+e718e4d で通常入力だけを部分更新の対象にし、再生・トラップ・サイズ変更後には
+使わない。隣接行への移動は CRLF を使い、5条件の選択印も確認した。Bash 3.2 と
+5.3 で実行結果を照合し、9173876 で再レビューを完了した。別途、補完の順位計算中に
+端末サイズを変えると保留中のキー操作を失う可能性が挙がった。従来の中断処理に
+関する未再現の仮説で、今回の描画変更の対象外。
+
+## 2026-12-17 · Long hint timing probe / 長いヒントの計測
+
+With the native 8f770be release copied to `/tmp/tndraw.5fBu/base`,
+`tools/bench_history_fields.py --entries 10000 --runs 1` (base and
+`target/debug/tonari`) timed out once on Alt-F after typing ` save long-`.
+The probe expected the full prefix followed immediately by the dim suffix.
+The captured tail ended at the prefix after a viewport redraw. Cause and
+reproducibility initially unconfirmed. The picker measurements also require
+Tab after Ctrl-R and the query to open the list.
+
+同日の上記比較で ` save long-` の後の Alt-F が一度タイムアウトした。
+計測側は補った全文の直後に薄い表示を期待したが、取得した末尾は再描画後の
+接頭辞だった。記録時点で原因・再現性は未確認。履歴一覧の計測には
+Ctrl-R と検索語に続く Tab も必要。
+
+Confirmed on 0.2.5 at 8f770be and the prototype. With 4,096 trailing
+words the viewport ends in an ellipsis. Enter passed `long-` both immediately
+and after waiting. `Screen::window_frame` deliberately disables acceptance
+of clipped hints. Use 128 trailing words to time a visible acceptance.
+The old long-hint numbers used a different workload.
+
+0.2.5 の 8f770be と試作版で再現。後続4,096語では末尾が省略され、待ってからでも
+実引数は `long-` だった。画面に収まらない候補の採用を防ぐ仕様を確認したので、
+採用時間の測定は後続128語に変更した。旧測定と直接比較しない。
+
 ## 2026-12-17 · Replay admission and replacement / 再実行の記録と置換
 
 At 0ce2664 the admission decision also selected the evaluator. In a private

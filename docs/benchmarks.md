@@ -1,5 +1,82 @@
 # Startup and execution / 起動と実行性能
 
+<a id="editor-damage"></a>
+## 2026-12-17 · Editor redraw and history / 再描画と履歴
+
+Apple M1, macOS 27.2.1, local APFS, native arm64 PGO via
+`sh tools/build-release.sh`, 8f770be → e718e4d. File size 2,182,736 → 2,182,720 B,
+`__text` 1,967,812 → 1,969,292 B. Only libSystem in `otool -L` on the
+candidate. Python 3.14, fresh private PTYs, three warmups then 31 rotating
+samples per build. Milliseconds, median/p95 to PTY output, including the
+reader. No emulator rendering time. GNU Bash 5.3.20 has the same middle
+edit, the two pickers are Tonari controls.
+
+| Operation / 操作 | Base | Candidate | PTY bytes before → after |
+|---|---:|---:|---:|
+| Insert 12 times before `end` | .153/.193 | .137/.194 | 882 → 132 |
+| Ctrl-R, pick token, time Tab | .121/.189 | .123/.162 | 338 → 338 |
+| Down seven then Up seven | .235/.294 | .217/.350 | 3,262 → 616 |
+| Extend query with `-0` | .075/.141 | .019/.052 | 344 → 235 |
+| Recent match visible | .139/.194 | .145/.178 | |
+| Old match visible | .569/.678 | .567/.675 | |
+| Typeahead match visible | .079/.105 | .079/.109 | |
+
+Bash middle insertion took .445/.569 ms and 60 B. Syntax highlighting was
+disabled for the first four rows. The draft had 40 x's before the caret.
+The history held 100,000 distinct entries. After appending externally
+between search and Tab, the median extra live footprint relative to pre-Tab
+was 144 → 16 KiB both at the page and after Ctrl-G. At 50k/200k entries
+the corresponding open deltas were 128 → 16 and 144 → 16 KiB. Refinement
+medians at those sizes were .079 → .018 and .081 → .021 ms.
+The memory figures measure incremental cost inside a running shell.
+
+A first prototype delayed intermediate frames by up to 250 µs between
+polls. Opening took .126 → .099 ms but typeahead echo went from .046
+to .087 ms (15 samples of the fields control). Keep immediate progress and
+skip redundant frames only when known results suffice. The final echo
+control was .045 → .045 ms. Down after mixed duplicate rows took
+5.027/5.547 → 5.052/5.742 ms (15 samples).
+
+Tab and Shift-Tab across the same page used 166.4 → 149.1 B per move.
+Median times for 14/28/56 moves were .215/.404/.790 → .214/.395/.787 ms
+(71 runs). Forward/reverse traversal through 1,024 directories took
+2.249/2.050 → 2.101/2.075 ms (15 runs). At 20k files first match, typo
+correction and prepend took .507/.034/.047 → .506/.038/.054 ms (11 runs).
+These controls show no clear speed win for completion. Keep the smaller
+output and bounded visits on stable pages. They still rebuild the draft.
+
+The terminal-model check (pyte 0.8.2, 21 runs, visible text and caret,
+then verify the whole draft) gave these median/p95 times in milliseconds.
+A single insertion remains slower than Bash by tens of microseconds.
+The 12-edit test above includes repeated PTY round trips and different
+redisplay sequences. Neither result establishes general Bash parity.
+The emoji and long command exercise unchanged fallbacks.
+
+| Input | Base | Candidate | Bash |
+|---|---:|---:|---:|
+| Single ASCII | .075/.120 | .064/.144 | .051/.112 |
+| Single emoji | .105/.161 | .090/.145 | .060/.087 |
+| Insert into 4 KiB line | .141/.218 | .136/.225 | .091/.127 |
+
+同じ端末で実行順を交替し、入力から PTY 出力までを計測した。履歴10万件で
+外部追記後の一覧表示と取消後の追加メモリはともに中央値 144 → 16 KiB。
+検索語の追加と行途中の挿入は短縮した。一定時間待って描画をまとめる案は
+先行入力の表示を遅らせたため不採用。補完移動は時間短縮を確認できず、
+同一ページで調べるセル数と出力の削減に効果があった。単発の挿入でカーソル位置まで確認すると
+Bash の方が数十 µs 速い。Linux は未計測。
+
+```sh
+for n in 50000 100000 200000; do
+  python3.14 tools/bench_editor_damage.py "$base" "$new" --bash /opt/homebrew/bin/bash --entries "$n" --runs 31
+done
+python3.14 tools/bench_history_fields.py "$base" "$new" --entries 100000 --runs 31
+python3.14 tools/bench_history_fields.py "$base" "$new" --entries 100000 --runs 15 --deep-page --mixed-records --alternating
+python3.14 tools/bench_plan.py "$base" "$new" --move --runs 71
+python3.14 tools/bench_plan.py "$base" "$new" --traverse 1024 --runs 15
+python3.14 tools/bench_picker.py "$base" "$new" --files 20000 --runs 11 --filter-edits report
+python tools/ci/whole-editor.py --shell base="$base" --shell final="$new" --shell bash=/opt/homebrew/bin/bash --case single-key --case single-emoji --case mid-insert --runs 21 --require final --output editor.jsonl
+```
+
 <a id="pr101-replay"></a>
 ## 2026-12-17 · Replay review / 再実行のレビュー後
 
