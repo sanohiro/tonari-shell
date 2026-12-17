@@ -1,5 +1,39 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-18 · Case words and job notifications / case 内の単語とジョブ通知
+
+On macOS 27.2.1 arm64, Tonari bfed5cd and GNU Bash 5.3.20 differ on
+the following inputs. Keep these results in Tonari. Run
+`python3 tests/shell.py "$release" -k case_for_list -k stopped_job_label`.
+
+* `case q in q) for w in esac; do echo "$w"; done ;; esac` prints
+  `esac` from a file or stdin. Bash exits 2. Its `special_case_tokens`
+  can recognize an outer case terminator after the inner `in`.
+  Tonari's `for_clause` treats a word in the iteration list as data.
+* `sleep 5 & s=$!; kill -STOP "$s"; sleep .1; jobs -l; jobs -s; kill -CONT "$s"; kill "$s"; wait`
+  reports `Suspended (signal): 17` and `Stopped`. With job control off,
+  Bash's `waitchld` omits WUNTRACED here, so Bash reports Running and
+  omits the stopped job. With `set -m` on a terminal Bash also shows the
+  signal description in the long listing. Preserve that detail and the
+  actual stop even without job control. The short POSIX label is
+  `Stopped(SIGSTOP)`. Signal descriptions depend on the OS and locale.
+* `for i in {1..300}; do { :; } & done; for i in {1..300}; do /usr/bin/true; done; wait; jobs; echo end`
+  prints only `end`. Bash can retain the last asynchronous job as Done
+  before `end` after foreground work. Without the second loop both printed
+  only `end`. Bare wait consumes completed jobs in Tonari, leaving stopped
+  jobs available. This avoids reporting an already collected completion.
+
+macOS 27.2.1 arm64 で上記の入力を比較し、次の挙動を維持する。
+
+* ファイルでも標準入力でも、内側の for の列挙中にある esac は値として出力する。
+  Bash は外側の case の終端と解釈し、構文エラーで終了する（状態2）。
+* ジョブ制御なしの Bash では Running と表示し、停止一覧にも載らない。
+  Tonari は実際の停止を反映し、詳細にはジョブ制御ありの Bash と同様に
+  OS のシグナル説明を残す。短い表示は通常 Stopped、POSIX 時は Stopped(SIGSTOP)。
+* 前景コマンドを挟むと Bash では最後の非同期ジョブの Done が残ることがある。
+  Tonari では引数なしの wait で回収済みの完了を再通知せず、停止中のジョブを残す。
+  前景ループを外すと両者とも end のみを出力した。
+
 ## 2026-12-18 · Declaration attributes and parsing / 宣言属性と構文解析
 
 On macOS arm64, Bash 5.3.20 and Tonari 3c9115d both print `ab` for

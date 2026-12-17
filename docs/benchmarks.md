@@ -1,5 +1,55 @@
 # Startup and execution / 起動と実行性能
 
+<a id="case-file-106"></a>
+## 2026-12-18 · Large case files / 大きな case ファイル
+
+Apple M1, macOS 27.2.1 arm64, APFS, LC_ALL=C. Build each Tonari with
+`sh tools/build-release.sh` (native PGO). Run
+`python3.14 tools/bench_case_file.py "$base" "$first" "$experiment" "$final" /opt/homebrew/bin/bash`.
+Two warmups then nine rotating samples per input, median milliseconds including
+startup. The script verifies stdout, stderr and status for the first and last
+matches. Base bfed5cd, first eb3e63b, experiment with one combined read/parse
+buffer and deferred job formatting, final cee7f2a, GNU Bash 5.3.20.
+The job changes were dropped to preserve per-process signal descriptions.
+The combined buffer did not consistently improve the affected rows.
+
+同じ M1 の配布用ビルドを上記の順で指定し、順番をずらして2回の予熱後に
+9回ずつ測った。起動を含む中央値（ms）。先頭と末尾の一致で出力、標準エラー、
+終了状態を照合した。初回案から読み込みと解析のバッファを統合した試作は
+対象の行で安定して改善せず、ジョブ表示の変更も停止理由を維持するため外した。
+
+| Arms / 分岐 | Key / 一致 | Bytes / 入力 | Base / 変更前 | First / 初回 | Experiment / 試作 | Final / 採用 | Bash |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 750 | 0 | 32811 | 4.87 | 4.65 | 4.78 | 4.74 | 10.89 |
+| 750 | 749 | 32813 | 4.85 | 4.71 | 4.67 | 4.70 | 10.91 |
+| 1500 | 0 | 66811 | 6.39 | 6.16 | 6.12 | 6.44 | 13.35 |
+| 1500 | 1499 | 66814 | 6.11 | 5.87 | 5.89 | 5.86 | 12.83 |
+| 3000 | 0 | 135811 | 24.09 | 8.41 | 8.25 | 8.34 | 16.19 |
+| 3000 | 2999 | 135814 | 24.17 | 8.34 | 8.33 | 8.29 | 16.49 |
+| 6000 | 0 | 273811 | 42.93 | 12.98 | 12.90 | 12.99 | 23.16 |
+| 6000 | 5999 | 273814 | 42.90 | 13.00 | 13.04 | 12.99 | 23.71 |
+
+Whole file / ファイル全体 (B) 2,199,264 → 2,199,280 → 2,199,280 → 2,199,264.
+`__text` (B) 1,986,308 → 1,986,768 → 1,987,484 → 1,986,108.
+`otool -L` on the final executable lists only libSystem. 採用版は libSystem のみにリンクする。
+
+**Darwin FIFO.** Repeat the [reader witness](compatibility.md#darwin-fifo-child-exit)
+100 times per condition, separate shell processes, one temporary directory and
+FIFO per shell implementation, 700 ms timeout. Tonari bfed5cd
+(`/tmp/tn105.1797527080825/tonari4`, 5.2.0(1)-tonari) returned `0/msg/0/7`
+100 times without a trap. With `trap : CHLD`, 57 passed and 43 returned
+`1//141/7`. Bash 5.3.20 with the trap had 90 clean passes, three correct
+outputs with diagnostics, four losses and three timeouts. Without it Bash
+had 93 passes, three losses and four timeouts. Cause unconfirmed. Keep this
+open until a fix allows the callback to run before a peer connects and
+avoids the [earlier overhead](#second-long-session).
+
+**Darwin の FIFO** ではシェルの種類ごとに作業場所と FIFO を用意し、条件ごとに
+別プロセスで100回、各700 ms まで試した。Tonari はトラップなしで全件成功、
+CHLD ありで43回メッセージが消失。Bash も CHLD ありで4回消失、3回タイムアウトし、
+正常出力93回のうち3回は診断を伴った。なしでも3回消失、4回タイムアウトした。
+原因は未確認。接続前にトラップを実行でき、以前の試作の負荷も避けられる修正が必要。
+
 <a id="audit-appends-2026-12-18"></a>
 ## 2026-12-18 · Appends, alias scan, long needles and job polling / 追記・エイリアス走査・長い検索語・ジョブ回収
 
