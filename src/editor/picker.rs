@@ -823,6 +823,12 @@ pub(super) fn choose(
             }
             let contains = query_matcher(query, session.bindings.ignore_case, locale);
             let rank_leaf = !query.contains('/');
+            // A slash-free match cannot straddle the parent boundary. If the
+            // shared parent misses, only the basename can match or rank.
+            let leaf_only = rank_leaf
+                && skip != 0
+                && shared_leaf.is_some()
+                && !contains(&completion.choices[0][..skip]);
             dirty = false;
             let narrows =
                 |old: &str| !old.is_empty() && (query.starts_with(old) || query.ends_with(old));
@@ -885,18 +891,24 @@ pub(super) fn choose(
                     completion.resolve_filename(i, session);
                 }
                 let name = &completion.choices[i];
+                let name = if leaf_only { &name[skip..] } else { name };
                 if !contains(name) {
                     continue;
                 }
                 let rank = if completion.nosort {
                     0
                 } else {
-                    let name_part = completion.match_name(i);
+                    let name_part = if leaf_only {
+                        name.strip_suffix('/').unwrap_or(name)
+                    } else {
+                        completion.match_name(i)
+                    };
                     let mut best = prefix_rank(name).unwrap_or(4);
                     if name_part.len() != name.len() {
                         best = best.min(prefix_rank(name_part).unwrap_or(4));
                     }
                     if rank_leaf
+                        && !leaf_only
                         && let Some((_, leaf)) = name_part.rsplit_once('/')
                         && completion.origin(i) != crate::complete::Origin::Word
                     {

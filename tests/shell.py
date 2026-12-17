@@ -12171,6 +12171,35 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "draft").read_text(), ":" + str(self.cwd / "child"))
 
+    def test_picker_filters_sibling_paths_and_ranks_directory_names(self):
+        self.env.update(NO_COLOR="1", LC_ALL="C")
+        parent = self.cwd / "group"
+        parent.mkdir()
+        (parent / "item").mkdir()
+        for name in ["item-more", "item-report", "ix-report"]:
+            (parent / name).touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b'pick(){ printf "<%s>" "$@" >chosen; }\r')
+        self.read_until(fd, b"\x1b[?2004h")
+        for query, count, choice in [
+            (b"item", 3, b"item/"),
+            (b"report", 2, b"item-report"),
+            (b"roup", 4, b"item-more"),
+            (b"up/ix", 1, b"ix-report"),
+            (b"ITEM", 3, b"item/"),
+        ]:
+            if query == b"ITEM":
+                os.write(fd, b"bind 'set completion-ignore-case on'\r")
+                self.read_until(fd, b"\x1b[?2004h")
+            os.write(fd, b"pick group/i\t\x13")
+            self.read_until(fd, b"filter> ")
+            os.write(fd, query)
+            self.read_until(fd, f"[1/{count}] filter> ".encode() + query)
+            os.write(fd, b"\r\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            self.assertEqual((self.cwd / "chosen").read_bytes(), b"<group/" + choice + b">")
+            (self.cwd / "chosen").unlink()
+
     def test_picker_ranks_names_without_generated_punctuation(self):
         self.env.update(NO_COLOR="1", PICK_Cat="one", PICK_cat_more="two")
         (self.cwd / "cat").mkdir()
