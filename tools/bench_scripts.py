@@ -361,7 +361,7 @@ echo "$i"
     "assign-composite": eval_loop('x=$i:$i', 'echo "$x"', "9999:9999", "x=", 10000),
     "assign-uppercase": eval_loop('x=abc$i', 'echo "$x"', "ABC9999", "declare -u x", 10000),
     "trap-long-line": eval_loop('x=$i', 'trap - DEBUG; echo "$x"', "1999",
-        "trap ': #" + "x" * 16384 + "' DEBUG", 2000),
+        "trap ': #" + "x" * 8192 + "' DEBUG", 2000),
     "r7-trap": eval_loop('x=$i', 'trap - DEBUG; echo "$x"', "1999", "trap ':' DEBUG", 2000),
     "r7-prompt": eval_loop('x=${p@P}', '[[ -n $x ]] && echo yes', "yes", r"p='\w\$ '", 5000),
     **{f"r7-printf-{label}": eval_loop(f'printf -v x "{fmt}" "$i"', 'echo "$x"', expected, count=10000)

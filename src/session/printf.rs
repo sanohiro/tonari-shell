@@ -162,29 +162,22 @@ pub(crate) fn execute(
     };
     if let Some(name) = target
         && format == "%s"
+        && values.len() <= 1
     {
-        // Repeating an unadorned %s produces the concatenation of the
-        // original UTF-8 arguments, with no numeric or escape processing.
-        let joined;
-        let text = match values {
-            [] => "",
-            [one] => one.as_str(),
-            _ => {
-                joined = values.concat();
-                &joined
-            }
-        };
+        let text = values.first().map_or("", String::as_str);
         // Shell variables stop at the first NUL even on the borrowed path.
         return variables.assign_output(name, text.split('\0').next().unwrap_or(""), bindings, 0);
     }
+    let strings = target.is_some() && format == "%s";
     let mut args = Arguments {
         stdout: (capture.is_none() && target.is_none()).then(StdoutProgress::default),
         values,
         status: 0,
         locale: None,
-        byte_char_codes: values
-            .iter()
-            .any(|s| matches!(s.as_bytes().first(), Some(b'\'' | b'"')))
+        byte_char_codes: !strings
+            && values
+                .iter()
+                .any(|s| matches!(s.as_bytes().first(), Some(b'\'' | b'"')))
             && variables.read().ascii_quoting(),
     };
     let mut output = if args.stdout.is_some() || target.is_some() {
@@ -192,7 +185,12 @@ pub(crate) fn execute(
     } else {
         Vec::new()
     };
-    if matches!(format.as_str(), "%s\\n" | "%s\n") {
+    if strings {
+        // Repeat a plain string field in the reusable output buffer.
+        for value in values {
+            output.extend_from_slice(value.as_bytes());
+        }
+    } else if matches!(format.as_str(), "%s\\n" | "%s\n") {
         string_lines(&mut output, values);
     } else {
         let mut cached = [None; 4];

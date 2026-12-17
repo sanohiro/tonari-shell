@@ -6738,6 +6738,15 @@ d=${p//$s/no}; echo "$d"
          b"<ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789>:<abcdefghijklmnopqrstuvwxyz123456789>\n"
          b"!:abcdefghijklmnopqrstuvwxyz123456789\nabcdefghijklmnopqrstuvwxyz123456789\n"), minimum=(5, 2))
 
+        # Cross the direct-probe limit with overlapping starts. A consumed
+        # match must not be emitted twice when the search changes strategy.
+        self.compare(r"""shopt -s nocasematch
+printf -v p '%033d' 0
+printf -v s '%0100d' 0
+d=${s//$p/X}; echo "$d"
+s=0000X$p; d=${s/$p/Y}; echo "$d"
+""", 0, b"XXX0\n0000XY\n", minimum=5)
+
     def test_fixed_width_parameter_patterns(self):
         code = r"""s=ab-12:cd-34
 p='??-??'; printf '%s\n' "${s/$p/X}" "${s//$p/(&)}" "${s/#$p/H}" "${s/%$p/T}"

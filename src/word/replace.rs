@@ -258,21 +258,21 @@ fn substitute_inner(
             if needle.len() > text.len() {
                 return text;
             }
-            if needle.len() > 32 {
-                // A long repeated prefix can otherwise be compared at every
-                // byte. ASCII folding preserves offsets for the original &.
+            let first = needle.as_bytes()[0];
+            let mut starts = memchr::memchr2_iter(
+                first.to_ascii_lowercase(),
+                first.to_ascii_uppercase(),
+                text.as_bytes(),
+            );
+            if needle.len() <= 32 {
+                starts.any(&mut replace_at);
+            } else if !starts.by_ref().take(4).any(&mut replace_at) && starts.next().is_some() {
+                // Fold only after repeated candidate starts. Search from zero
+                // to preserve non-overlap. replace_at skips consumed matches.
                 let lower = text.to_ascii_lowercase();
                 let pattern = needle.to_ascii_lowercase();
                 memchr::memmem::find_iter(lower.as_bytes(), pattern.as_bytes())
                     .any(&mut replace_at);
-            } else {
-                let first = needle.as_bytes()[0];
-                memchr::memchr2_iter(
-                    first.to_ascii_lowercase(),
-                    first.to_ascii_uppercase(),
-                    text.as_bytes(),
-                )
-                .any(&mut replace_at);
             }
         } else {
             text.char_indices().any(|(start, _)| replace_at(start));
