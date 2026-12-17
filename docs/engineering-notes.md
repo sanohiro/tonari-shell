@@ -1,5 +1,49 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Reusing reads and shifting cells / 再読の削減と文字の移動
+
+[Native results / 実測](benchmarks.md#shift-read) supersede the 16 KiB
+initial read in the earlier redraw trials. On a history window miss,
+`Filter::fill` can serve the first hit and following pages from one read,
+as in the head-buffer check in [less](https://github.com/gwsw/less/blob/master/ch.c).
+Remember the start only after a complete read. Limit the slice to the
+unvisited prefix. A partial record at the boundary still needs an earlier
+read. Use `-k history_resume_uncached -k history_fragment` in tests/shell.py
+to check an external append, a 150 kB row and unfinished records.
+
+Like [tmux](https://github.com/tmux/tmux/blob/master/tty.c), restrict
+ICH/DCH to terminals where we expect cell shifts. Use the xterm, screen
+and tmux names with or without the -256color suffix. Only shift one
+printable ASCII cell on an unwrapped line with a plain prompt and no styled
+suffix before or after the edit. Repaint if the syntax changes. Test with
+`-k middle_shift -k middle_quoted -k replay_middle`. In the pyte 0.8.2
+model from tools/ci/whole-editor.py, compare the top four rows including
+attributes and caret after typing `echo abc` followed by end, 40 x's,
+a quoted word, Japanese text or $USER. Move back over that suffix, insert
+two letters, Backspace, Ctrl-D and repeat around Home and End. With
+highlighting on/off and 36/80 columns, 300 snapshots agreed. Real
+terminal implementations beyond the model were not checked individually.
+
+The direct picker assembly trial saved a copy but had no consistent
+effect on movement through a PTY. Retain the original code. Check
+`tools/bench_plan.py --move --suffix 4096` for the selected word and
+remaining argument. Independent review closed at 81cbb50. Split PTY reads could
+charge Readline's Ctrl-L cursor restoration to Backspace. Drain the full
+sequence before timing. Force one-byte reads to verify both Bash erase
+counts stay at 60 B per 12 keys.
+
+前回の初回16 KiB読み込みを見直した。履歴キャッシュ外では4 KiBから始め、
+読み切ったバッファだけを使い回す。既読部分を除き、行頭が欠ける場合は前の
+範囲を読み直す。上記テストで外部追記、長い行、未完の行を確認した。
+
+xterm・screen・tmux と各 -256color で、単純なプロンプト、折り返しのない
+印字可能 ASCII 1行、編集前後とも後半に装飾がない場合に限り、1文字の
+挿入・削除に端末命令を使う。色の有無と幅を変えた端末モデルで300時点の
+文字・属性・カーソルが一致した。各端末の実機では未検証。補完の仮入力を
+直接組み立てる案は速度差が安定せず不採用。独立レビューで見つかった
+Ctrl-L 後の計測誤差を修正し、1バイトずつ受信しても Bash の後退削除12回が
+60バイトになることを確認した。
+
 ## 2026-12-17 · Work per visible frame / 画面更新ごとの処理
 
 [Measurements / 実測](benchmarks.md#editor-damage) on native macOS arm64.

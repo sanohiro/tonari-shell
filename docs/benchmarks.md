@@ -1,5 +1,64 @@
 # Startup and execution / 起動と実行性能
 
+<a id="shift-read"></a>
+## 2026-12-17 · Journal reads and cell shifts / 履歴の読み込みと文字の移動
+
+Apple M1, macOS 27.2.1, APFS, native arm64 PGO (`sh tools/build-release.sh`),
+eeb1348 → 256e62d. Whole files 2,182,720 B each, `__text` 1,969,292 →
+1,970,972 B, libSystem only. Prototype with 16 KiB reuse and direct draft
+assembly 2,182,720 B / 1,971,608 B. Python 3.14, fresh xterm-256color PTYs,
+syntax off. Three warmups then 41 rotating samples twice. Median/p95 ms in
+the first series. Each insert or Backspace sequence has 12 separate PTY
+round trips, with Ctrl-L and the final argument check outside the timer.
+
+| Operation / 操作 | Base | Candidate | Bash 5.3.20 | Bytes before → after |
+|---|---:|---:|---:|---:|
+| Insert before 3 cells | .146/.197 | .129/.198 | .414/.508 | 132 → 48 |
+| Backspace before 3 cells | .125/.220 | .118/.171 | .400/.469 | 870 → 48 |
+| Insert before 40 cells | .138/.167 | .131/.161 | .433/.523 | 588 → 48 |
+| Backspace before 40 cells | .122/.150 | .119/.140 | .425/.486 | 870 → 48 |
+| Open after external append | .123/.144 | .123/.140 | | |
+| Down 24 times | .437/.510 | .439/.562 | | |
+
+Second series medians in row order were .139/.122/.137/.122/.128/.500 →
+.131/.117/.130/.116/.122/.452. Bash used 60 bytes for each 12-key sequence.
+Timings include protocol-dependent PTY handling. For single operations
+see [the earlier screen check](#editor-damage).
+
+On 100,000 rows after an external append, the median footprint delta at
+open and after cancellation was +16 → 0 KiB twice. The new reader still
+allocates 4 KiB, below a 16 KiB page. In a separate instrumented debug
+build log `part.len()` just before `read_exact_at` in `Filter::fill`.
+With the same memory fixture and 10,000 rows, Tab read 2 × 16 KiB and
+three further pages raised that to 5 × 16 KiB. Reuse reduced both to one
+16 KiB read. A smaller first read reduced both to one 4 KiB read. Keep
+this for less I/O and memory. Local 24-key time was flat. Old match,
+typeahead and mixed duplicate page controls took .532/.643, .081/.098,
+5.088/5.553 → .551/.593, .080/.100, 5.109/5.757 ms.
+
+Rejected the direct prefix + selection + suffix draft prototype. It saves
+one suffix move when the replacement length changes, but the draft is
+still laid out again. For 56 moves over 64 choices with 0/1/2/4 KiB
+after the cursor, two rotating 31-run series gave median milliseconds
+.763/1.902/2.383/3.244 → .796/1.857/2.331/3.242 and
+.792/1.861/2.306/3.246 → .798/1.877/2.342/3.256.
+No repeatable win. The final binary retains the original draft code.
+
+3桁・40桁の手前で挿入と後退削除を各12回実行。2回の測定とも中央値が短縮し、
+出力は各48バイトになった。履歴は外部追記後の一覧と24回の移動で合計80 KiB
+読んでいたものが4 KiBになった。追加の物理メモリの中央値が0 KiBでも
+バッファ自体は確保する。移動時間は同等。補完中の仮入力を3分割して組み立てる
+案は効果が安定しなかったので戻した。Linux は未計測。
+
+```sh
+python3.14 tools/bench_editor_damage.py "$base" "$new" --entries 100000 --runs 41 --bash /opt/homebrew/bin/bash
+for n in 0 1024 2048 4096; do
+  python3.14 tools/bench_plan.py "$base" "$trial" --move --suffix "$n" --runs 31
+done
+python3.14 tools/bench_history_fields.py "$base" "$new" --entries 100000 --runs 21
+python3.14 tools/bench_history_fields.py "$base" "$new" --entries 100000 --runs 13 --deep-page --mixed-records --alternating
+```
+
 <a id="editor-damage"></a>
 ## 2026-12-17 · Editor redraw and history / 再描画と履歴
 
