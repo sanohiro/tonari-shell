@@ -17,7 +17,8 @@ fn recent_journal<'a>(
 ) -> Option<(Cow<'a, [u8]>, std::ops::Range<usize>)> {
     const WINDOW: u64 = 256 * 1024;
     let (mut input, meta) = super::open_journal(&recall_file(session)?).ok()?;
-    let count = meta.len().min(WINDOW);
+    // One byte of lookbehind distinguishes a complete first row from a fragment.
+    let count = meta.len().min(WINDOW + 1);
     if count == 0 {
         return None;
     }
@@ -34,7 +35,7 @@ fn recent_journal<'a>(
         Cow::Owned(bytes)
     };
     let end = memchr::memrchr(b'\n', &data)?;
-    let first = if start == 0 {
+    let first = if count <= WINDOW {
         0
     } else {
         memchr::memchr(b'\n', &data[..end])? + 1
@@ -52,16 +53,42 @@ fn successful_rows<'a>(
     let mut groups = Vec::new();
     let mut positions = HashMap::new();
     let finder = memchr::memmem::FinderRev::new(needle.as_bytes());
-    for (i, row) in bytes.rsplit(|&b| b == b'\n').enumerate() {
+    // Reject several unrelated records with one search. Split only at
+    // newlines so a long command or a quoted fragment stays in one block.
+    let possible = |s: &[u8]| {
+        finder
+            .rfind(s)
+            .or_else(|| memchr::memrchr3(b'\\', b'\'', b'"', s))
+    };
+    let mut rest = bytes;
+    let blocks = std::iter::from_fn(|| {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest.len().saturating_sub(2048);
+        let start = memchr::memrchr(b'\n', &rest[..end]).map_or(0, |i| i + 1);
+        let block = &rest[start..];
+        rest = &rest[..start.saturating_sub(1)];
+        Some(block)
+    });
+    let rows = blocks
+        .filter(|block| {
+            if possible(block).is_some() {
+                return true;
+            }
+            if editing {
+                crate::editor::preview::scan_input();
+            }
+            false
+        })
+        .flat_map(|block| block.rsplit(|&b| b == b'\n'));
+    for (i, row) in rows.enumerate() {
         if editing && i % 64 == 0 {
             crate::editor::preview::scan_input();
         }
         // Most rows can be rejected before UTF-8 validation and field
         // parsing. A quoted or escaped argument may span multiple pieces.
-        let Some(pos) = finder
-            .rfind(row)
-            .or_else(|| memchr::memrchr3(b'\\', b'\'', b'"', row))
-        else {
+        let Some(pos) = possible(row) else {
             continue;
         };
         let Ok(row) = std::str::from_utf8(row) else {
@@ -126,7 +153,7 @@ pub(crate) fn candidates(
         return Vec::new();
     };
     let logical = session.get("PWD").unwrap_or_default();
-    let root = project(&cwd);
+    let root = std::cell::LazyCell::new(|| project(&cwd));
     let needle = if prefix.is_empty() {
         option.unwrap_or("")
     } else {
@@ -338,9 +365,37 @@ mod tests {
         check(&history, true, "amber");
         let replacement = path.with_extension("new");
         std::fs::write(&replacement, format!("{rows}1\t1\t0\t/\t: green\npartial")).unwrap();
-        std::fs::rename(replacement, path).unwrap();
+        std::fs::rename(replacement, &path).unwrap();
         check(&history, false, "green");
+        let first = "1\t1\t0\t/\t: amber\n";
+        let tail = format!("{first}{}\n", "x".repeat(256 * 1024 - first.len() - 1));
+        for prefix in ["z\n", "z", ""] {
+            std::fs::write(&path, format!("{prefix}{tail}")).unwrap();
+            let mut fresh = crate::history::History::default();
+            fresh.prepare_search(&session, &|| false);
+            for source in [None, Some(&fresh)] {
+                let (data, range) = recent_journal(&session, source).unwrap();
+                assert_eq!(data[range].starts_with(first.as_bytes()), prefix != "z");
+            }
+        }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn block_filter_keeps_whole_rows_and_newest_group_order() {
+        let padding = "1\t1\t0\t/\t: padding\n".repeat(300);
+        let long = format!(": {}nee''dle", "p".repeat(3000));
+        let hit = "1\t1\t0\t/\t: needle";
+        for tail in [2047, 2048, 2049] {
+            let rows = format!(
+                "{hit}\n{padding}1\t1\t0\t/\t{long}\n{hit}\n{}",
+                "x".repeat(tail)
+            );
+            assert_eq!(
+                successful_rows(rows.as_bytes(), "needle", false),
+                [("/", ": needle", 2), ("/", long.as_str(), 1)]
+            );
+        }
     }
 
     #[test]

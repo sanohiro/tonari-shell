@@ -804,6 +804,9 @@ pub(super) fn choose(
             completion.expand_preview(session, exact);
             total = completion.choices.len();
             if styles.decorated() {
+                // Only the sorted page keeps its indices. The extra exact
+                // basename may have moved to its natural position.
+                kinds.truncate(crate::complete::PREVIEW_ITEMS);
                 kinds.resize(total, None);
             }
         }

@@ -11962,6 +11962,20 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             self.assertEqual((self.cwd / "chosen").read_bytes(), b"<./aa!33>")
             (self.cwd / "chosen").unlink()
 
+        # Open the deferred page first to cache the promoted directory mark.
+        os.write(fd, b"pick ./aa\t")
+        self.read_until(fd, b"Tab select")
+        os.write(fd, b"\t")
+        self.read_until(fd, b"[1/41] ")
+        os.write(fd, b"\x13!33")
+        frame = self.read_until(fd, b"[1/1] filter> !33")
+        self.assertIn(b"> aa!33", frame)
+        self.assertNotIn(b"> aa!33/", frame)
+        os.write(fd, b"\r\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"<./aa!33>")
+        (self.cwd / "chosen").unlink()
+
         # Revert to exact-first order after filtering. A hidden directory
         # mark must suppress the space even after its index has changed.
         for marked in (True, False):
@@ -12077,6 +12091,19 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         send(b"\x7f", b"[1/3] filter> aab")
         send(b"\x1b[B\r\r", b"\x1b[?2004h")
         self.assertEqual((self.cwd / "chosen").read_bytes(), b"<aaab>")
+
+    def test_project_argument_starting_exactly_at_window_boundary(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        line = b"printf '<%s>' --model am"
+        row = f"1\t1\t0\t{self.cwd}\t".encode() + line + b"ber\n"
+        pad = b"1\t1\t1\t/\t: "
+        journal.write_bytes(b"1\t1\t0\t/\t: older\n" + row + pad +
+                            b"x" * (256 * 1024 - len(row) - len(pad) - 1) + b"\n")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, line + b"\t >chosen\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"<--model><amber>")
 
     def test_project_argument_refreshes_after_rotation(self):
         journal = self.cwd / ".local/state/tonari/history"
