@@ -2412,8 +2412,10 @@ fn scan(
             } else if brace_substitution
                 && matches!(token, Token::Reserved("esac"))
                 && !pattern_delim
-                // "esac" may be an ordinary argument inside the arm.
-                && command_position(&tokens)
+                // Only an explicit arm terminator disambiguates this fast
+                // path. In arguments, arrays and [[ ... ]] esac can be data.
+                // Leave omitted terminators to the grammar probe.
+                && matches!(tokens.last(), Some(Token::EndArm(_)))
             {
                 if open_cases > 0 {
                     open_cases -= 1;

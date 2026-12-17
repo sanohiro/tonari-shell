@@ -593,7 +593,15 @@ fn alias_needs_join(value: &str) -> bool {
     if value.ends_with(['<', '>', '\\']) || value.ends_with("\\\n") {
         return true;
     }
-    if !value.contains("<<") && !value.contains('#') {
+    // Embedded hashes (abc#def, $#) cannot begin a comment.
+    if !value.contains("<<")
+        && !value.match_indices('#').any(|(i, _)| {
+            value[..i]
+                .chars()
+                .next_back()
+                .is_none_or(super::lexer::separator)
+        })
+    {
         return false;
     }
     // Only skip the full lexer for simple quoting. Escapes, ANSI-C

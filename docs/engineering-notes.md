@@ -1,5 +1,35 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Optimized path boundaries / 高速経路の適用条件
+
+On macOS arm64 the debug build of a77da43, Tonari 0.2.6
+(`/tmp/tn105.1797527080825/pr`, BASH_VERSION 5.2.0(1)-tonari), reproduced
+five differences from 223cc65 and GNU Bash 5.3.20. Check
+`test_alias_join_complex_quotes`, `test_append_declaration_attributes` and
+`test_braced_substitution_parser_state` in `tests/shell.py`.
+
+* An alias ending in `echo $'a\'b' #` ran the following command. With
+  `<<EOF` it ran the body as code. Only skip joined parsing for simple
+  quotes. A hash within a word still needs no join.
+* In `${ case x in x) echo esac;; }) echo y;; esac; }`, the argument closed
+  the case early (status 2 instead of printing esac). The same happened
+  with an array element or conditional. Only use the shortcut directly
+  after an explicit arm terminator.
+* After `declare -n r=x; x=a; declare +n r+=b; r=changed`, x became
+  changed instead of ab. Under `set -a`, `declare +x x+=b` lost export.
+  Route attribute changes through full declaration handling.
+* In `x=a; echo "${x/${ shopt -s extglob; }'@(a)'/X}"` the quoted text
+  matched and printed X instead of a. Read extglob after expanding the
+  operand so quoting and pattern compilation agree.
+
+上記の5件は同じ環境で再現した。ANSI-C 引用を含む別名ではコメントの後続や
+ヒアドキュメント本体まで実行したため、複雑な引用を通常の解析に戻した。
+単語内の # では後続の入力を結合しない。引数・条件式・配列内の esac を終端と
+誤認しないよう、短縮判定は分岐の明示的な終端直後に限る。属性付きの追記は
+通常の宣言処理に任せ、名前参照の解除と自動エクスポートを維持する。引用した
+パターンの解釈にはオペランド展開後の extglob を使う。
+[計測 / Measurements](benchmarks.md#audit-appends-2026-12-18)
+
 <a id="audit-appends-2026-12-18"></a>
 ## 2026-12-18 · Reference Bash for the shell suite / 試験の参照 Bash
 

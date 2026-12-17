@@ -15788,6 +15788,9 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
     def test_braced_substitution_parser_state(self):
         self.compare('echo "${ case x in x) echo esac;; }) echo y;; esac; }"',
                      0, b'esac\n', minimum=(5, 3))
+        for arm in ("[[ x && esac ]] && echo yes", "a=(esac abc); echo yes"):
+            self.compare('echo "${ case x in x) ' + arm + ';; }) echo y;; esac; }"',
+                         0, b"yes\n", minimum=(5, 3))
         self.compare('x=a; echo "${x/${ shopt -s extglob; }\'@(a)\'/X}"',
                      0, b'a\n', minimum=(5, 3))
         self.compare('x=abc; echo "${x#${ shopt -s extglob; }\'@(a)\'}"',
