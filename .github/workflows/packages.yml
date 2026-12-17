@@ -109,12 +109,20 @@ jobs:
             done
             tools/packaging/rpm-repository.sh apt "$base" verify published/*.rpm
           fi
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RUNNER_TEMP/versions"
-          while read -r tag; do
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
+            .[] | select(.draft == false and .prerelease == false) |
+            [.tag_name, (.assets | any(.name | endswith(".rpm")))] | @tsv' > "$RUNNER_TEMP/versions"
+          while read -r tag has_rpm; do
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
             for arch in amd64 arm64; do
               gh release download "$tag" -p "tonari_${tag#v}_${arch}.deb" -D apt/pool
             done
+            # Keep older URLs available to clients with cached metadata.
+            if [[ "$tag" != "$GITHUB_REF_NAME" && "$has_rpm" == true ]]; then
+              for arch in x86_64 aarch64; do
+                gh release download "$tag" -p "tonari-${tag#v}-1.$arch.rpm" -D "apt/rpm/$arch"
+              done
+            fi
           done < "$RUNNER_TEMP/versions"
           tools/packaging/apt-repository.sh apt "$base"
           gh release download "$GITHUB_REF_NAME" -p '*.tar.gz' -D published

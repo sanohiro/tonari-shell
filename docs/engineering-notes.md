@@ -1,5 +1,33 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · RPM installation and cached updates / RPM の導入と更新
+
+On Docker Desktop for M1, Fedora 45, openSUSE Leap 16.0 and Tumbleweed
+installed, upgraded and erased test-signed packages made from the 0.2.5
+and 0.2.6 Debian releases on aarch64 and emulated x86_64. The
+[package test](../tools/packaging/rpm-test.sh) checks the private login path,
+version, arithmetic and executable hash. Changing repomd.xml after signing
+failed verification on all three arm64 images. A test key was used only in
+temporary repositories. [Compression measurements](benchmarks.md#rpm-payload)
+
+Fedora can still request an earlier RPM after Pages changes. Install 0.2.4,
+run `dnf --refresh --repo=tonari makecache` against 0.2.5, then replace
+the repository with 0.2.6 at the same URL. Without the earlier RPM,
+`dnf --repo=tonari upgrade tonari` can fail on download. With the earlier
+file retained, the cached upgrade reached 0.2.5 and repeating with
+`--refresh` reached 0.2.6. Preserve prior URLs when deploying the current
+signed index. Releases predating RPM support have no RPMs to download.
+
+M1 の Docker Desktop で上記3環境の aarch64 とエミュレーションの
+x86_64 に対し、一時鍵で署名した RPM の導入、更新、削除を確認した。
+実行ファイルは Debian 版と一致し、arm64 の3環境では署名後の一覧の
+改変を検出した。[圧縮の計測](benchmarks.md#rpm-payload)
+
+Fedora で 0.2.4 を導入し、0.2.5 の一覧を上記コマンドで保存してから
+同じ配布先を 0.2.6 に切り替える。古い RPM を消すと取得に失敗するため、
+最新の署名付き一覧を公開した後も以前の URL を維持する。保存済みの
+一覧で 0.2.5、再取得後は 0.2.6 に更新できた。RPM 配布開始前の版は除外する。
+
 ## 2026-12-18 · Script read boundaries / スクリプトの読み込み境界
 
 On macOS arm64, the generated case in [the measurements](benchmarks.md#case-file-106)
