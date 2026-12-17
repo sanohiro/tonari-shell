@@ -384,6 +384,9 @@ impl<T: AsRef<str>> Matcher<T> {
         if !matches!(self, Self::Bracket(..) | Self::Native(_)) {
             return self.matches(value);
         }
+        if !session.shopt.globasciiranges {
+            sync_ranges(session);
+        }
         let locale = session_locale(session);
         let _guard = locale.as_ref().and_then(|l| l.enter());
         if let Self::Bracket(compiled, source) = self

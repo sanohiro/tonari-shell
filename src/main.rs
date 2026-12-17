@@ -192,10 +192,11 @@ fn wait_for_job_notice(
     {
         return Ok(());
     }
+    session.traps.child_generation();
     let mask = traps::WaitMask::for_children(0)?;
     loop {
         session.jobs.poll();
-        session.substitutions.reap_pending();
+        session.substitutions.reap(&mut session.traps);
         if notify && session.jobs.has_notification() {
             display(session)?;
         }

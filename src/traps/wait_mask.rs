@@ -121,7 +121,7 @@ pub(super) fn wait_readable_after(
 
 pub(crate) struct WaitMask {
     previous: SignalMask,
-    child: libc::sigaction,
+    child: Option<libc::sigaction>,
     running: u64,
     child_action: bool,
 }
@@ -170,10 +170,13 @@ impl WaitMask {
         let mut mask = unsafe { std::mem::zeroed() };
         unsafe { libc::sigfillset(&mut mask) };
         let previous = SignalMask::block(&mask)?;
-        let child = disposition(libc::SIGCHLD)?;
-        if matches!(child.sa_sigaction, libc::SIG_DFL | libc::SIG_IGN) {
+        let current = disposition(libc::SIGCHLD)?;
+        let child = if matches!(current.sa_sigaction, libc::SIG_DFL | libc::SIG_IGN) {
             set_disposition(libc::SIGCHLD, &action(wake as *const () as usize))?;
-        }
+            Some(current)
+        } else {
+            None
+        };
         Ok(Self {
             previous,
             child,
@@ -239,6 +242,8 @@ impl WaitMask {
 
 impl Drop for WaitMask {
     fn drop(&mut self) {
-        let _ = set_disposition(libc::SIGCHLD, &self.child);
+        if let Some(child) = &self.child {
+            let _ = set_disposition(libc::SIGCHLD, child);
+        }
     }
 }

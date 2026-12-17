@@ -1182,26 +1182,53 @@ impl Jobs {
     pub(crate) fn poll_with_watch(&mut self, watch: crate::traps::ChildWatch) {
         let mut generation = None;
         if !self.detached.is_empty() || self.first_unreaped.is_some() {
-            match crate::traps::pending_child() {
-                Ok(None) => return,
-                // A short job launched after many sleepers commonly finishes first.
-                // Consume only registered PIDs: a lastpipe callback can run while
-                // an earlier stage still belongs to its enclosing pipeline.
-                Ok(Some(pid)) if self.table.len() > 2 => {
-                    let job = self.table.last_mut().unwrap();
-                    if Some(job.id) != self.first_unreaped
-                        && job
-                            .children
-                            .iter()
-                            .any(|child| child.pid == pid && !matches!(child.state, State::Done(_)))
-                    {
-                        Self::poll_job(job, watch, &mut generation);
-                        if matches!(crate::traps::pending_child(), Ok(None)) {
-                            return;
+            let mut prev_pid = None;
+            loop {
+                match crate::traps::pending_child() {
+                    Ok(None) => return,
+                    // Consume only registered PIDs: a lastpipe callback can run while
+                    // an earlier stage still belongs to its enclosing pipeline.
+                    Ok(Some(pid)) if self.table.len() > 2 && prev_pid != Some(pid) => {
+                        prev_pid = Some(pid);
+                        if let Some(pos) = self.detached.iter().position(|&p| p == pid) {
+                            let result = crate::traps::ChildWatch::Background.waitpid(
+                                pid,
+                                &mut 0,
+                                libc::WNOHANG,
+                            );
+                            if result > 0
+                                || result < 0
+                                    && io::Error::last_os_error().kind()
+                                        != io::ErrorKind::Interrupted
+                            {
+                                self.detached.swap_remove(pos);
+                                crate::session::trim_vec(&mut self.detached);
+                                continue;
+                            }
+                            break;
                         }
+                        if let Some(first) = self.first_unreaped {
+                            let start = self.table.partition_point(|job| job.id < first);
+                            if let Some(offset) = self.table[start..].iter().rposition(|job| {
+                                job.children.iter().any(|child| {
+                                    child.pid == pid && !matches!(child.state, State::Done(_))
+                                })
+                            }) {
+                                let idx = start + offset;
+                                Self::poll_job(&mut self.table[idx], watch, &mut generation);
+                                if idx == start && self.table[idx].complete() {
+                                    self.first_unreaped = self.table[idx + 1..]
+                                        .iter()
+                                        .find(|job| !job.complete())
+                                        .map(|job| job.id);
+                                }
+                                continue;
+                            }
+                        }
+                        break;
                     }
+                    _ => break,
                 }
-                _ => {}
             }
         }
         self.detached.retain(|pid| {

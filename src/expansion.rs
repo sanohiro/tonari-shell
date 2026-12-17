@@ -1165,9 +1165,17 @@ impl<'a> Expansion<'a> {
         ))
     }
 
-    pub fn pattern(&mut self, mut word: Word) -> Result<String, Error> {
+    pub fn pattern(&mut self, word: Word) -> Result<String, Error> {
+        self.pattern_with(word, self.session.shopt.glob.extglob)
+    }
+
+    pub fn extended_pattern(&mut self, word: Word) -> Result<String, Error> {
+        self.pattern_with(word, true)
+    }
+
+    fn pattern_with(&mut self, mut word: Word, extended: bool) -> Result<String, Error> {
         word.resolve(self)?;
-        Ok(if self.session.shopt.glob.extglob {
+        Ok(if extended {
             word.extended_pattern(
                 &|name| self.lookup(name),
                 self.session.positional.as_slice(),

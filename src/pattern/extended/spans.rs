@@ -192,22 +192,135 @@ fn possible_tail(atom: &Atom, text: &str, ascii: bool, anchored: bool) -> bool {
                     text.as_bytes(),
                 )
                 .is_some()
-            } else {
+            } else if s.len() <= 32 {
                 text.char_indices()
                     .any(|(i, _)| crate::pattern::folded_prefix(&text[i..], s, *locale).is_some())
+            } else {
+                let mut found = false;
+                kmp_folded(text, s, *locale, |_, _| {
+                    found = true;
+                    true
+                });
+                found
             }
         }
         _ => true,
     }
 }
 
+fn kmp_links<T: Eq>(pattern: &[T]) -> Vec<usize> {
+    let mut links = vec![0; pattern.len()];
+    let mut n = 0;
+    for i in 1..pattern.len() {
+        while n > 0 && pattern[n] != pattern[i] {
+            n = links[n - 1];
+        }
+        if pattern[n] == pattern[i] {
+            n += 1;
+        }
+        links[i] = n;
+    }
+    links
+}
+
+fn kmp_folded(
+    text: &str,
+    needle: &str,
+    locale: CharacterLocale,
+    mut emit: impl FnMut(usize, usize) -> bool,
+) {
+    if needle.is_empty() || needle.len() > text.len().saturating_mul(4) {
+        return;
+    }
+    let lower = |c| crate::pattern::lower_char(c, locale);
+    let pattern: Vec<_> = needle.chars().map(lower).collect();
+    let m = pattern.len();
+    let links = kmp_links(&pattern);
+    let mut ring = vec![0usize; m];
+    let mut count = 0usize;
+    let mut n = 0usize;
+    for (at, c) in text.char_indices() {
+        ring[count % m] = at;
+        count += 1;
+        let lc = lower(c);
+        while n > 0 && pattern[n] != lc {
+            n = links[n - 1];
+        }
+        if pattern[n] == lc {
+            n += 1;
+            if n == m {
+                let start = ring[(count - m) % m];
+                let end = at + c.len_utf8();
+                if emit(start, end) {
+                    return;
+                }
+                n = links[n - 1];
+            }
+        }
+    }
+}
+
+fn kmp_bytes(text: &[u8], needle: &[u8], fold_ascii: bool, mut emit: impl FnMut(usize)) {
+    let m = needle.len();
+    if m == 0 || m > text.len() {
+        return;
+    }
+    let pattern: std::borrow::Cow<'_, [u8]> = if fold_ascii {
+        std::borrow::Cow::Owned(needle.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(needle)
+    };
+    let links = kmp_links(&pattern);
+    let mut n = 0usize;
+    for (i, &b) in text.iter().enumerate() {
+        let b = if fold_ascii {
+            b.to_ascii_lowercase()
+        } else {
+            b
+        };
+        while n > 0 && pattern[n] != b {
+            n = links[n - 1];
+        }
+        if pattern[n] == b {
+            n += 1;
+            if n == m {
+                emit(i + 1 - m);
+                n = links[n - 1];
+            }
+        }
+    }
+}
+
 fn literal_row(ends: &mut [usize], atom: &Atom, needle: &str, text: &str, ascii: bool) {
     if !ascii && let Atom::FoldedText(_, locale) = atom {
-        for (i, _) in text.char_indices() {
-            ends[i] = crate::pattern::folded_prefix(&text[i..], needle, *locale)
-                .map_or(MISS, |n| ends[i + n]);
+        if needle.len() <= 32 {
+            for (i, _) in text.char_indices() {
+                ends[i] = crate::pattern::folded_prefix(&text[i..], needle, *locale)
+                    .map_or(MISS, |n| ends[i + n]);
+            }
+            ends[text.len()] = MISS;
+        } else if !needle.is_empty() {
+            let mut cleared = 0;
+            kmp_folded(text, needle, *locale, |start, end| {
+                ends[cleared..start].fill(MISS);
+                ends[start] = ends[end];
+                cleared = start + 1;
+                false
+            });
+            ends[cleared..].fill(MISS);
         }
-        ends[text.len()] = MISS;
+        return;
+    }
+    let fold_ascii = matches!(atom, Atom::FoldedText(..));
+    if needle.len() > 32 {
+        let m = needle.len();
+        let mut cleared = 0;
+        kmp_bytes(text.as_bytes(), needle.as_bytes(), fold_ascii, |start| {
+            ends[cleared..start].fill(MISS);
+            ends[start] = ends[start + m];
+            cleared = start + 1;
+        });
+        ends[cleared..].fill(MISS);
         return;
     }
     for i in 0..ends.len() {
@@ -215,7 +328,7 @@ fn literal_row(ends: &mut [usize], atom: &Atom, needle: &str, text: &str, ascii:
             .as_bytes()
             .get(i..i + needle.len())
             .filter(|candidate| {
-                if matches!(atom, Atom::FoldedText(..)) {
+                if fold_ascii {
                     candidate.eq_ignore_ascii_case(needle.as_bytes())
                 } else {
                     *candidate == needle.as_bytes()

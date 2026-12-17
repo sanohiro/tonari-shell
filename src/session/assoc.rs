@@ -428,6 +428,9 @@ impl Session {
         value: String,
         concat: bool,
     ) -> Result<(), &'static str> {
+        if concat && self.append_element_text(name, super::array::Element::Key(&key), &value) {
+            return Ok(());
+        }
         let old = concat.then(|| self.assoc_value(name, &key)).flatten();
         let value = if self.integer(name) {
             let old = old.map(str::to_owned);

@@ -770,6 +770,56 @@ impl Session {
                 );
                 continue;
             }
+            if append
+                && !fresh_local
+                && !fresh_unbound
+                && target.is_none()
+                && array.is_none()
+                && let Some(text) = value
+                && !flags.global
+                && !flags.array
+                && !flags.associative
+                && !flags.remove_array
+                && !flags.remove_associative
+                && flags.integer != Some(true)
+                && flags.lower != Some(true)
+                && flags.upper != Some(true)
+                && flags.capitalize != Some(true)
+                && flags.nameref != Some(true)
+                && flags.readonly != Some(false)
+                && flags.traced.is_none()
+                && Self::ordinary_assignment(name)
+                && !name.starts_with("LC_")
+                && name != "LANG"
+                && bindings.variables.is_empty()
+                && {
+                    let export = self.allexport || flags.exported == Some(true);
+                    self.variables.value_mut(name, export).is_some_and(|var| {
+                        if var.readonly
+                            || var.dynamic
+                            || var.nameref
+                            || var.integer
+                            || var.letter_case.is_some()
+                            || var.elements.is_some()
+                            || var.origin == super::BindingOrigin::CommandPrefix
+                            || !var.append_scalar(text, export)
+                        {
+                            return false;
+                        }
+                        if let Some(v) = flags.exported {
+                            var.exported = v;
+                        }
+                        if flags.readonly == Some(true) {
+                            var.readonly = true;
+                        }
+                        var.unwritten_redirect_ifs = false;
+                        var.mark_declared();
+                        true
+                    })
+                }
+            {
+                continue;
+            }
             let mut var = if fresh_unbound {
                 Variable::default()
             } else if fresh_local

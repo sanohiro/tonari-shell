@@ -15771,6 +15771,79 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                 r = subprocess.run([shell, *args], cwd=self.cwd, env=env, input=stdin_bytes, capture_output=True)
                 self.assertEqual((r.returncode, r.stdout), (0, expected), (shell, args, extra_env, r))
 
+    def test_audit_fixes_2026_12_17(self):
+        # 1. lastpipe must not clobber SIGINT traps installed in the final stage.
+        for script, expected_rc, expected_out in (
+            (
+                'shopt -s lastpipe; echo | { trap "echo trapped" INT; }; trap -p INT; kill -INT $$; echo survived',
+                0,
+                b"trap -- 'echo trapped' SIGINT\ntrapped\nsurvived\n",
+            ),
+            (
+                'shopt -s lastpipe; echo | { trap "" INT; }; kill -INT $$; echo survived',
+                0,
+                b"survived\n",
+            ),
+            (
+                'shopt -s lastpipe; echo | { trap "echo exited" EXIT; }; kill -INT $$; echo after',
+                -signal.SIGINT,
+                b"exited\n",
+            ),
+            (
+                'shopt -s lastpipe; echo | { trap "echo trapped" INT; trap - INT; }; trap -p INT; kill -INT $$; echo survived',
+                -signal.SIGINT,
+                b"",
+            ),
+        ):
+            r = subprocess.run([TONARI, "--noprofile", "--norc", "-c", script], cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual((r.returncode, r.stdout), (expected_rc, expected_out), (script, r))
+
+        # 2. dollar_word line continuation keeps heredoc tracking and non-reset LINENO.
+        r = subprocess.run([TONARI, "-c", 'echo "${x\\\n:-$(cat <<EOF)}"\nhi\nEOF\n'], cwd=self.cwd, env=self.env, capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (0, b"hi\n"), r)
+        r = subprocess.run([TONARI, "-c", '{\n:\n:\necho ${x\\\n:-$(echo $LINENO)}\n}\n'], cwd=self.cwd, env=self.env, capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (0, b"5\n"), r)
+        r = subprocess.run([TONARI, "-c", 'f() {\n:\necho "${\\\n echo $LINENO; }"\n}\nf\n'], cwd=self.cwd, env=self.env, capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (0, b"4\n"), r)
+
+        # 3. Array subscript scanning handles backquotes inside double quotes.
+        for script in (
+            'declare -A a; a["`echo "]"`"]=ok; echo "${a["]"]}"',
+            r'''declare -A a; a["`echo \"]\"`"]=ok; echo "${a["]"]}"''',
+            'declare -A a; a["]"]=ok; echo "${a["`echo "]"`"]}"',
+        ):
+            r = subprocess.run([TONARI, "-c", script], cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"ok\n", b""), (script, r))
+
+        # 4. Quoted declaration/eval/let builtins reject compound array assignments.
+        for script in (
+            "'declare' a=(1 2)",
+            r"\declare a=(1 2)",
+            "'eval' a=(1 2)",
+            "'let' a=(1+2)",
+        ):
+            r = subprocess.run([TONARI, "-c", script], cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual(r.returncode, 2, (script, r))
+        r = subprocess.run([TONARI, "-c", "declare -A a; 'declare' a[\"x y\"]=1; echo \"${a[\"x y\"]}\""], cwd=self.cwd, env=self.env, capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (0, b"1\n"), r)
+
+        # 5 & 6. Case modification escapes quoted extglob operators and enables extglob in data subscripts.
+        for script, expected in (
+            ('k=a; p="@(a)"; echo "${k^\'@(a)\'}" "${k^"$p"}" "${k^@(a)}"', b"a a A\n"),
+            ('declare -A a=([Ab]=ok [ab]=no); k=ab; declare -n r=\'a[${k^@(a)}]\'; echo "$r" "${#r}"', b"ok 2\n"),
+        ):
+            r = subprocess.run([TONARI, "-c", script], cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, expected, b""), (script, r))
+
+        # 7. Mid-statement LC_ALL updates refresh bracket range collation.
+        for script, expected in (
+            ('LC_ALL=C; shopt -u globasciiranges; [[ -z "${ LC_ALL=en_US.UTF-8; }" && B == [a-c] ]] && echo Y || echo N', b"Y\n"),
+            ('LC_ALL=en_US.UTF-8; shopt -u globasciiranges; case "${ LC_ALL=C; }B" in [a-c]) echo Y;; *) echo N;; esac', b"N\n"),
+            ('LC_ALL=C; shopt -u globasciiranges; case B in ${ LC_ALL=en_US.UTF-8; }[a-c]) echo Y;; *) echo N;; esac', b"Y\n"),
+        ):
+            r = subprocess.run([TONARI, "-c", script], cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, expected, b""), (script, r))
+
     def read_until(self, fd, marker, *, initial=b""):
         deadline = time.monotonic() + 5
         data = initial
