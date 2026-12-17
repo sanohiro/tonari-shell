@@ -64,13 +64,13 @@ def page(binary, home):
         return elapsed
 
 
-def move_selection(binary, home, steps):
+def move_selection(binary, home, steps, suffix=0):
     (home / "selection").unlink(missing_ok=True)
     with terminal(binary, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT) as fd:
-        os.write(fd, b"save item-\t\t")
+        os.write(fd, b"\x14\t\t" if suffix else b"save item-\t\t")
         # Wait through the final cursor restore so a split read cannot
         # charge part of the previous frame to this movement.
-        end = b"\x1b[9A\r\x1b[21C"
+        end = b"\x1b[20A\r\x1b[20C" if suffix else b"\x1b[9A\r\x1b[21C"
         read_until(fd, end, initial=read_until(fd, b"[1/64]"))
         size = 0
         start = time.perf_counter_ns()
@@ -150,6 +150,8 @@ def main():
     mode.add_argument("--recall", action="store_true", help="Alt-Up across long similar history words")
     mode.add_argument("--page", action="store_true", help="Tonari only")
     mode.add_argument("--traverse", type=int, help="Tonari only, directory count divisible by 32")
+    p.add_argument("--suffix", type=int, choices=(0, 1024, 2048, 4096), default=0,
+                   help="bytes after the cursor for --move")
     args = p.parse_args()
     shells = [s.resolve() for s in args.shell]
     with tempfile.TemporaryDirectory() as temp:
@@ -158,11 +160,15 @@ def main():
             choices = " ".join(f"item-{i:02}" for i in range(64))
             (home / "rc").write_text("PS1='tonari$ '\n" 'save() { printf %s "$1" >selection; }\n'
                                      f"complete -W '{choices}' save\n")
+            if args.suffix:
+                with (home / "rc").open("a") as rc:
+                    rc.write("seed(){ READLINE_LINE='save item- " + "x" * (args.suffix-1) +
+                             "'; READLINE_POINT=10; }\nbind -x '\"\\C-t\":seed'\n")
             for steps in (14, 28, 56):
                 sizes = {s: [] for s in shells}
 
                 def sample_move(shell):
-                    ms, size = move_selection(shell, home, steps)
+                    ms, size = move_selection(shell, home, steps, args.suffix)
                     sizes[shell].append(size)
                     return ms
 

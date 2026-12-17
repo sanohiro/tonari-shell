@@ -82,6 +82,7 @@ pub(crate) struct Filter<'a> {
     end: u64,
     local_end: usize,
     buf: Vec<u8>,
+    buf_start: Option<u64>,
     pub hits: Vec<Rc<str>>,
     seen: Option<HashSet<Rc<str>>>,
 }
@@ -101,6 +102,7 @@ impl<'a> Filter<'a> {
             end: length,
             local_end: session.history_lines().len(),
             buf: Vec::new(),
+            buf_start: None,
             hits: Vec::new(),
             seen: None,
         }
@@ -181,7 +183,7 @@ impl<'a> Filter<'a> {
         let needs_unicode = raw.iter().any(|s| !s.is_ascii());
         const BLOCK: usize = 128 * 1024;
         let mut width = if self.cached.is_none() && self.buf.capacity() < BLOCK {
-            16 * 1024
+            4 * 1024
         } else {
             BLOCK
         };
@@ -189,16 +191,24 @@ impl<'a> Filter<'a> {
             if waiting() {
                 return;
             }
-            let start = self.end.saturating_sub(width as u64);
+            // A first hit or page can end inside the last read. Resume on
+            // its unread prefix without issuing another overlapping read.
+            let reuse = self
+                .buf_start
+                .filter(|&at| at < self.end && self.end - at <= self.buf.len() as u64);
+            let start = reuse.unwrap_or_else(|| self.end.saturating_sub(width as u64));
             let size = (self.end - start) as usize;
             let mut ascii_only = false;
-            let buf = if let Some((bytes, pages)) =
+            let buf = if reuse.is_some() {
+                &self.buf[..size]
+            } else if let Some((bytes, pages)) =
                 self.cached.and_then(|window| window.range(start, size))
             {
                 ascii_only = needs_unicode && pages.iter().all(|&v| !v);
                 bytes
             } else {
                 let _pages = crate::TransientPages::enter(size > self.buf.capacity());
+                self.buf_start = None;
                 self.buf.resize(size, 0);
                 for (i, part) in self.buf.chunks_mut(BLOCK).enumerate() {
                     if i != 0 && waiting() {
@@ -212,6 +222,7 @@ impl<'a> Filter<'a> {
                         return;
                     }
                 }
+                self.buf_start = (size <= BLOCK).then_some(start);
                 &self.buf
             };
             let boundary = if start == 0 {
@@ -222,7 +233,10 @@ impl<'a> Filter<'a> {
                     _ => {
                         // An unusually long command crosses a block. Grow until
                         // its start is available, keeping input checks bounded.
-                        width = width.saturating_mul(2);
+                        self.buf_start = None;
+                        if reuse.is_none() {
+                            width = width.saturating_mul(2);
+                        }
                         continue;
                     }
                 }

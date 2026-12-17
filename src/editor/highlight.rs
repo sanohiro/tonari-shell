@@ -33,6 +33,7 @@ impl Style {
 #[derive(Default, Clone)]
 pub(super) struct Highlight {
     pub(super) command_prompt: bool,
+    shift_cells: bool,
     pub(super) enabled: bool,
     pub(super) comments: bool,
     source: String,
@@ -47,6 +48,19 @@ const LIMIT: usize = 8192;
 
 impl Highlight {
     pub(super) fn refresh(&mut self, session: &crate::Session) {
+        self.shift_cells = session.passive_lookup(|| {
+            matches!(
+                session.scalar_setting("TERM").as_deref(),
+                Some(
+                    "xterm"
+                        | "xterm-256color"
+                        | "screen"
+                        | "screen-256color"
+                        | "tmux"
+                        | "tmux-256color"
+                )
+            )
+        }) == Some(true);
         self.enabled = self.command_prompt
             && session.passive_lookup(|| {
                 super::listing::supports_color(session)
@@ -204,13 +218,23 @@ impl Highlight {
         same && self.same_prefix(end)
     }
 
-    pub(super) fn can_insert(&mut self, text: &str, start: usize, cursor: usize) -> bool {
+    // Moving a styled cell could retain the wrong attributes after an edit.
+    pub(super) fn can_shift(&self, start: usize) -> bool {
+        self.shift_cells
+            && (!self.enabled
+                || [&self.previous, &self.spans]
+                    .iter()
+                    .all(|spans| spans.last().is_none_or(|(r, _)| r.end <= start)))
+    }
+
+    pub(super) fn can_edit(&mut self, text: &str, start: usize, cursor: usize) -> bool {
         if !self.enabled {
             return true;
         }
+        let old_end = if start == cursor { start + 1 } else { start };
         if text.len() > LIMIT
             || self.source.get(..start) != text.get(..start)
-            || self.source.get(start..) != text.get(cursor..)
+            || self.source.get(old_end..) != text.get(cursor..)
         {
             return false;
         }

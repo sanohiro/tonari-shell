@@ -800,7 +800,9 @@ struct EditorState {
     killing: bool,
     yank: Option<usize>,
     motion: bool,
-    middle: Option<usize>,
+    // First affected byte and the previous caret. A single deletion ends
+    // at the new caret, an insertion advances it beyond the affected byte.
+    middle: Option<(usize, usize)>,
     appended: Option<usize>,
     erased: Option<usize>,
     last_argument: Option<(usize, bool)>,
@@ -861,7 +863,7 @@ impl EditorState {
             && !text.contains('\n')
         {
             screen.move_short(prompt, text, cursor)?;
-        } else if let Some(start) = middle
+        } else if let Some((start, old_cursor)) = middle
             && !searching
             && hint.is_empty()
             && !screen.had_hint
@@ -870,30 +872,42 @@ impl EditorState {
             && screen.end_row == 0
             && cursor < text.len()
             && text.len() < VIEWPORT_THRESHOLD
-            && prompt.len() + text.len() < screen.width
-            && screen.column == prompt.len() + start
+            && prompt.len() + text.len() + usize::from(start == cursor) < screen.width
+            && screen.column == prompt.len() + old_cursor
             && prompt
                 .bytes()
                 .chain(text.bytes())
                 .all(|b| (32..127).contains(&b))
-            && screen.syntax.can_insert(text, start, cursor)
+            && screen.syntax.can_edit(text, start, cursor)
         {
             use std::fmt::Write as _;
             screen.output.clear();
-            screen.output.push_str("\x1b[J");
-            let mut pos = Position {
-                row: 0,
-                col: screen.column,
-            };
-            screen.syntax.draw(
-                text,
-                start..text.len(),
-                screen.width,
-                &mut screen.output,
-                &mut pos,
-            );
-            let _ = write!(screen.output, "\x1b[{}D", text.len() - cursor);
-            screen.column += cursor - start;
+            if old_cursor != start {
+                screen.output.push('\x08');
+            }
+            if cursor - start <= 1 && screen.syntax.can_shift(start) {
+                if cursor == start {
+                    screen.output.push_str("\x1b[P");
+                } else {
+                    screen.output.push_str("\x1b[@");
+                    screen.output.push_str(&text[start..cursor]);
+                }
+            } else {
+                screen.output.push_str("\x1b[J");
+                let mut pos = Position {
+                    row: 0,
+                    col: prompt.len() + start,
+                };
+                screen.syntax.draw(
+                    text,
+                    start..text.len(),
+                    screen.width,
+                    &mut screen.output,
+                    &mut pos,
+                );
+                let _ = write!(screen.output, "\x1b[{}D", text.len() - cursor);
+            }
+            screen.column = prompt.len() + cursor;
             screen.view.invalidate();
             screen.tail = None;
             io::stderr().write_all(screen.output.as_bytes())?;
@@ -1376,8 +1390,8 @@ pub fn line(
                 read_key!(edit.insert(&mut keys, first, session, &mut text, &mut cursor));
             // Replay can change the prefix without painting it, even when
             // the last edit happens at the previous screen column.
-            if !replaying && !edit.overwrite && cursor < text.len() {
-                edit.middle = Some(start);
+            if !replaying && !edit.overwrite && cursor > start && cursor < text.len() {
+                edit.middle = Some((start, start));
             }
             if let Some(suffix) = inline_hint
                 && screen.had_hint
@@ -1926,6 +1940,14 @@ pub fn line(
             Action::Forward if !accepting => cursor = next(&text, cursor),
             Action::Delete => {
                 let end = next(&text, cursor);
+                if !replaying
+                    && visible_prompt == prompt
+                    && end == cursor + 1
+                    && end < text.len()
+                    && (32..127).contains(&text.as_bytes()[cursor])
+                {
+                    edit.middle = Some((cursor, cursor));
+                }
                 edit.undo.record(&text, cursor..end, 0, cursor, false);
                 text.replace_range(cursor..end, "");
             }
@@ -1936,6 +1958,14 @@ pub fn line(
                     && text.as_bytes()[start].is_ascii_graphic()
                 {
                     edit.erased = Some(1usize);
+                } else if !replaying
+                    && visible_prompt == prompt
+                    && !edit.overwrite
+                    && cursor < text.len()
+                    && cursor == start + 1
+                    && (32..127).contains(&text.as_bytes()[start])
+                {
+                    edit.middle = Some((start, cursor));
                 }
                 cursor = rubout(&mut text, cursor, edit.overwrite, Some(&mut edit.undo));
             }

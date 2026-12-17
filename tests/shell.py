@@ -14272,6 +14272,58 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
                 self.assertEqual((self.cwd / "middle").read_text(), "startXY桜end")
                 (self.cwd / "middle").unlink()
 
+    def test_middle_shift_cells_and_argv(self):
+        for shell in self.shells_for():
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"printf %s startend")
+                self.read_until(fd, b"startend")
+                os.write(fd, b"\x02" * 3 + b"X")
+                if shell == TONARI:
+                    self.read_until(fd, b"\x1b[@X")
+                os.write(fd, b"\x7f")
+                if shell == TONARI:
+                    self.read_until(fd, b"\x08\x1b[P")
+                os.write(fd, b"\x04")
+                if shell == TONARI:
+                    self.read_until(fd, b"\x1b[P")
+                os.write(fd, b"Y\x05 >shifted; echo wit''nessOK\r")
+                self.read_until(fd, b"witnessOK\r\n")
+                self.assertEqual((self.cwd / "shifted").read_bytes(), b"startYnd")
+                (self.cwd / "shifted").unlink()
+
+    def test_middle_quoted_suffix_repaints_color(self):
+        self.env.pop("TONARI_SYNTAX_HIGHLIGHT")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"printf %s 'startend'")
+        self.read_until(fd, b"startend")
+        os.write(fd, b"\x02" * 4 + b"X")
+        frame = self.read_until(fd, b"\x1b[0;33mXend'")
+        self.assertNotIn(b"\x1b[@", frame)
+        os.write(fd, b"\x7f\x05 >quoted; echo wit''nessOK\r")
+        self.read_until(fd, b"witnessOK\r\n")
+        self.assertEqual((self.cwd / "quoted").read_bytes(), b"startend")
+
+    def test_history_resume_uncached_prefix_across_long_record(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        row = b"1\t9\t0\t/tmp\t"
+        journal.write_bytes(row + b"printf %s pick-older >chosen\n"
+                            + row + b": " + b"x" * 150000 + b"\n"
+                            + b"".join(row + f": pick-{i}\n".encode() for i in range(8)))
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"\x12pick-")
+        self.read_until(fd, b"': : pick-7")
+        with journal.open("ab") as output:
+            output.write(row + b": changed\n")
+        os.write(fd, b"\t")
+        self.read_until(fd, b"pick-0")
+        os.write(fd, b"\x1b[B" * 8)
+        self.read_until(fd, b"> printf %s pick-older")
+        os.write(fd, b"\r\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"pick-older")
+
     def test_history_page_refine_then_broaden(self):
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
