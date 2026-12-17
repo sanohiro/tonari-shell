@@ -1049,7 +1049,7 @@ fn run(
             } else if line_start == 0
                 && let InputExtent::File { len, named: true } = extent
             {
-                match lookahead::file_function(&mut reader, text, session, base_line, len) {
+                match lookahead::file_compound(&mut reader, text, session, base_line, len) {
                     Ok(Some((program, lines))) => {
                         base_line += lines;
                         result = Ok(program);

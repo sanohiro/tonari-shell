@@ -120,9 +120,9 @@ pub(super) fn shared_compound(
     Some((program, lines))
 }
 
-// Generated completion functions can span several read buffers. Probe one
+// Generated functions and case statements can span several read buffers. Probe one
 // larger window only after the regular parser has exhausted the current one.
-pub(super) fn file_function(
+pub(super) fn file_compound(
     reader: &mut std::io::BufReader<crate::execute::fd::PrivateFile>,
     first: &str,
     session: &Session,
@@ -131,7 +131,9 @@ pub(super) fn file_function(
 ) -> std::io::Result<Option<(Vec<parser::Statement>, usize)>> {
     use std::io::{BufRead, Seek, SeekFrom};
 
-    if !parser::opens_function(first) || reader.buffer().len() < 64 * 1024 {
+    if reader.buffer().len() < 64 * 1024
+        || !(parser::opens_function(first) || first.split_ascii_whitespace().next() == Some("case"))
+    {
         return Ok(None);
     }
     let offset = reader.stream_position()?;

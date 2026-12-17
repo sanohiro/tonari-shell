@@ -24,7 +24,17 @@ from pathlib import Path
 
 
 TONARI = Path(sys.argv.pop(1)).resolve()
-BASH = Path(os.environ.get("REFERENCE_BASH", "/bin/bash"))
+def reference_bash():
+    if custom := os.environ.get("REFERENCE_BASH"):
+        return Path(custom)
+    if sys.platform == "darwin":
+        for path in ("/opt/homebrew/bin/bash", "/usr/local/bin/bash"):
+            if os.access(path, os.X_OK):
+                return Path(path)
+    return Path("/bin/bash")
+
+
+BASH = reference_bash()
 PROMPT = b"tonari$ "
 
 
@@ -35,6 +45,10 @@ def bash_version():
         env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
     )
     return tuple(map(int, result.split(b".")))
+
+
+if bash_version() < (5, 0):
+    sys.exit(f"{BASH} is too old. Set REFERENCE_BASH to GNU Bash 5 or newer.")
 
 
 class ShellTests(unittest.TestCase):
@@ -4993,6 +5007,49 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
                                     + str(path.stat().st_size if follows_append else 0).encode() + b"\n")
                         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
 
+    def test_case_file_crosses_read_window(self):
+        path = self.cwd / "arms.sh"
+        arms = "".join(f'k{i})\ny=$(echo {i})\necho "$y" >/dev/null\n;;\n'
+                       for i in range(3000))
+        self.assertGreater(len(arms), 128 * 1024)
+        for key in (0, 2999):
+            path.write_text(f'x=k{key}\ncase $x in\n{arms}esac\necho "$y/$LINENO"\n')
+            for shell in self.shells_for():
+                for args in ([path], ["-c", '. "$1"', "sh", path]):
+                    with self.subTest(key=key, shell=shell, mode=args[0]):
+                        r = subprocess.run([shell, *args], env=self.env, capture_output=True, timeout=10)
+                        self.assertEqual((r.returncode, r.stdout, r.stderr),
+                                         (0, f"{key}/12004\n".encode(), b""))
+
+    def test_case_for_list_accepts_esac_as_data(self):
+        script = 'case q in\n  q) for w in esac; do echo "$w"; done ;;\nesac\n'
+        path = self.cwd / "word.sh"
+        path.write_text(script)
+        for args in ([path], []):
+            r = subprocess.run([TONARI, *args], input=script.encode(), env=self.env,
+                               capture_output=True, timeout=5)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"esac\n", b""))
+
+    def test_stopped_job_label_and_bare_wait(self):
+        for setup, label in (("", b"Stopped"), ("set -o posix; ", b"Stopped(SIGSTOP)")):
+            r = self.command(TONARI, setup + """sleep 3 & p=$!
+kill -STOP "$p"
+for ((i=0;i<100;i++)); do
+    jobs -s >stopped
+    [[ -s stopped ]] && break
+    sleep .01
+done
+jobs -l
+jobs -s
+kill -CONT "$p"; kill "$p"; wait""")
+            self.assertEqual((r.returncode, r.stderr), (0, b""))
+            long, short = r.stdout.splitlines()
+            self.assertEqual((long.split()[2], short.split()[1]), (label, label))
+        self.assertEqual(self.command(TONARI, """
+for i in {1..8}; do { :; } & done
+for i in {1..8}; do /usr/bin/true; done
+wait; jobs; echo end""").stdout, b"end\n")
+
     def test_case_lookahead_preserves_alias_and_line_number(self):
         script = self.cwd / "case.sh"
         source = ("shopt -s expand_aliases\ncase x in\nx) : <<'BODY'\n"
@@ -8100,7 +8157,8 @@ show @(entry-???-?.log|x?.t.xt)
             names.add("".join(rng.choices("aAbBcChHsSzZ09-_. #~", k=rng.randint(1, 9))))
         directory = self.cwd / "ascii"
         directory.mkdir()
-        for name in names:
+        # On case-insensitive filesystems the first spelling wins.
+        for name in sorted(names):
             (directory / name).touch()
         source = r'cd ascii && printf "%s\0" * && printf "%s\0" [ach]*'
         for locale in ["ja_JP.UTF-8", "en_US.UTF-8", "cs_CZ.UTF-8", "da_DK.UTF-8", "hu_HU.UTF-8",
