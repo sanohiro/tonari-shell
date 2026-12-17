@@ -1096,18 +1096,22 @@ pub(super) fn choose(
                 let width = if old.is_some() {
                     // The page already exists. Jump directly to each changed cell.
                     let target = screen.end_row + 1 + i / cols;
-                    out.push('\r');
-                    move_to(
-                        out,
-                        Position {
-                            row: bottom,
-                            col: 0,
-                        },
-                        Position {
-                            row: target,
-                            col: i % cols * cells,
-                        },
-                    );
+                    let col = i % cols * cells;
+                    if target == bottom + 1 && col == 0 {
+                        out.push_str("\r\n");
+                    } else {
+                        if bottom == target {
+                            out.push('\r');
+                        }
+                        move_to(
+                            out,
+                            Position {
+                                row: bottom,
+                                col: 0,
+                            },
+                            Position { row: target, col },
+                        );
+                    }
                     bottom = target;
                     cells
                 } else {

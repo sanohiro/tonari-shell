@@ -71,10 +71,10 @@ fn duplicate_start(metadata: &[u8]) -> Option<usize> {
     .then_some(start)
 }
 
-// One picker owns a snapshot of the journal length. New pages resume from the
-// last examined record. A stricter query can retain that position.
 const INDEX_AFTER: usize = 32;
 
+// One picker owns a snapshot of the journal length. New pages resume from the
+// last examined record. A stricter query can retain that position.
 pub(crate) struct Filter<'a> {
     cached: Option<&'a super::window::Window>,
     file: Option<File>,

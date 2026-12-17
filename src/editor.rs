@@ -829,7 +829,6 @@ impl EditorState {
         let end = overwrite_end(text, *cursor, inserted, self.overwrite);
         self.undo
             .record(text, *cursor..end, inserted.len(), *cursor, true);
-        self.middle = (end == *cursor).then_some(*cursor);
         text.replace_range(*cursor..end, inserted);
         *cursor += inserted.len();
         Ok(None)
@@ -1083,6 +1082,7 @@ pub fn line(
             menu = None;
             last_tab = false;
             watch = None;
+            edit.middle = None;
             if let Some(outcome) = read_trap(&mut term, session, status, &mut screen, &mut recall)?
             {
                 session.editor_queue = std::mem::take(&mut keys.queued);
@@ -1090,6 +1090,7 @@ pub fn line(
             }
         }
         if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            edit.middle = None;
             screen.resize();
         }
         if let Some(state) = &mut search {
@@ -1373,6 +1374,11 @@ pub fn line(
             let start = cursor;
             edit.appended =
                 read_key!(edit.insert(&mut keys, first, session, &mut text, &mut cursor));
+            // Replay can change the prefix without painting it, even when
+            // the last edit happens at the previous screen column.
+            if !replaying && !edit.overwrite && cursor < text.len() {
+                edit.middle = Some(start);
+            }
             if let Some(suffix) = inline_hint
                 && screen.had_hint
                 && edit.appended == Some(start)

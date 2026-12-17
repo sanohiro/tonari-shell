@@ -14245,6 +14245,17 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "flag").read_bytes(), b"reached")
 
+    def test_replay_middle_insert_repaints_changed_prefix(self):
+        self.env["TONARI_SYNTAX_HIGHLIGHT"] = "0"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"""bind '"\\C-t":"\\t\\C-hAZ\\C-hB"'\r""")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"zzzzfoo\x02\x02\x02\x14")
+        self.read_until(fd, PROMPT + b"zzzABfoo")
+        os.write(fd, b"\x01printf %s \x05 >replayed\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "replayed").read_bytes(), b"zzzABfoo")
+
     def test_middle_insert_redraw_and_argv(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         for shell in self.shells_for():
