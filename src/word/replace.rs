@@ -129,8 +129,33 @@ fn folded_starts(
     text: &str,
     needle: &str,
     locale: crate::session::CharacterLocale,
-    mut replace_at: impl FnMut(usize) -> bool,
+    mut emit: impl FnMut(usize, usize) -> bool,
 ) {
+    // Skip entire matches. Pay for preprocessing only after failed probes.
+    let first = needle.chars().next().unwrap();
+    let mut offset = 0;
+    let mut misses = 0;
+    while misses < 4 {
+        let Some(i) = text[offset..].find(|c| crate::pattern::same_letter(c, first, locale)) else {
+            return;
+        };
+        offset += i;
+        if let Some(n) = crate::pattern::folded_prefix(&text[offset..], needle, locale) {
+            if emit(offset, n) {
+                return;
+            }
+            offset += n;
+        } else {
+            misses += 1;
+            offset += text[offset..].chars().next().unwrap().len_utf8();
+        }
+    }
+    let text = &text[offset..];
+    // Each remaining scalar can match at most four pattern bytes. Avoid
+    // building tables for a long pattern against many tiny array values.
+    if needle.len() > text.len().saturating_mul(4) {
+        return;
+    }
     let lower = |c| crate::pattern::lower_char(c, locale);
     let pattern: Vec<_> = needle.chars().map(lower).collect();
     let mut links = vec![0; pattern.len()];
@@ -154,7 +179,7 @@ fn folded_starts(
                 .nth_back(n - 1)
                 .unwrap()
                 .0;
-            if replace_at(start) {
+            if emit(offset + start, at + c.len_utf8() - start) {
                 return;
             }
             n = 0;
@@ -261,8 +286,8 @@ fn substitute_inner(
     }
     if let Some(locale) = fold
         && !pattern.is_empty()
-        && !crate::pattern::has_magic(pattern, false)
-        && !(extglob && crate::pattern::extended::has_group(pattern))
+        // ParameterPattern already compiled every folded glob and extglob.
+        && compiled.group.is_none()
     {
         let needle = crate::pattern::unescape(pattern);
         if mode == Suffix {
@@ -276,18 +301,21 @@ fn substitute_inner(
         }
         let mut out = String::new();
         let mut copied = 0;
-        let mut replace_at = |start| {
+        let mut emit = |start, width: Option<usize>| {
             if start < copied {
                 return false;
             }
-            if let Some(n) = crate::pattern::folded_prefix(&text[start..], &needle, locale) {
-                out.push_str(&text[copied..start]);
-                copied = start + n;
-                write_replacement(&mut out, template, &text[start..copied], expand_amp);
-                return mode != All;
-            }
-            false
+            let Some(n) =
+                width.or_else(|| crate::pattern::folded_prefix(&text[start..], &needle, locale))
+            else {
+                return false;
+            };
+            out.push_str(&text[copied..start]);
+            copied = start + n;
+            write_replacement(&mut out, template, &text[start..copied], expand_amp);
+            mode != All
         };
+        let mut replace_at = |start| emit(start, None);
         if mode == Prefix {
             replace_at(0);
         } else if locale != crate::session::CharacterLocale::Turkic
@@ -307,7 +335,7 @@ fn substitute_inner(
                 starts.any(&mut replace_at);
             } else if !starts.by_ref().take(4).any(&mut replace_at) && starts.next().is_some() {
                 // Fold only after repeated candidate starts. Search from zero
-                // to preserve non-overlap. replace_at skips consumed matches.
+                // to preserve non-overlap. emit skips consumed matches.
                 let lower = text.to_ascii_lowercase();
                 let pattern = needle.to_ascii_lowercase();
                 memchr::memmem::find_iter(lower.as_bytes(), pattern.as_bytes())
@@ -316,13 +344,7 @@ fn substitute_inner(
         } else if needle.len() <= 32 {
             text.char_indices().any(|(start, _)| replace_at(start));
         } else {
-            let first = needle.chars().next().unwrap();
-            let mut starts = text
-                .char_indices()
-                .filter_map(|(i, c)| crate::pattern::same_letter(c, first, locale).then_some(i));
-            if !starts.by_ref().take(4).any(&mut replace_at) && starts.next().is_some() {
-                folded_starts(&text, &needle, locale, replace_at);
-            }
+            folded_starts(&text, &needle, locale, |start, n| emit(start, Some(n)));
         }
         if copied == 0 {
             return text;

@@ -6765,6 +6765,17 @@ s+=Z; d=${{s//$p/X}}; echo "${{#d}}/${{d: -1}}"
 """, 0, (f"Kkkkkk:<{a}><{p}><{p}>!\nKkkkkk:X{p}{p}!\n"
          "Kkkkkk:YYY!\nZZZZ\n256\n246/X\n").encode(), minimum=(5, 2))
 
+        self.compare("""shopt -s nocasematch extglob
+a=(雪雪雪雪雪 雪雪雪雪雪)
+p=雪; for ((i=0;i<10;i++)); do p+=$p; done
+d=("${a[@]//$p/X}"); echo "${#d[@]}/${d[*]}"
+p=雪雪雪雪雪雪雪雪雪雪雪Z
+s=${p}雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪雪z
+echo "${s//$p/X}"
+p='@(雪|z)'; echo "${a[0]//$p/X}"
+p='[z]'; s=Zz; echo "${s//$p/X}"
+""", 0, "2/雪雪雪雪雪 雪雪雪雪雪\nX雪雪雪雪雪X\nXXXXX\nXX\n".encode(), minimum=5)
+
     def test_fixed_width_parameter_patterns(self):
         code = r"""s=ab-12:cd-34
 p='??-??'; printf '%s\n' "${s/$p/X}" "${s//$p/(&)}" "${s/#$p/H}" "${s/%$p/T}"

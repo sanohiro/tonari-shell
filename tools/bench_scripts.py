@@ -352,6 +352,9 @@ echo "$i"
            ("absent", 'd=${s//$p/X}', "4096", "p=猫${s:0:32}"),
            ("short", 'd=${s//雪雪/X}', "2048", ""),
        ]},
+    "literal-unicode-array": eval_loop('d=("${a[@]//$p/X}")', 'echo "${#d[@]}/${d[0]}"',
+        "64/雪雪雪雪雪", "shopt -s nocasematch; p=雪; for ((j=0;j<10;j++)); do p+=$p; done; "
+        "a=(); for ((j=0;j<64;j++)); do a+=(雪雪雪雪雪); done", 10),
     "printf-join-many": eval_loop('printf -v t %s "$@"', 'echo "${#t}/${t: -4}"',
         "4096/1024", "set -- {0001..1024}", 150),
     "printf-join-pair": eval_loop('printf -v t %s "$a" "$b"', 'echo "$t"', "ab",
