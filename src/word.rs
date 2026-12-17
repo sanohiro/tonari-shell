@@ -10,7 +10,7 @@ use crate::parser::Statement;
 use crate::pattern::{Field, quote_into};
 pub use modifier::{Modification, ReplaceMode};
 pub(crate) use modifier::{character_count, stored_slice, substring};
-pub(crate) use replace::substitute;
+pub(crate) use replace::{literal_into, substitute};
 
 pub(crate) const ARRAY_INDEXES_PREFIX: char = '\u{1}';
 fn array_indexes_key(base: &str) -> String {

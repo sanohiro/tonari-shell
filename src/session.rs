@@ -2769,7 +2769,6 @@ impl Session {
         replacement: &str,
         mode: crate::word::ReplaceMode,
     ) -> bool {
-        use crate::word::ReplaceMode;
         if dst == src
             || needle.is_empty()
             || self.allexport
@@ -2803,41 +2802,8 @@ impl Session {
         };
         let buf = destination.value.get_or_insert_with(String::new);
         buf.clear();
-        match mode {
-            ReplaceMode::Prefix => {
-                if let Some(rest) = text.strip_prefix(needle) {
-                    buf.push_str(replacement);
-                    buf.push_str(rest);
-                } else {
-                    buf.push_str(text);
-                }
-            }
-            ReplaceMode::Suffix => {
-                if let Some(rest) = text.strip_suffix(needle) {
-                    buf.push_str(rest);
-                    buf.push_str(replacement);
-                } else {
-                    buf.push_str(text);
-                }
-            }
-            ReplaceMode::First => {
-                if let Some(pos) = text.find(needle) {
-                    buf.push_str(&text[..pos]);
-                    buf.push_str(replacement);
-                    buf.push_str(&text[pos + needle.len()..]);
-                } else {
-                    buf.push_str(text);
-                }
-            }
-            ReplaceMode::All => {
-                let mut rest = text;
-                while let Some(pos) = rest.find(needle) {
-                    buf.push_str(&rest[..pos]);
-                    buf.push_str(replacement);
-                    rest = &rest[pos + needle.len()..];
-                }
-                buf.push_str(rest);
-            }
+        if !crate::word::literal_into(buf, text, needle, replacement, mode, false) {
+            buf.push_str(text);
         }
         destination.char_count.set(0);
         destination.declared = true;

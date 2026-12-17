@@ -6712,6 +6712,23 @@ unset private_7; /usr/bin/printenv private_7 || echo unset
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (0, ("\n".join(expected) + "\n").encode(), b""))
 
+    def test_reused_literal_assignment_and_long_folded_matches(self):
+        self.compare(r"""d=; s=abababababababab_abababab
+d=${s//ab/X}; echo "$d"
+d=${s//ab/}; echo "$d"
+d=${s//ab/ab}; echo "$d"
+s=gap; d=${s//ab/X}; echo "$d"
+p=ab; r='&'; d=${s//$p/$r}; echo "$d"
+shopt -s nocasematch patsub_replacement
+p=abcdefghijklmnopqrstuvwxyz123456789
+s=${p^^}:${p}
+d=${s//$p/<&>}; echo "$d"
+d=${s/$p/!}; echo "$d"
+d=${p//$s/no}; echo "$d"
+""", 0, (b"XXXXXXXX_XXXX\n_\nabababababababab_abababab\ngap\ngap\n"
+         b"<ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789>:<abcdefghijklmnopqrstuvwxyz123456789>\n"
+         b"!:abcdefghijklmnopqrstuvwxyz123456789\nabcdefghijklmnopqrstuvwxyz123456789\n"), minimum=(5, 2))
+
     def test_fixed_width_parameter_patterns(self):
         code = r"""s=ab-12:cd-34
 p='??-??'; printf '%s\n' "${s/$p/X}" "${s//$p/(&)}" "${s/#$p/H}" "${s/%$p/T}"

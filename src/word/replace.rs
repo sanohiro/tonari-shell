@@ -38,11 +38,27 @@ pub(super) fn literal(
     mode: ReplaceMode,
     amp: bool,
 ) -> String {
+    let mut out = String::new();
+    if literal_into(&mut out, text, needle, template, mode, amp) {
+        trim_string(out)
+    } else {
+        text.to_owned()
+    }
+}
+
+// Write into a reusable assignment buffer. On a miss or an identity
+// replacement the caller can keep an owned subject without copying it.
+pub(crate) fn literal_into(
+    out: &mut String,
+    text: &str,
+    needle: &str,
+    template: &str,
+    mode: ReplaceMode,
+    amp: bool,
+) -> bool {
     use ReplaceMode::*;
-    let replacement = literal_replacement(template, needle, amp);
-    let replacement = replacement.as_ref();
-    if needle == replacement || needle.is_empty() && matches!(mode, First | All) {
-        return text.to_owned();
+    if needle.is_empty() && matches!(mode, First | All) {
+        return false;
     }
     let finder =
         matches!(mode, First | All).then(|| memchr::memmem::Finder::new(needle.as_bytes()));
@@ -52,9 +68,15 @@ pub(super) fn literal(
         First | All => finder.as_ref().and_then(|f| f.find(text.as_bytes())),
     };
     let Some(index) = first else {
-        return text.to_owned();
+        return false;
     };
-    let mut out = String::with_capacity(text.len() - needle.len() + replacement.len());
+    // Expanding each & can multiply the pattern and template lengths.
+    let replacement = literal_replacement(template, needle, amp);
+    let replacement = replacement.as_ref();
+    if needle == replacement {
+        return false;
+    }
+    out.reserve(text.len() - needle.len() + replacement.len());
     out.push_str(&text[..index]);
     out.push_str(replacement);
     let mut end = index + needle.len();
@@ -88,7 +110,7 @@ pub(super) fn literal(
         }
     }
     out.push_str(&text[end..]);
-    trim_string(out)
+    true
 }
 
 fn trim_string(mut text: String) -> String {
@@ -230,13 +252,25 @@ fn substitute_inner(
             && text.is_ascii()
             && needle.is_ascii()
         {
-            let first = needle.as_bytes()[0];
-            memchr::memchr2_iter(
-                first.to_ascii_lowercase(),
-                first.to_ascii_uppercase(),
-                text.as_bytes(),
-            )
-            .any(&mut replace_at);
+            if needle.len() > text.len() {
+                return text;
+            }
+            if needle.len() > 32 {
+                // A long repeated prefix can otherwise be compared at every
+                // byte. ASCII folding preserves offsets for the original &.
+                let lower = text.to_ascii_lowercase();
+                let pattern = needle.to_ascii_lowercase();
+                memchr::memmem::find_iter(lower.as_bytes(), pattern.as_bytes())
+                    .any(&mut replace_at);
+            } else {
+                let first = needle.as_bytes()[0];
+                memchr::memchr2_iter(
+                    first.to_ascii_lowercase(),
+                    first.to_ascii_uppercase(),
+                    text.as_bytes(),
+                )
+                .any(&mut replace_at);
+            }
         } else {
             text.char_indices().any(|(start, _)| replace_at(start));
         }
@@ -250,32 +284,25 @@ fn substitute_inner(
     if group.is_none() && !crate::pattern::has_magic(pattern, false) {
         let literal = crate::pattern::unescape(pattern);
         let needle = literal.as_ref();
-        if mode == All && !needle.is_empty() {
-            return self::literal(&text, needle, template, mode, expand_amp);
+        if mode == All {
+            let mut out = String::new();
+            return if literal_into(&mut out, &text, needle, template, mode, expand_amp) {
+                out
+            } else {
+                text
+            };
         }
-        let replacement = literal_replacement(template, needle, expand_amp);
-        let replacement = replacement.as_ref();
-        if needle.is_empty() && !matches!(mode, Prefix | Suffix) {
-            return text;
-        }
-        return match mode {
-            First => {
-                if let Some(index) = text.find(needle) {
-                    text.replace_range(index..index + needle.len(), replacement);
-                }
-                text
-            }
-            All => text,
-            Prefix if text.starts_with(needle) => {
-                text.replace_range(..needle.len(), replacement);
-                text
-            }
-            Suffix if text.ends_with(needle) => {
-                text.replace_range(text.len() - needle.len().., replacement);
-                text
-            }
-            _ => text,
+        let first = match mode {
+            First if !needle.is_empty() => text.find(needle),
+            Prefix => text.starts_with(needle).then_some(0),
+            Suffix => text.strip_suffix(needle).map(str::len),
+            _ => None,
         };
+        if let Some(index) = first {
+            let replacement = literal_replacement(template, needle, expand_amp);
+            text.replace_range(index..index + needle.len(), &replacement);
+        }
+        return text;
     }
     if pattern == "*" {
         let mut out = String::new();
