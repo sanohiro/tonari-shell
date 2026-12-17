@@ -4696,6 +4696,20 @@ test -t 5 5<&-; echo $?; test -t 5 5</dev/null; echo $?; test -t 5 5<&0; echo $?
                      0, "<😀a>\n<bc>\n<😀ab>\n<>\n<>\n<>\n<猫😀abc>\n".encode())
         self.compare('v=abc; printf "%s" "${v:2:-2}"', 1)
 
+    def test_slice_counted_scalar_and_skipped_positional_bounds(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare(r"""set -- abc; i=0
+printf '<%s> %s\n' "${1:9:i++}" "$i" "${2:i++:i++}" "$i" "${1:3:i++}" "$i" "${1:9:1/0}" "$i"
+s=雪猫🚀a; for ((j=0;j<9;j++)); do s+=$s; done
+x=
+for spec in 2043 -2043 1024 -1024; do
+    x=${s:spec:4}; echo "$x/${s:spec:4}"
+done
+declare -n ref=s; x=${ref:2043:-1}; echo "$x"
+s+=東; x=${ref:2048:1}; echo "$x"
+""", 0, ("<> 0\n<> 0\n<> 1\n<> 1\na雪猫🚀/a雪猫🚀\n猫🚀a雪/猫🚀a雪\n"
+         "雪猫🚀a/雪猫🚀a\n雪猫🚀a/雪猫🚀a\na雪猫🚀\n東\n").encode(), minimum=5)
+
     def test_array_slice_at_greatest_representable_index(self):
         # GNU Bash 5.3 wraps the exclusive endpoint of this valid sparse array.
         source = ('a=([9223372036854775806]=before [9223372036854775807]=last); '

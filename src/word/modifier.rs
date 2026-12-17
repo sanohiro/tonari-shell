@@ -673,30 +673,14 @@ impl Modification {
                     length.as_ref().map_or(Some(None), |w| bound(w).map(Some)),
                 ) && let Some(text) = env.borrowed_scalar(name)
                 {
-                    let ascii = text.len() >= 256
-                        && !env.shadows(name)
-                        && env.session.stored_char_count(name, false) == Some(text.len());
-                    if ascii {
-                        let end = text.len() as i64;
-                        let from = if start < 0 { end + start } else { start };
-                        if from < 0 || from > end {
-                            return Ok(scalar(String::new()));
+                    let part = stored_slice(text, start, len, || {
+                        if env.shadows(name) {
+                            return None;
                         }
-                        let to = match len {
-                            None => end,
-                            Some(n) if n < 0 && end + n < from => {
-                                return Err(Error::discard_line("negative substring length"));
-                            }
-                            Some(n) if n < 0 => end + n,
-                            Some(n) => from.saturating_add(n).min(end),
-                        };
-                        return Ok(scalar(
-                            text.get(from as usize..to as usize)
-                                .unwrap_or("")
-                                .to_owned(),
-                        ));
-                    }
-                    return Ok(scalar(substring(text, start, len)?.to_owned()));
+                        env.session
+                            .stored_char_count(name, !env.has_pending_assignments())
+                    })?;
+                    return Ok(scalar(part.to_owned()));
                 }
                 // Nonconstant bounds can assign to the parameter being sliced.
                 // Snapshot ordinary scalars before either arithmetic expression.
@@ -705,21 +689,17 @@ impl Modification {
                         .is_some_and(|s| crate::Session::plain_decimal(s.trim_ascii()).is_some())
                 };
                 if !(constant(offset) && length.as_ref().is_none_or(constant))
-                    && super::is_identifier(name)
+                    && !matches!(name, "@" | "*")
+                    && array_elements_name(name).is_none()
                 {
-                    let before = value(name, env)?;
-                    if env.session.nounset && before.is_none() {
-                        return Err(env.missing(name, "unbound variable"));
-                    }
+                    let Some(before) = value(name, env)? else {
+                        if env.session.nounset {
+                            return Err(env.missing(name, "unbound variable"));
+                        }
+                        return Ok(scalar(String::new()));
+                    };
                     let start = as_number(offset, env)?;
-                    return scalar_slice(
-                        before.as_deref().unwrap_or(""),
-                        start,
-                        length,
-                        env,
-                        None,
-                        quoted,
-                    );
+                    return scalar_slice(&before, start, length, env, None, quoted);
                 }
                 if let Some((base, at, false)) = array_elements_name(name) {
                     let target = env.session.reference_name(base)?;
@@ -857,6 +837,51 @@ impl Modification {
             }
         }
     }
+}
+
+pub(crate) fn stored_slice(
+    text: &str,
+    start: i64,
+    len: Option<i64>,
+    count: impl FnOnce() -> Option<usize>,
+) -> Result<&str, Error> {
+    if start.unsigned_abs() > text.len() as u64 {
+        return Ok("");
+    }
+    if text.len() >= 256
+        && (start.unsigned_abs() >= 128 || len.is_some_and(|n| n.unsigned_abs() >= 128))
+        && let Some(count) = count()
+    {
+        let end = count as i64;
+        let from = if start < 0 { end + start } else { start };
+        if from < 0 || from > end {
+            return Ok("");
+        }
+        let to = match len {
+            None => end,
+            Some(n) if n < 0 && end + n < from => {
+                return Err(Error::discard_line("negative substring length"));
+            }
+            Some(n) if n < 0 => end + n,
+            Some(n) => from.saturating_add(n).min(end),
+        };
+        if count == text.len() {
+            return Ok(&text[from as usize..to as usize]);
+        }
+        // With a known scalar count either end can locate the
+        // same boundary. Reuse the first cut for short slices.
+        if from == to {
+            return Ok("");
+        }
+        let offset = if from > end - from { from - end } else { from };
+        let size = (to != end).then_some(if end - to < to - from {
+            to - end
+        } else {
+            to - from
+        });
+        return substring(text, offset, size);
+    }
+    substring(text, start, len)
 }
 
 fn character_boundary(s: &str, n: i64) -> Option<usize> {

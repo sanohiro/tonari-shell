@@ -1804,17 +1804,16 @@ fn plain_word_text(word: &Word) -> Option<&str> {
     }
 }
 
-fn plain_nonneg_usize(session: &Session, word: &Word) -> Option<usize> {
+fn plain_slice_bound(session: &Session, word: &Word) -> Option<i64> {
     let raw = plain_word_text(word)
         .or_else(|| word.stored_single_field_parameter(session))?
         .trim_matches([' ', '\t', '\n', '\r']);
-    let n = crate::Session::plain_decimal(raw).or_else(|| {
+    crate::Session::plain_decimal(raw).or_else(|| {
         crate::word::is_identifier(raw)
             .then(|| session.referenced_scalar(raw))
             .flatten()
             .and_then(crate::Session::plain_decimal)
-    })?;
-    usize::try_from(n).ok()
+    })
 }
 
 fn resolve_simple_rhs<'s>(
@@ -1918,27 +1917,15 @@ fn resolve_simple_rhs<'s>(
         [Part::Modify(modify)] if crate::word::is_identifier(&modify.name) => {
             if let crate::word::Modification::Slice { offset, length } = &modify.operation {
                 let src = session.referenced_scalar(&modify.name)?;
-                let off = plain_nonneg_usize(session, offset)?;
+                let off = plain_slice_bound(session, offset)?;
                 let len = match length {
-                    Some(len_w) => Some(plain_nonneg_usize(session, len_w)?),
+                    Some(len_w) => Some(plain_slice_bound(session, len_w)?),
                     None => None,
                 };
-                if off > src.len() {
-                    return src.is_ascii().then_some("");
-                }
-                if !src.as_bytes()[..off].is_ascii() {
-                    return None;
-                }
-                let Some(len) = len else {
-                    return Some(&src[off..]);
-                };
-                let end = off.saturating_add(len);
-                if end <= src.len() {
-                    return src.as_bytes()[off..end]
-                        .is_ascii()
-                        .then(|| &src[off..end]);
-                }
-                return src.as_bytes()[off..].is_ascii().then(|| &src[off..]);
+                return crate::word::stored_slice(src, off, len, || {
+                    session.stored_char_count(&modify.name, true)
+                })
+                .ok();
             }
             None
         }
