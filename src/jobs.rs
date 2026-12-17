@@ -288,21 +288,13 @@ fn signal_description(signal: i32) -> Option<String> {
     })
 }
 
-fn stopped_state(code: u8, posix: bool) -> std::borrow::Cow<'static, str> {
-    if posix
-        && let Some((name, _)) =
-            crate::traps::signals().find(|(_, sig)| signal_status(*sig) == code)
-    {
-        return format!("Stopped(SIG{name})").into();
-    }
-    "Stopped".into()
-}
-
 impl Process {
     fn long_state(&self, posix: bool) -> String {
         match self.state {
             State::Running => "Running".into(),
-            State::Stopped(code) => stopped_state(code, posix).into_owned(),
+            State::Stopped(code) => {
+                signal_description(i32::from(code) - 128).unwrap_or_else(|| "Stopped".into())
+            }
             State::Done(code) => {
                 self.signal
                     .and_then(signal_description)
@@ -371,7 +363,13 @@ impl Job {
             State::Stopped(code) => Some(code),
             _ => None,
         }) {
-            return stopped_state(code, posix);
+            if posix
+                && let Some((name, _)) =
+                    crate::traps::signals().find(|(_, sig)| signal_status(*sig) == code)
+            {
+                return format!("Stopped(SIG{name})").into();
+            }
+            return "Stopped".into();
         }
         if let Some(reason) = self
             .children

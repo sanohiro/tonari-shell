@@ -24,6 +24,8 @@ from pathlib import Path
 
 
 TONARI = Path(sys.argv.pop(1)).resolve()
+
+
 def reference_bash():
     if custom := os.environ.get("REFERENCE_BASH"):
         return Path(custom)
@@ -5012,14 +5014,14 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
         arms = "".join(f'k{i})\ny=$(echo {i})\necho "$y" >/dev/null\n;;\n'
                        for i in range(3000))
         self.assertGreater(len(arms), 128 * 1024)
-        for key in (0, 2999):
+        for key in (0, 2999, 3000):
             path.write_text(f'x=k{key}\ncase $x in\n{arms}esac\necho "$y/$LINENO"\n')
             for shell in self.shells_for():
                 for args in ([path], ["-c", '. "$1"', "sh", path]):
                     with self.subTest(key=key, shell=shell, mode=args[0]):
                         r = subprocess.run([shell, *args], env=self.env, capture_output=True, timeout=10)
                         self.assertEqual((r.returncode, r.stdout, r.stderr),
-                                         (0, f"{key}/12004\n".encode(), b""))
+                                         (0, f"{key if key < 3000 else ''}/12004\n".encode(), b""))
 
     def test_case_for_list_accepts_esac_as_data(self):
         script = 'case q in\n  q) for w in esac; do echo "$w"; done ;;\nesac\n'
@@ -5044,11 +5046,16 @@ jobs -s
 kill -CONT "$p"; kill "$p"; wait""")
             self.assertEqual((r.returncode, r.stderr), (0, b""))
             long, short = r.stdout.splitlines()
-            self.assertEqual((long.split()[2], short.split()[1]), (label, label))
-        self.assertEqual(self.command(TONARI, """
+            self.assertIn(b"sleep 3", long)
+            self.assertNotIn(b"Running", long)
+            if sys.platform == "darwin":
+                self.assertIn(signal.strsignal(signal.SIGSTOP).encode(), long)
+            self.assertEqual(short.split()[1], label)
+        r = self.command(TONARI, """
 for i in {1..8}; do { :; } & done
 for i in {1..8}; do /usr/bin/true; done
-wait; jobs; echo end""").stdout, b"end\n")
+wait; jobs; echo end""")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"end\n", b""))
 
     def test_case_lookahead_preserves_alias_and_line_number(self):
         script = self.cwd / "case.sh"
