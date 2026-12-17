@@ -777,23 +777,16 @@ impl Session {
                 && array.is_none()
                 && let Some(text) = value
                 && !flags.global
-                && !flags.array
-                && !flags.associative
-                && !flags.remove_array
-                && !flags.remove_associative
-                && flags.integer != Some(true)
-                && flags.lower != Some(true)
-                && flags.upper != Some(true)
-                && flags.capitalize != Some(true)
-                && flags.nameref != Some(true)
-                && flags.readonly != Some(false)
-                && flags.traced.is_none()
+                // Let the normal declaration path handle attribute changes,
+                // including +n on the reference and +x under allexport.
+                && flags.nameref.is_none()
+                && !flags.changes_target()
                 && Self::ordinary_assignment(name)
                 && !name.starts_with("LC_")
                 && name != "LANG"
                 && bindings.variables.is_empty()
                 && {
-                    let export = self.allexport || flags.exported == Some(true);
+                    let export = self.allexport;
                     self.variables.value_mut(name, export).is_some_and(|var| {
                         if var.readonly
                             || var.dynamic
@@ -805,12 +798,6 @@ impl Session {
                             || !var.append_scalar(text, export)
                         {
                             return false;
-                        }
-                        if let Some(v) = flags.exported {
-                            var.exported = v;
-                        }
-                        if flags.readonly == Some(true) {
-                            var.readonly = true;
                         }
                         var.unwritten_redirect_ifs = false;
                         var.mark_declared();

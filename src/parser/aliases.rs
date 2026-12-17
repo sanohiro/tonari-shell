@@ -596,37 +596,26 @@ fn alias_needs_join(value: &str) -> bool {
     if !value.contains("<<") && !value.contains('#') {
         return false;
     }
+    // Only skip the full lexer for simple quoting. Escapes, ANSI-C
+    // quotes and nested substitutions can change where a quote ends.
+    if value.contains(['$', '`', '\\']) {
+        return true;
+    }
     let mut quote = None;
-    let mut escaped = false;
-    let mut prev_sep = true;
     let mut chars = value.chars().peekable();
     while let Some(c) = chars.next() {
-        if escaped {
-            escaped = false;
-            prev_sep = false;
-            continue;
-        }
-        if c == '\\' && quote != Some('\'') {
-            escaped = true;
-            prev_sep = false;
-            continue;
-        }
         if quote == Some(c) {
             quote = None;
-            prev_sep = false;
-            continue;
-        }
-        if quote.is_none() {
+        } else if quote.is_none() {
             match c {
-                '\'' | '"' | '`' => quote = Some(c),
-                '#' if prev_sep => return true,
+                '\'' | '"' => quote = Some(c),
+                '#' => return true,
                 '<' if chars.peek() == Some(&'<') => return true,
                 _ => {}
             }
         }
-        prev_sep = quote.is_none() && super::lexer::separator(c);
     }
-    false
+    quote.is_some()
 }
 
 // Ordinary parameter expansions do not invoke another parser. A command

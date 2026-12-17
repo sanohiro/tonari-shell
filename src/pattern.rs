@@ -541,6 +541,23 @@ pub(crate) use case::{
 };
 pub(crate) use case::{lower_char, printable_utf8};
 
+// Substitution consumes whole hits. Span rows also need overlapping hits.
+// Leave the choice of state after a full match to the caller.
+pub(crate) fn kmp_step<T: Eq>(pattern: &[T], links: &[usize], mut n: usize, c: &T) -> usize {
+    while n > 0 && &pattern[n] != c {
+        n = links[n - 1];
+    }
+    n + usize::from(&pattern[n] == c)
+}
+
+pub(crate) fn kmp_links<T: Eq>(pattern: &[T]) -> Vec<usize> {
+    let mut links = vec![0; pattern.len()];
+    for i in 1..pattern.len() {
+        links[i] = kmp_step(pattern, &links, links[i - 1], &pattern[i]);
+    }
+    links
+}
+
 pub(crate) struct ParameterPattern<'a> {
     pub(crate) text: &'a str,
     basic: std::cell::OnceCell<Matcher<&'a str>>,

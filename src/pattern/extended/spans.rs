@@ -1,5 +1,5 @@
 use super::{Atom, Pattern, one_character};
-use crate::pattern::{CharacterLocale, ParameterPattern};
+use crate::pattern::{CharacterLocale, ParameterPattern, kmp_links, kmp_step};
 
 pub(crate) const MISS: usize = usize::MAX;
 
@@ -208,21 +208,6 @@ fn possible_tail(atom: &Atom, text: &str, ascii: bool, anchored: bool) -> bool {
     }
 }
 
-fn kmp_links<T: Eq>(pattern: &[T]) -> Vec<usize> {
-    let mut links = vec![0; pattern.len()];
-    let mut n = 0;
-    for i in 1..pattern.len() {
-        while n > 0 && pattern[n] != pattern[i] {
-            n = links[n - 1];
-        }
-        if pattern[n] == pattern[i] {
-            n += 1;
-        }
-        links[i] = n;
-    }
-    links
-}
-
 fn kmp_folded(
     text: &str,
     needle: &str,
@@ -236,22 +221,16 @@ fn kmp_folded(
     let pattern: Vec<_> = needle.chars().map(lower).collect();
     let m = pattern.len();
     let links = kmp_links(&pattern);
-    let mut ring = vec![0usize; m];
-    let mut count = 0usize;
-    let mut n = 0usize;
-    for (at, c) in text.char_indices() {
-        ring[count % m] = at;
-        count += 1;
-        let lc = lower(c);
-        while n > 0 && pattern[n] != lc {
-            n = links[n - 1];
-        }
-        if pattern[n] == lc {
-            n += 1;
+    // Keep a second cursor one pattern width behind. Folded characters
+    // can change byte width, so byte subtraction cannot locate the start.
+    let mut starts = text.char_indices();
+    let mut n = 0;
+    for (i, (at, c)) in text.char_indices().enumerate() {
+        n = kmp_step(&pattern, &links, n, &lower(c));
+        if i + 1 >= m {
+            let (start, _) = starts.next().unwrap();
             if n == m {
-                let start = ring[(count - m) % m];
-                let end = at + c.len_utf8();
-                if emit(start, end) {
+                if emit(start, at + c.len_utf8()) {
                     return;
                 }
                 n = links[n - 1];
@@ -278,15 +257,10 @@ fn kmp_bytes(text: &[u8], needle: &[u8], fold_ascii: bool, mut emit: impl FnMut(
         } else {
             b
         };
-        while n > 0 && pattern[n] != b {
+        n = kmp_step(&pattern, &links, n, &b);
+        if n == m {
+            emit(i + 1 - m);
             n = links[n - 1];
-        }
-        if pattern[n] == b {
-            n += 1;
-            if n == m {
-                emit(i + 1 - m);
-                n = links[n - 1];
-            }
         }
     }
 }

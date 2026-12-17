@@ -2412,6 +2412,8 @@ fn scan(
             } else if brace_substitution
                 && matches!(token, Token::Reserved("esac"))
                 && !pattern_delim
+                // "esac" may be an ordinary argument inside the arm.
+                && command_position(&tokens)
             {
                 if open_cases > 0 {
                     open_cases -= 1;
