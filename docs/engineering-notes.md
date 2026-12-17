@@ -1,5 +1,36 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Script read boundaries / スクリプトの読み込み境界
+
+On macOS arm64, the generated case in [the measurements](benchmarks.md#case-file-106)
+slowed down when it crossed a 128 KiB read boundary even for a first-arm hit.
+The named-file reader can use the function reader's bounded lookahead after
+exhausting its buffer. Keep the 512 KiB remaining-file limit, length check
+and footer checks. A probe cannot commit if it would change which later
+commands a self-modifying file sees. Run `test_case_file_crosses_read_window`
+and the large function file tests. The extra joined-buffer prototype had
+no consistent advantage.
+
+Use GNU Bash 5 or newer for `tests/shell.py`. On macOS check Homebrew before
+the system Bash 3.2, with REFERENCE_BASH taking precedence. On case-insensitive
+APFS the first spelling created survives collisions. Sort fixture creation
+to make it independent of Python set iteration. Rerun
+`test_ascii_glob_collation_matches_strcoll` with PYTHONHASHSEED=1, 2 and 3.
+See the [job and parser witnesses](compatibility.md) and
+[FIFO retest](benchmarks.md#case-file-106).
+
+macOS arm64 の生成スクリプトは、先頭が一致しても 128 KiB の読み込み境界を
+またぐと遅くなった。通常のバッファで足りない場合に、関数用の先読みを
+case にも使う。残り 512 KiB の上限、長さ、後続部分の検査を維持し、
+自己書き換え時に読めるコマンドが変わる場合は通常経路に戻す。上記の
+境界試験と大きな関数の試験で確認する。バッファをまとめる追加案には
+安定した改善がなかった。[計測と FIFO の再試験](benchmarks.md#case-file-106)
+
+比較試験は GNU Bash 5 以上を使う。macOS では明示した REFERENCE_BASH、
+Homebrew、システムの順に探す。大文字小文字を区別しない APFS では先に
+作成した綴りが残るため、試験用の名前をソートしてから作る。上記の3種類の
+ハッシュシードで照合試験を再実行できる。[互換性の確認例](compatibility.md)
+
 ## 2026-12-18 · Optimized path boundaries / 高速経路の適用条件
 
 On macOS arm64 the debug build of a77da43, Tonari 0.2.6
@@ -168,6 +199,19 @@ macOS 27.2.1 arm64 の Homebrew 版 Tonari 0.2.6 で上記の再現例を追試�
 本文と両方の wait の結果を照合する。トラップだけを除くと100回とも成功した。
 交互に実行した GNU Bash 5.3.20 でも同じ失敗が8回、1秒での打ち切りが5回あり、
 期待した出力の87回のうち4回はトラップの警告を伴った。今回の原因は未確認。
+
+## 2026-12-18 · Two-column picker check / 2列の候補の確認
+
+On macOS arm64 with pyte, 223cc65 and 89d08ce rendered the same 80×24
+screen after deleting the combining kana filter. The test expected only
+`»apple` on the row. The second column correctly contained banana at
+offset 12. Check both candidates, the edited command and the filter caret
+together with `python3 tests/review_whole_editor.py "$release" /opt/homebrew/bin/bash`.
+
+macOS arm64 の pyte で結合文字を含むかなのフィルターを消すと、両版とも
+80×24 の同じ行に2候補を表示した。試験が先頭の候補しか想定せず停止したため、
+12桁目（0起算）の banana も含め、入力行とフィルターのカーソルを同時に検査する。
+上記コマンドで確認できる。
 
 ## 2026-12-17 · Empty suffix witness / 空の末尾の照合
 
