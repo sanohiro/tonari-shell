@@ -12061,6 +12061,12 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         replace("green")
         os.write(fd, b"\t")
         self.read_until(fd, PROMPT + b"save --model green ")
+        os.write(fd, b"\x15save --other ")
+        self.read_until(fd, b"save --other ")
+        with journal.open("a") as out:
+            out.write(f"1\t1\t0\t{self.cwd}\tsave --other purple\n")
+        os.write(fd, b"\t")
+        self.read_until(fd, PROMPT + b"save --other purple ")
 
     def test_picker_filter_correction_and_prepend_recheck_rank(self):
         self.env["NO_COLOR"] = "1"

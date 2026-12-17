@@ -1,5 +1,68 @@
 # Startup and execution / 起動と実行性能
 
+<a id="completion-reuse"></a>
+## 2026-12-17 · Argument history and picker indices / 引数履歴と候補番号
+
+Apple M1, macOS 27.2.1, local APFS, arm64 PGO via `sh tools/build-release.sh`.
+Base bae655b → 54cd7a1. File size 2,182,720 B each. `__text` 1,970,972 →
+1,972,996 B. Only libSystem linked. Python 3.14, xterm-256color private
+PTYs, three warmups and rotating order. Tonari-specific operations.
+Times from key to visible marker, median/p95 in ms. Linux unmeasured.
+
+For arguments, populate 16,000 unrelated rows then one `save --model amber`.
+Measure Tab twice after the visible hint, then replace the file with an
+equal-sized journal ending in green before the third Tab. The filter test
+starts from Ctrl-S after opening file choices. Type report, sample the
+change in live footprint, prepend the last filename number, then check
+the submitted argument. 19 runs with 20,000 files.
+
+| Case / 操作 | Base | Candidate |
+|---|---:|---:|
+| First Tab | 1.725/1.871 | .446/.510 |
+| Repeated Tab | 1.728/2.115 | .399/.450 |
+| Tab after rotation | 1.699/2.020 | .455/.511 |
+| All suffix matches | 1.275/2.083 | 1.135/1.262 |
+| Filter delta KiB | 192/192 | 48/64 |
+| Narrow to last | .306/2.253 | .274/2.271 |
+
+At 5k/10k files, median broad filter time was .342/.617 → .325/.598 ms,
+footprint delta 144/208 → 64/48 KiB. The 5k candidate p95 was noisy at
+8.154 ms. Single-rank results write N indices instead of 2N. At 20k that
+saves 160,000 logical bytes on arm64, independent of allocator page reuse.
+Mixed ranks still keep both orders. The separate 2,001-row repeated and
+distinct history controls (15 runs) took .539/.659 → .481/.966 and
+1.054/1.140 → 1.022/1.518 ms. Japanese folded first match took
+.424/.638 → .428/.489 ms.
+
+An intermediate build (2,182,720 B, text 1,972,328 B) only reused the
+history bytes for arguments. Its first and repeated medians were
+1.738 → 1.714 and 1.680 → 1.680 ms. On a window hit it removed a read
+of up to 256 KiB and its buffer. Both paths still visited about 14,560
+records. The final byte prefilter passed only one row to journal parsing
+in this fixture, including on rotation. It keeps the 64-row input checks.
+
+The same prototype borrowed search terms from a copy of the Ctrl-R query
+and retained a reverse finder. It prepared once instead of five times
+for the first hit, the rest of the page and three further pages. Times for
+24 Down keys over an externally changed 100k journal were .448/.523 →
+.448/.528 ms (41 runs), query extension .019/.028 → .022/.030 ms. Drop
+that prototype to preserve the 1,024-byte retention bound.
+
+一致しない履歴が多い場合、既読範囲の再利用だけでは時間差が小さかった。
+約1万4560行を走査しても、該当する1行だけ履歴形式を解析すると初回・再度・
+ファイル交換後のいずれも短縮した。2万件が同じ順位なら候補番号の書き込みは
+4万回から2万回になる。Ctrl-R は準備回数を5回から1回にしても移動が速くならず、
+検索語の保持上限を残した。
+
+```sh
+for n in 5000 10000 20000; do
+  python3.14 tools/bench_reuse.py "$base" "$new" --files "$n" --runs 19
+done
+python3.14 tools/bench_picker.py "$base" "$new" --files 20000 --runs 15
+python3.14 tools/bench_picker.py "$base" "$new" --files 20000 --runs 15 --filter-edits 報告
+python3.14 tools/bench_editor_damage.py "$base" "$trial" --entries 100000 --runs 41
+```
+
 <a id="shift-read"></a>
 ## 2026-12-17 · Journal reads and cell shifts / 履歴の読み込みと文字の移動
 

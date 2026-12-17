@@ -1,5 +1,40 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Reuse in history and completion / 履歴・補完での再利用
+
+[Native trials and commands / 実測・再現手順](benchmarks.md#completion-reuse).
+The editor can lend argument completion the last 256 KiB when the open
+file still matches the window stamp and every requested byte is present.
+A matching stamp alone is insufficient after interrupted preparation.
+Clip partial rows on both paths. Still resolve the current directory and
+check paths for each request. The byte prefilter must admit quotes and
+escapes even when the only literal occurrence is in the directory field.
+See `cargo test --locked history::arguments` and `tests/shell.py` with
+`-k project_argument -k history_argument`. The rotation witness changes
+amber to green in a file of the same length between the hint and Tab.
+Also append a different option before the next Tab.
+
+A single rank is already in generator order. Read the matching indices
+directly and create rank buckets on the first rank change, including the
+earlier matches. This avoids a second vector without rescanning on
+refinement. Test `-k picker_one_rank -k picker_filter_correction`. Compare
+`pick` with aaab, aab, caab and other. Filter by b, prepend aa, cause a
+miss, undo the miss, then move down. The exact aab precedes aaab and
+Enter must pass aaab. Keep the existing bounded query copy in Ctrl-R.
+The prepared-search trial saved repeated construction but added retained
+data without a reliable interactive gain.
+
+履歴引数補完は、開いたファイルの識別情報などが一致し、必要な末尾最大256 KiBを
+すべて保持している場合に既読範囲を借りる。中断時には一致しても読みかけの場合が
+ある。前後の不完全な行は除外し、ディレクトリとパスは毎回確認する。引用・エスケープで
+分割された単語は、検索語がディレクトリ欄だけに現れる場合も解析対象に残す。
+上記試験ではヒント表示後の同じ長さのファイルへの差し替えと、別のオプションの
+外部追記について Tab の結果を確認する。
+
+同じ順位だけなら一致した候補番号を直接使う。別の順位が初めて出た時点で、それまでの
+一致も含めて順位別に分ける。先頭への追加、0件からの復元、確定後の引数は上記の
+試験で確認する。Ctrl-R の検索準備の保持は速度差が安定しないため見送った。
+
 ## 2026-12-17 · Reusing reads and shifting cells / 再読の削減と文字の移動
 
 [Native results / 実測](benchmarks.md#shift-read) supersede the 16 KiB

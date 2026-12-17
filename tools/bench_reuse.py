@@ -29,7 +29,7 @@ def arguments(shell, home, journal, contents):
                 read_until(fd, b"\r\x1b[J" + PROMPT)
         os.write(fd, b"\r")
         read_until(fd, b"\x1b[?2004h")
-        assert (home / "selected").read_bytes() == b"--model green"
+        assert (home / "selected").read_bytes() == b"<--model><green>"
         return times
 
 
@@ -48,7 +48,7 @@ def broad(shell, home, journal, n):
         values["narrow"] = timed(fd, b"\x01" + last, b"[1/1] filter> " + last + b"report")
         os.write(fd, b"\r\r")
         read_until(fd, b"\x1b[?2004h")
-        assert (home / "selected").read_bytes() == b"files/item-" + last + b"report"
+        assert (home / "selected").read_bytes() == b"<files/item-" + last + b"report>"
         return values
 
 
@@ -67,7 +67,7 @@ def main():
         home = Path(tmp)
         journal = home / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
-        (home / "rc").write_text("PS1='tonari$ '\nsave(){ printf %s \"$*\" >selected; }\n")
+        (home / "rc").write_text("PS1='tonari$ '\nsave(){ printf \"<%s>\" \"$@\" >selected; }\n")
         contents = b"1\t1\t0\t/\t: padding\n" * 16000 + f"1\t1\t0\t{home}\tsave --model amber\n".encode()
         measure(shells, args.runs, lambda sh: arguments(sh, home, journal, contents))
         files = home / "files"
