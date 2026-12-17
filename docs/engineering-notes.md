@@ -1,5 +1,96 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Scalar bounds and literal substitution / 部分文字列の境界と文字列置換
+
+[Native comparisons and commands / 実測と再現手順](benchmarks.md#scalar-reuse).
+
+Tonari 0.2.5 at 25a94d0 (/tmp/tndraw.5fBu/final, macOS arm64)
+evaluated the length in `set -- abc; i=0; echo "${1:9:i++}" "$i"`
+and printed 1 instead of 0. GNU Bash 5.3.20 checks the offset first.
+Reproduced for offsets past either end. At 4ab23b8 the dynamic case
+passed but `set --; echo "<${2:0:-1}>"` still raised a negative length
+error. The constant path had collapsed an absent subject into an empty
+one. Resolve the subject once before evaluating expressions that may
+modify it. An absent subject skips both bounds unless nounset requires
+an error. An explicitly empty subject still checks the length.
+
+On large stored strings, a known character count lets either end locate
+the same cut. Small prefixes can use the requested bytes alone. Count
+UTF-8 lead bytes independently in each mixed block, including characters
+split at byte 1024. See `cargo test --locked substring_boundaries` and
+`tests/shell.py -k slice`. Check assignment, quoted expansion, append,
+shift and changes through a nameref.
+
+macOS arm64 の Tonari 0.2.5（25a94d0、/tmp/tndraw.5fBu/final）では上の
+位置引数の例で範囲外でも長さ式を評価し、GNU Bash 5.3.20 の 0 に対し 1 を
+出力した。両端で再現した。4ab23b8 でも定数の場合は未設定と空文字列を同一視し、
+負の長さのエラーになった。副作用を持つ式より先に対象を一度だけ取り出す。
+未設定なら nounset によるエラーを除き両方の式を省く。空文字列では長さを検査する。
+
+長い文字列の文字数が分かる場合は近い端から境界を探す。短い接頭辞なら全体を
+数えない。1024バイト境界に文字がまたがっても UTF-8 の先頭バイトを各区間で
+数えればよい。上記試験で代入、引用、追記、shift、名前参照を確認できる。
+
+The general literal path already had a reusable finder. The existing
+destination path rebuilt a search at every match. Use the same writer
+and keep the destination buffer, but do not preallocate a full copy
+when shrinking. At b531af5 a 1 MiB source could leave nearly 1 MiB in an
+empty variable. The capacity assertion and sparse control at 2703281
+cover this (`cargo test --locked deleting_all_matches`). On a miss an
+ampersand template needs no rendering. With long folded ASCII patterns,
+a leading-byte search compared most of a failing pattern at each offset.
+Retain the original bytes for matched text. See
+`test_reused_literal_assignment_and_long_folded_matches` and
+`test_literal_replacement_with_adjacent_and_separated_matches`.
+
+通常の置換で検索に使う処理を既存変数への代入でも再利用し、一致のたびに
+検索を準備し直す処理を省いた。b531af5 では 1 MiB の全削除後にほぼ 1 MiB が
+空変数に残り得た。2703281 では縮小時の一括確保をやめ、全削除と1文字だけの
+削除の両方を確認した。不一致時は & の展開を省く。長い ASCII パターンで
+大小文字を無視するときは、各位置から同じ接頭辞を比較し直す処理を避け、
+一致した文字列には元の表記を使う。
+
+At 2703281, lowercasing a full 64 KiB subject for a long ASCII pattern
+regressed both a hit at byte zero and an absent first byte. At fb742e6,
+try up to four first-byte positions directly. Only fold when another
+candidate exists. Restart the non-overlapping search from the beginning
+and suppress already consumed matches. Test the overlap with 100 zeros
+and a 33-zero pattern. The output is XXX0.
+
+2703281 では長い ASCII パターンのために 64 KiB 全体を小文字にすると、
+先頭一致と先頭バイトがない場合がともに遅くなった。fb742e6 では最初の
+4候補を直接調べ、さらに候補があれば小文字に変換する。重なりの規則を保つ
+ため先頭から検索し、処理済みの一致を省く。0 が100個の入力で33個の 0 を
+X に置換すると XXX0 になる。
+
+A printf variable target with repeated %s fields needs no numeric
+operand scan. Concatenating into a temporary String hurt the two-word
+case at eb76721. Use the same output buffer as other formats and keep
+the first-NUL and UTF-8 checks before assignment. A variable's dynamic
+setter can change its metadata, so reuse the pre-write lookup only for
+ordinary bindings. Single-line traps can reuse the newline check. Keep
+the parser options and source equality checks on cache hits.
+
+printf の変数代入で %s を繰り返す場合は数値引数の確認を省く。eb76721 で
+一時文字列に連結すると2引数の場合に遅くなったので、通常の出力バッファを
+使い、最初の NUL と UTF-8 の検査を残した。動的変数は設定時に属性が変化
+し得るため、書き込み前の参照結果は通常の変数だけで再利用する。トラップは
+改行判定を再利用し、解析オプションとソースの照合は残す。
+
+Independent reviews covered scalar counts and callers at 4ab23b8 and
+1e84e6c, literal replacement at b531af5 and 2703281, printf, assignments
+and traps at eb76721, then the revised probes and buffer at fb742e6.
+A final check for repeated calls within ten source lines left mainly
+exclusive branches, small flag tests, lookups in different tables or
+checks after mutation. For example, assignment still reads case flags
+again after a dynamic setter. The two finds in simple trimming serve
+different arms. These checks do not rule out costs in other workloads.
+
+独立レビューは部分文字列、置換、printf、代入、トラップと修正差分を対象にした。
+最後に10行以内の同じ呼び出しを再確認した。別分岐、軽いフラグ検査、別の表の
+参照や変更後の再確認が主に残った。動的変数の設定後は属性を再取得し、文字列の
+切り詰めでは別々の分岐に検索がある。別の負荷での改善余地は残る。
+
 ## 2026-12-17 · Filter order and history blocks / 絞り込み順と履歴の走査
 
 [Native trials / 実測](benchmarks.md#sibling-rank).

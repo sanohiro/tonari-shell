@@ -1,5 +1,32 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-17 · Scalar slice evaluation / 部分文字列の式評価
+
+With GNU Bash 5.3.20 and Tonari, `set -- abc; i=0; printf '<%s> %s\n' "${1:9:i++}" "$i"`
+prints `<> 0`. Offset 3 instead prints `<> 1`. A missing second argument
+skips both expressions. An explicit empty argument with offset 0 and
+length -1 still reports an error. Check
+`test_slice_counted_scalar_and_skipped_positional_bounds` and
+`test_absent_slice_subject_and_long_positional` for those cases, UTF-8
+cuts, lengths across shift and reading through a reference.
+
+GNU Bash 5.3.20 と Tonari は上の例で `<> 0`、位置を 3 に変えると `<> 1` を
+出力する。未設定の第2引数は両方の式を評価しない。明示した空引数では位置 0、
+長さ -1 はエラーになる。上記のテストで UTF-8 境界、shift 前後の長さ、名前参照を
+通した読み取りも確認する。
+
+With Bash 5.3.20 and Tonari, `test_reused_literal_assignment_and_long_folded_matches`
+checks adjacent replacements, deletion, identity, no match and a long
+case-insensitive pattern. Each & preserves the matched spelling.
+`test_printf_variable_concatenation_preserves_values_and_nul` checks
+empty and multiple arguments, literal backslashes, an array target,
+the first NUL and repeated multi-field formatting.
+
+Bash 5.3.20 と Tonari で連続置換、削除、同一文字列への置換、不一致、
+長い大小文字無視の検索を確認した。& は元の大文字小文字を保つ。
+printf は空引数、複数引数、バックスラッシュ、配列への代入、最初の NUL、
+複数項目の反復を確認した。
+
 ## 2026-12-17 · Exact directory in a long list / 大量候補の完全一致
 
 In the C locale with aa/ and aa!01 through aa!40, type `pick ./aa`,
