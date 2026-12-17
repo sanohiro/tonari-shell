@@ -103,7 +103,8 @@ def picker(shell, home):
         d.observe(b"pick \t\x13" + kana, lambda: (d.screen.cursor.x, d.screen.cursor.y) == (16, 2)
                   and d.lines[0].rstrip() == PROMPT + "pick" and d.lines[1].rstrip() == "(no matches)"
                   and d.lines[2].rstrip() == "[0/0] filter> " + kana.decode())
-        d.observe(b"\x7f", lambda: d.adjacent("[1/2] filter> ") and d.lines[1].rstrip() == "»apple"
+        d.observe(b"\x7f", lambda: d.adjacent("[1/2] filter> ")
+                  and d.lines[1].rstrip() == "»apple      banana"
                   and d.lines[0].rstrip() == PROMPT + "pick apple")
         d.observe(b"\x07", lambda: d.adjacent(PROMPT + "pick "))
 

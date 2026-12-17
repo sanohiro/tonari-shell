@@ -169,6 +169,19 @@ macOS 27.2.1 arm64 の Homebrew 版 Tonari 0.2.6 で上記の再現例を追試�
 交互に実行した GNU Bash 5.3.20 でも同じ失敗が8回、1秒での打ち切りが5回あり、
 期待した出力の87回のうち4回はトラップの警告を伴った。今回の原因は未確認。
 
+## 2026-12-18 · Two-column picker check / 2列の候補の確認
+
+On macOS arm64 with pyte, 223cc65 and 89d08ce rendered the same 80×24
+screen after deleting the combining kana filter. The test expected only
+`»apple` on the row. The second column correctly contained banana at
+offset 12. Check both candidates, the edited command and the filter caret
+together with `python3 tests/review_whole_editor.py "$release" /opt/homebrew/bin/bash`.
+
+macOS arm64 の pyte で結合文字を含むかなのフィルターを消すと、両版とも
+80×24 の同じ行に2候補を表示した。試験が先頭の候補しか想定せず停止したため、
+12桁目（0起算）の banana も含め、入力行とフィルターのカーソルを同時に検査する。
+上記コマンドで確認できる。
+
 ## 2026-12-17 · Empty suffix witness / 空の末尾の照合
 
 On macOS arm64, en_US.UTF-8, `tests/compat/nocasematch.bash` unexpectedly
