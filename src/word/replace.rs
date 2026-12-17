@@ -132,11 +132,13 @@ fn folded_starts(
     mut emit: impl FnMut(usize, usize) -> bool,
 ) {
     // Skip entire matches. Pay for preprocessing only after failed probes.
+    let lower = |c| crate::pattern::lower_char(c, locale);
     let first = needle.chars().next().unwrap();
+    let folded_first = lower(first);
     let mut offset = 0;
     let mut misses = 0;
     while misses < 4 {
-        let Some(i) = text[offset..].find(|c| crate::pattern::same_letter(c, first, locale)) else {
+        let Some(i) = text[offset..].find(|c| c == first || lower(c) == folded_first) else {
             return;
         };
         offset += i;
@@ -156,7 +158,6 @@ fn folded_starts(
     if needle.len() > text.len().saturating_mul(4) {
         return;
     }
-    let lower = |c| crate::pattern::lower_char(c, locale);
     let pattern: Vec<_> = needle.chars().map(lower).collect();
     let mut links = vec![0; pattern.len()];
     let advance = |mut n: usize, c, links: &[usize]| {
