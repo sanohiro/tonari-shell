@@ -72,7 +72,9 @@ fn duplicate_start(metadata: &[u8]) -> Option<usize> {
 }
 
 // One picker owns a snapshot of the journal length. New pages resume from the
-// last examined record. A new query rewinds offsets and reuses the read buffer.
+// last examined record. A stricter query can retain that position.
+const INDEX_AFTER: usize = 32;
+
 pub(crate) struct Filter<'a> {
     cached: Option<&'a super::window::Window>,
     file: Option<File>,
@@ -104,11 +106,18 @@ impl<'a> Filter<'a> {
         }
     }
 
-    pub fn rewind(&mut self, session: &Session) {
-        self.hits.clear();
+    pub fn refine(&mut self, session: &Session, previous: &str, query: &str) {
+        // Appending to literal fragments can only remove hits. Keep the
+        // scanned prefix when it fits in the linear deduplication index.
         self.seen = None;
-        self.end = self.length;
-        self.local_end = session.history_lines().len();
+        if !previous.is_empty() && query.starts_with(previous) && self.hits.len() <= INDEX_AFTER {
+            self.hits
+                .retain(|s| fragments(query).all(|term| s.contains(term)));
+        } else {
+            self.hits.clear();
+            self.end = self.length;
+            self.local_end = session.history_lines().len();
+        }
     }
 
     pub fn exhausted(&self) -> bool {
@@ -133,7 +142,6 @@ impl<'a> Filter<'a> {
             }
             // A few visible pages fit in a short linear scan. Deeper pages
             // share string storage with an index for both journal sources.
-            const INDEX_AFTER: usize = 32;
             if self.hits.len() == INDEX_AFTER && self.seen.is_none() {
                 self.seen = Some(self.hits.iter().cloned().collect());
             }
@@ -172,7 +180,11 @@ impl<'a> Filter<'a> {
         let reverse = memmem::FinderRev::new(anchor.as_bytes());
         let needs_unicode = raw.iter().any(|s| !s.is_ascii());
         const BLOCK: usize = 128 * 1024;
-        let mut width = BLOCK;
+        let mut width = if self.cached.is_none() && self.buf.capacity() < BLOCK {
+            16 * 1024
+        } else {
+            BLOCK
+        };
         while self.end > 0 {
             if waiting() {
                 return;
@@ -186,6 +198,7 @@ impl<'a> Filter<'a> {
                 ascii_only = needs_unicode && pages.iter().all(|&v| !v);
                 bytes
             } else {
+                let _pages = crate::TransientPages::enter(size > self.buf.capacity());
                 self.buf.resize(size, 0);
                 for (i, part) in self.buf.chunks_mut(BLOCK).enumerate() {
                     if i != 0 && waiting() {

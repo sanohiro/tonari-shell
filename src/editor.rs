@@ -800,6 +800,7 @@ struct EditorState {
     killing: bool,
     yank: Option<usize>,
     motion: bool,
+    middle: Option<usize>,
     appended: Option<usize>,
     erased: Option<usize>,
     last_argument: Option<(usize, bool)>,
@@ -828,6 +829,7 @@ impl EditorState {
         let end = overwrite_end(text, *cursor, inserted, self.overwrite);
         self.undo
             .record(text, *cursor..end, inserted.len(), *cursor, true);
+        self.middle = (end == *cursor).then_some(*cursor);
         text.replace_range(*cursor..end, inserted);
         *cursor += inserted.len();
         Ok(None)
@@ -847,6 +849,7 @@ impl EditorState {
             cursor,
         } = line;
         let moving = std::mem::take(&mut self.motion);
+        let middle = self.middle.take();
         if replaying {
             self.appended = None;
             self.erased = None;
@@ -859,6 +862,42 @@ impl EditorState {
             && !text.contains('\n')
         {
             screen.move_short(prompt, text, cursor)?;
+        } else if let Some(start) = middle
+            && !searching
+            && hint.is_empty()
+            && !screen.had_hint
+            && !screen.windowed
+            && screen.row == 0
+            && screen.end_row == 0
+            && cursor < text.len()
+            && text.len() < VIEWPORT_THRESHOLD
+            && prompt.len() + text.len() < screen.width
+            && screen.column == prompt.len() + start
+            && prompt
+                .bytes()
+                .chain(text.bytes())
+                .all(|b| (32..127).contains(&b))
+            && screen.syntax.can_insert(text, start, cursor)
+        {
+            use std::fmt::Write as _;
+            screen.output.clear();
+            screen.output.push_str("\x1b[J");
+            let mut pos = Position {
+                row: 0,
+                col: screen.column,
+            };
+            screen.syntax.draw(
+                text,
+                start..text.len(),
+                screen.width,
+                &mut screen.output,
+                &mut pos,
+            );
+            let _ = write!(screen.output, "\x1b[{}D", text.len() - cursor);
+            screen.column += cursor - start;
+            screen.view.invalidate();
+            screen.tail = None;
+            io::stderr().write_all(screen.output.as_bytes())?;
         } else if let Some(start) = self.appended.take()
             && cursor == text.len()
             && !searching

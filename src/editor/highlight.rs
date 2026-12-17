@@ -204,6 +204,20 @@ impl Highlight {
         same && self.same_prefix(end)
     }
 
+    pub(super) fn can_insert(&mut self, text: &str, start: usize, cursor: usize) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        if text.len() > LIMIT
+            || self.source.get(..start) != text.get(..start)
+            || self.source.get(start..) != text.get(cursor..)
+        {
+            return false;
+        }
+        self.prepare(text);
+        self.same_prefix(start)
+    }
+
     fn same_prefix(&self, end: usize) -> bool {
         fn prefix(
             spans: &[(Range<usize>, Style)],

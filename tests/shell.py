@@ -14245,6 +14245,46 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "flag").read_bytes(), b"reached")
 
+    def test_middle_insert_redraw_and_argv(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        for shell in self.shells_for():
+            with self.subTest(shell=shell):
+                self.env["TONARI_SYNTAX_HIGHLIGHT"] = "0"
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"printf %s startend")
+                self.read_until(fd, b"startend")
+                os.write(fd, b"\x02" * 3 + b"XY")
+                if shell == TONARI:
+                    self.read_until(fd, b"XYend\x1b[3D")
+                os.write(fd, "桜".encode() + b"\x05 >middle\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                self.assertEqual((self.cwd / "middle").read_text(), "startXY桜end")
+                (self.cwd / "middle").unlink()
+
+    def test_history_page_refine_then_broaden(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        journal.write_text("".join(
+            f"1\t4\t0\t/tmp\tprintf %s pick-{n:02} >selected\n"
+            for n in reversed(range(18))))
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"\x12pick-\t")
+        self.read_until(fd, b"pick-07 >selected")
+        os.write(fd, b"\x1b[B")
+        frame = self.read_until(fd, b"> printf %s pick-01 >selected")
+        self.assertNotIn(b"pick-07", frame)
+        os.write(fd, b"1")
+        self.read_until(fd, b"pick-17 >selected")
+        os.write(fd, b"9")
+        self.read_until(fd, b"(no matches)")
+        os.write(fd, b"\x7f\x7f")
+        self.read_until(fd, b"pick-07 >selected")
+        os.write(fd, b"\x1b[B" * 8)
+        self.read_until(fd, b"> printf %s pick-08 >selected")
+        os.write(fd, b"\x1b[A\r\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "selected").read_text(), "pick-07")
+
     def test_history_fragment_picker_select_cancel_and_paste(self):
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)

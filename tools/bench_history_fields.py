@@ -40,11 +40,11 @@ def sample(shell, home, mode):
             if mode == "typeahead":
                 # The first hit is visible while the picker continues searching
                 # older rows for the rest of its page.
-                os.write(fd, "15432 限定".encode())
+                os.write(fd, "15432 限定\t".encode())
                 read_until(fd, ">  save 限定 --port=15432".encode())
                 packet = b"\x7f\x7f" + fragment
             else:
-                packet = query
+                packet = query + b"\t"
             start = time.perf_counter_ns()
             os.write(fd, packet)
             data = read_until(fd, b"history> " + query)
@@ -74,7 +74,7 @@ def deep_sample(shell, home):
     with terminal(shell, home, "/usr/bin:/bin", home / "rc", prompt=PROMPT) as fd:
         os.write(fd, b"\x12")
         read_until(fd, b"(reverse-i-search)")
-        os.write(fd, b"pick token")
+        os.write(fd, b"pick token\t")
         read_until(fd, b"> " + deep_command(0))
         for index in range(1, DEEP_ROW):
             os.write(fd, b"\x1b[B")
@@ -191,7 +191,8 @@ def main():
                 for i in range(8):
                     out.write(head + f" save 東京🌱 --port=15432 {i}\n".encode())
                 out.write(head + " save 限定 --port=15432\n".encode())
-                for mode, extra in [(b"short", 1), (b"long", 4096)]:
+                # Only fully visible hints can be accepted in the editor.
+                for mode, extra in [(b"short", 1), (b"long", 128)]:
                     out.write(head + b" save " + mode + b"-accepted" + b" tail" * extra + b"\n")
         for mode in (("deep",) if args.deep_page else ("short", "long", "recent", "old", "typeahead")):
             measure(shells, args.runs, lambda sh: deep_sample(sh, home) if mode == "deep" else sample(sh, home, mode))

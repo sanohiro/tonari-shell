@@ -172,6 +172,7 @@ fn draw<'a>(
         let _ = write!(out, "\x1b[{caret}C");
     }
     screen.row = 0;
+    screen.column = caret;
     screen.tail = None;
     screen.view.invalidate();
 }
@@ -1011,8 +1012,11 @@ pub(super) fn choose(
             let capacity = rows * cols;
             let offset = *selected / capacity * capacity;
             let visible = offset..(offset + capacity).min(count);
-            for row in visible.clone() {
-                completion.resolve_filename(index(row), session);
+            // A move within a painted page cannot introduce unresolved names.
+            if !moving || !painted.is_some_and(|old| visible.contains(&old)) {
+                for row in visible.clone() {
+                    completion.resolve_filename(index(row), session);
+                }
             }
             draft.clear();
             draft.push_str(line.text);
@@ -1073,26 +1077,45 @@ pub(super) fn choose(
                 },
             );
             let mut bottom = screen.end_row;
-            for (i, row) in visible
-                .enumerate()
-                .take(screen.height.saturating_sub(bottom + 2) * cols)
-            {
-                if i % cols == 0 {
-                    bottom += 1;
-                }
-                if old.is_some_and(|prev| row != prev && row != *selected) {
-                    if i % cols == 0 {
-                        out.push_str("\r\n");
-                    }
+            let shown = visible
+                .len()
+                .min(screen.height.saturating_sub(bottom + 2) * cols);
+            let damage = old.map(|prev| [prev - offset, *selected - offset]);
+            let steps = damage.map_or(shown, |[a, b]| 1 + usize::from(a != b));
+            for step in 0..steps {
+                let i = damage.map_or(step, |pair| pair[step]);
+                if i >= shown {
                     continue;
                 }
-                let j = index(row);
+                let j = index(offset + i);
                 let item = styles
                     .row(completion, j, || {
                         *kinds[j].get_or_insert_with(|| completion.kind(j, session))
                     })
                     .trim_parent(skip);
-                let width = cell(out, cells, cols, i);
+                let width = if old.is_some() {
+                    // The page already exists. Jump directly to each changed cell.
+                    let target = screen.end_row + 1 + i / cols;
+                    out.push('\r');
+                    move_to(
+                        out,
+                        Position {
+                            row: bottom,
+                            col: 0,
+                        },
+                        Position {
+                            row: target,
+                            col: i % cols * cells,
+                        },
+                    );
+                    bottom = target;
+                    cells
+                } else {
+                    if i % cols == 0 {
+                        bottom += 1;
+                    }
+                    cell(out, cells, cols, i)
+                };
                 let used = label(
                     out,
                     if i == *selected - offset {
@@ -1111,15 +1134,29 @@ pub(super) fn choose(
                     out.push_str("\x1b[24m");
                 }
             }
-            if bottom == screen.end_row && count == 0 && screen.height > bottom + 2 {
-                out.push_str("\r\n");
-                label(out, empty, screen.width);
-                bottom += 1;
-            }
-            out.push_str("\r\n");
-            bottom += 1;
             if old.is_some() {
+                let footer = screen.end_row + shown.div_ceil(cols) + 1;
+                move_to(
+                    out,
+                    Position {
+                        row: bottom,
+                        col: 0,
+                    },
+                    Position {
+                        row: footer,
+                        col: 0,
+                    },
+                );
+                bottom = footer;
                 out.push_str("\x1b[K");
+            } else {
+                if bottom == screen.end_row && count == 0 && screen.height > bottom + 2 {
+                    out.push_str("\r\n");
+                    label(out, empty, screen.width);
+                    bottom += 1;
+                }
+                out.push_str("\r\n");
+                bottom += 1;
             }
             let info = format!(
                 "[{}/{}] ",
@@ -1213,10 +1250,14 @@ pub(super) fn history(
     let rows = page_rows(screen, 1);
     let mut snapshot = None;
     let mut refresh = true;
+    let mut previous_query = String::new();
+    let mut painted = None;
     loop {
         let offset = *selected / rows * rows;
         let wanted = offset + rows;
-        if refresh {
+        let opening = snapshot.is_none();
+        if opening {
+            // Opening the journal can block on an external filesystem.
             draw(
                 screen,
                 *point,
@@ -1231,13 +1272,33 @@ pub(super) fn history(
         let filter = snapshot.get_or_insert_with(|| crate::history::Filter::new(session, history));
         let waiting = &|| keys.input_pending();
         if refresh {
-            filter.rewind(session);
-            filter.fill(session, query, 1, waiting);
-            if let Some(first) = filter.hits.first() {
+            painted = None;
+            filter.refine(session, &previous_query, query);
+            previous_query.clear();
+            if query.len() <= 1024 {
+                previous_query.push_str(query);
+            }
+            // Echo before I/O. A complete retained page needs only one frame.
+            if filter.hits.is_empty() {
+                if !opening {
+                    draw(
+                        screen,
+                        *point,
+                        &mut std::iter::empty(),
+                        0,
+                        mark,
+                        query,
+                        "(searching)",
+                    );
+                    io::stderr().write_all(screen.output.as_bytes())?;
+                }
+                filter.fill(session, query, 1, waiting);
+            }
+            if !filter.hits.is_empty() && filter.hits.len() < wanted && !filter.exhausted() {
                 draw(
                     screen,
                     *point,
-                    &mut std::iter::once(Row::plain(first.as_ref())),
+                    &mut std::iter::once(Row::plain(&filter.hits[0])),
                     0,
                     mark,
                     query,
@@ -1251,25 +1312,49 @@ pub(super) fn history(
             *selected = (*selected).min(filter.hits.len().saturating_sub(1));
         }
         let offset = *selected / rows * rows;
-        let mut page = filter
-            .hits
-            .iter()
-            .skip(offset)
-            .take(rows)
-            .map(|s| Row::plain(s.as_ref()));
-        draw(
-            screen,
-            *point,
-            &mut page,
-            *selected - offset,
-            mark,
-            query,
-            if filter.exhausted() {
-                "(no matches)"
-            } else {
-                "(searching)"
-            },
-        );
+        let end = (offset + rows).min(filter.hits.len());
+        let stable = screen.height > rows && screen.width >= mark.0.len() && *selected < end;
+        if let Some((old, old_end)) = painted
+            && stable
+            && old_end == end
+            && (offset..end).contains(&old)
+            && old != *selected
+        {
+            let out = &mut screen.output;
+            out.clear();
+            let from = old - offset + 1;
+            let to = *selected - offset + 1;
+            let _ = write!(
+                out,
+                "\r\x1b[{from}B{}\r\x1b[{}{}{}",
+                mark.1,
+                from.abs_diff(to),
+                if to > from { 'B' } else { 'A' },
+                mark.0
+            );
+            Row::plain(&filter.hits[*selected]).draw(out, screen.width - mark.1.len(), false);
+            let _ = write!(out, "\x1b[{to}A\r\x1b[{}C", screen.column);
+        } else {
+            draw(
+                screen,
+                *point,
+                &mut filter
+                    .hits
+                    .iter()
+                    .skip(offset)
+                    .take(rows)
+                    .map(|s| Row::plain(s)),
+                *selected - offset,
+                mark,
+                query,
+                if filter.exhausted() {
+                    "(no matches)"
+                } else {
+                    "(searching)"
+                },
+            );
+        }
+        painted = stable.then_some((*selected, end));
         io::stderr().write_all(screen.output.as_bytes())?;
         refresh = false;
         match read_key(keys, session, query, true, false, true, point, undo)? {
