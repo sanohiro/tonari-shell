@@ -80,9 +80,9 @@ impl Values {
 
 // Count UTF-8 leading bytes eight at a time. Every byte lane holds at most
 // 16 ones and their sum fits in the high byte of the final multiplication.
-fn utf8_count(text: &str) -> usize {
+fn utf8_count(bytes: &[u8]) -> usize {
     const ONES: u64 = 0x0101_0101_0101_0101;
-    let (words, tail) = text.as_bytes().as_chunks::<8>();
+    let (words, tail) = bytes.as_chunks::<8>();
     let mut total = 0;
     for chunk in words.chunks(16) {
         let mut lanes = 0u64;
@@ -95,17 +95,19 @@ fn utf8_count(text: &str) -> usize {
     total + tail.iter().filter(|&&b| b & 0xc0 != 0x80).count()
 }
 
-// Only ASCII blocks precede the first mixed block, so its start is a UTF-8
-// boundary. A non-ASCII character near the end never forces a second full scan.
+// Count lead bytes even when a scalar straddles two blocks. A single
+// non-ASCII character need not slow down the remaining ASCII blocks.
 pub(crate) fn character_count(text: &str) -> usize {
-    const BLOCK: usize = 1024;
-    for (i, bytes) in text.as_bytes().chunks(BLOCK).enumerate() {
-        if !bytes.is_ascii() {
-            let ascii = i * BLOCK;
-            return ascii + utf8_count(&text[ascii..]);
-        }
-    }
-    text.len()
+    text.as_bytes()
+        .chunks(1024)
+        .map(|block| {
+            if block.is_ascii() {
+                block.len()
+            } else {
+                utf8_count(block)
+            }
+        })
+        .sum()
 }
 
 pub(super) fn value(name: &str, env: &mut Expansion<'_>) -> Result<Option<String>, Error> {
@@ -860,50 +862,37 @@ impl Modification {
 fn character_boundary(s: &str, n: i64) -> Option<usize> {
     // Positive bounds only need the requested prefix. Negative bounds
     // count from the far end, independent of the UTF-8 byte width.
-    let magnitude = n.unsigned_abs() as usize;
-    if magnitude > s.len() {
-        return None;
-    }
-    let bytes = s.as_bytes();
-    let part = if n < 0 {
-        &bytes[s.len() - magnitude..]
-    } else {
-        &bytes[..magnitude]
-    };
-    if part.is_ascii() {
-        return Some(if n < 0 {
-            s.len() - magnitude
-        } else {
-            magnitude
-        });
-    }
+    let mut left = n.unsigned_abs() as usize;
     let mut rest = s;
-    let mut left = magnitude;
-    // Count UTF-8 lead bytes in machine words. Consume
-    // whole chunks before resolving the final character boundary.
-    const BLOCK: usize = 1024;
-    while left >= BLOCK && rest.len() >= BLOCK {
+    // Each remaining scalar needs at least one byte. Consume that many
+    // bytes rounded inward, then locate only the missing scalars.
+    while left >= 32 {
+        if left > rest.len() {
+            return None;
+        }
         if n < 0 {
-            let mut cut = rest.len() - BLOCK;
-            while !rest.is_char_boundary(cut) {
-                cut += 1;
-            }
-            left -= utf8_count(&rest[cut..]);
+            let cut = rest.ceil_char_boundary(rest.len() - left);
+            left -= character_count(&rest[cut..]);
             rest = &rest[..cut];
         } else {
-            let mut cut = BLOCK;
-            while !rest.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            left -= utf8_count(&rest[..cut]);
+            let cut = rest.floor_char_boundary(left);
+            left -= character_count(&rest[..cut]);
             rest = &rest[cut..];
         }
     }
-    if left == 0 {
+    if left > rest.len() {
+        return None;
+    }
+    let part = if n < 0 {
+        &rest.as_bytes()[rest.len() - left..]
+    } else {
+        &rest.as_bytes()[..left]
+    };
+    if part.is_ascii() {
         return Some(if n < 0 {
-            rest.len()
+            rest.len() - left
         } else {
-            s.len() - rest.len()
+            s.len() - rest.len() + left
         });
     }
     if n < 0 {
@@ -974,6 +963,32 @@ mod tests {
                     .nth(n)
                     .map_or(suffix.len(), |(i, _)| i);
                 assert_eq!(character_count(&suffix[..end]), n);
+            }
+        }
+    }
+
+    #[test]
+    fn substring_boundaries_match_scalar_offsets_in_both_directions() {
+        for value in [
+            "a".repeat(2049) + "é雪🚀",
+            "🚀雪éa".repeat(777),
+            "🚀".repeat(1025),
+        ] {
+            let offsets: Vec<_> = value
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain([value.len()])
+                .collect();
+            for (n, &offset) in offsets.iter().enumerate() {
+                assert_eq!(character_boundary(&value, n as i64), Some(offset));
+                let back = offsets.len() - 1 - n;
+                if back != 0 {
+                    assert_eq!(character_boundary(&value, -(back as i64)), Some(offset));
+                }
+            }
+            for n in [offsets.len() as i64, i64::MAX] {
+                assert_eq!(character_boundary(&value, n), None);
+                assert_eq!(character_boundary(&value, -n), None);
             }
         }
     }

@@ -306,6 +306,16 @@ echo "$i"
                             "printf -v s '%065536d' 0", 20),
     "r7-replace-miss": eval_loop('x=${s//ZZZZ/1111}', 'echo "${#x}"', "65536", "printf -v s '%65536s' ''", 500),
     "r7-slice": eval_loop('x=${s:60000:10}', 'echo "${#x}"', "10", "export LC_ALL=C.UTF-8; printf -v s '%65536s' ''; s=雪$s", 500),
+    **{"scalar-slice-" + label: eval_loop('x=${s:' + bounds + '}', 'echo "$x"', expected,
+            setup, 250)
+       for label, bounds, expected, setup in [
+           ("ascii", "60000:4", "0000", "printf -v s '%065536d' 0"),
+           ("mixed", "60000:4", "0000", "printf -v s '%065536d' 0; s=雪$s"),
+           ("reverse", " -60000:4", "0000", "printf -v s '%065536d' 0; s+=雪"),
+           ("dense", "14500:4", "雪猫🚀a", "s=雪猫🚀a; for ((j=0;j<12;j++)); do s+=$s; done"),
+           ("middle", "8192:4", "雪猫🚀a", "s=雪猫🚀a; for ((j=0;j<12;j++)); do s+=$s; done"),
+           ("short", "31:4", "a雪猫🚀", "s=雪猫🚀a; for ((j=0;j<5;j++)); do s+=$s; done"),
+       ]},
     "r7-array-join": eval_loop('x="${a[*]}"', 'echo "${#x}"', "1889", "a=({0..499})", 500),
     "r7-array-sparse": eval_loop('x="${a[*]}"', 'echo "${#x}"', "1889", 'for ((i=0;i<500;i++)); do a[i*2]=$i; done', 500),
     "r7-array-assoc": eval_loop('x="${a[*]}"', 'echo "${#x}"', "1889", 'declare -A a; for ((i=0;i<500;i++)); do a[k$i]=$i; done', 500),
@@ -1083,7 +1093,7 @@ def main():
                         (leaf / f"item-{k:02}.txt").touch()
         for case in args.case or CASES:
             case_env = env
-            if case.startswith("glob-extension-") or case in PREFIX_GLOBS or case in (
+            if case.startswith(("glob-extension-", "scalar-slice-")) or case in PREFIX_GLOBS or case in (
                 "substitute-single-scalar", "field-split-unicode", "glob-utf8-sort", "glob-utf8-once", "glob-utf8-large", "glob-utf8-large-repeat",
                 "glob-ignore-large", "glob-nocase-large", "glob-utf8-100k", "glob-utf8-mixed-40k",
             ):
