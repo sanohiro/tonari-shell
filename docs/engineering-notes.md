@@ -1,5 +1,22 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Picker QA frames / ピッカーの画面判定
+
+The QA fixture failed even on 8f770be without launching a shell.
+With pyte 0.8.2 on macOS arm64, the real 80×24 PTY put apple, berry
+and 雪 山 on one row at columns 1, 11 and 21 including selection marks.
+The oracle expected three rows and timed out before checking argv.
+At 48×2 only the preview and filter remain. Keep exact frame and caret
+checks at both sizes. Run
+`TONARI_QA_BINARY="$release" python3 -m unittest discover -s tests/compat -p test_qwen_cases.py`
+with pyte installed to include the PTY cases.
+
+8f770be でもシェルを起動しない QA テストが失敗した。macOS arm64 と
+pyte 0.8.2 で確認すると、80×24 では選択記号を含む3候補の開始位置は同じ行の
+1、11、21列だった。判定側は縦3行を待ち続け、確定した引数の検査まで進まなかった。
+48×2 では入力行とフィルターだけが残る。上記コマンドで両サイズの表示と
+カーソル位置、確定した引数を検査する。
+
 ## 2026-12-17 · Scalar bounds and literal substitution / 部分文字列の境界と文字列置換
 
 [Native comparisons and commands / 実測と再現手順](benchmarks.md#scalar-reuse).
