@@ -35,7 +35,26 @@ curl -fsSLo tonari.sources https://sanohiro.github.io/tonari-shell/tonari.source
   sudo apt update && sudo apt install tonari
 ```
 
-Run `tonari` to try it and `exit` to return to your shell. Future releases arrive through `brew upgrade` or `apt upgrade`.
+Fedora and openSUSE (x86_64 and aarch64) are supported starting with the [first release containing RPMs](https://github.com/sanohiro/tonari-shell/releases). When prompted, verify the shared signing key `Tonari APT Archive` against fingerprint `881B 45BE 3366 95A0 13FD D0EB 2359 1936 B993 9E18`.
+
+**Fedora**
+
+```sh
+curl -fsSLo tonari.repo "https://sanohiro.github.io/tonari-shell/rpm/$(uname -m)/tonari.repo" &&
+  sudo install -m 0644 tonari.repo /etc/yum.repos.d/tonari.repo &&
+  sudo dnf install tonari
+```
+
+**openSUSE Leap 16.0 / Tumbleweed**
+
+```sh
+curl -fsSLo tonari.repo "https://sanohiro.github.io/tonari-shell/rpm/$(uname -m)/tonari.repo" &&
+  sudo install -m 0644 tonari.repo /etc/zypp/repos.d/tonari.repo &&
+  sudo zypper refresh tonari &&
+  sudo zypper install tonari
+```
+
+Run `tonari` to try it and `exit` to return to your shell. Future releases arrive through `brew upgrade`, `apt upgrade`, `dnf upgrade` or `zypper update tonari`.
 
 To build from source, use a stable Rust toolchain and a native linker.
 
@@ -46,7 +65,7 @@ cargo build --release --locked
 ./target/release/tonari
 ```
 
-The amd64 Debian package targets baseline x86-64. The optimized x86-64 distribution build defaults to x86-64-v3. [Distribution build instructions](docs/guide.md#build)
+The x86-64 Debian and RPM packages target baseline x86-64. The optimized x86-64 distribution build defaults to x86-64-v3. [Distribution build instructions](docs/guide.md#build)
 
 ## Use Tonari as your login shell
 
@@ -55,7 +74,7 @@ Run `echo "$SHELL"` and note your current login shell path so you can switch bac
 | Installation | Command to run |
 |---|---|
 | Homebrew | `login_shell="$(brew --prefix tonari)/libexec/tonari/bash"` |
-| apt | `login_shell=/usr/libexec/tonari/bash` |
+| APT / RPM | `login_shell=/usr/libexec/tonari/bash` |
 | `sudo ./tools/stage.sh target/release/tonari /usr/local` | `login_shell=/usr/local/libexec/tonari/bash` |
 
 Check the Tonari version and the absolute path you will register.
@@ -64,7 +83,7 @@ Check the Tonari version and the absolute path you will register.
 "$login_shell" --version && printf '%s\n' "$login_shell"
 ```
 
-Once you see the `tonari` version, **append that absolute path to `/etc/shells` on its own line**. A default Apple Silicon Homebrew install uses `/opt/homebrew/opt/tonari/libexec/tonari/bash`. An apt install uses `/usr/libexec/tonari/bash`. This command skips the append if the line already exists.
+Once you see the `tonari` version, **append that absolute path to `/etc/shells` on its own line**. A default Apple Silicon Homebrew install uses `/opt/homebrew/opt/tonari/libexec/tonari/bash`. An APT or RPM install uses `/usr/libexec/tonari/bash`. This command skips the append if the line already exists.
 
 ```sh
 grep -Fxq "$login_shell" /etc/shells || printf '%s\n' "$login_shell" | sudo tee -a /etc/shells
@@ -90,7 +109,7 @@ fi
 
 ## Use Tonari for `#!/usr/bin/env bash` in your account
 
-`#!/usr/bin/env bash` runs the first `bash` on the script’s inherited `PATH`. For a source build, stage Tonari in your home directory. Homebrew and apt installations already include the private `bash` executable.
+`#!/usr/bin/env bash` runs the first `bash` on the script’s inherited `PATH`. For a source build, stage Tonari in your home directory. Homebrew, APT and RPM installations already include the private `bash` executable.
 
 ```sh
 ./tools/stage.sh target/release/tonari "$HOME/.local"
@@ -102,7 +121,7 @@ fi
 # Homebrew (default Apple Silicon prefix)
 # export PATH="/opt/homebrew/opt/tonari/libexec/tonari:$PATH"
 
-# apt (Debian or Ubuntu)
+# APT / RPM
 # export PATH="/usr/libexec/tonari:$PATH"
 
 # Source install under $HOME/.local

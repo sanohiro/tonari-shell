@@ -35,7 +35,26 @@ curl -fsSLo tonari.sources https://sanohiro.github.io/tonari-shell/tonari.source
   sudo apt update && sudo apt install tonari
 ```
 
-インストール後は `tonari` と打って起動し、`exit` で元のシェルに戻れます。更新は普段の `brew upgrade` や `apt upgrade` で受け取れます。
+Fedora・openSUSE（x86_64／aarch64）では [RPM を含む最初のリリース](https://github.com/sanohiro/tonari-shell/releases)から利用できます。鍵の確認が表示されたら、APT と共通の署名鍵 `Tonari APT Archive` の指紋が `881B 45BE 3366 95A0 13FD D0EB 2359 1936 B993 9E18` と一致することを確認してください。
+
+**Fedora**
+
+```sh
+curl -fsSLo tonari.repo "https://sanohiro.github.io/tonari-shell/rpm/$(uname -m)/tonari.repo" &&
+  sudo install -m 0644 tonari.repo /etc/yum.repos.d/tonari.repo &&
+  sudo dnf install tonari
+```
+
+**openSUSE Leap 16.0 / Tumbleweed**
+
+```sh
+curl -fsSLo tonari.repo "https://sanohiro.github.io/tonari-shell/rpm/$(uname -m)/tonari.repo" &&
+  sudo install -m 0644 tonari.repo /etc/zypp/repos.d/tonari.repo &&
+  sudo zypper refresh tonari &&
+  sudo zypper install tonari
+```
+
+インストール後は `tonari` と打って起動し、`exit` で元のシェルに戻れます。更新は`brew upgrade`、`apt upgrade`、`dnf upgrade`、`zypper update tonari` で受け取れます。
 
 ソースからビルドするには、安定版の Rust とネイティブリンカーを用意して次を実行します。
 
@@ -46,7 +65,7 @@ cargo build --release --locked
 ./target/release/tonari
 ```
 
-apt の amd64 版は汎用 x86-64、手元で作る最適化版は既定で x86-64-v3 を対象にします。[配布用ビルドの手順](docs/guide.ja.md#build)
+Debian・RPM パッケージの x86-64 版は汎用 x86-64、手元で作る最適化版は既定で x86-64-v3 を対象にします。[配布用ビルドの手順](docs/guide.ja.md#build)
 
 ## ログインシェルにする
 
@@ -55,7 +74,7 @@ apt の amd64 版は汎用 x86-64、手元で作る最適化版は既定で x86-
 | インストール方法 | 実行するコマンド |
 |---|---|
 | Homebrew | `login_shell="$(brew --prefix tonari)/libexec/tonari/bash"` |
-| apt | `login_shell=/usr/libexec/tonari/bash` |
+| APT / RPM | `login_shell=/usr/libexec/tonari/bash` |
 | `sudo ./tools/stage.sh target/release/tonari /usr/local` | `login_shell=/usr/local/libexec/tonari/bash` |
 
 Tonari のバージョンと、登録する絶対パスを確認します。
@@ -64,7 +83,7 @@ Tonari のバージョンと、登録する絶対パスを確認します。
 "$login_shell" --version && printf '%s\n' "$login_shell"
 ```
 
-`tonari` のバージョンが表示されたら、その絶対パスを **`/etc/shells` に1行追記**します。Apple Silicon の標準の Homebrew なら `/opt/homebrew/opt/tonari/libexec/tonari/bash`、apt なら `/usr/libexec/tonari/bash` です。次のコマンドは同じ行がすでにあれば追記を省きます。
+`tonari` のバージョンが表示されたら、その絶対パスを **`/etc/shells` に1行追記**します。Apple Silicon の標準の Homebrew なら `/opt/homebrew/opt/tonari/libexec/tonari/bash`、APT・RPM なら `/usr/libexec/tonari/bash` です。次のコマンドは同じ行がすでにあれば追記を省きます。
 
 ```sh
 grep -Fxq "$login_shell" /etc/shells || printf '%s\n' "$login_shell" | sudo tee -a /etc/shells
@@ -90,7 +109,7 @@ fi
 
 ## 自分のユーザーで `#!/usr/bin/env bash` に Tonari を使う
 
-`#!/usr/bin/env bash` は、そのスクリプトが受け取った `PATH` から最初に見つかる `bash` を起動します。ソースからビルドした場合は、次のコマンドでホームディレクトリにインストールできます。Homebrew・apt 版には専用の `bash` が同梱されています。
+`#!/usr/bin/env bash` は、そのスクリプトが受け取った `PATH` から最初に見つかる `bash` を起動します。ソースからビルドした場合は、次のコマンドでホームディレクトリにインストールできます。Homebrew・APT・RPM 版には専用の `bash` が同梱されています。
 
 ```sh
 ./tools/stage.sh target/release/tonari "$HOME/.local"
@@ -102,7 +121,7 @@ fi
 # Homebrew（Apple Silicon の標準インストール先）
 # export PATH="/opt/homebrew/opt/tonari/libexec/tonari:$PATH"
 
-# apt（Debian・Ubuntu）
+# APT / RPM
 # export PATH="/usr/libexec/tonari:$PATH"
 
 # ソースから $HOME/.local にインストールした場合

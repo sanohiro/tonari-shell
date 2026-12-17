@@ -17,7 +17,7 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install -y musl-tools lld dpkg-dev apt-utils gnupg
+        sudo apt-get install -y musl-tools lld dpkg-dev apt-utils gnupg rpm createrepo-c
     - name: Build and stage the native distribution
       shell: bash
       run: |
@@ -56,6 +56,12 @@ runs:
         test "$(tonari --version)" = "tonari $VERSION"
         test "$(tonari --noprofile --norc -c 'a=(6 7); echo $((a[0]*a[1]))')" = 42
         cmp "$BINARY" /usr/libexec/tonari/bash
+    - name: Install signed RPMs on Fedora and openSUSE
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        tools/packaging/rpm-build.sh release/*.deb release
+        tools/packaging/rpm-test.sh "$VERSION"
     - name: Exercise the baseline amd64 package on an older CPU model
       if: env.TARGET == 'x86_64-unknown-linux-musl'
       shell: bash
