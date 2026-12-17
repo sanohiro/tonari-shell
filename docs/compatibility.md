@@ -1,5 +1,26 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-17 · Exact directory in a long list / 大量候補の完全一致
+
+In the C locale with aa/ and aa!01 through aa!40, type `pick ./aa`,
+Tab, Ctrl-S and `a`. Moving 32 times and accepting passes just `./aa!33`.
+Clearing the filter restores aa/ first. With directory marks disabled,
+accepting that entry then typing X passes `./aaX`. See
+`test_picker_filter_restores_exact_directory_sort_position`.
+Ctrl-S ranking is specific to Tonari. The editing reference remains fish 4.9.3.
+
+C ロケールで aa/ と aa!01〜aa!40 を用意し、`pick ./aa`、Tab、Ctrl-S、a の順に
+入力する。32回移動して確定すると `./aa!33` だけが渡る。検索を消すと先頭は
+aa/ に戻る。ディレクトリ記号を無効にして確定後に X を打つと `./aaX` が渡る。
+Ctrl-S の順位付けは Tonari 固有で、編集操作の参照は fish 4.9.3。
+
+`test_project_argument_starting_exactly_at_window_boundary` verifies that
+Tonari's saved argument completion passes `<--model><amber>` to printf
+when the matching row begins at the first byte of the 256 KiB window.
+
+履歴の直近256 KiB の先頭から始まる行も引数補完に使い、printf が
+`<--model><amber>` を出力することを確認する。
+
 ## 2026-12-17 · Chained fc and history filters / fc の連続実行と履歴フィルター
 
 With `echo OLD` followed by `fc -e :; fc -s OLD=REPLAY`, GNU Bash 5.3.20

@@ -1,5 +1,120 @@
 # Startup and execution / 起動と実行性能
 
+<a id="sibling-rank"></a>
+## 2026-12-17 · Sibling ranking and history blocks / 同一親の候補順位と履歴の走査
+
+Apple M1, macOS 27.2.1, APFS, native arm64 PGO via `sh tools/build-release.sh`.
+44c92a9 → 74813d2 → 8539319. Private xterm-256color PTYs under Python 3.14,
+three warmups then rotating binary order. Key to visible result in ms,
+median/p95. Both scripts check the accepted arguments. These are Tonari
+bindings and journal completion, without a GNU Bash equivalent. Linux unmeasured.
+
+```sh
+python3.14 tools/bench_reuse.py "$base" "$new" --runs 31
+python3.14 tools/bench_picker.py "$base" "$new" --runs 21 --files 20000
+python3.14 tools/bench_reuse.py "$new" "$base" --runs 25
+```
+
+The first trial (5e033af, 2,182,720 B, 1,972,868 B of machine code)
+searched only basenames after excluding the shared parent. With 23 runs
+of the first command, matching all report suffixes fell from 1.150 to
+0.756 ms, but narrowing to the last file rose from 0.281 to 0.456 ms.
+In 13 picker runs the late match also rose from 0.298 to 0.489 ms.
+Keep the full string for the substring search and use the known offset
+only when ranking hits. Slash queries and parent matches retain full
+path ranking.
+
+初回案では親を除いて短い名前だけを検索した。全件一致は速くなったが末尾の1件に
+絞る操作が両方の試験で遅くなった。部分文字列の検索はフルパスのままにして、
+一致後の順位付けに限り親を省く。親に一致する検索やスラッシュを含む検索では
+元の順位付けを使う。
+
+| Case / 操作 | Base | First block scan (74813d2) |
+|---|---:|---:|
+| 16k unrelated rows, first Tab | .463/.570 | .222/.351 |
+| Repeat Tab | .409/.549 | .173/.313 |
+| Tab after file replacement | .464/.559 | .231/.377 |
+| 20k suffix hits | 1.175/1.371 | .616/.922 |
+| Filter footprint delta KiB | 48/64 | 48/64 |
+| Narrow suffix to one | .291/.351 | .270/.602 |
+| Open 20k choices | 9.852/10.979 | 9.860/10.562 |
+| Late file match | .296/.371 | .290/.339 |
+| 2,001 repeated history rows, Tab | .504/.577 | .487/.554 |
+| 2,001 distinct history rows, Tab | 1.036/1.251 | 1.006/1.120 |
+
+Reversing the order reproduced the first Tab (.462 → .222), repeat
+(.401 → .172), replacement (.460 → .226) and all-hit gains (1.150 →
+.593). Narrowing was .273/.329 → .264/.366. Its p95 was higher in
+both trials. In 101 additional runs the same narrowing was .282/.413 → .272/.346.
+No speedup claimed for narrowing or opening. File size
+2,182,720 → 2,182,736 B (+16), `__text` 1,972,996 → 1,973,020 B (+24).
+Both link only libSystem. Retain the small increase above the 2 MB
+guideline for faster broad ranking, sparse journal scans and correct
+selection at the page and journal boundaries.
+
+順序を逆にしても初回、反復、履歴差し替え後の Tab と全件一致で改善を確認。
+1件へ絞る操作は両試行とも p95 が上がった。展開と1件への絞り込みは高速化と
+みなさない。全体は16バイト増え維持目安を超えるが、検索と履歴走査の改善に加え
+ページと履歴の境界で正しい候補が選べるため採用した。
+
+For mixed histories, replace every fourth, 32nd or 256th padding record
+with a quoted word in complete batches. All runs still check the argument
+after replacing the journal. At 74813d2 a block with quotes but no search
+term paid for a full reverse search before falling back to individual rows.
+Check quotes first at block level. The per-row search still prefers the
+literal position to distinguish metadata from the command.
+
+```sh
+python3.14 tools/bench_reuse.py "$base" "$new" --mixed --runs 21
+```
+
+4、32、256行ごとに引用符付きの履歴を混ぜた。74813d2 では検索語がない
+範囲を最後まで逆検索した後、引用符のために各行を再検索していた。範囲全体では
+引用符を先に調べ、各行ではメタデータとコマンドを区別するため検索語の位置を
+優先する。
+
+| First Tab / 初回 Tab | Base | 74813d2 | Base rerun | 8539319 |
+|---|---:|---:|---:|---:|
+| Quoted every 4 | .762/.881 | .824/1.088 | .813/1.555 | .837/3.206 |
+| Every 32 | .505/.658 | .580/1.336 | .522/.663 | .532/.589 |
+| Every 256 | .459/.544 | .382/.438 | .486/.784 | .363/.654 |
+
+Final 8539319 against 44c92a9 on the original commands above.
+2,182,736 B (+16), `__text` 1,974,612 B (+1,616), libSystem only.
+The distribution is still above the 2,000,000 B maintenance guideline.
+
+| Case / 操作 | Base | Final |
+|---|---:|---:|
+| First Tab | .452/.558 | .221/.249 |
+| Repeated Tab | .400/.476 | .175/.260 |
+| Tab after replacement | .469/.515 | .246/.369 |
+| All suffix hits | 1.124/1.276 | .596/.767 |
+| Filter delta KiB | 48/64 | 64/64 |
+| Narrow to one | .272/.338 | .267/.302 |
+| Open 20k choices | 9.887/11.159 | 9.828/10.687 |
+| Late match | .295/.316 | .289/.327 |
+| Repeated history Tab | .500/1.179 | .480/.580 |
+| Distinct history Tab | 1.067/1.344 | 1.032/1.416 |
+
+With reversed order the first Tab fell from .467 to .218 ms and all
+suffix hits from 1.187 to .625 ms. The footprint increase while filtering
+was again 48 → 64 KiB at the median. This measures the edit, not idle
+memory. Prioritize the measured latency reduction.
+
+順序を入れ替えても初回 Tab と全件一致の改善は再現した。絞り込み操作中の
+メモリ増分の中央値は48から64 KiB になった。待機時の測定ではない。
+今回は応答速度の改善を優先した。
+
+With `tools/bench_reuse.py "$new" "$base" --mixed --runs 81` first Tab
+was .731/.836 → .740/.884 (every 4), .498/.623 → .524/.685 (every 32)
+and .456/.517 → .351/.404 (every 256). Dense quotes still cost
+9–26 µs at the median. The 3.206 ms p95 did not repeat. Keep the change
+for sparse searches and avoid caching prior results across file changes.
+
+逆順81回でも引用符が多いと初回 Tab の中央値は9〜26 µs 遅い。p95 の
+3.206 ms は再現しなかった。該当行が少ない場合の改善が大きいため採用し、
+ファイル変更をまたぐ結果の再利用は行わない。
+
 <a id="completion-reuse"></a>
 ## 2026-12-17 · Argument history and picker indices / 引数履歴と候補番号
 

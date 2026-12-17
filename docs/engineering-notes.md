@@ -1,5 +1,61 @@
 # Engineering notes / 開発知見
 
+## 2026-12-17 · Filter order and history blocks / 絞り込み順と履歴の走査
+
+[Native trials / 実測](benchmarks.md#sibling-rank).
+On macOS arm64, Tonari 0.2.5 at 44c92a9 (/tmp/tndraw.5fBu/reuse2)
+repeatedly passed ./aa/ instead of ./aa!33 for the 33rd result after
+Tab, Ctrl-S and a in the C locale. The preview added an exact entry
+outside its sorted page. Expansion treated it as part of that page.
+Keep exact promotion for the empty filter and restore the extra entry
+to generator order for ties. In the first fix (2ec578f, target/debug/tonari),
+opening the picker before filtering on !33 still displayed aa!33/ because
+the cached mark stayed at index 32. Invalidate marks beyond the sorted
+page. See tests/shell.py with -k restores_exact and -k filters_sibling.
+
+macOS arm64 の Tonari 0.2.5（44c92a9、/tmp/tndraw.5fBu/reuse2）で
+C ロケールの Tab、Ctrl-S、a の後に33番目を選ぶと、./aa!33 の代わりに
+./aa/ が渡る現象を再現した。先頭ページの外から追加した完全一致を展開後も
+ページ内として扱っていた。空の検索では先頭に出し、絞り込みの同順位では
+生成順に戻す。初回修正（2ec578f、target/debug/tonari）では先にピッカーを
+開いて !33 で絞ると aa!33/ と表示された。移動前の位置に残った属性を再利用
+しないよう、先頭ページを超えた分を破棄する。上記の端末試験で確認できる。
+
+The same release passed am instead of amber after Tab when a saved
+argument started exactly 262,144 bytes from EOF. Reproduced with
+`test_project_argument_starting_exactly_at_window_boundary`. Read one
+preceding byte to distinguish that complete record from a fragment.
+Search whole blocks before splitting rows. Only skip a block if it has
+neither the literal nor quotes or escapes. Align to newlines and poll
+input even when skipping. See `cargo test --locked history::arguments`.
+
+同じ版で末尾からちょうど262,144バイトの位置に始まる保存行を使うと、Tab 後に
+amber が渡らず am のままだった。上記のテストで再現した。直前の1バイトで
+完全な行か断片かを判定する。改行で区切った範囲に検索語も引用符もエスケープも
+ない場合は行ごとの処理を省く。読み飛ばすときも入力確認を続ける。
+
+At 74813d2, independent reviews checked both callers of expand_preview
+and both journal read paths. Reran the picker and project argument
+reproductions. For an additional PTY comparison against 44c92a9, create
+item/ and files item-日本, item-枝, ix-日, ix-枝, item-早朝, ix-朝 and
+item-file under 親/枝/. Type pick 親/枝/i, Tab, Ctrl-S, then one of 親,
+枝, /枝/i, 日, item, 朝, ix-, 枝/ix or file and accept twice. Toggle
+directory marks and case folding independently. Include ITEM and FILE
+when folding. All 40 accepted argument lists matched the base.
+
+74813d2 の独立レビューで展開の呼び出し元と履歴のメモリ・ファイル両経路を
+確認し、端末で再現試験を行った。さらに上記の日本語パスで記号表示と大小文字の
+設定を切り替え、40通りすべてで確定した引数が 44c92a9 と一致した。
+
+At 8539319 check quotes before searching an entire block and defer
+the project walk until another directory needs it. Dense quotes limit
+the benefit and still incur a small cost. Incremental review found no
+remaining issue. The 40 PTY cases also passed on the final release.
+
+8539319 では範囲全体の逆検索より先に引用符を調べる。プロジェクトの探索は
+別のディレクトリとの比較が必要な場合に限る。引用符が多いと小さな負担は残る。
+差分レビューの指摘はなく、最終配布用ビルドでも端末40例が一致した。
+
 ## 2026-12-17 · Reuse in history and completion / 履歴・補完での再利用
 
 [Native trials and commands / 実測・再現手順](benchmarks.md#completion-reuse).
