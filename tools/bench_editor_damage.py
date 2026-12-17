@@ -76,8 +76,12 @@ def sample(shell, home, journal, mode, bash):
         if mode in ("middle", "wide"):
             # Verify the inserted bytes before the inverse operation can mask an error.
             frame = step(b"\x0c", expected)
-            if not bash:
-                read_until(fd, f"\r\x1b[{column+12}C".encode(), initial=frame)
+            # Drain cursor restoration even when the PTY splits the redraw.
+            if bash:
+                restore = b"\x08" * right if right == 3 else b"\r" + b"\x1b[C" * (column + 12)
+            else:
+                restore = f"\r\x1b[{column+12}C".encode()
+            read_until(fd, restore, initial=frame)
             start = time.perf_counter_ns()
             erased = 0
             for i in reversed(range(12)):

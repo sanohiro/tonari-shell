@@ -83,7 +83,10 @@ def move_selection(binary, home, steps, suffix=0):
         elapsed = (time.perf_counter_ns() - start) / 1e6
         os.write(fd, b"\r\r")
         read_until(fd, b"\x1b[?2004h")
-        if (home / "selection").read_text() != f"item-{rank - 1:02}":
+        expected = f"<item-{rank - 1:02}>"
+        if suffix:
+            expected += "<" + "x" * (suffix - 1) + ">"
+        if (home / "selection").read_text() != expected:
             raise ValueError("incorrect selection after moving")
         return elapsed, size
 
@@ -158,11 +161,11 @@ def main():
         home = Path(temp)
         if args.move:
             choices = " ".join(f"item-{i:02}" for i in range(64))
-            (home / "rc").write_text("PS1='tonari$ '\n" 'save() { printf %s "$1" >selection; }\n'
+            (home / "rc").write_text("PS1='tonari$ '\n" 'save() { printf "<%s>" "$@" >selection; }\n'
                                      f"complete -W '{choices}' save\n")
             if args.suffix:
                 with (home / "rc").open("a") as rc:
-                    rc.write("seed(){ READLINE_LINE='save item- " + "x" * (args.suffix-1) +
+                    rc.write("seed(){ READLINE_LINE='save item- " + "x" * (args.suffix - 1) +
                              "'; READLINE_POINT=10; }\nbind -x '\"\\C-t\":seed'\n")
             for steps in (14, 28, 56):
                 sizes = {s: [] for s in shells}
