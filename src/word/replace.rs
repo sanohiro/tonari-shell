@@ -76,7 +76,10 @@ pub(crate) fn literal_into(
     if needle == replacement {
         return false;
     }
-    out.reserve(text.len() - needle.len() + replacement.len());
+    // Deleting repeated matches can leave a tiny result in a long-lived variable.
+    if mode != All || replacement.len() >= needle.len() {
+        out.reserve(text.len() - needle.len() + replacement.len());
+    }
     out.push_str(&text[..index]);
     out.push_str(replacement);
     let mut end = index + needle.len();

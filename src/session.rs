@@ -3757,6 +3757,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deleting_all_matches_does_not_reserve_the_subject_length() {
+        let mut shell = Session::default();
+        shell.assign("src", &"0".repeat(1024 * 1024));
+        shell.assign("dst", "");
+        assert!(shell.assign_existing_replace("dst", "src", "0", "", crate::word::ReplaceMode::All));
+        let dst = shell.variables.get("dst").unwrap().value.as_ref().unwrap();
+        assert!(dst.is_empty());
+        assert!(dst.capacity() < 8192);
+        shell.assign("src", &("a".repeat(65536) + "0"));
+        assert!(shell.assign_existing_replace("dst", "src", "0", "", crate::word::ReplaceMode::All));
+        assert_eq!(shell.stored_scalar("dst").unwrap(), "a".repeat(65536));
+    }
+
+    #[test]
     fn sparse_environment_index_balances_key_copies_and_private_table_scans() {
         let mut vars = Variables::default();
         let long = "QA_EXPORTED_".repeat(1800);
