@@ -1,5 +1,32 @@
 # Startup and execution / 起動と実行性能
 
+<a id="rpm-payload"></a>
+## 2026-12-18 · RPM payload / RPM 圧縮
+
+Apple M1, Docker Desktop, Ubuntu 24.04 arm64, native container, a Fedora
+QEMU guest also booting. Use the checksum-verified v0.2.6 arm64 Debian
+release (2,948,952 B executable). Run
+`tools/packaging/rpm-build.sh tonari_0.2.6_arm64.deb out` with the default
+payload (omit the spec's `_binary_payload` line) and with `w9.zstdio`.
+Alternate order, one warmup and nine timed builds each. Compare
+`rpm2cpio out/*.rpm | cpio -idu ./usr/libexec/tonari/bash` in a temporary
+directory with the file from `dpkg-deb -x` using cmp after each run.
+
+| Payload / 圧縮 | Median ms / 中央値 | Range ms / 範囲 | Unsigned RPM / 署名前 (B) |
+|---|---:|---:|---:|
+| Default / 既定 | 411.64 | 399.36–447.18 | 1,854,010 |
+| zstd 9 | 322.35 | 291.98–429.37 | 1,702,057 |
+
+Keep level 9 for a smaller download and lower median build time. A separate
+level 3 trial was faster (203.02 ms vs 368.48 ms default) but larger
+(1,865,489 B). All executable comparisons matched. No runtime speed claim.
+
+M1 の Ubuntu arm64 コンテナ内で、Fedora の仮想マシン起動中に上記の
+コマンドを交互に実行した。各1回の予熱後に9回計測。別の試行では
+レベル3が既定の368.48 msから203.02 msに短縮したが、1,865,489 Bに増えた。
+配布サイズと作成時間の両方を減らせるレベル9を採用した。展開した実行
+ファイルは全件一致した。シェル自体の実行時間は比較対象に含めていない。
+
 <a id="case-file-106"></a>
 ## 2026-12-18 · Large case files / 大きな case ファイル
 

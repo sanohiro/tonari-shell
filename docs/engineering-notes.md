@@ -1,5 +1,80 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Console login with SELinux / SELinux 有効時のログイン
+
+In isolated x86_64 QEMU guests with SELinux enforcing, install the signed
+0.2.6 test RPM, register `/usr/libexec/tonari/bash` in `/etc/shells`, and
+use `usermod -s` to switch an ordinary test account from `/usr/bin/bash`
+to that path between console logins. Compare `getenforce`, `ls -Z` and
+the following `~/.bash_profile` on each login through serial-getty and PAM.
+
+```sh
+echo "LOGIN-OK $0 $BASH_VERSION"
+id -Z
+a=(6 7); echo $((a[0]*a[1]))
+```
+
+Fedora Cloud 45, openSUSE Leap 16.0 and Tumbleweed Minimal VM all printed
+`-bash 5.2.0(1)-tonari` and 42. The distro shells printed 5.3.15, 5.2.37
+and 5.3.20 respectively and 42. Both sessions ran in `unconfined_t` even
+though the executable types were `bin_t` for Tonari and `shell_exec_t`
+for Bash. No local policy changes were required. The guests used
+agetty autologin on a disconnected serial port, so this checks session
+startup, not password authentication or confined accounts.
+
+Do not substitute a direct `login -f` from cloud-init for serial-getty.
+On Fedora that probe reported `no shell: Permission denied`. The AVC
+identified a denied transition from `cloud_init_t` to `unconfined_t`.
+The console test started login in `local_login_t`.
+
+SELinux が Enforcing の x86_64 仮想マシン3環境で、テスト鍵による
+0.2.6 の RPM を導入し、専用の bash パスを /etc/shells に登録した。
+一般ユーザーのログインシェルを切り替え、上記の設定ファイルを実行した。
+実行ファイルのラベルは Tonari が bin_t、システムの Bash が shell_exec_t
+だったが、どちらも unconfined_t で起動し、計算結果は42だった。独自の
+ポリシーは不要だった。隔離したシリアル端末での自動ログインのため、
+パスワード認証と制限付きアカウントは対象外。Fedora の cloud-init から
+直接 login を呼ぶとドメイン遷移を拒否された。通常のコンソールからの
+login は local_login_t で動作するため、実際の起動経路で確認する。
+
+On both openSUSE guests, run `su -s /usr/bin/bash - tntrial -c 'echo "$BASH_VERSION"'`
+and `su - tntrial -c 'echo "$BASH_VERSION"'` with Tonari as the account's
+shell. Both commands failed under cloud-init. The audit log showed the
+same denied transition for each executable. From a root console session
+both printed the corresponding version, still in enforcing mode.
+
+openSUSE の両環境で、Tonari を登録した試験アカウントに対し、上記2通りの
+su を cloud-init から起動するとシステムの Bash も同じ遷移で拒否された。
+通常の管理者コンソールから実行すると、Enforcing のまま両方の版を確認できた。
+
+## 2026-12-18 · RPM installation and cached updates / RPM の導入と更新
+
+On Docker Desktop for M1, Fedora 45, openSUSE Leap 16.0 and Tumbleweed
+installed, upgraded and erased test-signed packages made from the 0.2.5
+and 0.2.6 Debian releases on aarch64 and emulated x86_64. The
+[package test](../tools/packaging/rpm-test.sh) checks the private login path,
+version, arithmetic and executable hash. Changing repomd.xml after signing
+failed verification on all three arm64 images. A test key was used only in
+temporary repositories. [Compression measurements](benchmarks.md#rpm-payload)
+
+Fedora can still request an earlier RPM after Pages changes. Install 0.2.4,
+run `dnf --refresh --repo=tonari makecache` against 0.2.5, then replace
+the repository with 0.2.6 at the same URL. Without the earlier RPM,
+`dnf --repo=tonari upgrade tonari` can fail on download. With the earlier
+file retained, the cached upgrade reached 0.2.5 and repeating with
+`--refresh` reached 0.2.6. Preserve prior URLs when deploying the current
+signed index. Releases predating RPM support have no RPMs to download.
+
+M1 の Docker Desktop で上記3環境の aarch64 とエミュレーションの
+x86_64 に対し、一時鍵で署名した RPM の導入、更新、削除を確認した。
+実行ファイルは Debian 版と一致し、arm64 の3環境では署名後の一覧の
+改変を検出した。[圧縮の計測](benchmarks.md#rpm-payload)
+
+Fedora で 0.2.4 を導入し、0.2.5 の一覧を上記コマンドで保存してから
+同じ配布先を 0.2.6 に切り替える。古い RPM を消すと取得に失敗するため、
+最新の署名付き一覧を公開した後も以前の URL を維持する。保存済みの
+一覧で 0.2.5、再取得後は 0.2.6 に更新できた。RPM 配布開始前の版は除外する。
+
 ## 2026-12-18 · Script read boundaries / スクリプトの読み込み境界
 
 On macOS arm64, the generated case in [the measurements](benchmarks.md#case-file-106)

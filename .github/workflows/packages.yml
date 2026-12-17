@@ -73,45 +73,58 @@ jobs:
           pattern: package-*
           merge-multiple: true
           path: release
-      - name: Publish tested release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag=$GITHUB_REF_NAME
-          latest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | sort -Vr | sed -n '1p')
-          if [[ -n "$latest" ]]; then dpkg --compare-versions "${tag#v}" ge "${latest#v}"; fi
-          cd release
-          sha256sum -- *.tar.gz *.deb > SHA256SUMS
-          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Tonari ${tag#v}" --generate-notes
-          fi
-          if [[ $(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft) == true ]]; then
-            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber *.tar.gz *.deb SHA256SUMS
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
-          fi
-      - name: Assemble the signed archive from published packages
+      - name: Sign RPMs, publish release assets and assemble package repositories
         env:
           GH_TOKEN: ${{ github.token }}
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y dpkg-dev apt-utils
+          sudo apt-get install -y dpkg-dev apt-utils rpm createrepo-c
           export GNUPGHOME=$(mktemp -d)
           trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
           printf '%s' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
           unset APT_GPG_PRIVATE_KEY
           test "$(gpg --with-colons --fingerprint | awk -F: '$1=="fpr"{print $10; exit}')" = '881B45BE336695A013FDD0EB23591936B9939E18'
+          tag=$GITHUB_REF_NAME
+          latest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | sort -Vr | sed -n '1p')
+          if [[ -n "$latest" ]]; then dpkg --compare-versions "${tag#v}" ge "${latest#v}"; fi
+          base=https://sanohiro.github.io/tonari-shell
           mkdir -p apt/pool published
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RUNNER_TEMP/versions"
-          while read -r tag; do
+          rpms=("tonari-${tag#v}-1.x86_64.rpm" "tonari-${tag#v}-1.aarch64.rpm")
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --verify-tag --draft --title "Tonari ${tag#v}" --generate-notes
+          fi
+          if [[ $(gh release view "$tag" --json isDraft --jq .isDraft) == true ]]; then
+            tools/packaging/rpm-repository.sh apt "$base" sign "${rpms[@]/#/release/}"
+            (
+              cd release
+              sha256sum -- *.tar.gz *.deb *.rpm > SHA256SUMS
+              gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber *.tar.gz *.deb *.rpm SHA256SUMS
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+            )
+          else
+            for rpm in "${rpms[@]}"; do
+              gh release download "$tag" -p "$rpm" -D published
+            done
+            tools/packaging/rpm-repository.sh apt "$base" verify published/*.rpm
+          fi
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
+            .[] | select(.draft == false and .prerelease == false) |
+            [.tag_name, (.assets | any(.name | endswith(".rpm")))] | @tsv' > "$RUNNER_TEMP/versions"
+          while read -r tag has_rpm; do
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
             for arch in amd64 arm64; do
               gh release download "$tag" -p "tonari_${tag#v}_${arch}.deb" -D apt/pool
             done
+            # Keep older URLs available to clients with cached metadata.
+            if [[ "$tag" != "$GITHUB_REF_NAME" && "$has_rpm" == true ]]; then
+              for arch in x86_64 aarch64; do
+                gh release download "$tag" -p "tonari-${tag#v}-1.$arch.rpm" -D "apt/rpm/$arch"
+              done
+            fi
           done < "$RUNNER_TEMP/versions"
-          tools/packaging/apt-repository.sh apt https://sanohiro.github.io/tonari-shell
+          tools/packaging/apt-repository.sh apt "$base"
           gh release download "$GITHUB_REF_NAME" -p '*.tar.gz' -D published
           python3 tools/packaging/formula.py published/*.tar.gz > published/tonari.rb
       - id: pages_name
@@ -152,7 +165,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$GITHUB_REF_NAME"
-      - name: Deploy the signed APT archive
+      - name: Deploy signed APT and RPM repositories
         id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
         with:

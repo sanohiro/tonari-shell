@@ -2,24 +2,16 @@
 
 [日本語](README.ja.md)
 
-Tonari is a fast, Bash-compatible login shell for macOS and Linux. It runs your Bash scripts and startup files, with fish-style autosuggestions, searchable history, and tab completion built in. It is designed to be your everyday shell in place of Bash or zsh.
+Tonari is a fast, Bash-compatible shell written in Rust for macOS and Linux.
 
-Tonari runs Bash syntax in its own Rust interpreter. You can try it from your current shell, keep your existing `~/.bashrc`, and call the system Bash at `/bin/bash` whenever you want.
-
-## At the prompt
-
-| Try this | What happens |
-|---|---|
-| Type `cd Pr` with a `Projects/` directory nearby | Even in a fresh history, Tonari shows `ojects/` in dim text. At the end of the line, →, Ctrl-F, Ctrl-E or End accepts it. Enter executes only what you have typed or accepted. |
-| Type `git sw` | When a history suggestion appears, press → to accept it or Alt-F to take just the next argument. ↑ and ↓ browse saved commands that start with `git sw`. |
-| Press Tab | See the matches below the command and keep typing. Press Tab again or ↓ to preview the first choice. ↑ starts at the last one. Keep typing on the command line or press Ctrl-S to filter the list. |
-| Press Ctrl-R, Tab and type `ssh 15432` | Find commands across sessions containing both fragments, in either order. Select a command to edit, or press Ctrl-G to return to your draft. |
-
-These features work with the default settings. Tab also uses existing Bash completion definitions from tools such as Git and GitHub CLI. [Editing shortcuts and prompt setup](docs/guide.md#editing)
+Keep your Bash scripts and `~/.bashrc`. Tonari comes with fish-style autosuggestions, history search and Tab completion.
 
 ## Install and try it
 
-On Apple Silicon Macs, install from the Tonari Homebrew tap.
+Run `tonari` after installation and `exit` to return to your shell. Your login shell stays the same.
+
+<details>
+<summary><strong>macOS · Apple Silicon (Homebrew)</strong></summary>
 
 ```sh
 brew tap sanohiro/tonari
@@ -27,7 +19,12 @@ brew trust --formula sanohiro/tonari/tonari
 brew install sanohiro/tonari/tonari
 ```
 
-On Debian 12+, Ubuntu 22.04+ and their amd64 or arm64 WSL2 installations, add the Tonari APT source once. The source file includes its archive signing key.
+Update with `brew upgrade tonari`.
+
+</details>
+
+<details>
+<summary><strong>Debian 12+ / Ubuntu 22.04+ (including WSL2) · amd64, arm64</strong></summary>
 
 ```sh
 curl -fsSLo tonari.sources https://sanohiro.github.io/tonari-shell/tonari.sources &&
@@ -35,9 +32,44 @@ curl -fsSLo tonari.sources https://sanohiro.github.io/tonari-shell/tonari.source
   sudo apt update && sudo apt install tonari
 ```
 
-Run `tonari` to try it and `exit` to return to your shell. Future releases arrive through `brew upgrade` or `apt upgrade`.
+Update with `sudo apt update && sudo apt install --only-upgrade tonari`.
 
-To build from source, use a stable Rust toolchain and a native linker.
+</details>
+
+<details>
+<summary><strong>Fedora / openSUSE · x86_64, aarch64 (RPM)</strong></summary>
+
+Available from the [first release with RPM packages](https://github.com/sanohiro/tonari-shell/releases). When prompted, check the fingerprint of the shared signing key (`Tonari APT Archive`).
+
+`881B 45BE 3366 95A0 13FD D0EB 2359 1936 B993 9E18`
+
+**Fedora**
+
+```sh
+curl -fsSLo tonari.repo "https://sanohiro.github.io/tonari-shell/rpm/$(uname -m)/tonari.repo" &&
+  sudo install -m 0644 tonari.repo /etc/yum.repos.d/tonari.repo &&
+  sudo dnf install tonari
+```
+
+Update with `sudo dnf upgrade tonari`.
+
+**openSUSE Leap 16.0 / Tumbleweed**
+
+```sh
+curl -fsSLo tonari.repo "https://sanohiro.github.io/tonari-shell/rpm/$(uname -m)/tonari.repo" &&
+  sudo install -m 0644 tonari.repo /etc/zypp/repos.d/tonari.repo &&
+  sudo zypper refresh tonari &&
+  sudo zypper install tonari
+```
+
+Update with `sudo zypper update tonari`.
+
+</details>
+
+<details>
+<summary><strong>Build from source</strong></summary>
+
+Use stable Rust and a native linker.
 
 ```sh
 git clone https://github.com/sanohiro/tonari-shell.git
@@ -46,95 +78,40 @@ cargo build --release --locked
 ./target/release/tonari
 ```
 
-The amd64 Debian package targets baseline x86-64. The optimized x86-64 distribution build defaults to x86-64-v3. [Distribution build instructions](docs/guide.md#build)
+[Distribution builds and tests](docs/guide.md#build)
 
-## Use Tonari as your login shell
+</details>
 
-Run `echo "$SHELL"` and note your current login shell path so you can switch back. Then run the command for your installation and use the same terminal for the remaining steps.
+## Try completion and history
 
-| Installation | Command to run |
+The default key bindings follow Bash’s Emacs mode for cursor movement and line editing.
+
+| Try this | What happens |
 |---|---|
-| Homebrew | `login_shell="$(brew --prefix tonari)/libexec/tonari/bash"` |
-| apt | `login_shell=/usr/libexec/tonari/bash` |
-| `sudo ./tools/stage.sh target/release/tonari /usr/local` | `login_shell=/usr/local/libexec/tonari/bash` |
+| Type `cd Pr` where `Projects/` exists | Tonari suggests `ojects/` even with empty history. Press → to accept. |
+| Type `git sw` | Press → for the whole history suggestion or Alt-F for just the next argument. |
+| Press Tab | Complete the common prefix and list multiple matches below the command. |
+| Tab again / ↓ / ↑ | Tab or ↓ selects the first match, ↑ the last. Keep typing to continue the command. |
+| Press Ctrl-S or Esc | Ctrl-S filters matches. Esc cancels the selection. |
+| Press Ctrl-R, then Tab and type `ssh 15432` | Search across sessions for both terms in either order. |
 
-Check the Tonari version and the absolute path you will register.
+- **Dim suggestion** — Enter runs only the text already on the command line.
+- **Selected completion** — Enter inserts the match. Press Enter again to run the command.
 
-```sh
-"$login_shell" --version && printf '%s\n' "$login_shell"
-```
+Tonari supports Bash completion definitions for Git and GitHub CLI. With GitHub CLI completion loaded, `gh iss` + Tab completes `gh issue`.
 
-Once you see the `tonari` version, **append that absolute path to `/etc/shells` on its own line**. A default Apple Silicon Homebrew install uses `/opt/homebrew/opt/tonari/libexec/tonari/bash`. An apt install uses `/usr/libexec/tonari/bash`. This command skips the append if the line already exists.
+[Tab completion](docs/guide.md#completion) · [Editing and history](docs/guide.md#editing)
 
-```sh
-grep -Fxq "$login_shell" /etc/shells || printf '%s\n' "$login_shell" | sudo tee -a /etc/shells
-```
+## Try a Bash script
 
-Confirm the entry and switch your own account to that shell.
+- Run a script unchanged with `tonari ./build.sh`.
+- Pass options from its first line explicitly, e.g. `tonari -e ./build.sh`.
 
-```sh
-grep -Fx "$login_shell" /etc/shells && chsh -s "$login_shell"
-```
+## Set up Tonari
 
-Log out and back in, then run `echo "$SHELL"` to confirm it shows the registered path. Tools that check the basename of `$SHELL` now see `bash`, and scripts can use `BASH_VERSION` to select their Bash integration. You can load `nvm.sh` in your usual Bash rc and run `nvm use`. With GitHub CLI’s Bash completion loaded, Tab after `gh iss` completes `gh issue`. Starting `tonari` inside another shell inherits that session’s `$SHELL`. To switch your login shell back, pass its original path to `chsh -s` and log in again. [Tested tool integrations](docs/benchmarks.md#tool-hooks)
-
-### Your Bash configuration
-
-An interactive non-login shell reads `~/.bashrc`. A login shell reads `/etc/profile`, then the first readable file among `~/.bash_profile`, `~/.bash_login`, and `~/.profile`, in that order. If you keep aliases, completions, or nvm in `~/.bashrc`, you can source it from your login profile.
-
-```bash
-if [ -n "${BASH_VERSION-}" ] && [ -r "$HOME/.bashrc" ]; then
-    . "$HOME/.bashrc"
-fi
-```
-
-## Use Tonari for `#!/usr/bin/env bash` in your account
-
-`#!/usr/bin/env bash` runs the first `bash` on the script’s inherited `PATH`. For a source build, stage Tonari in your home directory. Homebrew and apt installations already include the private `bash` executable.
-
-```sh
-./tools/stage.sh target/release/tonari "$HOME/.local"
-```
-
-**To apply this setting only in Tonari terminals**, append the example below to `~/.config/tonari/rc`, creating the file if needed. Remove the leading `# ` from the one `export` line that matches your installation. If `XDG_CONFIG_HOME` is an absolute path, use `$XDG_CONFIG_HOME/tonari/rc`. Interactive Tonari sources this file once after the usual Bash startup files.
-
-```sh
-# Homebrew (default Apple Silicon prefix)
-# export PATH="/opt/homebrew/opt/tonari/libexec/tonari:$PATH"
-
-# apt (Debian or Ubuntu)
-# export PATH="/usr/libexec/tonari:$PATH"
-
-# Source install under $HOME/.local
-# export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"
-
-# Source install under /usr/local
-# export PATH="/usr/local/libexec/tonari:$PATH"
-```
-
-If you use a custom Homebrew prefix, run `brew --prefix tonari` once and replace `/opt/homebrew/opt/tonari` in the example with the printed path.
-
-Start `tonari` (or `~/.local/bin/tonari` for the source install) and run `command -v bash`. The path should end in `/libexec/tonari/bash`. Scripts using `#!/usr/bin/env bash` and programs invoking `bash` by name inherit this `PATH` when launched from that terminal. Independently opened zsh or Bash terminals use their own settings. A script with `#!/bin/bash` selects the system Bash by absolute path.
-
-To apply the same setting to your zsh or Bash login sessions, put the selected `export` line in `~/.zprofile` for zsh or the login profile Bash reads.
-
-For a single CI build with the home-directory install, use `PATH="$HOME/.local/libexec/tonari:$PATH" ./build.sh` in the job.
-
-## Run a script directly
-
-To run an existing script once with Tonari, pass its path on the command line. From a source build, you can also use `./target/release/tonari ./build.sh`.
-
-```sh
-tonari ./build.sh
-```
-
-If the shebang includes an option such as `-e`, pass it explicitly with `tonari -e ./build.sh`. To run your own script with Tonari every time you invoke `./build.sh`, put `tonari` on `PATH` and use this first line.
-
-```sh
-#!/usr/bin/env tonari
-```
-
-Make the script executable with `chmod +x ./build.sh`, then run `./build.sh`. Before adopting it in CI, compare exit statuses and build artifacts on the same inputs, then measure the elapsed time for the whole job.
+- [Use your Bash startup files](docs/guide.md#startup)
+- [Make Tonari your login shell or switch back](docs/guide.md#login)
+- [Choose which scripts run with Tonari](docs/guide.md#scripts)
 
 ## Performance and compatibility
 
@@ -144,9 +121,9 @@ Make the script executable with `chmod +x ./build.sh`, then run `./build.sh`. Be
 | Launch 48 external commands with output to `/dev/null`, Linux x86-64 | 14.0 ms | 22.4 ms |
 | Write `pwd` to a regular file 1,000 times, Linux x86-64 | 68.7 ms | 65.0 ms |
 
-The M1 comparison used 61 starts per shell and GNU Bash 5.3.20. Both Linux tests used the same native runner. That historical CI build measured 1.78 MB on macOS arm64 and 2.47 MB on Linux x86-64. See the [distribution-size record](docs/distribution-size.md) for later builds. [Measurements and conditions](docs/benchmarks.md#runtime-audit-v2) · [M1 startup results](https://github.com/sanohiro/tonari-shell/pull/18)
+[M1 startup results](https://github.com/sanohiro/tonari-shell/pull/18) · [Linux benchmarks](docs/benchmarks.md#runtime-audit-v2) · [Binary sizes](docs/distribution-size.md)
 
-Tonari is tested against GNU Bash on Debian, Ubuntu, and macOS. It accepts UTF-8 shell text and passes arbitrary bytes through pipes and redirections. The compatibility guide records differences in scripting and interactive behavior. [Bash compatibility](docs/compatibility.md) · [Intentional differences](docs/compatibility.md#intentional-differences)
+Tonari reads UTF-8 shell code. Pipes and redirections carry arbitrary bytes. See the [compatibility guide](docs/compatibility.md) for examples of [differences from Bash](docs/compatibility.md#intentional-differences).
 
 ## License
 
