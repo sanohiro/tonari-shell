@@ -1,5 +1,22 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-18 · Declaration attributes and parsing / 宣言属性と構文解析
+
+On macOS arm64, Bash 5.3.20 and Tonari 3c9115d both print `ab` for
+`declare -n r=x; x=a; declare +n r+=b; r=changed; echo "$x"`.
+Under `set -a`, the updated value from `declare +x x+=b` remains
+visible to the next external command. A quoted `'@(a)'` stays literal
+when an earlier substitution in the pattern enables extglob. In a case
+arm, `esac` used as data does not end the arm. Check the direct Bash
+witnesses in `test_append_declaration_attributes`,
+`test_braced_substitution_parser_state` and `test_alias_join_complex_quotes`
+in [tests/shell.py](../tests/shell.py).
+
+上記の例は両シェルとも ab を出力する。自動エクスポート中に宣言で追記した値は
+子プロセスに渡る。展開中に extglob を有効にしても引用した部分は文字列として扱い、
+case の分岐内でデータとして使った esac は終端として扱わない。上記の試験では
+引用された別名の後続コメントやヒアドキュメントを実行しないことも照合する。
+
 ## 2026-12-17 · Unicode replacement / Unicode 文字列の置換
 
 The historical 572-line comparison at fc25e76 predates the empty-suffix

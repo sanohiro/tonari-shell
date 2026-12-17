@@ -4,7 +4,7 @@
 ## 2026-12-18 · Appends, alias scan, long needles and job polling / 追記・エイリアス走査・長い検索語・ジョブ回収
 
 macOS 27.2.1 arm64, `cargo build --release` (no PGO). Base 223cc65
-(3,140,960 B), candidate is the uncommitted tree on top of it
+(3,140,960 B), candidate a77da43
 (3,157,488 B, +16,528 B), GNU Bash 5.3.20. Each row alternates the three
 executables, discards two warmups and reports the median of seven runs in
 ms, including startup. stdout, empty stderr and status 0 match in every run.
@@ -20,17 +20,73 @@ Reproduce with `python3 tools/bench_audit_appends.py "$candidate" "$base" /opt/h
 | `nocasematch` replacement, 40-char needle / 40文字の検索語の置換 | 56.7 | 14.0 | 55,096.6 |
 | 300 sleepers + 600 short jobs / 待機300件と短いジョブ600件 | 668.7 | 553.4 | 654.5 |
 
-The scalar paths append in place instead of rebuilding the value. The alias
+The scalar paths append in place instead of rebuilding the value. For simple quoting the alias
 scan joins only for an unquoted `#` or `<<`. Literals over 32 bytes use KMP
 instead of a prefix comparison at every offset. Job polling reaps the
 reported PID from any unfinished job or detached PID before the full scan.
 
-変更後は、スカラーと配列要素への追記を値の再構築なしで行い、エイリアスは
+変更後は、スカラーと配列要素への追記を値の再構築なしで行い、単純な引用のエイリアスは
 引用外の `#` と `<<` だけで後続入力と結合する。32バイトを超える検索語は
 各位置での前方一致に代えて KMP で探す。ジョブの回収は、通知された PID を
 未完了ジョブと切り離した PID から先に探す。3本を交互に実行し、2回の予熱後
 7回の中央値（起動込み、ms）を示す。全試行で出力・終了値が一致した。
 PGO なしのビルドで、配布用の PGO 版のサイズは未計測。
+
+### 2026-12-18 · Native PGO review / 配布用 PGO での再確認
+
+Apple M1, macOS 27.2.1 arm64, local APFS. Use `sh tools/build-release.sh`
+at 223cc65, a77da43 and 3c9115d. The three executables measured 2,182,736 /
+2,199,280 / 2,199,264 B. Mach-O `__text` was 1,975,804 / 1,987,624 /
+1,986,308 B. The reviewed binary links only libSystem. It remains above
+the maintenance guideline and below the hard release limit.
+
+Run the above `bench_audit_appends.py` cases with Python 3.14 in
+en_US.UTF-8. Rotate the three binaries and Bash 5.3.20 by one position
+per round, passing `--norc --noprofile` to all. Each cell shows median/max
+ms including launch after two warmups and seven samples. Check matching
+stdout, status 0 and empty stderr. Omit Bash on the 5,000-repeat folded
+case in this pass (the original run above took 55 seconds per sample).
+For shorter-control, replace 5000 with 500 in that case. For embedded-N
+parse `shopt -s expand_aliases`, `alias q=": abc#def"`, `f(){ q;q; }`
+and `echo ok` on separate lines, with N copies of `q;` in the body.
+
+| Workload / 操作 | Base | Draft | Reviewed | Bash |
+|---|---:|---:|---:|---:|
+| declare-append | 132.11/143.14 | 6.71/7.55 | 6.43/6.73 | 116.24/117.57 |
+| export-append | 89.99/90.45 | 6.85/7.10 | 6.64/6.99 | 71.75/72.25 |
+| assoc-append | 93.04/97.90 | 9.52/10.56 | 9.41/9.64 | 273.53/291.46 |
+| indexed-append | 93.31/94.88 | 11.51/11.83 | 11.20/12.55 | 275.62/281.37 |
+| alias-quoted-ops | 255.74/313.77 | 7.80/8.14 | 7.50/8.17 | 31.82/33.98 |
+| folded-long-needle | 70.23/72.45 | 7.31/7.80 | 7.04/8.61 | — |
+| jobs-many-sleepers | 733.52/807.88 | 612.23/660.08 | 613.12/706.76 | 692.21/803.51 |
+| shorter-control | 11.66/13.13 | 5.08/6.10 | 5.12/6.82 | 541.97/609.32 |
+| embedded-500 | 4.04/4.44 | 3.85/5.07 | 3.83/4.87 | 9.97/10.27 |
+| embedded-1000 | 4.66/5.81 | 4.40/5.70 | 4.18/5.11 | 12.01/13.27 |
+| embedded-2000 | 5.17/6.14 | 5.16/5.72 | 5.04/5.78 | 18.78/20.04 |
+
+The first review fixed quoted aliases, declaration attributes, extglob
+timing and case parsing. A second pass caught embedded hashes triggering
+full-source copies and esac in arrays or tests being treated as a terminator.
+The final alias scan only considers a hash at a token boundary and defers
+complex quoting to the full parser. Overlapping span matches and literal
+substitution now share KMP transitions. A second character iterator in 89d08ce
+avoided the offset ring but cost 7.94 ms vs 7.30 ms in the draft on the
+long folded case (31 measured runs, same rotation without Bash).
+Keeping the ring and comparing once per KMP transition gave 7.39 ms
+vs 7.32 ms on repeat, with base at 73.01 ms. Keep the ring for speed.
+Its temporary storage is one usize per pattern scalar. The job workload
+is dominated by process launch and scheduling. It misses the 2/3 Bash target.
+
+同じ Apple M1 で旧版、初版、レビュー後、Bash を順に交替し、予熱2回の後に
+7回の中央値と最大値（起動込み、ms）を測定した。上の5,000回のケースで Bash は
+既測定のため今回は省略し、500回の対照では4本を比較した。引用の複雑な別名は
+通常の解析へ戻し、単語中の # による全文コピーを避けた。配列・条件式中の
+esac、宣言属性、展開中の extglob 変更も修正した。KMP の状態遷移を共有し、
+文字位置を保持するバッファを省いた版では31回の中央値が初版の 7.30 ms から
+7.94 ms に悪化した。バッファを残し1遷移あたりの比較を1回にすると初版
+7.32 ms、修正版 7.39 ms となったためこちらを採用した。ジョブ試験はプロセスの
+起動とスケジューリングの影響が大きく Bash の 2/3 には未達。配布用サイズは
+旧版より16,528 B 増え、維持目安を超えるが上限内に収まった。
 
 <a id="agent-short-commands"></a>
 ## 2026-12-17 · Fresh noninteractive commands / 非対話シェルでの単発実行
