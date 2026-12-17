@@ -12024,6 +12024,44 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         send(b">literal\r", b"\x1b[?2004h")
         self.assertEqual((self.cwd / "literal").read_text(), "pick-dollar$(bad)")
 
+    def test_picker_one_rank_becomes_mixed_and_recovers(self):
+        self.env["NO_COLOR"] = "1"
+        fd = self.terminal_session(editing=True)
+        def send(keys, marker):
+            os.write(fd, keys)
+            return self.read_until(fd, marker)
+        send(b"""pick(){ printf '<%s>' "$@" >chosen; }; """
+             b"""complete -W 'aaab aab caab other' pick\r""", b"\x1b[?2004h")
+        send(b"pick \t\x13", b"filter> ")
+        first = send(b"b", b"[1/3] filter> b")
+        self.assertIn(b"> aaab", first)
+        mixed = send(b"\x01aa", b"[1/3] filter> aab")
+        self.assertIn(b"> aab", mixed)
+        send(b"X", b"(no matches)")
+        send(b"\x7f", b"[1/3] filter> aab")
+        send(b"\x1b[B\r\r", b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "chosen").read_bytes(), b"<aaab>")
+
+    def test_project_argument_refreshes_after_rotation(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        def replace(value):
+            temp = journal.with_suffix(".new")
+            temp.write_text("1\t1\t0\t/\t: padding\n" * 16000 +
+                            f"1\t1\t0\t{self.cwd}\tsave --model {value}\n")
+            temp.replace(journal)
+        replace("amber")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"save --model ")
+        self.read_until(fd, b"\x1b[2mamber")
+        os.write(fd, b"\t")
+        self.read_until(fd, PROMPT + b"save --model amber ")
+        os.write(fd, b"\x15save --model ")
+        self.read_until(fd, b"\x1b[2mamber")
+        replace("green")
+        os.write(fd, b"\t")
+        self.read_until(fd, PROMPT + b"save --model green ")
+
     def test_picker_filter_correction_and_prepend_recheck_rank(self):
         self.env["NO_COLOR"] = "1"
         fd = self.terminal_session(editing=True)

@@ -1072,6 +1072,7 @@ pub enum Tab {
 }
 
 pub fn at(
+    history: Option<&crate::history::History>,
     line: &str,
     cursor: usize,
     session: &mut Session,
@@ -1309,7 +1310,7 @@ pub fn at(
     {
         return Some(variable);
     }
-    let (common, choices) = ordinary(&context, prefix, session, command, tab, files_only)?;
+    let (common, choices) = ordinary(&context, prefix, session, command, tab, files_only, history)?;
     Some(context.completion(
         start,
         common,
@@ -1347,6 +1348,7 @@ fn ordinary(
     command: Option<&str>,
     tab: Tab,
     files_only: bool,
+    journal: Option<&crate::history::History>,
 ) -> Option<(Common, Vec<String>)> {
     let list = tab != Tab::Insert;
     let first = context.current == 0;
@@ -1357,6 +1359,7 @@ fn ordinary(
     let history = || {
         let mut kinds = Vec::new();
         let names = crate::history::arguments::candidates(
+            journal,
             session,
             &context.words,
             context.current,

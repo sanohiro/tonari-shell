@@ -2158,6 +2158,7 @@ pub fn line(
                         edit.overwrite,
                         || {
                             let result = complete::at(
+                                Some(history),
                                 &text,
                                 cursor,
                                 session,

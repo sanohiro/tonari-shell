@@ -755,7 +755,8 @@ pub(super) fn choose(
     let mut saved_query = String::new();
     let mut saved_rows = Vec::new();
     let mut previous_query = String::new();
-    let mut matched = Vec::new();
+    let mut matched = Vec::<usize>::new();
+    let mut mixed = false;
     let mut dirty = true;
     let mut pending_move = None;
     let mut draft = String::with_capacity(line.text.len());
@@ -839,6 +840,8 @@ pub(super) fn choose(
                 if restore { saved_rows.len() } else { total }
             };
             let mut kept = 0;
+            let mut first_rank = 0;
+            mixed = false;
             for pos in 0..limit {
                 if pos.is_multiple_of(128) {
                     if crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
@@ -909,7 +912,17 @@ pub(super) fn choose(
                     }
                     best
                 };
-                hits[rank].push(i);
+                // One rank is already in display order. Materialize the
+                // buckets only if another rank actually appears.
+                if kept == 0 {
+                    first_rank = rank;
+                } else if !mixed && first_rank != rank {
+                    hits[first_rank].extend_from_slice(&matched[..kept]);
+                    mixed = true;
+                }
+                if mixed {
+                    hits[rank].push(i);
+                }
                 if refine {
                     matched[kept] = i;
                 } else {
@@ -925,16 +938,15 @@ pub(super) fn choose(
         }
         if all || !dirty {
             dirty = false;
-            let count = if all {
-                total
-            } else {
-                hits.iter().map(Vec::len).sum()
-            };
+            let count = if all { total } else { matched.len() };
             single = count == 1;
             *selected = (*selected).min(count.saturating_sub(1));
             let index = |mut row: usize| {
                 if all {
                     return ordered_index(row, exact.filter(|_| query.is_empty()));
+                }
+                if !mixed {
+                    return matched[row];
                 }
                 for group in &hits {
                     if row < group.len() {
