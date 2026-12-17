@@ -1,63 +1,186 @@
 # Tonari 利用ガイド
 
-[English](guide.md)
+[English](guide.md) · [インストール](../README.ja.md#インストールして試す) · [編集キー](#editing) · [補完](#completion) · [ログインシェル](#login) · [スクリプト](#scripts) · [ビルド](#build)
 
-## Tonari 専用の設定
+<a id="startup"></a>
 
-`TONARI_COMMAND_CORRECTION=0` などの対話用設定は `~/.config/tonari/rc` に書けます。Tonari はログインプロファイルまたは `~/.bashrc` のあとにこのファイルを読みます。`XDG_CONFIG_HOME` が絶対パスなら `$XDG_CONFIG_HOME/tonari/rc` を使い、空や相対パスならホームディレクトリの既定の場所を使います。
+## 起動ファイル
 
-非対話のスクリプトや `-c` コマンドには、親で export した設定が引き継がれます。rc の自動読み込みは通常の対話起動が対象です。`--norc`、`--rcfile`・`--init-file` によるファイル指定、`sh`・POSIX・特権モードでは省略します。
+| 起動方法 | 読み込み順 |
+|---|---|
+| 対話・非ログイン | `~/.bashrc` |
+| ログイン | `/etc/profile` → `~/.bash_profile`、`~/.bash_login`、`~/.profile` のうち最初に読めるもの |
+
+ログイン時にも `~/.bashrc` を使う場合は、ログインプロファイルに追加します。
+
+```bash
+if [ -n "${BASH_VERSION-}" ] && [ -r "$HOME/.bashrc" ]; then
+    . "$HOME/.bashrc"
+fi
+```
+
+<a id="settings"></a>
+
+### Tonari 専用の設定
+
+- 通常の対話起動時は、上記の後に `~/.config/tonari/rc` を読み込みます。
+- `XDG_CONFIG_HOME` が絶対パスなら `$XDG_CONFIG_HOME/tonari/rc` を使います。
+- 読み込みを省く条件は `--norc`、`--rcfile`、`--init-file`、sh・POSIX・特権モード、非対話実行です。
+
+| 設定 | 効果 |
+|---|---|
+| `TONARI_ASCII_MARKER=1` | 選択行の印を `»` から `>` に変更。非 UTF-8 環境や `TERM=dumb` では既定 |
+| `TONARI_SYNTAX_HIGHLIGHT=0` | 構文の色分けを無効化 |
+| `TONARI_COMMAND_CORRECTION=0` | コマンド名の訂正候補を無効化 |
+| `NO_COLOR=1` | 構文と補完の色を無効化 |
+
+存在しないコマンドは赤、`cd`・`pushd`・`cat`・`ls`・`less` の引数にある既存の単純なパスは下線で表示します。8 KiB を超える入力は単色です。
 
 <a id="editing"></a>
 
 ## 入力と履歴
 
-補完と履歴の一覧では、UTF-8 環境で選択行に `»` を表示します。それ以外の環境や `TERM=dumb` では `>` を使います。文字が欠けたり列がずれたりする場合は、Tonari の rc に `TONARI_ASCII_MARKER=1` と書くと `>` に固定できます。
+既定は Bash と同じ Emacs モードです。
 
-カラー端末で `echo 'a | b' | cat` と入力すると、引用符の中の文字列とパイプが別の色で見えます。変数、リダイレクト、コメントも色分けします。手を止めると、先頭に直接書いたコマンドが見つかるかを確認し、単語を区切った後で見つからない名前を赤で表示します。`cd`、`pushd`、`cat`、`ls`、`less` に続く単純なパスが存在すれば下線が付きます。構文の色だけを切るには Tonari の rc に `TONARI_SYNTAX_HIGHLIGHT=0` と書きます。空でない `NO_COLOR` で補完の色もまとめて切れます。8 KiB を超える入力は、大きな貼り付けでもすぐに編集できるよう単色で表示します。
+- カーソル移動は Ctrl-A / Ctrl-E（行頭・行末）、Ctrl-B / Ctrl-F（左・右に1文字）。
+- 切り取りは Ctrl-U / Ctrl-K / Ctrl-W、貼り付けは Ctrl-Y。取り消しは Ctrl-_ または Ctrl-X Ctrl-U。
+
+### 入力候補と履歴検索
 
 | キー | 操作 |
 |---|---|
-| → / Ctrl-F / Ctrl-E / End / Alt-F | 行末で画面に収まっている候補を取り込みます。Alt-F は引用符を含む次の引数までです。行の途中で Alt-F を押すと次の単語に移動します。 |
-| ↑ / ↓ | カーソルより左の文字列を接頭辞にして、起動時に保存されていた履歴と、この端末で実行した履歴をたどります。空行では時系列順です。最新の一致からさらに ↓ を押すと元の入力とカーソル位置に戻ります。 |
-| Ctrl-R | 共有履歴を検索します。空白も検索文字です。一致したら Enter で実行し、失敗時は編集に戻ります。Tab で語順を問わない一覧を開き、Enter で選んだ行を挿入します。 |
-| Tab / Alt-? | パスやコマンド固有の候補の共通部分を補い、入力行の下に候補を表示します。もう一度 Tab・↓・Ctrl-N で先頭、Shift-Tab・↑・Ctrl-P で末尾を選び、そのまま続きを打てます。Ctrl-S で絞り込み、再度 Ctrl-S で結果を残して入力行に戻ります。Esc・Ctrl-G で選択を取り消します。選択中の Enter で入力行に取り込み、次の Enter で実行します。Alt-? で候補を列にそろえて表示します。パスはディレクトリごとに前方一致で省略できます。たとえば `s/b/c/ker` で `src/backend/cuda/kernel.cu` を補完できます。 |
-| Alt-↑ / Alt-↓ | カーソル位置の語を含む履歴の単語をたどります。たとえば以前使った引数が `build/config.toml` なら、別のコマンドで `conf` と打って Alt-↑ で呼び戻せます。小文字の検索語は大文字にも一致し、大文字を含む検索語は綴りどおりに探します。Alt-↓ で元の語とカーソル位置に戻れます。 |
-| Alt-. | 直前のコマンドの末尾引数を引用符ごと挿入します。続けて押すと一つ古いコマンドの引数に替わります。 たとえば `less 'research notes.txt'` の後、`rg ERROR ` と入力して Alt-. を押すと、そのファイル名を再利用できます。 |
-| Alt-Enter | カーソル位置に改行を挿入します。↑/↓ でほかの行を編集でき、Ctrl-_ で改行を取り消せます。Enter で入力全体を送信します。 |
-| Ctrl-_ / Ctrl-X Ctrl-U | 標準の Emacs キーマップで編集を一手戻します。履歴候補や補完の採用、複数行の貼り付けは一回で戻せます。 |
-| Ctrl-Space, Alt-W, Ctrl-Y | 範囲の始点を置き、選択範囲をコピーして貼り付けます。Insert で上書きモードを切り替えます。ブラケットペースト対応端末では複数行を貼り付けた後も Enter まで編集できます。 |
-| Alt-← / Alt-→ | 空のプロンプトで、このシェルで訪れたディレクトリを前後に移動します。 |
+| → / Ctrl-F / Ctrl-E / End | 行末で薄い候補を取り込む |
+| Alt-F | 行末では次の引数だけ引用符ごと取り込む。行の途中では次の単語へ移動 |
+| ↑ / ↓ | カーソルより左の文字列で始まる履歴をたどる。複数行ではまず行間を移動 |
+| Ctrl-P / Ctrl-N | 時系列順に履歴をたどる |
+| Ctrl-R | 空白を含めて共有履歴を検索。Enter で一致した行を**実行** |
+| Ctrl-R → Tab | 語順を問わず検索。Enter で選択行を**挿入**、Ctrl-G で元の入力に戻る |
+| Alt-↑ / Alt-↓ | 入力中の語を含む履歴の単語をたどる。`conf` → `build/config.toml` |
+| Alt-. | 直前のコマンドの末尾引数を引用符ごと挿入。繰り返すとさらに前の引数へ |
+| Alt-Enter | 改行を挿入。Enter で入力全体を送信 |
+| Ctrl-Space → Alt-W → Ctrl-Y | 範囲の始点を設定 → コピー → 貼り付け |
+| Insert | 上書きモードを切り替える |
+| Alt-← / Alt-→ | 空の入力行で、このセッションのディレクトリ履歴を移動 |
 
-行末では、まず入力と一致する履歴を探します。初めて入力するコマンドにも、今あるディレクトリやファイル、PATH 上のコマンド、変数名、Bash の `complete -W` で登録した単語の続きを薄く表示します。`Projects/` と `Pictures/` がある場所なら、`cd Pr` を `cd Pi` に直すと候補も切り替わります。→ で通常のファイル名や登録済みの単語を取り込むと、次の引数を続けて打てます。ディレクトリや `complete -o nospace` の候補では同じ引数を続けられます。Enter は入力・確定済みの行を実行します。Bash 用の補完関数は Tab で呼び出します。
+- 共有履歴は `$XDG_STATE_HOME/tonari` または `~/.local/state/tonari` に保存。別の `HISTFILE` を指定すると独立したテキスト履歴に切り替わります。
+- Alt-↑ の検索語に大文字を含めると、大文字と小文字を区別します。Alt-↓ で元の語に戻れます。
+- ブラケットペースト対応端末では、複数行を貼り付けても Enter まで編集できます。
 
-単純な `cd` や `cat` の履歴候補では、対象が今の場所にあるかを確認します。削除済みの対象を含む行も履歴検索で呼び戻せます。複数行の入力では、↑↓ で入力中の前後の行に移動できます。Ctrl-P・Ctrl-N は時系列順の履歴移動です。
+### 入力候補とコマンドの訂正
 
-Tab の一覧は最大8行4列です。同じ親ディレクトリは表示上省略することがありますが、選ぶとパス全体が入ります。複数の候補から選択中は1列でも矢印キーで候補を移動し、PageUp・PageDown でページを送れます。絞り込みを編集中の左右キーは検索文字列内を移動します。Tab で候補がなければ端末のベルを鳴らします。
+- `Projects/` があれば、履歴が空でも `cd Pr` に続く `ojects/` が薄く表示されます。→ で取り込むと `cd Projects/` になります。
+- 行末の候補は履歴を優先。ほかにファイル、ディレクトリ、`PATH` 上のコマンド、変数、`complete -W` の単語を表示します。補完関数は Tab で呼び出します。
+- **Enter は確定済みの部分だけを実行**します。ディレクトリや `complete -o nospace` の候補を取り込むと、同じ引数を続けて入力できます。
+- `cd`・`cat` の対象が存在しない場合、その行は入力候補から外れます。履歴検索では引き続き探せます。
+- `gti log` のように隣り合う2文字を入れ替えて候補が1つに決まると、次のプロンプトに訂正案が出ます。→ で取り込むか、文字入力や履歴操作で消します。
 
-Alt-? は100件以上で表示するか確認します。`bind 'set completion-query-items 50'` なら50件から確認し、0なら確認を省きます。`bind 'set page-completions on'` でページごとに止まり、スペースで続行、q で終了します。
+<a id="completion"></a>
 
-一覧ではディレクトリに `/`、実行ファイル・組み込みコマンド・関数・エイリアスに `*` が付きます。組み込みの `.` と `:` は印を省きます。通常のファイルや Git のブランチなどの候補は元の名前で表示します。表示用の `*` と色は入力行に入りません。ディレクトリ選択時の末尾の `/` は従来どおり `mark-directories` の設定に従います。カラー端末の既定色は macOS の `ls -G`、Linux の GNU `ls --color` に合わせています。配色を変えている場合は `LS_COLORS` の `di`・`ex`・`fi`、または BSD の `LSCOLORS` のディレクトリ色・実行色を使います。`NO_COLOR=1` や `bind 'set colored-stats off'` で色を、`bind 'set visible-stats off'` で追加の印を消せます。
+### Tab 補完
 
-対話中に `gti log -- "a b"` のような単純なコマンドを入力して名前が見つからず、隣り合う2文字の入れ替えで `git` だけが見つかると、次のプロンプトに訂正後の行が薄く表示されます。→ で編集行に取り込み、Enter で実行します。候補が見えているだけなら Enter は空行です。文字入力や履歴操作で候補を消せます。`TONARI_COMMAND_CORRECTION=0` で無効にできます。
+| キー | 操作 |
+|---|---|
+| Tab | 共通部分を補い、候補を最大8行4列で表示。一致なしならベル |
+| もう一度 Tab / ↓ / Ctrl-N | 先頭から選択 |
+| Shift-Tab / ↑ / Ctrl-P | 末尾から選択 |
+| 矢印 / PageUp / PageDown | 候補間を移動 / ページ移動 |
+| Ctrl-S | 絞り込み。← → で検索語内を移動。再度 Ctrl-S で結果を残して入力行へ |
+| Enter | 選択を確定。次の Enter で実行 |
+| Esc / Ctrl-G | 選択を取り消す |
+| Alt-? | 全候補を列にそろえて表示 |
 
-`command_not_found_handle` を定義しているときは、その関数が処理します。Pay Respects の標準設定でも同様です。Tonari の候補と Pay Respects の手動コマンド `f` を併用する場合は、`~/.bashrc` で `eval "$(pay-respects bash --alias --nocnf)"` を使えます。標準設定から切り替えるときは既存の初期化行を置き換えて、新しいシェルを開きます。[Pay Respects の設定](https://github.com/iffse/pay-respects#how-to-pay-respects)
+- 選択中に文字を打つと、その候補に続けて入力できます。
+- パスは各階層で省略できます（`s/b/c/ker` → `src/backend/cuda/kernel.cu`）。一覧で省略した親ディレクトリも選択時に入ります。
+- `/` はディレクトリ、`*` は実行ファイル・組み込み・関数・エイリアス（`.` と `:` を除く）。`*` は表示専用で、`/` の挿入は `mark-directories` に従います。
+- 配色は macOS の `ls -G`、Linux の `ls --color` に準拠。`LS_COLORS`（`di`・`ex`・`fi`）と BSD の `LSCOLORS`（ディレクトリ・実行ファイル）に対応します。
 
-既定では、`$XDG_STATE_HOME/tonari` または `~/.local/state/tonari` に保存した履歴をセッション間で共有します。`HISTFILE` に別のファイル名を指定すると、独立したプレーンテキストの履歴を使います。
+| 設定例 | 効果 |
+|---|---|
+| `bind 'set completion-query-items 50'` | Alt-? で50件から確認。既定は100、0で確認なし |
+| `bind 'set page-completions on'` | ページごとに停止。Space で続行、q で終了 |
+| `bind 'set colored-stats off'` | 補完の色を無効化 |
+| `bind 'set visible-stats off'` | 補完の種別記号を非表示 |
 
-### Starship
+<a id="starship"></a>
 
-インストール済みの Starship をプロンプトに使うには、対話用の `~/.bashrc` に次の行を追加します。
+### ツール連携
 
-```bash
-eval "$(starship init bash)"
+`~/.bashrc` で Bash 用の設定を使えます。[検証結果](benchmarks.md#tool-hooks)
+
+- **nvm** — `nvm.sh` を読み込んで `nvm use` を実行。
+- **GitHub CLI** — Bash 用補完を読み込むと `gh iss` + Tab で `gh issue` に補完。
+- **[Pay Respects](https://github.com/iffse/pay-respects#how-to-pay-respects)** — `command_not_found_handle` が Tonari の訂正より優先。手動の `f` だけ併用するなら初期化行を `eval "$(pay-respects bash --alias --nocnf)"` に置き換えて再起動。
+- **Starship** — `~/.bashrc` に `eval "$(starship init bash)"` を追加。
+  - [Starship 1.27.0](benchmarks.md#starship-filter) では `eval "$(starship init bash --print-full-init)"` で起動を1回削減。
+
+<a id="login"></a>
+
+## ログインシェルにする
+
+1. `echo "$SHELL"` で元のパスを控えます。
+2. インストール方法に合う行を実行します。末尾の `bash` はツール連携用の名前です。システムの `/bin/bash` は変わりません。
+
+| インストール方法 | 実行するコマンド |
+|---|---|
+| Homebrew | `login_shell="$(brew --prefix tonari)/libexec/tonari/bash"` |
+| APT / RPM | `login_shell=/usr/libexec/tonari/bash` |
+| `sudo ./tools/stage.sh target/release/tonari /usr/local` | `login_shell=/usr/local/libexec/tonari/bash` |
+
+3. 同じ端末でバージョンとパスを確認します。
+
+```sh
+"$login_shell" --version && printf '%s\n' "$login_shell"
 ```
 
-Starship 1.27.0 では、`eval "$(starship init bash --print-full-init)"` と書くと同じ Bash 用の設定を読み込みつつ、初期化時の Starship 起動が1回減ります。[Starship の実測値](benchmarks.md#starship-filter)
+4. `tonari` のバージョンが表示されたら、パスを登録してログインシェルを切り替えます。
+
+```sh
+grep -Fxq "$login_shell" /etc/shells || printf '%s\n' "$login_shell" | sudo tee -a /etc/shells
+grep -Fx "$login_shell" /etc/shells && chsh -s "$login_shell"
+```
+
+5. ログインし直し、`echo "$SHELL"` で登録したパスを確認します。
+
+- 元に戻すには `chsh -s` に元のパスを指定し、再ログインします。
+- 子シェルの `$SHELL` は親の値を継承します。`echo "$BASH_VERSION"` の末尾が `-tonari` なら Tonari です。
+
+<a id="scripts"></a>
+
+## スクリプトの実行
+
+- 1回だけなら `tonari ./build.sh`。先頭行のオプションは `tonari -e ./build.sh` のように明示します。
+- ソースからビルドした直後は `./target/release/tonari ./build.sh`。
+- 常に Tonari を使うスクリプトは先頭行を `#!/usr/bin/env tonari` にします。
+
+### `#!/usr/bin/env bash` で Tonari を使う
+
+この設定は、**同じ `PATH` で `bash` を探すすべてのプログラム**に影響します。`#!/bin/bash` のように絶対パスを指定したスクリプトは引き続きシステムの Bash で動きます。
+
+ソースビルドの場合のみ、先に専用の `bash` をインストールします。
+
+```sh
+./tools/stage.sh target/release/tonari "$HOME/.local"
+```
+
+[Tonari の rc](#settings) に該当する1行を追加します。
+
+| インストール先 | 設定 |
+|---|---|
+| Homebrew（標準） | `export PATH="/opt/homebrew/opt/tonari/libexec/tonari:$PATH"` |
+| APT / RPM | `export PATH="/usr/libexec/tonari:$PATH"` |
+| `~/.local` | `export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"` |
+| `/usr/local` | `export PATH="/usr/local/libexec/tonari:$PATH"` |
+
+- Homebrew のインストール先が異なる場合は `brew --prefix tonari` の出力に合わせます。
+- Tonari を起動し直し、`command -v bash` の末尾が `/libexec/tonari/bash` なら設定完了です。
+- CI の1ジョブだけなら `PATH="$HOME/.local/libexec/tonari:$PATH" ./build.sh`。
 
 ## パイプラインの終了状態と `wait`
 
-`pipefail` は既定でオフです。パイプラインの終了状態には最終段の値を使います。`set -o pipefail` を指定すると、失敗した段のうち右端の終了値を返し、全段が成功すれば 0 を返します。どちらの規則を使うかはパイプラインの起動時に決まります。
+`pipefail` は**パイプライン起動時**の設定が有効です。
+
+- オフ（既定）なら最終段の終了値。
+- オンなら失敗した右端の段の終了値。全段成功なら 0。
 
 ```bash
 set -o pipefail
@@ -68,15 +191,17 @@ wait "$job"
 printf '%s\n' "$?"   # 7
 ```
 
-バックグラウンドのパイプライン全体の結果を受け取るには、起動直後の `$!` を保存して `wait "$job"` で待ちます。引数なしの `wait` はすべてのバックグラウンドジョブの完了を待ち、正常に待ち終えると 0 を返します。
-
-途中段の PID を指定すると、Tonari はその段の終了時点でその終了値を返します。上の例で先頭段の PID を先に待てば 19、その後に `wait "$job"` を実行すれば 7 です。[Bash との比較と検証](compatibility.md#launch-status-speed)
+- `wait "$job"` はパイプライン全体の結果（上の例では 7）。
+- 途中段の PID を渡すと、その段の終了時にその終了値を返します（先頭段なら 19）。
+- 引数なしの `wait` は全ジョブを待ち、正常終了時は 0。[Bash との比較](compatibility.md#launch-status-speed)
 
 <a id="build"></a>
 
 ## ビルドとテスト
 
-配布用ビルドでは Rust のツールチェーンの版を固定し、標準ライブラリも Tonari と一緒に最適化します。対象の OS・CPU 上で次を実行してください。Linux ではバイナリ検査用に binutils も必要です。スクリプトは Linux では musl を静的リンクした PIE であること、macOS では arm64 実行ファイルのリンク先を確認します。
+- 開発用は `cargo build --locked` と `cargo test --locked`。
+- 配布用は対象の OS・CPU 上で標準ライブラリも最適化。Linux では binutils で静的 musl PIE、macOS では arm64 版のリンク先を検査します。
+- x86-64 の既定は配布スクリプトが x86-64-v3、Debian・RPM 版が汎用 x86-64。
 
 ```sh
 case "$(uname -s)" in
@@ -92,20 +217,28 @@ binary=$(tools/build-release.sh)
 "$binary" --noprofile --norc
 ```
 
-macOS arm64 と Linux x86-64 の配布ビルドでは、計測用にビルドした Tonari で短いシェルスクリプトを実行し、その実行回数を使って配布版をコンパイルします。使用したプロファイルのパスは標準エラーに表示され、`$CARGO_TARGET_DIR/release-profiles/<target>/`（既定は `target` 以下）に SHA-256 を名前として保存されます。サイズ比較 CI の成果物にも同じファイルが含まれます。ハッシュ表の初期値は起動ごとに変わるため、同じバイナリを再現するときはリビジョン、ツールチェーン、フラグをそろえ、保存したプロファイルを指定します。
+<details>
+<summary>配布ビルドのオプションと PGO</summary>
+
+- `--host-toolchain` はインストール済みのコンパイラと標準ライブラリを使用。
+- `--offline` は手元のツールチェーンと Cargo キャッシュを使用。
+- `CARGO_TARGET_DIR` が未設定なら Python 3 で Cargo の出力先を取得。
+- macOS arm64・Linux x86-64 では PGO を使用。プロファイルは `$CARGO_TARGET_DIR/release-profiles/<target>/`（既定は `target` 以下）とサイズ比較 CI の成果物に保存。
+
+再現時はリビジョン、ツールチェーン、フラグをそろえ、保存済みのプロファイルを指定します。
 
 ```sh
 TONARI_PGO_PROFILE=/path/to/saved.profdata tools/build-release.sh --offline
 ```
 
-ビルドスクリプトは `CARGO_TARGET_DIR` が未設定のとき、Python 3 で Cargo が解決した出力先を取得します。オフラインでは、手元に用意したツールチェーンと Cargo の依存キャッシュを使います。`tools/build-release.sh --host-toolchain` はインストール済みのコンパイラと標準ライブラリでビルドします。
+</details>
 
-開発時は `cargo build --locked` でビルドし、`cargo test --locked` で単体テストを実行できます。シェル・端末の回帰試験では GNU Bash 5.2 または 5.3 を比較対象にします。先にリリース版の実行ファイルをビルドしてください。[ソースからのビルド手順](../README.ja.md#インストールして試す)
+### 回帰試験
 
-macOS 標準の Bash は 3.2 です。Homebrew で新しい Bash をインストールしている場合は、次のように `REFERENCE_BASH` で選べます。
+`cargo build --release --locked` の後、GNU Bash 5.2 または 5.3 と比較します。macOS では Homebrew 版を優先し、`REFERENCE_BASH` で参照先を指定できます。
 
 ```sh
-REFERENCE_BASH="$(brew --prefix bash)/bin/bash" python3 tests/shell.py target/release/tonari
+python3 tests/shell.py target/release/tonari
 ```
 
-Linux で `/bin/bash` が対象の版であれば、`python3 tests/shell.py target/release/tonari` で実行できます。[互換性検証](compatibility.md)
+[互換性の検証](compatibility.md)

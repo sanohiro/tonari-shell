@@ -1,63 +1,186 @@
 # Using Tonari
 
-[日本語](guide.ja.md)
+[日本語](guide.ja.md) · [Install](../README.md#install-and-try-it) · [Editing](#editing) · [Completion](#completion) · [Login shell](#login) · [Scripts](#scripts) · [Build](#build)
 
-## Tonari settings
+<a id="startup"></a>
 
-Put interactive settings such as `TONARI_COMMAND_CORRECTION=0` in `~/.config/tonari/rc`. Tonari sources it after the login profile or `~/.bashrc`. An absolute `XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/tonari/rc`. An empty or relative value selects the default under your home directory.
+## Startup files
 
-Noninteractive scripts and `-c` commands inherit exported settings from their parent. The automatic rc load applies to ordinary interactive startup. `--norc`, an explicit `--rcfile` or `--init-file`, and the `sh`, POSIX and privileged modes skip it.
+| Session | Files in load order |
+|---|---|
+| Interactive, non-login | `~/.bashrc` |
+| Login | `/etc/profile`, then the first readable file in `~/.bash_profile`, `~/.bash_login`, `~/.profile` |
+
+To load `~/.bashrc` at login, add this to your login profile.
+
+```bash
+if [ -n "${BASH_VERSION-}" ] && [ -r "$HOME/.bashrc" ]; then
+    . "$HOME/.bashrc"
+fi
+```
+
+<a id="settings"></a>
+
+### Tonari settings
+
+- Interactive sessions read `~/.config/tonari/rc` after the Bash startup files.
+- An absolute `XDG_CONFIG_HOME` selects `$XDG_CONFIG_HOME/tonari/rc` instead.
+- Tonari skips this file with `--norc`, `--rcfile`, `--init-file`, in sh, POSIX or privileged mode, and in noninteractive sessions.
+
+| Setting | Effect |
+|---|---|
+| `TONARI_ASCII_MARKER=1` | Use `>` instead of `»`. Default outside UTF-8 or with `TERM=dumb` |
+| `TONARI_SYNTAX_HIGHLIGHT=0` | Disable syntax highlighting |
+| `TONARI_COMMAND_CORRECTION=0` | Disable command corrections |
+| `NO_COLOR=1` | Disable syntax and completion colors |
+
+Unknown commands appear in red. Existing simple paths after `cd`, `pushd`, `cat`, `ls` and `less` are underlined. Input over 8 KiB stays monochrome.
 
 <a id="editing"></a>
 
 ## Editing and history
 
-In UTF-8 locales the completion and history lists mark the selected row with `»`. Other locales and `TERM=dumb` use `>`. If the glyph is missing or the columns shift, set `TONARI_ASCII_MARKER=1` in your Tonari rc to use `>`.
+The default bindings follow Bash’s Emacs mode.
 
-On a color terminal, try typing `echo 'a | b' | cat`. The quoted string and the pipe have different colors. Variables, redirects and comments also have their own colors. While the draft is idle, Tonari checks the first literal command and underlines an existing simple operand of `cd`, `pushd`, `cat`, `ls` or `less`. An unknown command turns red only after a word boundary. To turn off syntax colors alone, put `TONARI_SYNTAX_HIGHLIGHT=0` in your Tonari rc. A nonempty `NO_COLOR` disables syntax and completion colors together. Drafts larger than 8 KiB use plain text to keep large pastes responsive.
+- Move to the start or end with Ctrl-A / Ctrl-E, or by character with Ctrl-B / Ctrl-F.
+- Cut with Ctrl-U / Ctrl-K / Ctrl-W, paste with Ctrl-Y and undo with Ctrl-_ or Ctrl-X Ctrl-U.
 
-| Keys | Action |
+### Suggestions and history search
+
+| Key | Action |
 |---|---|
-| → / Ctrl-F / Ctrl-E / End / Alt-F | At the end of the line, accept a fully visible suggestion. Alt-F takes the next shell argument, including quoting. Inside the line, Alt-F moves forward a word. |
-| ↑ / ↓ | Recall commands with the prefix before the cursor, including history saved when this shell opened. On an empty line, browse chronologically. Moving past the newest match restores the draft and cursor. |
-| Ctrl-R | Search shared history. Spaces are literal. Enter executes a match and leaves a failed search editable. Tab opens the list for matching fragments in any order. Enter in the list inserts the command. |
-| Tab / Alt-? | Tab completes the common prefix and shows the first matching paths or programmable completions. Tab again, ↓ or Ctrl-N selects the first candidate. Shift-Tab, ↑ or Ctrl-P starts at the end. Continue typing on the line or press Ctrl-S to edit the filter. Press Ctrl-S again to resume typing with the filtered list. Esc or Ctrl-G cancels selection. Enter accepts the selected candidate into the draft. The next Enter runs it. Alt-? lists matches in columns. Try abbreviated directories such as `s/b/c/ker` for `src/backend/cuda/kernel.cu`. |
-| Alt-↑ / Alt-↓ | Search history for a word containing the token at the cursor. After using `build/config.toml` in one command, type `conf` in another and press Alt-↑ to reuse it. Lowercase queries also match uppercase letters. A query containing uppercase letters matches case-sensitively. Alt-↓ can restore the original word and cursor. |
-| Alt-. | Insert the preceding command’s last argument with its quoting. Press again for an older argument. After `less 'research notes.txt'`, type `rg ERROR ` and press Alt-. to reuse the filename. |
-| Alt-Enter | Insert a newline at the cursor and keep editing. Use ↑/↓ to edit the other lines, Ctrl-_ to undo the newline, and Enter to submit the draft. |
-| Ctrl-_ / Ctrl-X Ctrl-U | Undo one edit in the default Emacs keymap. An accepted suggestion, completion, or bracketed paste is one edit. |
-| Ctrl-Space, Alt-W, Ctrl-Y | Set a mark, copy the region, then paste it. Insert toggles overwrite mode. Bracketed paste leaves multiline input editable until Enter. |
-| Alt-← / Alt-→ | At an empty prompt, move back or forward through directories visited in this shell. |
+| → / Ctrl-F / Ctrl-E / End | Accept the visible suggestion at the end of the line |
+| Alt-F | At line end, accept one argument with its quoting. Elsewhere, move forward one word |
+| ↑ / ↓ | Browse history by the prefix before the cursor. In multiline input, move between lines first |
+| Ctrl-P / Ctrl-N | Browse history chronologically |
+| Ctrl-R | Search shared history literally, including spaces. Enter **runs** a match |
+| Ctrl-R then Tab | Match terms in any order. Enter **inserts** the selection. Ctrl-G restores the draft |
+| Alt-↑ / Alt-↓ | Browse matching history words, e.g. `conf` → `build/config.toml` |
+| Alt-. | Insert the last argument with its quoting. Repeat for older arguments |
+| Alt-Enter | Insert a newline. Enter submits the entire draft |
+| Ctrl-Space → Alt-W → Ctrl-Y | Set mark, copy region, paste |
+| Insert | Toggle overwrite mode |
+| Alt-← / Alt-→ | At an empty prompt, navigate directories visited in this session |
 
-At the end of a line, Tonari first looks for a matching command in history. When typing a new command, the dim suffix can come from the current directory, an executable on PATH, a shell name such as `$PATH`, or a literal word list registered with Bash’s `complete -W`. Try `cd Pr` in a directory containing `Projects/`, then change `Pr` to `Pi` to see `Pictures/` if it exists. After accepting an ordinary file or registered word with Right, start typing the next argument. A directory or a `complete -o nospace` candidate lets you continue the same argument. Enter submits the edited line, including only the suggestions you have accepted. Programmable completion functions run when you press Tab.
+- Sessions share history in `$XDG_STATE_HOME/tonari` or `~/.local/state/tonari`. Set a different `HISTFILE` for a separate plain-text history.
+- Alt-↑ is case-sensitive only if the query contains uppercase letters. Alt-↓ restores the original word.
+- Bracketed paste keeps multiline input editable until Enter.
 
-A simple `cd` or `cat` history hint can become obsolete when its operand disappears. Tonari checks the operand in the current directory before offering that line. You can still retrieve it with history search. In a multiline draft, ↑ and ↓ move between lines before reaching history. Ctrl-P and Ctrl-N browse commands chronologically.
+### Inline suggestions and command corrections
 
-Tab shows up to eight rows and four columns. The list omits a repeated directory prefix where possible. Selection still inserts the full path. With multiple results, the arrow keys move between candidates even in a single column. PageUp and PageDown move a page. While editing the filter, Left and Right move the filter cursor. A Tab without matches rings the terminal bell.
+- With a `Projects/` directory, type `cd Pr` even with empty history. Press → to accept the dim `ojects/` and get `cd Projects/`.
+- History takes priority over paths, commands on `PATH`, variables and `complete -W` words. Press Tab to invoke completion functions.
+- **Enter runs only the accepted text.** Directory and `complete -o nospace` suggestions let you continue the same argument.
+- Simple `cd` and `cat` hints skip missing paths. History search still finds them.
+- If swapping two adjacent letters gives one correction, e.g. `gti log` → `git log`, the next prompt suggests it. Press → to accept, or type or browse history to dismiss.
 
-Alt-? asks before listing 100 or more matches. Use `bind 'set completion-query-items 50'` to change the threshold or 0 to skip confirmation. Use `bind 'set page-completions on'` for page breaks. Space continues and q stops.
+<a id="completion"></a>
 
-Completion lists mark directories with `/` and executables, shell builtins, functions and aliases with `*`. The builtins `.` and `:` keep their plain names. Regular files and opaque values such as Git branch names keep their original spelling. The displayed `*` and colors never enter the edited line. Directory insertion continues to honor `mark-directories`. On color terminals the defaults follow macOS `ls -G` and GNU `ls --color` on Linux. The list honors the `di`, `ex` and `fi` fields of `LS_COLORS`, or the directory and executable colors of BSD `LSCOLORS`. Use `NO_COLOR=1` or `bind 'set colored-stats off'` to disable color. Use `bind 'set visible-stats off'` to disable extra marks.
+### Tab completion
 
-When a simple command such as `gti log -- "a b"` fails lookup and swapping adjacent letters identifies only `git`, the next blank prompt shows the corrected line in dim text. Press Right to edit it, then Enter to run it. Enter alone submits an empty line. Typing or recalling history dismisses the offer. Set `TONARI_COMMAND_CORRECTION=0` to disable it.
+| Key | Action |
+|---|---|
+| Tab | Complete the common prefix and show up to 8 rows × 4 columns. No match rings the bell |
+| Tab again / ↓ / Ctrl-N | Start at the first match |
+| Shift-Tab / ↑ / Ctrl-P | Start at the last match |
+| Arrows / PageUp / PageDown | Move by candidate or page |
+| Ctrl-S | Filter matches. ← and → move within the filter. Press Ctrl-S again to keep the results and edit the command |
+| Enter | Accept the selection. Press Enter again to run |
+| Esc / Ctrl-G | Cancel the selection |
+| Alt-? | List all matches in columns |
 
-An installed `command_not_found_handle` takes precedence, including the default Pay Respects handler. To use Tonari’s hint alongside the manual Pay Respects `f` command, put `eval "$(pay-respects bash --alias --nocnf)"` in `~/.bashrc`. When switching from the default integration, replace its initialization line and open a fresh shell. [Pay Respects configuration](https://github.com/iffse/pay-respects#how-to-pay-respects)
+- Keep typing to continue the command after the selected match.
+- Abbreviate each path component, e.g. `s/b/c/ker` → `src/backend/cuda/kernel.cu`. A hidden common directory prefix is included on insertion.
+- `/` marks directories. `*` marks executables, builtins, functions and aliases except `.` and `:`. The star is display-only. Slash insertion follows `mark-directories`.
+- Colors follow macOS `ls -G` or GNU `ls --color`. Tonari reads `LS_COLORS` (`di`, `ex`, `fi`) and BSD `LSCOLORS` (directories and executables).
 
-With the default history setting, Tonari shares its journal across sessions under `$XDG_STATE_HOME/tonari` or `~/.local/state/tonari`. An explicit alternative `HISTFILE` selects a separate plain history file.
+| Example | Effect |
+|---|---|
+| `bind 'set completion-query-items 50'` | Confirm Alt-? at 50 matches. Default 100, 0 skips confirmation |
+| `bind 'set page-completions on'` | Pause per page. Space continues, q quits |
+| `bind 'set colored-stats off'` | Disable completion colors |
+| `bind 'set visible-stats off'` | Hide completion marks |
 
-### Starship
+<a id="starship"></a>
 
-To use an installed Starship prompt, add the following line to your interactive `~/.bashrc`.
+### Tool integrations
 
-```bash
-eval "$(starship init bash)"
+Use the Bash integrations in `~/.bashrc`. [Test results](benchmarks.md#tool-hooks)
+
+- **nvm** — Source `nvm.sh` to use `nvm use`.
+- **GitHub CLI** — With Bash completion loaded, `gh iss` + Tab completes `gh issue`.
+- **[Pay Respects](https://github.com/iffse/pay-respects#how-to-pay-respects)** — `command_not_found_handle` takes precedence over Tonari corrections. For just the manual `f` command, replace the initialization line with `eval "$(pay-respects bash --alias --nocnf)"` and restart.
+- **Starship** — Add `eval "$(starship init bash)"` to `~/.bashrc`.
+  - [Starship 1.27.0](benchmarks.md#starship-filter) can skip one process launch with `eval "$(starship init bash --print-full-init)"`.
+
+<a id="login"></a>
+
+## Use Tonari as your login shell
+
+1. Save the original path shown by `echo "$SHELL"`.
+2. Choose one command below. The private name `bash` enables Bash integration in other tools. The system `/bin/bash` stays in place.
+
+| Installation | Command to run |
+|---|---|
+| Homebrew | `login_shell="$(brew --prefix tonari)/libexec/tonari/bash"` |
+| APT / RPM | `login_shell=/usr/libexec/tonari/bash` |
+| `sudo ./tools/stage.sh target/release/tonari /usr/local` | `login_shell=/usr/local/libexec/tonari/bash` |
+
+3. Verify the version and path in the same terminal.
+
+```sh
+"$login_shell" --version && printf '%s\n' "$login_shell"
 ```
 
-With Starship 1.27.0, `eval "$(starship init bash --print-full-init)"` loads the same Bash hook with one fewer Starship launch. [Starship measurements](benchmarks.md#starship-filter)
+4. If the version starts with `tonari`, register the path and change your login shell.
+
+```sh
+grep -Fxq "$login_shell" /etc/shells || printf '%s\n' "$login_shell" | sudo tee -a /etc/shells
+grep -Fx "$login_shell" /etc/shells && chsh -s "$login_shell"
+```
+
+5. Log in again and verify the path with `echo "$SHELL"`.
+
+- To switch back, pass the original path to `chsh -s` and log in again.
+- Child shells inherit `$SHELL`. Check `echo "$BASH_VERSION"` for the `-tonari` suffix to identify a running Tonari session.
+
+<a id="scripts"></a>
+
+## Run scripts with Tonari
+
+- Run once with `tonari ./build.sh`. Pass shebang options explicitly, e.g. `tonari -e ./build.sh`.
+- From a source build, use `./target/release/tonari ./build.sh`.
+- For a permanent switch, use `#!/usr/bin/env tonari` as the first line.
+
+### Use Tonari for `#!/usr/bin/env bash`
+
+This affects **every command that looks up `bash` on this PATH**, including scripts launched by other programs. A script starting with `#!/bin/bash` still uses the system Bash.
+
+Only source builds need this staging step.
+
+```sh
+./tools/stage.sh target/release/tonari "$HOME/.local"
+```
+
+Add one line to the [Tonari rc file](#settings).
+
+| Installation | Setting |
+|---|---|
+| Homebrew (default) | `export PATH="/opt/homebrew/opt/tonari/libexec/tonari:$PATH"` |
+| APT / RPM | `export PATH="/usr/libexec/tonari:$PATH"` |
+| `~/.local` | `export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"` |
+| `/usr/local` | `export PATH="/usr/local/libexec/tonari:$PATH"` |
+
+- For a custom Homebrew prefix, use the path from `brew --prefix tonari`.
+- Restart Tonari and check that `command -v bash` ends in `/libexec/tonari/bash`.
+- For one CI job, use `PATH="$HOME/.local/libexec/tonari:$PATH" ./build.sh`.
 
 ## Pipeline exit status and `wait`
 
-By default, `pipefail` is off and a pipeline returns the status of its final stage. With `set -o pipefail`, it returns the status of the rightmost stage that failed, or 0 if every stage succeeded. The setting in effect when the pipeline starts determines which rule applies.
+The `pipefail` setting is captured **when the pipeline starts**.
+
+- Off (default) returns the last stage’s status.
+- On returns the rightmost failing status, or 0 if all stages succeed.
 
 ```bash
 set -o pipefail
@@ -68,15 +191,17 @@ wait "$job"
 printf '%s\n' "$?"   # 7
 ```
 
-To collect a background pipeline's result, save `$!` immediately after launch and use `wait "$job"`. A bare `wait` waits for all background jobs and returns 0 when the wait completes normally.
-
-If you pass the PID of a nonfinal stage, Tonari returns that stage's own status as soon as it finishes. In this example, waiting for the first stage's PID yields 19, and a subsequent `wait "$job"` yields 7. [Bash comparison and regression evidence](compatibility.md#launch-status-speed)
+- `wait "$job"` returns the pipeline status (7 above).
+- Waiting for a nonfinal PID returns that stage’s status as soon as it exits (19 for the first stage).
+- Bare `wait` waits for all background jobs and normally returns 0. [Bash comparison](compatibility.md#launch-status-speed)
 
 <a id="build"></a>
 
 ## Build and test
 
-For a distribution build, install the pinned toolchain and build on the target OS and architecture. The build optimizes the Rust standard library along with Tonari. On Linux, install binutils for the binary checks. The script verifies the static musl PIE on Linux and the arm64 executable’s linkage on macOS.
+- For development, run `cargo build --locked` and `cargo test --locked`.
+- Build releases on the target OS and CPU. The script optimizes the standard library, verifies static musl PIE with binutils on Linux and checks arm64 linkage on macOS.
+- The script defaults to x86-64-v3 on x86-64. Debian and RPM packages use baseline x86-64.
 
 ```sh
 case "$(uname -s)" in
@@ -92,20 +217,28 @@ binary=$(tools/build-release.sh)
 "$binary" --noprofile --norc
 ```
 
-On macOS arm64 and Linux x86-64, the distribution build runs a small shell workload in an instrumented Tonari build, then uses its execution counts to compile the release. The build prints the merged profile path to stderr and saves the profile by SHA-256 under `$CARGO_TARGET_DIR/release-profiles/<target>/` (default `target`). The release-size CI artifacts include these profiles. To rebuild with the same compiler input, use the original revision, pinned toolchain, flags and saved profile. Two live training runs can produce different counts as the shell's hash tables choose new random seeds.
+<details>
+<summary>Release options and PGO</summary>
+
+- `--host-toolchain` uses the installed compiler and standard library.
+- `--offline` uses local toolchain components and cached crates.
+- If `CARGO_TARGET_DIR` is unset, Python 3 reads Cargo’s target directory.
+- On macOS arm64 and Linux x86-64, find PGO profiles under `$CARGO_TARGET_DIR/release-profiles/<target>/` (default root `target`) and in size comparison CI artifacts.
+
+Training counts vary with random hash seeds. For repeatable builds, reuse the original revision, toolchain, flags and saved profile.
 
 ```sh
 TONARI_PGO_PROFILE=/path/to/saved.profdata tools/build-release.sh --offline
 ```
 
-The build script uses Python 3 to read Cargo’s configured target directory when `CARGO_TARGET_DIR` is unset. The offline command uses locally installed toolchain components and cached Cargo dependencies. `tools/build-release.sh --host-toolchain` uses the installed compiler and prebuilt standard library.
+</details>
 
-For development, use `cargo build --locked` and `cargo test --locked`. The shell and terminal regression suite compares against GNU Bash 5.2 or 5.3. Build the release executable first. [Source build instructions](../README.md#install-and-try-it)
+### Regression tests
 
-On macOS the system ships Bash 3.2. If you installed a newer Bash through Homebrew, select it with `REFERENCE_BASH`.
+Run `cargo build --release --locked` first. Compare against GNU Bash 5.2 or 5.3. On macOS the suite prefers Homebrew Bash. Set `REFERENCE_BASH` to override the default.
 
 ```sh
-REFERENCE_BASH="$(brew --prefix bash)/bin/bash" python3 tests/shell.py target/release/tonari
+python3 tests/shell.py target/release/tonari
 ```
 
-On Linux, if `/bin/bash` is a supported reference version, run `python3 tests/shell.py target/release/tonari`. [Regression guide](compatibility.md)
+[Compatibility tests](compatibility.md)
