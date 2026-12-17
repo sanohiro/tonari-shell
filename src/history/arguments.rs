@@ -55,11 +55,7 @@ fn successful_rows<'a>(
     let finder = memchr::memmem::FinderRev::new(needle.as_bytes());
     // Reject several unrelated records with one search. Split only at
     // newlines so a long command or a quoted fragment stays in one block.
-    let possible = |s: &[u8]| {
-        finder
-            .rfind(s)
-            .or_else(|| memchr::memrchr3(b'\\', b'\'', b'"', s))
-    };
+    let quote = |s: &[u8]| memchr::memrchr3(b'\\', b'\'', b'"', s);
     let mut rest = bytes;
     let blocks = std::iter::from_fn(|| {
         if rest.is_empty() {
@@ -73,7 +69,9 @@ fn successful_rows<'a>(
     });
     let rows = blocks
         .filter(|block| {
-            if possible(block).is_some() {
+            // A quote already requires row inspection. Avoid a second
+            // literal search over the whole block in that common case.
+            if quote(block).is_some() || finder.rfind(block).is_some() {
                 return true;
             }
             if editing {
@@ -88,7 +86,7 @@ fn successful_rows<'a>(
         }
         // Most rows can be rejected before UTF-8 validation and field
         // parsing. A quoted or escaped argument may span multiple pieces.
-        let Some(pos) = possible(row) else {
+        let Some(pos) = finder.rfind(row).or_else(|| quote(row)) else {
             continue;
         };
         let Ok(row) = std::str::from_utf8(row) else {

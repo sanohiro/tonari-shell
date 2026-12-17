@@ -57,6 +57,8 @@ def main():
     parser.add_argument("shell", type=Path, nargs="+")
     parser.add_argument("--runs", type=int, default=21)
     parser.add_argument("--files", type=int, default=20000)
+    parser.add_argument("--mixed", action="store_true",
+                        help="measure quoted history at three densities instead")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("at least one run is required")
@@ -68,7 +70,16 @@ def main():
         journal = home / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
         (home / "rc").write_text("PS1='tonari$ '\nsave(){ printf \"<%s>\" \"$@\" >selected; }\n")
-        contents = b"1\t1\t0\t/\t: padding\n" * 16000 + f"1\t1\t0\t{home}\tsave --model amber\n".encode()
+        last = f"1\t1\t0\t{home}\tsave --model amber\n".encode()
+        padding = b"1\t1\t0\t/\t: padding\n"
+        if args.mixed:
+            for n in (4, 32, 256):
+                print("quote every", n)
+                batch = b"1\t1\t0\t/\t: 'text'\n" + padding * (n - 1)
+                contents = batch * (16000 // n) + last
+                measure(shells, args.runs, lambda sh: arguments(sh, home, journal, contents))
+            return
+        contents = padding * 16000 + last
         measure(shells, args.runs, lambda sh: arguments(sh, home, journal, contents))
         files = home / "files"
         files.mkdir()
