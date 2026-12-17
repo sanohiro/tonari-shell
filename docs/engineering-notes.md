@@ -1,5 +1,174 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Optimized path boundaries / 高速経路の適用条件
+
+On macOS arm64 the debug build of a77da43, Tonari 0.2.6
+(`/tmp/tn105.1797527080825/pr`, BASH_VERSION 5.2.0(1)-tonari), reproduced
+five differences from 223cc65 and GNU Bash 5.3.20. Check
+`test_alias_join_complex_quotes`, `test_append_declaration_attributes` and
+`test_braced_substitution_parser_state` in `tests/shell.py`.
+
+* An alias ending in `echo $'a\'b' #` ran the following command. With
+  `<<EOF` it ran the body as code. Only skip joined parsing for simple
+  quotes. A hash within a word still needs no join.
+* In `${ case x in x) echo esac;; }) echo y;; esac; }`, the argument closed
+  the case early (status 2 instead of printing esac). The same happened
+  with an array element or conditional. Only use the shortcut directly
+  after an explicit arm terminator.
+* After `declare -n r=x; x=a; declare +n r+=b; r=changed`, x became
+  changed instead of ab. Under `set -a`, `declare +x x+=b` lost export.
+  Route attribute changes through full declaration handling.
+* In `x=a; echo "${x/${ shopt -s extglob; }'@(a)'/X}"` the quoted text
+  matched and printed X instead of a. Read extglob after expanding the
+  operand so quoting and pattern compilation agree.
+
+上記の5件は同じ環境で再現した。ANSI-C 引用を含む別名ではコメントの後続や
+ヒアドキュメント本体まで実行したため、複雑な引用を通常の解析に戻した。
+単語内の # では後続の入力を結合しない。引数・条件式・配列内の esac を終端と
+誤認しないよう、短縮判定は分岐の明示的な終端直後に限る。属性付きの追記は
+通常の宣言処理に任せ、名前参照の解除と自動エクスポートを維持する。引用した
+パターンの解釈にはオペランド展開後の extglob を使う。
+[計測 / Measurements](benchmarks.md#audit-appends-2026-12-18)
+
+<a id="audit-appends-2026-12-18"></a>
+## 2026-12-18 · Reference Bash for the shell suite / 試験の参照 Bash
+
+On macOS, `tests/shell.py` compares against `/bin/bash` unless
+`REFERENCE_BASH` is set. With Bash 3.2.57 the audit tree reported 53 failures
+and 4 errors, and 223cc65 reported 56 and 4. Besides the new audit test, the
+difference came from `test_ascii_glob_collation_matches_strcoll`, whose failing
+locales varied between repeated runs of either binary. With
+`REFERENCE_BASH=/opt/homebrew/bin/bash` (5.3.20), the audit tree ran 889 tests,
+`OK (skipped=7)`. Base 223cc65 failed only `test_audit_fixes_2026_12_17`, which
+covers the new fixes. Always set the reference before comparing failure counts.
+Differential checks of 33–45 byte needles against 223cc65 matched in C,
+en_US.UTF-8 and tr_TR.UTF-8. They covered prefix, suffix and replacement
+forms, with and without `nocasematch`.
+[Timings](benchmarks.md#audit-appends-2026-12-18)
+
+macOS では `REFERENCE_BASH` を指定しないと `/bin/bash`（3.2.57）と比べるため、
+変更後で 53 件、223cc65 で 56 件の失敗と各 4 件のエラーが出た。新しい試験以外の差は
+`test_ascii_glob_collation_matches_strcoll` で、失敗するロケールは両版とも実行ごとに
+変わった。Homebrew の Bash 5.3.20 を指定すると変更後は 889 件が `OK (skipped=7)` となり、
+223cc65 では新しい修正の試験だけが失敗した。
+失敗数を比べる前に参照 Bash を確認する。33〜45 バイトの検索語による差分照合は、
+C・en_US.UTF-8・tr_TR.UTF-8 の前方・後方削除と置換、`nocasematch` の有無で
+223cc65 と一致した。
+
+<a id="agent-short-commands"></a>
+## 2026-12-17 · Shell per tool call / ツール実行ごとのシェル
+
+With the default command runner here, three separate calls to
+`printf '%s %s %s %s %s\n' "$BASH_VERSION" "$0" "$$" "$PPID" "$-"`
+showed different shell PIDs under one parent. The first pair ran concurrently.
+The shell was Homebrew Tonari 0.2.6 (`5.2.0(1)-tonari`, flags `hBc`).
+`shopt -q login_shell` returned 1. Compare fresh noninteractive commands for
+this runner. Interactive login timings answer a different question.
+[Local process measurements](benchmarks.md#agent-short-commands)
+
+この環境でコマンド実行ツールを3回呼ぶと、親 PID は同じで Tonari の PID は
+毎回異なった（先の2回は並行実行）。上記の版と起動フラグ、ログイン判定を
+確認した。ここでの起動コストは非対話の短いコマンドで比べる。実行環境ごとに
+シェルを使うか、使い回すかを確かめてから所要時間を見積もる。
+
+<a id="mac-login-session"></a>
+## 2026-12-17 · First use and shared history / 初回操作と共有履歴
+
+On macOS arm64, Tonari 0.2.6 reached the first login prompt in about one third
+of the time of /bin/zsh 5.9 in the two main runs. The first command with Tab
+and Enter had a much larger relative difference. On the second completion,
+zsh was slightly quicker. Quote the operation and absolute times together.
+[Run conditions, controls and reproducer](benchmarks.md#mac-login-session)
+
+macOS arm64 の主試験2回では、Tonari 0.2.6 のログイン起動から最初のプロンプト
+までの時間は標準 zsh 5.9 の約3分の1。初回の補完を含むコマンドでは差が広がったが、
+2回目の補完では zsh がわずかに速かった。倍率は対象操作と実時間を添えて示す。
+
+Separately, two open terminals and a fresh third one shared a private HOME.
+The same six filenames entered by literal input, bracketed paste and Tab gave
+18 passing sequences in the Homebrew build. The saved argument log checks
+that cancelling Ctrl-R restores the draft and caret, that selecting a history
+line permits editing before execution, and that a new shell can retrieve
+the edited command. Count each call and record NUL-separated arguments so
+an extra execution or split argument fails the check.
+
+別途、同じ一時 HOME で2端末を同時に開いた。ファイル名6種類を直接入力、
+ブラケットペースト、Tab で渡す18通りで、別端末での履歴検索の取消後に元の
+カーソル位置に挿入でき、選択後に引数を追加できた。両端末を閉じて開いた新しい
+端末でも編集後の行を呼び出せた。呼び出しごとの引数の個数と値を NUL 区切りで
+照合すると、意図しない実行や引数の分割を検出できる。
+
+<details>
+<summary>Replay the 18 sequences / 18通りの再現手順</summary>
+
+```sh
+PYTHONPATH=tools python3.14 -B - <<'PY'
+import os, shlex, tempfile
+from pathlib import Path
+from bench_history import terminal, PROMPT
+from bench_io import read_until
+def run(name, method):
+    with tempfile.TemporaryDirectory() as d:
+        home = Path(d)
+        (home / name).touch()
+        rc = home / "rc"
+        rc.write_text(r"""tnpick() { printf '%s\0' "$#" "$@" >> "$HOME/args"; }
+""")
+        def session():
+            return terminal("/opt/homebrew/bin/tonari", home, "/usr/bin:/bin", rc, prompt=PROMPT)
+        expect = bytearray()
+        def check(fd, keys, *args):
+            os.write(fd, keys + b"\r")
+            read_until(fd, b"\x1b[?2004h", timeout=2)
+            for arg in (str(len(args)), *args):
+                expect.extend(arg.encode() + b"\0")
+            got = (home / "args").read_bytes()
+            if got != expect:
+                raise ValueError((name, method, got, expect))
+        direct = b"tnpick " + shlex.quote(name).encode()
+        start = {"tab": b"tnpick repo\t", "typed": direct,
+                 "paste": b"\x1b[200~" + direct + b"\x1b[201~"}[method]
+        with session() as a, session() as b:
+            check(a, start, name)
+            os.write(b, b"tnpick AC\x02\x12repo\t")
+            read_until(b, b"history> repo", timeout=2)
+            check(b, b"\x07B\x05", "ABC")
+            check(b, b"\x12repo\t\r extra", name, "extra")
+        with session() as c:
+            check(c, b"\x12extra\t\r", name, "extra")
+for name in ["report 雪.txt", "report Alice's.txt", "report 🌱.txt", "report (v2).txt", "report $2.txt", "report [a].txt"]:
+    for method in ["tab", "typed", "paste"]:
+        run(name, method)
+        print(name, method, "OK")
+PY
+```
+
+</details>
+
+## 2026-12-17 · FIFO reader on Tonari 0.2.6 / Tonari 0.2.6 の FIFO 読み取り
+
+The [macOS FIFO reproducer](compatibility.md#darwin-fifo-child-exit) still fails
+on macOS 27.2.1 arm64 with Homebrew Tonari 0.2.6 (`/opt/homebrew/bin/tonari`,
+`BASH_VERSION=5.2.0(1)-tonari`). With `trap : CHLD`, 26 of 100 trials printed
+`1//141/7` instead of `0/msg/0/7`. The read missed `msg` and the producer exited
+with status 141. The final printf returned 0 even on failure, so check the payload
+and both wait results. Removing just the trap gave 100 expected results in 100 trials.
+The cause of these failures remains unconfirmed. [Earlier trials](benchmarks.md#second-long-session)
+
+Run the linked script with `--norc --noprofile -c`, prepending
+`printf '%s\n' "${BASH_VERSION-}" >&2`. Use a fresh directory, HOME and FIFO
+`gate` per trial, `LC_ALL=C` and a one-second timeout. Alternate the order with
+GNU Bash 5.3.20, which returned the same wrong output eight times and timed out
+five times in 100 trials. Four of its 87 expected outputs came with a trap warning.
+
+macOS 27.2.1 arm64 の Homebrew 版 Tonari 0.2.6 で上記の再現例を追試した。
+毎回新しい作業場所と HOME、名前付きパイプ `gate` を用意し、上記の版確認を
+先頭に加えた。`trap : CHLD` があると100回中26回は `msg` を受け取れず、
+期待する `0/msg/0/7` に対して `1//141/7` となった。末尾の printf は成功するため、
+本文と両方の wait の結果を照合する。トラップだけを除くと100回とも成功した。
+交互に実行した GNU Bash 5.3.20 でも同じ失敗が8回、1秒での打ち切りが5回あり、
+期待した出力の87回のうち4回はトラップの警告を伴った。今回の原因は未確認。
+
 ## 2026-12-17 · Empty suffix witness / 空の末尾の照合
 
 On macOS arm64, en_US.UTF-8, `tests/compat/nocasematch.bash` unexpectedly

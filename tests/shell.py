@@ -15771,6 +15771,123 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
                 r = subprocess.run([shell, *args], cwd=self.cwd, env=env, input=stdin_bytes, capture_output=True)
                 self.assertEqual((r.returncode, r.stdout), (0, expected), (shell, args, extra_env, r))
 
+    def test_alias_join_complex_quotes(self):
+        self.compare('shopt -s expand_aliases\nalias q="echo \\$\'a\\\'b\' #"\nq arg; echo hidden',
+                     0, b"a'b\n", minimum=5)
+        self.compare('shopt -s expand_aliases\nalias q="echo \\$\'a\\\'b\' <<EOF"\nq\necho hidden\nEOF\necho after',
+                     0, b"a'b\nafter\n", minimum=5)
+
+    def test_append_declaration_attributes(self):
+        self.compare('declare -n r=x; x=a; declare +n r+=b; r=changed; echo "$x"',
+                     0, b"ab\n", minimum=(5, 2))
+        self.compare('x=a; set -a; declare +x x+=b; /bin/sh -c \'echo "$x"\'',
+                     0, b"ab\n", minimum=(5, 2))
+        self.compare('set -a; f(){ local x=a; local +x x+=b; /bin/sh -c \'echo "$x"\'; }; f',
+                     0, b"ab\n", minimum=(5, 2))
+
+    def test_braced_substitution_parser_state(self):
+        self.compare('echo "${ case x in x) echo esac;; }) echo y;; esac; }"',
+                     0, b'esac\n', minimum=(5, 3))
+        for arm in ("[[ x && esac ]] && echo yes", "a=(esac abc); echo yes"):
+            self.compare('echo "${ case x in x) ' + arm + ';; }) echo y;; esac; }"',
+                         0, b"yes\n", minimum=(5, 3))
+        self.compare('x=a; echo "${x/${ shopt -s extglob; }\'@(a)\'/X}"',
+                     0, b'a\n', minimum=(5, 3))
+        self.compare('x=abc; echo "${x#${ shopt -s extglob; }\'@(a)\'}"',
+                     0, b'abc\n', minimum=(5, 3))
+
+    def test_overlapping_long_span_rows(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare("""shopt -s nocasematch
+printf -v p '%033d' 0
+printf -v s '%0300d' 0
+d=${s/%$p*/X}; echo "${#d}/${d: -1}"
+p=kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
+s=K; for ((i=0;i<8;i++)); do s+=$s; done
+d=${s/*$p/X}; echo "$d"
+d=${s/%$p*/X}; echo "${#d}/${d: -1}"
+""", 0, b"1/X\nX\n1/X\n", minimum=(5, 2))
+
+    def test_audit_fixes_2026_12_17(self):
+        # 1. lastpipe must not clobber SIGINT traps installed in the final stage.
+        for script, expected_rc, expected_out in (
+            (
+                'shopt -s lastpipe; echo | { trap "echo trapped" INT; }; trap -p INT; kill -INT $$; echo survived',
+                0,
+                b"trap -- 'echo trapped' SIGINT\ntrapped\nsurvived\n",
+            ),
+            (
+                'shopt -s lastpipe; echo | { trap "" INT; }; kill -INT $$; echo survived',
+                0,
+                b"survived\n",
+            ),
+            (
+                'shopt -s lastpipe; echo | { trap "echo exited" EXIT; }; kill -INT $$; echo after',
+                -signal.SIGINT,
+                b"exited\n",
+            ),
+            (
+                'shopt -s lastpipe; echo | { trap "echo trapped" INT; trap - INT; }; trap -p INT; kill -INT $$; echo survived',
+                -signal.SIGINT,
+                b"",
+            ),
+        ):
+            r = subprocess.run([TONARI, "--noprofile", "--norc", "-c", script], cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual((r.returncode, r.stdout), (expected_rc, expected_out), (script, r))
+
+        # 2. dollar_word line continuation keeps heredoc tracking and non-reset LINENO.
+        r = subprocess.run([TONARI, "-c", 'echo "${x\\\n:-$(cat <<EOF)}"\nhi\nEOF\n'], cwd=self.cwd, env=self.env, capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (0, b"hi\n"), r)
+        r = subprocess.run([TONARI, "-c", '{\n:\n:\necho ${x\\\n:-$(echo $LINENO)}\n}\n'], cwd=self.cwd, env=self.env, capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (0, b"5\n"), r)
+        r = subprocess.run([TONARI, "-c", 'f() {\n:\necho "${\\\n echo $LINENO; }"\n}\nf\n'], cwd=self.cwd, env=self.env, capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (0, b"4\n"), r)
+
+        # 3. Array subscript scanning handles backquotes inside double quotes.
+        for script in (
+            'declare -A a; a["`echo "]"`"]=ok; echo "${a["]"]}"',
+            r'''declare -A a; a["`echo \"]\"`"]=ok; echo "${a["]"]}"''',
+            'declare -A a; a["]"]=ok; echo "${a["`echo "]"`"]}"',
+        ):
+            r = subprocess.run([TONARI, "-c", script], cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"ok\n", b""), (script, r))
+
+        # 4. Quoted declaration/eval/let builtins reject compound array assignments.
+        for script in (
+            "'declare' a=(1 2)",
+            r"\declare a=(1 2)",
+            "'eval' a=(1 2)",
+            "'let' a=(1+2)",
+        ):
+            r = subprocess.run([TONARI, "-c", script], cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual(r.returncode, 2, (script, r))
+        r = subprocess.run([TONARI, "-c", "declare -A a; 'declare' a[\"x y\"]=1; echo \"${a[\"x y\"]}\""], cwd=self.cwd, env=self.env, capture_output=True)
+        self.assertEqual((r.returncode, r.stdout), (0, b"1\n"), r)
+
+        # 5 & 6. Case modification escapes quoted extglob operators and enables extglob in data subscripts.
+        for script, expected in (
+            ('k=a; p="@(a)"; echo "${k^\'@(a)\'}" "${k^"$p"}" "${k^@(a)}"', b"a a A\n"),
+            ('declare -A a=([Ab]=ok [ab]=no); k=ab; declare -n r=\'a[${k^@(a)}]\'; echo "$r" "${#r}"', b"ok 2\n"),
+        ):
+            r = subprocess.run([TONARI, "-c", script], cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, expected, b""), (script, r))
+
+        # 7. Mid-statement LC_ALL updates refresh bracket range collation.
+        # musl uses byte ordering in both locales. Use a standalone match
+        # as the platform control, with a direct assertion on Darwin.
+        match = 'shopt -u globasciiranges; [[ B == [a-c] ]] && echo Y || echo N'
+        collated = self.command(TONARI, "LC_ALL=en_US.UTF-8; " + match).stdout
+        self.assertIn(collated, (b"Y\n", b"N\n"))
+        if sys.platform == "darwin":
+            self.assertEqual(collated, b"Y\n")
+        for script, expected in (
+            ('LC_ALL=C; shopt -u globasciiranges; [[ -z "${ LC_ALL=en_US.UTF-8; }" && B == [a-c] ]] && echo Y || echo N', collated),
+            ('LC_ALL=en_US.UTF-8; shopt -u globasciiranges; case "${ LC_ALL=C; }B" in [a-c]) echo Y;; *) echo N;; esac', b"N\n"),
+            ('LC_ALL=C; shopt -u globasciiranges; case B in ${ LC_ALL=en_US.UTF-8; }[a-c]) echo Y;; *) echo N;; esac', collated),
+        ):
+            r = subprocess.run([TONARI, "-c", script], cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, expected, b""), (script, r))
+
     def read_until(self, fd, marker, *, initial=b""):
         deadline = time.monotonic() + 5
         data = initial

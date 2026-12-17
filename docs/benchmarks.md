@@ -1,5 +1,245 @@
 # Startup and execution / 起動と実行性能
 
+<a id="audit-appends-2026-12-18"></a>
+## 2026-12-18 · Appends, alias scan, long needles and job polling / 追記・エイリアス走査・長い検索語・ジョブ回収
+
+macOS 27.2.1 arm64, `cargo build --release` (no PGO). Base 223cc65
+(3,140,960 B), candidate a77da43
+(3,157,488 B, +16,528 B), GNU Bash 5.3.20. Each row alternates the three
+executables, discards two warmups and reports the median of seven runs in
+ms, including startup. stdout, empty stderr and status 0 match in every run.
+Reproduce with `python3 tools/bench_audit_appends.py "$candidate" "$base" /opt/homebrew/bin/bash`.
+
+| Case / ケース | Base 223cc65 | Candidate / 変更後 | Bash 5.3.20 |
+|---|---:|---:|---:|
+| `declare x+=…` ×20,000 | 137.3 | 7.8 | 117.9 |
+| `export x+=…` ×20,000 | 92.5 | 7.9 | 73.9 |
+| `A+=([k]+=…)` ×20,000 | 95.5 | 10.5 | 279.0 |
+| `a+=([0]+=…)` ×20,000 | 93.0 | 11.9 | 278.9 |
+| 3,000 aliases with quoted `#<<` / 引用された `#<<` を含む別名 | 265.6 | 8.3 | 33.0 |
+| `nocasematch` replacement, 40-char needle / 40文字の検索語の置換 | 56.7 | 14.0 | 55,096.6 |
+| 300 sleepers + 600 short jobs / 待機300件と短いジョブ600件 | 668.7 | 553.4 | 654.5 |
+
+The scalar paths append in place instead of rebuilding the value. For simple quoting the alias
+scan joins only for an unquoted `#` or `<<`. Literals over 32 bytes use KMP
+instead of a prefix comparison at every offset. Job polling reaps the
+reported PID from any unfinished job or detached PID before the full scan.
+
+変更後は、スカラーと配列要素への追記を値の再構築なしで行い、単純な引用のエイリアスは
+引用外の `#` と `<<` だけで後続入力と結合する。32バイトを超える検索語は
+各位置での前方一致に代えて KMP で探す。ジョブの回収は、通知された PID を
+未完了ジョブと切り離した PID から先に探す。3本を交互に実行し、2回の予熱後
+7回の中央値（起動込み、ms）を示す。全試行で出力・終了値が一致した。
+PGO なしのビルドで、配布用の PGO 版のサイズは未計測。
+
+### 2026-12-18 · Native PGO review / 配布用 PGO での再確認
+
+Apple M1, macOS 27.2.1 arm64, local APFS. Use `sh tools/build-release.sh`
+at 223cc65, a77da43 and 3c9115d. The three executables measured 2,182,736 /
+2,199,280 / 2,199,264 B. Mach-O `__text` was 1,975,804 / 1,987,624 /
+1,986,308 B. The reviewed binary links only libSystem. It remains above
+the maintenance guideline and below the hard release limit.
+
+Run the above `bench_audit_appends.py` cases with Python 3.14 in
+en_US.UTF-8. Rotate the three binaries and Bash 5.3.20 by one position
+per round, passing `--norc --noprofile` to all. Each cell shows median/max
+ms including launch after two warmups and seven samples. Check matching
+stdout, status 0 and empty stderr. Omit Bash on the 5,000-repeat folded
+case in this pass (the original run above took 55 seconds per sample).
+For shorter-control, replace 5000 with 500 in that case. For embedded-N
+parse `shopt -s expand_aliases`, `alias q=": abc#def"`, `f(){ q;q; }`
+and `echo ok` on separate lines, with N copies of `q;` in the body.
+
+| Workload / 操作 | Base | Draft | Reviewed | Bash |
+|---|---:|---:|---:|---:|
+| declare-append | 132.11/143.14 | 6.71/7.55 | 6.43/6.73 | 116.24/117.57 |
+| export-append | 89.99/90.45 | 6.85/7.10 | 6.64/6.99 | 71.75/72.25 |
+| assoc-append | 93.04/97.90 | 9.52/10.56 | 9.41/9.64 | 273.53/291.46 |
+| indexed-append | 93.31/94.88 | 11.51/11.83 | 11.20/12.55 | 275.62/281.37 |
+| alias-quoted-ops | 255.74/313.77 | 7.80/8.14 | 7.50/8.17 | 31.82/33.98 |
+| folded-long-needle | 70.23/72.45 | 7.31/7.80 | 7.04/8.61 | — |
+| jobs-many-sleepers | 733.52/807.88 | 612.23/660.08 | 613.12/706.76 | 692.21/803.51 |
+| shorter-control | 11.66/13.13 | 5.08/6.10 | 5.12/6.82 | 541.97/609.32 |
+| embedded-500 | 4.04/4.44 | 3.85/5.07 | 3.83/4.87 | 9.97/10.27 |
+| embedded-1000 | 4.66/5.81 | 4.40/5.70 | 4.18/5.11 | 12.01/13.27 |
+| embedded-2000 | 5.17/6.14 | 5.16/5.72 | 5.04/5.78 | 18.78/20.04 |
+
+The first review fixed quoted aliases, declaration attributes, extglob
+timing and case parsing. A second pass caught embedded hashes triggering
+full-source copies and esac in arrays or tests being treated as a terminator.
+The final alias scan only considers a hash at a token boundary and defers
+complex quoting to the full parser. Overlapping span matches and literal
+substitution now share KMP transitions. A second character iterator in 89d08ce
+avoided the offset ring but cost 7.94 ms vs 7.30 ms in the draft on the
+long folded case (31 measured runs, same rotation without Bash).
+Keeping the ring and comparing once per KMP transition gave 7.39 ms
+vs 7.32 ms on repeat, with base at 73.01 ms. Keep the ring for speed.
+Its temporary storage is one usize per pattern scalar. The job workload
+is dominated by process launch and scheduling. It misses the 2/3 Bash target.
+
+同じ Apple M1 で旧版、初版、レビュー後、Bash を順に交替し、予熱2回の後に
+7回の中央値と最大値（起動込み、ms）を測定した。上の5,000回のケースで Bash は
+既測定のため今回は省略し、500回の対照では4本を比較した。引用の複雑な別名は
+通常の解析へ戻し、単語中の # による全文コピーを避けた。配列・条件式中の
+esac、宣言属性、展開中の extglob 変更も修正した。KMP の状態遷移を共有し、
+文字位置を保持するバッファを省いた版では31回の中央値が初版の 7.30 ms から
+7.94 ms に悪化した。バッファを残し1遷移あたりの比較を1回にすると初版
+7.32 ms、修正版 7.39 ms となったためこちらを採用した。ジョブ試験はプロセスの
+起動とスケジューリングの影響が大きく Bash の 2/3 には未達。配布用サイズは
+旧版より16,528 B 増え、維持目安を超えるが上限内に収まった。
+
+<a id="agent-short-commands"></a>
+## 2026-12-17 · Fresh noninteractive commands / 非対話シェルでの単発実行
+
+macOS 27.2.1 arm64, repo root at 223cc65, Python 3.14.10, ripgrep 16.0.0
+from the runner PATH and /usr/bin/git. Per row rotate four executables for
+eight warmups then 60 samples each. Median/p95 ms from Python process launch
+request through output collection and exit. No model, tool transport or
+approval time. File sizes in column order were 2,166,224 / 1,961,872 /
+879,408 / 2,045,440 B. An initial probe without TMPDIR stopped on a Git
+confstr warning. Inheriting TMPDIR gave matching stdout, no stderr and
+status zero throughout. Search found line 225 and Git returned 223cc65.
+
+| Input / 入力 | Tonari 0.2.6 | /bin/bash 3.2.57 | Brew Bash 5.3.20 | /bin/zsh 5.9 |
+|---|---:|---:|---:|---:|
+| `:` | 3.422/3.531 | 3.160/3.342 | 7.744/7.993 | 3.495/3.688 |
+| `pwd` | 3.416/3.513 | 3.186/3.350 | 7.737/7.971 | 3.482/3.626 |
+| `rg -n "fn main" src/main.rs` | 6.195/7.412 | 6.260/7.433 | 10.866/12.242 | 6.444/7.721 |
+| `git rev-parse --short HEAD` | 15.038/15.257 | 14.764/15.016 | 19.080/19.524 | 15.034/15.278 |
+| same rg piped to head -1 / 同じ検索の先頭行 | 6.406/6.566 | 7.155/7.421 | 11.897/12.168 | 7.359/7.593 |
+
+各入力で4本を順に交替し、8回の予熱後に各60回。Python から毎回新たに
+`-c` で起動し、出力取得と終了までの中央値と p95 を ms で示す。初回試行では
+TMPDIR を省いて Git の警告で中断した。引き継いで全件の標準出力一致・標準エラー
+なし・終了値0を確認。推論やツール呼び出しの通信・承認時間は含まない。
+
+<details>
+<summary>Replay / 再現</summary>
+
+```sh
+python3.14 -B - <<'PY'
+import os, statistics, subprocess, tempfile, time
+shells = ['/opt/homebrew/opt/tonari/libexec/tonari/bash', '/bin/bash', '/opt/homebrew/bin/bash', '/bin/zsh']
+tasks = [':', 'pwd', 'rg -n "fn main" src/main.rs', 'git rev-parse --short HEAD', 'rg -n "fn main" src/main.rs | head -1']
+with tempfile.TemporaryDirectory() as d:
+    env = dict(HOME=d, TMPDIR=os.environ['TMPDIR'], PATH=os.environ['PATH'], LC_ALL='C')
+    for cmd in tasks:
+        samples = {s: [] for s in shells}
+        expected = None
+        for i in range(68):
+            k = i % 4
+            for s in shells[k:] + shells[:k]:
+                start = time.perf_counter_ns()
+                p = subprocess.run([s, '-c', cmd], env=env, stdin=subprocess.DEVNULL, capture_output=True)
+                ms = (time.perf_counter_ns()-start)/1e6
+                if expected is None:
+                    expected = p.stdout
+                assert p.returncode == 0 and not p.stderr and p.stdout == expected and (cmd == ':' or p.stdout), p
+                if i >= 8:
+                    samples[s].append(ms)
+        print(cmd, expected[:60], [(round(statistics.median(v),3),round(sorted(v)[56],3)) for v in samples.values()], flush=True)
+PY
+```
+
+</details>
+
+<a id="mac-login-session"></a>
+## 2026-12-17 · macOS login and file completion / macOS のログインとファイル補完
+
+macOS 27.2.1 arm64, Python 3.14.10, en_US.UTF-8, warm caches. Homebrew Tonari
+0.2.6 (2,166,224 B), system zsh 5.9 (2,045,440 B), Homebrew GNU Bash 5.3.20
+(879,408 B). Fresh PTY, HOME and working directory per launch. Interactive
+login with system profiles, a common prompt and argument recorder, no user
+plugins. Rotate the three shells, discard six warmups per shell. Median/p95
+in ms. The first timer starts immediately before exec. Command timers end
+when the PTY receives the argument record. All commands passed exactly one
+argument, `report 雪.txt`. Terminal app rendering and typing time are excluded.
+
+| Run and action / 試行と操作 | Tonari | zsh | Bash |
+|---|---:|---:|---:|
+| A · exec → prompt / 起動 | 10.512/12.106 | 34.204/36.353 | 23.913/27.978 |
+| A · first command in one write / 初回一括 | 0.315/0.356 | 6.244/6.550 | 1.671/2.002 |
+| A · second Tab + Enter / 2回目 | 0.416/0.640 | 0.294/0.428 | 0.345/0.400 |
+| B · exec → prompt / 起動 | 9.930/12.335 | 32.612/35.405 | 26.555/29.775 |
+| B · first command in one write / 初回一括 | 0.290/0.345 | 5.830/6.370 | 1.809/2.122 |
+| B · second Tab + Enter / 2回目 | 0.366/0.690 | 0.319/0.417 | 0.358/0.411 |
+| C · exec → prompt / 起動 | 13.102/13.858 | 36.182/37.751 | 29.214/30.178 |
+| C · first Tab + Enter / 初回 | 0.764/0.922 | 9.709/10.234 | 3.190/3.663 |
+| C · second Tab + Enter / 2回目 | 0.898/1.116 | 0.830/1.052 | 0.987/1.099 |
+
+A and B each have 90 samples per shell, with the rotation reversed in B.
+The first packet includes `tnpick repo`, Tab and Enter. On repetition, send
+the prefix, wait 50 ms, then time Tab and Enter. C uses the pause on both
+commands, 45 samples per shell. These times include command execution.
+The first exchange can include initialization after the prompt appears.
+The small repeat differences varied between runs. The checks cover one
+file and minimal user settings. They do not establish general zsh performance.
+
+毎回新しい仮想端末と一時 HOME を使い、システムの初期化設定に共通のプロンプトと
+引数記録関数だけを加えた。3シェルの順を交替し各6回予熱。A、B は各90回で B は
+逆順。初回は `tnpick repo` と Tab、Enter をまとめて送り、2回目は接頭辞入力の
+50 ms 後に Tab と Enter を送った時点から計測。C は両方で50 ms 待ち、各45回。
+全試行で `report 雪.txt` が1引数として届いた。表は中央値と p95（ms）。
+最初のプロンプト以降の初期化は初回操作に含まれ得る。入力後の計測は関数が返す
+引数記録の受信までで、端末アプリの描画は含まない。2回目の小さな差は試行間で
+変動した。個人設定や複数候補を含む操作全般にこの倍率は適用できない。
+
+<details>
+<summary>Reproduce from the repository root / リポジトリ直下で再現</summary>
+
+For B use `reversed(shells[j:] + shells[:j])`. For C use 45 in place of
+90 and replace the first send with the prefix write and sleep used on the
+second call, then `first = send(fd, b"\t\r")`.
+B は各巡の順を反転。C は90を45に替え、初回も2回目と同じ接頭辞入力・待機を
+入れてから Tab と Enter だけを送る。
+
+```sh
+PYTHONPATH=tools python3.14 -B - <<'PY'
+import contextlib, os, tempfile, time
+from pathlib import Path
+from bench import first_prompt, report
+from bench_io import read_until
+shells = [("Tonari", "/opt/homebrew/opt/tonari/libexec/tonari/bash"),
+          ("zsh", "/bin/zsh"), ("Bash", "/opt/homebrew/bin/bash")]
+rc = """PS1='DEMO> '
+tnpick() { printf '\\036%s\\037%s\\035' "$#" "$1"; }
+"""
+name = "report 雪.txt"
+def send(fd, keys):
+    start = time.perf_counter_ns()
+    os.write(fd, keys)
+    data = read_until(fd, b"\x1d", timeout=3)
+    ms = (time.perf_counter_ns() - start) / 1e6
+    if b"\x1e1\x1f" + name.encode() + b"\x1d" not in data:
+        raise ValueError(data)
+    read_until(fd, b"DEMO> ", data.partition(b"\x1d")[2], timeout=3)
+    return ms
+def actions(fd):
+    first = send(fd, b"tnpick repo\t\r")
+    os.write(fd, b"tnpick repo")
+    time.sleep(.05)
+    return first, send(fd, b"\t\r")
+samples = [{k: [] for k, _ in shells} for _ in range(3)]
+for i in range(6 + 90):
+    j = i % 3
+    for k, path in shells[j:] + shells[:j]:
+        with tempfile.TemporaryDirectory() as d, contextlib.chdir(d):
+            for f in (".zshrc", ".bash_profile"):
+                Path(f).write_text(rc)
+            Path(name).touch()
+            env = dict(HOME=d, TERM="xterm-256color", PATH="/usr/bin:/bin",
+                       LC_ALL="en_US.UTF-8", LANG="en_US.UTF-8")
+            _, ms, pair = first_prompt([path, "-il"], env, b"DEMO> ", after_prompt=actions)
+            if i >= 6:
+                for data, value in zip(samples, (ms, *pair)):
+                    data[k].append(value)
+for data in samples:
+    report(data)
+PY
+```
+
+</details>
+
 <a id="unicode-literal"></a>
 ## 2026-12-17 · Unicode literal substitution / Unicode 文字列の置換
 

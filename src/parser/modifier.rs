@@ -98,6 +98,10 @@ pub(crate) fn index_end(s: &str) -> Result<usize, Error> {
             dollar(&mut chars, &mut WordBuilder::default(), quote.is_some())?;
             continue;
         }
+        if c == '`' && matches!(quote, None | Some('"')) {
+            super::lexer::backquote(&mut chars, &mut WordBuilder::default(), quote.is_some())?;
+            continue;
+        }
         if quote == Some(c) {
             quote = None;
             continue;

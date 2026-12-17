@@ -946,7 +946,7 @@ pub(super) fn wait_with_session(
         }
         let Some(mask) = &mask else { continue };
         session.jobs.poll_changes(&mut session.traps);
-        session.substitutions.reap_pending();
+        session.substitutions.reap(&mut session.traps);
         if foreground && let Some(signal) = crate::traps::terminating_signal() {
             return Ok((crate::traps::signal_status(signal), None));
         }

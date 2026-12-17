@@ -91,7 +91,9 @@ impl TerminalSignals {
     // Record the shell's underlying disposition in the trap table.
     fn original(sig: i32) -> io::Result<libc::sigaction> {
         let old = disposition(sig)?;
-        if old.sa_sigaction == defer_terminal as *const () as usize {
+        if old.sa_sigaction == defer_terminal as *const () as usize
+            || sig == libc::SIGINT && old.sa_sigaction == foreground_interrupt as *const () as usize
+        {
             Ok(action(libc::SIG_DFL))
         } else {
             Ok(old)
@@ -238,12 +240,16 @@ impl ForegroundInterrupt {
 impl Drop for ForegroundInterrupt {
     fn drop(&mut self) {
         if let Some(old) = &self.0 {
-            FOREGROUND_GUARD.store(false, Relaxed);
-            let _ = set_disposition(libc::SIGINT, old);
-            if WAIT_INT.swap(false, Relaxed) && CHILD_INT.swap(false, Relaxed) {
-                unsafe {
-                    libc::raise(libc::SIGINT);
+            if FOREGROUND_GUARD.swap(false, Relaxed) {
+                let _ = set_disposition(libc::SIGINT, old);
+                if WAIT_INT.swap(false, Relaxed) && CHILD_INT.swap(false, Relaxed) {
+                    unsafe {
+                        libc::raise(libc::SIGINT);
+                    }
                 }
+            } else {
+                WAIT_INT.store(false, Relaxed);
+                CHILD_INT.store(false, Relaxed);
             }
         }
     }
@@ -690,6 +696,9 @@ pub(crate) fn disposition(sig: i32) -> io::Result<libc::sigaction> {
 }
 
 fn set_disposition(sig: i32, new: &libc::sigaction) -> io::Result<()> {
+    if sig == libc::SIGINT {
+        FOREGROUND_GUARD.store(false, Relaxed);
+    }
     if unsafe { libc::sigaction(sig, new, std::ptr::null_mut()) } < 0 {
         return Err(io::Error::last_os_error());
     }

@@ -686,6 +686,26 @@ struct SourceLines {
 thread_local! {
     static READER_NEWLINES: std::cell::Cell<Vec<usize>> = const { std::cell::Cell::new(Vec::new()) };
     static SOURCE_LINES: std::cell::RefCell<Option<SourceLines>> = const { std::cell::RefCell::new(None) };
+    static SOURCE_ALIAS: std::cell::Cell<Option<(usize, usize, usize)>> = const { std::cell::Cell::new(None) };
+}
+
+fn with_source_alias<T>(temp: &str, real: &str, f: impl FnOnce() -> T) -> T {
+    let real_ptr = real.as_ptr() as usize;
+    let prev = SOURCE_ALIAS.get();
+    let mapped_real = match prev {
+        Some((ts, te, rs)) if ts <= real_ptr && real_ptr + real.len() <= te => rs + (real_ptr - ts),
+        _ => real_ptr,
+    };
+    let ts = temp.as_ptr() as usize;
+    SOURCE_ALIAS.set(Some((ts, ts + temp.len(), mapped_real)));
+    struct Reset(Option<(usize, usize, usize)>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SOURCE_ALIAS.set(self.0);
+        }
+    }
+    let _reset = Reset(prev);
+    f()
 }
 
 impl SourceLines {
@@ -696,14 +716,24 @@ impl SourceLines {
 }
 
 fn source_line(source: &str) -> usize {
+    let mut ptr = source.as_ptr() as usize;
+    let len = source.len();
+    if let Some((ts, te, rs)) = SOURCE_ALIAS.get()
+        && ts <= ptr
+        && ptr + len <= te
+    {
+        ptr = rs + (ptr - ts);
+    }
     SOURCE_LINES.with_borrow(|map| {
-        map.as_ref().filter(|m| m.contains(source)).map_or_else(
-            || FIRST_LINE.get(),
-            |m| {
-                let offset = source.as_ptr() as usize - m.start;
-                m.first + m.newlines.partition_point(|&n| n < offset)
-            },
-        )
+        map.as_ref()
+            .filter(|m| m.start <= ptr && ptr + len <= m.end)
+            .map_or_else(
+                || FIRST_LINE.get(),
+                |m| {
+                    let offset = ptr - m.start;
+                    m.first + m.newlines.partition_point(|&n| n < offset)
+                },
+            )
     })
 }
 
@@ -2112,6 +2142,7 @@ impl Reader {
         let mut cmd = SimpleCommand::default();
         let mut declaration_options: Option<std::rc::Rc<Vec<String>>> = None;
         let mut leading_options = 0;
+        let mut unquoted_command = false;
         loop {
             self.expand_alias(cmd.words.is_empty())?;
             if !matches!(
@@ -2153,8 +2184,9 @@ impl Reader {
                             .ok_or(Error::Invalid("invalid array assignment"))?
                             .to_owned();
                         let base = name.trim_end_matches('+');
-                        if let Some(builtin @ ("let" | "eval")) =
-                            cmd.words.first().and_then(Word::as_literal)
+                        if unquoted_command
+                            && let Some(builtin @ ("let" | "eval")) =
+                                cmd.words.first().and_then(Word::as_literal)
                         {
                             let start = self.position() - 1;
                             self.array_items::<false>()?;
@@ -2168,7 +2200,7 @@ impl Reader {
                         }
                         if !(is_identifier(base)
                             || crate::session::array::subscript(base).is_some())
-                            || !(cmd.words.is_empty() || declaration)
+                            || !(cmd.words.is_empty() || declaration && unquoted_command)
                             || cmd.words.first().and_then(Word::as_literal) == Some("command")
                         {
                             return Err(Error::Invalid("invalid array assignment"));
@@ -2342,6 +2374,9 @@ impl Reader {
                         if crate::Session::valid_reference_target(location.text()) {
                             parts.push(crate::word::Part::ArrayReferenceArgument);
                         }
+                    }
+                    if cmd.words.is_empty() {
+                        unquoted_command = !protected;
                     }
                     cmd.words.push(word);
                 }

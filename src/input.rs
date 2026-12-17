@@ -581,6 +581,7 @@ struct BodyFragment {
     text: String,
     inner: Option<parser::Incomplete>,
     here: Option<parser::HereDocHint>,
+    in_case_arm: bool,
 }
 impl BodyFragment {
     fn continues(
@@ -594,6 +595,7 @@ impl BodyFragment {
         };
         if self.text.is_empty() {
             self.inner = None;
+            self.in_case_arm = false;
         }
         if self.text.is_empty() && still_open(reason, line, session) {
             return true;
@@ -630,6 +632,14 @@ impl BodyFragment {
         if close != "esac" && self.inner.is_some() && still_open(self.inner, line, session) {
             return true;
         }
+        if close == "esac"
+            && self.in_case_arm
+            && !line.contains("esac")
+            && matches!(self.inner, Some(parser::Incomplete::CompoundEnd("esac")))
+            && still_open(Some(parser::Incomplete::CompoundEnd("")), line, session)
+        {
+            return true;
+        }
         self.inner = None;
         if close == "esac" && line.contains("esac") {
             self.text.clear();
@@ -652,6 +662,20 @@ impl BodyFragment {
                 true
             }
             Err(parser::Error::Incomplete(reason)) => {
+                if close == "esac"
+                    && matches!(reason, parser::Incomplete::CompoundEnd("esac"))
+                    && !self.in_case_arm
+                    && line.contains(')')
+                    && parser::session_source_at(
+                        &format!("{}\n;;\nesac", self.text),
+                        false,
+                        session,
+                        1,
+                    )
+                    .is_ok()
+                {
+                    self.in_case_arm = true;
+                }
                 self.inner = Some(reason);
                 true
             }

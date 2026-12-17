@@ -586,6 +586,46 @@ impl Expanded {
     }
 }
 
+// A replacement must be joined with the following input when it ends inside
+// a redirection or continuation, or when an unquoted comment or here-document
+// operator can consume text after it. Quoted `#` and `<<` stay in the alias.
+fn alias_needs_join(value: &str) -> bool {
+    if value.ends_with(['<', '>', '\\']) || value.ends_with("\\\n") {
+        return true;
+    }
+    // Embedded hashes (abc#def, $#) cannot begin a comment.
+    if !value.contains("<<")
+        && !value.match_indices('#').any(|(i, _)| {
+            value[..i]
+                .chars()
+                .next_back()
+                .is_none_or(super::lexer::separator)
+        })
+    {
+        return false;
+    }
+    // Only skip the full lexer for simple quoting. Escapes, ANSI-C
+    // quotes and nested substitutions can change where a quote ends.
+    if value.contains(['$', '`', '\\']) {
+        return true;
+    }
+    let mut quote = None;
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() {
+            match c {
+                '\'' | '"' => quote = Some(c),
+                '#' => return true,
+                '<' if chars.peek() == Some(&'<') => return true,
+                _ => {}
+            }
+        }
+    }
+    quote.is_some()
+}
+
 // Ordinary parameter expansions do not invoke another parser. A command
 // substitution must keep the outer alias disabled while its body is read.
 pub(super) fn may_read_nested_command(value: &str) -> bool {
@@ -1038,16 +1078,7 @@ impl Reader {
                 }
             }
             let next_word = value.ends_with([' ', '\t']);
-            if value.ends_with(['<', '>', '\\'])
-                || value.contains("<<")
-                || value.match_indices('#').any(|(i, _)| {
-                    value[..i]
-                        .chars()
-                        .next_back()
-                        .is_none_or(super::lexer::separator)
-                })
-                || value.ends_with("\\\n")
-            {
+            if alias_needs_join(value) {
                 let nested = self.replacement_aliases(&name, value.contains(['$', '`']));
                 let value = value.to_owned();
                 self.joined_alias(name, &value, nested)?;

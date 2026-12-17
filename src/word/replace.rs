@@ -159,19 +159,10 @@ fn folded_starts(
         return;
     }
     let pattern: Vec<_> = needle.chars().map(lower).collect();
-    let mut links = vec![0; pattern.len()];
-    let advance = |mut n: usize, c, links: &[usize]| {
-        while n > 0 && pattern[n] != c {
-            n = links[n - 1];
-        }
-        n + usize::from(pattern[n] == c)
-    };
-    for i in 1..pattern.len() {
-        links[i] = advance(links[i - 1], pattern[i], &links);
-    }
+    let links = crate::pattern::kmp_links(&pattern);
     let mut n = 0;
     for (at, c) in text.char_indices() {
-        n = advance(n, lower(c), &links);
+        n = crate::pattern::kmp_step(&pattern, &links, n, &lower(c));
         if n == pattern.len() {
             // Folded and original UTF-8 widths can differ. Only walk back
             // over completed, non-overlapping matches.

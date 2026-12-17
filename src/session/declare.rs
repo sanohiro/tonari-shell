@@ -770,6 +770,43 @@ impl Session {
                 );
                 continue;
             }
+            if append
+                && !fresh_local
+                && !fresh_unbound
+                && target.is_none()
+                && array.is_none()
+                && let Some(text) = value
+                && !flags.global
+                // Let the normal declaration path handle attribute changes,
+                // including +n on the reference and +x under allexport.
+                && flags.nameref.is_none()
+                && !flags.changes_target()
+                && Self::ordinary_assignment(name)
+                && !name.starts_with("LC_")
+                && name != "LANG"
+                && bindings.variables.is_empty()
+                && {
+                    let export = self.allexport;
+                    self.variables.value_mut(name, export).is_some_and(|var| {
+                        if var.readonly
+                            || var.dynamic
+                            || var.nameref
+                            || var.integer
+                            || var.letter_case.is_some()
+                            || var.elements.is_some()
+                            || var.origin == super::BindingOrigin::CommandPrefix
+                            || !var.append_scalar(text, export)
+                        {
+                            return false;
+                        }
+                        var.unwritten_redirect_ifs = false;
+                        var.mark_declared();
+                        true
+                    })
+                }
+            {
+                continue;
+            }
             let mut var = if fresh_unbound {
                 Variable::default()
             } else if fresh_local

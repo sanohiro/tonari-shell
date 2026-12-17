@@ -526,7 +526,7 @@ impl Modification {
                 };
                 let pattern = match std::mem::take(pattern) {
                     Word::Literal(text) if text.is_empty() => String::new(),
-                    word => env.pattern(word)?,
+                    word => env.extended_pattern(word)?,
                 };
                 let _locale = crate::pattern::parameter_locale(env.session, &pattern);
                 // Bash matches case-modification patterns with extended

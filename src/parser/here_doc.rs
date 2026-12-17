@@ -434,6 +434,54 @@ pub(super) fn rewrite_warnings(
     }
 }
 
+pub(super) fn with_remapped<T>(temp: &str, real: &str, f: impl FnOnce() -> T) -> T {
+    let ts = temp.as_ptr().addr();
+    let te = ts + temp.len();
+    let rs = real.as_ptr().addr();
+    let final_input = INPUT.get().is_none_or(|(_, _, f)| f);
+    let previous = INPUT.replace(Some((ts, te, final_input)));
+    let saved = RANGES.take();
+    struct Guard {
+        previous: Option<(usize, usize, bool)>,
+        saved: Vec<BodyRange>,
+        ts: usize,
+        te: usize,
+        rs: usize,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let added = RANGES.replace(std::mem::take(&mut self.saved));
+            INPUT.set(self.previous);
+            let map_ptr = |p: usize| {
+                if self.ts <= p && p <= self.te {
+                    self.rs + (p - self.ts)
+                } else {
+                    p
+                }
+            };
+            RANGES.with_borrow_mut(|ranges| {
+                for mut r in added {
+                    if self.ts <= r.start && r.start + r.len <= self.te {
+                        r.start = self.rs + (r.start - self.ts);
+                        r.header = map_ptr(r.header);
+                        r.closer = map_ptr(r.closer);
+                        ranges.push(r);
+                    }
+                }
+            });
+            rewrite_warnings(self.ts..self.te, &|off| Some(self.rs + off));
+        }
+    }
+    let _guard = Guard {
+        previous,
+        saved,
+        ts,
+        te,
+        rs,
+    };
+    f()
+}
+
 pub(super) struct Scan {
     previous: Option<(usize, usize, bool)>,
     ranges: Option<Vec<BodyRange>>,

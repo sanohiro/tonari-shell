@@ -268,12 +268,10 @@ fn resolved_word(mut word: Word, vars: &mut dyn Variables, depth: u16) -> Evalua
                         all,
                         pattern: operand,
                     } => {
-                        let pat = pattern(std::mem::take(operand), vars, depth + 1)?;
+                        let pat = resolved_word(std::mem::take(operand), vars, depth + 1)?
+                            .extended_pattern(&|_| None, &[]);
                         let _locale = crate::pattern::parameter_locale(vars.session(), &pat);
-                        let filter = crate::pattern::extended::Compiled::case_filter(
-                            pat,
-                            vars.session().shopt.glob.extglob,
-                        );
+                        let filter = crate::pattern::extended::Compiled::case_filter(pat, true);
                         crate::pattern::convert_chars(
                             text.into(),
                             *direction,

@@ -1216,6 +1216,9 @@ impl MatchOptions {
         fold: Option<super::CharacterLocale>,
         session: &crate::Session,
     ) -> (Self, Option<std::rc::Rc<super::PatternLocale>>) {
+        if source.contains('[') && !session.shopt.globasciiranges {
+            super::sync_ranges(session);
+        }
         let locale = (source.contains(['[', '?']) || fold.is_some())
             .then(|| super::session_locale(session))
             .flatten();

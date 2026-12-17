@@ -110,11 +110,28 @@ impl Session {
                 } else {
                     None
                 };
-                if !append
-                    || !slot
-                        .as_ref()
-                        .is_some_and(|slot| slot.append_text(self, text))
-                {
+                let appended = append
+                    && if let Some(slot) = slot.as_ref() {
+                        slot.append_text(self, text)
+                    } else {
+                        Self::ordinary_assignment(name)
+                            && !name.starts_with("LC_")
+                            && name != "LANG"
+                            && self
+                                .variables
+                                .value_mut(name, self.allexport || !remove)
+                                .is_some_and(|var| {
+                                    !var.dynamic
+                                        && !var.nameref
+                                        && !var.readonly
+                                        && !var.integer
+                                        && var.letter_case.is_none()
+                                        && var.elements.is_none()
+                                        && var.origin != super::BindingOrigin::CommandPrefix
+                                        && var.append_scalar(text, self.allexport || !remove)
+                                })
+                    };
+                if !appended {
                     let old = if append {
                         slot.as_ref()
                             .map_or_else(|| self.get(name), |slot| slot.value(self))
@@ -354,10 +371,16 @@ impl Session {
             diagnostic!("unset: cannot combine -f and -v");
             return crate::Flow::Continue(1);
         }
+        let mut cursor = 0;
         self.unset_operands(
-            args.iter()
-                .enumerate()
-                .map(|(i, arg)| (arg.as_str(), marked.contains(&(args.len() - i - 1)))),
+            args.iter().enumerate().map(|(i, arg)| {
+                let target = args.len() - i - 1;
+                while cursor < marked.len() && marked[cursor] > target {
+                    cursor += 1;
+                }
+                let is_marked = cursor < marked.len() && marked[cursor] == target;
+                (arg.as_str(), is_marked)
+            }),
             literal_ref,
             functions_only,
             variables_only,

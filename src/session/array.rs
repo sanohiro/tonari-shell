@@ -1502,9 +1502,22 @@ impl Session {
             && (!var.integer
                 || match items {
                     ArrayItems::Indexed(_) => true,
-                    ArrayItems::Associative(items, _) => items
-                        .iter()
-                        .all(|(_, value, concat)| !concat && Self::plain_decimal(value).is_some()),
+                    ArrayItems::Associative(items, _) => {
+                        append
+                            && (!global
+                                || !self
+                                    .locals
+                                    .iter()
+                                    .any(|scope| scope.variables.contains_key(name)))
+                            || items.iter().all(|(key, value, concat)| {
+                                Self::plain_decimal(value).is_some()
+                                    && (!concat
+                                        || var
+                                            .associative()
+                                            .and_then(|map| map.get(key))
+                                            .is_none_or(|s| Self::plain_decimal(s).is_some()))
+                            })
+                    }
                 })
         {
             self.detach_array(name, global, var);
@@ -1518,6 +1531,13 @@ impl Session {
                 let map = var.make_associative()?;
                 let prior = (!append).then(|| std::mem::take(map));
                 for (key, value, concat) in items {
+                    if !integer
+                        && *concat
+                        && letter_case.is_none()
+                        && var.make_associative()?.append_value(key, value)
+                    {
+                        continue;
+                    }
                     let old = if *concat {
                         var.associative()
                             .and_then(|map| map.get(key))
@@ -1592,6 +1612,33 @@ impl Session {
                     None => next,
                 }
                 .ok_or(crate::session::SUBSCRIPT_RANGE)?;
+                if !var.integer && concat && var.letter_case.is_none() {
+                    let appended = match &mut map {
+                        Elements::Dense(values) => usize::try_from(i)
+                            .ok()
+                            .and_then(|idx| values.get_mut(idx))
+                            .is_some_and(|slot| {
+                                slot.push_str(value);
+                                true
+                            }),
+                        Elements::Sparse(values) => values.get_mut(&i).is_some_and(|slot| {
+                            slot.push_str(value);
+                            true
+                        }),
+                        Elements::Records(rows)
+                            if i >= 0 && (i as usize) + 1 == rows.ends.len() =>
+                        {
+                            rows.text.push_str(value);
+                            rows.ends[i as usize] = rows.text.len();
+                            true
+                        }
+                        _ => false,
+                    };
+                    if appended {
+                        next = i.checked_add(1);
+                        continue;
+                    }
+                }
                 let value = if var.integer {
                     let old = if concat {
                         match map.get(&i) {
