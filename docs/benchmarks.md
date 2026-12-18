@@ -1,5 +1,54 @@
 # Startup and execution / 起動と実行性能
 
+<a id="syntax-footprint"></a>
+## 2026-12-18 · Peak memory under -n / 構文検査のピークメモリ
+
+Apple M1, macOS arm64, APFS. Same [Oils inputs](#external-iterations),
+util-linux 2.40 and Bash 5.3.20. Compare b0bace5a and the new build
+from `sh tools/build-release.sh`. Use `/usr/bin/time -l "$shell" -n "$script"`
+five times in rotating order with LC_ALL=en_US.UTF-8, HOME=/tmp and
+PATH=/usr/bin:/bin. Report peak memory footprint in decimal MB, separate
+from elapsed ms. Use `python3 tools/bench_workloads.py oils "$old" "$new" "$bash" --source "$oils"`
+and five rotating runs of `-n util-linux-2.40/configure` without warm-up.
+[Footprint in bytes](noninteractive-20261218/footprint.tsv).
+
+| Script | MB old | MB new | MB Bash | ms old | ms new | ms Bash |
+|---|---:|---:|---:|---:|---:|---:|
+| abuild | 3.244 | 2.524 | 2.196 | 6.314 | 6.242 | 11.482 |
+| ltmain.sh | 5.637 | 3.228 | 2.999 | 8.002 | 9.665 | 16.351 |
+| configure-coreutils | 21.021 | 3.376 | 3.081 | 24.696 | 24.154 | 47.727 |
+| functions | 2.622 | 2.147 | 2.180 | 5.204 | 5.043 | 10.530 |
+| configure-helper.sh | 2.933 | 2.343 | 2.261 | 5.353 | 5.083 | 11.386 |
+| t9300-fast-import.sh | 1.721 | 1.704 | 2.409 | 4.386 | 4.129 | 10.647 |
+| t4014-format-patch.sh | 1.753 | 1.737 | 2.343 | 5.194 | 4.824 | 13.184 |
+| configure | 9.094 | 3.179 | 3.179 | 12.863 | 13.410 | 25.933 |
+| Build.sh | 3.113 | 2.491 | 2.294 | 5.876 | 6.307 | 11.610 |
+| test-cmd-util.sh | 4.490 | 2.835 | 2.376 | 7.089 | 7.146 | 15.881 |
+| util-linux | 18.269 | 3.310 | 3.425 | 20.640 | 20.400 | 41.870 |
+
+The 32 KiB blank-line split reached 20.37 MB and 51.11 ms on Coreutils in
+unprofiled release builds. A token refill limited to list starts still
+fell back at case arms and function headers. Handling those boundaries
+as well reached 4.64 MB. Recording every completed top-level newline
+and recycling token storage reached 3.13 MB. Compare 48–192 KiB read
+windows and refill thresholds of 96 and 512 tokens. At 128 KiB, 512 took
+12.76 / 9.84 / 25.34 / 21.55 ms for configure, ltmain.sh, Coreutils and
+util-linux. The 96-token variant with fixed-size top-ups took
+13.70 / 10.01 / 25.58 / 23.31. Keep 512 with room for the rest of the line.
+The batch size is a refill threshold. Very long individual words, physical
+lines and unfinished commands can still require more memory.
+
+Development executables were 3,190,640 to 3,207,152 B. Shipping whole file /
+machine code was 2,199,376 / 1,995,940 B before and 2,199,376 / 1,992,884 B
+after. Only libSystem is linked. Compare 198 valid and malformed scripts
+near token and read boundaries with both versions and Bash. Status, stdout
+and presence of diagnostics agreed. No Linux measurements.
+
+11 件中 6 件でピークはまだ Bash より大きい。最大差は test-cmd-util.sh の
+約 0.46 MB。Coreutils では 21.02 → 3.38 MB、util-linux では 18.27 →
+3.31 MB。ltmain.sh は再読み込みで約 1.7 ms 増えたが Bash より短い。
+ここではピーク削減を優先した。全件の構文検査は Bash より短い。
+
 <a id="integer-checks"></a>
 ## 2026-12-18 · Recursive capture and syntax checks / 再帰する置換と構文検査
 

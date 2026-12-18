@@ -1617,6 +1617,7 @@ pub(super) fn lex_joined(
             None,
             false,
             Some((boundary, aliases)),
+            false,
         )
     })
 }
@@ -1643,6 +1644,18 @@ fn reserve_large_script_tokens(tokens: &mut Vec<Token>, spans: &mut Vec<(usize, 
     }
 }
 
+pub(super) fn check_batch(source: &str) -> Result<Lexed<'_>, Error> {
+    scan(
+        source,
+        CompactClose::Disabled,
+        false,
+        None,
+        false,
+        None,
+        true,
+    )
+}
+
 fn lex_words(
     source: &str,
     compact: CompactClose,
@@ -1658,6 +1671,7 @@ fn lex_words(
             array_level,
             brace_substitution,
             None,
+            false,
         )
     })
 }
@@ -2104,6 +2118,7 @@ fn scan(
     mut array_level: Option<usize>,
     brace_substitution: bool,
     mut resume_aliases: Option<(usize, crate::alias::Aliases)>,
+    batch: bool,
 ) -> Result<Lexed<'_>, Error> {
     let substitution = compact != CompactClose::Disabled;
     let _here_scan = here_doc::Scan::enter(source, final_input);
@@ -2137,7 +2152,9 @@ fn scan(
     // because the source can also be one very long quoted word.
     let capacity = (source.len() / 3).min(32);
     let (mut tokens, mut spans) = super::TOKEN_BUFFERS.take();
-    let capacity = if source.len() >= 1024 && tokens.capacity() <= 32 {
+    let capacity = if batch {
+        640
+    } else if source.len() >= 1024 && tokens.capacity() <= 32 {
         // Probe a bounded prefix so one long quoted argument does not reserve a token per byte.
         let sample = &source.as_bytes()[..1024];
         let lines = memchr::memchr_iter(b'\n', sample).count();
@@ -2329,6 +2346,20 @@ fn scan(
             } else {
                 operator(c, &mut chars, in_test, &mut parentheses, &mut array_level)?
             };
+            if batch
+                && c == '\n'
+                && tokens.len() >= 512
+                && !in_test
+                && parentheses == 0
+                && array_level.is_none()
+            {
+                tokens.push(token);
+                spans.resize(
+                    tokens.len(),
+                    (token_start, source.len() - chars.as_str().len()),
+                );
+                return Ok((tokens, spans, chars.as_str()));
+            }
             tokens.push(token);
             continue;
         }

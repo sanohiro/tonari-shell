@@ -1,5 +1,24 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Bounded syntax reads / 構文検査のメモリ
+
+- Whole-script validation kept all the words and token spans live at once.
+  On the M1, the 1.76 MB Coreutils configure script reached 21 MB of peak
+  footprint. A file split alone retried incomplete compounds. A single
+  function in ltmain.sh covers 129,790 bytes. Refill tokens at lexical
+  newlines, including inside compounds. Retain the pending and/or chain and
+  a nonempty body witness. Only a complete top-level newline commits a
+  partial file read. Replay warnings and errors with the ordinary reader.
+  Check `tests/shell.py -k syntax_reader_refills` and the
+  [peak measurements](benchmarks.md#syntax-footprint).
+- Coreutils の 1.76 MB の configure では、全単語とトークン位置を一度に保持し、
+  M1 のピークは 21 MB に達した。ファイルの単純分割では複合コマンドを再解析し、
+  ltmain.sh には約 130 KB の関数もある。複合コマンドの途中でも字句上の改行で
+  トークンを補充し、未完の論理式と本体が空でないことを示す文を残す。ファイルの
+  途中では最上位のコマンドが完結した改行までを確定し、警告・エラーは通常の
+  読み込みで出す。`tests/shell.py -k syntax_reader_refills` と
+  [ピークの実測](benchmarks.md#syntax-footprint)で確認する。
+
 ## 2026-12-18 · Integer helpers and syntax checks / 整数関数と構文検査
 
 - [ksh93's subshell implementation](https://github.com/ksh93/ksh/blob/c7d05538110c69ffa684cefb789ce611f7c6dee4/src/cmd/ksh93/sh/subshell.c)

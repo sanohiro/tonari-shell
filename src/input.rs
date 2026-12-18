@@ -104,6 +104,45 @@ pub(crate) fn executable_header(bytes: &[u8]) -> bool {
     )
 }
 
+// Syntax checks have no effects between commands. Only the parser can
+// confirm a batch boundary. Retry incomplete commands with more input.
+fn check_file(file: &File, len: usize, session: &Session) -> bool {
+    let warnings = parser::ReadWarnings::begin();
+    const BLOCK: usize = 128 * 1024;
+    let _pages = crate::TransientPages::enter(true);
+    let mut bytes = Vec::with_capacity(BLOCK.min(len + 1));
+    let mut remaining = len;
+    let mut line = 1;
+    loop {
+        let n = (remaining + 1).min(bytes.len().max(BLOCK));
+        bytes.reserve_exact(n);
+        if read_spare(file, &mut bytes, n).ok() != Some(n.min(remaining))
+            || line == 1 && executable_header(&bytes)
+        {
+            return false;
+        }
+        let last = n > remaining;
+        remaining = remaining.saturating_sub(n);
+        let size = if last {
+            bytes.len()
+        } else {
+            memchr::memrchr(b'\n', &bytes).map_or(0, |i| i + 1)
+        };
+        let Ok(source) = std::str::from_utf8(&bytes[..size]) else {
+            return false;
+        };
+        let end = parser::check_prefix(source, session, line);
+        if last {
+            if end != size || warnings.pending() {
+                return false;
+            }
+            return true;
+        }
+        line += memchr::memchr_iter(b'\n', &bytes[..end]).count();
+        bytes.drain(..end);
+    }
+}
+
 pub fn file_script(
     session: &mut Session,
     mut file: File,
@@ -141,6 +180,15 @@ pub fn file_script(
         // This regular script starts at offset zero. Read one byte beyond
         // the advertised length so a changed file still takes the stream path.
         let len = meta.len() as usize;
+        if check && !session.onecmd && !session.reads_aliases() {
+            if check_file(&file, len, session) {
+                observe_input(session);
+                return Flow::Continue(0);
+            }
+            if let Err(e) = file.rewind() {
+                return error(e, 1);
+            }
+        }
         // The text stays borrowed while the sourced file runs. A buffer sized
         // for the file avoids retaining a fixed stack array in every caller.
         let mut bytes = {
@@ -159,18 +207,6 @@ pub fn file_script(
                 // read_spare has already advanced the shared open file offset.
                 drop(file);
                 observe_input(session);
-                // No command effects separate reads under -n. Validate once
-                // and drop completed statements. Keep dense short lines on
-                // the incremental path to limit live tokens, and replay
-                // failures there for the ordinary diagnostic and line number.
-                if check
-                    && !session.onecmd
-                    && !session.reads_aliases()
-                    && memchr::memchr_iter(b'\n', source.as_bytes()).count() <= (len / 16).max(8192)
-                    && parser::validate_tail(source, session, 1, true)
-                {
-                    return Flow::Continue(0);
-                }
                 return text(session, source, status, false, check, None);
             }
         }

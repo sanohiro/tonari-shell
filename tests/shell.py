@@ -10295,6 +10295,22 @@ printf '<%s>' "$(g 7)"
                     self.assertEqual(proc.stdout, b"")
                     self.assertEqual(bool(proc.stderr), bool(tail))
 
+    def test_syntax_reader_refills_inside_compounds(self):
+        script = self.cwd / "refill.sh"
+        dense = ":\n" * 35000
+        arm = "case x in\nx) cat <<END\n)\nfi\nEND\n;;\nesac\n"
+        body = ("f()\n{\nif true; then\n" + arm * 4400 +
+                "else\n" + dense + "fi\n}\n")
+        for tail in ("", "if true; then\nfi\n", "false &&\n", "case x in\nx) : ;;\n"):
+            script.write_text(dense + body + tail)
+            for shell in (BASH, TONARI):
+                with self.subTest(shell=shell, tail=tail):
+                    proc = subprocess.run([shell, "-n", script], env=self.env,
+                                          capture_output=True, timeout=15)
+                    self.assertEqual(proc.returncode, 2 if tail else 0, proc.stderr)
+                    self.assertEqual(proc.stdout, b"")
+                    self.assertEqual(bool(proc.stderr), bool(tail))
+
     def test_nested_fragment_crosses_reader_buffer(self):
         script = self.cwd / "nested.sh"
         arm = "if :; then\n: <<HERE\nif\nfi\nHERE\nfi\n"

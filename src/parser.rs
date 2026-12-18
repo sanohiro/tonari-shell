@@ -421,6 +421,27 @@ pub(crate) fn compound_source(
     with_read_options(session, line, || parse_source(source, false, true))
 }
 
+// Report only a complete list or a confirmed top-level newline. The file
+// reader retains any unfinished command and replays diagnostics normally.
+pub(crate) fn check_prefix(source: &str, session: &crate::Session, line: usize) -> usize {
+    if source.contains('\0') {
+        return 0;
+    }
+    with_read_options(session, line, || {
+        let mut r = Reader::new(Vec::new(), Vec::new(), source);
+        r.check_offset = Some(0);
+        let source = r.source.clone();
+        let valid = with_source_lines(&source, || r.read_list(&[], true)).is_ok();
+        if r.invalid_array_end.is_some() {
+            0
+        } else if valid && r.check_offset == Some(source.len()) {
+            source.len()
+        } else {
+            r.checked
+        }
+    })
+}
+
 pub(crate) fn validate_tail(
     source: &str,
     session: &crate::Session,
@@ -768,6 +789,10 @@ fn with_source_lines<T>(source: &str, lex: impl FnOnce() -> T) -> T {
 }
 
 struct Reader {
+    // Syntax-only file reads can refill after a complete lexical newline.
+    // All spans remain relative to this reader's source.
+    check_offset: Option<usize>,
+    checked: usize,
     original_lex: usize,
     relexed: bool,
     here_extents: Vec<lexer::HereExtent>,
@@ -927,6 +952,8 @@ impl Reader {
             compact_unit,
             original_lex,
             relexed: false,
+            check_offset: None,
+            checked: 0,
             first_line,
             line_index: std::cell::Cell::new(0),
             here_extents: Vec::new(),
@@ -1179,6 +1206,38 @@ impl Reader {
         }
     }
 
+    fn check_newlines(&mut self, top: bool) -> Result<(), Error> {
+        self.newlines();
+        while let Some(offset) = self.check_offset
+            && self.tokens.is_empty()
+            && offset < self.source.len()
+        {
+            if top {
+                self.checked = offset;
+                self.spans.clear();
+            }
+            self.refill_check(offset)?;
+            self.newlines();
+        }
+        Ok(())
+    }
+
+    fn refill_check(&mut self, offset: usize) -> Result<(), Error> {
+        cache_token_buffers(std::mem::take(&mut self.tokens).into(), Vec::new());
+        let (mut tokens, spans, rest) = lexer::check_batch(&self.source[offset..])?;
+        self.check_offset = Some(self.source.len() - rest.len());
+        for token in &mut tokens {
+            if let Token::HereBody(_, extent) = token {
+                extent.start += offset;
+                extent.end += offset;
+            }
+        }
+        self.spans
+            .extend(spans.into_iter().map(|(a, b)| (offset + a, offset + b)));
+        self.tokens = tokens.into();
+        Ok(())
+    }
+
     fn read_list(
         &mut self,
         stops: &[&str],
@@ -1188,13 +1247,13 @@ impl Reader {
         let mut condition = Condition::Always;
         let mut and_or_start = 0;
         loop {
-            // A syntax-only top-level read needs the pending and/or chain for
-            // a possible trailing ampersand. Every earlier command can drop.
-            if discard_complete && condition == Condition::Always {
-                statements.clear();
-                and_or_start = 0;
+            // Keep a pending and/or chain for a possible trailing ampersand.
+            // Nested syntax checks also need a witness for nonempty bodies.
+            if (discard_complete || self.check_offset.is_some()) && condition == Condition::Always {
+                statements.truncate(usize::from(!discard_complete));
+                and_or_start = statements.len();
             }
-            self.newlines();
+            self.check_newlines(discard_complete && condition == Condition::Always)?;
             if self.peek().is_none() {
                 if condition != Condition::Always {
                     return Err(Error::incomplete_message(
@@ -1345,6 +1404,12 @@ impl Reader {
                     return Ok(statements);
                 }
                 Some(Token::End | Token::Newline) => {
+                    if discard_complete
+                        && self.check_offset.is_some()
+                        && matches!(self.peek(), Some(Token::Newline))
+                    {
+                        self.checked = self.spans[self.position()].1;
+                    }
                     and_or_start = statements.len();
                     Condition::Always
                 }
@@ -1445,7 +1510,7 @@ impl Reader {
                 stage.redirects.push(duplicate_stdout(self.previous_line()));
             }
             loop {
-                self.newlines();
+                self.check_newlines(false)?;
                 self.expand_alias(true)?;
                 if !matches!(self.peek(), Some(Token::Newline)) {
                     break;
@@ -1545,7 +1610,7 @@ impl Reader {
             Some("[[") => {
                 self.tokens.pop_front();
                 let expr = self.test_or()?;
-                self.newlines();
+                self.check_newlines(false)?;
                 self.expect("]]")?;
                 Ok(Command::Test(Box::new(expr)))
             }
@@ -1669,7 +1734,7 @@ impl Reader {
         self.alias_newlines(false, &["in"])?;
         self.expect("in")?;
         let header = self.location(start);
-        self.newlines();
+        self.check_newlines(false)?;
         let mut arms = Vec::with_capacity(2);
         loop {
             self.alias_newlines(false, &["esac"])?;
@@ -1711,7 +1776,7 @@ impl Reader {
                 head,
                 body: exact_box(body),
             });
-            self.newlines();
+            self.check_newlines(false)?;
         }
         self.expect("esac")?;
         Ok(Command::Case(Rc::new(CaseClause {
