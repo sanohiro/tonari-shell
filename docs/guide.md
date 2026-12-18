@@ -1,6 +1,6 @@
 # Using Tonari
 
-[Japanese](guide.ja.md) · [Install](install.md) · [Completion](#completion) · [History](#editing) · [Bash setup](#startup) · [Login shell](#login) · [Scripts](#scripts) · [Build](#build)
+[Japanese](guide.ja.md) · [Install](install.md) · [Completion](#completion) · [History](#editing) · [Bash setup](#startup) · [Login shell](#login) · [Scripts](#scripts) · [env bash](#env-bash) · [Build](#build)
 
 <a id="completion"></a>
 
@@ -149,18 +149,27 @@ Log in again and verify the path with `echo "$SHELL"`. To switch back, pass the 
 
 [Differences from Bash](compatibility.md#intentional-differences) · [Pipelines and `wait`](compatibility.md#launch-status-speed)
 
-<details>
-<summary>Use Tonari for #!/usr/bin/env bash</summary>
+<a id="env-bash"></a>
 
-This affects **every command that looks up `bash` on this PATH**, including scripts launched by other programs. A script starting with `#!/bin/bash` still uses the system Bash.
+## Use Tonari for `#!/usr/bin/env bash`
 
-For a manual install, replace `$HOME/.local` throughout this example with your installation path.
+Put Tonari’s `bash` first on `PATH` to run existing scripts without editing their first line. Changing your [login shell](#login) alone leaves this setting off.
+
+> [!WARNING]
+> We recommend making this persistent only after you use Tonari as your everyday login shell and test your scripts.
+> This affects **every program that looks up `bash` on the same `PATH`**. Scripts starting with `#!/bin/bash` still use the system Bash.
+
+For a manual build only, stage the executable first. Replace `$HOME/.local` with your installation path throughout.
 
 ```sh
 ./tools/stage.sh target/release/tonari "$HOME/.local"
 ```
 
-Add one line to the [Tonari rc file](#settings).
+**Try it once** — Set `PATH` for one command using the directory from the table below. This example uses APT or RPM.
+
+`PATH="/usr/libexec/tonari:$PATH" ./build.sh`
+
+**Make it persistent** — Add one line to the [Tonari rc file](#settings).
 
 | Installation | Setting |
 |---|---|
@@ -170,9 +179,7 @@ Add one line to the [Tonari rc file](#settings).
 
 - For a custom Homebrew prefix, use the path from `brew --prefix tonari`.
 - Restart Tonari and check that `command -v bash` ends in `/libexec/tonari/bash`.
-- For one CI job, use `PATH="$HOME/.local/libexec/tonari:$PATH" ./build.sh`.
-
-</details>
+- To undo the change, remove the line and log in again.
 
 <a id="build"></a>
 

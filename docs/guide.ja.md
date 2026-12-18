@@ -1,6 +1,6 @@
 # Tonari 利用ガイド
 
-[English](guide.md) · [インストール](install.ja.md) · [補完](#completion) · [履歴](#editing) · [Bash 設定](#startup) · [ログインシェル](#login) · [スクリプト](#scripts) · [ビルド](#build)
+[English](guide.md) · [インストール](install.ja.md) · [補完](#completion) · [履歴](#editing) · [Bash 設定](#startup) · [ログインシェル](#login) · [スクリプト](#scripts) · [env bash](#env-bash) · [ビルド](#build)
 
 <a id="completion"></a>
 
@@ -149,18 +149,27 @@ grep -Fx "$login_shell" /etc/shells && chsh -s "$login_shell"
 
 [Bash との違い](compatibility.md#intentional-differences) · [パイプラインと `wait`](compatibility.md#launch-status-speed)
 
-<details>
-<summary>#!/usr/bin/env bash で Tonari を使う</summary>
+<a id="env-bash"></a>
 
-この設定は、**同じ `PATH` で `bash` を探すすべてのプログラム**に影響します。`#!/bin/bash` のように絶対パスを指定したスクリプトは引き続きシステムの Bash で動きます。
+## `#!/usr/bin/env bash` で Tonari を使う
 
-手動で導入する場合は、以下の `$HOME/.local` をインストール先に合わせてください。
+スクリプトの先頭行を変えずに、`PATH` で Tonari の `bash` を優先できます。[ログインシェル](#login)を変更しただけでは、この設定は有効になりません。
+
+> [!WARNING]
+> 常時有効にするのは、Tonari を普段のログインシェルとして使い、手元のスクリプトの動作を確認してからがおすすめです。
+> **同じ `PATH` で `bash` を探すすべてのプログラム**に影響します。`#!/bin/bash` は引き続きシステムの Bash を使います。
+
+ソースから手動で導入する場合のみ、先に次を実行します。`$HOME/.local` はインストール先に合わせてください。
 
 ```sh
 ./tools/stage.sh target/release/tonari "$HOME/.local"
 ```
 
-[Tonari の rc](#settings) に該当する1行を追加します。
+**1 回だけ試す** — 下表のインストール方法に合わせて、コマンド単位で `PATH` を指定します（APT / RPM の例）。
+
+`PATH="/usr/libexec/tonari:$PATH" ./build.sh`
+
+**常時有効にする** — [Tonari の rc](#settings) に該当する1行を追加します。
 
 | インストール方法 | 設定 |
 |---|---|
@@ -170,9 +179,7 @@ grep -Fx "$login_shell" /etc/shells && chsh -s "$login_shell"
 
 - Homebrew のインストール先が異なる場合は `brew --prefix tonari` の出力に合わせます。
 - Tonari を起動し直し、`command -v bash` の末尾が `/libexec/tonari/bash` なら設定完了です。
-- CI の1ジョブだけなら `PATH="$HOME/.local/libexec/tonari:$PATH" ./build.sh`。
-
-</details>
+- 元に戻すには追加した行を削除し、ログインし直します。
 
 <a id="build"></a>
 
