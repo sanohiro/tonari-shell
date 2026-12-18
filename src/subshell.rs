@@ -846,6 +846,41 @@ fn printf_target_needs_child(mut words: &[String], session: &Session) -> bool {
             .is_ok_and(|word| inert_operand(&word, session, true))
 }
 
+// Borrow values from the parsed list. Dropping this overlay discards all
+// assignments, including when an unsupported command requires a real child.
+#[derive(Default)]
+struct LocalWords<'a>(foldhash::HashMap<&'a str, &'a str>);
+
+impl<'a> LocalWords<'a> {
+    fn value(&self, word: &'a parser::Word) -> Option<&'a str> {
+        if word.quoted_parameter() {
+            self.0.get(word.single_parameter()?).copied()
+        } else {
+            word.as_literal()
+        }
+    }
+
+    // Only accept unary predicates that cannot evaluate shell expressions or
+    // inspect the substitution's pipe, option state or temporary variables.
+    fn test(&self, name: &str, args: &'a [parser::Word]) -> Option<(&'a str, &'a str)> {
+        let (op, arg) = match (name, args) {
+            ("test", [op, arg]) => (op, arg),
+            ("[", [op, arg, end]) if end.as_literal() == Some("]") => (op, arg),
+            _ => return None,
+        };
+        let (op, arg) = (op.as_literal()?, self.value(arg)?);
+        match op {
+            "-n" | "-z" => Some((op, arg)),
+            "-d" | "-f" | "-s" | "-e" | "-L" | "-h" | "-r" | "-w" | "-x"
+                if !arg.starts_with("/dev/") && !arg.starts_with("/proc/") =>
+            {
+                Some((op, arg))
+            }
+            _ => None,
+        }
+    }
+}
+
 fn capture_simple(
     session: &mut Session,
     body: &[parser::Statement],
@@ -1004,16 +1039,22 @@ fn capture_simple(
         return crate::execute::capture_with_writer(writer, reader, session, last);
     }
     if !body.iter().all(|s| {
-        !s.negated
-            && s.condition == parser::Condition::Always
-            && SimpleRef::from_statement(s).is_some_and(|cmd| command(cmd).is_some())
+        !s.negated && SimpleRef::from_statement(s).is_some_and(|cmd| command(cmd).is_some())
     }) {
-        return wrapped_capture(session, plain?, last);
+        if let Some(cmd) = plain {
+            return wrapped_capture(session, cmd, last);
+        }
+        let mut output = Vec::new();
+        let code = isolated_list(session, body, last, Some(&mut output))?;
+        return Some(captured_output(output, code));
     }
     let mut output = Vec::new();
     let mut code = last;
     let mut fields = Vec::new();
     for statement in body {
+        if !statement.condition.allows(code) {
+            continue;
+        }
         let cmd = SimpleRef::from_statement(statement).unwrap();
         let all_words = cmd.words();
         let words = if matches!(all_words[0].as_literal(), Some("command" | "builtin")) {
@@ -1092,13 +1133,14 @@ fn input_only(cmd: &parser::SimpleCommand<parser::Word>) -> Option<&parser::Word
     .then_some(&redirect.word)
 }
 
-// Only the final command may write. Until it is validated, the prefix has no
-// observable effects, so a fallback cannot duplicate any output.
-fn foreground_builtin(
+// Buffer captured output privately. Only the final command may write to
+// stdout, so falling back to a real child cannot duplicate any output.
+fn isolated_list(
     session: &mut Session,
     body: &[parser::Statement],
     mut status: u8,
-) -> Option<Flow> {
+    mut capture: Option<&mut Vec<u8>>,
+) -> Option<u8> {
     if session.jobs.controlling()
         || session.xtrace
         || session.noexec
@@ -1112,13 +1154,19 @@ fn foreground_builtin(
     // Trace inheritance alone cannot run a hook. With other signal handlers
     // or errexit, keep writes in a child and shortcut only inert commands.
     let status_only = session.errexit || session.traps.observes_commands();
+    let mut locals = LocalWords::default();
     for (i, statement) in body.iter().enumerate() {
-        if statement.negated || statement.condition != parser::Condition::Always {
+        if !statement.condition.allows(status) {
+            continue;
+        }
+        if statement.negated {
             return None;
         }
         if let parser::Command::LiteralAssignment(text, len) = &statement.command
             && session.capture_local(&text[..len.get() as usize])
         {
+            let end = len.get() as usize;
+            locals.0.insert(&text[..end], &text[end + 1..]);
             status = 0;
             continue;
         }
@@ -1130,16 +1178,20 @@ fn foreground_builtin(
                     return None;
                 }
                 if !cmd.assignments.is_empty() {
-                    if cmd.words.is_empty()
-                        && cmd.assignments.iter().all(|(k, v)| {
-                            session.capture_local(k)
-                                && matches!(v, parser::Assignment::Scalar(w) if w.as_literal().is_some())
-                        })
-                    {
-                        status = 0;
-                        continue;
+                    if !cmd.words.is_empty() {
+                        return None;
                     }
-                    return None;
+                    for (k, v) in &cmd.assignments {
+                        let parser::Assignment::Scalar(w) = v else {
+                            return None;
+                        };
+                        if !session.capture_local(k) {
+                            return None;
+                        }
+                        locals.0.insert(k, w.as_literal()?);
+                    }
+                    status = 0;
+                    continue;
                 }
                 (&cmd.words, !cmd.keyword_args.is_empty())
             }
@@ -1149,7 +1201,7 @@ fn foreground_builtin(
         if session.functions.contains_key(name)
             || session.disabled_builtins.contains(name)
             || session.keyword && has_keywords
-            || !operands.iter().all(|w| w.as_literal().is_some())
+            || !operands.iter().all(|w| locals.value(w).is_some())
         {
             return None;
         }
@@ -1158,34 +1210,43 @@ fn foreground_builtin(
             ":" | "true" => 0,
             // With errexit an earlier failure may skip the remaining list.
             "false" if last || !session.errexit => 1,
+            "test" | "[" if last || !session.errexit => {
+                let (op, arg) = locals.test(name, operands)?;
+                u8::from(!crate::builtins::unary(op, arg, session).ok()?)
+            }
             "exit" if last => match operands {
                 [] => status,
                 [n] => n.as_literal()?.parse::<u8>().ok()?,
                 _ => return None,
             },
-            "echo" | "printf" if last && !status_only => {
+            "echo" | "printf" if (last || capture.is_some()) && !status_only => {
                 if name == "printf"
                     && !matches!(operands.first()?.as_literal()?, "%s" | "%s\n" | "%s\\n")
                 {
                     return None;
                 }
-                if !foreground_output() {
+                if capture.is_none() && !foreground_output() {
                     return None;
                 }
                 let args: Vec<_> = operands
                     .iter()
-                    .map(|w| w.as_literal().unwrap().to_owned())
+                    .map(|w| locals.value(w).unwrap().to_owned())
                     .collect();
                 if name == "echo" {
-                    crate::builtins::echo(&args, session)
+                    if let Some(out) = capture.as_deref_mut() {
+                        crate::builtins::echo_into(&args, out, session);
+                        0
+                    } else {
+                        crate::builtins::echo(&args, session)
+                    }
                 } else {
-                    crate::session::printf::run(session, &args, None)
+                    crate::session::printf::run(session, &args, capture.as_deref_mut())
                 }
             }
             _ => return None,
         };
     }
-    Some(Flow::Continue(status))
+    Some(status)
 }
 
 // A broken pipe or a file-size limit can terminate a real child by signal.
@@ -1242,8 +1303,8 @@ pub fn launch_group(
     background: bool,
     parenthesized: bool,
 ) -> Flow {
-    if !background && let Some(flow) = foreground_builtin(session, &body, status) {
-        return flow;
+    if !background && let Some(code) = isolated_list(session, &body, status, None) {
+        return Flow::Continue(code);
     }
     launch_list(session, background, parenthesized, |s| {
         if parenthesized {
@@ -1259,8 +1320,8 @@ pub(crate) fn launch_borrowed(
     body: &[parser::Statement],
     status: u8,
 ) -> Flow {
-    if let Some(flow) = foreground_builtin(session, body, status) {
-        return flow;
+    if let Some(code) = isolated_list(session, body, status, None) {
+        return Flow::Continue(code);
     }
     launch_list(session, false, true, |s| explicit_body(s, body, status))
 }

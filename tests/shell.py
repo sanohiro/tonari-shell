@@ -339,6 +339,23 @@ done < rows
 echo "$k$IFS$v"
 """, 0, b"1,a\n2,b\n3+c\n4+d\n5+e\n")
 
+    def test_isolated_builtin_lists(self):
+        self.compare(r"""
+v=outer
+(v=ok; test -n "$v" && [ -d . ]) && echo "$v"
+out=$(v=one; b=two; v=three; printf '%s/' "$v" "$b"; false && echo bad || echo ok)
+echo "$out:$v:${b-unset}"
+(test -f missing && echo bad || exit 7)
+echo "$?"
+echo "$(false && echo skipped || true && echo yes)"
+echo "$(test -d . && echo present || echo missing)"
+echo "$(v=child; echo "$v"; echo "$BASH_SUBSHELL"):$v"
+test() { echo override; }
+(test -f missing)
+""", 0, b"outer\nthree/two/ok:outer:unset\n7\nyes\npresent\nchild\n1:outer\noverride\n")
+        self.compare("set -e; (test -f missing; echo bad); echo bad", 1, b"")
+        self.compare("set -e; (false && echo bad; true); echo ok", 0, b"ok\n")
+
     def test_status_subshell_observes_errexit_and_traps(self):
         self.compare("set -e; trap ':' TERM; v=old; (v=new; true); echo \"$v\"; "
                      "(false; true); echo bad", 1, b"old\n")

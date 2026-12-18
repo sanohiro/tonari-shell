@@ -80,6 +80,41 @@ def portable():
                     'i=$((i+1)); done; echo "$n:$i:$v"')
 
 
+def korn():
+    """Shared Bash and ksh93 syntax, including child isolation controls."""
+    for key, setup, body, result, count in [
+        ('typed', 'typeset -i n=0', '((n+=i))', 'echo $n', 30000),
+        ('assign', 'x=src/session/read.rs', 'y=$x; z=$y', 'echo $z', 20000),
+        ('indexed', 'a=(one two three four)', 'v=${a[i%4]}', 'echo $v', 10000),
+        ('assoc', 'typeset -A a; a[key]=word', 'v=${a[key]}', 'echo $v', 10000),
+        ('replace', 'x=src/session/read.rs', 'v=${x//s/S}', 'echo $v', 10000),
+        ('case', 'x=src/session/read.rs', 'case $x in *.py) exit 1;; *.rs) v=ok;; esac', 'echo $v', 10000),
+        ('test', 'x=src/session/read.rs', '[[ $x == *.rs ]] || exit 1', 'echo $x', 10000),
+        ('substr', 'x=src/session/read.rs', 'v=${x:4:7}', 'echo $v', 10000),
+        ('fmt', 'x=read', 'printf "%s:%d\\n" "$x" "$i"', 'echo $i', 10000),
+        ('subst', 'x=read', 'v=$(printf "%s:%d" "$x" "$i")', 'echo $v', 60),
+        ('fnsubst', 'f() { printf "%s" "${1##*/}"; }', 'v=$(f src/session/read.rs)', 'echo $v', 60),
+        ('subdir', 'start=$PWD', '(cd src && test -f main.rs) || exit 1', 'test "$start" = "$PWD" && echo ok', 60),
+        ('readfile', 'v=', 'v=$(<Cargo.lock)', 'echo "${#v}"', 100),
+        ('look', 'v=', 'v=$(command -v git)', 'echo "$v"', 60),
+        ('probe', 'v=', '[[ -f Cargo.lock && -r Cargo.lock ]] || exit 1', 'echo "$i"', 1000),
+        ('write', 'v=', 'echo "$i" > /dev/null', 'echo "$i"', 1500),
+        ('sub_pwd', 'x=src/main.rs; v=', 'v=$(pwd) || exit 1', 'echo "$v"', 80),
+        ('sub_directory', 'x=src/main.rs; v=', 'v=$(cd src && pwd) || exit 1', 'echo "$v"', 80),
+        ('sub_dircheck', 'x=src/main.rs; v=', '(cd src && test -f main.rs) || exit 1', 'echo "$v"', 80),
+        ('sub_test', 'x=src/main.rs; v=', '(test -f Cargo.lock) || exit 1', 'echo "$v"', 80),
+        ('sub_guard', 'x=src/main.rs; v=', '(test -d src && test -r src/main.rs) || exit 1', 'echo "$v"', 80),
+        ('sub_var', 'x=src/main.rs; v=', '(v=ok; test -n "$v") || exit 1', 'echo "$v"', 80),
+        ('sub_opt', 'x=src/main.rs; v=', 'v=$(printf "%s" "${x##*/}") || exit 1', 'echo "$v"', 80),
+        ('sub_or', 'x=src/main.rs; v=', 'v=$(test -d src && echo yes || echo no) || exit 1', 'echo "$v"', 80),
+        ('sub_group', 'x=src/main.rs; v=', '(true && true) || exit 1', 'echo "$v"', 80),
+        ('sub_home', 'x=src/main.rs; v=', 'v=$(echo "$HOME") || exit 1', 'echo "$v"', 80),
+        ('sub_local', 'x=src/main.rs; v=', 'v=$(a=value; b=other; a=last; printf "%s" "$a" "$b") || exit 1', 'echo "$v"', 80),
+        ('sub_fallback', 'x=src/main.rs; v=', 'v=$(a=value; echo "$a"; pwd) || exit 1', 'echo "$v"', 80),
+    ]:
+        yield key, f"{setup}; for ((i=0;i<{count};i++)); do {body}; done; {result}"
+
+
 def records(home):
     for name, command, body in [
         ("short", "read -r k v", "ab "),
@@ -100,6 +135,8 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--portable", action="store_true",
                        help="compare common scripts across POSIX-style shells")
+    group.add_argument("--korn", action="store_true",
+                       help="compare ksh93, Bash and Tonari on repeated shell operations")
     group.add_argument("--loops", action="store_true",
                        help="exercise counters, signal traps and repeated substitutions")
     group.add_argument("--development", action="store_true",
@@ -115,6 +152,8 @@ def main():
             cases = DEVELOPMENT.items()
         elif args.portable:
             cases = portable()
+        elif args.korn:
+            cases = korn()
         elif args.loops:
             cases = LOOPS.items()
         else:
