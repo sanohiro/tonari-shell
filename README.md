@@ -52,6 +52,17 @@ With both shells already running on Apple M1, Tonari had a lower median first-ru
 | [Tab to eighth visible name in a directory with 4,000 symlinks](docs/benchmarks.md#completion-grid) | 2.68 ms | 38.11 ms |
 | [Launch with nvm and run `node --version`](docs/benchmarks.md#expansion-command-review) | 204 ms | 259 ms |
 
+## Coding agents
+
+When tools like Codex, Claude Code or Antigravity start a fresh shell for each search or Git command, using Tonari can reduce the wait per call.
+
+| [Shell launch to exit](docs/benchmarks.md#agent-short-commands) (macOS, median) | Tonari 0.2.6 | Homebrew Bash 5.3.20 | System Bash 3.2.57 | zsh 5.9 |
+|---|---:|---:|---:|---:|
+| `rg -n "fn main" src/main.rs` | 6.20 ms | 10.87 ms | 6.26 ms | 6.44 ms |
+| `git rev-parse --short HEAD` | 15.04 ms | 19.08 ms | 14.76 ms | 15.03 ms |
+
+We timed individual commands. End-to-end agent tasks including model inference remain unmeasured.
+
 ## Memory
 
 In a separate Apple M1 comparison, Tonari used less memory than Bash after the first run in [22 of 25 workloads](docs/benchmarks.md#scalar-memory-20261216).
