@@ -144,6 +144,7 @@ fn paste_end_prefix(data: &[u8]) -> u8 {
 // `queued` holds bytes the editor read ahead and has not handled yet.
 #[must_use]
 pub(super) fn drop_interrupted_paste(session: &Session, queued: Vec<u8>) -> Vec<u8> {
+    crate::take_terminal_flush();
     if !session.bindings.paste() || session.editor_discard_paste.is_some() {
         return queued;
     }
@@ -161,7 +162,6 @@ pub(super) fn drop_interrupted_paste(session: &Session, queued: Vec<u8>) -> Vec<
         }
         Some(())
     };
-    let read_ahead = !queued.is_empty();
     let mut seen = queued;
     let mut chunk = [0u8; 4096];
     // The writer can still be queuing the rest of the packet when the signal
@@ -190,9 +190,9 @@ pub(super) fn drop_interrupted_paste(session: &Session, queued: Vec<u8>) -> Vec<
             }
         }
     }
-    // Returning bytes read before others still in the terminal would
-    // reorder them. Those stay with the editor.
-    if read_ahead { seen } else { give_back(seen) }
+    // The scan read until the terminal was quiet, so the bytes go back in
+    // their order, including those the editor read ahead.
+    give_back(seen)
 }
 
 // Linux can refuse TIOCSTI to everyone without CAP_SYS_ADMIN.
@@ -290,12 +290,23 @@ impl Keys {
             || crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub(super) fn get(&mut self) -> io::Result<Option<u8>> {
-        if let Some(key) = self.queued.pop_front() {
-            return Ok(Some(key));
+        let key = if let Some(key) = self.queued.pop_front() {
+            Some(key)
+        } else {
+            self.expansions = 0;
+            self.continuing_burst = false;
+            byte()?
+        };
+        // This key may have arrived after an interrupt that the editor has
+        // not handled yet. Keep it for that handling, which decides whether
+        // it belongs to a canceled paste.
+        if let Some(key) = key
+            && crate::terminal_flushed()
+        {
+            self.queued.push_front(key);
+            return Err(io::ErrorKind::Interrupted.into());
         }
-        self.expansions = 0;
-        self.continuing_burst = false;
-        byte()
+        Ok(key)
     }
 
     // After canceling a split paste, later packets still belong to the
@@ -340,9 +351,10 @@ impl Keys {
         if prefix.is_some() || matches!(result, Ok(super::Input::Control(_))) {
             session.editor_queue = std::mem::take(&mut self.queued);
         } else if matches!(result, Ok(super::Input::Cancel)) {
+            let queued = std::mem::take(&mut self.queued).into();
             session
                 .editor_queue
-                .extend(drop_interrupted_paste(session, Vec::new()));
+                .extend(drop_interrupted_paste(session, queued));
         }
         result
     }

@@ -153,7 +153,10 @@ export -f a=b 2>/dev/null; echo $?""")
             for shell in (BASH, TONARI):
                 with self.subTest(shell=shell, zone=zone):
                     proc = self.command(shell, "printf '%(%Y %H %Z)T\\n' 0")
-                    self.assertEqual(proc.stdout, b"1970 00 UTC\n")
+                    # GNU Bash on glibc leaves the zone name empty.
+                    expected = (b"1970 00 UTC\n",) if shell == TONARI or sys.platform == "darwin" else \
+                        (b"1970 00 UTC\n", b"1970 00 \n")
+                    self.assertIn(proc.stdout, expected)
         self.env["TZ"] = "Asia/Tokyo"
         self.assertEqual(self.command(TONARI, "printf '%(%H %Z)T\\n' 0").stdout, b"09 JST\n")
         # 10,500 nested arithmetic expansions once overflowed the native stack.
@@ -161,8 +164,10 @@ export -f a=b 2>/dev/null; echo $?""")
         (self.cwd / "deep.sh").write_text("echo " + "$((" * depth + "1" + "))" * depth + "\n")
         proc = subprocess.run([TONARI, "-n", "deep.sh"], cwd=self.cwd, env=self.env,
                               capture_output=True, timeout=60)
-        self.assertEqual(proc.returncode, 2, proc.stderr[-200:])
-        self.assertIn(b"nesting limit exceeded", proc.stderr)
+        # A larger native stack, as on Linux, can parse it all.
+        self.assertIn(proc.returncode, (0, 2), proc.stderr[-200:])
+        if proc.returncode:
+            self.assertIn(b"nesting limit exceeded", proc.stderr)
 
     def test_paste_containing_an_interrupt_byte_does_not_run_its_tail(self):
         # The tty flushes the start marker at 0x03 or 0x1c. GNU Bash 5.3 runs the tail.
@@ -284,9 +289,12 @@ z=$(printf 'a\\0b'); echo "$z" """)
         self.assertEqual(proc.stdout, b"4 tail\n3000003 abq qc\nab\n")
         self.assertEqual(proc.stderr.count(b"ignored null byte"), 3)
         limit = 64 * 1024 * (1024 if sys.platform == "darwin" else 1)
+        # Compare two sizes: the baseline differs between builds and runners.
+        stdout, small = peak("x=$(head -c 100000000 /dev/zero); echo ${#x}")
+        self.assertEqual(stdout, b"0\n")
         stdout, grown = peak("x=$(head -c 400000000 /dev/zero); echo ${#x}")
         self.assertEqual(stdout, b"0\n")
-        self.assertLess(grown, limit)
+        self.assertLess(grown - small, limit // 2, (small, grown))
         # A NUL on the first line marks a binary file, as in GNU Bash.
         (self.cwd / "nul.sh").write_bytes(b"echo \0no\n")
         for args in (["/dev/zero"], ["nul.sh"]):
@@ -322,7 +330,7 @@ z=$(printf 'a\\0b'); echo "$z" """)
         self.assertIn(b"brace expansion exceeds byte limit", stderr)
         self.assertLess(usage.ru_maxrss, 2 * limit)
         # INT_MAX is out of range for a width in GNU Bash as well.
-        for shell in (BASH, TONARI):
+        for shell in (BASH, TONARI) if bash_version() >= (5, 3) else (TONARI,):
             with self.subTest(shell=shell):
                 proc = self.command(shell, """printf -v v '%2147483647s' 1; echo "$? ${#v}"
 printf -v w '%*s' 2147483647 1; echo "$?"; printf '%5s|%-*s|%.2s\\n' a 3 b cde""")
@@ -416,7 +424,7 @@ c[2]=x; echo "[${!c:-noref}][${!c[1]-none}]"
 
     def test_current_shell_substitution_leaves_the_condition_with_inherit_errexit(self):
         source = "if x=${ false; echo cont; }; then echo \"then [$x]\"; fi; echo end"
-        for shell in (BASH, TONARI):
+        for shell in (BASH, TONARI) if bash_version() >= (5, 3) else (TONARI,):
             with self.subTest(shell=shell):
                 proc = self.command(shell, "set -e; shopt -s inherit_errexit\n" + source)
                 self.assertEqual((proc.stdout, proc.returncode), (b"", 1))

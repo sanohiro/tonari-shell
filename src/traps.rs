@@ -263,14 +263,12 @@ const fn signal_bit(sig: i32) -> u64 {
 
 static PENDING: AtomicU64 = AtomicU64::new(0);
 
-// The terminal flushes its input queue when it raises these, trapped or not.
-pub(crate) fn terminal_flush_pending() -> bool {
-    PENDING.load(Relaxed) & (signal_bit(libc::SIGINT) | signal_bit(libc::SIGQUIT)) != 0
-}
-
 extern "C" fn record(sig: i32) {
     if sig == libc::SIGCHLD {
         job_changed();
+    }
+    if matches!(sig, libc::SIGINT | libc::SIGQUIT) {
+        crate::note_terminal_flush();
     }
     PENDING.fetch_or(signal_bit(sig), Relaxed);
 }
