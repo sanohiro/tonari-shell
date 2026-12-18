@@ -380,6 +380,13 @@ fn substitute_inner(
     let width = basic.as_ref().and_then(|_| compiled.width());
     let max_width = width.as_ref().map(|f| f.width);
     let ascii = width.as_ref().filter(|_| text.is_ascii());
+    if ascii.is_none()
+        && let Some((_, literal)) = width.and_then(|f| f.literal_span(pattern))
+        && !literal.is_empty()
+        && memchr::memmem::find(text.as_bytes(), literal).is_none()
+    {
+        return text;
+    }
     let mut out = String::new();
     if let Some(fixed) = ascii
         && mode == All
@@ -502,14 +509,18 @@ fn substitute_inner(
             accepts(&text[start..]).then_some(boundaries - 1)
         } else if let Some(end) = group.and_then(|g| g.run_prefix(&text[start..], true)) {
             end.map(|length| index_of(start + length))
-        } else if let Some(width) = max_width {
-            let last = i.saturating_add(width);
-            if ascii.is_some() {
-                (last < boundaries && accepts(&text[start..at(last)])).then_some(last)
+        } else if let Some(fixed) = width {
+            // Like trimming, a fixed pattern can end only at its scalar
+            // boundary or (in a byte locale) its byte boundary.
+            let last = i + fixed.scalars;
+            if last < boundaries && accepts(&text[start..at(last)]) {
+                Some(last)
+            } else if let Some(positions) = &offsets {
+                let byte = start + fixed.width;
+                (positions.get(last) != Some(&byte) && text.get(start..byte).is_some_and(accepts))
+                    .then(|| index_of(byte))
             } else {
-                (i + 1..=last.min(boundaries - 1))
-                    .rev()
-                    .find(|&j| accepts(&text[start..at(j)]))
+                None
             }
         } else if starts
             .as_ref()

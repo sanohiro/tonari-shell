@@ -435,7 +435,7 @@ pub(crate) fn bracket_end(after_open: &str) -> Option<usize> {
 pub(crate) struct FixedWidth {
     pub(crate) width: usize,
     // The same atoms counted as characters: a multibyte literal is one.
-    scalars: usize,
+    pub(crate) scalars: usize,
     literals_and_questions: bool,
 }
 

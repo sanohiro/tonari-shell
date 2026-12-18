@@ -69,6 +69,51 @@ fn capture_arguments(
     Some(args)
 }
 
+// A literal output helper cannot observe a missing function frame. Its call
+// still determines $_, even if the helper takes no arguments.
+fn current_output<'a>(
+    session: &mut Session,
+    call: SimpleRef<'a>,
+    last: u8,
+) -> Option<(Vec<String>, Option<&'a str>)> {
+    let name = call.words().first()?.as_literal()?;
+    let Some(function) = session.functions.get(name) else {
+        if !session.disabled_builtins.contains(name)
+            && (name == "echo"
+                || name == "printf"
+                    && crate::session::printf::read_only_format(call.words().get(1)?.as_literal()?))
+        {
+            return Some((capture_arguments(call.words(), session, last)?, None));
+        }
+        return None;
+    };
+    if session.shopt.extdebug
+        || session.traced_functions.contains(name)
+        || session.is_nameref("FUNCNEST")
+        || session.function_nesting_full()
+        || !call.words().iter().all(|w| w.as_literal().is_some())
+    {
+        return None;
+    }
+    let cmd = sole_plain_command(function.definition.body.statements())?;
+    let words = cmd.words();
+    let program = words.first()?.as_literal()?;
+    if session.keyword && cmd.has_keyword_args()
+        || session.functions.contains_key(program)
+        || session.disabled_builtins.contains(program)
+        || !(program == "echo"
+            || program == "printf"
+                && matches!(words.get(1)?.as_literal()?, "%s" | "%s\n" | "%s\\n"))
+    {
+        return None;
+    }
+    let args = words
+        .iter()
+        .map(|w| w.as_literal().map(str::to_owned))
+        .collect::<Option<_>>()?;
+    Some((args, call.words().last()?.as_literal()))
+}
+
 pub(crate) fn current_substitution(
     session: &mut Session,
     body: &[parser::Statement],
@@ -78,34 +123,22 @@ pub(crate) fn current_substitution(
     if body.is_empty() {
         return Ok((String::new(), 0));
     }
-    // A single output builtin with inert operands can write to memory directly. Everything
-    // that can redirect stdout or observe traps still executes in a real fd scope.
     if !reply
-        && !session.traps.observes_commands()
+        && !session.noexec
         && !session.xtrace
+        && !session.traps.observes_commands()
         && let Some(cmd) = sole_plain_command(body)
         && (!session.keyword || !cmd.has_keyword_args())
-        && let Some(name @ ("echo" | "printf")) =
-            cmd.words().first().and_then(parser::Word::as_literal)
-        && !session.functions.contains_key(name)
-        && !session.disabled_builtins.contains(name)
-        && !session.noexec
-        && (name == "echo"
-            || cmd
-                .words()
-                .get(1)
-                .and_then(parser::Word::as_literal)
-                .is_some_and(crate::session::printf::read_only_format))
-        && let Some(words) = capture_arguments(cmd.words(), session, last)
+        && let Some((words, arg)) = current_output(session, cmd, last)
     {
         let mut output = Vec::new();
-        let code = if name == "echo" {
+        let code = if words[0] == "echo" {
             crate::builtins::echo_into(&words[1..], &mut output, session);
             0
         } else {
             crate::session::printf::run(session, &words[1..], Some(&mut output))
         };
-        session.remember_literal_argument(&words);
+        session.remember_argument(arg.unwrap_or_else(|| words.last().unwrap()));
         if code != 0
             && session.shopt.inherit_errexit
             && session.exit_on_error()

@@ -1,5 +1,46 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · shbench and Oils / shbench と Oils
+
+- In `${ f; }`, a function that only prints literal text still paid for a
+  temporary file and stdout restoration on every call. Reuse the builtin
+  output buffer for a plain literal call to a single unredirected builtin
+  (`echo` or simple string `printf`). Resolve both names on each call, keep
+  the caller's last argument in `$_` and retain the frame for observers,
+  dynamic operands or state changes. Check `tests/shell.py -k current_output_function`.
+- The Oils Coreutils script embeds C conditionals. Counting their `if` tokens
+  as shell nesting made `compound_boundary` speculate far beyond the command.
+  On macOS arm64 the original 1.76 MB file triggered 12.88 MB of probes larger
+  than 5 KB. Try nearby lines first and suppress opener hints inside simple
+  here-documents. The ordinary parser still verifies the close. Run
+  `cargo test embedded_conditionals` and the [workload comparison](benchmarks.md#external-iterations).
+- A large shell conditional can also exceed the reader window. In util-linux
+  2.40, validation at line 1 of a temporary body fragment revisited 33.6 MB
+  across 1,796 parses of at least 2 KB. A wider read window moved the
+  boundary and made it worse. Retain one inner fragment after 4 KiB instead.
+  Always reparse the original unit before execution. Run
+  `tests/shell.py -k nested_fragment` to check the closing line, subsequent
+  input, syntax errors and `-n`.
+- Fixed-width replacement can reuse the two lengths considered by trimming.
+  The C locale may match three question marks against the bytes of one
+  character. Check both lengths at UTF-8 boundaries. A missing required
+  literal rules out the whole match. See `tests/shell.py -k fixed_width`.
+
+- `${ f; }` で固定文字列を出力するだけの関数でも、毎回一時ファイルを作って
+  標準出力を復元していた。引数がリテラルで、関数内の処理がリダイレクトのない
+  `echo` または単純な文字列の `printf` だけなら、組み込みの出力バッファを使う。
+  関数と組み込みは毎回解決し、`$_` は呼び出し側の最後の引数を保つ。
+  トラップや動的な展開、状態変更がある場合は通常実行する。
+- Oils の Coreutils ではヒアドキュメント内の C の `if` で入れ子の予測が外れた。
+  短い範囲から探し、単純なヒアドキュメントでは開始語の推測を抑える。
+  終端は従来どおりパーサーで確認する。
+- util-linux 2.40 では読み取り範囲をまたぐ条件文の内側を繰り返し解析していた。
+  バッファの拡大は逆効果だったため、4 KiB 以上の本体では未完の断片をもう一段
+  だけ保持する。実行前には元の入力全体を解析する。
+- 固定幅の置換でもトリムと同じく文字数とバイト数の両方を試す。C ロケールでは
+  `???` が 3 バイトの 1 文字に一致し得る。切れ目は UTF-8 境界に限定し、
+  必須のリテラルがなければ全体を省く。再現手順は上記と[計測記録](benchmarks.md#external-iterations)を参照。
+
 ## 2026-12-18 · Indirect IFS in command substitution / コマンド置換中の IFS 参照
 
 On macOS arm64, `/tmp/tonari027.2WyOQCTA/merge111/tonari` (998bb661,

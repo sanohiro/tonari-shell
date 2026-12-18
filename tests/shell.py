@@ -7243,6 +7243,17 @@ s='a?b?'; p='?\?'; printf '%s\n' "${s//$p/X}"
 printf '%s\\n' "${s//$p/X}" "${s##$p}" "${s%%$p}"
 """, 0, "X:X\n:xy-12\n雪😀-ab:\n".encode(), minimum=5)
 
+    def test_fixed_width_replacement_keeps_multibyte_boundaries(self):
+        self.env["LC_ALL"] = "C"
+        self.compare(r"""s='雪abc'; p='???'
+echo "${s/$p/X}" "${s//$p/X}" "${s/#$p/X}" "${s/%$p/X}"
+""", 0, "Xabc XX Xabc 雪X\n".encode(), minimum=5)
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare(r"""s='雪aé😀bé'; p='??é'
+printf '%s\n' "${s/$p/X}" "${s//$p/X}" "${s/#$p/X}" "${s/%$p/X}"
+p='[雪😀]?é'; printf '%s\n' "${s//$p/Y}"
+""", 0, "X😀bé\nXX\nX😀bé\n雪aéX\nYY\n".encode(), minimum=5)
+
     def test_uncached_launch_honors_execignore_on_inherited_path(self):
         first, second = self.cwd / "first", self.cwd / "second"
         first.mkdir()
@@ -10239,6 +10250,37 @@ two'
 printf '<%s>' "${!a[@]}" "${a[@]}"
 mapfile -tO 400 empty </dev/null; declare -p empty""",
                      0, b'<0><2><3><4><81><keep><one><two><tail><sparse>declare -a empty=()\n', minimum=4)
+
+    def test_nested_fragment_crosses_reader_buffer(self):
+        script = self.cwd / "nested.sh"
+        arm = "if :; then\n: <<HERE\nif\nfi\nHERE\nfi\n"
+        source = ("if :; then\nif :; then\n#" + "x" * 5000 + "\n" + arm * 4100 +
+                  'echo "$LINENO"\nfi\nfi\necho end\n')
+        for tail in ("", ")\n"):
+            script.write_text(source + tail)
+            for flags in ([], ["-n"]):
+                for shell in (BASH, TONARI):
+                    with self.subTest(shell=shell, flags=flags, tail=tail):
+                        proc = subprocess.run([shell, *flags, script], env=self.env,
+                                              cwd=self.cwd, capture_output=True, timeout=15)
+                        self.assertEqual(proc.returncode, 2 if tail else 0, proc.stderr)
+                        self.assertEqual(proc.stdout, b"" if flags else b"24604\nend\n")
+                        self.assertEqual(bool(proc.stderr), bool(tail))
+
+    def test_current_output_function_dispatch_and_last_argument(self):
+        self.compare(r"""f(){ echo first; }
+printf '<%s:%s>\n' "${ f; }" "$_"
+f(){ printf '%s\n' one two; }
+printf '<%s:%s>\n' "${ f more; }" "$_"
+f(){ echo "$1"; }
+echo "${ f dynamic; }"
+f(){ echo saved >out; }
+v=${ f; }
+echo "<$v>$(cat out)"
+f(){ echo overridden; }
+echo(){ printf 'func:%s\n' "$1"; }
+printf '%s\n' "${ f; }"
+""", 0, b"<first:f>\n<one\ntwo:more>\ndynamic\n<>saved\nfunc:overridden\n", minimum=(5, 3))
 
     def test_current_shell_capture_with_closed_stdout_and_restrictive_umask(self):
         source = r"""umask 777

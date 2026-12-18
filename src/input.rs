@@ -582,6 +582,7 @@ struct BodyFragment {
     inner: Option<parser::Incomplete>,
     here: Option<parser::HereDocHint>,
     in_case_arm: bool,
+    nested: Option<Box<BodyFragment>>,
 }
 impl BodyFragment {
     fn continues(
@@ -589,6 +590,16 @@ impl BodyFragment {
         reason: Option<parser::Incomplete>,
         line: &str,
         session: &Session,
+    ) -> bool {
+        self.extend(reason, line, session, true)
+    }
+
+    fn extend(
+        &mut self,
+        reason: Option<parser::Incomplete>,
+        line: &str,
+        session: &Session,
+        outer: bool,
     ) -> bool {
         let Some(parser::Incomplete::CompoundEnd(close)) = reason else {
             return still_open(reason, line, session);
@@ -602,6 +613,7 @@ impl BodyFragment {
         }
         if line.contains('\0') || session.reads_aliases() && session.aliases.may_occur(line) {
             self.text.clear();
+            self.nested = None;
             self.here = None;
             return false;
         }
@@ -629,8 +641,24 @@ impl BodyFragment {
             return true;
         }
         self.here = None;
-        if close != "esac" && self.inner.is_some() && still_open(self.inner, line, session) {
-            return true;
+        if close != "esac" && self.inner.is_some() {
+            // Keep one inner fragment for large nested commands. A nested
+            // header otherwise triggers a parse of the growing outer body.
+            if outer
+                && self.text.len() >= 4096
+                && matches!(self.inner, Some(parser::Incomplete::CompoundEnd(_)))
+            {
+                if self
+                    .nested
+                    .get_or_insert_with(Default::default)
+                    .extend(self.inner, line, session, false)
+                {
+                    return true;
+                }
+                self.nested = None;
+            } else if still_open(self.inner, line, session) {
+                return true;
+            }
         }
         if close == "esac"
             && self.in_case_arm
