@@ -913,9 +913,10 @@ impl Session {
         if !dest_ok {
             return false;
         }
-        let source_ok = self.variables.get(source).is_some_and(|v| {
-            !v.dynamic && !v.nameref && v.elements.is_some()
-        });
+        let source_ok = self
+            .variables
+            .get(source)
+            .is_some_and(|v| !v.dynamic && !v.nameref && v.elements.is_some());
         if !source_ok {
             return false;
         }

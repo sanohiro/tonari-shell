@@ -87,22 +87,17 @@ impl PreparedCommand {
         statement: &crate::parser::Statement,
         session: &mut Session,
     ) -> Option<Box<Self>> {
-        let (raw_words, raw_redirects, raw_assignments, has_keywords): (
-            &[Word],
-            &[Redirect<Word>],
-            &[(String, crate::parser::Assignment<Word>)],
-            bool,
-        ) = match &statement.command {
-            crate::parser::Command::Simple(words) => (words, &[], &[], false),
+        let (raw_words, raw_redirects, raw_assignments, has_keywords) = match &statement.command {
+            crate::parser::Command::Simple(words) => (&words[..], &[][..], &[][..], false),
             _ => {
                 let cmd = statement.single_stage()?;
                 if cmd.compound.is_some() {
                     return None;
                 }
                 (
-                    &cmd.words,
-                    &cmd.redirects,
-                    &cmd.assignments,
+                    &cmd.words[..],
+                    &cmd.redirects[..],
+                    &cmd.assignments[..],
                     !cmd.keyword_args.is_empty(),
                 )
             }
@@ -311,10 +306,7 @@ impl PreparedCommand {
             let _interrupt = crate::traps::ForegroundInterrupt::new(session, true);
             let result = start(
                 self,
-                None,
-                None,
-                None,
-                false,
+                StagePipes::default(),
                 status,
                 session,
                 Default::default(),

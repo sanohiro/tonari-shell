@@ -42,7 +42,7 @@ pub(super) enum Builtin {
     Alias,
     Trap,
     Completion,
-    BuiltinPrefix,
+    Prefix,
     Unknown,
 }
 
@@ -196,7 +196,7 @@ builtin_registry! { args, last_status;
     "bg" => Builtin::Jobs,
     "bind" => Builtin::Control,
     "break" => Builtin::LoopControl,
-    "builtin" => Builtin::BuiltinPrefix,
+    "builtin" => Builtin::Prefix,
     "caller" => Builtin::Control,
     "cd" => Builtin::Directory,
     "command" => Builtin::Describe,
@@ -431,7 +431,7 @@ pub(super) fn eval_builtin(
             session,
         )),
         Builtin::Describe => Flow::Continue(lookup::describe(cmd, session)),
-        Builtin::BuiltinPrefix => {
+        Builtin::Prefix => {
             if let Some(opt) = args.first()
                 && opt.starts_with('-')
                 && opt != "-"

@@ -3819,12 +3819,24 @@ mod tests {
         let mut shell = Session::default();
         shell.assign("src", &"0".repeat(1024 * 1024));
         shell.assign("dst", "");
-        assert!(shell.assign_existing_replace("dst", "src", "0", "", crate::word::ReplaceMode::All));
+        assert!(shell.assign_existing_replace(
+            "dst",
+            "src",
+            "0",
+            "",
+            crate::word::ReplaceMode::All
+        ));
         let dst = shell.variables.get("dst").unwrap().value.as_ref().unwrap();
         assert!(dst.is_empty());
         assert!(dst.capacity() < 8192);
         shell.assign("src", &("a".repeat(65536) + "0"));
-        assert!(shell.assign_existing_replace("dst", "src", "0", "", crate::word::ReplaceMode::All));
+        assert!(shell.assign_existing_replace(
+            "dst",
+            "src",
+            "0",
+            "",
+            crate::word::ReplaceMode::All
+        ));
         assert_eq!(shell.stored_scalar("dst").unwrap(), "a".repeat(65536));
     }
 

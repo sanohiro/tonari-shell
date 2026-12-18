@@ -200,15 +200,13 @@ impl Environment {
                 if let Some(cached) = &*session.external_command_env.borrow()
                     && cached.parent.as_ref().is_some_and(|p| Rc::ptr_eq(p, &base))
                     && cached.generation == Some(generation)
+                    && cached.entries.len() == overrides.len()
+                    && cached
+                        .own_changes()
+                        .zip(&overrides)
+                        .all(|((key, value), &(k, v))| key == k && value == v)
                 {
-                    if cached.entries.len() == overrides.len()
-                        && cached
-                            .own_changes()
-                            .zip(&overrides)
-                            .all(|((key, value), &(k, v))| key == k && value == v)
-                    {
-                        return Ok(cached.clone());
-                    }
+                    return Ok(cached.clone());
                 }
                 let env = Self::overlay(&base, &overrides, generation)?;
                 let retained = env.entries.capacity() * size_of::<EntrySpan>()
@@ -284,7 +282,7 @@ impl Environment {
             has_dynamic |= is_dynamic_env_name(k);
             entries.push(EntrySpan::push(&mut buffer, k, v.as_deref()));
         }
-        let mut effective: Vec<_> = entries.iter().copied().collect();
+        let mut effective: Vec<_> = entries.to_vec();
         if cacheable {
             // Compare raw scope order on the next hit. Only the last value
             // for each name is visible to this child.
@@ -436,10 +434,7 @@ impl External {
                     match lookup::candidate_mode(c) {
                         Ok(mode) if mode & libc::S_IFMT == libc::S_IFDIR => continue,
                         Err(e)
-                            if matches!(
-                                e.raw_os_error(),
-                                Some(libc::ENOENT | libc::ENOTDIR)
-                            ) =>
+                            if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) =>
                         {
                             continue;
                         }

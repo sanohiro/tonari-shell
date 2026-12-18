@@ -306,8 +306,7 @@ fn read_key(
     history: bool,
     single: bool,
     filtering: bool,
-    point: &mut usize,
-    undo: &mut super::Undo,
+    (point, undo): (&mut usize, &mut super::Undo),
 ) -> io::Result<Key> {
     let mut chunk = String::new();
     let key = read_raw(keys, session, &mut chunk, history, single, filtering)?;
@@ -1232,7 +1231,15 @@ pub(super) fn choose(
             }
             io::stderr().write_all(out.as_bytes())?;
         }
-        match read_key(keys, session, query, false, single, *filtering, point, undo)? {
+        match read_key(
+            keys,
+            session,
+            query,
+            false,
+            single,
+            *filtering,
+            (point, undo),
+        )? {
             Key::Cancel => return Ok(None),
             Key::Changed => {
                 painted = None;
@@ -1388,7 +1395,7 @@ pub(super) fn history(
         painted = stable.then_some((*selected, end));
         io::stderr().write_all(screen.output.as_bytes())?;
         refresh = false;
-        match read_key(keys, session, query, true, false, true, point, undo)? {
+        match read_key(keys, session, query, true, false, true, (point, undo))? {
             Key::Cancel => return Ok(None),
             Key::Accept => {
                 filter.fill(session, query, *selected + 1, &|| {

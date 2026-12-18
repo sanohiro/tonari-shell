@@ -945,7 +945,7 @@ fn write_history_file(
                 if (original.dev(), original.ino()) == (meta.dev(), meta.ino()) {
                     let mut last = [0];
                     input.read_exact_at(&mut last, meta.len() - 1)?;
-                    if last != [b'\n'] {
+                    if last != *b"\n" {
                         output.write_all(b"\n")?;
                     }
                 }

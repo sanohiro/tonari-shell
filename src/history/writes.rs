@@ -96,7 +96,9 @@ impl Disk {
     fn contains(&self, (dev, ino): (u64, u64)) -> io::Result<bool> {
         self.any_block(|bytes| {
             Ok(bytes
-                .chunks_exact(RECORD)
+                .as_chunks::<RECORD>()
+                .0
+                .iter()
                 .any(|r| r[..8] == dev.to_ne_bytes() && r[8..16] == ino.to_ne_bytes()))
         })
     }
@@ -111,10 +113,12 @@ impl Disk {
 
     fn entries(&self, mut visit: impl FnMut(Entry) -> io::Result<()>) -> io::Result<()> {
         self.read(|bytes| {
-            for row in bytes.chunks_exact(RECORD) {
+            for row in bytes.as_chunks::<RECORD>().0 {
                 let mut words = row
-                    .chunks_exact(8)
-                    .map(|b| u64::from_ne_bytes(b.try_into().unwrap()));
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|&b| u64::from_ne_bytes(b));
                 let id = (words.next().unwrap(), words.next().unwrap());
                 visit((
                     id,

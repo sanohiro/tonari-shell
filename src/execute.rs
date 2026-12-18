@@ -391,12 +391,17 @@ fn at_enclosing_depth<T>(
 
 // Expansions that can read stdin or observe the stage PID must run after pipe
 // installation. In particular, `printf x | echo "$(cat)"` consumes that pipe.
-fn start_raw(
-    mut raw: SimpleCommand<Word>,
+#[derive(Default)]
+struct StagePipes<'a> {
     input: Option<OwnedFd>,
     output: Option<OwnedFd>,
-    next_reader: Option<&OwnedFd>,
+    next_reader: Option<&'a OwnedFd>,
     live_writer: bool,
+}
+
+fn start_raw(
+    mut raw: SimpleCommand<Word>,
+    pipes: StagePipes<'_>,
     last_status: u8,
     session: &mut Session,
     launch: crate::jobs::Launch,
@@ -429,22 +434,19 @@ fn start_raw(
         || raw.words.iter().any(|w| stage_expansion(w, session));
     if !observable {
         return match prepare(raw, session, last_status, CommandContext::Pipeline) {
-            Ok(mut cmd) => start(
-                &mut cmd,
-                input,
-                output,
-                next_reader,
-                live_writer,
-                last_status,
-                session,
-                launch,
-            ),
+            Ok(mut cmd) => start(&mut cmd, pipes, last_status, session, launch),
             Err(e) => {
                 diagnostic!("{e}");
                 Ok(Stage::Status(e.status))
             }
         };
     }
+    let StagePipes {
+        input,
+        output,
+        next_reader,
+        ..
+    } = pipes;
     let setup = connect_pipe(input.as_ref(), output.as_ref(), next_reader);
     if !launch.background {
         session.jobs.refresh_snapshot(&mut session.traps);
@@ -526,10 +528,12 @@ fn parent_reports_exec_error(session: &Session) -> bool {
 
 fn start(
     cmd: &mut PreparedCommand,
-    input: Option<OwnedFd>,
-    output: Option<OwnedFd>,
-    next_reader: Option<&OwnedFd>,
-    live_writer: bool,
+    StagePipes {
+        input,
+        output,
+        next_reader,
+        live_writer,
+    }: StagePipes<'_>,
     last_status: u8,
     session: &mut Session,
     launch: crate::jobs::Launch,
@@ -882,10 +886,11 @@ pub(super) fn capture_external(
     session.subshell_depth += 1;
     let stage = start(
         &mut cmd,
-        input,
-        Some(writer),
-        None,
-        false,
+        StagePipes {
+            input,
+            output: Some(writer),
+            ..Default::default()
+        },
         last,
         session,
         Default::default(),
@@ -1357,10 +1362,7 @@ fn run_external(
                             return Ok(Flow::Continue(code));
                         }
                         let writes_null = |r: &Redirect| {
-                            matches!(
-                                r.target,
-                                Target::Write | Target::Clobber | Target::Append
-                            )
+                            matches!(r.target, Target::Write | Target::Clobber | Target::Append)
                         };
                         let null_discard = matches!(
                             cmd.redirects.as_slice(),
@@ -1426,7 +1428,7 @@ fn run_external(
             },
         ));
     }
-    let stage = start(cmd, None, None, None, false, last_status, session, launch)?;
+    let stage = start(cmd, StagePipes::default(), last_status, session, launch)?;
     let status = match stage {
         Stage::Child(pid) | Stage::GroupedChild(pid) if launch.group.is_some() => {
             stage.join_group(&mut launch);
@@ -1593,10 +1595,7 @@ pub(crate) fn run_array_assignment(
                 if value.len() <= bytes.len() {
                     let len = value.len();
                     bytes[..len].copy_from_slice(value.as_bytes());
-                    session.push_existing_indexed(
-                        base,
-                        std::str::from_utf8(&bytes[..len]).unwrap(),
-                    )
+                    session.push_existing_indexed(base, std::str::from_utf8(&bytes[..len]).unwrap())
                 } else {
                     let owned = value.to_owned();
                     session.push_existing_indexed(base, &owned)
@@ -1675,7 +1674,8 @@ fn expand_simple_key<'a>(
     if raw.is_empty() || raw.contains(['\\', '`', '[', ']']) {
         return None;
     }
-    if allow_quotes && let Some(quoted) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+    if allow_quotes && let Some(quoted) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))
+    {
         return (!quoted.contains('\'') && !quoted.is_empty()).then_some(quoted);
     }
     let body = if allow_quotes
@@ -2050,7 +2050,13 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
                             && !needle.is_empty()
                             && let Some(rep) = plain_word_text(replacement)
                             && !rep.contains(['&', '\\'])
-                            && session.assign_existing_replace(key, &modify.name, needle, rep, *mode)
+                            && session.assign_existing_replace(
+                                key,
+                                &modify.name,
+                                needle,
+                                rep,
+                                *mode,
+                            )
                         {
                             return true;
                         }
@@ -2270,10 +2276,12 @@ pub fn run_pipeline(
             };
             start_raw(
                 raw,
-                incoming,
-                output,
-                input.as_ref(),
-                stages.last().is_some_and(|stage| stage.pid().is_some()),
+                StagePipes {
+                    input: incoming,
+                    output,
+                    next_reader: input.as_ref(),
+                    live_writer: stages.last().is_some_and(|stage| stage.pid().is_some()),
+                },
                 last_status,
                 session,
                 launch,
