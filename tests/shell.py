@@ -387,6 +387,21 @@ for i in 1 2 3 4 5 6; do
 done""", 0, b"".join(f"<a */{i}>".encode() + f"<{i}>".encode() * 7 + f"<{v}><end>".encode()
                      for i, v in enumerate(("old", "old", "old", "", "?", "new"), 1)))
 
+    def test_repetition_distinguishes_ambiguous_edges(self):
+        self.compare(r"""
+shopt -s extglob
+v=abcabc
+echo "${v#+(ab|c)}:${v##+(ab|c)}:${v%+(ab|c)}:${v%%+(ab|c)}"
+v=ab
+echo "${v#+(a|ab)}:${v##+(a|ab)}:${v%+(b|ab)}:${v%%+(b|ab)}"
+[[ ab == +(a|ab) && ab == +(b|ab) ]] && echo overlap
+[[ a == +(ab|c) ]] || echo partial
+[[ abcdab == +(ab|c)*+(ab|c) ]] && echo gap
+[[ ab == +(ab|c)*+(ab|c) ]] || echo short
+[[ 日本a日本 == +(日本|a) ]] && echo wide
+[[ '' == +(|x) ]] && echo nullable
+""", 0, b"cabc::abcab:\nb::a:\noverlap\npartial\ngap\nshort\nwide\nnullable\n", minimum=5)
+
     def test_extglob_star_has_room_for_both_edges(self):
         self.compare(r"""
 for v in ab abcd abZZcd cdab a abcdx; do

@@ -286,7 +286,7 @@ fn repeat_ends(
 ) {
     // A deterministic run reaches each boundary once, already in order.
     if let [start] = starts
-        && let Some(run) = fixed_run(options)
+        && let Some(run) = deterministic_run(options, true)
     {
         let mut pos = *start;
         if empty {
@@ -654,14 +654,39 @@ fn strip_last_literal<'v>(options: &[Vec<Atom>], value: &'v str) -> Option<&'v s
     })
 }
 
-fn unit_run(atom: &Atom) -> Option<(Run<'_>, bool)> {
+fn unit_run(atom: &Atom, prefix: bool) -> Option<(Run<'_>, bool)> {
     let Atom::Group(op @ (b'+' | b'*'), alternatives) = atom else {
         return None;
     };
-    Some((fixed_run(alternatives)?, *op == b'*'))
+    Some((deterministic_run(alternatives, prefix)?, *op == b'*'))
 }
 
-fn fixed_run(alternatives: &[Vec<Atom>]) -> Option<Run<'_>> {
+// Different lengths are safe when the edge being consumed determines
+// a unique length. Bound pairwise work for large mixed-width unions.
+fn unambiguous_literals(options: &[Vec<Atom>], prefix: bool) -> bool {
+    if options.len() > 8 {
+        return false;
+    }
+    options.iter().all(|seq| {
+        let [Atom::Text(text)] = seq.as_slice() else {
+            return false;
+        };
+        !text.is_empty()
+            && options.iter().all(|other| {
+                let [Atom::Text(s)] = other.as_slice() else {
+                    return false;
+                };
+                s.len() <= text.len()
+                    || if prefix {
+                        !s.starts_with(&**text)
+                    } else {
+                        !s.ends_with(&**text)
+                    }
+            })
+    })
+}
+
+fn deterministic_run(alternatives: &[Vec<Atom>], prefix: bool) -> Option<Run<'_>> {
     Some(match alternatives.first()?.as_slice() {
         [unit @ (Atom::Any | Atom::Class(..) | Atom::CharacterClass(_))]
             if alternatives.len() == 1 =>
@@ -670,9 +695,9 @@ fn fixed_run(alternatives: &[Vec<Atom>]) -> Option<Run<'_>> {
         }
         [Atom::Text(text)]
             if !text.is_empty()
-                && alternatives.iter().skip(1).all(
+                && (alternatives.iter().skip(1).all(
                     |seq| matches!(seq.as_slice(), [Atom::Text(s)] if s.len() == text.len()),
-                ) =>
+                ) || unambiguous_literals(alternatives, prefix)) =>
         {
             Run::Literals(alternatives)
         }
@@ -848,7 +873,7 @@ impl Pattern {
             .filter(|(_, atom)| !matches!(atom, Atom::Text(_) | Atom::Choice(_)));
         let single_run = variable
             .next()
-            .and_then(|(i, atom)| unit_run(atom).map(|_| i))
+            .and_then(|(i, atom)| unit_run(atom, true).map(|_| i))
             .filter(|_| variable.next().is_none());
         fn independent(atoms: &[Atom]) -> bool {
             atoms.iter().enumerate().all(|(i, atom)| match atom {
@@ -888,7 +913,7 @@ impl Pattern {
             };
             rest = next;
         }
-        let (unit, empty) = unit_run(&self.atoms[i])?;
+        let (unit, empty) = unit_run(&self.atoms[i], true)?;
         if rest.is_empty() {
             return Some(empty);
         }
@@ -968,13 +993,13 @@ impl Pattern {
         })
     }
 
-    // Walk identical-width literal alternatives backwards. Every step has
+    // Walk unambiguous literal alternatives backwards. Every step has
     // one possible start, even if more than one branch matches.
     pub(crate) fn repeated_suffix(&self, value: &str, longest: bool) -> Option<Option<usize>> {
         let [atom] = self.atoms.as_slice() else {
             return None;
         };
-        let (Run::Literals(options), empty) = unit_run(atom)? else {
+        let (Run::Literals(options), empty) = unit_run(atom, false)? else {
             return None;
         };
         let mut rest = value;
@@ -993,7 +1018,7 @@ impl Pattern {
         let [atom] = self.atoms.as_slice() else {
             return None;
         };
-        let (unit, empty) = unit_run(atom)?;
+        let (unit, empty) = unit_run(atom, true)?;
         let cache_ascii = !super::glob_locale::collated_ranges();
         Some(super::localized(|| {
             if !longest && empty {
@@ -1024,7 +1049,7 @@ impl Pattern {
     ) -> Result<Option<&'v str>, ()> {
         if !PATHNAME
             && !period
-            && let Some((unit, empty)) = unit_run(atom)
+            && let Some((unit, empty)) = unit_run(atom, prefix)
         {
             if empty {
                 return Ok(Some(value));
