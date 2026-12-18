@@ -1,5 +1,187 @@
 # Startup and execution / 起動と実行性能
 
+<a id="recheck-arrays"></a>
+## 2026-12-18 · Repeated noninteractive work / 非対話の反復処理を再計測
+
+[All medians and ranges](noninteractive-20261218/recheck.csv) ·
+[Focused scripts](noninteractive-20261218/recheck.py) ·
+[Review notes](engineering-notes.md#array-recheck)
+
+Apple M1, macOS 27.2.1 arm64, APFS, repository root. Build with
+`sh tools/build-release.sh` and each revision's own PGO training.
+Rotate shell order, use a temporary HOME, inherited PATH and en_US.UTF-8.
+Require identical stdout, zero exit and empty stderr. Times below are
+medians in ms after startup, from sending the gate line to process exit.
+The main six suites include launch. Use 5429a351 and 075776b2 as base and
+final. The intermediate 5c47eda5 includes array reads and short writes,
+a4fb7a2d adds long writes and match tables, and 008e1078 restores early
+prefix matches. The temporary first prototype
+used the arithmetic parser's first three tokens for binary subscripts.
+
+| Work / 処理 | Base | Intermediate | Final | Bash |
+|---|---:|---:|---:|---:|
+| indexed, 10k reads | 6.123 | 2.861 | 2.237 | 18.328 |
+| offset, 9k reads | 7.056 | 3.769 | 3.002 | 21.412 |
+| ring, 9k writes | 6.555 | 4.273 | 3.084 | 19.495 |
+| quoted mixed fields, 5k | 6.355 | 4.465 | 4.470 | 26.650 |
+| set65536, 2k | 6.988 | 3.102 | 3.101 | — |
+| alternating65536, 2k | 3.608 | 9.866 | 2.676 | — |
+| mixedtrim, 100 | 0.749 | 0.741 | 0.475 | 1.925 |
+| overlap512 | 4.771 | — | 0.420 | 334.621 |
+| overlap4096 | 254.668 | 0.521 | 0.509 | — |
+| sub4096 | 254.690 | 0.523 | 0.519 | — |
+| short131072, 6 | 1.592 | 17.968 | 0.726 | — |
+| all32768, 6 | 2,191.804 | 5.036 | 5.040 | — |
+| all131072, 6 | >10,000 | 18.735 | 18.373 | — |
+
+The trial column uses the three-token prototype for index arithmetic,
+5c47eda5 for mixed fields and the pre-pattern control mixedtrim,
+008e1078 for large values and a4fb7a2d for the remaining match tables.
+The base early rows come from the preceding comparison with a4fb7a2d
+and 008e1078. Dashes mark unmeasured comparisons.
+
+1. `execute::assign_existing_word` and `resolve_simple_rhs` share live
+   decimal index evaluation. The original indexed test reads four slots
+   10,000 times. Also vary strides, offsets and writes. The token prototype
+   improved reads but did extra parsing for compound expressions. Keep
+   only a single operator with a stored left operand. Retain the normal
+   evaluator for the fallback control. Check the storage type before
+   expanding a key, avoid a read before a map write and check the same
+   binding's readonly flag once.
+2. `prepare::loop_argument` reads quoted keys without rebuilding the argv
+   on each iteration. Compare 5,000 printf calls with indexing, a changing
+   subscript, an associative key and plain or mixed arguments. Keep
+   `j++` in normal expansion. A trial comparing all long values after
+   field resolution regressed unquoted tail8192 from 1.027 to 2.202 ms
+   in the exploratory release build (LTO off, 16 codegen units). Drop it.
+   `Elements::insert_text` reuses short dense slots and accepts ownership
+   of staged long values. Test fixed and alternating inputs and sparse writes.
+3. At 64 KiB the new array argument path exposed another cost.
+   `remember_literal_argument` compared the final argument with `$_`
+   after every refresh. Falling back above 8 KiB lost the gain when
+   the argument was followed by another field. Swapping every large
+   final argument instead regressed bare65536 from 7.970 to 16.002 ms
+   over 2,000 iterations in the exploratory build. Keep the validated
+   unquoted field and transfer only refreshed quoted parameters.
+4. `deterministic_run` checks the relevant edge of unequal-width alternatives.
+   Requiring both edges to be unique missed the suffix of `a|ab`.
+   The groups suite checks whole matches and longest trims in both
+   overlap directions, UTF-8 and token-like words. `same` deliberately
+   retains ambiguity.
+5. `substitute_inner` reuses a suffix cut. For N copies of a followed by
+   caa, `/%+(aa|bb)/X` needs only the final aa. For `%%+(a|ba)` and
+   `/%+(a|ba)/X`, both words end in a. The suffix-only trial still
+   took 42.110–44.000 ms for the trim at N=4096 in the exploratory
+   build. `spans::repeat_literals` shares a row across starts.
+   `inner` is a negative control rejected by the missing final d.
+   Early tests use ab followed by zeros, six operations. Review found
+   full-row setup even for a short prefix. Try a deterministic match before
+   preparing all offsets. Keep the row for later global matches.
+
+**Reproduction**
+
+Set `base`, `array`, `table`, `edge` and `final` to absolute paths for
+5429a351, 5c47eda5, a4fb7a2d, 008e1078 and 075776b2 respectively.
+
+```sh
+export PYTHONPATH=tools
+driver=docs/noninteractive-20261218/recheck.py
+bash53=/opt/homebrew/bin/bash
+for suite in index args groups; do
+  python3.14 "$driver" "$suite" "$base" "$array" "$final" "$bash53"
+done
+python3.14 "$driver" early "$table" "$final"
+python3.14 "$driver" suffix "$base" "$table" "$final"
+for suite in large lastarg; do
+  python3.14 "$driver" "$suite" "$base" "$edge" "$final"
+done
+python3.14 "$driver" small "$base" "$final" "$bash53"
+for suite in korn reuse continuations; do
+  python3.14 tools/bench_noninteractive.py --"$suite" --runs 8 "$base" "$final" /bin/ksh "$bash53"
+done
+python3.14 tools/bench_noninteractive.py --portable --runs 8 "$base" "$final" /bin/ksh /bin/dash /bin/zsh "$bash53"
+for suite in development loops; do
+  python3.14 tools/bench_noninteractive.py --"$suite" --runs 8 "$base" "$final" /bin/zsh "$bash53"
+done
+```
+
+The first three focused suites used two warmups and 12 samples including
+the temporary prototype before the array column. The remaining focused
+suites used one warmup, seven samples for large and lastarg and five for the others.
+The six launch suites used two warmups. Copy the focused driver to a
+temporary directory before checking out 075776b2 for the repository
+scripts and set `driver` to its new path. See the existing
+[execution paths](#korn-mechanisms), [argument controls](#korn-arguments)
+and [continuations](#korn-continuations). The filesystem checks still
+depend on live paths. A command substitution must preserve parent state,
+including the observable parent of redirected external commands.
+
+The original release also ran early through first131072. Its all131072
+case exceeded the 10-second sample limit, so use the two later builds
+for the complete early suite. At 32,768 and 65,536 zeros, six global
+replacements took 2,191.804 and 8,797.211 ms on the original release.
+A Bash 5.3.20 witness with 300 zeros and `//+(0|00)c/Y` exceeded the
+test timeout. The regression test uses `00|11` and separately checks
+overlap on a suffix. The small suite limits the Bash comparison to 512.
+
+| Launch suite | Lower median than Bash 5.3.20 | zsh 5.9 | Apple ksh 93u+ | Apple dash |
+|---|---:|---:|---:|---:|
+| korn | 28/28 | — | 23/28 | — |
+| portable | 15/15 | 15/15 | 8/15 | 8/15 |
+| development | 8/8 | 8/8 | — | — |
+| loops | 18/18 | 18/18 | — | — |
+| reuse | 19/19 | — | 18/19 | — |
+| continuations | 19/19 | — | 15/19 | — |
+
+Some inputs recur across suites. These are raw median rankings.
+Ranges overlap in short commands. The revision's strongest evidence is
+in repeated operations, also measured without startup. Six launch rows
+had slightly higher medians than base (fmt, portable list and subshell,
+format, counter, trapcount), by at most 0.199 ms. The two-thirds Bash
+target was missed by the cd subshells, Git and file lists, repo and cut,
+plus the ambiguous same controls. The latter use both a and aa.
+
+In korn, the three subshells with cd still take 37.725–49.702 ms for
+60 or 80 calls versus ksh at 4.693–5.169. Replaying a directory change
+after a binding failure would break the [directory contract](#directory-bindings).
+The readfile and look gaps were 0.066 and 0.250 ms with overlapping
+ranges. Reopening the live file and searching PATH in order preserves
+replacement and newly created earlier commands. The remaining ksh leads
+in reuse and continuations outside cd were tail8192, any and overlap,
+all within 0.18 ms. No new caching or execution model was introduced.
+
+For [ShellBench](#shellbench-and-koala--外部ベンチ) at 4b04d18e, run
+`python3.14 tools/ci/check-shellspec.py "$spec/sample" "$bash53" "$base" "$final"`.
+67 witnesses matched. The blank loop, print and macOS expr substr were
+unavailable as before. Retimed only [four cases](noninteractive-20261218/recheck-shellbench.csv).
+Use the `tools/bench_shellbench.py` controller with its case iterator
+filtered to those four labels, one second each for warmup and measurement
+in both orders. The builtin trim and replacement reached 5.94–5.98×
+and 5.70–5.73× zsh throughput. The formerly mixed cut and sed samples
+reached 1.14–1.16× and 1.15–1.18× this time. The external commands
+dominate these two operations. These ratios compare shells only.
+
+起動込みの 6 組には重複がある。中央値の順位で、短い処理の測定範囲には
+重なりがある。zsh と共通の 41 件と Bash との全比較で中央値が短かった。
+ksh93 用の 28 件では 23 件が最速。子シェル内で cd する 3 件に大きな差が
+残る。ファイル読み込みとコマンド探索は毎回最新の状態を確認する。
+配列の添字に副作用がある場合と、長さが重なるパターンにも対照試験を設けた。
+
+Native bytes, whole file / `__text` from `size -m`, were
+2,199,312 / 1,990,788 at base, 2,199,312 / 1,984,320 for the prototype,
+2,199,312 / 1,985,692 at 5c47eda5, 2,199,328 / 1,992,836 at a4fb7a2d,
+2,199,344 / 1,996,884 at 008e1078 and 2,199,328 / 1,990,572 at final. The file gained 16 bytes and machine code
+decreased by 216 bytes. It exceeds the 2 MB guideline and meets the 2.5 MB cap.
+`otool -L` lists only libSystem. No Linux timings.
+
+M1 実機でビルドを終えてから順番を入れ替えて比較した。上表は起動後の
+中央値、共通の 6 組は起動込み。配列の読み書き、引用した引数、長い値の
+コピー、長さの違う選択肢の反復を順に改善した。長い引数の比較を展開後に
+移す試作は遅くなり不採用。末尾の大きな引数を `$_` に移す処理は引用時だけ採用。
+末尾の候補ごとに同じ文字列を調べ直す処理を
+まとめた。短い先頭一致まで全文を読む問題はレビューで検出し修正した。
+配布物は 16 B 増え、機械語は 216 B 減った。維持目安を超えているが配布上限内。Linux は未計測。
+
 <a id="directory-bindings"></a>
 ## 2026-12-18 · Directory bindings and implicit IFS / 移動時の代入と暗黙の IFS
 

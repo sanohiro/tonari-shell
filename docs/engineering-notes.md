@@ -1,5 +1,63 @@
 # Engineering notes / 開発知見
 
+<a id="array-recheck"></a>
+## 2026-12-18 · Array operands and repeated literals / 配列の添字とリテラルの反復
+
+[Native comparisons, scripts and rejected trials](benchmarks.md#recheck-arrays).
+On macOS arm64, compare 5429a351 and 075776b2 with Bash 5.3.20.
+
+- The assignment reader and writer recognized the same constant or
+  variable subscript separately. Both fell back to full expansion for
+  ordinary offsets and strides. `arithmetic::simple_index` shares that
+  check and applies an existing arithmetic operator to stored decimal
+  operands. A failed fast assignment may run again. Leave increments,
+  octal, indirect arithmetic and diagnostics to the normal evaluator.
+  Recheck with `test_repeated_array_operands_fall_back_without_replay`.
+- Inspect the storage type before expanding an associative key. A write
+  needs no prior search for the key. Prepared builtins borrow quoted
+  elements afresh, including after a change of type. See
+  `test_repeated_array_operands_read_the_current_binding`. Stage a short
+  value on the stack across mutable lookup. Move a larger owned value
+  into indexed storage. Check `test_long_indexed_array_values_keep_independent_storage`.
+- `PreparedCommand::run_literal` used to compare or copy the entire final
+  field for `$_`. Recycle the old buffer for quoted parameters of at least
+  8 KiB. Unquoted arguments need the previous bytes to skip field splitting.
+  Check `test_long_prepared_last_argument_is_refreshed`.
+- A literal run can advance by a unique length even if widths differ.
+  Check the edge being consumed. For example, `a|ab` is ambiguous on the
+  left and unambiguous on the right. Check up to eight unequal-width
+  alternatives to bound pairwise work. Preserve the equal-width path
+  for any count. See `test_repetition_distinguishes_ambiguous_edges`.
+- For overlapping words, retrying each cut can rescan the same long
+  prefix. In `spans::repeat_literals`, a backward pass computes the best
+  end including zero copies. A forward pass for `+` requires one branch,
+  reading the later cells before they change. Test
+  `test_long_repeated_literal_trims_and_replacements`. Review caught a
+  regression when the answer lay at the start of a long string. Try a
+  deterministic edge before paying for the table.
+
+Independent reviews covered 5c47eda5, 2f7398fc, e6a9ef5b through a4fb7a2d,
+the 008e1078 correction and 075776b2. No new behavior discrepancy remained in
+the probes. A separate, pre-existing difference involves empty branches.
+For `[[ b == +(a|bb|)*+(a|bb|) ]]`, both Tonari builds return success
+and Bash 5.3.20 returns failure. Empty branches bypass the new literal
+checks. This observation remains outside this optimization.
+
+配列の読み書きで添字の判定を共有し、保存された十進数の加減算などは既存の
+演算で処理する。失敗して通常経路に戻っても二度評価しないよう、インクリメント、
+八進数、間接的な算術評価やエラー処理は通常の評価器に任せる。連想配列の書き込み
+直前のキー検索を省き、引用した要素はループの各回で型と値を確認する。
+短い値はスタックに一時保存し、長い値は所有権を配列に移す。
+末尾の引用した引数が 8 KiB 以上ならバッファを `$_` に渡す。引用なしでは
+次回の分割を省けるよう、検査した内容を保持する。
+
+長さの違う選択肢でも、読む側から一致長が一意なら順に処理できる。
+`a|ab` は先頭からは曖昧だが末尾からは一意。長さが違う場合の組み合わせの
+確認は 8 候補までに抑える。一致が重なる場合は末尾から各位置の結果を求め、
+1 回以上の反復なら先頭からもう一度走査して空の一致を除く。独立レビューで
+長文の先頭一致が遅くなることが分かり、表の作成前に端の一致を試すよう変更した。
+空の選択肢を含む上記の例は変更前から Bash と異なり、今回の高速経路の対象外。
+
 ## 2026-12-18 · Directory assignments and implicit IFS / 移動時の代入と暗黙の IFS
 
 [Native measurements](benchmarks.md#directory-bindings) ·
