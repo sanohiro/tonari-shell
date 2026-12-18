@@ -1,5 +1,31 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="external-results"></a>
+
+## External tests and examples / 外部テストと実行例
+
+The README highlights selected results from the [December 4, 2026 comparison](benchmarks.md#login-suite-memory).
+The table gives the scope of each example and the results for the wider suite.
+These tests check specific behavior. They do not confer POSIX certification.
+
+README は [2026 年 12 月 4 日の比較](benchmarks.md#login-suite-memory)から一部の結果を紹介しています。
+各行の中央が掲載例、右端が試験全体の結果です。POSIX の欄は `sh` として起動した際の動作試験で、認証を意味しません。
+
+| Suite / 試験 | README examples / 掲載例 | Results for the tested cases / 試験対象全体の内訳 |
+|---|---|---|
+| [GNU Bash 5.3 regression tests / 回帰試験](compatibility/suite-speed/gnu-drivers.tsv) | Examples of exact matches / 一致した例 · `run-quote`, `run-extglob`, `run-procsub` | 85 groups on Linux x86-64. 26 exact matches, 48 differences, 11 inconclusive Bash controls / 85 組中 26 組一致、48 組に差分、参照 Bash の判定保留 11 組 |
+| [yash POSIX](https://github.com/magicant/yash/tree/2.60/tests) | All cases with Tonari invoked as `sh` / `sh` 起動の全項目 | 11,034 passed, 30 failed, 14 skipped, 1 unexpected pass / 合格 11,034、不合格 30、スキップ 14、想定外の合格 1 |
+| [Oils](compatibility/external-shell/README.md#what-ran--試験範囲) | `extglob-match`, 29/29 `PASS` | 2,770 Bash cases / Bash 比較 2,770 件 · 2,331 `PASS`, 116 `OK`, 90 `NI`, 78 `BUG`, 155 `FAIL` |
+| [bensch](compatibility/external-shell/README.md#what-ran--試験範囲) | Interactive / 対話 `posix_core`, 119/119 `PASS` | Interactive / 対話 950/1,014 `PASS`. Builtins / 組み込み 831/875 `PASS` |
+
+Count `tonari` in the [case results](native-2026-12-04-memory/upstream-memory.tsv.gz) and `amd64_verdict` in the [GNU results](native-2026-12-04-memory/gnu-memory.tsv.gz).
+Each GNU group can include many scripts. Even a diagnostic wording change can affect the entire group.
+The [unmodified brainbash interpreter](engineering-notes.md#brainbash) printed `A` in a separate December 3 test.
+
+件数は[個別結果](native-2026-12-04-memory/upstream-memory.tsv.gz)の `tonari` 列と [GNU の結果](native-2026-12-04-memory/gnu-memory.tsv.gz)の `amd64_verdict` 列で確認できます。
+GNU の各組には複数のスクリプトが含まれることがあり、診断文の違いだけでも組全体が不一致になります。
+12 月 3 日には別途、[Bash 製の Brainfuck 処理系 brainbash](engineering-notes.md#brainbash) が無改変で `A` を出力することを確認しました。
+
 ## 2026-12-18 · Case words and job notifications / case 内の単語とジョブ通知
 
 On macOS 27.2.1 arm64, Tonari bfed5cd and GNU Bash 5.3.20 differ on

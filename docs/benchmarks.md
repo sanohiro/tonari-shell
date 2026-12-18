@@ -1425,6 +1425,13 @@ Rotate shells in private homes. Linux memory was not measured.
 同一実機で旧版・変更後・Bash を交互に実行。表はシェル本体の物理フットプリントの中央値（KiB）。
 共有コードを含む RSS、ピーク、各操作の時間は CSV に記録。各試験は一時 HOME を使用。Linux は未測定。
 
+**2026-12-18 · First use / 初回実行** — In the CSV, filter `suite=overall` and `phase=first`.
+Pair `b15b429` with `Bash 5.3.20` by `case`. All 25 Tonari medians in `ms` were lower
+(five runs each, after shell startup). The idle control was effectively tied at 0.044 vs 0.046 ms.
+
+CSV の `overall` の `first` を項目ごとに比較。起動後の初回実行時間は各 5 回の中央値で
+25 項目とも Tonari が短かった。待機時の対照試験は 0.044 ms と 0.046 ms で実質同等。
+
 | Checkpoint / 測定点 | 6475afa | b15b429 | Bash |
 |---|---:|---:|---:|
 | Empty editor / 履歴なしの対話待機 | 1,168 | 1,184 | 2,736 |

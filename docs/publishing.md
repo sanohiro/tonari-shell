@@ -4,7 +4,7 @@ The release workflow builds from a `vX.Y.Z` tag matching `Cargo.toml`. The Apple
 
 1. Merge the release candidate and verify the package jobs. Tag that main commit and push the tag.
 2. The workflow creates a GitHub release with two Debian packages, two signed RPMs, the macOS archive and SHA-256 checksums. It publishes the Homebrew formula from the released archive's checksum and deploys the signed APT and RPM repositories to GitHub Pages. Keep previous packages available at their original URLs for clients with cached metadata.
-3. Verify the README installation commands on a fresh Mac or Linux environment and run `tonari --version`. Release jobs can be retried on the same tag. After publishing, later steps consume the published bytes.
+3. Verify the [installation commands](install.md) on a fresh Mac or Linux environment and run `tonari --version`. Release jobs can be retried on the same tag. After publishing, later steps consume the published bytes.
 
 The publishing repository holds `HOMEBREW_TAP_DEPLOY_KEY`, a write deploy key for `sanohiro/homebrew-tonari`, and `APT_GPG_PRIVATE_KEY`, the ASCII-armored signing key shared by APT, RPM packages and RPM metadata. The public archive key fingerprint is `881B 45BE 3366 95A0 13FD D0EB 2359 1936 B993 9E18`. Keep a separate copy of the signing key for future upgrades. Coordinate a key rotation with existing installations, then update the expected fingerprint in the workflow. Pages uses the GitHub Actions publishing source and permits version tags in the `github-pages` environment.
 
