@@ -62,6 +62,12 @@ Apple M1 での再測定では、[25 項目中 22 項目](docs/benchmarks.md#sca
 | 保存した履歴 5 万件 | 2,400 KiB | 7,024 KiB |
 | 補完候補 2 万件の一覧を 3 回開閉した後 | 2,528 KiB | 4,240 KiB |
 
+## 謝辞
+
+スクリプトの動作は [GNU Bash](https://www.gnu.org/software/bash/) をお手本に、対話補完は [fish](https://fishshell.com/) に学びました。[ksh93](https://github.com/ksh93/ksh) からは、[サブシェルで不要なプロセス生成を省く設計](docs/ksh93.md#ja)を学びました。
+
+候補の絞り込みには [fzf](https://github.com/junegunn/fzf)、差分描画には [Neovim](https://neovim.io/)、文字列の検索や分割には [ripgrep](https://github.com/BurntSushi/ripgrep) と [Align](https://github.com/sanohiro/align) を参考にしました。各プロジェクトを支える皆さんに感謝します。
+
 ## ライセンス
 
 [MIT](LICENSE)

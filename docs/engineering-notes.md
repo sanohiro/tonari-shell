@@ -1,5 +1,30 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · ksh93 source follow-up / ksh93 の上流調査
+
+The [source and literature review](ksh93.md) separates the previously
+[timed builds](benchmarks.md#korn-mechanisms) from 1.0 at ef487d3e and
+dev at c7d05538. Both branches reuse a saved directory descriptor where
+openat is available. See `git show 3d7b7e19` in ksh93/ksh for the reason
+to defer descriptor work. The default loop optimizer can invalidate an
+individual argument on a variable write. Trace `sh_macexpand` through
+`nv_optimize` and `put_optimize`. A future Tonari experiment should keep
+one transformed field stable while changing its neighbor, then change
+the source binding or shadow it. No new timings or runtime changes.
+
+[上流ソースと文献の調査](ksh93.md#ja)では[前回計測した版](benchmarks.md#korn-mechanisms)
+と 1.0、dev の先端を区別した。両ブランチの openat 対応経路は保存した
+ディレクトリ記述子を共有する。上流の `git show 3d7b7e19` に理由がある。
+ループで変数の書き込みが引数単位の再利用を取り消す流れは `sh_macexpand`、
+`nv_optimize`、`put_optimize` で確認できる。次に試すなら加工済みの引数を
+固定し、隣の引数だけ変える場合と、元の変数を変更・隠蔽する場合を分ける。
+今回は実装変更と追加計測は行っていない。
+
+The README credits reflect adopted work. See the [picker and search
+decisions](performance-plan.md#trial-credits), [Align string work](#align-string-work)
+and [ksh93 comparison](ksh93.md). README の謝辞には実際に設計や実装に
+取り入れた例を選んだ。調査のみの候補は実験計画に残す。
+
 ## 2026-12-18 · What to borrow from ksh93 / ksh93 に学ぶ実行の仕組み
 
 [Measurements and controls](benchmarks.md#korn-mechanisms) on M1 macOS.
@@ -4125,6 +4150,7 @@ In a UTF-8 locale Bash counts `😀`, `👍🏽`, `🇯🇵` and `👩‍💻` a
 
 UTF-8 ロケールの Bash では `😀`・`👍🏽`・`🇯🇵`・`👩‍💻` の文字数は順に 1・2・2・3 になる。長さ、部分文字列、ファイル名の `?`、パターン置換、正規表現のキャプチャを同じ入力で比較した。無効な正規表現では Bash 5.2.37 と 5.3.9 の両方が以前のキャプチャを保持して終了値 2 を返し、5.3.9 ではエラーも表示する。Tonari の診断は 5.2.37 に合わせた。同じ正規表現の反復ではコンパイル済みのものを一つ再利用する。グロブの最後の要素がディレクトリ列挙で見つかった場合は存在を再照会しない。後続の固定パスや末尾のスラッシュには引き続きファイルシステムの判定を使う。
 
+<a id="align-string-work"></a>
 ## 2026-11-22 · Applying Align's launch and string experiments / Align の起動・文字列処理の実験を応用
 
 Align commit `b99015ec` measured Linux launches while varying the parent's resident memory. Its native-process contract requires a private child stack and staging for features such as descriptor-backed executable images. Tonari can use the OS spawn interface for ordinary external commands. In a Linux arm64 trace, a plain two-external-command pipe already used two shared-VM launches. With `|&` the old build used one ordinary fork and one shared-VM launch. The updated build used two shared-VM launches. A simple external command substitution also switched from one ordinary fork to one shared-VM launch. Inspect `../align/docs/impl/49-native-process-contract.md` and `../align/crates/align_runtime/src/process_launch/darwin.rs` at `0984346c`. [Timing and reproduction](benchmarks.md#align-experiments)

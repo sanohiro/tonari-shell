@@ -62,6 +62,12 @@ In a separate Apple M1 comparison, Tonari used less memory than Bash after the f
 | 50,000 saved commands | 2,400 KiB | 7,024 KiB |
 | After opening and closing a list of 20,000 completions three times | 2,528 KiB | 4,240 KiB |
 
+## Acknowledgments
+
+Thank you to the people behind [GNU Bash](https://www.gnu.org/software/bash/), [fish](https://fishshell.com/) and [ksh93](https://github.com/ksh93/ksh). Bash guides how Tonari runs scripts, fish inspired its interactive completion, and ksh93 showed us how to [run subshells without always starting a new process](docs/ksh93.md).
+
+We also learned from [fzf](https://github.com/junegunn/fzf) for filtering, [Neovim](https://neovim.io/) for redrawing the picker, and [ripgrep](https://github.com/BurntSushi/ripgrep) and [Align](https://github.com/sanohiro/align) for searching and splitting text.
+
 ## License
 
 [MIT](LICENSE)
