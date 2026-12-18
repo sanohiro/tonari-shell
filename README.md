@@ -62,6 +62,6 @@ In a separate Apple M1 comparison, Tonari used less memory than Bash after the f
 | 50,000 saved commands | 2,400 KiB | 7,024 KiB |
 | After opening and closing a list of 20,000 completions three times | 2,528 KiB | 4,240 KiB |
 
----
+## License
 
-Tonari’s original code and docs use the [MIT License](LICENSE). Dependencies and upstream tests retain their own licenses.
+[MIT](LICENSE)
