@@ -1,5 +1,55 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · What to borrow from ksh93 / ksh93 に学ぶ実行の仕組み
+
+[Measurements and controls](benchmarks.md#korn-mechanisms) on M1 macOS.
+Read the [maintained source](https://github.com/ksh93/ksh/tree/f0999ab76dd2e0d977298348ec5c4535a360710d/src/cmd/ksh93)
+separately from the two timed binaries. These are source observations, not
+a claim that either binary enables every optional optimization.
+
+| Path | Mechanism and implication for Tonari |
+|---|---|
+| `sh/lex.c`, `parse.c`, `args.c`, `macro.c` | `ARG_RAW` and `COMSCAN` let `sh_argbuild` return an argument vector directly. Optional expansion caching depends on build flags. Prefer reusing literal words across commands over more builtin-specific parsers. |
+| `sh/parse.c`, `streval.c`, `name.c`, `array.c` | Compile fixed arithmetic at parse time and use a small evaluation stack. The eight-entry name cache checks scope and flags. Measure repeated lookup against Tonari's prepared loops before adding invalidation rules for shadowing, namerefs and arrays. |
+| `sh/xec.c`, `subshell.c`, `io.c`, `fault.c`, `bltins/cd_pwd.c` | Enter a virtual subshell, save affected names on first write, switch to a process when isolation requires it. Directory restoration needs a usable saved directory. A process-wide chdir would also affect Tonari workers. Keep cd in a child until directory-relative operations can share one safe context. |
+| `sh/init.c`, `path.c`, `xec.c` | Separate environment import, PATH traversal and conditional spawn from interpreter throughput. Compare the portable startup, Git and external cases separately. |
+| `sh/io.c`, `edit/history.c`, `bltins/read.c` | Buffered streams serve several consumers. A shell loop can share its file offset with other processes. Check the live position, including before the loop exits. |
+
+Tonari's `isolated_list` borrows literal assignments in a private map.
+Both entry points use the same evaluator. It can discard buffered output and
+retry in a child before any visible write. This is a bounded set of operations.
+ksh93 can transition to a real child mid-execution. A Tonari fallback
+restarts the list and must have no irreversible prefix. Test with
+`tests/shell.py -k isolated_builtin_lists` and `-k capture_predicates`.
+The independent review's relative `fd/1` with closed stdout and the alias
+below both pass at 318d6e4. Keep file tests in a child for captures.
+
+On Apple ksh and ksh93u+m, the input position reached EOF after the first
+four-byte line in the 64 KiB probe. Tonari keeps Bash's offset, predicting
+only lengths for each prepared read. A shared predictor slowed alternating
+inputs. At 2f12f3d, `IFS=0.04; declare -n TMOUT=IFS` before a loop with
+`IFS= read -r line` caused a delayed fourth line to be missed. The reference
+can observe the temporary binding. Keep normal binding at 82d14c5 and later.
+Replay `tests/shell.py -k test_loop_read` for delayed input and offset reuse.
+
+M1 macOS での[計測と再現方法](benchmarks.md#korn-mechanisms)。
+保守版ソースの調査と配布バイナリ 2 種の計測を区別した。ビルド時に選択する
+最適化が両方で有効とは限らない。
+
+- 字句解析で固定引数を区別し、展開不要なら引数列をそのまま使う。固定の算術式も
+  解析時に準備する。変数名の 8 枠のキャッシュにはスコープや属性の確認がある。
+  Tonari では既存のループ処理と比較し、再探索が支配的な場合に再検討する。
+- ksh93 は変更した変数を初回だけ保存し、必要になった時点でプロセスを分ける。
+  Tonari は括弧とコマンド置換で一時変数表を使う共通処理を採用した。表は実行ごとに
+  独立し、値は構文木から借りる。未対応の操作は先頭から子でやり直すため、外部に
+  書き込む前に限る。親の cd は他スレッドにも影響するため、引き続き子で実行する。
+  置換中のファイル判定も子に残す。標準出力を閉じた相対パスと下の別名は修正済み。
+- 起動時の環境取り込み、PATH 探索、外部コマンドの起動は個別に測る。
+  ksh93 の入出力と履歴はバッファを活用する。両 ksh は先頭 4 バイトを読んだ時点で
+  64 KiB 先まで進んだ。Tonari は Bash と同じ位置を保ち、各 read で長さだけを予測する。
+  2f12f3d で TMOUT が IFS の参照変数だと遅い 4 行目を逃したため、82d14c5 で
+  一時代入を残した。`test_loop_read` で再現と修正を確認できる。
+
 ## 2026-12-18 · Descriptor aliases in captures / コマンド置換と記述子の別名
 
 At c4bd011, `target/debug/tonari` (0.2.7, M1 macOS) reproducibly prints

@@ -1,5 +1,145 @@
 # Startup and execution / 起動と実行性能
 
+<a id="korn-mechanisms"></a>
+## 2026-12-18 · Isolation and record input / サブシェルと行入力
+
+[28 shared scripts](noninteractive-20261218/korn.csv) ·
+[15 portable controls](noninteractive-20261218/korn-port.csv) ·
+[record input](noninteractive-20261218/korn-rows.csv) ·
+[after startup](noninteractive-20261218/korn-gate.csv).
+Medians and ranges in ms on M1 macOS 27.2.1, APFS. Native release PGO,
+302f9c9 code vs 318d6e4, same 318d6e4 checkout. Same executables and
+environment as [the portable run](#portable-rivals). Two warmups, rotate
+launch order, check stdout, empty stderr and success. The ksh93 binaries
+are different builds. Do not attribute their launch gap to source alone.
+
+```sh
+python3.14 tools/bench_noninteractive.py --korn --runs 10 "$base" "$tonari" /bin/ksh "$ksh93" /opt/homebrew/bin/bash
+python3.14 tools/bench_noninteractive.py --portable --runs 18 "$tonari" /bin/dash /bin/ksh "$ksh93" /bin/zsh /opt/homebrew/bin/bash
+```
+
+| Workload | Base | Tonari | Apple ksh | ksh93u+m | Bash |
+|---|---:|---:|---:|---:|---:|
+| sub_guard ×80 | 50.327 | 4.993 | 5.387 | 10.625 | 65.022 |
+| sub_var ×80 | 49.407 | 4.358 | 4.853 | 9.868 | 63.556 |
+| sub_local ×80 | 51.381 | 4.360 | 5.117 | 10.083 | 68.274 |
+| sub_directory ×80 | 52.032 | 52.057 | 5.405 | 10.610 | 68.202 |
+| sub_or ×80 | 51.056 | 51.300 | 5.306 | 10.326 | 68.528 |
+| sub_fallback ×80 | 52.335 | 52.522 | 5.448 | 10.405 | 69.084 |
+
+Tonari had the lowest median against the three peers for 21/28 scripts.
+Several inputs exercise the same mechanism. The portable comparison
+favored Tonari in 7/15, dash in six short launches and Apple ksh in two
+scans. Tonari beat zsh on all 15 medians. The two-thirds Bash target
+was missed for git, list, subdir, sub_directory, sub_dircheck, sub_or
+and sub_fallback. On the gated stats scan the change saved
+4.941 ms (16.807 → 11.866, Bash 75.002). Functions fell from 7.064 to
+5.107 ms, still above Apple's 4.960. Whole file 2,182,768 → 2,199,296 B,
+machine code 1,980,816 → 1,985,420 B. The read predictor and isolated
+list paths fit the hard limit and exceed the maintenance guideline.
+`otool -L` showed only libSystem.
+
+同じ仕組みを複数回測る入力を含む。3 シェルとの 28 例で 21 例が最短。
+共通 15 例では Tonari が 7 例、短い起動の dash が 6 例、走査の Apple ksh が
+2 例で最短。zsh より全 15 例で短かった。起動後の見出し集計は 4.941 ms 短縮。
+ファイルは 16,528 B、機械語は 4,604 B 増。配布上限内だが維持目安を超える。
+
+**Isolation after startup / 起動後の分離コスト**
+
+Use the same gate described below, 12 samples after two warmups.
+Columns show 82d14c5, a trial supporting conditional lists and literal
+predicates only, 318d6e4, Apple ksh and Bash. The repeat control runs
+`x=$(true 0 && true 1 && true 2 && true 3 && echo "$i")` 80 times with
+i from 0 through 79 and prints `$?:$x`. Other scripts use the korn driver.
+The borrowed local map extends the benefit to variable assignments.
+The fallback still repeats its prefix. Ranges overlap the original there.
+
+左から read 改善後、分岐と固定引数の判定だけを加えた試作、一時変数表を
+加えた採用版、Apple ksh、Bash。起動後 12 回の中央値と範囲。変数の代入を
+含む 2 例は表を加えて初めて短縮した。子で再実行する例は元の範囲と重なる。
+
+```text
+sub_guard 48.864(46.80-52.84) 1.155(1.08-1.32) 1.148(1.06-1.23) 2.145(2.05-2.33) 59.482(55.11-64.14)
+sub_var 46.961(45.73-51.48) 47.282(45.98-50.54) 0.466(0.43-0.65) 1.476(1.36-1.74) 56.281(54.72-58.75)
+sub_group 47.003(44.09-50.34) 0.459(0.40-0.51) 0.466(0.40-0.53) 1.419(1.32-1.68) 56.137(53.76-62.29)
+sub_local 48.528(47.21-51.84) 48.030(46.79-52.39) 0.606(0.50-0.66) 1.726(1.63-1.83) 60.051(58.50-63.81)
+sub_fallback 47.968(46.72-67.69) 48.250(46.65-52.87) 48.574(47.27-64.40) 1.777(1.71-3.28) 59.666(58.59-72.83)
+repeat 47.250(46.15-48.04) 0.515(0.47-0.59) 0.525(0.45-0.64) 1.644(1.55-1.87) 60.051(58.13-61.10)
+```
+
+Rust tests passed (165), shell suite 908 including seven skips against
+Bash 5.3.20. Both the baseline and candidate had the same 19 strict
+Clippy diagnostics. Linux timings were unavailable.
+Rust 試験 165 件成功、シェル試験は 908 件中 7 件スキップで失敗なし。
+Clippy の警告をエラー扱いにした場合の 19 件は変更前後で同じ。Linux は未計測。
+
+**What each script exercises / 各入力の経路**
+
+- `eval::run_arithmetic_loop` reuses the header through `arithmetic::Repeated`.
+  `typed` adds to an integer. `assign`, `indexed`, `assoc`, `replace` and
+  `substr` use `execute::run_scalar` and the assignment paths. The subscript
+  varies for indexed reads. A fixed associative key still requires the live
+  value. Preserve evaluation order when reusing storage. `case` tries a miss
+  then a match in `eval::run_case`, `test` matches a glob, `probe` performs
+  two live file checks. Keep filesystem results uncached.
+- `fmt` renders integers with `session::printf`, `write` redirects each echo
+  to /dev/null. `subst`, `fnsubst`, `sub_opt`, `sub_home`, `sub_pwd` and
+  `look` cover output, function, expansion and query routes under
+  `subshell::capture_input`. `readfile` checks and reads Cargo.lock anew.
+  These are controls for extra parsing, allocation and process creation.
+- `sub_test`, `sub_guard`, `sub_group`, `sub_var` and `sub_local` can avoid
+  80 forks with `isolated_list`. The last overwrites a name and captures
+  two arguments. `sub_fallback` discards a buffered prefix before pwd.
+  `subdir`, `sub_directory`, `sub_dircheck` still isolate cwd. `sub_or`
+  needs a child for file tests in captures. An early prototype took
+  4.497 vs 50.736 ms there but failed the descriptor alias witness.
+  A run overlapping a Git commit failed the portable Git output check.
+  The recorded rerun kept HEAD fixed.
+
+算術、代入、配列、置換、パターン、書式、リダイレクトも同時に比較した。
+`sub_local` は変数を上書きして 2 引数を出力する。`sub_fallback` は出力を
+一度破棄して子で再実行する。cd は現状も子で実行する。置換中のファイル判定は
+試作で 50.736 → 4.497 ms になったが、記述子の別名で誤ったため不採用。
+Git の出力がコミットと重なった回は破棄し、HEAD を固定して測り直した。
+
+**Read controls / 行入力の対照試験**
+
+Run the driver's `DEVELOPMENT` entries lock, functions and stats with
+base, candidate, Apple ksh and Bash in that order. Use 16 samples for
+launch, 12 for the gated run. For the latter prepend
+`echo ready; read -r gate || exit 1;` and measure from sending `go\n`
+after ready to exit. Generate short, medium and long in temporary HOME
+as 6000 × 10, 6000 × 256 and 500 × 16384 bytes, each row a zero-based
+decimal index padded with zeroes then LF. Run the first command per file.
+
+```sh
+while IFS= read -r line; do last=$line; done < "$HOME/short"; echo "$last"
+exec 3< "$HOME/medium"; while IFS= read -r v; do IFS= read -r w <&3; done < "$HOME/short"; echo "$w"
+```
+
+A shared length predictor regressed alternating reads from 28.542 to
+33.383 ms. Checking offset alone plus raw assignment still took 30.473
+vs 28.260 ms. Keep at most 32 lengths per prepared command. Read fresh
+bytes and rewind excess. For the shared-position check, give the child
+stdin containing `abc\n` 16384 times. Pause after the first line with
+`while IFS= read -r line; do echo "$line"; read x < gate; break; done`.
+Check the parent's shared offset before opening FIFO gate for writing
+and after exit. Both ksh builds gave 65536 then 4. Tonari, Bash and dash
+gave 4 both times.
+
+共通の行長予測では交互読み込みが悪化した。ループの read ごとに最大 32 行の
+長さだけを保存し、内容は毎回読み直す。起動込み 16 回、起動後 12 回。
+共有位置は 1 行目の直後と終了時に測定。両 ksh は 65536 → 4、Tonari、Bash、
+dash は両時点とも 4 だった。
+
+**Size experiment / サイズ試験**
+
+Rebuild the intermediate shared predictor with the same PGO data and
+`CARGO_PROFILE_RELEASE_OPT_LEVEL=z`. File size fell from 2,199,280 to
+1,867,472 bytes. Direct spawn of `-c :` took 2.835 vs 2.909 ms (90 runs,
+as below). Portable function took 8.755 vs 11.810 ms (9 runs).
+小型化しても起動は改善せず関数の反復が遅くなったため、従来の設定を維持した。
+
 <a id="portable-rivals"></a>
 ## 2026-12-18 · Fastest peer per workload / 処理別の最速候補
 
