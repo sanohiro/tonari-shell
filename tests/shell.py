@@ -952,6 +952,23 @@ echo "${!TNR_F*}" """
         run = self.command(TONARI, source)
         self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b'@/L@R\nL:R\n', b''))
 
+    def test_read_loop_restores_ifs_after_each_record_and_partial_eof(self):
+        (self.cwd / "record").write_bytes(b"abc:def:g\na:b\n1:2\n3:4\npartial:line")
+        self.compare(r"""
+IFS=,
+run() {
+    while IFS=: read -r k v; do
+        printf '<%s><%s><%s>\n' "$k" "$v" "$IFS"
+    done
+    printf 'end:<%s><%s><%s>\n' "$k" "$v" "$IFS"
+}
+run < record
+unset IFS
+IFS=: read -r k v < record
+printf 'unset:<%s><%s><%s>\n' "${IFS-unset}" "$k" "$v"
+""", 0, b"<abc><def:g><,>\n<a><b><,>\n<1><2><,>\n<3><4><,>\n"
+         b"end:<partial><line><,>\nunset:<unset><abc><def:g>\n")
+
     def test_post64_prefix_ifs_in_redirected_read_and_local_scope(self):
         (self.cwd / 'record').write_text('a,b:c\n')
         setup = 'IFS=:; set -- L R; fd=1; '

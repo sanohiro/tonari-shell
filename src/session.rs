@@ -3235,6 +3235,31 @@ impl Session {
         saved
     }
 
+    fn command_variable(value: &str) -> Variable {
+        Variable {
+            origin: BindingOrigin::CommandPrefix,
+            declared: true,
+            value: Some(value.to_owned()),
+            exported: true,
+            ..Variable::default()
+        }
+    }
+
+    // A single IFS prefix on read has no declaration scope or post-restore
+    // hooks. Keep the previous binding directly, including for nested reads.
+    pub(crate) fn bind_read_ifs(&mut self, value: &str) -> impl FnOnce(&mut Self) + use<> {
+        let prefix = self.prefix_ifs.take();
+        let prior = self
+            .variables
+            .replace_or_insert("IFS", Self::command_variable(value));
+        move |session| {
+            if prefix.is_some() {
+                session.prefix_ifs = prefix;
+            }
+            session.restore_binding("IFS", prior);
+        }
+    }
+
     fn bind_variables(
         &mut self,
         assignments: &[(String, String)],
@@ -3282,13 +3307,7 @@ impl Session {
                 }
                 saved.note_locale_variable(name);
             }
-            let replacement = Variable {
-                origin: BindingOrigin::CommandPrefix,
-                declared: true,
-                value: Some(value.clone()),
-                exported: true,
-                ..Variable::default()
-            };
+            let replacement = Self::command_variable(value);
             let original = self.variables.replace_or_insert(name.as_str(), replacement);
             if !saved.variables.contains_key(name.as_str()) {
                 saved.variables.insert(name.clone(), original);
@@ -3338,7 +3357,7 @@ impl Session {
             self.effective_time_locale = Some(locale);
         }
         for (name, previous) in saved.variables {
-            self.restore_binding(name, previous);
+            self.restore_binding(&name, previous);
         }
     }
 
@@ -3439,7 +3458,7 @@ impl Session {
             .get(path.name.as_str())
             .is_none_or(|v| !v.declared || v.substitution_path_binding)
         {
-            self.restore_binding(path.name, path.previous);
+            self.restore_binding(&path.name, path.previous);
         }
     }
 
@@ -3482,10 +3501,14 @@ impl Session {
         // target can be another local in this same frame.
         let mut changed = Vec::new();
         for (name, original) in bindings.variables.drain() {
-            if !Self::ordinary_assignment(&name) {
-                changed.push(name.clone());
+            self.restore_binding(&name, original);
+            // Only queue names with a post-restore hook. In particular,
+            // IFS and locale variables are already handled separately.
+            if BindingSetting::named(&name).is_some()
+                || matches!(name.as_str(), "HISTSIZE" | "HISTFILESIZE" | "PATH")
+            {
+                changed.push(name);
             }
-            self.restore_binding(name, original);
         }
         if bindings.variables.capacity() <= 16 && self.spare_bindings.capacity() == 0 {
             self.spare_bindings = std::mem::take(&mut bindings.variables);
@@ -3538,16 +3561,16 @@ impl Session {
         if !bindings.variables.is_empty() {
             let base = array::subscript(name).map_or(name, |(base, _)| base);
             if let Some((name, previous)) = bindings.variables.remove_entry(base) {
-                self.restore_binding(name, previous);
+                self.restore_binding(&name, previous);
             }
         }
     }
 
-    fn restore_binding(&mut self, name: String, original: Option<Variable>) {
+    fn restore_binding(&mut self, name: &str, original: Option<Variable>) {
         if let Some(var) = original {
-            self.variables.replace_or_insert(name.as_str(), var);
+            self.variables.replace_or_insert(name, var);
         } else {
-            self.variables.remove(name.as_str());
+            self.variables.remove(name);
         }
     }
 

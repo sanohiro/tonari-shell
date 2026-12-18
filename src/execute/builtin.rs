@@ -306,7 +306,16 @@ pub(super) fn eval_builtin(
         );
         cmd.prefix_arrays.install(session);
     }
-    let has_prefix = !cmd.assignments.is_empty();
+    let restore_ifs = if matches!(builtin, Builtin::Read)
+        && let [(name, value)] = cmd.assignments.as_slice()
+        && name == "IFS"
+        && cmd.prefix_arrays.names().next().is_none()
+    {
+        Some(session.bind_read_ifs(value))
+    } else {
+        None
+    };
+    let has_prefix = restore_ifs.is_none() && !cmd.assignments.is_empty();
     let mut bindings = if has_prefix {
         session.bind_command(&cmd.assignments, &cmd.prefix_arrays, preapplied_trace_fd)
     } else {
@@ -621,7 +630,9 @@ pub(super) fn eval_builtin(
     } else {
         result
     };
-    if has_prefix && !scope_prefix {
+    if let Some(restore) = restore_ifs {
+        restore(session);
+    } else if has_prefix && !scope_prefix {
         session.restore(bindings);
     }
     if let Flow::Continue(status @ 1..) = result
