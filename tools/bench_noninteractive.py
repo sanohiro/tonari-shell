@@ -145,6 +145,35 @@ def reuse():
                    'do printf "%s\\n" "${file##*/}"; done; done')
 
 
+def continuations():
+    """Exercise work after an initial command, argument or pattern match."""
+    for key, source in korn():
+        if key in ("fmt", "sub_pwd", "sub_directory", "sub_dircheck", "sub_or", "sub_fallback"):
+            yield key, source
+    for key, body in [
+        ("paths", r'printf "%s\n" "$dir/$i.log"'),
+        ("tags", r'printf "%s\n" "[$i] $dir/$file"'),
+        ("filetest", 'test -f "$dir/$file" || exit 1'),
+        ("joined", ': "$dir/$i" "$file:$i"'),
+        ("plain", ': "$dir" "$file" "$i"'),
+        ("wide", ': "$dir/$i" "$file" "$dir" "$file" "$dir" "$i" "$file" "$dir" "$i"'),
+        ("split", ': "$dir/$i" $text'),
+    ]:
+        yield key, ('dir=src; file=main.rs; text="a b"; for ((i=0;i<10000;i++)); do '
+                    + body + '; done; echo "$i"')
+    yield "args8", ('x=z' + 'a' * 32 + '; y=X; for ((i=0;i<500;i++)); do : "$y"'
+                    + ' "${x##*z}"' * 8 + '; done; echo "$i"')
+    for key, value, pattern, count in [
+        ("fixed", "ab" * 256, "+(ab)*", 100),
+        ("alts", "abcd" * 128 + "9", "+(ab|cd)[0-9]", 100),
+        ("class", "1" * 512 + "Z", "+([0-9])?", 100),
+        ("any", "a" * 128, "+(?*z|a)", 3),
+        ("overlap", "a" * 12 + "b", "+(aa|a)b*", 4),
+    ]:
+        yield key, (f'v={value}; for ((i=0;i<{count};i++)); do '
+                    f'[[ $v == {pattern} ]] || exit 1; done; echo "$i"')
+
+
 def records(home):
     for name, command, body in [
         ("short", "read -r k v", "ab "),
@@ -167,6 +196,8 @@ def main():
                        help="compare common scripts across POSIX-style shells")
     group.add_argument("--reuse", action="store_true",
                        help="exercise argument reuse and repeated literal patterns")
+    group.add_argument("--continuations", action="store_true",
+                       help="compare captured lists, joined arguments and pattern continuations")
     group.add_argument("--korn", action="store_true",
                        help="compare ksh93, Bash and Tonari on repeated shell operations")
     group.add_argument("--loops", action="store_true",
@@ -186,6 +217,8 @@ def main():
             cases = portable()
         elif args.reuse:
             cases = reuse()
+        elif args.continuations:
+            cases = continuations()
         elif args.korn:
             cases = korn()
         elif args.loops:
