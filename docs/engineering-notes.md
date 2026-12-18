@@ -4,7 +4,7 @@
 
 [Linux CI](https://github.com/sanohiro/tonari-shell/actions/runs/50287996039/job/155113820700)
 ran `bin/tonari` at 8789188d. After Ctrl-C in histverify the test sent
-`echo cancel-''verified` and observed `cho: command not found` once.
+`echo cancel-''verified` and observed `cho: command not found` on both attempts.
 On macOS arm64 the same PTY driver could mistake terminal echo for command
 output and match the old prompt before the cancel frame's ^C. The Linux
 trace also shows ^C after the test had advanced. The precise point of byte
@@ -13,7 +13,7 @@ its cancellation. Check with `python3 tests/shell.py "$TONARI" -k cancel_histver
 Ten runs per PTY read limit (1, 2, 5, 13, 4096 bytes) passed on both
 224b4fe7 and 8789188d. No editor code changed.
 
-上記 Linux CI で履歴展開の確認を Ctrl-C で取り消した直後、echo が一度
+上記 Linux CI で履歴展開の確認を Ctrl-C で取り消した直後、echo が再実行でも
 cho になった。macOS で試験が端末エコーを実行結果と誤認し、^C より前の
 プロンプトにも反応することを確認した。先頭文字が失われる正確な場所は
 未確認。確認対象の行と取り消し後のプロンプトを順に待つ。上記の試験で
