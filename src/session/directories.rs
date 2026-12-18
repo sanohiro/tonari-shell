@@ -1,3 +1,4 @@
+use super::array::TargetError;
 use super::{Component, DirectoryError, MetadataExt, OsStrExt, PathBuf, Rc, Session};
 use crate::Flow;
 use std::io::{self, Write};
@@ -887,36 +888,32 @@ impl Session {
             return Ok(());
         }
         let result = match value {
-            Some(value) => self.assign_target(name, value),
+            Some(value) => self.assign_shell_target(name, value),
             None => self.clear_oldpwd(),
         };
         result.map_err(|error| {
-            let message = io::Error::other(format!("{name}: {error}"));
+            let message = |reason| io::Error::other(format!("{name}: {reason}"));
             match error {
-                super::SUBSCRIPT_RANGE
-                | "bad array subscript"
-                | "invalid name reference"
-                | "invalid variable name"
-                | super::READONLY => DirectoryError::Binding(message),
-                _ => DirectoryError::Assignment(message),
+                TargetError::Binding(reason) => DirectoryError::Binding(message(reason)),
+                TargetError::Arithmetic(reason) => DirectoryError::Assignment(message(reason)),
             }
         })
     }
 
     // Bash binds a missing PWD as a null value. Preserve the destination's
     // attributes, including an existing name reference and other elements.
-    fn clear_oldpwd(&mut self) -> Result<(), &'static str> {
+    fn clear_oldpwd(&mut self) -> Result<(), TargetError> {
         let target = self.reference_name("OLDPWD")?;
         let (base, index) = super::array::subscript(&target)
             .map_or((target.as_ref(), None), |(base, expr)| (base, Some(expr)));
         if self.integer(base) {
-            return self.assign_target("OLDPWD", "0");
+            return self.assign_shell_target("OLDPWD", "0");
         }
         if self.is_associative(base) {
-            let key = crate::arithmetic::data_key(index.unwrap_or("0"), self)?;
+            let key = self.stored_target_key(index.unwrap_or("0"))?;
             self.remove_key(base, &key);
         } else if let Some(expr) = index {
-            let n = crate::arithmetic::data_index(expr, self)?;
+            let n = crate::arithmetic::data_index(expr, self).map_err(TargetError::Arithmetic)?;
             self.unset_element(base, self.relative_index(base, n)?);
         } else if self
             .variables

@@ -77,6 +77,27 @@ pub(crate) enum Element<'a> {
     Key(&'a str),
 }
 
+// An arithmetic failure aborts the current command list even if the
+// same diagnostic from assigning the destination would be recoverable.
+pub(super) enum TargetError {
+    Binding(&'static str),
+    Arithmetic(&'static str),
+}
+
+impl From<&'static str> for TargetError {
+    fn from(error: &'static str) -> Self {
+        Self::Binding(error)
+    }
+}
+
+impl TargetError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Binding(message) | Self::Arithmetic(message) => message,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TargetUse {
     Shell,
@@ -499,6 +520,15 @@ impl Session {
     }
 
     pub fn assign_target(&mut self, target: &str, value: &str) -> Result<(), &'static str> {
+        self.assign_shell_target(target, value)
+            .map_err(TargetError::message)
+    }
+
+    pub(super) fn assign_shell_target(
+        &mut self,
+        target: &str,
+        value: &str,
+    ) -> Result<(), TargetError> {
         self.assign_target_value(target, value, TargetUse::Shell)
     }
 
@@ -507,6 +537,7 @@ impl Session {
             return Ok(());
         }
         self.assign_target_value(target, value, TargetUse::Builtin)
+            .map_err(TargetError::message)
     }
 
     pub(crate) fn assign_wait_pid(
@@ -515,6 +546,16 @@ impl Session {
         pid: libc::pid_t,
     ) -> Result<(), &'static str> {
         self.assign_target_value(target, &pid.to_string(), TargetUse::Wait)
+            .map_err(TargetError::message)
+    }
+
+    pub(super) fn stored_target_key(&mut self, expr: &str) -> Result<String, TargetError> {
+        let key =
+            crate::arithmetic::expanded_data_key(expr, self).map_err(TargetError::Arithmetic)?;
+        if key.is_empty() {
+            return Err(TargetError::Binding("bad array subscript"));
+        }
+        Ok(key)
     }
 
     fn assign_target_value(
@@ -522,7 +563,7 @@ impl Session {
         target: &str,
         value: &str,
         kind: TargetUse,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), TargetError> {
         let literal_key =
             kind != TargetUse::Shell && self.shopt.array_expand_once && target.ends_with(']');
         let resolved = self.reference_name(target)?;
@@ -531,42 +572,47 @@ impl Session {
         let element = subscript(target);
         let base = element.map_or(target, |(base, _)| base);
         if self.readonly(base) {
-            return Err(crate::session::READONLY);
+            return Err(TargetError::Binding(crate::session::READONLY));
         }
         if kind == TargetUse::Wait && element.is_some() && self.protected_array(base) {
-            return Err("variable may not be assigned a value");
+            return Err(TargetError::Binding("variable may not be assigned a value"));
         }
         if self.is_nameref(base) && (element.is_some() || !Self::valid_reference_target(value)) {
-            return Err("invalid name reference");
+            return Err(TargetError::Binding("invalid name reference"));
         }
         let number;
         let value = if self.integer(base) && (element.is_some() || !self.live_text_setter(base)) {
-            number = crate::arithmetic::run(value, self)?.to_string();
+            number = crate::arithmetic::run(value, self)
+                .map_err(TargetError::Arithmetic)?
+                .to_string();
             number.as_str()
         } else {
             value
         };
         if let Some((base, expr)) = element {
             if !super::is_identifier(base) {
-                return Err("invalid variable name");
+                return Err(TargetError::Binding("invalid variable name"));
             }
             if self.is_associative(base) {
                 let key = if literal_key {
                     if expr.is_empty() {
-                        return Err("bad array subscript");
+                        return Err(TargetError::Binding("bad array subscript"));
                     }
                     expr.to_owned()
                 } else if stored {
-                    crate::arithmetic::data_key(expr, self)?
+                    self.stored_target_key(expr)?
                 } else if kind == TargetUse::Wait {
                     self.wait_key(expr)?
                 } else {
                     self.subscript_key(expr)?
                 };
-                return self.assign_key(base, key, value.into());
+                return self
+                    .assign_key(base, key, value.into())
+                    .map_err(TargetError::Binding);
             }
             let index = if stored || kind != TargetUse::Shell {
-                let index = crate::arithmetic::data_index(expr, self)?;
+                let index =
+                    crate::arithmetic::data_index(expr, self).map_err(TargetError::Arithmetic)?;
                 self.relative_index(base, index)?
             } else {
                 self.resolve_index(base, expr)?
@@ -574,7 +620,7 @@ impl Session {
             self.assign_element(base, index, value.into());
         } else {
             if !super::is_identifier(target) {
-                return Err("invalid variable name");
+                return Err(TargetError::Binding("invalid variable name"));
             }
             self.assign(target, value);
         }

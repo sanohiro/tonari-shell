@@ -9637,6 +9637,19 @@ for v in '' a b x aa; do [[ $v == $p ]] && printf 1 || printf 0; done; echo; don
             p = self.command(shell, 'set -o posix; readonly OLDPWD; cd -Pe child; echo "$?"')
             self.assertEqual((p.returncode, p.stdout), (0, b"1\n"))
             self.assertIn(b"readonly", p.stderr)
+        p = self.command(TONARI, 'unset PWD; declare -n PWD="x[-1]"; cd child; echo "$?"')
+        self.assertEqual((p.returncode, p.stdout), (0, b"1\n"))
+        self.assertTrue(p.stderr)
+
+    def test_directory_arithmetic_readonly_is_fatal(self):
+        (self.cwd / "child").mkdir()
+        for shell in self.shells_for((5, 3)):
+            for setup in ('unset OLDPWD; declare -n OLDPWD="a[x++]"',
+                          """unset OLDPWD; declare -A a; declare -n OLDPWD='a[$((x++))]'""",
+                          'declare -i OLDPWD; PWD="x++"'):
+                p = self.command(shell, "readonly x=0; " + setup + "; cd child; echo survived")
+                self.assertEqual((p.returncode, p.stdout), (1, b""), (shell, setup, p.stderr))
+                self.assertIn(b"readonly", p.stderr)
 
     def test_directory_output_and_assignment_errors(self):
         (self.cwd / "child").mkdir()
@@ -9718,6 +9731,11 @@ declare -n IFS='a[1]'
 v='a:b c'
 printf '<%s>' "$IFS" $v
 """, 0, b"<:><a:b><c>", minimum=5)
+
+    def test_split_ifs_tracks_local_scalar(self):
+        p = self.command(TONARI, """sep=:; declare -n IFS=sep; x='a:b,c d'
+f(){ local sep=,; printf '<%s>' "$IFS" $x; }; f""")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"<,><a:b><c d>", b""))
 
     def test_quoted_fragments_do_not_draw_random_separator(self):
         self.compare(r"""

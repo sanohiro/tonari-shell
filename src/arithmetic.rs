@@ -215,7 +215,7 @@ impl Variables for Session {
 }
 
 mod data;
-pub(crate) use data::{data_index, data_key, single_data_parameter};
+pub(crate) use data::{data_index, data_key, expanded_data_key, single_data_parameter};
 use data::{data_index_at, data_key_at};
 
 pub(crate) struct ReadOnly<'a>(pub(crate) &'a Session);
