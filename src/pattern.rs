@@ -680,16 +680,21 @@ pub(crate) fn trim_boundary(
             value.strip_suffix(literal.as_ref()).map(str::len)
         };
     }
-    // A question mark consumes one character. An ASCII boundary has the
-    // same width in every supported locale.
+    // Shell text is UTF-8 even when the native C-locale matcher would
+    // consume just one byte. Always advance by a complete character.
     if pattern == "?" {
-        let byte = if prefix {
-            value.as_bytes().first()
+        let mut chars = value.chars();
+        let ch = if prefix {
+            chars.next()?
         } else {
-            value.as_bytes().last()
+            chars.next_back()?
         };
-        if byte.is_some_and(|b| b.is_ascii() && *b != 0) {
-            return Some(if prefix { 1 } else { value.len() - 1 });
+        if ch != '\0' {
+            return Some(if prefix {
+                ch.len_utf8()
+            } else {
+                chars.as_str().len()
+            });
         }
     }
     // A star at the end being removed can absorb everything up to a literal

@@ -38,6 +38,7 @@ Tonari implements Bash syntax and behavior from scratch in Rust. [CI](.github/wo
 | yash | POSIX shell (`sh`) | 11,034 of 11,079 passed (99.6%) |
 | Oils | Extended patterns (`extglob-match`) | All 29 passed |
 | bensch | Interactive shell (`posix_core`) | All 119 passed |
+| [Pnut](docs/compatibility.md#pnut) | Shell-based C compiler | Rebuilt itself byte for byte |
 | brainbash | Brainfuck interpreter written in Bash | Ran unmodified and printed `A` |
 
 [Full test results](docs/compatibility.md#external-results) · [Differences from Bash](docs/compatibility.md#intentional-differences)

@@ -38,6 +38,7 @@ Bash の構文と動作を Rust で一から実装しました。[CI](.github/wo
 | yash | POSIX シェル（`sh`） | 11,034 / 11,079 件合格（99.6%） |
 | Oils | 拡張パターン照合（`extglob-match`） | 全 29 件合格 |
 | bensch | 対話操作（`posix_core`） | 全 119 件合格 |
+| [Pnut](docs/compatibility.md#pnut) | シェルで動く C コンパイラ | 自己コンパイルの出力がバイト単位で一致 |
 | brainbash | Bash 製の Brainfuck 処理系 | 無改変で `A` を出力 |
 
 [テスト全体の結果](docs/compatibility.md#external-results) · [Bash との違い](docs/compatibility.md#intentional-differences)

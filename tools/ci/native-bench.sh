@@ -729,6 +729,16 @@ case "$SUITE" in
       run branches-one taskset -c "$cpu" python3 tools/bench_completion.py "${shells[@]}" --branches --runs 41
       run scan-key-one taskset -c "$cpu" python3 tools/bench_completion.py "$current" --bash "$ref" --scan-key --runs 21
     fi ;;
+  pnut)
+    refs=("$ref" /bin/zsh /bin/dash)
+    if [[ $RUNNER_OS == Linux ]]; then
+      refs+=(/usr/bin/ksh93)
+    else
+      refs+=(/bin/ksh)
+    fi
+    run pnut python3 tools/bench_pnut.py full "$current" "${refs[@]}" \
+      --previous "$bin/baseline" --runs "${EXTERNAL_BENCH_RUNS:-5}"
+    ;;
   execution)
     curl --retry 3 -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.5/nvm.sh -o "$RUNNER_TEMP/nvm.sh"
     run startup python3 tools/bench.py "$current" --bash "$ref" --nvm-script "$RUNNER_TEMP/nvm.sh" --runs 101

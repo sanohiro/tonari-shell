@@ -1,5 +1,37 @@
 # Engineering notes / 開発知見
 
+<a id="pnut-upstream"></a>
+## 2026-12-18 · Pnut upstream checks / Pnut 公式試験
+
+On macOS arm64, `/tmp/tonari027.2WyOQCTA/pn/step` (a737b60a,
+`5.2.0(1)-tonari`) reproduces `LC_ALL=C; v=💣; echo "${v#?}"` retaining
+the whole value instead of consuming one scalar. Pnut's generated
+`read-unicode.sh` repeats the same nonempty buffer and times out.
+`read-all-chars.c` also differs from its binary golden file. Causes
+unconfirmed at discovery.
+
+macOS arm64 の上記実行ファイルで再現。先頭の 1 文字が消えず、Pnut の
+Unicode 読み込みが同じ文字列を処理し続けて時間切れになる。全バイト入力の
+出力にも差があった。発見時点ではいずれも原因未確認。
+
+**Confirmed on 2026-12-18.** The native C-locale matcher can consume a
+single byte, but `trim_boundary` only offers complete UTF-8 slices.
+Handle a lone `?` directly at either edge. GNU Bash's `subst.c` uses
+`remove_upattern` for the byte path. Exercise both short and long forms
+with `test_question_mark_trim_advances_one_character`. Pnut now terminates.
+Its byte loop still assumes that removing one unit consumes the same unit
+returned by `printf %d` for a quoted character. Tonari's
+`src/session/printf.rs` returns the first byte in C. Separately,
+`src/session/read.rs` rejects invalid UTF-8. The
+[upstream inventory](compatibility.md#pnut) distinguishes those two
+outcomes from regressions. [Timing and reproduction](benchmarks.md#pnut-ci).
+
+**2026-12-18 に確認。** C ロケールの照合は 1 バイトで一致するが、Tonari は
+UTF-8 の境界でのみ切り出すため、多バイト文字を削除できなかった。単独の
+`?` は両端とも直接 1 文字削除し、ループの停止を確認した。C ロケールの
+`printf` が文字の先頭バイトを返す点と、`read` が不正な UTF-8 を拒否する点は
+維持する。[公式試験の内訳](compatibility.md#pnut)と[再現手順](benchmarks.md#pnut-ci)を参照。
+
 <a id="pnut-ifs"></a>
 ## 2026-12-18 · Arithmetic assignment to IFS / 算術展開での IFS 代入
 

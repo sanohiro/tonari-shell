@@ -9844,6 +9844,20 @@ done""")
             self.assertEqual(len(result.stdout.splitlines()), 1440)
         self.assertEqual(actual.stdout.splitlines(), reference.stdout.splitlines())
 
+    def test_question_mark_trim_advances_one_character(self):
+        # Pnut consumes its input by repeating this expansion. A C-locale
+        # byte match can land inside a character and leave the input intact.
+        source = r"""v=雪abc💣
+printf '<%s>' "${v#?}" "${v##?}" "${v%?}" "${v%%?}" "${v#\?}"
+v=éôèà
+for i in 1 2 3 4; do v=${v#?}; done
+printf '<%s>' "$v"
+"""
+        result = self.command(TONARI, source)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertEqual(result.stdout, "<abc💣><abc💣><雪abc><雪abc><雪abc💣><>".encode())
+        self.compare('v=abc; echo "${v#?}:${v%?}"', 0, b"bc:ab\n")
+
     def test_arithmetic_write_through_ifs_reference(self):
         p = self.command(TONARI, r"""declare -n ref=IFS
 g(){ unset IFS; : $((ref=3)); printf '<%s>' "$_" "$IFS"; x=132; printf '<%s>' $x; }

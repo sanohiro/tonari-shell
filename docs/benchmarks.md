@@ -1,20 +1,120 @@
 # Startup and execution / 起動と実行性能
 
+<a id="pnut-ci"></a>
+## 2026-12-18 · Pnut as a regression suite / Pnut の継続計測
+
+[Driver](../tools/bench_pnut.py) · [Pinned Pnut source](https://github.com/udem-dlteam/pnut/tree/1193e7ece69d530383a8bac093b179887488858f) ·
+[Compatibility scope](compatibility.md#pnut) · [Findings](engineering-notes.md#pnut-upstream)
+
+From the Tonari root, use an optimized executable. The driver fetches a
+fixed commit into a temporary directory. Pass `--repository /path/to/pnut`
+to fetch from a local Git mirror. Install Python 3, Git, Make and a C compiler.
+The full upstream run also needs `gcc`, `timeout` and `md5sum` on PATH.
+
+```sh
+shell=$(sh tools/build-release.sh)
+python3 tools/bench_pnut.py smoke "$shell" /bin/bash
+python3 tools/bench_pnut.py bench "$shell" /bin/bash /bin/zsh /bin/dash /usr/bin/ksh93
+python3 tools/bench_pnut.py full "$shell" /bin/bash --previous /path/to/previous
+```
+
+| Mode | Work and schedule / 内容と実行時期 |
+|---|---|
+| `smoke` | Linux PR, once with system Bash. Compile fib.c, run fib.sh, copy the 1,000 B fixture. / PR でコンパイル・再帰・ファイル出力を各 1 回確認。 |
+| `bench` | Add 10k, 80k and 320k writes and compiler bootstrap. / 配列書き込みと自己コンパイルを追加。 |
+| `full` | Add 108 upstream cases on the current Tonari. Weekly Linux x64, manual Native benchmarks (`pnut`), and before tag publication on Linux x64. / 公式試験を追加。毎週・手動・タグ公開前に実行。 |
+
+Fresh processes, temporary HOME, PATH=/usr/bin:/bin, LC_ALL=C. Every sample
+must have status zero, empty stderr and exact stdout. Before timing each
+silent memory program, an EXIT trap in a separate process checks the size,
+first and last cells and allocation pointer. Each other short workload has
+one warm-up. Rotate shell order and report median, minimum and maximum
+in ms over `--runs` (default 5). Bootstrap only Tonari and `--previous`
+without warm-up (`--boots`, default 2). Its output must match the native
+compiler byte for byte. CI saves measurements as artifacts. Timing variance
+alone does not block a release.
+
+毎回新しいプロセスで実行し、終了状態・標準エラー・出力を照合する。無出力の
+配列試験は別プロセスで領域の大きさ、先頭・末尾、割り当て位置も検証する。
+予熱後に順序を変えて原則 5 回測り、中央値・最小・最大を ms で保存する。
+自己コンパイルは Tonari のみ、指定時は比較元も予熱なしで各 2 回。
+出力の完全一致を必須とし、経過時間の変動だけでリリースは止めない。
+
+### Native verification / 実機確認
+
+Apple M1, macOS 27.2.1, APFS, each revision trained with
+`sh tools/build-release.sh`. Run `full "$shell" /opt/homebrew/bin/bash
+--previous "$before" --runs 3 --boots 1` via the driver above. Median ms
+except bootstrap (one sample in seconds, overlapping other checks).
+This run verifies integration. Small timing differences are inconclusive.
+
+| Work | a737b60a | Current | Bash 5.3.20 |
+|---|---:|---:|---:|
+| Compile fib.c | 49.72 | 49.67 | 192.99 |
+| Run fib.sh | 404.57 | 400.90 | 1781.77 |
+| cat 1,000 B | 20.17 | 21.02 | 73.70 |
+| 10k writes | 14.43 | 14.53 | 54.70 |
+| 80k writes | 82.02 | 82.72 | 369.88 |
+| 320k writes | 356.22 | 344.21 | 1520.44 |
+| Bootstrap (s) | 16.06 | 15.80 | — |
+
+File size stayed at 2,199,344 B. Mach-O `__text` grew from 1,990,976 to
+1,991,308 B. Only libSystem is linked. The full suite also ran against
+Bash, zsh 5.9, system dash and ksh93u+m 1.0.10 for the six short workloads
+on the second trimming trial. For `smoke "$shell" --repository "$mirror"`,
+one warm-up and three alternating wall times including local fetch and
+build gave 1.80 s with a separate base compiler for cat and 1.64 s reusing
+the native compiler built for fib. Keep both compilers in full runs to
+match upstream flags.
+
+各版で PGO を学習し直し、通常 3 回、自己コンパイルは別作業と重なった
+1 回の参考値。配布サイズは同じで機械語は 332 B 増えた。PR 用の軽量試験では
+cat のために別のコンパイラをビルドする処理を省き、ローカルの取得・ビルド込みで
+1.80 秒から 1.64 秒に短縮した。本計測では上流と同じビルド条件を維持する。
+
+### Single-character trimming / 1 文字の削除
+
+Apple M1, macOS 27.2.1 arm64, LC_ALL=C, same a737b60a PGO profile for
+both trials. The compiler warned about profile mismatches in changed
+functions. The final build trains independently. Run the following with
+`s` initialized in the command string to 16,384 copies of a character.
+Bound the loop at 16,386 iterations and require `16384:0`. One warm-up,
+seven interleaved runs including startup. Median ms below.
+
+```sh
+i=0
+while [ -n "$s" ] && [ "$i" -lt 16386 ]; do s=${s#?}; i=$((i+1)); done
+echo "$i:${#s}"
+```
+
+| Text | a737b60a | First fix | Inspect only the edge | Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| a | 22.91 | 30.69 | 21.74 | 1,706.16 |
+| 雪 | no progress | 63.75 | 45.26 | byte semantics |
+
+The first fix checked the entire input for NUL on every step. Inspect just
+the character being removed and preserve the fallback for NUL. Trial
+binaries were 2,199,344 and 2,199,328 B. 初版は毎回文字列全体の NUL を探していた。
+除去する側の 1 文字だけを確認し、NUL の場合は従来の処理に戻す。Bash の
+C ロケールでは雪をバイト単位で削るため、同一結果の比較から除外した。
+
 <a id="pnut-expansion"></a>
 ## 2026-12-18 · Pnut arithmetic passes / Pnut の算術展開を再計測
 
 [Workload and upstream revision](#pnut-shell) ·
-[Timing driver](noninteractive-20261218/pnut.py) ·
+[Current driver](../tools/bench_pnut.py) ·
 [Implementation and IFS regression](engineering-notes.md#pnut-expansion)
 
 Apple M1, macOS 27.2.1 arm64, APFS. From the pinned checkout below,
 use the native compiler to prepare inputs. Match the upstream
 `memory-size-slowdown` and `long-lines` drivers' base compiler flags.
-Set `driver` to the absolute path of the linked Python file and use
-absolute executable paths. Build both Tonari revisions with
+For these historical controls, extract the original driver as shown below.
+Use absolute executable paths. Build both Tonari revisions with
 `sh tools/build-release.sh` and their own PGO training.
 
 ```sh
+driver="$PWD/pnut-historical.py"
+git -C "$tonari_repo" show a737b60a:docs/noninteractive-20261218/pnut.py > "$driver"
 make pnut-sh.sh
 build/pnut-sh examples/fib.c > build/fib.sh
 cc -Dtarget_sh pnut.c -o build/memcc
