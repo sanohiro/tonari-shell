@@ -271,6 +271,8 @@ impl PreparedCommand {
             && !session.traps.active()
             && let [_, flag, var] = self.words.as_slice()
             && flag == "-r"
+            // A timeout reference can inspect the temporary IFS binding.
+            && !session.is_nameref("TMOUT")
             && session.plain_read_target(var)
         {
             let flow = session.read_line(

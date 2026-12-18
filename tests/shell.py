@@ -1014,6 +1014,16 @@ echo "${!TNR_F*}" """
         run = self.command(TONARI, source)
         self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b'@/L@R\nL:R\n', b''))
 
+    def test_loop_read_timeout_reference_sees_temporary_ifs(self):
+        self.compare(r"""
+IFS=0.04
+declare -n TMOUT=IFS
+while IFS= read -r line; do printf '<%s>' "$line"; done < <(
+    printf '1\n2\n3\n'; sleep 0.2; printf '4\n'
+)
+echo done
+""", 0, b"<1><2><3><4>done\n", minimum=5)
+
     def test_loop_read_follows_shared_offsets_and_changed_lengths(self):
         # The third iteration can see the old sizes of both following rows.
         self.compare(r"""

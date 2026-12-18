@@ -1672,7 +1672,12 @@ impl Session {
         read::run(self, args, here, status, redirect_word, None)
     }
 
-    pub(crate) fn read_line(&mut self, args: &[String], status: u8, sizes: &mut LineSizes) -> crate::Flow {
+    pub(crate) fn read_line(
+        &mut self,
+        args: &[String],
+        status: u8,
+        sizes: &mut LineSizes,
+    ) -> crate::Flow {
         read::run(self, args, None, status, false, Some(sizes))
     }
 
