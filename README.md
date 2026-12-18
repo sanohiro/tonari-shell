@@ -17,7 +17,7 @@ I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the s
 
 ## A login shell for your Bash setup
 
-[Make Tonari your login shell](docs/guide.md#login) and keep `/bin/bash` in place. Tonari’s login executable is named `bash`, so tools that check the filename in `$SHELL` recognize it as Bash.
+[Make Tonari your login shell](docs/guide.md#login) and keep `/bin/bash` in place. After you log in again, `$SHELL` ends in `/libexec/tonari/bash`, so tools that check the filename see Bash. Scripts can also check `$BASH_VERSION`.
 
 **Many tools work with your existing Bash setup.** For example, [nvm, bash-completion and Starship](docs/guide.md#starship) work without Tonari-specific changes.
 

@@ -17,7 +17,7 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 ## Bash と共存できるログインシェル
 
-`/bin/bash` を残したまま、[Tonari をログインシェルに設定](docs/guide.ja.md#login)できます。ログイン用の実行ファイル名は `bash` です。`$SHELL` のファイル名でシェルを判別するツールは、Tonari を Bash として認識します。
+`/bin/bash` を残したまま、[Tonari をログインシェルに設定](docs/guide.ja.md#login)できます。再ログイン後の `$SHELL` は `…/libexec/tonari/bash` なので、末尾の名前で判別するツールには Bash として見えます。スクリプトからは `$BASH_VERSION` も参照できます。
 
 **多くのツールで Bash 用の設定をそのまま使えます。** たとえば [nvm、bash-completion、Starship](docs/guide.ja.md#starship) は、ツール側で Tonari に個別対応する必要がありません。
 

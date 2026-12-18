@@ -108,7 +108,14 @@ Tonari skips this file with `--norc`, `--rcfile`, `--init-file`, in sh, POSIX or
 
 ## Use Tonari as your login shell
 
-Save the original path shown by `echo "$SHELL"`, then choose one command below. The name `bash` lets tools that check `$SHELL` use their Bash integration. The system `/bin/bash` stays in place.
+The package installs `bin/tonari` as a symbolic link to `libexec/tonari/bash`. Both paths start Tonari. Your system’s `/bin/bash` stays in place.
+
+- **Tools** — After you register `…/libexec/tonari/bash` and log in again, `echo "${SHELL##*/}"` prints `bash`. Tools that check this name can use their Bash integration.
+- **Scripts** — Tonari sets `BASH_VERSION` and `BASH_VERSINFO` for Bash version checks. If `echo "$BASH_VERSION"` ends in `-tonari`, you’re running Tonari.
+
+When you start `tonari` directly, it inherits `$SHELL` from the parent shell.
+
+Save the original path shown by `echo "$SHELL"`, then choose one command below.
 
 | Installation | Command to run |
 |---|---|
@@ -129,10 +136,7 @@ grep -Fxq "$login_shell" /etc/shells || printf '%s\n' "$login_shell" | sudo tee 
 grep -Fx "$login_shell" /etc/shells && chsh -s "$login_shell"
 ```
 
-Log in again and verify the path with `echo "$SHELL"`.
-
-- To switch back, pass the original path to `chsh -s` and log in again.
-- Child shells inherit `$SHELL`. Check `echo "$BASH_VERSION"` for the `-tonari` suffix to identify a running Tonari session.
+Log in again and verify the path with `echo "$SHELL"`. To switch back, pass the original path to `chsh -s` and log in again.
 
 <a id="scripts"></a>
 

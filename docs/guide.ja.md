@@ -108,7 +108,14 @@ fi
 
 ## ログインシェルにする
 
-`echo "$SHELL"` で元のパスを控え、該当する 1 行を実行します。末尾の `bash` は `$SHELL` で Bash を判別するツールのための名前です。`/bin/bash` は変わりません。
+パッケージの `bin/tonari` は `libexec/tonari/bash` へのシンボリックリンクです。どちらも Tonari を起動し、システムの `/bin/bash` はそのまま残ります。
+
+- **ツール** — ログイン用に `…/libexec/tonari/bash` を登録すると、再ログイン後に `echo "${SHELL##*/}"` で `bash` と表示されます。この名前でシェルを判別するツールは Bash 用の連携機能を使えます。
+- **スクリプト** — Bash のバージョン判定に使う `BASH_VERSION` と `BASH_VERSINFO` に対応しています。`echo "$BASH_VERSION"` の末尾が `-tonari` なら、実行中のシェルは Tonari です。
+
+`tonari` を直接起動した場合、`$SHELL` は親シェルから引き継ぎます。
+
+`echo "$SHELL"` で元のパスを控え、該当する 1 行を実行します。
 
 | インストール方法 | 実行するコマンド |
 |---|---|
@@ -129,10 +136,7 @@ grep -Fxq "$login_shell" /etc/shells || printf '%s\n' "$login_shell" | sudo tee 
 grep -Fx "$login_shell" /etc/shells && chsh -s "$login_shell"
 ```
 
-ログインし直し、`echo "$SHELL"` で登録したパスを確認します。
-
-- 元に戻すには `chsh -s` に元のパスを指定し、再ログインします。
-- 子シェルの `$SHELL` は親の値を継承します。`echo "$BASH_VERSION"` の末尾が `-tonari` なら Tonari です。
+ログインし直し、`echo "$SHELL"` で登録したパスを確認します。元に戻すには `chsh -s` に元のパスを指定し、再ログインします。
 
 <a id="scripts"></a>
 
