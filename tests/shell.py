@@ -10251,6 +10251,52 @@ printf '<%s>' "${!a[@]}" "${a[@]}"
 mapfile -tO 400 empty </dev/null; declare -p empty""",
                      0, b'<0><2><3><4><81><keep><one><two><tail><sparse>declare -a empty=()\n', minimum=4)
 
+    def test_isolated_directory_queries(self):
+        (self.cwd / "child").mkdir()
+        (self.cwd / "child/file").write_text("content")
+        (self.cwd / "alias").symlink_to("child")
+        (self.cwd / "child/link").symlink_to("file")
+        self.compare(r"""start=$PWD
+OLDPWD=before
+p=$(cd child && pwd)
+printf '%s' "${p#"$start"/}"
+(cd child && test -f file) && printf ':file'
+(cd child && [ -d file ]) || printf ':regular'
+(cd child && [ -s link ]) && printf ':link'
+(cd child && [ -L link ]) && printf ':symlink'
+(cd child && test -e missing) || printf ':missing'
+p=$(cd alias && pwd)
+printf ':%s' "${p#"$start"/}"
+test "$PWD" = "$start" && test -f child/file && printf ':%s' "$OLDPWD"
+""", 0, b"child:file:regular:link:symlink:missing:alias:before")
+        self.compare(r"""start=$PWD
+CDPATH=.
+p=$(cd child && pwd)
+[[ $p == "$start/child"$'\n'"$start/child" ]] && printf path
+unset CDPATH
+pwd() { printf custom; }
+printf ':%s' "$(cd child && pwd)"
+test() { echo override; }
+(cd child && test -f file)
+""", 0, b"path:customoverride\n")
+        self.compare(r"""readonly PWD
+if (cd child && test -f file) 2>/dev/null; then exit 1; fi
+printf '%s' "$(cd child 2>/dev/null && pwd)"
+""", 0, b"")
+
+        child = self.cwd / "child"
+        child.chmod(0o444)
+        try:
+            if not os.access(child, os.X_OK):
+                for shell in (BASH, TONARI):
+                    for command in ("pwd", "test -f file"):
+                        proc = self.command(shell, 'v=$(cd child && ' + command + '); exit $?')
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertEqual(proc.stdout, b"")
+                        self.assertIn(b"child", proc.stderr)
+        finally:
+            child.chmod(0o755)
+
     def test_integer_output_frames_and_fallback(self):
         self.compare(r"""declare -i n=8
 v=outside

@@ -1,5 +1,78 @@
 # Startup and execution / 起動と実行性能
 
+<a id="directory-query"></a>
+## 2026-12-18 · Isolated directory queries / 子シェル内の cd
+
+Apple M1, macOS arm64, APFS. Compare 0dc1ce9c and this change with
+`sh tools/build-release.sh`, ksh93u+m 1.0.10 and Bash 5.3.20.
+Run from the repository root. Two warm-ups, seven rotating samples
+including startup. Require the same output, zero status and empty stderr.
+
+```sh
+python3.13 tools/bench_noninteractive.py --korn --runs 7 "$old" "$new" "$ksh" "$bash"
+```
+
+| Elapsed ms | Before | After | ksh93 | Bash |
+|---|---:|---:|---:|---:|
+| subdir | 45.536 | 5.800 | 11.502 | 59.147 |
+| sub_directory | 63.705 | 6.257 | 12.630 | 82.336 |
+| sub_dircheck | 62.638 | 6.133 | 12.283 | 83.430 |
+
+All [28 medians](noninteractive-20261218/directory-korn.tsv) were below
+both reference shells. This changes the earlier conclusion for three
+specific cd cases. Use the descriptor only for a single literal child
+directory followed by a plain conditional file test or captured pwd.
+The real child still handles general cd programs.
+
+Recheck the [11 memory cases](#syntax-footprint) after rebuilding with
+the cd changes. [Five samples of both metrics in bytes](noninteractive-20261218/directory-memory.tsv)
+from the same `/usr/bin/time -l` invocations, comparing b0bace5a,
+the final candidate and Bash. Maximum resident set size was lower than
+Bash in all 11 cases. Peak memory footprint was higher in seven cases,
+by up to 0.54 MB for test-cmd-util.sh. A roughly 16 KiB difference on util-linux
+reverses the prior ordering. The Coreutils peak fell from 21.005 MB
+to 3.474 MB vs 3.097 MB for Bash. All ten Oils medians remained below Bash.
+ltmain.sh took 8.854 → 10.537 ms vs 17.841 ms for Bash.
+
+反復試験は 28 件すべてで Bash と ksh93 より短くなった。単純な子ディレクトリに
+移動して直後に照会する 3 件ではプロセス生成を省けた。最終ビルドの構文検査
+11 件は最大常駐メモリではすべて Bash を下回った。macOS の peak memory footprint
+では 7 件で上回り、最大差は 0.54 MB。util-linux は前回から順序が逆転したが、
+差は約 16 KiB だった。
+
+The first prototype checked search permission with faccessat for both
+pwd and file tests. Reuse the successful fstatat lookup for entry tests
+and keep the explicit check for pwd. Share the no-follow test with
+ordinary captures. Compare seven rotating samples after one warm-up with
+a temporary HOME, PATH=/usr/bin:/bin and en_US.UTF-8. Run these bodies
+with `start=$PWD` before the loop and check that PWD still matches after it.
+
+```sh
+for ((i=0;i<80;i++)); do (cd src && test -f main.rs) || exit 1; done
+for ((i=0;i<80;i++)); do v=$(cd src && pwd) || exit 1; [[ $v == "$start/src" ]] || exit 2; done
+for ((i=0;i<80;i++)); do (cd src && test -d session) || exit 1; done
+```
+
+| 80 repetitions, ms | Before | Prototype | Final | ksh93 | Bash |
+|---|---:|---:|---:|---:|---:|
+| File | 65.515 | 6.560 | 6.352 | 12.048 | 93.570 |
+| pwd | 66.634 | 6.704 | 6.306 | 12.433 | 84.611 |
+| Directory | 72.079 | 6.471 | 6.567 | 13.123 | 87.315 |
+
+The prototype was an unprofiled 3,207,168 B release. Its ranges overlap
+the final build. The major gain comes from avoiding process creation.
+Keep the shared file predicate and omit the redundant access check on a
+successful lookup. Compare 104 combinations with the previous Tonari
+and Bash, including directory modes 0755, 0444, 0111 and 0000, links,
+missing targets, CDPATH, readonly bindings and overridden commands.
+Status, stdout and presence of diagnostics matched. See
+`tests/shell.py -k isolated_directory_queries`.
+
+Whole file / machine code grew from 2,199,376 / 1,992,884 B to
+2,215,904 / 2,003,636 B including the directory path checks and PGO
+layout changes. The file exceeds the maintenance guideline but stays
+under the release cap. Only libSystem is linked. Linux not measured.
+
 <a id="syntax-footprint"></a>
 ## 2026-12-18 · Peak memory under -n / 構文検査のピークメモリ
 

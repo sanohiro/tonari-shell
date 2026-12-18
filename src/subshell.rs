@@ -936,16 +936,37 @@ fn captured_file_test(op: &str, arg: &str) -> Option<bool> {
     {
         return None;
     }
-    let meta = std::fs::symlink_metadata(arg).ok()?;
-    match op {
-        "-L" | "-h" => Some(meta.is_symlink()),
-        _ if meta.is_symlink() => None,
-        "-e" => Some(true),
-        "-d" => Some(meta.is_dir()),
-        "-f" => Some(meta.is_file()),
-        "-s" => Some(meta.len() != 0),
-        _ => None,
+    entry_test(libc::AT_FDCWD, op, arg)
+}
+
+fn entry_test(fd: std::os::fd::RawFd, op: &str, arg: &str) -> Option<bool> {
+    if !matches!(op, "-e" | "-d" | "-f" | "-L" | "-h" | "-s") {
+        return None;
     }
+    let arg = std::ffi::CString::new(arg).ok()?;
+    let mut stat = std::mem::MaybeUninit::uninit();
+    if unsafe {
+        libc::fstatat(
+            fd,
+            arg.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return None;
+    }
+    let stat = unsafe { stat.assume_init() };
+    let kind = stat.st_mode & libc::S_IFMT;
+    Some(match op {
+        "-L" | "-h" => kind == libc::S_IFLNK,
+        _ if kind == libc::S_IFLNK => return None,
+        "-e" => true,
+        "-f" => kind == libc::S_IFREG,
+        "-d" => kind == libc::S_IFDIR,
+        "-s" => stat.st_size != 0,
+        _ => return None,
+    })
 }
 
 fn capture_simple(
@@ -1202,6 +1223,63 @@ fn input_only(cmd: &parser::SimpleCommand<parser::Word>) -> Option<&parser::Word
     .then_some(&redirect.word)
 }
 
+// A directory handle pins the same directory through a rename without
+// changing the process cwd. Keep failures and virtual files in a real child.
+fn directory_query(
+    session: &Session,
+    path: &str,
+    next: &parser::Statement,
+    capture: Option<&mut Vec<u8>>,
+) -> Option<u8> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if next.condition != parser::Condition::Success || next.negated {
+        return None;
+    }
+    let cmd = SimpleRef::from_statement(next)?;
+    if !cmd.is_plain_stage()
+        || !cmd.redirects().is_empty()
+        || session.keyword && cmd.has_keyword_args()
+    {
+        return None;
+    }
+    let (program, args) = cmd.words().split_first()?;
+    let name = program.as_literal()?;
+    if !matches!(name, "pwd" | "test" | "[")
+        || session.functions.contains_key(name)
+        || session.disabled_builtins.contains(name)
+    {
+        return None;
+    }
+    let dir = session.isolated_directory(path)?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&dir)
+        .ok()?;
+    let fd = file.as_raw_fd();
+    if !regular_storage(|info| unsafe { libc::fstatfs(fd, info) }) {
+        return None;
+    }
+    // A successful relative lookup already required directory search
+    // permission. pwd has no lookup, so check it explicitly.
+    if name == "pwd" {
+        if !args.is_empty()
+            || unsafe { libc::faccessat(fd, c".".as_ptr(), libc::X_OK, libc::AT_EACCESS) } != 0
+        {
+            return None;
+        }
+        let out = capture?;
+        out.extend_from_slice(dir.to_str()?.as_bytes());
+        out.push(b'\n');
+        return Some(0);
+    }
+    let (op, arg) = LocalWords::default().test(name, args)?;
+    if arg.contains('/') {
+        return None;
+    }
+    Some(u8::from(!entry_test(fd, op, arg)?))
+}
+
 // Buffer captured output privately. Only the final command may write to
 // stdout, so falling back to a real child cannot duplicate any output.
 fn isolated_list(
@@ -1276,6 +1354,12 @@ fn isolated_list(
         }
         let last = i + 1 == body.len();
         status = match name {
+            "cd" if i == 0 && body.len() == 2 && !status_only && can_elide_child(session) => {
+                let [dir] = operands else {
+                    return None;
+                };
+                return directory_query(session, dir.as_literal()?, &body[1], capture);
+            }
             ":" | "true" => 0,
             // With errexit an earlier failure may skip the remaining list.
             "false" if last || !session.errexit => 1,

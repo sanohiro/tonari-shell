@@ -1,5 +1,27 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Directory queries inside a child / 子シェルのディレクトリ照会
+
+The last three large ksh93 leads shared a directory change followed by a
+query. An ordinary `chdir` in the parent affects every thread. Instead, for
+a literal child directory on regular storage, open the logical destination
+once and perform a direct entry test relative to that descriptor. A successful
+lookup already required directory search permission. For captured `pwd`,
+check search permission explicitly. A failed open, lookup or permission
+check returns to normal execution, as do CDPATH, special PWD bindings,
+physical mode, overridden commands and directory symlinks. This keeps
+the real cwd and the parent's logical cache untouched. Run
+`tests/shell.py -k isolated_directory_queries` and the
+[repeated measurements](benchmarks.md#directory-query).
+
+ksh93 に大きく負けていた 3 件はいずれも、子シェルで cd の直後に照会していた。
+親で chdir すると別スレッドにも影響する。単純な子ディレクトリを一度開いて
+記述子を基準にファイルを調べ、pwd の出力を取る場合は検索権限を別途確認する。
+失敗時、CDPATH、特殊な PWD 代入、物理モード、コマンドの上書き、移動先が
+シンボリックリンクの場合は通常実行に戻す。親の作業ディレクトリと論理パスの
+キャッシュを変えない。`tests/shell.py -k isolated_directory_queries` と
+[反復計測](benchmarks.md#directory-query)で確認する。
+
 ## 2026-12-18 · Bounded syntax reads / 構文検査のメモリ
 
 - Whole-script validation kept all the words and token spans live at once.
