@@ -28,6 +28,30 @@ impl Recall {
         }
     }
 
+    // Until a nonempty prefix or an older row is requested we can
+    // navigate the session suffix alone, without decoding the journal.
+    pub(super) fn local_step(&self, action: Action, cursor: usize) -> bool {
+        match action {
+            Action::Up => self.index > 0,
+            Action::Down => true,
+            Action::PrefixUp | Action::PrefixDown => {
+                let prefix = if self.filter.is_some() {
+                    self.cursor
+                } else {
+                    cursor
+                };
+                prefix == 0 && (action == Action::PrefixDown || self.index > 0)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn prepend_history(&mut self, end: usize) {
+        // Only an unfiltered cursor can precede the initial import.
+        self.index = end.saturating_sub(self.end - self.index);
+        self.end = end;
+    }
+
     pub(super) fn position(&self) -> usize {
         self.index
     }

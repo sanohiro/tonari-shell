@@ -182,10 +182,11 @@ fn timeout(value: &str) -> Option<Duration> {
     (!value.starts_with('-') || duration.is_zero()).then_some(duration)
 }
 
-// Predict only a byte count. Every record is still read from the current
-// file position, so changes to content and competing readers are visible.
+// For seekable files predict only a byte count, so edits and competing
+// readers stay visible. Only a proven private pipeline can retain bytes.
 #[derive(Default)]
 pub(crate) struct LineSizes {
+    pipe: Option<Box<Input>>,
     offset: libc::off_t,
     lengths: [u16; 32],
     left: usize,
@@ -587,7 +588,19 @@ pub(super) fn run(
     let mut chars = 0;
     let mut validated = 0;
     let started = opts.timeout.map(|timeout| (Instant::now(), timeout));
-    let mut input = Input::new(opts.fd);
+    let private = session.private_line_input && whole_line && opts.timeout.is_none();
+    let mut ordinary;
+    let input = if private {
+        sizes
+            .take()
+            .unwrap()
+            .pipe
+            .get_or_insert_with(|| Box::new(Input::new(opts.fd)))
+            .as_mut()
+    } else {
+        ordinary = Input::new(opts.fd);
+        &mut ordinary
+    };
     // Even an escaped delimiter can only postpone the end of a record. Read
     // in chunks through the first possible delimiter and leave the rest
     // of the pipe available to subsequent consumers. An indexed destination
@@ -606,6 +619,9 @@ pub(super) fn run(
                 .find(data)
                 .map_or(data.len(), |n| n + opts.delimiter.bytes().len())
         });
+    if private {
+        known_prefix = usize::MAX;
+    }
     let mut watch = terminal.is_some() || session.interactive || session.traps.active();
     let status = loop {
         if let Some(limit) = opts.max_chars {
@@ -651,6 +667,41 @@ pub(super) fn run(
         {
             match input.chunk(1, usize::MAX) {
                 Ok([]) => Ok(None),
+                Ok(bytes)
+                    if !watch
+                        && remaining.is_none()
+                        && memchr::memchr3(opts.delimiter.bytes()[0], b'\\', 0, bytes)
+                            .is_some_and(|i| bytes[i] == b'\\') =>
+                {
+                    // Consume escapes within this block without returning to
+                    // the wait loop for each byte. Carry a trailing slash.
+                    let mut used = 0;
+                    let mut found = false;
+                    for &b in bytes {
+                        used += 1;
+                        if slash {
+                            slash = false;
+                            if b == b'\n' || b == 0 {
+                                continue;
+                            }
+                            escaped.push(line.len());
+                        } else if b == b'\\' {
+                            slash = true;
+                            continue;
+                        } else if b == opts.delimiter.bytes()[0] {
+                            found = true;
+                            break;
+                        }
+                        if b != 0 {
+                            line.push(b);
+                        }
+                    }
+                    input.position -= bytes.len() - used;
+                    if found {
+                        break 0;
+                    }
+                    continue;
+                }
                 Ok(bytes) => {
                     let special = memchr::memchr3(opts.delimiter.bytes()[0], b'\\', 0, bytes);
                     let n = special.unwrap_or(bytes.len());
@@ -782,7 +833,9 @@ pub(super) fn run(
         line.push(b);
     };
     drop(terminal);
-    drop(input); // Subscript expansion during assignment can read this fd.
+    if !private {
+        input.rewind(); // Subscript expansion during assignment can read this fd.
+    }
     let Ok(record) = std::str::from_utf8(&line) else {
         diagnostic!("read: expected UTF-8 input");
         return Flow::Continue(1);
@@ -878,6 +931,13 @@ pub(super) fn assign_fields(
     let mut large = Vec::new();
     let mut count = 0;
     let use_stack = opts.array.is_none() && opts.names.len() <= small.len();
+    // A final non-separator guarantees another field after any
+    // separator. Once all names have a span, the last takes the rest.
+    let limit = if opts.array.is_none() && !line.ends_with(|c| ifs.contains(c)) {
+        opts.names.len()
+    } else {
+        usize::MAX
+    };
     let end = scan_fields(line, escaped, &ifs, |range| {
         if use_stack {
             if let Some(slot) = small.get_mut(count) {
@@ -887,6 +947,7 @@ pub(super) fn assign_fields(
             large.push(range);
         }
         count += 1;
+        count < limit
     });
     if let Some(target) = opts.array {
         let target = match session.indexed_receiver(target, false) {
@@ -956,7 +1017,7 @@ fn scan_fields(
     line: &str,
     escaped: &[usize],
     ifs: &str,
-    mut push: impl FnMut((usize, usize)),
+    mut push: impl FnMut((usize, usize)) -> bool,
 ) -> usize {
     let mut start = 0;
     let mut end = 0;
@@ -966,16 +1027,18 @@ fn scan_fields(
     crate::word::separators(line, ifs, |offset, sep| {
         while escaped.next_if(|&pos| pos < offset).is_some() {}
         if escaped.next_if_eq(&offset).is_some() {
-            return;
+            return true;
         }
         let space = crate::word::is_ifs_whitespace(sep);
         if start < offset {
-            push((start, offset));
+            if !push((start, offset)) {
+                return false;
+            }
             end = offset;
             after_space = space;
         } else if !space {
-            if !after_space {
-                push((offset, offset));
+            if !after_space && !push((offset, offset)) {
+                return false;
             }
             after_space = false;
         }
@@ -983,6 +1046,7 @@ fn scan_fields(
         if !space {
             end = start;
         }
+        true
     });
     if start < line.len() {
         push((start, line.len()));
@@ -997,7 +1061,10 @@ mod tests {
 
     fn field_ranges(line: &str, escaped: &[usize], ifs: &str) -> (Vec<(usize, usize)>, usize) {
         let mut fields = Vec::new();
-        let end = scan_fields(line, escaped, ifs, |field| fields.push(field));
+        let end = scan_fields(line, escaped, ifs, |field| {
+            fields.push(field);
+            true
+        });
         (fields, end)
     }
 

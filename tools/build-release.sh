@@ -229,6 +229,12 @@ case "$host" in
         fi
         export RUSTFLAGS="$RUSTFLAGS -C target-feature=+crt-static -C force-unwind-tables=no"
         set -- --release --locked --target "$target" "$@" --
+        if [ "$distribution" = yes ] && [ "$target" = aarch64-unknown-linux-musl ]; then
+            # Share repeated instruction sequences in the final LTO build.
+            # Keep the generic CPU baseline and the release optimization level.
+            set -- "$@" -C llvm-args=--enable-machine-outliner=always \
+                -C llvm-args=--outliner-benefit-threshold=512
+        fi
         crt=$libdir/self-contained
         if [ -f "$crt/libc.a" ]; then
             # Rustup supplies both the linker and the target's musl runtime.

@@ -1,5 +1,199 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Linux arm64 distribution / Linux arm64 配布
+
+The generic arm64 musl release exceeded the packaging limit on PR #113.
+Use the LLVM machine outliner at final link-time optimization to share
+repeated instruction sequences. Keep opt-level 2, the generic CPU and
+the byte limit. Run `tools/build-release.sh` on Linux arm64 and
+`python3 tools/ci/release-size.py check Linux "$binary"`.
+[Measurements](benchmarks.md#linux-arm-outlining)
+
+Linux arm64 の静的 musl 版が配布上限を超えたため、最終 LTO の際に LLVM で
+重複する命令列を共通化した。最適化レベル2、汎用 CPU、配布上限は維持する。
+上記コマンドで検証する。
+
+## 2026-12-18 · Release review / リリース前の確認
+
+On Linux x86-64, delaying journal import until a key needs older rows
+requires rebasing the selected row before an edit clears a prefix search.
+History expansion can import rows too. With saved `echo saved` and local
+`echo local`, Up then Alt+. then Enter prints `localsaved`. Ctrl+P, a
+space, `!!`, Esc ^, Ctrl+P and Enter prints `saved`. Check
+`test_recall_import_keeps_row_for_argument_and_expansion`.
+
+With `trap '' CHLD`, the fork fallback must use the same private lookup
+as spawn. Put a self-referential directory symlink before /bin in PATH.
+Both `$(cat)` and `$(echo hi | cat)` must find the later executable
+without populating the parent hash. Run
+`test_capture_ignored_sigchld_uses_valid_path_entry`.
+
+Linux x64 で保存履歴の読み込みを遅らせる際、前方一致検索が編集で解除される
+前に履歴位置を補正する。履歴展開も読み込みの契機になる。上記のキー操作で
+順に `localsaved`、`saved` を確認する。SIGCHLD を無視した場合も fork の前に
+同じ PATH 探索を通し、先頭の循環リンクの後にある cat を使う。親のコマンド
+ハッシュを変更しないことも上記テストで確認する。
+
+<a id="x64-audit"></a>
+## 2026-12-18 · Cost of matching and process identity / パターン照合と親プロセス
+
+[Case inventory, syscall counts and native timings](benchmarks.md#x64-audit)
+
+* On x86-64 Linux, a fixed ASCII pattern with question marks around a
+  literal could compare the same long prefix at each offset. Search for
+  that literal with a reusable finder, leaving room for both edges and
+  advancing by the entire match. A failed first-byte comparison can also
+  reject a dynamic case arm before scanning the pattern for metacharacters
+  when the initial byte is alphanumeric and matching is case sensitive.
+* In `[[ $v == +([0-9])? ]]`, reserve a single character for the suffix
+  before consuming the digit run. The old general matcher tracked reachable
+  boundaries throughout the string. This shortcut also handles a leading
+  question mark. Keep the pathname rules separate. Run
+  `test_pattern_edges_and_repeated_path` and the linked scaling checks.
+* The previous short-pipeline shortcut let an external reader observe
+  the outer shell as its parent. A command-not-found function could also
+  inherit the wrong errexit state. Use the substitution environment in
+  both cases. Check `test_capture_pipeline_parent_and_missing_hook` and
+  `test_redirected_capture_parent_identity`. The extra process affects
+  `cutpipe` even when the input fits in a pipe. In `hash::search_in`, use
+  the original PATH index when skipping duplicate spellings so relative
+  command rechecks still inspect earlier directories.
+
+Linux x64 で前後に `?` のある固定幅の置換を調べた。長い共通部分を各位置で
+比較すると、終端付近だけ違う入力で時間が二次的に増える。リテラルを検索して
+両端の長さを確認し、一致した全幅だけ進める。変数をパターンとする case は
+大文字小文字を区別し、先頭が ASCII 英数字なら、そこで不一致を判定できる。
+数字の反復に続く `?` は末尾の1文字を先に確保すると、到達位置の集合を作らずに
+済む。先頭側も同様。パス名の照合には適用しない。
+
+短いパイプでも外部コマンドは親 PID を観測できる。未検出コマンドの関数も
+置換先の errexit 設定を観測する。どちらも置換シェルの環境を守るよう修正した。
+このため前回の cutpipe の所要時間は現行の見積もりには使えない。コマンド探索で
+同じ表記の PATH を飛ばす間も、相対パスの再確認用に元の添字を保持する。
+上記の回帰試験とリンク先の比較で検証する。
+
+### 2026-12-18 · Virtual subshell / 仮想サブシェル
+
+[Debian ksh93u+m 1.0.10](https://deb.debian.org/debian/pool/main/k/ksh93u+m/ksh93u+m_1.0.10.orig.tar.gz)
+calls `sh_subshell` from `src/cmd/ksh93/sh/macro.c`. In `sh/subshell.c`,
+`sh_subfork` materializes a virtual subshell when needed. Check
+`strace -f -qq -e trace=process` on the [cut loop](benchmarks.md#x64-audit)
+with PATH=/usr/bin:/bin on the same WSL2 host. All three shells executed
+/usr/bin/cut 30 times. ksh93 used 30 clone3 calls, Tonari 30 forks plus
+30 clones and Bash 60 clones. Both ksh93 and Tonari used CLONE_VM and
+CLONE_VFORK to launch cut. Compare the external command's PPID with
+the exported outer $$ to see why removing the extra fork changes behavior.
+
+ksh93 はコマンド置換のスコープを内部で管理し、必要なときだけプロセスを
+作る。上記の条件で3シェルとも外部の cut を30回実行した。Tonari も
+ksh93 も cut 起動には同じ2フラグを使う。差は Tonari が別途作る置換用
+プロセス30個で、外側の $$ と外部コマンドの親 PID の比較で観測できる。
+
+### 2026-12-18 · Separate read observation / read の別件
+
+A deliberate boundary probe on Pengwin Linux x64 reproduced on
+`/tmp/tonari-x64.b6tHdj9J/base` (eb600e1) and
+`/tmp/tonari-x64.b6tHdj9J/audit/revised` (Tonari 0.2.7).
+`printf '%s\n' "${BASH_VERSION-}"` printed `5.2.0(1)-tonari`.
+Feed bytes `78 5c 00 41 0a 59 0a` to
+`IFS= read -n 3 x; echo "$?<$x>"; IFS= read -r y; echo "$?<$y>"`.
+The Bash 5.2.37 reference prints `0<x>` then `0<>`. Both Tonari
+versions print `0<xA>` then `0<Y>`. Tonari retains the printable
+suffix. The cause is unconfirmed. None of the timed records has an
+escaped NUL or uses this character limit.
+
+上記の環境でエスケープした NUL と文字数指定を組み合わせると、参照した
+Bash の `x`、空文字に対して Tonari は `xA`、`Y` を返し、表示可能な
+後続文字が残る。変更前後で再現し原因未確認。今回の計測入力には含まれない。
+
+<a id="x64-input"></a>
+## 2026-12-18 · Repeated work on Linux x86-64 / x64 での反復処理
+
+[Native comparison and reproduction](benchmarks.md#x64-dec18)
+
+* With static musl, comparing unchanged arguments in 32-byte blocks
+  reduced the cost of `reuse/tail8192`. Keep the length, last byte,
+  complete contents and current IFS checks. Verify with
+  `test_loop_long_argument_rechecks_field_splitting`.
+* In `session::read`, escaped bytes in regular files can be handled
+  inside a block when no deadline or signal watch needs control.
+  When the last character is data, the final named field can take the
+  remaining text after the earlier fields are known. Arrays and trailing
+  separators need the full scan. Check
+  `test_read_escape_crosses_block_and_keeps_remainder`.
+* For `git ls-files | while IFS= read -r f; do case "$f" in *.rs) echo
+  "${f##*/}";; esac; done`, `strace -f -e trace=read` counted 21,444
+  stdin reads before and 99 in the first optimized build. The first
+  iterations precede loop caching. The child can then keep unread bytes
+  only when the new pipe feeds that loop alone and its commands cannot
+  read or pass on stdin. A group, trap, dynamic arm, function or other
+  consumer must retain the original descriptor position. Check
+  `test_pipeline_private_read_and_shared_consumers`.
+* Two Up keys can reach commands in the active session without loading
+  the saved journal. Preserve the distance from the end when prepending
+  older commands. Check `test_recall_across_session_boundary_preserves_draft`.
+* Deduplicate PATH spellings only within a single-answer lookup for one
+  operand. A later command can create an earlier match and `type -ap` must
+  still display repeated paths. See
+  `test_lookup_repeated_path_entries_and_new_executable`.
+* `strace -f -e trace=process` on `v=$(cut -c3-5 <<< string); echo "$v"`
+  showed Tonari forking a substitution shell which spawned cut. ksh93
+  launched cut directly. Both printed `rin`. Removing the intermediate
+  process would change the observable PPID in
+  `test_redirected_capture_parent_identity`. Preserve Bash's parentage.
+
+静的 musl では長い引数の比較を 32 バイトずつ進めると再利用の負担が減った。
+長さ・末尾・全内容・現在の IFS は引き続き照合する。通常ファイルの read は
+期限やシグナル監視がないときブロック内でエスケープを処理し、末尾がデータなら
+最後の変数に渡す残りを再分割しない。配列や末尾の区切りは最後まで調べる。
+上の Git 一覧では標準入力の read が 21,444 回から 99 回に減った。
+専用パイプを読むループで、ほかに入力を使う処理がないと確認できる場合だけ
+先読みする。グループや関数、トラップ等には元の読み取り位置を残す。
+
+↑ で自セッション内を移動する間は保存履歴の読み込みを遅らせ、過去の行を
+取り込むとき末尾からの距離を保つ。PATH の重複は 1 件検索の 1 引数内だけ
+省き、次の検索では新しいファイルを検出する。全件表示では重複を維持する。
+上記の cut は両者とも `rin` を出力。Tonari は Bash と同じ親 PID の関係を
+守るため、ksh93 が省く置換シェルを残す。各項目は上記のテストで検証できる。
+
+The final release passed 185 selected integration checks. Two Darwin
+checks were skipped (shared /dev/fd offset and executable ACLs).
+A Bash PTY timeout in the first history numbering run cleared on repeat.
+Reset the newly created file between shells in the PATH witness.
+The 162 Rust unit tests passed.
+
+最終版の関連統合試験は 185 件成功。Darwin 専用の /dev/fd と ACL の
+2 件は対象外。履歴番号試験で初回に Bash 側の端末がタイムアウトしたが
+再実行では成功した。PATH 試験ではシェルごとに生成ファイルをリセットした。
+Rust の単体試験は 162 件成功。
+
+## 2026-12-18 · Linux x86-64 PTY configuration / x64 の端末設定
+
+On Pengwin WSL2, `tests/shell.py` launched
+`target/x86_64-unknown-linux-musl/release/tonari` (0.2.7, eb600e1 and
+the local candidate, `BASH_VERSION=5.2.0(1)-tonari`). In
+`test_history_cold_prefix_stays_with_recalled_file`, Up recalled
+`echo 2499`. Ctrl-U then typing the test command ending in `echo DON''E`
+produced `DONEecho 2499` instead of `DONE`. All three file changes
+reproduced it on both builds. The host's `/etc/inputrc` explicitly binds
+Up to history-search-backward, anchoring the cursor at column zero.
+Ctrl-U has no prefix to erase there. The same file binds Space to
+magic-space. Setting `self.env["INPUTRC"] = "/dev/null"` in the fixture
+restored the expected result in all six affected tests, including the
+fragment picker, multiline arrows and inline completion. This isolates
+the host configuration as a factor. The individual bindings behind the
+other five failures remain unconfirmed. The timing driver already
+isolates INPUTRC. [Native measurements](benchmarks.md#x64-dec18)
+
+Pengwin の WSL2 で上記の Tonari 0.2.7 を実行。保存履歴の試験で ↑ により
+`echo 2499` を呼び出し、Ctrl-U のあと末尾が `echo DON''E` のコマンドを
+入力すると、期待した `DONE` に `echo 2499` が続いた。変更前後ともファイルの
+変更方法 3 通りすべてで再現。システムの inputrc が ↑ を明示的な前方一致検索に
+割り当てるためカーソルが行頭に残り、Ctrl-U が消す範囲がない。空白にも
+magic-space の設定がある。テスト環境で INPUTRC を /dev/null にすると
+6 件すべて成功。ほかの 5 件は個々のキー設定との因果は未確認。端末ベンチでは
+元からシステム設定を読み込まない。[実測](benchmarks.md#x64-dec18)
+
 ## 2026-12-18 · Wait for the next editor prompt / 次のプロンプトを待つ
 
 [Linux CI](https://github.com/sanohiro/tonari-shell/actions/runs/50287996039/job/155113820700)

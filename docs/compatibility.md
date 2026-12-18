@@ -1,5 +1,55 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-18 · Substitution and patterns / コマンド置換と照合
+
+GNU Bash 5.2.37 and the revised x86-64 release print `nested` and
+`recovered` in separate runs of the following commands. The earlier
+release exposed the outer PID and stopped with status 1 respectively.
+With `shopt -s inherit_errexit` the second example should exit 1 silently.
+
+```sh
+export parent=$BASHPID
+x=$(printf hi | /bin/sh -c 'test "$PPID" != "$parent" && echo nested')
+echo "$x"
+
+command_not_found_handle(){ false; echo recovered; }
+set -e
+x=$(tonari_missing_probe)
+echo "$x"
+```
+
+Bash 5.2.37 と修正版は上の例を個別に実行すると順に `nested` と `recovered`。
+旧版は外側の PID が見え、2例目は終了値 1 で止まっていた。
+`inherit_errexit` が有効なら2例目は出力なしで終了値 1 が正しい。
+See `test_capture_pipeline_parent_and_missing_hook` and
+[the performance matrix](benchmarks.md#x64-audit).
+
+## 2026-12-18 · x86-64 input and process witnesses / x64 の入出力とプロセス
+
+On Pengwin WSL2, fish 4.0.2 with `--no-config` and a fresh HOME
+executed `echo first` after `echo first`, `echo second`, Up, Up, Enter.
+Tonari and Bash 5.2.37 also restored the older value in the checked
+PTY workload. With a saved `v=saved`, then local `v=first` and `v=second`,
+three Up keys in Tonari select second, first, saved. Three Down keys
+restore the empty draft. Enter after `v=draft` sets exactly `draft`.
+Use `tests/shell.py -k recall_across_session_boundary` with the executable
+as the first argument. An explicit history-search-backward binding keeps
+the cursor at the prefix, so the default-key fixture isolates INPUTRC.
+
+In Bash and Tonari, `parent=$BASHPID; id=$(/bin/sh -c 'echo $PPID' <<<sample);
+[[ $parent = "$id" ]]; echo $?` prints 1. Without the redirect it prints
+0. Preserve that distinction even though ksh93 launches the redirected
+utility directly. See `test_redirected_capture_parent_identity` and the
+[measured exceptions to the performance targets](benchmarks.md#x64-dec18).
+
+Pengwin WSL2 の fish 4.0.2（設定なし、空の HOME）で上記 2 行を実行後、
+↑ ↑ Enter で最初の行を実行した。Tonari と Bash 5.2.37 の端末計測でも
+古い方の値を確認。Tonari では自セッションの 2 行から保存履歴へ移動し、
+↓ で空の下書きに戻った後も代入値が正しい。明示的な前方一致検索はカーソルを
+接頭辞の末尾に残すため、標準キーのテストでは INPUTRC を分離する。
+上の親 PID 比較は Bash と Tonari ともリダイレクトありで 1、なしで 0。
+ksh93 が直接起動する場合もこの差を守る。[速度目標との差](benchmarks.md#x64-dec18)
+
 <a id="external-results"></a>
 
 ## External tests and examples / 外部テストと実行例

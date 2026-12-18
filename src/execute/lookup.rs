@@ -322,7 +322,14 @@ pub(crate) fn describe_words(
                 let mut directories = search_directories(&search).peekable();
                 let mut fallback = None;
                 let allow_nonexec = !search_all && !session.posix;
+                // A single-answer query needs one probe per spelling in
+                // this PATH walk. Keep duplicates for type -a, and start
+                // afresh for each operand so filesystem changes stay visible.
+                let mut visited = foldhash::HashSet::default();
                 while let Some(dir) = directories.next() {
+                    if !search_all && !visited.insert(dir.as_os_str()) {
+                        continue;
+                    }
                     let Some(c) = candidate.join(dir, name) else {
                         continue;
                     };
