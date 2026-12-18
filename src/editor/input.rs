@@ -133,105 +133,6 @@ fn paste_end_prefix(data: &[u8]) -> u8 {
         .unwrap_or(0) as u8
 }
 
-// The terminal's interrupt character flushes the tty queue. When a paste
-// contains that byte, the start marker is lost before the editor reads it and
-// the rest of the paste arrives as if typed. An end marker without a start
-// identifies that remainder: drop it through the marker instead of running it.
-// Input before any marker, such as a scripted Ctrl-C and command, is kept,
-// and so is a whole paste that follows the interrupt. Kept bytes go back to
-// the terminal, where the command started next can read them; the result
-// holds any the terminal refused, for the editor's own queue.
-// `queued` holds bytes the editor read ahead and has not handled yet.
-#[must_use]
-pub(super) fn drop_interrupted_paste(session: &Session, queued: Vec<u8>) -> Vec<u8> {
-    crate::take_terminal_flush();
-    if !session.bindings.paste() || session.editor_discard_paste.is_some() {
-        return queued;
-    }
-    const LIMIT: usize = 1 << 20;
-    const PASTE_START: &[u8; 6] = b"\x1b[200~";
-    // The first marker decides: a start begins a complete paste, and an end
-    // closes the remainder of the interrupted one.
-    let decide = |seen: &mut Vec<u8>, from: usize| {
-        let at = from
-            + seen[from..]
-                .windows(PASTE_END.len())
-                .position(|window| window == PASTE_END || window == PASTE_START)?;
-        if seen[at..].starts_with(PASTE_END) {
-            seen.drain(..at + PASTE_END.len());
-        }
-        Some(())
-    };
-    let mut seen = queued;
-    let mut chunk = [0u8; 4096];
-    // The writer can still be queuing the rest of the packet when the signal
-    // arrives on another CPU, so wait briefly for it, within any read -t
-    // deadline. Input that arrives later was typed or sent after the
-    // interrupt: leave it in the terminal. Where nothing read can go back,
-    // take only what is already queued.
-    let window = if can_give_back() { 10 } else { 0 };
-    let window =
-        crate::remaining_input_time().map_or(window, |left| window.min(left.as_millis() as i32));
-    let end = std::time::Instant::now() + std::time::Duration::from_millis(window as u64);
-    let left = || {
-        end.saturating_duration_since(std::time::Instant::now())
-            .as_millis() as i32
-    };
-    if decide(&mut seen, 0).is_none() {
-        while seen.len() < LIMIT && poll_readable(0, left()) {
-            let n = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
-            if n <= 0 {
-                break;
-            }
-            let from = seen.len().saturating_sub(PASTE_END.len() - 1);
-            seen.extend_from_slice(&chunk[..n as usize]);
-            if decide(&mut seen, from).is_some() {
-                break;
-            }
-        }
-    }
-    // The scan read until the terminal was quiet, so the bytes go back in
-    // their order, including those the editor read ahead.
-    give_back(seen)
-}
-
-// Linux can refuse TIOCSTI to everyone without CAP_SYS_ADMIN.
-fn can_give_back() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ALLOWED.get_or_init(|| {
-            let root = unsafe { libc::geteuid() } == 0;
-            root || !matches!(
-                std::fs::read("/proc/sys/dev/tty/legacy_tiocsti").as_deref(),
-                Ok([b'0', ..])
-            )
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
-    true
-}
-
-// TIOCSTI queues each byte as terminal input again. A byte that would raise
-// a signal again stays with the editor, and so does everything when the
-// kernel refuses the request, as Linux can be configured to.
-fn give_back(bytes: Vec<u8>) -> Vec<u8> {
-    let mut modes = unsafe { std::mem::zeroed::<libc::termios>() };
-    if bytes.is_empty() || unsafe { crate::sys::tcgetattr(0, &mut modes) } < 0 {
-        return bytes;
-    }
-    let signals = [libc::VINTR, libc::VQUIT, libc::VSUSP].map(|at| modes.c_cc[at]);
-    if bytes.iter().any(|byte| signals.contains(byte)) {
-        return bytes;
-    }
-    for (at, byte) in bytes.iter().enumerate() {
-        if unsafe { libc::ioctl(0, libc::TIOCSTI as _, byte) } < 0 {
-            return bytes[at..].to_vec();
-        }
-    }
-    Vec::new()
-}
-
 #[derive(Default)]
 pub(super) struct Keys {
     pub(super) queued: VecDeque<u8>,
@@ -290,23 +191,12 @@ impl Keys {
             || crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub(super) fn get(&mut self) -> io::Result<Option<u8>> {
-        let key = if let Some(key) = self.queued.pop_front() {
-            Some(key)
-        } else {
-            self.expansions = 0;
-            self.continuing_burst = false;
-            byte()?
-        };
-        // This key may have arrived after an interrupt that the editor has
-        // not handled yet. Keep it for that handling, which decides whether
-        // it belongs to a canceled paste.
-        if let Some(key) = key
-            && crate::terminal_flushed()
-        {
-            self.queued.push_front(key);
-            return Err(io::ErrorKind::Interrupted.into());
+        if let Some(key) = self.queued.pop_front() {
+            return Ok(Some(key));
         }
-        Ok(key)
+        self.expansions = 0;
+        self.continuing_burst = false;
+        byte()
     }
 
     // After canceling a split paste, later packets still belong to the
@@ -350,11 +240,6 @@ impl Keys {
         }
         if prefix.is_some() || matches!(result, Ok(super::Input::Control(_))) {
             session.editor_queue = std::mem::take(&mut self.queued);
-        } else if matches!(result, Ok(super::Input::Cancel)) {
-            let queued = std::mem::take(&mut self.queued).into();
-            session
-                .editor_queue
-                .extend(drop_interrupted_paste(session, queued));
         }
         result
     }

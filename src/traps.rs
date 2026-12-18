@@ -267,9 +267,6 @@ extern "C" fn record(sig: i32) {
     if sig == libc::SIGCHLD {
         job_changed();
     }
-    if matches!(sig, libc::SIGINT | libc::SIGQUIT) {
-        crate::note_terminal_flush();
-    }
     PENDING.fetch_or(signal_bit(sig), Relaxed);
 }
 

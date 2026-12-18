@@ -169,69 +169,6 @@ export -f a=b 2>/dev/null; echo $?""")
         if proc.returncode:
             self.assertIn(b"nesting limit exceeded", proc.stderr)
 
-    def test_paste_containing_an_interrupt_byte_does_not_run_its_tail(self):
-        # The tty flushes the start marker at 0x03 or 0x1c. GNU Bash 5.3 runs the tail.
-        for control in (b"\x03", b"\x1c"):
-            with self.subTest(control=control):
-                fd = self.terminal_session(editing=True)
-                os.write(fd, b"\x1b[200~echo x" + control + b"touch pasted\r\x1b[201~")
-                time.sleep(0.3)
-                os.write(fd, b"echo rea''dy\r")
-                self.read_until(fd, b"ready\r\n")
-                self.assertFalse((self.cwd / "pasted").exists())
-        # A scripted interrupt followed by a command has no end marker and still runs.
-        # About one run in a hundred, before and after this change, the editor reads
-        # the command before it sees the interrupt and cancels both.
-        for attempt in range(3):
-            fd = self.terminal_session(editing=True)
-            os.write(fd, b"echo x\x03touch typed; echo rea''dy\r")
-            try:
-                self.read_until(fd, b"ready\r\n")
-                break
-            except AssertionError:
-                if attempt == 2:
-                    raise
-        self.assertTrue((self.cwd / "typed").exists())
-        # So does a complete paste that follows the interrupt. The same race can
-        # let the editor read its start before the interrupt and cancel it.
-        for attempt in range(3):
-            fd = self.terminal_session(editing=True)
-            os.write(fd, b"junk\x03\x1b[200~touch full; echo rea''dy\x1b[201~\r")
-            try:
-                self.read_until(fd, b"ready\r\n")
-                break
-            except AssertionError:
-                if attempt == 2:
-                    raise
-        self.assertTrue((self.cwd / "full").exists())
-        # The end of the interrupted paste comes first, then a complete one.
-        fd = self.terminal_session(editing=True)
-        os.write(fd, b"\x1b[200~echo x\x03touch omit\r\x1b[201~\x1b[200~touch second; echo rea''dy\x1b[201~\r")
-        self.read_until(fd, b"ready\r\n")
-        self.assertEqual(((self.cwd / "omit").exists(), (self.cwd / "second").exists()), (False, True))
-        # A trapped interrupt cuts the paste short as well.
-        fd = self.terminal_session(editing=True)
-        os.write(fd, b"trap 'echo cau''ght' INT\r")
-        self.read_until(fd, b"$ ")
-        time.sleep(0.2)
-        os.write(fd, b"\x1b[200~echo x\x03touch trapped\r\x1b[201~")
-        self.read_until(fd, b"caught\r\n")
-        time.sleep(0.3)
-        os.write(fd, b"\x15echo rea''dy\r")
-        self.read_until(fd, b"ready\r\n")
-        self.assertFalse((self.cwd / "trapped").exists())
-        # Input read while looking for the end of a paste goes back to the
-        # terminal, where the command started next can read it.
-        for attempt in range(3):
-            fd = self.terminal_session(editing=True)
-            os.write(fd, b'\x03read -t 2 v; echo "got $v"\recho data\n')
-            try:
-                self.read_until(fd, b"got echo data\r\n")
-                break
-            except AssertionError:
-                if attempt == 2:
-                    raise
-
     def test_history_writer_does_not_wait_for_a_held_lock(self):
         # Any reader of the file can hold the advisory lock.
         path = self.cwd / "h"

@@ -985,15 +985,7 @@ fn read_trap(
     status: u8,
     screen: &mut Screen,
     recall: &mut recall::Recall,
-    keys: &mut Keys,
 ) -> io::Result<Option<Input>> {
-    // A trapped interrupt also cut a paste short. Drop its remainder before
-    // the handler or the resumed edit can read it.
-    let flushed = crate::take_terminal_flush();
-    if flushed && !keys.pasting() && keys.discard_end.is_none() {
-        let queued = std::mem::take(&mut keys.queued).into();
-        keys.queued = input::drop_interrupted_paste(session, queued).into();
-    }
     // A handler may run another terminal program, including a nested read.
     drop(term.take());
     io::stderr().write_all(b"\r\n")?;
@@ -1031,7 +1023,7 @@ fn read_interrupted(
     if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
         screen.resize();
     } else if session.traps.terminal_pending() {
-        if let Some(outcome) = read_trap(term, session, status, screen, recall, keys)? {
+        if let Some(outcome) = read_trap(term, session, status, screen, recall)? {
             return Ok(Some(outcome));
         }
     } else {
@@ -1061,9 +1053,6 @@ pub fn line(
         Keymap::Emacs
     };
     let mut term = Some(Terminal::enter(session)?);
-    // An interrupt handled before this edit, such as one that stopped the last
-    // command, says nothing about the input still to come.
-    crate::take_terminal_flush();
     let mut keys = Keys::new(std::mem::take(&mut session.editor_queue));
     let mut edit = EditorState::default();
     let mut mark = 0usize;
@@ -1108,14 +1097,8 @@ pub fn line(
             last_tab = false;
             watch = None;
             edit.middle = None;
-            if let Some(outcome) = read_trap(
-                &mut term,
-                session,
-                status,
-                &mut screen,
-                &mut recall,
-                &mut keys,
-            )? {
+            if let Some(outcome) = read_trap(&mut term, session, status, &mut screen, &mut recall)?
+            {
                 session.editor_queue = std::mem::take(&mut keys.queued);
                 return Ok(outcome);
             }
@@ -1328,9 +1311,6 @@ pub fn line(
         }
         if crate::interrupted() {
             screen.cancel(prompt, &text)?;
-            let queued = std::mem::take(&mut keys.queued).into();
-            let kept = input::drop_interrupted_paste(session, queued);
-            session.editor_queue.extend(kept);
             return Ok(Input::Cancel);
         }
         if session.editor_discard_paste.is_some() {

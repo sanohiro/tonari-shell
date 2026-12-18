@@ -131,23 +131,6 @@ extern "C" fn interrupt(signal: libc::c_int) {
     if signal == libc::SIGINT {
         INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    if matches!(signal, libc::SIGINT | libc::SIGQUIT) {
-        TERMINAL_FLUSHED.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-// The terminal discards unread input when it raises SIGINT or SIGQUIT. The
-// editor can still read input that arrived after the signal before it handles
-// the signal, which Linux allows more often than macOS.
-static TERMINAL_FLUSHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-pub(crate) fn terminal_flushed() -> bool {
-    TERMINAL_FLUSHED.load(std::sync::atomic::Ordering::Relaxed)
-}
-pub(crate) fn take_terminal_flush() -> bool {
-    TERMINAL_FLUSHED.swap(false, std::sync::atomic::Ordering::Relaxed)
-}
-pub(crate) fn note_terminal_flush() {
-    TERMINAL_FLUSHED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 // A foreground interrupt may arrive after the prompt is drawn but before read(2).
