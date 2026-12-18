@@ -108,12 +108,13 @@ Tonari skips this file with `--norc`, `--rcfile`, `--init-file`, in sh, POSIX or
 
 ## Use Tonari as your login shell
 
+> [!NOTE]
+> When you register `…/libexec/tonari/bash` as your login shell, Tonari starts under the name `bash`. Tools that identify the shell by its executable name recognize Tonari as Bash and can use their existing Bash integration.
+
 The package installs `bin/tonari` as a symbolic link to `libexec/tonari/bash`. Both paths start Tonari. Your system’s `/bin/bash` stays in place.
 
-- **Tools** — After you register `…/libexec/tonari/bash` and log in again, `echo "${SHELL##*/}"` prints `bash`. Tools that check this name can use their Bash integration.
+- **Login shell** — After you log in again, `echo "${SHELL##*/}"` prints `bash`. When you start `tonari` directly, it inherits `$SHELL` from the parent shell.
 - **Scripts** — Tonari sets `BASH_VERSION` and `BASH_VERSINFO` for Bash version checks. If `echo "$BASH_VERSION"` ends in `-tonari`, you’re running Tonari.
-
-When you start `tonari` directly, it inherits `$SHELL` from the parent shell.
 
 Save the original path shown by `echo "$SHELL"`, then choose one command below.
 

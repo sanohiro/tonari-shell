@@ -108,12 +108,13 @@ fi
 
 ## ログインシェルにする
 
+> [!NOTE]
+> ログインシェルに `…/libexec/tonari/bash` を登録すると、Tonari は `bash` という名前で起動します。実行ファイル名でシェルを判別するツールは、Tonari を Bash として認識し、Bash 用の連携機能をそのまま使えます。
+
 パッケージの `bin/tonari` は `libexec/tonari/bash` へのシンボリックリンクです。どちらも Tonari を起動し、システムの `/bin/bash` はそのまま残ります。
 
-- **ツール** — ログイン用に `…/libexec/tonari/bash` を登録すると、再ログイン後に `echo "${SHELL##*/}"` で `bash` と表示されます。この名前でシェルを判別するツールは Bash 用の連携機能を使えます。
+- **ログインシェル** — 再ログイン後に `echo "${SHELL##*/}"` で `bash` と表示されます。`tonari` を直接起動した場合、`$SHELL` は親シェルから引き継ぎます。
 - **スクリプト** — Bash のバージョン判定に使う `BASH_VERSION` と `BASH_VERSINFO` に対応しています。`echo "$BASH_VERSION"` の末尾が `-tonari` なら、実行中のシェルは Tonari です。
-
-`tonari` を直接起動した場合、`$SHELL` は親シェルから引き継ぎます。
 
 `echo "$SHELL"` で元のパスを控え、該当する 1 行を実行します。
 
