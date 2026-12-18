@@ -723,7 +723,9 @@ impl BodyFragment {
         }
         let mut candidate = self.text.as_str();
         let arm;
-        if close == "esac" && (line.trim_end().ends_with(";;") || line.trim_end().ends_with(";&")) {
+        let append_esac =
+            close == "esac" && (line.trim_end().ends_with(";;") || line.trim_end().ends_with(";&"));
+        if append_esac {
             arm = format!("{candidate}\nesac");
             candidate = &arm;
         }
@@ -731,7 +733,9 @@ impl BodyFragment {
         match parser::session_source_at(candidate, false, session, 1) {
             Ok(_) => {
                 self.text.clear();
-                true
+                // A real esac may span physical lines. Recheck the full command
+                // before consuming another line that belongs to read.
+                close != "esac" || append_esac
             }
             Err(parser::Error::HereDoc(hint)) => {
                 self.here = Some(hint);

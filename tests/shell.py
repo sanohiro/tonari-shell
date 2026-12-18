@@ -1963,6 +1963,38 @@ compgen -W 'dot dot' do'''
                     self.assertEqual((p.returncode, p.stdout), (0, b"off\n"))
                     self.assertEqual(b"no job control in this shell" in p.stderr, opts != ["-c"])
 
+    def test_split_esac_preserves_shared_input(self):
+        script = b'case x in\n*) read v; echo "$v";;\nes\\\nac\n: data\necho after\n'
+        path = self.cwd / "input.sh"
+        path.write_bytes(script)
+        for shell in (TONARI, BASH):
+            for pipe in (False, True):
+                with self.subTest(shell=shell, pipe=pipe), path.open("rb") as source:
+                    result = subprocess.run([shell], cwd=self.cwd, env=self.env, timeout=5,
+                                            capture_output=True, input=script if pipe else None,
+                                            stdin=None if pipe else source)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, b": data\nafter\n", b""))
+            result = subprocess.run([shell, "-t", path], cwd=self.cwd, env=self.env,
+                                    input=b"one\n", capture_output=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"one\n", b""))
+
+    def test_current_capture_posix_lookup(self):
+        script = r'''function eval { printf "%s" shadow; }
+function /bin/echo { echo wrong; }
+unset a
+x=${ eval "a=set"; }
+printf "<%s><%s>\n" "$x" "${a-unset}"
+set -o posix
+x=${ eval "a=set"; }
+y=${ /bin/echo right; }
+printf "<%s><%s><%s>\n" "$x" "$a" "$y"'''
+        for shell in ((TONARI,) if self.bash_before_53() else (TONARI, BASH)):
+            with self.subTest(shell=shell):
+                result = self.command(shell, script)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, b"<shadow><unset>\n<><set><right>\n", b""))
+
     def test_whole_audit_shared_stdin_command_boundary(self):
         for shell in self.shells_for(5):
             for padding in (8, 800, 3600):

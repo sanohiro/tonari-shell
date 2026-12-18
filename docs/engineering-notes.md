@@ -1,5 +1,29 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Command boundaries and lookup / コマンドの境界と検索順
+
+Reproduced on macOS arm64 with
+`/tmp/tonari027.2WyOQCTA/next/num/m/light/lines` (17e8bacc).
+Run `python3 tests/shell.py "$TONARI" -k split_esac -k current_capture_posix`
+with Bash 5.3.20 as reference.
+
+- After `case x in`, `*) read v; echo "$v";;`, and backslash-continued
+  `esac` split after `es`, the next lines were `: data` and `echo after`.
+  Tonari printed only `echo after` even on 224b4fe7. Bash printed `: data`
+  then `after`. When a synthetic case fragment parses without an appended
+  terminator, recheck the command before reading ahead.
+- Define a literal-output function named `eval`, then enable POSIX mode.
+  In `x=${ eval "a=set"; }`, the shortcut returned the function output
+  and left a unset. Bash set a and returned empty output. Leave special
+  builtins and slash-containing names to normal POSIX lookup.
+
+上記の macOS 実機で再現。行継続で es と ac に分かれると、変更前から
+read が `: data` を飛ばし、次の `echo after` を読んでいた。仮の終端を
+足さずに case が成立したら、次の行を読む前にコマンド全体を再確認する。
+また POSIX モードの現在シェルでの置換で eval 関数が優先され、代入が
+消える回帰があった。特殊組み込みとスラッシュを含む名前は通常の検索に
+任せる。上記の試験で Bash と出力および代入結果を照合できる。
+
 ## 2026-12-18 · Reuse line numbers under -n / 構文検査の行番号を再利用
 
 The syntax reader already indexes the physical newlines in each input window.

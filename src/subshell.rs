@@ -88,7 +88,8 @@ fn current_output<'a>(
         }
         return None;
     };
-    if session.shopt.extdebug
+    if session.posix && (crate::execute::special_builtin(name) || name.contains('/'))
+        || session.shopt.extdebug
         || session.traced_functions.contains(name)
         || session.is_nameref("FUNCNEST")
         || session.function_nesting_full()
