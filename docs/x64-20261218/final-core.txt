@@ -1,0 +1,35 @@
+first prompt
+  Tonari   median   1.326 ms  p95   1.531 ms  Bash ratio 0.689 (p95 0.721)  above 2/3
+  Bash     median   1.924 ms  p95   2.122 ms
+  exec to first prompt (same samples)
+  Tonari   median   0.695 ms  p95   0.803 ms  Bash ratio 0.535 (p95 0.552)  within 2/3
+  Bash     median   1.300 ms  p95   1.453 ms
+-c :
+  Tonari   median   0.342 ms  p95   0.435 ms  Bash ratio 0.420 (p95 0.468)  at or below 1/2
+  Bash     median   0.814 ms  p95   0.930 ms
+external true
+  Tonari   median   0.698 ms  p95   0.812 ms  Bash ratio 0.597 (p95 0.607)  within 2/3
+  Bash     median   1.169 ms  p95   1.338 ms
+two-stage pipeline
+  Tonari   median   1.189 ms  p95   1.274 ms  Bash ratio 0.691 (p95 0.699)  above 2/3
+  Bash     median   1.720 ms  p95   1.823 ms
+boolean builtins
+  Tonari   median   0.342 ms  p95   0.402 ms  Bash ratio 0.419 (p95 0.443)  at or below 1/2
+  Bash     median   0.817 ms  p95   0.907 ms
+100 builtin redirections
+  Tonari   median   0.592 ms  p95   0.718 ms  Bash ratio 0.365 (p95 0.392)  at or below 1/2
+  Bash     median   1.622 ms  p95   1.834 ms
+direct /usr/bin/true
+  Direct   median   0.463 ms  p95   0.553 ms
+session builtins
+  Tonari   median   0.380 ms  p95   0.465 ms  Bash ratio 0.439 (p95 0.474)  at or below 1/2
+  Bash     median   0.866 ms  p95   0.982 ms
+16 external commands in one shell
+  Tonari   median   7.753 ms  p95   8.112 ms  Bash ratio 0.793 (p95 0.798)  above 2/3
+  Bash     median   9.777 ms  p95  10.161 ms
+  Direct   median   7.571 ms  p95   8.033 ms  Bash ratio 0.774 (p95 0.791)  above 2/3
+1000 iterations of a builtin loop
+  Tonari   median   0.479 ms  p95   0.571 ms  Bash ratio 0.249 (p95 0.271)  at or below 1/2
+  Bash     median   1.919 ms  p95   2.109 ms
+Tonari     2977112 bytes
+Bash       1298416 bytes

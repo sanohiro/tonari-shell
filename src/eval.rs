@@ -678,6 +678,15 @@ fn borrowed_case(pattern: &CasePattern, value: &str, session: &Session) -> Optio
         }
         CasePattern::Dynamic(word, matcher) => {
             let pattern = word.stored_parameter(session)?;
+            // An initial ASCII letter or digit is literal even in extglob.
+            // Reject a mismatch before scanning a long variable for syntax.
+            if !session.shopt.nocasematch
+                && let Some(first) = pattern.as_bytes().first()
+                && first.is_ascii_alphanumeric()
+                && value.as_bytes().first() != Some(first)
+            {
+                return Some(false);
+            }
             if pattern.as_bytes().contains(&0) {
                 return None;
             }

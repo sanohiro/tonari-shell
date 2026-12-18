@@ -1,0 +1,33 @@
+Pnut 1193e7ece69d530383a8bac093b179887488858f / bench / median min max (ms)
+tonari 2955160 bytes
+before 2977112 bytes
+ksh93 1506944 bytes
+/usr/bin/bash 1298416 bytes
+cc -std=c99 -Wall -Dtarget_sh  -DNICE_UX -DONE_PASS_GENERATOR pnut.c -o build/pnut-sh
+./build/pnut-sh -Dtarget_sh  -DNICE_UX -DONE_PASS_GENERATOR pnut.c > build/pnut-sh.sh
+cc tonari 56.63 55.34 57.38
+cc before 54.99 54.88 55.51
+cc ksh93 86.56 86.06 87.04
+cc /usr/bin/bash 193.25 192.3 194.92
+fib tonari 435.75 435.35 437.36
+fib before 429.27 428.9 432.91
+fib ksh93 734.51 733.52 761.39
+fib /usr/bin/bash 1591.85 1588.52 1622.37
+cat tonari 17.82 17.55 18.09
+cat before 17.09 17.04 17.72
+cat ksh93 58.08 57.54 60.04
+cat /usr/bin/bash 68.11 64.96 68.38
+10000 tonari 13.85 13.68 14.44
+10000 before 13.81 13.43 13.86
+10000 ksh93 26.6 26.05 26.95
+10000 /usr/bin/bash 44.16 43.72 45.01
+80000 tonari 118.74 117.58 135.94
+80000 before 115.01 113.75 120.65
+80000 ksh93 201.07 199.9 209.13
+80000 /usr/bin/bash 349.58 344.3 359.69
+320000 tonari 544.85 525.21 550.08
+320000 before 520.24 499.99 521.52
+320000 ksh93 813.24 806.8 825.88
+320000 /usr/bin/bash 1429.12 1392.56 1434.25
+boot tonari 19996.96 19996.96 19996.96
+boot before 19416.68 19416.68 19416.68

@@ -26,6 +26,17 @@ pub(crate) struct PreparedCommand {
     line_sizes: Option<Box<crate::session::LineSizes>>,
 }
 
+// Compare long unchanged fields a block at a time. A bytewise libc
+// memcmp otherwise dominates repeated expansion on static musl.
+fn same_argument(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() || a.last() != b.last() {
+        return false;
+    }
+    let (a, tail) = a.as_chunks::<32>();
+    let (b, rest) = b.as_chunks::<32>();
+    a.iter().zip(b).all(|(x, y)| x == y) && tail == rest
+}
+
 // Assignment expansion can return a borrowed slice. Reuse that evaluator
 // only when quoting also guarantees exactly one argument, even if empty.
 // Read the live binding every time, including after a scope change.
@@ -285,7 +296,7 @@ impl PreparedCommand {
                     if word.as_literal().is_some()
                         || slot.len() >= 256
                             && word.stored_parameter(session).is_some_and(|value| {
-                                value.as_bytes().last() == slot.as_bytes().last() && value == slot
+                                same_argument(value.as_bytes(), slot.as_bytes())
                             })
                             && (word.quoted_parameter()
                                 || !session.is_nameref("IFS")

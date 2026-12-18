@@ -266,7 +266,13 @@ pub(super) fn search_in(
     let mut seen_dotted = false;
     let mut absent = true;
     let mut candidate = super::lookup::Candidate::new();
+    // Keep the original index for relative hash rechecks, but avoid
+    // probing the same spelling twice inside this one search.
+    let mut visited = foldhash::HashSet::default();
     for (index, dir) in super::lookup::search_directories(directories).enumerate() {
+        if !visited.insert(dir.as_os_str()) {
+            continue;
+        }
         let check_earlier = seen_dotted;
         seen_dotted |= dir.as_os_str().as_bytes().starts_with(b".");
         let Some(c) = candidate.join(dir, name) else {

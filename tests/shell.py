@@ -892,6 +892,20 @@ for i in 1 2 3 4; do printf '%s' "${v%k}"; done
 [[ $RANDOM == "$expected" ]] && echo ok
 """, 0, b"oooook\n", minimum=5)
 
+    def test_lookup_repeated_path_entries_and_new_executable(self):
+        (self.cwd / "first").mkdir()
+        (self.cwd / "second").mkdir()
+        (self.cwd / "second/tool").touch(mode=0o755)
+        self.compare("""
+/bin/rm -f first/tool
+PATH=first:first:second:second
+command -v tool
+type -ap tool
+: >first/tool
+/bin/chmod +x first/tool
+command -v tool
+""", 0, b"second/tool\nsecond/tool\nsecond/tool\nfirst/tool\n")
+
     def test_loop_long_argument_rechecks_field_splitting(self):
         self.compare(r"""
 printf -v v '%0300d' 1
@@ -1010,6 +1024,44 @@ for x in first second; do echo "$x" >file; eval 'read -r v <file; echo "$v"'; do
                              (0, b"pattern\nmiss\npattern\npattern\nliteral\nfirst\nsecond\n", b""))
             p = self.command(sh, "for i in 1 2 3; do eval ': <<END'; done; echo done")
             self.assertEqual((p.returncode, p.stdout, p.stderr.count(b"warning:")), (0, b"done\n", 3))
+
+    def test_capture_pipeline_parent_and_missing_hook(self):
+        for sh in self.shells_for(5):
+            for source, status, output in [
+                ("""export parent=$BASHPID; x=$(printf hi | /bin/sh -c 'test "$PPID" != "$parent" && echo nested'); echo "$x" """, 0, b"nested\n"),
+                *[(option + "command_not_found_handle(){ false; echo recovered; }; "
+                   "set -e; x=$(" + prefix + "tonari_missing_probe); echo \"$x\"",
+                   code, result)
+                  for option, code, result in [("", 0, b"recovered\n"), ("shopt -s inherit_errexit; ", 1, b"")]
+                  for prefix in ["", "command ", "printf hi | "]]]:
+                p = self.command(sh, source)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (status, output, b""), source)
+
+    def test_pattern_edges_and_repeated_path(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        for sh in self.shells_for((5, 2)):
+            source = r"""s=xabyyabz
+p='?ab?'; echo "${s/$p/<&>}" "${s//$p/X}"
+s=xab; echo "${s//$p/X}"
+s=aaaaaa; p='?aa'; echo "${s//$p/X}"
+s=猫ab犬; p='?ab?'; echo "${s//$p/X}"
+for v in 猫12犬 x1y 1y xy x12yy; do
+    if [[ $v == ?+([0-9])? ]]; then echo "yes $v"; else echo "no $v"; fi
+done
+for p in 'B*' 'b*' '?*'; do case bear in $p) echo "$p";; esac; done
+shopt -s nocasematch; p='B*'; case bear in $p) echo fold;; esac"""
+            p = self.command(sh, source)
+            self.assertEqual((p.returncode, p.stdout, p.stderr),
+                             (0, ("<xaby>yabz XX\nxab\nXX\nX\nyes 猫12犬\nyes x1y\n"
+                                  "no 1y\nno xy\nno x12yy\nb*\n?*\nfold\n").encode(), b""))
+            p = self.command(sh, """set +h; mkdir -p first second
+/bin/rm -f first/show
+echo 'echo second' >second/show; chmod +x second/show
+PATH=first:first:second
+show
+echo 'echo first' >first/show; /bin/chmod +x first/show
+show""")
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"second\nfirst\n", b""))
 
     def test_redirected_capture_parent_identity(self):
         (self.cwd / "input").write_text("sample")
@@ -4149,6 +4201,77 @@ select ref in 2+4; do echo "$a"; break; done 2>/dev/null <<< 1""",
                 result = self.command(shell, "declare -i x OPTARG; " + code + "; echo skipped")
                 self.assertEqual((result.returncode, result.stdout), (1, b""))
                 self.assertTrue(result.stderr)
+
+    def test_pipeline_private_read_and_shared_consumers(self):
+        rows = [f"dir/{i}.rs" for i in range(1200)]
+        (self.cwd / "rows").write_text("\n".join(rows) + "\npartial")
+        self.compare(r'''
+cat rows | while IFS= read -r f; do case "$f" in *.rs) echo "${f##*/}";; esac; done
+''', 0, "".join(f"{i}.rs\n" for i in range(len(rows))).encode())
+        self.compare(r'''
+echo() { read -r second; printf '%s/%s\n' "$1" "$second"; }
+printf '%s\n' a b c d e f g h | while IFS= read -r f; do echo "$f"; done
+printf '%s\n' a b c d e f | { while IFS= read -r f; do
+  printf '%s\n' "$f"; [[ $f = d ]] && break
+done; cat; }
+''', 0, b"a/b\nc/d\ne/f\ng/h\na\nb\nc\nd\ne\nf\n")
+
+    def test_read_escape_crosses_block_and_keeps_remainder(self):
+        (self.cwd / "rows").write_bytes(b"a" * 4095 + b"\\ b c\\ d e f\\\ng\n1::2:3:\nlast\n")
+        self.compare(r'''
+{ read a b; printf '<%s><%s>\n' "${a:4095}" "$b"
+  IFS=: read -r x y; printf '<%s><%s>\n' "$x" "$y"
+  cat; } <rows
+''', 0, b"< b><c d e fg>\n<1><:2:3:>\nlast\n")
+
+    def test_capture_ignored_sigchld_uses_valid_path_entry(self):
+        (self.cwd / "loop").symlink_to("loop")
+        for shell in self.shells_for(5):
+            for body in ("cat", "command cat", "echo hi | cat"):
+                source = ("trap '' CHLD; PATH=loop:/bin:/usr/bin; x=$(" + body +
+                          "); echo \"$?:$x\"; if hash -t cat 2>/dev/null; then exit 1; fi")
+                p = subprocess.run([shell, "-c", source], cwd=self.cwd, env=self.env,
+                                   input=b"orig\n", capture_output=True, timeout=5)
+                expected = b"0:hi\n" if "|" in body else b"0:orig\n"
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""), (shell, body))
+
+    def test_recall_import_keeps_row_for_argument_and_expansion(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        bindings = self.cwd / "inputrc"
+        bindings.write_text('"\\C-xm": magic-space\n')
+        self.env["INPUTRC"] = str(bindings)
+        for keys, result in [(b"\x1b[A\x1b.", b"localsaved"),
+                             (b"\x10 !!\x1b^\x10", b"saved"),
+                             (b"\x10 !!\x18m\x10", b"saved")]:
+            with self.subTest(keys=keys):
+                journal.write_text("1\t1\t0\t/\techo saved\n")
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"echo local\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, keys + b"\r")
+                output = self.read_until(fd, b"\x1b[?2004h")
+                self.assertIn(b"\x1b[?2004l" + result + b"\r\n", output)
+                os.write(fd, b"exit\r")
+                self.read_until(fd, None)
+
+    def test_recall_across_session_boundary_preserves_draft(self):
+        self.env["INPUTRC"] = "/dev/null"
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        journal.write_text("1\t1\t0\t/\tv=saved\n")
+        fd = self.terminal_session(editing=True)
+        for line in [b"v=first", b"v=second"]:
+            os.write(fd, line + b"\r")
+            self.read_until(fd, b"\x1b[?2004h")
+        for key, value in [(b"\x1b[A", b"second"), (b"\x1b[A", b"first"), (b"\x1b[A", b"saved"),
+                           (b"\x1b[B", b"first"), (b"\x1b[B", b"second")]:
+            os.write(fd, key)
+            self.read_until(fd, value)
+        os.write(fd, b"\x1b[Bv=draft\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"printf '<%s>\\n' \"$v\"\r")
+        self.read_until(fd, b"<draft>\r\n")
 
     def test_read_named_remainder(self):
         self.compare(r"""
@@ -11868,7 +11991,7 @@ fc -e ed
                 journal.write_text("".join("1\t9\t0\t/\t" + s + "\n" for s in rows))
                 fd = self.terminal_session(editing=True, shell=shell)
                 os.write(fd, b":\r: 0\rhistory >out; echo DON''E\r")
-                self.read_until(fd, b"DONE\r\n")
+                self.read_edit_prompt(fd, b"DONE\r\n")
                 expected = rows[2::2] + [":", ": 0", "history >out; echo DON''E"]
                 self.assertEqual((self.cwd / "out").read_text().splitlines(),
                                  [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
@@ -11898,7 +12021,7 @@ fc -e ed
                         self.read_until(fd, b"5\r\n" if erase else b"6\r\n")
                         cmd = "echo $HISTCMD >num; history >out; echo DON''E"
                         os.write(fd, cmd.encode() + b"\r")
-                        self.read_until(fd, b"DONE\r\n")
+                        self.read_edit_prompt(fd, b"DONE\r\n")
                         self.assertEqual((self.cwd / "num").read_text(), "7\n")
                         expected = [4, 6, 5] if erase else [4, 5, 6]
                         self.assertEqual((self.cwd / "out").read_text().splitlines(),
@@ -11925,7 +12048,7 @@ fc -e ed
                 os.write(fd, command + b"\r")
                 self.read_until(fd, b"\x1b[?2004h")
                 os.write(fd, b"history >out; echo DON''E\r")
-                self.read_until(fd, b"DONE\r\n")
+                self.read_edit_prompt(fd, b"DONE\r\n")
                 self.assertEqual((self.cwd / "out").read_bytes().splitlines(),
                                  [b"    1  " + command, b"    2  history >out; echo DON''E"])
 
@@ -11948,7 +12071,7 @@ fc -e ed
                             self.read_until(fd, PROMPT)
                         cmd = op + " >result; echo DON''E"
                         os.write(fd, cmd.encode() + b"\r")
-                        self.read_until(fd, b"DONE\r\n")
+                        self.read_edit_prompt(fd, b"DONE\r\n")
                         expected = {"history": f"    4  echo 3\n    5  echo 4\n    6  {cmd}\n",
                                     "history -d 4; history": f"    4  echo 4\n    5  {cmd}\n",
                                     "echo $HISTCMD": "6\n"}
@@ -11970,6 +12093,7 @@ fc -e ed
         self.assertTrue((self.cwd / "out").read_bytes().startswith(b" 4007  echo "))
 
     def test_history_cold_prefix_stays_with_recalled_file(self):
+        self.env["INPUTRC"] = "/dev/null"
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
         self.env.update(HISTSIZE="3", HISTFILESIZE="5000")
@@ -15101,6 +15225,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.assertEqual((self.cwd / "result").read_bytes(), b"proof")
 
     def test_inline_completion_uses_static_words_and_preserves_history_markers(self):
+        self.env["INPUTRC"] = "/dev/null"
         fd = self.terminal_session(editing=True)
         os.write(fd, b"complete -o nosort -W '--violet --viridian' pick; "
                      b"histchars='@^#'; set -H\r")
@@ -15218,6 +15343,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.assertEqual((self.cwd / "result").read_bytes(), b"cat|item-good|")
 
     def test_navigation_reopens_history_and_moves_in_a_multiline_draft(self):
+        self.env["INPUTRC"] = "/dev/null"
         first = self.terminal_session(editing=True)
         os.write(first, b"echo persisted >>called\r")
         self.read_until(first, b"\x1b[?2004h")
@@ -15636,6 +15762,7 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
                 (self.cwd / "motion").unlink()
 
     def test_runtime_review_history_keeps_longer_command_with_tab(self):
+        self.env["INPUTRC"] = "/dev/null"
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
         journal.write_bytes(b"1\t1\t0\t/old\tprintf reached >flag;\t: pick token\n"
@@ -15753,6 +15880,7 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
         self.assertEqual((self.cwd / "selected").read_text(), "pick-07")
 
     def test_history_fragment_picker_select_cancel_and_paste(self):
+        self.env["INPUTRC"] = "/dev/null"
         journal = self.cwd / ".local/state/tonari/history"
         journal.parent.mkdir(parents=True)
         def row(c):
@@ -15797,6 +15925,7 @@ history -p '!!:1' '!!:2' '!!:3' '!!:4' '!!:5' '!!:6' '!!:7' '!!:8'""",
         self.assertEqual((self.cwd / "selected").read_text(), "東京🌱 42")
 
     def test_history_fragment_local_without_journal(self):
+        self.env["INPUTRC"] = "/dev/null"
         self.env["HISTFILE"] = "/dev/null"
         fd = self.terminal_session(editing=True)
         line = b"printf abc >session-only"
