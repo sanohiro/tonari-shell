@@ -52,17 +52,6 @@ Apple M1 で起動済みのシェルを比較すると、[測定した 25 項目
 | [Tab から候補 8 件目の表示まで（シンボリックリンク 4,000 件）](docs/benchmarks.md#completion-grid) | 2.68 ms | 38.11 ms |
 | [nvm を読み込んで起動し、`node --version` を実行](docs/benchmarks.md#expansion-command-review) | 204 ms | 259 ms |
 
-## コーディングエージェントでの利用
-
-Codex、Claude Code、Antigravity などで検索や Git 操作のたびに新しいシェルを起動する場合、Tonari で 1 回ごとの待ち時間を短縮できることがあります。
-
-| [起動から終了まで](docs/benchmarks.md#agent-short-commands)（macOS、中央値） | Tonari 0.2.6 | Homebrew Bash 5.3.20 | 標準 Bash 3.2.57 | zsh 5.9 |
-|---|---:|---:|---:|---:|
-| `rg -n "fn main" src/main.rs` | 6.20 ms | 10.87 ms | 6.26 ms | 6.44 ms |
-| `git rev-parse --short HEAD` | 15.04 ms | 19.08 ms | 14.76 ms | 15.03 ms |
-
-単発のコマンドを計測しました。推論を含むエージェント全体の所要時間は未測定です。
-
 ## メモリ使用量
 
 Apple M1 での再測定では、[25 項目中 22 項目](docs/benchmarks.md#scalar-memory-20261216)で初回実行後のメモリ使用量が Bash を下回りました。
