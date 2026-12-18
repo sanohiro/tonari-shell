@@ -2,7 +2,7 @@
 
 [English](README.md) · [インストール](#インストールして試す) · [利用ガイド](docs/guide.ja.md)
 
-**Bash の設定はそのまま。fish 風の補完は最初から。**
+**いつもの Bash 設定で、起動は速く、補完は fish 風に。**
 
 Tonari は Rust 製の高速で軽量な Bash 互換シェルです。macOS と Linux で普段のログインシェルとして使えます。
 
