@@ -1999,7 +1999,12 @@ impl Session {
         true
     }
 
-    pub(crate) fn assign_existing_indexed(&mut self, name: &str, index: i64, value: &str) -> bool {
+    pub(crate) fn assign_existing_indexed(
+        &mut self,
+        name: &str,
+        index: i64,
+        value: Cow<'_, str>,
+    ) -> bool {
         if self.allexport
             || self.protected_array(name)
             || self.live_dirstack(name)
@@ -2021,8 +2026,8 @@ impl Session {
         {
             return false;
         }
-        if !self.store_expanding_prefix(name, Some(index), value) {
-            self.store_element(name, index, Cow::Borrowed(value));
+        if !self.store_expanding_prefix(name, Some(index), &value) {
+            self.store_element(name, index, value);
         }
         true
     }

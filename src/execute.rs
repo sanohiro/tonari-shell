@@ -1952,17 +1952,14 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
             && let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf)
         {
             let mut bytes = [0; 128];
-            if value.len() <= bytes.len() {
+            let staged = if value.len() <= bytes.len() {
                 let len = value.len();
                 bytes[..len].copy_from_slice(value.as_bytes());
-                return session.assign_existing_indexed(
-                    base,
-                    index,
-                    std::str::from_utf8(&bytes[..len]).unwrap(),
-                );
-            }
-            let owned = value.to_owned();
-            return session.assign_existing_indexed(base, index, &owned);
+                std::borrow::Cow::Borrowed(std::str::from_utf8(&bytes[..len]).unwrap())
+            } else {
+                std::borrow::Cow::Owned(value.to_owned())
+            };
+            return session.assign_existing_indexed(base, index, staged);
         }
         return false;
     }

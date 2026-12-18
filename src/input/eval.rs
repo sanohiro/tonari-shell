@@ -51,7 +51,7 @@ pub(crate) fn builtin(
         {
             crate::Session::plain_decimal(sub)
                 .filter(|&index| index >= 0)
-                .is_some_and(|index| session.assign_existing_indexed(base, index, val))
+                .is_some_and(|index| session.assign_existing_indexed(base, index, val.into()))
         } else {
             session.assign_existing_literal(lhs, val)
                 || session.assign_new_plain_literal(lhs.strip_suffix('+').unwrap_or(lhs), val)
