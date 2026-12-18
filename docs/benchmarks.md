@@ -1,5 +1,104 @@
 # Startup and execution / 起動と実行性能
 
+<a id="directory-bindings"></a>
+## 2026-12-18 · Directory bindings and implicit IFS / 移動時の代入と暗黙の IFS
+
+Apple M1, macOS 27.2.1 arm64, APFS, repository root. Use
+`sh tools/build-release.sh` (PGO), inherited PATH, temporary HOME,
+`LC_ALL=en_US.UTF-8`, GNU Bash 5.3.20. Rotating order, two warmups and
+12 measured runs. Median ms from releasing a waiting shell to process exit.
+Check stdout against Bash, empty stderr and status 0. Omit b7d738f0
+for the three changed behaviors. The first working prototype built
+a fresh string for quoted fragments and resolved the IFS target by name.
+6c5ef38d reused the first string and checked the scalar reference by
+borrowing. dd087f70 includes the subsequent directory error fixes.
+
+| ms (min–max) | b7d738f0 | First | 6c5ef38d | dd087f70 | Bash |
+|---|---:|---:|---:|---:|---:|
+| cd | 4.761 (4.72–4.80) | 4.835 (4.81–4.88) | 4.831 (4.78–4.91) | 4.805 (4.78–4.91) | 16.371 (16.29–16.44) |
+| push | 21.057 (20.94–21.16) | 21.132 (20.95–21.27) | 21.105 (20.96–21.30) | 21.026 (20.92–21.24) | 31.552 (31.45–31.78) |
+| quote | 5.404 (5.29–5.75) | 4.834 (4.72–4.88) | 4.906 (4.81–4.93) | 4.725 (4.52–4.78) | 21.262 (21.18–21.69) |
+| split | 4.703 (4.57–4.83) | 4.748 (4.63–4.87) | 4.766 (4.69–4.84) | 4.657 (4.55–4.77) | 19.418 (19.34–19.55) |
+| integer | — | 2.285 (2.21–2.42) | 2.279 (2.20–2.51) | 2.288 (2.16–2.37) | 8.209 (8.01–8.46) |
+| arrayifs | — | 5.964 (5.76–6.13) | 5.484 (5.40–5.54) | 5.353 (5.28–5.43) | 19.794 (19.74–20.07) |
+| quotedifs | — | 5.520 (5.49–5.67) | 5.457 (5.43–5.51) | 5.362 (5.30–5.47) | 21.265 (21.19–21.92) |
+
+Keep the borrowed check for arrayifs. Quoted concatenation also beats
+the original splitter. The 1,200 cd round trips cost an extra 0.044 ms
+in total. The 800 pushd/popd pairs include two redirects each and come
+within 0.01 ms of two thirds of Bash time. No separate filesystem shortcut
+was used. Whole file / machine code (`size -m`, `__text`) in bytes for
+the four Tonari columns, in order, were 2,199,296 / 1,992,804,
+2,199,312 / 1,986,000, 2,199,312 / 1,991,328 and 2,199,312 / 1,990,788.
+Only libSystem appears in `otool -L`. The final file exceeds the
+2,000,000-byte guideline and fits the 2,500,000-byte limit.
+
+M1 実機で起動後に計測した。順番を変えて 2 回予熱し、12 回の中央値と
+範囲を示す。出力と終了状態は Bash 5.3.20 と照合した。挙動が変わった
+下 3 件は修正前を除外した。配列要素を指す IFS の判定で参照先のコピーを省き、
+引用済みの連結では先頭の文字列を再利用した。通常の cd は 1,200 往復で
+0.044 ms 増えた。最終版はファイル全体で 16 B 増え、機械語は 2,016 B 減った。
+維持目安は超えるが、配布上限内に収まる。
+
+Reproduce the comparison from the repository root. Supply absolute
+executable paths. The temporary prototype can be omitted. The first
+invocation covers unchanged behavior, the second the new witnesses.
+
+```sh
+python3.14 /tmp/dirbench.py "$base" "$opt" "$final" /opt/homebrew/bin/bash
+python3.14 /tmp/dirbench.py correct "$opt" "$final" /opt/homebrew/bin/bash
+```
+
+<details>
+<summary>dirbench.py</summary>
+
+```python
+import os, statistics, subprocess, sys, tempfile, time
+cases = {
+    'cd': 'for ((i=0;i<1200;i++)); do cd src && cd .. || exit 1; done;echo "$i:$PWD"',
+    'push': 'for ((i=0;i<800;i++)); do pushd src >/dev/null && popd >/dev/null || exit 1;done;echo "$i:$PWD"',
+    'quote': 'x="a *";for ((i=0;i<10000;i++));do set -- "$x/$i$x";done; echo "$#:$1"',
+    'split': 'v="a:b c";IFS=:;for ((i=0;i<10000;i++));do set -- $v;done; echo "$#:$1"'
+}
+if 'correct' in sys.argv:
+    sys.argv.remove('correct')
+    cases = {
+        'integer': 'declare -i OLDPWD; for ((i=0;i<1200;i++));do PWD=1+2; cd . || exit 1; done; echo "$OLDPWD"',
+        'arrayifs': 'a=(: ,); declare -n IFS="a[1]"; v="aa,bb cc"; for ((i=0;i<10000;i++)); do set -- $v;done; echo "$#:$1"',
+        'quotedifs': 'x="a *";declare -n IFS=RANDOM; RANDOM=42;for ((i=0;i<10000;i++));do set -- "$x/$i$x";done;echo "$RANDOM:$1"'
+    }
+shells = sys.argv[1:]
+with tempfile.TemporaryDirectory() as home:
+    env = dict(PATH=os.environ['PATH'], HOME=home, LC_ALL='en_US.UTF-8')
+    for (name, source) in cases.items():
+        samples = {s: [] for s in shells}
+        expected = None
+        for n in range(-2, 12):
+            k = n % len(shells)
+            for shell in shells[k:] + shells[:k]:
+                p = subprocess.Popen(
+                    [shell, '-c', 'echo ready; read -r gate || exit 1; ' + source],
+                    env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                assert p.stdout.readline() == b'ready\n'
+                start = time.perf_counter_ns()
+                (out, err) = p.communicate(b'go\n', timeout=10)
+                ms = (time.perf_counter_ns() - start) / 1000000.0
+                if expected is None:
+                    expected = out
+                assert out == expected and (not err) and (not p.returncode)
+                if n >= 0:
+                    samples[shell].append(ms)
+        print(name, *(
+            f'{statistics.median(s):.3f}({min(s):.2f}-{max(s):.2f})'
+            for s in samples.values()
+        ), flush=True)
+
+```
+
+</details>
+
 <a id="korn-star"></a>
 ## 2026-12-18 · Shortest edge beside a star / ワイルドカードの両端
 

@@ -1,5 +1,42 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Directory assignments and implicit IFS / 移動時の代入と暗黙の IFS
+
+[Native measurements](benchmarks.md#directory-bindings) ·
+[Witnesses and retained differences](compatibility.md#directory-bindings)
+
+Update to the integer OLDPWD, indirect IFS and repeated negation observations
+below. On macOS arm64, compare b7d738f0 and dd087f70 with Bash 5.3.20.
+GNU Bash 5.3 `builtins/cd.def` binds OLDPWD then PWD after the directory
+change. Tonari's old scalar assignment lost errors. Use the target assignment
+path and distinguish a rejected binding from failed arithmetic by origin.
+Both can report a readonly variable. Only the latter unwinds the input.
+Never retry a successful chdir to recover from assignment or output errors.
+Check `test_directory_arithmetic_readonly_is_fatal` and the stack tests.
+Independent review closed at dd087f70 after checking assignment,
+`printf -v`, `read`, `wait -n -p`, `cd` and `popd`. Recheck lint cleanup with
+`cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`
+and `cargo +1.88.0 check --locked --all-targets` for the minimum Rust version.
+
+GNU `sv_ifs` and `setifs` prepare separators when a binding changes.
+Tonari used to evaluate a stored subscript during splitting and even read
+IFS for adjacent quoted fragments. Skip both reads and keep explicit
+parameter expansion intact. GNU `sm_loop.c` tests repeated groups through
+prefix matches. Tonari's `repeat_ends` already accepts a single valid
+match with a nullable suffix. Keep the regression witness for this case.
+
+下記の整数 OLDPWD、間接 IFS、否定の反復の調査を更新した。旧版では移動後の
+単純代入でエラーを失っていた。移動後は OLDPWD、PWD の順に代入し、同じ
+読み取り専用エラーでも代入先の拒否と算術評価中の失敗を区別する。後者だけが
+入力を中断する。出力や代入に失敗しても移動をやり直さない。
+dd087f70 の独立レビューでは通常の代入と上記の組み込みも確認した。
+Clippy の修正後も最低対応版の Rust 1.88 で検査する。
+
+Bash は変数の変更時に区切り表を用意する。Tonari では分割時の添字評価と、
+引用済みの文字列をつなぐ際の IFS 参照が乱数列を進めていたため省いた。
+明示的な参照は維持する。空にも一致する接尾辞を持つパターンが 1 回一致すれば
+反復も成立するため、既存の動作を回帰試験で保護した。
+
 ## 2026-12-18 · Repetition beside a star / 反復とワイルドカード
 
 [Measurements and controls](benchmarks.md#korn-star).

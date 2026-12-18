@@ -9736,6 +9736,10 @@ printf '<%s>' "$IFS" $v
         p = self.command(TONARI, """sep=:; declare -n IFS=sep; x='a:b,c d'
 f(){ local sep=,; printf '<%s>' "$IFS" $x; }; f""")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"<,><a:b><c d>", b""))
+        p = self.command(TONARI, 'x=abc; declare -n IFS=RANDOM; RANDOM=42; : $x $x; echo "$RANDOM"')
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"1435\n", b""))
+        p = self.command(TONARI, """a=(: :); declare -n IFS=a; v='a:b c'; printf '<%s>' "$IFS" $v""")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"<:><a><b c>", b""))
 
     def test_quoted_fragments_do_not_draw_random_separator(self):
         self.compare(r"""

@@ -26,6 +26,68 @@ The [unmodified brainbash interpreter](engineering-notes.md#brainbash) printed `
 GNU の各組には複数のスクリプトが含まれることがあり、診断文の違いだけでも組全体が不一致になります。
 12 月 3 日には別途、[Bash 製の Brainfuck 処理系 brainbash](engineering-notes.md#brainbash) が無改変で `A` を出力することを確認しました。
 
+<a id="directory-bindings"></a>
+## 2026-12-18 · Directory variables, field splitting and repeated negation / ディレクトリ変数・単語分割・否定の反復
+
+Compared with GNU Bash 5.3.20 on macOS arm64. Run the named tests in
+`tests/shell.py` with `REFERENCE_BASH` set to the reference executable.
+
+- `declare -i OLDPWD; v=$(cd child && pwd); echo "$?:$v"` now prints
+  `1:` for an existing child directory and an absolute PWD. The assignment
+  is arithmetic. An old PWD of `1+2` instead gives OLDPWD of 3.
+  A nameref to `a[1/0]` aborts the substitution. A reference to `a[-1]`
+  on an absent array reports failure but still updates PWD. Readonly
+  variables do not undo chdir. Test `test_directory_assignments_propagate_arithmetic_failure`,
+  `test_directory_binding_error_after_successful_chdir`,
+  `test_directory_output_and_assignment_errors` and
+  `test_directory_rotation_after_readonly_error`.
+- `unset PWD; declare -n PWD="x[-1]"; cd child; echo "$?"` diagnoses
+  the rejected assignment in both shells. Bash prints 0. Tonari prints
+  1 so callers can detect the stale PWD. Arithmetic errors inside
+  subscripts abort the command list even if the diagnostic also says
+  readonly. For `readonly x=0` and an OLDPWD reference to `a[x++]`,
+  Bash names `x` and Tonari names the outer destination `OLDPWD`.
+  See `test_directory_arithmetic_readonly_is_fatal`.
+- `unset PWD; OLDPWD=(old other); cd child` leaves index zero unset.
+  Bash retains a null slot in its index list. Expanding all its values
+  caused SIGSEGV in the reference shell on this machine. Tonari removes
+  that slot and preserves index 1 and its value `other`. Check
+  `test_missing_pwd_leaves_no_null_array_entry` on Tonari only.
+- With `a=(' ' ':'); declare -n IFS='a[1]'; v='a:b c'`, explicit
+  `"$IFS"` yields a colon. Unquoted `$v` gives `a:b` and `c`.
+  Resolving a stored subscript during splitting could advance RANDOM.
+  Quoted text fragments also require no implicit separator.
+  See `test_split_ifs_does_not_evaluate_array_subscripts` and
+  `test_quoted_fragments_do_not_draw_random_separator`.
+- A separate limit remains for scalar references. With
+  `sep=:; declare -n IFS=sep; x='a:b,c d'`, a function with
+  `local sep=,` sees a comma in `"$IFS"` in both shells. Tonari also
+  splits `$x` at the comma, while Bash still splits at the colon.
+  Tonari uses the current scalar, including dynamic reads. Check
+  `test_split_ifs_tracks_local_scalar`. With `x=abc; declare -n IFS=RANDOM;
+  RANDOM=42; : $x $x; echo "$RANDOM"` the two reads give 1435 in Tonari
+  and Bash prints 17772. With `a=(: :); declare -n IFS=a; v='a:b c'`,
+  both read a colon from `"$IFS"`. Tonari uses element zero to split
+  `$v` into `a` and `b c`. Bash leaves the value in one field.
+- `[[ az == ??*!(a) ]]` succeeds in both shells. Wrapping the same
+  pattern in `+(??*!(a)|a)` fails in Bash and succeeds in Tonari.
+  One successful repetition is sufficient. Similarly `+(*!(a))`
+  can match empty input once. See `test_repeated_nullable_negation_accepts_one_match`.
+
+整数属性の OLDPWD に絶対パスを代入すると算術エラーになり、置換は失敗する。
+範囲外の添字や読み取り専用の変数による代入失敗では、移動後の状態を保つ。
+PWD が存在しない配列の末尾を指すと Bash は診断後も 0 を返す。Tonari は
+更新失敗を検出できるよう 1 を返す。添字の計算自体が失敗したら入力を中断する。
+上記の読み取り専用変数の診断では Bash が x、Tonari が OLDPWD を示す。
+PWD が未設定で OLDPWD が配列の場合、Bash 5.3.20 では空の要素が添字一覧に
+残り、全要素の展開で異常終了した。Tonari はその要素を除き、他の添字と値を保つ。
+
+IFS が配列要素への名前参照なら、単語分割時に添字を評価しない。明示的な参照は
+その値を読む。スカラーへの参照では、Bash が以前の区切りを使い続ける場合も
+Tonari は現在の値を使う。配列全体への参照なら 0 番の値で分割する。
+否定を含む上記の拡張パターンは単体で一致するため、
+1 回以上の反復でも一致する動作を維持する。
+
 ## 2026-12-18 · Case words and job notifications / case 内の単語とジョブ通知
 
 On macOS 27.2.1 arm64, Tonari bfed5cd and GNU Bash 5.3.20 differ on
