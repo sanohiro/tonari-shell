@@ -15,6 +15,7 @@ mod positional;
 pub(crate) use positional::Positional;
 pub(crate) mod printf;
 mod read;
+pub(crate) use read::LineSizes;
 
 pub(crate) const CHILD_ENVIRONMENT_CACHE_BYTES: usize = 256 * 1024;
 
@@ -1668,7 +1669,11 @@ impl Session {
         status: u8,
         redirect_word: bool,
     ) -> crate::Flow {
-        read::run(self, args, here, status, redirect_word)
+        read::run(self, args, here, status, redirect_word, None)
+    }
+
+    pub(crate) fn read_line(&mut self, args: &[String], status: u8, sizes: &mut LineSizes) -> crate::Flow {
+        read::run(self, args, None, status, false, Some(sizes))
     }
 
     pub fn shift(&mut self, args: &[String]) -> crate::Flow {
@@ -2330,7 +2335,7 @@ impl Session {
         Self::plain_decimal(index).is_some_and(|n| n >= 0) && self.capture_local(name)
     }
 
-    fn plain_read_target(&self, name: &str) -> bool {
+    pub(crate) fn plain_read_target(&self, name: &str) -> bool {
         is_identifier(name)
             && Self::ordinary_assignment(name)
             && !Self::builtin_readonly(name)

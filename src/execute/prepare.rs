@@ -23,6 +23,7 @@ pub(crate) struct PreparedCommand {
     pub(super) literal_has_keywords: bool,
     pub(super) literal_has_braces: bool,
     refresh_from: usize,
+    line_sizes: Option<Box<crate::session::LineSizes>>,
 }
 impl PreparedCommand {
     pub(crate) fn literal_builtin(
@@ -261,6 +262,25 @@ impl PreparedCommand {
             })));
         }
         let selected = selected?;
+        // A plain raw read with no callbacks sees the empty IFS only in
+        // the splitter. Keep predictions local to this loop command.
+        if matches!(selected, Builtin::Read)
+            && matches!(self.assignments.as_slice(), [(key, value)] if key == "IFS" && value.is_empty())
+            && self.redirects.is_empty()
+            && !session.interactive
+            && !session.traps.active()
+            && let [_, flag, var] = self.words.as_slice()
+            && flag == "-r"
+            && session.plain_read_target(var)
+        {
+            let flow = session.read_line(
+                &self.words[1..],
+                status,
+                self.line_sizes.get_or_insert_default(),
+            );
+            session.remember_literal_argument(&self.words);
+            return Some(flow);
+        }
         if matches!(selected, Builtin::Set) {
             // set -- consumes its argv. Keep the loop template immutable and
             // reuse the storage of the live positional arguments on replacement.
@@ -861,6 +881,7 @@ pub(super) fn prepare_expanded(
         *index = words.len() - 1 - *index;
     }
     let mut cmd = PreparedCommand {
+        line_sizes: None,
         expanded_subscripts: marked,
         missing_hook: false,
         missing_path: false,

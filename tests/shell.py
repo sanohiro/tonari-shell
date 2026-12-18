@@ -1014,6 +1014,40 @@ echo "${!TNR_F*}" """
         run = self.command(TONARI, source)
         self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b'@/L@R\nL:R\n', b''))
 
+    def test_loop_read_follows_shared_offsets_and_changed_lengths(self):
+        # The third iteration can see the old sizes of both following rows.
+        self.compare(r"""
+printf 'a\nb\nc\nx\nlonger\nlast\n' > rows
+while IFS= read -r line; do
+    printf '<%s>' "$line"
+    if [[ $line == c ]]; then
+        printf 'updated\nz\n' | dd of=rows bs=1 seek=6 conv=notrunc 2>/dev/null
+    fi
+done < rows""", 0, b"<a><b><c><updated><z><ast>")
+
+        (self.cwd / "rows").write_bytes(b"a\nb\nc\nx\nlonger\nlast\npartial")
+        self.compare(r"""
+while IFS= read -r line; do
+    printf '<%s>' "$line"
+    if [[ $line == c ]]; then
+        (IFS= read -r child; printf '[%s]' "$child")
+    fi
+done < rows
+printf ':%s' "$line"
+""", 0, b"<a><b><c>[x]<longer><last>:partial")
+
+    def test_loop_read_switches_to_pipe_and_rechecks_target(self):
+        (self.cwd / "rows").write_bytes(b"a\nb\nc\nx\nlonger\n")
+        self.compare(r"""
+while IFS= read -r line; do
+    printf '<%s>' "$line"
+    if [[ $line == c ]]; then
+        exec 0< <(printf '  value  \\z\n5+3\n')
+    elif [[ $line == *value* ]]; then
+        unset line; declare -i line
+    fi
+done < rows""", 0, b"<a><b><c><  value  \\z><8>")
+
     def test_read_loop_restores_ifs_after_each_record_and_partial_eof(self):
         (self.cwd / "record").write_bytes(b"abc:def:g\na:b\n1:2\n3:4\npartial:line")
         self.compare(r"""

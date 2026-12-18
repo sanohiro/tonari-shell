@@ -182,9 +182,44 @@ fn timeout(value: &str) -> Option<Duration> {
     (!value.starts_with('-') || duration.is_zero()).then_some(duration)
 }
 
+// Predict only a byte count. Every record is still read from the current
+// file position, so changes to content and competing readers are visible.
+#[derive(Default)]
+pub(crate) struct LineSizes {
+    offset: libc::off_t,
+    lengths: [u16; 32],
+    left: usize,
+}
+
+impl LineSizes {
+    fn take(&mut self, offset: libc::off_t) -> usize {
+        if self.left == 0 || offset != self.offset {
+            self.left = 0;
+            return 4096;
+        }
+        self.left -= 1;
+        let length = self.lengths[self.left];
+        self.offset = offset.saturating_add(length.into());
+        length as usize
+    }
+
+    fn remember(&mut self, offset: libc::off_t, tail: &[u8]) {
+        self.offset = offset;
+        self.left = 0;
+        let mut start = 0;
+        for end in memchr::memchr_iter(b'\n', tail).take(self.lengths.len()) {
+            self.lengths[self.left] = (end + 1 - start) as u16;
+            start = end + 1;
+            self.left += 1;
+        }
+        self.lengths[..self.left].reverse();
+    }
+}
+
 pub(super) struct Input {
     fd: i32,
     pub(super) seekable: bool,
+    offset: libc::off_t,
     data: [std::mem::MaybeUninit<u8>; 4096],
     position: usize,
     end: usize,
@@ -194,9 +229,11 @@ pub(super) struct Input {
 
 impl Input {
     pub(super) fn new(fd: i32) -> Self {
+        let offset = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
         Self {
             fd,
-            seekable: unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) } >= 0,
+            offset,
+            seekable: offset >= 0,
             data: [std::mem::MaybeUninit::uninit(); 4096],
             position: 0,
             end: 0,
@@ -275,11 +312,15 @@ impl Input {
     }
 
     pub(super) fn chunk(&mut self, read_ahead: usize, take: usize) -> io::Result<&[u8]> {
+        self.fill(read_ahead, take, self.data.len())
+    }
+
+    fn fill(&mut self, read_ahead: usize, take: usize, capacity: usize) -> io::Result<&[u8]> {
         if self.position == self.end {
             // Reading beyond a delimiter on a pipe would take input from the
             // following shell command, since the kernel cannot rewind its fd.
             let capacity = if self.seekable {
-                self.data.len()
+                capacity.min(self.data.len())
             } else {
                 read_ahead.min(self.data.len())
             };
@@ -429,7 +470,9 @@ pub(super) fn run(
     here: Option<(i32, &[u8])>,
     last: u8,
     redirect_word: bool,
+    mut sizes: Option<&mut LineSizes>,
 ) -> Flow {
+    let whole_line = sizes.is_some();
     let mut opts = match options(session, args, redirect_word) {
         Ok(opts) => opts,
         Err((code, e)) => {
@@ -466,7 +509,8 @@ pub(super) fn run(
     }
     // An invalid first name leaves the record available to the next reader.
     // Later names are checked as each field is assigned.
-    if let Some(name) = opts.names.first()
+    if !whole_line
+        && let Some(name) = opts.names.first()
         && !session.valid_output_target(name)
     {
         diagnostic!("read: {name}: invalid identifier");
@@ -633,7 +677,10 @@ pub(super) fn run(
             let take = opts
                 .max_chars
                 .map_or(usize::MAX, |limit| limit.saturating_sub(chars).max(1));
-            match input.chunk(known_prefix.max(1), take) {
+            let offset = input.offset;
+            let mut predicted = sizes.take().filter(|_| input.seekable);
+            let size = predicted.as_mut().map_or(4096, |s| s.take(offset));
+            match input.fill(known_prefix.max(1), take, size) {
                 Ok([]) => Ok(None),
                 Ok(bytes) => {
                     known_prefix = known_prefix.saturating_sub(bytes.len());
@@ -651,6 +698,12 @@ pub(super) fn run(
                         line.extend_from_slice(data);
                     } else {
                         line.extend(data.iter().copied().filter(|&b| b != 0));
+                    }
+                    if unused > 1
+                        && let Some(sizes) = predicted
+                    {
+                        let consumed = data.len() + 1;
+                        sizes.remember(offset.saturating_add(consumed as _), &bytes[consumed..]);
                     }
                     if end.is_some() {
                         input.position -= unused - 1;
@@ -734,7 +787,15 @@ pub(super) fn run(
         diagnostic!("read: expected UTF-8 input");
         return Flow::Continue(1);
     };
-    let flow = assign_fields(session, &opts, record, &escaped, status);
+    let flow = if whole_line {
+        let name = &opts.names[0];
+        match session.assign_builtin_target(name, record) {
+            Ok(()) => Flow::Continue(status),
+            Err(e) => input_assignment_error(session, name, e, 1),
+        }
+    } else {
+        assign_fields(session, &opts, record, &escaped, status)
+    };
     if line.capacity() <= 8192 {
         line.clear();
         LINE.set(line);
