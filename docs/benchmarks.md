@@ -1,5 +1,73 @@
 # Startup and execution / 起動と実行性能
 
+<a id="noninteractive-zsh"></a>
+## 2026-12-18 · Noninteractive commands / 非対話コマンド
+
+Apple M1, macOS 27.2.1 arm64, APFS. Local native PGO builds from
+`sh tools/build-release.sh` at 67aa009 (0.2.7) and 06b7c9b, system
+zsh 5.9, Homebrew Bash 5.3.20, Apple Git 2.54.0, ripgrep 16.0.0.
+From the project root run
+`python3.14 tools/bench_noninteractive.py --runs 12 "$base" "$candidate" /bin/zsh /opt/homebrew/bin/bash`.
+Same `-c` text, temporary HOME, inherited PATH and en_US.UTF-8. Two warmups,
+then rotate execution order. Check identical stdout, empty stderr and zero exit.
+Median ms (min–max), including process creation and output collection.
+
+同じ M1 上で各シェルに同じ `-c` を渡し、2回の予熱後、順番を入れ替えて
+12回測定。起動から出力取得までの中央値（最小–最大）を ms で示す。
+標準出力の一致、標準エラーが空、正常終了を毎回確認した。
+
+| Case / 入力 | 0.2.7 | Candidate / 変更後 | zsh | Bash |
+|---|---:|---:|---:|---:|
+| startup | 3.985(3.74-4.32) | 3.829(3.50-4.36) | 4.773(4.32-5.93) | 8.904(8.46-9.45) |
+| pwd | 4.012(3.61-4.46) | 3.930(3.34-4.27) | 4.664(4.44-5.17) | 9.008(8.37-9.35) |
+| git | 16.787(15.94-53.16) | 16.679(15.62-17.08) | 17.570(16.50-20.97) | 21.722(20.45-22.97) |
+| search | 6.861(6.38-9.75) | 6.999(6.30-7.57) | 7.919(7.38-8.62) | 12.025(11.35-12.42) |
+| pipe | 7.611(6.83-10.15) | 7.597(6.75-9.42) | 9.496(8.56-10.80) | 13.272(12.57-14.30) |
+| glob | 4.395(4.06-4.52) | 4.336(3.94-5.42) | 5.383(5.00-6.30) | 9.728(9.12-11.91) |
+| capture | 4.033(3.64-4.49) | 3.853(3.39-4.29) | 5.595(5.11-5.94) | 9.851(9.07-10.40) |
+| launch | 26.193(25.04-27.19) | 26.235(24.91-27.00) | 41.277(37.87-47.66) | 44.308(42.17-46.97) |
+| math | 5.460(4.89-5.79) | 5.299(4.73-8.60) | 9.937(9.37-15.65) | 23.643(22.62-29.10) |
+| call | 7.247(6.78-8.39) | 7.220(6.28-9.17) | 21.980(20.94-22.97) | 21.302(20.16-22.22) |
+| format | 6.060(5.91-6.26) | 6.003(5.65-6.18) | 12.408(12.02-12.98) | 18.303(17.80-19.26) |
+| trim | 4.837(4.61-5.10) | 4.703(4.17-5.07) | 9.173(8.81-9.57) | 19.199(18.64-19.51) |
+| test | 4.664(4.36-4.98) | 4.439(4.00-4.75) | 8.332(7.96-10.16) | 15.182(14.66-15.73) |
+| replace | 5.204(4.83-5.86) | 4.826(4.54-7.45) | 10.175(9.54-11.40) | 18.441(17.62-20.98) |
+| short | 4.328(4.21-5.25) | 4.261(3.85-5.47) | 6.924(6.55-7.52) | 9.981(9.48-11.35) |
+| tail | 9.101(8.71-9.66) | 4.829(4.33-6.46) | 554.993(550.17-565.43) | 25.639(24.92-27.32) |
+| escaped | 13.386(13.11-13.70) | 12.532(11.97-12.73) | 462.663(460.12-466.91) | 23.568(23.38-26.15) |
+| colon | 12.074(11.92-12.36) | 11.527(11.01-12.27) | 551.886(550.07-559.50) | 26.066(25.61-27.83) |
+
+The last four rows read 200 distinct records from a regular file. Repeat just
+these inputs after startup by prefixing each command from `records(home)` with
+`echo ready; read -r gate || exit 1;` and timing from writing a newline
+to stdin after the ready line through exit. Same rotation and checks, without
+zsh. The integration suite was running concurrently during this second pass.
+
+末尾4件は通常ファイルから異なる200行を読む。起動後の再測定は上記の
+合図を待って標準入力に改行を送ってから終了まで。統合テストと並行して
+実施した。
+
+| Case / 入力 | 0.2.7 | Candidate / 変更後 | Bash |
+|---|---:|---:|---:|
+| short | 0.770(0.71-0.87) | 0.771(0.72-0.86) | 1.585(1.53-1.66) |
+| tail | 5.339(5.18-5.66) | 1.115(1.04-1.28) | 17.079(16.82-17.96) |
+| escaped | 9.912(9.67-10.29) | 8.785(8.58-9.20) | 15.213(15.00-15.72) |
+| colon | 8.807(8.50-10.72) | 8.090(7.68-8.67) | 18.295(17.58-18.96) |
+
+Keep the bounded split. It removes the scan over 2,048 words in the last
+value. Short lines were unchanged within variation. Both local files are
+2,199,280 B, machine code 1,987,556 → 1,987,156 B, linked only to libSystem.
+Only the read cases exercise the change. Git timings overlap. These samples
+do not establish an advantage for every script or platform. A separate
+exploratory 8,000-character global substitution loop (1,000 iterations)
+timed out in zsh at 10 s and is excluded.
+
+最後の変数に入る2,048語の走査を省けたため採用した。短い行は誤差の範囲。
+ファイル全体は同サイズ、機械語は400 B減。今回変更したのは末尾4件の
+読み取り処理だけ。Git は測定範囲が重なり、すべての環境やスクリプトでの
+優位性は示していない。別途試した8,000文字の全置換1,000回は zsh で
+10秒の制限を超えたため表には含めていない。
+
 <a id="rpm-payload"></a>
 ## 2026-12-18 · RPM payload / RPM 圧縮
 

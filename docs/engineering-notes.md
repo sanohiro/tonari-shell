@@ -1,5 +1,22 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Named read fields / read の変数への分割
+
+With default IFS and no escaped bytes, `read -r key value` needs the first
+field and the trimmed remainder. Splitting every word in a long value wastes
+work. With custom separators the final span can depend on later fields, so
+keep scanning but store only the named spans. Array reads still need all
+spans. Escaped positions and separators arrive in increasing byte order and
+can be merged in one pass. Check `test_read_named_remainder` in
+`tests/shell.py` and the [native comparison](benchmarks.md#noninteractive-zsh).
+
+既定の IFS でエスケープがなければ、`read -r key value` は先頭の項目と
+前後の空白を除いた残りを使う。長い値の内部まで分割する必要はない。
+独自の区切り文字では末尾の扱いを決めるために走査を続け、変数の数だけ
+範囲を保存する。配列では全範囲を残す。エスケープと区切り位置はともに
+昇順なので一度の走査で照合できる。`tests/shell.py` の
+`test_read_named_remainder` と[実機比較](benchmarks.md#noninteractive-zsh)で確認する。
+
 ## 2026-12-18 · Reading the shell comparisons / シェル比較結果の読み方
 
 The two M1 summaries use different runs. Compare `ms` for matching `case` values in
