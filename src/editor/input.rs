@@ -137,42 +137,72 @@ fn paste_end_prefix(data: &[u8]) -> u8 {
 // contains that byte, the start marker is lost before the editor reads it and
 // the rest of the paste arrives as if typed. An end marker without a start
 // identifies that remainder: drop it through the marker instead of running it.
-// Input without a marker, such as a scripted Ctrl-C and command, is kept,
-// and so is a whole paste that follows the interrupt.
-pub(super) fn drop_interrupted_paste(session: &mut Session) {
+// Input before any marker, such as a scripted Ctrl-C and command, is kept,
+// and so is a whole paste that follows the interrupt. Kept bytes go back to
+// the terminal, where the command started next can read them; the result
+// holds any the terminal refused, for the editor's own queue.
+// `queued` holds bytes the editor read ahead and has not handled yet.
+#[must_use]
+pub(super) fn drop_interrupted_paste(session: &Session, queued: Vec<u8>) -> Vec<u8> {
     if !session.bindings.paste() || session.editor_discard_paste.is_some() {
-        return;
+        return queued;
     }
     const LIMIT: usize = 1 << 20;
     const PASTE_START: &[u8; 6] = b"\x1b[200~";
-    let mut seen = Vec::new();
+    // The first marker decides: a start begins a complete paste, and an end
+    // closes the remainder of the interrupted one.
+    let decide = |seen: &mut Vec<u8>, from: usize| {
+        let at = from
+            + seen[from..]
+                .windows(PASTE_END.len())
+                .position(|window| window == PASTE_END || window == PASTE_START)?;
+        if seen[at..].starts_with(PASTE_END) {
+            seen.drain(..at + PASTE_END.len());
+        }
+        Some(())
+    };
+    let read_ahead = !queued.is_empty();
+    let mut seen = queued;
     let mut chunk = [0u8; 4096];
-    // The rest of a paste is in the queue by the time the signal is handled.
-    // Input that arrives later was typed or sent after the interrupt, and may
-    // be meant for the command it starts: leave it in the terminal.
-    let mut wait = 0;
-    while seen.len() < LIMIT && poll_readable(0, wait) {
-        wait = 10;
-        let n = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
-        if n <= 0 {
-            break;
-        }
-        let from = seen.len().saturating_sub(PASTE_END.len() - 1);
-        seen.extend_from_slice(&chunk[..n as usize]);
-        let marker = |marker: &[u8; 6]| seen.windows(6).position(|window| window == marker);
-        // A complete paste after the interrupt has its own start marker.
-        if marker(PASTE_START).is_some() {
-            break;
-        }
-        if let Some(at) = seen[from..]
-            .windows(PASTE_END.len())
-            .position(|window| window == PASTE_END)
-        {
-            seen.drain(..from + at + PASTE_END.len());
-            break;
+    // The writer can still be queuing the rest of the packet when the signal
+    // arrives on another CPU. Input that arrives after a pause was typed or
+    // sent after the interrupt: leave it in the terminal.
+    if decide(&mut seen, 0).is_none() {
+        while seen.len() < LIMIT && poll_readable(0, 10) {
+            let n = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
+            if n <= 0 {
+                break;
+            }
+            let from = seen.len().saturating_sub(PASTE_END.len() - 1);
+            seen.extend_from_slice(&chunk[..n as usize]);
+            if decide(&mut seen, from).is_some() {
+                break;
+            }
         }
     }
-    session.editor_queue.extend(seen);
+    // Returning bytes read before others still in the terminal would
+    // reorder them. Those stay with the editor.
+    if read_ahead { seen } else { give_back(seen) }
+}
+
+// TIOCSTI queues each byte as terminal input again. A byte that would raise
+// a signal again stays with the editor, and so does everything when the
+// kernel refuses the request, as Linux can be configured to.
+fn give_back(bytes: Vec<u8>) -> Vec<u8> {
+    let mut modes = unsafe { std::mem::zeroed::<libc::termios>() };
+    if bytes.is_empty() || unsafe { crate::sys::tcgetattr(0, &mut modes) } < 0 {
+        return bytes;
+    }
+    let signals = [libc::VINTR, libc::VQUIT, libc::VSUSP].map(|at| modes.c_cc[at]);
+    if bytes.iter().any(|byte| signals.contains(byte)) {
+        return bytes;
+    }
+    for (at, byte) in bytes.iter().enumerate() {
+        if unsafe { libc::ioctl(0, libc::TIOCSTI as _, byte) } < 0 {
+            return bytes[at..].to_vec();
+        }
+    }
+    Vec::new()
 }
 
 #[derive(Default)]
@@ -283,7 +313,9 @@ impl Keys {
         if prefix.is_some() || matches!(result, Ok(super::Input::Control(_))) {
             session.editor_queue = std::mem::take(&mut self.queued);
         } else if matches!(result, Ok(super::Input::Cancel)) {
-            drop_interrupted_paste(session);
+            session
+                .editor_queue
+                .extend(drop_interrupted_paste(session, Vec::new()));
         }
         result
     }

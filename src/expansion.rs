@@ -1251,6 +1251,7 @@ impl<'a> Expansion<'a> {
 
     pub fn regex(&mut self, mut word: Word) -> Result<String, Error> {
         word.resolve(self)?;
+        word.join_lists_with_space();
         Ok(word.regex(
             &|name| self.lookup(name),
             self.session.positional.as_slice(),

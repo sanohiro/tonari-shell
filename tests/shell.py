@@ -192,6 +192,33 @@ export -f a=b 2>/dev/null; echo $?""")
         os.write(fd, b"junk\x03\x1b[200~touch full; echo rea''dy\x1b[201~\r")
         self.read_until(fd, b"ready\r\n")
         self.assertTrue((self.cwd / "full").exists())
+        # The end of the interrupted paste comes first, then a complete one.
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"\x1b[200~echo x\x03touch omit\r\x1b[201~\x1b[200~touch second; echo rea''dy\x1b[201~\r")
+        self.read_until(fd, b"ready\r\n")
+        self.assertEqual(((self.cwd / "omit").exists(), (self.cwd / "second").exists()), (False, True))
+        # A trapped interrupt cuts the paste short as well.
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"trap 'echo cau''ght' INT\r")
+        self.read_until(fd, b"$ ")
+        time.sleep(0.2)
+        os.write(fd, b"\x1b[200~echo x\x03touch trapped\r\x1b[201~")
+        self.read_until(fd, b"caught\r\n")
+        time.sleep(0.3)
+        os.write(fd, b"\x15echo rea''dy\r")
+        self.read_until(fd, b"ready\r\n")
+        self.assertFalse((self.cwd / "trapped").exists())
+        # Input read while looking for the end of a paste goes back to the
+        # terminal, where the command started next can read it.
+        for attempt in range(3):
+            fd = self.terminal_session(editing=True)
+            os.write(fd, b'\x03read -t 2 v; echo "got $v"\recho data\n')
+            try:
+                self.read_until(fd, b"got echo data\r\n")
+                break
+            except AssertionError:
+                if attempt == 2:
+                    raise
 
     def test_history_writer_does_not_wait_for_a_held_lock(self):
         # Any reader of the file can hold the advisory lock.
@@ -208,6 +235,23 @@ export -f a=b 2>/dev/null; echo $?""")
         self.assertEqual(path.read_text(), "old\n")
         proc = self.command(TONARI, "set -o history; HISTFILE=$PWD/h; history -s a; history -w; echo $?")
         self.assertEqual((proc.stdout, path.read_text()), (b"0\n", "a\n"))
+        # After that timeout, another file still gets the full wait.
+        other = self.cwd / "other"
+        other.write_text("old\n")
+        with path.open() as holder, other.open() as busy:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            def release():
+                while not (self.cwd / "go").exists():
+                    time.sleep(0.005)
+                fcntl.flock(busy, fcntl.LOCK_EX)
+                time.sleep(0.15)
+                fcntl.flock(busy, fcntl.LOCK_UN)
+            thread = threading.Thread(target=release)
+            thread.start()
+            proc = self.command(TONARI, "set -o history; history -s a; history -w h; echo $?; : >go; sleep .05; "
+                                "history -w other; echo $?")
+            thread.join()
+        self.assertEqual((proc.stdout, other.read_text()), (b"1\n0\n", "a\n"))
 
     def test_unbounded_inputs_are_rejected_or_stay_small(self):
         def peak(source):
@@ -252,6 +296,17 @@ z=$(printf 'a\\0b'); echo "$z" """)
         self.assertEqual(proc.stdout.split(), [b"600000", b"10824"], proc.stderr[-200:])
         self.assertEqual(self.command(TONARI, "echo " + "{a," * 200 + "b" + "}" * 200 + " | wc -w").stdout.strip(),
                          b"201")
+        # Each level also copied the text after it.
+        (self.cwd / "text.sh").write_text("set -- " + "{1..1}" * 128 + "b" * 1048576 + '; echo "$#"\n')
+        with (self.cwd / "text.out").open("wb") as stdout:
+            proc = subprocess.Popen([TONARI, "text.sh"], cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
+                                    stdout=stdout, stderr=subprocess.PIPE)
+            with proc.stderr:
+                stderr = proc.stderr.read()
+            _, _, usage = os.wait4(proc.pid, 0)
+            proc.returncode = 0
+        self.assertIn(b"brace expansion exceeds byte limit", stderr)
+        self.assertLess(usage.ru_maxrss, 2 * limit)
         # INT_MAX is out of range for a width in GNU Bash as well.
         for shell in (BASH, TONARI):
             with self.subTest(shell=shell):
@@ -262,17 +317,28 @@ printf -v w '%*s' 2147483647 1; echo "$?"; printf '%5s|%-*s|%.2s\\n' a 3 b cde""
                 proc = self.command(shell, "printf '%.*s|%.2147483647s|%.2147483647q|' 2147483647 abc def ghi; echo $?; "
                                     "printf -v v '%*s' -2147483647 1; echo $?")
                 self.assertEqual(proc.stdout, b"abc|def|ghi|0\n1\n")
+                # A rejected width ends the format. %n ignores the width.
+                proc = self.command(shell, """printf -v v 'A%*sB%n' -2147483648 X n; echo "$?/$v/${n-unset}"
+printf 'A%*nB' 2147483647 n; echo /$?/$n""")
+                self.assertEqual(proc.stdout, b"1/A/unset\nAB/0/1\n")
 
     def test_signal_sent_to_a_new_background_shell_is_not_lost(self):
         # The child once cleared a signal that its inherited handler had recorded.
         source = """trap 'rm -f x' EXIT
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 5 & p=$!; kill $p; wait $p; printf '%s ' $?; done
-{ sleep 5; } & p=$!; kill -HUP $p; wait $p; echo $?"""
+{ sleep 5; } >/dev/null 2>&1 & p=$!; kill -HUP $p; wait $p; echo $?"""
         # GNU Bash 5.3 loses the signal about once in ten runs of the first line.
+        # A signal can also reach the group after it started sleep, as in Bash.
+        # That sleep must not hold the captured output open.
         started = time.monotonic()
         proc = self.command(TONARI, source)
         self.assertEqual(proc.stdout, b"143 " * 12 + b"129\n", proc.stderr)
         self.assertLess(time.monotonic() - started, 4)
+        # An asynchronous child ignores SIGQUIT from the moment it exists.
+        proc = self.command(TONARI, """ulimit -c 0; trap : QUIT
+for i in 1 2 3 4 5 6 7 8; do (sleep .02; exit 7) & p=$!; kill -QUIT $p; wait $p; printf '%s ' $?; done
+cat <(sleep .02; echo sub) & p=$!; kill -QUIT $p; wait $p; echo $?""")
+        self.assertEqual(proc.stdout, b"7 " * 8 + b"sub\n0\n", proc.stderr)
 
     def test_redirected_compound_command_keeps_pipeline_statuses(self):
         source = """{ false | true; } 2>/dev/null; echo "${PIPESTATUS[*]}"
@@ -307,6 +373,13 @@ shift 1 2
                                       stdin=subprocess.DEVNULL, timeout=10)
                 self.assertEqual((proc.stdout, proc.returncode), (b"s=2\ne=2\nr=2\nb=2\n", 2))
                 self.assertEqual(self.command(shell, "shift 1 2; echo no").returncode, 1)
+                # A command substitution, a pipeline stage and anything under -c keep 1.
+                source = 'x=$(shift 1 2); echo "$?"; shift 1 2 | :; echo "${PIPESTATUS[*]}"; (shift 1 2); echo "$?"'
+                (self.cwd / "child.sh").write_text(source + "\n")
+                proc = subprocess.run([shell, "child.sh"], cwd=self.cwd, env=self.env, capture_output=True,
+                                      stdin=subprocess.DEVNULL, timeout=10)
+                self.assertEqual(proc.stdout, b"1\n1 0\n2\n")
+                self.assertEqual(self.command(shell, source).stdout, b"1\n1 0\n1\n")
 
     def test_time_after_a_pipe_is_an_ordinary_command(self):
         (self.cwd / "time").write_text("#!/bin/sh\necho timed \"$@\"\n[ \"$1\" = -p ] && shift\nexec \"$@\"\n")
@@ -336,6 +409,9 @@ set -u; g() { local l; echo "[${!l-noref}][${!l:+set}]"; echo "[${!l}]"; echo no
         for shell in (BASH, TONARI):
             with self.subTest(shell=shell):
                 self.assertEqual(self.command(shell, source).stdout, expected)
+                proc = self.command(shell, 'set -u; declare v; echo "${!v}"; echo no')
+                self.assertEqual((proc.stdout, proc.returncode), (b"", 127))
+                self.assertIn(b"!v: ", proc.stderr)
 
     def test_current_shell_substitution_leaves_the_condition_with_inherit_errexit(self):
         source = "if x=${ false; echo cont; }; then echo \"then [$x]\"; fi; echo end"
@@ -346,6 +422,10 @@ set -u; g() { local l; echo "[${!l-noref}][${!l:+set}]"; echo "[${!l}]"; echo no
                 for prefix in ("set -e\n", "shopt -s inherit_errexit\n"):
                     proc = self.command(shell, prefix + source)
                     self.assertEqual((proc.stdout, proc.returncode), (b"then [cont]\nend\n", 0))
+                # So does a body that enables errexit itself, and a lone printf.
+                for body in ("if x=${| set -e; false; echo in; }; then :; fi; echo end",
+                             "set -e; shopt -s inherit_errexit; x=${ printf %d x; } || echo or; echo end"):
+                    self.assertEqual(self.command(shell, body).stdout, b"")
 
     def test_modified_list_joins_like_the_plain_list(self):
         source = """a=(x1 y2); set -- x1 y2
@@ -358,8 +438,10 @@ case "${a[*]#x}" in *' '*) echo space;; *:*) echo colon;; esac
 cat <<E
 ${a[@]#x} ${@:1}
 E
+[[ "${@:1}" == "${@:1}" && 'x1 y2' == "${@:1}" && 'x1 y2' =~ "${@:1}" ]] && echo both
+[[ "${u:-${@:1}}" == 'x1 y2' ]] && echo nested
 """
-        expected = b"[x1 y2]\n[1 y2]\n[x1y2]\n[x1:y2]\nspace\ncolon\nspace\nspace\n1 y2 x1 y2\n"
+        expected = b"[x1 y2]\n[1 y2]\n[x1y2]\n[x1:y2]\nspace\ncolon\nspace\nspace\n1 y2 x1 y2\nboth\nnested\n"
         for shell in (BASH, TONARI):
             with self.subTest(shell=shell):
                 self.assertEqual(self.command(shell, source).stdout, expected)

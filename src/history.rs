@@ -264,10 +264,13 @@ pub(crate) fn finish_interactive(session: &mut Session) {
 
 // Another shell rewriting a large history file holds the lock for longer than
 // one append. Wait long enough for that, so that the line is not lost, but
-// only once: while a lock stays held, later writes give up almost at once.
+// only once: while that file's lock stays held, later writes to it give up
+// almost at once. Other files still get the full wait.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const HELD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
-static LOCK_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static LOCK_HELD: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+}
 
 // A writer can open the old inode before waiting on the replacing writer.
 fn lock_if_current(
@@ -277,8 +280,8 @@ fn lock_if_current(
     // Any process that can open the file for reading can hold this lock.
     // Writers hold it for one append or rewrite, so wait for a bounded time
     // and then skip this write instead of stalling the prompt.
-    use std::sync::atomic::Ordering::Relaxed;
-    let limit = if LOCK_HELD.load(Relaxed) {
+    let id = file.metadata().map(|m| (m.dev(), m.ino())).ok();
+    let limit = if id.is_some() && LOCK_HELD.get() == id {
         HELD_LOCK_WAIT
     } else {
         LOCK_WAIT
@@ -287,7 +290,9 @@ fn lock_if_current(
     let mut pause = std::time::Duration::from_micros(500);
     loop {
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            LOCK_HELD.store(false, Relaxed);
+            if LOCK_HELD.get() == id {
+                LOCK_HELD.set(None);
+            }
             break;
         }
         let error = std::io::Error::last_os_error();
@@ -298,7 +303,7 @@ fn lock_if_current(
                 pause = (pause * 2).min(std::time::Duration::from_millis(16));
             }
             std::io::ErrorKind::WouldBlock => {
-                LOCK_HELD.store(true, Relaxed);
+                LOCK_HELD.set(id);
                 return Err(error);
             }
             _ => return Err(error),

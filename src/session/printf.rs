@@ -561,6 +561,12 @@ impl Spec {
             flags |= flag_bit(b'-');
             width = width.checked_abs().ok_or("field width too large")?;
         }
+        // A width of INT_MAX is out of range in GNU Bash too, with either
+        // sign, except where the conversion ignores it. A precision of that
+        // size only means the whole argument.
+        if width == i32::MAX && conversion != b'n' {
+            return Err("field width too large");
+        }
         // Bash's %Q applies precision before quoting. An overflowing literal
         // leaves its input intact. The other shell string conversions use zero.
         let precision = precision
@@ -876,12 +882,7 @@ fn amount<'a>(
     let width = overflow == 0;
     if input.first() == Some(&b'*') {
         *input = &input[1..];
-        // A width of INT_MAX is out of range in GNU Bash too, with either
-        // sign. A precision of that size only means the whole argument.
-        let amount = i32::try_from(args.signed(output))
-            .ok()
-            .filter(|n| !width || n.unsigned_abs() < i32::MAX as u32);
-        return Ok(amount.unwrap_or_else(|| {
+        return Ok(i32::try_from(args.signed(output)).unwrap_or_else(|_| {
             args.flush_lines(output);
             diagnostic!("printf: field width or precision out of range");
             args.status = 1;

@@ -269,8 +269,14 @@ fn status_value(args: &[String], previous: u8) -> Option<u8> {
 pub(crate) fn discard_arguments(session: &Session) -> Flow {
     if session.command_string && !session.interactive {
         Flow::Exit(1)
+    } else if session.command_string_option
+        || session.substitution_shell
+        || session.pipeline_subshell
+    {
+        Flow::Discard(1)
     } else {
-        // Bash reports this as a usage error once it has dropped the line.
+        // A script, and its parenthesized subshells, report a usage error
+        // once the line is dropped. Bash 5.3 keeps 1 everywhere else.
         Flow::Discard(2)
     }
 }

@@ -451,9 +451,8 @@ fn start_raw(
     if !launch.background {
         session.jobs.refresh_snapshot(&mut session.traps);
     }
-    let pid = session.fork_shell()?;
+    let pid = session.fork_shell_then(|session| launch.pipeline_child(&mut session.traps))?;
     if pid == 0 {
-        launch.pipeline_child(&mut session.traps);
         enter_stage(
             session,
             raw.compound.as_deref(),
@@ -769,12 +768,11 @@ fn fork_stage(
     if builtin.is_some() && !launch.background {
         session.jobs.refresh_snapshot(&mut session.traps);
     }
-    let pid = session.fork_shell()?;
+    // Restore signals caught by the interactive shell before blocking on a file.
+    let pid = session.fork_shell_then(|session| launch.pipeline_child(&mut session.traps))?;
     if pid == 0 {
         // External argv and environment are prepared before fork. A shell builtin
         // runs in a child copy of the single-threaded interpreter and may reenter it.
-        // Restore signals caught by the interactive shell before blocking on a file.
-        launch.pipeline_child(&mut session.traps);
         enter_stage(
             session,
             cmd.compound.as_deref(),
@@ -1184,7 +1182,7 @@ fn run_ordered(
             raw.assignments.iter().any(|(key, _)| key == "PATH"),
         );
         let _interrupt = crate::traps::ForegroundInterrupt::new(session, !replace);
-        let pid = session.fork_shell()?;
+        let pid = session.fork_shell_then(|session| launch.pipeline_child(&mut session.traps))?;
         if pid != 0 {
             launch.parent(pid);
             session.last_argument = words.last().cloned();
@@ -1204,7 +1202,6 @@ fn run_ordered(
                 wait_foreground(pid, session).map(Flow::Continue)
             };
         }
-        launch.pipeline_child(&mut session.traps);
         session.jobs.forked(false);
     }
     let read_redirect_word = session.prefix_ifs.is_some() && expands_read_redirect(&redirects);

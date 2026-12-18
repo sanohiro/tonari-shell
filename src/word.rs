@@ -762,6 +762,14 @@ impl Word {
                         {
                             indirect_shown = Some(std::mem::take(name));
                         }
+                        None if env.session.nounset
+                            && env.session.declared(
+                                crate::session::array::subscript(reference)
+                                    .map_or(reference, |(base, _)| base),
+                            ) =>
+                        {
+                            return Err(env.missing(&format!("!{reference}"), "unbound variable"));
+                        }
                         None => {
                             let message = format!("{reference}: invalid indirect expansion");
                             return Err(if env.session.nounset {
@@ -1195,17 +1203,19 @@ impl Word {
         Ok(())
     }
 
-    /// Join every resolved `@` list with a space instead of the IFS in effect.
+    /// Join every resolved `@` list with a space instead of the IFS in effect,
+    /// including lists inside a selected operand such as `${x:-${@:1}}`.
     pub(crate) fn join_lists_with_space(&mut self) {
         if let Self::Expanded(parts) | Self::Declaration(parts) = self {
             for part in parts.as_mut_slice() {
-                if let Part::ModifiedElements {
-                    at: true,
-                    separator,
-                    ..
-                } = part
-                {
-                    *separator = Some(' ');
+                match part {
+                    Part::ModifiedElements {
+                        at: true,
+                        separator,
+                        ..
+                    } => *separator = Some(' '),
+                    Part::Nested(word) => word.join_lists_with_space(),
+                    _ => {}
                 }
             }
         }

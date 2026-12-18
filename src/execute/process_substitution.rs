@@ -284,7 +284,13 @@ pub(crate) fn launch(
     };
     session.jobs.poll_changes(&mut session.traps);
     let pid = session
-        .fork_shell()
+        .fork_shell_then(|session| {
+            super::reset_child_signals();
+            if !session.interactive && !session.jobs.controlling() {
+                session.traps.ignore_async(libc::SIGINT);
+                session.traps.ignore_async(libc::SIGQUIT);
+            }
+        })
         .map_err(|_| "cannot fork process substitution")?;
     if pid == 0 {
         drop(keep);
@@ -300,11 +306,6 @@ pub(crate) fn launch(
                     libc::close(fd);
                 }
             }
-        }
-        super::reset_child_signals();
-        if !session.interactive && !session.jobs.controlling() {
-            session.traps.ignore_async(libc::SIGINT);
-            session.traps.ignore_async(libc::SIGQUIT);
         }
         if super::duplicate(child.as_raw_fd(), target).is_err() {
             unsafe { libc::_exit(1) }

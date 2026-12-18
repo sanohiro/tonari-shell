@@ -1275,11 +1275,21 @@ impl Session {
     /// process substitutions only in the child. The caller configures job control
     /// and descriptors before running the command and exiting the child.
     pub(crate) fn fork_shell(&mut self) -> io::Result<libc::pid_t> {
+        self.fork_shell_then(|_| {})
+    }
+
+    /// Like `fork_shell`, running `child` first in the child to set its own
+    /// signal dispositions, such as an asynchronous command's ignored SIGINT.
+    pub(crate) fn fork_shell_then(
+        &mut self,
+        child: impl FnOnce(&mut Self),
+    ) -> io::Result<libc::pid_t> {
         crate::editor::probe::join_workers();
         // The child starts with the parent's handlers, which only set a flag.
-        // A signal sent to it before `after_fork` restores the dispositions
-        // would be recorded and then discarded with the inherited flags. Hold
-        // every signal until then, so that the kernel delivers it afterwards.
+        // A signal sent to it before `after_fork` and `child` set the
+        // dispositions would be recorded and then discarded with the inherited
+        // flags. Hold every signal until then, so that the kernel delivers it
+        // afterwards.
         let mut all = unsafe { std::mem::zeroed() };
         unsafe { crate::sys::sigfillset(&mut all) };
         let _held = crate::traps::SignalMask::block(&all)?;
@@ -1295,6 +1305,7 @@ impl Session {
                 }
                 self.traps.after_fork(self.errtrace, self.functrace);
                 self.substitutions.after_fork();
+                child(self);
                 Ok(0)
             }
             pid => Ok(pid),

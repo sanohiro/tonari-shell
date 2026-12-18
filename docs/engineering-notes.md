@@ -5056,7 +5056,7 @@ About 60,000 generated cases were run in both shells, and the uncommitted audit 
 
 The second review found six regressions in the audit changes. All were corrected before any commit.
 
-- **A paste after Ctrl-C was dropped.** The check looked only for an end marker, so `^C` followed at once by a complete bracketed paste lost the paste. A start marker before the end marker now keeps everything. The first poll no longer waits 10 ms: the rest of an interrupted paste is already queued when the signal is handled, and input sent later stays in the terminal for the command that reads it. Input written together with the interrupt is still read ahead by the editor.
+- **A paste after Ctrl-C was dropped.** The check looked only for an end marker, so `^C` followed at once by a complete bracketed paste lost the paste. A start marker before the end marker now keeps everything. The independent review below corrected the rest of this item.
 - **Wide and moderately deep brace expansions were rejected**, and the message named a byte limit. See the corrected item above.
 - **`printf` precision.** A precision of `INT_MAX` was rejected too. It only selects the whole argument, as in Bash. A `*` width of `-INT_MAX` now fails like the positive one instead of writing 2 GiB.
 - **`PROMPT_DIRTRIM`** was applied after control characters were made visible, so a short directory containing ESC was trimmed. It is applied to the stored path first. A tab is left as it is, as in Bash. `test_prompt_directory_is_trimmed_before_control_characters_are_shown`.
@@ -5079,7 +5079,7 @@ Not changed: after `sleep 20`, Ctrl-Z and `kill %1; fg`, Tonari reports the job 
 
 2 回目のレビューで、監査の変更に 6 件の退行が見つかった。すべてコミット前に直した。
 
-- **Ctrl-C の直後のペーストが捨てられた**: 終了マーカーしか見ていなかったため、`^C` の直後に完全なブラケットペーストが続くとペーストが消えた。終了マーカーの前に開始マーカーがあればすべて残す。最初の確認では 10 ms 待たない。割り込まれたペーストの残りはシグナルを処理する時点でキューにあり、後から送られた入力は、それを読むコマンドのために端末に残る。割り込みと同時に書き込まれた入力は、引き続きエディタが先読みする。
+- **Ctrl-C の直後のペーストが捨てられた**: 終了マーカーしか見ていなかったため、`^C` の直後に完全なブラケットペーストが続くとペーストが消えた。終了マーカーの前に開始マーカーがあればすべて残す。この項目の残りは下の独立レビューで訂正した。
 - **広い、または中程度に深いブレース展開が拒否された**: メッセージもバイト数の上限と表示していた。上の項目を訂正した。
 - **`printf` の精度**: 精度の `INT_MAX` も拒否していた。Bash と同じく引数全体を選ぶだけである。`*` で渡した幅 `-INT_MAX` は 2 GiB を書き出していたが、正の値と同じく失敗する。
 - **`PROMPT_DIRTRIM`**: 制御文字を可視化した後の文字列に適用していたため、ESC を含む短いディレクトリが省略された。保存されているパスに先に適用する。タブは Bash と同じくそのまま出す。
@@ -5089,3 +5089,43 @@ Not changed: after `sleep 20`, Ctrl-Z and `kill %1; fg`, Tonari reports the job 
 `echo x^Ctouch typed<CR>` を一度に書き込むと、今回の変更の前は 150 回中 1 回、後は 150 回中 2 回、コマンドが失われた。エディタが割り込みに気づく前にコマンドを読んでしまうためで、回帰試験はその手順を再試行する。
 
 変更していないもの: `sleep 20`、Ctrl-Z、`kill %1; fg` のあと、Tonari はジョブを停止中と表示して終了値 1 を返し、次のプロンプトで `Terminated` を表示する。Bash 5.3.20 は 8 回中 7 回 146、1 回 143 を返した。引数がなく `u` が未設定のときの `"$u$@"` は空の引数 1 個になる（Bash は 0 個）。先頭行に NUL があるファイルの `source` は終了値 126 で失敗する（Bash は NUL を除いて実行する）。
+
+## 2026-12-19 · Independent review of PR #116 / PR #116 の独立レビュー
+
+Codex (`codex exec -s read-only`) reviewed 1759700d against main with `target/release/tonari` 0.2.7 and Bash 5.3.20 on macOS arm64. It reported six regressions and six incomplete fixes on the changed paths. Each was reproduced, fixed and added to `tests/shell.py`.
+
+- **Input after Ctrl-C went to the editor.** Looking for the end of an interrupted paste read everything queued, so with `^Cread -t .15 v; echo "$?:$v"<CR>echo DATA<LF>` written at once, `read` timed out and the editor ran `echo DATA`. Bytes kept by that scan now go back to the terminal with `TIOCSTI`, and only bytes the kernel refuses, or that would raise a signal again, stay with the editor. The scan waits up to 10 ms for each chunk, since the writer can still be queuing the packet on another CPU. 19 of 20 runs read `echo DATA`; the other one is the race in which the editor reads the command before it sees the interrupt, which main shows in 2 of 40.
+- **Paste markers out of order.** With the end of an interrupted paste followed by a complete paste, the start marker of the second won and the canceled tail ran in 6 of 6 trials. The first marker in arrival order now decides.
+- **A trapped `INT` resumed editing with the tail of the paste.** The drop now runs before every trap dispatched while editing, and it also scans keys the editor has read ahead. 0 of 40 runs executed the tail, against 7 of 30 before. An ignored `INT` sets no flag the editor can see, so that case is unchanged. Bash runs the tail in both.
+- **Signals in a new asynchronous child.** Holding signals only until `after_fork` let a `QUIT` sent to `(sleep .02; exit 7) &` under `trap : QUIT` kill it in 13 of 14 trials before `SIG_IGN` was installed. `Session::fork_shell_then` runs the caller's signal setup in the child while every signal is still blocked; the background, pipeline, coprocess, named-descriptor and process substitution launches use it. 15 of 15 now return 7.
+- **One join rule for both conditional operands.** Only the left `[[ ]]` operand joined `"${@:1}"` with a space, so `[[ "${@:1}" == "${@:1}" ]]` was false with `IFS=:`. The pattern and regex operands join the same way, and so do lists inside a selected operand such as `${x:-${@:1}}`.
+- **Status 2 after too many operands** also reached command substitutions, pipeline stages and `( )` under `-c`, where Bash keeps 1. Status 2 is now limited to scripts and their parenthesized subshells. `(break 1 2)` still gives 1 where Bash gives 0, as on main.
+- **`printf` with a rejected `*` width** continued with width 0, so `printf -v v 'A%*sB%n' -2147483648 X n` stored `AXB` and set `n`. It now stops the format as Bash does, and `%n`, which ignores a width, accepts `INT_MAX`.
+- **History lock backoff** after a timeout on one file applied to every file. It is now kept per device and inode. The interactive journal already ignores every open and lock failure without a message, and is left that way.
+- **Brace expansion bytes.** Each nested level also copies the text after it, so `{1..1}` 128 times before a 1 MiB word held 137 MiB. That copied text is now limited to 64 MiB beyond the word itself, and such an input fails with `brace expansion exceeds byte limit` at about 70 MiB. Bash expands it in 18 MiB.
+- **Completion preview capture** read through EOF before dropping NUL bytes. It now drops them as it reads, like the other capture paths.
+- **`${| set -e; false; }` in a condition.** The body leaves the condition however errexit was enabled, as in Bash, and a lone `printf` in `${ }` ends the shell under `inherit_errexit` inside `||` too.
+- **`set -u` with `${!v}` for a declared `v` without a value** reports `!v: unbound variable` with status 127, as Bash does.
+
+The signal test's `{ sleep 5; }` case could hold the captured output open for 5 s when the signal arrived after the group started `sleep`: 86 of 100 runs on main under load, and 1 of 100 in Bash. Its output is now redirected.
+
+Reported separately, unchanged in this PR: history expansion of later lines in one paste, a pasted command after one that returned 130, `PS0` before the history entry, `!!:1` inside brackets, `QUIT` in substitutions and in async subshells after `trap - QUIT`, `PIPESTATUS` after a failed compound redirection, `%n` into a failing nameref, tilde and `$` next to brace alternatives, brace expansion toggled by an earlier `${| set +B; }`, parameter names across line continuations, and a coprocess descriptor used by a pipeline stage.
+
+Codex（`codex exec -s read-only`）が main に対する 1759700d を、macOS arm64 上の `target/release/tonari` 0.2.7 と Bash 5.3.20 でレビューした。変更した経路について退行 6 件と修正漏れ 6 件の報告があり、すべて再現して直し、`tests/shell.py` に追加した。
+
+- **Ctrl-C の後の入力がエディタに渡った**: 割り込まれたペーストの終わりを探す処理がキューのすべてを読んだため、`^Cread -t .15 v; echo "$?:$v"<CR>echo DATA<LF>` を一度に書き込むと `read` がタイムアウトし、エディタが `echo DATA` を実行した。走査で残すバイトは `TIOCSTI` で端末に戻す。カーネルが拒否したバイトと、再びシグナルを起こすバイトだけをエディタに残す。書き込み側が別の CPU でまだ残りを積んでいることがあるので、各チャンクを最大 10 ms 待つ。20 回中 19 回 `echo DATA` を読んだ。残る 1 回は、エディタが割り込みに気づく前にコマンドを読む競合で、main でも 40 回中 2 回起きる。
+- **ペーストのマーカーの順序**: 割り込まれたペーストの終わりの後に完全なペーストが続くと、2 つ目の開始マーカーが優先され、取り消したはずの残りが 6 回中 6 回実行された。届いた順で最初のマーカーが決める。
+- **`INT` を trap していると、ペーストの残りを持ったまま編集を再開した**: 編集中に実行するすべての trap の前に取り除き、エディタが先読みしたキーも走査する。残りが実行されたのは 30 回中 7 回から 40 回中 0 回になった。`INT` を無視している場合はエディタから見えるフラグが立たないので変わらない。Bash はどちらでも残りを実行する。
+- **新しい非同期の子のシグナル**: `after_fork` までしかシグナルを保留しなかったため、`trap : QUIT` のもとで `(sleep .02; exit 7) &` に送った `QUIT` が、`SIG_IGN` を設定する前に 14 回中 13 回子を終了させた。`Session::fork_shell_then` は、全シグナルをブロックしたまま子で呼び出し側のシグナル設定を行う。バックグラウンド、パイプライン、コプロセス、名前付き記述子、プロセス置換の起動がこれを使う。15 回中 15 回 7 を返す。
+- **条件式の両側で同じ連結規則**: `[[ ]]` の左のオペランドだけが `"${@:1}"` を空白で連結したため、`IFS=:` で `[[ "${@:1}" == "${@:1}" ]]` が偽になった。パターンと正規表現のオペランドも同じく連結し、`${x:-${@:1}}` のように選ばれたオペランドの中のリストも同様にする。
+- **引数が多すぎるときの終了値 2** がコマンド置換、パイプラインの段、`-c` の `( )` にも及んでいた（Bash は 1）。2 はスクリプトとその括弧のサブシェルに限った。`(break 1 2)` は main と同じく 1 のまま（Bash は 0）。
+- **`*` で渡して拒否された `printf` の幅** が幅 0 として続行したため、`printf -v v 'A%*sB%n' -2147483648 X n` は `AXB` を格納して `n` を設定した。Bash と同じく書式をそこで止め、幅を無視する `%n` は `INT_MAX` を受け付ける。
+- **履歴ロックの待ち時間の短縮** が、あるファイルでタイムアウトした後にすべてのファイルに適用されていた。デバイスと inode ごとに記録する。対話ジャーナルはもともと開く・ロックするときの失敗をすべて表示なしで無視しており、そのままにした。
+- **ブレース展開のバイト数**: 入れ子の各段は後ろのテキストもコピーするため、1 MiB の語の前に `{1..1}` を 128 個置くと 137 MiB を保持した。コピーされるテキストを語自体に加えて 64 MiB までに制限し、この入力は約 70 MiB で `brace expansion exceeds byte limit` になる。Bash は 18 MiB で展開する。
+- **補完プレビューの取り込み** は EOF まで読んでから NUL を除いていた。他の取り込み経路と同じく読みながら除く。
+- **条件の中の `${| set -e; false; }`**: Bash と同じく、errexit がどう有効になったかによらず本体は条件の外になる。`inherit_errexit` のもとでは `${ }` の中の `printf` だけの本体も、`||` の中でシェルを終了させる。
+- **`set -u` で、値のない宣言済みの `v` に対する `${!v}`** は Bash と同じく `!v: unbound variable` を表示して終了値 127 になる。
+
+シグナル試験の `{ sleep 5; }` は、グループが `sleep` を起動した後にシグナルが届くと、取り込み中の出力を 5 秒開いたままにすることがあった（負荷時に main で 100 回中 86 回、Bash で 100 回中 1 回）。その出力はリダイレクトした。
+
+別件として報告し、この PR では変更していないもの: 1 回のペーストの後続行の履歴展開、130 を返したコマンドの後に貼り付けたコマンド、履歴登録前の `PS0`、角括弧の中の `!!:1`、置換の中や `trap - QUIT` 後の非同期サブシェルの `QUIT`、複合コマンドのリダイレクト失敗後の `PIPESTATUS`、失敗する名前参照への `%n`、ブレースの選択肢に隣接するチルダと `$`、先行する `${| set +B; }` によるブレース展開の切り替え、行継続をまたぐパラメータ名、パイプラインの段が使うコプロセスの記述子。
