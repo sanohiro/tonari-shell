@@ -230,42 +230,38 @@ impl PreparedCommand {
             };
             let raw = &all_words[self.refresh_from..];
             let slots = &mut self.words[self.refresh_from..];
-            // Resolve a pair once, before copying either value. A missing
-            // parameter must fall back without copying a large earlier one.
-            if let [first, second] = raw
-                && second.as_literal().is_none()
-            {
-                let a = loop_argument(first, session)?;
-                let b = loop_argument(second, session)?;
-                crate::session::copy_text(&mut slots[0], a);
-                crate::session::copy_text(&mut slots[1], b);
-            } else {
-                // Keep common argv tails borrowed until all fields are valid.
-                let mut saved = [None; 8];
-                if let Some(fields) = saved.get_mut(..raw.len()) {
-                    for (word, field) in raw.iter().zip(fields.iter_mut()) {
-                        if word.as_literal().is_none() {
-                            *field = Some(loop_argument(word, session)?);
-                        }
-                    }
-                    for (slot, field) in slots.iter_mut().zip(fields) {
-                        if let Some(value) = field {
-                            crate::session::copy_text(slot, value);
-                        }
-                    }
-                } else {
-                    // Validate the tail before copying the first value. A late missing
-                    // parameter must run normal expansion, which will build its own argv.
-                    if raw[1..]
-                        .iter()
-                        .any(|w| w.as_literal().is_none() && loop_argument(w, session).is_none())
+            // Validate before copying so a late missing field can fall back
+            // without copying a large earlier argument. Borrow short tails once.
+            let mut saved = [None; 8];
+            if let Some(fields) = saved.get_mut(..raw.len()) {
+                for ((word, slot), field) in raw.iter().zip(slots.iter()).zip(fields.iter_mut()) {
+                    // This same word already produced exactly one field.
+                    // Unquoted expansions must still check the current IFS.
+                    if word.as_literal().is_some()
+                        || slot.len() >= 256
+                            && word.stored_parameter(session) == Some(slot.as_str())
+                            && (word.quoted_parameter()
+                                || session.ifs().as_ref() == crate::word::DEFAULT_IFS)
                     {
-                        return None;
+                        continue;
                     }
-                    for (word, slot) in raw.iter().zip(slots) {
-                        if word.as_literal().is_none() {
-                            crate::session::copy_text(slot, loop_argument(word, session)?);
-                        }
+                    *field = Some(loop_argument(word, session)?);
+                }
+                for (slot, field) in slots.iter_mut().zip(fields) {
+                    if let Some(value) = field {
+                        crate::session::copy_text(slot, value);
+                    }
+                }
+            } else {
+                if raw[1..]
+                    .iter()
+                    .any(|w| w.as_literal().is_none() && loop_argument(w, session).is_none())
+                {
+                    return None;
+                }
+                for (word, slot) in raw.iter().zip(slots) {
+                    if word.as_literal().is_none() {
+                        crate::session::copy_text(slot, loop_argument(word, session)?);
                     }
                 }
             }

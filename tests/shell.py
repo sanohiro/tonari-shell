@@ -408,6 +408,21 @@ for i in 1 2 3 4 5; do
     if ((i==4)); then v=''; fi
 done""", 0, b"end\n" * 5)
 
+    def test_loop_long_argument_rechecks_field_splitting(self):
+        self.compare(r"""
+printf -v v '%0300d' 1
+v=$v:x
+for i in 1 2 3 4 5 6; do
+    printf '<%s>' $v end
+    if ((i == 3)); then IFS=:; fi
+    if ((i == 4)); then unset IFS; fi
+    if ((i == 5)); then v="${v%:x} y"; fi
+done
+""", 0, (b"<" + b"0" * 299 + b"1:x><end>") * 3
+        + b"<" + b"0" * 299 + b"1><x><end>"
+        + b"<" + b"0" * 299 + b"1:x><end>"
+        + b"<" + b"0" * 299 + b"1><y><end>")
+
     def test_extglob_fixed_literal_runs(self):
         self.compare(r"""
 shopt -s extglob
