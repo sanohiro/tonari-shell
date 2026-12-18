@@ -1,5 +1,45 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Temporary separators in file loops / ファイル走査の一時的な区切り文字
+
+In a loop such as `while IFS= read -r line; do …; done < file`, the saved
+variable belongs only to that read. Keep the previous binding directly and
+restore it after scope traps, including on a partial final line. Multiple
+prefixes and array prefixes still go through the general binding table.
+Only names with deferred actions need a second pass after restoration.
+See `test_read_loop_restores_ifs_after_each_record_and_partial_eof` and
+[the measurements](benchmarks.md#developer-commands).
+
+`while IFS= read -r line` のようなループでは、退避した変数を使うのは
+その回の read だけ。元の値を直接保持し、末尾に改行がない場合も含めて
+トラップの後に戻す。複数の代入や配列では通常の変数表を使う。
+復元後に処理が残る変数だけを再走査する。上記の回帰テストと
+[測定結果](benchmarks.md#developer-commands)で確認できる。
+
+## 2026-12-18 · Existing getopts discrepancy / 既存の getopts の差
+
+Separate observation by the independent reviewer with
+`/tmp/tonari027.2WyOQCTA/opt` (macOS arm64, 7ac1b44 source) and
+`/opt/homebrew/bin/bash` 5.3.20. Run each with `-c` and the following input.
+
+```sh
+g() { OPTIND=1 local OPTIND=1; }
+set -- -ab
+getopts ab opt
+g
+getopts ab opt
+echo "$? <$opt> <$OPTIND>"
+```
+
+Bash resumes at `0 <b> <2>`. Tonari repeats `0 <a> <1>`. The reviewer also
+reproduced the difference with declare and typeset. Plain `local OPTIND=1`
+resumes correctly. Cause unconfirmed. This predates the read optimization.
+
+上記の実機と入力で、独立レビュアーが既存の差を確認した。Bash は次の
+オプション b に進み、Tonari は a を繰り返す。declare と typeset でも
+再現し、通常の `local OPTIND=1` では次へ進む。原因未確認。
+今回の read 高速化の対象外。
+
 ## 2026-12-18 · Named read fields / read の変数への分割
 
 With default IFS and no escaped bytes, `read -r key value` needs the first

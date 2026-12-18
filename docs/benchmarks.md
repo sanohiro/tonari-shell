@@ -1,5 +1,95 @@
 # Startup and execution / 起動と実行性能
 
+<a id="developer-commands"></a>
+## 2026-12-18 · Commands in a working tree / 開発中のコマンド
+
+Apple M1, macOS 27.2.1 arm64, APFS, Git 2.54.0, ripgrep 16.0.0,
+zsh 5.9 and GNU Bash 5.3.20. Build 7ac1b44 and cbc05d4 with
+`sh tools/build-release.sh` (native PGO). In the cbc05d4 checkout run
+`python3.14 tools/bench_noninteractive.py --development --runs 12 "$base" "$final" /bin/zsh /opt/homebrew/bin/bash`.
+Rotate the order after two warmups and check the same stdout, zero exit
+and empty stderr for each command. Temporary HOME, inherited PATH,
+en_US.UTF-8. Median ms (min–max) from launch through exit.
+
+M1 上で同一の作業ツリーと入力を使い、予熱2回の後、順番を変えて各12回実行。
+標準出力、終了値、標準エラーを確認した。起動から終了までの中央値と範囲（ms）。
+
+| Case / 入力 | 7ac1b44 | cbc05d4 | zsh | Bash |
+|---|---:|---:|---:|---:|
+| repo | 31.687(29.93-33.05) | 31.678(30.08-33.27) | 33.663(32.32-37.34) | 38.015(36.39-39.16) |
+| check | 5.030(4.29-5.93) | 4.712(4.21-5.12) | 5.742(5.28-6.14) | 9.815(9.04-10.69) |
+| exports | 13.176(11.93-16.59) | 13.906(11.85-19.21) | 16.023(13.55-21.19) | 20.235(18.61-23.86) |
+| manifest | 5.475(4.98-7.53) | 5.355(4.80-5.86) | 7.155(6.46-7.68) | 11.952(11.13-12.30) |
+| list | 23.593(22.88-25.14) | 23.600(22.78-24.74) | 27.256(26.45-58.28) | 31.802(30.59-35.84) |
+| lock | 4.762(4.32-5.41) | 4.764(4.15-5.66) | 8.569(8.10-9.56) | 10.791(10.30-12.84) |
+| stats | 21.788(21.38-23.78) | 20.424(19.89-22.08) | 567.534(560.34-591.15) | 83.200(82.35-88.03) |
+| functions | 11.331(10.88-11.70) | 10.645(10.25-11.85) | 86.330(85.78-91.99) | 31.214(30.77-33.35) |
+
+The commands find changed files in Git, check build tools, count files with
+public items via rg/cut/sort/wc, list nonempty Rust sources, filter tracked
+paths, extract package names from Cargo.lock, count headings in this document
+and extract top-level private function names from src/session.rs. Only the
+last four execute the changed read path. Git and the search pipeline spend
+most of their time in other programs. The search median rose within overlapping
+ranges. No speedup claimed for those operations. A preliminary unquoted
+parenthesis in the function-name pattern failed in zsh, so the timed version
+quotes it in every shell.
+
+順に Git の変更ファイル取得、ビルドツール確認、公開項目を含むファイルの
+集計、空でない Rust ファイル一覧、Git 管理パスの抽出、Cargo.lock からの
+パッケージ名抽出、本文書の見出し集計、src/session.rs の関数名抽出。
+今回の read の変更を通るのは末尾4件。Git や検索には外部プログラムの時間も
+含まれる。検索の中央値は増え、測定範囲は重なった。これらの高速化は
+確認できていない。予備試験で zsh が括弧をパターンと解釈したため、関数名の
+抽出では各シェル共通で括弧を引用した。
+
+For a second pass compare the base, a smaller first seekable read (line buffer
+capacity clamped to 512–4,096 B, then full blocks), borrowing restored names
+and collecting only deferred hooks, and the latter with direct IFS restore.
+Same protocol. For plain and split use
+`n=0; while read -r line; do ((++n)); done < src/session.rs; echo "$n"`
+and substitute `IFS=: read -r k v` for split. For glob use
+`n=0; for f in src/*.rs src/*/*.rs; do while IFS= read -r line; do case "$line" in *TODO*) ((++n));; esac; done < "$f"; done; echo "$n"`
+(86,104 lines).
+
+同じ条件で最初の読み込みを512〜4,096 Bに調整した案、復元後の処理が必要な
+名前だけを保存する案、後者に IFS の直接復元を加えた採用版を比較した。
+
+| Case / 入力 | Base / 変更前 | Smaller read / 読み込み量 | Hooks / 復元処理 | Final / 採用版 |
+|---|---:|---:|---:|---:|
+| lock | 4.476(4.02-4.82) | 4.438(3.91-4.98) | 4.428(3.87-4.94) | 4.268(3.92-5.23) |
+| stats | 21.889(21.10-24.18) | 21.468(21.16-22.06) | 21.061(20.68-21.51) | 20.358(19.98-21.11) |
+| functions | 11.232(10.94-11.62) | 10.801(10.42-11.28) | 10.747(10.51-11.13) | 10.595(10.34-11.04) |
+| plain | 10.587(10.22-11.10) | 10.092(9.75-10.88) | 10.582(10.18-10.68) | 10.714(10.16-11.00) |
+| split | 11.933(11.27-12.36) | 11.776(11.42-12.07) | 11.783(11.38-11.97) | 11.362(10.86-12.27) |
+| glob | 154.067(152.91-166.76) | 148.703(147.15-152.64) | 150.514(149.39-155.48) | 144.141(143.31-173.18) |
+
+A gated repeat as in [the previous measurement](#noninteractive-zsh)
+ran alongside the integration suite. Times from releasing stdin through exit.
+
+前回同様、統合テスト実行中に起動後の合図から終了までを測った。
+
+| Case / 入力 | Base / 変更前 | Final / 採用版 | Bash |
+|---|---:|---:|---:|
+| lock | 0.897(0.80-1.74) | 0.826(0.76-1.07) | 2.032(1.93-2.21) |
+| functions | 7.687(7.20-9.03) | 7.165(6.77-7.80) | 23.246(22.40-24.33) |
+| stats | 18.362(17.93-19.65) | 17.174(16.64-19.23) | 76.245(75.28-78.61) |
+
+During repeated heading counts, macOS `sample` (2 s, 1 ms interval) put
+491 of 1,359 samples in lseek and 459 in read. The smaller fill saved little
+on mixed lengths and could require another system call for a long first line,
+so keep the existing read size. Direct IFS restoration skips the temporary
+binding table while retaining a real shell variable for callbacks.
+All four files were 2,199,280 B. Machine code in table order was
+1,987,156 / 1,986,316 / 1,986,376 / 1,988,900 B. Final linkage is libSystem only.
+Linux timings remain unmeasured.
+
+見出し集計では1,359標本中491件が lseek、459件が read だった。
+読み込み量の削減は長短の混じる行で効果が小さく、先頭が長い場合は
+読み込み回数が増え得るため見送った。採用版は IFS を実際に設定しつつ、
+元の値を直接退避する。ファイルサイズは同じで、機械語は変更前から
+1,744 B 増加した。Linux での速度は未測定。
+
 <a id="noninteractive-zsh"></a>
 ## 2026-12-18 · Noninteractive commands / 非対話コマンド
 
