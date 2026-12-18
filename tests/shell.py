@@ -408,6 +408,18 @@ for i in 1 2 3 4 5; do
     if ((i==4)); then v=''; fi
 done""", 0, b"end\n" * 5)
 
+    def test_loop_quoted_trim_does_not_consult_indirect_ifs(self):
+        self.compare(r"""
+a=(: :)
+declare -n IFS='a[RANDOM%2]'
+v=ok
+RANDOM=12
+expected=$RANDOM
+RANDOM=12
+for i in 1 2 3 4; do printf '%s' "${v%k}"; done
+[[ $RANDOM == "$expected" ]] && echo ok
+""", 0, b"oooook\n", minimum=5)
+
     def test_loop_long_argument_rechecks_field_splitting(self):
         self.compare(r"""
 printf -v v '%0300d' 1

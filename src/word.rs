@@ -455,13 +455,15 @@ impl Word {
         &self,
         session: &'s crate::Session,
     ) -> Option<&'s str> {
+        // A failed probe of a quoted transformation must not read IFS.
+        // An indirect IFS can itself evaluate a subscript on each lookup.
+        let value = self.stored_parameter(session)?;
         if self.quoted_parameter() {
-            return self.stored_parameter(session);
+            return Some(value);
         }
-        if session.ifs().as_ref() != DEFAULT_IFS {
+        if session.is_nameref("IFS") || session.ifs().as_ref() != DEFAULT_IFS {
             return None;
         }
-        let value = self.stored_parameter(session)?;
         if value.len() >= 256 {
             let bytes = value.as_bytes();
             return (memchr::memchr3(b' ', b'\t', b'\n', bytes).is_none()

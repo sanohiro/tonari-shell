@@ -1,5 +1,44 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Indirect IFS in a loop / ループ中の間接 IFS
+
+On macOS arm64, `target/debug/tonari` 0.2.7 at 43dde5f and the prior
+release build at `/tmp/tonari027.2WyOQCTA/isolated` (318d6e4) both print
+an extra `<x>` on the sixth iteration below. GNU Bash 5.3.20 prints only
+`<0><e>` six times. Reproduced with the same seed. The reason is
+unconfirmed. This also happens without the new argument reuse.
+
+macOS arm64 の上記 2 版とも、下記の 6 回目で余分な `<x>` を出す。
+Bash 5.3.20 は毎回 `<0><e>`。同じ乱数シードで再現。原因未確認。
+今回の引数再利用を入れる前からある差。
+
+```bash
+printf -v v '%0300d' 1
+v=$v:x
+a=(' ' ':' ' ')
+declare -n IFS='a[RANDOM%3]'
+RANDOM=12
+for i in 1 2 3 4 5 6; do
+    printf '<%.1s>' $v end
+done
+```
+
+Follow-up on 2026-12-18. A quoted control exposed a separate extra lookup
+at 43dde5f. With `a=(: :); declare -n IFS='a[RANDOM%2]'; v=ok; RANDOM=12`,
+four iterations of `printf '%s' "${v%k}"` followed by `echo " $RANDOM"`
+printed `oooo 20865` at 43dde5f, `oooo 2375` at 318d6e4 and `oooo 5079`
+in Bash 5.3.20. The single-field probe read IFS before checking whether
+the word was a parameter. Check the word first. The quoted control now
+matches Bash. See `test_loop_quoted_trim_does_not_consult_indirect_ifs`.
+The unquoted case above now uses ordinary splitting. The extra field
+appears on iteration three instead of six. The underlying difference in
+ordinary indirect IFS handling remains open.
+
+同日追記。引用した `"${v%k}"` でも引数の種類を判定する前に IFS を参照し、
+RANDOM が進んだ。先に引数を確認するよう修正し、引用した対照例は Bash と一致。
+上の非引用の例は通常の分割経路に戻り、余分なフィールドが 6 回目から 3 回目に
+移った。通常の間接 IFS の扱いには従来からの差が残る。
+
 ## 2026-12-18 · ksh93 source follow-up / ksh93 の上流調査
 
 The [source and literature review](ksh93.md) separates the previously

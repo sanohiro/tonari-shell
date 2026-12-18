@@ -221,7 +221,10 @@ impl PreparedCommand {
         }
         if self.refresh_from != 0 {
             let name = &self.words[0];
-            if session.functions.contains_key(name) || session.disabled_builtins.contains(name) {
+            if session.functions.contains_key(name)
+                || session.disabled_builtins.contains(name)
+                || session.is_nameref("GLOBIGNORE")
+            {
                 return None;
             }
             let all_words: &[Word] = match &statement.command {
@@ -239,9 +242,12 @@ impl PreparedCommand {
                     // Unquoted expansions must still check the current IFS.
                     if word.as_literal().is_some()
                         || slot.len() >= 256
-                            && word.stored_parameter(session) == Some(slot.as_str())
+                            && word.stored_parameter(session).is_some_and(|value| {
+                                value.as_bytes().last() == slot.as_bytes().last() && value == slot
+                            })
                             && (word.quoted_parameter()
-                                || session.ifs().as_ref() == crate::word::DEFAULT_IFS)
+                                || !session.is_nameref("IFS")
+                                    && session.ifs().as_ref() == crate::word::DEFAULT_IFS)
                     {
                         continue;
                     }
