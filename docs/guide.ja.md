@@ -153,7 +153,7 @@ grep -Fx "$login_shell" /etc/shells && chsh -s "$login_shell"
 
 この設定は、**同じ `PATH` で `bash` を探すすべてのプログラム**に影響します。`#!/bin/bash` のように絶対パスを指定したスクリプトは引き続きシステムの Bash で動きます。
 
-ソースビルドの場合のみ、先に専用の `bash` をインストールします。
+手動で導入する場合は、以下の `$HOME/.local` をインストール先に合わせてください。
 
 ```sh
 ./tools/stage.sh target/release/tonari "$HOME/.local"
@@ -161,12 +161,11 @@ grep -Fx "$login_shell" /etc/shells && chsh -s "$login_shell"
 
 [Tonari の rc](#settings) に該当する1行を追加します。
 
-| インストール先 | 設定 |
+| インストール方法 | 設定 |
 |---|---|
-| Homebrew（標準） | `export PATH="/opt/homebrew/opt/tonari/libexec/tonari:$PATH"` |
+| Homebrew | `export PATH="/opt/homebrew/opt/tonari/libexec/tonari:$PATH"` |
 | APT / RPM | `export PATH="/usr/libexec/tonari:$PATH"` |
-| `~/.local` | `export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"` |
-| `/usr/local` | `export PATH="/usr/local/libexec/tonari:$PATH"` |
+| 手動インストール | `export PATH="$HOME/.local/libexec/tonari:$PATH"` |
 
 - Homebrew のインストール先が異なる場合は `brew --prefix tonari` の出力に合わせます。
 - Tonari を起動し直し、`command -v bash` の末尾が `/libexec/tonari/bash` なら設定完了です。

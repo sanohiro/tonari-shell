@@ -153,7 +153,7 @@ Log in again and verify the path with `echo "$SHELL"`. To switch back, pass the 
 
 This affects **every command that looks up `bash` on this PATH**, including scripts launched by other programs. A script starting with `#!/bin/bash` still uses the system Bash.
 
-Only source builds need this staging step.
+For a manual install, replace `$HOME/.local` throughout this example with your installation path.
 
 ```sh
 ./tools/stage.sh target/release/tonari "$HOME/.local"
@@ -163,10 +163,9 @@ Add one line to the [Tonari rc file](#settings).
 
 | Installation | Setting |
 |---|---|
-| Homebrew (default) | `export PATH="/opt/homebrew/opt/tonari/libexec/tonari:$PATH"` |
+| Homebrew | `export PATH="/opt/homebrew/opt/tonari/libexec/tonari:$PATH"` |
 | APT / RPM | `export PATH="/usr/libexec/tonari:$PATH"` |
-| `~/.local` | `export PATH="$HOME/.local/libexec/tonari:$HOME/.local/bin:$PATH"` |
-| `/usr/local` | `export PATH="/usr/local/libexec/tonari:$PATH"` |
+| Manual install | `export PATH="$HOME/.local/libexec/tonari:$PATH"` |
 
 - For a custom Homebrew prefix, use the path from `brew --prefix tonari`.
 - Restart Tonari and check that `command -v bash` ends in `/libexec/tonari/bash`.
