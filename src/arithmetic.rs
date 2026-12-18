@@ -572,7 +572,15 @@ pub(crate) fn traced(
 pub(crate) struct Expression {
     source: String,
     plan: std::cell::OnceCell<Option<plan::Program>>,
-    tokens: std::cell::OnceCell<Option<Box<[Lexeme]>>>,
+    syntax: std::cell::OnceCell<Option<Syntax>>,
+}
+
+// A fixed expression can reuse its tokens. A dynamic one can only reuse
+// the shell word that produces the arithmetic source, never its values.
+#[derive(Debug, Clone)]
+enum Syntax {
+    Tokens(Box<[Lexeme]>),
+    Parts(crate::word::WordParts),
 }
 
 impl From<String> for Expression {
@@ -580,7 +588,7 @@ impl From<String> for Expression {
         Self {
             source,
             plan: Default::default(),
-            tokens: Default::default(),
+            syntax: Default::default(),
         }
     }
 }
@@ -604,15 +612,152 @@ impl std::ops::Deref for Expression {
 }
 
 impl Expression {
+    fn program(&self) -> Option<&plan::Program> {
+        self.plan
+            .get_or_init(|| plan::Program::compile(&self.source))
+            .as_ref()
+    }
+
     pub(crate) fn compiled(
         &self,
         vars: &mut dyn Variables,
         permit_store: bool,
     ) -> Option<Evaluation<i64>> {
-        self.plan
-            .get_or_init(|| plan::Program::compile(&self.source))
-            .as_ref()?
-            .run(vars, permit_store)
+        self.program()?.run(vars, permit_store)
+    }
+
+    // The colon shortcut skips field splitting. An assignment to IFS,
+    // including through a reference, can split its own result.
+    pub(crate) fn colon_argument(&self, session: &mut Session, quoted: bool) -> Option<i64> {
+        let program = self.program()?;
+        if !quoted
+            && (session.is_nameref("IFS")
+                || !program.preserves_ifs(session)
+                || session.ifs().as_ref() != crate::word::DEFAULT_IFS)
+        {
+            return None;
+        }
+        program.run(session, true)?.ok()
+    }
+
+    pub(crate) fn expand(&self, env: &mut crate::expansion::Expansion<'_>) -> ShellResult<i64> {
+        if let Some(result) = self.compiled(env, true) {
+            return result.map_err(|e| e.word_error(self, env.session));
+        }
+        // A scalar step already has a guarded evaluator. Try it before
+        // scanning for shell syntax or allocating a token list.
+        if !crate::stack_budget_exceeded()
+            && let Some(result) = scalar_step(self, env)
+        {
+            return result.map_err(|e| e.word_error(self, env.session));
+        }
+        // Capture syntax from the first normal expansion. Parsing twice can
+        // consume alias or here-document state even when no cache is kept.
+        let text = match self.syntax.get() {
+            None if self.contains('$') => {
+                let text = env.arithmetic_text_with(self, |word| {
+                    let _ = self.syntax.set(self.scalar_syntax(word));
+                })?;
+                self.syntax.get_or_init(|| None);
+                text
+            }
+            _ => match self.syntax.get_or_init(|| {
+                if self.contains('[')
+                    || self.starts_with("++")
+                    || self.starts_with("--")
+                    || self.ends_with("++")
+                    || self.ends_with("--")
+                {
+                    return None;
+                }
+                self.lexemes().map(Syntax::Tokens)
+            }) {
+                Some(Syntax::Tokens(tokens)) => {
+                    return self
+                        .evaluate_tokens(tokens, env)
+                        .map_err(|e| e.word_error(self, env.session));
+                }
+                Some(Syntax::Parts(parts)) => {
+                    let value = if !crate::stack_budget_exceeded()
+                        && let Some(value) = self.render(parts.as_slice(), env)
+                    {
+                        value?
+                    } else {
+                        env.scalar(crate::word::Word::Expanded(parts.clone()))?
+                    };
+                    std::borrow::Cow::Owned(value)
+                }
+                None => env.arithmetic_text(self)?,
+            },
+        };
+        expanded_keys(
+            &text,
+            self.contains('[') && matches!(text, std::borrow::Cow::Owned(_)),
+            env,
+        )
+        .map_err(|e| e.word_error(&text, env.session))
+    }
+
+    fn scalar_syntax(&self, word: &crate::word::Word) -> Option<Syntax> {
+        use crate::word::{Part, Word};
+        // The parser has already separated subscripts. Keep at most one
+        // level of arithmetic and never retain commands or alias state.
+        let Word::Expanded(parts) = word else {
+            return None;
+        };
+        if self.len() > 4096 || self.contains(['`', '{', '"', '\\', '\'']) {
+            return None;
+        }
+        parts
+            .iter()
+            .all(|part| match part {
+                Part::Text(_) | Part::Unquoted(_) | Part::Parameter { .. } => true,
+                Part::Arithmetic { expression, .. } => !expression.contains('$'),
+                _ => false,
+            })
+            .then(|| Syntax::Parts(parts.clone()))
+    }
+
+    fn render(
+        &self,
+        parts: &[crate::word::Part],
+        env: &mut crate::expansion::Expansion<'_>,
+    ) -> Option<ShellResult<String>> {
+        use crate::word::Part;
+        let mut out = String::with_capacity(self.len() + 16);
+        for (i, part) in parts.iter().enumerate() {
+            match part {
+                Part::Text(s) | Part::Unquoted(s) => out.push_str(s),
+                Part::Parameter { name, .. } => out.push_str(
+                    env.session
+                        .positional_value(name)
+                        .or_else(|| env.borrowed_scalar(name))?,
+                ),
+                // A nested assignment may run only after fallback is impossible.
+                Part::Arithmetic { expression, .. }
+                    if parts[i + 1..]
+                        .iter()
+                        .all(|p| matches!(p, Part::Text(_) | Part::Unquoted(_))) =>
+                {
+                    match expression.compiled(env, true)? {
+                        Ok(n) => out.push_str(itoa::Buffer::new().format(n)),
+                        Err(e) => return Some(Err(e.word_error(expression, env.session))),
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(Ok(out))
+    }
+
+    fn evaluate_tokens(&self, tokens: &[Lexeme], vars: &mut dyn Variables) -> Evaluation<i64> {
+        let mut parser = Parser::new(self);
+        parser.tokens = Some(tokens);
+        let opts = &vars.session().shopt;
+        if opts.compat <= 51 && opts.array_expand_once {
+            parser.keys = KeyMode::Literal;
+        }
+        parser.evaluate(vars, 0)
     }
 
     fn lexemes(&self) -> Option<Box<[Lexeme]>> {
@@ -666,21 +811,12 @@ pub(crate) fn command(
         result.map_err(|e| shell_error(e, source, session))
     } else if repeated
         && !(source.ends_with("++") || source.ends_with("--"))
-        && let Some(tokens) = expr.tokens.get_or_init(|| expr.lexemes())
+        && let Some(Syntax::Tokens(tokens)) = expr
+            .syntax
+            .get_or_init(|| expr.lexemes().map(Syntax::Tokens))
     {
-        Parser {
-            expanded: false,
-            keys: if session.shopt.compat <= 51 && session.shopt.array_expand_once {
-                KeyMode::Literal
-            } else {
-                KeyMode::Data
-            },
-            source,
-            tokens: Some(tokens),
-            token: Token::End,
-        }
-        .evaluate(session, 0)
-        .map_err(|e| shell_error(e, source, session))
+        expr.evaluate_tokens(tokens, session)
+            .map_err(|e| shell_error(e, source, session))
     } else {
         expanded_operand(source, session, status)
     };

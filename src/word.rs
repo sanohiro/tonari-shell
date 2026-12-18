@@ -983,20 +983,7 @@ impl Word {
                         .with_scalar_join(env, true);
                 }
                 Part::Arithmetic { expression, quoted } => {
-                    let value = match expression.compiled(env, true) {
-                        Some(Ok(n)) => n,
-                        Some(Err(e)) => return Err(e.word_error(expression, env.session)),
-                        None => {
-                            let text = env.arithmetic_text(expression)?;
-                            crate::arithmetic::expanded_keys(
-                                &text,
-                                expression.contains('[')
-                                    && matches!(text, std::borrow::Cow::Owned(_)),
-                                env,
-                            )
-                            .map_err(|e| e.word_error(&text, env.session))?
-                        }
-                    };
+                    let value = expression.expand(env)?;
                     *part = literal(value.to_string(), *quoted);
                 }
                 Part::Process { body, input } => {

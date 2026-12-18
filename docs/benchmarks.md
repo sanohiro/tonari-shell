@@ -1,5 +1,134 @@
 # Startup and execution / 起動と実行性能
 
+<a id="pnut-expansion"></a>
+## 2026-12-18 · Pnut arithmetic passes / Pnut の算術展開を再計測
+
+[Workload and upstream revision](#pnut-shell) ·
+[Timing driver](noninteractive-20261218/pnut.py) ·
+[Implementation and IFS regression](engineering-notes.md#pnut-expansion)
+
+Apple M1, macOS 27.2.1 arm64, APFS. From the pinned checkout below,
+use the native compiler to prepare inputs. Match the upstream
+`memory-size-slowdown` and `long-lines` drivers' base compiler flags.
+Set `driver` to the absolute path of the linked Python file and use
+absolute executable paths. Build both Tonari revisions with
+`sh tools/build-release.sh` and their own PGO training.
+
+```sh
+make pnut-sh.sh
+build/pnut-sh examples/fib.c > build/fib.sh
+cc -Dtarget_sh pnut.c -o build/memcc
+for n in 10000 80000 320000; do
+  cc -E -P -DARR_SIZE=$n benchmarks/memory-size-slowdown/memory-size-slowdown.c > build/m$n.c
+  build/memcc build/m$n.c > build/m$n.sh
+done
+build/memcc benchmarks/long-lines/cat.c > build/cat.sh
+python3 "$driver" 5 cc,cat,10000,80000,320000,fib "$before" "$after"
+python3 "$driver" 5 cc,cat,10000,80000,320000,fib "$bash" "$ksh"
+python3 "$driver" 2 boot "$before" "$after"
+```
+
+Median elapsed ms including launch, one warm-up and five rotating rounds.
+Bootstrap uses two alternating runs per binary without warm-up, in seconds.
+Require status zero, empty stderr and exact stdout. The upstream memory
+test only writes zeros and exits silently. It does not sum or print the array.
+Check computed writes separately with the row control below. The cat input
+is the original 1,000-byte file. Compiler and Fibonacci checks are as below.
+
+起動込みの中央値。予熱後に順序を変えて 5 回、自己コンパイルのみ予熱なしで
+各 2 回。終了状態、標準エラー、出力を照合。公式の配列試験はゼロを書くだけで
+出力がないため、別途、動的な名前で書いた先頭・末尾の値も確認した。
+
+| Work | 075776b2 | Final | Bash 5.3.20 | ksh93u+m 1.0.10 |
+|---|---:|---:|---:|---:|
+| Compile fib.c | 61.79 (61.36–62.65) | 49.17 (48.64–49.59) | 191.51 (190.72–205.87) | 75.37 (75.14–80.56) |
+| cat 1,000 B | 25.71 (25.62–25.97) | 19.92 (19.53–20.17) | 70.60 (70.21–71.16) | 44.77 (44.20–47.96) |
+| 10k writes | 22.44 (22.34–22.78) | 14.51 (14.32–14.78) | 54.86 (54.50–55.69) | 28.31 (28.14–28.87) |
+| 80k writes | 143.78 (143.31–145.72) | 83.76 (82.36–84.72) | 371.24 (368.19–372.64) | 159.62 (159.31–161.11) |
+| 320k writes | 564.19 (561.72–577.08) | 331.48 (325.55–337.19) | 1531.85 (1464.44–1679.08) | 614.99 (610.83–664.53) |
+| Run fib.sh | 525.83 (524.16–527.73) | 388.97 (387.89–391.22) | 1700.47 (1689.95–1726.85) | 592.77 (583.32–606.86) |
+| Bootstrap (s) | 21.66 (21.36–21.96) | 14.97 (14.88–15.05) | — | — |
+
+Tonari columns come from the final paired run. Bash and ksh columns
+are from the preceding four-shell run in the same environment. The first
+four reference rows were repeated separately after concurrent verification
+and a bootstrap affected short timings (10k base range 33.26–257.02 ms).
+No reference shell was timed in the paired bootstrap. Rebuilt output matched
+all 254,279 bytes. File size 2,199,328 → 2,199,344 B and Mach-O `__text`
+1,990,572 → 1,990,976 B. Both link only libSystem per `otool -L`.
+
+Tonari は最終版との交互計測。Bash と ksh は同環境の直前の 4 シェル比較から引用し、
+他の確認作業と重なった最初の 4 項目は再計測した。自己コンパイルは変更前後で
+生成した 254,279 バイトの完全一致を確認。配布サイズは 16 B、機械語は 404 B 増加。
+
+### Independent controls / 独立した対照試験
+
+Run `python3 "$driver" 21 startup "$before" "$after" "$bash"` and
+`python3 "$driver" 7 colon,post,nested,rows "$before" "$after" "$bash"`.
+Each loop runs 20,000 times in one process. Check the count and both
+endpoint values for generated names. Report median ms (min–max).
+
+| Work | 075776b2 | Final | Bash |
+|---|---:|---:|---:|
+| Startup | 3.78 (3.50–5.06) | 3.71 (3.22–4.98) | 8.45 (7.89–10.95) |
+| Colon increment | 6.30 (5.72–6.73) | 6.04 (5.71–6.42) | 41.56 (41.32–41.84) |
+| Post-increment | 11.43 (11.22–11.68) | 11.27 (10.94–11.60) | 35.08 (34.48–37.81) |
+| Nested assignment | 14.57 (14.14–15.27) | 13.65 (13.29–14.06) | 38.63 (38.11–40.55) |
+| Computed names | 27.84 (27.61–28.34) | 16.69 (16.37–18.77) | 59.37 (58.82–59.95) |
+
+The first integrated build slowed `v=$((i++))` from 11.58 to 12.55 ms.
+Reversing order reproduced it (11.74 vs 12.57 ms). Try `scalar_step`
+before scanning expansion syntax. With `15 post,nested,colon` and shells
+in order intermediate, final, baseline, post took 12.81, 11.87, 12.18 ms.
+Retain this change. The intermediate file was 2,199,360 B (1,983,728 B
+of code). Run `python3 tests/shell.py "$after" -k repeated_arithmetic`
+for the 1,440 combinations of expressions, quoting, IFS and live values.
+
+初回統合後、後置増分の遅れが順序を逆にしても再現した。変数の増減は構文の走査前に
+既存の処理を試し、15 回の比較で解消を確認した。式・引用・IFS・変数値を
+組み合わせた 1,440 通りを上記テストで Bash と照合した。
+
+Also run `python3 tools/bench_noninteractive.py --loops --runs 7 "$before" "$after"`
+from the Tonari root. All 18 outputs matched and each pair of timing ranges
+overlapped. The slowest relative median was catalog (14.69 → 15.55 ms,
+13.73–15.88 vs 13.84–20.15). It reads src/session.rs and prints the lines.
+No arithmetic expansion occurs in its body. No overall loop speedup claimed.
+
+既存ループ 18 項目は全件出力一致、各項目の計測範囲は変更前後で重なった。
+中央値の悪化が最大の catalog は行の読み書きで、本体に算術展開はない。
+
+### Screening passes / 試作の採否
+
+Paired medians in ms for unstripped `CARGO_PROFILE_RELEASE_STRIP=false cargo build --release`.
+Rotate each pair, one warm-up, three samples for A, B and E, five for C and D.
+Build activity overlapped some screening runs. Compare within a row only.
+The independently trained distribution comparison above determines the result.
+
+| Change | Compile fib | Write 10k | Run fib | cat |
+|---|---:|---:|---:|---:|
+| A · reuse parsed scalar word | 68.44→60.33 | 23.92→20.39 | 617.93→505.05 | 29.85→25.86 |
+| B · borrow scalar and positional values | 64.43→61.62 | 22.03→18.96 | 523.63→506.35 | 27.66→24.76 |
+| C · special-case plain assignments | 59.52→57.25 | 19.60→20.24 | 533.01→564.25 | 26.81→25.80 |
+| D · reuse arithmetic tokens | 56.62→56.73 | 19.22→18.46 | 501.18→474.54 | 25.13→24.85 |
+| E · emit a standalone decimal field directly | 56.78→55.14 | 17.58→16.05 | 483.77→460.46 | 24.29→22.78 |
+
+Drop C. Mixed results and noisy fib ranges (510–939 and 499–683 ms)
+did not justify another assignment parser. D and E were screened on top
+of C. The final build combines A, B, D and E using one syntax cache and
+preserves the existing increment path. D shares `Expression::evaluate_tokens`
+with arithmetic commands. The memory loop repeats `(i += 1) - 1` and
+uses a nested sum to generate each target. Both compiler workloads and cat
+also exercise computed loads and writes. The generated recursive fib script
+repeatedly expands positional parameters in its stack helpers. Use
+`Expression::expand` for these shared operations. Direct field output in
+`append_resolved_fields` avoids cloning parts and retains custom splitting.
+The remaining command dispatch, file reads and writes still run.
+
+C は効果が安定せず専用の代入処理を撤回。D・E は試作時に C を含むが、
+最終版では A・B・D・E を統合した。配列初期化では増分の再解析、コンパイラや
+cat では動的な変数名の組み立て、再帰では引数展開のコピーが減る。
+単独の数値は必要な場合だけ分割する。コマンド実行と入出力は省略しない。
+
 <a id="pnut-shell"></a>
 ## 2026-12-18 · Pnut compiler and generated code / コンパイラと生成コード
 

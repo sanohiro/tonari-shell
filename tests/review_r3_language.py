@@ -98,6 +98,33 @@ cases = {
         "a=(one two); declare -n r='a[-9]'; : \"${r:=value}\"; echo same\necho later\n",
         "later\n",
     ),
+    "colon splits after arithmetic assignment to IFS": (
+        r"""f(){ unset IFS; : $((IFS=2)); printf '<%s>\n' "$_"; }
+f; f
+""",
+        "<>\n<>\n",
+    ),
+    "computed arithmetic names, side effects and field splitting": (
+        r"""set -u
+put() { : $((slot$((i+=1))=$1)); echo "$i:$((slot$i))"; }
+i=0
+put 7
+put 010
+put '3+5'
+f() { echo $(( $1 = $((i+=1)) + $i )); }
+f a
+f b
+echo "$a $b $i"
+for x in 17 18; do echo $(( $x + $((i+=1)) + $((i+=1)) )); done
+echo "$i"
+IFS=2
+printf '<%s>\n' $((123)) "$((123))"
+IFS=-
+printf '<%s>\n' $((-12))
+for x in 2 3; do printf '[%s]\n' $((IFS=x,1234)); done
+""",
+        "1:7\n2:8\n3:8\n8\n10\n8 10 5\n30\n35\n9\n<1>\n<3>\n<123>\n<>\n<12>\n[1]\n[34]\n[12]\n[4]\n",
+    ),
     "empty arithmetic element read": (
         'declare -A m; a=(one); echo "$((m[] + a[]))"; echo later\n',
         "0\nlater\n",

@@ -1,5 +1,57 @@
 # Engineering notes / 開発知見
 
+<a id="pnut-ifs"></a>
+## 2026-12-18 · Arithmetic assignment to IFS / 算術展開での IFS 代入
+
+On macOS arm64, `/tmp/tonari027.2WyOQCTA/idx17` (075776b2) and
+`target/debug/tonari` both reproduce this on every call. Bash 5.3.20
+prints `<>` twice. Tonari (`5.2.0(1)-tonari`) prints `<2>` twice.
+The unquoted result must split using the new IFS. Cause initially unconfirmed.
+
+macOS arm64 の変更前と試作版の両方で毎回再現。展開後の IFS で分割され、
+Bash と同じく空の引数が残るはずだが、Tonari は 2 を返す。発見時は原因未確認。
+
+```sh
+f(){ unset IFS; : $((IFS=2)); printf '<%s>\n' "$_"; }; f; f
+```
+
+**Confirmed and fixed on 2026-12-18.** `run_simple_words` assumed that
+the IFS observed before expanding a colon argument still applied after
+the assignment. Check the compiled target before using that shortcut.
+`Expansion::append_resolved_fields` evaluates once, then reads IFS for an
+unquoted number. Check the direct write in `tests/review_r3_language.py`.
+GNU Bash 5.3 `expr.c:expr_bind_variable` calls the special-variable hook
+with the original spelling. A nameref write misses `variables.c:sv_ifs`.
+Tonari uses the live separator in both cases. See the
+[reference witness](compatibility.md) and `test_arithmetic_write_through_ifs_reference`.
+
+**2026-12-18 に原因を確認し修正。** 関数内の `:` の高速経路は、算術代入前の
+IFS が代入後も同じと仮定していた。代入先が IFS や名前参照なら分割を省略せず、
+式を一度だけ評価してから区切り文字を読む。Bash は名前参照で代入すると元の名前で
+特殊変数の更新処理を呼び、分割用の IFS を更新しない。Tonari は現在の値を使う。
+
+<a id="pnut-expansion"></a>
+## 2026-12-18 · Repeated arithmetic expansions / 算術展開の反復
+
+[Trials, controls and native results / 試作・対照・実測](benchmarks.md#pnut-expansion)
+
+On macOS arm64, sampling the Pnut bootstrap (`sample PID 5 1`, unstripped
+release) showed repeated subscript lexing, word resolution and allocations.
+Keep either immutable tokens or scalar parts on the parsed expression.
+Learn the parts during normal expansion to avoid reading syntax twice.
+Only a final nested operation with literal suffix can write during direct
+rendering. Otherwise fallback could apply an increment twice. Recheck
+`tests/review_r3_language.py` with Bash 5.3.20. The remaining costs include
+argument preparation, dispatch and live lookups. Skipping these for `:`
+requires preserving splitting, command resolution, tracing and `$_`.
+
+macOS arm64 で Pnut の自己コンパイルをサンプリングすると、同じ式の字句解析と
+単語展開で繰り返しメモリを確保していた。固定式はトークン、動的な式は初回の
+通常展開で得た単語の構造だけを保持する。後続が文字列だけと確定した場合に限り、
+内側の代入を直接実行する。途中で通常経路に戻って増分を二重に適用するのを防ぐ。
+残る引数準備や変数探索を `:` で省く場合にも、分割・コマンド解決・トレース・
+`$_` を保つ必要がある。Bash 5.3.20 と上記テストで確認する。
+
 <a id="pnut-shell"></a>
 ## 2026-12-18 · Shell startup and Pnut / 起動と Pnut
 

@@ -2077,8 +2077,7 @@ pub(crate) fn run_simple_words(
             && (!session.functions.contains_key(":") || session.posix)
             && let Word::Expanded(parts) = arg
             && let [crate::word::Part::Arithmetic { expression, quoted }] = parts.as_slice()
-            && (*quoted || session.ifs().as_ref() == crate::word::DEFAULT_IFS)
-            && let Some(Ok(n)) = expression.compiled(session, true)
+            && let Some(n) = expression.colon_argument(session, *quoted)
         {
             crate::session::copy_text(
                 session.last_argument.get_or_insert_with(String::new),

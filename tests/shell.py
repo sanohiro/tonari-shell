@@ -9820,6 +9820,36 @@ v='a:b c'
 printf '<%s>' "$IFS" $v
 """, 0, b"<:><a:b><c>", minimum=5)
 
+    def test_repeated_arithmetic_fields_and_effects(self):
+        expressions = (
+            "$x+1", "$1 + $x", "a$((i+=1)) = $x", "$1+$((i+=1))+$i", "($x)*2",
+            "$((i+=1)) + $((i+=1))", "i++", "++i", "i+=1, x+1", "x?i++:42",
+            "x && (i+=1)", "x*2+5", "(i+=1)-1", "v[$x%3]+1", "${2-3} + 2",
+            "$(printf 13) + $x", "x + $((i+=1))", "ref + 2", "x + 2#101", "x + 010",
+        )
+        script = ["set -u; i=0; v=(5 6 7); declare -n ref=x"]
+        for expr in expressions:
+            for quote in ('', '"'):
+                # Reuse the same parsed word with different bindings and split rules.
+                arg = f"{quote}$(({expr})){quote}"
+                script.append(f"""f(){{ printf '[%s]' {arg}; printf ' %s\\n' "$i"; }}
+for IFS in '' ' ' '2' '-' '31' '0' '2:4' 'あ' '1 2'; do
+    for x in 3 010 10 42; do f 3 8; done
+done""")
+        source = "\n".join(script)
+        reference = self.command(BASH, source)
+        actual = self.command(TONARI, source)
+        for result in (reference, actual):
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            self.assertEqual(len(result.stdout.splitlines()), 1440)
+        self.assertEqual(actual.stdout.splitlines(), reference.stdout.splitlines())
+
+    def test_arithmetic_write_through_ifs_reference(self):
+        p = self.command(TONARI, r"""declare -n ref=IFS
+g(){ unset IFS; : $((ref=3)); printf '<%s>' "$_" "$IFS"; x=132; printf '<%s>' $x; }
+g; g""")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"<><3><1><2>" * 2, b""))
+
     def test_split_ifs_tracks_local_scalar(self):
         p = self.command(TONARI, """sep=:; declare -n IFS=sep; x='a:b,c d'
 f(){ local sep=,; printf '<%s>' "$IFS" $x; }; f""")

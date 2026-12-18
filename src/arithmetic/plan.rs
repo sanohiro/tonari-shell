@@ -133,6 +133,12 @@ impl Program {
         })
     }
 
+    pub(super) fn preserves_ifs(&self, session: &crate::Session) -> bool {
+        self.target
+            .as_ref()
+            .is_none_or(|(name, _)| name.as_ref() != "IFS" && !session.is_nameref(name))
+    }
+
     pub(super) fn run(
         &self,
         vars: &mut dyn Variables,

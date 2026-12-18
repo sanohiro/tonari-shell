@@ -59,6 +59,11 @@ Compared with GNU Bash 5.3.20 on macOS arm64. Run the named tests in
   Quoted text fragments also require no implicit separator.
   See `test_split_ifs_does_not_evaluate_array_subscripts` and
   `test_quoted_fragments_do_not_draw_random_separator`.
+- With `declare -n ref=IFS; g(){ unset IFS; : $((ref=3)); printf '<%s>' "$_" "$IFS"; x=132; printf '<%s>' $x; }; g`,
+  Bash 5.3.20 prints `<3><3><132>`. Tonari prints `<><3><1><2>`.
+  Splitting follows the live separator even when the write used a reference.
+  See `test_arithmetic_write_through_ifs_reference`.
+  名前参照経由で IFS を更新したときも、代入結果と後続の単語を新しい区切り文字で分割する。
 - A separate limit remains for scalar references. With
   `sep=:; declare -n IFS=sep; x='a:b,c d'`, a function with
   `local sep=,` sees a comma in `"$IFS"` in both shells. Tonari also
