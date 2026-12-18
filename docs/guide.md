@@ -1,6 +1,6 @@
 # Using Tonari
 
-[日本語](guide.ja.md) · [Install](install.md) · [Completion](#completion) · [History](#editing) · [Bash setup](#startup) · [Login shell](#login) · [Scripts](#scripts) · [Build](#build)
+[Japanese](guide.ja.md) · [Install](install.md) · [Completion](#completion) · [History](#editing) · [Bash setup](#startup) · [Login shell](#login) · [Scripts](#scripts) · [Build](#build)
 
 <a id="completion"></a>
 

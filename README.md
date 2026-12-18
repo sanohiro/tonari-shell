@@ -1,6 +1,6 @@
 # Tonari
 
-[日本語](README.ja.md) · [Install](#install-and-try-it) · [User guide](docs/guide.md)
+[Japanese](README.ja.md) · [Install](#install-and-try-it) · [User guide](docs/guide.md)
 
 **Keep your Bash setup. Get fast startup and fish-style completion out of the box.**
 

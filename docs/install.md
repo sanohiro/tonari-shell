@@ -1,6 +1,6 @@
 # Install Tonari
 
-[日本語](install.ja.md) · [Try completion](guide.md#completion) · [Use Tonari as your login shell](guide.md#login)
+[Japanese](install.ja.md) · [Try completion](guide.md#completion) · [Use Tonari as your login shell](guide.md#login)
 
 After installing a package, run `tonari` to try it and `exit` to return to your shell.
 
