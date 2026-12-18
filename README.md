@@ -19,7 +19,7 @@ I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the s
 
 [Make Tonari your login shell](docs/guide.md#login) and keep `/bin/bash` in place. Tonari’s login executable is named `bash`, so tools that check the filename in `$SHELL` recognize it as Bash.
 
-**Bash integrations generally work without Tonari-specific changes.** Use the [Bash setup](docs/guide.md#starship) for nvm, bash-completion and Starship.
+**Many tools work with your existing Bash setup.** For example, [nvm, bash-completion and Starship](docs/guide.md#starship) work without Tonari-specific changes.
 
 ## Install and try it
 
