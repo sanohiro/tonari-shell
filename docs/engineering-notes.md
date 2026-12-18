@@ -1,5 +1,34 @@
 # Engineering notes / 開発知見
 
+<a id="pnut-shell"></a>
+## 2026-12-18 · Shell startup and Pnut / 起動と Pnut
+
+[Measurements and reproduction / 計測と再現手順](benchmarks.md#pnut-shell)
+
+On M1, `otool -L /bin/dash /path/to/tonari` lists only libSystem for both.
+Direct library count cannot explain the launch gap. Upstream
+[dash](https://kernel.googlesource.com/pub/scm/utils/dash/dash/+/0a896bfccbefdd5e79ae8ef6061f7e17e20c03f4/src/)
+imports borrowed environment entries in `initvar` and reclaims temporary
+storage at stack marks in `memalloc.c`. Tonari already filters keys in
+`startup::Environment::read`, defers the environment snapshot in
+`session.rs` and dispatches builtins with static matches. Measure redundant
+work before changing lifetimes. Keep signal and credential handling intact.
+
+M1 で両者の直接リンク先は libSystem のみ。ライブラリ数だけでは起動差を説明できない。
+上流 dash は環境変数の文字列を借用し、一時領域をまとめて解放する。
+Tonari も起動時に読むキーを絞り、環境全体の取得を遅延し、組み込みを静的に判定する。
+シグナルや権限の処理を維持し、メモリ管理を変える前に重複処理のコストを測る。
+
+Inspect `build/fib.sh` after the linked run. Its recursive `_fib` uses
+script-defined `let` and `endlet` to save and restore locals via computed
+variable names in arithmetic expansions. This stresses function calls,
+positional arguments and variable lookup. The [Pnut paper](https://github.com/udem-dlteam/pnut/blob/1193e7ece69d530383a8bac093b179887488858f/doc/paper-SLE24.pdf)
+also varies variable counts in Tables 1 and 2.
+
+生成した `build/fib.sh` の再帰関数は、スクリプト内の関数で変数名を組み立て、
+算術展開で値を退避・復元する。関数呼び出し、位置引数、変数探索の複合試験になる。
+論文の表 1・2 は変数が増えたときの性能を調べる参考になる。
+
 <a id="array-recheck"></a>
 ## 2026-12-18 · Array operands and repeated literals / 配列の添字とリテラルの反復
 

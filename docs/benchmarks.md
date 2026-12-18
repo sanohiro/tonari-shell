@@ -1,5 +1,47 @@
 # Startup and execution / 起動と実行性能
 
+<a id="pnut-shell"></a>
+## 2026-12-18 · Pnut compiler and generated code / コンパイラと生成コード
+
+Apple M1, macOS 27.2.1 arm64, APFS. Tonari 075776b2 from the
+[preceding comparison](#recheck-arrays), 2,199,328 B, `__text` 1,990,572 B.
+[Source observations / 実装の確認](engineering-notes.md#pnut-shell).
+Run from the unmodified Pnut checkout with a temporary HOME, PATH=/usr/bin:/bin
+and LC_ALL=C as the only environment entries for the timed shells.
+
+```sh
+git clone https://github.com/udem-dlteam/pnut.git
+cd pnut
+git checkout 1193e7ece69d530383a8bac093b179887488858f
+make pnut-sh.sh
+build/pnut-sh examples/fib.c > build/fib.sh
+# Set shell to the absolute executable path.
+"$shell" build/pnut-sh.sh examples/fib.c > candidate.sh
+cmp candidate.sh build/fib.sh
+"$shell" build/fib.sh
+"$shell" build/pnut-sh.sh -Dtarget_sh -DNICE_UX pnut.c > rebuilt.sh
+cmp rebuilt.sh build/pnut-sh.sh
+```
+
+| Shell | Compile fib.c (ms) | Run fib.sh (ms) | Rebuild compiler (s) |
+|---|---:|---:|---:|
+| Tonari | 62.08 (61.98–67.88) | 526.20 (523.89–533.22) | 21.320 |
+| /bin/dash | 114.06 (113.13–123.62) | 976.66 (971.43–990.22) | 104.011 |
+| /bin/ksh 93u+ | 74.00 (72.66–74.55) | 652.67 (648.25–696.39) | — |
+| ksh93u+m 1.0.10 | 74.70 (73.69–80.50) | 591.18 (587.56–602.03) | 29.704 |
+| Homebrew Bash 5.3.20 | 190.10 (189.90–202.06) | 1706.07 (1684.15–1750.01) | — |
+| /bin/zsh 5.9 | 358.58 (356.43–361.37) | 1809.21 (1765.34–1851.36) | — |
+
+Python `perf_counter` around a fresh `subprocess.run` with captured output.
+One warm-up then five rotating rounds for each fib column, median (min–max).
+Rebuild once in order Tonari, maintained ksh, dash. Dashes indicate unmeasured cases.
+Require zero exit, empty stderr and byte equality with native compiler output
+(929 B and 254,279 B) or the independently computed 20 Fibonacci lines (254 B).
+
+起動込みの実時間。左 2 列は予熱後に順序を変えて 5 回測った中央値（最小–最大）。
+自己コンパイルは各 1 回の参考値で、空欄記号は未計測。
+生成物はネイティブ版の出力と、実行結果は別途計算した 20 行と照合した。
+
 <a id="recheck-arrays"></a>
 ## 2026-12-18 · Repeated noninteractive work / 非対話の反復処理を再計測
 
