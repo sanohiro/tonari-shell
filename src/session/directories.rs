@@ -6,21 +6,21 @@ use std::path::Path;
 impl DirectoryError {
     fn into_io(self) -> io::Error {
         match self {
-            Self::Assignment(e) | Self::Readonly(e) | Self::NoPath(e) | Self::Other(e) => e,
+            Self::Assignment(e) | Self::Binding(e) | Self::NoPath(e) | Self::Other(e) => e,
         }
     }
 
     fn report(self, command: &str, status: u8) -> Flow {
-        let fatal = matches!(self, Self::Assignment(_));
+        let flow = match &self {
+            Self::Assignment(_) => Flow::Unwind(1),
+            Self::Binding(_) => Flow::Continue(1),
+            _ => Flow::Continue(status),
+        };
         diagnostic!(
             "{command}: {}",
             crate::builtins::os_message(&self.into_io())
         );
-        if fatal {
-            Flow::Unwind(1)
-        } else {
-            Flow::Continue(status)
-        }
+        flow
     }
 }
 
@@ -408,9 +408,9 @@ impl Session {
                             true,
                         )
                     };
-                    // A readonly binding fails after chdir. The former cwd
+                    // A binding can fail after chdir. The former cwd
                     // still belongs in the stack, unlike a failed chdir.
-                    if i != 0 && matches!(result, Ok(()) | Err(DirectoryError::Readonly(_))) {
+                    if i != 0 && matches!(result, Ok(()) | Err(DirectoryError::Binding(_))) {
                         self.dir_stack.push(cwd);
                         self.dir_stack.rotate_right(i);
                         self.dir_stack.pop();
@@ -444,7 +444,7 @@ impl Session {
                     .ok_or_else(|| io::Error::other("no other directory"))?
                     .clone();
                 let result = self.change_directory(Path::new(&next), self.physical, false, true);
-                if matches!(result, Ok(()) | Err(DirectoryError::Readonly(_))) {
+                if matches!(result, Ok(()) | Err(DirectoryError::Binding(_))) {
                     *self.dir_stack.last_mut().unwrap() = cwd;
                 }
                 result?;
@@ -657,7 +657,7 @@ impl Session {
                     Rc::make_mut(visits).current = next;
                     let old_pwd = self.get("PWD");
                     self.hashes.directory_changed();
-                    self.finish_directory_change(cwd, old_pwd, false)
+                    self.finish_directory_change(cwd, old_pwd)
                         .map_err(DirectoryError::into_io)?;
                     return Ok(true);
                 }
@@ -817,11 +817,23 @@ impl Session {
             if self.interactive && base.as_deref().ok() != Some(cwd.as_path()) {
                 Rc::make_mut(self.visits.get_or_insert_with(Rc::default)).record(base.ok(), &cwd);
             }
-            let result = self.finish_directory_change(cwd, old_pwd, print && !previous);
-            if previous {
-                print_path(requested)?;
+            // Output and variable assignments both follow a successful
+            // chdir. A write failure must not mask an arithmetic failure.
+            let written = if previous {
+                print_path(requested)
+            } else if print {
+                print_path(&cwd)
             } else if via_variable {
-                print_path(&candidate)?;
+                print_path(&candidate)
+            } else {
+                Ok(())
+            };
+            let result = self.finish_directory_change(cwd, old_pwd);
+            if let Err(e) = written {
+                if result.is_ok() {
+                    return Err(DirectoryError::Binding(e));
+                }
+                diagnostic!("cd: {}", crate::builtins::os_message(&e));
             }
             return result;
         }
@@ -839,36 +851,34 @@ impl Session {
         &mut self,
         cwd: PathBuf,
         old_pwd: Option<String>,
-        print: bool,
     ) -> Result<(), DirectoryError> {
         self.logical_cwd = std::cell::OnceCell::from(cwd.clone());
-        let old_readonly = self.readonly("OLDPWD");
-        if !old_readonly {
-            self.bind_directory("OLDPWD", old_pwd.as_deref())?;
+        let path = cwd
+            .to_str()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 directory"))?;
+        let old = self.bind_directory("OLDPWD", old_pwd.as_deref());
+        if matches!(old, Err(DirectoryError::Assignment(_))) {
+            return old;
         }
-        let pwd_readonly = self.readonly("PWD");
-        if !pwd_readonly {
-            let path = cwd
-                .to_str()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 directory"))?;
-            self.bind_directory("PWD", Some(path))?;
-        }
-        if print {
-            print_path(&cwd)?;
-        }
-        if old_readonly || pwd_readonly {
-            if old_readonly && pwd_readonly {
-                diagnostic!("OLDPWD: readonly variable");
+        let current = self.bind_directory("PWD", Some(path));
+        if current.is_err() {
+            if let Err(e) = old {
+                diagnostic!("{}", e.into_io());
             }
-            let name = if pwd_readonly { "PWD" } else { "OLDPWD" };
-            return Err(DirectoryError::Readonly(io::Error::other(format!(
-                "{name}: readonly variable"
-            ))));
+            return current;
         }
-        Ok(())
+        old
     }
 
     fn bind_directory(&mut self, name: &str, value: Option<&str>) -> Result<(), DirectoryError> {
+        if self.readonly(name) {
+            let target = self
+                .reference_name(name)
+                .unwrap_or(std::borrow::Cow::Borrowed(name));
+            return Err(DirectoryError::Binding(io::Error::other(format!(
+                "{target}: readonly variable"
+            ))));
+        }
         if let Some(value) = value
             && !self.is_nameref(name)
             && !self.integer(name)
@@ -881,7 +891,15 @@ impl Session {
             None => self.clear_oldpwd(),
         };
         result.map_err(|error| {
-            DirectoryError::Assignment(io::Error::other(format!("{name}: {error}")))
+            let message = io::Error::other(format!("{name}: {error}"));
+            match error {
+                super::SUBSCRIPT_RANGE
+                | "bad array subscript"
+                | "invalid name reference"
+                | "invalid variable name"
+                | super::READONLY => DirectoryError::Binding(message),
+                _ => DirectoryError::Assignment(message),
+            }
         })
     }
 

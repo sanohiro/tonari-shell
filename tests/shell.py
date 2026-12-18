@@ -9623,6 +9623,44 @@ for v in '' a b x aa; do [[ $v == $p ]] && printf 1 || printf 0; done; echo; don
             self.assertEqual(self.command(shell, 'shopt -s extglob; case b in @(b)) :;; esac').returncode, 2)
             self.assertEqual(self.command(shell, 'shopt -s extglob\n( case b in @(a|b)) :;; esac )').returncode, 0)
 
+    def test_directory_binding_error_after_successful_chdir(self):
+        (self.cwd / "child").mkdir()
+        for shell in self.shells_for((5, 3)):
+            for setup in ('unset OLDPWD; declare -n OLDPWD="a[-1]"',
+                          'unset OLDPWD; declare -n OLDPWD',
+                          'unset OLDPWD; declare -A a; declare -n OLDPWD=\'a[$empty]\''):
+                for cmd in ('cd child', 'pushd child', 'pushd -n child >/dev/null; popd',
+                            'pushd -n child >/dev/null; pushd +1'):
+                    p = self.command(shell, setup + '; ' + cmd + '; echo "$?:${PWD##*/}"')
+                    self.assertEqual((p.returncode, p.stdout), (0, b"1:child\n"), (shell, setup, cmd, p.stderr))
+                    self.assertTrue(p.stderr)
+            p = self.command(shell, 'set -o posix; readonly OLDPWD; cd -Pe child; echo "$?"')
+            self.assertEqual((p.returncode, p.stdout), (0, b"1\n"))
+            self.assertIn(b"readonly", p.stderr)
+
+    def test_directory_output_and_assignment_errors(self):
+        (self.cwd / "child").mkdir()
+        for shell in self.shells_for((5, 3)):
+            p = self.command(shell, 'declare -i PWD; OLDPWD=child; cd - >&-; echo survived')
+            self.assertEqual((p.returncode, p.stdout), (1, b""))
+            self.assertIn(b"write error", p.stderr)
+            self.assertIn(b"arithmetic", p.stderr)
+            p = self.command(shell, 'declare -i PWD; CDPATH=.:; cd child; echo survived')
+            self.assertEqual((p.returncode, p.stdout), (1, str(self.cwd.resolve() / "child").encode() + b"\n"))
+            self.assertIn(b"arithmetic", p.stderr)
+
+    def test_missing_pwd_leaves_no_null_array_entry(self):
+        # Bash 5.3.20 can crash while expanding the resulting array.
+        (self.cwd / "child").mkdir()
+        p = self.command(TONARI, r"""
+unset PWD
+OLDPWD=(old other)
+cd child
+echo "${#OLDPWD[@]}:${!OLDPWD[@]}"
+printf '<%s>' "${OLDPWD[@]}"
+""")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"1:1\n<other>", b""))
+
     def test_directory_assignments_propagate_arithmetic_failure(self):
         (self.cwd / "child").mkdir()
         for shell in self.shells_for(5):
