@@ -1999,7 +1999,7 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
         match parts {
             [Part::Arithmetic { expression, .. }] => {
                 if let Some(Ok(n)) = expression.compiled(session, false) {
-                    return session.assign_existing_literal(key, itoa::Buffer::new().format(n));
+                    return session.assign_existing_number(key, n);
                 }
             }
             [Part::Parameter { name, .. } | Part::BraceParameter(name)]
@@ -2012,7 +2012,7 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
                 if name.starts_with('#') =>
             {
                 if let Some(n) = session.stored_char_count(&name[1..], true) {
-                    return session.assign_existing_literal(key, itoa::Buffer::new().format(n));
+                    return session.assign_existing_number(key, n as i64);
                 }
             }
             [

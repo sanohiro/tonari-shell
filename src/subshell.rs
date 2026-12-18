@@ -1101,13 +1101,17 @@ fn foreground_builtin(
 ) -> Option<Flow> {
     if session.jobs.controlling()
         || session.xtrace
-        || session.errexit
         || session.noexec
-        || session.traps.observes_commands()
-        || !can_elide_child(session)
+        || session.traps.in_action()
+        || session.traps.catches(libc::SIGCHLD)
+        || session.traps.debug_handler()
+        || session.traps.error_handler()
     {
         return None;
     }
+    // Trace inheritance alone cannot run a hook. With other signal handlers
+    // or errexit, keep writes in a child and shortcut only inert commands.
+    let status_only = session.errexit || session.traps.observes_commands();
     for (i, statement) in body.iter().enumerate() {
         if statement.negated || statement.condition != parser::Condition::Always {
             return None;
@@ -1152,13 +1156,14 @@ fn foreground_builtin(
         let last = i + 1 == body.len();
         status = match name {
             ":" | "true" => 0,
-            "false" => 1,
+            // With errexit an earlier failure may skip the remaining list.
+            "false" if last || !session.errexit => 1,
             "exit" if last => match operands {
                 [] => status,
                 [n] => n.as_literal()?.parse::<u8>().ok()?,
                 _ => return None,
             },
-            "echo" | "printf" if last => {
+            "echo" | "printf" if last && !status_only => {
                 if name == "printf"
                     && !matches!(operands.first()?.as_literal()?, "%s" | "%s\n" | "%s\\n")
                 {

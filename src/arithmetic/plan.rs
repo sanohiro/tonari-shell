@@ -18,6 +18,12 @@ pub(crate) struct Program {
 
 impl Program {
     pub(super) fn compile(source: &str) -> Option<Self> {
+        // A leading $name can use a decimal load when substituting the
+        // value cannot change the parse or the diagnostic (checked below).
+        let parameter = source
+            .trim_start_matches([' ', '\t', '\n'])
+            .strip_prefix('$');
+        let source = parameter.unwrap_or(source);
         if source.len() > 256 || source.contains(['$', '[', '\\', '"', '`']) {
             return None;
         }
@@ -113,6 +119,13 @@ impl Program {
             }
             ops.push(Op::Binary(Binary::parse(op)?));
             stack = stack.checked_sub(1)?;
+        }
+        if parameter.is_some()
+            && !matches!(ops.as_slice(),
+                [Op::Load(name), Op::Number(_), Op::Binary(Binary::Add | Binary::Subtract | Binary::Multiply)]
+                    if target.is_none() && source.starts_with(name.as_ref()))
+        {
+            return None;
         }
         (stack == 1).then(|| Self {
             ops: ops.into_boxed_slice(),

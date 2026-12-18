@@ -304,6 +304,48 @@ v=; f yes
             result = self.command(sh, "PATH=bin:.; exec p")
             self.assertEqual((result.returncode, result.stdout), (0, b"from-local\n"))
 
+    def test_repeated_decimal_assignments_and_steps(self):
+        self.compare("""declare -i n=1; v=abc
+for i in 1 2 3; do n=$((n+2)); n+=${#v}; done
+echo "$n"; declare +i n; n+=$((4)); echo "$n"
+for n in 0 -1 010 '1+2' 9223372036854775807; do
+    ((++n)); echo "$?:$n"; ((n--)); echo "$?:$n"
+done""", 0, b"16\n164\n0:1\n0:0\n1:0\n1:-1\n0:9\n0:8\n0:4\n0:3\n"
+              b"0:-9223372036854775808\n0:9223372036854775807\n")
+        self.compare("""for x in 2 -4 010 '2+3' '2*3'; do
+    n=$(($x+1)); echo "$n:$(( $x * 2 )):$(($x*2))"
+done
+for ((i=010;i<12;i++)); do echo "$i"; done
+for ((i=3;i>0;--i)); do echo "$i"; done""",
+                     0, b"3:4:4\n-3:-8:-8\n9:16:16\n6:8:8\n7:12:12\n8\n9\n10\n11\n3\n2\n1\n")
+
+    def test_status_subshell_observes_errexit_and_traps(self):
+        self.compare("set -e; trap ':' TERM; v=old; (v=new; true); echo \"$v\"; "
+                     "(false; true); echo bad", 1, b"old\n")
+        self.compare("set -e; trap ':' TERM; if (false; true); then echo ok; fi; "
+                     "(false) || echo $?", 0, b"ok\n1\n")
+        for shell in self.shells_for(5):
+            for script, expected in [
+                ("n=0; trap '((++n))' CHLD; (true); echo \"$n\"", b"1\n"),
+                ("set -ET; trap 'echo caught:$?:$BASH_SUBSHELL' ERR; (false); echo after",
+                 b"caught:1:1\ncaught:1:0\nafter\n"),
+            ]:
+                result = self.command(shell, script)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
+    def test_signal_changes_prepared_loop_arguments(self):
+        for action in ["kill -USR1 \"$$\"", "trap 'x=new' DEBUG"]:
+            self.compare("""trap 'x=new' USR1; x=old
+for i in 1 2 3 4 5; do
+    printf '<%s>' "$x"
+    if ((i==3)); then """ + action + """; fi
+done""", 0, b"<old><old><old><new><new>")
+        self.compare(r"""trap : TERM
+for i in 1 2 3 4 5; do
+    echo "$i"
+    if ((i==3)); then echo(){ printf 'f%s\n' "$1"; }; fi
+done""", 0, b"1\n2\n3\nf4\nf5\n")
+
     def test_background_parentheses_and_replaced_pid(self):
         for sh in self.shells_for(5):
             for depth, intervenes, command in [

@@ -2627,6 +2627,26 @@ impl Session {
         name: &str,
         value: i64,
     ) -> Option<Result<(), &'static str>> {
+        self.update_decimal(name, |_| Some((value, ())))
+    }
+
+    pub(crate) fn step_decimal(&mut self, name: &str, delta: i64, postfix: bool) -> Option<i64> {
+        if name == "_" {
+            return None;
+        }
+        self.update_decimal(name, |text| {
+            let old = Self::plain_decimal(text)?;
+            let next = old.wrapping_add(delta);
+            Some((next, if postfix { old } else { next }))
+        })?
+        .ok()
+    }
+
+    fn update_decimal<T>(
+        &mut self,
+        name: &str,
+        update: impl FnOnce(&str) -> Option<(i64, T)>,
+    ) -> Option<Result<T, &'static str>> {
         if !Self::ordinary_assignment(name) || Self::builtin_readonly(name) {
             return None;
         }
@@ -2638,10 +2658,22 @@ impl Session {
             return Some(Err(crate::session::READONLY));
         }
         let text = var.scalar_mut().as_mut()?;
+        let (value, result) = update(text)?;
         copy_text(text, itoa::Buffer::new().format(value));
         var.mark_assigned();
         var.exported |= self.allexport;
-        Some(Ok(()))
+        Some(Ok(result))
+    }
+
+    // An integer variable need not parse and reformat the same decimal.
+    // Appending still depends on whether the target is an integer or text.
+    pub(crate) fn assign_existing_number(&mut self, key: &str, n: i64) -> bool {
+        if !key.ends_with('+')
+            && let Some(result) = self.write_scalar_decimal(key, n)
+        {
+            return result.is_ok();
+        }
+        self.assign_existing_literal(key, itoa::Buffer::new().format(n))
     }
 
     // Only an existing scalar with ordinary assignment semantics can be
@@ -3047,16 +3079,11 @@ impl Session {
     }
 
     pub(crate) fn plain_decimal(value: &str) -> Option<i64> {
-        if value == "0" {
-            return Some(0);
+        match value.as_bytes() {
+            [b'0'] => Some(0),
+            [b'1'..=b'9', ..] | [b'-', b'1'..=b'9', ..] => value.parse().ok(),
+            _ => None,
         }
-        if !matches!(
-            value.trim_start_matches('-').as_bytes().first(),
-            Some(b'1'..=b'9')
-        ) {
-            return None;
-        }
-        value.parse().ok()
     }
 
     pub(crate) fn assignment_attributes(&self, name: &str) -> (bool, bool) {

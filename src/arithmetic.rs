@@ -111,6 +111,20 @@ pub(crate) trait Variables {
     fn decimal(&self, name: &str) -> Option<i64> {
         self.scalar_text(name).and_then(Session::plain_decimal)
     }
+    fn step_in_place(&mut self, _name: &str, _delta: i64, _postfix: bool) -> Option<i64> {
+        None
+    }
+    fn step(&mut self, name: &str, delta: i64, postfix: bool) -> Option<Evaluation<i64>> {
+        if let Some(n) = self.step_in_place(name, delta, postfix) {
+            return Some(Ok(n));
+        }
+        let old = self.decimal(name)?;
+        let next = old.wrapping_add(delta);
+        Some(
+            self.write_scalar(name, next)
+                .map(|()| if postfix { old } else { next }),
+        )
+    }
     fn set(&mut self, name: &str, value: i64) -> Result<()>;
     fn write_scalar(&mut self, name: &str, value: i64) -> Evaluation<()> {
         self.set(name, value).map_err(|message| {
@@ -147,6 +161,9 @@ impl Variables for Session {
     }
     fn decimal(&self, name: &str) -> Option<i64> {
         self.scalar_decimal(name)
+    }
+    fn step_in_place(&mut self, name: &str, delta: i64, postfix: bool) -> Option<i64> {
+        self.step_decimal(name, delta, postfix)
     }
     fn get(&self, name: &str) -> Result<Option<String>> {
         self.arithmetic_get(name)
@@ -480,16 +497,10 @@ impl<'a> Repeated<'a> {
                     _ => expanded_operand(source, session, status),
                 }
             }
-            Self::Step(name, delta, postfix, source) => {
-                let Some(old) = session.scalar_decimal(name) else {
-                    return expanded_operand(source, session, status);
-                };
-                let next = old.wrapping_add(delta);
-                session
-                    .write_scalar(name, next)
-                    .map_err(|e| shell_error(e, source, session))?;
-                Ok(if postfix { old } else { next })
-            }
+            Self::Step(name, delta, postfix, source) => match session.step(name, delta, postfix) {
+                Some(result) => result.map_err(|e| shell_error(e, source, session)),
+                None => expanded_operand(source, session, status),
+            },
         }
     }
 }
@@ -623,6 +634,22 @@ impl Expression {
     }
 }
 
+// A standalone step reads one scalar. Other lvalues and non-decimal
+// operands still need the general parser and its expansion rules.
+fn scalar_step(source: &str, vars: &mut dyn Variables) -> Option<Evaluation<i64>> {
+    let (name, delta, postfix) = match source.as_bytes() {
+        [b'+', b'+', ..] => (&source[2..], 1, false),
+        [b'-', b'-', ..] => (&source[2..], -1, false),
+        [.., b'+', b'+'] => (&source[..source.len() - 2], 1, true),
+        [.., b'-', b'-'] => (&source[..source.len() - 2], -1, true),
+        _ => return None,
+    };
+    if !crate::parser::is_identifier(name) {
+        return None;
+    }
+    vars.step(name, delta, postfix)
+}
+
 pub(crate) fn command(
     expr: &Expression,
     session: &mut Session,
@@ -633,7 +660,9 @@ pub(crate) fn command(
     let source = expr.source.as_str();
     let result = if session.xtrace {
         traced(source, session, status, None)
-    } else if repeated && let Some(result) = expr.compiled(session, true) {
+    } else if repeated
+        && let Some(result) = scalar_step(source, session).or_else(|| expr.compiled(session, true))
+    {
         result.map_err(|e| shell_error(e, source, session))
     } else if repeated
         && !(source.ends_with("++") || source.ends_with("--"))
@@ -1093,15 +1122,8 @@ fn calculate(source: &str, variables: &mut dyn Variables, depth: u16) -> Evaluat
     {
         return Ok(n);
     }
-    if let Some(name) = source
-        .strip_suffix("++")
-        .or_else(|| source.strip_suffix("--"))
-        && crate::parser::is_identifier(name)
-        && let Some(old) = variables.decimal(name)
-    {
-        let delta = if source.ends_with("++") { 1 } else { -1 };
-        variables.write_scalar(name, old.wrapping_add(delta))?;
-        return Ok(old);
+    if let Some(result) = scalar_step(source, variables) {
+        return result;
     }
     let mut parser = Parser::new(source);
     if variables.session().shopt.compat <= 51 && variables.session().shopt.array_expand_once {

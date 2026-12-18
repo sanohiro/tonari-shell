@@ -163,8 +163,21 @@ impl PreparedCommand {
             || self.literal_has_braces && !session.shopt.braceexpand
             || session.keyword && self.literal_has_keywords
             || session.xtrace
-            || session.traps.observes_commands()
             || session.jobs.controlling()
+        {
+            return None;
+        }
+        // Signal traps run at statement boundaries. Reuse simple builtin
+        // arguments between those boundaries, but let DEBUG run before expansion.
+        if session.traps.observes_commands()
+            && (session.traps.in_action()
+                || session.traps.debug_handler()
+                || !self.assignments.is_empty()
+                || !self.redirects.is_empty()
+                || !matches!(
+                    self.words[0].as_str(),
+                    ":" | "true" | "false" | "echo" | "printf" | "test" | "[" | "set"
+                ))
         {
             return None;
         }
