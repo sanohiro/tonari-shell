@@ -1,5 +1,18 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Reuse line numbers under -n / 構文検査の行番号を再利用
+
+The syntax reader already indexes the physical newlines in each input window.
+A nested substitution could trigger a second index over the same bytes.
+Lend the reader's vector to the lexer during each refill and restore both
+indexes before propagating errors. Run `cargo test syntax_refills_restore`
+and the [native comparisons](benchmarks.md#shared-newlines).
+
+構文検査では読み込み時に改行位置を記録している。コマンド置換があると同じ
+一覧をもう一つ作っていたため、字句解析の間だけ既存の一覧を貸し、エラーを
+返す前に元に戻す。`cargo test syntax_refills_restore` と
+[実機比較](benchmarks.md#shared-newlines)で確認する。
+
 ## 2026-12-18 · Directory queries inside a child / 子シェルのディレクトリ照会
 
 The last three large ksh93 leads shared a directory change followed by a

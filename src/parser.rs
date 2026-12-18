@@ -430,8 +430,7 @@ pub(crate) fn check_prefix(source: &str, session: &crate::Session, line: usize) 
     with_read_options(session, line, || {
         let mut r = Reader::new(Vec::new(), Vec::new(), source);
         r.check_offset = Some(0);
-        let source = r.source.clone();
-        let valid = with_source_lines(&source, || r.read_list(&[], true)).is_ok();
+        let valid = r.read_list(&[], true).is_ok();
         if r.invalid_array_end.is_some() {
             0
         } else if valid && r.check_offset == Some(source.len()) {
@@ -1224,7 +1223,18 @@ impl Reader {
 
     fn refill_check(&mut self, offset: usize) -> Result<(), Error> {
         cache_token_buffers(std::mem::take(&mut self.tokens).into(), Vec::new());
-        let (mut tokens, spans, rest) = lexer::check_batch(&self.source[offset..])?;
+        // Nested substitutions need the same physical lines as the reader.
+        // Lend the lexer our index instead of scanning and storing it twice.
+        let start = self.source.as_ptr() as usize;
+        let previous = SOURCE_LINES.replace(Some(SourceLines {
+            start,
+            end: start + self.source.len(),
+            first: self.first_line,
+            newlines: std::mem::take(&mut self.newlines),
+        }));
+        let batch = lexer::check_batch(&self.source[offset..]);
+        self.newlines = SOURCE_LINES.replace(previous).unwrap().newlines;
+        let (mut tokens, spans, rest) = batch?;
         self.check_offset = Some(self.source.len() - rest.len());
         for token in &mut tokens {
             if let Token::HereBody(_, extent) = token {
@@ -2643,6 +2653,21 @@ mod tests {
         }
         drop(sites);
         assert!(replacements.iter().all(|weak| weak.strong_count() == 0));
+    }
+
+    #[test]
+    fn syntax_refills_restore_line_indexes_on_error() {
+        let outer = "echo one\necho $(echo two)";
+        let source = format!("{}echo \"unfinished", ":\n".repeat(1500));
+        with_source_lines(outer, || {
+            let mut reader = Reader::new(Vec::new(), Vec::new(), &source);
+            reader.check_offset = Some(0);
+            let checked = reader.read_list(&[], true);
+            assert!(matches!(checked, Err(Error::Incomplete(_))));
+            assert!(reader.checked > 0);
+            assert_eq!(reader.newlines.len(), 1500);
+            assert_eq!(source_line(&outer[9..]), source_line(outer) + 1);
+        });
     }
 
     #[test]

@@ -1,5 +1,53 @@
 # Startup and execution / 起動と実行性能
 
+<a id="shared-newlines"></a>
+## 2026-12-18 · One newline index per syntax read / 構文検査の改行位置
+
+M1, macOS arm64, APFS. Compare 6a51dedc and this change with
+`sh tools/build-release.sh` and Bash 5.3.20. Repeat the
+[Oils and util-linux checks](#syntax-footprint), nine timed Oils samples.
+For controls write the exact inputs below. Rotate the shells, warm up once,
+then take five peak footprint samples with `/usr/bin/time -l` and eleven
+separate elapsed samples including startup. Use HOME=/tmp, PATH=/usr/bin:/bin
+and LC_ALL=en_US.UTF-8. All commands require zero status and no output.
+
+```sh
+python3 tools/bench_workloads.py oils "$old" "$new" "$bash" --source "$oils" --runs 9
+python3 - <<'PY'
+from pathlib import Path
+for name, text in [('dense', ':\n'*65000 + 'x=$(echo ok)\n'),
+                   ('blank', '\n'*125000 + 'x=$(echo ok)\n'),
+                   ('subs', 'x=$(echo ok)\n'*9000)]:
+    Path(name).write_text(text)
+PY
+for f in dense blank subs util-linux-2.40/configure; do "$shell" -n "$f"; done
+```
+
+| Input | Peak MB old / new / Bash | Median ms old / new / Bash |
+|---|---|---|
+| dense | 2.720 / 2.163 / 2.163 | 15.588 / 15.223 / 30.768 |
+| blank | 3.638 / 2.556 / 2.130 | 9.135 / 7.788 / 22.960 |
+| subs | 2.098 / 1.983 / 2.163 | 12.393 / 12.404 / 20.151 |
+| util-linux | 3.376 / 3.359 / 3.441 | 23.363 / 23.047 / 46.466 |
+
+[Samples](noninteractive-20261218/newlines.tsv). Peak footprint fell
+in 9 of 11 file checks, rose by 16 KiB on ltmain.sh and was unchanged
+on configure-helper.sh. Six still exceeded Bash. With reversed order
+the peak fell in seven, held in two and rose in two. test-cmd-util.sh
+saved 98,304 and 131,072 B across the two runs. Repeat Oils with new then
+old, 21 runs. Nine medians were lower. The remaining configure case
+went from 13.597 to 13.904 ms. Retest it alone for 51 runs in the
+original order, 15.410 to 14.785 ms. Three separate runs retired
+108.50–108.78 vs 107.25–107.65 million instructions. No consistent
+slowdown. Keep the shared index. Whole file / machine code changed from
+2,215,904 / 2,003,636 to 2,199,392 / 1,996,060 B including PGO effects.
+Only libSystem linked. Above the maintenance guideline, below the hard
+limit. Linux unmeasured.
+
+改行位置を再利用し、実ファイル 11 件で初回は 9 件、逆順では 7 件のピークが
+下がった。初回の 6 件はまだ Bash より多い。configure の速度差は再計測で
+逆転し、継続的な低下は見られなかった。空行の多い入力で削減量が大きい。
+
 <a id="directory-query"></a>
 ## 2026-12-18 · Isolated directory queries / 子シェル内の cd
 
