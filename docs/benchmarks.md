@@ -1,5 +1,189 @@
 # Startup and execution / 起動と実行性能
 
+<a id="korn-star"></a>
+## 2026-12-18 · Shortest edge beside a star / ワイルドカードの両端
+
+[Edge cases](noninteractive-20261218/continue-star-edge.csv) ·
+[Launch](noninteractive-20261218/continue-star-perf.csv) ·
+[After startup](noninteractive-20261218/continue-star-gate.csv) ·
+[Shared scripts](noninteractive-20261218/continue-star-korn.csv) ·
+[Previous argument suite](noninteractive-20261218/continue-star-reuse.csv)
+
+The [preceding run](#korn-continuations) still took 1.672 ms for
+100 matches of `+(ab)*` after startup, versus 0.841 for Bash.
+`Pattern::match_star` now takes the shortest legal repeated edge and
+leaves the rest to the star. Recheck on the same M1 and filesystem,
+with the same harness and shell versions below. Base 0b3f3b3,
+range d171731, final bcef44b. Ten launch samples, twelve after startup.
+
+```sh
+python3.14 tools/bench_noninteractive.py --continuations --runs 10 "$base" "$range" "$final" /bin/ksh /opt/homebrew/bin/bash
+python3.14 tools/bench_noninteractive.py --korn --runs 10 "$base" "$final" /bin/ksh "$ksh1010" /opt/homebrew/bin/bash
+python3.14 tools/bench_noninteractive.py --reuse --runs 10 "$base" "$final" /bin/ksh /opt/homebrew/bin/bash
+```
+
+| After startup, ms | Base | Range | Final | Apple ksh | Bash |
+|---|---:|---:|---:|---:|---:|
+| fixed | 1.930 | 1.688 | 0.515 | 65.546 | 0.858 |
+| front | 1.737 | 1.524 | 0.639 | 20.064 | 1.001 |
+| back | 1.450 | 1.433 | 0.505 | 81.834 | 5.774 |
+| both | 0.599 | 0.574 | 0.504 | 2.778 | 0.671 |
+| literal | 0.484 | 0.480 | 0.478 | 2.205 | 6.888 |
+| fallback | 0.688 | 0.678 | 0.676 | 2.014 | 0.633 |
+
+Use the same arithmetic loop as fixed in `continuations()` with the
+following subjects, patterns and counts. The literal control still uses
+`literal_edge`. Variable lengths still use general matching and miss
+the warm Bash target by 0.254 ms over 40 iterations. The initial
+128-digit Apple ksh smoke test exceeded one second. Compare 16 digits.
+
+```python
+for key,v,p,n in [
+    ('fixed','ab'*256,'+(ab)*',100),
+    ('front','abcd'*64+'x.log','+(ab|cd)*.log',100),
+    ('back','x'+'abcd'*64,'x*+(ab|cd)',100),
+    ('both','ab'*16,'+(ab)*+(ab)',40),
+    ('digits','9'*16,'+([0-9])*+([0-9])',40),
+    ('literal','ab'*256,'ab*ab',1000),
+    ('fallback','abc'*32,'+(ab|c)*',40),
+    ('pattern','abcd'*128+'9','+(ab|cd)[0-9]',100),
+    ('scan','a'*128,'+(?*z|a)',3)]:
+    source = f'v={v}; for ((i=0;i<{n};i++)); do [[ $v == {p} ]] || exit 1; done; echo "$i"'
+```
+
+In the shared 28-script launch suite Tonari had the lowest median
+among the four shells in 23 cases, up from 21 on this run. It beat
+Bash in all 28. Apple ksh still led on the three cd scripts, readfile
+(4.720 vs 4.813 ms) and look (4.129 vs 4.439 ms). The latter two
+ranges overlap. Repeating the [earlier argument suite](#korn-arguments)
+gave 17 of 19 lowest medians. The two exceptions, tail8192 and variable,
+are within 0.14 ms of Apple ksh. The continuation suite had 15 of 19
+lowest launch medians and 17 of 19 after startup. These suites overlap.
+The small differences in plain, class and split after startup do not
+establish a gain. Keep the large improvements in joined and wide.
+
+Final macOS release 2,199,296 B, `__text` 1,992,804 B. Versus base,
++16,512 and +17,020 B. Versus range, unchanged and −16 B.
+Only libSystem is linked. Keep the change for the repeatable reduction
+in matching work. The path matcher retains its separator and dot rules.
+
+起動後の計測で Bash に負けていた固定長反復を再調査した。文字列の照合では
+両端に必要な最短の繰り返しだけを取り、残りを中央の `*` に任せる。
+100 回の固定長照合は 1.688 → 0.515 ms。逆側でも改善した。
+可変長の一般経路では短い計測の目標に未達。パス照合には適用しない。
+配布ファイルは前段と同じ大きさで、今回の作業全体では 16,512 B 増えた。
+共通 28 件のうち最速が 21 件から 23 件に増え、全件で Bash より短かった。
+標準 ksh が速いのは cd を含む 3 件とファイル読み込み、コマンド検索。
+後二つの計測範囲は重なる。前回の引数試験は 19 件中 17 件、新しい試験は
+起動込みで 19 件中 15 件、起動後で 17 件が最速。試験間には重複がある。
+
+<a id="korn-continuations"></a>
+## 2026-12-18 · Captures, arguments and pattern continuations / 置換・引数・反復後の照合
+
+[Source study](ksh93.md) · [First trials](noninteractive-20261218/continue-first.csv) ·
+[Launch](noninteractive-20261218/continue-perf.csv) ·
+[After startup](noninteractive-20261218/continue-gate.csv) ·
+[28 shared scripts](noninteractive-20261218/continue-korn.csv) ·
+[Argument counts](noninteractive-20261218/continue-sparse.csv) ·
+[Long trims](noninteractive-20261218/continue-long.csv) ·
+[Scaling](noninteractive-20261218/continue-scale.csv)
+
+M1 arm64, macOS 27.2.1, APFS, native PGO via `sh tools/build-release.sh`.
+Apple ksh 93u+, upstream ksh93u+m 1.0.10, Homebrew Bash 5.3.20.
+From the checkout root, temporary HOME, inherited PATH, en_US.UTF-8,
+two warmups, rotate order, require identical stdout, zero status and
+empty stderr. CSV files give median and min–max milliseconds.
+The first trial used six measured runs. Repeat as follows.
+
+```sh
+python3.14 tools/bench_noninteractive.py --continuations --runs 10 "$base" "$batch" "$final" /bin/ksh /opt/homebrew/bin/bash
+python3.14 tools/bench_noninteractive.py --korn --runs 10 "$base" "$final" /bin/ksh "$ksh1010" /opt/homebrew/bin/bash
+```
+
+For the 12-run warm measurements, prefix each source with
+`echo ready; read -r gate || exit 1; ` and measure from sending
+`go\n` after the ready line through process exit. The wide and scaling
+controls use the same procedure. A preliminary run picked up an older
+executable during a rebuild. Its samples were discarded.
+
+| Launch (ms) | Base | Batch | Final | Apple ksh | Bash |
+|---|---:|---:|---:|---:|---:|
+| sub_directory | 49.443 | 49.337 | 49.475 | 5.298 | 63.777 |
+| sub_or | 48.127 | 4.288 | 3.797 | 4.488 | 63.448 |
+| sub_fallback | 48.951 | 4.143 | 3.646 | 4.615 | 63.180 |
+| paths | 13.625 | 9.830 | 9.782 | 20.547 | 39.617 |
+| filetest | 16.496 | 12.714 | 12.614 | 13.965 | 38.889 |
+| joined | 10.570 | 5.584 | 5.373 | 12.149 | 30.317 |
+| wide | 10.511 | 6.379 | 6.306 | 11.967 | 51.214 |
+| split | 10.418 | 10.035 | 10.204 | 10.400 | 28.546 |
+| alts | 5.548 | 4.956 | 4.862 | 13.429 | 29.206 |
+
+The earlier [child-isolation results](#korn-mechanisms) predate these changes.
+The earlier `sub_or` shortcut failed when a link named the output pipe.
+Here `LocalWords::test` and `captured_file_test` check a direct entry on
+a known filesystem using no-follow metadata. `sub_fallback` now finishes
+with `capture_directory` instead of replaying the list in a child.
+`sub_pwd` still takes the single-query route. `sub_directory`,
+`sub_dircheck` and `subdir` still pay for child isolation and miss
+two-thirds of Bash time. A directory-fd prototype lost an OLDPWD
+diagnostic and failed before timing. The other shared cases exercise
+the [same operations as before](#korn-mechanisms). No Linux timing here.
+
+`PreparedCommand::run_literal` assembles paths, tags and joined arguments
+in existing storage. `filetest` still performs the real lookup on every call.
+`wide` has nine fields, `plain` uses separate scalars and `split` takes
+ordinary expansion from the outset. `fmt` controls for numeric formatting.
+The colon loops check throughput and completion. Separate Bash witnesses
+check actual fields, overrides and fallback (test_joined_loop_fields and
+test_loop_argument_transformations).
+
+- For literalN and bindingN, repeat `: "$i"` with N additional
+  copies of `a` or `"$i"` for 20,000 arithmetic loop iterations and
+  print the final counter. For long argsN use the args8 script with
+  N trims after `"$y"` and 4,096 letters after the initial z.
+  Bash timed out at 10 seconds with seven trims. The shared run uses
+  32 letters. Each trim reads the same live scalar.
+- `fixed` and `alts` reach `repeat_ends` with one start and a deterministic
+  body. Endpoints no longer require a visited array and two queues.
+  `class` checks the previous character route. `overlap` requires general
+  reachability. Apple ksh timed out at 128 a's, so use 12 for comparison.
+  For anyN repeat `[[ $v == +(?*z|a) ]] || exit 1` four times over N
+  letters a, then print the counter. Enumerating all suffixes after each
+  match of a cost N(N+1)/2 visits. The first search now covers them.
+  Bash exceeded the timeout on the larger independent probe. The
+  shared any script uses 128 letters and three matches.
+
+| Version | Whole bytes | Mach-O `__text` bytes |
+|---|---:|---:|
+| Base 0b3f3b3 | 2,182,784 | 1,975,784 |
+| Query + fixed continuation | 2,199,296 | 1,992,332 |
+| Join + earliest start | 2,199,296 | 1,992,040 |
+| Wide vector | 2,199,296 | 1,985,140 |
+| Vector + direct entries 95595e6 | 2,199,312 | 1,992,776 |
+| Stack batches 7502db7 | 2,199,296 | 1,993,040 |
+| Final d171731 | 2,199,296 | 1,992,820 |
+
+The first trial columns are cumulative. The wide vector removed the
+second evaluation above eight arguments. The direct-entry version also
+accelerates captured file predicates. Stack batches remove the temporary
+heap allocation. The final version stops at the last dynamic word.
+`otool -L` shows libSystem only. The complete executable remains above
+the 2 MB guideline and below the 2.5 MB limit. PGO and alignment affect
+the complete executable, so these deltas do not isolate individual functions.
+
+M1 実機で配布用ビルドを交互に測定した。表はミリ秒の中央値、
+CSV は最小・最大も含む。初回比較は 6 回、起動込みは 10 回、起動後は 12 回。
+以前は置換の出力先をリンク経由で誤認したためファイル判定を子に任せていた。
+今回は通常のファイルシステムで直下の項目をリンクを追わず調べられる場合に限定し、
+同じ回帰試験を通した。複数コマンドの末尾の pwd も親の状態を変えずに処理する。
+cd は試作で診断が消えたので引き続き子で実行し、Bash 比 2/3 の目標に届かない。
+
+引数を連結するループでは値を毎回確認する。九つ以上の引数の二重評価を解消し、
+八つずつ処理して一時配列の確保を省いた。最後に固定引数だけの末尾を除外した。
+反復後にも照合が続く場合は終端の記録と再探索を削減した。
+長い引数削除で Bash、長い重複パターンで Apple ksh が 10 秒を超えたため、
+共通比較には短い入力を使った。Linux は未計測。サイズは維持目安を超え、上限内。
+
 <a id="korn-arguments"></a>
 ## 2026-12-18 · Argument reuse and fixed-width repetition / 引数の再利用と固定長反復
 

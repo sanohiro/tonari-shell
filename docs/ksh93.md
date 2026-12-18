@@ -57,6 +57,14 @@ cover this design and its limits. No new timings were taken for this review.
 
 ### Follow-up in Tonari
 
+2026-12-18 · [Further trials](benchmarks.md#korn-continuations).
+[Virtual subshells][sub] informed captured directory queries and direct
+file tests. [Argument reuse][expand] led to rebuilding joined arguments
+in place. [Fixed-length regex repetition][fixed] suggested emitting
+successive reachable ends directly even with a wildcard continuation.
+[Tracked aliases][path] would miss a newly installed earlier command
+if a captured query populated the parent's hash.
+
 2026-12-18 · [Implementation and measurements](benchmarks.md#korn-arguments).
 Tonari now prepares mixed arguments, rechecks live scalar values and
 keeps unchanged long fields. It also matches equal-width literal runs
@@ -134,6 +142,13 @@ David Korn は[1993 年の技術メモの性能の章][memo]で、プロセス�
    保存するのは構文木で、[読込時][restore]にも算術式の準備がある。JIT は不要。
 
 ### Tonari での追試
+
+2026-12-18 · [追加の計測](benchmarks.md#korn-continuations)。
+[仮想サブシェル][sub]を参考に置換内の pwd と直下のファイル判定を、
+[引数の再利用][expand]を参考に変数を連結する引数の更新を改善した。
+[固定長の反復][fixed]は後続にワイルドカードがあっても終端を順に列挙できる。
+[コマンド位置の記憶][path]を置換から親に広げると、PATH の前方に追加した
+実行ファイルを見落とすため見送った。
 
 2026-12-18 · [採用した実装と計測結果](benchmarks.md#korn-arguments)。
 固定・可変の混在する引数を準備し、変数の現在値を確認して長い同一引数を
@@ -266,3 +281,4 @@ git show 3d7b7e19
 [refs]: https://github.com/ksh93/ksh/commit/73dea411d32bd8cc4bc0a9e79710a00817b05970
 [getters]: https://github.com/ksh93/ksh/commit/12b9b6278c678b5c3f024b5213ad915febb66949
 [path]: https://github.com/ksh93/ksh/commit/99771b01b4de37218a2d9a4c8a979535688e7bb0
+[fixed]: https://github.com/ksh93/ksh/commit/e8cb05d6d1a58c66f17c2b3a9a12f4b1f9e9c97e

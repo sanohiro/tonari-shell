@@ -1,5 +1,115 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Repetition beside a star / 反復とワイルドカード
+
+[Measurements and controls](benchmarks.md#korn-star).
+The [ksh93 fixed-width study](ksh93.md) also suggests asking whether the
+caller needs all reachable ends. In bcef44b, `Pattern::star_edge` needs
+only the shortest valid repetition on either side for whole-string
+matching. For `+(ab)*+(ab)`, one ab cannot serve both sides. Test
+`test_extglob_star_has_room_for_both_edges`, including empty and
+single-character inputs. Preserve all intermediate ends in trimming,
+and use the existing path logic for dots and slashes.
+Independent review covered 95595e6, the 7502db7 allocation fix, d14acae,
+d171731 and bcef44b including the amended ninth-field witness.
+The last review matched Bash 5.3.20 on 24,674 string comparisons and
+checked pathname expansion, GLOBIGNORE and suffix removal.
+
+一致する終端がすべて必要かを呼び出し側で判断する。文字列全体で
+`+(ab)*+(ab)` を照合するとき、左右に ab が一つずつ必要で、同じ ab は
+共有できない。両端で最短の一致を取れば十分。空文字と一文字の試験も加えた。
+削除位置を選ぶ処理や、ドット・区切りを扱うパス照合は従来の規則を使う。
+独立レビューで一時配列の指摘を直し、最終版の文字列比較 24,674 件は
+Bash 5.3.20 と一致した。パス展開、GLOBIGNORE、末尾削除も確認した。
+
+## 2026-12-18 · Work after the first match / 最初の一致以降の処理
+
+[Timings and controls](benchmarks.md#korn-continuations) ·
+[Source study](ksh93.md)
+
+- `isolated_list` buffers `pwd` via the same cache-preserving query as
+  standalone substitution. A direct file predicate uses one no-follow
+  metadata snapshot on known filesystems. A followed link, slash,
+  missing entry or access check still takes the child path. Run
+  `test_isolated_pwd_list`, `test_capture_direct_entries` and
+  `test_capture_predicates_see_the_pipe`. Restarting after buffered output
+  must produce exactly one copy.
+- `PreparedCommand::run_literal` refreshes joined quoted scalar arguments
+  from live bindings. The first wide version borrowed all results in a
+  temporary vector. Review found an allocation even for one variable
+  plus eight literals. Stack batches of eight bound the temporary space.
+  At 7502db7 this still scanned trailing literals. At d171731 the refresh
+  range ends with the last dynamic word. The 20,000-iteration literal8
+  control fell from 2.827 to 2.496 to 2.136 ms (base 2.313).
+  A late failure abandons dispatch. `test_joined_loop_fields` changes the
+  ninth field from scalar to unset, scalar and array.
+- `repeat_ends` can emit ordered ends directly for a single start and a
+  deterministic unit. Preserve truncated-prefix retries. In non-pathname
+  matches, consuming a fixed number of question marks before a star
+  preserves start order. Repeating the star search from later starts was
+  quadratic. Keep the negated-group exception and variable-width fallback.
+  Check `test_repetition_before_wildcards`. The nullable suffix
+  exception is unchanged. On `[[ az == +(??*!(a)|a) ]]`
+  both Tonari builds return 0 and Bash 5.3.20 returns 1. Both accept the
+  unwrapped `??*!(a)`. This pre-existing difference remains separate.
+- With `PATH=first:second`, put an executable called `probe` only in
+  `second`. Run `p=$(command -v probe)`, copy it into `first` using
+  `/bin/cp "$p" first/probe`, then repeat the query. With absolute PATH
+  entries Bash 5.3.20 and Tonari select the new executable. Apple ksh
+  93u+ returns the old one. Do not seed the parent's command hash from
+  the captured lookup. Testing the old path alone misses the new entry.
+
+- `isolated_list` の `pwd` は単独の置換と同じ方法で親のディレクトリ情報を
+  保つ。既知のファイルシステムで直下の項目を調べるときは、リンクを追わず
+  一度の取得結果で判定する。リンク先の参照、スラッシュを含む名前、存在しない
+  項目、アクセス権の判定は子に任せる。上記の試験で出力の重複とパイプの誤認を防ぐ。
+- 引用した変数をつなぐ引数は毎回現在値から作る。初案では変数一つと固定引数
+  八つでも一時配列をヒープに確保していた。レビュー後はスタック上で八つずつ処理し、
+  末尾の固定引数を毎回調べる処理も省いた。途中で失敗すれば実行前に通常展開へ
+  戻す。九番目の未設定化と配列化も試験する。
+- 開始位置が一つで次の位置が一意なら、反復の終端を順に出せる。短い接頭辞での
+  再試行を保つ。通常の文字列照合で `?` を同数消費しても開始位置の順は変わらない。
+  後続の `*` による同じ範囲の再走査を省き、二次時間を解消した。否定グループの
+  例外と可変長の一般経路を残す。上記の否定を含む式は変更前から Bash と結果が
+  異なる。反復を外すと両者とも一致する。今回は変更していない。
+- PATH の二番目で見つけた実行ファイルを一番目にもコピーすると、Bash と Tonari は
+  次の検索で新しい方を選ぶ。macOS 標準の ksh は古い方を返した。古いパスの
+  存在確認だけでは新規の優先候補を見落とすので、置換の結果を親に保存しない。
+
+## 2026-12-18 · Integer OLDPWD / 整数属性付きの OLDPWD
+
+On macOS arm64 from the repository root, run the following in
+`/Users/hiro/Projects/tonari-shell/target/debug/tonari` 0.2.7 (95595e6).
+
+```sh
+printf '%s\n' "${BASH_VERSION-}"
+declare -i OLDPWD
+v=$(cd src && pwd)
+echo "$?:$v"
+```
+
+Tonari reports `5.2.0(1)-tonari` and prints `0:` followed by the path.
+The pre-change release at 0b3f3b3 reproduces this. Bash 5.3.20 reports
+an arithmetic syntax error on the old absolute path and prints `1:`.
+Cause unconfirmed. Keep directory assignments in the normal child path.
+
+macOS arm64 の上記実行ファイルでリポジトリ直下から実行した。
+Tonari は成功してパスを表示し、変更前の 0b3f3b3 でも再現する。
+Bash 5.3.20 は元の絶対パスを整数に変換できず、算術エラーと
+`1:` を返す。原因未確認。ディレクトリ変更時の代入は子に任せる。
+
+A second probe with `unset OLDPWD; declare -n OLDPWD="a[1/0]"`
+instead of the integer declaration produced a division diagnostic in
+both shells, but the same status difference. Reproduced with
+`/tmp/tonari027.2WyOQCTA/argfour` (0.2.7, 0b3f3b3 runtime).
+A directory descriptor prototype omitted the diagnostic entirely.
+Discarded before release timing. A successful path lookup alone cannot
+establish the effects of `cd`.
+
+整数宣言を上記の名前参照に置き換えても、両者はゼロ除算を報告するが終了値は異なる。
+変更前の実行ファイルで再現した。ディレクトリ記述子で代用した試作は診断自体を
+失ったため、リリース計測前に不採用とした。パスの確認だけでは `cd` の副作用は分からない。
+
 ## 2026-12-18 · Mixed arguments and suffixes / 引数の再利用と末尾照合
 
 [Measurements, controls and build sizes](benchmarks.md#korn-arguments) ·
